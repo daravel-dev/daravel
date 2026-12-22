@@ -37,9 +37,12 @@ lib daravel_test.dart CookieJar
 lib daravel_test.dart DatabaseTestHarness
 lib daravel_test.dart FakeDnsResolver
 lib daravel_test.dart PendingCommand
+lib daravel_test.dart RedisOutage
 lib daravel_test.dart ResponseCookie
+lib daravel_test.dart Storm
 lib daravel_test.dart TestAppFactory
 lib daravel_test.dart TestClient
+lib daravel_test.dart TestRedis
 lib daravel_test.dart TestResponse
 lib daravel_test.dart TestTransport
 lib daravel_test.dart assertDatabaseCount
@@ -207,6 +210,9 @@ member PendingCommand.timeout(0) required Duration
 member PendingCommand.timeout(onTimeout:) optional FutureOr<CommandResult> Function()?
 member PendingCommand.whenComplete method -> Future<CommandResult>
 member PendingCommand.whenComplete(0) required FutureOr<void> Function()
+member RedisOutage.dropped value
+member RedisOutage.refused value
+member RedisOutage.silent value
 member ResponseCookie.expired getter -> bool
 member ResponseCookie.expires field final DateTime?
 member ResponseCookie.expiresAt method -> DateTime?
@@ -218,6 +224,22 @@ member ResponseCookie.parse(0) required String
 member ResponseCookie.path field final String?
 member ResponseCookie.rawValue field final String
 member ResponseCookie.value getter -> String
+member Storm.end method -> Future<void>
+member Storm.exhaustedPool static method -> Storm
+member Storm.exhaustedPool(0) required Application
+member Storm.exhaustedPool(connection:) optional String?
+member Storm.exhaustedPool(wait:) optional Duration = const Duration(milliseconds: 50)
+member Storm.hits getter -> int?
+member Storm.hungUpstream static method -> Future<Storm>
+member Storm.hungUpstream(0) required Application
+member Storm.hungUpstream(1) required String
+member Storm.redisDown static method -> Future<Storm>
+member Storm.redisDown(0) required TestRedis
+member Storm.redisDown(outage:) optional RedisOutage = RedisOutage.refused
+member Storm.slowDatabase static method -> Storm
+member Storm.slowDatabase(0) required Application
+member Storm.slowDatabase(1) required Duration
+member Storm.slowDatabase(connection:) optional String?
 member TestClient.actingAs method -> TestClient
 member TestClient.actingAs(0) required Authenticatable
 member TestClient.actingAs(guard:) optional String?
@@ -293,6 +315,16 @@ member TestClient.withUnencryptedCookie(1) required String
 member TestClient.withUnencryptedCookies method -> TestClient
 member TestClient.withUnencryptedCookies(0) required Map<String, String>
 member TestClient.withoutExceptionHandling method -> TestClient
+member TestRedis.[] operator -> String?
+member TestRedis.[](0) required String
+member TestRedis.commands field final List<String>
+member TestRedis.keys getter -> List<String>
+member TestRedis.port getter -> int
+member TestRedis.refusals getter -> int?
+member TestRedis.setOutage method -> Future<void>
+member TestRedis.setOutage(0) required RedisOutage?
+member TestRedis.start static method -> Future<TestRedis>
+member TestRedis.url getter -> String
 member TestResponse.assertAuthenticated method -> TestResponse
 member TestResponse.assertAuthenticated(guard:) optional String?
 member TestResponse.assertAuthenticatedAs method -> TestResponse
@@ -480,8 +512,11 @@ type DatabaseTestHarness final class
 type FakeDnsResolver final class implements DnsResolver
 type LaravelContract abstract final class
 type PendingCommand final class implements Future<CommandResult>
+type RedisOutage enum
 type ResponseCookie final class
+type Storm final class
 type TestAppFactory typedef Application Function({String? basePath, Map<String, String>? env})
 type TestClient final class
+type TestRedis final class
 type TestResponse final class
 type TestTransport enum

@@ -21,13 +21,13 @@ where the configuration only works in one isolate.
   limit, not the host's: two vCPUs means `APP_ISOLATES=2`. On Linux the
   defaults that depend on the processors (`HASH_CONCURRENCY`,
   `Concurrency.maxWorkers`, `REVERB_SERVER_ISOLATES`) and
-  `dartisan doctor` go by that limit: the CPU quota of cgroup v2
+  `dartisan doctor` go by that limit: the CPU quota of the cgroup, v2 or v1
   (`docker run --cpus`, a Kubernetes CPU limit, systemd's `CPUQuota=`) and
   the processors the process may run on (`--cpuset-cpus`, `taskset`). Part
   of a processor does not count: 1.5 is 1. `usableProcessors` is that
   number for your own code. Not seen are a quota that is set on the pod
-  only and that the container cannot see, a CPU request without a limit,
-  and a quota of cgroup v1: set those values yourself there.
+  only and that the container cannot see, and a CPU request without a
+  limit: set those values yourself there.
 - More isolates than cores adds context switches, not throughput.
 - Endpoints that allocate a lot per request (a thousand wide rows decoded
   and encoded as JSON) scale poorly across the isolates of one process:
@@ -106,14 +106,17 @@ processor, shared by the processes of `APP_PROCESSES`, and held to
   (daravel_session: a login in one isolate would be unknown to the
   others), `MCP_SESSION_STORE=memory` and a stateful `router.mcp`
   endpoint whose `sessionStore` is such a store (daravel_mcp),
-- the memory limit of the container, counting 256 MiB for each isolate (a
-  rule of thumb, not a promise that they fit),
+- the memory limit of the container (cgroup v2 or v1), or the memory of
+  the machine when there is no limit, counting 256 MiB for each isolate (a
+  rule of thumb, not a promise that they fit). On Linux only: on another
+  system `auto` does not know the memory. What else runs on the machine
+  is not counted: write a number when a database shares it,
 - the isolates the Dart VM runs at a time (the flags of `DART_VM_OPTIONS`,
   such as `--new_gen_semi_max_size`, change it),
 - 8, and the `MAX` of `auto:MAX`.
 
 Each process still gets at least one HTTP isolate, even with more
-processes than processors or a small memory limit. Otherwise `auto` never
+processes than processors or little memory. Otherwise `auto` never
 starts more than that (`auto:MAX` only lowers it): write a number to get
 more. The server logs what it chose
 and why, and says `(the default)` when `APP_ISOLATES` is unset;
@@ -121,7 +124,7 @@ and why, and says `(the default)` when `APP_ISOLATES` is unset;
 `DART_VM_OPTIONS`, without the options given to `serve`:
 
 ```text
-APP_ISOLATES=auto: 4 HTTP isolates (8 usable processors; held to 4 by the 1 GiB memory limit). Database pool: 10 each, 40 connections at most.
+APP_ISOLATES=auto: 4 HTTP isolates (8 usable processors; held to 4 by 1 GiB of memory). Database pool: 10 each, 40 connections at most.
 APP_ISOLATES=auto (the default): 1 HTTP isolate (CACHE_STORE=memory keeps its state in each isolate). Database pool: 10 each, 10 connections at most.
 ```
 
@@ -238,8 +241,8 @@ isolates instead of 7, but
   During a flood of logins the p99 of `/up` went from about 4 ms with one
   HTTP isolate to about 7–8 ms with `auto` on 2 and 4 processors (on 8, about 5 ms
   either way; with the flag above, 10 ms).
-- Memory grows with the isolates, which is why the memory limit of the
-  container holds the number.
+- Memory grows with the isolates, which is why the memory of the
+  container or the machine holds the number.
 - State kept in each isolate is split between them. That is why `auto`
   holds to 1 with the `memory` cache store, a `CACHE_LIMITER` in
   memory, `PENNANT_STORE=array` or sessions in memory. With a number above
@@ -332,7 +335,7 @@ wrong choice for production with several isolates (see
 
 Without a limit an overloaded worker queues every request until all of them
 time out together. Two per-worker limits refuse the excess with `503` and
-`Retry-After: 1` instead ([Load shedding](deployment.md#load-shedding)):
+a `Retry-After` of 1 to 3 seconds instead ([Load shedding](deployment.md#load-shedding)):
 
 - `HTTP_MAX_QUEUE_DELAY` (`500ms` in production unless set, `0` or `off`
   turns it off) refuses while the worker's event loop runs that late, or
@@ -353,6 +356,150 @@ connections, except toward its upper bound. `0` turns that off
 
 A steady stream of refusals (`http_requests_shed_total`) means the server
 needs more isolates or instances, not a higher limit.
+
+## Requests past their timeout
+
+A request whose handler has not answered within `HTTP_REQUEST_TIMEOUT` (30 s,
+or the route's own `timeout(...)`) gets a `503`. The answer frees its handler
+turn, but Dart cannot stop a running handler: its work runs on to its end,
+holds its database connection, and may still commit after the client was told
+it failed. `HTTP_CANCEL_ON_TIMEOUT=observe`, the default, changes nothing of
+that and makes it visible:
+
+- At the timeout, a `warning` with the request's id and route says what the
+  work waits on: `GET /reports/{id} timed out after 30.0s and its work still
+  runs: waiting on query [pgsql] for 29.4s`. It names the connection, host,
+  lock or job, never the SQL or the URL.
+- `http_request_timeouts_total{mode,waiting_on}` counts them.
+- When the work ends after all, a second `warning` says how long after, and
+  `http_request_overrun_seconds{mode}` records it.
+
+| `waiting_on` | The work was in |
+| :-- | :-- |
+| `query` | a query, or its wait for a connection of the pool |
+| `transaction` | `DB.transaction` with no query running: its body between two queries, its wait for a connection to begin on, or its commit |
+| `http` | a request of the `Http` client, its retries included |
+| `lock` | `Cache.lock(...).block`, before it had the lock |
+| `after_commit` | a callback that runs after the commit |
+| `sync_job` | a job of the `sync` queue |
+| `handler` | none of these: a computation, a timer, the request's body, a Redis command |
+
+Of several at once the one that says most is named: a transaction only when no
+query runs in it. A steady `query` or `transaction` points at the database
+(a missing index, a row lock), or at a pool that is too small; `http` at a
+client timeout longer than the request's. A stream or a WebSocket that stays
+open after its handler returned is not a request past its timeout.
+
+`HTTP_CANCEL_ON_TIMEOUT=enforce` also cancels that work, so that it gives its
+connection back and does not write after the client was told it failed:
+
+| At the timeout the work is in | What happens to it |
+| :-- | :-- |
+| `DB.transaction`, no query running | it rolls back at once; what its body still tries throws `OperationCancelledException` |
+| a query | PostgreSQL, MySQL and MariaDB stop it, its transaction rolls back, and the connection goes back to the pool. SQLite runs a statement in one go, so none is running at the timeout |
+| a wait for a connection of the pool | nothing runs on the connection it gets later |
+| a request of the `Http` client, or its wait before a retry | its connection is closed, and it is not tried again |
+| `Cache.lock(...).block` | the wait ends, and the lock is not taken |
+| a job of the `sync` queue | the job is cancelled and fails, without a retry |
+| an after-commit callback | the callbacks run to their end: the transaction has committed |
+| anything else | it runs on until its next query, lock or dispatch, which throws |
+
+A query is stopped with PostgreSQL's cancel request, or with `KILL QUERY` over
+a second connection on MySQL and MariaDB, so those servers need room for one
+more connection then. Behind a load balancer that second connection may reach
+another server: the `KILL` is sent only on the server that runs the query. When
+it cannot be sent, or the server does not answer within 5 s, the query's own
+connection is closed, the pool opens another, and the server may run the
+statement to its end. The query an MCP tool is in is not stopped: its
+transaction rolls back when that query ends.
+
+A handler that answers in time may leave work running that it does not wait
+for. What that work starts after the answer has no limit of the request, but a
+query or `Http` request it was already in keeps the time the request had. Start
+such work in `request.defer`, a queued job, or `CancellationToken.uncancellable`.
+
+The second warning then comes only for work that ran on for a second or more.
+The exception that ends a cancelled handler is not reported as an error, and
+the global middleware, `terminate()` and `request.defer` callbacks run as for
+any answer.
+
+A project of `dartisan new` has `enforce` in its `.env`. For an older one
+`dartisan doctor --production` notes that it is not set, which does not fail
+the check.
+
+What a handler wrote outside a transaction before the timeout stays. Before
+you turn `enforce` on, let `observe` run for a day and look at the routes it
+names: put a write of several steps in `DB.transaction`, and work that must
+finish in a queued job. Check `request.cancellation.throwIfCancelled()` in a
+long loop of your own, and wrap clean-up that needs a query in
+`CancellationToken.uncancellable`. A commit that the database is already
+carrying out still succeeds, so a `503` does not prove that nothing was
+written.
+
+## Near the memory limit
+
+At the memory limit of its container (`docker run --memory`, a Kubernetes
+limit, systemd's `MemoryMax=`) the kernel kills the process: every isolate
+and every request in flight. The server reads its memory every five seconds
+and, after five readings in a row from 80% of the limit on, logs one
+warning that names the numbers. It can also restart before the kill, which
+you turn on:
+
+| Variable | Default | At |
+| :-- | :-- | :-- |
+| `SERVER_MEMORY_WARN_PERCENT` | `80` | One warning in the log; the next one only after the memory was five points below. `0` is off |
+| `SERVER_MEMORY_RESTART_PERCENT` | `0` (off) | The server drains as on `SIGTERM` ([Graceful shutdown](#graceful-shutdown)) and exits with code 12, as `queue:work --memory` does. `90` is a good value |
+| `SERVER_MEMORY_FAIL_READINESS` | `false` | From the warning on, `/up/ready` answers `503` (`/up` still `200`); needs both of the above |
+
+What is counted is what the kernel cannot take back: the memory of the
+cgroup without its page cache. A server that reads or writes many files
+fills the cache up to the limit, and that harms nothing. This is less than
+the working set that `kubectl top` shows, which counts recently used cache.
+Dart lets garbage lie until its heap has grown enough, and does not know
+the limit, so the number in a warning can hold garbage. Before a restart, and
+before readiness fails, the server collects it, at most once a minute, and
+reads again. That stops the isolates for a moment (about 200 ms for a heap of
+500 MiB, longer for a larger one, after which load shedding may refuse
+requests that waited), so it is not done for a warning alone.
+
+**Turn the restart on when something starts the server again**: Kubernetes,
+`restart: unless-stopped` or `on-failure`, systemd's `Restart=on-failure`.
+Without that, a server that restarts for its memory stays down, which is
+why it is off by default. With one instance, the time of a boot is without a
+server, as after a kill, but the requests in flight are answered. There is no
+restart, and readiness does not fail either:
+
+- in the first five minutes after a start: a limit too small for the
+  application would restart it for ever;
+- while the server itself holds less than half of the memory: a restart
+  would not free what another program in the container holds.
+
+Each is logged once as `no restart`, with the reason. A server that goes from
+the threshold to the limit in less than about 25 seconds, the time of five
+readings, is still killed: leave room between the two.
+
+**Fail readiness only with other instances** behind a load balancer that
+checks `/up/ready`. On the only instance it turns a warning into an outage,
+and when all instances fill at the same rate it takes all of them out at
+once. It is rarely needed: the drain itself answers `503`, and
+`SHUTDOWN_DRAIN_DELAY` gives the balancer the time to see it. An instance
+that stays above the warning for about a minute with readiness failing
+restarts, also below the restart threshold, since without requests its
+memory need not move again. It answers `200` again when the memory falls.
+
+With `APP_PROCESSES` the limit is that of all processes together. Their
+supervisor watches it, and instead of ending the server it drains the process
+that holds the most memory and starts it again, while the others serve; the
+next one follows only once that one listens again and the memory is still too
+high. `SERVER_MEMORY_FAIL_READINESS` does nothing there. With `APP_ISOLATES`
+the isolates share one heap, so the whole process restarts.
+
+Without a limit of its own (a virtual machine, macOS, Windows) nothing is
+read: other programs use the machine's memory too. On a server run by
+systemd, set `MemoryMax=` to have one. `serveWith` (`bin/server.dart`,
+`dartisan serve`) watches; an application that calls `serve()` itself does
+not. A restart hides a leak and does not mend it: look at
+`process_resident_memory_bytes` over days.
 
 ## Behind a reverse proxy
 
@@ -477,6 +624,9 @@ of every worker are merged.
 | :-- | :-- |
 | `http_request_duration_seconds` | p99 per route (`histogram_quantile(0.99, ...)`): the latency users feel, without the wait for a handler turn (`http_requests_waiting`, where `HTTP_MAX_CONCURRENCY` limits a worker) |
 | `http_requests_shed_total{worker}` | any steady rate: the server is overloaded |
+| `http_responses_uncompressed_total{reason}` | a steady rate: `CompressResponseMiddleware` left bodies of 1 MiB or more uncompressed, so the server sends more bytes than usual, because no worker isolate came free in time (`wait`, `HTTP_COMPRESS_OFFLOAD_WAIT`) or `Concurrency.maxQueue` was reached (`queue_full`); see [Compression](responses.md#caching-and-compression) |
+| `http_request_timeouts_total{mode,waiting_on}`, `http_request_overrun_seconds{mode}` | any steady rate: requests answered `503` at their timeout while their work ran on, by what it waited on, and how long it ran on; see [Requests past their timeout](#requests-past-their-timeout) |
+| `http_client_breaker_state{service,state}`, `http_client_breaker_refused_total{service,reason}` | with `Http.breaker`: any steady rate of refused calls, because an external service keeps failing (`open`) or `maxConcurrent` were running (`full`). The state counts the worker isolates that do not call the service; a worker leaves `open` only when its next call tries the service, so on little traffic it stays there after the service is back; see [When a service is down](http-client.md#when-a-service-is-down) |
 | `http_response_write_failures_total{worker}` | any steady rate: responses that could not be written whole (a stream that does not match its declared length, a source that fails), each logged as `Failed to write response` |
 | `http_server_uncaught_errors_total{worker}` | anything above zero: an error nothing in the server caught, logged at `error` as `Uncaught error in the server's zone` with its stack trace (at most one line a second, which says how many more came since the last one); the server went on serving. That includes an error of a timer or stream subscription that a provider started while the server booted the application; one while boot still runs fails the start instead, and an `OutOfMemoryError` or a `StackOverflowError` ends the worker |
 | `http_requests_in_flight{worker}` | one worker much busier than the others: connection distribution (see above) |
@@ -484,6 +634,7 @@ of every worker are merged.
 | `http_handler_limit{worker}` | the limit each worker applies. With `HTTP_MAX_CONCURRENCY=auto` it is 65536 (or the upper bound you gave) while nothing is held back, and lower while handlers queue for the connections of a busy pool: near the size of that pool, plus the handlers that wait for something else. One that stays down means the database is at its limit, or the pool is too small |
 | `http_requests_total{status}` | the share of `5xx` |
 | `process_resident_memory_bytes` | steady growth over hours or days |
+| `health_check_up{check,critical,worker}` | `0`: a check of `/up/ready` failed when it last ran. With `critical="false"` (Redis as a cache) the readiness stays `200`, so this is where it shows |
 | `db_pool_waiting{connection,worker}`, `db_pool_wait_seconds{connection}` | a number that stays above zero, or a p99 wait that climbs: queries wait for one of the worker's `DB_POOL_SIZE` connections. Next to `db_pool_connections{state="in_use"}` near the pool's size, the pool is too small for the load or the database too slow; see [Database connections](#database-connections) before raising it |
 | `db_pool_connections{connection,state,worker}` | `in_use` against `DB_POOL_SIZE`; `idle` (MySQL and MariaDB only: PostgreSQL's pool does not say how many it holds open) that stays high on every worker: a pool larger than it needs to be |
 | `cache_operations_total{store,result}` | the share of misses (`rate(...{result="miss"}[5m]) / rate(...{result=~"hit\|miss"}[5m])`) climbing: keys expire too soon or are flushed, and the work behind them runs again |
@@ -591,8 +742,10 @@ coordinator, but they need those stores anyway, as do
 diagnose itself and prints what it finds with what to do, one check per
 line, as `doctor` does. It exits with 1 when a check fails. Each answer covers:
 
-- memory: the process's RSS, against its memory limit (cgroup v2);
-- readiness: each check of `/up/ready`, its error included. For each error
+- memory: the process's RSS, against its memory limit (cgroup v2 or v1), when
+  it has one;
+- readiness: each check of `/up/ready`, its error included (a warning, not
+  an error, for one that is not critical). For each error
   in the answer, the server takes the first line, redacts URLs and DSNs,
   then limits the result to 300 characters including the ellipsis;
 - the default database connection: a `SELECT 1`, the time it waited for a

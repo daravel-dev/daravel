@@ -5,6 +5,15 @@ import 'package:daravel/daravel.dart';
 import 'package:daravel_test/daravel_test.dart';
 import 'package:test/test.dart';
 
+/// A middleware between the two that copies the response, as CORS does.
+final class _Stamp implements Middleware {
+  const _Stamp();
+
+  @override
+  Future<Response> handle(Request request, Next next) async =>
+      (await next(request)).withHeader('x-stamp', '1');
+}
+
 /// Cache-Control values are Laravel 12's (SetCacheHeaders on Symfony 7),
 /// captured by running the middleware; ETag values differ on purpose
 /// (Laravel hashes with xxh128, Daravel with MD5).
@@ -65,10 +74,63 @@ void main() {
             router.get('/big-etag', (_) => big).middleware(const [
               'cache.headers:public;max_age=60;etag',
             ]);
+            const etag = ['cache.headers:public;max_age=60;etag'];
+            router
+                .get(
+                  '/big-varied',
+                  (_) =>
+                      Response.json(big)
+                          .withHeaderList('vary', const ['Origin', 'Cookie']),
+                )
+                .middleware(etag);
+            router
+                .get(
+                  '/big-weak',
+                  (_) => Response.json(big, headers: const {'etag': 'W/"v1"'}),
+                )
+                .middleware(etag);
+            router
+                .get(
+                  '/big-encoded',
+                  (_) => Response.json(
+                    big,
+                    headers: const {'content-encoding': 'br'},
+                  ),
+                )
+                .middleware(etag);
+            router
+                .get(
+                  '/big-png',
+                  (_) => Response.bytes(
+                    List.filled(4096, 1),
+                    contentType: 'image/png',
+                  ),
+                )
+                .middleware(etag);
+            router
+                .get(
+                  '/big-stream',
+                  (_) => Response(
+                    headers: Headers({
+                      'content-type': 'text/plain',
+                      'etag': '"s"',
+                    }),
+                    body: StreamBody(Stream.value(List.filled(4096, 65))),
+                  ),
+                )
+                .middleware(etag);
+            router.get('/big-dated', (_) => big).middleware(const [
+              'cache.headers:public;last_modified=1792836000',
+            ]);
+            // Compressed inside: the hash is of the bytes sent.
+            router.get('/big-inside', (_) => big).middleware(const [
+              'cache.headers:public;max_age=60;etag',
+              CompressResponseMiddleware(),
+            ]);
           },
         )
         .withMiddleware((middleware) {
-          middleware.use(const [CompressResponseMiddleware()]);
+          middleware.use(const [CompressResponseMiddleware(), _Stamp()]);
         })
         .create();
     await app.boot();
@@ -196,6 +258,64 @@ void main() {
         '/api/big-etag',
         headers: {'accept-encoding': 'gzip', 'if-none-match': etag},
       )).assertStatus(304);
+    });
+
+    // RFC 9110 §15.4.5: the ETag, Vary and Cache-Control a 200 to the same
+    // request would carry. With a strong tag in the 304 a cache must not
+    // refresh the entry it holds under the weak one (RFC 9111 §4.3.4).
+    test('a 304 has the ETag, Vary and Cache-Control of the 200', () async {
+      Map<String, String?> validators(TestResponse response) => {
+        for (final name in const ['etag', 'vary', 'cache-control', 'x-stamp'])
+          name: response.headers[name],
+      };
+      for (final (path, varies) in const [
+        ('/api/big-etag', 'Accept-Encoding'),
+        ('/api/big-varied', 'Origin, Cookie, Accept-Encoding'),
+        ('/api/big-weak', 'Accept-Encoding'),
+        ('/api/big-inside', 'Accept-Encoding'),
+        // Never compressed, so the 304 must not say so either.
+        ('/api/a', null),
+        ('/api/big-encoded', null),
+        ('/api/big-png', null),
+        ('/api/big-stream', null),
+      ]) {
+        for (final encoding in const ['gzip', 'gzip;q=0', null]) {
+          final headers = {'accept-encoding': ?encoding};
+          final full = await client.get(path, headers: headers);
+          full.assertOk();
+          if (encoding == 'gzip') {
+            expect(full.headers['vary'], varies, reason: path);
+          }
+          final etag = full.headers['etag']!;
+          final strong = etag.replaceFirst('W/', '');
+          for (final ifNoneMatch in {etag, strong, 'W/$strong', '*'}) {
+            final reason = '$path, $encoding, $ifNoneMatch';
+            final conditional = await client.get(
+              path,
+              headers: {...headers, 'if-none-match': ifNoneMatch},
+            );
+            expect(conditional.status, 304, reason: reason);
+            expect(conditional.bodyBytes, isEmpty, reason: reason);
+            expect(validators(conditional), validators(full), reason: reason);
+            conditional
+              ..assertHeaderMissing('content-encoding')
+              ..assertHeaderMissing('content-type');
+          }
+        }
+      }
+    });
+
+    test('a 304 to If-Modified-Since varies as the 200 does', () async {
+      (await client.get(
+          '/api/big-dated',
+          headers: {
+            'accept-encoding': 'gzip',
+            'if-modified-since': 'Sat, 24 Oct 2026 10:00:00 GMT',
+          },
+        ))
+        ..assertStatus(304)
+        ..assertHeader('vary', 'Accept-Encoding')
+        ..assertHeaderMissing('etag');
     });
   });
 

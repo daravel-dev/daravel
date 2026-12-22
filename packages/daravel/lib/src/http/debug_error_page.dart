@@ -11,9 +11,13 @@ import 'response.dart';
 /// then reduced to the exception alone.
 const int debugErrorPageLimit = 256 * 1024;
 
-/// The `APP_DEBUG` error page of [report], as a 500 `text/html` response
+/// The `APP_DEBUG` error page of [report], as a [status] `text/html` response
 /// that is never cached and loads nothing from elsewhere.
-Response debugErrorPageResponse(ErrorReport report) {
+Response debugErrorPageResponse(
+  ErrorReport report, {
+  int status = 500,
+  Map<String, String> headers = const <String, String>{},
+}) {
   var bytes = utf8.encode(renderDebugErrorPage(report));
   if (bytes.length > debugErrorPageLimit) {
     bytes = utf8.encode(renderDebugErrorPage(report.compact()));
@@ -22,8 +26,9 @@ Response debugErrorPageResponse(ErrorReport report) {
     bytes = utf8.encode(_minimal(report));
   }
   return Response(
-    status: 500,
+    status: status,
     headers: Headers(<String, Object>{
+      ...headers,
       'content-type': 'text/html; charset=utf-8',
       'cache-control': 'no-store',
       'content-security-policy': _policy,

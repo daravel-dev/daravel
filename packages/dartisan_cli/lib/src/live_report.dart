@@ -97,7 +97,14 @@ final class LiveReport {
     final checks = _map(readiness['checks']);
     final failing = [
       for (final MapEntry(:key, :value) in checks.entries)
-        if (_map(value)['ok'] != true) (key, _map(value)['error']),
+        if (_map(value)['ok'] != true)
+          (
+            key,
+            _map(value)['error'],
+            _map(value)['critical'] == false
+                ? CheckStatus.warning
+                : CheckStatus.error,
+          ),
     ];
     if (failing.isEmpty) {
       if (checks.isNotEmpty) {
@@ -108,9 +115,9 @@ final class LiveReport {
       }
       return;
     }
-    for (final (name, error) in failing) {
+    for (final (name, error, status) in failing) {
       yield DoctorCheck(
-        CheckStatus.error,
+        status,
         'Readiness check [$name] fails',
         error == null ? null : '$error',
       );

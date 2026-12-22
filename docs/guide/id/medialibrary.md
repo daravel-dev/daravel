@@ -410,7 +410,7 @@ tidak terikat pada user atau model; otorisasi kedua route seperti upload
 lainnya.
 
 ## Membaca dan menghapus
-<!-- sha256:74d61131a26d -->
+<!-- sha256:331a43581355 -->
 
 <!-- include: packages/daravel_medialibrary/test/guide_examples_test.dart#media-read -->
 ```dart
@@ -459,7 +459,9 @@ final thumbs = [
 ```
 <!-- /include -->
 
-Halaman ini menjalankan tiga query: hitungan, post, dan media-nya. Dengan
+Halaman ini menjalankan tiga query: post, jumlah totalnya, dan media-nya.
+Halaman pertama yang tidak penuh hanya menjalankan dua, karena totalnya
+sudah terlihat dari isinya. Dengan
 `Model.automaticallyEagerLoad` aktif, pembacaan pertama pada model yang
 mendeklarasikan relasi itu memuatnya untuk semua model dari query-nya
 sekaligus; `withRelationshipAutoloading()` milik satu query tidak
@@ -518,7 +520,7 @@ rentangnya saling tumpang-tindih, dan penyebab puncak yang lebih tinggi
 belum dipisahkan.
 
 ### Batas
-<!-- sha256:10817cedf684 -->
+<!-- sha256:bcc4e1ee41d7 -->
 
 File berukuran satu megabyte bisa menyatakan 16 000 x 16 000 piksel:
 men-decode-nya memakan waktu 2 detik dan memori 2 GiB. Karena itu ukuran
@@ -781,7 +783,7 @@ koneksi queue default: `Queue.route` untuk `PerformConversionsJob` ke
 koneksi lain tidak terlihat, dan worker queue menjalankan job yang
 ditandai untuk queue `sync` seperti job lain. Dalam request,
 `ConversionQueueFullException` dijawab `503 Service Unavailable` dengan
-`Retry-After: 1`, seperti antrean hashing yang penuh
+`Retry-After` 1 sampai 3 detik, seperti antrean hashing yang penuh
 (`HashingSaturatedException`); 503 dari sebuah upload berarti tidak ada
 apa pun darinya yang disimpan, dan client bisa mengirimnya lagi. Media
 library Spatie tidak punya kedua pengaturan ini (satu-satunya timeout-nya,

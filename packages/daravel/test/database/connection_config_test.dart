@@ -161,6 +161,21 @@ void main() {
     expect(plain.connections['pgsql']!.host, 'h');
   });
 
+  test('DB_MIGRATION_LOCK_TIMEOUT reaches every connection, and is absent '
+      'when unset', () {
+    DatabaseConfig from(Map<String, String> env) =>
+        DatabaseConfig.fromEnv(Env.fromMap(env), basePath: '/srv/app');
+
+    for (final connection in from(const {
+      'DB_MIGRATION_LOCK_TIMEOUT': '300',
+    }).connections.values) {
+      expect(connection.options['migration_lock_timeout'], '300');
+    }
+    for (final connection in from(const {}).connections.values) {
+      expect(connection.options, isNot(contains('migration_lock_timeout')));
+    }
+  });
+
   group('DB_STATEMENT_CACHE_SIZE (#781)', () {
     DatabaseConfig config(Map<String, String> env) =>
         DatabaseConfig.fromEnv(Env.fromMap(env), basePath: '/srv');

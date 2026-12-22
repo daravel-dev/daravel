@@ -1,0 +1,3 @@
+# Its own options: the workspace's leave this directory out, and
+# `dart fix --compare-to-golden` must analyze it.
+analyzer:

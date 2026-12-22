@@ -145,6 +145,15 @@ void main() {
           ),
         );
       }
+      // In package:daravel_native's run of this file it is registered for
+      // every application of the isolate.
+      final registered = ServerTransport.forTests('native');
+      ServerTransport.unregisterForTests('native');
+      addTearDown(() {
+        if (registered != null) {
+          ServerTransport.registerForTests('native', registered);
+        }
+      });
       await expectLater(
         serve(engine: 'native'),
         refused(
@@ -617,7 +626,7 @@ void main() {
       final refused = await fake.send(_FakeExchange('GET', '/ok?token=x'));
       expect(refused.status, 503);
       expect(refused.close, isFalse);
-      expect(refused.headers.first('retry-after'), '1');
+      expect(refused.headers.first('retry-after'), isIn(['1', '2', '3']));
       expect(refused.headers.first('cache-control'), 'no-store');
       expect(utf8.decode(refused.bytes!), '{"message":"Service Unavailable"}');
       expect(reached, isFalse);

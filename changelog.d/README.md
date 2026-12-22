@@ -54,7 +54,7 @@ lines and the merge queue can take them one after the other (Blueprint
 
 ### Upgrade notes
 
-- What an upgrade can change for an application: a new public name in a package's library, a changed default. Required when the change adds an `export` to `packages/<pkg>/lib/*.dart`.
+- What an upgrade can change for an application: a new public name in a package's library, a changed default. Required, with the name in backticks, when the change makes a name public.
 
 ### Fixed
 
@@ -126,7 +126,11 @@ refused if nothing was.
   come after the current one. The one difference: it does not ask what is
   committed, so it shows a fragment that git does not track yet.
 - `dart run tool/changelog_check.dart` makes the same check of the input in
-  CI, and asks for an upgrade note when a change adds an `export`. With
+  CI, and asks for an upgrade note when a change adds an `export`, and for
+  one that names, in backticks, each public name of `api/*.txt` that is new
+  since the last release. It needs that release's tag, which CI's shallow
+  checkout gets with `--fetch-release`; without the tag it says that the
+  names were not compared. With
   `--fragments-only` it also refuses a change that leaves more notes written
   by hand under `## Unreleased` of CHANGELOG.md than it found, and lists the
   notes that are new there. Correcting or removing a note by hand is

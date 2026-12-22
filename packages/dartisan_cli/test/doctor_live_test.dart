@@ -164,6 +164,24 @@ void main() {
       ]);
     });
 
+    test('a failing check that is not critical is a warning', () {
+      final list = checks(
+        answer(
+          readiness: {
+            'status': 'degraded',
+            'checks': {
+              'database': {'ok': true},
+              'redis': {'ok': false, 'critical': false, 'error': 'refused'},
+            },
+          },
+        ),
+      );
+      expect(titles(list, CheckStatus.error), isEmpty);
+      expect(titles(list, CheckStatus.warning), [
+        'Readiness check [redis] fails',
+      ]);
+    });
+
     test('memory near its limit, a pool wait, a backlog, a held event loop, '
         'a silent worker and logged errors are warnings', () {
       final list = checks(

@@ -145,6 +145,17 @@ It fails if it cannot verify the revision or if any change to
 `dart tool/docs_mcp_fresh_selftest.dart` at the repository root for the
 offline fixtures.
 
+The **Docs MCP image** workflow builds this image for `linux/amd64` and
+`linux/arm64` when a push to main changes what it contains, and on demand
+(after a stable release, for its guide). `tool/ci/docs_mcp_versions.sh`
+adds the guides of the three newest stable minors. The workflow starts the
+image, compares every page it serves with the source
+(`tool/docs_mcp_image_check.dart`), and only then pushes it to
+`ghcr.io/daravel-dev/docs-mcp`, tagged with the full commit and `latest`,
+with a build provenance attestation. Run
+`dart tool/docs_mcp_image_selftest.dart` at the repository root to test
+both programs.
+
 Run it with `--network host`: the server listens on `127.0.0.1:8080` of
 the host, next to cloudflared, and sees it at `127.0.0.1`, the proxy it
 trusts. On Docker's bridge network a server bound to `127.0.0.1` cannot be

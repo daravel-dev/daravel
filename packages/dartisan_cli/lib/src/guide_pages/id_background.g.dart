@@ -75,11 +75,14 @@ Dibanding `memory`, yang berubah:
   atau objek milik Anda berpindah sebagai objek itu sendiri, disalin
   antar-isolate, sehingga `Cache.get<Map<String, int>>` dan
   `Cache.remember` menemukannya lagi. Bila coordinator milik aplikasi
-  sendiri (satu isolate, command, test), atau dari salinan dekat
-  `CACHE_PROCESS_L1_TTL`, pembacaan memberi objek yang disimpan, seperti
-  pada `memory`: jangan mengubahnya setelah di-cache. Dengan beberapa
-  isolate setiap pembacaan adalah salinan, juga di isolate yang
-  menyimpannya. Nilai yang tidak bisa dikirim antar-isolate (closure,
+  sendiri (satu isolate, command, test), pembacaan memberi objek yang
+  disimpan, seperti pada `memory`: jangan mengubahnya setelah menyimpan
+  atau membacanya. Dengan beberapa isolate setiap pembacaan adalah
+  salinan, juga di isolate yang menyimpannya, kecuali bila
+  `CACHE_PROCESS_L1_TTL` diisi: salinan dekat lalu menjadi satu objek yang
+  dipakai bersama oleh semua pembacaan di isolate itu, dan di isolate yang
+  menyimpan nilainya, objek itulah yang disimpan tadi, jadi aturan yang
+  sama berlaku. Nilai yang tidak bisa dikirim antar-isolate (closure,
   socket) gagal bila ada beberapa isolate, saat itu juga, dengan error
   dari pengirimannya.
 - Penyimpanan ini menyimpan `CACHE_PROCESS_MAX_ENTRIES` (10 000) nilai
@@ -93,16 +96,61 @@ isolate langsung terlihat di isolate lain.
 bawaan sebelum 1.30; `APP_ISOLATES=auto` lalu menahan server pada satu
 isolate ([Operasional](operations.md#app_isolatesauto)).
 
+Nilai yang Anda dapat dari `get`, `remember`, `rememberForever`, dan
+`flexible` boleh Anda ubah tanpa terlihat pemanggil lain pada store yang
+menyimpan JSON (`redis`, `file`, `database`, dan `process` untuk nilai
+berbentuk JSON), baik nilai itu sudah tersimpan, Anda yang menghitungnya,
+maupun Anda menunggu pemanggil lain yang menghitungnya; `memory`, `tiered`,
+dan `process` untuk nilai lain bisa memberi semua pemanggil satu objek yang
+disimpannya, jadi salin dulu sebelum mengubahnya.
+Pemanggil yang menunggu mendapat salinan dengan tipe yang sama seperti hasil
+callback, termasuk objek dari kelas Anda sendiri, dibuat seperti pesan ke
+isolate lain: model di dalamnya memakai database aplikasi, juga bila dimuat
+lewat `DatabaseManager` lain. Nilai yang tidak bisa dikirim ke isolate lain
+(misalnya karena memegang socket) tetap menjadi satu objek bagi semua yang
+menunggu.
+
 `Cache.flexible` menyajikan nilai stale sementara satu refresh di latar
 belakang per key berjalan. Jika refresh itu gagal, error-nya dicatat di log
 (pemanggil sudah mendapat nilainya) dan key tersebut tidak di-refresh lagi
 selama 5 detik, sehingga loader yang gagal tidak dijalankan di setiap
-request; setelah jendela stale berakhir, nilainya dihitung inline dan
-error-nya sampai ke pemanggil. `Cache.remember` membiarkan satu pemanggil
+request; setelah jendela stale berakhir, atau bila belum ada yang
+tersimpan, nilainya dihitung inline dan error-nya sampai ke pemanggil.
+`Cache.remember` membiarkan satu pemanggil
 menghitung nilai yang hilang: miss yang bersamaan dalam satu isolate
 berbagi perhitungan itu, dan pemanggil di tempat lain mengecek nilainya
 (awalnya setiap 10 ms, hingga setiap 100 ms) sampai nilai itu tersimpan
-atau batas waktu lock habis.
+atau batas waktu lock habis, yang melempar `LockTimeoutException`.
+`Cache.flexible` menghitung nilai yang hilang dengan cara yang sama; di
+Laravel, callback-nya dijalankan oleh setiap pemanggil yang mengalami miss.
+Batas waktu lock adalah 10 detik
+(`Cache.store().remember(..., lockTimeout: 30.seconds)`, begitu juga
+`flexible`): sesuaikan dengan waktu yang dibutuhkan callback. Selama callback
+berjalan, lock-nya diperpanjang, paling lama 30 kali batas waktu itu,
+sehingga callback yang lambat tidak dijalankan untuk kedua kalinya di tempat
+lain, kecuali bila ia membuat isolate-nya sibuk lebih lama dari batas waktu
+itu tanpa meng-await apa pun. Karena itu, callback yang tidak pernah selesai,
+misalnya request ke layanan lain tanpa timeout, menahan key-nya selama lima
+menit tersebut: pemanggil di tempat lain mendapat error sampai saat itu, dan
+pemanggil di isolate yang sama yang datang selama itu ikut menunggu selama
+callback-nya berjalan, tanpa akhir. Beri timeout pada apa pun yang ditunggu
+callback.
+
+Store yang menyimpan JSON (`redis`, `file`, `database`) mengembalikan koleksi
+tanpa tipenya: `List<Map<String, Object?>>`, yaitu hasil
+`DB.table(...).get()`, dibaca sebagai `List<dynamic>`. Bila yang diminta
+adalah yang bertipe, `Cache.flexible` dan `Cache.remember` tidak pernah
+menemukannya dan menghitung ulang di setiap panggilan; `flexible` mencatat
+peringatan tentang ini di log. Minta yang tanpa tipe, lalu cast:
+
+```dart
+final rows = await Cache.flexible<List<Object?>>(
+  'stats',
+  (1.minutes, 10.minutes),
+  () => DB.table('stats').get(),
+);
+final typed = rows.cast<Map<String, Object?>>();
+```
 
 Setiap store menghitung pembacaan yang menemukan nilai atau tidak, key
 yang ditulis, dan key yang dilupakan (`cache_operations_total{store,result}`
@@ -244,6 +292,15 @@ membuat isolate sibuk dengan microtask, sehingga timer di sekitar loop itu
 - `timeout` bersifat kooperatif: ia menandai job dan membatalkan apa pun
   yang memeriksa `ctx.cancelled` atau token pembatalan, tetapi tidak
   menghentikan kerja sinkron yang berat CPU.
+- Pekerjaan yang dibatalkan tetap menuntaskan hal yang wajib tuntas:
+  `lock.release()`, callback `DB.afterRollback`, callback milik transaksi
+  yang sudah di-commit, dan pekerjaan yang ditunggu pihak lain (`compute`
+  milik `Cache.remember`, penyegaran latar belakang `Cache.flexible`).
+  Bungkus pembersihan milik Anda sendiri yang menjalankan query:
+  `await CancellationToken.uncancellable(() => row.delete())`.
+- Job di antrean `sync` yang di-dispatch oleh pekerjaan yang kemudian
+  dibatalkan ikut dibatalkan, lalu dicatat sebagai gagal. Bila di-dispatch
+  setelah pembatalan, job itu ditolak dengan `OperationCancelledException`.
 - Kode yang menunggu bisa berhenti begitu token dibatalkan, tanpa menunggu
   timeout-nya sendiri. `token.whenCancelled` adalah future yang selesai
   saat `cancel()` dipanggil, atau langsung bila token sudah dibatalkan.
@@ -256,10 +313,15 @@ membuat isolate sibuk dengan microtask, sehingga timer di sekitar loop itu
   yang melewati `timeout`-nya tetap berjalan. `ctx.cancelled`-nya di-set, dan
   handler itu berjalan dengan `ctx.cancellation` sebagai
   `CancellationToken.current`: `DB.transaction` yang masih dijalankannya
-  di-rollback dengan `OperationCancelledException` alih-alih di-commit, dan
-  `WithoutOverlapping` menahan lock-nya sampai `expiresAfter`. Worker yang
-  job-nya timeout lalu di-release berhenti dengan exit code 1 (`queue:work`
-  mengakhiri prosesnya), sehingga process manager menjalankan worker baru.
+  di-rollback dengan `OperationCancelledException` alih-alih di-commit.
+  Query, `Cache.lock`, request `Http`, atau dispatch berikutnya melempar
+  exception itu dan tidak melakukan apa pun. Query yang sedang berjalan
+  dihentikan di PostgreSQL, MySQL, dan MariaDB, dan koneksi request `Http`-nya
+  ditutup. `token.remaining` adalah sisa waktunya, untuk klien yang punya
+  timeout sendiri. `WithoutOverlapping` menahan lock-nya sampai
+  `expiresAfter`. Worker yang job-nya timeout lalu di-release berhenti dengan
+  exit code 1 (`queue:work` mengakhiri prosesnya), sehingga process manager
+  menjalankan worker baru.
 - Handler yang mengerjakan kerja sinkron panjang (membuat PDF, meng-encode
   JSON besar) memblok isolate-nya: timeout-nya sendiri tidak bisa terpicu
   sampai handler selesai. Di `daravel_horizon`, master menilai worker yang

@@ -39,6 +39,8 @@ const String pageTesting = r'''# Testing
   not ([Database](database.md#querying)).
 - Fakes: `Event.fake()`, `Queue.fake()`, `Storage.fake()`, with
   `assertDispatched`, `assertPushed`, ...
+- Outages: `Storm` takes Redis, the database or an upstream away for a test
+  ([below](#when-something-fails)).
 - Time: `freezeTime()`, `travel(duration)`, `travelTo(time)`; domain time
   reads `Clock.now()`.
 - Commands: `db.dartisan(commands, ['stock:report'])` runs a `dartisan`
@@ -51,7 +53,9 @@ const String pageTesting = r'''# Testing
   as a 500 in production ([Validation](validation.md#typed-input)).
   `make:request` writes one such test.
 
-Run the suite with `dartisan test` (`--coverage` writes `coverage/`).
+Run the suite with `dartisan test` (`--coverage` writes `coverage/`), or
+with everything else a change must pass, format and analysis included,
+through [`dartisan check`](dartisan.md#checking-a-change).
 
 ### A test application
 
@@ -122,6 +126,26 @@ connection, also the one named `mysql`, into SQLite in memory):
 Other `DB_*` values a server connection reads (`DB_PORT`,
 `DB_USERNAME`, `DB_PASSWORD`) come from `.env`, `.env.testing` or the
 process environment unless `env` gives them.
+
+### Fakes
+
+Laravel asserts on the facade (`Queue::assertPushed`). Here `Queue.fake()`
+returns the fake, and the assertions are methods of what it returns; there is
+no `Queue.assertPushed`:
+
+<!-- include: packages/daravel/test/docs/guide_examples_test.dart#queue-fake -->
+```dart
+final jobs = Queue.fake();
+await Queue.dispatch(const PublishPost(1)).onQueue('posts');
+jobs.assertPushed<PublishPost>((job) => job.postId == 1);
+```
+<!-- /include -->
+
+`Event.fake()`, `Mail.fake()` and `Notification.fake()` work the same way.
+They act on the application of the current scope, so call them inside
+`app.run(...)` or a `db.test`. For a request of a `TestClient`:
+`final jobs = await app.run(() async => Queue.fake());`, then the request,
+then `jobs.assertPushed<PublishPost>()`.
 
 ## JSON paths
 
@@ -337,6 +361,69 @@ session and guard assertions still work, redirects are followed only with
 headers `HttpClient` cannot send (non-ASCII values, as in fuzzing). Under
 `refreshDatabase` the server runs inside the test's transaction. Running
 the suite both ways in CI catches what in-process tests cannot see.
+
+## When something fails
+
+What does the application answer while its Redis, its database or a payment
+provider is down, and does it recover without a restart? `Storm` makes them
+fail in a normal test, without Docker, and undoes it when the test ends:
+
+<!-- include: packages/daravel_redis/test/storm/guide_examples_test.dart#storm-redis -->
+```dart
+test('the shop goes on without its cache', () async {
+  final redis = await TestRedis.start();
+  final app = await bootTestApp(
+    createApp,
+    env: {'CACHE_STORE': 'redis', 'REDIS_URL': redis.url},
+  );
+  addTearDown(app.shutdown);
+  final client = TestClient(app);
+
+  final storm = await Storm.redisDown(redis);
+  (await client.get('/products')).assertOk();
+
+  await storm.end(); // Redis is back, and nobody restarted
+  (await client.get('/products')).assertOk();
+});
+```
+<!-- /include -->
+
+`TestRedis` is a small Redis in the test's process, for the cache, its
+locks, sessions, the JWT denylist and `throttle`. It answers any other
+command (a queue in Redis, `Cache.tags`) with an error that names it: test
+those on a real server. `Storm.redisDown(redis, outage: RedisOutage.silent)`
+accepts connections and never answers, as a server that hangs does; what it
+was sent runs once it is back. `RedisOutage.dropped` drops them. Set a short
+`REDIS_COMMAND_TIMEOUT` for a silent one.
+
+<!-- include: packages/daravel_redis/test/storm/guide_examples_test.dart#storm-others -->
+```dart
+final upstream = await Storm.hungUpstream(app, 'api.pay.test/*');
+(await client.post('/checkout')).assertStatus(503);
+expect(upstream.hits, 1);
+
+Storm.slowDatabase(app, 200.milliseconds);
+(await client.get('/orders')).assertOk();
+
+Storm.exhaustedPool(app);
+(await client.get('/orders')).assertStatus(503);
+```
+<!-- /include -->
+
+- `Storm.slowDatabase(app, delay)` adds the delay to each statement and to
+  the start of each transaction.
+- `Storm.exhaustedPool(app)` lets no statement and no transaction have a
+  connection, also on SQLite in memory. A transaction the application has
+  begun goes on; the one of `refreshDatabase` does not count as begun.
+- `Storm.hungUpstream(app, pattern)` accepts the requests of `Http` to
+  those URLs and never answers, also when `Http.fake` has an answer for
+  them, so what you see is the timeout your code set.
+
+`end()` ends a storm before the test does; do it before
+`assertDatabaseHas`, which would meet a full pool too. `hits` counts how
+often the application met the storm, so a test that never did does not
+pass by accident; it is null for a Redis that refuses connections, where
+nobody counts.
 
 ## In a browser (Playwright)
 

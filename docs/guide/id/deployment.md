@@ -79,7 +79,7 @@ Berikut adalah panduan langkah demi langkah mempersiapkan, mem-build, dan mendep
 ---
 
 ## 1. Persiapan & Audit Pra-Build
-<!-- sha256:2086ae5bf6ea -->
+<!-- sha256:eb3e530978f3 -->
 
 Sebelum mem-build bundle, lakukan verifikasi integritas konfigurasi:
 
@@ -91,7 +91,7 @@ dart run bin/dartisan.dart doctor --production
 dart run bin/dartisan.dart env:encrypt --env=production
 ```
 
-`dartisan doctor --production` mewajibkan `APP_ENV=production` dan memeriksa keterjangkauan database, kunci aplikasi (`APP_KEY`), hashing password (`HASH_VERIFY`, `BCRYPT_ROUNDS`), proteksi route `/metrics`, dan memastikan driver queue bukan `sync`; lihat [Konfigurasi](configuration.md). Dengan `withSession()` dan `APP_URL` `https`, cookie sesi yang tidak Secure (`SESSION_SECURE_COOKIE` bukan `true`, yang ditulis `dartisan install session` sebagai `false`) adalah peringatan, jadi `doctor --production` gagal sampai `SESSION_SECURE_COOKIE=true`. Job yang masih menunggu di queue database hanya catatan, bukan kegagalan, sehingga antrean tidak pernah menghalangi deploy yang akan menghabiskannya.
+`dartisan doctor --production` mewajibkan `APP_ENV=production` dan memeriksa keterjangkauan database, kunci aplikasi (`APP_KEY`), hashing password (`HASH_VERIFY`, `BCRYPT_ROUNDS`), proteksi route `/metrics`, dan memastikan driver queue bukan `sync`; lihat [Konfigurasi](configuration.md). Dengan `withSession()` dan `APP_URL` `https`, cookie sesi yang tidak Secure (`SESSION_SECURE_COOKIE=false`, yang ditulis `dartisan install session` sebelum 1.31) adalah peringatan, jadi `doctor --production` gagal sampai baris itu dihapus atau diisi `true`. Job yang masih menunggu di queue database hanya catatan, bukan kegagalan, sehingga antrean tidak pernah menghalangi deploy yang akan menghabiskannya.
 
 ---
 
@@ -270,7 +270,7 @@ dihasilkan men-set `PORT=8080` sebagai default yang bisa ditimpa platform.
 `SIGTERM` menuntaskan request yang sedang berjalan dalam `SHUTDOWN_TIMEOUT`.
 
 ## Konkurensi
-<!-- sha256:b0e5cabaeccf -->
+<!-- sha256:7debd414b799 -->
 
 `APP_ISOLATES=N` (atau `serve --isolates=N`) menjalankan supervisor dan N
 worker isolate yang berbagi satu port. State per proses (rate limit,
@@ -287,8 +287,12 @@ untuk production dengan `APP_ISOLATES` lebih dari 1
 isolate, koneksi, dan batas ada di [Operasional](operations.md).
 
 Server mulai melayani setelah semua worker siap. Worker yang melaporkan
-error, berhenti, atau belum siap dalam 30 detik menggagalkan start, dan
-worker yang sudah siap dihentikan. Worker yang kemudian berhenti tanpa
+error, berhenti, atau belum siap dalam `SERVER_READY_TIMEOUT` (30 detik)
+menggagalkan start, dan worker yang sudah siap dihentikan. Semua worker
+melakukan boot pada saat yang sama, jadi pekerjaan provider saat boot
+memakan waktu lebih lama daripada di satu isolate: naikkan batas waktunya
+bila memang perlu, atau pindahkan pekerjaan itu dari boot. Worker yang
+kemudian berhenti tanpa
 diminta dijalankan lagi setelah 1 detik, lalu setelah 2, 4, dan 8 detik
 seiring bertambahnya henti seperti itu dalam satu menit. Henti tak terduga
 yang kelima dalam satu menit adalah crash loop: server berhenti, dan
@@ -406,7 +410,7 @@ Agar tetap dalam batas itu:
   berjalan.
 
 ### Beberapa proses
-<!-- sha256:67f579bf7be2 -->
+<!-- sha256:828add041f40 -->
 
 Isolate berbagi satu heap, sehingga endpoint yang banyak melakukan alokasi
 per request (seribu baris lebar yang di-decode dan di-encode menjadi JSON)
@@ -416,7 +420,10 @@ isolate tetap di throughput satu isolate, sedangkan empat proses memberi
 server di port berurutan, `APP_PORT` sampai `APP_PORT + N - 1`,
 menjalankan ulang proses yang mati, dan menghentikan semuanya bersama saat
 `SIGTERM`; perintah ini mencetak blok `upstream` nginx untuk dipasang di
-depannya (Caddy: `reverse_proxy` dengan alamat yang sama). Setiap proses
+depannya (Caddy: `reverse_proxy` dengan alamat yang sama). Proses yang
+berhenti tanpa diminta dijalankan lagi seperti worker isolate, setelah 1, 2,
+4, dan 8 detik, dan henti seperti itu yang kelima dalam satu menit, dihitung
+dari semua proses, menghentikan server dengan exit code 1. Setiap proses
 punya penyimpanan cache `process`, rate limit, dan lock sendiri, sehingga
 server menolak start sampai `CACHE_STORE`, `CACHE_LIMITER`, dan
 `QUEUE_UNIQUE_LOCK_STORE` menunjuk ke `database` atau Redis
@@ -427,7 +434,7 @@ melakukan hal yang sama dengan replika; pakai satu proses per replika di
 sana ([Beberapa replika](#beberapa-replika)).
 
 ### Berganti ke rilis baru
-<!-- sha256:0f3f829e1081 -->
+<!-- sha256:e31959c9cc57 -->
 
 Dengan `APP_PROCESSES` di atas 1, `SIGHUP` ke supervisor mengganti
 prosesnya dengan proses baru tanpa satu request pun ditolak:
@@ -439,8 +446,9 @@ prosesnya dengan proses baru tanpa satu request pun ditolak:
    berikutnya. Blok `upstream` yang dicetak mencantumkan kedua bank.
 2. Supervisor menunggu sampai setiap proses baru menjawab `/up/ready`
    dengan `200` (health path dari `withRouting`, ditambah `/ready`; port
-   yang menerima koneksi bila tidak ada), dalam
-   `ServeOptions.readyTimeout` (30 detik).
+   yang menerima koneksi bila tidak ada), dalam `SERVER_READY_TIMEOUT`
+   (30 detik). Itu mencakup seluruh start sebuah proses, termasuk
+   isolate-isolatenya.
 3. Lalu generasi lama dihentikan seperti oleh `SIGTERM`: `/up/ready`
    menjawab `503`, proses berhenti menerima koneksi, dan request yang
    sedang berjalan selesai dalam `SHUTDOWN_TIMEOUT`. Sejak itu proses
@@ -839,13 +847,15 @@ Yang perlu diketahui tentangnya:
   bisa berbeda.
 
 ## Load shedding
-<!-- sha256:2c5aa8b510da -->
+<!-- sha256:5d9b6450c020 -->
 
 Tanpa batas, worker yang kelebihan beban menerima setiap koneksi yang
 diberikan `dart:io` dan menjawabnya makin lama makin lambat, sampai semua
 klien kena timeout sekaligus. Dua batas per worker menolak request seketika
-sebagai gantinya, dengan `503 Service Unavailable`, `Retry-After: 1` dan
+sebagai gantinya, dengan `503 Service Unavailable`, `Retry-After` dan
 body JSON, sebelum routing, middleware, atau request scope berjalan.
+`Retry-After` bergantian 1, 2, atau 3 detik, sehingga klien yang ditolak
+dalam detik yang sama tidak kembali serentak di satu detik berikutnya.
 Request tanpa body mempertahankan koneksi keep-alive-nya; yang body-nya
 tidak terbaca ditutup. Health probe (`/up`, `/up/ready`) tidak pernah ditolak,
 sehingga worker yang sibuk tidak di-restart karena sibuk, begitu pula
@@ -1826,14 +1836,15 @@ Daravel setiap request Laravel gagal. Pakai `CACHE_PREFIX` yang berbeda
 untuk masing-masing pada tabel bersama.
 
 ## Daftar periksa produksi
-<!-- sha256:03c30a38ecdf -->
+<!-- sha256:0caa80579fb2 -->
 
 - `APP_ENV=production`, `APP_DEBUG=false` (boot gagal bila tidak, kecuali
   diizinkan secara eksplisit), dan `APP_KEY` 32 byte dari secret manager
   (server tidak mau start di produksi tanpanya; `migrate` dan perintah
   lain yang tidak melayani request tetap berjalan).
-- Dengan `APP_URL` `https`, `SESSION_SECURE_COOKIE=true`: bila tidak,
-  boot produksi mencatat peringatan dan `doctor --production` gagal.
+- Dengan `APP_URL` `https`, jangan pakai `SESSION_SECURE_COOKIE=false`:
+  boot produksi akan mencatat peringatan dan `doctor --production` gagal.
+  Bila tidak diisi, cookie sesinya Secure.
 - `dart run bin/dartisan.dart doctor --production` mengecek konfigurasi,
   keterjangkauan database, `/metrics` yang terbuka untuk publik,
   `QUEUE_CONNECTION=sync`, dan lainnya; jalankan di entrypoint container.
@@ -1851,6 +1862,17 @@ untuk masing-masing pada tabel bersama.
   dimulai lagi setelah itu alih-alih membuat readiness gagal sampai server
   di-restart. Tanpa `APP_DEBUG`, body `/up/ready` tidak memuat apa yang dikatakan pengecekan
   yang gagal (host, connection string): itu masuk ke log.
+- Pengecekan yang gagal menjawab `503`, kecuali bila tidak kritis: setelah
+  pernah lolos di salah satu isolate server itu, jawabannya tetap `200` dengan
+  `"status": "degraded"` dan pengecekannya ditandai `"critical": false`.
+  Pakai ini untuk layanan yang dipakai bersama oleh semua instance dan tidak
+  mutlak diperlukan request: `503` dari semuanya sekaligus tidak menolong
+  siapa pun. Pengecekan cache di Redis dan Redis itu sendiri bekerja seperti
+  ini ([Redis](redis.md#konfigurasi)); pengecekan buatan sendiri kritis
+  kecuali dinyatakan lain: `CallbackHealthCheck('search', ping, critical:
+  false)` di `withHealthChecks`, atau class yang mengimplementasikan
+  `LeveledHealthCheck`. Pasang alert pada metrik `health_check_up`, yang
+  memuat keduanya.
 - Jalankan `queue:work` dan `schedule:work` sebagai proses terpisah.
 - Beberapa replika: `APP_CLUSTERED=true`, dengan `CACHE_STORE`,
   `CACHE_LIMITER`, dan `QUEUE_UNIQUE_LOCK_STORE` di `database` atau Redis

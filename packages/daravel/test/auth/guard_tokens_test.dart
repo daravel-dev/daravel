@@ -147,46 +147,6 @@ final class HeaderGuard extends RequestGuard<Member> {
   }
 }
 
-/// A guard that keeps its token in the value without a guard's name.
-final class UnnamedTokenGuard extends RequestGuard<Member> {
-  UnnamedTokenGuard({required super.name});
-
-  @override
-  Future<Member?> resolveUser(Request request) async {
-    final key = request.header('x-$name');
-    if (key == null) {
-      return null;
-    }
-    AuthScope.state().token = key;
-    return Member()..setAttr('id', 77);
-  }
-
-  Future<Object?> key() async {
-    await user();
-    return AuthScope.state().token;
-  }
-}
-
-/// A guard that keeps its token in the value without a guard's name, the
-/// value of the header `x-<name>`, for the member whose id follows the `:`;
-/// its resolve waits for [gate] while it is set.
-final class GatedUnnamedGuard extends RequestGuard<Member> {
-  GatedUnnamedGuard({required super.name});
-
-  Completer<void>? gate;
-
-  @override
-  Future<Member?> resolveUser(Request request) async {
-    await gate?.future;
-    final key = request.header('x-$name');
-    if (key == null) {
-      return null;
-    }
-    AuthScope.state().token = key;
-    return Member()..setAttr('id', int.parse(key.split(':').last));
-  }
-}
-
 /// Members whose lookup by id waits, while [gate] is set, until it
 /// completes; [reached] completes when a lookup starts waiting.
 final class GatedMembers implements UserProvider<Member> {
@@ -599,8 +559,6 @@ void main() {
           );
           auth.register('key_a', HeaderGuard(name: 'key_a'));
           auth.register('key_b', HeaderGuard(name: 'key_b'));
-          auth.register('unnamed', UnnamedTokenGuard(name: 'unnamed'));
-          auth.register('gunnamed', GatedUnnamedGuard(name: 'gunnamed'));
           // Guards of a type several models share (an application with
           // several user models): setUser takes any user.
           auth.token<Authenticatable>('poly', members);
@@ -746,19 +704,6 @@ void main() {
     expect(Auth.manager.guard().name, model.active ?? 'api', reason: at);
     expect(Auth.tokenGuard().name, model.unnamedTokenGuard, reason: at);
     expect(Auth.jwtGuard().name, model.unnamedJwtGuard, reason: at);
-    final holders = model.slot.values.nonNulls.toList();
-    final unnamed = model.active != null
-        ? model.slot[model.active]
-        : holders.length == 1
-        ? holders.single
-        : null;
-    final token = switch (state.token) {
-      null => null,
-      final PersonalAccessToken token => token.name,
-      final JwtClaims claims => claims.jti,
-      final other => 'a ${other.runtimeType}',
-    };
-    expect(token, unnamed?.mark, reason: '$at: AuthState.token');
   }
 
   /// `revokeCurrent` / `invalidate` on [guard], held to [model].
@@ -867,7 +812,6 @@ void main() {
             expect(await guard.claims(), isNull, reason: name);
             await guard.invalidate();
           }
-          expect(state.token, isNull);
         });
         expect(await app.run(rows), before);
         final jti = credential.jti;
@@ -1091,136 +1035,52 @@ void main() {
       });
     });
 
-    test('token: the active guard\'s, or the only one held', () async {
-      await request(named('pat-ana'), () async {
-        final state = AuthScope.state();
-        expect(state.token, isNull);
-        await Auth.guard('api').user();
-        expect(state.token, same(state.tokenOf('api')));
-        expect(state.token, isA<PersonalAccessToken>());
-        await Auth.guard('partner').user();
-        await Auth.guard('jwt').user();
-        expect(state.token, same(state.tokenOf('api')));
-        await Auth.guard('mobile').user();
-        expect(state.tokenOf('mobile'), isNot(same(state.tokenOf('api'))));
-        expect(state.token, isNull, reason: 'two guards hold one');
-        Auth.manager.useForRequest('mobile');
-        expect(state.token, same(state.tokenOf('mobile')));
-        Auth.manager.useForRequest('api');
-        expect(state.token, same(state.tokenOf('api')));
-        Auth.manager.useForRequest('jwt');
-        expect(state.token, isNull, reason: 'the active guard holds none');
-      });
-    });
-
-    test('a value assigned to token is no guard\'s token', () async {
-      final everything = (await app.run(
-        () => Auth.tokenGuard('api').findToken(named('pat-ana').bearer!),
-      ))!;
-      expect(everything.can('*'), isTrue);
-      final claims = await app.run(
-        () => Auth.jwtGuard('jwt').codec.verify(named('jwt-ana').bearer!),
-      );
-      for (final assigned in <Object>[everything, claims]) {
-        await request(named('nothing'), () async {
-          final state = AuthScope.state();
-          final model = Slots(stored);
-          for (final active in [null, ...guards]) {
+    test(
+      'setToken(name, null) for every guard: the users stay, no token does',
+      () async {
+        for (final active in [null, 'api', 'mobile', 'jwt']) {
+          await seed();
+          await request(named('pat-ana'), () async {
+            final state = AuthScope.state();
             if (active != null) {
               Auth.manager.useForRequest(active);
-              model.active = active;
             }
-            state.token = assigned;
-            expect(state.token, same(assigned));
-            for (final guard in guards) {
-              expect(state.tokenOf(guard), isNull, reason: guard);
-              expect(await readGuard(guard), model.read(guard), reason: guard);
-              expect(await revokeOn(guard), 0, reason: guard);
+            await Auth.guard('api').user();
+            await Auth.guard('mobile').user();
+            present(named('jwt-ana'));
+            await Auth.guard('jwt').user();
+            expect(state.tokenOf('api'), isA<PersonalAccessToken>());
+            expect(state.tokenOf('jwt'), isA<JwtClaims>());
+            final at = 'active guard: $active';
+            for (final name in guards) {
+              state.setToken(name, null);
+              expect(state.tokenOf(name), isNull, reason: '$at: $name');
             }
-            expect(state.token, same(assigned));
-            expect(await rows(), stored.rows);
+            // The users stay; no guard answers from a token.
+            expect(await Auth.guard('api').check(), isTrue, reason: at);
+            expect(await Auth.guard('jwt').check(), isTrue, reason: at);
+            for (final name in ['api', 'mobile']) {
+              final guard = Auth.tokenGuard(name);
+              expect(await guard.tokenCan('*'), isFalse, reason: '$at: $name');
+              expect(await guard.currentAccessToken(), isNull, reason: at);
+              expect(await guard.revokeCurrent(), 0, reason: '$at: $name');
+            }
+            expect(await Auth.jwtGuard('jwt').claims(), isNull, reason: at);
+            await Auth.jwtGuard('jwt').invalidate();
+            expect(await rows(), stored.rows, reason: at);
             expect(await denylist.contains(named('jwt-ana').jti!), isFalse);
-            // Any guard's forgetUser drops it.
-            Auth.guard(active ?? 'partner').forgetUser();
-            model.forget(active ?? 'partner');
-            expect(state.token, isNull);
-          }
-        });
-      }
-    });
-
-    test('null assigned to token forgets every guard\'s token', () async {
-      for (final active in [null, 'api', 'mobile', 'jwt']) {
-        await seed();
-        await request(named('pat-ana'), () async {
-          final state = AuthScope.state();
-          if (active != null) {
-            Auth.manager.useForRequest(active);
-          }
-          await Auth.guard('api').user();
-          await Auth.guard('mobile').user();
-          present(named('jwt-ana'));
-          await Auth.guard('jwt').user();
-          expect(state.tokenOf('api'), isA<PersonalAccessToken>());
-          expect(state.tokenOf('jwt'), isA<JwtClaims>());
-          state.token = 'something';
-          state.token = null;
-          final at = 'active guard: $active';
-          expect(state.token, isNull, reason: at);
-          for (final name in guards) {
-            expect(state.tokenOf(name), isNull, reason: '$at: $name');
-          }
-          // The users stay; no guard answers from a token.
-          expect(await Auth.guard('api').check(), isTrue, reason: at);
-          expect(await Auth.guard('jwt').check(), isTrue, reason: at);
-          for (final name in ['api', 'mobile']) {
-            final guard = Auth.tokenGuard(name);
-            expect(await guard.tokenCan('*'), isFalse, reason: '$at: $name');
-            expect(await guard.currentAccessToken(), isNull, reason: at);
-            expect(await guard.revokeCurrent(), 0, reason: '$at: $name');
-          }
-          expect(await Auth.jwtGuard('jwt').claims(), isNull, reason: at);
-          await Auth.jwtGuard('jwt').invalidate();
-          expect(await rows(), stored.rows, reason: at);
-          expect(await denylist.contains(named('jwt-ana').jti!), isFalse);
-          // A guard asked again after its forgetUser() authenticates anew.
-          present(named('pat-ana'));
-          Auth.guard('api').forgetUser();
-          expect(
-            await Auth.tokenGuard('api').tokenCan('*'),
-            isTrue,
-            reason: at,
-          );
-        });
-      }
-    });
-
-    test('a guard keeping its token in the unnamed value', () async {
-      await request(named('pat-ana'), () async {
-        final state = AuthScope.state();
-        final unnamed = Auth.guard('unnamed') as UnnamedTokenGuard;
-        expect(await unnamed.key(), 'k');
-        expect(await unnamed.id(), 77);
-        final model = Slots(stored)..presented = named('pat-ana');
-        for (final guard in guards) {
-          expect(await readGuard(guard), model.read(guard), reason: guard);
+            // A guard asked again after its forgetUser() authenticates anew.
+            present(named('pat-ana'));
+            Auth.guard('api').forgetUser();
+            expect(
+              await Auth.tokenGuard('api').tokenCan('*'),
+              isTrue,
+              reason: at,
+            );
+          });
         }
-        expect(await unnamed.key(), 'k');
-        expect(state.tokenOf('unnamed'), isNull);
-        expect(await Auth.tokenGuard('partner').revokeCurrent(), 0);
-        expect(await rows(), stored.rows);
-        expect(await Auth.tokenGuard('api').revokeCurrent(), 1);
-        expect(await rows(), stored.rows.difference({named('pat-ana').row}));
-        // Dropped with the user of the guard that revoked; the guard that
-        // keeps it there assigns it again when it resolves again.
-        expect(state.token, isNot('k'));
-        for (final guard in guards) {
-          expect(state.tokenOf(guard), isNot('k'), reason: guard);
-        }
-        unnamed.forgetUser();
-        expect(await unnamed.key(), 'k');
-      }, headers: {'x-unnamed': 'k'});
-    });
+      },
+    );
 
     test('forgetUser forgets the guard\'s own token only', () async {
       await request(named('pat-ana'), () async {
@@ -1456,33 +1316,6 @@ void main() {
       });
     });
 
-    group('the value assigned to AuthState.token', () {
-      test('a guard keeping its token there, set to another user', () async {
-        await request(named('nothing'), () async {
-          final unnamed = Auth.guard('unnamed') as UnnamedTokenGuard;
-          expect(await unnamed.key(), 'k');
-          unnamed.setUser(Member()..setAttr('id', 77));
-          expect(await unnamed.key(), 'k', reason: 'the same user');
-          unnamed.setUser(Member()..setAttr('id', 78));
-          expect(await unnamed.id(), 78);
-          expect(await unnamed.key(), isNull);
-        }, headers: {'x-unnamed': 'k'});
-      });
-
-      test('assigned by the application, then Auth.setUser(other)', () async {
-        await request(named('pat-ana'), () async {
-          final state = AuthScope.state();
-          Auth.manager.useForRequest('api');
-          final api = Auth.tokenGuard('api');
-          state.token = await api.currentAccessToken();
-          expect(state.token, isA<PersonalAccessToken>());
-          Auth.setUser(await member('Bo'));
-          expect(await api.tokenCan('*'), isFalse);
-          expect(state.token, isNull);
-        });
-      });
-    });
-
     group('a model without a primary key', () {
       Member unsaved() => Member()..setAttr('name', 'New');
 
@@ -1568,20 +1401,6 @@ void main() {
           expect((await guard.currentAccessToken())?.name, 'pat-ana');
           expect(await rows(), stored.rows);
         });
-      });
-
-      test('a guard keeping its token in the unnamed value', () async {
-        await request(named('nothing'), () async {
-          final guard = Auth.guard('gunnamed') as GatedUnnamedGuard;
-          final gate = guard.gate = Completer<void>();
-          final resolving = guard.user();
-          final user = Member()..setAttr('id', 2);
-          guard.setUser(user);
-          gate.complete();
-          expect(await resolving, same(user));
-          expect(await guard.id(), 2);
-          expect(AuthScope.state().token, isNull);
-        }, headers: {'x-gunnamed': 'k:1'});
       });
     });
 
@@ -2490,22 +2309,6 @@ void main() {
       auth.register('api', api);
       expect(auth.guard('api'), same(api));
       expect(auth.guardNames, names);
-    });
-
-    test('the onWarning parameter of 1.27.12 is still taken, and never '
-        'called', () {
-      final warnings = <String>[];
-      final auth = AuthManager(const AuthConfig(), onWarning: warnings.add);
-      expect(
-        () => auth.register('one', HeaderGuard(name: 'two')),
-        throwsA(isA<ConfigException>()),
-      );
-      auth.register('one', HeaderGuard(name: 'one'));
-      expect(
-        () => auth.register('one', HeaderGuard(name: 'one')),
-        throwsA(isA<ConfigException>()),
-      );
-      expect(warnings, isEmpty);
     });
 
     test('at boot, the application does not start', () async {

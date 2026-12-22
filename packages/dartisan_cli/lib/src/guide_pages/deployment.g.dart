@@ -86,7 +86,7 @@ dart run bin/dartisan.dart doctor --production
 dart run bin/dartisan.dart env:encrypt --env=production
 ```
 
-`dartisan doctor --production` requires `APP_ENV=production` and checks database connectivity, the application key (`APP_KEY`), password hashing (`HASH_VERIFY`, `BCRYPT_ROUNDS`), that `/metrics` is protected and that the queue connection is not `sync`; see [Configuration](configuration.md). With `withSession()` and an `https` `APP_URL`, a session cookie that is not Secure (`SESSION_SECURE_COOKIE` not `true`, which `dartisan install session` writes as `false`) is a warning, so `doctor --production` fails until `SESSION_SECURE_COOKIE=true`. Jobs left waiting on the database queue are a note, not a failure, so a backlog never blocks the deploy that would drain it.
+`dartisan doctor --production` requires `APP_ENV=production` and checks database connectivity, the application key (`APP_KEY`), password hashing (`HASH_VERIFY`, `BCRYPT_ROUNDS`), that `/metrics` is protected and that the queue connection is not `sync`; see [Configuration](configuration.md). With `withSession()` and an `https` `APP_URL`, a session cookie that is not Secure (`SESSION_SECURE_COOKIE=false`, which `dartisan install session` wrote before 1.31) is a warning, so `doctor --production` fails until the line is removed or says `true`. Jobs left waiting on the database queue are a note, not a failure, so a backlog never blocks the deploy that would drain it.
 
 ---
 
@@ -271,8 +271,11 @@ production with `APP_ISOLATES` greater than 1
 limits is in [Operations](operations.md).
 
 The server starts serving once every worker is ready. A worker that
-reports an error, exits, or is not ready within 30 seconds fails the
-start, and the workers already ready are stopped. A worker that exits
+reports an error, exits, or is not ready within `SERVER_READY_TIMEOUT`
+(30 seconds) fails the start, and the workers already ready are stopped.
+The workers boot at the same time, so what a provider does at boot takes
+longer than in one isolate: raise the timeout when it needs more, or move
+the work out of the boot. A worker that exits
 unexpectedly later is started again after 1 second, then after 2, 4 and
 8 seconds as such exits add up within one minute. The fifth unexpected
 exit within a minute is a crash loop: the server shuts down, and
@@ -387,7 +390,10 @@ four processes gave 2.6×. `APP_PROCESSES=N` (or `serve --processes=N`)
 runs N server processes on consecutive ports, `APP_PORT` to
 `APP_PORT + N - 1`, restarts one that exits and stops them together on
 `SIGTERM`; it prints the nginx `upstream` block to put in front of them
-(Caddy: `reverse_proxy` with the same addresses). Each process keeps its
+(Caddy: `reverse_proxy` with the same addresses). A process that exits
+unexpectedly is started again as a worker isolate is, after 1, 2, 4 and
+8 seconds, and the fifth such exit within a minute, counted over all
+processes, stops the server with exit code 1. Each process keeps its
 own `process` cache store, rate limits and locks, so the server refuses to
 start until `CACHE_STORE`, `CACHE_LIMITER` and `QUEUE_UNIQUE_LOCK_STORE`
 point at `database` or Redis (`APP_PROCESSES_ALLOW_UNSHARED_STATE=true`
@@ -408,8 +414,8 @@ processes for new ones without a refused request:
    both banks.
 2. It waits until each new process answers `/up/ready` with `200`
    (the health path of `withRouting`, with `/ready`; a port that accepts
-   connections when there is none), within `ServeOptions.readyTimeout`
-   (30 s).
+   connections when there is none), within `SERVER_READY_TIMEOUT` (30 s).
+   That covers the whole start of a process, its isolates included.
 3. Then it stops the old generation as `SIGTERM` does: `/up/ready` answers
    `503`, it stops accepting, and requests in progress finish within
    `SHUTDOWN_TIMEOUT`. From here, a process that exits is restarted from
@@ -778,8 +784,10 @@ What to know about it:
 Without a limit, an overloaded worker accepts every connection `dart:io`
 hands it and answers them later and later, until every client times out at
 once. Two per-worker limits refuse a request at once instead, with
-`503 Service Unavailable`, `Retry-After: 1` and a JSON body, before routing,
-middleware or a request scope run. A body-less request keeps its keep-alive
+`503 Service Unavailable`, `Retry-After` and a JSON body, before routing,
+middleware or a request scope run. `Retry-After` is 1, 2 or 3 seconds in
+turn, so the clients refused in one second do not all return in the same
+later one. A body-less request keeps its keep-alive
 connection; one whose body was not read has it closed. The health
 probes (`/up`, `/up/ready`) are never refused, so a worker under load is not
 restarted for being busy, and neither is `/metrics` when it is served
@@ -1694,8 +1702,9 @@ request fails. Keep a different `CACHE_PREFIX` for each on a shared table.
   explicitly allowed), a 32-byte `APP_KEY` from a secret manager (the
   server does not start in production without one; `migrate` and the other
   commands that do not serve still run).
-- With an `https` `APP_URL`, `SESSION_SECURE_COOKIE=true`: otherwise a
-  production boot logs a warning and `doctor --production` fails.
+- With an `https` `APP_URL`, no `SESSION_SECURE_COOKIE=false`: with it a
+  production boot logs a warning and `doctor --production` fails. Unset,
+  the session cookie is Secure.
 - `dart run bin/dartisan.dart doctor --production` checks configuration,
   database reachability, public `/metrics`, `QUEUE_CONNECTION=sync` and
   more; run it in the container entrypoint.
@@ -1711,6 +1720,16 @@ request fails. Keep a different `CACHE_PREFIX` for each on a shared table.
   instead of failing readiness until the server restarts. Without `APP_DEBUG` the `/up/ready` body leaves
   out what a failing check said (a host, a connection string): it goes to
   the log.
+- A failing check answers `503`, unless it is not critical: then, once it
+  has passed in one of the server's isolates, the answer stays `200` with
+  `"status": "degraded"` and the check marked `"critical": false`. Use that
+  for a service every instance shares and requests can do without: a `503`
+  from all of them at once helps nobody. The checks of a cache in Redis and
+  of Redis itself work so ([Redis](redis.md#configuration)); one of your own
+  is critical unless it says otherwise:
+  `CallbackHealthCheck('search', ping, critical: false)` in
+  `withHealthChecks`, or a class that implements `LeveledHealthCheck`. Alert
+  on the metric `health_check_up`, which has both kinds.
 - Run `queue:work` and `schedule:work` as separate processes.
 - Several replicas: `APP_CLUSTERED=true`, with `CACHE_STORE`,
   `CACHE_LIMITER` and `QUEUE_UNIQUE_LOCK_STORE` on `database` or Redis

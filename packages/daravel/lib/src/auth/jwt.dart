@@ -44,7 +44,8 @@ enum JwtAlgorithm {
   /// Value of the `alg` header.
   final String header;
 
-  /// The algorithm named [value] (`HS256`, `EdDSA`, `ES256`, `RS256`).
+  /// The algorithm a setting names (`HS256`, `EdDSA`, `ES256`, `RS256`), in
+  /// lower case too. The `alg` of a token must be [header] exactly.
   static JwtAlgorithm parse(String value) => values.firstWhere(
     (a) => a.header == value || a.name == value.toLowerCase(),
     orElse: () => throw ConfigException(
@@ -516,7 +517,8 @@ final class JwtCodec {
   /// When set, `iss` is added on sign and required on verify.
   final String? issuer;
 
-  /// When set, `aud` is added on sign and required on verify.
+  /// When set, `aud` is added on sign and required on verify: as the claim
+  /// itself or in its list, which must hold texts only.
   final String? audience;
 
   /// Claims a token must carry to verify (tymon/jwt-auth's
@@ -550,7 +552,8 @@ final class JwtCodec {
   }
 
   /// Verifies signature and time claims; throws [JwtException] otherwise,
-  /// and nothing else for any token. A token with a `crit` header, whatever
+  /// and nothing else for any token. The segments must be base64url without
+  /// padding (RFC 7515 §2). A token with a `crit` header, whatever
   /// it holds, or with a `b64` other than true is refused, since the codec
   /// knows no critical extension (RFC 7515 §4.1.11, RFC 7797 §7);
   /// [decodeUnverified] still reads it. [checkTimes] false skips `exp`,
@@ -567,7 +570,7 @@ final class JwtCodec {
     try {
       header = _json(parts[0]);
       payload = _json(parts[1]);
-      signature = _decode(parts[2]);
+      signature = _segment(parts[2]);
     } on FormatException {
       throw const JwtException('Malformed token.');
     }
@@ -579,10 +582,12 @@ final class JwtCodec {
     if (alg is! String || alg == 'none') {
       throw const JwtException('Unsupported or missing alg header.');
     }
-    final JwtAlgorithm algorithm;
-    try {
-      algorithm = JwtAlgorithm.parse(alg);
-    } on ConfigException {
+    // As it is registered (RFC 7518 §3.1), in this case: only a setting is
+    // read leniently, by [JwtAlgorithm.parse].
+    final algorithm = JwtAlgorithm.values
+        .where((a) => a.header == alg)
+        .firstOrNull;
+    if (algorithm == null) {
       throw JwtException('Unsupported algorithm [$alg].');
     }
     final kid = switch (header['kid']) {
@@ -629,13 +634,17 @@ final class JwtCodec {
     // A time claim that is there must be a number, whether the times are
     // checked or not: one that is not would otherwise be skipped, and a
     // token with `exp: "x"` never expire (firebase/php-jwt v7.2.1 refuses
-    // it the same way, `JWT.php` 134-141).
+    // it the same way, `JWT.php` 134-141). `null` is no number either (RFC
+    // 7519 §4.1.4).
     for (final claim in const ['exp', 'nbf', 'iat']) {
+      if (!payload.containsKey(claim)) {
+        continue;
+      }
       final value = payload[claim];
-      if (value != null && (value is! num || !value.isFinite)) {
+      if (value is! num || !value.isFinite) {
         throw JwtException('The token [$claim] claim is not a number.');
       }
-      if (value is num && JwtClaims._time(value) == null) {
+      if (JwtClaims._time(value) == null) {
         throw JwtException('The token [$claim] claim is not a date.');
       }
     }
@@ -648,7 +657,9 @@ final class JwtCodec {
     if (audience != null) {
       final aud = payload['aud'];
       final ok = aud is List<Object?>
-          ? aud.contains(audience)
+          // Texts only (RFC 7519 §4.1.3): a list with anything else is no
+          // audience, whatever else it holds.
+          ? aud.every((entry) => entry is String) && aud.contains(audience)
           : aud == audience;
       if (!ok) {
         throw const JwtException('Invalid audience.');
@@ -657,7 +668,8 @@ final class JwtCodec {
     return JwtClaims(payload, header: header);
   }
 
-  /// Decodes header and payload without verifying anything.
+  /// Decodes header and payload without verifying anything. They must be
+  /// base64url without padding, as for [verify].
   static ({Map<String, Object?> header, Map<String, Object?> payload})
   decodeUnverified(String token) {
     final parts = token.split('.');
@@ -742,7 +754,7 @@ final class JwtCodec {
   }
 
   static Map<String, Object?> _json(String segment) {
-    final decoded = jsonDecode(utf8.decode(_decode(segment)));
+    final decoded = jsonDecode(utf8.decode(_segment(segment)));
     if (decoded is! Map<String, Object?>) {
       throw const FormatException('JWT segment is not a JSON object.');
     }
@@ -752,6 +764,19 @@ final class JwtCodec {
   static String _encode(List<int> bytes) =>
       base64Url.encode(bytes).replaceAll('=', '');
 
+  /// The bytes of a segment of a token: base64url without padding (RFC 7515
+  /// §2), so that a token has one spelling. The decoder of `dart:convert`
+  /// alone reads the standard alphabet and padding too.
+  static List<int> _segment(String segment) {
+    if (!_base64Url.hasMatch(segment)) {
+      throw const FormatException('Not unpadded base64url.');
+    }
+    return _decode(segment);
+  }
+
+  static final RegExp _base64Url = RegExp(r'^[A-Za-z0-9_-]*$');
+
+  /// The bytes of a member of a JSON Web Key, padded or not.
   static List<int> _decode(String segment) =>
       base64Url.decode(segment.padRight((segment.length + 3) ~/ 4 * 4, '='));
 
@@ -760,7 +785,11 @@ final class JwtCodec {
 
 /// Revoked token ids (`jti`) until their expiry.
 abstract interface class JwtDenylist {
-  /// Revokes the token [jti] until [expiresAt].
+  /// Revokes the token [jti] until [expiresAt]. A token without `exp` never
+  /// stops verifying by itself, so its id must be kept without an end: it
+  /// comes with the last second of the year 9999, which a denylist whose
+  /// storage ends before that (a MySQL `TIMESTAMP`, in 2038) must hold to
+  /// what it can store.
   Future<void> add(String jti, DateTime expiresAt);
 
   /// Whether the token [jti] is revoked.
@@ -918,7 +947,8 @@ final class JwtGuard<T extends Authenticatable> extends RequestGuard<T> {
 
   /// Revokes [token] (defaults to the token this guard authenticated the
   /// current request with, [claims]; without one nothing is revoked) via
-  /// the denylist until it expires. Throws [StateError] without a denylist.
+  /// the denylist until it expires, or for good when it has no `exp`.
+  /// Throws [StateError] without a denylist.
   ///
   /// A [token] given is verified first: its signature must be one of the
   /// ring's (an expired token may still be revoked), or [JwtException] is
@@ -953,14 +983,16 @@ final class JwtGuard<T extends Authenticatable> extends RequestGuard<T> {
     final expires = current!.expiresAt;
     await list.add(
       jti,
-      expires == null
-          ? _clock().add(const Duration(days: 365))
-          : _laterWithin(expires, codec.leeway),
+      expires == null ? _noExpiry : _laterWithin(expires, codec.leeway),
     );
     if (token == null) {
       forgetUser();
     }
   }
+
+  /// The end of a token without `exp`: a `DATETIME` holds it, unlike
+  /// [JwtClaims._maxMs].
+  static final DateTime _noExpiry = DateTime.utc(9999, 12, 31, 23, 59, 59);
 
   /// [time] plus [duration], held to the latest instant a [DateTime] holds:
   /// a claim's `exp` near it plus the leeway would not fit.

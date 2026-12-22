@@ -203,7 +203,7 @@ extension _TransportServing on ServerEngine {
         HttpStatus.serviceUnavailable,
         'Service Unavailable',
         close: _stopping,
-        headers: const {'retry-after': '1'},
+        headers: {'retry-after': RetryAfterSpread.next()},
       );
       return;
     }

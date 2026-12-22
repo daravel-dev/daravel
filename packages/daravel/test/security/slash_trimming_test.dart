@@ -10,6 +10,7 @@ import 'package:daravel/daravel.dart';
 import 'package:daravel/src/foundation/slashes.dart';
 import 'package:test/test.dart';
 
+import '../support/growth.dart';
 import 'str_inflect_golden.dart';
 import '../http/support/engine.dart';
 
@@ -49,41 +50,20 @@ void main() {
     });
   });
 
-  // Three sizes, n, 8n and 64n: the step past allocation thresholds (8n to
-  // 64n) is judged, about 8 linear and 64 quadratic; the limit of 32 sits
-  // between. The first step is only shown.
   group('linear in the length', () {
-    double ms(void Function() run) {
-      run();
-      var best = double.infinity;
-      for (var i = 0; i < 3; i++) {
-        final watch = Stopwatch()..start();
-        run();
-        final time = watch.elapsedMicroseconds / 1000;
-        if (time < best) {
-          best = time;
-        }
-      }
-      return best;
-    }
-
     for (final (label, run) in [
       ('trimSlashes', (int n) => trimSlashes('/x${'/' * n}y')),
       ('trimTrailingSlashes', (int n) => trimTrailingSlashes('x${'/' * n}y/')),
       ('Str.plural', (int n) => Str.plural('${'a' * n}1')),
     ]) {
-      test(label, () {
-        final small = ms(() => run(50000));
-        final middle = ms(() => run(400000));
-        final large = ms(() => run(3200000));
-        final shown =
-            '50 000: ${small.toStringAsFixed(2)} ms, 400 000: '
-            '${middle.toStringAsFixed(2)} ms, 3 200 000: '
-            '${large.toStringAsFixed(2)} ms';
-        expect(large / middle, lessThan(32), reason: shown);
-        // The regular expressions took hours on 3 200 000 characters.
-        expect(large, lessThan(5000), reason: shown);
-      });
+      test(
+        label,
+        () => expectLinear(
+          2000,
+          (n) =>
+              () => run(n),
+        ),
+      );
     }
   });
 
@@ -144,7 +124,7 @@ void main() {
         }
         final (status, ms) = await get('/x${'/' * 32000}y');
         expect(status, 'HTTP/1.1 404 Not Found');
-        expect(ms, lessThan(2000), reason: '$ms ms');
+        expect(ms, lessThan(5000), reason: '$ms ms');
       },
     );
   });

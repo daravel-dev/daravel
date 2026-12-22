@@ -410,6 +410,45 @@ void _checks(Directory guide, File source, File target) {
     ).isEmpty,
     'A blockquote was taken for a conflict',
   );
+
+  // The closing marker counts at the start of a line only, wherever that
+  // line is: with a diff3 base between the two, or as the last bytes of the
+  // file.
+  bool unresolved(String text) => translationProblems(
+    'example.md',
+    page2,
+    text,
+  ).any((p) => p.message.contains('unresolved merge conflict'));
+  for (final (what, lines, expected) in [
+    ('An opener alone', '<<<<<<< HEAD\nBody', false),
+    ('An opener and a closer on one line', '<<<<<<< >>>>>>>', false),
+    ('A closer inside a later line', '<<<<<<< HEAD\nx >>>>>>> main', false),
+    ('A closer before its opener', '>>>>>>> main\n<<<<<<< HEAD', false),
+    (
+      'A diff3 conflict',
+      '<<<<<<< HEAD\nBody\n||||||| base\nOld\n=======\nIsi\n>>>>>>> main',
+      true,
+    ),
+    ('A conflict without labels', '<<<<<<<\nBody\n=======\n>>>>>>>', true),
+    (
+      'A closer below a line with both markers',
+      '<<<<<<< >>>>>>>\n>>>>>>> main',
+      true,
+    ),
+  ]) {
+    final text = fresh2.replaceFirst('Body', lines);
+    for (final version in [
+      text,
+      text.trimRight(),
+      text.replaceAll('\n', '\r\n'),
+    ]) {
+      check(
+        unresolved(version) == expected,
+        '$what ${expected ? 'went unnoticed' : 'was taken for a conflict'}: '
+        '$version',
+      );
+    }
+  }
 }
 
 /// A section with no body, its heading and the next one a blank line apart
@@ -498,4 +537,18 @@ void _outputs(Directory guide, Directory out) {
       'Generated output missing text or carrying stamps',
     );
   }
+  // For AI agents: a page by its title on one line, and its Markdown.
+  check(
+    File('${out.path}/llms.txt')
+        .readAsStringSync()
+        .split('\n')
+        .contains('- [Example](https://daravel.dev/docs/test/example.md)'),
+    'llms.txt does not list the page',
+  );
+  check(
+    File('${out.path}/docs/test/example.md').existsSync() &&
+        !File('${out.path}/conventions.md').existsSync(),
+    'The page is not published as Markdown, or conventions that do not exist '
+    'are',
+  );
 }

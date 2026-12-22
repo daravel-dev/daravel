@@ -262,12 +262,18 @@ void main() {
     await app.shutdown();
   });
 
+  /// Waits for the session to end, at most [limit], and says how many
+  /// milliseconds that took, counted in turns of 20 ms rather than on the
+  /// clock: the server's timers are this isolate's too, so the time in which
+  /// a busy machine does not let it run counts for neither.
   Future<int> sessionEndsWithin(Duration limit) async {
-    final watch = Stopwatch()..start();
-    while (engine.openWebSockets > 0 && watch.elapsed < limit) {
-      await Future<void>.delayed(const Duration(milliseconds: 20));
+    const turn = 20;
+    var waited = 0;
+    while (engine.openWebSockets > 0 && waited < limit.inMilliseconds) {
+      await Future<void>.delayed(const Duration(milliseconds: turn));
+      waited += turn;
     }
-    return watch.elapsedMilliseconds;
+    return waited;
   }
 
   /// A connection whose session has started (the server counts it a

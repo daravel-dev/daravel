@@ -50,7 +50,21 @@ sealed class ResponseBody {
 /// No body.
 final class EmptyBody extends ResponseBody {
   /// The empty body.
-  const EmptyBody();
+  const EmptyBody() : withheldType = null, withheldLength = 0;
+
+  /// The body of a `304` whose `200` would have had [withheldLength] bytes
+  /// of [withheldType]: `CompressResponseMiddleware` needs both to give the
+  /// `304` the headers it would have given the `200`.
+  @internal
+  const EmptyBody.withheld(this.withheldType, this.withheldLength);
+
+  /// The `Content-Type` of the body left out; null when none was.
+  @internal
+  final String? withheldType;
+
+  /// The length of the body left out, in bytes.
+  @internal
+  final int withheldLength;
 }
 
 /// A body held in memory.

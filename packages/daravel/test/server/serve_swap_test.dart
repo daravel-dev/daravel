@@ -9,6 +9,7 @@ import 'dart:math';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
+import '../support/compiled_program.dart';
 import '../support/temp_directory.dart';
 
 /// #447: a server of two processes (fixtures/swap_server.dart) swapped to
@@ -25,11 +26,14 @@ void main() =>
 
 /// The test, of the server [script] runs with [environment] added;
 /// [banner] is a line it logs when it listens, for the engine
-/// `package:daravel_native` runs this on (#762).
+/// `package:daravel_native` runs this on (#762). [compiled] is false for a
+/// script whose packages have a build hook: a kernel file has no native
+/// library.
 void swapUnderLoad(
   String script, {
   Map<String, String> environment = const {},
   String? banner,
+  bool compiled = true,
 }) {
   Future<int> freePorts() async {
     final random = Random();
@@ -60,9 +64,12 @@ void swapUnderLoad(
       final version = File(p.join(directory.path, 'version'))
         ..writeAsStringSync('1');
       final port = await freePorts();
+      final program = compiled
+          ? await compileProgram(script, directory)
+          : script;
       final server = await Process.start(
         Platform.resolvedExecutable,
-        [script, '$port'],
+        [program, '$port'],
         environment: {'SERVED_DIRECTORY': directory.path, ...environment},
       );
       final output = <String>[];
@@ -122,9 +129,9 @@ void swapUnderLoad(
 
       // New code at the launcher's path, then SIGHUP.
       version.writeAsStringSync('2');
-      // On a slow runner the new processes, which compile from source under
-      // the load, can miss the 30 seconds they have to get ready: the swap
-      // rolls back, as it should, and is asked for again.
+      // On a slow runner the new processes can miss the 30 seconds they have
+      // to get ready under the load: the swap rolls back, as it should, and
+      // is asked for again.
       for (var attempt = 1; ; attempt++) {
         output.removeWhere((line) => line.contains(_rolledBack));
         server.kill(ProcessSignal.sighup);

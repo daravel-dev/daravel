@@ -990,7 +990,7 @@ void main() {
     }
     final reply = _Reply(latin1.decode(refused.takeBytes()), closed: false);
     expect(reply.code, 503);
-    expect(reply.headers['retry-after'], '1');
+    expect(reply.headers['retry-after'], isIn(['1', '2', '3']));
     expect(reply.headers['connection'], isNot('close'));
     expect(reply.body, '{"message":"Service Unavailable"}');
     expect(native.shedRequests, 1);

@@ -67,10 +67,12 @@ workers share the one of their process. Against `memory`, what changes:
   crosses as the object, copied between isolates, so
   `Cache.get<Map<String, int>>` and `Cache.remember` find it again. Where
   the coordinator is the application's own (one isolate, a command, a
-  test), or from the near copy of `CACHE_PROCESS_L1_TTL`, a read gives the
-  object stored, as with `memory`: do not change it after caching it. With
-  several isolates every read is a copy, also in the isolate that stored
-  it. A value that cannot be sent between isolates (a closure, a socket)
+  test), a read gives the object stored, as with `memory`: do not change
+  it after you cache or read it. With several isolates every read is a
+  copy, also in the isolate that stored it, unless `CACHE_PROCESS_L1_TTL`
+  is set: the near copy is then one object that the reads of an isolate
+  share, in the isolate that stored the value the very object stored, so
+  the same rule holds. A value that cannot be sent between isolates (a closure, a socket)
   fails with several isolates, at once, with the error of the send.
 - The store keeps `CACHE_PROCESS_MAX_ENTRIES` (10 000) values for the
   whole server, the least recently used going first.
@@ -83,15 +85,55 @@ is seen at once in the others.
 default did before 1.30; `APP_ISOLATES=auto` then holds the server to one
 isolate ([Operations](operations.md#app_isolatesauto)).
 
+What `get`, `remember`, `rememberForever` and `flexible` give you is yours
+alone to change on a store that keeps JSON (`redis`, `file`, `database`, and
+`process` for a JSON-shaped value), whether it was stored, you computed it or
+you waited for another caller that did; `memory`, `tiered`, and `process` for
+any other value may give every caller the one object they keep, so copy it
+before you change it.
+Who waited gets a copy with the types the callback gave it, objects of your
+own included, made as a message to another isolate is: a model in it uses the
+database of the application, also when it was loaded through another
+`DatabaseManager`. A value that cannot be sent to another isolate (it holds a
+socket) stays one object for all who waited.
+
 `Cache.flexible` serves the stale value while one background refresh per
 key runs. When that refresh fails, the error is logged (the caller already
 has its value) and the key is not refreshed again for 5 seconds, so a
 failing loader does not run on every request; once the stale window is
-over, the value is computed inline and its error reaches the caller.
+over, or with nothing stored, the value is computed inline and its error
+reaches the caller.
 `Cache.remember` lets one caller compute a missing value: concurrent
 misses in one isolate share that computation, and callers elsewhere poll
 for the value (every 10 ms at first, up to every 100 ms) until it is
-stored or the lock timeout passes.
+stored or the lock timeout passes, which throws `LockTimeoutException`.
+`Cache.flexible` computes a missing value in the same way; Laravel's runs
+the callback in every caller that misses. The lock timeout is 10 seconds
+(`Cache.store().remember(..., lockTimeout: 30.seconds)`, `flexible` too):
+give it the time the callback needs. While the callback runs its lock is
+extended, up to 30 times the timeout, so a slow one is not started a
+second time elsewhere, unless it keeps its isolate busy for longer than
+the timeout without awaiting anything. A callback that never returns, such
+as a request to another service without a timeout, therefore keeps its key
+for those five minutes: callers elsewhere throw until then, and a caller in
+its isolate that came meanwhile waits for as long as the callback does, for
+good. Give what the callback waits for a timeout.
+
+A store that keeps JSON (`redis`, `file`, `database`) gives a collection back
+without its types: a `List<Map<String, Object?>>`, what
+`DB.table(...).get()` returns, is read as a `List<dynamic>`. Asked for the
+typed one, `Cache.flexible` and `Cache.remember` never find it and compute on
+every call; `flexible` logs a warning that says so. Ask for the untyped one
+and cast it:
+
+```dart
+final rows = await Cache.flexible<List<Object?>>(
+  'stats',
+  (1.minutes, 10.minutes),
+  () => DB.table('stats').get(),
+);
+final typed = rows.cast<Map<String, Object?>>();
+```
 
 Every store counts its reads that found a value or none, the keys written
 and the keys forgotten (`cache_operations_total{store,result}` on
@@ -224,13 +266,25 @@ keep the isolate busy with microtasks, so a timer around that loop (a
 - Dart cannot stop a running future, so a handler past its `timeout` keeps
   running. Its `ctx.cancelled` is set, and it runs with `ctx.cancellation` as
   `CancellationToken.current`: a `DB.transaction` it is still in rolls back
-  with `OperationCancelledException` instead of committing, and
+  with `OperationCancelledException` instead of committing. Its next query,
+  `Cache.lock`, `Http` request or dispatch throws that exception and does
+  nothing. The query it is in is stopped on PostgreSQL, MySQL and MariaDB, and
+  the connection of its `Http` request is closed.
+  `token.remaining` is the time left, for a client with a timeout of its own.
   `WithoutOverlapping` keeps its lock until `expiresAfter`. A worker whose job
   timed out and was released stops with exit code 1 (`queue:work` ends the
   process), so the process manager starts a fresh one.
 - A `timeout` is cooperative: it marks the job and cancels what checks
   `ctx.cancelled` or the cancellation token, but it does not stop
   CPU-bound synchronous work.
+- Cancelled work still finishes what must be finished: `lock.release()`, the
+  callbacks of `DB.afterRollback`, those of a transaction that has committed,
+  and work others wait for (the `compute` of `Cache.remember`, the background
+  refresh of `Cache.flexible`). Wrap clean-up of your own that runs a query:
+  `await CancellationToken.uncancellable(() => row.delete())`.
+- A job of the `sync` queue dispatched by cancelled work is cancelled with
+  it, and is then recorded as failed; dispatched after the cancel, it is
+  refused with `OperationCancelledException`.
 - Code that waits can give up as soon as the token is cancelled rather
   than at its own timeout. `token.whenCancelled` is a future that
   completes on `cancel()`, or at once for a token that is already

@@ -147,7 +147,6 @@ const List<PackageManifest> officialPackages = [
     env: [
       'SESSION_DRIVER=database',
       'SESSION_LIFETIME=120',
-      'SESSION_SECURE_COOKIE=false',
       'SESSION_SAME_SITE=lax',
     ],
     next: [

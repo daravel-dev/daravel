@@ -28,6 +28,8 @@ final class SessionConfig implements ConfigSection {
   /// `SESSION_SERIALIZATION` defaults to `json` from
   /// `COMPAT_LARAVEL_VERSION=13`: only the laravel/laravel 13 skeleton sets
   /// `'serialization' => 'json'`, the framework's own default stays `php`.
+  /// `SESSION_SECURE_COOKIE`, when it is not set or empty, is `true` for an
+  /// `https` `APP_URL` and `false` for any other.
   factory SessionConfig.fromEnv(Env env) {
     final appName = env.string('APP_NAME', 'daravel');
     final sameSite = env.string('SESSION_SAME_SITE', 'lax');
@@ -48,7 +50,10 @@ final class SessionConfig implements ConfigSection {
         null || '' => null,
         final domain => domain,
       },
-      secure: env.boolean('SESSION_SECURE_COOKIE', false),
+      secure: env.boolean(
+        'SESSION_SECURE_COOKIE',
+        _isHttps(env.string('APP_URL', '')),
+      ),
       httpOnly: env.boolean('SESSION_HTTP_ONLY', true),
       sameSite: sameSite == 'null' || sameSite.isEmpty ? null : sameSite,
       encrypt: env.boolean('SESSION_ENCRYPT', false),
@@ -101,7 +106,11 @@ final class SessionConfig implements ConfigSection {
   /// The cookie's domain.
   final String? domain;
 
-  /// Whether the cookie is sent over HTTPS only.
+  /// Whether the session, `XSRF-TOKEN` and remember-me cookies are sent over
+  /// HTTPS only (`SESSION_SECURE_COOKIE`). [SessionConfig.fromEnv] sets it for an
+  /// `https` `APP_URL`; a site also reached over plain `http` needs
+  /// `SESSION_SECURE_COOKIE=false`, or a browser there never sends the
+  /// session back.
   final bool secure;
 
   /// Whether scripts cannot read the cookie.
@@ -134,6 +143,8 @@ final class SessionConfig implements ConfigSection {
       .replaceAll(RegExp(r'[^a-z0-9]+'), '_')
       .replaceAll(RegExp(r'^_+|_+$'), '');
 
+  static bool _isHttps(String url) => url.toLowerCase().startsWith('https://');
+
   @override
   String get key => 'session';
 
@@ -161,8 +172,8 @@ final class SessionConfig implements ConfigSection {
   /// Rejects an unknown `SESSION_SAME_SITE` or `SESSION_SERIALIZATION` and
   /// a non-positive lifetime. Warns, at boot and in `dartisan doctor`, when
   /// `SameSite=None` lacks `Secure`, and in production when `APP_URL` is
-  /// `https` while `SESSION_SECURE_COOKIE` is not `true`: the session
-  /// cookie would also be sent over plain `http`.
+  /// `https` while the cookie is not Secure (`SESSION_SECURE_COOKIE=false`):
+  /// the session cookie would also be sent over plain `http`.
   static Iterable<ConfigIssue> check(Env env, ConfigRepository config) sync* {
     final session = config.section<SessionConfig>();
     if (!const {'php', 'json'}.contains(session.serialization)) {
@@ -192,9 +203,7 @@ final class SessionConfig implements ConfigSection {
       );
     }
     final app = config.section<AppConfig>();
-    if (app.isProduction &&
-        !session.secure &&
-        app.url.toLowerCase().startsWith('https://')) {
+    if (app.isProduction && !session.secure && _isHttps(app.url)) {
       yield ConfigIssue(
         ConfigIssueLevel.warning,
         'APP_URL=${app.url} is https, but the session cookie is not Secure: '

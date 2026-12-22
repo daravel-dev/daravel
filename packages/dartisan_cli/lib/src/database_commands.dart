@@ -5,6 +5,7 @@ import 'package:daravel/daravel.dart';
 import 'package:path/path.dart' as p;
 
 import '../dartisan_cli.dart';
+import 'migrate_locked.dart';
 
 /// `dartisan db:seed [--class=Name] [--all]` — runs database seeders.
 final class DbSeedCommand extends DaravelCommand {
@@ -98,7 +99,8 @@ final class MigrateFreshCommand extends DaravelCommand {
       );
       return 1;
     }
-    final migrated = await App.make<Migrator>().fresh();
+    final migrator = App.make<Migrator>();
+    final migrated = await migrateLocked(migrator, migrator.fresh);
     stdout.writeln('Dropped all tables successfully.');
     for (final name in migrated) {
       stdout.writeln('Migrated: $name');

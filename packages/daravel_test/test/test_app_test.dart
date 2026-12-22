@@ -214,6 +214,24 @@ void main() {
     expect(factory, isNotNull);
   });
 
+  test('bootTestApp closes an application that fails to boot: the test has '
+      'none to shut down', () async {
+    var closed = 0;
+    await expectLater(
+      bootTestApp(
+        ({basePath, env}) =>
+            Application.configure(basePath: basePath!)
+                .withEnv(env!)
+                .withLogLevel(LogLevel.critical)
+                .withBindings((_) => throw StateError('no binding'))
+                .withShutdown((_) async => closed++)
+                .create(),
+      ),
+      throwsStateError,
+    );
+    expect(closed, 1);
+  });
+
   group('bootTestApp', () {
     late Application app;
     tearDown(() => app.shutdown());

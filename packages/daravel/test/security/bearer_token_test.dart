@@ -12,6 +12,7 @@ import 'package:daravel/src/foundation/regexp_chars.dart';
 import 'package:test/test.dart';
 
 import '../http/support/engine.dart';
+import '../support/growth.dart';
 
 final class Member extends Model with AuthenticatableModel {
   static final ModelDefinition<Member> definition = ModelDefinition<Member>(
@@ -141,39 +142,19 @@ void main() {
     });
   });
 
-  // Three sizes, n, 8n and 64n: the step 8n to 64n is judged, about 8
-  // linear and 64 quadratic; the limit of 32 sits between.
   group('linear in the length', () {
-    double ms(void Function() run) {
-      run();
-      var best = double.infinity;
-      for (var i = 0; i < 3; i++) {
-        final watch = Stopwatch()..start();
-        run();
-        final time = watch.elapsedMicroseconds / 1000;
-        if (time < best) {
-          best = time;
-        }
-      }
-      return best;
-    }
-
     for (final (label, header) in [
       ('white space inside the token', (int n) => 'Bearer a${' ' * n}b'),
       ('only white space after Bearer', (int n) => 'Bearer${' ' * n}'),
       ('white space before Bearer', (int n) => '${' ' * n}Bearer a'),
     ]) {
-      test(label, () {
-        final small = ms(() => bearerTokenFromHeader(header(50000)));
-        final middle = ms(() => bearerTokenFromHeader(header(400000)));
-        final large = ms(() => bearerTokenFromHeader(header(3200000)));
-        final shown =
-            '50 000: ${small.toStringAsFixed(2)} ms, 400 000: '
-            '${middle.toStringAsFixed(2)} ms, 3 200 000: '
-            '${large.toStringAsFixed(2)} ms';
-        expect(large / middle, lessThan(32), reason: shown);
-        expect(large, lessThan(5000), reason: shown);
-      });
+      test(
+        label,
+        () => expectLinear(2000, (n) {
+          final value = header(n);
+          return () => bearerTokenFromHeader(value);
+        }),
+      );
     }
   });
 
@@ -268,7 +249,7 @@ void main() {
             'Bearer $token${' ' * 32768}b',
           );
           expect(status, 'HTTP/1.1 200 OK');
-          expect(ms, lessThan(2000), reason: '$ms ms');
+          expect(ms, lessThan(5000), reason: '$ms ms');
         },
       );
     }

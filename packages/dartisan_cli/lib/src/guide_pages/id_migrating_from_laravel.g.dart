@@ -390,10 +390,4 @@ Satu putaran yang lazim: agen membaca controller Laravel beserta test-nya,
 bertanya ke `routes` dan `schema` apa yang sudah ada di sisi Daravel,
 membangkitkan model dan form request dengan `run_command`, menulis handler,
 lalu menjalankan `test`. Anda me-review diff satu endpoint.
-
-`dartisan daragic:export`, yang menulis struktur aplikasi sebagai berkas
-untuk sebuah generator, sudah deprecated dan akan dihapus di rilis minor
-1.x mendatang; tool
-`routes`, `schema`, dan `models` menjawab pertanyaan yang sama secara
-langsung.
 ''';

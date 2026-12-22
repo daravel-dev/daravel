@@ -126,8 +126,11 @@ tokens. A token must also carry the claims in `JWT_REQUIRED_CLAIMS`
 set it empty to require none): one without them is refused like any
 invalid token, so a token without `exp` no longer lasts for ever. An
 `exp`, `nbf` or `iat` that is not a finite NumericDate within `DateTime`'s
-range is always refused, and so is a token with a `crit` header, since
-Daravel knows no critical extension (RFC 7515 §4.1.11). The guard
+range, `null` included, is always refused, and so is a token with a `crit`
+header, since Daravel knows no critical extension (RFC 7515 §4.1.11). A token
+is read as the RFCs spell it and no other way: base64url without padding, the
+`alg` in its registered case (`HS256`, not `hs256`) and, where `JWT_AUDIENCE`
+is set, an `aud` that is a text or a list of texts. The guard
 writes `exp`, `iat`, `sub` and `jti` into its own tokens, and `nbf` and
 `iss` when they are required; the boot warns about a required claim it
 does not write. `Auth.jwtGuard().invalidate()` revokes a token until it expires (plus
@@ -139,7 +142,17 @@ the token and keys the application caches cannot evict it. That store
 keeps `JWT_DENYLIST_MAX_ENTRIES` ids (100 000): expired ones go first,
 and if a live one must go, the server logs a warning once. Size it from
 the token lifetime times the logouts per second, or use `database` or
-Redis.
+Redis. The id of a token without `exp`, which passes only where
+`JWT_REQUIRED_CLAIMS` leaves `exp` out, is kept for good (ten years at most in the
+`database` store), so such ids add up.
+
+While that store cannot be read (Redis or the database is down), a request
+with a token gets `503 Service Unavailable`: whether the token was revoked
+is not known, so it is not admitted, and it is not a `401`, on which a
+client would throw a good token away. A request without a token, and a
+route without the guard, go on. A logout (`Auth.jwtGuard().invalidate()`)
+that the store does not take is a `503` too: the token still works, so the
+client keeps it and logs out again later.
 
 On Linux, EdDSA tokens are signed and verified by the system's `libcrypto`
 (OpenSSL 3, `libcrypto.so.3`): the same tokens, byte for byte, some twenty
@@ -147,6 +160,95 @@ times as fast as the Dart implementation (about 0.05 ms to sign a token and
 0.1 ms to verify one, instead of 2 ms). Where the library is missing (a slim container image may not have
 it), on other systems, or with `DARAVEL_NATIVE_CRYPT=false`, the Dart
 implementation signs and verifies.
+
+### Register, login and logout with JWT
+
+A new project logs in with personal access tokens. To use JWT instead,
+register that guard and make it the default one, so that `Mw.auth()` and
+`Auth.user()` ask it (`shouldUse` wins over `AUTH_GUARD` in `.env`):
+
+<!-- include: packages/daravel/test/docs/security_examples_test.dart#auth-jwt-guard -->
+```dart
+.withAuth((auth) {
+  auth
+    ..jwt<User>('jwt', ModelUserProvider(User.definition))
+    ..shouldUse('jwt'); // the guard of Mw.auth() and Auth.user()
+})
+```
+<!-- /include -->
+
+<!-- include: packages/daravel/test/docs/security_examples_test.dart#auth-jwt-controller -->
+```dart
+// lib/app/http/controllers/auth_controller.dart
+final class AuthController {
+  Future<Object?> register(Request request) async {
+    final data = await request.validate({
+      'name': Rules.required().string().max(255),
+      'email': Rules.required().email().unique('users'),
+      'password': Rules.required().string().min(8).confirmed(),
+    });
+    final user = await User.create({
+      'name': data.string('name'),
+      'email': data.string('email'),
+      'password': await Hash.make(data.string('password')),
+    });
+    return Response.created(await _token(user));
+  }
+
+  Future<Object?> login(Request request) async {
+    final data = await request.validate({
+      'email': Rules.required().email(),
+      'password': Rules.required().string(),
+    });
+    final user = await Auth.retrieveByCredentials<User>({
+      'email': data.string('email'),
+      'password': data.string('password'),
+    });
+    if (user == null) {
+      throw ValidationException.withMessages({
+        'email': ['These credentials do not match our records.'],
+      });
+    }
+    return _token(user);
+  }
+
+  Future<Object?> logout(Request request) async {
+    await Auth.jwtGuard().invalidate(); // the token of this request
+    return Response.noContent();
+  }
+
+  Future<Map<String, Object?>> _token(User user) async => {
+    'token': await Auth.issueJwt(user),
+    'token_type': 'Bearer',
+  };
+}
+```
+<!-- /include -->
+
+<!-- include: packages/daravel/test/docs/security_examples_test.dart#auth-jwt-routes -->
+```dart
+// routes/api.dart
+void apiRoutes(Router router) {
+  final auth = AuthController();
+
+  router.post('/auth/register', auth.register).middleware([
+    Mw.throttle('register'),
+  ]);
+  router.post('/auth/login', auth.login).middleware([Mw.throttle('login')]);
+  router.post('/auth/logout', auth.logout).middleware([Mw.auth()]);
+}
+```
+<!-- /include -->
+
+In a project from `dartisan new` the controller and the routes are there
+already: write `Auth.issueJwt(user)` for `Auth.issueToken(user, 'api')` and
+use its result as the token (it is a string, without `.plainTextToken`), and
+write `Auth.jwtGuard().invalidate()` for `Auth.tokenGuard().revokeCurrent()`.
+Remove the `tokens:prune` task from `routes/console.dart` as well: it deletes
+expired personal access tokens and fails when no token guard is registered.
+One test of the template then no longer applies: delete
+`tokens are Sanctum tokens` in `test/conformance/api_contract_test.dart`,
+since a JWT is not one. `test/feature/auth_test.dart` stays as it is.
 
 ### ES256
 
@@ -312,32 +414,40 @@ what the provider documents, such as the `typ` header (`at+jwt`) in
 **Which user.** A `sub` is unique within its issuer: store the two together
 when you accept several. With tenants, the project's keys sign the tokens of
 all of them, so check the tenant as well (`firebase.tenant` in a Firebase
-token). In Microsoft Entra ID, give the URL and the issuer of one tenant and
+token). Google signs the tokens of service accounts with the keys and the
+issuer of Google Sign-In, for any `aud` the owner of the account asks for:
+where only people may sign in, check in the claims that `azp` is one of your
+own client ids, and trust an `email` only when `email_verified` is true. In
+Microsoft Entra ID, give the URL and the issuer of one tenant and
 not those of `common`: which issuer each key there may sign for is written in
 the key set, and `JwksVerifier` does not read it. Nor does it ask the
 provider about a token, so a user disabled after sign-in passes until `exp`.
 
 **The keys** are fetched on first use and kept for the rest of their
-`Cache-Control: max-age` (less `Age`), a day at most, or for a minute
-(`refetchInterval`) with `no-store` or `no-cache`. A token whose `kid` is
+`Cache-Control: max-age` or, without one, until their `Expires` (less `Age`),
+a day at most, or for a minute (`refetchInterval`) with `no-store` or
+`no-cache`. A token whose `kid` is
 unknown fetches them again, since providers rotate keys, at most once a
 minute whoever sent it. So a new key can be refused for up to a minute when a
 fetch has just happened, and a key replaced under the same `kid` is noticed
 only when the set's time is up. `flush()` forgets the keys at once, in the
-isolate that calls it.
+isolate that calls it. It is for a key known to be withdrawn, not for the path
+of a request: after every call the provider is asked again.
 
 When a fetch fails, the keys held go on verifying for a day (`maxStale`) and
-a warning is logged. The requests that meet the first failure wait for it, 10
-seconds at most; later tries run in the background. After the day, or with no
-keys yet, `verify` throws `JwtKeysUnavailableException`. It is a
+a warning is logged. The requests that meet the first failure wait for it,
+`fetchTimeout` (10 seconds) at most; later tries run in the background and
+hold up nobody. After the day, with no keys yet, or for a `kid` that is not
+among the keys held, `verify` then throws `JwtKeysUnavailableException` at
+once, until a request after a successful fetch. It is a
 `JwtException`, so code that catches that refuses the token; catch it first
 to answer `503`. The JWT guard (`auth.jwt`) never meets it: it verifies its
 own tokens with its own keys.
 
 The fetch is strict, because the key set decides whom the application
 believes: https only (`allowHttp: true` permits http, to any host: use it for
-a provider on the local machine), no redirect followed, 10 seconds, 512 KiB
-and 100 keys at most. A key or a URL in the token's own header (`jwk`, `jku`,
+a provider on the local machine), no redirect followed, `fetchTimeout`, 512
+KiB and 100 keys at most. A key or a URL in the token's own header (`jwk`, `jku`,
 `x5u`) is ignored, and a token without a `kid` is refused when several keys
 could be meant.
 
@@ -386,7 +496,7 @@ instead of starting an isolate per attempt (with argon2id at 64 MiB each,
 enough to run out of memory). Up to `HASH_QUEUE` hashes (1024; `0` for no
 limit) wait, each for at most `HASH_QUEUE_TIMEOUT` (`30s`); past either
 `Hash.make` and `Hash.check` throw `HashingSaturatedException`, answered as
-`503` with `Retry-After: 1`.
+`503` with a `Retry-After` of 1 to 3 seconds.
 
 On Linux, bcrypt runs in the system's C library (libxcrypt's `crypt_rn`,
 the implementation PHP uses), so a login costs what it costs in Laravel; on
@@ -422,8 +532,17 @@ final class PostPolicy extends Policy<Post> {
   const PostPolicy();
 
   @override
+  bool create(Authenticatable? user) => user is User && user.isEditor;
+
+  @override
   bool update(Authenticatable? user, Post post) =>
       user is User && user.id == post.userId;
+
+  @override
+  AuthResponse delete(Authenticatable? user, Post post) =>
+      user is User && user.isEditor
+      ? const AuthResponse.allow()
+      : const AuthResponse.deny('Only an editor deletes a post.');
 }
 ```
 <!-- /include -->
@@ -443,7 +562,28 @@ void registerPolicies(AuthorizationGate gate) {
 
 `Gate.allows`, `Gate.denies`, `Gate.authorize` (403 with `This action is
 unauthorized.`) and the `Mw.can('update', ['post'])` middleware
-(`can:update,post`) work like Laravel's. Policy methods default to `false`.
+(`can:update,post`) work like Laravel's. Policy methods default to `false`,
+and the ones `make:policy --model` writes answer `false` until you change
+them.
+
+`viewAny` and `create` get the user only, the others the user and the model;
+the user is `null` for a guest. A policy method, and the callback of
+`gate.define`, answers `true`, `false` or an `AuthResponse` with a message,
+or a `Future` of one of these; anything else, `null` included, refuses.
+Declare the type you return (`bool`, `Future<bool>`, `AuthResponse`), as
+above. An ability without a model, such as `create`, is asked with the class:
+
+<!-- include: packages/daravel/test/docs/security_examples_test.dart#auth-gate-calls -->
+```dart
+final bool may = await Gate.allows('create', [Post]);
+final AuthResponse answer = await Gate.inspect('delete', [post]);
+await Gate.authorize('create', [Post]); // or a 403
+```
+<!-- /include -->
+
+`allows` and `denies` return a `Future<bool>`, so `await` them; `authorize`
+and `inspect` return a `Future<AuthResponse>`. `Mw.can` passes route
+parameters only, so check `create` in the handler.
 
 ## Laravel equivalents
 

@@ -122,8 +122,8 @@ Future<_Outcome> _serve(
   // The hook stops only the hand-over, not the clean-up below.
   stopBeforeSpawn = false;
   if (result is _BeforeSpawn) {
-    // Past the checks: as a served application that stopped.
-    await probe?.shutdown();
+    // Past the checks. The application is released: the hook that threw was
+    // part of that.
     return (refused: null, warnings: warnings());
   }
   if (result is ConfigException) {
@@ -208,6 +208,28 @@ void main() {
         outcome.refused?.message,
         contains('between them: CACHE_LIMITER=file.'),
       );
+    });
+
+    test('refuses a store only a route names in idempotent(), with '
+        'APP_PROCESSES too', () async {
+      for (final (env, processes) in [
+        (const {'APP_CLUSTERED': 'true'}, null),
+        (const <String, String>{}, 2),
+      ]) {
+        final outcome = await _serve(
+          {...env, ..._shared},
+          processes: processes,
+          configure: (builder) => builder.withRouting(
+            api: (r) => r
+              ..post('/a', (_) => 'a').idempotent(store: 'process')
+              ..post('/b', (_) => 'b').idempotent(store: 'database'),
+          ),
+        );
+        expect(
+          outcome.refused?.message,
+          contains('between them: idempotent(store: process).'),
+        );
+      }
     });
 
     test('refuses with several isolates too, before they start', () async {

@@ -29,6 +29,8 @@ import '../../daravel/test/database/json_column_values_test.dart'
     show jsonColumnValueTests;
 import '../../daravel/test/database/generated_columns_test.dart'
     show generatedColumnTests;
+import '../../daravel/test/database/model_lost_updates_test.dart'
+    show modelLostUpdateTests;
 import '../../daravel/test/database/orm_eager_limit_test.dart'
     show eagerLimitTests;
 import '../../daravel/test/database/or_where_variants_test.dart'
@@ -39,6 +41,8 @@ import '../../daravel/test/database/pagination_cursor_values_test.dart'
     show cursorValueTests;
 import '../../daravel/test/database/statement_stacking_test.dart'
     show statementStackingTests;
+import '../../daravel/test/database/transaction_cancel_test.dart'
+    show transactionCancelTests;
 import '../../daravel/test/database/transaction_concurrency_test.dart';
 import '../../daravel/test/database/transaction_level_test.dart'
     show transactionLevelTests;
@@ -79,6 +83,7 @@ void main() {
       DatabaseManager(config, drivers: const {'mysql': MySqlDriver.fromConfig});
 
   group('polymorphic relations', () => polymorphicTests(open));
+  group('lost updates (#851)', () => modelLostUpdateTests(open));
   group('eager-load limit per parent (#869)', () => eagerLimitTests(open));
   group(
     'self relations and aggregates',
@@ -86,6 +91,7 @@ void main() {
   );
   group('transaction concurrency', () => transactionConcurrencyTests(open));
   group('transaction timeout', () => transactionTimeoutTests(open));
+  group('transaction cancel (#845)', () => transactionCancelTests(open));
   group('transaction level (#532)', () => transactionLevelTests(open));
   group('cache store concurrency', () => cacheStoreConcurrencyTests(open));
   group('cache counter values (LK-1)', () => cacheCounterValueTests(open));

@@ -26,4 +26,5 @@ dependencies:
   dartisan_cli: ^1.30.0-rc.1
 
 dev_dependencies:
+  daravel_test: ^1.30.0-rc.1
   test: ^1.33.0

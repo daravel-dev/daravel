@@ -165,6 +165,12 @@ import '../../daravel/test/http/trusted_proxies_config_test.dart'
     as http_trusted_proxies_config;
 import '../../daravel/test/http/upload_ole2_mime_test.dart'
     as http_upload_ole2_mime;
+import '../../daravel/test/http/cache_unreachable_answer_test.dart'
+    as http_cache_unreachable_answer;
+import '../../daravel/test/http/pool_exhausted_answer_test.dart'
+    as http_pool_exhausted_answer;
+import '../../daravel/test/http/request_timeout_report_test.dart'
+    as http_request_timeout_report;
 import '../../daravel/test/conformance/http_conformance_test.dart'
     as conformance_http_conformance;
 import '../../daravel/test/security/bearer_token_test.dart'
@@ -349,6 +355,18 @@ void main() {
     http_trusted_proxies_config.main,
   );
   group('http/upload_ole2_mime_test.dart', http_upload_ole2_mime.main);
+  group(
+    'http/cache_unreachable_answer_test.dart',
+    http_cache_unreachable_answer.main,
+  );
+  group(
+    'http/pool_exhausted_answer_test.dart',
+    http_pool_exhausted_answer.main,
+  );
+  group(
+    'http/request_timeout_report_test.dart',
+    http_request_timeout_report.main,
+  );
   group(
     'conformance/http_conformance_test.dart',
     conformance_http_conformance.main,

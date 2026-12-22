@@ -55,6 +55,10 @@ member MySQLException.message field final String
 member MySQLException.toString method -> String
 member MySQLServerException.errorCode field final int
 member MySQLServerException.toString method -> String
+member MySqlDriver.advisoryLock method -> Future<AdvisoryLock?>
+member MySqlDriver.advisoryLock(0) required String
+member MySqlDriver.advisoryLock(onWait:) optional void Function()?
+member MySqlDriver.advisoryLock(wait:) required Duration
 member MySqlDriver.allowPublicKeyRetrieval field final bool?
 member MySqlDriver.backstopGrace field static const Duration
 member MySqlDriver.changesSplitting static method -> bool
@@ -189,6 +193,6 @@ type MySQLClientException class extends MySQLException
 type MySQLException abstract class implements Exception
 type MySQLProtocolException class extends MySQLClientException
 type MySQLServerException class extends MySQLException
-type MySqlDriver final class implements DataExceptionErrors, PoolReportingDriver, QueryErrors, RefusedValueErrors, RetryableErrors, SessionTerminatingDriver, UnpreparedExecutor
+type MySqlDriver final class implements AdvisoryLockingDriver, DataExceptionErrors, PoolReportingDriver, QueryErrors, RefusedValueErrors, RetryableErrors, SessionTerminatingDriver, UnpreparedExecutor
 type StatementTimeoutException final class implements Exception
 type StatementTimeoutMode enum

@@ -5,6 +5,7 @@
 /// `UniqueRule`, `ModelNotFoundException`, `CorsMiddleware`, ...).
 library;
 
+export 'src/http/cancel_on_timeout.dart';
 export 'src/http/client.dart';
 export 'src/http/error_report.dart'
     show

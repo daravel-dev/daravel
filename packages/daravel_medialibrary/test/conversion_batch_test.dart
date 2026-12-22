@@ -1089,7 +1089,8 @@ void main() {
         final response = await TestClient(web).post('/shots');
         response
           ..assertStatus(503)
-          ..assertHeader('Retry-After', '1');
+          ..assertHeader('Retry-After');
+        expect(response.headers['Retry-After'], anyOf('1', '2', '3'));
         expect(await web.run(() => Media.query().count()), 0);
       } finally {
         release.complete();
