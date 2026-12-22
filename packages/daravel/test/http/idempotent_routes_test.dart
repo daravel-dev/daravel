@@ -39,6 +39,22 @@ final class _Refused implements Exception {
   const _Refused();
 }
 
+/// Allows what [allowed] says when it is asked.
+final class _ReportForm extends FormRequest {
+  _ReportForm(this.allowed);
+
+  final Future<bool> Function(Request request) allowed;
+
+  @override
+  Future<bool> authorize(Request request) => allowed(request);
+
+  @override
+  Map<String, Object> rules(Request request) => {'item': 'required'};
+
+  @override
+  String get forbiddenMessage => 'No reports for you.';
+}
+
 /// What a [_BreakableStore] can be asked for.
 enum _Op { read, write, lock }
 
@@ -159,11 +175,19 @@ void main() {
           (auth) => auth
             ..viaRequest<_User>('users', (r) {
               final id = r.header('x-user');
+              // A tenant named by the token, say.
+              if (r.header('x-token-tenant') case final tenant?) {
+                IdempotentMiddleware.tellApart(r, 'tenant', tenant);
+              }
               return id == null ? null : _User(id);
             })
             ..viaRequest<_Admin>('admins', (r) {
               final id = r.header('x-admin');
               return id == null ? null : _Admin(id);
+            })
+            ..viaRequest<_User>('staff', (r) {
+              final id = r.header('x-staff');
+              return id == null ? null : _User(id);
             }),
         )
         .withExceptions(
@@ -260,6 +284,19 @@ void main() {
     });
   });
 
+  test('the header sent twice is a 400, also with one key', () async {
+    await boot((r) => r.post('/orders', create).idempotent());
+    for (final second in ['key-1', 'key-2', '']) {
+      final request = Request.fake(
+        method: 'POST',
+        path: '/orders',
+        headers: const {'idempotency-key': 'key-1'},
+      )..headers.add('idempotency-key', second);
+      expect((await app.handle(request)).status, 400, reason: second);
+    }
+    expect(runs, 0);
+  });
+
   group('who asks', () {
     setUp(
       () => boot((r) {
@@ -267,6 +304,9 @@ void main() {
         r.post('/orders', create).idempotent().middleware(const ['auth']);
         r.post('/both', create).idempotent().middleware(const [
           'auth:users,admins',
+        ]);
+        r.post('/two', create).idempotent().middleware(const [
+          'auth:users,staff',
         ]);
         r.post('/open', create).idempotent();
         r.post('/other', create).idempotent();
@@ -297,6 +337,16 @@ void main() {
       expect(await json(admin), {'order': 2});
     });
 
+    test('two guards whose users are of one class and id are two', () async {
+      await send('/two', headers: const {'x-user': '1'});
+      final staff = await send('/two', headers: const {'x-staff': '1'});
+      expect(staff.headers.has('idempotency-replayed'), isFalse);
+      expect(await json(staff), {'order': 2});
+      expect(await json(await send('/two', headers: const {'x-staff': '1'})), {
+        'order': 2,
+      });
+    });
+
     test('a guest is its address', () async {
       await send('/open');
       expect(await json(await send('/open')), {'order': 1});
@@ -320,6 +370,150 @@ void main() {
         );
         expect(await json(response), {'order': order}, reason: tenant);
       }
+    });
+  });
+
+  test(
+    'what a middleware tells apart is another record on every route',
+    () async {
+      await boot((r) {
+        Middleware tenant() => FunctionalMiddleware((request, next) {
+          final id = request.header('x-tenant');
+          IdempotentMiddleware.tellApart(request, 'tenant', id);
+          return next(request);
+        });
+        r.post('/a', create).middleware([tenant()]).idempotent();
+        r
+            .post('/scoped', create)
+            .middleware([tenant()])
+            .idempotent(scope: (request) => request.header('x-shop'));
+      });
+      Future<Object?> order(
+        String path,
+        String? tenant, [
+        String? shop,
+      ]) async => json(
+        await send(path, headers: {'x-tenant': ?tenant, 'x-shop': ?shop}),
+      );
+      expect(await order('/a', '1'), {'order': 1});
+      expect(await order('/a', '2'), {'order': 2});
+      expect(await order('/a', null), {'order': 3});
+      expect(await order('/a', '1'), {'order': 1});
+      expect(await order('/scoped', '1', '9'), {'order': 4});
+      expect(await order('/scoped', '9', '1'), {'order': 5});
+      expect(await order('/scoped', '1', '9'), {'order': 4});
+    },
+  );
+
+  test('what tells tenants apart is a text or a number, not an object whose '
+      'text is the same for all, and scope: may name it too', () async {
+    await boot(
+      (r) => r
+          .post('/orders', create)
+          .idempotent(
+            scope: (request) {
+              final id = request.header('x-tenant');
+              IdempotentMiddleware.tellApart(request, 'tenant', id);
+              return null;
+            },
+          ),
+    );
+    expect(
+      () => IdempotentMiddleware.tellApart(
+        Request.fake(path: '/'),
+        'tenant',
+        const _User(1),
+      ),
+      throwsArgumentError,
+    );
+    Future<Object?> order(String tenant) async =>
+        json(await send('/orders', headers: {'x-tenant': tenant}));
+    expect(await order('1'), {'order': 1});
+    expect(await order('2'), {'order': 2});
+    expect(await order('1'), {'order': 1});
+  });
+
+  test('a guard may tell tenants apart, also on a route without auth, and a '
+      'tenant may have an unsigned 64-bit key', () async {
+    await boot((r) => r.post('/orders', create).idempotent());
+    Future<Object?> order(String tenant) async => json(
+      await send('/orders', headers: {'x-user': '7', 'x-token-tenant': tenant}),
+    );
+    expect(await order('1'), {'order': 1});
+    expect(await order('2'), {'order': 2});
+    expect(await order('1'), {'order': 1});
+    IdempotentMiddleware.tellApart(
+      Request.fake(path: '/'),
+      'tenant',
+      BigInt.parse('18446744073709551615'),
+    );
+  });
+
+  group('a form request that no longer allows it', () {
+    late bool allowed;
+
+    setUp(() async {
+      allowed = true;
+      await boot((r) {
+        r
+            .post('/reports', create)
+            .validates(_ReportForm((request) async => allowed))
+            .idempotent(store: 'breakable');
+        r
+            .post(
+              '/stream',
+              (_) => Response.stream(
+                Stream.value(utf8.encode('${++runs}')),
+                contentType: 'text/plain',
+              ),
+            )
+            .validates(_ReportForm((request) async => allowed))
+            .idempotent();
+      });
+    });
+
+    test('a repeat gets its 403, not the stored answer', () async {
+      expect((await send('/reports')).status, 201);
+      expect((await send('/reports')).headers['idempotency-replayed'], 'true');
+      allowed = false;
+      final refused = await send('/reports');
+      expect(refused.status, 403);
+      expect(await json(refused), {'message': 'No reports for you.'});
+      expect(refused.headers.has('idempotency-replayed'), isFalse);
+      allowed = true;
+      expect(await json(await send('/reports')), {'order': 1});
+      expect(runs, 1);
+    });
+
+    test('nor is it told that its request was completed', () async {
+      await send('/stream');
+      expect((await send('/stream')).status, 409);
+      allowed = false;
+      expect((await send('/stream')).status, 403);
+      expect(runs, 1);
+    });
+
+    test('also when the first finished between the two looks', () async {
+      await send('/reports');
+      final record = store.locks.single.replaceFirst('lock:', '');
+      final answer = await store.getStrict(record);
+      expect(answer, isNotNull);
+      await store._memory.forget(record);
+      final second = Completer<void>();
+      store
+        ..reads = 0
+        ..slowReads[2] = second.future;
+      allowed = false;
+      final repeat = send('/reports');
+      while (store.reads < 2) {
+        await Future<void>.delayed(const Duration(milliseconds: 1));
+      }
+      await store._memory.put(record, answer);
+      second.complete();
+      expect((await repeat).status, 403);
+      allowed = true;
+      expect((await send('/reports')).headers['idempotency-replayed'], 'true');
+      expect(runs, 1);
     });
   });
 
@@ -570,6 +764,62 @@ void main() {
       await first;
       expect(await store.lockOwner(name), 'other');
     });
+  });
+
+  test('a signed URL made anew is another request, and an expired one gets '
+      'the 403 of the signature', () async {
+    await boot(
+      (r) => r.post('/orders', create).name('orders').middleware(const [
+        'signed',
+      ]).idempotent(),
+    );
+    Future<Response> post(String url) => app.handle(
+      Request.fake(
+        method: 'POST',
+        path: '/orders',
+        query: Uri.parse(url).queryParameters,
+        ip: '10.0.0.1',
+        headers: const {'idempotency-key': 'key-1'},
+      ),
+    );
+    String url(Duration expires) =>
+        app.router.signedUrl('orders', expires: expires, absolute: false);
+    Clock.freeze();
+    addTearDown(Clock.restore);
+    final first = url(const Duration(minutes: 5));
+    expect((await post(first)).status, 201);
+    expect((await post(first)).headers['idempotency-replayed'], 'true');
+    expect((await post(url(const Duration(minutes: 9)))).status, 422);
+    Clock.travel(const Duration(minutes: 6));
+    expect((await post(first)).status, 403);
+    expect(runs, 1);
+  });
+
+  test('other headers are not compared, and a read of the same route ignores '
+      'the key', () async {
+    await boot((r) {
+      Object? handle(Request request) {
+        final run = ++runs;
+        return Response.json({'run': run}).withHeader('etag', '"$run"');
+      }
+
+      r.put('/page', handle).idempotent();
+      r.match(['GET', 'HEAD', 'POST'], '/both', handle).idempotent();
+    });
+    Future<Response> put(String etag) =>
+        send('/page', method: 'PUT', headers: {'if-match': etag});
+    expect((await put('"0"')).headers['etag'], '"1"');
+    final repeat = await put('"1"');
+    expect(repeat.headers['etag'], '"1"');
+    expect(repeat.headers['idempotency-replayed'], 'true');
+    expect(runs, 1);
+    await send('/both');
+    for (final method in ['GET', 'HEAD', 'GET']) {
+      final read = await send('/both', method: method, body: null);
+      expect(read.status, 200);
+      expect(read.headers.has('idempotency-replayed'), isFalse);
+    }
+    expect(runs, 5);
   });
 
   group('what is kept', () {

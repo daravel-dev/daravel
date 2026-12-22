@@ -420,16 +420,23 @@ Laravel has no such option in its core. The header follows the IETF draft
 | Request | Answer |
 | :-- | :-- |
 | no key | runs as without the option; `400` with `.idempotent(required: true)` |
-| a malformed key: not 1 to 255 visible ASCII characters, or with a comma, a backslash or a quote inside (the draft's quotes around it are optional) | `400` |
+| a malformed key: not 1 to 255 visible ASCII characters, or with a comma, a backslash or a quote inside (the draft's quotes around it are optional); or the header sent twice | `400` |
 | the same key while the first request still runs | `409` with `Retry-After` |
 | the same key with another path, query or body | `422` |
 | the same key after an answer below 400 | that answer |
-| the same key after a 4xx or 5xx | runs again |
+| the same key after the handler answered a 4xx or 5xx | runs again |
+| the same key after the handler answered below 400 and something after it failed (a middleware, the save of the session, the timeout of the route) | the answer of the handler |
 | the cache store cannot be reached, or was too slow to keep the key locked | `503` with `Retry-After`; the handler does not run |
 
 **Who asks.** An answer belongs to one route, method, host and user, so a key
-another user happens to send, or guesses, never shows it. A guest is told
-apart by the client address, as `throttle` does. A phone that moves from
+another user happens to send, or guesses, never shows it. The user is the
+one of the guard that `auth` let in (without `auth`, of the default guard),
+and user 7 of two guards is two users: a repeat that signs in through another
+guard runs again. A handler that asks a guard itself
+(`request.user(guard: 'admins')`) must put `auth:admins` on the route, or the
+answer belongs to the user of the default guard, or to a guest. A guest is told
+apart by the client address, as `throttle` does; behind a proxy that is not
+in `TRUSTED_PROXIES` all guests have one address. A phone that moves from
 Wi-Fi to the mobile network has another address, and its repeat runs again:
 put a route whose repeats matter behind `auth`.
 
@@ -444,23 +451,51 @@ router
     .idempotent(scope: (request) => request.header('X-Tenant'));
 ```
 
+The middleware that finds the tenant can say it once for all routes instead:
+
+```dart
+IdempotentMiddleware.tellApart(request, 'tenant', tenant.id);
+```
+
+The current team of [permissions](permissions.md#teams) is told apart
+without either, when a middleware sets it: the form request and the handler
+are too late.
+
 **Where it runs.** After every other middleware of the route, wherever you
 write `.idempotent()`: a user who may no longer do this gets the `401` or
 `403`, not the stored answer. It runs before the declared validation, because
 the first request may be what makes the repeat invalid (a `unique` rule on
-the order number). [Model binding](#route-model-binding) comes earlier: when
+the order number). Of the form request declared with `.validates()` only
+`authorize()` is asked again before a repeat gets the stored answer, and a
+"no" is its `403`: let it answer who may do this, not whether it was done
+already. A check inside the handler (`Gate.authorize`, a form request
+you run yourself) is not asked, since the handler does not run: put a right
+that can be taken away in a middleware such as `can:`, or in `authorize()`.
+[Model binding](#route-model-binding) comes earlier: when
 the handler deletes the model that the route binds, as in
 `DELETE /orders/{order}`, a repeat gets the `404` of the binding, not the
 stored answer. The handler does not run twice, so a client can take that
 `404` as done. To answer the repeat as the first request, look the model up in
 the handler instead of binding it.
 
+**Not for a login.** A stored answer cannot hold a session: a repeat of
+`POST /login` would say "logged in" without the cookie that makes it true,
+and for 24 hours that key could not log in. Leave `.idempotent()` off a
+route whose result is the session: login, logout, a two-factor step.
+Repeating those is safe without it. The session package logs a warning the
+first time the handler of such a route logs in or out, or gives the session
+a new id, under a key; it still keeps the answer, because a checkout that
+also logs in must not run twice. Other values that a handler put into the
+session or flashed are not put there again by a repeat either.
+
 **What is not kept.** A 4xx or 5xx is not kept, so that a corrected or later
 request can succeed. Whatever the handler wrote before such an answer is
 written again by the next one: write in a transaction. `Set-Cookie`, headers
 of the connection, a stream and a body above 256 KiB are not kept
 either. A repeat of a request whose answer was a stream or too large gets a
-`409` without `Retry-After` and does not run.
+`409` without `Retry-After` and does not run. A repeat has the cookies that
+the session middleware sets for the one who sends it, but a page in a stored
+answer still holds the CSRF token of the first.
 
 **The store.** Answers are kept for 24 hours (`ttl:`) in `CACHE_STORE`, or
 in the store you name with `store:`. They hold what the handler answered, so
@@ -486,6 +521,14 @@ for the route; `dartisan doctor` warns there about the other two. The server
 warns about a store its isolates do not share, and refuses to start with one
 its processes do not share under `APP_PROCESSES` above 1 or `APP_CLUSTERED`.
 `cache:clear` forgets the answers too.
+
+**Keys cost storage.** The client makes up the keys, and each new one keeps
+an answer of up to 256 KiB (about 350 KiB as stored) for the whole `ttl:`.
+The framework sets no limit of its own, not for guests either: 1,000 such
+answers took some 370 MiB of the `process` store, and a client that fills it
+pushes out the answers of others. Put `throttle` on a route that guests may
+call; it runs first, so what it refuses keeps nothing. `dartisan doctor`
+names the routes in production that have neither `throttle` nor `auth`.
 
 **When the store fails.** A record that cannot be read is a `503`, never a
 second run, also when only the values of Redis are gone and its locks still
@@ -514,6 +557,14 @@ well. A slow handler is no problem: it extends its lock while it runs. Open
 the transaction in the handler, not in a middleware around it: with the
 `database` store the lock would be part of that transaction, unseen by
 others until the commit.
+
+**What makes it another request.** The path, the query, the media type and
+the body (of a form with files: its fields and the name, type and content of
+each file). A [signed URL](#signed-urls) made anew has another signature and
+is a `422`; send the first URL again, and once that has expired the repeat
+gets the `403` of `signed`. Other headers are not compared: a repeat with
+another `Accept` or `If-Match` gets the stored answer. `GET`, `HEAD` and
+`OPTIONS` of the same route ignore the key.
 
 **The body.** A request with a key is compared with the first one, so its
 body is read before the handler runs. Any body but a multipart form is held

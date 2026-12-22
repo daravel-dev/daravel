@@ -99,6 +99,13 @@ final class PermissionRegistrar {
     final scope = Container.currentOrNull?.currentScope;
     if (scope != null) {
       scope.put<_ScopedTeam>(_ScopedTeam(team));
+      // An `.idempotent()` route must not show one team's answer to the
+      // same user in another.
+      if (teams) {
+        if (AuthScope.request() case final request?) {
+          IdempotentMiddleware.tellApart(request, 'permission.team', team);
+        }
+      }
     } else {
       _isolateTeam = team;
     }
