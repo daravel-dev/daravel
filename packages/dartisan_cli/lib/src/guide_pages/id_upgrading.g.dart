@@ -2,27 +2,575 @@
 // Do not edit; run `dart run tool/docs/generate.dart`.
 
 /// `docs/guide/id/upgrading.md`.
-const String pageIdUpgrading = r'''# Upgrade ke 1.30
+const String pageIdUpgrading = r'''# Upgrade ke 1.31
 
-Halaman ini untuk aplikasi yang berjalan di Daravel 1.29.x dan akan pindah
-ke 1.30. Isinya perubahan yang paling mungkin menghentikan aplikasi seperti
-itu atau mengubah perilakunya, dari yang paling berat, beserta apa yang
-perlu dilakukan untuk masing-masing. Ini bukan daftar lengkap: daftar
-lengkapnya ada di
+Halaman ini untuk aplikasi yang berjalan di Daravel 1.30.x dan akan pindah
+ke 1.31. Isinya apa yang harus Anda kerjakan, dimulai dari perubahan yang
+mengenai paling banyak aplikasi. Setiap butir menyebutkan cara mengetahui
+apakah butir itu berlaku untuk Anda, apa yang berubah, dan jalan
+kembalinya. Ini bukan daftar lengkap: daftar lengkapnya ada di
 [changelog](https://github.com/daravel-dev/daravel/blob/main/CHANGELOG.md).
-`dartisan upgrade` memindahkan paket-paketnya
-([dartisan](dartisan.md#upgrade)). Baca butir 1 sampai 5 sebelum deploy:
-tiga yang pertama mengubah jawaban server tanpa perubahan pada kode Anda,
-dan dengan sebagian pengaturan pada dua butir berikutnya server tidak lagi
-bisa start. 1.30 mensyaratkan Dart 3.14 atau lebih baru, sama seperti 1.29.
-Aplikasi yang masih di 1.28 mengerjakan [Upgrade ke 1.29](#upgrade-ke-129)
-di bawah lebih dulu.
+1.31 mensyaratkan Dart 3.14 atau lebih baru, sama seperti 1.30. Aplikasi
+yang masih di 1.29 mengerjakan [Upgrade ke 1.30](#upgrade-ke-130) di bawah
+lebih dulu.
+
+Pencariannya memakai `git grep`, yang bekerja sama di semua shell dan
+membaca file yang dilacak git. Bila pencarian tidak menemukan apa-apa,
+butir itu tidak berlaku untuk Anda, kecuali disebutkan lain.
 
 ## Sebelum deploy
 
+1. Baca [Periksa policy Anda](#periksa-policy-anda). Upgrade tidak
+   mengubahnya, dan hanya bagian inilah yang menyangkut siapa yang boleh
+   melihat data Anda.
+2. Bila Redis menyimpan cache, session, atau antrean Anda, atau bila ada
+   alert yang menghitung jawaban `500`, baca
+   [Saat Redis mati](#saat-redis-mati).
+3. Lakukan upgrade, lalu biarkan alatnya mencari apa yang bisa ditemukan:
+
+   ```bash
+   dartisan self-update     # a dartisan of 1.30 does not know what 1.31 removed
+   dartisan upgrade         # moves the packages, names the files that use it
+   dart fix --apply
+   dart analyze
+   dart test
+   ```
+
+4. Telusuri daftar periksa. Butir-butir berikut sampai ke server produksi
+   tanpa perubahan pada kode Anda:
+   - `migrate` memegang lock di koneksi databasenya sendiri (butir 1).
+   - Model memberikan salinan list, map, dan byte miliknya, dan nilai yang
+     hanya berbeda bentuk tidak lagi dianggap perubahan (butir 2).
+   - Transaksi yang selesai sebelum transaksi di dalamnya berakhir akan
+     di-rollback (butir 3).
+   - Job antrean yang melewati timeout-nya dihentikan pada query, lock,
+     dispatch, atau panggilan HTTP berikutnya (butir 4).
+   - Dalam rolling deploy, yang men-dispatch unique job di-deploy lebih dulu
+     (butir 5).
+   - Cookie session bersifat `Secure` bila `APP_URL` memakai `https`
+     (butir 6).
+   - Mesin kecil bisa menjalankan lebih sedikit isolate HTTP, dan urutan
+     hook shutdown berubah (butir 7).
+   - `paginate()` menyebut total yang lain untuk query yang dikelompokkan
+     (butir 8).
+   - JWT yang ditulis dalam bentuk tidak lazim ditolak (butir 11).
+
+Jalan kembali ke 1.30 adalah `pubspec.yaml` dan `pubspec.lock` yang lama dari
+git, lalu `dart pub get`. Jangan menulis `^1.30.0` untuk itu, karena
+constraint tersebut juga mengizinkan 1.31. 1.31 tidak membawa migration
+sendiri. Bila Anda memakai unique job, baca butir 5 sebelum kembali.
+
+## Periksa policy Anda
+
+Yang terdampak: aplikasi dengan policy yang ditulis `dartisan make:policy
+--model` sebelum 1.31, juga lewat `make:model --policy` atau `--all`. Policy
+itu mengizinkan semua orang, termasuk tamu, untuk `viewAny` dan `view`, dan
+mengizinkan setiap user yang login untuk `create`. Hanya `update` dan
+`delete` yang ditolak sampai Anda menulis aturannya. Mulai 1.31 perintah itu
+menulis policy yang menolak kelimanya, seperti di Laravel, tetapi **policy
+yang sudah Anda punya tidak berubah**.
+
+Cari semuanya, lalu baca setiap jawabannya:
+
+```bash
+git grep -nE -A1 '(viewAny|view|create)\(Authenticatable\?' -- '*.dart'
+```
+
+`=> true` dan `=> user != null` adalah tulisan perintah itu. Biarkan bila
+memang itu maksud Anda (katalog publik), dan di tempat lain tulis aturan Anda,
+misalnya `=> user is User && user.isEditor`. Tiga hal lagi yang perlu
+diketahui:
+
+- Policy hanya berlaku di tempat yang menanyakannya: `Mw.can(...)` atau
+  `can:create,post` di route, `Gate.allows`, `Gate.authorize`. Route yang
+  tidak menanyakannya terbuka bagi siapa pun yang bisa mencapainya, apa pun
+  isi policy-nya.
+- Stub yang sudah Anda publish (`stub:publish`) tetap dipakai: ubah juga
+  `policy.model` di sana, atau policy berikutnya akan terbuka lagi.
+- `UserPolicy` di proyek baru mengizinkan semua orang untuk `view` seorang
+  user, juga di 1.31. Tidak ada route proyek baru yang menanyakannya; route
+  yang Anda tambahkan mungkin menanyakannya.
+
+## Saat Redis mati
+
+Yang terdampak: aplikasi dengan `daravel_redis`, dan setiap alert, dashboard,
+atau klien yang menghitung jawaban `500`. Selama Redis tidak bisa dihubungi,
+atau menjawab bahwa ia tidak bisa melayani (sedang memuat data, menjadi
+replica, atau cluster-nya mati), aplikasi menjawab seperti ini:
+
+| Yang dilakukan request | 1.30 | 1.31 |
+| :-- | :-- | :-- |
+| membaca dengan `Cache.get` | dilayani, sebagai miss | sama |
+| `Cache.remember`, `rememberForever`, `flexible` | `500` | dilayani; nilainya dihitung ulang setiap kali, satu per satu di tiap isolate |
+| `Cache.put`, lock, job yang di-push, dan error-nya tidak ditangkap | `500` | `503` dengan `Retry-After` |
+| membaca atau mengubah session yang disimpan di Redis | halaman untuk tamu, atau `500` saat session disimpan; session yang tersimpan bisa hilang | `503`, dan semua orang tetap login sesudahnya |
+| halaman di grup `web` yang tidak pernah menyentuh session-nya | `500` | dilayani |
+| membawa JWT yang denylist-nya ada di Redis | `503` | sama |
+| `/up/ready`, Redis hanya untuk cache atau antrean | `503` di semua instance | `200` dengan `"status": "degraded"`, setelah Redis pernah tercapai sejak start |
+| `/up/ready`, session atau denylist JWT ada di Redis | `503` | sama |
+
+Pool database yang habis (`PoolExhaustedException`) kini juga `503` dengan
+`Retry-After`, yang sebelumnya `500`, dengan atau tanpa Redis. Dashboard,
+`daravel_mcp`, dan `daravel_teobiefy` menjawab `503` di tempat yang dulu
+dijawab `403`, `404`, `406`, `409`, atau `500` selama gangguan.
+
+Yang perlu dikerjakan:
+
+- **Alert pada `500`** tidak lagi melihat Redis yang mati atau pool yang
+  habis. Hitung juga `503`, di `http_requests_total{status}` atau di proxy.
+- **Alert pada `/up/ready`** tidak lagi melihat Redis yang hanya dipakai
+  untuk cache atau antrean. Pantau metrik baru
+  `health_check_up{check="redis"}`, yang saat itu bernilai `0`, atau baris log
+  `Readiness check [redis] failed`.
+- **Alert pada jumlah baris log** melihat lebih sedikit: error seperti ini
+  dicatat paling banyak sekali per detik, dengan jumlah sisanya di
+  `suppressed`.
+- **Database Anda** menanggung beban `Cache.remember` selama Redis mati.
+- **Klien** sebaiknya mengulang `503` setelah `Retry-After`-nya, 1 sampai 3
+  detik. Bila Redis hilang di tengah sebuah request, route-nya mungkin sudah
+  berjalan: request yang mengubah session-nya mendapat `503` sesudah itu, dan
+  apa yang ditulisnya ke database tetap tersimpan.
+- **Session handler atau cache store buatan Anda** memberi jawaban yang sama
+  hanya bila melempar apa yang diharapkan framework:
+  `ServiceUnavailableHttpException` dari `read` dan `write` milik handler,
+  `CacheUnreachableException` dari store.
+
+Jalan kembalinya, di tempat Anda membutuhkannya:
+
+- `REDIS_HEALTH_CRITICAL=true` membuat `/up/ready` gagal selama Redis mati,
+  seperti di 1.30.
+- `request.session.isUnavailable` memberi tahu sebuah halaman bahwa
+  session-nya tidak bisa dibaca, sehingga halaman itu bisa menampilkan apa
+  yang dilihat tamu, bukan `503`.
+- Sebuah renderer mengembalikan `500` untuk error dari cache dan pool:
+
+```dart
+.withExceptions((e) => e.render<PoolExhaustedException>(
+      (error, request) =>
+          Response.json({'message': 'Server Error'}, status: 500),
+    ))
+```
+
+## Daftar periksa
+
+### 1. `migrate` memegang lock database
+
+Yang terdampak: setiap aplikasi yang menjalankan migration. `migrate`,
+`migrate:rollback`, `migrate:reset`, dan `migrate:fresh` sekarang memegang
+lock dari awal sampai akhir, sehingga dua rilis yang start bersamaan tidak
+menjalankan migration yang sama dua kali. Yang kedua menunggu paling lama 60
+detik, lalu gagal dengan exit code 1 tanpa mengubah apa pun. Di sebagian
+besar aplikasi tidak ada hal lain yang terlihat. Cara mengetahuinya: jalankan
+`dartisan migrate` sekali di tempat Anda men-deploy, juga bila tidak ada yang
+perlu dimigrasi. Yang perlu diperhatikan:
+
+- **Satu koneksi tambahan.** Lock ini memakai koneksinya sendiri, di luar
+  `DB_POOL_SIZE`. User database yang dibatasi pada satu koneksi tidak bisa
+  menjalankan migration.
+- **PgBouncer** harus memberi dua koneksi server untuk setiap rilis yang
+  bermigrasi, dan satu untuk setiap rilis yang menunggu. Dengan
+  `default_pool_size=1`, `migrate` gagal dengan `MigrationLockException` yang
+  menyebutkan sebabnya.
+- **SQLite** mendapat file kosong di sebelah database,
+  `database.sqlite-migrate`, yang tetap ada di sana. User yang menjalankan
+  migration harus bisa menulisnya. `.gitignore` dari `dartisan new` sudah
+  mencakupnya (`*.sqlite-*`); tambahkan satu baris bila file Anda berekstensi
+  lain.
+- **Migration yang lama.** Isi `DB_MIGRATION_LOCK_TIMEOUT` dengan jumlah detik
+  yang lebih besar dari migration terlama Anda, bila beberapa rilis bisa
+  start bersamaan.
+- **Cluster yang menolak `GET_LOCK`** (Percona XtraDB Cluster dalam mode
+  `ENFORCING`) memerlukan jalan kembali di bawah ini.
+
+Jalan kembalinya: `DB_MIGRATION_LOCK_TIMEOUT=off` menjalankan migration tanpa
+lock, seperti di 1.30 ([Database](database.md#migrasi)).
+
+### 2. Model: apa yang dihitung sebagai perubahan
+
+Yang terdampak: kode yang menanyakan ke model apa yang berubah, dan kode yang
+mengedit list, map, atau byte di tempat. Status sebuah model sekarang
+mengikuti Laravel.
+
+```bash
+git grep -nE '(getChanges|wasChanged|getDirty|isDirty|isClean|replicate)\(|\.original\b' -- '*.dart'
+git grep -nE 'Cast\.(json|custom|vector)|ModelObserver<|jsonb?\(|binary\(' -- '*.dart'
+```
+
+Pencarian pertama menemukan kode yang bertanya. Yang kedua menemukan
+observer, dan atribut yang bisa berisi list, map, atau byte: periksa apa yang
+dilakukan kode Anda dengannya.
+
+- **List, map, atau byte yang dibaca dari model adalah salinan.** Editan di
+  tempat akan hilang kecuali Anda menyimpannya kembali ke model:
+
+  ```dart
+  post.setAttr('tags', [...post.getAttr<List<Object?>>('tags'), 'new']);
+  ```
+
+  Setiap pembacaan menyalin seluruh nilainya, jadi baca nilai yang besar
+  sekali saja, sebelum perulangan.
+- **Di observer `created`, `updated`, dan `saved`**, `isDirty()` bernilai true
+  untuk apa yang ditulis save itu. Tanyakan `wasChanged()` atau
+  `wasRecentlyCreated`.
+- **Setelah insert**, `getChanges()` kosong dan `wasChanged()` bernilai false.
+  Baca `attributes`, dan tanyakan `wasRecentlyCreated`.
+- **Setelah `save()` yang tidak menulis apa pun**, `getChanges()` masih berisi
+  perubahan dari save sebelumnya. Tanyakan `isDirty()` sebelum menyimpan.
+- **Nilai dalam bentuk lain bukan perubahan**: `'5'` untuk `5`, `1` untuk
+  `true` pada boolean, waktu yang sama sebagai teks dan sebagai `DateTime`.
+  `save()` lalu tidak menulis apa pun dan tidak mengubah `updated_at`.
+- **`created_at` atau `updated_at` yang diisi `null`** disimpan sebagai `NULL`
+  saat insert. Jangan mengisinya bila Anda ingin nilainya diisi otomatis.
+- **`replicate()`** ikut menyalin relasi yang sudah dimuat.
+- **`increment()` pada model yang belum pernah disimpan** melempar
+  `StateError`.
+- **Nilai yang diisi sebelum `increment()` pada kolom yang sama**, dan belum
+  disimpan, ditulis oleh `save()` berikutnya dan menimpa penghitung di baris
+  itu. Hapus pengisiannya, atau panggil `refresh()` lebih dulu, bila maksud
+  Anda hanya menaikkan nilainya.
+
+Tidak ada pengaturan yang mengembalikan perilaku lama. Perbedaan dengan
+Laravel yang masih ada dijelaskan di [Model](orm.md).
+
+### 3. Transaksi di dalam transaksi harus di-await
+
+Yang terdampak: kode yang memulai `DB.transaction` di dalam transaksi lain dan
+tidak menunggunya.
+
+```bash
+dartisan lint
+git grep -nE 'eagerError: true|\.ignore\(\)|unawaited\(' -- '*.dart'
+```
+
+`dartisan lint` melaporkan panggilan yang berdiri sendiri sebagai statement
+(`unawaited_in_db_transaction`), tetapi tidak yang disimpan di variabel. Bila
+body transaksi luar selesai lebih dulu, 1.30 meng-commit tulisan transaksi di
+dalamnya dan membuang job antreannya. 1.31 me-rollback semuanya dan melempar
+`StateError` yang menyebut savepoint yang masih terbuka. Await setiap
+panggilan di dalamnya. Tidak ada jalan kembali: hasil yang lama adalah
+transaksi setengah jadi.
+
+### 4. Job antrean yang melewati timeout dihentikan
+
+Yang terdampak: aplikasi yang job-nya kadang berjalan lebih lama dari
+`timeout`-nya (satu menit bila job tidak menentukannya).
+
+```sql
+SELECT COUNT(*) FROM failed_jobs WHERE exception LIKE '%has timed out%';
+```
+
+Job yang melewati timeout lalu berhasil pada percobaan berikutnya tidak ada di
+tabel itu; cari kata yang sama di log. Di 1.30 job seperti itu kehilangan
+transaksinya, tetapi query di luar transaksi tetap menulis, berdampingan
+dengan percobaan berikutnya. Sekarang query, `Cache.lock`, request `Http`,
+atau dispatch berikutnya melempar `OperationCancelledException`. Query yang
+sedang berjalan dihentikan, begitu juga request `Http`-nya, yang mungkin sudah
+diterima pihak lain.
+
+- Beri `timeout` yang lebih panjang untuk job yang memang butuh lebih lama.
+- Bungkus pembersihan yang tetap harus berjalan setelah timeout:
+  `await CancellationToken.uncancellable(() => row.delete());`
+- Di MySQL dan MariaDB query itu dihentikan lewat koneksi kedua
+  (`KILL QUERY`): sisihkan satu koneksi lagi di server.
+- Panggilan tool MCP yang dibatalkan klien dihentikan dengan cara yang sama.
+
+Tidak ada pengaturan yang membiarkan job seperti itu terus menulis. Untuk
+request web tidak ada yang berubah kecuali Anda memintanya
+(`HTTP_CANCEL_ON_TIMEOUT=enforce`), tetapi request yang melewati timeout-nya
+kini meninggalkan dua peringatan di log.
+
+### 5. Unique job dalam rolling deploy
+
+Yang terdampak: aplikasi yang di-deploy selagi versi lamanya masih berjalan,
+dan punya unique job atau job dengan debounce, atau memakai
+`WithoutOverlapping`.
+
+```bash
+git grep -nE 'uniqueId|debounceId|WithoutOverlapping|QueueLockKeys' -- '*.dart'
+```
+
+1.28 sampai 1.30 mengambil setiap lock dengan dua nama, yaitu nama dari 1.27
+dan nama Laravel. 1.31 hanya memakai nama Laravel.
+
+- **Dari 1.28, 1.29, atau 1.30**: upgrade dulu yang men-dispatch job (server
+  web, scheduler), baru worker-nya. Bila tidak, instance lama bisa melewatkan
+  dispatch sebuah unique job sampai satu jam.
+- **Dari 1.27 atau sebelumnya**: deploy dulu rilis dari 1.28 sampai 1.30 dan
+  biarkan setiap job dari versi lama selesai, atau kosongkan antreannya. Bila
+  tidak, sebuah unique job bisa berjalan dua kali.
+- **Setelah kembali ke 1.30** berlaku satu jam yang sama: dispatch sekali lagi
+  apa yang tidak boleh terlewat setelah satu jam itu, atau lepaskan lock-nya
+  lebih dulu, di store dari `QUEUE_UNIQUE_LOCK_STORE`:
+  `Cache.store('database').lock('unique:<jobName>:<uniqueId>').forceRelease()`.
+
+### 6. Cookie session bersifat `Secure` di `https`
+
+Yang terdampak: aplikasi dengan `daravel_session` yang tidak mengatur
+`SESSION_SECURE_COOKIE` dan yang `APP_URL`-nya diawali `https://`. Periksa
+environment servernya, bukan hanya `.env`:
+
+```bash
+grep -E '^(APP_URL|SESSION_SECURE_COOKIE)=' .env
+```
+
+Cookie session, `XSRF-TOKEN`, dan remember-me sekarang bersifat `Secure`, jadi
+browser membuangnya di halaman yang dibuka lewat `http` biasa: setiap request
+lalu memulai session baru dan form dijawab `419`. Situs di balik proxy yang
+mengakhiri TLS tidak terdampak, karena di sana browser memakai `https`.
+Layani situsnya lewat `https`, atau perbaiki `APP_URL`. Jalan kembalinya
+adalah `SESSION_SECURE_COOKIE=false`.
+
+Selama ini `dartisan install session` menulis persis baris itu di `.env`, dan
+baris itu masih berlaku. Di produksi dengan `https`, hapus baris tersebut.
+
+### 7. Cara server start dan berhenti
+
+**Jumlah isolate.** Yang terdampak: server Linux tanpa `APP_ISOLATES`, atau
+dengan `auto`, yang memorinya kurang dari sekitar 2 GiB, atau yang berjalan di
+container pada host cgroup v1. `auto` sekarang juga menghitung memori
+mesinnya: dengan 8 prosesor dan 1 GiB server menjalankan tiga isolate, yang
+sebelumnya delapan. `dartisan doctor` menampilkan jumlah dan alasannya, dan
+server mencatat baris yang sama di log. Jalan kembalinya adalah sebuah angka:
+`APP_ISOLATES=8`.
+
+**Crash berulang.** Yang terdampak: server dengan `APP_PROCESSES` di atas 1.
+Server berhenti dengan exit code 1 pada proses kelima yang keluar tak terduga
+dalam satu menit, dihitung dari semua prosesnya; sebelumnya pada yang keenam.
+Dengan lima proses atau lebih, satu kegagalan yang mengakhiri semuanya sudah
+cukup. Jalankan di bawah sesuatu yang menyalakannya lagi: systemd, atau
+container dengan restart policy.
+
+**Apa yang berjalan saat berhenti.** Yang terdampak: kode dengan hook
+`withShutdown`, atau service provider yang punya method bernama `shutdown`.
+
+```bash
+git grep -nE 'withShutdown|implements ServiceProvider|\bshutdown\(|ProcessSupervisor\(' -- '*.dart'
+```
+
+- Hook berjalan dalam urutan terbalik dari pendaftarannya, dan sebelum
+  framework menutup klien mail, HTTP, dan broadcasting miliknya. Beri
+  `phase: ShutdownPhase.close` pada hook yang menutup klien yang dipakai
+  bagian lain.
+- Hook juga berjalan saat boot gagal, jadi hook harus siap menghadapi apa yang
+  tidak pernah dibuat: `(c) async => c.resolved<SearchClient>()?.close()`.
+- `ServiceProvider` punya method `shutdown(Container)`, yang dipanggil
+  framework. Method Anda dengan nama itu dan signature lain tidak lagi bisa
+  di-compile: ganti namanya.
+- Sebuah aplikasi dilepas satu kali. Setelah `shutdown()`, atau setelah
+  `serve()` yang gagal, buat aplikasi baru dan jangan memakai yang lama lagi.
+
+Tidak ada pengaturan untuk urutan yang lama. Urutan yang baru ada di
+[Arsitektur](architecture.md).
+
+### 8. Total dari query yang dikelompokkan
+
+Yang terdampak: kode yang memanggil `paginate()`, `count()`, `sum()`,
+`avg()`, `min()`, atau `max()` pada query dengan `groupBy`, `having`, atau
+union.
+
+```bash
+git grep -nE 'groupBy\(|having(Raw)?\(|\.union(All)?\(' -- '*.dart'
+```
+
+- **`paginate()`** menyebut jumlah baris yang dihasilkan query, seperti di
+  Laravel. Untuk query yang dikelompokkan, dulu ia menyebut ukuran kelompok
+  pertama, jadi `total`, `last_page`, dan `links` berubah dan halaman yang
+  hilang kini muncul. Hapus total yang Anda koreksi sendiri.
+- **`count()`, `sum()`, dan lainnya dengan `having` atau union** membaca
+  baris hasil query, dengan kolom yang dipilihnya: `sum('orders.amount')`
+  memerlukan `amount` di dalam select. Dengan `groupBy` saja, hasilnya tetap
+  nilai kelompok pertama.
+- **MySQL dan MariaDB** menolak menghitung query seperti itu bila ia memilih
+  dua kolom dengan nama yang sama, misalnya `posts.id` dan `users.id` (error
+  1060). Beri alias pada salah satunya.
+
+Tidak ada pengaturan yang mengembalikan total yang lama.
+
+### 9. Test, CI, dan script
+
+- **Test yang menghitung query.** Halaman pertama `paginate()` tidak
+  menjalankan `COUNT(*)` bila tidak penuh, dan menjalankan `SELECT`-nya lebih
+  dulu bila penuh. JSON-nya sama. Perbaiki jumlah atau urutannya di test yang
+  memeriksanya:
+
+  ```bash
+  git grep -nE 'withQueryCount|captureQueries|DB\.listen' -- '*.dart'
+  ```
+
+- **`model:sync`** berakhir dengan exit code 1 bila tabel sebuah model tidak
+  ada, juga dengan `--check`. Dulu exit code-nya 0 padahal tidak ada yang
+  dibandingkan. Job CI yang menjalankannya harus `migrate` lebih dulu. Di
+  SQLite, MySQL, dan MariaDB perintah itu juga menulis `DateTime?`, yang dulu
+  `String?`, untuk `created_at`, `updated_at`, atau `deleted_at` tanpa cast,
+  dan `--check` melaporkan model seperti itu sampai Anda menjalankan
+  `model:sync` dan memperbaiki kode yang memakai teksnya.
+- **`route:explain`** berakhir dengan exit code 2 bila aplikasi tidak bisa
+  boot; 1 kini hanya berarti tidak ada route yang menjawab.
+- **`daragic:export`** sudah dihapus. `route:list --json`, atau tool dari
+  `dartisan mcp:serve`, menjawab pertanyaan yang sama. `dartisan upgrade`
+  hanya menemukannya di file Dart, jadi cari juga di file lain:
+  `git grep -n 'daragic:export'`.
+- **Command Anda sendiri yang bernama `check` atau `api:breaking`** bentrok
+  dengan command baru: `dartisan` berhenti dengan `Duplicate command`. Ganti
+  nama command Anda di `bootstrap/commands.dart`.
+- **Baris log `Database connection [...] opened.`** memerlukan
+  `DB_LOG_CONNECTIONS=true`.
+
+### 10. Klien Flutter yang digenerate ulang
+
+Yang terdampak: aplikasi dengan klien dari `dartisan client:flutter`. Tidak
+ada yang berubah sampai Anda men-generate-nya lagi. Setelah itu:
+
+- `Page` sudah tidak ada; tulis `ApiPage`.
+- Field yang memang sudah diwajibkan server kini juga wajib di klien: induk
+  yang anaknya wajib, dan field dengan `present`, `accepted`, atau `declined`,
+  kecuali yang `nullable`.
+  Kode yang tidak mengirimnya dulu mendapat `422`, dan kini tidak bisa
+  di-compile sampai mengirimnya.
+- Paketnya memerlukan `http` 1.5.0 atau lebih baru. Perintah itu membiarkan
+  `pubspec.yaml` Anda dan memberi tahu bila versinya perlu dinaikkan.
+- Class Anda yang meng-override `DaravelClient.send` atau `download` harus
+  menerima `idempotencyKey` dan `retry`.
+
+`openapi.json` yang di-commit berubah dengan cara yang sama pada
+`openapi:generate` berikutnya. Jalan kembalinya adalah tetap memakai klien
+yang sudah ada.
+
+### 11. JWT dari penerbit lain
+
+Yang terdampak: aplikasi yang JWT-nya tidak semuanya ditandatangani oleh
+Daravel, tymon/jwt-auth, atau firebase/php-jwt, atau yang punya `JwtDenylist`
+sendiri.
+
+```bash
+git grep -nE 'JwtCodec|JwtDenylist' -- '*.dart'
+```
+
+Ambil satu token dari setiap penerbit dan verifikasi dengan 1.31. Yang kini
+ditolak, padahal dulu diterima:
+
+- base64 dengan `=`, `+`, atau `/`, bukan base64url tanpa padding;
+- `alg` dengan huruf besar-kecil yang berbeda (`hs256`);
+- `exp`, `nbf`, atau `iat` yang bernilai `null`;
+- header `crit`, atau header `b64` selain `true`;
+- dengan `audience`, list `aud` yang memuat sesuatu selain teks.
+
+Tidak ada pengaturan yang menerimanya: minta penerbitnya menulis token yang
+standar. `JwtDenylist` buatan Anda menerima `9999-12-31T23:59:59Z` sebagai
+`expiresAt` untuk token tanpa `exp`, jadi kolomnya harus bisa menyimpan
+tanggal itu.
+
+Bila Anda menerima token tanpa `exp` (`JWT_REQUIRED_CLAIMS` kosong), cabut
+sekali lagi token yang Anda cabut sebelum upgrade: catatannya tetap berakhir
+setelah 365 hari, dan token itu akan berlaku lagi.
+
+### 12. Kode yang tidak lagi bisa di-compile
+
+`dart analyze` menemukan semua ini; `dart fix --apply` memperbaiki dua yang
+bertanda bintang.
+
+| Dihapus | Pakai |
+| :-- | :-- |
+| `AuthManager(onWarning:)` * | tidak ada; sejak 1.28 tidak pernah dipanggil |
+| `mcpRefusedCommands` * | `mcpNeverOffered` |
+| `mcpProductionRefused` | `mcpProductionOnlyInTerminal`, yang menyebut lebih banyak command |
+| `AuthState.token` | guard-nya (`Auth.tokenGuard(name).currentAccessToken()`, `Auth.jwtGuard(name).claims()`), atau `setToken(name, token)` dan `tokenOf(name)` |
+| `DistinctRule.distinctKeyDepth` | tidak ada |
+| `QueueLockKeys.legacy...`, `uniqueKeysOf`, `JobProcessor.legacyDebounceKey` | `QueueLockKeys.unique`, `overlap`, `debounce` |
+| `DaragicExportCommand`, `buildDam`, `damLock`, `damSections`, `damUnsupported`, `damVersion` | tool dari `dartisan mcp:serve` |
+
+`switch` atas `JwtAlgorithm` atau `JwtKey` yang menyebut semua kasus
+memerlukan satu lagi, untuk `rs256` dan `RsaJwtKey`.
+
+### 13. Nama publik baru bisa bentrok dengan nama Anda
+
+File yang memakai salah satu nama di bawah, dan mengimpor paketnya sekaligus
+library lain yang mendeklarasikannya, tidak lagi bisa di-compile
+(`ambiguous_import`): sembunyikan (`hide`) nama milik paket di file itu, atau
+ganti nama milik Anda.
+
+- `package:daravel`: `AdvisoryLock`, `AdvisoryLockingDriver`,
+  `CacheTypeException`, `CacheUnreachableException`, `CancelOnTimeout`,
+  `DatabaseObstacle`, `HttpBreakerException`, `IdempotentMiddleware`,
+  `JsonWebKeySet`, `JwksVerifier`, `JwtKeysUnavailableException`,
+  `LeveledHealthCheck`, `MemoryThresholds`, `MigrationLockException`,
+  `RsaJwtKey`, `ShutdownPhase`, dan `secretUrlPaths`
+- `package:daravel_redis`: `RedisUnavailableException`
+- `package:daravel_test`: `RedisOutage`, `Storm`, dan `TestRedis`
+- `package:dartisan_cli`: `ApiBreakingCommand` dan `CheckCommand`
+
+## Yang juga perlu diketahui
+
+- `Retry-After` dari request yang ditolak (load shedding, antrean hashing atau
+  konversi yang penuh) bernilai 1, 2, atau 3 detik, yang sebelumnya selalu 1.
+- `CompressResponseMiddleware` mengirim body berukuran 1 MiB atau lebih tanpa
+  kompresi bila tidak ada worker isolate yang senggang dalam 2 detik
+  (`HTTP_COMPRESS_OFFLOAD_WAIT`); sebelumnya ia menunggu tanpa batas.
+- `Cache.flexible` menghitung nilai yang belum ada satu kali, seperti
+  `Cache.remember`, dan pemanggil di isolate lain menunggunya. Bila
+  callback-nya lebih lama dari 10 detik, mereka mendapat
+  `LockTimeoutException`: berikan `lockTimeout:` yang lebih panjang.
+- `HASH_QUEUE_TIMEOUT` juga mencakup waktu start sebuah isolate hashing. Nilai
+  beberapa milidetik bisa menolak login-login pertama sebuah proses.
+- `SIGTERM` selagi server masih boot membiarkan provider yang sedang boot
+  selesai dan melepas apa yang sudah di-boot, sampai `SHUTDOWN_TIMEOUT`. Exit
+  code-nya 0, yang dulu milik sinyalnya (143).
+- Dengan `APP_DEBUG=true` atau `APP_ENV=testing`, atribut yang dibuang mass
+  assignment disebut dalam sebuah peringatan, sekali untuk setiap model dan
+  atribut.
+- URL di log menampilkan lebih sedikit: URL ter-encode yang memuat secret
+  menjadi `***` seluruhnya, dan webhook Slack, Discord, atau Telegram berhenti
+  setelah bagian path yang dikenal.
+- Server yang terus berada di atas 80% batas memori container-nya mencatat
+  satu peringatan (`SERVER_MEMORY_WARN_PERCENT`, `0` untuk mematikannya).
+- Worker yang memerlukan lebih dari 30 detik untuk boot kini bisa
+  mendapatkannya: `SERVER_READY_TIMEOUT`.
+
+## Yang baru
+
+- `router.post('/orders', orders.store).idempotent()`: request yang dikirim
+  lagi dengan `Idempotency-Key` yang sama mendapat jawaban pertama, dan
+  handler-nya tidak berjalan dua kali. Klien Flutter hasil generate mengirim
+  key itu dan mengulang sendiri. Core Laravel tidak punya opsi seperti ini.
+- `JwksVerifier.firebase(projectId)` dan `.google(clientId)` memeriksa ID
+  token Firebase dan Google, dan `JwksVerifier` memeriksa token Auth0, Okta,
+  atau Keycloak, seperti `CachedKeySet` dari firebase/php-jwt.
+- `migrate` tidak memerlukan `--isolated`: lock selalu diambil, di database dan
+  bukan di cache, dan rilis kedua menunggu yang pertama.
+- `HTTP_CANCEL_ON_TIMEOUT=enforce` menghentikan pekerjaan request yang
+  melewati timeout-nya: transaksinya di-rollback dan query-nya berakhir.
+- `Http.breaker(service: 'payments')` berhenti memanggil layanan yang terus
+  gagal, dan `Http.withoutRedirecting()` sama dengan milik Laravel.
+- `Storm` dan `TestRedis` di `daravel_test` memainkan gangguan di dalam test
+  biasa: Redis hilang, database lambat, pool habis, API yang tidak pernah
+  menjawab.
+- `dartisan check` menjalankan format, analisis, lint, kode hasil generate, dan
+  test dalam satu perintah, seperti merangkai Pint, Larastan, dan
+  `artisan test`.
+- `dartisan api:breaking --against=v1` menyebut perubahan API yang merusak
+  aplikasi mobile yang dibuat untuk versi lama.
+- `SERVER_MEMORY_RESTART_PERCENT=90` me-restart server dengan tertib sebelum
+  batas memori container mematikannya, seperti `queue:work --memory` untuk
+  worker.
+- `ServiceProvider.shutdown()` menghentikan apa yang dimulai `boot()`.
+
+## Upgrade ke 1.30
+
+Bagian ini untuk aplikasi yang berjalan di Daravel 1.29.x, baik berhenti di
+1.30 maupun lanjut ke 1.31. Isinya perubahan 1.30 yang paling mungkin
+menghentikan aplikasi seperti itu atau mengubah perilakunya, dari yang
+paling berat, beserta apa yang perlu dilakukan untuk masing-masing; nomor
+butir di dalamnya adalah nomornya sendiri. Baca butir 1 sampai 5 bagian ini
+sebelum deploy: tiga yang pertama mengubah jawaban server tanpa perubahan
+pada kode Anda, dan dengan sebagian pengaturan pada dua butir berikutnya
+server tidak lagi bisa start. Aplikasi yang masih di 1.28 mengerjakan
+[Upgrade ke 1.29](#upgrade-ke-129) di bawah lebih dulu.
+
+### Sebelum deploy 1.30
+
 Perubahan perilaku default berikut sampai ke server produksi tanpa
 perubahan pada kode Anda. Periksa masing-masing sebelum deploy pertama;
-nomornya merujuk ke butir daftar periksa di bawah.
+nomornya merujuk ke butir di bawah.
 
 - Server tanpa `APP_ISOLATES` menjalankan satu isolate HTTP untuk setiap
   prosesor yang boleh dipakainya, yang sebelumnya hanya satu, dan cache
@@ -44,8 +592,9 @@ nomornya merujuk ke butir daftar periksa di bawah.
 - Server dengan beberapa isolate membuka satu koneksi tambahan ke database
   saat mengakhiri sesi worker yang dimatikan (butir 12).
 - Konversi gambar yang di-upload berhenti setelah dua menit (butir 13).
-
-## Daftar periksa
+- Selama Redis atau database yang menyimpan cache mati, request yang
+  membawa JWT dijawab `503`
+  ([Yang juga perlu diketahui](#yang-juga-perlu-diketahui-untuk-130)).
 
 ### 1. `APP_ISOLATES` dan `CACHE_STORE` punya default baru
 
@@ -391,7 +940,7 @@ antara nama di `package:daravel` ada `Solution`, `SourceLocator`,
 `LiveDoctor`, `RecentErrors`, `CacheEvent`, `CacheHit`, `CacheMissed`,
 `CacheStats`, `PoolUsage`, `MetricSeries`, `RouteOutcome`,
 `RouteCandidate`, `TransactionFailure`, `ServerSizing`, `Swapped`,
-`WorkerSessions`, dan `redactUrl`; di `package:daravel_excel` ada
+`WorkerSessions`, `StrictReadCacheStore`, dan `redactUrl`; di `package:daravel_excel` ada
 `CellStyle`, `BorderStyle`, `HorizontalAlignment`, `VerticalAlignment`, dan
 `XlsReader`; dan di `package:daravel_test` ada `dartisan` dan
 `CommandResult`. File yang memakai salah satu nama ini, dan mengimpor paket
@@ -401,8 +950,16 @@ paket di file itu atau ganti nama milik Anda. Changelog mencantumkan setiap
 nama baru di bawah "Upgrading can change what an application sees"
 ([Versioning](releases.md#versioning)).
 
-## Yang juga perlu diketahui
+### Yang juga perlu diketahui untuk 1.30
 
+- Selama cache store yang menyimpan denylist JWT tidak bisa dibaca, request
+  yang membawa JWT yang sah dijawab `503 Service Unavailable` di tempat
+  user-nya ditanyakan. Dengan `redis`, `tiered`, atau `file`, request itu
+  dulu dilayani tanpa memeriksa apakah token-nya sudah dicabut; dengan
+  `database` jawabannya `500`. Cache store buatan Anda yang membungkus salah
+  satu dari tiga yang pertama harus mengimplementasikan
+  `StrictReadCacheStore` dan meneruskan `getStrict` dan `manyStrict`
+  ([Autentikasi](auth.md#jwt)).
 - `Schema.getColumns` di PostgreSQL memberi tipe kolom time atau timestamp
   beserta presisinya: `timestamp(0) without time zone`. Kode yang
   membandingkan tipenya sebaiknya membandingkan awalnya.
@@ -435,7 +992,7 @@ nama baru di bawah "Upgrading can change what an application sees"
 ## Upgrade ke 1.29
 
 Bagian ini untuk aplikasi yang berjalan di Daravel 1.28.x, baik berhenti di
-1.29 maupun lanjut ke 1.30. Isinya perubahan 1.29 yang paling mungkin
+1.29 maupun lanjut ke rilis berikutnya. Isinya perubahan 1.29 yang paling mungkin
 menghentikan aplikasi seperti itu atau mengubah perilakunya, dari yang
 paling berat, beserta apa yang perlu dilakukan untuk masing-masing; nomor
 butir di dalamnya adalah nomornya sendiri. Baca butir 1 dan 2 bagian ini
