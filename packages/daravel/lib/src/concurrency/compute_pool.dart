@@ -6,6 +6,7 @@ import 'dart:typed_data';
 
 import '../foundation/cancellation.dart';
 import 'isolate_payload.dart';
+import 'kept_timer.dart';
 
 /// Thrown by [ComputePool.run] when the pool cannot take the task: its wait
 /// queue is full, or no worker was free within `queueTimeout`.
@@ -460,6 +461,8 @@ FutureOr<Object> Function() _sendsBytes(FutureOr<Uint8List> Function() task) =>
 Object? _fromWire(Object? wire) => IsolatePayload.fromWire(wire!);
 
 void _workerMain(SendPort ready) {
+  // The pool kills this isolate.
+  keepTimer();
   final inbox = RawReceivePort();
   inbox.handler = (Object? message) {
     final (task, reply) = message! as (Object?, SendPort);

@@ -498,6 +498,7 @@ final class _EmbeddedStart {
 }
 
 Future<void> _embeddedMain(_EmbeddedStart start) async {
+  keepTimer();
   final inbox = ReceivePort();
   start.control.send(inbox.sendPort);
   var outcome = _EmbeddedOutcome.stopped;
