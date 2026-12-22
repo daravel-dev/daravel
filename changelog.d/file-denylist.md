@@ -1,6 +1,6 @@
 ### Upgrade notes
 
-- A logout with `CACHE_STORE=file` waits for the disk (`fsync`), some milliseconds on a slow one. No new public name.
+- A logout with `CACHE_STORE=file` waits for the disk (`fsync`), some milliseconds on a slow one. While the server's user cannot read the cache directory, every request that carries a valid JWT gets 503. No new public name.
 
 ### Fixed
 
