@@ -271,4 +271,159 @@ void main() {
     expect(asked, greaterThan(0));
     expect(await alive(_parts(id).pid), isTrue);
   }, skip: skip);
+
+  // #1015: a server may refuse a statement that identifies the session. The
+  // privileges are taken from PUBLIC in a database of this test's own, so
+  // no other test meets them; `daravel` is a superuser and keeps them.
+  group('a server that refuses to identify the session', () {
+    const database = 'daravel_untagged';
+    const role = 'daravel_untagged';
+
+    Future<void> asAdmin(
+      Future<void> Function(QueryExecutor admin) body, {
+      String? inDatabase,
+    }) async {
+      final config = _databases().connections['pgsql']!;
+      final driver = PostgresDriver(
+        host: config.host!,
+        port: config.port!,
+        database: inDatabase ?? config.database,
+        username: config.username,
+        password: config.password,
+        maxConnections: 1,
+      );
+      await driver.connect();
+      try {
+        await body(driver);
+      } finally {
+        await driver.close();
+      }
+    }
+
+    Future<void> drop() => asAdmin((admin) async {
+      await admin.execute('DROP DATABASE IF EXISTS $database WITH (FORCE)');
+      await admin.execute('DROP ROLE IF EXISTS $role');
+    });
+
+    setUp(() async {
+      if (skip != null) {
+        return;
+      }
+      await drop();
+      await asAdmin((admin) async {
+        await admin.execute("CREATE ROLE $role LOGIN PASSWORD 'secret'");
+        await admin.execute('CREATE DATABASE $database');
+      });
+    });
+    tearDown(() async {
+      if (skip == null) {
+        await drop();
+      }
+    });
+
+    late List<String> warnings;
+    PostgresDriver refused() {
+      final config = _databases().connections['pgsql']!;
+      warnings = [];
+      final driver = PostgresDriver.fromConfig(
+        'pgsql',
+        ConnectionConfig(
+          driver: 'pgsql',
+          host: config.host,
+          port: config.port,
+          database: database,
+          username: role,
+          password: 'secret',
+        ),
+        onWarning: warnings.add,
+      );
+      addTearDown(driver.close);
+      return driver;
+    }
+
+    for (final (what, statement) in [
+      (
+        'the tag',
+        'REVOKE EXECUTE ON FUNCTION set_config(text, text, boolean) '
+            'FROM PUBLIC',
+      ),
+      (
+        'the read of its backend',
+        'REVOKE SELECT ON pg_stat_activity FROM PUBLIC',
+      ),
+    ]) {
+      test('$what refused: the connection is used, its session is not '
+          'listed, and one warning says so', () async {
+        await asAdmin(
+          (admin) => admin.execute(statement),
+          inDatabase: database,
+        );
+        final driver = refused();
+        await driver.connect();
+        // A second connection, and a reset (a dirty session), which
+        // identify again.
+        await driver.transaction((tx) async {
+          await tx.select('SELECT 1');
+          expect(await driver.select('SELECT 1 AS n'), [
+            {'n': 1},
+          ]);
+        });
+        await driver.execute('SET statement_timeout = 12345');
+        expect(await driver.select('SELECT 2 AS n'), [
+          {'n': 2},
+        ]);
+        expect(driver.sessionIds(), isEmpty);
+        expect(warnings, hasLength(1));
+        expect(
+          warnings.single,
+          allOf(
+            startsWith('[pgsql] '),
+            contains('42501'),
+            contains('is not ended'),
+          ),
+        );
+      }, skip: skip);
+    }
+
+    test('a LISTEN connection receives all the same', () async {
+      await asAdmin(
+        (admin) => admin.execute(
+          'REVOKE EXECUTE ON FUNCTION set_config(text, text, boolean) '
+          'FROM PUBLIC',
+        ),
+        inDatabase: database,
+      );
+      final driver = refused();
+      await driver.connect();
+      final received = Completer<String>();
+      final subscription = driver
+          .listen('daravel_untagged')
+          .listen(received.complete, onError: received.completeError);
+      addTearDown(subscription.cancel);
+      // LISTEN is under way once onListen returned; notify until it arrives.
+      final notifying = Timer.periodic(
+        const Duration(milliseconds: 100),
+        (_) => unawaited(
+          driver.execute("SELECT pg_notify('daravel_untagged', 'hello')"),
+        ),
+      );
+      addTearDown(notifying.cancel);
+      expect(
+        await received.future.timeout(const Duration(seconds: 10)),
+        'hello',
+      );
+      notifying.cancel();
+      expect(driver.sessionIds(), isEmpty);
+    }, skip: skip);
+
+    test('a connection lost while it is identified still fails', () async {
+      PostgresDriver.debugAfterNaming = (run) =>
+          run('SELECT pg_terminate_backend(pg_backend_pid())');
+      addTearDown(() => PostgresDriver.debugAfterNaming = null);
+      final driver = refused();
+      await expectLater(driver.connect(), throwsA(anything));
+      expect(driver.isConnected, isFalse);
+      expect(warnings, isEmpty);
+    }, skip: skip);
+  });
 }
