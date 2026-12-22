@@ -9,9 +9,9 @@ import 'query_executor.dart';
 /// out; its migrations then run without a lock.
 abstract interface class AdvisoryLockingDriver implements DatabaseDriver {
   /// Takes the lock [name] (lower case letters and `_`, 20 at most) of this
-  /// connection's database, waiting up to [wait] while another session has
-  /// it; null when it still has. [onWait] is called once, when the first
-  /// try found the lock taken.
+  /// connection's database (on PostgreSQL, of its schema there), waiting up
+  /// to [wait] while another session has it; null when it still has.
+  /// [onWait] is called once, when the first try found the lock taken.
   ///
   /// The lock is held on a connection of its own, so that a pool of one is
   /// left to the work it guards, and ends with that connection: a killed

@@ -879,10 +879,14 @@ beberapa langkah. Seeding (`--seed`) berjalan setelah lock dilepas.
 
 | Database | Lock-nya |
 | --- | --- |
-| PostgreSQL | Advisory lock (`pg_try_advisory_xact_lock`) dalam transaksi yang tetap terbuka dan diam, di koneksinya sendiri |
+| PostgreSQL | Advisory lock (`pg_try_advisory_xact_lock`) dalam transaksi yang tetap terbuka dan diam, di koneksinya sendiri, satu key per schema |
 | MySQL, MariaDB | `GET_LOCK` di koneksinya sendiri, satu nama per database |
 | SQLite | Lock eksklusif pada berkas kosong di sebelah database, `database.sqlite-migrate`, yang tetap ada di sana; database in-memory tidak memerlukannya |
 
+- Di PostgreSQL, aplikasi atau tenant yang berbagi satu database dengan schema
+  masing-masing (`DB_SEARCH_PATH`) bisa bermigrasi bersamaan. Yang menentukan
+  adalah schema tempat tabel `migrations` dibuat, yaitu schema pertama di
+  search path yang memang ada.
 - Koneksi lock ini di luar `DB_POOL_SIZE`: migrasi tetap berjalan dengan pool
   berisi satu koneksi, dan server harus menerima satu koneksi tambahan.
 - Proses yang di-kill tidak meninggalkan lock: lock berakhir bersama

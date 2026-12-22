@@ -841,10 +841,14 @@ several steps. Seeding (`--seed`) runs after the lock is released.
 
 | Database | The lock |
 | --- | --- |
-| PostgreSQL | An advisory lock (`pg_try_advisory_xact_lock`) in a transaction that stays open, idle, on a connection of its own |
+| PostgreSQL | An advisory lock (`pg_try_advisory_xact_lock`) in a transaction that stays open, idle, on a connection of its own, one key per schema |
 | MySQL, MariaDB | `GET_LOCK` on a connection of its own, one name per database |
 | SQLite | An exclusive lock on an empty file beside the database, `database.sqlite-migrate`, which stays there; an in-memory database needs none |
 
+- On PostgreSQL applications or tenants that share a database, each with its
+  own schema (`DB_SEARCH_PATH`), migrate at the same time. The schema is the
+  one the `migrations` table is created in, the first of the search path that
+  exists.
 - The lock's connection comes on top of `DB_POOL_SIZE`: a migration works with
   a pool of one, and the server has to accept one connection more.
 - A process that is killed leaves no lock behind: the lock ends with its

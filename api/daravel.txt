@@ -11069,6 +11069,7 @@ member PoolWaitProbe.waited getter -> Duration
 member PoolWaitProbe.waited= setter Duration
 member PostgresDriver.advisoryKey static method -> int
 member PostgresDriver.advisoryKey(0) required String
+member PostgresDriver.advisoryKey(1) required String
 member PostgresDriver.advisoryLock method -> Future<AdvisoryLock?>
 member PostgresDriver.advisoryLock(0) required String
 member PostgresDriver.advisoryLock(onWait:) optional void Function()?

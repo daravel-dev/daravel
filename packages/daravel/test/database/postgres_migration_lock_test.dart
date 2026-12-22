@@ -19,7 +19,11 @@ void main() {
     return;
   }
 
-  DatabaseManager connect(String url, {String wait = '10'}) {
+  DatabaseManager connect(
+    String url, {
+    String wait = '10',
+    String? searchPath,
+  }) {
     final uri = Uri.parse(url);
     final user = uri.userInfo.split(':');
     final db = DatabaseManager(
@@ -33,7 +37,11 @@ void main() {
             port: uri.port,
             username: user.first,
             password: user.last,
-            options: {'pool': 1, 'migration_lock_timeout': wait},
+            options: {
+              'pool': 1,
+              'migration_lock_timeout': wait,
+              'search_path': ?searchPath,
+            },
           ),
         },
       ),
@@ -75,6 +83,73 @@ void main() {
         .timeout(const Duration(seconds: 20));
     expect(ran.expand((names) => names), ['items', 'index']);
     expect(log, ['index']);
+  });
+
+  group('schemas of one database', () {
+    setUp(() async {
+      final admin = connect(url);
+      for (final schema in ['lock_one', 'lock_two']) {
+        await admin.unprepared('DROP SCHEMA IF EXISTS $schema CASCADE');
+        await admin.unprepared('CREATE SCHEMA $schema');
+        addTearDown(
+          () => connect(url).unprepared('DROP SCHEMA $schema CASCADE'),
+        );
+      }
+    });
+
+    /// Runs [body] while a release on [searchPath] holds its lock.
+    Future<void> whileHeld(
+      String? searchPath,
+      Future<void> Function() body,
+    ) async {
+      final held = Completer<void>();
+      final gate = Completer<void>();
+      final holding = Migrator(connect(url, searchPath: searchPath), const [])
+          .locked(() {
+            held.complete();
+            return gate.future;
+          });
+      await held.future;
+      try {
+        await body();
+      } finally {
+        gate.complete();
+        await holding;
+      }
+    }
+
+    Future<List<String>> migrate(String? searchPath) => Migrator(
+      connect(url, wait: '0', searchPath: searchPath),
+      const [_Items()],
+    ).run();
+
+    test('do not wait for each other', () async {
+      await whileHeld('lock_one', () async {
+        expect(await migrate('lock_two'), ['items']);
+        expect(await migrate(null), ['items']);
+      });
+      expect(await migrate('lock_one'), ['items']);
+    });
+
+    test('exclude each other when their migrations table is one', () async {
+      await whileHeld('lock_one', () async {
+        // The schema that holds `migrations` counts, not how the path that
+        // leads to it is written.
+        for (final path in ['lock_one, public', 'not_there, lock_one']) {
+          await expectLater(
+            migrate(path),
+            throwsA(isA<MigrationLockException>()),
+            reason: path,
+          );
+        }
+      });
+      await whileHeld(null, () async {
+        await expectLater(
+          migrate('public'),
+          throwsA(isA<MigrationLockException>()),
+        );
+      });
+    });
   });
 
   test(

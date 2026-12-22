@@ -754,13 +754,18 @@ final class PostgresDriver
   /// The transaction is idle and `READ COMMITTED`, so it holds no snapshot:
   /// it does not hold back vacuum, and a `CREATE INDEX CONCURRENTLY` does
   /// not wait for it.
+  ///
+  /// The lock is one per schema, the one unqualified tables are created in
+  /// (`current_schema()` with this connection's [searchPath]): applications
+  /// and tenants that share a database, each with a `migrations` table of
+  /// its own, do not wait for each other.
   @override
   Future<AdvisoryLock?> advisoryLock(
     String name, {
     required Duration wait,
     void Function()? onWait,
   }) async {
-    final key = advisoryKey(AdvisoryLock.checkedName(name));
+    AdvisoryLock.checkedName(name);
     final connection = await pg.Connection.open(
       _endpoint,
       settings: pg.ConnectionSettings(
@@ -785,6 +790,14 @@ final class PostgresDriver
             "IN ('idle_in_transaction_session_timeout', "
             "'transaction_timeout')",
           );
+          if (searchPath.isNotEmpty) {
+            // Undone by the ROLLBACK that ends the transaction.
+            await run(searchPathStatement(searchPath));
+          }
+          final schema = await run(
+            "SELECT coalesce(current_schema(), '')::text AS schema",
+          );
+          final key = advisoryKey(name, '${schema.first.first}');
           final rows = await run(
             'SELECT pg_try_advisory_xact_lock($key)::int AS taken',
           );
@@ -820,10 +833,10 @@ final class PostgresDriver
     );
   }
 
-  /// The key of the advisory lock [name]: the first 56 bits of its SHA-1,
-  /// one namespace per database in PostgreSQL.
-  static int advisoryKey(String name) => sha1
-      .convert(utf8.encode('daravel:$name'))
+  /// The key of the advisory lock [name] of [schema]: the first 56 bits of
+  /// a SHA-1 over both. PostgreSQL keeps the keys of each database apart.
+  static int advisoryKey(String name, String schema) => sha1
+      .convert(utf8.encode('daravel:$name:$schema'))
       .bytes
       .take(7)
       .fold(0, (key, byte) => key << 8 | byte);
