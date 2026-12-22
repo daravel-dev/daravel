@@ -539,6 +539,47 @@ void main() {
       expect(trace, containsAllInOrder(['A shut down', 'hook', 'log closed']));
     });
 
+    test('from a callback that a provider registered in its boot waits, while '
+        'a later one boots', () async {
+      final signals = StreamController<void>();
+      final booting = Completer<void>();
+      final gate = Completer<void>();
+      final stopped = Completer<void>();
+      final app = build([
+        _Provider(
+          'A',
+          onBoot: (c) {
+            // As a listener of ProcessSignal.sigterm, which then calls exit.
+            signals.stream.listen((_) async {
+              await c.make<Application>().shutdown();
+              trace.add('exit');
+              stopped.complete();
+            });
+          },
+        ),
+        _Provider(
+          'B',
+          onBoot: (_) {
+            booting.complete();
+            return gate.future;
+          },
+        ),
+      ]).create();
+      final boot = expectLater(
+        app.boot(),
+        failsAs('The application was shut down before it had booted.'),
+      );
+      await booting.future;
+      signals.add(null);
+      await pumpEventQueue();
+      expect(trace, isEmpty);
+      gate.complete();
+      await Future.wait([boot, stopped.future]);
+      expect(trace.last, 'exit');
+      expect(trace, containsAllInOrder(['B shut down', 'A shut down', 'exit']));
+      await signals.close();
+    });
+
     test('from a boot step ends the boot after it', () async {
       final app = build([
         _Provider('A', onBoot: (c) => c.make<Application>().shutdown()),

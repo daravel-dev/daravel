@@ -118,6 +118,14 @@ final class _StoppedBeforeBooted extends StateError {
     : super('The application was shut down before it had booted.');
 }
 
+/// The boot of one provider of [app], in the zone of what it starts.
+final class _ProviderBoot {
+  _ProviderBoot(this.app);
+
+  final Application app;
+  bool over = false;
+}
+
 final class _RoutingConfig {
   const _RoutingConfig({
     this.api,
@@ -811,6 +819,15 @@ final class Application {
   static const Symbol _bootKey = #daravelBooting;
   static const Symbol _releaseKey = #daravelReleasing;
 
+  /// Whether this code is in a step of the boot under way, which waits for
+  /// it. A callback that a provider registered in its `boot()` (a signal, a
+  /// timer) stays in that zone, but once the provider has booted nothing
+  /// waits for it any more.
+  bool get _inBootStep => switch (Zone.current[_bootKey]) {
+    final _ProviderBoot boot => identical(boot.app, this) && !boot.over,
+    final booting => identical(booting, this),
+  };
+
   /// Whether [shutdown] was called: a boot under way stops at its next step.
   bool _stopRequested = false;
 
@@ -1477,7 +1494,15 @@ final class Application {
         continue;
       }
       _checkNotStopped();
-      await provider.boot(container);
+      final boot = _ProviderBoot(this);
+      try {
+        await runZoned<FutureOr<void>>(
+          () => provider.boot(container),
+          zoneValues: {_bootKey: boot},
+        );
+      } finally {
+        boot.over = true;
+      }
       _bootedProviders.add(provider);
     }
 
@@ -3992,7 +4017,7 @@ final class Application {
     }
     if (_booting case final booting? when !_booted) {
       _stopRequested = true;
-      if (_releasing == null && identical(Zone.current[_bootKey], this)) {
+      if (_releasing == null && _inBootStep) {
         return;
       }
       await booting.done;
