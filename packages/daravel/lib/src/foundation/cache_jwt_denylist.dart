@@ -25,12 +25,22 @@ final class CacheJwtDenylist implements JwtDenylist {
   final String prefix;
   CacheStore? _resolved;
 
+  /// As late as the 32 bits of the cache table's `expiration` can say
+  /// (2038-01-19, less a day).
+  static final DateTime _databaseEnd = DateTime.utc(2038, 1, 18);
+
   /// The cache store holding them.
   CacheStore get store => _resolved ??= _store();
 
   @override
   Future<void> add(String jti, DateTime expiresAt) async {
-    final left = expiresAt.difference(Clock.now().toUtc());
+    final now = Clock.now().toUtc();
+    var left = expiresAt.difference(now);
+    if (store is DatabaseStore &&
+        expiresAt.isAfter(_databaseEnd) &&
+        now.isBefore(_databaseEnd)) {
+      left = _databaseEnd.difference(now);
+    }
     if (left > Duration.zero) {
       await store.put('$prefix$jti', true, ttl: left);
     }
