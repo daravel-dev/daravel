@@ -291,7 +291,14 @@ void main() {
         await work();
         await work();
         expect(SyncStock.runs, 1);
-        expect(store.lockKeys, {key, '$key:first_dispatched_at'});
+        expect(store.lockKeys, {
+          key,
+          '$key:first_dispatched_at',
+          // Daravel's own: until when an older dispatch is delayed, and the
+          // owner once more for the workers of 1.28 to 1.30.
+          '$key:last_due_at',
+          'debounced_job:sync-stock:7',
+        });
       });
     });
   });

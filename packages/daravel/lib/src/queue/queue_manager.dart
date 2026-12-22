@@ -417,18 +417,13 @@ final class JobProcessor {
       await _fail(driver, queued, error, stackTrace, job: null);
       return .failed;
     }
-    final owner = payload.debounceOwner;
-    final debounce = owner == null ? null : debounceStore?.call();
-    final debounced = debounceKey(job);
+    final debounce = _debounceOf(payload, job);
     if (debounce != null) {
-      // A newer dispatch took over. No owner at all is run: the cache may
-      // have lost it, and a lost update is worse than an extra run.
-      final current = await debounce.get<String>(debounced);
-      if (current != null && current != owner) {
+      if (await debounce.isSuperseded(payload.debounceOwner!)) {
         await _finish(driver, queued, payload);
         return .deleted;
       }
-      await debounce.forget('$debounced:first_dispatched_at');
+      await debounce.endBurst();
     }
     final maxTries = (tries ?? payload.maxTries);
     final ctx = JobContext(
@@ -466,9 +461,6 @@ final class JobProcessor {
       // WithoutOverlapping, or abandoned past its timeout) fails without
       // running, instead of being released for ever. So does one whose
       // driver cannot count another attempt (the database queue at 255).
-      if (debounce != null && await debounce.get<String>(debounced) == owner) {
-        await debounce.forget(debounced);
-      }
       await _fail(
         driver,
         queued,
@@ -583,13 +575,14 @@ final class JobProcessor {
         return .deleted;
       }
       if (ctx.released) {
-        await driver.release(queued, ctx.releaseDelay ?? Duration.zero);
-        return .released;
+        return _release(
+          driver,
+          queued,
+          ctx.releaseDelay ?? Duration.zero,
+          debounce,
+        );
       }
       await _finish(driver, queued, payload);
-      if (debounce != null && await debounce.get<String>(debounced) == owner) {
-        await debounce.forget(debounced);
-      }
       await _announce(
         JobProcessed(
           connection: driver.name,
@@ -640,12 +633,6 @@ final class JobProcessor {
       // not go on next to attempt 2.
       timedOutAndReleased++;
     }
-    // A job that failed for good must not keep later dispatches waiting.
-    if (exhausted &&
-        debounce != null &&
-        await debounce.get<String>(debounced) == owner) {
-      await debounce.forget(debounced);
-    }
     if (exhausted) {
       await _fail(driver, queued, error, trace ?? StackTrace.current, job: job);
       return .failed;
@@ -658,6 +645,39 @@ final class JobProcessor {
       'Job ${payload.displayName} attempt ${queued.attempts} failed; '
       'retrying in ${delay.inSeconds}s: $error',
     );
+    return _release(driver, queued, delay, debounce);
+  }
+
+  _Debounce? _debounceOf(JobPayload payload, Job job) {
+    final store = payload.debounceOwner == null ? null : debounceStore?.call();
+    return store == null ? null : _Debounce(store, job);
+  }
+
+  /// Puts [queued] back for another attempt after [delay]; a debounced job
+  /// that a newer dispatch replaced while it ran is dropped instead, as it
+  /// would be then.
+  Future<JobOutcome> _release(
+    QueueDriver driver,
+    QueuedJob queued,
+    Duration delay,
+    _Debounce? debounce,
+  ) async {
+    if (debounce != null) {
+      try {
+        if (await debounce.isSuperseded(queued.payload.debounceOwner!)) {
+          await _finish(driver, queued, queued.payload);
+          return .deleted;
+        }
+        await debounce.expect(delay);
+      } on Object catch (error) {
+        // The attempt that follows asks the store again.
+        logger?.warning(
+          'Could not ask whether the debounced job '
+          '${queued.payload.displayName} was replaced; it is tried again: '
+          '$error',
+        );
+      }
+    }
     await driver.release(queued, delay);
     return .released;
   }
@@ -696,7 +716,7 @@ final class JobProcessor {
 
   /// Fails [queued], just reserved, without running it, with [error]:
   /// `failed_jobs`, the job's `failed()` hook and `JobFailed`, as a job that
-  /// fails after running does, and its unique lock and debounce released.
+  /// fails after running does, and its unique lock released.
   /// For a job a supervisor decided must fail ([WorkerOptions.failBeforeRun]),
   /// such as one whose worker was killed past its timeout. A job that cannot
   /// be built (`fromJson` throws) fails without its hook.
@@ -712,16 +732,6 @@ final class JobProcessor {
       job = registry.make(payload.jobName, payload.data);
     } on Object {
       job = null;
-    }
-    final owner = payload.debounceOwner;
-    final debounce = owner == null || job == null
-        ? null
-        : debounceStore?.call();
-    if (debounce != null) {
-      final key = debounceKey(job!);
-      if (await debounce.get<String>(key) == owner) {
-        await debounce.forget(key);
-      }
     }
     await _fail(
       driver,
@@ -1491,61 +1501,6 @@ final class QueueManager {
     'outside its body, or push with afterCommit: false.',
   );
 
-  /// `DebounceLock::acquire`: the last dispatch owns the key, and each job
-  /// checks it when it runs, so this works on every driver. Answers the
-  /// token, whether the burst passed [Job.debounceMaxWait], and how to
-  /// undo both when the push then fails (the previous owner, still queued,
-  /// must stay the one that runs).
-  Future<(String, bool, Future<void> Function())> _acquireDebounce(
-    CacheRepository store,
-    Job job,
-    Duration debounce,
-  ) async {
-    final key = JobProcessor.debounceKey(job);
-    final tenfold = debounce * 10;
-    final ttl = tenfold > const Duration(minutes: 5)
-        ? tenfold
-        : const Duration(minutes: 5);
-    final owner = const Uuid().v4();
-    final previous = await store.get<String>(key);
-    await store.put(key, owner, ttl: ttl);
-    final firstKey = '$key:first_dispatched_at';
-    int? restoreFirst;
-    var forgetFirst = false;
-    Future<void> undo() async {
-      if (await store.get<String>(key) == owner) {
-        if (previous == null) {
-          await store.forget(key);
-        } else {
-          await store.put(key, previous, ttl: ttl);
-        }
-      }
-      if (forgetFirst) {
-        await store.forget(firstKey);
-      } else if (restoreFirst case final first?) {
-        await store.put(firstKey, first, ttl: ttl);
-      }
-    }
-
-    final maxWait = job.debounceMaxWait;
-    if (maxWait == null) {
-      return (owner, false, undo);
-    }
-    final now = Clock.now().millisecondsSinceEpoch;
-    final first = await store.get<int>(firstKey);
-    if (first == null) {
-      await store.put(firstKey, now, ttl: ttl);
-      forgetFirst = true;
-      return (owner, false, undo);
-    }
-    if (now - first >= maxWait.inMilliseconds) {
-      await store.forget(firstKey);
-      restoreFirst = first;
-      return (owner, true, undo);
-    }
-    return (owner, false, undo);
-  }
-
   Future<Object?> _pushNow(
     Job job,
     String queue,
@@ -1743,7 +1698,7 @@ final class QueueManager {
         }
         // Whole, or a cancel in the middle would lose [undo].
         final (token, overdue, undo) = await CancellationToken.uncancellable(
-          () => _acquireDebounce(store, job, debounce),
+          () => _Debounce(store, job).acquire(locks.wait ?? debounce),
         );
         locks
           ..owner = token
@@ -2375,6 +2330,130 @@ final class QueueWorker {
       }
     }
     return false;
+  }
+}
+
+/// Which dispatch of a debounced job runs (Laravel's `DebounceLock`): the
+/// last one owns the key, and each job asks when a worker takes it, so this
+/// works on every driver.
+///
+/// The key stays when its job has run or failed for good. The dispatches it
+/// replaced can still be queued, due later than the newest (one with a longer
+/// delay, or a burst past [Job.debounceMaxWait]), and a missing key means
+/// that the store lost it: they would run after the newest one. It ends by
+/// itself, [_grace] after the last of them fell due.
+final class _Debounce {
+  _Debounce(this.store, this.job) : key = JobProcessor.debounceKey(job);
+
+  final CacheRepository store;
+  final Job job;
+  final String key;
+
+  /// The name releases before 1.28 used. Those up to 1.30 still read it, and
+  /// their workers forget [key] when the newest job is done: during a deploy
+  /// this one keeps the older dispatches from running. Remove both uses in
+  /// the minor release after 1.31.
+  String get _oldKey => 'debounced_job:${job.jobName}:${job.debounceId}';
+
+  String get _firstKey => '$key:first_dispatched_at';
+
+  /// Until when a dispatch is delayed, for those delayed longer than
+  /// [Job.debounceFor]: the owners after it have to live as long.
+  String get _dueKey => '$key:last_due_at';
+
+  Duration get _debounce => job.debounceFor ?? Duration.zero;
+
+  /// How long a job may wait past the moment it is due (a backlog, a paused
+  /// queue, a reservation that ran out) and still find the key.
+  Duration get _grace {
+    final tenfold = _debounce * 10;
+    return tenfold > const Duration(hours: 1)
+        ? tenfold
+        : const Duration(hours: 1);
+  }
+
+  static int get _now => Clock.now().millisecondsSinceEpoch;
+
+  /// Whether a newer dispatch took over from [owner]. Not when there is no
+  /// owner at all: the store may have lost it, and a lost update is worse
+  /// than an extra run.
+  Future<bool> isSuperseded(String owner) async {
+    final current =
+        await store.get<String>(key) ?? await store.get<String>(_oldKey);
+    return current != null && current != owner;
+  }
+
+  /// The job runs: a dispatch from now on is the first of a new burst.
+  Future<void> endBurst() => store.forget(_firstKey);
+
+  /// Notes that a job of this key falls due after [wait].
+  Future<void> expect(Duration wait) async {
+    if (wait <= _debounce) {
+      return; // Every owner lives longer.
+    }
+    final due = _now + wait.inMilliseconds;
+    if (due > (await store.get<int>(_dueKey) ?? 0)) {
+      await store.put(_dueKey, due, ttl: wait + _grace);
+    }
+  }
+
+  /// Makes a dispatch that waits for [wait] the owner. Answers the token,
+  /// whether the burst passed [Job.debounceMaxWait], and how to undo both
+  /// when the push then fails (the previous owner, still queued, must stay
+  /// the one that runs).
+  Future<(String, bool, Future<void> Function())> acquire(Duration wait) async {
+    final owner = const Uuid().v4();
+    final previous = await store.get<String>(key);
+    // Before the owner is written: whoever writes one after this reads it.
+    await expect(wait);
+    var ttl = (wait > _debounce ? wait : _debounce) + _grace;
+    await store.put(key, owner, ttl: ttl);
+    await store.put(_oldKey, owner, ttl: ttl);
+    final due = await store.get<int>(_dueKey);
+    if (due != null) {
+      final needed = Duration(milliseconds: due - _now) + _grace;
+      if (needed > ttl) {
+        ttl = needed;
+        // Not written again: a newer dispatch may own them by now.
+        await store.touch(key, ttl);
+        await store.touch(_oldKey, ttl);
+      }
+    }
+    int? restoreFirst;
+    var forgetFirst = false;
+    Future<void> undo() async {
+      for (final name in [key, _oldKey]) {
+        if (await store.get<String>(name) == owner) {
+          if (previous == null) {
+            await store.forget(name);
+          } else {
+            await store.put(name, previous, ttl: ttl);
+          }
+        }
+      }
+      if (forgetFirst) {
+        await store.forget(_firstKey);
+      } else if (restoreFirst case final first?) {
+        await store.put(_firstKey, first, ttl: ttl);
+      }
+    }
+
+    final maxWait = job.debounceMaxWait;
+    if (maxWait == null) {
+      return (owner, false, undo);
+    }
+    final first = await store.get<int>(_firstKey);
+    if (first == null) {
+      await store.put(_firstKey, _now, ttl: ttl);
+      forgetFirst = true;
+      return (owner, false, undo);
+    }
+    if (_now - first >= maxWait.inMilliseconds) {
+      await store.forget(_firstKey);
+      restoreFirst = first;
+      return (owner, true, undo);
+    }
+    return (owner, false, undo);
   }
 }
 
