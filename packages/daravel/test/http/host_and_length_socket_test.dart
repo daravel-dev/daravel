@@ -6,8 +6,6 @@ import 'dart:typed_data';
 import 'package:daravel/daravel.dart';
 import 'package:test/test.dart';
 
-import 'support/engine.dart';
-
 /// Which host and which body length a request has when its head could be
 /// read in two ways, over a real socket and on either HTTP engine (#762).
 /// How a refusal looks is each engine's: `dart:io` closes some without an
@@ -91,17 +89,11 @@ void main() {
             'Content-Length: 3\r\n\r\nabc',
       ),
     ]) {
-      test(
-        label,
-        () async {
-          final text = await send(await serve(), head);
-          expect(statuses(text), ['400'], reason: text);
-          expect(reached, 0);
-        },
-        skip: testEngine == 'io'
-            ? 'request_framing_test.dart tests it on dart:io'
-            : null,
-      );
+      test(label, () async {
+        final text = await send(await serve(), head);
+        expect(statuses(text), ['400'], reason: text);
+        expect(reached, 0);
+      });
     }
   });
 
