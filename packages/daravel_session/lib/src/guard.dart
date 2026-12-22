@@ -174,9 +174,12 @@ final class SessionGuard<T extends Authenticatable> extends RequestGuard<T>
   }
 
   /// Whether [session] is logged in as [user] with this guard, rather than
-  /// [user] set for the request only ([setUser]).
-  bool _holds(Session session, Authenticatable user) =>
-      '${session.get<Object>(sessionKey)}' == '${user.authIdentifier}';
+  /// [user] set for the request only ([setUser]), who may be a model that is
+  /// not saved yet and has no id.
+  bool _holds(Session session, Authenticatable user) => switch (user) {
+    Model(key: null) => false,
+    _ => '${session.get<Object>(sessionKey)}' == '${user.authIdentifier}',
+  };
 
   /// Every session guard of the application.
   static List<SessionGuard<Authenticatable>> _all() {
@@ -561,11 +564,11 @@ final class AuthenticateSessionMiddleware implements RunsBeforeBindings {
         continue;
       }
       final entry = session.get<Object>(guard.passwordHashKey);
-      if (entry == null || entry is String && guard._fits(password, entry)) {
-        // A first password, or an entry in the form of another version or key.
-        if (entry != guard._written(password)) {
-          guard._putEntry(session, user);
-        }
+      if (entry == null) {
+        guard._putEntry(session, user); // A first password.
+      } else if (entry is String && guard._fits(password, entry)) {
+        // The same password: at most in the form of another version or key.
+        session.rewriteHash(guard.passwordHashKey, guard._written(password));
       } else if (user case final Model model
           when model.wasChanged(user.authPasswordName) &&
               await guard._isStored(user)) {
