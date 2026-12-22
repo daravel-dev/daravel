@@ -418,6 +418,33 @@ row lock) atau ke pool yang terlalu kecil; `http` mengarah ke timeout klien yang
 lebih panjang daripada timeout request. Stream atau WebSocket yang tetap terbuka
 setelah handler-nya selesai bukan request yang melewati timeout.
 
+`HTTP_CANCEL_ON_TIMEOUT=enforce` juga membatalkan pekerjaan itu, sehingga
+koneksinya dikembalikan dan ia tidak menulis lagi setelah klien diberi tahu
+bahwa request-nya gagal:
+
+| Saat timeout, pekerjaan sedang berada di | Yang terjadi |
+| :-- | :-- |
+| `DB.transaction`, tanpa query yang berjalan | langsung di-rollback; apa pun yang masih dicoba di dalamnya melempar `OperationCancelledException` |
+| sebuah query | query berjalan sampai selesai, lalu transaksinya di-rollback; tanpa transaksi, yang ditulis query itu tetap ada |
+| `Cache.lock(...).block` | berhenti menunggu, dan lock tidak diambil |
+| job dari antrean `sync` | job dibatalkan dan gagal, tanpa percobaan ulang |
+| callback after-commit | callback berjalan sampai selesai: transaksinya sudah di-commit |
+| selain itu | terus berjalan sampai query, lock, atau dispatch berikutnya, yang melempar exception |
+
+Warning kedua kemudian hanya muncul untuk pekerjaan yang masih berjalan satu
+detik atau lebih. Exception yang mengakhiri handler yang dibatalkan tidak
+dilaporkan sebagai galat. Middleware global, `terminate()`, dan callback
+`request.defer` tetap berjalan seperti pada jawaban lain.
+
+Yang sudah ditulis handler di luar transaksi sebelum timeout tetap ada.
+Sebelum menyalakan `enforce`, biarkan `observe` berjalan sehari dan periksa
+route yang disebutnya: taruh penulisan yang terdiri dari beberapa langkah di
+dalam `DB.transaction`, dan pekerjaan yang harus selesai di job antrean.
+Panggil `request.cancellation.throwIfCancelled()` di dalam loop panjang milik
+Anda sendiri, dan bungkus pembersihan yang memerlukan query dengan
+`CancellationToken.uncancellable`. Commit yang sudah dikerjakan database tetap
+berhasil, jadi `503` tidak membuktikan bahwa tidak ada yang tertulis.
+
 ## Di belakang reverse proxy
 
 Para worker berbagi port, dan sistem operasi menyerahkan setiap *koneksi*

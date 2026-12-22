@@ -391,6 +391,32 @@ query runs in it. A steady `query` or `transaction` points at the database
 client timeout longer than the request's. A stream or a WebSocket that stays
 open after its handler returned is not a request past its timeout.
 
+`HTTP_CANCEL_ON_TIMEOUT=enforce` also cancels that work, so that it gives its
+connection back and does not write after the client was told it failed:
+
+| At the timeout the work is in | What happens to it |
+| :-- | :-- |
+| `DB.transaction`, no query running | it rolls back at once; what its body still tries throws `OperationCancelledException` |
+| a query | the query runs to its end, then the transaction rolls back; without one, the query's own write stays |
+| `Cache.lock(...).block` | the wait ends, and the lock is not taken |
+| a job of the `sync` queue | the job is cancelled and fails, without a retry |
+| an after-commit callback | the callbacks run to their end: the transaction has committed |
+| anything else | it runs on until its next query, lock or dispatch, which throws |
+
+The second warning then comes only for work that ran on for a second or more.
+The exception that ends a cancelled handler is not reported as an error, and
+the global middleware, `terminate()` and `request.defer` callbacks run as for
+any answer.
+
+What a handler wrote outside a transaction before the timeout stays. Before
+you turn `enforce` on, let `observe` run for a day and look at the routes it
+names: put a write of several steps in `DB.transaction`, and work that must
+finish in a queued job. Check `request.cancellation.throwIfCancelled()` in a
+long loop of your own, and wrap clean-up that needs a query in
+`CancellationToken.uncancellable`. A commit that the database is already
+carrying out still succeeds, so a `503` does not prove that nothing was
+written.
+
 ## Behind a reverse proxy
 
 The workers share the port, and the operating system hands each new
