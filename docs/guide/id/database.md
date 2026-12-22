@@ -863,7 +863,7 @@ batas menandakan cache yang lebih besar akan membantu.
 membuat driver sendiri.
 
 ## Migrasi
-<!-- sha256:d6fe77e5f0a4 -->
+<!-- sha256:fb020522f953 -->
 
 <!-- include: packages/daravel/test/docs/guide_examples_test.dart#migration -->
 ```dart
@@ -1002,6 +1002,26 @@ primary key, foreign key, dan kolom-kolom di dalam index:
 
 Bila rebuild gagal, misalnya karena ada baris yang ditolak tabel baru,
 tabel tetap seperti semula. Virtual table tidak bisa dibangun ulang.
+
+Di PostgreSQL, nilai-nilai sebuah `enumeration` adalah `CHECK` milik tabel.
+`enumeration(...).change()` menggantinya, dan gagal dengan `23514` bila ada
+baris dengan nilai yang tidak dimuat daftar baru; `change()` ke tipe lain
+menghapusnya. Daravel mengenali constraint-nya dari kolomnya
+(`VARCHAR(255)`), nama otomatisnya (`<tabel>_<kolom>_check`), dan isinya yang
+hanya berupa daftar nilai. Constraint dengan nama lain tetap ada,
+dan harus dihapus atau diubah di dalam migration. Begitu juga check pada
+tabel atau kolom yang diganti namanya dalam perubahan sebelumnya, karena
+namanya tetap seperti saat dibuat. Daftar milik Anda pada kolom `string` yang
+ditambahkan tanpa nama (`ADD CHECK (kind IN ('x', 'y'))`) tampak sama dengan
+milik Daravel dan dihapus oleh `change()` pada kolom itu. Untuk
+mempertahankannya, beri nama lain di migration baru yang tanggalnya sebelum
+perubahan itu
+(`ALTER TABLE posts RENAME CONSTRAINT posts_kind_check TO posts_kind_known`),
+atau tambahkan lagi di migration baru sesudah perubahan yang sudah
+dijalankan. Mengedit migration yang sudah dijalankan di production hanya
+membantu database baru. Bila sebuah daftar dihapus tanpa pengganti, `migrate`
+mencetak constraint itu beserta statement untuk mengembalikannya.
+Selengkapnya di [Upgrade](upgrading.md#postgresql).
 
 ### Kolom generated
 <!-- sha256:f27003ab84fe -->

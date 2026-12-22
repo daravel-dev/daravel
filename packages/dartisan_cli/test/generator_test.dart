@@ -676,8 +676,10 @@ export 'user.dart';
         expect(
           source,
           contains(
-            '  List<String> get tags => '
-            '[HorizonTags.model(candidate), HorizonTags.model(exam)];',
+            '  List<String> get tags => [\n'
+            '    HorizonTags.model(candidate),\n'
+            '    HorizonTags.model(exam),\n'
+            '  ];\n',
           ),
         );
         expect(
@@ -712,10 +714,7 @@ final class SendReminder extends Job {
   static const String name = 'send-reminder';
 
   factory SendReminder.fromJson(Map<String, Object?> json) => SendReminder(
-    candidate: ModelRef<User>(
-      () => User.definition,
-      json['candidate']!,
-    ),
+    candidate: ModelRef<User>(() => User.definition, json['candidate']!),
   );
 
   /// The [User], saved as its id and loaded fresh when the job runs.
@@ -734,9 +733,7 @@ final class SendReminder extends Job {
   List<String> get tags => ['User:${candidate.id}'];
 
   @override
-  Map<String, Object?> toJson() => {
-    'candidate': candidate.toJson(),
-  };
+  Map<String, Object?> toJson() => {'candidate': candidate.toJson()};
 
   @override
   Future<void> handle(JobContext ctx) async {

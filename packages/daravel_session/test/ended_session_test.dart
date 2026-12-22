@@ -9,9 +9,11 @@ import 'package:test/test.dart';
 
 /// A session that ended while another request ran with it: the slower one
 /// must not bring it back, and what worked for parallel requests before
-/// still does. In every driver, and with a handler of the application's own.
+/// still does. In every driver, and with a handler of the application's own;
+/// what is kept in the database on PostgreSQL too, with `DARAVEL_TEST_PG`.
 void main() {
-  const drivers = <String, Map<String, String>>{
+  final pg = Platform.environment['DARAVEL_TEST_PG'];
+  final drivers = <String, Map<String, String>>{
     'file': {'SESSION_DRIVER': 'file'},
     'database': {'SESSION_DRIVER': 'database'},
     'array': {'SESSION_DRIVER': 'array'},
@@ -29,26 +31,44 @@ void main() {
       'SESSION_STORE': 'process',
     },
     'a handler that cannot replace': {'SESSION_DRIVER': 'plain'},
+    if (pg != null && pg.isNotEmpty) ...{
+      'database on PostgreSQL': {'SESSION_DRIVER': 'database', ..._onPg(pg)},
+      'cache, database store on PostgreSQL': {
+        'SESSION_DRIVER': 'cache',
+        'SESSION_STORE': 'database',
+        ..._onPg(pg),
+      },
+    },
   };
 
   for (final MapEntry(key: driver, value: env) in drivers.entries) {
-    group(driver, () {
+    final onPg = env['DB_CONNECTION'] == 'pgsql';
+    group(driver, tags: onPg ? 'integration' : null, () {
       late Application app;
       late Map<String, Completer<void>> gates;
       late Map<String, Completer<void>> entered;
 
-      setUp(() async {
+      Future<void> start([Map<String, String> more = const {}]) async {
         gates = {};
         entered = {};
         final base = Directory.systemTemp.createTempSync('daravel_ended');
         addTearDown(() => base.deleteSync(recursive: true));
-        app = _app(base.path, env, (gate) async {
+        final started = app = _app(base.path, {...env, ...more}, (gate) async {
           entered[gate]?.complete();
           await gates[gate]?.future;
         });
         await app.boot();
-        addTearDown(app.shutdown);
-        await app.run(() async {
+        addTearDown(started.shutdown);
+        await started.run(() async {
+          if (onPg) {
+            addTearDown(
+              () => started.run(
+                () => DB.statement('DROP SCHEMA IF EXISTS $_schema CASCADE'),
+              ),
+            );
+            await DB.statement('DROP SCHEMA IF EXISTS $_schema CASCADE');
+            await DB.statement('CREATE SCHEMA $_schema');
+          }
           await App.make<Migrator>().run();
           for (final name in ['Ann', 'Bob']) {
             await DB.table('users').insert({
@@ -58,7 +78,9 @@ void main() {
             });
           }
         });
-      });
+      }
+
+      setUp(start);
 
       Future<Response> get(String path, _Jar jar) => jar.send(app, path);
 
@@ -219,7 +241,30 @@ void main() {
         expect(await body('/who', jar), 'web 1');
       });
 
-      if (driver == 'database') {
+      for (final mode in ['observe', 'enforce']) {
+        test('a request that goes on after its timeout does not undo a logout '
+            '(HTTP_CANCEL_ON_TIMEOUT=$mode)', () async {
+          await start({'HTTP_CANCEL_ON_TIMEOUT': mode});
+          for (final work in ['put', 'regenerate', 'regenerate-first']) {
+            final jar = _Jar();
+            await get('/login?id=1', jar);
+            final stolen = jar.copy();
+            final finish = await slow('/timed?gate=a&work=$work', jar.copy());
+            // Answered while its work still waits.
+            await Future<void>.delayed(const Duration(milliseconds: 350));
+            await get('/logout', jar);
+            final late = await finish();
+            await Future<void>.delayed(const Duration(milliseconds: 50));
+
+            expect(late.status, 503, reason: work);
+            expect(late.headers.all('set-cookie'), isEmpty, reason: work);
+            expect(await body('/who', stolen), 'guest', reason: work);
+            expect(await body('/who', jar), 'guest', reason: work);
+          }
+        });
+      }
+
+      if (env['SESSION_DRIVER'] == 'database') {
         test('one row per user is enough to change the id', () async {
           await app.run(
             () => DB.statement(
@@ -476,6 +521,41 @@ void main() {
     });
   });
 
+  test("a driver of the application's own keeps sessions", () async {
+    final dir = Directory.systemTemp.createTempSync('daravel_driver');
+    addTearDown(() => dir.deleteSync(recursive: true));
+    final file = '${dir.path}/app.sqlite';
+    final app = Application.configure(basePath: dir.path)
+        .withEnv({'APP_ENV': 'testing', 'DB_DATABASE': file})
+        .withConfig<DatabaseConfig>(
+          (env) =>
+              DatabaseConfig.fromEnv(env, basePath: dir.path).withConnections({
+                'own': ConnectionConfig(
+                  driver: 'custom_sqlite',
+                  database: file,
+                ),
+              }),
+        )
+        .withDatabaseDriver('custom_sqlite', SqliteDriver.fromConfig)
+        .withMigrations(const [CreateSessionsTable()])
+        .withLogLevel(LogLevel.emergency)
+        .create();
+    await app.boot();
+    addTearDown(app.shutdown);
+    await app.run(() async {
+      await App.make<Migrator>().run();
+      final handler = DatabaseSessionHandler(
+        connection: 'own',
+        lifetime: const Duration(hours: 1),
+      );
+      await handler.write('a', 'one');
+      await handler.write('a', 'two');
+      expect(await handler.read('a'), 'two');
+      expect(await handler.replace('a', 'three'), isTrue);
+      expect(await handler.remove('a'), isTrue);
+    });
+  });
+
   test('a session saved twice by the route is one session', () async {
     final handler = ArraySessionHandler(lifetime: const Duration(minutes: 1));
     final session = Session(name: 's', handler: handler);
@@ -527,6 +607,15 @@ final class _Jar {
     return response;
   }
 }
+
+/// A schema of its own: other test files use the same database.
+const String _schema = 'daravel_ended_session';
+
+Map<String, String> _onPg(String url) => {
+  'DB_CONNECTION': 'pgsql',
+  'DB_URL': url,
+  'DB_SEARCH_PATH': _schema,
+};
 
 Application _app(
   String base,
@@ -594,6 +683,19 @@ Application _app(
             request.session.put('slow', request.query['gate']);
             return 'slow $id';
           })
+          ..get('/timed', (Request request) async {
+            final work = request.query['work'];
+            await Auth.guard('web').id();
+            if (work == 'regenerate-first') {
+              await request.session.regenerate();
+            }
+            await wait(request.query['gate']);
+            if (work == 'regenerate') {
+              await request.session.regenerate(destroy: true);
+            }
+            request.session.put('slow', work);
+            return 'late';
+          }).timeout(const Duration(milliseconds: 300))
           ..get('/regenerate', (Request request) async {
             await wait(request.query['gate']);
             await request.session.regenerate(destroy: true);

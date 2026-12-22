@@ -54,7 +54,8 @@ butir itu tidak berlaku untuk Anda, kecuali disebutkan lain.
    - `paginate()` menyebut total yang lain untuk query yang dikelompokkan
      (butir 8).
    - Di SQLite, migration yang membuat ulang trigger setelah mengubah tabelnya
-     bisa gagal (butir 9).
+     bisa gagal, begitu juga migration PostgreSQL yang mengganti sendiri
+     `CHECK` milik sebuah `enumeration` (butir 9).
    - JWT yang ditulis dalam bentuk tidak lazim ditolak (butir 12).
 
 Yang ditemukan alatnya, sehingga tidak perlu Anda cari sendiri:
@@ -145,12 +146,19 @@ Yang perlu dikerjakan:
   dicatat paling banyak sekali per detik, dengan jumlah sisanya di
   `suppressed`.
 - **Database Anda** menanggung beban `Cache.remember` selama Redis mati.
+- **`throttle`** dihitung oleh setiap server sendiri (setiap proses bila
+  `APP_PROCESSES` di atas 1) selama store-nya tidak bisa menghitung, jadi
+  klien yang melewati limitnya mendapat `429` juga selama gangguan. Limit
+  `gcra()` dan `slidingWindow()` sementara itu dihitung dalam jendela waktu
+  tetap.
 - **Klien** sebaiknya mengulang `503` setelah `Retry-After`-nya, 1 sampai 3
   detik. Itu aman untuk request yang hanya membaca. Request yang menulis
   mungkin sudah menulis sebelum Redis gagal (pesanan tersimpan, lalu job-nya
-  tidak bisa di-push), jadi ulangi hanya di route dengan
-  `.idempotent()`. Klien `daravel_teobiefy` menyegel ulang body-nya di setiap
-  percobaan.
+  tidak bisa di-push), jadi ulangi hanya di route dengan `.idempotent()`.
+  Kirim `Idempotency-Key` yang sama. Jawaban dengan `Idempotency-Replayed`
+  adalah hasil percobaan pertama, juga bila gagal (`ApiException.replayed` di
+  klien Flutter hasil generate): percobaan lain memerlukan key baru. Klien
+  `daravel_teobiefy` menyegel ulang body-nya di setiap percobaan.
 - **Session handler atau cache store buatan Anda** memberi jawaban yang sama
   hanya bila melempar apa yang diharapkan framework:
   `ServiceUnavailableHttpException` dari `read` dan `write` milik handler,
@@ -318,7 +326,14 @@ diterima pihak lain.
 Tidak ada pengaturan yang membiarkan job seperti itu terus menulis. Untuk
 request web tidak ada yang berubah kecuali Anda memintanya
 (`HTTP_CANCEL_ON_TIMEOUT=enforce`), tetapi request yang melewati timeout-nya
-kini meninggalkan dua peringatan di log.
+kini meninggalkan dua peringatan di log. Variabel itu menerima `observe`
+(default) dan `enforce`; nilai lain menghentikan boot.
+
+Pembayaran yang dimulai `Payment.checkout` di dalam `DB.transaction` sudah
+berjalan di gateway ketika transaksinya dibatalkan. 1.31 mencatatnya setelah
+rollback dan menulis peringatan di log, tetapi pesanan Anda tidak ada. Mulai
+pembayaran setelah transaksi yang menyimpan pesanannya
+([Pembayaran](payments.md#menerima-pembayaran)).
 
 ### 5. Unique job dalam rolling deploy
 
@@ -355,12 +370,13 @@ environment servernya, bukan hanya `.env`:
 grep -E '^(APP_URL|SESSION_SECURE_COOKIE)=' .env
 ```
 
-Cookie session, `XSRF-TOKEN`, dan remember-me sekarang bersifat `Secure`, jadi
-browser membuangnya di halaman yang dibuka lewat `http` biasa: setiap request
-lalu memulai session baru dan form dijawab `419`. Situs di balik proxy yang
-mengakhiri TLS tidak terdampak, karena di sana browser memakai `https`.
-Layani situsnya lewat `https`, atau perbaiki `APP_URL`. Jalan kembalinya
-adalah `SESSION_SECURE_COOKIE=false`.
+Cookie session, `XSRF-TOKEN`, dan remember-me sekarang bersifat `Secure`,
+jadi browser membuangnya di halaman yang dibuka lewat `http` biasa: setiap
+request lalu memulai session baru dan form dijawab `419`. Situs di balik
+proxy yang mengakhiri TLS tidak terdampak, karena di sana browser memakai
+`https`. Layani situsnya lewat `https`, atau perbaiki `APP_URL`. Jalan
+kembalinya adalah `SESSION_SECURE_COOKIE=false`; `null` kini berarti "tidak
+diatur".
 
 Selama ini `dartisan install session` menulis persis baris itu di `.env`, dan
 baris itu masih berlaku. Di produksi dengan `https`, hapus baris tersebut.
@@ -379,7 +395,9 @@ server mencatat baris yang sama di log. Jalan kembalinya adalah sebuah angka:
 Server berhenti dengan exit code 1 pada proses kelima yang keluar tak terduga
 dalam satu menit, dihitung dari semua prosesnya; sebelumnya pada yang keenam.
 Dengan lima proses atau lebih, satu kegagalan yang mengakhiri semuanya sudah
-cukup. `ProcessSupervisor(maxCrashesPerMinute: N)` buatan Anda berhenti pada
+cukup. Selama masih ada proses lain yang melayani, server kini tetap
+berjalan, mencatat error di log, dan menjalankan lagi proses yang mati.
+`ProcessSupervisor(maxCrashesPerMinute: N)` buatan Anda berhenti pada
 crash ke-N, bukan N + 1. Jalankan server di bawah sesuatu yang menyalakannya
 lagi: systemd, atau container dengan restart policy.
 
@@ -438,22 +456,75 @@ git grep -nE 'groupBy\(|having(Raw)?\(|\.union(All)?\(' -- '*.dart'
 
 Tidak ada pengaturan yang mengembalikan total yang lama.
 
-### 9. SQLite: perubahan yang menulis ulang tabel
+### 9. Mengubah kolom di SQLite dan PostgreSQL
 
-Yang terdampak: migration untuk SQLite yang mengubah kolom, atau menambah atau
-menghapus kolom unique atau foreign key. Test yang memigrasi database SQLite
-dari kosong ikut menjalankan migration lama Anda, jadi jalankan `dart test`
-sebelum mencari.
+Yang terdampak: migration untuk PostgreSQL yang mengubah kolom `enumeration`
+atau kolom `string` dengan `CHECK` milik Anda, dan migration untuk SQLite yang
+mengubah kolom, atau menambah atau menghapus kolom unique atau foreign key.
+Test yang memigrasi database dari kosong ikut menjalankan migration lama Anda,
+jadi jalankan `dart test` sebelum mencari.
 
 ```bash
-git grep -nEi 'create trigger|\.change\(\)|dropColumn\(|dropForeign\(' -- '*.dart'
+git grep -nEi 'create trigger|Schema\.(create|table)\(|\.change\(\)|\.unique\(\)|storedAs|foreign|constrained|drop(Column|SoftDeletes|Timestamps)\(|_check\b|add check' -- '*.dart'
 ```
 
-Pencarian itu tidak menemukan kolom unique atau foreign key yang ditambahkan:
-cari di pemanggilan `Schema.table` Anda. SQLite tidak bisa melakukan
-perubahan seperti itu di tempat, jadi Daravel menulis ulang tabelnya. 1.31
-mempertahankan apa yang dulu hilang: trigger, `CHECK`, dan `WHERE` milik
-index.
+#### PostgreSQL
+
+`enumeration(...).change()` kini memberlakukan daftar nilai yang baru, dan
+`change()` ke tipe lain menghapus daftarnya. Sampai 1.30 constraint
+`<tabel>_<kolom>_check` tetap seperti semula, dan nilai baru ditolak pada
+penulisan pertama. Constraint dengan nama lain, atau yang isinya
+lebih dari sebuah daftar nilai, tetap ada.
+
+- **Daftar milik Anda tanpa nama** pada kolom `string`
+  (`ADD CHECK (kind IN ('x', 'y'))`) tampak sama dengan milik Daravel, dan
+  setiap `change()` pada kolom itu ke tipe selain `enumeration` kini
+  menghapusnya. `migrate` lalu mencetak constraint itu beserta statement untuk
+  mengembalikannya. Untuk mempertahankan daftarnya, beri constraint itu nama
+  sendiri, bukan `<tabel>_<kolom>_check`, di sebuah migration **baru** yang
+  tanggalnya sebelum migration yang mengubah kolomnya:
+
+  ```sql
+  ALTER TABLE posts RENAME CONSTRAINT posts_kind_check TO posts_kind_known;
+  ```
+
+  Bila perubahan itu sudah dijalankan, beri migration baru itu tanggal tepat
+  sesudahnya. Di sana daftarnya bisa sudah hilang atau masih ada (1.30
+  mempertahankannya), jadi tulis keduanya:
+
+  ```sql
+  ALTER TABLE posts DROP CONSTRAINT IF EXISTS posts_kind_check,
+    ADD CONSTRAINT posts_kind_known CHECK (kind IN ('x', 'y'));
+  ```
+
+  Mengedit migration yang sudah dijalankan di production hanya membantu
+  database baru: production tetap memakai daftar tanpa nama, dan `change()`
+  berikutnya menghapusnya.
+- **Migration yang memperbaikinya sendiri setelah `change()`** bisa gagal saat
+  dijalankan di database baru. Setelah diubah ke `string`, constraint itu
+  sudah tidak ada: tulis `DROP CONSTRAINT IF EXISTS`. Setelah daftarnya
+  diubah, constraint itu sudah ada: tulis `DROP CONSTRAINT IF EXISTS` sebelum
+  `ADD CONSTRAINT` Anda, atau hapus keduanya.
+- **Daftar yang tidak memuat nilai milik sebuah baris** gagal dengan `23514`
+  dan tidak mengubah constraint-nya. Perbaiki dulu barisnya.
+- **Database yang dimigrasi oleh 1.30 atau sebelumnya** tetap memakai daftar
+  lama, sedangkan yang dimigrasi dari kosong memakai daftar baru. Query ini
+  menunjukkan apa yang berlaku:
+
+  ```sql
+  SELECT conrelid::regclass, conname, pg_get_constraintdef(oid)
+  FROM pg_constraint WHERE contype = 'c';
+  ```
+
+#### SQLite
+
+Baris di bawah sebuah `Schema.create` tidak berlaku untuk Anda: apa yang
+dibuat bersama tabelnya tidak perlu menulis ulang tabel. Di bawah
+`Schema.table`, `unique()` pada kolom, foreign key yang ditambahkan atau
+dihapus, `change()`, dan `storedAs()` menulis ulang tabelnya; `foreignId()`
+tanpa `constrained()` tidak. SQLite tidak bisa melakukan perubahan seperti
+itu di tempat, jadi Daravel menulis ulang tabelnya. 1.31 mempertahankan apa
+yang dulu hilang: trigger, `CHECK`, dan `WHERE` milik index.
 
 - **Migration yang membuat ulang trigger** setelah perubahan seperti itu gagal
   dengan "trigger already exists". Hapus statement itu, atau tulis
@@ -481,6 +552,13 @@ Tidak ada pengaturan untuk kembali.
   git grep -nE 'withQueryCount|captureQueries|DB\.listen' -- '*.dart'
   ```
 
+- **Test `Cache.remember` dengan pemanggil pada saat yang sama.** Di dalam
+  `DB.transaction` setiap pemanggil kini menghitung sendiri nilai yang belum
+  ada, dan sebuah test `refreshDatabase` seluruhnya adalah satu transaksi:
+  test itu melihat satu perhitungan untuk setiap pemanggil. Di aplikasi,
+  ambil nilai yang mahal sebelum transaksinya.
+  `git grep -nE 'remember(Forever)?(<.*>)?\(' -- '*.dart'` menemukan
+  pemanggilannya.
 - **`model:sync`** berakhir dengan exit code 1 bila tabel sebuah model tidak
   ada, juga dengan `--check`. Dulu exit code-nya 0 padahal tidak ada yang
   dibandingkan. Job CI yang menjalankannya harus `migrate` lebih dulu. Di
@@ -584,8 +662,18 @@ bertanda bintang.
 | `QueueLockKeys.legacy...`, `uniqueKeysOf`, `JobProcessor.legacyDebounceKey` | `QueueLockKeys.unique`, `overlap`, `debounce` |
 | `DaragicExportCommand`, `buildDam`, `damLock`, `damSections`, `damUnsupported`, `damVersion` | tool dari `dartisan mcp:serve` |
 
-`switch` atas `JwtAlgorithm` atau `JwtKey` yang menyebut semua kasus
-memerlukan satu lagi, untuk `rs256` dan `RsaJwtKey`.
+- `currentAccessToken()` dan `claims()` mengembalikan `Future`, sedangkan
+  `AuthState.token` tidak: `await` hasilnya, sehingga fungsi yang tadinya
+  sinkron menjadi `async`.
+- **Argumen pertama `QueueLockKeys.unique`, `overlap`, dan `debounce` adalah
+  display name job itu**, yaitu nama class-nya kecuali Anda mengubahnya
+  (`SendInvoice`), bukan nama job (`send-invoice`) yang diterima
+  `legacyUnique`. Dengan nama job, kodenya tetap bisa di-compile, tetapi
+  key-nya lain: melepasnya tidak membebaskan apa pun, dan tidak ada error
+  yang memberi tahu. Berikan `job.displayName`, dan `hashed: true` untuk job
+  yang mengatur `uniqueKeyHashesDisplayName`.
+- `switch` atas `JwtAlgorithm` atau `JwtKey` yang menyebut semua kasus
+  memerlukan satu lagi, untuk `rs256` dan `RsaJwtKey`.
 
 ### 15. Nama publik baru bisa bentrok dengan nama Anda
 
@@ -621,6 +709,17 @@ ganti nama milik Anda.
   masing-masing mendapat salinan, bila store-nya menyimpan JSON (`redis`,
   `file`, `database`, `tiered`). Dulu mereka berbagi satu objek, termasuk
   perubahan padanya.
+- Cast tanggal melempar `FormatException` untuk teks `infinity` dan
+  `-infinity`, yang bisa disimpan timestamp PostgreSQL, seperti Carbon. Dulu
+  hasilnya null.
+  `SELECT COUNT(*) FROM events WHERE ends_at IN ('infinity', '-infinity')`
+  menemukannya. Pakai `Cast.custom` untuk kolom itu bila Anda menginginkan
+  null.
+- Personal access token yang `expires_at`-nya bukan tanggal, atau
+  `-infinity`, dianggap kedaluwarsa. `NULL` dan `infinity` tetap berarti
+  tidak pernah.
+- `timeout` dari `Concurrency.run` juga mencakup waktu start sebuah worker
+  isolate.
 - Dengan `APP_DEBUG=true`, `404` atau `405` yang tidak dijawab route mana pun
   punya key `solutions` di JSON-nya, dan browser mendapat halaman error;
   tidak dengan `APP_ENV=testing`, jadi test Anda melihat body yang sama.
@@ -650,6 +749,8 @@ ganti nama milik Anda.
   lagi dengan `Idempotency-Key` yang sama mendapat jawaban pertama, dan
   handler-nya tidak berjalan dua kali. Klien Flutter hasil generate mengirim
   key itu dan mengulang sendiri. Core Laravel tidak punya opsi seperti ini.
+  Kegagalan setelah handler mulai berjalan juga disimpan; setelah `4xx`
+  request berikutnya dijalankan.
 - `JwksVerifier.firebase(projectId)` dan `.google(clientId)` memeriksa ID
   token Firebase dan Google, dan `JwksVerifier` memeriksa token Auth0, Okta,
   atau Keycloak, seperti `CachedKeySet` dari firebase/php-jwt.
@@ -936,6 +1037,8 @@ Semua ini mengikuti Laravel:
 - Kolom lain yang diberikan ke `increment()` tetap dirty sesudahnya, jadi
   `save()` berikutnya menulisnya lagi, dan
   `increment('hits', 1, {'id': newId})` melempar error.
+- Sesudahnya `getChanges()` berisi apa yang ditulis increment itu (`views`),
+  bukan lagi kolom dari `save()` sebelumnya: baca kolom itu lebih dulu.
 - Model yang key-nya diubah disimpan, dihapus, dan dimuat ulang menurut key
   saat model itu dibaca. Kode yang mengubah key model yang sudah dimuat
   untuk menulis ke baris lain harus memuat baris itu.
@@ -1056,17 +1159,18 @@ Yang berikut tetap bisa di-compile tetapi perilakunya berbeda:
 1.30 menambah nama publik ke `package:daravel` dan paket-paket lain. Di
 antara nama di `package:daravel` ada `Solution`, `SourceLocator`,
 `LiveDoctor`, `RecentErrors`, `CacheEvent`, `CacheHit`, `CacheMissed`,
-`CacheStats`, `PoolUsage`, `MetricSeries`, `RouteOutcome`,
-`RouteCandidate`, `TransactionFailure`, `ServerSizing`, `Swapped`,
-`WorkerSessions`, `StrictReadCacheStore`, dan `redactUrl`; di `package:daravel_excel` ada
-`CellStyle`, `BorderStyle`, `HorizontalAlignment`, `VerticalAlignment`, dan
-`XlsReader`; dan di `package:daravel_test` ada `dartisan` dan
-`CommandResult`. File yang memakai salah satu nama ini, dan mengimpor paket
-itu sekaligus library lain yang mendeklarasikannya, tidak lagi bisa
-di-compile di situ (`ambiguous_import`): sembunyikan (`hide`) nama milik
-paket di file itu atau ganti nama milik Anda. Changelog mencantumkan setiap
-nama baru di bawah "Upgrading can change what an application sees"
-([Versioning](releases.md#versioning)).
+`CacheStats`, `PoolUsage`, `MetricSeries`, `RouteOutcome`, `RouteCandidate`,
+`TransactionFailure`, `ServerSizing`, `Swapped`, `WorkerSessions`,
+`StrictReadCacheStore`, `ReplacingCacheStore`, dan `redactUrl`; di
+`package:daravel_session` ada `ReplacingSessionHandler`; di
+`package:daravel_excel` ada `CellStyle`, `BorderStyle`,
+`HorizontalAlignment`, `VerticalAlignment`, dan `XlsReader`; dan di
+`package:daravel_test` ada `dartisan` dan `CommandResult`. File yang memakai
+salah satu nama ini, dan mengimpor paket itu sekaligus library lain yang
+mendeklarasikannya, tidak lagi bisa di-compile di situ (`ambiguous_import`):
+sembunyikan (`hide`) nama milik paket di file itu atau ganti nama milik Anda.
+Changelog mencantumkan setiap nama baru di bawah "Upgrading can change what
+an application sees" ([Versioning](releases.md#versioning)).
 
 ### Yang juga perlu diketahui untuk 1.30
 
@@ -1078,9 +1182,36 @@ nama baru di bawah "Upgrading can change what an application sees"
   ([Autentikasi](auth.md#jwt)).
 - Di MySQL dan MariaDB, `DB.transaction` yang callback-nya menangkap deadlock
   lalu melanjutkan kini gagal dengan error itu, atau dijalankan ulang dengan
-  `attempts:`. Dulu ia selesai seperti biasa, padahal server sudah membatalkan
-  semua yang ditulis sebelum deadlock. Tangkap error-nya di luar
-  `DB.transaction`, bukan di dalamnya.
+  `attempts:`. Dulu ia selesai seperti biasa, padahal server sudah
+  membatalkan semua yang ditulis sebelum deadlock. Tangkap error-nya di luar
+  `DB.transaction`, bukan di dalamnya. Perintah ini menyebut file yang punya
+  transaksi dan `catch`; periksa apakah `catch` itu ada di dalam
+  callback-nya, juga `catch` tanpa tipe atau `on Exception`:
+
+  ```bash
+  git grep -lE --all-match -e 'transaction(<.*>)?\(' -e 'catch|on [A-Za-z]*(Exception|Error|Object)' -- '*.dart'
+  ```
+
+- `daravel_session` dengan `SESSION_DRIVER=database` menulis sesi tanpa
+  mencari barisnya lebih dulu: dengan `INSERT ... ON CONFLICT` di PostgreSQL
+  dan SQLite; di MySQL dan MariaDB baris disisipkan dan, kalau sudah ada,
+  diperbarui berdasarkan `id`. Jadi `sessions.id` harus primary key atau unik,
+  seperti di migration Laravel.
+- `guard.logout()` mengganti `session.id`: apa pun yang Anda simpan di tempat
+  lain dengan id itu harus ikut dipindahkan. `Session(id: x)` mendapat id
+  lain saat `start()` bila store tidak punya sesi `x`: baca `session.id`
+  sesudahnya.
+- Session handler atau cache store buatan Anda tetap bekerja, dengan satu
+  pembacaan tambahan sebelum sesi disimpan. `ReplacingSessionHandler` dan
+  `ReplacingCacheStore` melakukannya dalam satu langkah.
+- Aplikasi Laravel di session store yang sama sebaiknya memanggil
+  `$request->session()->invalidate()` setelah `Auth::logout()`, seperti di
+  panduan Laravel. Dalam rolling deploy, sesi mengikuti aturan 1.30 setelah
+  semua server menjalankannya.
+- `Response.back(previous:)` hanya mengikuti path di situs ini, dengan `/` di
+  depannya, atau URL dari origin yang sama.
+- Request dengan lebih dari satu baris `Host`, meski isinya sama, dijawab
+  `400`.
 - `Schema.getColumns` di PostgreSQL memberi tipe kolom time atau timestamp
   beserta presisinya: `timestamp(0) without time zone`. Kode yang
   membandingkan tipenya sebaiknya membandingkan awalnya.

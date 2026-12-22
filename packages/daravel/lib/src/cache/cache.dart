@@ -1037,6 +1037,10 @@ final class CacheRepository {
   /// gives them that object, as [get] does then, and a value that cannot be
   /// sent to another isolate is not copied either.
   ///
+  /// A caller inside `DB.transaction` computes a missing value for itself,
+  /// without the lock, and stores it: the one it would wait for may need the
+  /// connection its transaction holds.
+  ///
   /// While the store cannot be reached ([CacheUnreachableException]), the
   /// value is computed without the lock and is not stored: once at a time
   /// per isolate, and at the same time in several.
@@ -1053,6 +1057,13 @@ final class CacheRepository {
     if (cached case final T hit when hit != null) {
       return hit;
     }
+    if (_inTransaction) {
+      final value = await compute();
+      if (!down) {
+        await _keep(key, value, ttl);
+      }
+      return value;
+    }
     return _shareMiss<T>(
       _remembering,
       key,
@@ -1062,6 +1073,14 @@ final class CacheRepository {
           : await _rememberMiss<T>(key, ttl, compute, lockTimeout),
     );
   }
+
+  /// Whether the caller is inside `DB.transaction`, and so computes a missing
+  /// value for itself, without a lock. Whoever computes may be waiting for
+  /// the connection of this caller's transaction: with a pool full of them,
+  /// all would only time out. And what it computes for others would fail
+  /// them when its transaction is cancelled.
+  static bool get _inTransaction =>
+      Zone.current[DatabaseManager.depthKey] != null;
 
   /// What [miss] computes, or the same computation of [key] already running
   /// in this isolate ([_Miss]), unless it has run for longer than its lock
@@ -1242,8 +1261,7 @@ final class CacheRepository {
   /// With nothing stored, or a value past `stale`, one caller computes and
   /// the others wait for its value, as in [remember]: the same lock,
   /// [lockTimeout], errors and copies. Unlike there, a null is a value: it
-  /// is stored and served; and a caller inside `DB.transaction` computes for
-  /// itself, since the one who computes may be waiting for its connection.
+  /// is stored and served.
   ///
   /// A stored value that is not a [T] is computed again on every call, by
   /// every caller for itself, and [onRefreshError] gets a
@@ -1276,9 +1294,7 @@ final class CacheRepository {
       }
       return (raw! as Map<String, Object?>)['v'] as T;
     }
-    if (Zone.current[DatabaseManager.depthKey] != null) {
-      // Whoever computes may be waiting for the connection of this caller's
-      // transaction: with a pool full of them, all would only time out.
+    if (_inTransaction) {
       final value = await compute();
       if (!down) {
         await _keep(key, <String, Object?>{

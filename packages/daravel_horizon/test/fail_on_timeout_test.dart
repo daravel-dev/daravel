@@ -206,6 +206,15 @@ void main() {
   );
   tearDown(() => coordinator.close());
 
+  // When the master asked for its queue connection, and how long it takes
+  // to decide whether a timed-out job fails.
+  final asked = <DateTime>[];
+  Future<void> Function()? beforeDeciding;
+  setUp(() {
+    asked.clear();
+    beforeDeciding = null;
+  });
+
   HorizonMaster master({int? tries}) {
     final queues = app.container.make<QueueManager>();
     return HorizonMaster(
@@ -225,7 +234,10 @@ void main() {
         heartbeat: const Duration(milliseconds: 100),
         killGrace: const Duration(seconds: 1),
       ),
-      driver: queues.connection,
+      driver: (connection) {
+        asked.add(DateTime.now());
+        return queues.connection(connection);
+      },
       logger: Logger(
         minimumLevel: LogLevel.debug,
         out: masterLog,
@@ -235,7 +247,14 @@ void main() {
       store: LocalCoordinatorChannel(coordinator),
       failedJobs: queues.processor.failedJobs,
       signals: queues.signalStore,
-      failsAfterTimeout: queues.processor.failsAfterTimeout,
+      failsAfterTimeout: (payload, attempts, {tries}) async {
+        await beforeDeciding?.call();
+        return queues.processor.failsAfterTimeout(
+          payload,
+          attempts,
+          tries: tries,
+        );
+      },
       onEvent: (event, data) => events.add((event, data)),
       crashDelay: (_) => const Duration(milliseconds: 50),
     );
@@ -308,6 +327,51 @@ void main() {
       'the mark removed',
     );
     await m.stop(timeout: const Duration(seconds: 20));
+  }, timeout: const Timeout(Duration(minutes: 2)));
+
+  test('stop() waits until a job killed for its timeout meanwhile is marked '
+      'and available again, and nothing is asked of the queue after '
+      'it', () async {
+    await app.run(
+      () => Queue.push(const Blocks('stop', failsOnTimeout: true), queue: 'a'),
+    );
+    beforeDeciding = () => Future<void>.delayed(const Duration(seconds: 1));
+    final m = master();
+    addTearDown(() => m.stop(timeout: const Duration(seconds: 20)));
+    await m.start();
+    await until(() => logged().contains('start:stop:1'), 'the job running');
+    await m.stop(timeout: const Duration(seconds: 20));
+    final stopped = DateTime.now();
+
+    expect(timedOut().single['fate'], 'will fail on next reservation');
+    final row = await app.run(() => DB.table('jobs').first());
+    expect(row!['reserved_at'], isNull, reason: 'available at once');
+    await Future<void>.delayed(const Duration(seconds: 2));
+    expect(asked.where((at) => at.isAfter(stopped)), isEmpty);
+  }, timeout: const Timeout(Duration(minutes: 2)));
+
+  test('stop() ends in its own time when that takes too long; the job is '
+      'then left to retry_after', () async {
+    await app.run(
+      () => Queue.push(const Blocks('hung', failsOnTimeout: true), queue: 'a'),
+    );
+    final decide = Completer<void>();
+    beforeDeciding = () => decide.future;
+    final m = master();
+    addTearDown(() => m.stop(timeout: const Duration(seconds: 20)));
+    await m.start();
+    await until(() => logged().contains('start:hung:1'), 'the job running');
+    final watch = Stopwatch()..start();
+    await m.stop(timeout: const Duration(seconds: 6));
+    expect(watch.elapsed, lessThan(const Duration(seconds: 12)));
+    expect('$masterLog', contains('killed (timeout)'));
+    final stopped = DateTime.now();
+
+    decide.complete();
+    await Future<void>.delayed(const Duration(seconds: 1));
+    expect(asked.where((at) => at.isAfter(stopped)), isEmpty);
+    final row = await app.run(() => DB.table('jobs').first());
+    expect(row!['reserved_at'], isNotNull, reason: 'left to retry_after');
   }, timeout: const Timeout(Duration(minutes: 2)));
 
   test('a mark fails only a later reservation, and reading it does not '

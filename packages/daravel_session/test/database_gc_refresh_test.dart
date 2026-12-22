@@ -74,7 +74,7 @@ void main() {
   const committed = 'committed-expired-row-000000000000000000';
 
   for (final MapEntry(key: name, value: create) in runs.entries) {
-    group(name, () {
+    group(name, tags: name == 'PostgreSQL' ? 'integration' : null, () {
       final db = refreshDatabase(create);
 
       setUpAll(() async {

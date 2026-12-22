@@ -1074,6 +1074,7 @@ ctor JobPayload.forJob(0) required Job
 ctor JobPayload.forJob(debounceOwner:) optional String?
 ctor JobPayload.forJob(now:) optional DateTime?
 ctor JobPayload.forJob(uniqueKey:) optional String?
+ctor JobPayload.forJob(uniqueOwner:) optional String?
 ctor JobPayload.forJob(uuid:) optional String?
 ctor JobPayload.fromJson factory
 ctor JobPayload.fromJson(0) required Map<String, Object?>
@@ -1092,6 +1093,7 @@ ctor JobPayload.new(retryUntil:) optional int?
 ctor JobPayload.new(tags:) optional List<String> = const <String>[]
 ctor JobPayload.new(timeout:) required Duration
 ctor JobPayload.new(uniqueKey:) optional String?
+ctor JobPayload.new(uniqueOwner:) optional String?
 ctor JobPayload.new(uuid:) required String
 ctor JobProcessed.new const generative
 ctor JobProcessed.new(attempt:) optional int?
@@ -1123,6 +1125,7 @@ ctor JobProcessor.new(failedJobs:) required FailedJobProvider
 ctor JobProcessor.new(logger:) optional Logger?
 ctor JobProcessor.new(registry:) required JobRegistry
 ctor JobProcessor.new(uniqueLockRelease:) optional Future<void> Function(String)?
+ctor JobProcessor.new(uniqueLockStore:) optional CacheRepository? Function()?
 ctor JobPushFailedAfterCommit.new const generative
 ctor JobPushFailedAfterCommit.new(connection:) required String
 ctor JobPushFailedAfterCommit.new(error:) required Object
@@ -1813,7 +1816,7 @@ ctor ProcessSupervisor.new(onSwap:) optional void Function(SwapOutcome)?
 ctor ProcessSupervisor.new(options:) required ServeOptions
 ctor ProcessSupervisor.new(processes:) required int
 ctor ProcessSupervisor.new(readinessPath:) optional String?
-ctor ProcessSupervisor.new(startProcess:) optional Future<Process> Function(String, List<String>, {Map<String, String>? environment})?
+ctor ProcessSupervisor.new(startProcess:) optional Future<Process> Function(String, List<String>, {Map<String, String>? environment, String? workingDirectory})?
 ctor ProcessSupervisor.new(watchSignal:) optional Stream<ProcessSignal> Function(ProcessSignal)?
 ctor ProcessTimedOutException.new generative
 ctor ProcessTimedOutException.new(0) required List<String>
@@ -8529,6 +8532,9 @@ member IdType.integer(0) required I Function(int)
 member IdType.parse field final I Function(String)
 member IdType.string static method <I extends Object> -> IdType<I>
 member IdType.string(0) required I Function(String)
+member IdempotentMiddleware.compareBody static method -> void
+member IdempotentMiddleware.compareBody(0) required Request
+member IdempotentMiddleware.compareBody(1) required Object
 member IdempotentMiddleware.handle method -> Future<Response>
 member IdempotentMiddleware.handle(0) required Request
 member IdempotentMiddleware.handle(1) required Future<Response> Function(Request)
@@ -8687,6 +8693,7 @@ member JobPayload.tags field final List<String>
 member JobPayload.timeout field final Duration
 member JobPayload.toJson method -> Map<String, Object?>
 member JobPayload.uniqueKey field final String?
+member JobPayload.uniqueOwner field final String?
 member JobPayload.uuid field final String
 member JobProcessed.attempt field final int?
 member JobProcessed.connection field final String
@@ -8706,6 +8713,7 @@ member JobProcessing.queue field final String
 member JobProcessing.tags field final List<String>
 member JobProcessing.timeout field final Duration?
 member JobProcessing.uuid field final String?
+member JobProcessor.abandonedHandlers field var int
 member JobProcessor.container field final Container
 member JobProcessor.debounceKey static method -> String
 member JobProcessor.debounceKey(0) required Job
@@ -8734,6 +8742,7 @@ member JobProcessor.process(tries:) optional int?
 member JobProcessor.registry field final JobRegistry
 member JobProcessor.timedOutAndReleased field var int
 member JobProcessor.uniqueLockRelease field final Future<void> Function(String)?
+member JobProcessor.uniqueLockStore field final CacheRepository? Function()?
 member JobPushFailedAfterCommit.connection field final String
 member JobPushFailedAfterCommit.error field final Object
 member JobPushFailedAfterCommit.jobName field final String

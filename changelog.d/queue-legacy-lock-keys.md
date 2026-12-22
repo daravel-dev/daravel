@@ -1,6 +1,6 @@
 ### Changed
 
-- The unique, `WithoutOverlapping` and debounce locks of queued jobs are taken under Laravel's key names only. Since 1.28.0 each was taken and written a second time under the name Daravel used before (`unique:<jobName>:<id>`, `overlap:[<jobName>:]<key>`, `debounced_job:<jobName>:<id>`), so a unique job now costs one lock at dispatch and one release, where it cost two of each (#842).
+- The unique and `WithoutOverlapping` locks of queued jobs are taken under Laravel's key names only. Since 1.28.0 each was taken a second time under the name Daravel used before (`unique:<jobName>:<id>`, `overlap:[<jobName>:]<key>`), so a unique job now costs one lock at dispatch and one release, where it cost two of each (#842).
 
 ### Upgrade notes
 

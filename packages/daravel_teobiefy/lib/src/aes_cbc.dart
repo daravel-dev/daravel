@@ -322,11 +322,13 @@ final class TeobiefyAesCbcMiddleware implements Middleware {
           // The clear fields as the input transformers left them; the
           // payload as it decrypted (Laravel merges it after TrimStrings).
           final clear = await request.bodyInput();
-          request.replace({
+          final input = {
             for (final MapEntry(:key, :value) in clear.entries)
               if (key != 'data_enc' && key != 'iv') key: value,
             for (final MapEntry(:key, :value) in payload.entries) '$key': value,
-          });
+          };
+          request.replace(input);
+          IdempotentMiddleware.compareBody(request, input);
         } on FormatException catch (error) {
           Log.warning('Teobiefy (AES-CBC): invalid payload: ${error.message}');
           return Teobiefy.invalidPayload();

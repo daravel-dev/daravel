@@ -43,7 +43,8 @@ not concern you, unless the item says otherwise.
      in another order (item 7).
    - `paginate()` tells another total for a grouped query (item 8).
    - On SQLite, a migration that creates a trigger again after changing its
-     table can fail (item 9).
+     table can fail, and so can one on PostgreSQL that replaces the `CHECK`
+     of an `enumeration` by hand (item 9).
    - A JWT written in an unusual form is refused (item 12).
 
 What the tools find, so that you need not search for it:
@@ -127,10 +128,17 @@ What to do:
 - **Alerts on the number of log lines** see fewer: such an error is logged
   once a second at most, with the number of the others as `suppressed`.
 - **Your database** gets the load of `Cache.remember` while Redis is down.
+- **`throttle`** counts on each server by itself (in each process with
+  `APP_PROCESSES` above 1) while its store cannot count, so a client over its
+  limit gets its `429` during the outage too. `gcra()` and `slidingWindow()`
+  limits are counted in fixed windows meanwhile.
 - **Clients** should repeat a `503` after its `Retry-After`, 1 to 3 seconds.
   That is safe for a request that only reads. One that writes may have
   written before Redis failed (an order is saved, then its job cannot be
-  pushed), so repeat it only on a route with `.idempotent()`. A client of
+  pushed), so repeat it only on a route with `.idempotent()`. Send the same
+  `Idempotency-Key` with it. An answer with `Idempotency-Replayed` is the
+  outcome of the first try, a failure too (`ApiException.replayed` in the
+  generated Flutter client): another try needs a new key. A client of
   `daravel_teobiefy` seals the body anew for each try.
 - A **session handler or cache store of your own** gives the same answers
   only when it throws what the framework expects: a
@@ -287,7 +295,14 @@ query, `Cache.lock`, `Http` request or dispatch throws an
 
 There is no setting that lets such a job write on. For web requests nothing
 changes unless you ask for it (`HTTP_CANCEL_ON_TIMEOUT=enforce`), but one
-that runs past its timeout now leaves two warnings in the log.
+that runs past its timeout now leaves two warnings in the log. The variable
+takes `observe` (the default) and `enforce`; any other value stops the boot.
+
+A payment that `Payment.checkout` starts inside a `DB.transaction` is on its
+way at the gateway when the transaction is given up. 1.31 records it after
+the rollback and logs a warning, but your order is not there. Start the
+payment after the transaction that saves the order
+([Payments](payments.md#taking-a-payment)).
 
 ### 5. Unique jobs in a rolling deploy
 
@@ -324,11 +339,11 @@ grep -E '^(APP_URL|SESSION_SECURE_COOKIE)=' .env
 ```
 
 The session, `XSRF-TOKEN` and remember-me cookies are now `Secure`, so a
-browser drops them on a page it opened over plain `http`: every request
-then starts a new session and forms answer `419`. A site behind a proxy
-that ends TLS is not affected, because the browser is on `https` there.
-Serve the site over `https`, or correct `APP_URL`. The way back is
-`SESSION_SECURE_COOKIE=false`.
+browser drops them on a page it opened over plain `http`: every request then
+starts a new session and forms answer `419`. A site behind a proxy that ends
+TLS is not affected, because the browser is on `https` there. Serve the site
+over `https`, or correct `APP_URL`. The way back is
+`SESSION_SECURE_COOKIE=false`; `null` now means "not set".
 
 `dartisan install session` wrote exactly that line to `.env` until now, and
 it still counts. In production on `https`, remove it.
@@ -346,8 +361,9 @@ and the server logs the same line. The way back is a number:
 **A crash loop.** Affected: a server with `APP_PROCESSES` above 1. It stops
 with exit code 1 at the fifth unexpected exit within a minute, counted over
 all its processes, where it stopped at the sixth. With five processes or
-more, one failure that ends them all is enough. A
-`ProcessSupervisor(maxCrashesPerMinute: N)` of your own stops at crash N, not
+more, one failure that ends them all is enough. While another process still
+serves, the server now stays up, logs an error and starts the one that exits
+again. A `ProcessSupervisor(maxCrashesPerMinute: N)` of your own stops at crash N, not
 N + 1. Run the server under something that starts it again: systemd, or a
 container with a restart policy.
 
@@ -404,20 +420,71 @@ git grep -nE 'groupBy\(|having(Raw)?\(|\.union(All)?\(' -- '*.dart'
 
 No setting brings the old totals back.
 
-### 9. SQLite: a change that rebuilds the table
+### 9. Changing a column on SQLite and PostgreSQL
 
-Affected: migrations for SQLite that change a column, or add or drop a unique
-column or a foreign key. Tests that migrate an SQLite database from nothing
-run your old migrations too, so run `dart test` before you search.
+Affected: migrations for PostgreSQL that change an `enumeration` column, or a
+`string` column with a `CHECK` of your own, and migrations for SQLite that
+change a column, or add or drop a unique column or a foreign key. Tests that
+migrate a database from nothing run your old migrations too, so run
+`dart test` before you search.
 
 ```bash
-git grep -nEi 'create trigger|\.change\(\)|dropColumn\(|dropForeign\(' -- '*.dart'
+git grep -nEi 'create trigger|Schema\.(create|table)\(|\.change\(\)|\.unique\(\)|storedAs|foreign|constrained|drop(Column|SoftDeletes|Timestamps)\(|_check\b|add check' -- '*.dart'
 ```
 
-The search does not find a unique column or a foreign key that is added: look
-for those in your `Schema.table` calls. SQLite cannot make such a change in
-place, so Daravel writes the table again. 1.31 keeps what this used to lose:
-triggers, `CHECK`s and the `WHERE` of an index.
+#### PostgreSQL
+
+`enumeration(...).change()` now puts the new list of values into force, and
+`change()` to another type drops the list. Up to 1.30 the constraint
+`<table>_<column>_check` stayed as it was, and a new value was refused at the
+first write. A constraint under another name, or that says more than a list
+of values, stays.
+
+- **A list of your own without a name** on a `string` column
+  (`ADD CHECK (kind IN ('x', 'y'))`) looks the same as Daravel's, and any
+  `change()` of that column to a type other than `enumeration` now drops it.
+  `migrate` then prints the constraint and the statement that puts it back.
+  To keep the list, give the constraint a name of its own, not
+  `<table>_<column>_check`, in a **new** migration, dated before the one that
+  changes the column:
+
+  ```sql
+  ALTER TABLE posts RENAME CONSTRAINT posts_kind_check TO posts_kind_known;
+  ```
+
+  When the change has already run, date the new migration right after it. The
+  list may be gone there or not (1.30 kept it), so write both:
+
+  ```sql
+  ALTER TABLE posts DROP CONSTRAINT IF EXISTS posts_kind_check,
+    ADD CONSTRAINT posts_kind_known CHECK (kind IN ('x', 'y'));
+  ```
+
+  Editing a migration that production has run helps new databases only:
+  production keeps the list without a name, and the next `change()` drops it.
+- **A migration that repairs this itself after `change()`** can fail when it
+  runs on a new database. After a change to `string` the constraint is gone:
+  write `DROP CONSTRAINT IF EXISTS`. After a change of the list it is there
+  already: write `DROP CONSTRAINT IF EXISTS` before your `ADD CONSTRAINT`, or
+  remove both.
+- **A list that leaves out a value some row has** fails with `23514` and
+  changes nothing about the constraint. Correct the rows first.
+- **A database that 1.30 or an earlier version migrated** keeps its old list,
+  and one migrated from nothing has the new one. This shows what is in force:
+
+  ```sql
+  SELECT conrelid::regclass, conname, pg_get_constraintdef(oid)
+  FROM pg_constraint WHERE contype = 'c';
+  ```
+
+#### SQLite
+
+A line under a `Schema.create` does not concern you: what is made with its
+table needs no rebuild. Under a `Schema.table`, `unique()` on a column, a
+foreign key that is added or dropped, `change()` and `storedAs()` rebuild the
+table; `foreignId()` without `constrained()` does not. SQLite cannot make
+such a change in place, so Daravel writes the table again. 1.31 keeps what
+this used to lose: triggers, `CHECK`s and the `WHERE` of an index.
 
 - **A migration that creates a trigger again** after such a change fails with
   "trigger already exists". Remove that statement, or put
@@ -444,6 +511,12 @@ There is no way back in a setting.
   git grep -nE 'withQueryCount|captureQueries|DB\.listen' -- '*.dart'
   ```
 
+- **Tests of `Cache.remember` with callers at the same moment.** Inside a
+  `DB.transaction` each caller now computes a missing value for itself, and a
+  test of `refreshDatabase` is a transaction as a whole: it sees one
+  computation for each caller. In the application, ask for an expensive value
+  before the transaction.
+  `git grep -nE 'remember(Forever)?(<.*>)?\(' -- '*.dart'` finds the calls.
 - **`model:sync`** exits with 1 when the table of a model does not exist,
   also with `--check`. It exited with 0 and had compared nothing. A CI job
   that runs it has to `migrate` first. On SQLite, MySQL and MariaDB it also
@@ -541,8 +614,17 @@ an asterisk.
 | `QueueLockKeys.legacy...`, `uniqueKeysOf`, `JobProcessor.legacyDebounceKey` | `QueueLockKeys.unique`, `overlap`, `debounce` |
 | `DaragicExportCommand`, `buildDam`, `damLock`, `damSections`, `damUnsupported`, `damVersion` | the tools of `dartisan mcp:serve` |
 
-A `switch` over `JwtAlgorithm` or `JwtKey` that names every case needs one
-more, for `rs256` and `RsaJwtKey`.
+- `currentAccessToken()` and `claims()` return a `Future`, which
+  `AuthState.token` did not: `await` them, so a function that was synchronous
+  becomes `async`.
+- **The first argument of `QueueLockKeys.unique`, `overlap` and `debounce` is
+  the display name of the job**, which is its class name unless you changed
+  it (`SendInvoice`), not the job name (`send-invoice`) that `legacyUnique`
+  took. With the job name the code compiles, but the key is another one:
+  releasing it frees nothing, and no error says so. Pass `job.displayName`,
+  and `hashed: true` for a job that sets `uniqueKeyHashesDisplayName`.
+- A `switch` over `JwtAlgorithm` or `JwtKey` that names every case needs one
+  more, for `rs256` and `RsaJwtKey`.
 
 ### 15. New public names can clash with yours
 
@@ -574,6 +656,15 @@ hide the package's name in that file, or rename yours.
 - Callers that waited together for one `Cache.remember` or `flexible` get a
   copy each, where the store keeps JSON (`redis`, `file`, `database`,
   `tiered`). They shared one object, and a change to it.
+- A date cast throws a `FormatException` for the text `infinity` and
+  `-infinity`, which a PostgreSQL timestamp can hold, as Carbon does. It gave
+  null.
+  `SELECT COUNT(*) FROM events WHERE ends_at IN ('infinity', '-infinity')`
+  finds them. Give the column a `Cast.custom` where you want null.
+- A personal access token whose `expires_at` is not a date, or is
+  `-infinity`, counts as expired. `NULL` and `infinity` still mean never.
+- The `timeout` of `Concurrency.run` covers the start of a worker isolate
+  too.
 - With `APP_DEBUG=true` a `404` or `405` that no route answers has a
   `solutions` key in its JSON, and a browser gets the error page; not with
   `APP_ENV=testing`, so your tests see the bodies they saw.
@@ -601,7 +692,8 @@ hide the package's name in that file, or rename yours.
 - `router.post('/orders', orders.store).idempotent()`: a request sent again
   with the same `Idempotency-Key` gets the first answer, and the handler does
   not run twice. The generated Flutter client sends the key and repeats by
-  itself. Laravel's core has no such option.
+  itself. Laravel's core has no such option. A failure once the handler began
+  is kept as well; after a `4xx` the next request runs.
 - `JwksVerifier.firebase(projectId)` and `.google(clientId)` check the ID
   tokens of Firebase and Google, and `JwksVerifier` those of Auth0, Okta or
   Keycloak, as `CachedKeySet` of firebase/php-jwt does.
@@ -867,6 +959,8 @@ These follow Laravel:
 - The other columns given to `increment()` stay dirty after it, so a later
   `save()` writes them again, and `increment('hits', 1, {'id': newId})`
   throws.
+- After it, `getChanges()` holds what the increment wrote (`views`), no
+  longer the columns of the `save()` before it: read those first.
 - A model whose key was changed is saved, deleted and reloaded by the key
   it was read with. Code that changed the key of a loaded model to write to
   another row must load that row.
@@ -979,14 +1073,15 @@ those of `package:daravel` are `Solution`, `SourceLocator`, `LiveDoctor`,
 `RecentErrors`, `CacheEvent`, `CacheHit`, `CacheMissed`, `CacheStats`,
 `PoolUsage`, `MetricSeries`, `RouteOutcome`, `RouteCandidate`,
 `TransactionFailure`, `ServerSizing`, `Swapped`, `WorkerSessions`,
-`StrictReadCacheStore` and `redactUrl`; in `package:daravel_excel` `CellStyle`, `BorderStyle`,
-`HorizontalAlignment`, `VerticalAlignment` and `XlsReader`; and in
-`package:daravel_test` `dartisan` and `CommandResult`. A file that uses one
-of these names, and imports both the package and another library that
-declares it, no longer compiles there (`ambiguous_import`): hide the
-package's name in that file or rename yours. The changelog lists every new
-name under "Upgrading can change what an application sees"
-([Versioning](releases.md#versioning)).
+`StrictReadCacheStore`, `ReplacingCacheStore` and `redactUrl`; in
+`package:daravel_session` `ReplacingSessionHandler`; in
+`package:daravel_excel` `CellStyle`, `BorderStyle`, `HorizontalAlignment`,
+`VerticalAlignment` and `XlsReader`; and in `package:daravel_test` `dartisan`
+and `CommandResult`. A file that uses one of these names, and imports both
+the package and another library that declares it, no longer compiles there
+(`ambiguous_import`): hide the package's name in that file or rename yours.
+The changelog lists every new name under "Upgrading can change what an
+application sees" ([Versioning](releases.md#versioning)).
 
 ### Also worth knowing for 1.30
 
@@ -999,7 +1094,32 @@ name under "Upgrading can change what an application sees"
 - On MySQL and MariaDB, a `DB.transaction` whose body catches a deadlock and
   goes on now fails with that error, or runs again with `attempts:`. It
   returned normally, although the server had undone what was written before
-  the deadlock. Catch the error around `DB.transaction`, not inside it.
+  the deadlock. Catch the error around `DB.transaction`, not inside it. This
+  names the files that have a transaction and a `catch`; look whether the
+  `catch` stands in the body, a plain one or `on Exception` too:
+
+  ```bash
+  git grep -lE --all-match -e 'transaction(<.*>)?\(' -e 'catch|on [A-Za-z]*(Exception|Error|Object)' -- '*.dart'
+  ```
+
+- `daravel_session` with `SESSION_DRIVER=database` writes a session without
+  looking for its row first: with `INSERT ... ON CONFLICT` on PostgreSQL and
+  SQLite; on MySQL and MariaDB it inserts and, when the row exists, updates it
+  by `id`. So `sessions.id` must be the primary key or unique, as in Laravel's
+  migration.
+- `guard.logout()` changes `session.id`: what you keep under that id
+  elsewhere must move with it. `Session(id: x)` takes another id at `start()`
+  when the store holds no session `x`: read `session.id` after it.
+- A session handler or cache store of your own works as it is, with one more
+  read before a session is saved. `ReplacingSessionHandler` and
+  `ReplacingCacheStore` do it in one step.
+- A Laravel application on the same session store should call
+  `$request->session()->invalidate()` after `Auth::logout()`, as Laravel's
+  guide has it. In a rolling deploy, sessions follow the rules of 1.30 once
+  every server runs it.
+- `Response.back(previous:)` follows only a path of this site, with its
+  leading `/`, or a URL of its origin.
+- A request with more than one `Host` line, equal ones too, gets `400`.
 - `Schema.getColumns` on PostgreSQL gives the type of a time or timestamp
   column with its precision: `timestamp(0) without time zone`. Code that
   compares the type should compare its beginning.

@@ -36,7 +36,7 @@ void main() {
     processes: processes,
     logger: Logger(minimumLevel: .error),
     handleSignals: handleSignals,
-    startProcess: (executable, arguments, {environment}) {
+    startProcess: (executable, arguments, {workingDirectory, environment}) {
       final started = Completer<Process>();
       starts.add((int.parse(environment!['DARAVEL_PROCESS_INDEX']!), started));
       return started.future;

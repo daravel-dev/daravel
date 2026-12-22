@@ -520,8 +520,13 @@ final class RouteEntry {
   ///
   /// - The key is optional; with [required], a request without one is a
   ///   400, as is a malformed key.
-  /// - An answer below 400 is kept for [ttl], for one user of one guard,
-  ///   route, method and host. A guest is its client address. An application that finds
+  /// - One key runs the handler at most once, whatever it answers but a 4xx.
+  ///   An answer below 400 is kept, and so is a 5xx once the handler began
+  ///   (it may have written before it failed): to try that again needs a new
+  ///   key. After a 4xx, or a failure before the handler, the next request
+  ///   runs.
+  /// - The answer is kept for [ttl], for one user of one guard, route,
+  ///   method and host. A guest is its client address. An application that finds
   ///   its tenant in another way, such as a header, must return it from
   ///   [scope], or give it to `IdempotentMiddleware.tellApart` in the
   ///   middleware that finds it, or users of two tenants with one id share
@@ -546,7 +551,8 @@ final class RouteEntry {
   ///
   /// It is not exactly-once: the answer is stored after the handler, not in
   /// its database transaction. When the process dies in between, a repeat
-  /// after [lockFor] (two seconds or more) runs the handler again.
+  /// after [lockFor] (two seconds or more) runs the handler again. A store
+  /// that is down then is tried until it is back, and the key stays taken.
   RouteEntry idempotent({
     bool required = false,
     Duration ttl = const Duration(hours: 24),
