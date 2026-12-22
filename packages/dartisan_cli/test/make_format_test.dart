@@ -155,6 +155,25 @@ void main() {
     );
   });
 
+  test('an entry between comments and in a block is not added again', () {
+    generator().command('Prune');
+    final registry = File(p.join(project, 'bootstrap', 'commands.dart'));
+    final made = registry.readAsStringSync();
+    for (final (entries, held) in const [
+      ('SendMail.new, // nightly\n  PruneCommand.new,', true),
+      ('/* core */\n  PruneCommand.new,', true),
+      ('...[ PruneCommand.new, ],', true),
+      ('SendMail.new, // was: Old.new, PruneCommand.new,', false),
+      ('// PruneCommand.new,', false),
+      ('AlsoPruneCommand.new,', false),
+    ]) {
+      final before = made.replaceFirst('PruneCommand.new,', entries);
+      registry.writeAsStringSync(before);
+      generator(force: true).command('Prune');
+      expect(registry.readAsStringSync() == before, held, reason: entries);
+    }
+  });
+
   test('a registry laid out by hand is only added to', () {
     final registry = File(p.join(project, 'bootstrap', 'jobs.dart'));
     final byHand = registry.readAsStringSync().replaceFirst(

@@ -363,12 +363,16 @@ abstract final class RegistryPatcher {
   /// Whether [entry] is one of [entries], on one line or wrapped over
   /// several as `dart format` does with a long one.
   static bool _holds(List<String> entries, String entry) {
+    if (entries.any((line) => line.trim() == entry.trim())) {
+      return true;
+    }
     String bare(String code) =>
         code.replaceAll(RegExp(r'\s'), '').replaceAll(',)', ')');
     final code = bare(
-      entries.where((l) => !l.trimLeft().startsWith('//')).join('\n'),
+      entries.join('\n').replaceAll(RegExp(r'//.*|/\*[\s\S]*?\*/'), ''),
     );
-    return RegExp('(?:^|[,;])${RegExp.escape(bare(entry))}').hasMatch(code);
+    // Not the end of a longer name (`AlsoPrune.new` for `Prune.new`).
+    return RegExp('(?<![\\w\$.])${RegExp.escape(bare(entry))}').hasMatch(code);
   }
 
   /// The [lines] of an imports region and the import [added] to them, in

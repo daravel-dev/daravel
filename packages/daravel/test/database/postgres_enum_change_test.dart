@@ -232,15 +232,34 @@ void main() {
     expect(after, hasLength(6));
   });
 
-  test('a changed column of another kind keeps the checks', () async {
+  test('a list without a name stays on a column that has not the type of an '
+      'enumeration', () async {
     await posts();
-    await schema.table('enum_posts', (t) => t.integer('size').nullable());
-    await (await db.executor()).execute(
-      'ALTER TABLE enum_posts ADD CHECK (size IN (1, 2))',
-    );
-    final before = await checks();
-    await schema.table('enum_posts', (t) => t.bigInteger('size').change());
-    expect((await checks()).keys, before.keys);
+    await schema.table('enum_posts', (t) {
+      t.string('kind', length: 20).nullable();
+      t.text('note').nullable();
+      t.date('day').nullable();
+      t.integer('size').nullable();
+    });
+    for (final check in const [
+      "kind IN ('x', 'y')",
+      "note IN ('x', 'y')",
+      "day IN ('2026-01-01', '2026-01-02')",
+      'size IN (1, 2)',
+    ]) {
+      await (await db.executor()).execute(
+        'ALTER TABLE enum_posts ADD CHECK ($check)',
+      );
+    }
+    final before = (await checks()).keys;
+    expect(before, hasLength(5));
+    await schema.table('enum_posts', (t) {
+      t.string('kind', length: 30).change();
+      t.string('note').change();
+      t.dateTime('day').change();
+      t.bigInteger('size').change();
+    });
+    expect((await checks()).keys, before);
   });
 
   test('names that need quotes, and names PostgreSQL shortens', () async {
@@ -271,6 +290,46 @@ void main() {
     });
     await insert('archived', column: 'state');
     expect((await checks()).keys, ['enum_posts_state_check']);
+  });
+
+  test('a column renamed with the list it has, then changed', () async {
+    await posts();
+    await schema.table('enum_posts', (t) {
+      t.renameColumn('status', 'state');
+      t.enumeration('state', ['draft', 'published']).change();
+    });
+    expect((await checks()).keys, ['enum_posts_state_check']);
+    await schema.table('enum_posts', (t) {
+      t.enumeration('state', ['draft', 'archived']).change();
+    });
+    await insert('archived', column: 'state');
+    expect(await checks(), hasLength(1));
+  });
+
+  test('a rename whose new list a row refuses can be finished without a '
+      'transaction, beside a constraint that has the name', () async {
+    await posts();
+    await (await db.executor()).execute(
+      'ALTER TABLE enum_posts ADD CONSTRAINT enum_posts_state_check '
+      "CHECK (status <> 'secret')",
+    );
+    await insert('published');
+    await expectLater(
+      schema.table('enum_posts', (t) {
+        t.renameColumn('status', 'state');
+        t.enumeration('state', ['draft', 'archived']).change();
+      }),
+      refused,
+    );
+    await db.table('enum_posts').delete();
+    await schema.table('enum_posts', (t) {
+      t.enumeration('state', ['draft', 'archived']).change();
+    });
+    await insert('archived', column: 'state');
+    expect((await checks()).keys, [
+      'enum_posts_state_check',
+      'enum_posts_state_check1',
+    ]);
   });
 
   test('the same list in another order stays in force', () async {

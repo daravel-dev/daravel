@@ -10,10 +10,14 @@ import 'blueprint.dart';
 /// there, which PostgreSQL refuses as a syntax error.)
 ///
 /// `CREATE TABLE` and `ADD COLUMN` write the check without a name, so what
-/// can be replaced is told by three things together: it reads this column
-/// only, it is a plain list of values, and it has the name PostgreSQL gives
-/// a check without one. Any other constraint is the application's and
-/// stays.
+/// can be replaced is told by four things together: the column has the type
+/// of an `enumeration` (`VARCHAR(255)`), the check reads this column only,
+/// it is a plain list of values, and it has the name PostgreSQL gives a
+/// check without one. Any other constraint is the application's and stays.
+///
+/// A list the application added to such a column with a raw `ADD CHECK` and
+/// no name is the same to the last byte of the catalog, and goes as well
+/// (the guide says so: a constraint of one's own needs a name).
 final class PostgresValueChecks {
   /// The checks of the tables [grammar] writes for, over [_executor].
   PostgresValueChecks(this._executor, this.grammar);
@@ -39,6 +43,24 @@ final class PostgresValueChecks {
       final wanted = column.type == ColumnType.enumeration
           ? column.allowed
           : null;
+      if (before.containsKey(column.name) && old.isNotEmpty) {
+        // A renamed column keeps the check under its old name, by which no
+        // later change would know it, nor this one when it is run again
+        // after the statement below refused a row.
+        final taken = await _names(blueprint.table);
+        for (final name in [...old.keys]) {
+          final next = automaticNames(
+            blueprint.table,
+            column.name,
+          ).firstWhere((name) => !taken.contains(name));
+          taken.add(next);
+          old[next] = old.remove(name)!;
+          statements.add(
+            'ALTER TABLE $table RENAME CONSTRAINT ${_quote(name)} '
+            'TO ${_quote(next)}',
+          );
+        }
+      }
       if (wanted != null &&
           old.length == 1 &&
           _same(old.values.single, wanted)) {
@@ -59,6 +81,16 @@ final class PostgresValueChecks {
     return statements;
   }
 
+  /// The names of all constraints of [table].
+  Future<Set<String>> _names(String table) async => {
+    for (final row in await _executor.select(
+      'SELECT conname::text AS name FROM pg_constraint '
+      r'WHERE conrelid = to_regclass($1::text)',
+      <Object?>[grammar.wrap(table)],
+    ))
+      '${row['name']}',
+  };
+
   /// The checks of [column] that a schema builder wrote: name → values.
   Future<Map<String, List<String>>> _ours(String table, String column) async {
     final rows = await _executor.select(
@@ -66,6 +98,7 @@ final class PostgresValueChecks {
       'pg_get_constraintdef(c.oid) AS definition '
       'FROM pg_constraint c JOIN pg_attribute a '
       r'ON a.attrelid = c.conrelid AND a.attname = $2::text '
+      "AND format_type(a.atttypid, a.atttypmod) = 'character varying(255)' "
       // Found as `ALTER TABLE` finds the table.
       r'WHERE c.conrelid = to_regclass($1::text) '
       "AND c.contype = 'c' AND c.conkey = ARRAY[a.attnum] "

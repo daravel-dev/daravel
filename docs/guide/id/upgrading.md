@@ -450,27 +450,30 @@ git grep -nE 'groupBy\(|having(Raw)?\(|\.union(All)?\(' -- '*.dart'
 Tidak ada pengaturan yang mengembalikan total yang lama.
 
 ### 9. Mengubah kolom di SQLite dan PostgreSQL
-<!-- sha256:007611236b44 -->
+<!-- sha256:74863e5f2f3d -->
 
-Yang terdampak: migration untuk PostgreSQL yang mengubah kolom `enumeration`,
-dan migration untuk SQLite yang mengubah kolom, atau menambah atau menghapus
+Yang terdampak: migration untuk PostgreSQL yang mengubah kolom `enumeration`
+atau kolom `string` dengan `CHECK` milik Anda, dan migration untuk SQLite yang mengubah kolom, atau menambah atau menghapus
 kolom unique atau foreign key. Test yang memigrasi database dari kosong ikut
 menjalankan migration lama Anda, jadi jalankan `dart test` sebelum mencari.
 
 ```bash
-git grep -nEi 'create trigger|\.change\(\)|dropColumn\(|dropForeign\(|_check\b' -- '*.dart'
+git grep -nEi 'create trigger|\.change\(\)|dropColumn\(|dropForeign\(|_check\b|add check' -- '*.dart'
 ```
 
 #### PostgreSQL
-<!-- sha256:2c7c5bbf1d83 -->
+<!-- sha256:b56e7266939f -->
 
 `enumeration(...).change()` kini memberlakukan daftar nilai yang baru, dan
 `change()` ke tipe lain menghapus daftarnya. Sampai 1.30 constraint
 `<tabel>_<kolom>_check` tetap seperti semula, dan nilai baru ditolak pada
-penulisan pertama. Hanya constraint yang ditulis Daravel yang diganti:
-constraint yang Anda beri nama sendiri, atau yang isinya lebih dari sebuah
-daftar nilai, tetap ada.
+penulisan pertama. Constraint yang Anda beri nama sendiri, atau yang isinya
+lebih dari sebuah daftar nilai, tetap ada.
 
+- **Daftar milik Anda tanpa nama** pada kolom `string`
+  (`ADD CHECK (kind IN ('x', 'y'))`) tampak sama dengan milik Daravel, dan
+  setiap `change()` pada kolom itu kini menghapusnya tanpa pemberitahuan. Beri
+  nama: `ADD CONSTRAINT posts_kind_known CHECK (...)`.
 - **Migration yang memperbaikinya sendiri setelah `change()`** bisa gagal saat
   dijalankan di database baru. Setelah diubah ke `string`, constraint itu
   sudah tidak ada: tulis `DROP CONSTRAINT IF EXISTS`. Setelah daftarnya

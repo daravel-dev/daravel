@@ -411,12 +411,12 @@ No setting brings the old totals back.
 
 ### 9. Changing a column on SQLite and PostgreSQL
 
-Affected: migrations for PostgreSQL that change an `enumeration` column, and
-migrations for SQLite that change a column, or add or drop a unique column or
+Affected: migrations for PostgreSQL that change an `enumeration` column or
+a `string` column with a `CHECK` of your own, and migrations for SQLite that change a column, or add or drop a unique column or
 a foreign key. Tests that migrate a database from nothing run your old migrations too, so run `dart test` before you search.
 
 ```bash
-git grep -nEi 'create trigger|\.change\(\)|dropColumn\(|dropForeign\(|_check\b' -- '*.dart'
+git grep -nEi 'create trigger|\.change\(\)|dropColumn\(|dropForeign\(|_check\b|add check' -- '*.dart'
 ```
 
 #### PostgreSQL
@@ -424,9 +424,13 @@ git grep -nEi 'create trigger|\.change\(\)|dropColumn\(|dropForeign\(|_check\b' 
 `enumeration(...).change()` now puts the new list of values into force, and
 `change()` to another type drops the list. Up to 1.30 the constraint
 `<table>_<column>_check` stayed as it was, and a new value was refused at the
-first write. Only a constraint that Daravel wrote is replaced: one you named
-yourself, or that says more than a list of values, stays.
+first write. A constraint you named yourself, or that says more than a list
+of values, stays.
 
+- **A list of your own without a name** on a `string` column
+  (`ADD CHECK (kind IN ('x', 'y'))`) looks the same as Daravel's, and any
+  `change()` of that column now drops it without a word. Give it a name:
+  `ADD CONSTRAINT posts_kind_known CHECK (...)`.
 - **A migration that repairs this itself after `change()`** can fail when it
   runs on a new database. After a change to `string` the constraint is gone:
   write `DROP CONSTRAINT IF EXISTS`. After a change of the list it is there

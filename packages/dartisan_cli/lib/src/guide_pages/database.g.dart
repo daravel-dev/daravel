@@ -949,11 +949,14 @@ table is as it was before. Virtual tables cannot be rebuilt.
 On PostgreSQL the values of an `enumeration` are a `CHECK` of the table.
 `enumeration(...).change()` replaces it, which fails with `23514` when a row
 has a value the new list leaves out, and `change()` to another type drops
-it. Only the constraint that Daravel wrote is touched, told by its automatic
-name (`<table>_<column>_check`) and by being no more than a list of values:
-a constraint you named yourself stays, and has to be dropped or changed in
-the migration. That also goes for the check of a table or column that was
-renamed in an earlier change, which keeps the name it was made with.
+it. Daravel knows its constraint by the column (`VARCHAR(255)`), the
+automatic name (`<table>_<column>_check`) and the content, no more than a
+list of values. A constraint you named yourself stays, and has to be dropped
+or changed in the migration, and so does the check of a table or column that
+was renamed in an earlier change, which keeps the name it was made with. A
+list of your own on a `string` column that you added without a name
+(`ADD CHECK (kind IN ('x', 'y'))`) looks the same as Daravel's and is dropped
+by a `change()` of that column: give it a name with `ADD CONSTRAINT`.
 
 ### Generated columns
 
