@@ -556,6 +556,31 @@ final class AuthManager {
   Future<T?> user<T extends Authenticatable>({String? guard}) async =>
       await this.guard(guard).user() as T?;
 
+  /// The authenticated user, for code that also runs where there is nobody
+  /// to ask (a log, a feature flag, a policy): null for a guest, and also
+  /// without a guard of that name and outside a request (a job, a command),
+  /// where [user] may throw a [StateError].
+  ///
+  /// Nothing else is taken for a guest: when the guard cannot read the user
+  /// (its store is down), its error goes on to the caller. Code that caught
+  /// it and went on would do for every guest what one user asked for.
+  Future<Authenticatable?> optionalUser({String? guard}) async {
+    final Guard<Authenticatable> asked;
+    try {
+      asked = this.guard(guard);
+    } on StateError {
+      return null;
+    }
+    try {
+      return await asked.user();
+    } on StateError {
+      if (AuthScope.request() == null) {
+        return null;
+      }
+      rethrow;
+    }
+  }
+
   /// The authenticated user's id, or null.
   Future<Object?> id({String? guard}) => this.guard(guard).id();
 
