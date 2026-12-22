@@ -111,6 +111,24 @@ final class Deadline extends Job {
   Future<void> handle(JobContext ctx) async => log.add('deadline:ran');
 }
 
+/// One a window of 2.5 seconds; the others are released until it ends.
+final class Limited extends Job {
+  const Limited();
+  @override
+  String get jobName => 'limited';
+  @override
+  int get tries => 4;
+  @override
+  List<JobMiddleware> get middleware => const [
+    RateLimitedJob('l', maxAttempts: 1, decay: Duration(milliseconds: 2500)),
+  ];
+  @override
+  Map<String, Object?> toJson() => const {};
+  @override
+  Future<void> handle(JobContext ctx) async =>
+      log.add('limited:${ctx.attempt}');
+}
+
 /// Runs for two minutes at most: longer than a small retry_after.
 final class Long extends Job {
   const Long();
@@ -207,6 +225,7 @@ final List<JobDefinition> definitions = [
   JobDefinition('blocked', (_) => const Blocked()),
   JobDefinition('throwing', (_) => const Throwing()),
   JobDefinition('deadline', (_) => const Deadline()),
+  JobDefinition('limited', (_) => const Limited()),
   JobDefinition('long', (_) => const Long()),
   JobDefinition('plain', (j) => Plain(j['name']! as String)),
   JobDefinition('impossible', (_) => const Impossible()),
@@ -391,6 +410,34 @@ void main() {
       await work();
       expect(log, isEmpty);
       expect(await failedJobs(), hasLength(1));
+    });
+  });
+
+  test('database: a release for part of a second waits for the next whole '
+      'one, so a rate limited job does not use up its tries', () async {
+    await boot('database');
+    freezeTime();
+    await app!.run(() async {
+      await Queue.push(const Limited());
+      await Queue.push(const Limited());
+      Future<void> work() =>
+          QueueWorker(Queue.manager)
+              .run(const WorkerOptions(stopWhenEmpty: true));
+      await work();
+      expect(log, ['limited:1']);
+      // Half a second before the window ends, reserved again too early once
+      // at most, not again and again within that half second.
+      travel(const Duration(seconds: 2));
+      await work();
+      travel(const Duration(seconds: 1));
+      await work();
+      travel(const Duration(seconds: 1));
+      await work();
+      expect(log, [
+        'limited:1',
+        isIn(['limited:2', 'limited:3']),
+      ]);
+      expect(await failedJobs(), isEmpty);
     });
   });
 

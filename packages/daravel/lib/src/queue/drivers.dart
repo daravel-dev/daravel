@@ -1340,12 +1340,19 @@ final class DatabaseQueue
   /// reservation ([_owned]); otherwise it does nothing and warns once.
   /// Stricter than Laravel, whose `deleteAndRelease` checks only that the
   /// row exists.
+  ///
+  /// `available_at` counts whole seconds, so part of a second in [delay] is
+  /// rounded up: cut off, a job that waits for the last half second of a
+  /// rate limit window would be available at once, again and again, until
+  /// its tries are used up.
   @override
   Future<void> release(QueuedJob job, Duration delay) =>
       _whileReserved(() async {
         final updated = await _owned(job).update(<String, Object?>{
           'reserved_at': null,
-          'available_at': _now + delay.inSeconds,
+          'available_at':
+              _now +
+              (delay.inMicroseconds / Duration.microsecondsPerSecond).ceil(),
         });
         if (updated == 0) {
           _notOwner(job, 'release');
