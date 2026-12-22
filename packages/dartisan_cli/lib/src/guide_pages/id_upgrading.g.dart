@@ -1138,9 +1138,11 @@ an application sees" ([Versioning](releases.md#versioning)).
   git grep -lE --all-match -e 'transaction(<.*>)?\(' -e 'catch|on [A-Za-z]*(Exception|Error|Object)' -- '*.dart'
   ```
 
-- `daravel_session` dengan `SESSION_DRIVER=database` menulis sesi dengan satu
-  `INSERT ... ON CONFLICT` (`ON DUPLICATE KEY`): `sessions.id` harus primary
-  key atau unik, seperti di migration Laravel.
+- `daravel_session` dengan `SESSION_DRIVER=database` menulis sesi tanpa
+  mencari barisnya lebih dulu: dengan `INSERT ... ON CONFLICT` di PostgreSQL
+  dan SQLite; di MySQL dan MariaDB baris disisipkan dan, kalau sudah ada,
+  diperbarui berdasarkan `id`. Jadi `sessions.id` harus primary key atau unik,
+  seperti di migration Laravel.
 - `guard.logout()` mengganti `session.id`: apa pun yang Anda simpan di tempat
   lain dengan id itu harus ikut dipindahkan. `Session(id: x)` mendapat id
   lain saat `start()` bila store tidak punya sesi `x`: baca `session.id`

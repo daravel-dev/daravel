@@ -1055,9 +1055,11 @@ application sees" ([Versioning](releases.md#versioning)).
   git grep -lE --all-match -e 'transaction(<.*>)?\(' -e 'catch|on [A-Za-z]*(Exception|Error|Object)' -- '*.dart'
   ```
 
-- `daravel_session` with `SESSION_DRIVER=database` writes a session with one
-  `INSERT ... ON CONFLICT` (`ON DUPLICATE KEY`): `sessions.id` must be the
-  primary key or unique, as in Laravel's migration.
+- `daravel_session` with `SESSION_DRIVER=database` writes a session without
+  looking for its row first: with `INSERT ... ON CONFLICT` on PostgreSQL and
+  SQLite; on MySQL and MariaDB it inserts and, when the row exists, updates it
+  by `id`. So `sessions.id` must be the primary key or unique, as in Laravel's
+  migration.
 - `guard.logout()` changes `session.id`: what you keep under that id
   elsewhere must move with it. `Session(id: x)` takes another id at `start()`
   when the store holds no session `x`: read `session.id` after it.
