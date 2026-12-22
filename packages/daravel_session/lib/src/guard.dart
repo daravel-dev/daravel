@@ -17,11 +17,23 @@ import 'session.dart';
 final class SessionGuard<T extends Authenticatable> extends RequestGuard<T>
     implements StatefulGuard<T> {
   /// A guard keeping the user in the session, as Laravel's `web` guard.
+  ///
+  /// Throws [ConfigException] for a [name] that holds a dot: the session takes
+  /// a dot in a key for a path, so it would keep the user of such a guard in
+  /// another place than [sessionKey].
   SessionGuard({
     required super.name,
     required UserProvider<T> provider,
     this.hashKey,
-  }) : super(provider: provider);
+  }) : super(provider: provider) {
+    if (name.contains('.')) {
+      throw ConfigException(
+        'The session guard [$name] cannot have a dot in its name: the session '
+        'would take the name for a path. Rename it, as [my-app] for '
+        '[my.app], wherever the application names it.',
+      );
+    }
+  }
 
   /// `sha1('Illuminate\Auth\SessionGuard')`, the class name in Laravel's key.
   static const String _classHash = '59ba36addc2b2f9401580f014c7f58ea4e30989d';

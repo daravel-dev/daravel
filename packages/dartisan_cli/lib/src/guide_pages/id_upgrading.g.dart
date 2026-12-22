@@ -91,6 +91,20 @@ Tiga hal ini berlaku juga tanpa argumen tersebut, di semua versi:
 - Login dengan "remember me" yang didahului logout dari browser yang sama tidak
   lagi mengirim remember cookie. Sebelumnya cookie itu me-login user kembali.
 
+### Nama session guard tidak boleh memuat titik
+
+Berlaku untuk Anda hanya bila `withAuth` mendaftarkan session guard dengan titik
+di namanya, seperti `my.app`:
+`git grep -nE "\.session(<.*>)?\(|SessionGuard\("` menemukannya. Session membaca
+titik itu sebagai path dan menyimpan user guard tersebut di tempat yang berbeda
+dari user guard lain. Kini boot berhenti dengan `ConfigException` yang menyebut
+nama guard itu.
+
+Beri nama tanpa titik, serentak di semua tempat: di `withAuth`, `AUTH_GUARD`,
+middleware `auth:`, `Auth.guard(...)`, dan aplikasi Laravel yang berbagi session.
+User guard itu perlu login sekali lagi, termasuk yang memakai "remember me",
+karena keduanya disimpan dengan nama guard.
+
 ## Sebelum deploy
 
 1. Baca [Periksa policy Anda](#periksa-policy-anda). Upgrade tidak

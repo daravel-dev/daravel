@@ -373,7 +373,8 @@ or `then:`, outside the web routes.
 
 `SessionGuard` is Laravel's session guard. It keeps the user id under the
 same `login_web_<sha1>` key, so a user logged in on either application is
-logged in on both.
+logged in on both. The name of a session guard cannot hold a dot, which the
+session takes for a path: the boot stops with a `ConfigException`.
 
 ```dart
 .withAuth(
