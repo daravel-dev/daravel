@@ -2137,6 +2137,15 @@ final class DatabaseStore
   @override
   Future<Object?> get(String key) async => _decode((await _row(key))?['value']);
 
+  /// See [CacheRepository.getIntact].
+  @internal
+  Future<Object?> getIntact(String key) async => switch (await _row(key)) {
+    null => null,
+    final row =>
+      _decode(row['value']) ??
+          (throw DamagedCacheEntryException('in the table [$table]')),
+  };
+
   @override
   Future<Map<String, Object?>> many(List<String> keys) async {
     if (keys.length < 2) {
