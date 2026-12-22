@@ -22,6 +22,66 @@ not concern you, unless the item says otherwise.
 This part is for an application that runs on Daravel 1.31.x. One still on
 1.30 does the rest of this page first.
 
+### What to change or check
+
+The most common first. Each concerns you only when you use what it names.
+
+- **Do not use `DB`, a model or `Redis` after `app.shutdown()`**
+  (`git grep -n "shutdown()" -- test`): it is a `StateError` now, where a new
+  connection opened. In a test, query first. A `withShutdown` hook that uses
+  Redis belongs in `ShutdownPhase.flush`, the default.
+- **Await each `Queue.dispatch` of a unique job inside a transaction.** When the
+  lock store is down, the transaction now rolls back also when nothing awaits the
+  dispatch. To commit without the job, write `Queue.dispatch(job).ignore()`.
+- **Do not start a transaction in a database listener**
+  (`git grep -nE "DB\.(listen|whenQueryingForLongerThan)|TransactionCommitted"`)
+  unless it has ended when the body around it returns: that body now always
+  rolls back. Nor make a slow call inside a transaction that `DB.afterRollback`
+  starts: after ten seconds without a query it rolls back when other work waits
+  for it.
+- **Add `RestartSec=2` to your systemd units** for `queue:work` and
+  `schedule:work`. A worker with a job past its timeout now ends in more cases,
+  and with systemd's default five ends within 10 seconds are the last.
+- **PostgreSQL: correct stored dates** in arrays and text columns, [as
+  below](#postgresql-dates-in-arrays-and-in-text-columns), and write a day in a
+  list as `DateTime.utc(2024, 7, 2)`.
+- **PostgreSQL: check code that reads raw values**
+  (`git grep -n UndecodedBytes`): `numeric[]`, `oid`, `regclass` and a range
+  that ends at `infinity` are no longer `UndecodedBytes`, and a `numeric` reads
+  `-0.50`, not `-.50`.
+- **Schedule `payment:check --starting` every hour** if you call
+  `Payment.checkout`:
+  `schedule.command('payment:check', ['--starting']).hourly()`. A checkout whose
+  gateway did not answer now leaves a `pending` row, which this brings up to
+  date or ends ([Payments](payments.md)).
+- **Extend an `HttpClient` you wrote by hand** for
+  `HttpClientFactory(clientFactory:)`, as in a test. `Http` follows redirects
+  itself, so its requests need the setter `followRedirects` and `headers.set`,
+  its responses `isRedirect`; without them every request is a
+  `NoSuchMethodError`.
+- **With `APP_PROCESSES` above 1, let systemd or a restart policy start the
+  server again**: it now ends with exit code 1 when none of its processes serves
+  and five starts in a row failed.
+- **MySQL and MariaDB: use `DB.transaction`** in place of `START TRANSACTION` or
+  `SET autocommit = 0` in a call of its own
+  (`git grep -niE "start transaction|autocommit"`). The first is now a
+  `QueryException`; the second no longer reaches the next query.
+- **Teobiefy: let `encryptResponse` decide on the route**, not on what the
+  handler sets: it is asked before the handler too. A write without an object as
+  its body and with an unknown `X-Session-Id` now gets its `409` before the
+  handler, also when the answer would have had nothing to encrypt. A client that
+  shakes hands on a `409` needs no change.
+- **Beside Laravel, look for an old maintenance entry** if both keep maintenance
+  mode in one `cache` table (`APP_MAINTENANCE_DRIVER=cache`, the same
+  `CACHE_PREFIX`): Daravel is now down when Laravel is. Run `dartisan up` if
+  Laravel was left down for good ([Several
+  servers](deployment.md#several-servers)).
+- **Name the table in a raw aggregate** on a query with `having` and a join:
+  `sum(DB.raw('id'))` is refused as ambiguous when two tables have the column.
+  Use `select(['orders.id'])`. With `distinct()` it reads the distinct values.
+- **Rename or hide a class of yours** called `PaymentLookup` or
+  `AuthenticateSessionMiddleware`, where `dart analyze` reports a clash.
+
 ### Beside Laravel 8 to 11: an old password counts no more
 
 Concerns you only when `COMPAT_LARAVEL_VERSION` is 8, 9, 10 or 11
