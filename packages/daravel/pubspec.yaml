@@ -25,7 +25,7 @@ dependencies:
   ffi: ^2.1.0
   meta: ^1.16.0
   mime: ^2.1.0
-  markdown: ^7.3.0
+  markdown: ^7.4.0
   path: ^1.9.0
   pointycastle: ^4.0.0
   postgres: ^3.7.2
