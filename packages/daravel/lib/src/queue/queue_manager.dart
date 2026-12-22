@@ -1377,14 +1377,16 @@ final class QueueManager {
       // not after its commit; a rollback gives it back, before a retry of
       // `transaction(attempts:)` runs the body again; the push itself waits
       // for the commit (G1.5).
-      final locks = await _takeLocks(job, delay);
+      //
+      // The hook comes first: the transaction can roll back while the store
+      // has not answered yet, and a later push must know that this lock is
+      // on its way back ([_rolledBackTakes]).
+      final take = _LockTake();
+      db.afterRollback(take.rollBack);
+      final locks = await _takeLocks(job, delay, take);
       if (locks == null) {
         return null;
       }
-      // The transaction can roll back while lock acquisition is awaiting
-      // the store. In that case the rollback hook fires immediately.
-      Future<void>? releasing;
-      db.afterRollback(() => releasing = locks.release());
       await db.afterCommit(() async {
         try {
           await _pushHeld(job, targetQueue, targetConnection, locks);
@@ -1411,9 +1413,6 @@ final class QueueManager {
           Error.throwWithStackTrace(error, stackTrace);
         }
       });
-      if (releasing != null) {
-        await releasing;
-      }
       return null;
     }
     return _pushNow(job, targetQueue, targetConnection, delay);
@@ -1514,50 +1513,127 @@ final class QueueManager {
   /// at the push ([_pushHeld]): taken at a dispatch inside a transaction, it
   /// would make the job still queued drop itself while the transaction is
   /// open, and a rollback would then lose both.
-  Future<_DispatchLocks?> _takeLocks(Job job, Duration? delay) async {
-    String? uniqueKey;
-    Lock? unique;
-    Lock? legacyUnique;
+  ///
+  /// With a [take], the push belongs to a transaction that may roll back
+  /// meanwhile: the lock is then given back here, and null returned.
+  Future<_DispatchLocks?> _takeLocks(
+    Job job,
+    Duration? delay, [
+    _LockTake? take,
+  ]) async {
     final uniqueId = job.uniqueId;
-    if (uniqueId != null) {
-      final store = lockStore;
-      if (store == null) {
-        throw const ConfigException('Unique jobs need a cache lock store.');
-      }
-      uniqueKey = QueueLockKeys.unique(
-        job.displayName,
+    if (uniqueId == null) {
+      return _DispatchLocks(null, null, delay, job, logger);
+    }
+    final store = lockStore;
+    if (store == null) {
+      throw const ConfigException('Unique jobs need a cache lock store.');
+    }
+    final uniqueKey = QueueLockKeys.unique(
+      job.displayName,
+      uniqueId,
+      hashed: job.uniqueKeyHashesDisplayName,
+    );
+    await _rolledBackTakes(uniqueKey, job);
+    if (take == null) {
+      return _acquireUnique(store, uniqueKey, uniqueId, job, delay);
+    }
+    if (take.rolledBack) {
+      return null;
+    }
+    final takes = _takes[uniqueKey] ??= [];
+    takes.add(take);
+    try {
+      final locks = await _acquireUnique(
+        store,
+        uniqueKey,
         uniqueId,
-        hashed: job.uniqueKeyHashesDisplayName,
+        job,
+        delay,
       );
-      // Laravel's `uniqueFor` 0 is a lock that never expires; 365 days
-      // here, so a lock left behind recovers (a deliberate difference,
-      // ADR-041).
-      final ttl = job.uniqueFor == Duration.zero
-          ? const Duration(days: 365)
-          : job.uniqueFor;
-      // The previous release's key first, then Laravel's: an instance of
-      // either release refuses the other's dispatch during a deploy.
-      if (QueueLockKeys.legacyKeys) {
-        legacyUnique = store.lock(
-          QueueLockKeys.legacyUnique(job.jobName, uniqueId),
-          ttl: QueueLockKeys.legacyTtl(ttl),
-        );
-        if (!await legacyUnique.acquire()) {
-          logger?.debug(
-            'Unique job ${job.displayName} [$uniqueId] already pending; '
-            'skipped.',
-          );
-          return null;
-        }
+      if (take.rolledBack) {
+        // Through the database manager, which runs it at once in a zone
+        // whose queries still work (a lock store in the database): those of
+        // this push ended with its transaction.
+        Future<void>? releasing;
+        database?.afterRollback(() => releasing = locks?.release());
+        await releasing;
+        return null;
       }
-      unique = store.lock(uniqueKey, ttl: ttl);
-      if (!await unique.acquire()) {
-        await legacyUnique?.release();
+      return take.locks = locks;
+    } finally {
+      takes.remove(take);
+      if (takes.isEmpty) {
+        _takes.remove(uniqueKey);
+      }
+      take.settled.complete();
+    }
+  }
+
+  /// The unique locks being taken for transactions, by lock key.
+  final Map<String, List<_LockTake>> _takes = {};
+
+  /// Waits for the locks of [uniqueKey] that a rolled-back transaction is
+  /// still taking: the store may already hold one for it, and this push (a
+  /// retry of `transaction(attempts:)`, say) would be skipped as a duplicate
+  /// of a job that is never queued (#1024). A store that does not answer
+  /// fails this push, which rolls its transaction back, rather than hold it
+  /// for ever or lose the job.
+  Future<void> _rolledBackTakes(String uniqueKey, Job job) async {
+    final pending = [
+      for (final take in _takes[uniqueKey] ?? const <_LockTake>[])
+        if (take.rolledBack) take.settled.future,
+    ];
+    if (pending.isEmpty) {
+      return;
+    }
+    const limit = Duration(seconds: 10);
+    await Future.wait(pending).timeout(
+      limit,
+      onTimeout: () => throw TimeoutException(
+        'A transaction that rolled back is still taking the unique lock of '
+        '${job.displayName}; the lock store has not answered',
+        limit,
+      ),
+    );
+  }
+
+  Future<_DispatchLocks?> _acquireUnique(
+    CacheRepository store,
+    String uniqueKey,
+    String uniqueId,
+    Job job,
+    Duration? delay,
+  ) async {
+    Lock? legacyUnique;
+    // Laravel's `uniqueFor` 0 is a lock that never expires; 365 days
+    // here, so a lock left behind recovers (a deliberate difference,
+    // ADR-041).
+    final ttl = job.uniqueFor == Duration.zero
+        ? const Duration(days: 365)
+        : job.uniqueFor;
+    // The previous release's key first, then Laravel's: an instance of
+    // either release refuses the other's dispatch during a deploy.
+    if (QueueLockKeys.legacyKeys) {
+      legacyUnique = store.lock(
+        QueueLockKeys.legacyUnique(job.jobName, uniqueId),
+        ttl: QueueLockKeys.legacyTtl(ttl),
+      );
+      if (!await legacyUnique.acquire()) {
         logger?.debug(
-          'Unique job ${job.displayName} [$uniqueId] already pending; skipped.',
+          'Unique job ${job.displayName} [$uniqueId] already pending; '
+          'skipped.',
         );
         return null;
       }
+    }
+    final unique = store.lock(uniqueKey, ttl: ttl);
+    if (!await unique.acquire()) {
+      await legacyUnique?.release();
+      logger?.debug(
+        'Unique job ${job.displayName} [$uniqueId] already pending; skipped.',
+      );
+      return null;
     }
     return _DispatchLocks(uniqueKey, unique, delay, job, logger)
       ..legacyUnique = legacyUnique;
@@ -2235,6 +2311,26 @@ final class _DispatchLocks {
         stackTrace: stackTrace,
       );
     }
+  }
+}
+
+/// The unique lock a push inside a transaction is taking.
+final class _LockTake {
+  bool rolledBack = false;
+
+  /// The lock, once the store gave it before a rollback.
+  _DispatchLocks? locks;
+
+  /// Completes when the store has answered, and the lock of a transaction
+  /// that rolled back meanwhile is given back.
+  final Completer<void> settled = Completer<void>();
+
+  /// Gives the lock back. One the store has not answered for is given back
+  /// by the push itself: waiting for it here would hold up the caller of a
+  /// transaction that timed out.
+  Future<void> rollBack() async {
+    rolledBack = true;
+    await locks?.release();
   }
 }
 
