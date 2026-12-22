@@ -719,15 +719,23 @@ final class Scheduler {
   /// time (the run waits for it) unless its task travels the clock itself;
   /// a background tick runs beside the frozen clock and skips the ticks
   /// that come while it is still running.
-  Future<List<TaskRunResult>> run([DateTime? now]) {
-    final results = _run(now);
+  Future<List<TaskRunResult>> run([DateTime? now]) => _track(_run(now));
+
+  /// [results] of a run under way, which a drain waits for.
+  Future<List<TaskRunResult>> _track(Future<List<TaskRunResult>> results) {
     final tracked = results.then<void>((_) {}, onError: (Object _) {});
     _ticks.add(tracked);
     unawaited(tracked.whenComplete(() => _ticks.remove(tracked)));
     return results;
   }
 
-  Future<List<TaskRunResult>> _run(DateTime? now) async {
+  /// [run]; of the minute's tasks only those in [only], when given. The
+  /// ones a stop kept from starting are given to [onLeft].
+  Future<List<TaskRunResult>> _run(
+    DateTime? now, {
+    Set<String>? only,
+    Future<void> Function(Set<String> left)? onLeft,
+  }) async {
     final at = (now ?? _clock()).toUtc();
     final repeating = [
       for (final task in schedule.tasks)
@@ -735,11 +743,16 @@ final class Scheduler {
     ];
     final repeats = repeating.isEmpty || _stop ? null : _repeat(repeating, at);
     final results = <TaskRunResult>[];
+    final left = <String>{};
     for (final task in schedule.tasks) {
-      if (_stop) {
-        break;
-      }
       if (task.isRepeatable || !task.isDue(at)) {
+        continue;
+      }
+      if (only != null && !only.contains(_noteName(task, at))) {
+        continue;
+      }
+      if (_stop) {
+        left.add(_noteName(task, at));
         continue;
       }
       TaskRunResult result;
@@ -749,6 +762,9 @@ final class Scheduler {
         result = await _couldNotStart(task, error, stackTrace);
       }
       results.add(_reported(result));
+    }
+    if (left.isNotEmpty) {
+      await onLeft?.call(left);
     }
     if (repeats != null) {
       results.addAll(await repeats);
@@ -1399,20 +1415,48 @@ final class Scheduler {
   /// ([run]), and a tick that finds the task's previous one still running,
   /// in this minute's run or the one before, is skipped.
   ///
+  /// It starts at once, in the minute under way, so a restart that takes
+  /// longer than the rest of a minute loses none (Laravel's `schedule:work`
+  /// waits for the next second 0). Each minute it notes in [signalStore]
+  /// that this machine works it, and which of its tasks a [stop] kept from
+  /// starting: started again within the minute, it runs only those. Without
+  /// a store the restart can read (one in the process's memory, one that is
+  /// down, a machine with another host name), it runs them all again;
+  /// `onOneServer` tasks run once either way. Sub-minute tasks go on with
+  /// the current tick.
+  ///
   /// Once stopped it waits for the tasks under way, background ones
   /// included, for the drain [stop] was given; tasks still running then
   /// have their overlap locks released (the process is about to end them)
   /// rather than holding them until they expire.
   Future<void> work({Duration? tick}) async {
     _stop = false;
+    _notesFail = false;
     String? lastMinute;
     while (!_stop) {
       final now = _clock();
       final minute = _minuteKey(now);
       if (minute != lastMinute) {
+        final only = lastMinute == null ? await _leftOf(minute) : null;
         lastMinute = minute;
+        // Written beside the run: a slow store does not hold up the tasks.
+        final noted = (only?.isNotEmpty ?? true) && _hasMinuteTasks(now)
+            ? _note(minute, const {})
+            : Future<void>.value();
         unawaited(
-          run(now).then<void>(
+          _track(
+            _run(
+              now,
+              only: only,
+              onLeft: (left) async {
+                await noted;
+                // A run held up past its minute: the note is of a later one.
+                if (minute == lastMinute) {
+                  await _note(minute, left);
+                }
+              },
+            ),
+          ).then<void>(
             (_) {},
             onError: (Object error, StackTrace stackTrace) => logger?.error(
               'Scheduler tick failed',
@@ -1422,12 +1466,76 @@ final class Scheduler {
           ),
         );
       }
+      // Counted from the clock as it is now: reading the note took time.
       final wait =
           tick ??
-          Duration(seconds: 60 - now.second, milliseconds: -now.millisecond);
+          _minuteStart(now.toUtc()).add(_minute).difference(_clock().toUtc());
       await _sleep(wait.isNegative ? const Duration(seconds: 1) : wait);
     }
     await _drainRunning();
+  }
+
+  /// Where [work] notes the last minute this machine worked: its key, and
+  /// the tasks of it that a stop kept from starting.
+  static String get _noteKey =>
+      'daravel:schedule:worked:${Platform.localHostname}';
+
+  /// Whether writing a note failed since [work] began: said once.
+  bool _notesFail = false;
+
+  /// What a note calls [task]: its [serverLockName], or its name when its
+  /// job's data cannot be written.
+  static String _noteName(ScheduledTask task, DateTime at) {
+    try {
+      return serverLockName(task, at);
+    } on Object {
+      return task.name;
+    }
+  }
+
+  bool _hasMinuteTasks(DateTime at) =>
+      schedule.tasks.any((task) => !task.isRepeatable && task.isDue(at));
+
+  /// The tasks ([_noteName]) of [minute] that a scheduler of this
+  /// machine left when it stopped; null when none worked the minute, or
+  /// when that cannot be told within two seconds: all of them are due.
+  Future<Set<String>?> _leftOf(String minute) async {
+    try {
+      final note = await signalStore
+          ?.get<Object>(_noteKey)
+          .timeout(const Duration(seconds: 2));
+      if (note is! String) {
+        return null;
+      }
+      if (jsonDecode(note)
+          case {'minute': final Object? noted, 'left': final List<Object?> left}
+          when noted == minute) {
+        return left.whereType<String>().toSet();
+      }
+    } on Object catch (error) {
+      logger?.warning(
+        'Could not read which tasks of this minute have run: $error',
+      );
+    }
+    return null;
+  }
+
+  Future<void> _note(String minute, Set<String> left) async {
+    try {
+      await signalStore?.put(
+        _noteKey,
+        jsonEncode({'minute': minute, 'left': left.toList()}),
+        ttl: const Duration(minutes: 2),
+      );
+    } on Object catch (error) {
+      if (!_notesFail) {
+        _notesFail = true;
+        logger?.warning(
+          'Could not note which minute the scheduler works; started again '
+          'within a minute, it runs the tasks of that minute again: $error',
+        );
+      }
+    }
   }
 
   /// Waits for the minute runs and executions under way, for the drain of

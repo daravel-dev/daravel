@@ -688,7 +688,7 @@ loop yang menambahkan key baru setiap kali membuatnya terus membesar
 selama isolate hidup.
 
 ## Penjadwalan
-<!-- sha256:d266dab924c3 -->
+<!-- sha256:e238311c5224 -->
 
 `routes/console.dart` mendeklarasikan jadwal:
 
@@ -715,6 +715,18 @@ task itu dengan `ArgumentError`; task lain tetap berjalan. Task menyimpan
 string apa adanya, sebagai namanya di `schedule:list` dan lock
 `onOneServer`, dan scheduler yang diberi command runner sendiri menerima
 string itu apa adanya.
+
+`schedule:work` dan scheduler embedded mulai dari menit yang sedang
+berjalan, sehingga restart yang lama tidak menghilangkan satu menit pun
+(`schedule:work` di Laravel menunggu menit penuh berikutnya). Bila
+dijalankan lagi dalam menit yang sudah dikerjakan mesin yang sama, keduanya
+hanya menjalankan task yang belum dimulai oleh scheduler yang dihentikan;
+catatannya disimpan di cache store default, jadi store itu harus tetap ada
+setelah proses berakhir (`file`, `database`, atau `redis`). Scheduler yang
+dibunuh paksa tidak sempat mencatat task yang belum dimulainya: task itu
+menunggu jadwal berikutnya. Container baru memiliki nama host lain dan
+menjalankan lagi task menit itu; `onOneServer()` tetap menjaganya satu kali
+di sana juga.
 
 Saat `SIGTERM`, `schedule:work`, `schedule:run`, dan scheduler embedded
 tidak memulai task baru dan menunggu task yang sedang berjalan, termasuk yang di background,
