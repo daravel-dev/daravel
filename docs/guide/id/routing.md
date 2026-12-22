@@ -81,7 +81,7 @@ dalam rantai pemanggilannya (sebuah helper, sebuah observer), seperti
 `request()` di Laravel; nilainya `null` di luar request.
 
 ## Fitur route
-<!-- sha256:3343fbc57c51 -->
+<!-- sha256:372c63b8db26 -->
 
 - Verb: `get`, `post`, `put`, `patch`, `delete`, `options`, `any`,
   `match([...])`, `redirect`, `permanentRedirect`, `fallback`.
@@ -128,7 +128,8 @@ dalam rantai pemanggilannya (sebuah helper, sebuah observer), seperti
 
 Route yang tidak dikenal menjawab `404 {"message": "The route api/x could not
 be found."}`. Path yang dikenal dengan verb yang salah menjawab `405` dengan
-header `Allow` dan pesan dari Laravel.
+header `Allow` dan pesan dari Laravel. Dengan `APP_DEBUG=true` keduanya juga
+menyebut [route yang mungkin Anda maksud](responses.md#halaman-error-debug).
 
 ## Validasi dan respons yang dideklarasikan
 <!-- sha256:08568b34bff7 -->

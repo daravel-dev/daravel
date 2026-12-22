@@ -1517,7 +1517,7 @@ final class Application {
       jsonBodyLimit: BodyLimits.jsonFromEnv(env),
       formBodyLimit: BodyLimits.formFromEnv(env),
       requestIdTrustHeader: RequestId.trustHeaderFromEnv(env),
-    );
+    )..namesRoutes = config.section<AppConfig>().debug;
     container.instance<HttpKernel>(kernel);
     final upstream = _builder._upstream;
     if (upstream != null && only == null) {

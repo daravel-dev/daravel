@@ -128,7 +128,8 @@ dalam rantai pemanggilannya (sebuah helper, sebuah observer), seperti
 
 Route yang tidak dikenal menjawab `404 {"message": "The route api/x could not
 be found."}`. Path yang dikenal dengan verb yang salah menjawab `405` dengan
-header `Allow` dan pesan dari Laravel.
+header `Allow` dan pesan dari Laravel. Dengan `APP_DEBUG=true` keduanya juga
+menyebut [route yang mungkin Anda maksud](responses.md#halaman-error-debug).
 
 ## Validasi dan respons yang dideklarasikan
 

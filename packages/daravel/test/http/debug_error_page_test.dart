@@ -171,6 +171,9 @@ void main() {
               '/tree/{token*}',
               (Request request) => throw StateError('in a tree'),
             );
+            router.get('/forbidden', (Request request) {
+              abort(403, 'Not yours.');
+            });
             router.get('/unbound', (Request request) {
               App.make<_Unbound>();
               return 'unreachable';
@@ -506,10 +509,12 @@ void main() {
       }
     });
 
-    test('an HTTP error keeps its own response', () async {
-      final response = await html(await app(), '/nowhere');
-      expect(response.status, 404);
+    test('an HTTP error keeps its own response (but for a request no route '
+        'answers: debug_route_miss_test.dart)', () async {
+      final response = await html(await app(), '/forbidden');
+      expect(response.status, 403);
       expect(response.headers.first('content-type'), 'application/json');
+      expect(response.jsonMap, {'message': 'Not yours.'});
     });
   });
 

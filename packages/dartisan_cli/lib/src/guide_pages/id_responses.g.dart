@@ -873,7 +873,8 @@ berupa lokasi (`file`, `line`, `column`, `member`, `application`) tanpa
 source-nya. Source, request, query, dan solusi hanya ada di halaman,
 seperti di Laravel, karena body JSON sering berakhir di log klien API;
 tidak ada yang dibaca untuknya. Error HTTP (404,
-403, 422, ...) tetap memakai response-nya sendiri. Halaman paling besar
+403, 422, ...) tetap memakai response-nya sendiri, kecuali untuk request
+yang tidak dijawab route mana pun (lihat di bawah). Halaman paling besar
 256 KiB: laporan yang lebih besar dipangkas. Halaman dikirim dengan
 `cache-control: no-store` dan Content-Security-Policy yang hanya
 menjalankan script miliknya sendiri (disebut lewat hash-nya) serta tidak
@@ -881,6 +882,32 @@ mengizinkan `<base>`, pengiriman form, atau framing; tautan `docs` sebuah
 solusi hanya menjadi tautan bila `http:` atau `https:`. Executable hasil kompilasi
 (`dart compile exe`) biasanya tidak punya source untuk dibaca, jadi
 frame-nya tampil tanpa excerpt.
+
+Request yang tidak dijawab route mana pun diberi tahu apa yang seharusnya
+berhasil. Sebuah 404 menyebut paling banyak tiga path terdekat beserta
+route-nya: ada segmen yang salah ketik, kurang atau lebih satu segmen di
+salah satu ujung (`/api` yang terlupa), domain yang lain, atau constraint yang tidak
+dipenuhi path itu. Sebuah 405 menyebut method yang tersedia dan route yang
+memilikinya. Browser mendapatkannya di halaman error, dengan status dan
+header `Allow` yang sama; client JSON mendapatkannya sebagai `solutions` di
+samping `message` yang selalu ada:
+
+```json
+{
+    "message": "The route usres could not be found.",
+    "solutions": [
+        {
+            "title": "Did you mean /users?",
+            "description": "The nearest routes: GET|HEAD /users (users.index), POST /users (users.store).",
+            "command": "dartisan route:list"
+        }
+    ]
+}
+```
+
+Renderer yang Anda daftarkan untuk exception itu tetap didahulukan, dan 404
+yang dilempar handler (`abort(404)`, `findOrFail`) tetap memakai body-nya.
+Tanpa `APP_DEBUG` tidak ada route yang dicari atau disebut.
 
 Solusi adalah perbaikan yang ditampilkan di halaman: exception bisa
 menyebut solusinya sendiri (`implements ProvidesSolution`), provider yang

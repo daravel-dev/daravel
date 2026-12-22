@@ -1,4 +1,4 @@
-import 'dart:math';
+import '../support/nearest_name.dart';
 
 /// The names of the string rules, for the suggestion in the error of an
 /// unknown one. `rule_names_lint_test.dart` keeps them equal to the ones
@@ -126,50 +126,7 @@ abstract final class RuleNames {
     'password',
   };
 
-  /// The rule [written] most likely means, or null when none is near:
-  /// letter case and separators do not count (`requiredIf`, `starts-with`),
-  /// and one typing slip in three letters is forgiven.
-  static String? nearest(String written) {
-    final wanted = _plain(written);
-    // Longer than any rule by more than the slips forgiven.
-    if (wanted.length < 2 || wanted.length > 40) {
-      return null;
-    }
-    String? best;
-    var least = max(1, wanted.length ~/ 3) + 1;
-    for (final name in all) {
-      final distance = _distance(wanted, _plain(name));
-      if (distance < least) {
-        least = distance;
-        best = name;
-      }
-    }
-    return best;
-  }
-
-  static String _plain(String name) =>
-      name.toLowerCase().replaceAll(RegExp('[_ -]'), '');
-
-  /// Insertions, deletions, replacements and swaps of neighbours between
-  /// [a] and [b].
-  static int _distance(String a, String b) {
-    var beforeLast = List<int>.filled(b.length + 1, 0);
-    var last = List<int>.generate(b.length + 1, (i) => i);
-    for (var i = 1; i <= a.length; i++) {
-      final row = List<int>.filled(b.length + 1, i);
-      for (var j = 1; j <= b.length; j++) {
-        final same = a[i - 1] == b[j - 1];
-        row[j] = min(
-          min(row[j - 1], last[j]) + 1,
-          last[j - 1] + (same ? 0 : 1),
-        );
-        if (i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1]) {
-          row[j] = min(row[j], beforeLast[j - 2] + 1);
-        }
-      }
-      beforeLast = last;
-      last = row;
-    }
-    return last[b.length];
-  }
+  /// The rule [written] most likely means, or null when none is near
+  /// ([NearestName]).
+  static String? nearest(String written) => NearestName(written).among(all);
 }

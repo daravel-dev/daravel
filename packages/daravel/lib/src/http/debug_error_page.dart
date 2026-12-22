@@ -99,21 +99,23 @@ String debugErrorMarkdown(ErrorReport report) {
     }
     out.writeln();
   }
-  out
-    ..writeln('## Stack trace')
-    ..writeln();
-  for (final (i, frame) in report.frames.indexed) {
-    out.writeln(
-      '${i + 1}. `${frame.member}` at `${frame.location}'
-      '${frame.column == null ? '' : ':${frame.column}'}`'
-      '${frame.application ? '' : ' (framework)'}',
-    );
+  if (report.frames.isNotEmpty) {
+    out
+      ..writeln('## Stack trace')
+      ..writeln();
+    for (final (i, frame) in report.frames.indexed) {
+      out.writeln(
+        '${i + 1}. `${frame.member}` at `${frame.location}'
+        '${frame.column == null ? '' : ':${frame.column}'}`'
+        '${frame.application ? '' : ' (framework)'}',
+      );
+    }
+    if (report.droppedFrames > 0) {
+      out.writeln('- ... ${report.droppedFrames} more frames');
+    }
+    out.writeln();
   }
-  if (report.droppedFrames > 0) {
-    out.writeln('- ... ${report.droppedFrames} more frames');
-  }
   out
-    ..writeln()
     ..writeln('## Request')
     ..writeln()
     ..writeln('`${request['method']} ${request['url']}`')
@@ -210,34 +212,37 @@ String renderDebugErrorPage(ErrorReport report) {
     out.write('</section>');
   }
 
-  out.write('<section><h2>Stack trace</h2><ol class="frames">');
-  for (final frame in report.frames) {
-    final open = identical(frame, top) ? ' open' : '';
-    out
-      ..write('<li class="${frame.application ? 'app' : 'vendor'}">')
-      ..write('<details$open><summary><code>${e(frame.member)}</code> ')
-      ..write('<span class="file">${e(frame.location)}')
-      ..write('${frame.column == null ? '' : ':${frame.column}'}</span>')
-      ..write('</summary>');
-    if (frame.excerpt.isNotEmpty) {
-      out.write('<pre class="code">');
-      for (final (number, line) in frame.excerpt) {
-        final here = number == frame.line ? ' class="here"' : '';
-        out.write(
-          '<span$here><b>${'$number'.padLeft(5)}</b> ${e(line)}\n</span>',
-        );
+  // None for a request no route answers.
+  if (report.frames.isNotEmpty) {
+    out.write('<section><h2>Stack trace</h2><ol class="frames">');
+    for (final frame in report.frames) {
+      final open = identical(frame, top) ? ' open' : '';
+      out
+        ..write('<li class="${frame.application ? 'app' : 'vendor'}">')
+        ..write('<details$open><summary><code>${e(frame.member)}</code> ')
+        ..write('<span class="file">${e(frame.location)}')
+        ..write('${frame.column == null ? '' : ':${frame.column}'}</span>')
+        ..write('</summary>');
+      if (frame.excerpt.isNotEmpty) {
+        out.write('<pre class="code">');
+        for (final (number, line) in frame.excerpt) {
+          final here = number == frame.line ? ' class="here"' : '';
+          out.write(
+            '<span$here><b>${'$number'.padLeft(5)}</b> ${e(line)}\n</span>',
+          );
+        }
+        out.write('</pre>');
+      } else {
+        out.write('<p class="none">No source to show.</p>');
       }
-      out.write('</pre>');
-    } else {
-      out.write('<p class="none">No source to show.</p>');
+      out.write('</details></li>');
     }
-    out.write('</details></li>');
+    out.write('</ol>');
+    if (report.droppedFrames > 0) {
+      out.write('<p class="none">${report.droppedFrames} more frames.</p>');
+    }
+    out.write('</section>');
   }
-  out.write('</ol>');
-  if (report.droppedFrames > 0) {
-    out.write('<p class="none">${report.droppedFrames} more frames.</p>');
-  }
-  out.write('</section>');
 
   out.write('<section><h2>Request</h2><table>');
   void row(String name, Object? value) =>
