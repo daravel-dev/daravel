@@ -231,7 +231,7 @@ atau salah satu middleware-nya dan tidak mengecualikannya dengan
 `withoutMiddleware`; untuk group tanpa middleware, route menyebut group
 itu), aplikasi memilih per group route apa yang dijalankan, seperti
 sebelum 1.29: tidak ada route web yang dipasang di group itu, dan boot
-mencatat notice (lihat [Upgrade ke 1.29](upgrading.md)). `webMiddleware:`
+mencatat notice (lihat [Upgrade ke 1.29](upgrading.md#upgrade-ke-129)). `webMiddleware:`
 menyebut apa yang dijalankan sebagai gantinya, dan tidak ada yang
 diputuskan dalam hal itu: `const []` untuk tidak ada, `['web', 'auth']`
 untuk daftar Anda sendiri.

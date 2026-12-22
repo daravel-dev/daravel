@@ -53,8 +53,8 @@ there instead.
 Web routes that name the group or one of its entries themselves
 (`middleware: ['web']`, or `['encrypt_cookies', 'session', 'csrf']`) are
 not mounted in it: as before 1.29, each runs what it names, and boot logs a
-notice ([Upgrading](upgrading.md) says what counts as naming it). `csrf`
-needs a session: named without `session` before it, the route answers
+notice ([Upgrading to 1.29](upgrading.md#upgrading-to-129) says what counts
+as naming it). `csrf` needs a session: named without `session` before it, the route answers
 `500`. With `webMiddleware: ['web']` they are,
 and since 1.29 a route runs each middleware once, where it first comes: the
 group comes first, so a middleware written before `'web'` in a group of

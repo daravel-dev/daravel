@@ -4,4 +4,4 @@
 
 ### Upgrade notes
 
-- `LockRefreshingCacheStore` is a new public name of `package:daravel/daravel.dart`: a file that imports it and another library with that name has to hide one of the two. `MemoryStore`, `ProcessStore`, `FileStore`, `DatabaseStore`, `TagSetCacheStore`, `RedisStore`, `TieredStore` and `RedisTaggedCacheStore` implement it, and `MemoryStore` has `refreshLockSync`: a subclass or a class that implements one of them by hand needs `refreshLock`.
+- `LockRefreshingCacheStore` is a new public name of `package:daravel/daravel.dart`: a file that imports it and another library with that name has to hide one of the two. `MemoryStore`, `ProcessStore`, `FileStore`, `DatabaseStore`, `TagSetCacheStore`, `RedisStore`, `TieredStore` and `RedisTaggedCacheStore` implement it, and `MemoryStore` has `refreshLockSync`. A `CacheStore` of your own keeps compiling; for `Lock.refresh()` to work on it, implement `LockRefreshingCacheStore` (without it that call throws an `UnsupportedError`).

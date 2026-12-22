@@ -2,28 +2,390 @@
 // Do not edit; run `dart run tool/docs/generate.dart`.
 
 /// `docs/guide/upgrading.md`.
-const String pageUpgrading = r'''# Upgrading to 1.29
+const String pageUpgrading = r'''# Upgrading to 1.30
 
-This page is for an application that runs on Daravel 1.28.x and moves to
-1.29. It lists the changes most likely to stop such an application or to
+This page is for an application that runs on Daravel 1.29.x and moves to
+1.30. It lists the changes most likely to stop such an application or to
 change what it does, the most severe first, with what to do about each. It
 is not the complete list: that is the
 [changelog](https://github.com/daravel-dev/daravel/blob/main/CHANGELOG.md).
-`dartisan upgrade` moves the packages ([dartisan](dartisan.md#upgrading))
-and lists what it finds to check before you deploy (a queue delay below
-500 ms, a test that pins the old version). The global CLI runs that
-command itself, and one from 1.28 does not list those checks: run
-`dartisan self-update` first (`--to=<version>` for a prerelease). Read
-items 1 and 2 before you deploy, because a server that does not meet
-them no longer starts. 1.29 requires Dart 3.14 or later, as 1.28 does. An
-application still on 1.27 does [Upgrading to 1.28](#upgrading-to-128)
+`dartisan upgrade` moves the packages ([dartisan](dartisan.md#upgrading)).
+Read items 1 to 5 before you deploy: the first three change what a server
+answers without a change to your code, and with some settings of the next
+two a server no longer starts. 1.30 requires Dart 3.14 or later, as 1.29
+does. An application still on 1.28 does [Upgrading to 1.29](#upgrading-to-129)
 below first.
 
 ## Before you deploy
 
+These changes of default behaviour reach a production server without a
+change to your code. Check each before the first deploy; the numbers are
+those of the checklist below.
+
+- A server without `APP_ISOLATES` starts one HTTP isolate for each
+  processor it may use, where it started one, and a cache without
+  `CACHE_STORE` is shared by those isolates (item 1).
+- A guest who asks for a page behind `auth` is sent to the route named
+  `login`, unless the request says it expects JSON (item 2).
+- `request.ip` behind a proxy can be another address, and
+  `TRUSTED_PROXIES` in the environment is now read by the framework
+  (item 3).
+- `DB_POOL_SIZE=0`, a `DB_URL` with a wrong `sslmode` or `pool`, a
+  `PULSE_STORAGE_DRIVER` other than `process` or `database` and some unique
+  lock stores stop the boot (item 4).
+- An application of `REVERB_APPS`, or a row of `reverb_apps`, with a limit
+  that cannot work is refused (item 5).
+- In a container held to fewer processors than its machine has, fewer
+  isolates hash passwords (item 10).
+- `SIGHUP` to a server of `APP_PROCESSES` above 1 swaps its processes
+  instead of ending it (item 11).
+- A server with several isolates opens one more connection to a database
+  when it ends the sessions of a killed worker (item 12).
+- The conversions of an uploaded image stop after two minutes (item 13).
+
+## Checklist
+
+### 1. `APP_ISOLATES` and `CACHE_STORE` have new defaults
+
+Affected: a server that does not set `APP_ISOLATES`, and every application
+that does not set `CACHE_STORE`. `dartisan new` wrote both
+`APP_ISOLATES=1` and `CACHE_STORE=memory` in `.env` until now, and a project
+that still has them keeps what it has. To get the new defaults remove both:
+with `CACHE_STORE=memory` left, `auto` stays at one isolate.
+
+An unset or empty `APP_ISOLATES` is now `auto` for a server
+(`dartisan serve`, `bin/server`, `Application.serveWith`): it starts one
+HTTP isolate for each processor it may use, at most 8, where it started
+one. It stays at one isolate with SQLite, with a cache, queue, session,
+feature-flag or MCP store kept in the memory of one isolate, and with less
+memory than two isolates need in a container. The line
+`APP_ISOLATES=auto (the default): …`, which the server logs when it starts
+and `dartisan doctor` shows, says the number and why. `serve --watch` runs
+one isolate, and `serve --isolates=N` still wins.
+
+An application on PostgreSQL, MySQL or MariaDB that now gets several
+isolates should check:
+
+- Memory: `auto` counts about 256 MiB for each isolate.
+- Database connections: without `DB_POOL_SIZE`, the isolates share about 40
+  connections, 5 to 10 each. A `DB_POOL_SIZE` you set is the pool of each
+  isolate.
+- The server's own request limits count per isolate:
+  `HTTP_MAX_IN_FLIGHT=40` admits 280 requests with seven isolates. Rate
+  limits are still shared.
+- State of your own (a static, a singleton, a timer that a provider starts)
+  exists once in each isolate. Use the scheduler, an embedded worker or the
+  cache for what must exist or run once.
+- What `main` registers outside `createApp`, such as the authorization
+  callback of a dashboard, is not seen by the workers: register it inside
+  `createApp`. The function given to `serveWith` must be one that can be
+  sent to an isolate (top-level or static, holding no socket or open file).
+
+An unset `CACHE_STORE` is now `process`, where it was `memory`: one store
+for all isolates of the process, which holds the 10 000 entries used last
+(`CACHE_PROCESS_MAX_ENTRIES`). A map or list as `jsonDecode` builds it
+(`Map<String, dynamic>`, `List<dynamic>`) is read back as a new object, so
+changing it no longer changes the cached value. Any other value, such as a
+`List<String>` or an object of your own, is a copy only with several
+isolates: put a changed value back instead of relying on either. A value
+that cannot be sent between isolates is refused with an error once there
+are several. `Cache.flush()` on this store also ends the sessions that
+`daravel_mcp` keeps in it.
+
+To keep what 1.29 did, set `APP_ISOLATES=1` and `CACHE_STORE=memory`.
+Upgrade `daravel_session` and `daravel_mcp` together with `daravel`, as
+`dartisan upgrade` does ([Isolates](operations.md#isolates)).
+
+### 2. A guest of an `auth` route is sent to the login page
+
+Affected: an application with a route named `login`. A request without a
+user to a route behind `auth` got `401` with a JSON body; it now gets `302`
+to that route, as in Laravel, unless it expects JSON
+(`Accept: application/json`, or an XHR). API clients that send the header
+see no change. One that does not (a script, `curl`, a health check) gets
+the redirect: send the header, or keep the `401` for the API:
+
+```dart
+.withMiddleware((m) => m.redirectGuestsTo(
+      (Request r) => r.path.startsWith('/api') ? null : '/login',
+    ))
+```
+
+`redirectGuestsTo((Request r) => null)` keeps the `401` for every request.
+
+### 3. `request.ip` behind a proxy
+
+Affected: an application behind a reverse proxy or load balancer. Rate
+limits, logs and allow lists that go by `request.ip` follow it.
+
+- The framework now reads `TRUSTED_PROXIES` (addresses and ranges, or `*`)
+  and, when it is set, mounts `TrustProxiesMiddleware` itself, with the
+  headers that `TRUSTED_HEADERS` names. An `.env` that already has a key of
+  that name, for example one shared with a Laravel application, starts to
+  work; a value that is not an address, a range or `*` stops the boot. An
+  application that mounts its own `TrustProxiesMiddleware` in the global
+  stack keeps that one.
+- With `*` or `trustAll: true`, only the proxy that connects to the
+  application is trusted, as in Laravel (since 1.29.2). Behind two proxies
+  `request.ip` is then the address of the outer one: list the ranges of
+  both in `TRUSTED_PROXIES` to get the client's.
+- A hop of `X-Forwarded-For` with a port (`203.0.113.7:50001`) is now read
+  without it, and one that is not an address (`unknown`) is never the
+  client.
+
+See [Behind a reverse proxy](operations.md#behind-a-reverse-proxy).
+
+### 4. Settings that now stop the boot
+
+Each of these used to be ignored, read as something else, or to fail later:
+
+- A pool of the default connection, when that is PostgreSQL, MySQL or
+  MariaDB, that is not a whole number of 1 or more: `DB_POOL_SIZE=0`, or
+  `?pool=0` or `?pool=abc` in `DB_URL`. Another connection with such a pool
+  fails when it is first used.
+- In `DB_URL`, an `sslmode` that is not a mode, and an empty `sslmode`,
+  `sslrootcert`, `sslcert`, `sslkey`, `server_public_key` or
+  `public_key_retrieval`. On MySQL a misspelled `sslmode` was read as
+  `require` (as `verify-full` when it began with `verify`) with only a
+  warning, so without a CA the certificate was not checked.
+- `PULSE_STORAGE_DRIVER` other than `process` or `database`. The key is
+  Laravel Pulse's too: an `.env` shared with a Laravel application that has
+  `database` there now turns the database storage of `daravel_pulse` on.
+  Add `CreatePulseTables` to the migrations and run them, or set `process`.
+  On SQLite `database` stops the boot too: set `process` there.
+- With several isolates or the embedded queue worker, a
+  `QUEUE_UNIQUE_LOCK_STORE` whose values are shared but whose locks are
+  kept in each isolate (`CacheManager.extend(lockStore: ...)`): point its
+  locks at `process`, the database or Redis.
+
+A `DB_URL` for another driver than its connection's (a MySQL URL while
+`DB_CONNECTION` is unset) does not stop the boot, but what the URL leaves
+out, such as the port and the TLS settings, now comes from the settings of
+that driver.
+
+### 5. Reverb application settings are checked
+
+Affected: a server of the Pusher protocol with several applications
+(`REVERB_APPS`, or `REVERB_APPS_PROVIDER=database`). Refused are a
+`max_message_size` or `activity_timeout` below 1, and under a
+`rate_limiting` that is on a `max_attempts` or `decay_seconds` that is
+below 1 or not a whole number, as well as an `enabled` that is not a
+boolean (`"disabled"`). An entry of `REVERB_APPS` with one stops the boot.
+A row of `reverb_apps` with one is refused while the server runs: its
+clients are closed with `4100` and connect again once it is corrected, and
+the `/reverb` dashboard lists it with the reason.
+
+A limit written as text (`"max_attempts": "90"`) and an `enabled` of `1`,
+`"true"`, `"yes"` or `"on"` now count as written, where the limit was 60 or
+stayed off. The changelog has a query that finds the rows to look at.
+
+### 6. MySQL and MariaDB: binary columns are bytes
+
+Affected: code that reads a `BINARY(n)` or `VARBINARY(n)` column, or an
+expression of the binary character set (`CAST(... AS BINARY)`, `UNHEX()`),
+as a `String`. It is a `Uint8List` now, as `BLOB` already was: read as
+text, a UUID in `BINARY(16)` had lost the bytes that are not valid UTF-8.
+Use the bytes for a UUID or a hash, `utf8.decode(bytes)` for text kept in
+such a column, or select text in SQL (`HEX(col)`, `BIN_TO_UUID(col)`).
+
+### 7. SQLite: a `List<int>` is stored as JSON
+
+Affected: code that writes bytes to SQLite as a plain `List<int>`. It is
+now stored as JSON text (`[1,2,3]`), where it became a BLOB. Pass
+`Uint8List.fromList(list)`, as MySQL and MariaDB already required.
+
+### 8. A limit in an eager load counts per parent
+
+Affected: an eager load whose constraint has a `limit` or `offset`:
+
+```dart
+await Post.query().with_({'comments': (q) => q.latest().limit(5)}).get();
+```
+
+This loaded 5 comments in total and left the other posts without any; it
+now loads up to 5 for each post, as Laravel does, so 100 posts can hold 500
+comments. It needs window functions: on MySQL before 8.0.2, MariaDB before
+10.2 or SQLite before 3.25 it throws an `UnsupportedError`. Such a
+constraint, when it orders by a pivot or intermediate column, must now name
+the table (`role_user.created_at`) ([A limit per
+parent](orm.md#a-limit-per-parent)).
+
+### 9. Models: increments fire events, and a changed key
+
+These follow Laravel:
+
+- `increment()` and `decrement()` on a model that exists fire `updating`
+  and `updated`. An observer that returns `false` from `updating` cancels
+  the write, and one that increments the model it observes from either
+  event calls itself without end: run that increment in
+  `model.withoutEvents(() => model.increment('hits'))`.
+- The other columns given to `increment()` stay dirty after it, so a later
+  `save()` writes them again, and `increment('hits', 1, {'id': newId})`
+  throws.
+- A model whose key was changed is saved, deleted and reloaded by the key
+  it was read with. Code that changed the key of a loaded model to write to
+  another row must load that row.
+- After `delete()` on a model with soft deletes, its other unsaved changes
+  stay dirty, and `restore()` writes them.
+
+### 10. Fewer isolates in a container with a CPU limit
+
+Affected: a server on Linux whose container may use fewer processors than
+the machine has. Defaults that counted the processors of the machine now
+go by the limit: with 2 of 48 processors, `HASH_CONCURRENCY` goes from 11
+to 2 and `REVERB_SERVER_ISOLATES` from 48 to 2. A burst of logins then
+waits longer, and past a small `HASH_QUEUE` a login gets `503`. A number
+you set stays.
+
+`reverb:start` runs at least two isolates by default, also on one
+processor. With `QUEUE_CONNECTION=memory`, `QUEUE_UNIQUE_LOCK_STORE=memory`
+or SQLite in memory it refuses to start with two: give it `--isolates=1`.
+
+### 11. `APP_PROCESSES`: `SIGHUP` swaps, on a second bank of ports
+
+Affected: a server with `APP_PROCESSES` above 1. `SIGHUP` starts the
+release that is now at the path the server was started from and moves over
+to it without refusing a request
+([Swapping to a new release](deployment.md#swapping-to-a-new-release)). It
+works from a server that already runs 1.30: `SIGHUP` still ends one of 1.29,
+so the deploy that brings 1.30 itself needs a restart.
+
+- A script that ended such a server with `SIGHUP`, without a terminal
+  (systemd, a container), must send `SIGTERM`.
+- Keep the ports `APP_PORT + N` to `APP_PORT + 2N - 1` free as well, and
+  list them in the proxy. Until the first swap nothing listens on them.
+- `/up/ready` must answer without authentication on the address the server
+  binds, and a route of your own at that path must send the request's
+  `x-daravel-process-token` header back: otherwise every swap is rolled
+  back.
+
+### 12. Sessions of killed workers
+
+Affected: a server with several HTTP isolates on PostgreSQL, MySQL or
+MariaDB. When its supervisor kills a worker, or one crashes, it now ends
+the database sessions that worker left, whose row locks stayed until the
+process exited. It opens one connection of its own for that: allow one more
+in the limit of the database. On MySQL and MariaDB this needs
+`performance_schema`, which MariaDB has off by default: without it the
+session is left, with a warning in the log. Behind ProxySQL, MaxScale, or
+PgBouncer in transaction or statement mode, set
+`DB_TERMINATE_ORPHANED_SESSIONS=false`, because a session id there can
+belong to another client.
+
+The `application_name` of every PostgreSQL connection, also of a command or
+a server with one isolate, now ends with a tag (`daravel #1f2e3d4c5b6a`): a
+dashboard or query that compares the whole name should compare its
+beginning.
+
+### 13. `daravel_medialibrary`: conversions stop after two minutes
+
+`MEDIA_CONVERSION_TIMEOUT` is 120 seconds when it is not set, where there
+was no limit. Past it the conversions of a media fail with a
+`TimeoutException`; the original is stored all the same. The time counts
+from when the media has its turn, no longer the wait before it, which
+`MEDIA_CONVERSION_MAX_QUEUE` bounds. `0` turns the limit off.
+
+An image with a side longer than 65 535 pixels gets no conversions,
+whatever `MEDIA_MAX_IMAGE_PIXELS` says. Nor does a progressive JPEG whose
+scans together cover more than 16 times `MEDIA_MAX_IMAGE_PIXELS` pixels
+([Limits](medialibrary.md#limits)).
+
+### 14. Uploads and imports: old Office files have a type
+
+A `.xls`, `.doc` or `.ppt` upload was `application/octet-stream`; it now
+has its own type. `mimes:xls` takes such a file, as in Laravel, and
+`mimetypes:application/octet-stream` no longer does.
+
+`daravel_excel` reads `.xls` workbooks. Code that caught
+`UnsupportedSpreadsheetFormatException` to ask for an `.xlsx` no longer
+sees it for them, except for an Excel 5.0/95 or a password-protected
+workbook; to go on refusing them, leave `xls` out of `mimes`.
+
+### 15. Validation: a key that holds a dot
+
+A dot in a key of the input is part of that key, no longer a level.
+`in_array:a.b` reads the key `b` of `a` only. A parameter that meant a key
+written `a.x` needs a `*` in place of its dot (`in_array:a*x`), as in
+Laravel. Rules on `items.*.role` now also run on an item whose key is `a.b`,
+where they were skipped, and report it as `items.a.b.role`.
+
+### 16. Code that no longer compiles
+
+- `ExcelType` has the new value `xls` and `JwtAlgorithm` the value `es256`,
+  and `JwtKey` has the new subtype `Es256JwtKey`: a `switch` that names
+  every case needs one more, or a default.
+- `HttpException` has a method `render(Request)`, and `DaravelCommand` has
+  `ask`, `secret`, `confirm` and `choice`: a subclass that declares a
+  member of one of these names with another signature must rename it.
+- A database driver of your own that implements `SessionTerminatingDriver`
+  must take the named parameter `proceed` in `terminateSession`.
+
+These compile but behave differently:
+
+- The sets in `PermissionRegistrar.accessOf` can no longer be changed: copy
+  them first (`{...access.roles}`).
+- In `daravel_redis`, `subscribe()` on a closed client throws, and a
+  connection from `RedisNodeClient.connect()` closes with its client.
+
+### 17. New public names can clash with yours
+
+1.30 adds public names to `package:daravel` and the other packages. Among
+those of `package:daravel` are `Solution`, `SourceLocator`, `LiveDoctor`,
+`RecentErrors`, `CacheEvent`, `CacheHit`, `CacheMissed`, `CacheStats`,
+`PoolUsage`, `MetricSeries`, `RouteOutcome`, `RouteCandidate`,
+`TransactionFailure`, `ServerSizing`, `Swapped`, `WorkerSessions` and
+`redactUrl`; in `package:daravel_excel` `CellStyle`, `BorderStyle`,
+`HorizontalAlignment`, `VerticalAlignment` and `XlsReader`; and in
+`package:daravel_test` `dartisan` and `CommandResult`. A file that uses one
+of these names, and imports both the package and another library that
+declares it, no longer compiles there (`ambiguous_import`): hide the
+package's name in that file or rename yours. The changelog lists every new
+name under "Upgrading can change what an application sees"
+([Versioning](releases.md#versioning)).
+
+## Also worth knowing
+
+- `Schema.getColumns` on PostgreSQL gives the type of a time or timestamp
+  column with its precision: `timestamp(0) without time zone`. Code that
+  compares the type should compare its beginning.
+- `Http.retryOnConnectionOr5xx` and `Http.retryOnConnectionOnly` no longer
+  send a `POST` again after a connection failure that the server may have
+  received. A failure before the connection opened is tried again as
+  before.
+- `CompressResponseMiddleware` compresses a body of 1 MiB or more on a
+  worker isolate. `offloadAbove: null` keeps every body on the event loop.
+- `daravel_permission`: `Role.delete()` and `Permission.delete()` keep the
+  assignments when an observer cancels the delete.
+- `migrate:fresh` drops tables it used to leave behind: on PostgreSQL those
+  whose name begins with `pg`, such as `pg_orders`, and on SQLite those
+  that begin with `sqlite` and one more letter, such as `sqlitedata`.
+- `DaravelUri.withQuery` escapes `!`, `*`, `'`, `(` and `)` in the query, as
+  PHP does: a test that compares such a URL needs the escapes.
+- `dartisan horizon --dashboard` takes its request limits from the
+  environment as `serve` does. A value that `serve` refuses now stops it.
+- `dartisan lint` reports models in subfolders of `lib/app/models` that
+  `bootstrap/models.dart` does not list.
+- `dartisan mcp:install`, run again, registers a launcher that starts a
+  compiled CLI: commit the `tool/dartisan_mcp.dart` it writes
+  ([MCP](dartisan.md#ai-coding-agents-mcp)).
+- ES256 is new for JWTs (`JWT_ALGO=ES256`). Signing the same claims twice
+  gives two tokens, both valid: a test compares claims, not tokens.
+
+## Upgrading to 1.29
+
+This part is for an application that runs on Daravel 1.28.x, whether it
+stops at 1.29 or goes on to 1.30. It lists the changes of 1.29 most likely
+to stop such an application or to change what it does, the most severe
+first, with what to do about each; the item numbers in it are its own.
+Read its items 1 and 2 before you deploy, because a server that does not
+meet them no longer starts. An application still on 1.27 does
+[Upgrading to 1.28](#upgrading-to-128) below first.
+
+### Before you deploy 1.29
+
 These changes of default behaviour reach a production server, or its tests,
 without a change to your code. Check each before the first deploy; the
-numbers are those of the checklist below.
+numbers are those of the items below.
 
 - `APP_KEY`: a production server without one no longer starts (item 1).
 - An HS256 JWT guard whose secret is a placeholder of zero bytes no longer
@@ -42,7 +404,7 @@ numbers are those of the checklist below.
   the time in line is in neither `http_request_duration_seconds` nor
   `http_requests_in_flight`: look at alerts and autoscaling built on those.
   Set it to `0` to keep what 1.28 did
-  ([Also worth knowing](#also-worth-knowing)).
+  ([Also worth knowing](#also-worth-knowing-for-129)).
 - The `web` and `api` middleware groups, when the application has
   registered them, run on every route of `withRouting(web:)` and
   `withRouting(api:)`, unless the web routes name the `web` group or its
@@ -56,11 +418,9 @@ numbers are those of the checklist below.
   that server, where it ran on SQLite in memory (item 15).
 - A server told to stop waits for its requests, up to `SHUTDOWN_TIMEOUT`
   (30 s): give whatever stops it a longer grace period
-  ([Also worth knowing](#also-worth-knowing)).
+  ([Also worth knowing](#also-worth-knowing-for-129)).
 - `daravel_teobiefy` sends compressed zstd frames; `TEOBIEFY_ZSTD=stored`
-  brings back those of 1.28 ([Also worth knowing](#also-worth-knowing)).
-
-## Checklist
+  brings back those of 1.28 ([Also worth knowing](#also-worth-knowing-for-129)).
 
 ### 1. A production server needs an `APP_KEY`
 
@@ -432,7 +792,7 @@ rename yours. Also:
 The changelog lists each new name under "Upgrading can change what an
 application sees" ([Versioning](releases.md#versioning)).
 
-## Also worth knowing
+### Also worth knowing for 1.29
 
 - `dartisan down` and `up` now boot the application, so an application that
   cannot boot can no longer be taken down or brought up with them: delete
@@ -523,9 +883,9 @@ application sees" ([Versioning](releases.md#versioning)).
 ## Upgrading to 1.28
 
 This part is for an application that runs on Daravel 1.27.x, whether it
-stops at 1.28 or goes on to 1.29. It lists the changes of 1.28 most likely
-to stop such an application or to change what it does, the most severe
-first, with what to do about each. Read items 1 and 2 of this part before
+stops at 1.28 or goes on to a later release. It lists the changes of 1.28
+most likely to stop such an application or to change what it does, the most
+severe first, with what to do about each. Read items 1 and 2 of this part before
 you run `dartisan upgrade`, because they need action first.
 
 ### 1. Dart 3.14 or later
