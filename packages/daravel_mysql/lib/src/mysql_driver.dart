@@ -1249,27 +1249,45 @@ final class MySqlDriver
       return '${result.rows.first.colByName('answer')}' == '1';
     }
 
+    // The end of the session releases the lock. close() refuses a connection
+    // that waits for an answer (the keep-alive's), which would then stay
+    // open, with the lock, for as long as this process lives.
+    Future<void> end() async {
+      try {
+        await connection.close();
+      } on Object {
+        connection.getSocket().destroy();
+      }
+    }
+
     try {
       await connection.connect(timeoutMs: connectTimeout.inMilliseconds);
-      // Silent between two checks: longer than a short setting of the server.
-      await connection.execute('SET SESSION wait_timeout = 28800');
+      // As the pool's connections: a `USE` moves the migrations to another
+      // database, and DATABASE() of the lock's name with them.
+      for (final command in initCommands) {
+        await connection.execute(command);
+      }
+      // Silent between two checks: longer than a short setting of the server,
+      // and shorter than its default of 8 hours, for a host that vanished.
+      await connection.execute(
+        'SET SESSION wait_timeout = ${AdvisoryLock.silenceLimit.inSeconds}',
+      );
       final taken = await AdvisoryLock.poll(
         () => isOne('GET_LOCK($lockName, 0)'),
         wait: wait,
         onWait: onWait,
       );
       if (!taken) {
-        await connection.close();
+        await end();
         return null;
       }
     } catch (_) {
-      await connection.close();
+      await end();
       rethrow;
     }
     return AdvisoryLock(
       check: () => isOne('IS_USED_LOCK($lockName) = CONNECTION_ID()'),
-      // The end of the session releases it.
-      release: connection.close,
+      release: end,
     );
   }
 

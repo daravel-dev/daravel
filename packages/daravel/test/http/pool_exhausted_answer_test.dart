@@ -78,12 +78,24 @@ void main() {
     );
   }
 
-  test('APP_DEBUG changes nothing of the answer', () async {
-    final client = await boot(debug: true);
-    final response = await client.get('/busy');
-    expect(response.status, 503);
-    expect(jsonDecode(response.body), {'message': 'Service Unavailable'});
-  });
+  for (final path in ['/busy', '/wrapped']) {
+    test('APP_DEBUG shows what happened at $path, still a 503', () async {
+      final client = await boot(debug: true);
+      final page = await client.get(path, headers: {'accept': 'text/html'});
+      expect(page.headers['content-type'], contains('text/html'));
+      expect(page.body, contains('No connection of the pool became free'));
+      final json = await client.get(path);
+      final body = jsonDecode(json.body) as Map<String, Object?>;
+      expect(body['message'], 'Service Unavailable');
+      expect(body['error'], contains('No connection of the pool became free'));
+      expect(body['trace'], isNotEmpty);
+      for (final response in [page, json]) {
+        expect(response.status, 503);
+        expect(response.headers['retry-after'], anyOf('1', '2', '3'));
+        expect(response.headers['cache-control'], contains('no-store'));
+      }
+    });
+  }
 
   test('any other QueryException stays a 500', () async {
     final client = await boot();
@@ -132,4 +144,7 @@ final class _Wrapped implements TransactionFailure {
 
   @override
   final Object cause;
+
+  @override
+  String toString() => 'not committed: $cause';
 }

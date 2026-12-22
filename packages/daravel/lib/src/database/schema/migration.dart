@@ -4,6 +4,7 @@ import '../../foundation/exceptions.dart';
 import '../advisory_lock.dart';
 import '../database_manager.dart';
 import '../query/query_builder.dart';
+import '../query_executor.dart';
 import 'schema_builder.dart';
 
 /// A schema migration. [name] must be unique and stable (it is recorded in
@@ -116,11 +117,13 @@ final class Migrator {
     if (wait == null || driver is! AdvisoryLockingDriver) {
       return body();
     }
-    final lock = await driver.advisoryLock(
-      'migrate',
-      wait: wait,
-      onWait: onWait,
-    );
+    final AdvisoryLock? lock;
+    try {
+      lock = await driver.advisoryLock('migrate', wait: wait, onWait: onWait);
+    } on Object catch (error, stack) {
+      // A pooler in session mode with one connection: the pool has it.
+      Error.throwWithStackTrace(_withoutConnection(error) ?? error, stack);
+    }
     if (lock == null) {
       throw MigrationLockException(
         'Another process is migrating the database of connection '
@@ -131,6 +134,7 @@ final class Migrator {
       );
     }
     try {
+      await _ensureSecondConnection();
       return await runZoned(
         body,
         zoneValues: <Object?, Object?>{
@@ -140,6 +144,44 @@ final class Migrator {
     } finally {
       await lock.release();
     }
+  }
+
+  /// The lock keeps a connection of the server for itself. Behind a pooler
+  /// that has a single one to give, every statement of the migrations would
+  /// wait for the lock's end, which waits for them: say so before the first.
+  ///
+  /// Refused rather than run without the lock: a pooler whose connections
+  /// are all taken for the moment looks the same, and there a second release
+  /// may well be migrating.
+  Future<void> _ensureSecondConnection() async {
+    const limit = Duration(seconds: 10);
+    try {
+      // On the open connection of the pool, or of the transaction around.
+      await (await _db.executor()).select('SELECT 1').timeout(limit);
+    } on Object catch (error, stack) {
+      Error.throwWithStackTrace(_withoutConnection(error) ?? error, stack);
+    }
+  }
+
+  /// What to say when [error] is a wait for a connection of the server that
+  /// ended without one, or null. Not the application's own pool, whose
+  /// error names it.
+  static MigrationLockException? _withoutConnection(Object error) {
+    final cause = error is QueryException ? error.previous : error;
+    if (error is PoolExhaustedException ||
+        cause is! TimeoutException &&
+            // PgBouncer's own limit, when that is the shorter one.
+            !'$cause'.contains('query_wait_timeout')) {
+      return null;
+    }
+    return MigrationLockException(
+      'The migration lock needs a connection of the server beside the one the '
+      'migrations use, and only one of them came in time; nothing was '
+      'migrated here. A pooler such as PgBouncer needs two server connections '
+      'to give (default_pool_size): raise it, migrate past the pooler, or set '
+      'DB_MIGRATION_LOCK_TIMEOUT=off to migrate without the lock. The wait '
+      'ended with: $cause',
+    );
   }
 
   /// The lock a [locked] around this call holds on this database, if any.

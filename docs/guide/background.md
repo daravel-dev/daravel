@@ -101,7 +101,27 @@ the callback in every caller that misses. The lock timeout is 10 seconds
 give it the time the callback needs. While the callback runs its lock is
 extended, up to 30 times the timeout, so a slow one is not started a
 second time elsewhere, unless it keeps its isolate busy for longer than
-the timeout without awaiting anything.
+the timeout without awaiting anything. A callback that never returns, such
+as a request to another service without a timeout, therefore keeps its key
+for those five minutes: callers elsewhere throw until then, and a caller in
+its isolate that came meanwhile waits for as long as the callback does, for
+good. Give what the callback waits for a timeout.
+
+A store that keeps JSON (`redis`, `file`, `database`) gives a collection back
+without its types: a `List<Map<String, Object?>>`, what
+`DB.table(...).get()` returns, is read as a `List<dynamic>`. Asked for the
+typed one, `Cache.flexible` and `Cache.remember` never find it and compute on
+every call; `flexible` logs a warning that says so. Ask for the untyped one
+and cast it:
+
+```dart
+final rows = await Cache.flexible<List<Object?>>(
+  'stats',
+  (1.minutes, 10.minutes),
+  () => DB.table('stats').get(),
+);
+final typed = rows.cast<Map<String, Object?>>();
+```
 
 Every store counts its reads that found a value or none, the keys written
 and the keys forgotten (`cache_operations_total{store,result}` on

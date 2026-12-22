@@ -141,6 +141,21 @@ final class LockTimeoutException extends DaravelException {
       );
 }
 
+/// [CacheRepository.flexible] found a value under its key that is not of the
+/// type it was asked for: told to [CacheRepository.onRefreshError], once per
+/// type and isolate, never thrown.
+final class CacheTypeException extends DaravelException {
+  /// [found] is stored under [key], and [wanted] was asked for.
+  CacheTypeException(String key, Type found, Type wanted)
+    : super(
+        'Cache.flexible found a $found under [$key] and was asked for a '
+        '$wanted, so its callback runs on every call. A store that keeps '
+        'JSON (redis, file, database) gives a collection back without its '
+        'types: ask for List<Object?> or Map<String, Object?> and cast what '
+        'you get.',
+      );
+}
+
 /// An atomic lock (Laravel `Cache::lock`). Semantics are **fail-closed**:
 /// a coordinator error surfaces as an exception instead of a false "got it".
 final class Lock {
@@ -507,7 +522,7 @@ final class CacheRepository {
   /// Receives the error of a background [flexible] refresh, with the key
   /// (the application logs it as a warning). The caller already has the
   /// stale value, so the error is not thrown anywhere; without this
-  /// handler it is dropped.
+  /// handler it is dropped. A [CacheTypeException] comes here too.
   final void Function(String key, Object error, StackTrace stack)?
   onRefreshError;
 
@@ -522,13 +537,13 @@ final class CacheRepository {
   /// Each is a [SharedResult]: concurrent misses come from different
   /// requests, and a failing loader must reach all of them (as a future
   /// failing in one request's zone, it would hang the others).
-  static final Expando<Map<String, SharedResult<Object?>>> _remembering =
-      Expando<Map<String, SharedResult<Object?>>>('remember');
+  static final Expando<Map<String, _Miss>> _remembering =
+      Expando<Map<String, _Miss>>('remember');
 
   /// The same for the misses of [flexible], apart: the two store a value in
   /// different shapes, so one cannot take the other's.
-  static final Expando<Map<String, SharedResult<Object?>>> _flexing =
-      Expando<Map<String, SharedResult<Object?>>>('flexible miss');
+  static final Expando<Map<String, _Miss>> _flexing =
+      Expando<Map<String, _Miss>>('flexible miss');
 
   /// Per isolate and store: the keys whose [flexible] refresh is running
   /// in this isolate, which skips the lock round trip for them.
@@ -826,7 +841,9 @@ final class CacheRepository {
   /// key for good), so a slow [compute] is not started a second time. Two
   /// cases remain where it can be: a [compute] that keeps its isolate busy
   /// without a pause for longer than [lockTimeout], and a lock store that
-  /// is no [LockRefreshingCacheStore]. Give [lockTimeout] the time
+  /// is no [LockRefreshingCacheStore]. One that never ends holds up the
+  /// callers of its isolate as long: give what it waits for a timeout of
+  /// its own. Give [lockTimeout] the time
   /// [compute] needs: a caller that waits longer throws.
   Future<T> remember<T>(
     String key,
@@ -841,31 +858,41 @@ final class CacheRepository {
     return _shareMiss<T>(
       _remembering,
       key,
+      lockTimeout,
       () => _rememberMiss<T>(key, ttl, compute, lockTimeout),
     );
   }
 
-  /// [miss], or the one of [key] already running in this isolate.
+  /// [miss], or the one of [key] already running in this isolate, unless it
+  /// has run for longer than its lock is held at most: a computation that
+  /// never ends would hold up every later caller for good.
   Future<T> _shareMiss<T>(
-    Expando<Map<String, SharedResult<Object?>>> misses,
+    Expando<Map<String, _Miss>> misses,
     String key,
+    Duration lockTimeout,
     Future<T> Function() miss,
   ) async {
-    final inFlight = misses[store] ??= <String, SharedResult<Object?>>{};
+    final inFlight = misses[store] ??= <String, _Miss>{};
     final full = _key(key);
     final shared = inFlight[full];
-    if (shared != null) {
-      final value = await shared.value;
+    if (shared != null &&
+        (shared.limit == Duration.zero ||
+            shared.running.elapsed < shared.limit)) {
+      final value = await shared.result.value;
       if (value is T) {
         return value;
       }
     }
-    final mine = SharedResult<Object?>(miss);
+    final mine = (
+      result: SharedResult<Object?>(miss),
+      running: Stopwatch()..start(),
+      limit: lockTimeout * _maxExtension,
+    );
     inFlight[full] = mine;
     try {
-      return await mine.value as T;
+      return await mine.result.value as T;
     } finally {
-      if (identical(inFlight[full], mine)) {
+      if (identical(inFlight[full]?.result, mine.result)) {
         inFlight.remove(full);
       }
     }
@@ -971,6 +998,11 @@ final class CacheRepository {
   /// [lockTimeout] and errors. Unlike there, a null is a value: it is stored
   /// and served.
   ///
+  /// A stored value that is not a [T] is computed again on every call, by
+  /// every caller for itself, and [onRefreshError] gets a
+  /// [CacheTypeException]: a typed collection
+  /// (`List<Map<String, Object?>>`) on a store that keeps JSON.
+  ///
   /// The background refresh runs once at a time per key (a lock across
   /// isolates, and no lock call at all while this isolate already refreshes
   /// it). Its error goes to [onRefreshError], never to the zone (where it
@@ -996,23 +1028,42 @@ final class CacheRepository {
       }
       return (raw! as Map<String, Object?>)['v'] as T;
     }
-    return _shareMiss<T>(_flexing, key, () async {
-      final entry = await _rememberMiss<Map<String, Object?>>(
-        key,
-        stale,
-        () async => <String, Object?>{
-          'v': await compute(),
-          'c': Clock.now().toUtc().millisecondsSinceEpoch,
-        },
-        lockTimeout,
-        usable: (entry) => switch (_flexibleAge<T>(entry)) {
-          final age? => age < stale,
-          null => false,
-        },
-      );
+    return _shareMiss<T>(_flexing, key, lockTimeout, () async {
+      Future<Map<String, Object?>> make() async => <String, Object?>{
+        'v': await compute(),
+        'c': Clock.now().toUtc().millisecondsSinceEpoch,
+      };
+      Map<String, Object?> entry;
+      try {
+        entry = await _rememberMiss<Map<String, Object?>>(
+          key,
+          stale,
+          make,
+          lockTimeout,
+          usable: (entry) {
+            final value = entry['v'];
+            if (value is! T && entry['c'] is int) {
+              throw CacheTypeException(key, value.runtimeType, T);
+            }
+            final age = _flexibleAge<T>(entry);
+            return age != null && age < stale;
+          },
+        );
+      } on CacheTypeException catch (error, stack) {
+        // No caller can use what another stores: to wait in turn for it
+        // would only end in a LockTimeoutException.
+        if (_mistyped.add(T)) {
+          _reportRefreshError(key, error, stack);
+        }
+        entry = await make();
+        await put(key, entry, ttl: stale);
+      }
       return entry['v'] as T;
     });
   }
+
+  /// The types a [CacheTypeException] was reported for in this isolate.
+  static final Set<Type> _mistyped = <Type>{};
 
   /// How long ago [flexible] stored [raw], or null when it is not an entry
   /// of its with a [T].
@@ -1054,6 +1105,7 @@ final class CacheRepository {
       _reportRefreshError(key, error, stack);
       return;
     }
+    final extending = _extend(guard);
     var failed = false;
     try {
       final value = await compute();
@@ -1066,6 +1118,7 @@ final class CacheRepository {
       failed = true;
       _reportRefreshError(key, error, stack);
     } finally {
+      extending?.cancel();
       try {
         if (failed && refreshBackoff > Duration.zero) {
           // Taken again by its owner: the guard now ends after the backoff.
@@ -1104,6 +1157,14 @@ final class CacheRepository {
     owner: owner,
   );
 }
+
+/// A computation of a missing value, for how long it has run, and up to when
+/// others may join it.
+typedef _Miss = ({
+  SharedResult<Object?> result,
+  Stopwatch running,
+  Duration limit,
+});
 
 /// A cache event (Laravel's `Illuminate\Cache\Events\CacheEvent`): the
 /// store's name ([CacheRepository.name]), the key as the application gave

@@ -190,8 +190,9 @@ void main() {
     final base = Directory.systemTemp.createTempSync('daravel_migration_kill');
     addTearDown(() => base.deleteSync(recursive: true));
     final path = p.join(base.path, 'app.sqlite');
+    // Not `dart run`, which takes the SQLite library from the tests beside
+    // this one (#1002).
     final process = await Process.start(Platform.resolvedExecutable, [
-      'run',
       p.join('test', 'database', 'support', 'migration_lock_holder.dart'),
       path,
     ]);
@@ -247,6 +248,98 @@ void main() {
     gate.complete();
     await held;
   });
+
+  DatabaseManager sqlite(String path) {
+    final db = DatabaseManager(
+      DatabaseConfig(
+        defaultConnection: 'sqlite',
+        connections: {
+          'sqlite': ConnectionConfig(
+            driver: 'sqlite',
+            database: path,
+            options: const {'migration_lock_timeout': '0'},
+          ),
+        },
+      ),
+    );
+    addTearDown(db.closeAll);
+    return db;
+  }
+
+  test('a database named by a file: URI is locked when it is a file', () async {
+    // SQLite as Daravel bundles it reads no URI: it is the file's name.
+    final path = 'file:lock_uri_$pid.sqlite';
+    addTearDown(() {
+      for (final file in Directory.current.listSync()) {
+        if (p.basename(file.path).startsWith(path)) {
+          file.deleteSync();
+        }
+      }
+    });
+    final gate = Completer<void>();
+    final entered = Completer<void>();
+    final held = Migrator(sqlite(path), const []).locked(() {
+      entered.complete();
+      return gate.future;
+    });
+    await entered.future;
+    await expectLater(
+      Migrator(sqlite(path), const []).run(),
+      throwsA(isA<MigrationLockException>()),
+    );
+    gate.complete();
+    await held;
+    expect(File('$path-migrate').lengthSync(), 0);
+    expect(File('$path-migrate-journal').existsSync(), isFalse);
+  }, testOn: '!windows');
+
+  test('a lock file that cannot be written is named', () async {
+    final base = Directory.systemTemp.createTempSync('daravel_lock_file');
+    addTearDown(() => base.deleteSync(recursive: true));
+    final path = p.join(base.path, 'app.sqlite');
+    // As a directory this user may not write to, for root too.
+    Directory('$path-migrate').createSync();
+    await expectLater(
+      Migrator(sqlite(path), const []).run(),
+      throwsA(
+        isA<DaravelException>().having(
+          (e) => e.message,
+          'message',
+          allOf(
+            contains('app.sqlite-migrate'),
+            contains('DB_MIGRATION_LOCK_TIMEOUT=off'),
+          ),
+        ),
+      ),
+    );
+  });
+
+  test('a lock file of another user is no lock, and says so', () async {
+    final base = Directory.systemTemp.createTempSync('daravel_lock_user');
+    addTearDown(() => base.deleteSync(recursive: true));
+    final path = p.join(base.path, 'app.sqlite');
+    final lock = File('$path-migrate')..createSync();
+    Process.runSync('chmod', ['444', lock.path]);
+    try {
+      lock.openSync(mode: FileMode.append).closeSync();
+      markTestSkipped('this user (root) may write to every file');
+      return;
+    } on FileSystemException {
+      // As meant.
+    }
+    // SQLite opens it for reading only, and there every BEGIN EXCLUSIVE
+    // succeeds.
+    await expectLater(
+      Migrator(sqlite(path), const []).run(),
+      throwsA(
+        isA<DaravelException>().having(
+          (e) => e.message,
+          'message',
+          contains('app.sqlite-migrate'),
+        ),
+      ),
+    );
+  }, testOn: '!windows');
 
   test('a setting that is no number is refused by name', () async {
     final db = DatabaseManager(

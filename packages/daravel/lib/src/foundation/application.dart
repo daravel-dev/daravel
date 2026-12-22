@@ -833,6 +833,9 @@ final class Application {
         () => SharedResult(_bootBound),
       )).value;
 
+  /// Why [serve] did not start, once it was refused.
+  Object? _serveFailure;
+
   bool _inspecting = false;
 
   /// Whether this application was booted with [bootForInspection].
@@ -1296,13 +1299,16 @@ final class Application {
                 channel: channel,
               )
               ..events = EventDispatcherCacheSink(events)
-              ..onRefreshError = (key, error, stack) => logger.error(
-                'Cache: the background refresh of [$key] failed; the stale value '
-                'is served until it succeeds.',
-                error: error,
-                stackTrace: stack,
-                context: {'key': key},
-              );
+              ..onRefreshError = (key, error, stack) =>
+                  error is CacheTypeException
+                  ? logger.warning(error.message)
+                  : logger.error(
+                      'Cache: the background refresh of [$key] failed; the '
+                      'stale value is served until it succeeds.',
+                      error: error,
+                      stackTrace: stack,
+                      context: {'key': key},
+                    );
         for (final MapEntry(key: name, value: factory)
             in _builder._cacheStores.entries) {
           manager.extend(name, () => factory(c));
@@ -3290,10 +3296,20 @@ final class Application {
   /// Boots, serves HTTP until the engine stops, then releases resources.
   /// [onStarted] fires once the socket is bound (used by workers to report
   /// readiness).
+  ///
+  /// A start that is refused releases the application, as a failed [boot]
+  /// does: it cannot serve afterwards, and a second call throws a
+  /// [StateError]. Build another.
   Future<void> serve({
     ServeOptions? options,
     void Function(ServerEngine engine)? onStarted,
   }) async {
+    if (_serveFailure case final failure?) {
+      throw StateError(
+        'This application was released when it failed to serve, so it cannot '
+        'serve again: build another. It had failed with: $failure',
+      );
+    }
     final guard = ServeGuard()..app = this;
     await _bootGuarded(guard);
     if (_releasing != null) {
@@ -3329,6 +3345,7 @@ final class Application {
       }
       await serving.done;
     } on Object catch (error) {
+      _serveFailure = error;
       onStartFailed?.call(error);
       // A start that fails (a setting refused, the port taken) closes what
       // boot opened, as a stop does; the failure is what is thrown. One

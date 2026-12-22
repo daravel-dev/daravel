@@ -583,6 +583,22 @@ void main() {
       ]);
     });
 
+    test('serve() of it once more says so, and does not end as if it had '
+        'served', () async {
+      final app = keyless().create();
+      await expectLater(app.serve(), throwsA(isA<ConfigException>()));
+      await expectLater(
+        app.serve(),
+        throwsA(
+          isA<StateError>().having(
+            (e) => e.message,
+            'message',
+            allOf(contains('build another'), contains('APP_KEY')),
+          ),
+        ),
+      );
+    });
+
     test('serveWith()', () async {
       await expectLater(
         Application.serveWith(() => keyless().create()),

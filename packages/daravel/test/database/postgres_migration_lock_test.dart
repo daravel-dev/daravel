@@ -19,7 +19,12 @@ void main() {
     return;
   }
 
-  DatabaseManager connect(String url, {String wait = '10'}) {
+  DatabaseManager connect(
+    String url, {
+    String wait = '10',
+    String? searchPath,
+    int? timeout,
+  }) {
     final uri = Uri.parse(url);
     final user = uri.userInfo.split(':');
     final db = DatabaseManager(
@@ -33,7 +38,13 @@ void main() {
             port: uri.port,
             username: user.first,
             password: user.last,
-            options: {'pool': 1, 'migration_lock_timeout': wait},
+            options: {
+              'pool': 1,
+              'migration_lock_timeout': wait,
+              'search_path': ?searchPath,
+              'connect_timeout': ?timeout,
+              'query_timeout': ?timeout,
+            },
           ),
         },
       ),
@@ -77,6 +88,73 @@ void main() {
     expect(log, ['index']);
   });
 
+  group('schemas of one database', () {
+    setUp(() async {
+      final admin = connect(url);
+      for (final schema in ['lock_one', 'lock_two']) {
+        await admin.unprepared('DROP SCHEMA IF EXISTS $schema CASCADE');
+        await admin.unprepared('CREATE SCHEMA $schema');
+        addTearDown(
+          () => connect(url).unprepared('DROP SCHEMA $schema CASCADE'),
+        );
+      }
+    });
+
+    /// Runs [body] while a release on [searchPath] holds its lock.
+    Future<void> whileHeld(
+      String? searchPath,
+      Future<void> Function() body,
+    ) async {
+      final held = Completer<void>();
+      final gate = Completer<void>();
+      final holding = Migrator(connect(url, searchPath: searchPath), const [])
+          .locked(() {
+            held.complete();
+            return gate.future;
+          });
+      await held.future;
+      try {
+        await body();
+      } finally {
+        gate.complete();
+        await holding;
+      }
+    }
+
+    Future<List<String>> migrate(String? searchPath) => Migrator(
+      connect(url, wait: '0', searchPath: searchPath),
+      const [_Items()],
+    ).run();
+
+    test('do not wait for each other', () async {
+      await whileHeld('lock_one', () async {
+        expect(await migrate('lock_two'), ['items']);
+        expect(await migrate(null), ['items']);
+      });
+      expect(await migrate('lock_one'), ['items']);
+    });
+
+    test('exclude each other when their migrations table is one', () async {
+      await whileHeld('lock_one', () async {
+        // The schema that holds `migrations` counts, not how the path that
+        // leads to it is written.
+        for (final path in ['lock_one, public', 'not_there, lock_one']) {
+          await expectLater(
+            migrate(path),
+            throwsA(isA<MigrationLockException>()),
+            reason: path,
+          );
+        }
+      });
+      await whileHeld(null, () async {
+        await expectLater(
+          migrate('public'),
+          throwsA(isA<MigrationLockException>()),
+        );
+      });
+    });
+  });
+
   test(
     'the idle and transaction timeouts of the server do not end it',
     () async {
@@ -97,6 +175,38 @@ void main() {
       expect(await held(admin), 0);
     },
   );
+
+  PostgresDriver through(_Proxy proxy) {
+    final uri = Uri.parse(url);
+    final user = uri.userInfo.split(':');
+    return PostgresDriver(
+      host: '127.0.0.1',
+      port: proxy.port,
+      database: uri.path.substring(1),
+      username: user.first,
+      password: user.last,
+      queryTimeout: const Duration(seconds: 1),
+    );
+  }
+
+  test('a host that vanished loses the lock, a silent run does not', () async {
+    AdvisoryLock.debugKeepAlive = const Duration(milliseconds: 200);
+    addTearDown(() => AdvisoryLock.debugKeepAlive = null);
+    final proxy = await _Proxy.start(Uri.parse(url).host, Uri.parse(url).port);
+    final lock = (await through(proxy)
+        .advisoryLock('migrate', wait: Duration.zero))!;
+    // Twice as long as the server waits: the keep-alive holds it.
+    await Future<void>.delayed(AdvisoryLock.silenceLimit * 2);
+    expect(await lock.isHeld(), isTrue);
+    await expectLater(
+      Migrator(connect(url, wait: '0'), const []).run(),
+      throwsA(isA<MigrationLockException>()),
+    );
+    // The connection stays open, and nothing comes through it any more.
+    proxy.silent = true;
+    expect(await Migrator(connect(url, wait: '6'), const []).run(), isEmpty);
+    await lock.release();
+  });
 
   test('a lost lock stops the run before the next migration', () async {
     final admin = connect(url);
@@ -125,6 +235,58 @@ void main() {
       _Do('second', () async => log.add('second')),
     ]).run();
     expect(log, ['second']);
+  });
+
+  test('a pooler with one server connection fails early, by name', () async {
+    final uri = Uri.parse(url);
+    final proxy = await _Proxy.start(uri.host, uri.port);
+    proxy.oneAtATime = true;
+    final through = uri.replace(host: '127.0.0.1', port: proxy.port);
+    final watch = Stopwatch()..start();
+    await expectLater(
+      Migrator(connect('$through'), const [_Items()]).run(),
+      throwsA(
+        isA<MigrationLockException>().having(
+          (e) => e.message,
+          'message',
+          allOf(
+            contains('PgBouncer'),
+            contains('DB_MIGRATION_LOCK_TIMEOUT=off'),
+          ),
+        ),
+      ),
+    );
+    expect(watch.elapsed, lessThan(const Duration(seconds: 15)));
+    expect(await held(connect(url)), 0);
+    // What the message says to do.
+    expect(
+      await Migrator(connect('$through', wait: 'off'), const [_Items()]).run(),
+      ['items'],
+    );
+  });
+
+  test('a pooler that gives the lock no connection is named too', () async {
+    // In session mode the pool keeps the only one from its first query on.
+    final uri = Uri.parse(url);
+    final proxy = await _Proxy.start(uri.host, uri.port);
+    proxy.firstOnly = true;
+    final db = connect(
+      '${uri.replace(host: '127.0.0.1', port: proxy.port)}',
+      timeout: 1,
+    );
+    await expectLater(
+      Migrator(db, const [_Items()]).run(),
+      throwsA(
+        isA<MigrationLockException>().having(
+          (e) => e.message,
+          'message',
+          allOf(
+            contains('PgBouncer'),
+            contains('DB_MIGRATION_LOCK_TIMEOUT=off'),
+          ),
+        ),
+      ),
+    );
   });
 
   final bouncer = Platform.environment['DARAVEL_TEST_PGBOUNCER'];
@@ -205,4 +367,71 @@ final class _Do extends Migration {
 
   @override
   Future<void> down(SchemaBuilder schema) async {}
+}
+
+/// A TCP proxy to a server, which can go silent as a network does when a host
+/// vanishes: its connections stay open, and nothing passes. Or give one
+/// connection at a time to the server, as a pooler does with one to give:
+/// what the others send waits until the newest one has left.
+final class _Proxy {
+  _Proxy._(this._server);
+
+  static Future<_Proxy> start(String host, int port) async {
+    final proxy = _Proxy._(
+      await ServerSocket.bind(InternetAddress.loopbackIPv4, 0),
+    );
+    addTearDown(proxy._server.close);
+    proxy._server.listen((client) async {
+      final upstream = await Socket.connect(host, port);
+      addTearDown(upstream.destroy);
+      proxy
+        .._open.add(client)
+        .._forward(
+          client,
+          upstream,
+          onDone: () {
+            proxy._open.remove(client);
+            if (!proxy._left.isCompleted) {
+              proxy._left.complete();
+            }
+          },
+        )
+        .._forward(upstream, client);
+    });
+    return proxy;
+  }
+
+  final ServerSocket _server;
+  final Completer<void> _left = Completer<void>();
+
+  bool silent = false;
+  bool oneAtATime = false;
+
+  /// The oldest connection keeps the server's only one: session mode.
+  bool firstOnly = false;
+  final List<Socket> _open = [];
+
+  int get port => _server.port;
+
+  /// The client closed its connection.
+  Future<void> get left => _left.future;
+
+  void _forward(Socket from, Socket to, {void Function()? onDone}) =>
+      from.listen(
+        (bytes) async {
+          while (_open.contains(from) &&
+              (oneAtATime && _open.last != from ||
+                  firstOnly && _open.first != from)) {
+            await Future<void>.delayed(const Duration(milliseconds: 20));
+          }
+          if (!silent) {
+            to.add(bytes);
+          }
+        },
+        onError: (_) {},
+        onDone: () {
+          to.destroy();
+          onDone?.call();
+        },
+      );
 }

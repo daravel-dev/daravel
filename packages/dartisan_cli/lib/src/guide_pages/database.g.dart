@@ -841,22 +841,39 @@ several steps. Seeding (`--seed`) runs after the lock is released.
 
 | Database | The lock |
 | --- | --- |
-| PostgreSQL | An advisory lock (`pg_try_advisory_xact_lock`) in a transaction that stays open, idle, on a connection of its own |
+| PostgreSQL | An advisory lock (`pg_try_advisory_xact_lock`) in a transaction that stays open, idle, on a connection of its own, one key per schema |
 | MySQL, MariaDB | `GET_LOCK` on a connection of its own, one name per database |
 | SQLite | An exclusive lock on an empty file beside the database, `database.sqlite-migrate`, which stays there; an in-memory database needs none |
 
+- On PostgreSQL applications or tenants that share a database, each with its
+  own schema (`DB_SEARCH_PATH`), migrate at the same time. The schema is the
+  one the `migrations` table is created in, the first of the search path that
+  exists.
+- On SQLite every user that migrates has to be able to write
+  `database.sqlite-migrate` and its directory. A run that may not is refused
+  and names the file: a file that `root` left behind is the usual case.
 - The lock's connection comes on top of `DB_POOL_SIZE`: a migration works with
   a pool of one, and the server has to accept one connection more.
 - A process that is killed leaves no lock behind: the lock ends with its
   connection. The server may still be running the last statement of the killed
   process, though; look before you start a long `CREATE INDEX` again.
+- A host that vanishes (power, network) closes no connection. PostgreSQL,
+  MySQL and MariaDB end the lock after five minutes in which they heard
+  nothing; a live process answers for itself every 30 seconds. A migration
+  that computes for five minutes without awaiting anything is silent too:
+  the command then stops before the next migration.
 - When the lock's connection breaks during a migration, that migration
   finishes and the command stops before the next one.
 - PgBouncer in transaction mode is safe, because the lock belongs to a
   transaction and not to a session; its `idle_transaction_timeout`, when set,
-  has to be longer than your migrations, and its pool needs two server
-  connections. In statement mode no transaction works, the lock's included:
-  migrate past PgBouncer.
+  has to be longer than your migrations. Its pool needs two server
+  connections for each release that migrates, one for the lock and one for the
+  migrations, and one more for each that waits: ten tenants with a schema of
+  their own that migrate at once need twenty. With a single one `migrate`
+  fails within 10 seconds (in session mode after `DB_MIGRATION_LOCK_TIMEOUT`)
+  and has changed nothing: raise `default_pool_size`, migrate past PgBouncer, or
+  set `DB_MIGRATION_LOCK_TIMEOUT=off`. In statement mode no transaction works,
+  the lock's included: migrate past PgBouncer.
 - `GET_LOCK` is known to one server only: migrate through one node of a
   Galera cluster. A cluster that refuses it (`pxc_strict_mode=ENFORCING`)
   needs `off`. Migrate against the primary, never a read replica: a replica
@@ -1893,8 +1910,9 @@ PostgreSQL, MySQL and MariaDB: the pool is too small for the load, or
 transactions hold their connections too long, not a slow query. A request
 that does not catch it is answered as [load
 shedding](deployment.md#load-shedding) answers, `503` with `Retry-After` and
-`{"message": "Service Unavailable"}`, and the log gets one line a second at
-most, which counts the others (`suppressed`). A client that retries a `503`
+`{"message": "Service Unavailable"}` (with `APP_DEBUG=true`, the error page),
+and the log gets one line a second at most, which counts the others
+(`suppressed`). A client that retries a `503`
 by itself may repeat what the request did before the query that found no
 connection, as it may after any `5xx`: keep such writes in one transaction,
 which gets its connection first. In a job or a command it is an error like

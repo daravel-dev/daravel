@@ -326,6 +326,10 @@ ctor CacheRepository.new(refreshBackoff:) optional Duration = const Duration(sec
 ctor CacheRepository.new(stats:) optional CacheStats?
 ctor CacheStats.new generative
 ctor CacheStore.new generative
+ctor CacheTypeException.new generative
+ctor CacheTypeException.new(0) required String
+ctor CacheTypeException.new(1) required Type
+ctor CacheTypeException.new(2) required Type
 ctor CallQueuedListener.new const generative
 ctor CallQueuedListener.new(0) required EventDispatcher
 ctor CallQueuedListener.new(1) required String
@@ -2947,6 +2951,7 @@ lib daravel.dart CacheRateLimitStore
 lib daravel.dart CacheRepository
 lib daravel.dart CacheStats
 lib daravel.dart CacheStore
+lib daravel.dart CacheTypeException
 lib daravel.dart CallQueuedListener
 lib daravel.dart CallbackAction
 lib daravel.dart CallbackHealthCheck
@@ -4496,6 +4501,7 @@ member AdvisoryLock.poll(0) required Future<bool> Function()
 member AdvisoryLock.poll(onWait:) optional void Function()?
 member AdvisoryLock.poll(wait:) required Duration
 member AdvisoryLock.release method -> Future<void>
+member AdvisoryLock.silenceLimit static getter -> Duration
 member AdvisoryLockingDriver.advisoryLock abstract method -> Future<AdvisoryLock?>
 member AdvisoryLockingDriver.advisoryLock(0) required String
 member AdvisoryLockingDriver.advisoryLock(onWait:) optional void Function()?
@@ -11139,6 +11145,7 @@ member PoolWaitProbe.waited getter -> Duration
 member PoolWaitProbe.waited= setter Duration
 member PostgresDriver.advisoryKey static method -> int
 member PostgresDriver.advisoryKey(0) required String
+member PostgresDriver.advisoryKey(1) required String
 member PostgresDriver.advisoryLock method -> Future<AdvisoryLock?>
 member PostgresDriver.advisoryLock(0) required String
 member PostgresDriver.advisoryLock(onWait:) optional void Function()?
@@ -16678,6 +16685,7 @@ type CacheRateLimitStore final class implements AlgorithmRateLimitStore
 type CacheRepository final class
 type CacheStats final class
 type CacheStore abstract interface class
+type CacheTypeException final class extends DaravelException
 type CallQueuedListener final class extends Job
 type CallbackAction final class extends ScheduledAction
 type CallbackHealthCheck final class implements HealthCheck

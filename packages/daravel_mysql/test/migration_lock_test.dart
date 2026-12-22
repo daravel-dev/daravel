@@ -20,7 +20,11 @@ void main() {
   final uri = Uri.parse(url);
   final user = uri.userInfo.split(':');
 
-  DatabaseManager release({String wait = '10', String? database}) {
+  DatabaseManager release({
+    String wait = '10',
+    String? database,
+    List<String> initCommands = const [],
+  }) {
     final db = DatabaseManager(
       DatabaseConfig(
         defaultConnection: 'mysql',
@@ -33,7 +37,11 @@ void main() {
             username: user.first,
             password: user.length > 1 ? Uri.decodeComponent(user[1]) : null,
             // The migrations have one connection: the lock takes none of it.
-            options: {'pool': 1, 'migration_lock_timeout': wait},
+            options: {
+              'pool': 1,
+              'migration_lock_timeout': wait,
+              'init_commands': initCommands,
+            },
           ),
         },
       ),
@@ -49,6 +57,14 @@ void main() {
       await schema.dropIfExists(table);
     }
   }
+
+  MySqlDriver through(_Proxy proxy) => MySqlDriver(
+    host: '127.0.0.1',
+    port: proxy.port,
+    database: uri.path.substring(1),
+    username: user.first,
+    password: user.length > 1 ? Uri.decodeComponent(user[1]) : null,
+  );
 
   setUp(clean);
   tearDown(clean);
@@ -98,6 +114,75 @@ void main() {
     await holding;
   });
 
+  test('the database an init command moves to is the one locked', () async {
+    final admin = release();
+    try {
+      await admin.unprepared('CREATE DATABASE IF NOT EXISTS daravel_lock_two');
+    } on QueryException catch (error) {
+      markTestSkipped('this user may not create a database: $error');
+      return;
+    }
+    addTearDown(
+      () => release().unprepared('DROP DATABASE IF EXISTS daravel_lock_two'),
+    );
+    final entered = Completer<void>();
+    final gate = Completer<void>();
+    final holding =
+        Migrator(
+          release(initCommands: ['USE daravel_lock_two']),
+          const [],
+        ).locked(() {
+          entered.complete();
+          return gate.future;
+        });
+    await entered.future;
+    await expectLater(
+      Migrator(
+        release(wait: '0', database: 'daravel_lock_two'),
+        const [],
+      ).run(),
+      throwsA(isA<MigrationLockException>()),
+    );
+    expect(await Migrator(release(wait: '0'), const []).run(), isEmpty);
+    gate.complete();
+    await holding;
+  });
+
+  test(
+    'a release while the keep-alive is under way ends the session',
+    () async {
+      final proxy = await _Proxy.start(uri.host, uri.hasPort ? uri.port : 3306);
+      final driver = through(proxy);
+      final lock = (await driver.advisoryLock('migrate', wait: Duration.zero))!;
+      // What the keep-alive asks, still without its answer.
+      proxy.silent = true;
+      unawaited(lock.isHeld());
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      await lock.release();
+      await proxy.left.timeout(const Duration(seconds: 5));
+      expect(await Migrator(release(wait: '2'), const []).run(), isEmpty);
+    },
+  );
+
+  test('a host that vanished loses the lock, a silent run does not', () async {
+    AdvisoryLock.debugKeepAlive = const Duration(milliseconds: 200);
+    addTearDown(() => AdvisoryLock.debugKeepAlive = null);
+    final proxy = await _Proxy.start(uri.host, uri.hasPort ? uri.port : 3306);
+    final lock = (await through(proxy)
+        .advisoryLock('migrate', wait: Duration.zero))!;
+    // Twice as long as the server waits: the keep-alive holds it.
+    await Future<void>.delayed(AdvisoryLock.silenceLimit * 2);
+    expect(await lock.isHeld(), isTrue);
+    await expectLater(
+      Migrator(release(wait: '0'), const []).run(),
+      throwsA(isA<MigrationLockException>()),
+    );
+    // The connection stays open, and nothing comes through it any more.
+    proxy.silent = true;
+    expect(await Migrator(release(wait: '6'), const []).run(), isEmpty);
+    await lock.release();
+  });
+
   test('a lost lock stops the run before the next migration', () async {
     final admin = release();
     final log = <String>[];
@@ -141,4 +226,49 @@ final class _Table extends Migration {
 
   @override
   Future<void> down(SchemaBuilder schema) => schema.dropIfExists(name);
+}
+
+/// A TCP proxy to a server, which can go silent as a network does when a host
+/// vanishes: its connections stay open, and nothing passes.
+final class _Proxy {
+  _Proxy._(this._server);
+
+  static Future<_Proxy> start(String host, int port) async {
+    final proxy = _Proxy._(
+      await ServerSocket.bind(InternetAddress.loopbackIPv4, 0),
+    );
+    addTearDown(proxy._server.close);
+    proxy._server.listen((client) async {
+      final upstream = await Socket.connect(host, port);
+      addTearDown(upstream.destroy);
+      proxy
+        .._forward(client, upstream, onDone: proxy._left.complete)
+        .._forward(upstream, client);
+    });
+    return proxy;
+  }
+
+  final ServerSocket _server;
+  final Completer<void> _left = Completer<void>();
+
+  bool silent = false;
+
+  int get port => _server.port;
+
+  /// The client closed its connection.
+  Future<void> get left => _left.future;
+
+  void _forward(Socket from, Socket to, {void Function()? onDone}) =>
+      from.listen(
+        (bytes) {
+          if (!silent) {
+            to.add(bytes);
+          }
+        },
+        onError: (_) {},
+        onDone: () {
+          to.destroy();
+          onDone?.call();
+        },
+      );
 }

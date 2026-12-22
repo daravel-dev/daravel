@@ -16,7 +16,7 @@ await Queue.dispatch(const PublishPost(1)).onQueue('posts');
 <!-- /include -->
 
 ## Cache
-<!-- sha256:99b4c3578733 -->
+<!-- sha256:23767f959d73 -->
 
 Store: `process` (bawaan: dibagi semua isolate server melalui
 coordinator), `memory` (per isolate, LRU), `file`, dan `database` (tabel
@@ -114,7 +114,28 @@ Batas waktu lock adalah 10 detik
 berjalan, lock-nya diperpanjang, paling lama 30 kali batas waktu itu,
 sehingga callback yang lambat tidak dijalankan untuk kedua kalinya di tempat
 lain, kecuali bila ia membuat isolate-nya sibuk lebih lama dari batas waktu
-itu tanpa meng-await apa pun.
+itu tanpa meng-await apa pun. Karena itu, callback yang tidak pernah selesai,
+misalnya request ke layanan lain tanpa timeout, menahan key-nya selama lima
+menit tersebut: pemanggil di tempat lain mendapat error sampai saat itu, dan
+pemanggil di isolate yang sama yang datang selama itu ikut menunggu selama
+callback-nya berjalan, tanpa akhir. Beri timeout pada apa pun yang ditunggu
+callback.
+
+Store yang menyimpan JSON (`redis`, `file`, `database`) mengembalikan koleksi
+tanpa tipenya: `List<Map<String, Object?>>`, yaitu hasil
+`DB.table(...).get()`, dibaca sebagai `List<dynamic>`. Bila yang diminta
+adalah yang bertipe, `Cache.flexible` dan `Cache.remember` tidak pernah
+menemukannya dan menghitung ulang di setiap panggilan; `flexible` mencatat
+peringatan tentang ini di log. Minta yang tanpa tipe, lalu cast:
+
+```dart
+final rows = await Cache.flexible<List<Object?>>(
+  'stats',
+  (1.minutes, 10.minutes),
+  () => DB.table('stats').get(),
+);
+final typed = rows.cast<Map<String, Object?>>();
+```
 
 Setiap store menghitung pembacaan yang menemukan nilai atau tidak, key
 yang ditulis, dan key yang dilupakan (`cache_operations_total{store,result}`

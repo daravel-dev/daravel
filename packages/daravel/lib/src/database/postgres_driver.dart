@@ -813,13 +813,18 @@ final class PostgresDriver
   /// The transaction is idle and `READ COMMITTED`, so it holds no snapshot:
   /// it does not hold back vacuum, and a `CREATE INDEX CONCURRENTLY` does
   /// not wait for it.
+  ///
+  /// The lock is one per schema, the one unqualified tables are created in
+  /// (`current_schema()` with this connection's [searchPath]): applications
+  /// and tenants that share a database, each with a `migrations` table of
+  /// its own, do not wait for each other.
   @override
   Future<AdvisoryLock?> advisoryLock(
     String name, {
     required Duration wait,
     void Function()? onWait,
   }) async {
-    final key = advisoryKey(AdvisoryLock.checkedName(name));
+    AdvisoryLock.checkedName(name);
     final connection = await pg.Connection.open(
       _endpoint,
       settings: pg.ConnectionSettings(
@@ -836,14 +841,27 @@ final class PostgresDriver
     try {
       final taken = await AdvisoryLock.poll(
         () async {
-          await run('BEGIN ISOLATION LEVEL READ COMMITTED READ ONLY');
-          // The server's limits on a transaction that is idle or long (17
-          // has the second), for this one: it is both by design.
+          // Bounded: a pooler without a connection to give may answer
+          // after minutes, or never.
+          await run('BEGIN ISOLATION LEVEL READ COMMITTED READ ONLY')
+              .timeout(wait + connectTimeout);
+          // The server's limits on a transaction that is long (since 17) or
+          // idle, for this one: it is both by design. The second is not off
+          // but longer than the keep-alive, for a host that vanished.
           await run(
-            "SELECT set_config(name, '0', true) FROM pg_settings WHERE name "
-            "IN ('idle_in_transaction_session_timeout', "
-            "'transaction_timeout')",
+            "SELECT set_config(name, CASE name WHEN 'transaction_timeout' "
+            "THEN '0' ELSE '${AdvisoryLock.silenceLimit.inMilliseconds}' END, "
+            "true) FROM pg_settings WHERE name IN ('transaction_timeout', "
+            "'idle_in_transaction_session_timeout')",
           );
+          if (searchPath.isNotEmpty) {
+            // Undone by the ROLLBACK that ends the transaction.
+            await run(searchPathStatement(searchPath));
+          }
+          final schema = await run(
+            "SELECT coalesce(current_schema(), '')::text AS schema",
+          );
+          final key = advisoryKey(name, '${schema.first.first}');
           final rows = await run(
             'SELECT pg_try_advisory_xact_lock($key)::int AS taken',
           );
@@ -879,10 +897,10 @@ final class PostgresDriver
     );
   }
 
-  /// The key of the advisory lock [name]: the first 56 bits of its SHA-1,
-  /// one namespace per database in PostgreSQL.
-  static int advisoryKey(String name) => sha1
-      .convert(utf8.encode('daravel:$name'))
+  /// The key of the advisory lock [name] of [schema]: the first 56 bits of
+  /// a SHA-1 over both. PostgreSQL keeps the keys of each database apart.
+  static int advisoryKey(String name, String schema) => sha1
+      .convert(utf8.encode('daravel:$name:$schema'))
       .bytes
       .take(7)
       .fold(0, (key, byte) => key << 8 | byte);

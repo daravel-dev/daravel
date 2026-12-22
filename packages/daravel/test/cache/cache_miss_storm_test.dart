@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:daravel/daravel.dart';
 import 'package:test/test.dart';
@@ -141,6 +142,63 @@ void main() {
     });
   });
 
+  group('flexible with a type its store does not give back', () {
+    test('computes in every caller, without waiting, and says so', () async {
+      final dir = Directory.systemTemp.createTempSync('daravel_flexible_type');
+      addTearDown(() => dir.deleteSync(recursive: true));
+      final told = <Object>[];
+      // A store of its own each, as isolates have. The file holds JSON.
+      final locks = MemoryStore();
+      final caches = [
+        for (var i = 0; i < 5; i++)
+          CacheRepository(
+            FileStore(dir.path),
+            lockStore: locks,
+            onRefreshError: (key, error, _) => told.add(error),
+          ),
+      ];
+      var computed = 0;
+      Future<List<Map<String, Object?>>> rows() async {
+        computed++;
+        await ms(200);
+        return [
+          {'id': 1},
+        ];
+      }
+
+      // Nothing stored first, then what the first round stored. In turn the
+      // five need a second, and may wait for half of one.
+      for (var round = 0; round < 2; round++) {
+        final values = await Future.wait([
+          for (final cache in caches)
+            cache.flexible(
+              'rows',
+              window,
+              rows,
+              lockTimeout: const Duration(milliseconds: 500),
+            ),
+        ]);
+        expect(
+          values,
+          everyElement([
+            {'id': 1},
+          ]),
+        );
+      }
+      expect(computed, 10);
+      expect('${told.single}', contains('List<Map<String, Object?>>'));
+      expect('${told.single}', contains('rows'));
+      // What the message says to do.
+      final untyped = await caches.first.flexible<List<Object?>>(
+        'rows',
+        window,
+        rows,
+      );
+      expect(untyped.cast<Map<String, Object?>>().single['id'], 1);
+      expect(computed, 10);
+    });
+  });
+
   group('a computation longer than its lock', () {
     const lockTimeout = Duration(milliseconds: 300);
 
@@ -198,6 +256,91 @@ void main() {
         ),
         2,
       );
+    });
+
+    for (final flexible in [false, true]) {
+      final name = flexible ? 'flexible' : 'remember';
+      test('one that never ends does not hold up its own isolate for good: '
+          '$name', () async {
+        final cache = CacheRepository(MemoryStore());
+        const short = Duration(milliseconds: 20);
+        Future<int> read(FutureOr<int> Function() compute) => flexible
+            ? cache.flexible<int>('k', window, compute, lockTimeout: short)
+            : cache.remember<int>('k', null, compute, lockTimeout: short);
+        unawaited(read(() => Completer<int>().future));
+        await ms(20 * 33);
+        expect(await read(() => 2).timeout(const Duration(seconds: 2)), 2);
+      });
+    }
+
+    test(
+      'a caller with a shorter lockTimeout shares the one under way',
+      () async {
+        final cache = CacheRepository(MemoryStore());
+        final first = cache.remember<int>('k', null, () async {
+          await ms(300);
+          return 1;
+        });
+        // Past 30 times its own lockTimeout, not the running one's.
+        await ms(100);
+        for (final short in const [Duration(milliseconds: 1), Duration.zero]) {
+          expect(
+            await cache.remember<int>('k', null, () => 2, lockTimeout: short),
+            1,
+          );
+        }
+        expect(await first, 1);
+      },
+    );
+
+    test('a background refresh longer than its lock is not started a second '
+        'time', () async {
+      Clock.freeze();
+      final (one, two) = twoIsolates();
+      await one.flexible<int>('k', window, () => 1);
+      Clock.travel(const Duration(minutes: 2));
+      final timers = <(Duration, void Function())>[];
+      final gate = Completer<int>();
+      var computed = 0;
+      Future<int> refresh() {
+        computed++;
+        return gate.future;
+      }
+
+      await runZoned(
+        () async {
+          expect(await one.flexible<int>('k', window, refresh), 1);
+          await ms(20);
+          expect(computed, 1);
+          // 40 seconds go by, and the timers that would have fired do.
+          for (var second = 1; second <= 40; second++) {
+            Clock.travel(const Duration(seconds: 1));
+            for (final (every, fire) in [...timers]) {
+              if (second % every.inSeconds == 0) {
+                fire();
+                await ms(1);
+              }
+            }
+          }
+          expect(await two.flexible<int>('k', window, refresh), 1);
+          await ms(20);
+          expect(computed, 1);
+          gate.complete(2);
+          await ms(20);
+        },
+        zoneSpecification: ZoneSpecification(
+          createPeriodicTimer: (self, parent, zone, every, callback) {
+            final timer = parent.createPeriodicTimer(
+              zone,
+              const Duration(days: 1),
+              callback,
+            );
+            timers.add((every, () => timer.isActive ? callback(timer) : null));
+            return timer;
+          },
+        ),
+      );
+      expect(await two.flexible<int>('k', window, () => 3), 2);
     });
 
     test('a lock another owner took meanwhile is not extended', () async {

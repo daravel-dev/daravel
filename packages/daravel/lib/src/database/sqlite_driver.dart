@@ -6,6 +6,7 @@ import 'dart:typed_data';
 import 'package:meta/meta.dart';
 import 'package:sqlite3/sqlite3.dart';
 
+import '../foundation/exceptions.dart';
 import 'advisory_lock.dart';
 import 'column_rows.dart';
 import 'database_config.dart';
@@ -238,8 +239,13 @@ final class SqliteDriver
   /// with the process. The file stays, empty: deleting it could leave two
   /// holders, one on the deleted file and one on the next.
   ///
-  /// An in-memory database, and one opened through a `file:` URI, has no
-  /// such file: its lock is always free.
+  /// An in-memory database has no such file: its lock is always free. A
+  /// `file:` URI may name either, depending on how SQLite was built, so the
+  /// open connection is asked for its file.
+  ///
+  /// [ConfigException] when this user may not write the lock file, also one
+  /// that another user's run left behind: SQLite would open it for reading,
+  /// where `BEGIN EXCLUSIVE` succeeds for everybody.
   @override
   Future<AdvisoryLock?> advisoryLock(
     String name, {
@@ -247,7 +253,10 @@ final class SqliteDriver
     void Function()? onWait,
   }) async {
     AdvisoryLock.checkedName(name);
-    if (!_setsFilePragmas) {
+    final database = _setsFilePragmas
+        ? path
+        : '${_database.select('PRAGMA database_list').first['file'] ?? ''}';
+    if (database.isEmpty) {
       return AdvisoryLock(
         check: () async => true,
         release: () async {},
@@ -255,21 +264,39 @@ final class SqliteDriver
       );
     }
     // The file behind a link: two paths to one database are one lock.
-    final file = File(path);
-    final target = file.existsSync() ? file.resolveSymbolicLinksSync() : path;
-    final lock = sqlite3.open('$target-$name');
+    final file = File(database);
+    final target =
+        '${file.existsSync() ? file.resolveSymbolicLinksSync() : database}'
+        '-$name';
+    Never refused(SqliteException error) => throw ConfigException(
+      'The lock file [$target] beside the SQLite database cannot be written '
+      '(${error.message}). Let this user write to it and to its directory, '
+      'or, for migrations, set DB_MIGRATION_LOCK_TIMEOUT=off to run without '
+      'the lock.',
+    );
+    final Database lock;
+    try {
+      lock = sqlite3.open(target);
+    } on SqliteException catch (error) {
+      refused(error);
+    }
     try {
       final taken = await AdvisoryLock.poll(
         () async {
           try {
-            // Without a busy timeout, which would stop the isolate.
-            lock.execute('BEGIN EXCLUSIVE');
+            // Without a busy timeout, which would stop the isolate. The last
+            // statement is refused on a file opened for reading; its change
+            // is never committed, nor its journal written beside the file.
+            lock
+              ..execute('PRAGMA journal_mode = MEMORY')
+              ..execute('BEGIN EXCLUSIVE')
+              ..execute('PRAGMA user_version = 1');
             return true;
           } on SqliteException catch (error) {
             if (isRetryableError(error)) {
               return false;
             }
-            rethrow;
+            refused(error);
           }
         },
         wait: wait,
