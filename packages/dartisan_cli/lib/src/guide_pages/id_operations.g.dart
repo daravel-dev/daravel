@@ -383,6 +383,41 @@ koneksi tidak lagi dihitung, kecuali terhadap batas atasnya. `0` mematikannya
 Penolakan yang terus-menerus (`http_requests_shed_total`) berarti server
 butuh lebih banyak isolate atau instance, bukan batas yang lebih tinggi.
 
+## Request yang melewati timeout
+
+Request yang handler-nya belum menjawab dalam `HTTP_REQUEST_TIMEOUT` (30 detik,
+atau `timeout(...)` milik route) mendapat `503`. Jawaban itu melepas giliran
+handler-nya, tetapi Dart tidak bisa menghentikan handler yang sedang berjalan:
+pekerjaannya terus berjalan sampai selesai, memegang koneksi database-nya, dan
+masih bisa melakukan commit setelah klien diberi tahu bahwa request-nya gagal.
+`HTTP_CANCEL_ON_TIMEOUT=observe`, nilai default, tidak mengubah hal itu, tetapi
+membuatnya terlihat:
+
+- Saat timeout, sebuah `warning` dengan id dan route request menyebutkan apa
+  yang sedang ditunggu: `GET /reports/{id} timed out after 30.0s and its work
+  still runs: waiting on query [pgsql] for 29.4s`. Yang disebut adalah koneksi,
+  host, lock, atau job-nya, tidak pernah SQL atau URL-nya.
+- `http_request_timeouts_total{mode,waiting_on}` menghitungnya.
+- Saat pekerjaan itu akhirnya selesai, `warning` kedua menyebutkan berapa lama
+  sesudahnya, dan `http_request_overrun_seconds{mode}` mencatatnya.
+
+| `waiting_on` | Pekerjaan sedang berada di |
+| :-- | :-- |
+| `query` | sebuah query, atau menunggu koneksi dari pool untuk query itu |
+| `transaction` | `DB.transaction` tanpa query yang berjalan: di antara dua query di dalamnya, menunggu koneksi untuk memulai, atau sedang commit |
+| `http` | request dari klien `Http`, termasuk percobaan ulangnya |
+| `lock` | `Cache.lock(...).block`, sebelum lock didapat |
+| `after_commit` | callback yang berjalan setelah commit |
+| `sync_job` | job dari antrean `sync` |
+| `handler` | bukan salah satu di atas: komputasi, timer, body request, perintah Redis |
+
+Bila ada beberapa sekaligus, yang disebut adalah yang paling menjelaskan:
+transaksi hanya disebut bila tidak ada query yang berjalan di dalamnya. `query`
+atau `transaction` yang terus muncul mengarah ke database (indeks yang kurang,
+row lock) atau ke pool yang terlalu kecil; `http` mengarah ke timeout klien yang
+lebih panjang daripada timeout request. Stream atau WebSocket yang tetap terbuka
+setelah handler-nya selesai bukan request yang melewati timeout.
+
 ## Di belakang reverse proxy
 
 Para worker berbagi port, dan sistem operasi menyerahkan setiap *koneksi*
@@ -510,6 +545,7 @@ setiap worker digabungkan.
 | :-- | :-- |
 | `http_request_duration_seconds` | p99 per route (`histogram_quantile(0.99, ...)`): latensi yang dirasakan user, tanpa waktu menunggu giliran handler (`http_requests_waiting`, bila `HTTP_MAX_CONCURRENCY` membatasi worker) |
 | `http_requests_shed_total{worker}` | laju yang terus-menerus: server kelebihan beban |
+| `http_request_timeouts_total{mode,waiting_on}`, `http_request_overrun_seconds{mode}` | laju yang terus-menerus: request yang dijawab `503` saat timeout sementara pekerjaannya terus berjalan, menurut apa yang ditunggunya, dan berapa lama pekerjaan itu masih berjalan; lihat [Request yang melewati timeout](#request-yang-melewati-timeout) |
 | `http_response_write_failures_total{worker}` | laju yang terus-menerus: response yang tidak dapat ditulis utuh (stream yang tidak sesuai dengan panjang yang dideklarasikannya, sumber yang gagal), masing-masing dicatat sebagai `Failed to write response` |
 | `http_server_uncaught_errors_total{worker}` | nilai apa pun di atas nol: error yang tidak ditangkap oleh apa pun di dalam server, dicatat pada level `error` sebagai `Uncaught error in the server's zone` beserta stack trace-nya (paling banyak satu baris per detik, yang menyebutkan berapa banyak lagi yang datang sejak baris terakhir); server tetap melayani. Termasuk error dari timer atau subscription stream yang dimulai provider saat server mem-boot aplikasi; error selagi boot masih berjalan justru menggagalkan start, dan `OutOfMemoryError` atau `StackOverflowError` mengakhiri worker |
 | `http_requests_in_flight{worker}` | satu worker jauh lebih sibuk daripada yang lain: distribusi koneksi (lihat di atas) |

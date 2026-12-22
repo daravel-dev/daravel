@@ -358,6 +358,39 @@ connections, except toward its upper bound. `0` turns that off
 A steady stream of refusals (`http_requests_shed_total`) means the server
 needs more isolates or instances, not a higher limit.
 
+## Requests past their timeout
+
+A request whose handler has not answered within `HTTP_REQUEST_TIMEOUT` (30 s,
+or the route's own `timeout(...)`) gets a `503`. The answer frees its handler
+turn, but Dart cannot stop a running handler: its work runs on to its end,
+holds its database connection, and may still commit after the client was told
+it failed. `HTTP_CANCEL_ON_TIMEOUT=observe`, the default, changes nothing of
+that and makes it visible:
+
+- At the timeout, a `warning` with the request's id and route says what the
+  work waits on: `GET /reports/{id} timed out after 30.0s and its work still
+  runs: waiting on query [pgsql] for 29.4s`. It names the connection, host,
+  lock or job, never the SQL or the URL.
+- `http_request_timeouts_total{mode,waiting_on}` counts them.
+- When the work ends after all, a second `warning` says how long after, and
+  `http_request_overrun_seconds{mode}` records it.
+
+| `waiting_on` | The work was in |
+| :-- | :-- |
+| `query` | a query, or its wait for a connection of the pool |
+| `transaction` | `DB.transaction` with no query running: its body between two queries, its wait for a connection to begin on, or its commit |
+| `http` | a request of the `Http` client, its retries included |
+| `lock` | `Cache.lock(...).block`, before it had the lock |
+| `after_commit` | a callback that runs after the commit |
+| `sync_job` | a job of the `sync` queue |
+| `handler` | none of these: a computation, a timer, the request's body, a Redis command |
+
+Of several at once the one that says most is named: a transaction only when no
+query runs in it. A steady `query` or `transaction` points at the database
+(a missing index, a row lock), or at a pool that is too small; `http` at a
+client timeout longer than the request's. A stream or a WebSocket that stays
+open after its handler returned is not a request past its timeout.
+
 ## Behind a reverse proxy
 
 The workers share the port, and the operating system hands each new
@@ -481,6 +514,7 @@ of every worker are merged.
 | :-- | :-- |
 | `http_request_duration_seconds` | p99 per route (`histogram_quantile(0.99, ...)`): the latency users feel, without the wait for a handler turn (`http_requests_waiting`, where `HTTP_MAX_CONCURRENCY` limits a worker) |
 | `http_requests_shed_total{worker}` | any steady rate: the server is overloaded |
+| `http_request_timeouts_total{mode,waiting_on}`, `http_request_overrun_seconds{mode}` | any steady rate: requests answered `503` at their timeout while their work ran on, by what it waited on, and how long it ran on; see [Requests past their timeout](#requests-past-their-timeout) |
 | `http_response_write_failures_total{worker}` | any steady rate: responses that could not be written whole (a stream that does not match its declared length, a source that fails), each logged as `Failed to write response` |
 | `http_server_uncaught_errors_total{worker}` | anything above zero: an error nothing in the server caught, logged at `error` as `Uncaught error in the server's zone` with its stack trace (at most one line a second, which says how many more came since the last one); the server went on serving. That includes an error of a timer or stream subscription that a provider started while the server booted the application; one while boot still runs fails the start instead, and an `OutOfMemoryError` or a `StackOverflowError` ends the worker |
 | `http_requests_in_flight{worker}` | one worker much busier than the others: connection distribution (see above) |
