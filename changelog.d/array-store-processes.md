@@ -1,6 +1,6 @@
 ### Fixed
 
-- `CACHE_LIMITER=array` and `QUEUE_UNIQUE_LOCK_STORE=array` are the `memory` store by its other name, and `APP_PROCESSES` above 1 now refuses them as it refuses `memory`. A cache store of your own called `array` (`withCacheStore`) is no longer taken for it by `APP_CLUSTERED`.
+- `CACHE_LIMITER=array` and `QUEUE_UNIQUE_LOCK_STORE=array` are the `memory` store by its other name, and `APP_PROCESSES` above 1 now refuses them as it refuses `memory`. With `QUEUE_CONNECTION=database` the check of the configuration warns about the second as it does about `memory`. A cache store of your own (`withCacheStore`) that has the name of a built-in one is no longer refused by `APP_PROCESSES` and `APP_CLUSTERED` when every server shares it. `CACHE_STORE=array` is the built-in `memory` store, whatever store has that name.
 
 ### Upgrade notes
 

@@ -86,12 +86,14 @@ void main() {
     });
 
     test('in a store of one process, warn at boot', () {
-      final found = issues({
-        'QUEUE_CONNECTION': 'database',
-        'QUEUE_UNIQUE_LOCK_STORE': 'process',
-      });
-      expect(found.single.level, ConfigIssueLevel.warning);
-      expect(found.single.message, contains('queue:work'));
+      for (final store in ['process', 'memory', 'array', 'file']) {
+        final found = issues({
+          'QUEUE_CONNECTION': 'database',
+          'QUEUE_UNIQUE_LOCK_STORE': store,
+        });
+        expect(found.single.level, ConfigIssueLevel.warning, reason: store);
+        expect(found.single.message, contains('queue:work'));
+      }
     });
   });
 }

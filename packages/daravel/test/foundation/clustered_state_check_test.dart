@@ -265,24 +265,38 @@ void main() {
       }
     });
 
-    test('but not a store of the application that has that name', () async {
+    test('a store of the application that has the name of a built-in one is '
+        'refused when it is not shared either', () async {
       for (final (env, processes) in [
         (const {'APP_CLUSTERED': 'true'}, null),
         (const <String, String>{}, 2),
       ]) {
-        final outcome = await _serve(
-          {...env, ..._shared},
-          processes: processes,
-          configure: (builder) => builder
-              .withCacheStore(
-                'array',
-                (c) => DatabaseStore(c.make<DatabaseManager>()),
-              )
-              .withRouting(
-                api: (r) => r.post('/a', (_) => 'a').idempotent(store: 'array'),
-              ),
-        );
-        expect(outcome.refused, isNull, reason: '$env');
+        for (final name in ['array', 'memory']) {
+          for (final shared in [true, false]) {
+            final outcome = await _serve(
+              {...env, ..._shared},
+              processes: processes,
+              configure: (builder) => builder
+                  .withCacheStore(
+                    name,
+                    (c) => shared
+                        ? DatabaseStore(c.make<DatabaseManager>())
+                        : MemoryStore(),
+                  )
+                  .withRouting(
+                    api: (r) =>
+                        r.post('/a', (_) => 'a').idempotent(store: name),
+                  ),
+            );
+            expect(
+              outcome.refused?.message,
+              shared
+                  ? isNull
+                  : contains('between them: idempotent(store: $name).'),
+              reason: '$env $name',
+            );
+          }
+        }
       }
     });
 
