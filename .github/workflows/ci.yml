@@ -552,6 +552,8 @@ jobs:
           (cd packages/daravel && dart test --tags integration --reporter=expanded)
           (cd packages/daravel && dart test test/notifications --reporter=expanded)
           (cd packages/dartisan_cli && dart test test/db_transfer_test.dart test/doctor_test.dart test/mcp_db_query_test.dart --reporter=expanded)
+          # Alone: it compares the whole database, tables of other files too.
+          (cd packages/dartisan_cli && dart test test/schema_diff_test.dart --reporter=expanded)
           (cd packages/daravel_permission && dart test --tags integration --reporter=expanded)
           (cd packages/daravel_activitylog && dart test --tags integration --reporter=expanded)
           (cd packages/daravel_teorion && dart test --tags integration --reporter=expanded)
@@ -803,3 +805,5 @@ jobs:
           (cd packages/daravel_activitylog && dart test --tags integration --reporter=expanded)
           (cd packages/daravel_teorion && dart test --tags integration --reporter=expanded)
           (cd packages/dartisan_cli && dart test test/db_transfer_test.dart test/doctor_test.dart test/mcp_db_query_test.dart test/model_sync_types_integration_test.dart --reporter=expanded)
+          # Alone, as above, and as root: it makes temporary databases.
+          (cd packages/dartisan_cli && DARAVEL_TEST_MYSQL="$DARAVEL_TEST_MYSQL_ROOT" dart test test/schema_diff_test.dart --reporter=expanded)

@@ -1,16 +1,21 @@
+@Tags(['integration'])
+library;
+
 import 'dart:async';
 import 'dart:io';
 
 import 'package:daravel/daravel.dart';
 import 'package:test/test.dart';
 
+import 'support/test_databases.dart';
+
 /// The migration lock on PostgreSQL. Runs only when `DARAVEL_TEST_PG` is
 /// set (see `postgres_integration_test.dart`); with `DARAVEL_TEST_PGBOUNCER`,
 /// the same URL through a PgBouncer in transaction mode, the exclusion is
 /// tested through it too.
 void main() {
-  final url = Platform.environment['DARAVEL_TEST_PG'];
-  if (url == null || url.isEmpty) {
+  final shared = Platform.environment['DARAVEL_TEST_PG'];
+  if (shared == null || shared.isEmpty) {
     test(
       'postgres migration lock (skipped: DARAVEL_TEST_PG not set)',
       () {},
@@ -18,6 +23,17 @@ void main() {
     );
     return;
   }
+
+  // Every test drops all tables and counts the advisory locks of its
+  // database, which other files hold too. Behind a PgBouncer, which may
+  // know no other one, the shared database: run the file alone then.
+  final bouncer = Platform.environment['DARAVEL_TEST_PGBOUNCER'];
+  late final String url;
+  setUpAll(() async {
+    url = bouncer == null || bouncer.isEmpty
+        ? await ownPostgresDatabase(shared, 'postgres_migration_lock')
+        : shared;
+  });
 
   DatabaseManager connect(
     String url, {
@@ -289,7 +305,6 @@ void main() {
     );
   });
 
-  final bouncer = Platform.environment['DARAVEL_TEST_PGBOUNCER'];
   test(
     'through PgBouncer in transaction mode one release migrates at a time, '
     'and no lock stays behind',
