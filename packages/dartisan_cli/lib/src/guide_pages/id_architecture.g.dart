@@ -103,6 +103,12 @@ dengan urutan ini, apa pun urutan pemanggilan di `bootstrap/app.dart`:
    `ShutdownPhase.close`, yang menutup sebuah client;
 4. koneksi database, lalu logger.
 
+Pekerjaan yang masih berjalan sesudahnya, misalnya job yang melewati
+timeout-nya, mendapat `StateError` ("the application has shut down") saat
+meminta koneksi database atau Redis: koneksi itu tidak akan ditutup oleh siapa
+pun lagi. Untuk Redis ini berlaku sejak langkah 3, jadi hook
+`ShutdownPhase.close` tidak bisa lagi menulis ke sana.
+
 Di dalam satu fase, hook yang ditambahkan terakhir berjalan lebih dulu. Ini
 penting untuk dua hook fase pertama yang saling memakai: dengan `withPulse()`
 sebelum `withHorizon()`, Pulse masih mencatat query lambat dari penulisan

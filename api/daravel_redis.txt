@@ -520,6 +520,8 @@ member RedisManager.close method -> Future<void>
 member RedisManager.config field final RedisConfig
 member RedisManager.connection method -> RedisClient
 member RedisManager.connection(0) optional String = 'default'
+member RedisManager.refuseConnections method -> void
+member RedisManager.refuseConnections(0) required String
 member RedisMessage.channel field final String
 member RedisMessage.pattern field final String?
 member RedisMessage.payload field final String

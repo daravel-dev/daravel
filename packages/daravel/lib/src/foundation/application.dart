@@ -4133,6 +4133,9 @@ final class Application {
   /// database and the logger. The providers and the hooks of a phase go in
   /// reverse order, the last one added first.
   ///
+  /// The database opens no connection afterwards: work that still runs and
+  /// asks for one gets a [StateError].
+  ///
   /// Each of these runs also when one before it fails. The first failure is
   /// thrown once all have run, and any other is logged.
   ///
@@ -4373,10 +4376,16 @@ final class Application {
       _holdsWorkers = false;
       return Concurrency.releaseApplication(held: held);
     });
-    await step(
-      'the database connections',
-      () => container.resolved<DatabaseManager>()?.closeAll(),
-    );
+    await step('the database connections', () {
+      // Work that outlives the application (a job past its timeout) may
+      // still ask for one, also from a manager made only then: nothing
+      // would close it, and its socket would keep the process alive.
+      container.extend<DatabaseManager>(
+        (manager, _) =>
+            manager..refuseConnections('the application has shut down'),
+      );
+      return container.resolved<DatabaseManager>()?.closeAll();
+    });
     Container.removeRoot(container);
     // Last: it takes the failures of all the others.
     await step('the logger', () => _hasLogger ? logger.close() : null);

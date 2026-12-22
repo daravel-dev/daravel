@@ -112,10 +112,15 @@ extension RedisApplicationBuilder on ApplicationBuilder {
       .withHealthChecks(const [_RedisHealthCheck()])
       // After what still writes to it (Horizon's last records), whichever of
       // the two comes first in the builder.
-      .withShutdown(
-        (c) async => c.resolved<RedisManager>()?.close(),
-        phase: ShutdownPhase.close,
-      );
+      .withShutdown((c) async {
+        // Nothing would close one opened from here on, also by a manager
+        // made only then.
+        c.extend<RedisManager>(
+          (manager, _) =>
+              manager..refuseConnections('the application has shut down'),
+        );
+        await c.resolved<RedisManager>()?.close();
+      }, phase: ShutdownPhase.close);
 }
 
 /// `PING` on the default connection.

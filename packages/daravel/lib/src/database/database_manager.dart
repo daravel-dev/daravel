@@ -1375,7 +1375,9 @@ final class DatabaseManager {
   ///
   /// A connection still opening is not waited for: it is closed as soon as
   /// it is open, and who asked for it gets a [StateError], also
-  /// one who asks only then. Any other opens as usual afterwards.
+  /// one who asks only then. Any other opens as usual afterwards, unless
+  /// they are refused ([refuseConnections]), as once the application has
+  /// shut down.
   Future<void> closeAll({Duration timeout = closeTimeout}) async {
     _closes++;
     final drivers = List<DatabaseDriver>.of(_connections.values);
@@ -1453,7 +1455,8 @@ final class DatabaseManager {
 
   /// Makes every later attempt to open a connection throw a [StateError]
   /// that says [reason] (`Application.bootForInspection`: tooling that
-  /// boots the application to read its registrations must not connect).
+  /// boots the application to read its registrations must not connect;
+  /// `Application.shutdown`: nothing would close them any more).
   /// Connections already open are not touched.
   void refuseConnections(String reason) => _refusal = reason;
 
