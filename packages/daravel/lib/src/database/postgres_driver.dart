@@ -386,15 +386,17 @@ final class PostgresDriver
   final Expando<String> _names = Expando<String>('application_name');
 
   /// [applicationName] and a tag of 12 hex digits, cut to the 63 bytes the
-  /// server keeps.
+  /// server keeps. The server rewrites anything but printable ASCII (to `?`,
+  /// or `\xc3` since PostgreSQL 16), so the name read back would never be the
+  /// one set: such a character is a `?` here already.
   String _taggedName() {
     final tag =
         ' #${[for (var i = 0; i < 6; i++) _tags.nextInt(256).toRadixString(16).padLeft(2, '0')].join()}';
-    var name = applicationName;
-    while (utf8.encode(name).length + tag.length > 63) {
-      name = name.substring(0, name.length - 1);
-    }
-    return '$name$tag';
+    final name = applicationName.replaceAll(
+      RegExp(r'[^\x20-\x7e]', unicode: true),
+      '?',
+    );
+    return '${name.substring(0, min(name.length, 63 - tag.length))}$tag';
   }
 
   /// Runs between the statement that sets a connection's tagged name and
@@ -621,11 +623,11 @@ final class PostgresDriver
       return false;
     }
     final name = parts.skip(2).join(':');
-    // One statement: the check, the end and, for a backend that changed
-    // hands, the name it carries now, so the reassignment is told without
-    // another statement that could stall past the supervisor's wait.
+    // One statement: the check, the end and whether the backend changed
+    // hands, so the reassignment is told without another statement that
+    // could stall past the supervisor's wait.
     const sql =
-        r'SELECT application_name AS name, application_name = $3 AS ours, '
+        r'SELECT application_name = $3 AS ours, '
         r'CASE WHEN application_name = $3 THEN pg_terminate_backend(pid) '
         r'ELSE false END AS ended FROM pg_stat_activity WHERE pid = $1::int '
         r'AND extract(epoch from backend_start)::text = $2';
@@ -634,7 +636,7 @@ final class PostgresDriver
     final outcome = await _acquiring(
       () => _session.withConnection((connection) async {
         if (proceed != null && !proceed()) {
-          return (ended: false, other: null);
+          return (ended: false, reassigned: false);
         }
         final executor = _PgExecutor(connection, queryTimeout);
         var sent = 0;
@@ -651,19 +653,20 @@ final class PostgresDriver
 
         final rows = await run(sql, [pid, parts[1], name]);
         if (rows.isEmpty) {
-          return (ended: false, other: null);
+          return (ended: false, reassigned: false);
         }
         if (rows.first['ours'] != true) {
-          return (ended: false, other: '${rows.first['name'] ?? ''}');
+          return (ended: false, reassigned: true);
         }
-        return (ended: rows.first['ended'] == true, other: null);
+        return (ended: rows.first['ended'] == true, reassigned: false);
       }),
       sql: sql,
     );
-    if (outcome.other case final other?) {
+    if (outcome.reassigned) {
+      // Without either name: this is logged, and the other one belongs to
+      // another application.
       throw SessionReassignedException(
-        'backend $pid now carries the application_name "$other", not '
-        '"$name"',
+        'backend $pid now carries another application_name',
       );
     }
     return outcome.ended;

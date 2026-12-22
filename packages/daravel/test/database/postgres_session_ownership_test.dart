@@ -105,6 +105,34 @@ void main() {
     }
   }, skip: skip);
 
+  test('a configured application_name that is not ASCII keeps its session '
+      'listed, and ended (#981)', () async {
+    final uri = Uri.parse(_url!);
+    final user = uri.userInfo.split(':');
+    PostgresDriver driver(String applicationName) => PostgresDriver(
+      name: 'pgsql',
+      host: uri.host,
+      port: uri.port,
+      database: uri.pathSegments.first,
+      username: Uri.decodeComponent(user.first),
+      password: user.length > 1 ? Uri.decodeComponent(user[1]) : null,
+      applicationName: applicationName,
+    );
+    for (final (configured, shown) in [
+      ('café', 'caf? #'),
+      ('naïve\tapp 🚀', 'na?ve?app ? #'),
+      ('é' * 80, '${'?' * 49} #'),
+    ]) {
+      final driven = driver(configured);
+      addTearDown(driven.close);
+      await driven.connect();
+      final id = driven.sessionIds().single;
+      expect(_parts(id).name, startsWith(shown));
+      expect(await killer.terminateSession('pgsql', id), isTrue);
+      await until(() async => !await alive(_parts(id).pid), 'it gone');
+    }
+  }, skip: skip);
+
   test('a backend read back under a name that is not the tag set ends '
       'nothing: its session is not listed', () async {
     // A transaction pooler hands the read to another backend, which carries
@@ -160,7 +188,8 @@ void main() {
         isA<SessionReassignedException>().having(
           (e) => e.message,
           'message',
-          contains('"$name"'),
+          // Not whose it is now: the message is logged (#981).
+          allOf(contains(pid), isNot(contains(name)), isNot(contains('#'))),
         ),
       ),
     );
