@@ -146,7 +146,9 @@ db.test('a user stores a post', () async {
 <!-- /include -->
 
 `dart test test/feature/post_test.dart` runs one file. Before you finish,
-`dartisan check --fix` must exit 0: it runs the sync commands, `dartisan lint`,
-`dart format`, `dart analyze` and all tests, and names the command that fixes
-a finding (`--json` for one document). A lint finding that is wrong is
-silenced with `// daravel-lint-ignore: <rule>`.
+`dartisan check` must exit 0: it compares the generated code, runs
+`dartisan lint`, `dart format`, `dart analyze` and all tests, and names the
+command that fixes a finding (`--json` for one document). `--fix` runs those
+commands, but changes no file with uncommitted changes: commit first, or add
+`--force` when every change in the files it names is yours. A lint finding
+that is wrong is silenced with `// daravel-lint-ignore: <rule>`.

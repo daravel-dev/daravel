@@ -7,6 +7,8 @@ import 'package:dartisan_cli/dartisan_cli.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
+import 'support/workspace_package_config.dart';
+
 /// `dartisan check`: its steps in order, what each finds, what it skips and
 /// why, and the exit code. `dart` itself is a stand-in here ([_Dart]); the
 /// lint, request:sync and names:sync steps are the commands' own code.
@@ -289,7 +291,7 @@ final class StorePostRequest extends FormRequest<StorePostRequestInput> {
 
     test('--fix writes it, says so and passes', () async {
       write('lib/app/http/requests/store_post_request.dart', request);
-      final (code, steps) = await checkJson(['--fix']);
+      final (code, steps) = await checkJson(['--fix', '--force']);
       expect(code, 0);
       expect(steps['request:sync']!['status'], 'passed');
       expect(steps['request:sync']!['fixed'], isTrue);
@@ -393,7 +395,7 @@ final class Post extends Model {
       test('one table that is missing is said', () async {
         await migrate(['users']);
         model('User', 'users');
-        await checkJson(['--fix']);
+        await checkJson(['--fix', '--force']);
         final (code, steps) = await checkJson();
         expect(dart.modelSyncCode, 1);
         expect(code, 0);
@@ -483,7 +485,7 @@ final class Post extends Model {
 
     test('--fix writes it and analyzes again', () async {
       write('lib/app/names.dart', '');
-      final (code, steps) = await checkJson(['--fix'], routes);
+      final (code, steps) = await checkJson(['--fix', '--force'], routes);
       expect(code, 0);
       expect(steps['names:sync']!['fixed'], isTrue);
       expect(file('lib/app/names.dart').readAsStringSync(), contains('posts'));
@@ -560,11 +562,150 @@ final class Post extends Model {
     dart
       ..on('format', code: 1, output: 'Changed lib/a.dart\n', times: 1)
       ..on('analyze', code: 1, output: 'broken');
-    final (code, steps) = await checkJson(['--fix']);
+    final (code, steps) = await checkJson(['--fix', '--force']);
     expect(code, 1);
     expect(steps['format']!['fixed'], isTrue);
     expect(dart.calls, contains(equals(['format', '.'])));
     expect(steps['analyze']!['status'], 'failed');
+  });
+
+  group('--fix and uncommitted work', () {
+    void git(List<String> args) {
+      final result = Process.runSync('git', [
+        '-c',
+        'user.name=t',
+        '-c',
+        'user.email=t@example.com',
+        ...args,
+      ], workingDirectory: root.path);
+      expect(result.exitCode, 0, reason: '${result.stderr}');
+    }
+
+    void commit() {
+      git(['init', '-q']);
+      git(['add', '-A']);
+      git(['commit', '-q', '-m', 'all']);
+    }
+
+    const stale = '''
+import 'package:daravel/daravel.dart';
+
+final class StoreRequest extends FormRequest<StoreRequestInput> {
+  static const title = Field<String>('title');
+
+  @override
+  Map<String, Object> rules(Request request) => {title.name: Rules().string()};
+}
+
+// <dartisan:input>
+// </dartisan:input>
+''';
+    const request = 'lib/app/http/requests/store_request.dart';
+
+    test('refuses the step and names the files; --force goes on', () async {
+      write(request, stale);
+      write('lib/a.dart', '');
+      write('lib/b.dart', '');
+      commit();
+      write(request, '$stale// Mine.\n');
+      write('lib/a.dart', '// Mine.\n');
+      dart.on(
+        'format',
+        code: 1,
+        output: 'Changed lib/a.dart\nChanged lib/b.dart\n',
+        times: 3,
+      );
+
+      final (code, steps) = await checkJson(['--fix']);
+      expect(code, 1);
+      expect(file(request).readAsStringSync(), '$stale// Mine.\n');
+      expect(dart.calls, isNot(contains(equals(['format', '.']))));
+      expect(
+        steps['request:sync']!['note'],
+        allOf(contains(request), contains('--force'), contains('commit')),
+      );
+      expect(steps['format']!['status'], 'failed');
+      expect(steps['format']!['note'], contains('lib/a.dart'));
+      expect(steps['format']!['note'], isNot(contains('lib/b.dart')));
+
+      final (_, forced) = await checkJson(['--fix', '--force']);
+      expect(forced['request:sync']!['fixed'], isTrue);
+      expect(file(request).readAsStringSync(), contains('// Mine.'));
+      expect(
+        file(request).readAsStringSync(),
+        contains('extension type const StoreRequestInput'),
+      );
+      expect(forced['format']!['fixed'], isTrue);
+    });
+
+    test('a file that a step before changed is not the work of the '
+        'developer', () async {
+      write(request, stale);
+      commit();
+      dart.on('format', code: 1, output: 'Changed $request\n', times: 1);
+      final (code, steps) = await checkJson(['--fix']);
+      expect(code, 0);
+      expect(steps['request:sync']!['fixed'], isTrue);
+      expect(steps['format']!['fixed'], isTrue);
+    });
+
+    test('a project in a folder of the repository: a new file is named by '
+        'its path in the project', () async {
+      final repository = root;
+      git(['init', '-q']);
+      root = Directory(p.join(repository.path, 'backend'));
+      addTearDown(() => root = repository);
+      write('pubspec.yaml', 'name: demo\n');
+      Directory(p.join(root.path, 'bootstrap')).createSync();
+      write(request, stale);
+      final (code, steps) = await checkJson(['--fix']);
+      expect(code, 1);
+      expect(steps['request:sync']!['note'], endsWith(': $request'));
+      expect(file(request).readAsStringSync(), stale);
+    });
+
+    test('lint: refused, then done with --force', () async {
+      write(
+        'analysis_options.yaml',
+        'daravel_lints:\n  diagnostics:\n    string_validation_rule: true\n',
+      );
+      workspacePackageConfig(root.path);
+      write('lib/app/a.dart', '''
+import 'package:daravel/daravel.dart';
+
+Future<void> store(Request request) =>
+    request.validate({'email': 'required|email'});
+''');
+      git(['init', '-q']);
+      final (_, steps) = await checkJson(['--fix']);
+      expect(steps['lint']!['status'], 'failed');
+      expect(steps['lint']!['note'], endsWith(': lib/app/a.dart'));
+      expect(
+        file('lib/app/a.dart').readAsStringSync(),
+        contains('required|email'),
+      );
+      final (_, forced) = await checkJson(['--fix', '--force']);
+      expect(forced['lint']!['fixed'], isTrue);
+      expect(
+        file('lib/app/a.dart').readAsStringSync(),
+        contains('Rules.required().email()'),
+      );
+    }, timeout: const Timeout(Duration(minutes: 3)));
+
+    test('outside git nothing is changed without --force', () async {
+      dart.on('format', code: 1, output: 'Changed lib/a.dart\n', times: 2);
+      final (code, steps) = await checkJson(['--fix']);
+      expect(code, 1);
+      expect(steps['format']!['note'], contains('not a git work tree'));
+      expect(dart.calls, isNot(contains(equals(['format', '.']))));
+      final (forced, _) = await checkJson(['--fix', '--force']);
+      expect(forced, 0);
+      expect(dart.calls, contains(equals(['format', '.'])));
+    });
+
+    test('--force goes with --fix', () async {
+      await expectLater(check(['--force']), throwsA(isA<UsageException>()));
+    });
   });
 
   test('a failed step prints its findings and the fix once', () async {

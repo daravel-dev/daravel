@@ -66,8 +66,9 @@ final class _Outcome {
   bool get failed => status == 'failed';
 }
 
-/// One step: [check] reads, [fix] writes (null when it has no safe fixer)
-/// and returns why it could not, or null.
+/// One step: [check] reads, [fix] writes the files of the findings that
+/// name a fix (null when the step has no safe fixer) and returns why it
+/// could not, or null.
 typedef _Step = ({
   String name,
   Future<_Outcome> Function() check,
@@ -81,7 +82,7 @@ typedef _Result = ({
   bool fixed,
 });
 
-/// `check [--json] [--fix] [--no-tests]` — what a change must pass: the
+/// `check [--json] [--fix [--force]] [--no-tests]` — what a change must pass: the
 /// generated code (`request:sync`, `model:sync` and `names:sync` with
 /// `--check`), the project's lints, `dart format`, `dart analyze
 /// --fatal-infos` and the tests. A step that does not apply is named as
@@ -109,8 +110,15 @@ final class CheckCommand extends Command<int> {
         negatable: false,
         help:
             'Run the safe fixer of a step that fails, then check it again: '
-            'the sync commands, lint --fix (files git can restore only) and '
-            'dart format.',
+            'the sync commands, lint --fix and dart format. A step that '
+            'would change a file with uncommitted changes is not fixed.',
+      )
+      ..addFlag(
+        'force',
+        negatable: false,
+        help:
+            'With --fix: also change files with uncommitted changes, or '
+            'outside a git work tree (git checkout cannot undo that).',
       )
       ..addFlag('tests', defaultsTo: true, help: 'Run the tests.');
   }
@@ -132,11 +140,18 @@ final class CheckCommand extends Command<int> {
 
   String get _root => _paths.root;
 
+  /// The files the fixers of this run changed: what is uncommitted in them
+  /// is not the developer's.
+  final Set<String> _fixed = {};
+
   @override
   Future<int> run() async {
     _paths = ProjectPaths.locate();
     final json = argResults!['json'] as bool;
     final fix = argResults!['fix'] as bool;
+    if (argResults!['force'] as bool && !fix) {
+      usageException('--force goes with --fix.');
+    }
     final watch = Stopwatch()..start();
     final results = <_Result>[];
     void report(_Result result) {
@@ -232,12 +247,25 @@ final class CheckCommand extends Command<int> {
     final watch = Stopwatch()..start();
     var outcome = await _guarded(step);
     var fixed = false;
-    if (step.fix case final fixer? when fix && outcome.failed) {
-      final refused = await fixer();
-      outcome = await _guarded(step);
-      fixed = !outcome.failed;
+    // What the fixer would write: the files whose finding names a fix.
+    final files = {
+      for (final finding in outcome.findings)
+        if (finding.fix != null) ?finding.file,
+    };
+    if (step.fix case final fixer? when fix && files.isNotEmpty) {
+      var refused = await _uncommitted(files);
+      if (refused == null) {
+        refused = await fixer();
+        _fixed.addAll(files);
+        outcome = await _guarded(step);
+        fixed = !outcome.failed;
+      }
       if (outcome.failed && refused != null) {
-        outcome = _Outcome.failed(outcome.findings, note: refused);
+        outcome = _Outcome.failed(
+          outcome.findings,
+          note: [?outcome.note, refused].join('; '),
+          compiles: outcome.compiles,
+        );
       }
     }
     return (
@@ -246,6 +274,33 @@ final class CheckCommand extends Command<int> {
       duration: watch.elapsed,
       fixed: fixed,
     );
+  }
+
+  /// Why [files] are not to be changed, or null when they may be: git can
+  /// bring each of them back, or `--force`. A fixer writes all its files or
+  /// none, so one with uncommitted work keeps the step from running.
+  Future<String?> _uncommitted(Set<String> files) async {
+    final asked = files.difference(_fixed).toList();
+    if (argResults!['force'] as bool || asked.isEmpty) {
+      return null;
+    }
+    final found = await uncommittedFiles(_root, asked);
+    if (found == null) {
+      return 'not fixed: not a git work tree, so git checkout could not undo '
+          'it; commit first, or pass --fix --force';
+    }
+    if (found.isEmpty) {
+      return null;
+    }
+    // git names a file from the root of the repository, which may be above
+    // the project.
+    final named = [
+      for (final file in asked)
+        if (found.any((f) => f.$1 == file || f.$1.endsWith('/$file'))) file,
+    ];
+    return 'not fixed: git checkout could not bring back what is uncommitted '
+        'in these files; commit or stash them, or pass --fix --force: '
+        '${(named.isEmpty ? [for (final f in found) f.$1] : named).join(', ')}';
   }
 
   /// A step that cannot run has failed: nothing was checked.
@@ -407,9 +462,11 @@ final class CheckCommand extends Command<int> {
     if (issues.isEmpty) {
       return _Outcome.passed(note: note);
     }
+    final plan = planLintFixes(_root, rules);
+    _lintFixes = {for (final change in plan) change.path};
     // `path:line` of each finding `lint --fix` has a fix for.
     final fixable = {
-      for (final change in planLintFixes(_root, rules))
+      for (final change in plan)
         for (final message in change.messages)
           ?RegExp(r'^.+?:\d+(?=: )').firstMatch(message)?[0],
     };
@@ -429,10 +486,17 @@ final class CheckCommand extends Command<int> {
     ], note: note);
   }
 
-  /// `lint --fix` changes files only when git can bring them back; why it
-  /// did not is the note of the step.
+  /// The files `lint --fix` would change.
+  Set<String> _lintFixes = const {};
+
+  /// `--force`: [_uncommitted] is asked here, and knows the files a step
+  /// before this one wrote. Why `lint --fix` put its changes back is the
+  /// note of the step.
   Future<String?> _fixLint() async {
-    final (_, output) = await _command(LintCommand(), ['--fix']);
+    if (await _uncommitted(_lintFixes) case final why?) {
+      return why;
+    }
+    final (_, output) = await _command(LintCommand(), ['--fix', '--force']);
     final refused = const LineSplitter()
         .convert(output)
         .where((line) => line.startsWith('lint --fix: '));

@@ -26,7 +26,7 @@ options.
 | `adopt <laravel-path> [--check]` | Shares the database and keys of a Laravel app, see [Migrating from Laravel](migrating-from-laravel.md) |
 | `down [--secret] [--retry]`, `up` | Maintenance mode, see [Deployment](deployment.md#maintenance-mode) |
 | `stub:publish` | Copies the generator templates into `stubs/` |
-| `check [--fix] [--json] [--no-tests]` | Everything a change must pass, see [below](#checking-a-change) |
+| `check [--fix [--force]] [--json] [--no-tests]` | Everything a change must pass, see [below](#checking-a-change) |
 | `lint [--json] [--enable=rule] [--disable=rule] [--fix [--dry-run] [--force]]` | `daravel_lints` rules and registry checks; opt-in rules from `diagnostics:` in `analysis_options.yaml`. `--fix` applies the fixes the rules offer (the editor quick fixes), formats the files it changed, and undoes a file the fix broke; `--dry-run` prints the changes; it refuses files with uncommitted changes, or a project outside git, without `--force` |
 | `security:audit [--target] [--format=terminal\|json\|sarif] [--output] [--severity] [--only] [--json-path]` | Black-box audit of a running server for deployment mistakes, see [Security](security.md#auditing-a-running-server) |
 | `mcp:serve [--allow-write]`, `mcp:install` | Project context for AI coding agents over MCP, see [below](#ai-coding-agents-mcp) |
@@ -65,13 +65,19 @@ A step that does not apply is skipped, with the reason: a project without
 form requests, a database without the tables of the models (run
 `dartisan migrate` first), or code that does not compile, which
 `analyze` reports and which would stop `names:sync` and the tests. A
-skipped step does not fail the check. `names:sync` compares with the routes
+skipped step does not fail the check. When only some models have no table,
+`model:sync` compares the others and names those; `dartisan model:sync
+--check` on its own exits 1 for them. `names:sync` compares with the routes
 of this machine's environment, so run the check with the same `APP_ENV`
 everywhere.
 
 `--fix` runs the safe fixer of a step that failed and checks it again: the
-three sync commands, `lint --fix` (only files without uncommitted changes)
-and `dart format`. `dart fix` edits code you wrote, so it is named in the
+three sync commands, `lint --fix` and `dart format`. It never changes a file
+with uncommitted changes, or anything outside a git work tree, because
+`git checkout` could not undo that: the step stays failed, nothing of it is
+written, and its line names the files. Commit or stash them, or add
+`--force` to change them all the same. What an earlier step of the same run
+wrote does not count. `dart fix` edits code you wrote, so it is named in the
 finding and not run.
 
 `--json` prints one document for scripts and AI agents:

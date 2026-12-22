@@ -8,6 +8,8 @@ import 'package:daravel_lints/daravel_lints.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
+import 'support/workspace_package_config.dart';
+
 /// `dartisan lint` prints each finding as `dart analyze` does, keeps
 /// `--json` for tools and fails when there are findings.
 void main() {
@@ -300,7 +302,7 @@ Future<void> store(Request request) =>
       file = File(p.join(root.path, 'lib', 'app', 'controller.dart'))
         ..createSync(recursive: true)
         ..writeAsStringSync(controller);
-      _workspacePackageConfig(root.path);
+      workspacePackageConfig(root.path);
     });
 
     Future<void> git(List<String> args) async {
@@ -608,27 +610,6 @@ Future<void> store(dynamic form) => form.validate({'email': 'required'});
       expect((await lint(['--force'])).$1, 64);
     });
   });
-}
-
-/// Writes `.dart_tool/package_config.json` into the project at [root]
-/// with the packages of this workspace (absolute URIs), so `dart analyze`
-/// resolves `package:daravel` there without `pub get`.
-void _workspacePackageConfig(String root) {
-  final workspace = p.normalize(p.join(Directory.current.path, '..', '..'));
-  final source = File(p.join(workspace, '.dart_tool', 'package_config.json'));
-  final config = jsonDecode(source.readAsStringSync()) as Map<String, Object?>;
-  final base = Uri.directory(p.join(workspace, '.dart_tool'));
-  final packages = [
-    for (final package
-        in (config['packages']! as List<Object?>).cast<Map<String, Object?>>())
-      {
-        ...package,
-        'rootUri': base.resolve(package['rootUri']! as String).toString(),
-      },
-  ];
-  File(p.join(root, '.dart_tool', 'package_config.json'))
-    ..createSync(recursive: true)
-    ..writeAsStringSync(jsonEncode({...config, 'packages': packages}));
 }
 
 /// Collects what a command prints.

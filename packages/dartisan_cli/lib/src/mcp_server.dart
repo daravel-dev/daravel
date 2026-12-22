@@ -292,6 +292,7 @@ const Map<String, Map<String, McpArgumentUse>> mcpArgumentUses = {
   'check': {
     'json': .value,
     'fix': .value,
+    'force': .value,
     'tests': .value,
     mcpPositional: .value,
   },

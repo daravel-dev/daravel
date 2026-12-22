@@ -17,7 +17,7 @@ Di dalam proyek, `dartisan` global menjalankan CLI milik proyek itu,
 sebuah command.
 
 ## Proyek
-<!-- sha256:ebdac8407621 -->
+<!-- sha256:10c9e88e9b88 -->
 
 | Command | Fungsinya |
 | :-- | :-- |
@@ -29,7 +29,7 @@ sebuah command.
 | `adopt <laravel-path> [--check]` | Berbagi database dan kunci dengan aplikasi Laravel, lihat [Migrasi dari Laravel](migrating-from-laravel.md) |
 | `down [--secret] [--retry]`, `up` | Mode maintenance, lihat [Deployment](deployment.md#mode-maintenance) |
 | `stub:publish` | Menyalin template generator ke `stubs/` |
-| `check [--fix] [--json] [--no-tests]` | Semua yang harus dilewati sebuah perubahan, lihat [di bawah](#memeriksa-perubahan) |
+| `check [--fix [--force]] [--json] [--no-tests]` | Semua yang harus dilewati sebuah perubahan, lihat [di bawah](#memeriksa-perubahan) |
 | `lint [--json] [--enable=rule] [--disable=rule] [--fix [--dry-run] [--force]]` | Rule `daravel_lints` dan pengecekan registry; rule opt-in dari `diagnostics:` di `analysis_options.yaml`. `--fix` menerapkan fix yang ditawarkan rule (quick fix editor), memformat berkas yang diubahnya, dan membatalkan berkas yang rusak karena fix; `--dry-run` mencetak perubahannya; tanpa `--force` ia menolak berkas dengan perubahan yang belum di-commit, atau proyek di luar git |
 | `security:audit [--target] [--format=terminal\|json\|sarif] [--output] [--severity] [--only] [--json-path]` | Audit black-box server yang sedang berjalan untuk kesalahan deployment, lihat [Keamanan](security.md#mengaudit-server-yang-sedang-berjalan) |
 | `mcp:serve [--allow-write]`, `mcp:install` | Konteks proyek untuk agen AI coding lewat MCP, lihat [di bawah](#agen-ai-coding-mcp) |
@@ -38,7 +38,7 @@ sebuah command.
 | `--version` (`-V`) | Versi CLI atau, di dalam proyek, versi framework-nya |
 
 ### Memeriksa perubahan
-<!-- sha256:e37080ce5b4a -->
+<!-- sha256:75ba397cf5bc -->
 
 `dartisan check` menjalankan semua yang harus dilewati sebuah perubahan,
 dengan urutan ini, dan keluar dengan kode 0 hanya bila setiap langkah lolos:
@@ -69,14 +69,21 @@ Langkah yang tidak berlaku dilewati, beserta alasannya: proyek tanpa form
 request, database yang belum punya tabel untuk model (jalankan
 `dartisan migrate` dulu), atau kode yang tidak bisa dikompilasi, yang
 dilaporkan `analyze` dan akan menghentikan `names:sync` serta test. Langkah
-yang dilewati tidak menggagalkan pemeriksaan. `names:sync` membandingkan
-dengan route di environment mesin ini, jadi jalankan pemeriksaan dengan
+yang dilewati tidak menggagalkan pemeriksaan. Bila hanya sebagian model yang
+belum punya tabel, `model:sync` membandingkan sisanya dan menyebut model-model
+itu; `dartisan model:sync --check` yang dijalankan sendiri keluar dengan kode
+1 untuk model tersebut. `names:sync` membandingkan dengan route di environment mesin ini, jadi jalankan pemeriksaan dengan
 `APP_ENV` yang sama di mana pun.
 
 `--fix` menjalankan perbaikan yang aman untuk langkah yang gagal, lalu
-memeriksanya lagi: ketiga command sync, `lint --fix` (hanya file tanpa
-perubahan yang belum di-commit), dan `dart format`. `dart fix` mengubah kode
-yang Anda tulis, jadi ia hanya disebut di temuan dan tidak dijalankan.
+memeriksanya lagi: ketiga command sync, `lint --fix`, dan `dart format`. File
+dengan perubahan yang belum di-commit tidak pernah diubah, begitu juga apa pun
+di luar work tree git, karena `git checkout` tidak bisa membatalkannya:
+langkah itu tetap gagal, tidak ada bagiannya yang ditulis, dan barisnya
+menyebut file-file tersebut. Commit atau stash dulu, atau tambahkan `--force`
+untuk tetap mengubahnya. Yang ditulis langkah sebelumnya dalam run yang sama
+tidak dihitung. `dart fix` mengubah kode yang Anda tulis, jadi ia hanya
+disebut di temuan dan tidak dijalankan.
 
 `--json` mencetak satu dokumen untuk skrip dan agen AI:
 
