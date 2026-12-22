@@ -1192,13 +1192,16 @@ final class _PgExecutor implements QueryExecutor, UnpreparedExecutor {
   /// cancels the statement on the server (CancelRequest) once it passes,
   /// and gives the connection to the next one only when that is done.
   Duration? get _limit {
-    final token = CancellationToken.current;
-    if (token == null) {
-      return null;
-    }
-    token.throwIfCancelled();
-    final left = token.remaining;
+    final left = _left;
     return left == null || left >= _queryTimeout ? null : left;
+  }
+
+  /// The time the work of the next statement has left; null for no limit.
+  /// Throws when that work was given up.
+  static Duration? get _left {
+    final token = CancellationToken.current;
+    token?.throwIfCancelled();
+    return token?.remaining;
   }
 
   @override
@@ -1327,12 +1330,14 @@ final class _PgExecutor implements QueryExecutor, UnpreparedExecutor {
 
   @override
   Future<void> unprepared(String sql) async {
-    // A String, not pg.Sql: no placeholder parsing, sent as it is.
+    // A String, not pg.Sql: no placeholder parsing, sent as it is. The
+    // package does not hold a simple query to [_queryTimeout], so all the
+    // time left is given to it.
     await _execute(
       sql,
       queryMode: pg.QueryMode.simple,
       ignoreRows: true,
-      timeout: _limit,
+      timeout: _left,
     );
   }
 
