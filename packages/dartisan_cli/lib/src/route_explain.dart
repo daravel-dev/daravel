@@ -88,8 +88,9 @@ final class RouteExplainCommand extends DaravelCommand {
     });
 
     final int code;
-    if (asJson && file == null) {
-      // Keep stdout for the document, including during boot and shutdown.
+    if (asJson) {
+      // Keep stdout for the document, including during boot and shutdown;
+      // with --output too, so that --json means the same with a file.
       // Detached work forks from the root zone and is not redirected:
       // --output is the file that holds the report alone.
       final diagnostics = stderr;
