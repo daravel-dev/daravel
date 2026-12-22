@@ -14,11 +14,11 @@ final class Loan {
   final String borrower;
 
   final Completer<void> _asked = Completer<void>();
-  final Completer<void> _lent = Completer<void>();
 
-  /// How often the pool gave this request a connection, and how often it
-  /// gave it back. One each when all is well; none of either for a request
-  /// that left the queue.
+  /// How often the driver said that this request got a connection, and
+  /// whether the request ended after that. One each when all is well; none
+  /// of either for a request that gave up its wait, and for every request
+  /// of a ledger that is not [LoanLedger.observed].
   int lent = 0;
   int returned = 0;
 
@@ -33,8 +33,19 @@ final class Loan {
 ///
 /// It is told by the drivers themselves, through [ConnectionWaits], as the
 /// limit of `HTTP_MAX_CONCURRENCY=auto` is, and by a [LedgerDriver] around
-/// the driver, which sees when a request is over.
+/// the driver, which sees when a request is over. It does not see into the
+/// pool: a connection given back twice, or never, shows in what the pool
+/// does for the next requests.
 final class LoanLedger {
+  /// With [observed] false the drivers have nobody to report a wait to, as
+  /// in a queue worker or a command, and the ledger knows only which
+  /// requests were made. `PostgresDriver` runs a query another way then
+  /// (`Pool.execute`).
+  LoanLedger({this.observed = true});
+
+  /// Whether the drivers report to this ledger.
+  final bool observed;
+
   static final Object _borrower = Object();
 
   /// Every request so far, in order.
@@ -56,13 +67,6 @@ final class LoanLedger {
     return loan;
   }
 
-  /// The first request of [borrower], once it has the connection.
-  Future<Loan> lent(String borrower) async {
-    final loan = await _expecting(borrower).future;
-    await loan._lent.future;
-    return loan;
-  }
-
   Completer<Loan> _expecting(String borrower) =>
       _expected[borrower] ??= Completer<Loan>();
 
@@ -75,6 +79,12 @@ final class LoanLedger {
       expecting.complete(loan);
     }
     try {
+      if (!observed) {
+        final result = run();
+        // Asked in the turn that made the request, as below.
+        loan._asked.complete();
+        return await result;
+      }
       return await ConnectionWaits.run(_LoanWaits(this, loan), run);
     } finally {
       // Both drivers complete a request only once its connection is back
@@ -108,15 +118,14 @@ final class _LoanWaits implements ConnectionWaits {
       }
       _loan.lent++;
       _ledger.events.add('lent ${_loan.borrower}');
-      if (!_loan._lent.isCompleted) {
-        _loan._lent.complete();
-      }
     };
   }
 }
 
 /// A real driver whose requests for a connection are written in a
-/// [LoanLedger]. Changes nothing of what the driver does.
+/// [LoanLedger]. A ledger that is [LoanLedger.observed] makes the driver
+/// report its waits, as under `HTTP_MAX_CONCURRENCY=auto`; one that is not
+/// leaves the driver on the path it takes with no observer.
 final class LedgerDriver implements DatabaseDriver {
   LedgerDriver(this._inner, this._ledger);
 

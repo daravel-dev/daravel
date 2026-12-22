@@ -46,11 +46,18 @@ final Matcher _cancelled = predicate<Object?>(
 /// How B, C and the later requests use the connection.
 enum _Work {
   query('an ordinary query'),
-  transaction('a transaction');
+  transaction('a transaction'),
 
-  const _Work(this.label);
+  /// The path of a queue worker or a command, where nothing listens to
+  /// queries and no handler limit or metric counts the waits.
+  unobserved('an ordinary query whose wait nobody observes', observed: false);
+
+  const _Work(this.label, {this.observed = true});
 
   final String label;
+
+  /// [LoanLedger.observed].
+  final bool observed;
 }
 
 /// The queue of a pool of one connection: A holds it, B queues, then C.
@@ -61,8 +68,13 @@ void poolQueueTests(LedgerOpener open) {
   late DatabaseManager db;
   late DatabaseManager outside;
 
-  setUp(() async {
-    ledger = LoanLedger();
+  /// What a test that fails half way leaves behind: the connection held,
+  /// and requests in the queue.
+  final holds = <void Function()>[];
+  final requests = <Future<void>>[];
+
+  Future<void> prepare(_Work kind) async {
+    ledger = LoanLedger(observed: kind.observed);
     db = open(ledger);
     outside = open();
     final schema = await freshSchema(outside, const [table]);
@@ -70,8 +82,17 @@ void poolQueueTests(LedgerOpener open) {
       table.id();
       table.string('borrower');
     });
-  });
+  }
+
   tearDown(() async {
+    // Let go first, or the pool's close would wait for it, and the table
+    // would stay locked.
+    for (final letGo in holds) {
+      letGo();
+    }
+    await Future.wait(requests);
+    holds.clear();
+    requests.clear();
     await db.closeAll();
     final schema = SchemaBuilder(await outside.executor());
     await schema.dropIfExists(table);
@@ -87,10 +108,17 @@ void poolQueueTests(LedgerOpener open) {
   Future<void> insert(String borrower) =>
       db.table(table).insert({'borrower': borrower});
 
-  Future<void> work(_Work kind, String borrower) => ledger.borrow(
+  /// Runs [body] as [borrower]; the teardown waits for its end.
+  Future<void> borrow(String borrower, Future<void> Function() body) {
+    final request = ledger.borrow(borrower, body);
+    requests.add(request.then<void>((_) {}, onError: (Object _) {}));
+    return request;
+  }
+
+  Future<void> work(_Work kind, String borrower) => borrow(
     borrower,
     () => switch (kind) {
-      _Work.query => insert(borrower),
+      _Work.query || _Work.unobserved => insert(borrower),
       _Work.transaction => db.transaction(() => insert(borrower)),
     },
   );
@@ -98,30 +126,64 @@ void poolQueueTests(LedgerOpener open) {
   /// [borrower] takes the connection and keeps it until the function
   /// returned is called, which completes once it is given back.
   Future<Future<void> Function()> hold(String borrower) async {
+    final has = Completer<void>();
     final release = Completer<void>();
-    final held = ledger.borrow(
+    final held = borrow(
       borrower,
       () => db.transaction(() async {
         await insert(borrower);
+        has.complete();
         await release.future;
       }),
     );
+    void letGo() {
+      if (!release.isCompleted) {
+        release.complete();
+      }
+    }
+
+    holds.add(letGo);
     // Also when it fails before it has the connection.
-    await Future.any([ledger.lent(borrower), held]);
+    await Future.any([has.future, held]);
     return () {
-      release.complete();
+      letGo();
       return held;
     };
   }
 
+  /// None of [requests] ends or is lent a connection while [holder] has the
+  /// only one. Watched for a while: a pool that opened a connection too
+  /// many would need a few milliseconds for it.
+  Future<void> expectWaiting(
+    Map<Loan, Future<void>> requests, {
+    required String holder,
+  }) async {
+    final ended = <Loan>{};
+    for (final MapEntry(key: loan, value: request) in requests.entries) {
+      unawaited(
+        request.then<void>(
+          (_) => ended.add(loan),
+          onError: (Object _) => ended.add(loan),
+        ),
+      );
+    }
+    await Future<void>.delayed(const Duration(milliseconds: 250));
+    for (final loan in requests.keys) {
+      expect(
+        (loan.lent, ended.contains(loan)),
+        (0, false),
+        reason: '$holder holds the only connection, and $loan waits',
+      );
+    }
+  }
+
   /// After the queue: the pool still lends, and one connection at a time. A
-  /// connection given back twice would serve both at once.
+  /// connection given back twice would serve both at once, and one never
+  /// given back would serve neither.
   Future<void> expectPoolWhole() async {
     final release = await hold('D');
     final after = work(_Work.query, 'E');
-    final loan = await ledger.asked('E');
-    await pumpEventQueue();
-    expect(loan.lent, 0, reason: 'D holds the only connection');
+    await expectWaiting({await ledger.asked('E'): after}, holder: 'D');
     await release();
     await after;
   }
@@ -132,6 +194,9 @@ void poolQueueTests(LedgerOpener open) {
       borrowers,
       reason: 'one request each',
     );
+    if (!ledger.observed) {
+      return;
+    }
     for (final loan in ledger.loans) {
       expect((loan.lent, loan.returned), (1, 1), reason: '$loan');
     }
@@ -139,14 +204,15 @@ void poolQueueTests(LedgerOpener open) {
 
   for (final kind in _Work.values) {
     group(kind.label, () {
+      setUp(() => prepare(kind));
+
       test('B and C wait for A, and are served once each, in order', () async {
         final release = await hold('A');
         final b = work(kind, 'B');
         final loanB = await ledger.asked('B');
         final c = work(kind, 'C');
         final loanC = await ledger.asked('C');
-        await pumpEventQueue();
-        expect((loanB.lent, loanC.lent), (0, 0), reason: 'A holds it');
+        await expectWaiting({loanB: b, loanC: c}, holder: 'A');
 
         await release();
         await Future.wait([b, c]);
@@ -159,16 +225,23 @@ void poolQueueTests(LedgerOpener open) {
             for (final event in ledger.events)
               if (event.startsWith('lent')) event,
           ],
-          ['lent A', 'lent B', 'lent C', 'lent D', 'lent E'],
+          [
+            if (kind.observed) ...[
+              'lent A',
+              'lent B',
+              'lent C',
+              'lent D',
+              'lent E',
+            ],
+          ],
         );
       });
 
-      test('B cancelled while it waits never has the connection, and C is '
-          'served once', () async {
+      test('B cancelled while it waits fails at once, never has the '
+          'connection, and C is served once', () async {
         final release = await hold('A');
         final token = CancellationToken();
         final b = token.run(() => work(kind, 'B'));
-        // Listened to at once: B may give up before A releases.
         final outcomeB = b.then<Object?>(
           (_) => 'completed',
           onError: (Object error) => error,
@@ -178,12 +251,20 @@ void poolQueueTests(LedgerOpener open) {
         final loanC = await ledger.asked('C');
 
         token.cancel('the caller is gone');
-        await pumpEventQueue();
-        expect((loanB.lent, loanC.lent), (0, 0), reason: 'A holds it');
+        // Before A lets go: B waits no longer, rather than be refused once
+        // its turn comes. Less than the time a wait may take
+        // (DB_CONNECT_TIMEOUT, 10 seconds), which ends one too.
+        expect(
+          await outcomeB.timeout(
+            const Duration(seconds: 3),
+            onTimeout: () => 'still waiting behind A',
+          ),
+          _cancelled,
+        );
+        await expectWaiting({loanC: c}, holder: 'A');
 
         await release();
         await c;
-        expect(await outcomeB, _cancelled);
         await expectPoolWhole();
 
         expect(await writers(), ['A', 'C', 'D', 'E']);
