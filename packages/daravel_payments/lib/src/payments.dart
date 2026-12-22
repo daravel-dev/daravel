@@ -547,6 +547,7 @@ final class PaymentManager {
     String? asking;
     final waited = Stopwatch();
     var wait = Duration.zero;
+    var unseen = 0;
     while (true) {
       final UniqueConstraintViolationException taken;
       final StackTrace stackTrace;
@@ -582,9 +583,14 @@ final class PaymentManager {
             ..reset()
             ..start();
         }
-        await Future<void>.delayed(const Duration(milliseconds: 100));
+        unseen = 0;
+      } else if (++unseen > 3) {
+        // Not a payment that the gateway refused meanwhile, for which this
+        // one starts anew: the duplicate is of another unique index, or the
+        // transaction around this reads as of before it (REPEATABLE READ).
+        Error.throwWithStackTrace(taken, stackTrace);
       }
-      // No row: the gateway refused the payment, and this one starts anew.
+      await Future<void>.delayed(const Duration(milliseconds: 100));
       CancellationToken.current?.throwIfCancelled();
     }
   }

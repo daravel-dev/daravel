@@ -351,6 +351,66 @@ void _tests(Map<String, String> env) {
     expect((await find())!.reference, 'cs_2');
   });
 
+  test('a duplicate without a row of the order is thrown, not tried for '
+      'ever', () async {
+    await app.run(
+      () => DB.statement(
+        'CREATE UNIQUE INDEX one_name ON '
+        '${PaymentManager.transactionsTable} (payer_name)',
+      ),
+    );
+    Future<Object?> order(String id) => app.run(
+      () => Payment.checkout(
+        PaymentRequest(
+          orderId: id,
+          amount: 1,
+          customer: const PaymentCustomer(name: 'Ivy'),
+        ),
+      ),
+    );
+    await order('ORDER-1');
+    await expectLater(
+      order('ORDER-2').timeout(const Duration(seconds: 5)),
+      throwsA(isA<UniqueConstraintViolationException>()),
+    );
+    expect(asked, hasLength(1));
+  });
+
+  test('PostgreSQL, REPEATABLE READ: the order of a transaction that '
+      'committed since is a duplicate', () async {
+    final started = Completer<void>();
+    final commit = Completer<void>();
+    Future<void> pay() =>
+        Payment.checkout(const PaymentRequest(orderId: 'ORDER-1', amount: 1));
+    final first = app.run(
+      () => DB.transaction(() async {
+        await pay();
+        started.complete();
+        await commit.future;
+      }),
+    );
+    await started.future;
+    final second = expectLater(
+      app
+          .run(
+            () => DB.transaction(() async {
+              await DB.statement(
+                'SET TRANSACTION ISOLATION LEVEL REPEATABLE READ',
+              );
+              await DB.table(PaymentManager.transactionsTable).count();
+              await pay();
+            }),
+          )
+          .timeout(const Duration(seconds: 5)),
+      throwsA(isA<UniqueConstraintViolationException>()),
+    );
+    await Future<void>.delayed(const Duration(milliseconds: 300));
+    commit.complete();
+    await first;
+    await second;
+    expect(asked, hasLength(1));
+  }, skip: env['DB_CONNECTION'] == 'pgsql' ? false : 'PostgreSQL only');
+
   test('another gateway was asked after one gave no answer: its payment is '
       'found, and the order does not fail', () async {
     Clock.fake(DateTime.utc(2026, 12, 23, 8));
