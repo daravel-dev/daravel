@@ -121,7 +121,9 @@ menghitung nilai yang hilang: miss yang bersamaan dalam satu isolate
 berbagi perhitungan itu, dan pemanggil di tempat lain mengecek nilainya
 (awalnya setiap 10 ms, hingga setiap 100 ms) sampai nilai itu tersimpan
 atau batas waktu lock habis, yang melempar `LockTimeoutException`.
-`Cache.flexible` menghitung nilai yang hilang dengan cara yang sama; di
+`Cache.flexible` menghitung nilai yang hilang dengan cara yang sama, kecuali
+bahwa pemanggil di dalam `DB.transaction` menghitungnya sendiri: pemanggil yang
+akan ditunggunya bisa saja membutuhkan koneksi yang dipegang transaksi itu. Di
 Laravel, callback-nya dijalankan oleh setiap pemanggil yang mengalami miss.
 Batas waktu lock adalah 10 detik
 (`Cache.store().remember(..., lockTimeout: 30.seconds)`, begitu juga

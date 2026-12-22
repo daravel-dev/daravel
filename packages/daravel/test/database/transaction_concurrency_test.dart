@@ -318,6 +318,34 @@ void transactionConcurrencyTests(DatabaseOpener open) {
       expect(await names(), hasLength(80));
     });
 
+    test('a miss of Cache.flexible inside one does not wait for who computes '
+        'the value: that one may be waiting for its connection', () async {
+      final shared = CacheRepository(MemoryStore());
+      const window = (Duration(hours: 1), Duration(hours: 2));
+      final computing = Completer<void>();
+      final ended = Completer<void>();
+      final outside = shared.flexible('k', window, () async {
+        computing.complete();
+        await ended.future; // Its turn comes after the transaction.
+        return db.table('tx_items').count();
+      });
+      await computing.future;
+      final inside = await db
+          .transaction(() async {
+            await insert('one');
+            return shared.flexible(
+              'k',
+              window,
+              () => db.table('tx_items').count(),
+            );
+          })
+          .timeout(limit);
+      expect(inside, 1);
+      expect(await shared.flexible('k', window, () => 7), 1, reason: 'kept');
+      ended.complete();
+      expect(await outside, 1);
+    });
+
     test('a cache write nobody awaits is committed too', () async {
       for (var turns = 0; turns < 30; turns++) {
         await db

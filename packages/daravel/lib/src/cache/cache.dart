@@ -1182,8 +1182,9 @@ final class CacheRepository {
   ///
   /// With nothing stored, or a value past `stale`, one caller computes and
   /// the others wait for its value, as in [remember]: the same lock,
-  /// [lockTimeout], errors and copies. Unlike there, a null is a value: it is stored
-  /// and served.
+  /// [lockTimeout], errors and copies. Unlike there, a null is a value: it
+  /// is stored and served; and a caller inside `DB.transaction` computes for
+  /// itself, since the one who computes may be waiting for its connection.
   ///
   /// A stored value that is not a [T] is computed again on every call, by
   /// every caller for itself, and [onRefreshError] gets a
@@ -1215,6 +1216,18 @@ final class CacheRepository {
         _scheduleRefresh(key, stale, compute);
       }
       return (raw! as Map<String, Object?>)['v'] as T;
+    }
+    if (Zone.current[DatabaseManager.depthKey] != null) {
+      // Whoever computes may be waiting for the connection of this caller's
+      // transaction: with a pool full of them, all would only time out.
+      final value = await compute();
+      if (!down) {
+        await _keep(key, <String, Object?>{
+          'v': value,
+          'c': Clock.now().toUtc().millisecondsSinceEpoch,
+        }, stale);
+      }
+      return value;
     }
     return _shareMiss<T>(_flexing, key, lockTimeout, () async {
       if (down) {

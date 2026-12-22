@@ -107,8 +107,10 @@ reaches the caller.
 misses in one isolate share that computation, and callers elsewhere poll
 for the value (every 10 ms at first, up to every 100 ms) until it is
 stored or the lock timeout passes, which throws `LockTimeoutException`.
-`Cache.flexible` computes a missing value in the same way; Laravel's runs
-the callback in every caller that misses. The lock timeout is 10 seconds
+`Cache.flexible` computes a missing value in the same way, except that a
+caller inside `DB.transaction` computes for itself: the one it would wait for
+may need the connection its transaction holds. Laravel's runs the callback in
+every caller that misses. The lock timeout is 10 seconds
 (`Cache.store().remember(..., lockTimeout: 30.seconds)`, `flexible` too):
 give it the time the callback needs. While the callback runs its lock is
 extended, up to 30 times the timeout, so a slow one is not started a
