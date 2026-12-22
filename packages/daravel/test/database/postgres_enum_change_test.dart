@@ -1,0 +1,285 @@
+@Tags(['integration'])
+library;
+
+import 'dart:io';
+
+import 'package:daravel/daravel.dart';
+import 'package:daravel/src/database/schema/postgres_value_checks.dart';
+import 'package:test/test.dart';
+
+import 'support/test_databases.dart';
+
+/// `change()` on an `enumeration` column of PostgreSQL, where the values
+/// are a `CHECK` beside the column. The parts that read a definition run
+/// everywhere; the others need `DARAVEL_TEST_PG` (see
+/// postgres_integration_test.dart).
+void main() {
+  group('the list of values in a definition', () {
+    const lists = {
+      // PostgreSQL 16 and 17, as written by create() and after a restore of
+      // pg_dump, for a VARCHAR, a TEXT and a CHAR column.
+      "CHECK (((status)::text = ANY ((ARRAY['a'::character varying, "
+          "'b'::character varying])::text[])))": [
+        'a',
+        'b',
+      ],
+      "CHECK (((status)::text = ANY (ARRAY[('a'::character varying)::text, "
+          "('b'::character varying)::text])))": [
+        'a',
+        'b',
+      ],
+      "CHECK ((status = ANY (ARRAY['a'::text, 'b'::text])))": ['a', 'b'],
+      "CHECK ((status = ANY (ARRAY['a'::bpchar, 'b'::bpchar])))": ['a', 'b'],
+      "CHECK (((status)::text = 'a'::text))": ['a'],
+      r"CHECK (((status)::text = ANY ((ARRAY['it''s'::character varying, "
+          r"E'a\\b'::character varying, "
+          "'x, ''y'') OR ('::character varying])::text[])))": [
+        "it's",
+        r'a\b',
+        "x, 'y') OR (",
+      ],
+    };
+    for (final MapEntry(key: definition, value: values) in lists.entries) {
+      test('is read from $definition', () {
+        expect(PostgresValueChecks.listedValues(definition, 'status'), values);
+      });
+    }
+
+    for (final definition in const [
+      "CHECK (((status)::text <> ''::text))",
+      'CHECK ((length((status)::text) > 2))',
+      "CHECK (((lower((status)::text) = ANY (ARRAY['a'::text, 'b'::text]))))",
+      "CHECK (((status IS NULL) OR ((status)::text = 'a'::text)))",
+      "CHECK ((((status)::text = 'a'::text) OR ((status)::text = 'b'::text)))",
+      "CHECK (((status)::text <> ALL (ARRAY['a'::text, 'b'::text])))",
+      "CHECK (((status)::text = ANY (ARRAY['a'::text, 'b'::text]))) NOT VALID",
+      "CHECK (((status)::text = 'a'::text)) NO INHERIT",
+      "CHECK (((state)::text = 'a'::text))",
+    ]) {
+      test('is not seen in $definition', () {
+        expect(PostgresValueChecks.listedValues(definition, 'status'), isNull);
+      });
+    }
+  });
+
+  final url = Platform.environment['DARAVEL_TEST_PG'];
+  if (url == null || url.isEmpty) {
+    test('change() on PostgreSQL (DARAVEL_TEST_PG not set)', () {}, skip: true);
+    return;
+  }
+  late DatabaseManager db;
+  late SchemaBuilder schema;
+
+  setUp(() async {
+    db = postgresFromUrl(url);
+    schema = SchemaBuilder(await db.executor());
+  });
+
+  tearDown(() => db.closeAll());
+
+  /// A table with an enumeration [column], dropped after the test.
+  Future<void> posts({
+    String table = 'enum_posts',
+    String column = 'status',
+  }) async {
+    await schema.dropIfExists(table);
+    addTearDown(
+      () async => SchemaBuilder(await db.executor()).dropIfExists(table),
+    );
+    await schema.create(table, (t) {
+      t.id();
+      t.enumeration(column, ['draft', 'published']).defaultTo('draft');
+    });
+  }
+
+  /// The checks of [table], name → definition without its casts and
+  /// parentheses, which PostgreSQL writes anew when a column's type is set.
+  Future<Map<String, String>> checks([String table = 'enum_posts']) async => {
+    for (final row in await (await db.executor()).select(
+      'SELECT conname::text AS name, pg_get_constraintdef(oid) AS def '
+      r"FROM pg_constraint WHERE contype = 'c' "
+      r'AND conrelid = to_regclass($1::text) ORDER BY conname',
+      ['"$table"'],
+    ))
+      '${row['name']}': '${row['def']}'.replaceAll(
+        RegExp(r'::[a-z ]+(\[\])?|[()]'),
+        '',
+      ),
+  };
+
+  Future<void> insert(
+    String value, {
+    String table = 'enum_posts',
+    String column = 'status',
+  }) => db.table(table).insert({column: value});
+
+  final refused = throwsA(
+    isA<QueryException>().having((e) => '$e', 'message', contains('23514')),
+  );
+
+  test('a new list replaces the old one, under the same name', () async {
+    await posts();
+    await insert('draft');
+    await schema.table('enum_posts', (t) {
+      t
+          .enumeration('status', ['draft', "it's", r'a\b', 'x, y'])
+          .defaultTo('draft')
+          .change();
+    });
+    for (final value in ["it's", r'a\b', 'x, y']) {
+      await insert(value);
+    }
+    await expectLater(insert('published'), refused);
+    expect((await checks()).keys, ['enum_posts_status_check']);
+
+    // What was written once is recognised the next time.
+    await schema.table('enum_posts', (t) {
+      t.enumeration('status', [
+        'draft',
+        "it's",
+        r'a\b',
+        'x, y',
+        'new',
+      ]).change();
+    });
+    await insert('new');
+    expect((await checks()).keys, ['enum_posts_status_check']);
+  });
+
+  test('a list of one value, and back', () async {
+    await posts();
+    await schema.table('enum_posts', (t) {
+      t.enumeration('status', ['draft']).change();
+    });
+    await expectLater(insert('published'), refused);
+    await schema.table('enum_posts', (t) {
+      t.enumeration('status', ['draft', 'published']).change();
+    });
+    await insert('published');
+    expect(await checks(), hasLength(1));
+  });
+
+  for (final (name, define) in <(String, void Function(Blueprint))>[
+    ('string()', (t) => t.string('status').change()),
+    ('text()', (t) => t.text('status').change()),
+  ]) {
+    test('$name drops the list, and enumeration() writes it again', () async {
+      await posts();
+      await schema.table('enum_posts', define);
+      expect(await checks(), isEmpty);
+      await insert('anything');
+      await db.table('enum_posts').delete();
+      await schema.table('enum_posts', (t) {
+        t.enumeration('status', ['a', 'b']).change();
+      });
+      await insert('a');
+      await expectLater(insert('anything'), refused);
+      expect((await checks()).keys, ['enum_posts_status_check']);
+    });
+  }
+
+  test('a row outside the new list refuses the change, and the old list '
+      'stays in force, in a transaction and without one', () async {
+    await posts();
+    await insert('published');
+    final before = await checks();
+    void change(Blueprint t) => t.enumeration('status', ['draft']).change();
+    await expectLater(schema.table('enum_posts', change), refused);
+    expect(await checks(), before);
+    await expectLater(
+      db.transaction(
+        () async =>
+            SchemaBuilder(await db.executor()).table('enum_posts', change),
+      ),
+      refused,
+    );
+    expect(await checks(), before);
+    await expectLater(insert('other'), refused);
+  });
+
+  test('a constraint of the application stays: by its name, by what it says, '
+      'and by the columns it reads', () async {
+    await posts();
+    final executor = await db.executor();
+    for (final sql in [
+      'ADD COLUMN "kind" VARCHAR(20) NOT NULL DEFAULT \'x\'',
+      // A list of values under a name the application chose.
+      'ADD CONSTRAINT status_known '
+          "CHECK (status IN ('draft', 'published', 'archived'))",
+      // Names of PostgreSQL's making for checks that are no list.
+      "ADD CHECK (status <> 'secret')",
+      'ADD CHECK (length(status) < 12)',
+      // A list of values of another column, and one of two columns.
+      "ADD CHECK (kind IN ('x', 'y'))",
+      "ADD CHECK (status IN ('draft', 'published', 'archived') "
+          "OR kind = 'y')",
+    ]) {
+      await executor.execute('ALTER TABLE enum_posts $sql');
+    }
+    final before = await checks();
+    expect(before, hasLength(6));
+    final own = {...before}..remove('enum_posts_status_check');
+    expect(own, contains('enum_posts_status_check1'));
+
+    await schema.table('enum_posts', (t) => t.string('status').change());
+    expect(await checks(), own);
+
+    await schema.table('enum_posts', (t) {
+      t.enumeration('status', ['draft', 'archived']).change();
+    });
+    final after = await checks();
+    expect({for (final name in own.keys) name: after[name]}, own);
+    expect(after, hasLength(6));
+  });
+
+  test('a changed column of another kind keeps the checks', () async {
+    await posts();
+    await schema.table('enum_posts', (t) => t.integer('size').nullable());
+    await (await db.executor()).execute(
+      'ALTER TABLE enum_posts ADD CHECK (size IN (1, 2))',
+    );
+    final before = await checks();
+    await schema.table('enum_posts', (t) => t.bigInteger('size').change());
+    expect((await checks()).keys, before.keys);
+  });
+
+  test('names that need quotes, and names PostgreSQL shortens', () async {
+    for (final (table, column) in [
+      ('Order', 'User'),
+      ('order', 'select'),
+      ('enum_${'t' * 50}', 'status_${'c' * 40}'),
+      ('t', 'c' * 63),
+    ]) {
+      await posts(table: table, column: column);
+      final name = (await checks(table)).keys.single;
+      expect(PostgresValueChecks.automaticNames(table, column), contains(name));
+      await schema.table(table, (t) {
+        t.enumeration(column, ['draft', 'archived']).change();
+      });
+      await insert('archived', table: table, column: column);
+      expect((await checks(table)).keys, [name]);
+      await schema.table(table, (t) => t.string(column).change());
+      expect(await checks(table), isEmpty);
+    }
+  });
+
+  test('a column renamed in the same change', () async {
+    await posts();
+    await schema.table('enum_posts', (t) {
+      t.renameColumn('status', 'state');
+      t.enumeration('state', ['draft', 'archived']).change();
+    });
+    await insert('archived', column: 'state');
+    expect((await checks()).keys, ['enum_posts_state_check']);
+  });
+
+  test('the same list in another order stays in force', () async {
+    await posts();
+    await schema.table('enum_posts', (t) {
+      t.enumeration('status', ['published', 'draft']).nullable().change();
+    });
+    expect((await checks()).keys, ['enum_posts_status_check']);
+    await insert('published');
+    await expectLater(insert('other'), refused);
+  });
+}

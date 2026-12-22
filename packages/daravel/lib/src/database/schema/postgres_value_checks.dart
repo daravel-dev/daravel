@@ -1,0 +1,136 @@
+import 'dart:math';
+
+import '../query_executor.dart';
+import 'blueprint.dart';
+
+/// Brings the `CHECK` of an `enumeration` in step with a changed column on
+/// PostgreSQL, where the values are a constraint of the table and not part
+/// of the column's type: `ALTER COLUMN ... TYPE` leaves the old list in
+/// force. (Laravel's `PostgresGrammar` writes the check behind the type
+/// there, which PostgreSQL refuses as a syntax error.)
+///
+/// `CREATE TABLE` and `ADD COLUMN` write the check without a name, so what
+/// can be replaced is told by three things together: it reads this column
+/// only, it is a plain list of values, and it has the name PostgreSQL gives
+/// a check without one. Any other constraint is the application's and
+/// stays.
+final class PostgresValueChecks {
+  /// The checks of the tables [grammar] writes for, over [_executor].
+  PostgresValueChecks(this._executor, this.grammar);
+
+  final QueryExecutor _executor;
+
+  /// The grammar quoting names and values.
+  final SchemaGrammar grammar;
+
+  /// The `ALTER TABLE` statements to run after those of [blueprint]: one
+  /// for each changed column whose check must go, come or be replaced. Read
+  /// before the change, while a column renamed by it still has the name its
+  /// check was made from.
+  Future<List<String>> plan(Blueprint blueprint) async {
+    final before = {for (final (from, to) in blueprint.renameColumns) to: from};
+    final table = grammar.wrap(blueprint.table);
+    final statements = <String>[];
+    for (final column in blueprint.changedColumns) {
+      final old = await _ours(
+        blueprint.table,
+        before[column.name] ?? column.name,
+      );
+      final wanted = column.type == ColumnType.enumeration
+          ? column.allowed
+          : null;
+      if (wanted != null &&
+          old.length == 1 &&
+          _same(old.values.single, wanted)) {
+        continue;
+      }
+      // One statement, so that a row outside the new list, which PostgreSQL
+      // refuses here, leaves the old check in force without a transaction.
+      final actions = [
+        for (final name in old.keys) 'DROP CONSTRAINT ${_quote(name)}',
+        if (wanted != null)
+          'ADD CHECK (${grammar.wrap(column.name)} IN '
+              '(${wanted.map(grammar.literal).join(', ')}))',
+      ];
+      if (actions.isNotEmpty) {
+        statements.add('ALTER TABLE $table ${actions.join(', ')}');
+      }
+    }
+    return statements;
+  }
+
+  /// The checks of [column] that a schema builder wrote: name → values.
+  Future<Map<String, List<String>>> _ours(String table, String column) async {
+    final rows = await _executor.select(
+      'SELECT c.conname::text AS name, '
+      'pg_get_constraintdef(c.oid) AS definition '
+      'FROM pg_constraint c JOIN pg_attribute a '
+      r'ON a.attrelid = c.conrelid AND a.attname = $2::text '
+      // Found as `ALTER TABLE` finds the table.
+      r'WHERE c.conrelid = to_regclass($1::text) '
+      "AND c.contype = 'c' AND c.conkey = ARRAY[a.attnum] "
+      // One inherited from a parent table can only be dropped there.
+      'AND c.coninhcount = 0 ORDER BY c.conname',
+      <Object?>[grammar.wrap(table), column],
+    );
+    final names = automaticNames(table, column);
+    final ours = <String, List<String>>{};
+    for (final row in rows) {
+      final values = listedValues('${row['definition']}', column);
+      if (values != null && names.contains(row['name'])) {
+        ours['${row['name']}'] = values;
+      }
+    }
+    return ours;
+  }
+
+  static bool _same(List<String> a, List<String> b) =>
+      a.toSet().length == b.toSet().length && a.toSet().containsAll(b);
+
+  static String _quote(String name) => '"${name.replaceAll('"', '""')}"';
+
+  /// The names PostgreSQL chooses for a check of [column] written without
+  /// one (`ChooseConstraintName`): `<table>_<column>_check`, the longer of
+  /// the two cut until the name has 63 bytes, and `check1`, `check2`, ...
+  /// when it is taken.
+  static Set<String> automaticNames(String table, String column) => {
+    for (var n = 0; n < 100; n++)
+      _automaticName(table, column, n == 0 ? 'check' : 'check$n'),
+  };
+
+  static String _automaticName(String table, String column, String label) {
+    // Names are ASCII here ([SchemaGrammar.wrap]): a character is a byte.
+    var first = min(table.length, 63);
+    var second = min(column.length, 63);
+    while (first + second > 63 - label.length - 2) {
+      first > second ? first-- : second--;
+    }
+    return '${table.substring(0, first)}_${column.substring(0, second)}'
+        '_$label';
+  }
+
+  /// The values of [definition] (`pg_get_constraintdef`) when it says no
+  /// more than that [column] is one of a list of strings, else null.
+  static List<String>? listedValues(String definition, String column) {
+    final name = '(?:${RegExp.escape(column)}|"${RegExp.escape(column)}")';
+    const cast = r'(?:::[a-z ]+(?:\(\d+\))?)?';
+    const value = "\\(?E?'(?:[^']|'')*'$cast\\)?$cast";
+    final match = RegExp(
+      '^CHECK \\(+$name\\)?(?:::text)? = '
+      '(?:ANY \\(+ARRAY\\[($value(?:, $value)*)\\]\\)*(?:::text\\[\\])?|'
+      '($value))\\)+\$',
+    ).firstMatch(definition);
+    final list = match?.group(1) ?? match?.group(2);
+    return list == null
+        ? null
+        : [
+            for (final item in RegExp("(E?)'((?:[^']|'')*)'").allMatches(list))
+              _unquote(item.group(2)!, escaped: item.group(1)!.isNotEmpty),
+          ];
+  }
+
+  static String _unquote(String body, {required bool escaped}) {
+    final text = body.replaceAll("''", "'");
+    return escaped ? text.replaceAll(r'\\', r'\') : text;
+  }
+}

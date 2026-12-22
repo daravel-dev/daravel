@@ -17,7 +17,7 @@ membaca file yang dilacak git. Bila pencarian tidak menemukan apa-apa,
 butir itu tidak berlaku untuk Anda, kecuali disebutkan lain.
 
 ## Sebelum deploy
-<!-- sha256:3caf0c192d79 -->
+<!-- sha256:cef9784cee3b -->
 
 1. Baca [Periksa policy Anda](#periksa-policy-anda). Upgrade tidak
    mengubahnya, dan hanya bagian inilah yang menyangkut siapa yang boleh
@@ -53,7 +53,8 @@ butir itu tidak berlaku untuk Anda, kecuali disebutkan lain.
    - `paginate()` menyebut total yang lain untuk query yang dikelompokkan
      (butir 8).
    - Di SQLite, migration yang membuat ulang trigger setelah mengubah tabelnya
-     bisa gagal (butir 9).
+     bisa gagal, begitu juga migration PostgreSQL yang mengganti sendiri
+     `CHECK` milik sebuah `enumeration` (butir 9).
    - JWT yang ditulis dalam bentuk tidak lazim ditolak (butir 12).
 
 Yang ditemukan alatnya, sehingga tidak perlu Anda cari sendiri:
@@ -448,17 +449,46 @@ git grep -nE 'groupBy\(|having(Raw)?\(|\.union(All)?\(' -- '*.dart'
 
 Tidak ada pengaturan yang mengembalikan total yang lama.
 
-### 9. SQLite: perubahan yang menulis ulang tabel
-<!-- sha256:cf4e7c685053 -->
+### 9. Mengubah kolom di SQLite dan PostgreSQL
+<!-- sha256:007611236b44 -->
 
-Yang terdampak: migration untuk SQLite yang mengubah kolom, atau menambah atau
-menghapus kolom unique atau foreign key. Test yang memigrasi database SQLite
-dari kosong ikut menjalankan migration lama Anda, jadi jalankan `dart test`
-sebelum mencari.
+Yang terdampak: migration untuk PostgreSQL yang mengubah kolom `enumeration`,
+dan migration untuk SQLite yang mengubah kolom, atau menambah atau menghapus
+kolom unique atau foreign key. Test yang memigrasi database dari kosong ikut
+menjalankan migration lama Anda, jadi jalankan `dart test` sebelum mencari.
 
 ```bash
-git grep -nEi 'create trigger|\.change\(\)|dropColumn\(|dropForeign\(' -- '*.dart'
+git grep -nEi 'create trigger|\.change\(\)|dropColumn\(|dropForeign\(|_check\b' -- '*.dart'
 ```
+
+#### PostgreSQL
+<!-- sha256:2c7c5bbf1d83 -->
+
+`enumeration(...).change()` kini memberlakukan daftar nilai yang baru, dan
+`change()` ke tipe lain menghapus daftarnya. Sampai 1.30 constraint
+`<tabel>_<kolom>_check` tetap seperti semula, dan nilai baru ditolak pada
+penulisan pertama. Hanya constraint yang ditulis Daravel yang diganti:
+constraint yang Anda beri nama sendiri, atau yang isinya lebih dari sebuah
+daftar nilai, tetap ada.
+
+- **Migration yang memperbaikinya sendiri setelah `change()`** bisa gagal saat
+  dijalankan di database baru. Setelah diubah ke `string`, constraint itu
+  sudah tidak ada: tulis `DROP CONSTRAINT IF EXISTS`. Setelah daftarnya
+  diubah, constraint itu sudah ada: tulis `DROP CONSTRAINT IF EXISTS` sebelum
+  `ADD CONSTRAINT` Anda, atau hapus keduanya.
+- **Daftar yang tidak memuat nilai milik sebuah baris** gagal dengan `23514`
+  dan tidak mengubah constraint-nya. Perbaiki dulu barisnya.
+- **Database yang dimigrasi oleh 1.30 atau sebelumnya** tetap memakai daftar
+  lama, sedangkan yang dimigrasi dari kosong memakai daftar baru. Query ini
+  menunjukkan apa yang berlaku:
+
+  ```sql
+  SELECT conrelid::regclass, conname, pg_get_constraintdef(oid)
+  FROM pg_constraint WHERE contype = 'c';
+  ```
+
+#### SQLite
+<!-- sha256:a23e4a0c4cc2 -->
 
 Pencarian itu tidak menemukan kolom unique atau foreign key yang ditambahkan:
 cari di pemanggilan `Schema.table` Anda. SQLite tidak bisa melakukan

@@ -863,7 +863,7 @@ batas menandakan cache yang lebih besar akan membantu.
 membuat driver sendiri.
 
 ## Migrasi
-<!-- sha256:d6fe77e5f0a4 -->
+<!-- sha256:5b7354997514 -->
 
 <!-- include: packages/daravel/test/docs/guide_examples_test.dart#migration -->
 ```dart
@@ -1002,6 +1002,16 @@ primary key, foreign key, dan kolom-kolom di dalam index:
 
 Bila rebuild gagal, misalnya karena ada baris yang ditolak tabel baru,
 tabel tetap seperti semula. Virtual table tidak bisa dibangun ulang.
+
+Di PostgreSQL, nilai-nilai sebuah `enumeration` adalah `CHECK` milik tabel.
+`enumeration(...).change()` menggantinya, dan gagal dengan `23514` bila ada
+baris dengan nilai yang tidak dimuat daftar baru; `change()` ke tipe lain
+menghapusnya. Hanya constraint yang ditulis Daravel yang disentuh, dikenali
+dari nama otomatisnya (`<tabel>_<kolom>_check`) dan dari isinya yang hanya
+berupa daftar nilai: constraint yang Anda beri nama sendiri tetap ada, dan
+harus dihapus atau diubah di dalam migration. Begitu juga check pada tabel
+atau kolom yang diganti namanya dalam perubahan sebelumnya, karena namanya
+tetap seperti saat dibuat.
 
 ### Kolom generated
 <!-- sha256:f27003ab84fe -->

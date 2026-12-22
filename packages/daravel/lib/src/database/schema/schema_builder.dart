@@ -1,6 +1,7 @@
 import '../../foundation/cancellation.dart';
 import '../query_executor.dart';
 import 'blueprint.dart';
+import 'postgres_value_checks.dart';
 import 'schema_grammars.dart';
 import 'sqlite_generated.dart';
 import 'sqlite_schema.dart';
@@ -77,7 +78,11 @@ final class SchemaBuilder {
           return;
         }
       }
-      for (final statement in grammar.compileAlter(blueprint)) {
+      final valueChecks =
+          g is PostgresSchemaGrammar && blueprint.changedColumns.isNotEmpty
+          ? await PostgresValueChecks(_executor, g).plan(blueprint)
+          : const <String>[];
+      for (final statement in [...g.compileAlter(blueprint), ...valueChecks]) {
         await _executor.execute(statement);
       }
     });

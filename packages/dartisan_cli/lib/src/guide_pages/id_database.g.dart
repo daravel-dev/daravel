@@ -991,6 +991,16 @@ primary key, foreign key, dan kolom-kolom di dalam index:
 Bila rebuild gagal, misalnya karena ada baris yang ditolak tabel baru,
 tabel tetap seperti semula. Virtual table tidak bisa dibangun ulang.
 
+Di PostgreSQL, nilai-nilai sebuah `enumeration` adalah `CHECK` milik tabel.
+`enumeration(...).change()` menggantinya, dan gagal dengan `23514` bila ada
+baris dengan nilai yang tidak dimuat daftar baru; `change()` ke tipe lain
+menghapusnya. Hanya constraint yang ditulis Daravel yang disentuh, dikenali
+dari nama otomatisnya (`<tabel>_<kolom>_check`) dan dari isinya yang hanya
+berupa daftar nilai: constraint yang Anda beri nama sendiri tetap ada, dan
+harus dihapus atau diubah di dalam migration. Begitu juga check pada tabel
+atau kolom yang diganti namanya dalam perubahan sebelumnya, karena namanya
+tetap seperti saat dibuat.
+
 ### Kolom generated
 
 `virtualAs` dan `storedAs` menjadikan kolom generated, seperti di Laravel:
