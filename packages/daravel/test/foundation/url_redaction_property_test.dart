@@ -155,6 +155,82 @@ void main() {
     expect(failures.take(20), isEmpty, reason: '${failures.length} failures');
   });
 
+  test('P1 and P2 for a URL nested in a query (#1000): 20 000 of every '
+      'credential before every pair', () {
+    final failures = <String>[];
+    var whole = 0;
+    for (var seed = 0; seed < 20000; seed++) {
+      final r = Random(seed);
+      T one<T>(List<T> of) => of[r.nextInt(of.length)];
+      final web = r.nextBool();
+      final scheme = web ? one(['https', 'http']) : one(['redis', 'amqp']);
+      final s = secret();
+      // What stands between the user info and the rest of the token.
+      final host = one(['b', 'cache:6379', 'b.example.com', '[::1]:443']);
+      final path = one(['', '/', '/x/y', '/file=v1', '/logo@2x.png']);
+      // A lone user that holds `name=value` reads as a pair after a web URL
+      // without a port or a path.
+      final ambiguous = web && !host.contains(':') && path.isEmpty;
+      final lone = one([
+        s,
+        'pa;$s',
+        'pa&$s',
+        '$s==',
+        if (!ambiguous) ...['pa&x=$s', 'pa;x%3D$s', 'pa&x=$s=='],
+      ]);
+      final password = one([
+        's:$s',
+        ':$s',
+        'u:pa&$s',
+        'u:pa;x=$s',
+        'u:pa&x%3D$s',
+        'u:443&x=$s',
+        'u:pa&password=$s',
+      ]);
+      final kind = r.nextInt(3);
+      final user = ['', '$lone@', '$password@'][kind];
+      final t = secret();
+      final name = one(['password', 'token', 'api_key', 'user[key]', 'sig']);
+      final pairs = [
+        for (var i = r.nextInt(3); i > 0; i--)
+          one(['page=2', 'email=a@b.com', 'at=12:30', 'x']),
+        if (r.nextBool())
+          '$name${one(['=', '%3D'])}${one(['', 'u@', 'u:p@'])}$t'
+              '${one(['', '=='])}',
+      ]..shuffle(r);
+      final text =
+          'https://a/${one(['?', '#', '?page=1&', 'cb?x#'])}'
+          'next=$scheme://$user$host$path'
+          '${[
+            for (final pair in pairs) '${one(['&', ';'])}$pair',
+          ].join()}';
+      final inText = redactUrlInText(text);
+      final inUrl = redactUrl(text);
+      for (final (function, out, hidden) in [
+        ('redactUrlInText', inText, [s, t]),
+        // [redactUrl] keeps a lone user, as its contract says.
+        ('redactUrl', inUrl, [if (kind != 1) s, t]),
+      ]) {
+        if (hidden.any(out.contains)) {
+          failures.add('P1 $function seed $seed: $text -> $out');
+        }
+        final plain = kind == 0 && !text.contains(t);
+        // A port without a path, then an `@`: a port or a password.
+        final port =
+            RegExp(r':\d+(/logo)?[^/]*@').hasMatch(text.substring(18)) ||
+            (!web && text.contains('@'));
+        if (plain && !port) {
+          whole++;
+          if (out != text) {
+            failures.add('P2 $function seed $seed: $text -> $out');
+          }
+        }
+      }
+    }
+    expect(failures.take(20), isEmpty, reason: '${failures.length} failures');
+    expect(whole, greaterThan(1000), reason: 'tokens that must stay whole');
+  });
+
   test('P4: 20 000 arbitrary strings never throw', () {
     // Non-ASCII (one and two code units), lone and broken `%`, brackets,
     // `'`, `(` and `)` (which do not cut a token), and every character the
@@ -231,6 +307,13 @@ void main() {
       'many URLs side by side': (n) => 'x://u:p@h;' * (n ~/ 10),
       'many schemes at one authority': (n) => '${'a://' * (n ~/ 4)}u:p@h',
       'colons in a path': (n) => 'x://h/${':' * n}@',
+      'separators in a nested user': (n) =>
+          'x://h?a=https://${'b&' * (n ~/ 2)}c=d@e',
+      'nested URLs with user info': (n) =>
+          'x://h?${'a=https://b&c=d@e&' * (n ~/ 18)}',
+      'pairs with a password each': (n) =>
+          'x://h?${'token=x://u:p&w@h&' * (n ~/ 18)}',
+      '@ and separators in turn': (n) => 'x://h?a=https://${'b@&' * (n ~/ 3)}c',
     };
     for (final MapEntry(key: name, value: build) in shapes.entries) {
       final small = build(256 * kib);
