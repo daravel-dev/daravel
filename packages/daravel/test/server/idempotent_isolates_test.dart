@@ -95,7 +95,7 @@ void main() {
       addTearDown(supervisor.stop);
 
       final isolates = <String?>{};
-      Future<(int, String, bool)> post() async {
+      Future<(int, String, bool)> post(int order) async {
         // A connection each: the kernel spreads them over the isolates.
         final client = HttpClient();
         try {
@@ -104,7 +104,7 @@ void main() {
           );
           request.headers
             ..contentType = ContentType.json
-            ..set('idempotency-key', '"order-1"');
+            ..set('idempotency-key', '"order-$order"');
           request.write(jsonEncode({'item': 'tea'}));
           final response = await request.close();
           isolates.add(response.headers.value('x-isolate'));
@@ -118,22 +118,32 @@ void main() {
         }
       }
 
-      final answers = await Future.wait([for (var i = 0; i < 50; i++) post()]);
-      expect([
-        for (final (status, _, _) in answers) status,
-      ], everyElement(anyOf(201, 409)));
-      expect(answers.where((a) => a.$1 == 201 && !a.$3), hasLength(1));
-
+      // On a busy machine the kernel may give one isolate all 50: that proves
+      // nothing, so another order is tried.
+      var order = 0;
+      do {
+        order++;
+        isolates.clear();
+        final answers = await Future.wait([
+          for (var i = 0; i < 50; i++) post(order),
+        ]);
+        expect([
+          for (final (status, _, _) in answers) status,
+        ], everyElement(anyOf(201, 409)));
+        expect(answers.where((a) => a.$1 == 201 && !a.$3), hasLength(1));
+      } while (isolates.length == 1 && order < 20);
       expect(isolates.length, greaterThan(1));
 
-      final later = await Future.wait([for (var i = 0; i < 20; i++) post()]);
-      expect(later, everyElement((201, '{"order":1}', true)));
+      final later = await Future.wait([
+        for (var i = 0; i < 20; i++) post(order),
+      ]);
+      expect(later, everyElement((201, '{"order":$order}', true)));
 
       final rows = await app.container
           .make<DatabaseManager>()
           .table('orders')
           .get();
-      expect(rows, hasLength(1));
+      expect(rows, hasLength(order));
       await app.shutdown();
     }, timeout: const Timeout(Duration(seconds: 100)));
   }
