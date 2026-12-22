@@ -549,6 +549,15 @@ store yang tidak dibagi antar-isolate, dan menolak menyala dengan store yang
 tidak dibagi antarproses bila `APP_PROCESSES` di atas 1 atau `APP_CLUSTERED`
 aktif. `cache:clear` juga menghapus jawaban-jawaban ini.
 
+**Key memakan tempat.** Key dibuat oleh client, dan setiap key baru menyimpan
+satu jawaban sampai 256 KiB (sekitar 350 KiB dalam bentuk tersimpan) selama
+`ttl:` penuh. Framework tidak memasang batas sendiri, juga untuk tamu: 1.000
+jawaban seperti itu memakan sekitar 370 MiB di store `process`, dan client
+yang memenuhinya menggusur jawaban milik orang lain. Pasang `throttle` di
+route yang boleh dipanggil tamu. Ia berjalan lebih dulu, jadi yang ditolaknya
+tidak menyimpan apa pun. Di production, `dartisan doctor` menyebutkan route
+yang tidak punya `throttle` maupun `auth`.
+
 **Bila store-nya gagal.** Catatan yang tidak bisa dibaca menghasilkan `503`,
 bukan eksekusi kedua, termasuk saat hanya data di Redis yang tidak terjangkau
 sementara lock-nya masih bekerja. Semua store bawaan framework melaporkan

@@ -508,6 +508,14 @@ warns about a store its isolates do not share, and refuses to start with one
 its processes do not share under `APP_PROCESSES` above 1 or `APP_CLUSTERED`.
 `cache:clear` forgets the answers too.
 
+**Keys cost storage.** The client makes up the keys, and each new one keeps
+an answer of up to 256 KiB (about 350 KiB as stored) for the whole `ttl:`.
+The framework sets no limit of its own, not for guests either: 1,000 such
+answers took some 370 MiB of the `process` store, and a client that fills it
+pushes out the answers of others. Put `throttle` on a route that guests may
+call; it runs first, so what it refuses keeps nothing. `dartisan doctor`
+names the routes in production that have neither `throttle` nor `auth`.
+
 **When the store fails.** A record that cannot be read is a `503`, never a
 second run, also when only the values of Redis are gone and its locks still
 work. The stores of the framework report such an error. A store of your own

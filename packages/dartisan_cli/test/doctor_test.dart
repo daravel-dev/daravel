@@ -1498,6 +1498,49 @@ Future<void> main() async {
     );
   });
 
+  test('production: an idempotent route that a guest may call without a '
+      'throttle is a notice', () async {
+    Future<Iterable<DoctorCheck>> notices(
+      List<String> middleware, {
+      bool global = false,
+    }) async => (await inProject(
+      () => DoctorCommand(
+        () => Application.configure(basePath: root.path)
+            .withEnv({
+              'APP_ENV': 'production',
+              'APP_KEY': 'base64:${base64.encode(List<int>.filled(32, 7))}',
+              'APP_PORT': '0',
+              'DB_DATABASE': p.join(root.path, 'database.sqlite'),
+              'CACHE_STORE': 'database',
+            })
+            .withMiddleware((m) {
+              m.group('limited', ['throttle:60,1']);
+              if (global) {
+                m.use([
+                  ThrottleMiddleware.fromParams(const ['60', '1']),
+                ]);
+              }
+            })
+            .withRouting(
+              api: (r) => r
+                  .post('/orders', (_) => Response.noContent())
+                  .middleware(middleware)
+                  .idempotent(),
+            )
+            .create(),
+      ).diagnose(),
+    )).where((check) => check.title.startsWith('Idempotent'));
+
+    final open = (await notices(const [])).single;
+    expect(open.status, CheckStatus.notice);
+    expect(open.title, 'Idempotent route a guest may call without a limit');
+    expect(open.detail, contains('POST /api/orders'));
+    expect(await notices(const ['throttle:60,1']), isEmpty);
+    expect(await notices(const ['limited']), isEmpty);
+    expect(await notices(const ['auth']), isEmpty);
+    expect(await notices(const [], global: true), isEmpty);
+  });
+
   test('production: header and multipart limits turned off warn', () async {
     final checks = await diagnose({
       'APP_ENV': 'production',
