@@ -413,10 +413,12 @@ void main() {
     });
   });
 
-  test('database: a release for part of a second waits for the next whole '
-      'one, so a rate limited job does not use up its tries', () async {
+  test('database: a rate limited job is not reserved again before its window '
+      'ends, so each window takes one try', () async {
     await boot('database');
-    freezeTime();
+    // The window ends at 13.4 on the clock.
+    Clock.travelTo(DateTime.utc(2027, 1, 4, 7, 30, 10, 900));
+    addTearDown(Clock.restore);
     await app!.run(() async {
       await Queue.push(const Limited());
       await Queue.push(const Limited());
@@ -425,18 +427,11 @@ void main() {
               .run(const WorkerOptions(stopWhenEmpty: true));
       await work();
       expect(log, ['limited:1']);
-      // Half a second before the window ends, reserved again too early once
-      // at most, not again and again within that half second.
-      travel(const Duration(seconds: 2));
-      await work();
-      travel(const Duration(seconds: 1));
-      await work();
-      travel(const Duration(seconds: 1));
-      await work();
-      expect(log, [
-        'limited:1',
-        isIn(['limited:2', 'limited:3']),
-      ]);
+      for (var i = 0; i < 8; i++) {
+        travel(const Duration(milliseconds: 500));
+        await work();
+      }
+      expect(log, ['limited:1', 'limited:2']);
       expect(await failedJobs(), isEmpty);
     });
   });
