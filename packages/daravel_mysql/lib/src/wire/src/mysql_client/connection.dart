@@ -3181,9 +3181,9 @@ class PreparedStmt {
   /// Use this method to prevent memory leaks for long running connections
   /// All prepared statements are automatically deallocated by database when connection is closed
   Future<void> deallocate() {
-    return _connection
-        ._serialized(() => _connection._deallocatePreparedStmt(this),
-            always: true);
+    return _connection._serialized(
+        () => _connection._deallocatePreparedStmt(this),
+        always: true);
   }
 }
 
