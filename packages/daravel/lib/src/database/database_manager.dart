@@ -1325,7 +1325,8 @@ final class DatabaseManager {
   static bool _isRetryable(DatabaseDriver driver, Object error) {
     // A package may wrap the statement failure with more context.
     final failure = error is TransactionFailure ? error.cause : error;
-    final cause = failure is QueryException ? failure.previous : failure;
+    final ended = failure is _TransactionGone ? failure.cause : failure;
+    final cause = ended is QueryException ? ended.previous : ended;
     return PostgresDriver.isRetryable(cause) ||
         switch (driver) {
           final RetryableErrors retryable => retryable.isRetryableError(cause),
@@ -1487,10 +1488,11 @@ final class DatabaseManager {
 
 /// A transaction that ended under a savepoint. MySQL says why at the
 /// savepoint's rollback (a deadlock), and `attempts:` retries for that.
-final class _TransactionGone extends StateError implements TransactionFailure {
+/// Not an [Exception] (no [TransactionFailure]): a later query of the body
+/// would throw it wrapped in a [QueryException].
+final class _TransactionGone extends StateError {
   _TransactionGone(super.message, this.cause);
 
-  @override
   final Object cause;
 }
 
