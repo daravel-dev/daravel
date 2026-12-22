@@ -1865,10 +1865,11 @@ Transaksi yang dimulai skrip atau procedure (`CALL`) harus berakhir di
 panggilan yang sama; untuk transaksi yang mencakup beberapa panggilan, pakai
 `DB.transaction`. Di luar `DB.transaction`, di PostgreSQL, MySQL, dan
 MariaDB, panggilan yang membiarkan transaksi terbuka gagal, dan transaksinya
-di-rollback: koneksinya ditutup dan tidak kembali ke pool. Kecualinya koneksi
-MySQL atau MariaDB yang autocommit-nya dimatikan oleh `init_commands`. SQLite
-punya satu koneksi, dan di sana transaksinya tetap terbuka untuk query
-berikutnya.
+di-rollback: koneksinya ditutup dan tidak kembali ke pool. Di MySQL dan
+MariaDB, query yang hanya mematikan autocommit berhasil, tetapi koneksinya
+juga ditutup, dan log menyebutnya satu kali. Kecualinya koneksi yang sejak
+dibuka autocommit-nya mati, misalnya lewat `init_commands`. SQLite punya satu
+koneksi, dan di sana transaksinya tetap terbuka untuk query berikutnya.
 
 Placeholder di SQL mentah yang memakai binding (`?`, `:name`) dicari dengan
 pemindaian yang mengenal tanda kutip, tetapi tidak mengenal escape backslash

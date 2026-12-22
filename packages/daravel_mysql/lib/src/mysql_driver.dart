@@ -489,9 +489,9 @@ final class MySqlDriver
   final StatementTimeoutMode statementTimeoutMode;
 
   /// Told what the driver warns about: once when server-side timeouts fall
-  /// back to the client, and when the pool opens with a session that is
-  /// not at UTC although `DB_TIMEZONE` is not set ([sessionOffsetWarning]);
-  /// stderr when null.
+  /// back to the client, when the pool opens with a session that is not at
+  /// UTC although `DB_TIMEZONE` is not set ([sessionOffsetWarning]), and when
+  /// a query turned autocommit off; stderr when null.
   final void Function(String message)? onWarning;
 
   /// Added to [queryTimeout] for the client backstop of server mode.
@@ -1566,12 +1566,13 @@ final class MySqlDriver
     }
   }
 
-  /// The error of a call that left a transaction open: what it wrote is
-  /// rolled back.
+  /// The error of a call that left a transaction open: what it did not
+  /// commit is rolled back.
   MySQLClientException get _leftOpen => MySQLClientException(
     'A statement on MySQL connection [$name] left a transaction open outside '
-    'DB.transaction: its connection was closed, which rolls that transaction '
-    'back. Use DB.transaction, or end the transaction in the same call.',
+    'DB.transaction: its connection was closed, which rolls back what the '
+    'call had not committed. Use DB.transaction, or end the transaction in '
+    'the same call.',
   );
 
   /// Says once that a query left autocommit off. No error: what it wrote may

@@ -56,7 +56,7 @@ void main() {
     late MySqlDriver db;
 
     Future<void> dropProcedures() async {
-      for (final name in ['open_fails', 'open_returns']) {
+      for (final name in ['open_fails', 'open_returns', 'open_takes']) {
         await other.unprepared('DROP PROCEDURE IF EXISTS $name');
       }
     }
@@ -86,6 +86,7 @@ void main() {
       await other.unprepared(
         'CREATE PROCEDURE open_returns() $begin SELECT 1 AS n; END',
       );
+      await other.unprepared('CREATE PROCEDURE open_takes(n INT) $begin END');
       db = await connect();
       warnings.clear();
     });
@@ -112,6 +113,10 @@ void main() {
       ),
       'a procedure that returns, through select': (
         () => db.select('CALL open_returns()'),
+        leftOpen,
+      ),
+      'a procedure that returns, with a binding': (
+        () => db.execute('CALL open_takes(?)', [1]),
         leftOpen,
       ),
       'a script': (() => db.unprepared('START TRANSACTION; $write'), leftOpen),
