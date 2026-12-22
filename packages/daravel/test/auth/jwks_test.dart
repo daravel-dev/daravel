@@ -372,6 +372,7 @@ void main() {
       audience: 'my-app',
       fetch: fetch,
       clock: clock,
+      elapsed: () => now.difference(fixed),
     );
 
     test('verifies with the fetched keys and caches them', () async {
@@ -476,7 +477,12 @@ void main() {
             'exp': at(const Duration(hours: 1)),
             ...extra,
           };
-      final v = JwksVerifier.firebase('demo-app', fetch: fetch, clock: clock);
+      final v = JwksVerifier.firebase(
+        'demo-app',
+        fetch: fetch,
+        clock: clock,
+        elapsed: () => now.difference(fixed),
+      );
       expect(v.uri, JwksVerifier.firebaseKeysUri);
       expect(
         (await v.verify(_rs256(firebase(), kid: 'k1'))).subject,

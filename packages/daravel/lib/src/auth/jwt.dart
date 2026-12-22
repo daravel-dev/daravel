@@ -376,6 +376,17 @@ final class JwtException extends DaravelException {
   const JwtException(super.message);
 }
 
+/// The keys of the identity provider could not be loaded, so nothing is
+/// known about the token (`JwksVerifier.verify`): a temporary failure of the
+/// service, which a caller may answer with `503`, and not a refusal of the
+/// credentials. Code that catches [JwtException] refuses the token.
+///
+/// `JwtGuard` never sees it: it verifies its own tokens, with its own keys.
+final class JwtKeysUnavailableException extends JwtException {
+  /// The keys could not be loaded.
+  const JwtKeysUnavailableException(super.message);
+}
+
 /// Verified claims of a token.
 final class JwtClaims {
   /// The [claims] and [header] of a token.

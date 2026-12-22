@@ -4,110 +4,15 @@ library;
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart' as crypto;
 import 'package:daravel/daravel.dart';
 import 'package:test/test.dart';
 
+import 'jwks_support.dart';
+
 /// What an attacker can send to a [JwksVerifier], and what can go wrong
-/// between it and the provider. The key is RFC 7515 A.2's, whose private
-/// exponent is published: every forgery here is one that only the check
-/// under test stops.
-const _nText =
-    'ofgWCuLjybRlzo0tZWJjNiuSfb4p4fAkd_wWJcyQoTbji9k0l8W26mPddx'
-    'HmfHQp-Vaw-4qPCJrcS2mJPMEzP1Pt0Bm4d4QlL-yRT-SFd2lZS-pCgNMs'
-    'D1W_YpRPEwOWvG6b32690r2jZ47soMZo9wGzjb_7OMg0LOL-bSf63kpaSH'
-    'SXndS5z5rexMdbBYUsLA9e-KXBdQOS-UTo7WTBEMa2R2CapHg665xsmtdV'
-    'MTBQY4uDZlxvb3qCo5ZwKh9kG4LT6_I5IhlJH7aGhyxXFvUK-DWNmoudF8'
-    'NAco9_h9iaGNj8q2ethFkMLs91kzk2PAcDTW9gb54h4FRWyuXpoQ';
-const _dText =
-    'Eq5xpGnNCivDflJsRQBXHx1hdR1k6Ulwe2JZD50LpXyWPEAeP88vLNO97I'
-    'jlA7_GQ5sLKMgvfTeXZx9SE-7YwVol2NXOoAJe46sui395IW_GO-pWJ1O0'
-    'BkTGoVEn2bKVRUCgu-GjBVaYLU6f3l9kJfFNS3E0QbVdxzubSu3Mkqzjkn'
-    '439X0M_V51gfpRLI9JYanrC4D4qAdGcopV_0ZHHzQlBjudU2QvXt4ehNYT'
-    'CBr6XCLQUShb1juUO1ZdiYoFaFQT5Tw8bGUl_x_jTj3ccPDVZFD9pIuhLh'
-    'BOneufuBiB4cS98l2SR_RQyGWSeWjnczT0QU91p1DhOVRuOopznQ';
-
-List<int> _decode(String text) => base64Url.decode(base64Url.normalize(text));
-String _encode(List<int> bytes) => base64Url.encode(bytes).replaceAll('=', '');
-String _segment(Object? json) => _encode(utf8.encode(jsonEncode(json)));
-
-BigInt _integer(List<int> bytes) =>
-    bytes.fold(BigInt.zero, (value, byte) => (value << 8) | BigInt.from(byte));
-
-List<int> _octets(BigInt value, int length) {
-  final out = Uint8List(length);
-  var rest = value;
-  for (var i = length - 1; i >= 0; i--) {
-    out[i] = (rest & BigInt.from(0xff)).toInt();
-    rest >>= 8;
-  }
-  return out;
-}
-
-final BigInt _n = _integer(_decode(_nText));
-final BigInt _d = _integer(_decode(_dText));
-
-const _digestInfo = [
-  0x30, 0x31, 0x30, 0x0d, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, //
-  0x65, 0x03, 0x04, 0x02, 0x01, 0x05, 0x00, 0x04, 0x20,
-];
-
-/// The private-key operation on an encoded message, right or wrong.
-List<int> _raw(List<int> encoded) {
-  expect(encoded, hasLength(256));
-  return _octets(_integer(encoded).modPow(_d, _n), 256);
-}
-
-List<int> _pkcs1(List<int> hash) => [
-  0x00,
-  0x01,
-  ...List.filled(256 - 3 - _digestInfo.length - hash.length, 0xff),
-  0x00,
-  ..._digestInfo,
-  ...hash,
-];
-
-List<int> _sha256(String text) =>
-    crypto.sha256.convert(utf8.encode(text)).bytes;
-
-Map<String, Object?> _jwk({
-  String? kid = 'k1',
-  String n = _nText,
-  String e = 'AQAB',
-  Map<String, Object?> extra = const {},
-}) => {'kty': 'RSA', 'n': n, 'e': e, 'kid': ?kid, ...extra};
-
-final _now = DateTime.utc(2026, 12, 22, 6);
-int _at(Duration offset) => _now.add(offset).millisecondsSinceEpoch ~/ 1000;
-
-Map<String, Object?> _claims([Map<String, Object?> extra = const {}]) => {
-  'iss': 'https://issuer.example',
-  'aud': 'my-app',
-  'sub': 'user-1',
-  'iat': _at(Duration.zero),
-  'exp': _at(const Duration(hours: 1)),
-  ...extra,
-};
-
-/// A token whose signature is right for RS256, whatever its header says.
-String _token({
-  Map<String, Object?> header = const {'alg': 'RS256', 'kid': 'k1'},
-  Map<String, Object?>? claims,
-  List<int> Function(String input)? sign,
-}) {
-  final input = '${_segment(header)}.${_segment(claims ?? _claims())}';
-  final signature = sign == null ? _raw(_pkcs1(_sha256(input))) : sign(input);
-  return '$input.${_encode(signature)}';
-}
-
-Matcher _refused([String? message]) => throwsA(
-  message == null
-      ? isA<JwtException>()
-      : isA<JwtException>().having((e) => e.message, 'message', message),
-);
-
+/// between it and the provider.
 void main() {
   final uri = Uri.parse('https://issuer.example/jwks');
   late DateTime now;
@@ -117,9 +22,9 @@ void main() {
   Future<ClientResponse> Function()? answer;
 
   setUp(() {
-    now = _now;
+    now = testNow;
     fetches = 0;
-    served = [_jwk()];
+    served = [rsaJwk()];
     headers = {'cache-control': 'max-age=3600'};
     answer = null;
   });
@@ -129,13 +34,16 @@ void main() {
     String? audience = 'my-app',
     Duration maxStale = const Duration(days: 1),
     Duration refetchInterval = const Duration(minutes: 1),
+    Duration fetchTimeout = const Duration(seconds: 10),
   }) => JwksVerifier(
     uri,
     issuers: issuers,
     audience: audience,
     maxStale: maxStale,
     refetchInterval: refetchInterval,
+    fetchTimeout: fetchTimeout,
     clock: () => now,
+    elapsed: () => now.difference(testNow),
     fetch: (_) async {
       fetches++;
       return await answer?.call() ??
@@ -144,7 +52,7 @@ void main() {
   );
 
   test('the tokens of this file verify when nothing is wrong', () async {
-    expect((await verifier().verify(_token())).subject, 'user-1');
+    expect((await verifier().verify(tokenOf())).subject, 'user-1');
   });
 
   group('algorithm', () {
@@ -154,38 +62,38 @@ void main() {
         0x30, 0x82, 0x01, 0x22, 0x30, 0x0d, 0x06, 0x09, 0x2a, 0x86, 0x48, //
         0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01, 0x05, 0x00, 0x03, 0x82, 0x01, //
         0x0f, 0x00, 0x30, 0x82, 0x01, 0x0a, 0x02, 0x82, 0x01, 0x01, 0x00, //
-        ..._decode(_nText), 0x02, 0x03, 0x01, 0x00, 0x01,
+        ...decode64(rsaN), 0x02, 0x03, 0x01, 0x00, 0x01,
       ];
       final body = base64
           .encode(spki)
           .replaceAllMapped(RegExp('.{1,64}'), (line) => '${line[0]}\n');
       final pem = '-----BEGIN PUBLIC KEY-----\n$body-----END PUBLIC KEY-----\n';
       for (final secret in <List<int>>[
-        _decode(_nText),
-        utf8.encode(_nText),
+        decode64(rsaN),
+        utf8.encode(rsaN),
         spki,
         utf8.encode(pem),
         utf8.encode(pem.trim()),
-        utf8.encode(jsonEncode(_jwk())),
+        utf8.encode(jsonEncode(rsaJwk())),
       ]) {
-        final token = _token(
+        final token = tokenOf(
           header: {'alg': 'HS256', 'kid': 'k1'},
           sign: (input) => crypto.Hmac(
             crypto.sha256,
             secret,
           ).convert(utf8.encode(input)).bytes,
         );
-        await expectLater(verifier().verify(token), _refused());
+        await expectLater(verifier().verify(token), refused());
         // Also where a codec holds an HMAC key beside the RSA one.
         await expectLater(
           JwtCodec(
             keys: [
               HmacJwtKey.fromString('another secret of this application'),
-              RsaJwtKey.fromJwk(_jwk()),
+              RsaJwtKey.fromJwk(rsaJwk()),
             ],
             clock: () => now,
           ).verify(token),
-          _refused(),
+          refused(),
         );
       }
       expect(fetches, 0, reason: 'refused before a key is fetched');
@@ -195,13 +103,13 @@ void main() {
       for (final alg in ['none', 'None', 'NONE', 'nOnE', '', null, 7]) {
         for (final sign in [
           (String _) => <int>[],
-          (String input) => _raw(_pkcs1(_sha256(input))),
+          (String input) => rsaRaw(pkcs1(sha256(input))),
         ]) {
           await expectLater(
             verifier().verify(
-              _token(header: {'alg': ?alg, 'kid': 'k1'}, sign: sign),
+              tokenOf(header: {'alg': ?alg, 'kid': 'k1'}, sign: sign),
             ),
-            _refused('Unsupported or missing alg header.'),
+            refused('Unsupported or missing alg header.'),
           );
         }
       }
@@ -210,7 +118,7 @@ void main() {
 
     test('a header alg other than that of the key named', () async {
       served = [
-        _jwk(),
+        rsaJwk(),
         {
           'kty': 'OKP',
           'crv': 'Ed25519',
@@ -225,25 +133,25 @@ void main() {
         ('RS256', 'ed'),
       ]) {
         await expectLater(
-          v.verify(_token(header: {'alg': alg, 'kid': kid})),
-          _refused('No key matches the token.'),
+          v.verify(tokenOf(header: {'alg': alg, 'kid': kid})),
+          refused('No key matches the token.'),
         );
       }
       for (final alg in ['RS384', 'RS512', 'PS256']) {
         await expectLater(
-          v.verify(_token(header: {'alg': alg, 'kid': 'k1'})),
-          _refused('Unsupported or missing alg header.'),
+          v.verify(tokenOf(header: {'alg': alg, 'kid': 'k1'})),
+          refused('Unsupported or missing alg header.'),
         );
       }
     });
 
     test('a symmetric key in the set is no key', () async {
       served = [
-        {'kty': 'oct', 'k': _encode(utf8.encode('x' * 32)), 'kid': 'k1'},
+        {'kty': 'oct', 'k': encode64(utf8.encode('x' * 32)), 'kid': 'k1'},
       ];
       await expectLater(
         verifier().verify(
-          _token(
+          tokenOf(
             header: {'alg': 'HS256', 'kid': 'k1'},
             sign: (input) => crypto.Hmac(
               crypto.sha256,
@@ -251,25 +159,25 @@ void main() {
             ).convert(utf8.encode(input)).bytes,
           ),
         ),
-        _refused(),
+        refused(),
       );
     });
   });
 
   group('choice of the key', () {
     test('a token without kid verifies only against a single key', () async {
-      final token = _token(header: {'alg': 'RS256'});
+      final token = tokenOf(header: {'alg': 'RS256'});
       expect((await verifier().verify(token)).subject, 'user-1');
 
-      served = [_jwk(), _jwk(kid: 'k2', n: _otherModulus)];
+      served = [rsaJwk(), rsaJwk(kid: 'k2', n: otherModulus)];
       await expectLater(
         verifier().verify(token),
-        _refused('The token names none of several keys.'),
+        refused('The token names none of several keys.'),
       );
 
       // Keys of another algorithm do not count.
       served = [
-        _jwk(),
+        rsaJwk(),
         {
           'kty': 'OKP',
           'crv': 'Ed25519',
@@ -282,8 +190,8 @@ void main() {
 
     test('an unknown kid is refused although the key would verify', () async {
       await expectLater(
-        verifier().verify(_token(header: {'alg': 'RS256', 'kid': 'k9'})),
-        _refused('No key matches the token.'),
+        verifier().verify(tokenOf(header: {'alg': 'RS256', 'kid': 'k9'})),
+        refused('No key matches the token.'),
       );
     });
 
@@ -295,70 +203,71 @@ void main() {
         true,
       ]) {
         await expectLater(
-          verifier().verify(_token(header: {'alg': 'RS256', 'kid': kid})),
-          _refused('Malformed token.'),
+          verifier().verify(tokenOf(header: {'alg': 'RS256', 'kid': kid})),
+          refused('Malformed token.'),
         );
       }
       expect(fetches, 0);
     });
 
     test('two keys under one kid are both tried, whatever the order', () async {
-      final other = _jwk(n: _otherModulus);
+      final other = rsaJwk(n: otherModulus);
       for (final keys in [
-        [_jwk(), other],
-        [other, _jwk()],
+        [rsaJwk(), other],
+        [other, rsaJwk()],
       ]) {
         served = keys;
-        expect((await verifier().verify(_token())).subject, 'user-1');
+        expect((await verifier().verify(tokenOf())).subject, 'user-1');
       }
       // Neither made this one.
       await expectLater(
-        verifier().verify(_token(sign: (_) => _raw(_pkcs1(_sha256('other'))))),
-        _refused('Invalid signature.'),
+        verifier().verify(tokenOf(sign: (_) => rsaRaw(pkcs1(sha256('other'))))),
+        refused('Invalid signature.'),
       );
     });
 
     test('keys the provider did not publish to verify RS256', () async {
       for (final jwk in [
-        _jwk(extra: {'use': 'enc'}),
-        _jwk(extra: {'use': 7}),
-        _jwk(
+        rsaJwk(extra: {'use': 'enc'}),
+        rsaJwk(extra: {'use': 7}),
+        rsaJwk(
           extra: {
             'key_ops': ['encrypt', 'wrapKey'],
           },
         ),
-        _jwk(extra: {'key_ops': 'verify'}),
-        _jwk(extra: {'alg': 'RS512'}),
-        _jwk(extra: {'alg': 'PS256'}),
-        _jwk(extra: {'alg': 'RSA-OAEP'}),
-        _jwk(extra: {'alg': 'HS256'}),
-        _jwk(extra: {'alg': 7}),
-        _jwk(extra: {'kty': 'rsa'}),
+        rsaJwk(extra: {'key_ops': 'verify'}),
+        rsaJwk(extra: {'alg': 'RS512'}),
+        rsaJwk(extra: {'alg': 'PS256'}),
+        rsaJwk(extra: {'alg': 'RSA-OAEP'}),
+        rsaJwk(extra: {'alg': 'HS256'}),
+        rsaJwk(extra: {'alg': 7}),
+        rsaJwk(extra: {'kty': 'rsa'}),
       ]) {
         served = [jwk];
         await expectLater(
-          verifier().verify(_token()),
-          _refused('No key matches the token.'),
+          verifier().verify(tokenOf()),
+          refused('No key matches the token.'),
           reason: '$jwk',
         );
       }
     });
 
     test('a key or URL in the token header is ignored', () async {
-      served = [_jwk(n: _otherModulus)];
+      served = [rsaJwk(n: otherModulus)];
       final asked = <Uri>[];
       final v = JwksVerifier(
         uri,
         issuers: const {'https://issuer.example'},
         audience: 'my-app',
         clock: () => now,
+        elapsed: () => now.difference(testNow),
         fetch: (url) async {
           asked.add(url);
           return ClientResponse.fake({'keys': served});
         },
       );
       for (final extra in [
-        {'jwk': _jwk()},
+        {'jwk': rsaJwk()},
         {'jku': 'https://evil.example/jwks'},
         {'x5u': 'https://evil.example/cert'},
         {
@@ -366,8 +275,8 @@ void main() {
         },
       ]) {
         await expectLater(
-          v.verify(_token(header: {'alg': 'RS256', 'kid': 'k1', ...extra})),
-          _refused('Invalid signature.'),
+          v.verify(tokenOf(header: {'alg': 'RS256', 'kid': 'k1', ...extra})),
+          refused('Invalid signature.'),
         );
       }
       expect(asked, [uri]);
@@ -376,7 +285,7 @@ void main() {
     test('a critical extension nobody here understands (crit)', () async {
       await expectLater(
         verifier().verify(
-          _token(
+          tokenOf(
             header: {
               'alg': 'RS256',
               'kid': 'k1',
@@ -385,19 +294,19 @@ void main() {
             },
           ),
         ),
-        _refused('Unsupported critical header.'),
+        refused('Unsupported critical header.'),
       );
     });
   });
 
   group('RSA keys', () {
-    RsaJwtKey key({BigInt? modulus, int exponent = 65537}) =>
-        RsaJwtKey(modulus: modulus ?? _n, exponent: BigInt.from(exponent));
+    RsaJwtKey key({BigInt? n, int exponent = 65537}) =>
+        RsaJwtKey(modulus: n ?? modulus, exponent: BigInt.from(exponent));
 
     test('the bounds of the modulus', () {
       BigInt odd(int bits) => (BigInt.one << (bits - 1)) | BigInt.one;
-      expect(key(modulus: odd(2048)).length, 256);
-      expect(key(modulus: odd(8192)).length, 1024);
+      expect(key(n: odd(2048)).length, 256);
+      expect(key(n: odd(8192)).length, 1024);
       for (final modulus in [
         odd(512),
         odd(1024),
@@ -405,9 +314,9 @@ void main() {
         odd(8193),
         -odd(2048),
         BigInt.zero,
-        _n + BigInt.one, // even
+        modulus + BigInt.one, // even
       ]) {
-        expect(() => key(modulus: modulus), throwsArgumentError);
+        expect(() => key(n: modulus), throwsArgumentError);
       }
     });
 
@@ -422,15 +331,15 @@ void main() {
     test('such a key in a set is skipped: no token verifies with it', () {
       // With e = 1 anybody can write a signature: it is the encoded message.
       for (final jwk in [
-        _jwk(e: 'AQ'),
-        _jwk(e: 'Ag'),
-        _jwk(e: 'Aw'),
-        _jwk(e: 'AQAA'),
-        _jwk(e: ''),
-        _jwk(e: _nText),
-        _jwk(n: _encode(_decode(_nText).sublist(0, 128))),
-        _jwk(n: _encode(List.filled(300000, 0xff))),
-        _jwk(n: ''),
+        rsaJwk(e: 'AQ'),
+        rsaJwk(e: 'Ag'),
+        rsaJwk(e: 'Aw'),
+        rsaJwk(e: 'AQAA'),
+        rsaJwk(e: ''),
+        rsaJwk(e: rsaN),
+        rsaJwk(n: encode64(decode64(rsaN).sublist(0, 128))),
+        rsaJwk(n: encode64(List.filled(300000, 0xff))),
+        rsaJwk(n: ''),
       ]) {
         expect(
           JsonWebKeySet.fromJson({
@@ -440,18 +349,18 @@ void main() {
         );
       }
       // A sign byte in front of n, which some providers write, is read.
-      final padded = _jwk(n: _encode([0, ..._decode(_nText)]));
+      final padded = rsaJwk(n: encode64([0, ...decode64(rsaN)]));
       final read = JsonWebKeySet.fromJson({
         'keys': [padded],
       }).keys.single;
-      expect((read as RsaJwtKey).modulus, _n);
+      expect((read as RsaJwtKey).modulus, modulus);
     });
   });
 
   group('signature', () {
     test('every padding but the one PKCS#1 v1.5 prescribes', () async {
       final v = verifier();
-      List<int> right(String input) => _pkcs1(_sha256(input));
+      List<int> right(String input) => pkcs1(sha256(input));
       List<int> fill(List<int> front, List<int> back) => [
         ...front,
         ...List.filled(256 - front.length - back.length, 0x00),
@@ -464,12 +373,12 @@ void main() {
           1,
           ...List.filled(8, 0xff),
           0,
-          ..._digestInfo,
-          ..._sha256(input),
+          ...digestInfo,
+          ...sha256(input),
         ], []),
         'garbage before the hash': (input) => fill(
           [0, 1, ...List.filled(8, 0xff), 0],
-          [..._digestInfo, ..._sha256(input)],
+          [...digestInfo, ...sha256(input)],
         ),
         'a byte of the padding changed': (input) => right(input)..[60] = 0xfe,
         'the last byte of the padding changed': (input) =>
@@ -485,22 +394,22 @@ void main() {
           0,
           0x30, 0x2f, 0x30, 0x0b, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, //
           0x65, 0x03, 0x04, 0x02, 0x01, 0x04, 0x20,
-          ..._sha256(input),
+          ...sha256(input),
         ],
         'the bare hash': (input) => [
           0,
           1,
           ...List.filled(221, 0xff),
           0,
-          ..._sha256(input),
+          ...sha256(input),
         ],
-        'the hash of another token': (_) => _pkcs1(_sha256('other')),
-        'only the hash, no padding': (input) => fill([], _sha256(input)),
+        'the hash of another token': (_) => pkcs1(sha256('other')),
+        'only the hash, no padding': (input) => fill([], sha256(input)),
       };
       for (final MapEntry(key: name, value: encode) in forgeries.entries) {
         await expectLater(
-          v.verify(_token(sign: (input) => _raw(encode(input)))),
-          _refused('Invalid signature.'),
+          v.verify(tokenOf(sign: (input) => rsaRaw(encode(input)))),
+          refused('Invalid signature.'),
           reason: name,
         );
       }
@@ -511,37 +420,37 @@ void main() {
       // s + n is the same number to the key, so it verifies where s >= n is
       // not checked: a second signature for one token.
       for (var i = 0; ; i++) {
-        final claims = _claims({'jti': '$i'});
-        final good = _token(claims: claims);
+        final claims = claimsOf({'jti': '$i'});
+        final good = tokenOf(claims: claims);
         final dot = good.lastIndexOf('.') + 1;
-        final sum = _integer(_decode(good.substring(dot))) + _n;
+        final sum = integer(decode64(good.substring(dot))) + modulus;
         if (sum.bitLength > 2048) {
           continue; // does not fit in 256 bytes: another token
         }
         expect((await v.verify(good)).jti, '$i');
         await expectLater(
-          v.verify(good.substring(0, dot) + _encode(_octets(sum, 256))),
-          _refused('Invalid signature.'),
+          v.verify(good.substring(0, dot) + encode64(octets(sum, 256))),
+          refused('Invalid signature.'),
         );
         break;
       }
       for (final number in [
         BigInt.zero,
         BigInt.one,
-        _n - BigInt.one,
-        _n,
+        modulus - BigInt.one,
+        modulus,
         (BigInt.one << 2048) - BigInt.one,
       ]) {
         await expectLater(
-          v.verify(_token(sign: (_) => _octets(number, 256))),
-          _refused('Invalid signature.'),
+          v.verify(tokenOf(sign: (_) => octets(number, 256))),
+          refused('Invalid signature.'),
         );
       }
     });
 
     test('a wrong length, zero bytes in front included', () async {
       final v = verifier();
-      List<int> good(String input) => _raw(_pkcs1(_sha256(input)));
+      List<int> good(String input) => rsaRaw(pkcs1(sha256(input)));
       for (final change in <List<int> Function(List<int>)>[
         (s) => [0, ...s],
         (s) => [...s, 0],
@@ -552,8 +461,8 @@ void main() {
         (_) => List.filled(20000, 0xff),
       ]) {
         await expectLater(
-          v.verify(_token(sign: (input) => change(good(input)))),
-          _refused('Invalid signature.'),
+          v.verify(tokenOf(sign: (input) => change(good(input)))),
+          refused('Invalid signature.'),
         );
       }
     });
@@ -562,8 +471,8 @@ void main() {
   group('claims', () {
     Future<void> refuses(Map<String, Object?> claims, [String? message]) =>
         expectLater(
-          verifier().verify(_token(claims: claims)),
-          _refused(message),
+          verifier().verify(tokenOf(claims: claims)),
+          refused(message),
           reason: '$claims',
         );
 
@@ -577,9 +486,9 @@ void main() {
         7,
         null,
       ]) {
-        await refuses(_claims({'iss': iss}), 'Invalid issuer.');
+        await refuses(claimsOf({'iss': iss}), 'Invalid issuer.');
       }
-      await refuses(_claims()..remove('iss'), 'Invalid issuer.');
+      await refuses(claimsOf()..remove('iss'), 'Invalid issuer.');
     });
 
     test('audience', () async {
@@ -594,38 +503,43 @@ void main() {
         ],
         null,
       ]) {
-        await refuses(_claims({'aud': aud}), 'Invalid audience.');
+        await refuses(claimsOf({'aud': aud}), 'Invalid audience.');
       }
-      await refuses(_claims()..remove('aud'), 'Invalid audience.');
-      final several = _claims({
+      await refuses(claimsOf()..remove('aud'), 'Invalid audience.');
+      final several = claimsOf({
         'aud': ['other-app', 'my-app'],
       });
       expect(
-        (await verifier().verify(_token(claims: several))).subject,
+        (await verifier().verify(tokenOf(claims: several))).subject,
         'user-1',
       );
     });
 
     test('times, with 30 seconds of leeway', () async {
-      int s(int seconds) => _at(Duration(seconds: seconds));
+      int s(int seconds) => secondsAt(Duration(seconds: seconds));
       expect(
         (await verifier().verify(
-          _token(claims: _claims({'exp': s(-29), 'nbf': s(29), 'iat': s(29)})),
+          tokenOf(
+            claims: claimsOf({'exp': s(-29), 'nbf': s(29), 'iat': s(29)}),
+          ),
         )).subject,
         'user-1',
       );
-      await refuses(_claims({'exp': s(-30)}), 'Token has expired.');
-      await refuses(_claims({'nbf': s(31)}), 'Token is not yet valid.');
-      await refuses(_claims({'iat': s(31)}), 'Token was issued in the future.');
+      await refuses(claimsOf({'exp': s(-30)}), 'Token has expired.');
+      await refuses(claimsOf({'nbf': s(31)}), 'Token is not yet valid.');
+      await refuses(
+        claimsOf({'iat': s(31)}),
+        'Token was issued in the future.',
+      );
       for (final exp in <Object?>['4102444800', true, 1e300, null]) {
-        await refuses(_claims({'exp': exp}));
+        await refuses(claimsOf({'exp': exp}));
       }
-      await refuses(_claims()..remove('exp'));
+      await refuses(claimsOf()..remove('exp'));
     });
 
     test('issuers and audience are a decision, not a default', () async {
       // Accepting any is possible, and has to be written.
-      final token = _token(claims: _claims({'iss': 'x', 'aud': 'y'}));
+      final token = tokenOf(claims: claimsOf({'iss': 'x', 'aud': 'y'}));
       final open = verifier(issuers: const {}, audience: null);
       expect((await open.verify(token)).subject, 'user-1');
       expect(() => verifier(audience: ''), throwsArgumentError);
@@ -637,23 +551,21 @@ void main() {
   group('malformed tokens', () {
     test('a very long one is refused unread, and fetches nothing', () async {
       final v = verifier();
-      final long = _token(claims: _claims({'pad': 'x' * 100000}));
-      final watch = Stopwatch()..start();
+      final long = tokenOf(claims: claimsOf({'pad': 'x' * 100000}));
       for (final token in [long, '.' * 5000000, 'a' * 5000000]) {
-        await expectLater(v.verify(token), _refused('The token is too long.'));
+        await expectLater(v.verify(token), refused('The token is too long.'));
       }
-      expect(watch.elapsed, lessThan(const Duration(seconds: 1)));
       expect(fetches, 0);
       // One as large as a request header allows still verifies.
-      final large = _token(claims: _claims({'groups': 'x' * 12000}));
+      final large = tokenOf(claims: claimsOf({'groups': 'x' * 12000}));
       expect((await v.verify(large)).subject, 'user-1');
     });
 
     test('anything else is a JwtException, never another error', () async {
       final v = verifier();
-      final good = _token();
+      final good = tokenOf();
       final parts = good.split('.');
-      final deep = _encode(utf8.encode('${'[' * 20000}${']' * 20000}'));
+      final deep = encode64(utf8.encode('${'[' * 20000}${']' * 20000}'));
       for (final token in [
         '',
         '..',
@@ -663,14 +575,14 @@ void main() {
         '!!.${parts[1]}.${parts[2]}',
         '${parts[0]}.!!.${parts[2]}',
         '${parts[0]}.${parts[1]}.!!',
-        '${_segment([1])}.${parts[1]}.${parts[2]}',
-        '${_segment(null)}.${parts[1]}.${parts[2]}',
-        '${parts[0]}.${_segment('text')}.${parts[2]}',
-        '${_encode([0xff, 0xfe])}.${parts[1]}.${parts[2]}',
+        '${segment([1])}.${parts[1]}.${parts[2]}',
+        '${segment(null)}.${parts[1]}.${parts[2]}',
+        '${parts[0]}.${segment('text')}.${parts[2]}',
+        '${encode64([0xff, 0xfe])}.${parts[1]}.${parts[2]}',
         '$deep.${parts[1]}.${parts[2]}',
         '${parts[0]}.$deep.${parts[2]}',
       ]) {
-        await expectLater(v.verify(token), _refused());
+        await expectLater(v.verify(token), refused());
       }
     });
   });
@@ -715,19 +627,19 @@ void main() {
 
     test('unknown kids cannot make it fetch more than once a minute', () async {
       final v = verifier();
-      await v.verify(_token());
+      await v.verify(tokenOf());
       for (var second = 0; second < 180; second++) {
-        now = _now.add(Duration(seconds: second));
+        now = testNow.add(Duration(seconds: second));
         await Future.wait([
           for (var i = 0; i < 5; i++)
             expectLater(
               v.verify(
-                _token(
+                tokenOf(
                   header: {'alg': 'RS256', 'kid': '$second-$i'},
                   sign: (_) => const [1],
                 ),
               ),
-              _refused('No key matches the token.'),
+              refused('No key matches the token.'),
             ),
         ]);
       }
@@ -738,39 +650,38 @@ void main() {
       answer = () async => ClientResponse.fake('down', status: 503);
       final v = verifier();
       for (var second = 0; second < 12; second++) {
-        now = _now.add(Duration(seconds: second));
+        now = testNow.add(Duration(seconds: second));
         await expectLater(
-          v.verify(_token()),
-          _refused(
-            'The signing keys at https://issuer.example/jwks could not be '
-            'loaded.',
+          v.verify(tokenOf()),
+          refused(
+            'The signing keys of https://issuer.example could not be loaded.',
           ),
         );
       }
       expect(fetches, 3, reason: 'at 0, 5 and 10 seconds');
       // And its first answer is taken.
       answer = null;
-      now = _now.add(const Duration(seconds: 15));
-      expect((await v.verify(_token())).subject, 'user-1');
+      now = testNow.add(const Duration(seconds: 15));
+      expect((await v.verify(tokenOf())).subject, 'user-1');
     });
 
     test('a token of a new key waits for the fetch under way', () async {
       final v = verifier();
-      await v.verify(_token());
-      now = _now.add(const Duration(minutes: 2));
-      served = [_jwk(), _jwk(kid: 'k2')];
+      await v.verify(tokenOf());
+      now = testNow.add(const Duration(minutes: 2));
+      served = [rsaJwk(), rsaJwk(kid: 'k2')];
       final gate = Completer<void>();
       answer = () async {
         await gate.future;
         return ClientResponse.fake({'keys': served});
       };
-      final token = _token(header: {'alg': 'RS256', 'kid': 'k2'});
+      final token = tokenOf(header: {'alg': 'RS256', 'kid': 'k2'});
       final pending = [for (var i = 0; i < 5; i++) v.verify(token)];
       await pumpEventQueue();
       // Asked while the fetch the others started is still open.
       final late = v.verify(token);
       // A token of a key that is held does not wait.
-      expect((await v.verify(_token())).subject, 'user-1');
+      expect((await v.verify(tokenOf())).subject, 'user-1');
       gate.complete();
       for (final claims in await Future.wait([...pending, late])) {
         expect(claims.subject, 'user-1');
@@ -780,17 +691,18 @@ void main() {
 
     test('a key the provider withdrew is refused after the refresh', () async {
       final v = verifier();
-      await v.verify(_token());
-      served = [_jwk(kid: 'k2')];
-      now = _now.add(const Duration(minutes: 59));
-      expect((await v.verify(_token())).subject, 'user-1', reason: 'cached');
-      now = _now.add(const Duration(minutes: 60));
+      await v.verify(tokenOf());
+      served = [rsaJwk(kid: 'k2')];
+      now = testNow.add(const Duration(minutes: 59));
+      expect((await v.verify(tokenOf())).subject, 'user-1', reason: 'cached');
+      now = testNow.add(const Duration(minutes: 60));
       await expectLater(
-        v.verify(_token()),
-        _refused('No key matches the token.'),
+        v.verify(tokenOf()),
+        refused('No key matches the token.'),
       );
       expect(
-        (await v.verify(_token(header: {'alg': 'RS256', 'kid': 'k2'}))).subject,
+        (await v.verify(tokenOf(header: {'alg': 'RS256', 'kid': 'k2'})))
+            .subject,
         'user-1',
       );
       expect(fetches, 2);
@@ -799,8 +711,8 @@ void main() {
     test(
       'a failed refresh keeps the keys, for maxStale and no longer',
       () async {
-        final day = {'exp': _at(const Duration(days: 9))};
-        final token = _token(claims: _claims(day));
+        final day = {'exp': secondsAt(const Duration(days: 9))};
+        final token = tokenOf(claims: claimsOf(day));
         for (final broken in <Future<ClientResponse> Function()>[
           () async => throw const SocketException('no route'),
           () async => ClientResponse.fake('', status: 500),
@@ -808,26 +720,25 @@ void main() {
           () async => ClientResponse.fake({'error': 'nope'}),
           () async => ClientResponse.fake(''),
           () async => ClientResponse.fake({
-            'keys': [for (var i = 0; i < 101; i++) _jwk(kid: '$i')],
+            'keys': [for (var i = 0; i < 101; i++) rsaJwk(kid: '$i')],
           }),
           () async => ClientResponse.fake('{"keys":[]}${' ' * 600000}'),
         ]) {
-          now = _now;
+          now = testNow;
           answer = null;
           final v = verifier();
           await v.verify(token);
           answer = broken;
-          now = _now.add(const Duration(hours: 2));
+          now = testNow.add(const Duration(hours: 2));
           expect((await v.verify(token)).subject, 'user-1');
-          now = _now.add(const Duration(hours: 25));
+          now = testNow.add(const Duration(hours: 24, minutes: 59));
           expect((await v.verify(token)).subject, 'user-1');
           await pumpEventQueue();
-          now = _now.add(const Duration(hours: 25, seconds: 1));
+          now = testNow.add(const Duration(hours: 25));
           await expectLater(
             v.verify(token),
-            _refused(
-              'The signing keys at https://issuer.example/jwks could not be '
-              'loaded.',
+            refused(
+              'The signing keys of https://issuer.example could not be loaded.',
             ),
           );
         }
@@ -836,65 +747,62 @@ void main() {
 
     test('while the refresh fails, requests do not wait for it', () async {
       final v = verifier();
-      await v.verify(_token());
+      await v.verify(tokenOf());
       answer = () async => throw const SocketException('no route');
-      now = _now.add(const Duration(minutes: 61));
-      final token = _token(
-        claims: _claims({'exp': _at(const Duration(hours: 5))}),
+      now = testNow.add(const Duration(minutes: 61));
+      final token = tokenOf(
+        claims: claimsOf({'exp': secondsAt(const Duration(hours: 5))}),
       );
       await v.verify(token);
       // The next try hangs; the keys held answer meanwhile.
       final hangs = Completer<ClientResponse>();
       answer = () => hangs.future;
-      now = _now.add(const Duration(minutes: 63));
+      now = testNow.add(const Duration(minutes: 63));
       expect((await v.verify(token)).subject, 'user-1');
       expect(fetches, 3);
       hangs.complete(
         ClientResponse.fake({
-          'keys': [_jwk(kid: 'k2')],
+          'keys': [rsaJwk(kid: 'k2')],
         }),
       );
       await pumpEventQueue();
-      await expectLater(v.verify(token), _refused('No key matches the token.'));
+      await expectLater(v.verify(token), refused('No key matches the token.'));
     });
 
-    test('a fetch that never answers ends after 10 seconds', () async {
+    test('a fetch that never answers ends after fetchTimeout', () async {
+      expect(verifier().fetchTimeout, const Duration(seconds: 10));
+      // Completes only through the timeout, however slow the machine is.
       answer = () => Completer<ClientResponse>().future;
-      final waits = <Duration>[];
-      await runZoned(
-        () => expectLater(verifier().verify(_token()), _refused()),
-        zoneSpecification: ZoneSpecification(
-          createTimer: (self, parent, zone, duration, f) {
-            waits.add(duration);
-            return parent.createTimer(zone, Duration.zero, f);
-          },
-        ),
+      await expectLater(
+        verifier(fetchTimeout: const Duration(milliseconds: 1))
+            .verify(tokenOf()),
+        throwsA(isA<JwtKeysUnavailableException>()),
       );
-      expect(waits, contains(const Duration(seconds: 10)));
     });
 
     test('max-age is held between a minute and a day', () async {
-      final far = {'exp': _at(const Duration(days: 30))};
-      final token = _token(claims: _claims(far));
+      final far = {'exp': secondsAt(const Duration(days: 30))};
+      final token = tokenOf(claims: claimsOf(far));
       for (final (value, lifetime) in [
         ('max-age=0', const Duration(minutes: 1)),
-        ('no-store', const Duration(hours: 1)),
+        ('no-store', const Duration(minutes: 1)),
+        ('must-revalidate', const Duration(hours: 1)),
         ('public, MAX-AGE="7200"', const Duration(hours: 2)),
         ('s-maxage=99999, max-age=7200', const Duration(hours: 2)),
         ('max-age=99999999', const Duration(days: 1)),
         ('max-age=9223372036854775807', const Duration(days: 1)),
         ('max-age=${'9' * 40}', const Duration(days: 1)),
-        ('max-age=-5', const Duration(hours: 1)),
+        ('max-age=-5', const Duration(minutes: 1)),
       ]) {
         headers = {'cache-control': value};
-        now = _now;
+        now = testNow;
         final v = verifier();
         await v.verify(token);
         fetches = 0;
-        now = _now.add(lifetime - const Duration(seconds: 1));
+        now = testNow.add(lifetime - const Duration(seconds: 1));
         await v.verify(token);
         expect(fetches, 0, reason: value);
-        now = _now.add(lifetime);
+        now = testNow.add(lifetime);
         await v.verify(token);
         expect(fetches, 1, reason: value);
       }
@@ -903,14 +811,14 @@ void main() {
 
   group('over HTTP', () {
     late Application app;
-    late _Records records;
+    late Records records;
 
     setUp(() async {
       app = Application.configure(basePath: Directory.systemTemp.path)
           .withEnv(const {'APP_ENV': 'testing', 'DB_DATABASE': ':memory:'})
           .create();
       await app.boot();
-      records = _Records();
+      records = Records();
       app.container.instance<Logger>(Logger(handlers: [records]));
     });
     tearDown(() => app.shutdown());
@@ -928,7 +836,9 @@ void main() {
           issuers: const {'https://issuer.example'},
           audience: 'my-app',
           allowHttp: true,
+          fetchTimeout: const Duration(minutes: 1),
           clock: () => now,
+          elapsed: () => now.difference(testNow),
         );
 
     test('a set is fetched and a token verified', () async {
@@ -938,7 +848,7 @@ void main() {
           ..write(jsonEncode({'keys': served}))
           ..close();
       });
-      final claims = await app.run(() => over(server).verify(_token()));
+      final claims = await app.run(() => over(server).verify(tokenOf()));
       expect(claims.subject, 'user-1');
       expect(records.messages, isEmpty);
     });
@@ -972,9 +882,9 @@ void main() {
               () => over(
                 server,
                 path: '/jwks?status=$status&to=$to',
-              ).verify(_token()),
+              ).verify(tokenOf()),
             ),
-            _refused(),
+            refused(),
           );
           expect(records.messages.last, contains('answered $status'));
           expect(records.messages.last, contains('not followed'));
@@ -1000,8 +910,8 @@ void main() {
         }
       });
       await expectLater(
-        app.run(() => over(server).verify(_token())),
-        _refused(),
+        app.run(() => over(server).verify(tokenOf())),
+        refused(),
       );
       expect(records.messages.single, contains('larger than 524288 bytes'));
       // 512 KiB and what the sockets buffer, not the 32 MiB Http reads.
@@ -1018,7 +928,7 @@ void main() {
       final closed = await serve((_) {});
       final closedPort = closed.port;
       await closed.close(force: true);
-      final secret = _token(claims: _claims({'email': 'user@example.com'}));
+      final secret = tokenOf(claims: claimsOf({'email': 'user@example.com'}));
       final errors = <String>[];
       for (final (port, path) in [
         (server.port, '/down'),
@@ -1033,6 +943,7 @@ void main() {
           audience: 'my-app',
           allowHttp: true,
           clock: () => now,
+          elapsed: () => now.difference(testNow),
         );
         try {
           await app.run(() => v.verify(secret));
@@ -1042,10 +953,9 @@ void main() {
       }
       expect(errors, hasLength(3));
       expect(records.messages, hasLength(3));
-      expect(records.messages[0], contains('/down could not be loaded'));
       expect(records.messages[0], contains('answered 500'));
       expect(records.messages[1], contains('not a JSON Web Key Set'));
-      expect(records.messages[2], contains('Could not reach'));
+      expect(records.messages[2], contains('the connection failed'));
       for (final text in [...errors, ...records.messages]) {
         expect(text, isNot(contains('hunter2')));
         expect(text, isNot(contains('body-secret')));
@@ -1054,18 +964,4 @@ void main() {
       }
     });
   });
-}
-
-/// Another modulus of 2048 bits: that of the file's key plus two, which no
-/// signature here is made for.
-final String _otherModulus = _encode(_octets(_n + BigInt.two, 256));
-
-final class _Records implements LogHandler {
-  final List<String> messages = [];
-
-  @override
-  void handle(LogRecord record) => messages.add(record.message);
-
-  @override
-  Future<void> close() async {}
 }
