@@ -6,4 +6,4 @@
 
 ### Fixed
 
-- A transaction no longer hangs when a callback of a nested one (`DB.afterRollback`, and `afterCommit` in a `refreshDatabase` test) waits for work that was itself waiting for that nested one: a query or a `Cache.remember` of the body, or the next nested transaction. The same holds for a transaction the callback starts without awaiting it. Such calls ended before 1.29.3.
+- A transaction no longer hangs when a callback of a nested one (`DB.afterRollback`, and `afterCommit` in a `refreshDatabase` test) waits for work that was itself waiting for that nested one: a query or a `Cache.remember` of the body, or the next nested transaction. The same holds for a transaction the callback starts without awaiting it, which ended in 1.29.2 and hung since 1.29.3.
