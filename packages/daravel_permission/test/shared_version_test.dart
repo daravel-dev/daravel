@@ -273,6 +273,7 @@ void main() {
     await nextRead();
     expect(await admin(a), 200);
     expect(await admin(b), 200);
+    expect(await version(a), isA<int>(), reason: 'replaced');
     await revoke(a);
     expect(await admin(a), 403);
     await nextRead();
@@ -348,9 +349,18 @@ void main() {
         await Future<void>.delayed(const Duration(milliseconds: 100));
         expect(await admin(a2), 403, reason: 'told by the coordinator');
 
+        // Checks go on without the store, from the database.
+        await nextRead();
+        expect(await Future.wait([admin(a1), admin(a2), admin(b)]), [
+          403,
+          403,
+          403,
+        ]);
+        expect(await admin(b, id: 2), 200);
+
         shared.down = false;
         await nextRead();
-        // The isolate that made the change may never be asked again.
+        // Announced by whichever isolate is asked first.
         expect(await admin(a2), 403);
         await nextRead();
         expect(await admin(b), 403);
