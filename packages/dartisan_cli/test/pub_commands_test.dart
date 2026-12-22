@@ -299,6 +299,120 @@ dependency_overrides:
       expect(dartCalls, isEmpty);
     });
 
+    group('in a project on a local checkout', () {
+      late Directory checkout;
+
+      /// A checkout whose packages have a version that pub.dev has not, so
+      /// that one looked for there fails to resolve.
+      setUp(() async {
+        checkout = await Directory.systemTemp.createTemp('pub_checkout_');
+        const needs = {
+          'daravel': <String>[],
+          'daravel_lints': <String>[],
+          'daravel_mysql': ['daravel'],
+          'daravel_test': ['daravel', 'daravel_lints'],
+          'dartisan_cli': ['daravel'],
+          'daravel_session': ['daravel'],
+          'daravel_horizon': ['daravel', 'dartisan_cli'],
+          'daravel_redis': [
+            'daravel',
+            'daravel_horizon',
+            'daravel_session',
+            'dartisan_cli',
+          ],
+          'daravel_postgres': ['daravel'],
+        };
+        for (final MapEntry(key: package, value: packages) in needs.entries) {
+          File(p.join(checkout.path, 'packages', package, 'pubspec.yaml'))
+            ..createSync(recursive: true)
+            ..writeAsStringSync(
+              [
+                'name: $package',
+                'version: 99.0.0',
+                'environment:',
+                '  sdk: ^3.0.0',
+                'dependencies:',
+                for (final other in packages) '  $other: ^99.0.0',
+                '',
+              ].join('\n'),
+            );
+        }
+        final files = newProjectFiles(
+          package: 'shop',
+          appName: 'Shop',
+          source: PathSource(checkout.path),
+          appKey: 'base64:test',
+        );
+        // Only the framework's packages: `pub get` needs no network then.
+        File(p.join(project.path, 'pubspec.yaml')).writeAsStringSync(
+          files['pubspec.yaml']!.replaceAll(
+            RegExp(r'^  (?!daravel|dartisan|sdk)\w+: .*\n', multiLine: true),
+            '',
+          ),
+        );
+      });
+
+      tearDown(() => deleteTempDirectory(checkout));
+
+      Future<void> resolves(String after) async {
+        final get = await Process.run(dartExecutable(), [
+          'pub',
+          'get',
+          '--offline',
+        ], workingDirectory: project.path);
+        expect(
+          get.exitCode,
+          0,
+          reason: '$after: ${get.stderr}\n${read('pubspec.yaml')}',
+        );
+      }
+
+      int entries(String package) => RegExp(
+        '^  $package:',
+        multiLine: true,
+      ).allMatches(read('pubspec.yaml')).length;
+
+      test('every package pub:add adds resolves, whatever the order', () async {
+        final original = read('pubspec.yaml');
+        await resolves('new');
+        for (final order in [
+          ['session', 'redis', 'horizon'],
+          ['redis', 'horizon', 'session'],
+        ]) {
+          File(p.join(project.path, 'pubspec.yaml'))
+              .writeAsStringSync(original);
+          for (final name in order) {
+            final (code, output) = await dartisan([
+              'pub:add',
+              name,
+              '--no-get',
+            ]);
+            expect(code, 0, reason: output);
+            expect(
+              installedPackages(read('pubspec.yaml'))['daravel_$name'],
+              'path',
+              reason: '$name of $order',
+            );
+            await resolves('$name of $order');
+          }
+          for (final name in order) {
+            expect(entries('daravel_$name'), 2, reason: name);
+          }
+          final done = read('pubspec.yaml');
+          await dartisan(['pub:add', ...order, '--no-get']);
+          expect(read('pubspec.yaml'), done);
+        }
+      });
+
+      test('redis:install and db:install too', () async {
+        expect((await dartisan(['redis:install', '--no-get'])).$1, 0);
+        await resolves('redis:install');
+        expect((await dartisan(['db:install', 'postgres', '--no-get'])).$1, 0);
+        await resolves('db:install');
+        expect(entries('daravel_postgres'), 2);
+      });
+    });
+
     test('pub:add reverb: withReverb, its commands, REVERB_SERVER_*', () async {
       final (code, output) = await dartisan(['pub:add', 'reverb', '--no-get']);
       expect(code, 0);

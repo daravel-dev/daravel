@@ -6,7 +6,7 @@ import 'package:path/path.dart' as p;
 
 import 'db_install.dart';
 import 'generator.dart';
-import 'pub_commands.dart' show addPathDependency, daravelPath;
+import 'pub_commands.dart' show addPathDependency, checkoutNeeds, daravelPath;
 
 const DriverPackage _redis = DriverPackage(
   package: 'daravel_redis',
@@ -131,7 +131,12 @@ final class RedisInstallCommand extends Command<int> {
     update(
       'pubspec.yaml',
       (text) => local != null
-          ? addPathDependency(text, _redis.package, local)
+          ? addPathDependency(
+              text,
+              _redis.package,
+              local,
+              needs: checkoutNeeds(root, local, _redis.package),
+            )
           : addDependency(text, _redis.package, '^$daravelVersion'),
       local != null
           ? '${_redis.package} from the local checkout'

@@ -177,27 +177,6 @@ void main() {
         ),
         0,
       );
-      // The unpublished packages from this checkout. daravel_redis depends
-      // on daravel_session and daravel_horizon by name, so those need an
-      // override too.
-      final pubspec = File(p.join(target, 'pubspec.yaml'));
-      String local(String package) =>
-          p.join(repo, 'packages', package).replaceAll(r'\', '/');
-      final source = pubspec.readAsStringSync();
-      expect(source, contains('dependency_overrides:\n'));
-      pubspec.writeAsStringSync(
-        source
-            .replaceFirst(
-              '  daravel_redis: ^$daravelVersion',
-              '  daravel_redis: {path: ${local('daravel_redis')}}',
-            )
-            .replaceFirst(
-              'dependency_overrides:\n',
-              'dependency_overrides:\n'
-                  '  daravel_session: {path: ${local('daravel_session')}}\n'
-                  '  daravel_horizon: {path: ${local('daravel_horizon')}}\n',
-            ),
-      );
       Future<ProcessResult> dart(List<String> args) =>
           Process.run(dartExecutable(), args, workingDirectory: target);
       final get = await dart(['pub', 'get']);
