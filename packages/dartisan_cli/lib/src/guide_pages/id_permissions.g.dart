@@ -224,6 +224,15 @@ server.
 Perubahan yang dibuat aplikasi Laravel terlihat dalam
 `PERMISSION_CACHE_TTL` (5 menit).
 
+Mengosongkan cache tidak mengubah hal ini: versi bersama lalu mendapat
+nilai baru, dan setiap server membaca ulang role dan permission. Selama
+cache store tidak bisa dihubungi, pengecekan membaca database kira-kira
+sekali per detik untuk setiap model, dan sebuah perubahan tetap tersimpan
+tetapi melempar error dari store itu, karena server lain belum
+mengetahuinya. Mereka mengetahuinya setelah store kembali dan sebuah role
+atau permission dicek di server yang membuat perubahan. Setelah perintah
+yang gagal dengan cara ini, jalankan `dartisan permission:cache-reset`.
+
 ## Teams
 
 Dengan `PERMISSION_TEAMS=true` (`permission.teams` di Spatie), role dan

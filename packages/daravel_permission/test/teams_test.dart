@@ -2757,7 +2757,7 @@ void teamTests({String? databaseUrl, bool postgres = false}) {
         await ana.givePermissionTo('x');
         expect(await version(), start, reason: 'not committed yet');
       });
-      expect(await version(), greaterThan(start));
+      expect(await version(), isNot(start));
       expect(await ana.checkPermissionTo('x'), isTrue);
     });
   });
