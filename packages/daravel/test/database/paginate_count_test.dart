@@ -32,6 +32,7 @@ final class _Answering implements DatabaseDriver {
   _Answering(this.answers);
 
   final List<List<Map<String, Object?>>> answers;
+  final List<String> statements = [];
 
   @override
   String get name => 'sqlite';
@@ -52,7 +53,10 @@ final class _Answering implements DatabaseDriver {
   Future<List<Map<String, Object?>>> select(
     String sql, [
     List<Object?> bindings = const <Object?>[],
-  ]) async => answers.removeAt(0);
+  ]) async {
+    statements.add(sql);
+    return answers.removeAt(0);
+  }
 
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
@@ -192,12 +196,17 @@ void main() {
     expect(none.total, 0);
   });
 
-  // The count of these is not the number of their rows (or, for a lock, it
-  // locks): their total is what it was, the count's.
-  final counted = <String, (QueryBuilder Function(QueryBuilder), int)>{
-    'grouped': ((q) => q.select(['kind']).groupBy(['kind']), 3),
+  // The count of these need not be the number of their rows (or, for a
+  // lock, it locks): their total is what it was, the count's. That of a
+  // grouped query is the first group's, which this does not hold it to.
+  final counted = <String, (QueryBuilder Function(QueryBuilder), int?)>{
+    'grouped': ((q) => q.select(['kind']).groupBy(['kind']), null),
     'with a raw column': ((q) => q.selectRaw('DISTINCT kind'), 5),
     'with a raw order': ((q) => q.orderByRaw('id % 2'), 5),
+    'with a raw expression as an order column': (
+      (q) => q.orderBy(const RawExpression('id % 2')),
+      5,
+    ),
     'locked': ((q) => q.lockForUpdate(), 5),
     'with a shared lock': ((q) => q.sharedLock(), 5),
   };
@@ -207,7 +216,38 @@ void main() {
         () => shape(db.table('items')).paginate(),
       );
       expect(statements, ['count', 'rows']);
-      expect(page.total, total);
+      if (total != null) {
+        expect(page.total, total);
+      }
+    });
+  }
+
+  // With canned answers, as SQLite refuses these or their count: `HAVING`
+  // without a group is MySQL's, a filter of rows there, and the count of a
+  // `DISTINCT` or a union is not written as a database takes it.
+  for (final (name, shape) in <(String, QueryBuilder Function(QueryBuilder))>[
+    ('having', (q) => q.havingRaw('id > 1')),
+    ('distinct', (q) => q.select(['kind']).distinct()),
+    ('union', (q) => q.union(q.clone())),
+  ]) {
+    test('a $name query is counted first', () async {
+      final driver = _Answering([
+        [
+          {'aggregate': 1},
+        ],
+        [
+          {'kind': 'a'},
+        ],
+      ]);
+      final answering = DatabaseManager(
+        _config,
+        drivers: {'sqlite': (_, _) => driver},
+      );
+      addTearDown(answering.closeAll);
+      await shape(answering.table('items')).paginate();
+      expect(driver.statements, hasLength(2));
+      expect(driver.statements.first, contains('COUNT('));
+      expect(driver.statements.last, isNot(contains('COUNT(')));
     });
   }
 

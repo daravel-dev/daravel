@@ -57,7 +57,7 @@ void main() {
     test('is recorded with Laravel 13, with every row', () {
       expect(golden['laravel'], startsWith('13.'));
       expect(golden['php'], isA<String>());
-      expect(rows, hasLength(164));
+      expect(rows, hasLength(168));
       expect({for (final row in rows) row.id}, hasLength(rows.length));
     });
 

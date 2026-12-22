@@ -90,7 +90,9 @@ final class EdgeCase {
         ),
     ];
     final result = outcome['page'] as Map<String, Object?>?;
-    if (method != 'paginate' || result?['current_page'] != 1) {
+    if (method != 'paginate' ||
+        result?['current_page'] != 1 ||
+        statements.length < 2) {
       return statements;
     }
     final [count, rows] = statements;
@@ -126,7 +128,9 @@ String encodeCursorText(String text) => base64Url
 // 5. The first page of `paginate`: Laravel counts, then reads the page.
 //    Daravel reads the page first, and counts only when it is full: the
 //    rows of one that is not are the total. [EdgeCase.laravelStatements]
-//    puts the page first and drops the count of one that is not full.
+//    puts the page first and drops the count of one that is not full. One
+//    without rows is a known difference: Laravel runs the count alone,
+//    Daravel the page alone.
 
 /// A statement of Laravel in the common form (4 above).
 (String, List<Object?>) laravelForm(String sql, List<Object?> bindings) => (
@@ -340,6 +344,9 @@ const _listOrMap =
 const _offsetBeyond =
     'Laravel computes the offset in floating point, beyond 64 bits here, '
     'and reads it back as 0; Daravel\'s offset is Pagination.maxOffset';
+const _emptyFirstPage =
+    'Laravel counts, and reads no page when the count is 0; Daravel reads '
+    'the first page, and does not count one that is not full';
 const _sizeBelowOne =
     'Laravel takes the size as it is (LIMIT 0 for 0, no LIMIT for a '
     'negative one); Daravel reads a size below 1 as 1';
@@ -354,6 +361,8 @@ const knownDifferences = <String, String>{
   'builder-paginate-page-9223372036854775807': _offsetBeyond,
   'builder-simplePaginate-page-9223372036854775807': _offsetBeyond,
   'model-paginate-page-9223372036854775807': _offsetBeyond,
+  'builder-paginate-first-page-empty': _emptyFirstPage,
+  'model-paginate-first-page-empty': _emptyFirstPage,
   'builder-paginate-per-page-0': _sizeBelowOne,
   'builder-paginate-per-page--5': _sizeBelowOne,
   'builder-paginate-per-page-largest': _sizeBeyond,

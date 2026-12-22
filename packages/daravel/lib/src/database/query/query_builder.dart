@@ -1474,7 +1474,6 @@ final class QueryBuilder {
       _ast.groups.isEmpty &&
       _ast.havings.isEmpty &&
       _ast.unions.isEmpty &&
-      _ast.groupLimit == null &&
       _ast.lock == LockMode.none &&
       !_ast.columns.any((column) => column is RawExpression) &&
       !_ast.orders.any((o) => o.raw != null || o.column is RawExpression);
