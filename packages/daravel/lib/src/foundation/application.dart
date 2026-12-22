@@ -4200,13 +4200,13 @@ final class Application {
   /// reverse order, the last one added first.
   ///
   /// A log handler may still write to the database when it closes: what is
-  /// opened for that is closed again. Both have the shutdown timeout
-  /// (`SHUTDOWN_TIMEOUT`), so that a handler that never ends does not hold
-  /// the shutdown. The database opens no connection afterwards: work that
-  /// still runs and asks for one gets a [StateError].
+  /// opened for that is closed again, within the shutdown timeout
+  /// (`SHUTDOWN_TIMEOUT`). The database opens no connection afterwards: work
+  /// that still runs and asks for one gets a [StateError].
   ///
   /// Each of these runs also when one before it fails. The first failure is
-  /// thrown once all have run, and any other is logged.
+  /// thrown once all have run, and any other is logged, or written to stderr
+  /// once the log has closed.
   ///
   /// An application is released once: calls at the same time or later get
   /// the result of that release. A call during [boot] ends it after the step
@@ -4232,7 +4232,7 @@ final class Application {
           // What was logged since, such as why the boot failed. The callers
           // are reporting that failure: one of the log must not replace it.
           try {
-            await logger.close().timeout(_shutdownTimeout(null));
+            await logger.close();
           } on Object {
             // Nowhere left to report it.
           }
@@ -4351,34 +4351,22 @@ final class Application {
     final hooks = [..._builder._shutdownHooks.reversed];
     final clock = Stopwatch()..start();
     (Object, StackTrace)? first;
-    Future<void> step(
-      String what,
-      FutureOr<void> Function() body, {
-      Duration Function()? atMost,
-    }) async {
+    var logClosed = false;
+    Future<void> step(String what, FutureOr<void> Function() body) async {
       _releasingStep = what;
       try {
         final done = Future<void>.sync(body);
-        final left = within == null ? atMost?.call() : within - clock.elapsed;
-        if (left == null) {
+        if (within == null) {
           await done;
         } else {
           // At least a moment, also for the steps after a slow one.
-          const moment = Duration(milliseconds: 500);
-          final limit = left > moment ? left : moment;
-          await done.timeout(
-            limit,
-            onTimeout: () => throw TimeoutException(
-              'Releasing $what did not end in time',
-              limit,
-            ),
-          );
+          await done.timeout(_atLeastAMoment(within - clock.elapsed));
         }
       } on Object catch (error, stackTrace) {
         if (within == null && first == null) {
           first = (error, stackTrace);
         } else {
-          _reportReleaseFailure(what, error, stackTrace);
+          _reportReleaseFailure(what, error, stackTrace, logClosed: logClosed);
         }
       }
       _releasingStep = null;
@@ -4461,45 +4449,63 @@ final class Application {
       () => container.resolved<DatabaseManager>()?.closeAll(),
     );
     Container.removeRoot(container);
-    // After the others, whose failures it takes. A handler may still write
-    // to the database, over a new connection. One that never ends must not
-    // hold the shutdown: the log has as long as the requests had, together
-    // with what closes after it.
-    final timeout = _shutdownTimeout(_servedTimeout);
-    final logged = Stopwatch()..start();
-    Duration left() => timeout - logged.elapsed;
-    await step(
-      'the logger',
-      () => _hasLogger ? logger.close() : null,
-      atMost: left,
-    );
-    await step('the database connections opened since', () {
+    // After the others, whose failures it takes; its own go to stderr. A
+    // handler may still write to the database, over a new connection.
+    await step('the logger', () {
+      logClosed = true;
+      return _hasLogger ? logger.close() : null;
+    });
+    await step('the database connections opened since', () async {
       // Work that outlives the application (a job past its timeout) may
       // still ask for one, also from a manager made only then: nothing
       // would close it, and its socket would keep the process alive.
       container.extend<DatabaseManager>(
-        (manager, _) =>
-            manager..refuseConnections('the application has shut down'),
+        (manager, _) => manager
+          ..refuseConnections('the application has shut down')
+          ..onCloseWarning = _writeToStderr,
       );
-      return container.resolved<DatabaseManager>()?.closeAll();
-    }, atMost: left);
+      // That work may also hold one it got meanwhile: a stop that waited for
+      // it is no failure.
+      final limit = _atLeastAMoment(_shutdownTimeout(_servedTimeout));
+      await container.resolved<DatabaseManager>()?.closeAll().timeout(
+        limit,
+        onTimeout: () => _writeToStderr(
+          'Shutdown: a database connection opened while the log closed is '
+          'still in use after ${limit.inMilliseconds / 1000}s; leaving it '
+          'behind.',
+        ),
+      );
+    });
     return first;
   }
 
-  void _reportReleaseFailure(String what, Object error, StackTrace stackTrace) {
+  /// [left], or a moment when there is less.
+  static Duration _atLeastAMoment(Duration left) {
+    const moment = Duration(milliseconds: 500);
+    return left > moment ? left : moment;
+  }
+
+  void _reportReleaseFailure(
+    String what,
+    Object error,
+    StackTrace stackTrace, {
+    required bool logClosed,
+  }) {
     final message = 'Shutdown: releasing $what failed';
     try {
-      if (_hasLogger) {
+      if (_hasLogger && !logClosed) {
         logger.error(message, error: error, stackTrace: stackTrace);
       } else {
-        // The boot failed before it read how to log.
-        stderr.writeln('$message: $error');
+        // The boot failed before it read how to log, or the log has closed.
+        _writeToStderr('$message: $error');
       }
     } on Object {
       // A log that fails, or an error that cannot say what it is, keeps
       // nothing from being released.
     }
   }
+
+  static void _writeToStderr(String message) => stderr.writeln(message);
 }
 
 /// When a hook of [ApplicationBuilder.withShutdown] runs, which says what it

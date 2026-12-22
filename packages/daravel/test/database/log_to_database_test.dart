@@ -55,9 +55,10 @@ void _tests({required bool postgres}) {
   });
 
   /// How the shutdown of the application ended, in a process that ended too.
-  Future<({String outcome, int after})> run({
+  Future<String> run({
     String then = '',
     String provider = '',
+    String how = '',
     String timeout = '30s',
   }) async {
     final process = await Process.start(Platform.resolvedExecutable, [
@@ -65,6 +66,7 @@ void _tests({required bool postgres}) {
       jsonEncode({...env, 'SHUTDOWN_TIMEOUT': timeout}),
       then,
       provider,
+      how,
     ]);
     final out = process.stdout.transform(utf8.decoder).join();
     final err = process.stderr.transform(utf8.decoder).join();
@@ -80,11 +82,7 @@ void _tests({required bool postgres}) {
     final said = 'stdout: ${await out}\nstderr: ${await err}';
     expect(ended, isTrue, reason: 'the process still ran.\n$said');
     expect(code, 0, reason: said);
-    final result = jsonDecode(await out) as Map<String, Object?>;
-    return (
-      outcome: result['outcome']! as String,
-      after: result['after']! as int,
-    );
+    return out;
   }
 
   Future<List<Object?>> lines() => other.run(
@@ -93,40 +91,33 @@ void _tests({required bool postgres}) {
     ],
   );
 
-  test('a log handler writes its last lines to the database', () async {
-    expect((await run()).outcome, 'ended');
-    expect(await lines(), ['the last line']);
-  });
-
-  test('one that fails afterwards is the failure of the shutdown', () async {
-    final (:outcome, after: _) = await run(then: 'fails');
-    expect(outcome, contains('the log handler failed'));
-    expect(await lines(), ['the last line']);
-  });
-
-  test('one that fails does not hide what failed before', () async {
-    final (:outcome, after: _) = await run(then: 'fails', provider: 'fails');
-    expect(outcome, contains('the provider failed'));
-    expect(await lines(), contains('the last line'));
-  });
-
-  for (final then in ['hangs', if (postgres) 'waits for a query']) {
-    test('one that never ends ($then) has SHUTDOWN_TIMEOUT', () async {
-      final (:outcome, :after) = await run(then: then, timeout: '1s');
-      expect(outcome, contains('TimeoutException'));
-      expect(outcome, contains('the logger'));
-      expect(after, inInclusiveRange(900, 5000));
-      expect(await lines(), ['the last line']);
+  for (final how in ['', 'served']) {
+    test('a log handler writes its last lines to the '
+        'database${how.isEmpty ? '' : ' of a server that stops'}', () async {
+      expect(await run(how: how), 'ended');
+      expect(await lines(), contains('the last line'));
     });
   }
 
-  test('nor does one that never ends hide what failed before', () async {
-    final (:outcome, after: _) = await run(
-      then: 'hangs',
-      provider: 'fails',
-      timeout: '1s',
-    );
-    expect(outcome, contains('the provider failed'));
+  test('one that fails afterwards is the failure of the shutdown', () async {
+    expect(await run(then: 'fails'), contains('the log handler failed'));
     expect(await lines(), contains('the last line'));
   });
+
+  test('one that fails does not hide what failed before', () async {
+    expect(
+      await run(then: 'fails', provider: 'fails'),
+      contains('the provider failed'),
+    );
+    expect(await lines(), contains('the last line'));
+  });
+
+  // The handler itself has no limit of its own: the process has.
+  for (final then in ['hangs', if (postgres) 'waits for a query']) {
+    test('one that never ends ($then) does not keep a server that was told '
+        'to stop', () async {
+      await run(then: then, how: 'served', timeout: '1s');
+      expect(await lines(), contains('the last line'));
+    });
+  }
 }

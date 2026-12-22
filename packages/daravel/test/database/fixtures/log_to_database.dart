@@ -32,6 +32,17 @@ final class _DatabaseLog implements LogHandler {
   }
 }
 
+final class _Logs extends ServiceProvider {
+  _Logs(this.then);
+
+  final String then;
+
+  @override
+  void boot(Container container) => container.make<Logger>()
+    ..addHandler(_DatabaseLog(then))
+    ..info('the last line');
+}
+
 final class _Fails extends ServiceProvider {
   @override
   Future<void> shutdown(Container container) =>
@@ -39,32 +50,39 @@ final class _Fails extends ServiceProvider {
 }
 
 /// An application with a log handler that writes to its database, which is
-/// used, logs and shuts down. Prints how the shutdown ended, and after how
-/// many milliseconds.
+/// used, logs and shuts down, or serves until a signal. Prints how that
+/// ended.
 Future<void> main(List<String> args) async {
-  final [env, then, provider] = args;
-  final app = Application.configure(basePath: Directory.systemTemp.path)
-      .withEnv({
-        'APP_ENV': 'testing',
-        'LOG_CHANNEL': 'null',
-        for (final MapEntry(:key, :value)
-            in (jsonDecode(env) as Map<String, Object?>).entries)
-          key: '$value',
-      })
-      .withProviders([if (provider == 'fails') _Fails()])
-      .create();
-  await app.boot();
-  app.logger.addHandler(_DatabaseLog(then));
-  await app.run(() => DB.select('select 1'));
-  app.logger.info('the last line');
-  final clock = Stopwatch()..start();
+  final [env, then, provider, how] = args;
+  Application create() =>
+      Application.configure(basePath: Directory.systemTemp.path)
+          .withEnv({
+            'APP_ENV': 'testing',
+            'LOG_CHANNEL': 'null',
+            'APP_PORT': '0',
+            for (final MapEntry(:key, :value)
+                in (jsonDecode(env) as Map<String, Object?>).entries)
+              key: '$value',
+          })
+          .withProviders([_Logs(then), if (provider == 'fails') _Fails()])
+          .create();
+
   var outcome = 'ended';
   try {
-    await app.shutdown();
+    if (how == 'served') {
+      Timer(
+        const Duration(seconds: 1),
+        () => Process.killPid(pid, ProcessSignal.sigterm),
+      );
+      await Application.serveWith(create);
+    } else {
+      final app = create();
+      await app.boot();
+      await app.run(() => DB.select('select 1'));
+      await app.shutdown();
+    }
   } on Object catch (error) {
     outcome = '$error';
   }
-  stdout.writeln(
-    jsonEncode({'outcome': outcome, 'after': clock.elapsedMilliseconds}),
-  );
+  stdout.write(outcome);
 }

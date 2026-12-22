@@ -1436,12 +1436,18 @@ final class DatabaseManager {
     }
   }
 
+  /// Takes what a close could not do in place of the log, once that has
+  /// closed itself (`Application.shutdown`).
+  @internal
+  void Function(String message)? onCloseWarning;
+
   /// Closes [driver] within [timeout], and returns its failure.
   Future<(Object, StackTrace)?> _close(
     DatabaseDriver driver,
     Duration timeout,
   ) async {
     _closing[driver] = false;
+    final warn = onCloseWarning ?? _logger?.warning;
     try {
       // Inside the try: a close that throws at once is a failure like
       // another, and the next drivers are still closed.
@@ -1466,12 +1472,12 @@ final class DatabaseManager {
         );
       }
     } on TimeoutException {
-      _logger?.warning(
+      warn?.call(
         'Database connection [${driver.name}] did not close within '
         '$timeout; leaving it behind.',
       );
     } on Object catch (error, stack) {
-      _logger?.warning(
+      warn?.call(
         'Database connection [${driver.name}] failed to close: $error',
       );
       return (error, stack);
