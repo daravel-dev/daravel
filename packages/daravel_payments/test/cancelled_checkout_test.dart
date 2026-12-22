@@ -82,6 +82,9 @@ void _tests(
   late MemoryHandler log;
   late List<PaymentPaid> paid;
 
+  /// How often the gateway was.
+  late int asked;
+
   /// Completed by a test: the gateway answers then.
   late Completer<void> answer;
 
@@ -109,11 +112,13 @@ void _tests(
     dir = Directory.systemTemp.createTempSync('daravel_payments_');
     log = MemoryHandler();
     paid = [];
+    asked = 0;
     answer = Completer<void>();
     goOn = Completer<void>();
     ended = Completer<Object?>();
     gateway = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     gateway.listen((request) async {
+      asked++;
       await request.drain<void>();
       await answer.future;
       request.response
@@ -339,7 +344,8 @@ void _tests(
     expect(await orders(), 0);
   });
 
-  test('the transaction ran past its timeout before the checkout', () async {
+  test('the transaction ran past its timeout before the checkout: the '
+      'gateway is not asked', () async {
     answer.complete();
     await app.run(
       () => expectLater(
@@ -351,8 +357,9 @@ void _tests(
       ),
     );
     goOn.complete();
-    await until(() => lines(.warning).isNotEmpty, 3);
-    expect((await find())?.reference, 'inv-1');
+    expect(await ended.future, isNotNull);
+    expect(asked, 0);
+    expect(await find(), isNull);
   });
 
   for (final commits in [true, false]) {
@@ -385,30 +392,21 @@ void _tests(
     });
   }
 
-  test('the order has a payment on record already: one error, and the '
-      'transaction around the savepoint is not harmed', () async {
+  test('the order has a payment on record already: the same checkout, and '
+      'the transaction around it goes on', () async {
     answer.complete();
     await app.run(checkout);
-    answer = Completer<void>();
     ended = Completer<Object?>();
     await app.run(
       () => DB.transaction(() async {
-        try {
-          await DB.transaction(
-            checkout,
-            timeout: const Duration(milliseconds: 100),
-          );
-        } on TransactionTimeoutException {
-          answer.complete();
-          await ended.future;
-        }
+        await checkout();
         await order();
       }),
     );
-    await until(() => lines(.error).isNotEmpty, 3);
+    expect(await ended.future, isNull);
+    expect(asked, 1);
     expect(await orders(), 1);
-    expect(lines(.error).single.context, containsPair('reference', 'inv-1'));
-    expect(lines(.warning), isEmpty);
+    expect(lines(.warning) + lines(.error), isEmpty);
   });
 
   test('a transaction that commits, or that its body rolls back, is left '

@@ -88,6 +88,7 @@ final class PaymentRequest {
     this.cancelUrl,
     this.methods = const [],
     this.metadata = const {},
+    this.idempotencyKey,
   });
 
   /// Your unique id of the order; the gateways key everything on it.
@@ -121,6 +122,26 @@ final class PaymentRequest {
 
   /// Your own data stored with the payment.
   final Map<String, Object?> metadata;
+
+  /// The same for every attempt that may make the same payment, for a
+  /// gateway that then makes it once (Stripe's `Idempotency-Key`).
+  /// `Payment.checkout` sets it, whatever is given here.
+  final String? idempotencyKey;
+
+  /// This request with [key] as its [idempotencyKey].
+  PaymentRequest withIdempotencyKey(String key) => PaymentRequest(
+    orderId: orderId,
+    amount: amount,
+    currency: currency,
+    items: items,
+    customer: customer,
+    description: description,
+    successUrl: successUrl,
+    cancelUrl: cancelUrl,
+    methods: methods,
+    metadata: metadata,
+    idempotencyKey: key,
+  );
 }
 
 /// A payment started at a gateway: where to send the customer.
@@ -250,6 +271,14 @@ abstract interface class PaymentGateway {
   /// Verifies a webhook ([InvalidPaymentSignatureException] when it is
   /// not from the gateway) and reads it.
   Future<PaymentEvent> parseWebhook(Request request);
+}
+
+/// A [PaymentGateway] that can find a payment it made by the order, for one
+/// that would make a second payment when it is asked twice.
+abstract interface class PaymentLookup {
+  /// The payment for [request] that can still be paid, or null. Asked before
+  /// [PaymentGateway.create] when an earlier attempt has no known end.
+  Future<PaymentCheckout?> findCheckout(PaymentRequest request);
 }
 
 /// Hex SHA-512 of [text].
