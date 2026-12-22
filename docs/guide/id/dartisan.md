@@ -564,7 +564,7 @@ Test menjawabnya dengan `expectsQuestion` dan kawan-kawannya
 ([Testing](testing.md#command-dartisan)).
 
 ### Berhenti dengan rapi
-<!-- sha256:9dec443bfa6c -->
+<!-- sha256:eaadeb4f774a -->
 
 Command yang menjalankan pekerjaan di latar belakang (sinkronisasi
 berkala, worker paralel, request yang masih berjalan setelah kode yang
@@ -603,7 +603,8 @@ dengan milik server. Command dengan `trapStopSignals` lalu mengakhiri
 prosesnya, karena pekerjaan yang ditinggalkan bisa memegang timer atau
 socket yang membuat proses tetap hidup. Hal ini tidak terjadi bila
 scheduler menjalankannya di dalam prosesnya sendiri (`schedule.command`,
-`DartisanRunner.runNamed`): di sana command mengembalikan 1. Sinyal kedua
+`DartisanRunner.runNamed`), atau bila command berjalan di isolate yang
+dijalankan program Anda: di sana command mengembalikan 1. Sinyal kedua
 langsung meninggalkan pekerjaan itu. Atur `SHUTDOWN_TIMEOUT` di bawah stop
 timeout service manager Anda: Docker menunggu 10s secara default,
 Kubernetes 30s, dan systemd 90s.

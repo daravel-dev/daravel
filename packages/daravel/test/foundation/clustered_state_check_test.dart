@@ -232,6 +232,74 @@ void main() {
       }
     });
 
+    test('refuses `array`, the other name of the memory store, wherever it is '
+        'named', () async {
+      for (final (env, processes) in [
+        (const {'APP_CLUSTERED': 'true'}, null),
+        (const <String, String>{}, 2),
+      ]) {
+        for (final (setting, named) in [
+          (const {'CACHE_STORE': 'array'}, 'CACHE_STORE=memory'),
+          (const {'CACHE_LIMITER': 'array'}, 'CACHE_LIMITER=array'),
+          (
+            const {'QUEUE_UNIQUE_LOCK_STORE': 'array'},
+            'QUEUE_UNIQUE_LOCK_STORE=array',
+          ),
+          (const <String, String>{}, 'idempotent(store: array)'),
+        ]) {
+          final outcome = await _serve(
+            {...env, ..._shared, ...setting},
+            processes: processes,
+            configure: (builder) => builder.withRouting(
+              api: (r) => r
+                  .post('/a', (_) => 'a')
+                  .idempotent(store: setting.isEmpty ? 'array' : 'database'),
+            ),
+          );
+          expect(
+            outcome.refused?.message,
+            contains('between them: $named.'),
+            reason: '$env $setting',
+          );
+        }
+      }
+    });
+
+    test('a store of the application that has the name of a built-in one is '
+        'refused when it is not shared either', () async {
+      for (final (env, processes) in [
+        (const {'APP_CLUSTERED': 'true'}, null),
+        (const <String, String>{}, 2),
+      ]) {
+        for (final name in ['array', 'memory']) {
+          for (final shared in [true, false]) {
+            final outcome = await _serve(
+              {...env, ..._shared},
+              processes: processes,
+              configure: (builder) => builder
+                  .withCacheStore(
+                    name,
+                    (c) => shared
+                        ? DatabaseStore(c.make<DatabaseManager>())
+                        : MemoryStore(),
+                  )
+                  .withRouting(
+                    api: (r) =>
+                        r.post('/a', (_) => 'a').idempotent(store: name),
+                  ),
+            );
+            expect(
+              outcome.refused?.message,
+              shared
+                  ? isNull
+                  : contains('between them: idempotent(store: $name).'),
+              reason: '$env $name',
+            );
+          }
+        }
+      }
+    });
+
     test('refuses with several isolates too, before they start', () async {
       final outcome = await _serve({
         'APP_CLUSTERED': 'true',

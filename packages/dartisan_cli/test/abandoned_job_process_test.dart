@@ -131,21 +131,77 @@ void main() {
         expect(output, contains('the worker returned $code'));
       },
     );
+  }
 
+  test(
+    'a worker run by schedule:run leaves the process to it: the run ends '
+    'with its other tasks',
+    timeout: const Timeout(Duration(minutes: 4)),
+    () async {
+      final (exit, output) = await run('hang', ['schedule:run']);
+      expect(exit, 0, reason: output.join('\n'));
+      expect(
+        output,
+        contains(allOf(contains('Running [queue:work'), contains('DONE'))),
+      );
+    },
+  );
+
+  for (final (command, job, how) in [
+    ('schedule:run', 'again', ''),
+    ('schedule:work', 'again', ''),
+    ('schedule:work', 'limit', ', also past its --memory'),
+    ('schedule:work', 'throws', ', also when its shutdown fails'),
+  ]) {
     test(
-      'so does one run by schedule:run (the worker returns $code)',
+      '$command ends at once when its worker released a job whose handler '
+      'still runs$how: no retry beside it',
       timeout: const Timeout(Duration(minutes: 4)),
       () async {
-        final (exit, output) = await run(job, ['schedule:run']);
-        expect(exit, code, reason: output.join('\n'));
+        final (exit, output) = await run(job, [command]);
+        expect(exit, 1, reason: output.join('\n'));
+        expect(output.where((line) => line == 'handling'), hasLength(1));
+        expect(output, isNot(contains(contains('Running [queue:work'))));
+        expect(output, isNot(contains(contains('may run beside'))));
+      },
+    );
+  }
+
+  for (final command in ['schedule:run', 'schedule:work']) {
+    test(
+      '$command releases the overlap lock of its worker before it ends so: '
+      'the next one takes the task',
+      timeout: const Timeout(Duration(minutes: 4)),
+      () async {
+        for (var i = 0; i < 2; i++) {
+          final (exit, output) = await run('locked', [command]);
+          expect(exit, 1, reason: output.join('\n'));
+          expect(
+            output.where((line) => line == 'handling'),
+            hasLength(1),
+            reason: 'run ${i + 1}:\n${output.join('\n')}',
+          );
+        }
+      },
+    );
+  }
+
+  for (final (job, command, code) in [
+    ('hang', ['queue:work', '--once'], 0),
+    ('again', ['queue:work', '--once'], 1),
+    ('again', ['schedule:run'], 1),
+  ]) {
+    test(
+      '${command.first} in an isolate returns $code: the program around it '
+      'goes on',
+      timeout: const Timeout(Duration(minutes: 4)),
+      () async {
+        final (exit, output) = await run(job, ['isolate', ...command]);
+        expect(exit, 7, reason: output.join('\n'));
+        expect(output, contains('the isolate returned $code'));
         expect(
-          output,
-          contains(
-            allOf(
-              contains('Running [queue:work'),
-              contains(code == 0 ? 'DONE' : 'FAILED'),
-            ),
-          ),
+          output.where((line) => line.contains('may run beside')),
+          hasLength(code),
         );
       },
     );

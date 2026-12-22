@@ -6,6 +6,7 @@ import 'package:crypto/crypto.dart';
 import '../auth/auth_manager.dart';
 import '../auth/contracts.dart';
 import '../cache/cache.dart';
+import '../database/database_manager.dart';
 import '../foundation/cancellation.dart';
 import '../foundation/container.dart';
 import '../foundation/lock_extensions.dart';
@@ -31,7 +32,10 @@ import '../logging/logger.dart';
 ///
 /// The record is written after the handler, not in the transaction of its
 /// database writes: when the process dies between the two, the lock of the
-/// key expires after [lockFor] and a repeat runs the handler again.
+/// key expires after [lockFor] and a repeat runs the handler again. Inside a
+/// transaction that a middleware opened around the route, it is written, and
+/// the key given back, once that has committed; after a rollback there is no
+/// record, and a repeat runs the handler.
 final class IdempotentMiddleware implements Middleware {
   /// See `RouteEntry.idempotent` for the arguments.
   const IdempotentMiddleware({
@@ -131,6 +135,10 @@ final class IdempotentMiddleware implements Middleware {
 
   static const String _bodyAttribute = 'daravel.idempotent.body';
 
+  /// Before the fingerprint of a request whose body a middleware streamed
+  /// away: it tells the path and the query, not the body.
+  static const String _unread = 'unread:';
+
   /// Compares [request] with a repeat by [body] instead of by the bytes that
   /// came. For a middleware that opens a sealed body: a client seals it anew
   /// for each try, so the bytes differ and what is in them does not. [body]
@@ -204,9 +212,8 @@ final class IdempotentMiddleware implements Middleware {
         headers: {'retry-after': '1'},
       );
     }
-    var release = true;
+    var settled = false;
     var running = false;
-    var extend = false;
     // From here on: the read below may take longer than the lock lasts.
     final timeout =
         request.route?.timeoutDuration ??
@@ -221,6 +228,15 @@ final class IdempotentMiddleware implements Middleware {
         );
       }
     });
+    Future<void> giveBack() async {
+      heartbeat.cancel();
+      try {
+        await lock.release();
+      } on Object {
+        // It expires after [lockFor].
+      }
+    }
+
     try {
       // The holder before this one may have finished since the first look.
       final finished = await reach(() => cache.getStrict<String>(record));
@@ -254,13 +270,28 @@ final class IdempotentMiddleware implements Middleware {
         // is written, the lock stays and only time ends it.
         // The same when the request was cancelled at its timeout meanwhile.
         final value = _encode(response, fingerprint);
-        release = await CancellationToken.uncancellable(
-          () => _store(cache, record, value, longest, logger),
+        settled = true;
+        await CancellationToken.uncancellable(
+          () => DatabaseManager.afterOutcome(
+            committed: () async {
+              if (await _store(cache, record, value, longest, logger)) {
+                await giveBack();
+              } else {
+                _storeLater(
+                  cache,
+                  record,
+                  value,
+                  heartbeat,
+                  giveBack,
+                  longest,
+                  logger,
+                );
+              }
+            },
+            // The order is gone with the transaction, so a repeat must run.
+            rolledBack: giveBack,
+          ),
         );
-        if (!release) {
-          extend = true;
-          _storeLater(cache, record, value, lock, heartbeat, longest, logger);
-        }
       }
 
       final Response response;
@@ -279,15 +310,8 @@ final class IdempotentMiddleware implements Middleware {
       await settle(response);
       return response;
     } finally {
-      if (!extend) {
-        heartbeat.cancel();
-      }
-      if (release) {
-        try {
-          await lock.release();
-        } on Object {
-          // It expires after [lockFor].
-        }
+      if (!settled) {
+        await giveBack();
       }
     }
   }
@@ -366,23 +390,29 @@ final class IdempotentMiddleware implements Middleware {
 
   /// A hash of the path, the query and the body. A multipart body is
   /// hashed by its fields and files: its boundary differs in each attempt
-  /// of most clients. What [compareBody] was given goes before both.
+  /// of most clients. What [compareBody] was given goes before both. A body
+  /// that a middleware streamed away is not in it: see [_unread].
   static Future<String> _fingerprint(Request request) async {
     final type = request.headers.contentType;
     final opened = request.attributes[_bodyAttribute];
     final Object body;
-    if (opened != null) {
+    final unread = opened == null && request.bodyStreamedAway;
+    if (unread) {
+      body = '';
+    } else if (opened != null) {
       body = {
         'opened': await _parts(opened),
-        // The handler has them, whether [compareBody] was given them or not.
-        'files': await _parts(await request.uploadedFiles()),
+        // The handler has them, whether [compareBody] was given them or not;
+        // not those of a body that a middleware streamed away.
+        if (!request.bodyStreamedAway)
+          'files': await _parts(await request.uploadedFiles()),
       };
     } else if (multipartBoundary(type) != null) {
       body = await _parts(await request.body()) ?? '';
     } else {
       body = _hash(await request.bytes());
     }
-    return _hash(
+    final hash = _hash(
       utf8.encode(
         jsonEncode([
           request.path,
@@ -392,6 +422,7 @@ final class IdempotentMiddleware implements Middleware {
         ]),
       ),
     );
+    return unread ? '$_unread$hash' : hash;
   }
 
   static Future<Object?> _parts(Object? value) async => switch (value) {
@@ -499,14 +530,14 @@ final class IdempotentMiddleware implements Middleware {
   }
 
   /// Goes on where [_store] gave up, once a second for [longest], while
-  /// [heartbeat] extends [lock]. An outage longer than [lockFor] ends the
+  /// [heartbeat] extends the lock, and then calls [giveBack]. An outage longer than [lockFor] ends the
   /// lock, so the record must be there soon after the store is.
   void _storeLater(
     CacheRepository cache,
     String record,
     String value,
-    Lock lock,
     Timer heartbeat,
+    Future<void> Function() giveBack,
     Duration longest,
     Logger? logger,
   ) {
@@ -536,12 +567,7 @@ final class IdempotentMiddleware implements Middleware {
         return;
       }
       timer.cancel();
-      heartbeat.cancel();
-      try {
-        await lock.release();
-      } on Object {
-        // It expires after [lockFor].
-      }
+      await giveBack();
     });
   }
 
@@ -593,6 +619,20 @@ final class IdempotentMiddleware implements Middleware {
     final form = request.route?.formRequest;
     if (form != null && !await form.authorize(request)) {
       throw ForbiddenHttpException(form.forbiddenMessage);
+    }
+    if (fingerprint.startsWith(_unread)) {
+      Container.current.tryMake<Logger>()?.warning(
+        'Idempotency: a repeat of ${request.method} ${request.path} was '
+        'refused, since a middleware read its body with request.bodyStream() '
+        'and it cannot be compared. Give what was read to '
+        'IdempotentMiddleware.compareBody in that middleware.',
+      );
+      throw const HttpException(
+        409,
+        'This Idempotency-Key was used before, and the body of this request '
+        'cannot be compared.',
+        headers: {replayedHeader: 'true'},
+      );
     }
     final body = stored['b'] as String?;
     if (body == null) {

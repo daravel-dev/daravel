@@ -436,6 +436,7 @@ Laravel has no such option in its core. The header follows the IETF draft
 | the same key after the handler began and the answer was a 5xx (an exception, a `503` of its own, a cache or a pool that failed inside it, a request cancelled at its timeout) | that 5xx; the handler does not run again |
 | the same key after a 4xx (also a validation or authorization error rendered as a redirect), or after a 5xx from before the handler (maintenance, `throttle`, the declared validation) | runs again |
 | the same key after the handler answered below 400 and something after it failed (a middleware, the save of the session, the timeout of the route) | the answer of the handler |
+| the same key after a transaction that a middleware opened around the route rolled back | runs again |
 | the cache store cannot be reached, or was too slow to keep the key locked | `503` with `Retry-After`; the handler does not run |
 
 **Who asks.** An answer belongs to one route, method, host and user, so a key
@@ -496,7 +497,8 @@ Repeating those is safe without it. The session package logs a warning the
 first time the handler of such a route logs in or out, or gives the session
 a new id, under a key; it still keeps the answer, because a checkout that
 also logs in must not run twice. Other values that a handler put into the
-session or flashed are not put there again by a repeat either.
+session or flashed are not put there again by a repeat either, also when the
+session could not be saved the first time.
 
 **One key, one run.** A handler that commits the order and then loses the
 cache answers `503`, and so does one that wrote nothing. The server cannot
@@ -596,9 +598,14 @@ well. A slow handler extends its lock while it runs, for 30 times `lockFor:`
 (15 minutes by default) or for the timeout of the request, whichever is
 longer. One that still runs then, because what it waits for never answers,
 loses its key, the log says so, and a repeat runs beside it: raise `lockFor:`
-for a handler that needs longer. Open
-the transaction in the handler, not in a middleware around it: with the
-`database` store the lock would be part of that transaction, unseen by
+for a handler that needs longer.
+
+**A transaction around the route.** Inside a `DB.transaction` that a middleware
+opened, the answer is stored once that transaction has committed, and the key
+stays locked until then. After a rollback, a failed commit or a request
+cancelled before the commit nothing is stored, and a repeat runs the handler
+again, with whatever it did outside the database. With the `database` store open
+the transaction in the handler instead: the lock would be part of it, unseen by
 others until the commit.
 
 **What makes it another request.** The path, the query, the media type and
@@ -615,6 +622,18 @@ in memory whole, up to the body limit of the route: do not raise that limit
 far on such a route, also when its handler reads `request.bodyStream()`. The
 files of a multipart form are read as for `request.file(...)`; use that,
 since `request.bodyStream()` is empty after it.
+
+A middleware that reads `request.bodyStream()` leaves nothing to compare: a
+repeat with a body then gets a `409` with `Idempotency-Replayed: true` and
+without `Retry-After`, and does not run, be its body the same or another. (The
+[native engine](deployment.md#native-http-engine-experimental) holds a body of
+up to `HTTP_NATIVE_INLINE_BODY`, 1 MiB, in memory; one that small can be read
+again and is compared.) Such a middleware says what it read, and repeats are
+compared by that on both engines:
+
+```dart
+IdempotentMiddleware.compareBody(request, checksum);
+```
 
 For a browser app
 on another origin, expose `Retry-After` and `Idempotency-Replayed` in your
