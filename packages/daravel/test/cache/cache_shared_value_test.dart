@@ -302,6 +302,52 @@ void main() {
     }
   });
 
+  test('the database store, and models: who waited has rows and models of '
+      'its own, and saves through the database of the application', () async {
+    final app = Application.configure(basePath: dir.path)
+        .withEnv({
+          'APP_ENV': 'testing',
+          'DB_DATABASE': ':memory:',
+          'CACHE_STORE': 'database',
+        })
+        .withLogLevel(LogLevel.critical)
+        .create();
+    await app.boot();
+    addTearDown(app.shutdown);
+    await app.run(() async {
+      final db = Container.current.make<DatabaseManager>();
+      await const CreateCacheTable().up(SchemaBuilder(await db.connection()));
+      await db.statement(
+        'CREATE TABLE fruits (id INTEGER PRIMARY KEY, name TEXT)',
+      );
+      await db.table('fruits').insert({'id': 1, 'name': 'apple'});
+      for (final how in ['remember', 'flexible']) {
+        await Cache.flush();
+        final rows = await together(
+          ways<List<Map<String, Object?>>>(Cache.store)[how]!,
+          () => [
+            <String, Object?>{'id': 1},
+          ],
+          change: (rows, caller) => rows.first['id'] = caller,
+        );
+        expect(rows.map((rows) => rows.first['id']), [0, 1, 2]);
+
+        await Cache.flush();
+        final fruit = (await _Fruit.definition.query().first())!;
+        final fruits = await together(
+          ways<_Fruit>(Cache.store)[how]!,
+          () => fruit,
+          change: (fruit, caller) => fruit['name'] = '$how $caller',
+        );
+        expect(fruits.map((fruit) => fruit['name']), [
+          for (var caller = 0; caller < 3; caller++) '$how $caller',
+        ]);
+        await fruits.last.save();
+        expect(await db.table('fruits').value<String>('name'), '$how 2');
+      }
+    });
+  });
+
   test('once() gives one object to the calls of a request, and never to '
       'another request', () async {
     final app = Application.configure(basePath: dir.path)
@@ -331,6 +377,18 @@ void main() {
       ['home', 'guest'],
     ]);
   });
+}
+
+final class _Fruit extends Model {
+  static final ModelDefinition<_Fruit> definition = ModelDefinition<_Fruit>(
+    table: 'fruits',
+    factory: _Fruit.new,
+    timestamps: false,
+    fillable: const ['name'],
+  );
+
+  @override
+  ModelDefinition<_Fruit> get modelDefinition => definition;
 }
 
 /// A class of an application's own that goes to JSON.
