@@ -118,9 +118,10 @@ Future<Object?> chargeStatus(String id) async {
   `share: 0` membukanya berdasarkan jumlah saja.
 - **Layanan yang mati** setelah satu menit yang sibuk tidak terus dipakai
   karena keberhasilan lamanya: `share` juga terpenuhi bila terpenuhi pada
-  bagian terakhir rentang itu. Begitu semua panggilan gagal, breaker
-  terbuka paling lama setelah seperlima `within` (12 detik), atau pada
-  kegagalan ke-`failures` bila itu datang lebih lambat. Pada layanan yang
+  bagian terakhir rentang itu. Bila semua panggilan gagal, breaker
+  terbuka begitu seperlima `within` (12 detik) berlalu sejak kegagalan
+  pertama dan sudah ada `failures` panggilan yang gagal, atau lebih cepat.
+  Pada layanan yang
   menggantung, kegagalan pertama baru muncul saat panggilan pertama kena
   timeout, jadi buat `timeout` pendek.
 - **Selama terbuka**, panggilan langsung melempar `HttpBreakerException`
@@ -133,8 +134,9 @@ Future<Object?> chargeStatus(String id) async {
   panggilan Anda sendiri, bisa saja sebuah `POST`, bukan health check.
 - **`service`** adalah nama yang dipakai bersama oleh panggilan-panggilan,
   apa pun URL-nya. Tanpa nama, setiap host dan port dihitung sendiri.
-  Pengaturannya mengikuti tiap panggilan, jadi atur sebuah layanan di satu
-  fungsi seperti di atas.
+  Atur sebuah layanan di satu fungsi seperti di atas: pengaturannya
+  mengikuti tiap panggilan, kecuali `within`, yang hanya satu untuk semua
+  panggilan ke layanan itu.
 - **`maxConcurrent`** langsung menolak panggilan selama sebanyak itu
   panggilan ke layanan tersebut sedang berjalan (`isFull` bernilai true).
   Secara default tidak ada batas. Pasang batas untuk layanan yang bisa

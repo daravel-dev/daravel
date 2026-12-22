@@ -106,7 +106,7 @@ void main() {
 
     test('not after failures further apart than the window', () async {
       await fail(2);
-      Clock.travel(const Duration(seconds: 61));
+      Clock.travel(const Duration(seconds: 66));
       await fail(2);
       expect((await payments().get(url)).status, 500); // The third within it.
       await expectLater(
@@ -208,6 +208,101 @@ void main() {
           reason: 'offset $offset',
         );
       }
+    });
+
+    /// One call after another, each failing [every] after the last, until
+    /// one is refused: how many failed.
+    Future<int> failuresUntilRefused(Duration every) async {
+      answer = const ConnectionException('slow', isTimeout: true);
+      for (var count = 0; count < 100; count++) {
+        try {
+          await charge().get(url);
+        } on HttpBreakerException {
+          return count;
+        } on ConnectionException {
+          Clock.travel(every);
+        }
+      }
+      return 100;
+    }
+
+    test('dead right after successes, one caller: 12 s at most', () async {
+      for (final timeout in [5, 10, 14]) {
+        http.restore();
+        fake = http.fake({
+          '*': (ClientRequest _) => switch (answer) {
+            final int status => Http.response('', status),
+            final Object error => throw error,
+          },
+        });
+        Clock.fake(DateTime.utc(2026, 12, 22, 12));
+        answer = 200;
+        for (var i = 0; i < 100; i++) {
+          await charge().get(url);
+        }
+        // In the slot of the successes; the fifth is later than 12 s after
+        // the first of them unless the calls fail faster.
+        answer = 503;
+        for (var i = 0; i < 4; i++) {
+          await charge().get(url);
+        }
+        Clock.travel(Duration(seconds: timeout));
+        expect(
+          await failuresUntilRefused(Duration(seconds: timeout)),
+          (12 / timeout).ceil(),
+          reason: '$timeout s',
+        );
+      }
+    });
+
+    test('five in the window open it wherever the slots lie', () async {
+      for (final every in [14.0, 14.9]) {
+        for (final start in [0.0, 2.5, 5.9]) {
+          http.restore();
+          fake = http.fake({'*': (ClientRequest _) => throw answer});
+          Clock.fake(
+            DateTime.utc(
+              2026,
+              12,
+              22,
+              12,
+            ).add(Duration(milliseconds: (start * 1000).round())),
+          );
+          expect(
+            await failuresUntilRefused(
+              Duration(milliseconds: (every * 1000).round()),
+            ),
+            5,
+            reason: 'every $every s from $start s',
+          );
+        }
+      }
+    });
+
+    test('failures from before a success are not in a row', () async {
+      answer = 500;
+      for (var i = 0; i < 4; i++) {
+        await charge().get(url);
+      }
+      Clock.travel(const Duration(seconds: 6)); // A slot with failures only.
+      await traffic(seconds: 12, perSecond: 10);
+      answer = 500;
+      for (var i = 0; i < 4; i++) {
+        expect((await charge().get(url)).status, 500);
+        Clock.travel(const Duration(seconds: 7));
+      }
+      expect((await charge().get(url)).status, 500); // The fifth in a row.
+      await expectLater(
+        charge().get(url),
+        refuses(const Duration(seconds: 30)),
+      );
+    });
+
+    test('a clock set back counts from there', () async {
+      await traffic(seconds: 12, perSecond: 10);
+      await fail(4);
+      Clock.travel(const Duration(hours: -1));
+      expect(await failuresUntilRefused(const Duration(seconds: 1)), 5);
     });
 
     test('a rare call that fails: open at the fifth', () async {
@@ -452,7 +547,7 @@ void main() {
       final closed = <String>[];
       http.breakers.onChange = (service, state, _) => closed.add(service);
       for (var minute = 0; minute < 3; minute++) {
-        Clock.travel(const Duration(minutes: 1));
+        Clock.travel(const Duration(seconds: 70));
         for (var i = 0; i < 1500; i++) {
           answer = i.isEven ? 200 : 500;
           await http.request().breaker().get('https://h$minute-$i.example/');

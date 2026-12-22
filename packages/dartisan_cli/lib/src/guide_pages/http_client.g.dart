@@ -115,9 +115,9 @@ Future<Object?> chargeStatus(String id) async {
   `share: 0` opens on the number alone.
 - **A service that dies** after a busy minute is not kept in use by its
   old successes: `share` is also met when it is met over the latest part of
-  the window. Once every call fails, the breaker opens after at most a
-  fifth of `within` (12 s), or at failure number `failures` if that comes
-  later. With a service that hangs the first failures come only when the
+  the window. When every call fails, the breaker opens once a fifth of
+  `within` (12 s) has passed since the first failure and `failures` calls
+  have failed, or sooner. With a service that hangs the first failures come only when the
   first calls time out, so keep `timeout` short.
 - **While open**, calls throw `HttpBreakerException` at once and nothing is
   sent. `service` names the service and `retryAfter` says how long until it
@@ -127,8 +127,9 @@ Future<Object?> chargeStatus(String id) async {
   starts the cool-down again. That call is one of your own, a `POST`
   perhaps, not a health check.
 - **`service`** is the name that calls share, whatever their URL. Without
-  it each host and port counts for itself. The settings are those of each
-  call, so configure a service in one function, as above.
+  it each host and port counts for itself. Configure a service in one
+  function, as above: the settings are those of each call, except `within`,
+  of which one holds for all calls to the service.
 - **`maxConcurrent`** refuses a call at once while that many to the service
   are running (`isFull` is true then). There is no limit by default. Set it
   for a service that may hang: the breaker only learns of that when the

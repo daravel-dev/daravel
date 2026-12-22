@@ -85,7 +85,8 @@ final class HttpBreakers {
     breaker
       ..state = state
       ..changes += 1
-      ..slots.clear();
+      ..slots.clear()
+      ..failingSince = null;
     onChange?.call(
       breaker.service,
       state,
@@ -148,9 +149,13 @@ final class _Breaker {
   bool probing = false;
 
   /// While closed: the tries that finished within the window, oldest slot
-  /// first; at most [slotCount], however many tries there are.
+  /// first, however many tries there are. The window is [slotCount] slots
+  /// and the current one, so never shorter than was asked for.
   final List<_Slot> slots = [];
   static const int slotCount = 10;
+
+  /// When the first of the failures since the last success was.
+  DateTime? failingSince;
 
   /// The length of a slot in microseconds, set by the first try counted:
   /// slots of two lengths could not be compared.
@@ -181,7 +186,7 @@ final class _Breaker {
   void forget(DateTime now) {
     final current = _slotAt(now);
     slots.removeWhere(
-      (slot) => slot.number > current || slot.number <= current - slotCount,
+      (slot) => slot.number > current || slot.number < current - slotCount,
     );
   }
 
@@ -196,20 +201,43 @@ final class _Breaker {
     if (slots.isEmpty || slots.last.number != number) {
       slots.add(_Slot(number));
     }
-    slots.last
-      ..finished += 1
-      ..failed += failed ? 1 : 0;
+    final slot = slots.last..finished += 1;
+    if (failed) {
+      slot
+        ..failed += 1
+        ..failedLast += 1;
+      failingSince ??= now;
+    } else {
+      slot.failedLast = 0;
+      failingSince = null;
+    }
   }
 
   /// The tries counted that say the service is down, or null: enough
   /// failures, and a large enough share of the tries, over the last two
-  /// slots or any longer time up to the whole window.
+  /// slots or any longer time up to the whole window; or enough failures
+  /// and no success for as long as two slots.
   ///
   /// Not the whole window alone: the successes of a busy minute would keep
   /// a service that died closed for half of the next, or all of it when
   /// few calls still finish. Not one slot alone: a short burst at its start
-  /// would open a busy service.
-  ({int failed, int finished})? down(BreakerSettings settings) {
+  /// would open a busy service. The failures in a row are for one caller
+  /// after another: a slot that also holds old successes hides theirs.
+  ({int failed, int finished})? down(DateTime now, BreakerSettings settings) {
+    final since = failingSince;
+    if (since != null &&
+        now.difference(since).inMicroseconds >= 2 * slotLength) {
+      var row = 0;
+      for (final slot in slots.reversed) {
+        row += slot.failedLast;
+        if (slot.failedLast < slot.finished) {
+          break; // A success.
+        }
+      }
+      if (row >= settings.failures) {
+        return (failed: row, finished: row);
+      }
+    }
     var failed = 0, finished = 0;
     for (var i = slots.length - 1; i >= 0; i--) {
       failed += slots[i].failed;
@@ -232,6 +260,9 @@ final class _Slot {
   final int number;
   int finished = 0;
   int failed = 0;
+
+  /// The failures since the last success in it.
+  int failedLast = 0;
 }
 
 /// One try that was let through.
@@ -274,8 +305,9 @@ final class BreakerTry {
           _breakers._change(breaker, BreakerState.closed, 'it answered');
         }
       } else if (failure != null || response != null) {
-        breaker.count(Clock.now(), _settings, failed: failure != null);
-        final down = failure == null ? null : breaker.down(_settings);
+        final now = Clock.now();
+        breaker.count(now, _settings, failed: failure != null);
+        final down = failure == null ? null : breaker.down(now, _settings);
         if (down != null) {
           _breakers._open(
             breaker,

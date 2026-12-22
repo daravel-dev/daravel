@@ -964,8 +964,9 @@ final class PendingRequest {
   ///
   /// Old successes do not hide that a service has died: the share is met
   /// too when it is met over the latest part of the window, a fifth of it
-  /// or more. When every call fails, that is after at most a fifth of
-  /// [within] (12 s) and [failures] failures.
+  /// or more. When every call fails, the breaker opens at the first failure
+  /// that is number [failures] or later and comes a fifth of [within]
+  /// (12 s) after the first, or sooner.
   ///
   /// When [coolDown] has passed one call goes through while the others
   /// still fail: an answer below 500 lets every call through again, another
@@ -981,8 +982,10 @@ final class PendingRequest {
   ///
   /// Calls that name the same [service] share the count, whatever their
   /// URL; without a name it is the host and port of the URL. The settings are
-  /// those of each call, so configure a service in one place. Each isolate
-  /// counts for itself.
+  /// those of each call, except [within], of which one holds for all calls
+  /// to a service: configure a service in one place. The window is counted
+  /// in tenths and may be up to one longer. Each isolate counts for
+  /// itself.
   PendingRequest breaker({
     String? service,
     int failures = 5,
