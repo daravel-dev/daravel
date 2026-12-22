@@ -138,6 +138,26 @@ final class TokenController {
 }
 // #endregion auth-token
 
+// #region auth-jwks
+// Firebase Authentication (Google, email, ...): the Admin SDK's checks.
+final firebase = JwksVerifier.firebase('my-project');
+
+// Google Sign-In, for the ID of one OAuth client.
+final google = JwksVerifier.google('123.apps.googleusercontent.com');
+
+// Any other provider.
+final auth0 = JwksVerifier(
+  Uri.parse('https://tenant.eu.auth0.com/.well-known/jwks.json'),
+  issuers: {'https://tenant.eu.auth0.com/'},
+  audience: 'https://api.example.com',
+);
+
+Future<String?> firebaseUid(String idToken) async {
+  final claims = await firebase.verify(idToken); // JwtException when refused
+  return claims.subject;
+}
+// #endregion auth-jwks
+
 // #region auth-policy
 // lib/app/policies/post_policy.dart
 final class PostPolicy extends Policy<Post> {

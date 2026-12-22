@@ -1157,12 +1157,14 @@ ctor JwksVerifier.google(clock:) optional DateTime Function()?
 ctor JwksVerifier.google(fetch:) optional Future<ClientResponse> Function(Uri)?
 ctor JwksVerifier.new generative
 ctor JwksVerifier.new(0) required Uri
-ctor JwksVerifier.new(audience:) optional String?
+ctor JwksVerifier.new(allowHttp:) optional bool = false
+ctor JwksVerifier.new(audience:) required String?
 ctor JwksVerifier.new(clock:) optional DateTime Function()?
 ctor JwksVerifier.new(defaultCacheFor:) optional Duration = const Duration(hours: 1)
 ctor JwksVerifier.new(fetch:) optional Future<ClientResponse> Function(Uri)?
-ctor JwksVerifier.new(issuers:) optional Set<String> = const <String>{}
+ctor JwksVerifier.new(issuers:) required Set<String>
 ctor JwksVerifier.new(leeway:) optional Duration = const Duration(seconds: 30)
+ctor JwksVerifier.new(maxStale:) optional Duration = const Duration(days: 1)
 ctor JwksVerifier.new(refetchInterval:) optional Duration = const Duration(minutes: 1)
 ctor JwksVerifier.new(requiredClaims:) optional List<String> = const <String>['exp']
 ctor JwksVerifier.new(validate:) optional void Function(JwtClaims)?
@@ -2796,6 +2798,8 @@ lib auth.dart HashInfo
 lib auth.dart HashManager
 lib auth.dart HashingSaturatedException
 lib auth.dart HmacJwtKey
+lib auth.dart JsonWebKeySet
+lib auth.dart JwksVerifier
 lib auth.dart JwtAlgorithm
 lib auth.dart JwtClaims
 lib auth.dart JwtCodec
@@ -8710,9 +8714,9 @@ member JsonStructuralDiffer.compare(0) required Object?
 member JsonStructuralDiffer.compare(1) required Object?
 member JsonStructuralDiffer.ignoreKeys field final Set<String>
 member JsonStructuralDiffer.limit field final int
-member JsonWebKeySet.byKid method -> JwtKey?
-member JsonWebKeySet.byKid(0) required String
 member JsonWebKeySet.keys field final List<JwtKey>
+member JsonWebKeySet.withKid method -> List<JwtKey>
+member JsonWebKeySet.withKid(0) required String
 member JsonWhere.column field final String
 member JsonWhere.kind field final String
 member JsonWhere.not field final bool
@@ -8725,6 +8729,7 @@ member JwksVerifier.flush method -> void
 member JwksVerifier.googleKeysUri field static final Uri
 member JwksVerifier.issuers field final Set<String>
 member JwksVerifier.leeway field final Duration
+member JwksVerifier.maxStale field final Duration
 member JwksVerifier.refetchInterval field final Duration
 member JwksVerifier.requiredClaims field final List<String>
 member JwksVerifier.uri field final Uri

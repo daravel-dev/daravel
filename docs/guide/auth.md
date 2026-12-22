@@ -264,32 +264,58 @@ Google, Firebase Authentication, Auth0, Okta, Keycloak and the like sign
 their ID tokens with RS256 and publish the public keys as a JSON Web Key
 Set. `JwksVerifier` checks such a token with those keys:
 
+<!-- include: packages/daravel/test/docs/security_examples_test.dart#auth-jwks -->
 ```dart
 // Firebase Authentication (Google, email, ...): the Admin SDK's checks.
 final firebase = JwksVerifier.firebase('my-project');
-final claims = await firebase.verify(idToken); // JwtException otherwise
-final uid = claims.subject;
 
-// Google Sign-In ID tokens for an OAuth client.
+// Google Sign-In, for the ID of one OAuth client.
 final google = JwksVerifier.google('123.apps.googleusercontent.com');
 
-// Any provider.
+// Any other provider.
 final auth0 = JwksVerifier(
   Uri.parse('https://tenant.eu.auth0.com/.well-known/jwks.json'),
   issuers: {'https://tenant.eu.auth0.com/'},
   audience: 'https://api.example.com',
 );
+
+Future<String?> firebaseUid(String idToken) async {
+  final claims = await firebase.verify(idToken); // JwtException when refused
+  return claims.subject;
+}
 ```
+<!-- /include -->
+
+`issuers` and `audience` must be given. A provider signs the tokens of all
+its customers with the same keys, so a token issued to somebody else's
+application has a good signature too, and only `aud` tells it apart. For
+tokens without the claim (the access tokens of Amazon Cognito have no
+`aud`), pass `audience: null` and check the claim that takes its place in
+`validate:`, which throws `JwtException` to refuse.
 
 The key set is fetched on first use and kept for its `Cache-Control:
-max-age`; a token whose `kid` is unknown fetches it again (providers rotate
-keys), at most once a minute, and a failed fetch keeps the keys already
-held. Keep one verifier per provider, e.g. a container singleton. RS256 keys
-(`RsaJwtKey`, at least 2048 bits) only verify: `JwtCodec` refuses to sign
-with them, and `JWT_ALGO=RS256` is refused for the JWT guard, which signs
-its own tokens with HS256 or EdDSA. `JsonWebKeySet.parse` reads a JWKS
-document on its own (RSA and OKP Ed25519 signature keys; others are
-skipped), for keys you load yourself.
+max-age`, a day at most. A token whose `kid` is unknown fetches it again
+(providers rotate keys), at most once a minute (`refetchInterval`), and
+requests that need it at the same time share one fetch. When a fetch fails,
+the keys held go on verifying for a day (`maxStale`) and a warning is
+logged. After that every token is refused, so that a key the provider has
+withdrawn does not stay trusted. Keep one verifier per provider, as a
+top-level `final` or a container singleton: the keys live in it, one copy
+per isolate.
+
+The fetch is strict, because the key set decides whom the application
+believes: https only (`allowHttp: true` for a provider on the local
+machine), no redirect followed, 10 seconds, 512 KiB and 100 keys at most. A
+key or a URL in the token's own header (`jwk`, `jku`, `x5u`) is ignored, and a
+token without a `kid` is refused when several keys could be meant.
+
+RS256 keys (`RsaJwtKey`: 2048 to 8192 bits, exponent 65537 or more) only
+verify: `JwtCodec` refuses to sign with them, and `JWT_ALGO=RS256` stops the
+boot, since the JWT guard signs its own tokens, with HS256, EdDSA or ES256.
+A verification takes about 0.1 ms with a key of 2048 bits and 0.6 ms with
+4096, on every system. `JsonWebKeySet.parse` reads a JWKS document on its own
+(RS256, ES256 and EdDSA signature keys; others are skipped), for keys you
+load yourself.
 
 ## Hashing
 
