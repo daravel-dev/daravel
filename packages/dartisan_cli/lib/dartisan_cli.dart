@@ -58,7 +58,7 @@ export 'src/request_sync.dart';
 export 'src/new_project.dart';
 export 'src/openapi.dart';
 export 'src/package_registry.dart';
-export 'src/pub_commands.dart';
+export 'src/pub_commands.dart' hide checkoutNeeds;
 export 'src/project_commands.dart';
 export 'src/stubs.dart';
 export 'src/generator.dart';
