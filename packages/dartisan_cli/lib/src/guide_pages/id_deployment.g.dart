@@ -473,8 +473,10 @@ menghentikannya, bukan melakukan swap.
 redirect membuat setiap swap di-rollback setelah timeout. Supervisor
 mengirim token-nya di `x-daravel-process-token`, dan route yang ditambahkan
 `withRouting` menjawab dengannya; route `/up/ready` buatan sendiri juga
-harus memantulkannya. Tanpa token itu swap di-rollback, dan saat crash loop
-prosesnya tidak dihitung sebagai proses yang masih melayani. Dengan
+harus memantulkannya. Tanpa token itu swap di-rollback, dan proses yang
+pernah dijalankan lagi setelah berhenti tidak dihitung sebagai proses yang
+masih melayani saat proses lain mengalami crash loop; proses yang berjalan
+sejak start atau swap terakhir dihitung dengan jawaban apa pun. Dengan
 `APP_HOST` yang bukan alamat loopback, token itu melintasi jaringan tanpa
 enkripsi: token hanya membedakan proses anak dari server lain, dan tidak
 memberi hak apa pun.

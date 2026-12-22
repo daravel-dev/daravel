@@ -41,6 +41,7 @@ void main() {
   tearDown(() {
     debugTreatAsWindows = false;
     debugRename = renameNow;
+    debugKeepOwnerAndMode = keepOwnerAndMode;
     dir.deleteSync(recursive: true);
   });
 
@@ -125,6 +126,66 @@ void main() {
     expect(owner(), '33:34');
     expect(await handler.replace('s', 'three'), isTrue);
     expect(owner(), '33:34');
+  }, testOn: '!windows');
+
+  group('a file whose owner or group cannot be kept', () {
+    // As for a process that is not root on a file that PHP made as another
+    // user: a new file in its place would shut PHP out of the session.
+    setUp(() => debugKeepOwnerAndMode = (from, to) => !from.existsSync());
+
+    /// What [change] leaves in the file `s` that was there before it.
+    Future<String> intoTheOldFile(Future<void> Function() change) async {
+      final open = file('s').openSync();
+      try {
+        await change();
+        open.setPositionSync(0);
+        return String.fromCharCodes(open.readSync(100));
+      } finally {
+        open.closeSync();
+      }
+    }
+
+    test('is written in place, not replaced', () async {
+      await handler.write('s', 'the old one');
+      expect(await intoTheOldFile(() => handler.write('s', 'two')), 'two');
+      expect(
+        await intoTheOldFile(
+          () async => expect(await handler.replace('s', 'three'), isTrue),
+        ),
+        'three',
+      );
+      expect(names(), ['s']);
+    });
+
+    test('also when it is made while a new session is written', () async {
+      final written = handler.write('s', 'new');
+      file('s').writeAsStringSync('of PHP');
+      expect(await intoTheOldFile(() => written), 'new');
+      expect(names(), ['s']);
+    });
+
+    test('and is not made again once it is deleted', () async {
+      expect(await handler.replace('s', 'new'), isFalse);
+      expect(names(), isEmpty);
+    });
+  });
+
+  test('a session in a directory that takes no new file is written in '
+      'place', () async {
+    await handler.write('s', 'the old one');
+    Process.runSync('chmod', ['555', dir.path]);
+    addTearDown(() => Process.runSync('chmod', ['755', dir.path]));
+    try {
+      file('other').writeAsStringSync('');
+      markTestSkipped('root writes everywhere');
+      return;
+    } on FileSystemException {
+      // As it should.
+    }
+    await handler.write('s', 'two');
+    expect(await handler.read('s'), 'two');
+    expect(await handler.replace('s', 'three'), isTrue);
+    expect(await handler.read('s'), 'three');
   }, testOn: '!windows');
 
   group('the sweep', () {
