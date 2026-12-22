@@ -23,7 +23,7 @@ dibagi oleh bahasa bertipe statis yang dikompilasi ahead-of-time dengan PHP.
 Laravel, dan exception dirender sebagai body error JSON dari Laravel.
 
 ## Service container
-<!-- sha256:9586699c7d3e -->
+<!-- sha256:0a4c3ec44969 -->
 
 `Container` mengikat service sebagai singleton, scoped (satu per request,
 job, atau command), atau factory transient. Service provider punya dua fase
@@ -101,7 +101,10 @@ dengan urutan ini, apa pun urutan pemanggilan di `bootstrap/app.dart`:
    selagi semua client masih terbuka;
 3. client milik framework (broadcasting, mail, HTTP), lalu hook
    `ShutdownPhase.close`, yang menutup sebuah client;
-4. koneksi database, lalu logger.
+4. koneksi database, lalu logger. Sebuah log handler masih boleh menulis
+   baris-baris terakhirnya ke database saat ditutup: koneksi yang dibukanya
+   untuk itu ditutup sesudahnya. Batas waktunya `SHUTDOWN_TIMEOUT`; handler
+   yang lebih lama dari itu ditinggalkan.
 
 Pekerjaan yang masih berjalan sesudahnya, misalnya job yang melewati
 timeout-nya, mendapat `StateError` ("the application has shut down") saat

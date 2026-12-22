@@ -888,6 +888,24 @@ final class Application {
     }
   }
 
+  /// The shutdown timeout: [given] by the code, else `SHUTDOWN_TIMEOUT`.
+  Duration _shutdownTimeout(Duration? given) {
+    if (given != null) {
+      return given;
+    }
+    final unset = const ServeOptions().shutdownTimeout;
+    if (!_hasLogger) {
+      // The boot has not read the environment yet.
+      return unset;
+    }
+    try {
+      return env.duration('SHUTDOWN_TIMEOUT', unset);
+    } on Object {
+      // Refused by the server once it has booted.
+      return unset;
+    }
+  }
+
   /// What stops this application while it starts, on its own or under
   /// [serveWith] ([StartStop]); [given] is the shutdown timeout that the
   /// code set, which the environment does not change.
@@ -902,22 +920,7 @@ final class Application {
         shutdown().ignore();
       }
     },
-    within: () {
-      if (given != null) {
-        return given;
-      }
-      final unset = const ServeOptions().shutdownTimeout;
-      if (!_hasLogger) {
-        // The boot has not read the environment yet.
-        return unset;
-      }
-      try {
-        return env.duration('SHUTDOWN_TIMEOUT', unset);
-      } on Object {
-        // Refused by the server once it has booted.
-        return unset;
-      }
-    },
+    within: () => _shutdownTimeout(given),
     onOverdue: (within) async {
       if (_hasLogger) {
         logger.warning(
@@ -4191,8 +4194,11 @@ final class Application {
   /// database and the logger. The providers and the hooks of a phase go in
   /// reverse order, the last one added first.
   ///
-  /// The database opens no connection afterwards: work that still runs and
-  /// asks for one gets a [StateError].
+  /// A log handler may still write to the database when it closes: what is
+  /// opened for that is closed again. Both have the shutdown timeout
+  /// (`SHUTDOWN_TIMEOUT`), so that a handler that never ends does not hold
+  /// the shutdown. The database opens no connection afterwards: work that
+  /// still runs and asks for one gets a [StateError].
   ///
   /// Each of these runs also when one before it fails. The first failure is
   /// thrown once all have run, and any other is logged.
@@ -4221,7 +4227,7 @@ final class Application {
           // What was logged since, such as why the boot failed. The callers
           // are reporting that failure: one of the log must not replace it.
           try {
-            await logger.close();
+            await logger.close().timeout(_shutdownTimeout(null));
           } on Object {
             // Nowhere left to report it.
           }
@@ -4340,17 +4346,28 @@ final class Application {
     final hooks = [..._builder._shutdownHooks.reversed];
     final clock = Stopwatch()..start();
     (Object, StackTrace)? first;
-    Future<void> step(String what, FutureOr<void> Function() body) async {
+    Future<void> step(
+      String what,
+      FutureOr<void> Function() body, {
+      Duration Function()? atMost,
+    }) async {
       _releasingStep = what;
       try {
         final done = Future<void>.sync(body);
-        if (within == null) {
+        final left = within == null ? atMost?.call() : within - clock.elapsed;
+        if (left == null) {
           await done;
         } else {
           // At least a moment, also for the steps after a slow one.
-          final left = within - clock.elapsed;
           const moment = Duration(milliseconds: 500);
-          await done.timeout(left > moment ? left : moment);
+          final limit = left > moment ? left : moment;
+          await done.timeout(
+            limit,
+            onTimeout: () => throw TimeoutException(
+              'Releasing $what did not end in time',
+              limit,
+            ),
+          );
         }
       } on Object catch (error, stackTrace) {
         if (within == null && first == null) {
@@ -4434,7 +4451,24 @@ final class Application {
       _holdsWorkers = false;
       return Concurrency.releaseApplication(held: held);
     });
-    await step('the database connections', () {
+    await step(
+      'the database connections',
+      () => container.resolved<DatabaseManager>()?.closeAll(),
+    );
+    Container.removeRoot(container);
+    // After the others, whose failures it takes. A handler may still write
+    // to the database, over a new connection. One that never ends must not
+    // hold the shutdown: the log has as long as the requests had, together
+    // with what closes after it.
+    final timeout = _shutdownTimeout(_engine?.options.shutdownTimeout);
+    final logged = Stopwatch()..start();
+    Duration left() => timeout - logged.elapsed;
+    await step(
+      'the logger',
+      () => _hasLogger ? logger.close() : null,
+      atMost: left,
+    );
+    await step('the database connections opened since', () {
       // Work that outlives the application (a job past its timeout) may
       // still ask for one, also from a manager made only then: nothing
       // would close it, and its socket would keep the process alive.
@@ -4443,10 +4477,7 @@ final class Application {
             manager..refuseConnections('the application has shut down'),
       );
       return container.resolved<DatabaseManager>()?.closeAll();
-    });
-    Container.removeRoot(container);
-    // Last: it takes the failures of all the others.
-    await step('the logger', () => _hasLogger ? logger.close() : null);
+    }, atMost: left);
     return first;
   }
 

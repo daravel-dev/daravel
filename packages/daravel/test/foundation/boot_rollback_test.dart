@@ -107,6 +107,19 @@ final class _Log implements LogHandler {
   Future<void> close() async => trace.add('log closed');
 }
 
+/// Does something when the log closes.
+final class _OnClose implements LogHandler {
+  _OnClose(this.then);
+
+  final FutureOr<void> Function() then;
+
+  @override
+  void handle(LogRecord record) {}
+
+  @override
+  Future<void> close() async => then();
+}
+
 typedef Hook = Future<void> Function(Container c);
 
 void main() {
@@ -715,6 +728,26 @@ void main() {
     await app.shutdown();
   });
 
+  test('a log that never closes does not hold the shutdown after a boot '
+      'that failed', () async {
+    final app = build(
+      [
+        _Provider(
+          'A',
+          onBoot: (c) {
+            c.make<Logger>().addHandler(
+              _OnClose(() => Completer<void>().future),
+            );
+            throw StateError('no boot');
+          },
+        ),
+      ],
+      env: {'SHUTDOWN_TIMEOUT': '100ms'},
+    ).create()..failedStartTimeout = const Duration(milliseconds: 50);
+    await expectLater(app.boot(), throwsStateError);
+    await app.shutdown().timeout(const Duration(seconds: 5));
+  });
+
   group('after the shutdown a connection is refused, since nothing would '
       'close it any more', () {
     final refused = throwsA(
@@ -751,7 +784,7 @@ void main() {
       expect(manager.hasOpenConnections, isFalse);
     });
 
-    test('and while its connections still close', () async {
+    test('and one opened while the others still close is closed too', () async {
       _Driver.closing = Completer<void>();
       addTearDown(() => _Driver.closing = null);
       final app = build([database()]).create();
@@ -761,9 +794,32 @@ void main() {
       while (manager.hasOpenConnections) {
         await Future<void>.delayed(Duration.zero);
       }
-      await expectLater(manager.connection('fake'), refused);
+      await manager.connection('fake');
       _Driver.closing!.complete();
       await down;
+      expect(manager.hasOpenConnections, isFalse);
+      expect(trace.where((entry) => entry == 'driver closed'), hasLength(2));
+      await expectLater(manager.connection('fake'), refused);
+    });
+
+    test('and one still opening when the log has closed', () async {
+      _Driver.gate = Completer<void>();
+      addTearDown(() => _Driver.gate = null);
+      final app = build(const []).create();
+      await app.boot();
+      late final Future<void> asked;
+      app.logger.addHandler(
+        _OnClose(() {
+          final opening = app.container.make<DatabaseManager>().connection(
+            'fake',
+          );
+          asked = expectLater(opening, throwsStateError);
+        }),
+      );
+      await app.shutdown();
+      _Driver.gate!.complete();
+      await asked;
+      expect(trace.last, 'driver closed');
     });
 
     test('but not in the providers and hooks that end with it', () async {

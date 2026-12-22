@@ -101,7 +101,10 @@ dengan urutan ini, apa pun urutan pemanggilan di `bootstrap/app.dart`:
    selagi semua client masih terbuka;
 3. client milik framework (broadcasting, mail, HTTP), lalu hook
    `ShutdownPhase.close`, yang menutup sebuah client;
-4. koneksi database, lalu logger.
+4. koneksi database, lalu logger. Sebuah log handler masih boleh menulis
+   baris-baris terakhirnya ke database saat ditutup: koneksi yang dibukanya
+   untuk itu ditutup sesudahnya. Batas waktunya `SHUTDOWN_TIMEOUT`; handler
+   yang lebih lama dari itu ditinggalkan.
 
 Pekerjaan yang masih berjalan sesudahnya, misalnya job yang melewati
 timeout-nya, mendapat `StateError` ("the application has shut down") saat
