@@ -368,9 +368,13 @@ MySQL/MariaDB, with libpq's names:
 | `verify-full`, `verify-ca` (MySQL: `VERIFY_IDENTITY`, `VERIFY_CA`) | TLS, certificate and host name checked (`verify-ca` too, with a warning at boot) | TLS, certificate and host name checked |
 | unset | no TLS | no TLS; with a CA, as `verify-full` |
 | `prefer`, `allow` | no TLS, with a warning at boot | as `require` |
-| another value | refused, naming the six modes (`required` used to mean no TLS): at boot for the default connection, at first use for another | starting with `verify`: as `verify-full`; otherwise as `require`; both with a warning at boot |
+| another value | refused, naming the six modes (`required` used to mean no TLS): at boot for the default connection, at first use for another | in `DB_SSLMODE`, starting with `verify`: as `verify-full`; otherwise as `require`; both with a warning at boot. In `DB_URL`: refused |
 
 The mode is read in any case, with `-` or `_` (`REQUIRE`, `verify_full`).
+Only `DB_SSLMODE` falls back with a warning on MySQL: an `sslmode` in
+`DB_URL` that is not one of `disable`, `disabled`, `allow`, `prefer`,
+`preferred`, `require`, `required`, `verify-ca`, `verify-full`,
+`verifyfull` or `verify-identity` is refused at boot, for every driver.
 
 `require` encrypts the traffic but does not stop an active attacker: anyone
 between the application and the server can present a certificate of their
@@ -402,6 +406,68 @@ DB_SSLROOTCERT=/etc/ssl/db-ca.pem
 A server in Docker or on the same host often uses the certificate MySQL or
 MariaDB generates on first start, which no CA signed: `require` connects to
 it, `verify-full` refuses it before the password is sent.
+
+#### MySQL without TLS: the server's public key
+
+Without TLS, MySQL 8's default `caching_sha2_password` sends the password
+encrypted to the server's RSA public key whenever the account's password
+is not in the server's cache yet: the first login after a restart, after
+`FLUSH PRIVILEGES` or after a password change. By default the driver asks
+the server for that key, as the `mysql` client's
+`--get-server-public-key` does. An active attacker on the network can hand
+over a key of their own and read the password. On a network you do not
+trust, use TLS, or pin the key:
+
+```dotenv
+DB_CONNECTION=mysql
+DB_SSLMODE=disable
+# The server's public_key.pem (in its data directory, or
+# SHOW STATUS LIKE 'Caching_sha2_password_rsa_public_key').
+DB_MYSQL_SERVER_PUBLIC_KEY=/etc/mysql/server-public-key.pem
+```
+
+| Setting | `DB_URL` | Meaning |
+| :-- | :-- | :-- |
+| `DB_MYSQL_SERVER_PUBLIC_KEY` | `?server_public_key=` | a PEM file with the server's RSA public key (`BEGIN PUBLIC KEY` or `BEGIN RSA PUBLIC KEY`), as PDO's `MYSQL_ATTR_SERVER_PUBLIC_KEY` and the `mysql` client's `--server-public-key-path`. The key is then never asked of the server |
+| `DB_MYSQL_PUBLIC_KEY_RETRIEVAL` | `?public_key_retrieval=` | `false` never asks the server for its key; `true` allows it. Unset: allowed unless a key is pinned, as before |
+
+Only the first key block of the file is used, without the text around
+it. A file that cannot be read or holds no RSA public key the client can
+encrypt with (an odd modulus of 1024 to 16384 bits, an odd exponent from
+3, strict DER), and a retrieval value that is not a boolean, are reported
+at boot for the default connection (`dartisan doctor` too), and when
+another connection is first used. The key covers `caching_sha2_password`
+only: the driver does not implement `sha256_password`, and refuses a
+switch to it or to `mysql_clear_password`. A pinned key does not stop a
+server, or someone posing as one, from switching the login to
+`mysql_native_password`, which sends a hash of the password that can be
+attacked offline: TLS with `verify-full` is the full protection. Over TLS the password goes through TLS and the
+key is not used. With retrieval off and no key, a login that needs the full
+password fails with `Auth plugin caching_sha2_password requires TLS, a
+pinned serverPublicKey, or allowPublicKeyRetrieval: true`. MariaDB does
+not use `caching_sha2_password`, so both settings change nothing there.
+
+A `DB_URL` that names MySQL makes every `DB_*` connection a MySQL one,
+the default `sqlite` too when `DB_CONNECTION` is not set: each then starts
+from the MySQL connection's settings, the key, the retrieval and
+`MYSQL_ATTR_SSL_CA` included (and a PostgreSQL URL from PostgreSQL's,
+whose CA is `DB_SSLROOTCERT` only). In `DB_URL`, `sslmode`, `sslrootcert`,
+`sslcert`, `sslkey`, `server_public_key` and `public_key_retrieval` are
+taken as written (`00123` and `null` are file names or values, not
+numbers or none), and an empty one is refused rather than read as unset;
+`sslmode` must be a mode (`disable`, `allow`, `prefer`, `require`,
+`verify-ca`, `verify-full`, `verifyfull`, or MySQL's `disabled`,
+`preferred`, `required`, `verify-identity`), so `?sslmode=null` or a typo
+is refused instead of weakening `DB_SSLMODE=verify-full`, where the env
+value would only warn; `sslcert` and `sslkey`, a client certificate, are
+PostgreSQL's: MySQL and MariaDB read none, so there they are ignored; `public_key_retrieval` is read as
+`DB_MYSQL_PUBLIC_KEY_RETRIEVAL` is (`null` or `0x1` is refused).
+`ConnectionConfig.withUrl` called directly refuses a URL that turns a
+PostgreSQL connection into MySQL or back, since its TLS and key settings
+are its own driver's: apply the URL to the connection of the driver it
+names, as `DB_URL` is. A key given to `MySqlDriver(serverPublicKey: ...)` directly
+meets the same rules, its key block alone is kept, and the client itself
+refuses a modulus under 1024 bits.
 
 ### Several databases at once
 

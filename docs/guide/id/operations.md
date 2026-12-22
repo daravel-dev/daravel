@@ -716,7 +716,7 @@ query-nya. Di dalam container, jalankan di dalamnya:
 `docker compose exec app bin/dartisan doctor --live`.
 
 ## Graceful shutdown
-<!-- sha256:f2d022b69457 -->
+<!-- sha256:55b57cc21fe9 -->
 
 Saat menerima `SIGTERM` (atau `SIGINT`), server berhenti menerima koneksi,
 `/up` menjawab `503` sehingga load balancer berhenti mengirim trafik,
@@ -742,6 +742,24 @@ tambah dua detik:
 - Cloud Run menghentikan container 10 detik setelah `SIGTERM`, jadi pakai
   `SHUTDOWN_TIMEOUT=8s` di sana.
 - Dengan systemd, jaga `TimeoutStopSec` tetap di atasnya.
+
+Proxy atau load balancer yang memeriksa `/up/ready` baru menyadari `503`
+pada pemeriksaan berikutnya, dan sementara itu masih membuka koneksi;
+koneksi yang menunggu di backlog port saat port ditutup akan di-reset,
+yang dicoba ulang oleh nginx dan Caddy untuk `GET` tetapi tidak untuk
+`POST`. `SHUTDOWN_DRAIN_DELAY` (default tidak ada) membuat port tetap
+menerima koneksi selama itu lebih dulu, dengan readiness gagal dan setiap
+respons memakai `Connection: close`: isi dengan interval pemeriksaannya
+(swap pada [Beberapa proses](deployment.md#berganti-ke-rilis-baru),
+readiness probe Kubernetes). Waktunya diambil dari waktu yang dimiliki
+request yang sedang berjalan dalam `SHUTDOWN_TIMEOUT`, jadi paling lama
+setengahnya (yang lebih panjang dipotong, dengan peringatan saat start).
+Embedded worker sudah berhenti selama delay itu. Delay ini ditujukan untuk
+penghentian dan swap: isolate worker yang dijalankan ulang supervisor
+dengan sendirinya juga melakukan drain dengannya, dan selama itu
+`/up/ready` menjawab `503` dari isolate tersebut dan `200` dari
+saudaranya di port yang sama, sehingga probe melihat readiness
+naik-turun.
 
 Embedded worker (`serve --embed-queue`, `--embed-scheduler`,
 `--embed-worker`) diminta berhenti begitu server mulai drain (saat sinyal
