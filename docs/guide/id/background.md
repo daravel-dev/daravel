@@ -810,7 +810,7 @@ melempar exception saat boot, dan `dartisan lint` melaporkannya
 (`invalid_timezone`).
 
 ### Task sub-menit
-<!-- sha256:7fed1ef66d2e -->
+<!-- sha256:cae173160721 -->
 
 Seperti di Laravel 10.x ke atas, sebuah task bisa berjalan lebih dari sekali
 per menit: `everySecond()`, `everyTwoSeconds()`, `everyFiveSeconds()`,
@@ -950,7 +950,9 @@ berjalan di samping yang pertama:
   jadi worker di proses lain pun tidak berjalan di sampingnya.
 
 Satu peringatan di log menjelaskan hal ini. Task yang berjalan lebih lama dari
-30 detik itu dipotong, seperti pada `SIGTERM`.
+30 detik itu dipotong, seperti pada `SIGTERM`. Bila queue tidak menerima job itu
+kembali (penyimpanannya mati), tidak ada yang menahannya selama dua menit:
+scheduler langsung berakhir, dan peringatan kedua menjelaskannya.
 
 Di test, bekukan jam: dengan `Clock.fake(...)` dan tanpa `clock:` yang
 diberikan ke `Scheduler`, `run()` memajukan waktu beku dari tick ke tick

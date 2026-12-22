@@ -190,6 +190,22 @@ final class Lingering extends Job {
       Future<void>.delayed(const Duration(milliseconds: 150));
 }
 
+/// A queue that [releases] a job as the test says, and does nothing else.
+final class _ReleaseQueue implements QueueDriver {
+  _ReleaseQueue(this.releases);
+
+  final Future<void> Function() releases;
+
+  @override
+  String get name => 'releases';
+
+  @override
+  Future<void> release(QueuedJob job, Duration delay) => releases();
+
+  @override
+  Object? noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
 final List<JobDefinition> definitions = [
   JobDefinition('greet', Greet.fromJson),
   JobDefinition('lingering', (_) => const Lingering()),
@@ -958,8 +974,36 @@ void main() {
       await QueueWorker(Queue.manager)
           .run(const WorkerOptions(backoff: [Duration(minutes: 5)]));
       expect(await wait(), inInclusiveRange(290, 301));
+      await DB.table('jobs').delete();
+      // Its handler has ended.
+      await Queue.push(const Greet('flaky', failTimes: 1));
+      await QueueWorker(Queue.manager).run(const WorkerOptions(maxJobs: 1));
+      expect(await wait(), lessThanOrEqualTo(1));
     });
   });
+
+  for (final (how, release) in [
+    ('fails', () => Future<void>.error(StateError('no database'))),
+    ('is not answered', () => Completer<void>().future),
+  ]) {
+    test('when the release of a job whose handler still runs $how, its process '
+        'is told: the reservation does not outlast it', () async {
+      await boot('memory');
+      await app!.run(() async {
+        var told = 0;
+        final processor = Queue.manager.processor
+          ..onHandlerLeft = (() => const Duration(minutes: 2))
+          ..onStillReserved = () => told++;
+        await Queue.push(const Lingering());
+        final queued = await Queue.connection().pop('default');
+        await expectLater(
+          processor.process(_ReleaseQueue(release), queued!),
+          throwsA(anything),
+        );
+        expect(told, 1);
+      });
+    });
+  }
 
   test('worker honours max-jobs, delay and restart signals', () async {
     await boot('memory');

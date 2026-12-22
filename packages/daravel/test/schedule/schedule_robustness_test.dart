@@ -133,36 +133,64 @@ void main() {
       });
     });
 
-    test(
-      'a restart gives a task thirty seconds after the minute, however long '
-      'a stop asked for meanwhile would give',
-      timeout: const Timeout(Duration(minutes: 2)),
-      () async {
-        await app.run(() async {
-          App.make<Schedule>()
-            ..call(() => Completer<void>().future)
-                .everyMinute()
-                .runInBackground()
-                .named('long')
-            ..command('releases').everyMinute();
-          final scheduler = restartable(
-            () => at.add(const Duration(seconds: 59)),
-            (_) async {
-              Scheduler.current!.restart();
-              return 1;
-            },
-          );
-          final watch = Stopwatch()..start();
-          unawaited(scheduler.run());
-          final ended = scheduler.finish();
-          await Future<void>.delayed(const Duration(milliseconds: 500));
-          expect(scheduler.restarting, isTrue);
-          scheduler.stop(drain: const Duration(minutes: 5));
-          expect(await ended.timeout(const Duration(seconds: 50)), 1);
-          expect(watch.elapsed, greaterThan(const Duration(seconds: 25)));
-        });
-      },
-    );
+    /// How long [work] goes on after a restart asked for 28 seconds into
+    /// the next minute, which it has not begun, with a task that never ends.
+    Future<Duration> cutOff({
+      void Function(Scheduler scheduler)? before,
+      void Function(Scheduler scheduler)? after,
+    }) => app.run(() async {
+      var now = at;
+      App.make<Schedule>()
+        ..call(() => Completer<void>().future)
+            .everyMinute()
+            .runInBackground()
+            .named('long')
+        ..command('releases').everyMinute();
+      final watch = Stopwatch();
+      final scheduler = restartable(() => now, (_) async {
+        final scheduler = Scheduler.current!;
+        now = at.add(const Duration(seconds: 88));
+        watch.start();
+        before?.call(scheduler);
+        await Future<void>.delayed(Duration.zero);
+        scheduler.restart();
+        after?.call(scheduler);
+        return 1;
+      });
+      await scheduler.work().timeout(const Duration(seconds: 20));
+      // The task that never ends.
+      expect(scheduler.abandonedTasks, isPositive);
+      return watch.elapsed;
+    });
+
+    const twoSeconds = Duration(milliseconds: 1500);
+
+    test('a restart gives a task thirty seconds after the minute that was '
+        'begun, so the next one is there for the minute after', () async {
+      expect(await cutOff(), greaterThan(twoSeconds));
+    });
+
+    for (final (moment, before) in [('before', true), ('after', false)]) {
+      test('a stop asked for $moment it, with a longer drain, does not make it '
+          'longer', () async {
+        void stop(Scheduler scheduler) =>
+            scheduler.stop(drain: const Duration(minutes: 5));
+        expect(
+          await cutOff(
+            before: before ? stop : null,
+            after: before ? null : stop,
+          ),
+          greaterThan(twoSeconds),
+        );
+      });
+    }
+
+    test('a restart that cannot wait ends it at once', () async {
+      expect(
+        await cutOff(after: (scheduler) => scheduler.restartNow()),
+        lessThan(twoSeconds),
+      );
+    });
 
     test('a command of a scheduler nobody would start again has none to '
         'restart', () async {

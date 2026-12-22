@@ -649,6 +649,7 @@ const Map<String, String> _knownFutureFields = {
   'schedule/schedule.dart:done':
       'a sub-minute tick of the scheduler (_Tick), one owner; completed '
       'with no error',
+  'schedule/schedule.dart:_cutOff': 'completed with no error',
   'schedule/schedule.dart:_sleepers': 'completed with no error, by stop()',
   'schedule/schedule.dart:_writes':
       'the notes of one minute run, awaited by it alone; _write catches every '

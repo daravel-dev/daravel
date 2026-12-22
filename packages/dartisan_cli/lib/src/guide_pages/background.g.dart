@@ -866,7 +866,9 @@ run beside the first:
   does not run beside it either.
 
 One warning in the log says so. A task that runs longer than those 30 seconds is
-cut off, as on `SIGTERM`.
+cut off, as on `SIGTERM`. When the queue does not take the job back (its store is
+down), nothing would hold it for two minutes: the scheduler then ends at once,
+and a second warning says so.
 
 In a test, freeze the clock: with `Clock.fake(...)` and no `clock:` given to
 the `Scheduler`, `run()` travels the frozen time from tick to tick instead of

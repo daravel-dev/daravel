@@ -152,6 +152,7 @@ void main() {
     ('schedule:run', 'again', ''),
     ('schedule:run', 'limit', ', also past its --memory'),
     ('schedule:run', 'throws', ', also when its shutdown fails'),
+    ('schedule:run', 'background', ', also in the background'),
     ('schedule:work', 'again', ''),
   ]) {
     test(
@@ -168,7 +169,10 @@ void main() {
         expect(exit, 1, reason: log);
         expect(output.where((line) => line == 'handling'), hasLength(1));
         expect(log, contains('attempt 1 failed; retrying in 120s'));
-        expect(log, contains('no job is taken'));
+        if (job != 'background') {
+          // The second worker of the minute.
+          expect(log, contains('no job is taken'));
+        }
         expect(output, contains('other done'), reason: log);
         final told = output.where((line) => line.contains('Its next try'));
         expect(told, hasLength(1), reason: log);
@@ -180,6 +184,22 @@ void main() {
             contains('waits 2 minutes'),
           ),
         );
+      },
+    );
+  }
+
+  for (final command in ['schedule:run', 'schedule:work']) {
+    test(
+      '$command ends at once with 1 when such a job cannot be released: its '
+      'reservation could end before the handler',
+      timeout: const Timeout(Duration(minutes: 4)),
+      () async {
+        final (exit, output) = await run('unreleased', [command]);
+        final log = output.join('\n');
+        expect(exit, 1, reason: log);
+        expect(output.where((line) => line == 'handling'), hasLength(1));
+        expect(output, isNot(contains('other done')), reason: log);
+        expect(log, contains('could not be released'));
       },
     );
   }

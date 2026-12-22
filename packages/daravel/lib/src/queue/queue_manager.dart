@@ -383,6 +383,15 @@ final class JobProcessor {
   @internal
   Duration Function()? onHandlerLeft;
 
+  /// Called after [onHandlerLeft] when the release failed, or was not answered
+  /// in time: the job stays reserved, and another worker takes it once that
+  /// ends, however long the process goes on.
+  @internal
+  void Function()? onStillReserved;
+
+  /// How long a release has while the handler still runs.
+  static const Duration _releasePatience = Duration(seconds: 10);
+
   /// How many handlers were given up past their timeout, whatever became of
   /// their jobs. Any of them may still run, and keep this process alive.
   int abandonedHandlers = 0;
@@ -698,7 +707,16 @@ final class JobProcessor {
       'Job ${payload.displayName} attempt ${queued.attempts} failed; '
       'retrying in ${delay.inSeconds}s: $error',
     );
-    return _release(driver, queued, delay, debounce);
+    final release = _release(driver, queued, delay, debounce);
+    if (processEnds == Duration.zero) {
+      return release;
+    }
+    try {
+      return await release.timeout(_releasePatience);
+    } on Object {
+      onStillReserved?.call();
+      rethrow;
+    }
   }
 
   _Debounce? _debounceOf(JobPayload payload, Job job) {

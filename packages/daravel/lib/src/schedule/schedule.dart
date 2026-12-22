@@ -655,12 +655,16 @@ final class Scheduler {
 
   /// Whether [restart] was called: a scheduled worker takes no job then.
   @internal
-  bool get restarting => _restartAt != null;
+  bool get restarting => _restarting;
+  bool _restarting = false;
 
-  /// Counts from [restart], and [_restartAt] is where it must have ended.
-  final Stopwatch _sinceRestart = Stopwatch();
-  Duration? _restartAt;
+  /// Ends the wait for the tasks after a [restart], whatever drain [stop] was
+  /// given: a job waits for the end of this process.
   Timer? _restartTimer;
+  final Completer<void> _cutOff = Completer<void>();
+
+  /// The minute [work] began last.
+  DateTime? _begun;
   final Set<void Function()> _onRestart = {};
 
   /// Calls [listener] at [restart], until the function it returns is called:
@@ -678,18 +682,20 @@ final class Scheduler {
   /// The tasks of the minute under way still run, also those that have not
   /// begun, and no other minute begins. [work] ends once the minute is over
   /// and they are done, [finish] once they are done, and both
-  /// [defaultDrain] after the minute at the latest. Not within the minute:
+  /// [defaultDrain] after the minute at the latest, so that the scheduler
+  /// started next is there for the minute after. Not within the minute:
   /// the scheduler started next could run its tasks a second time, when it
   /// cannot read which have begun.
   @internal
   Duration restart() {
-    if (restarting) {
+    if (_restarting) {
       return restartWithin;
     }
-    final left = _untilNextMinute() + defaultDrain;
-    _restartAt = left;
-    _sinceRestart.start();
-    _restartTimer = Timer(left, () => stop(drain: Duration.zero));
+    _restarting = true;
+    final now = _clock().toUtc();
+    final end = (_begun ?? _minuteStart(now)).add(_minute + defaultDrain);
+    // A Timer takes a time that has passed as zero.
+    _restartTimer = Timer(end.difference(now), _endForRestart);
     for (final listener in _onRestart.toList()) {
       listener();
     }
@@ -703,9 +709,22 @@ final class Scheduler {
     return restartWithin;
   }
 
-  Duration _untilNextMinute() {
-    final now = _clock();
-    return Duration(seconds: 60 - now.second, milliseconds: -now.millisecond);
+  /// After a [restart] whose job could not be released: it is reserved for a
+  /// while only, so the tasks under way are not waited for.
+  @internal
+  void restartNow() {
+    logger?.warning(
+      'That job could not be released and another worker takes it once its '
+      'reservation ends: the scheduler ends now, with the tasks under way.',
+    );
+    _endForRestart();
+  }
+
+  void _endForRestart() {
+    stop(drain: Duration.zero);
+    if (!_cutOff.isCompleted) {
+      _cutOff.complete();
+    }
   }
 
   /// Waits for the runs ([run]) and task executions under way, background
@@ -1540,9 +1559,10 @@ final class Scheduler {
       final now = _clock();
       final minute = _minuteKey(now);
       if (minute != lastMinute) {
-        if (restarting) {
+        if (_restarting) {
           break;
         }
+        _begun = _minuteStart(now.toUtc());
         final notes = store == null
             ? null
             : _MinuteNotes(
@@ -1567,7 +1587,9 @@ final class Scheduler {
           ),
         );
       }
-      final wait = tick ?? _untilNextMinute();
+      final wait =
+          tick ??
+          Duration(seconds: 60 - now.second, milliseconds: -now.millisecond);
       await _sleep(wait.isNegative ? const Duration(seconds: 1) : wait);
     }
     // Stopped, or a restart: that one waits for the minute's tasks first.
@@ -1578,15 +1600,19 @@ final class Scheduler {
   /// [stop]; answers how many executions were abandoned, with their overlap
   /// locks released ([abandonedTasks]).
   Future<int> _drainRunning() async {
-    _restartTimer?.cancel();
     _abandoned = 0;
     // The runs in progress first: they may still start tasks (they check
     // [_stop] before each), then whatever runs.
     final pending = _pending();
     if (pending.isEmpty) {
+      _restartTimer?.cancel();
       return 0;
     }
-    await _sleepUntilOrTimeout(Future.wait(pending), _drain);
+    await _sleepUntilOrTimeout(
+      Future.any([Future.wait(pending), _cutOff.future]),
+      _drain,
+    );
+    _restartTimer?.cancel();
     final abandoned = _running.entries.toList();
     _abandoned = abandoned.isNotEmpty ? abandoned.length : _ticks.length;
     final releases = <Future<void>>[];
@@ -1597,7 +1623,7 @@ final class Scheduler {
       }
       logger?.warning(
         'A scheduled task still runs '
-        '${restarting ? 'when the scheduler has to end' : 'after the '
+        '${_restarting ? 'when the scheduler has to end' : 'after the '
                   '${_drain.inSeconds}s drain'}; '
         'its overlap lock is released.',
       );
@@ -1644,15 +1670,6 @@ final class Scheduler {
   void stop({Duration drain = defaultDrain}) {
     _stop = true;
     _drain = drain;
-    if (_restartAt case final at?) {
-      // A job waits for the end of this process, which does not move.
-      final left = at - _sinceRestart.elapsed;
-      _drain = left.isNegative
-          ? Duration.zero
-          : left < drain
-          ? left
-          : drain;
-    }
     for (final wake in _sleepers.toList()) {
       if (!wake.isCompleted) {
         wake.complete();

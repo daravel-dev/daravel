@@ -101,8 +101,11 @@ final class QueueWorkCommand extends DaravelCommand {
     final worker = QueueWorker(manager, logger: app.logger);
     void Function()? forget;
     if (scheduler != null) {
-      // ignore: invalid_use_of_internal_member (a scheduled worker)
-      processor.onHandlerLeft = scheduler.restart;
+      processor
+        // ignore: invalid_use_of_internal_member (a scheduled worker)
+        ..onHandlerLeft = scheduler.restart
+        // ignore: invalid_use_of_internal_member (a scheduled worker)
+        ..onStillReserved = scheduler.restartNow;
       // ignore: invalid_use_of_internal_member (a scheduled worker)
       forget = scheduler.onRestart(worker.stop);
     }
@@ -648,12 +651,15 @@ final class ScheduleRunCommand extends DaravelCommand {
         // shuts down.
         final abandoned = await scheduler.finish();
         // ignore: invalid_use_of_internal_member (schedule:run ends)
-        if (abandoned > 0 || scheduler.restarting) {
+        final restarting = scheduler.restarting;
+        if (abandoned > 0 || restarting) {
           // Tasks still running after the drain had their locks released:
           // end them with the process rather than let them run on
           // unprotected, once the shutdown is done or [_cleanup] passed. So
           // does the handler of a job that waits for its end.
-          final code = (results?.any((r) => r.error != null) ?? true) ? 1 : 0;
+          final failed = results?.any((r) => r.error != null) ?? true;
+          // A worker in the background has no result to tell it.
+          final code = failed || restarting ? 1 : 0;
           deadline = Timer(_cleanup, () => _exitProcess(code));
           return code;
         }
