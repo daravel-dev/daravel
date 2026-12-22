@@ -416,4 +416,51 @@ void main() {
     }
     expect(await prepares() - start, 3);
   });
+
+  group('a text seen for the first time runs in its place:', () {
+    // It is prepared before it runs, and what was called after it must not
+    // come between the two.
+    test('a savepoint called after it does not take it along', () async {
+      await db.transaction((tx) async {
+        await tx.execute('SAVEPOINT db1_sp');
+        await tx.execute('ROLLBACK TO SAVEPOINT db1_sp');
+        await Future.wait([
+          tx.execute('INSERT INTO db1_single VALUES (1)'),
+          tx.execute('SAVEPOINT db1_sp'),
+        ]);
+        await tx.execute('ROLLBACK TO SAVEPOINT db1_sp');
+      });
+      expect(await db.select('SELECT n FROM db1_single'), [
+        {'n': 1},
+      ]);
+    });
+
+    test('a rollback undoes it', () async {
+      late Future<int> left;
+      await expectLater(
+        db.transaction<void>((tx) async {
+          left = tx.execute('INSERT INTO db1_single VALUES (2)');
+          throw const FormatException('given up');
+        }),
+        throwsFormatException,
+      );
+      await left;
+      expect(await db.select('SELECT n FROM db1_single'), isEmpty);
+    });
+
+    test('one that is refused leaves the connection usable', () async {
+      await db.transaction((tx) async {
+        final refused = expectLater(
+          tx.execute('INSERT INTO db1_single VALUES (3); SELECT 1'),
+          throwsA(isA<MySQLServerException>()),
+        );
+        final next = tx.execute('INSERT INTO db1_single VALUES (4)');
+        await refused;
+        await next;
+      });
+      expect(await db.select('SELECT n FROM db1_single'), [
+        {'n': 4},
+      ]);
+    });
+  });
 }
