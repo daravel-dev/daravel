@@ -94,16 +94,23 @@ void main() {
 
   const limit = Duration(seconds: 2);
 
-  /// Whether this runs in the transaction level of [caller], and the rows it
-  /// sees there. Not the same zone: a callback of a savepoint has one of its
-  /// own inside the caller's.
-  Future<(bool, int)> observe(Zone caller) async {
+  /// Whether this runs in the zone of [caller], and the rows it sees there.
+  /// A callback of a [savepoint] has a zone of its own, right inside the
+  /// caller's and in the same transaction level.
+  Future<(bool, int)> observe(Zone caller, {bool savepoint = false}) async {
     final rows = await db
         .table('items')
         .count()
         .timeout(limit, onTimeout: () => -1);
     const level = DatabaseManager.transactionKey;
-    return (identical(Zone.current[level], caller[level]), rows);
+    final zone = Zone.current;
+    return (
+      savepoint
+          ? identical(zone.parent, caller) &&
+                identical(zone[level], caller[level])
+          : identical(zone, caller),
+      rows,
+    );
   }
 
   for (final timeout in [false, true]) {
@@ -119,7 +126,7 @@ void main() {
               db.transaction<void>(() async {
                 await db.statement("INSERT INTO items VALUES ('lost')");
                 db.afterRollback(() async {
-                  seen.add(await observe(caller));
+                  seen.add(await observe(caller, savepoint: true));
                 });
                 if (timeout) await resume.future;
                 throw failure;
@@ -151,7 +158,7 @@ void main() {
               child = db.transaction(() async {
                 await db.statement("INSERT INTO items VALUES ('child')");
                 db.afterRollback(() async {
-                  seen.add(await observe(caller));
+                  seen.add(await observe(caller, savepoint: true));
                 });
                 await db.afterCommit(() => fail('abandoned child dispatched'));
                 ready.complete();

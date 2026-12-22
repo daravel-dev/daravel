@@ -1108,11 +1108,13 @@ final class DatabaseManager {
       try {
         result = await run();
       } finally {
-        if (child case final child?) {
+        if (child case final child? when child.hasCallbacks) {
           await callbacks(child.finish);
+        } else {
+          child?.endedIn = Zone.current;
         }
       }
-      if (child?.outcome == _Outcome.committed) {
+      if (child?.outcome == _Outcome.committed && child!.commits.isNotEmpty) {
         await callbacks(() => _runAfterCommitCallbacks(child!.commits));
       }
       return result;
@@ -1154,10 +1156,12 @@ final class DatabaseManager {
   }
 
   /// Runs [callback] after the default connection rolls back this level,
-  /// in the caller's zone, before [transaction] returns or retries. Use it
-  /// to undo work outside the database, such as taking a unique job lock.
-  /// A released savepoint passes its callbacks to its parent. A commit
-  /// drops them. A child still open when its parent ends rolls back with it.
+  /// in the caller's zone (for a savepoint, in one inside it), before
+  /// [transaction] returns or retries, and before the next savepoint of the
+  /// level around it starts. Use it to undo work outside the database, such
+  /// as taking a unique job lock. A released savepoint passes its callbacks
+  /// to its parent. A commit drops them. A child still open when its parent
+  /// ends rolls back with it.
   ///
   /// A registration during rollback waits for cleanup. After rollback,
   /// late registration starts the callback immediately in a usable caller
@@ -1640,8 +1644,14 @@ final class _TransactionScope {
   // may never resume).
   List<FutureOr<void> Function()>? _abandoned;
 
-  // Called only after the driver or runChild has returned, in the zone
-  // whose executor is safe for callbacks to use.
+  /// Whether [finish] has callbacks to run.
+  bool get hasCallbacks =>
+      _abandoned != null ||
+      (outcome == _Outcome.rolledBack && rollbacks.isNotEmpty);
+
+  // Called once the driver has returned, or the statement that ended the
+  // savepoint (in its turn, see [runChild]), in the zone whose executor is
+  // safe for callbacks to use.
   Future<void> finish() async {
     endedIn = Zone.current;
     if (_abandoned case final callbacks?) {
@@ -1684,7 +1694,10 @@ final class _TransactionScope {
       return;
     }
     _closed = true;
-    _ended.complete();
+    for (final turn in _waiting) {
+      turn.complete();
+    }
+    _waiting.clear();
     if (error != null || isBaseline) {
       // A timeout, a failed savepoint or the end of the test wrapper
       // already rules out commit, even before the driver returns.
@@ -1721,8 +1734,10 @@ final class _TransactionScope {
   /// Child transactions called and not ended, held work included.
   int _running = 0;
 
-  /// Completes when the level has ended.
-  final Completer<void> _ended = Completer<void>();
+  /// The calls that wait in [_turnOf], for [close] to end the wait. A
+  /// listener on one future of the level would stay until the level ends,
+  /// for each savepoint of a long import.
+  final Set<Completer<void>> _waiting = {};
 
   /// Child transactions called and not ended, one waiting for its turn in
   /// [runChild] included, those of [_held] work left out.
@@ -1735,8 +1750,25 @@ final class _TransactionScope {
   /// When the child savepoints called so far have ended, or this level has:
   /// behind one that hangs, a call would wait for ever although the level's
   /// timeout passed. Check that the level is open afterwards.
-  Future<void> _turnOf(_SavepointQueue queue) =>
-      _running == 0 ? queue.last : Future.any([queue.last, _ended.future]);
+  Future<void> _turnOf(_SavepointQueue queue) {
+    if (_running == 0) {
+      return queue.last;
+    }
+    final turn = Completer<void>();
+    if (_closed) {
+      turn.complete();
+      return turn.future;
+    }
+    _waiting.add(turn);
+    unawaited(
+      queue.last.then((_) {
+        if (_waiting.remove(turn)) {
+          turn.complete();
+        }
+      }),
+    );
+    return turn.future;
+  }
 
   /// Runs a savepoint, [body], when those queued before it have ended.
   ///
