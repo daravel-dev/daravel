@@ -1031,10 +1031,8 @@ class MySQLConnection {
     }
 
     if (plan.usePrepared) {
-      final key =
-          _autoPreparedStmtKey(plan.query, iterable, plan.positionalParams);
-      final stmt = _cachedAutoPreparedStmt(key) ??
-          await _createAutoPreparedStmt(key, plan.query, iterable);
+      final stmt = await _getOrCreateAutoPreparedStmt(
+          plan.query, iterable, plan.positionalParams);
       // As in PreparedStmt.execute: extra parameters were silently ignored,
       // missing ones sent a malformed packet.
       if (stmt.numOfParams != plan.positionalParams.length) {
@@ -1681,28 +1679,21 @@ class MySQLConnection {
   /// and converts later values to it. `select ? as v` prepared for an int
   /// returned 0 for 'a', and an insert prepared while a column was temporal
   /// rejected utf8mb4 text once the column became varchar (error 3988).
-  String _autoPreparedStmtKey(
+  Future<PreparedStmt> _getOrCreateAutoPreparedStmt(
     String query,
     bool iterable,
     List<dynamic> params,
-  ) =>
-      '${_buildAutoPreparedCacheKey(query, iterable)}::${_paramTypesKey(params)}';
-
-  PreparedStmt? _cachedAutoPreparedStmt(String key) {
+  ) async {
+    final key =
+        '${_buildAutoPreparedCacheKey(query, iterable)}::${_paramTypesKey(params)}';
     final cached = _autoPreparedStmtCache.remove(key);
 
     if (cached != null) {
       _autoPreparedCacheHits++;
       _autoPreparedStmtCache[key] = cached;
+      return cached;
     }
-    return cached;
-  }
 
-  Future<PreparedStmt> _createAutoPreparedStmt(
-    String key,
-    String query,
-    bool iterable,
-  ) async {
     _autoPreparedCacheMisses++;
     final stmt = await _prepareMakingRoom(query, iterable);
     _autoPreparedStmtCache[key] = stmt;
@@ -1767,13 +1758,10 @@ class MySQLConnection {
   Future<IResultSet> _applyQueryTimeout(
     Future<IResultSet> future,
     Duration? queryTimeout,
-  ) =>
-      queryTimeout == null ? future : _boundedBy(future, queryTimeout);
-
-  Future<IResultSet> _boundedBy(
-    Future<IResultSet> future,
-    Duration queryTimeout,
   ) async {
+    if (queryTimeout == null) {
+      return future;
+    }
     try {
       return await future.timeout(queryTimeout);
     } on TimeoutException {

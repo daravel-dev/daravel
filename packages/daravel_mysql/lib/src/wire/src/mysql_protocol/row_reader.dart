@@ -52,9 +52,9 @@ List<dynamic> readTextRow(
     if (binary[i]) {
       values[i] = Uint8List.sublistView(buffer, at, to);
     } else if (integers != null && integers[i]) {
-      values[i] = _integer(buffer, at, to) ?? _text(buffer, at, to);
+      values[i] = _integer(buffer, at, to) ?? _utf8.convert(buffer, at, to);
     } else {
-      values[i] = _text(buffer, at, to);
+      values[i] = _utf8.convert(buffer, at, to);
     }
     at = to;
   }
@@ -155,7 +155,7 @@ List<dynamic> readBinaryRow(
     final to = at + length;
     values[i] = _isText(column, type,
             textual != null && i < textual.length ? textual[i] : null)
-        ? _text(buffer, at, to)
+        ? _utf8.convert(buffer, at, to)
         : Uint8List.sublistView(buffer, at, to);
     at = to;
   }
@@ -177,7 +177,7 @@ List<dynamic> readBinaryRow(
     if (length > end - at) {
       _throwBeyondRow();
     }
-    texts[i] = _text(buffer, at, at + length);
+    texts[i] = _utf8.convert(buffer, at, at + length);
     at += length;
   }
   return (texts, at);
@@ -290,25 +290,6 @@ num? _number(
 }
 
 const _utf8 = Utf8Decoder(allowMalformed: true);
-
-/// Up to this many bytes, looking at each of them for one outside ASCII and
-/// copying them is faster than starting a decoder.
-const _shortText = 64;
-
-/// `buffer[start..end)` as UTF-8, with U+FFFD for what is not.
-@pragma('vm:prefer-inline')
-String _text(Uint8List buffer, int start, int end) {
-  if (end - start <= _shortText) {
-    var bits = 0;
-    for (var i = start; i < end; i++) {
-      bits |= buffer[i];
-    }
-    if (bits < 0x80) {
-      return String.fromCharCodes(buffer, start, end);
-    }
-  }
-  return _utf8.convert(buffer, start, end);
-}
 
 @pragma('vm:prefer-inline')
 bool _isLengthEncoded(int type) {
