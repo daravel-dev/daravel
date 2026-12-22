@@ -476,6 +476,41 @@ void main() {
     });
   });
 
+  test("a driver of the application's own keeps sessions", () async {
+    final dir = Directory.systemTemp.createTempSync('daravel_driver');
+    addTearDown(() => dir.deleteSync(recursive: true));
+    final file = '${dir.path}/app.sqlite';
+    final app = Application.configure(basePath: dir.path)
+        .withEnv({'APP_ENV': 'testing', 'DB_DATABASE': file})
+        .withConfig<DatabaseConfig>(
+          (env) =>
+              DatabaseConfig.fromEnv(env, basePath: dir.path).withConnections({
+                'own': ConnectionConfig(
+                  driver: 'custom_sqlite',
+                  database: file,
+                ),
+              }),
+        )
+        .withDatabaseDriver('custom_sqlite', SqliteDriver.fromConfig)
+        .withMigrations(const [CreateSessionsTable()])
+        .withLogLevel(LogLevel.emergency)
+        .create();
+    await app.boot();
+    addTearDown(app.shutdown);
+    await app.run(() async {
+      await App.make<Migrator>().run();
+      final handler = DatabaseSessionHandler(
+        connection: 'own',
+        lifetime: const Duration(hours: 1),
+      );
+      await handler.write('a', 'one');
+      await handler.write('a', 'two');
+      expect(await handler.read('a'), 'two');
+      expect(await handler.replace('a', 'three'), isTrue);
+      expect(await handler.remove('a'), isTrue);
+    });
+  });
+
   test('a session saved twice by the route is one session', () async {
     final handler = ArraySessionHandler(lifetime: const Duration(minutes: 1));
     final session = Session(name: 's', handler: handler);
