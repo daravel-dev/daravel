@@ -633,13 +633,17 @@ final class JwtCodec {
     // A time claim that is there must be a number, whether the times are
     // checked or not: one that is not would otherwise be skipped, and a
     // token with `exp: "x"` never expire (firebase/php-jwt v7.2.1 refuses
-    // it the same way, `JWT.php` 134-141).
+    // it the same way, `JWT.php` 134-141). `null` is no number either (RFC
+    // 7519 §4.1.4).
     for (final claim in const ['exp', 'nbf', 'iat']) {
+      if (!payload.containsKey(claim)) {
+        continue;
+      }
       final value = payload[claim];
-      if (value != null && (value is! num || !value.isFinite)) {
+      if (value is! num || !value.isFinite) {
         throw JwtException('The token [$claim] claim is not a number.');
       }
-      if (value is num && JwtClaims._time(value) == null) {
+      if (JwtClaims._time(value) == null) {
         throw JwtException('The token [$claim] claim is not a date.');
       }
     }

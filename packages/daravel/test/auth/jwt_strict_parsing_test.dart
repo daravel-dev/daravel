@@ -147,6 +147,27 @@ void main() {
     }
   });
 
+  test('exp, nbf or iat null is malformed, not absent', () async {
+    for (final claim in ['exp', 'nbf', 'iat']) {
+      final token = signed(header, rsa.segment({'sub': '1', claim: null}));
+      for (final checkTimes in [true, false]) {
+        await expectLater(
+          codec.verify(token, checkTimes: checkTimes),
+          throwsA(
+            isA<JwtException>().having(
+              (e) => e.message,
+              'message',
+              'The token [$claim] claim is not a number.',
+            ),
+          ),
+        );
+      }
+    }
+    // Left out, they are not checked, as before; so is any other null claim.
+    final without = signed(header, rsa.segment({'sub': '1', 'name': null}));
+    expect((await codec.verify(without)).subject, '1');
+  });
+
   group('tokens of the issuers in use verify', () {
     test('tymon/jwt-auth', () async {
       final claims = await JwtCodec(
