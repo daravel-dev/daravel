@@ -173,8 +173,29 @@ final class ActivityLogObserver<T extends Model> extends ModelObserver<T> {
           )) {
       return null;
     }
-    final causer = await ActivityLog.resolveCauser();
-    (_causers[model] ??= {})[event] = (model: causer);
+    final outer = Zone.current[_Lookup.key] as _Lookup?;
+    for (var under = outer; under != null; under = under.outer) {
+      if (under.isFor(model, event)) {
+        under.askedItself = true;
+        throw under;
+      }
+    }
+    final lookup = _Lookup(model.runtimeType, event, outer);
+    try {
+      final causer = await runZoned(
+        ActivityLog.resolveCauser,
+        zoneValues: {_Lookup.key: lookup},
+      );
+      if (!lookup.askedItself) {
+        (_causers[model] ??= {})[event] = (model: causer);
+      }
+    } on Object {
+      if (!lookup.askedItself) {
+        rethrow;
+      }
+    } finally {
+      lookup.done = true;
+    }
     return null;
   }
 
@@ -248,6 +269,35 @@ final class ActivityLogObserver<T extends Model> extends ModelObserver<T> {
     }
     return changed.any((key) => !options.ignoredChanges.contains(key));
   }
+}
+
+/// A causer being looked up before a write.
+///
+/// A guard may write a logged model while it finds the user (an account made
+/// at the first visit). The look-up then asks the guard, which finds no row
+/// yet and writes again, without end. The write inside throws the look-up
+/// it repeats: that ends the guard's second try before it writes, the first
+/// write goes on, and its activity asks for the causer after it, when the
+/// guard finds the row.
+final class _Lookup extends Error {
+  _Lookup(this._model, this._event, this.outer);
+
+  static const Object key = #daravelActivityLogLookup;
+
+  final Type _model;
+  final String _event;
+
+  /// The look-up this one runs in.
+  final _Lookup? outer;
+
+  /// Whether the guard came back to the write this look-up is for.
+  bool askedItself = false;
+
+  /// Work the guard left running keeps the zone after the look-up.
+  bool done = false;
+
+  bool isFor(Model model, String event) =>
+      !done && model.runtimeType == _model && event == _event;
 }
 
 /// The `attributes` (and on updates `old`) Spatie stores for [event]

@@ -286,12 +286,12 @@ McpServerDefinition testServer({int pageSize = 50}) => McpServerDefinition(
   prompts: [Summarize()],
 );
 
-/// An application serving [testServer] at `/mcp` (stateful) and
-/// `/mcp/public` (stateless), and [server] at `/mcp/json` without
-/// streaming.
 /// What the guard throws for a request with a token, while set.
 Object? guardOutage;
 
+/// An application serving [testServer] at `/mcp` (stateful) and
+/// `/mcp/public` (stateless), and [server] at `/mcp/json` without
+/// streaming.
 Application buildApp({
   Map<String, String> env = const {},
   McpServerDefinition? server,
