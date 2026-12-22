@@ -160,10 +160,11 @@ client keeps it and logs out again later.
 
 With `CACHE_STORE=file` a revocation is on the disk before `invalidate()`
 returns, so a power failure right after a logout does not undo it (unless
-the disk confirms what it has not written). Should the file of a revoked id be damaged all
-the same, only the token it belongs to gets the `503`, until it expires; the
-log names the file. Deleting that file, or `dartisan cache:clear`, forgets
-the revocation: do it only when the token has expired.
+the disk confirms what it has not written). A revoked id whose file is
+damaged all the same stays revoked: only a logout writes that file, so its
+token gets the `401`. A file that cannot be read (its permissions) is a
+`503`, as above. Deleting the file, or `dartisan cache:clear`, forgets the
+revocation: do it only when the token has expired.
 
 On Linux, EdDSA tokens are signed and verified by the system's `libcrypto`
 (OpenSSL 3, `libcrypto.so.3`): the same tokens, byte for byte, some twenty

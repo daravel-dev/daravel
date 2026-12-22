@@ -10,10 +10,11 @@ part of 'application.dart';
 /// application keys that could evict them (#169). A store that fails makes
 /// the guard fail, never admit: [contains] reads strictly
 /// ([StrictReadCacheStore]) and answers a store it cannot read with a
-/// [ServiceUnavailableHttpException]; so it does for an entry that is
-/// damaged ([DamagedCacheEntryException]). A `file` store writes a
-/// revocation to the disk before [add] returns ([FileStore.putDurably]), so
-/// that a power failure seldom takes it back.
+/// [ServiceUnavailableHttpException]. An entry that is damaged
+/// ([DamagedCacheEntryException]) is a revocation all the same, since only
+/// [add] writes one. A `file` store writes a revocation to the disk before
+/// [add] returns ([FileStore.putDurably]), so that a power failure seldom
+/// takes it back.
 ///
 /// The id of a token without `exp` is stored with `forever`, which is ten
 /// years in the database store, as in Laravel, and to 2038 at most.
@@ -66,10 +67,19 @@ final class CacheJwtDenylist implements JwtDenylist {
     final key = '$prefix$jti';
     final store = this.store;
     return ServiceUnavailableHttpException.guard(() async {
-      final revoked = store is StrictReadCacheStore
-          ? await store.getStrict(key)
-          : await store.get(key);
-      return revoked != null;
+      try {
+        final revoked = store is StrictReadCacheStore
+            ? await store.getStrict(key)
+            : await store.get(key);
+        return revoked != null;
+      } on DamagedCacheEntryException {
+        // Under tags it may be the id of a tag, which says nothing about
+        // this token.
+        if (store is TaggedCacheStore) {
+          rethrow;
+        }
+        return true;
+      }
     });
   }
 }

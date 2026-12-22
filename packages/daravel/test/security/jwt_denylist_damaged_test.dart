@@ -11,7 +11,7 @@ import '../auth/auth_test.dart' show CreateUsers, TestUser;
 /// `CACHE_STORE=file`, over the guard: what a request with a token gets
 /// when the file of its revocation is damaged.
 void main() {
-  test('a token whose revocation is damaged is refused with 503, others '
+  test('a token whose revocation is damaged is refused with 401, others '
       'work', () async {
     final dir = Directory.systemTemp.createTempSync('daravel_jwt_damaged');
     addTearDown(() => dir.deleteSync(recursive: true));
@@ -56,7 +56,7 @@ void main() {
 
     expect(await status(revoked), 200);
     await app.run(() => Auth.jwtGuard().invalidate(revoked));
-    expect(await status(revoked), isNot(200));
+    expect(await status(revoked), 401);
 
     final entry = dir
         .listSync(recursive: true)
@@ -69,7 +69,7 @@ void main() {
       whole.sublist(0, whole.length ~/ 2),
     ]) {
       entry.writeAsBytesSync(damaged);
-      expect(await status(revoked), 503, reason: '${damaged.length} bytes');
+      expect(await status(revoked), 401, reason: '${damaged.length} bytes');
       expect(await status(good), 200);
     }
   });

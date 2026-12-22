@@ -11,7 +11,7 @@
 
 ### Upgrade notes
 
-- With `CACHE_STORE=file`, a request whose token has a damaged entry in the JWT denylist gets 503 until the token expires, and the log names the file. Sessions in the cache (`SESSION_DRIVER=cache`), of MCP and of Teobiefy whose entry is damaged count as ended.
+- With `CACHE_STORE=file`, a token whose entry in the JWT denylist is damaged counts as revoked (401), since only a logout writes that entry; one that cannot be read (its permissions) is a 503. Sessions in the cache (`SESSION_DRIVER=cache`), of MCP and of Teobiefy whose entry is damaged count as ended.
 - A logout with `CACHE_STORE=file` waits for the disk (`fsync`, some milliseconds on a slow one).
 - `CacheJwtDenylist.add` answers a store that does not take the id of a token without `exp` with a `ServiceUnavailableHttpException` too, as it did for the others.
 - New public names: `DamagedCacheEntryException`, `FileStore.putDurably`.

@@ -64,14 +64,14 @@ void main() {
       });
 
       test('is a miss for get and many, an error for the strict reads and '
-          'a 503 of the denylist', () async {
+          'still a revocation for the denylist', () async {
         expect(await store.get(key), isNull);
         expect(await store.many([key, 'good']), {key: null, 'good': 1});
         await expectLater(store.getStrict(key), damaged);
         await expectLater(store.manyStrict(['good', key]), damaged);
-        await expectLater(denylist.contains('a'), unavailable);
+        expect(await denylist.contains('a'), isTrue);
         // Reading it does not change what the next one is told.
-        await expectLater(denylist.contains('a'), unavailable);
+        expect(await denylist.contains('a'), isTrue);
         expect(await denylist.contains('b'), isFalse);
       });
 
@@ -229,6 +229,11 @@ void main() {
     expect(await tagged.many(['a']), {'a': null});
     await expectLater(tagged.getStrict('a'), damaged);
     await expectLater(tagged.manyStrict(['a']), damaged);
+    // Not a revocation of every token.
+    await expectLater(
+      CacheJwtDenylist(() => tagged).contains('a'),
+      unavailable,
+    );
     await tagged.flush();
     await tagged.put('a', 2);
     expect(await tagged.getStrict('a'), 2);
