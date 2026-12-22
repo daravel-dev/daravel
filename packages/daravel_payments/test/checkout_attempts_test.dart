@@ -308,7 +308,8 @@ void _tests(Map<String, String> env) {
       ),
     );
     expect(next.single['id'], 3);
-  }, skip: env['DB_CONNECTION'] == 'pgsql' ? false : 'PostgreSQL only');
+    // Null, not false: that would run it where the group is skipped.
+  }, skip: env['DB_CONNECTION'] == 'pgsql' ? null : 'PostgreSQL only');
 
   for (final amount in [50000, 60000]) {
     test('an answer that comes after another call took over does not hand '
@@ -457,7 +458,7 @@ void _tests(Map<String, String> env) {
     await first;
     await second;
     expect(asked, hasLength(1));
-  }, skip: env['DB_CONNECTION'] == 'pgsql' ? false : 'PostgreSQL only');
+  }, skip: env['DB_CONNECTION'] == 'pgsql' ? null : 'PostgreSQL only');
 
   test('another gateway was asked after one gave no answer: its payment is '
       'found, and the order does not fail', () async {
