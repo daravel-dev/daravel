@@ -539,7 +539,10 @@ final class JwtCodec {
   }
 
   /// Verifies signature and time claims; throws [JwtException] otherwise,
-  /// and nothing else for any token. [checkTimes] false skips `exp`,
+  /// and nothing else for any token. A token with a `crit` header, whatever
+  /// it holds, or with a `b64` other than true is refused, since the codec
+  /// knows no critical extension (RFC 7515 §4.1.11, RFC 7797 §7);
+  /// [decodeUnverified] still reads it. [checkTimes] false skips `exp`,
   /// `nbf` and `iat` (a token still signed by a key of the ring, as for
   /// revoking one that has expired).
   Future<JwtClaims> verify(String token, {bool checkTimes = true}) async {
@@ -556,6 +559,10 @@ final class JwtCodec {
       signature = _decode(parts[2]);
     } on FormatException {
       throw const JwtException('Malformed token.');
+    }
+    if (header.containsKey('crit') ||
+        (header.containsKey('b64') && header['b64'] != true)) {
+      throw const JwtException('Unsupported critical header.');
     }
     final alg = header['alg'];
     if (alg is! String || alg == 'none') {
