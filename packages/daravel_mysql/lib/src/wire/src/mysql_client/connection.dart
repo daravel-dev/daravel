@@ -100,6 +100,19 @@ class MySQLConnection {
   /// (work the callback left running does not join a later transaction).
   final Object _transactionZoneKey = Object();
 
+  /// Daravel: the error at which the server rolled back the transaction that
+  /// [transactional] runs, until the next one starts. The session is in
+  /// autocommit then, so nothing more of the callback is sent
+  /// ([_inTransactionOf]).
+  MySQLServerException? _transactionEndedBy;
+
+  /// Daravel: the errors at which the server rolls back the whole
+  /// transaction, not the statement: a deadlock (1213), and MariaDB's 1020
+  /// for a row changed since the snapshot (`innodb_snapshot_isolation`, on
+  /// by default since 11.6). A lock wait timeout (1205) is not one, unless
+  /// the server runs with `innodb_rollback_on_timeout`.
+  static bool _endsTransaction(int code) => code == 1213 || code == 1020;
+
   /// See `queueConcurrentCalls` in [createConnection].
   final bool _queueConcurrentCalls;
 
@@ -1393,8 +1406,12 @@ class MySQLConnection {
 
   /// Runs [command] in its turn (see [_commandTail]). Outside the running
   /// transaction, waits for it first.
-  Future<T> _serialized<T>(Future<T> Function() command) async {
-    if (!_queueConcurrentCalls) return command();
+  ///
+  /// Daravel: a command of a transaction the server has rolled back is not
+  /// sent, unless [always] (it closes a prepared statement).
+  Future<T> _serialized<T>(Future<T> Function() command,
+      {bool always = false}) async {
+    if (!_queueConcurrentCalls) return _inTransactionOf(command, always);
     // No await before the command is queued when there is no transaction:
     // the call order is the execution order.
     while (_transactionGate != null && !_inOwnTransaction) {
@@ -1405,11 +1422,35 @@ class MySQLConnection {
     _commandTail = turn.future;
     try {
       await previous;
-      return await command();
+      return await _inTransactionOf(command, always);
     } finally {
       _releaseTurnWhenIdle(turn);
     }
   }
+
+  /// Daravel: runs [command] at its turn, or, when it belongs to a
+  /// transaction the server has rolled back, throws the error that ended it.
+  /// Asked here, not when the command is queued: it may have waited behind
+  /// the one that failed.
+  Future<T> _inTransactionOf<T>(
+      Future<T> Function() command, bool always) async {
+    if (!_inOwnTransaction) return command();
+    if (_transactionEndedBy case final error? when !always) throw _ended(error);
+    try {
+      return await command();
+    } on MySQLServerException catch (error) {
+      if (_endsTransaction(error.errorCode)) _transactionEndedBy ??= error;
+      rethrow;
+    }
+  }
+
+  /// Daravel: with the code of [error], so that what retries a transaction
+  /// at that code does here too.
+  static MySQLServerException _ended(MySQLServerException error) =>
+      MySQLServerException(
+          "The transaction was rolled back by the server at an earlier error, "
+          "and nothing more of it is sent: ${error.message}",
+          error.errorCode);
 
   void _releaseTurnWhenIdle(Completer<void> turn) {
     if (_connected && _state == _MySQLConnectionState.waitingCommandResponse) {
@@ -1425,15 +1466,21 @@ class MySQLConnection {
   Future<T> _runTransaction<T>(
       FutureOr<T> Function(MySQLConnection conn) callback) async {
     // A failing START or ROLLBACK leaves no transaction state behind.
+    _transactionEndedBy = null;
     await execute("START TRANSACTION");
 
     try {
       final result = await callback(this);
+      // Daravel: throws when the server has rolled back, though the callback
+      // caught that error.
       await execute("COMMIT");
       return result;
     } catch (e, stackTrace) {
       try {
-        await execute("ROLLBACK");
+        // Daravel: sent also when the server has rolled back, and only it:
+        // statements of the callback may still wait for their turn.
+        await _serialized(() => _execute("ROLLBACK", null, false, null),
+            always: true);
       } catch (_) {
         // The transaction could not be rolled back (connection busy or
         // broken): close it, so the open transaction cannot leak into the
@@ -3073,7 +3120,8 @@ class PreparedStmt {
   /// All prepared statements are automatically deallocated by database when connection is closed
   Future<void> deallocate() {
     return _connection
-        ._serialized(() => _connection._deallocatePreparedStmt(this));
+        ._serialized(() => _connection._deallocatePreparedStmt(this),
+            always: true);
   }
 }
 
