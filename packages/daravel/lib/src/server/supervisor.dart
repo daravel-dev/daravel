@@ -17,6 +17,7 @@ import '../observability/metrics.dart';
 import 'broadcast.dart';
 import 'channels.dart';
 import 'coordinator.dart';
+import 'crash_window.dart';
 import 'ready_timeout.dart';
 import 'worker_reports.dart';
 
@@ -326,7 +327,7 @@ final class Supervisor {
   final int maxCrashesPerMinute;
 
   final List<_Worker> _workers = <_Worker>[];
-  final List<DateTime> _crashes = <DateTime>[];
+  late final CrashWindow _crashes = CrashWindow(maxCrashesPerMinute);
   final Completer<void> _done = Completer<void>();
   final List<StreamSubscription<ProcessSignal>> _signals = [];
   late final ReceivePort _inbox;
@@ -640,11 +641,8 @@ final class Supervisor {
       unawaited(_respawn(worker));
       return;
     }
-    final now = DateTime.now();
-    _crashes
-      ..add(now)
-      ..removeWhere((t) => now.difference(t) > const Duration(minutes: 1));
-    if (_crashes.length >= maxCrashesPerMinute) {
+    final backoff = _crashes.add(DateTime.now());
+    if (backoff == null) {
       logger.error(
         'Crash loop: ${_crashes.length} worker exits within a minute; '
         'shutting down with exit code 1.',
@@ -653,7 +651,6 @@ final class Supervisor {
       unawaited(stop());
       return;
     }
-    final backoff = Duration(seconds: 1 << (_crashes.length - 1).clamp(0, 5));
     logger.warning(
       'Worker ${worker.index} exited unexpectedly; respawning in '
       '${backoff.inSeconds}s.',

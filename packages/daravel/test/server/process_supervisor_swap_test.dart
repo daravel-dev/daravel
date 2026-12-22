@@ -319,9 +319,9 @@ void main() {
       'bank; the crashes count from the swap', () async {
     final manager = await started(
       nextExecutable: () => 'release-2/server',
-      maxCrashesPerMinute: 1,
+      maxCrashesPerMinute: 2,
     );
-    // One crash of the old generation: restarted, the limit reached.
+    // One crash of the old generation: restarted, one below the limit.
     children[1].exit(1);
     await pumpUntil(() => children.length == 3, timeout: 5);
     expect(await manager.swap(), isA<Swapped>());
@@ -343,6 +343,16 @@ void main() {
     final watch = Stopwatch()..start();
     await manager.stop();
     expect(watch.elapsed, lessThan(const Duration(milliseconds: 1500)));
+  });
+
+  test('the processes a swap replaces are not crashes', () async {
+    final manager = await started(maxCrashesPerMinute: 1);
+    // Each ends two processes, where one crash would stop the server.
+    expect(await manager.swap(), isA<Swapped>());
+    expect(await manager.swap(), isA<Swapped>());
+    expect(manager.exitCode, 0);
+    expect(children, hasLength(6), reason: 'no exit was restarted');
+    expect(children.sublist(4).map((c) => c.signals), everyElement(isEmpty));
   });
 
   test('an old child that crashed during a swap is not restarted once the '

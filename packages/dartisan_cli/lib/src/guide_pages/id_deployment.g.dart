@@ -410,7 +410,10 @@ isolate tetap di throughput satu isolate, sedangkan empat proses memberi
 server di port berurutan, `APP_PORT` sampai `APP_PORT + N - 1`,
 menjalankan ulang proses yang mati, dan menghentikan semuanya bersama saat
 `SIGTERM`; perintah ini mencetak blok `upstream` nginx untuk dipasang di
-depannya (Caddy: `reverse_proxy` dengan alamat yang sama). Setiap proses
+depannya (Caddy: `reverse_proxy` dengan alamat yang sama). Proses yang
+berhenti tanpa diminta dijalankan lagi seperti worker isolate, setelah 1, 2,
+4, dan 8 detik, dan henti seperti itu yang kelima dalam satu menit, dihitung
+dari semua proses, menghentikan server dengan exit code 1. Setiap proses
 punya penyimpanan cache `process`, rate limit, dan lock sendiri, sehingga
 server menolak start sampai `CACHE_STORE`, `CACHE_LIMITER`, dan
 `QUEUE_UNIQUE_LOCK_STORE` menunjuk ke `database` atau Redis

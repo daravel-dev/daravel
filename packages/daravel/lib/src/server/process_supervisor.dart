@@ -6,7 +6,9 @@ import 'package:meta/meta.dart';
 
 import '../http/server_engine.dart';
 import '../logging/logger.dart';
+import 'crash_window.dart';
 import 'ready_timeout.dart';
+import 'supervisor.dart' show Supervisor;
 
 /// Runs the server as several operating-system processes on consecutive
 /// ports, for a reverse proxy to balance (ADR-027): `APP_PROCESSES=N` or
@@ -26,10 +28,12 @@ import 'ready_timeout.dart';
 /// those are on a shared store (`database`, Redis) or
 /// `APP_PROCESSES_ALLOW_UNSHARED_STATE=true`.
 ///
-/// A child that exits is restarted with a growing delay; more than
-/// [maxCrashesPerMinute] crashes in a minute stop everything with exit
-/// code 1. `SIGINT`/`SIGTERM` forward `SIGTERM` to every child (a kill on
-/// Windows) and wait for [ServeOptions.shutdownTimeout].
+/// A child that exits is restarted with a growing delay (1 second, then 2,
+/// 4, 8, at most 32, as crashes add up within a minute); crash
+/// [maxCrashesPerMinute] of a minute, over all children, stops everything
+/// with exit code 1, as in [Supervisor]. `SIGINT`/`SIGTERM` forward
+/// `SIGTERM` to every child (a kill on Windows) and wait for
+/// [ServeOptions.shutdownTimeout].
 ///
 /// [swap] (`SIGHUP`) replaces the children with a new generation started
 /// from the executable now at the launcher's path ([nextExecutable]), on
@@ -114,7 +118,14 @@ final class ProcessSupervisor {
   /// process's), before the per-child port and index.
   final Map<String, String> environment;
 
-  /// Crashes in a minute after which a process is not restarted.
+  /// Crash-loop threshold, as [Supervisor.maxCrashesPerMinute]: when this
+  /// many processes have exited unexpectedly within a minute (the fifth
+  /// exit by default), the supervisor stops with exit code 1.
+  ///
+  /// The processes a [swap] replaces are not counted, and the count starts
+  /// again with the new generation. Any other exit counts, also one with
+  /// code 0 (a process that stopped itself with `Application.restart`):
+  /// this process cannot tell why its child ended.
   final int maxCrashesPerMinute;
 
   /// Whether `SIGINT` and `SIGTERM` stop the processes, and `SIGHUP`
@@ -173,7 +184,7 @@ final class ProcessSupervisor {
 
   int _generation = 0;
   bool _swapping = false;
-  final List<DateTime> _crashes = <DateTime>[];
+  late final CrashWindow _crashes = CrashWindow(maxCrashesPerMinute);
   final List<StreamSubscription<ProcessSignal>> _signals = [];
   final Completer<void> _done = Completer<void>();
   bool _stopping = false;
@@ -416,22 +427,21 @@ final class ProcessSupervisor {
       _finishIfStopped();
       return;
     }
-    final now = DateTime.now();
-    _crashes
-      ..removeWhere((t) => now.difference(t) > const Duration(minutes: 1))
-      ..add(now);
-    if (_crashes.length > maxCrashesPerMinute) {
+    final backoff = _crashes.add(DateTime.now());
+    if (backoff == null) {
       logger.error(
-        'Process $index exited ($code); ${_crashes.length} exits in a '
-        'minute, stopping.',
+        'Process $index exited ($code). Crash loop: ${_crashes.length} '
+        'exits within a minute; stopping with exit code 1.',
       );
       _exitCode = 1;
       unawaited(stop());
       return;
     }
-    logger.error('Process $index exited ($code); restarting.');
+    logger.error(
+      'Process $index exited ($code); restarting in ${backoff.inSeconds}s.',
+    );
     final generation = _generation;
-    Timer(Duration(seconds: _crashes.length), () {
+    Timer(backoff, () {
       // A swap in the meantime put a child of the new generation there.
       if (!_stopping && _generation == generation) {
         unawaited(_spawn(index));

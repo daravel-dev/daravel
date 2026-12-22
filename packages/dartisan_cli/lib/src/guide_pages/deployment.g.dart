@@ -390,7 +390,10 @@ four processes gave 2.6×. `APP_PROCESSES=N` (or `serve --processes=N`)
 runs N server processes on consecutive ports, `APP_PORT` to
 `APP_PORT + N - 1`, restarts one that exits and stops them together on
 `SIGTERM`; it prints the nginx `upstream` block to put in front of them
-(Caddy: `reverse_proxy` with the same addresses). Each process keeps its
+(Caddy: `reverse_proxy` with the same addresses). A process that exits
+unexpectedly is started again as a worker isolate is, after 1, 2, 4 and
+8 seconds, and the fifth such exit within a minute, counted over all
+processes, stops the server with exit code 1. Each process keeps its
 own `process` cache store, rate limits and locks, so the server refuses to
 start until `CACHE_STORE`, `CACHE_LIMITER` and `QUEUE_UNIQUE_LOCK_STORE`
 point at `database` or Redis (`APP_PROCESSES_ALLOW_UNSHARED_STATE=true`
