@@ -438,12 +438,17 @@ final class PaymentManager {
   /// answer, the same checkout for a day (without [PaymentCheckout.raw]),
   /// also when the items, methods or URLs are others, since two pages can be
   /// paid twice; while it still asks, this one waits for its answer, up to
-  /// 40 seconds; when it has none (the gateway did not answer, the process
+  /// 40 seconds (in a transaction it throws
+  /// [UniqueConstraintViolationException] at once); when it has none (the gateway did not answer, the process
   /// ended), the gateway is asked again in a way that makes no second
   /// payment where it can tell. An order that is paid, has ended, or has a
   /// payment of another amount throws [UniqueConstraintViolationException]
   /// before the gateway is asked. When the gateway refuses the payment (a
-  /// 4xx) no record is left.
+  /// 4xx other than 408, 409 and 425) no record is left, unless an earlier
+  /// attempt had no answer. A call that asks for longer than 40 seconds can
+  /// be overtaken by another: it gives the other's checkout, or throws a
+  /// [DaravelException] with the reference it does not use when there is
+  /// none of its amount.
   ///
   /// A [CancellationToken] cancelled before stops it; one cancelled while
   /// the gateway is asked does not, so that the payment is recorded.
@@ -540,59 +545,86 @@ final class PaymentManager {
   /// the order has a row, answers the attempt it holds
   /// ([_Attempt.checkout] when that has an answer), waits while another call
   /// asks, or goes on with the attempt when that one has ended.
+  ///
+  /// In a transaction it does not wait but throws: the locks it holds would
+  /// keep the other call from recording its answer.
   Future<(_Attempt, {bool again})> _start(
     PaymentRequest request,
     String gateway,
   ) async {
-    String? asking;
-    final waited = Stopwatch();
-    var wait = Duration.zero;
+    final waits = !DB.manager.inApplicationTransaction;
+    (UniqueConstraintViolationException, StackTrace)? taken;
+    String? waitedFor;
     var unseen = 0;
     while (true) {
-      final UniqueConstraintViolationException taken;
-      final StackTrace stackTrace;
-      try {
-        final first = _Attempt.fresh();
-        // A savepoint in a transaction, which goes on when the row is there.
-        await DB.transaction(() => _insert(request, null, gateway, first));
-        return (first, again: false);
-      } on UniqueConstraintViolationException catch (error, trace) {
-        taken = error;
-        stackTrace = trace;
+      if (taken == null) {
+        try {
+          final first = _Attempt.fresh();
+          // A savepoint in a transaction, which goes on when the row is there.
+          await DB.transaction(() => _insert(request, null, gateway, first));
+          return (first, again: false);
+        } on UniqueConstraintViolationException catch (error, stackTrace) {
+          taken = (error, stackTrace);
+        }
       }
-      final (row, attempt) = await DB.transaction(
-        () => _takeOver(
-          request,
-          gateway,
-          // By this clock also when the other's is ahead.
-          waitedFor: waited.elapsed >= wait ? asking : null,
-        ),
-      );
+      final (error, stackTrace) = taken;
+      Never refuse() => Error.throwWithStackTrace(error, stackTrace);
+
+      final (row, attempt) = await DB.transaction(() async {
+        final found = await _takeOver(request, gateway, waitedFor: waitedFor);
+        if (!waits && found.$1 != null && found.$2 == null) {
+          refuse(); // Here, so that the savepoint gives the row free.
+        }
+        return found;
+      });
       if (attempt != null) {
         return (attempt, again: true);
       }
-      if (row != null) {
-        final held = _Attempt.of(row);
-        if (held == null || held.checkout != null || !_unanswered(row)) {
-          Error.throwWithStackTrace(taken, stackTrace);
-        }
-        if (held.turn != asking) {
-          asking = held.turn;
-          wait = held.left < _Attempt.ask ? held.left : _Attempt.ask;
-          waited
-            ..reset()
-            ..start();
-        }
-        unseen = 0;
-      } else if (++unseen > 3) {
-        // Not a payment that the gateway refused meanwhile, for which this
-        // one starts anew: the duplicate is of another unique index, or the
+      if (row == null) {
+        // The gateway refused the payment meanwhile, and this one starts
+        // anew. Or the duplicate is of another unique index, or the
         // transaction around this reads as of before it (REPEATABLE READ).
-        Error.throwWithStackTrace(taken, stackTrace);
+        if (++unseen > 3) {
+          refuse();
+        }
+        taken = null;
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+        CancellationToken.current?.throwIfCancelled();
+        continue;
       }
+      unseen = 0;
+      final held = _Attempt.of(row);
+      if (held == null || held.checkout != null || !_unanswered(row)) {
+        refuse();
+      }
+      waitedFor = await _ended(request, gateway, held) ? null : held.turn;
+    }
+  }
+
+  /// Waits until the call that has the turn of [held] has ended, or another
+  /// has the turn; false when its time runs out first, by the clock of this
+  /// process also when that of the other is ahead.
+  Future<bool> _ended(
+    PaymentRequest request,
+    String gateway,
+    _Attempt held,
+  ) async {
+    final limit = held.left < _Attempt.ask ? held.left : _Attempt.ask;
+    final waited = Stopwatch()..start();
+    while (waited.elapsed < limit) {
       await Future<void>.delayed(const Duration(milliseconds: 100));
       CancellationToken.current?.throwIfCancelled();
+      final row = await _row(gateway, request.orderId).first();
+      final now = row == null ? null : _Attempt.of(row);
+      if (row == null ||
+          now == null ||
+          now.turn != held.turn ||
+          now.until == null ||
+          !_unanswered(row)) {
+        return true;
+      }
     }
+    return false;
   }
 
   static bool _sameAmount(PaymentRecord payment, PaymentRequest request) =>

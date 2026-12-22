@@ -5,7 +5,7 @@
 
 ### Changed
 
-- `Payment.checkout` for an order that has a `pending` checkout of the same amount, less than a day old, returns that checkout, also when its items, methods or URLs are others; one that comes while the gateway is still asked waits for the answer, up to 40 seconds. It asked the gateway for a second payment before, and then threw `UniqueConstraintViolationException`. For an order that is paid or over, or has another amount, it still throws that, now before the gateway is asked.
+- `Payment.checkout` for an order that has a `pending` checkout of the same amount, less than a day old, returns that checkout, also when its items, methods or URLs are others; one that comes while the gateway is still asked waits for the answer, up to 40 seconds, or throws at once inside a transaction. It asked the gateway for a second payment before, and then threw `UniqueConstraintViolationException`. For an order that is paid or over, or has another amount, it still throws that, now before the gateway is asked.
 
 - `Payment.find` and `PaymentManager.find` without a gateway prefer, of several payments of one order, one that its gateway answered.
 

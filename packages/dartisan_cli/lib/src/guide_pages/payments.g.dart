@@ -101,7 +101,10 @@ What becomes of a checkout that does not end well:
 - **The customer asks again** after a checkout that went well: the same
   `redirect_url` for a day, without asking the gateway, also when the items, the
   methods or the URLs are others now. A second click while the gateway is being
-  asked waits for that answer, up to 40 seconds. When the order is paid
+  asked waits for that answer, up to 40 seconds; inside a transaction it throws
+  `UniqueConstraintViolationException` at once. A call that asks for longer than
+  that can be overtaken: it gives the other call's checkout, or throws a
+  `DaravelException` when that has none of its amount. When the order is paid
   or over, when that day has passed or when the amount is another one,
   `UniqueConstraintViolationException` is thrown before the gateway is asked:
   use a new order id then. An attempt without an answer takes another amount; if

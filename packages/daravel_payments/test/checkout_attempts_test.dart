@@ -262,6 +262,54 @@ void _tests(Map<String, String> env) {
     expect(asked, hasLength(1));
   });
 
+  test('one in a transaction does not wait for one outside, whose answer is '
+      'recorded', () async {
+    final asking = Completer<void>();
+    final free = Completer<void>();
+    answer = (n, _) async {
+      asking.complete();
+      await free.future;
+      return session(n);
+    };
+    final first = checkout();
+    await asking.future;
+    final watch = Stopwatch()..start();
+    await expectLater(
+      app.run(
+        () => DB.transaction(
+          () => Payment.checkout(
+            const PaymentRequest(orderId: 'ORDER-1', amount: 50000),
+          ),
+          timeout: const Duration(seconds: 5),
+        ),
+      ),
+      throwsA(isA<UniqueConstraintViolationException>()),
+    );
+    expect(watch.elapsed, lessThan(const Duration(seconds: 2)));
+    free.complete();
+    expect((await first).reference, 'cs_1');
+    expect((await find())!.reference, 'cs_1');
+    expect(asked, hasLength(1));
+  });
+
+  test('PostgreSQL: one that waits reads the row, and does not insert again '
+      'and again', () async {
+    answer = (n, _) async {
+      await Future<void>.delayed(const Duration(seconds: 1));
+      return session(n);
+    };
+    await Future.wait([checkout(), checkout()]);
+    expect(asked, hasLength(1));
+    // A refused insert takes an id too.
+    final next = await app.run(
+      () => DB.select(
+        "SELECT nextval(pg_get_serial_sequence('"
+        "${PaymentManager.transactionsTable}', 'id')) AS id",
+      ),
+    );
+    expect(next.single['id'], 3);
+  }, skip: env['DB_CONNECTION'] == 'pgsql' ? false : 'PostgreSQL only');
+
   for (final amount in [50000, 60000]) {
     test('an answer that comes after another call took over does not hand '
         'out its page (then $amount)', () async {

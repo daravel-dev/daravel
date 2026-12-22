@@ -40,7 +40,7 @@ Key tidak pernah muncul di response atau log: konfigurasi hanya
 menampilkan apakah setiap gateway sudah dikonfigurasi.
 
 ## Menerima pembayaran
-<!-- sha256:2b2f9bcfe3fd -->
+<!-- sha256:2152ce96e600 -->
 
 <!-- include: packages/daravel_payments/test/guide_examples_test.dart#payments-checkout -->
 ```dart
@@ -105,7 +105,11 @@ Yang terjadi pada checkout yang tidak berakhir baik:
 - **Pelanggan meminta lagi** setelah checkout yang berhasil: `redirect_url` yang
   sama selama sehari, tanpa bertanya ke gateway, juga bila item, metode, atau
   URL-nya sekarang berbeda. Klik kedua saat gateway masih ditanya menunggu
-  jawaban itu, paling lama 40 detik. Bila order sudah dibayar atau
+  jawaban itu, paling lama 40 detik; di dalam transaksi,
+  `UniqueConstraintViolationException` langsung dilempar. Panggilan yang bertanya
+  lebih lama dari itu bisa didahului: hasilnya checkout dari panggilan yang lain,
+  atau `DaravelException` bila yang lain itu tidak punya checkout dengan jumlah
+  yang sama. Bila order sudah dibayar atau
   berakhir, bila sehari itu sudah lewat, atau bila jumlahnya berbeda,
   `UniqueConstraintViolationException` dilempar sebelum gateway ditanya: pakai id
   order baru. Percobaan yang belum mendapat jawaban boleh diulang dengan jumlah
