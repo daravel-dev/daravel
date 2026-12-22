@@ -16,7 +16,6 @@ import '../foundation/url_redaction.dart';
 import '../foundation/wait_marks.dart';
 import '../storage/storage.dart' show Disk;
 import 'client_breaker.dart';
-import 'exception_handler.dart' show laravelErrorResponse;
 import 'headers.dart';
 import 'http_exceptions.dart' show HttpException;
 import 'request.dart' show Request;
@@ -1827,15 +1826,11 @@ final class ConnectionException extends DaravelException {
 /// service. The log has a line when the breaker opens, not one per call.
 final class HttpBreakerException extends ConnectionException
     implements HttpException {
-  /// A call to [service] refused for [retryAfter].
+  /// A call to [service] refused for [retryAfter]. The message is one a
+  /// client may read, as of every [HttpException]; [toString] names the
+  /// service.
   HttpBreakerException(this.service, this.retryAfter, {this.isFull = false})
-    : super(
-        isFull
-            ? 'The HTTP service [$service] has as many calls running as it '
-                  'may (maxConcurrent).'
-            : 'The HTTP service [$service] keeps failing: it is not called '
-                  'for another ${_seconds(retryAfter)}s.',
-      );
+    : super('Service Unavailable');
 
   /// The name given to `breaker`, or the host and port.
   final String service;
@@ -1861,11 +1856,14 @@ final class HttpBreakerException extends ConnectionException
   bool get prettyJson => true;
 
   @override
-  Response render(Request request) => laravelErrorResponse(
-    const {'message': 'Service Unavailable'},
-    status: status,
-    headers: headers,
-  );
+  Response? render(Request request) => null;
+
+  @override
+  String toString() => isFull
+      ? 'HttpBreakerException: the HTTP service [$service] has as many calls '
+            'running as it may (maxConcurrent)'
+      : 'HttpBreakerException: the HTTP service [$service] keeps failing and '
+            'is not called for another ${_seconds(retryAfter)}s';
 }
 
 /// A response body larger than the request allows

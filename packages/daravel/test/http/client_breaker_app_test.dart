@@ -154,8 +154,8 @@ void main() {
     await running.close();
     expect((await first).status, 200);
     expect(lines(), [
-      'warning: The HTTP service [payments] has as many calls running as it '
-          'may (maxConcurrent).',
+      'warning: HttpBreakerException: the HTTP service [payments] has as many '
+          'calls running as it may (maxConcurrent)',
     ]);
     expect(
       await metrics(),

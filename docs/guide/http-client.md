@@ -104,7 +104,8 @@ Future<Object?> chargeStatus(String id) async {
 
 - **Opens** after `failures` failures (5) within `within` (1 minute): a
   connection error, a timeout or a 5xx answer. A 4xx is an answer, and an
-  error of your own code, a disk or an attachment is not the service's.
+  error of your own code, a disk or an attachment is not the service's; a
+  timeout counts even when a slow disk or attachment caused it.
   Calls that succeed in between do not reset the count, so raise `failures`
   for a service you call many times a second.
 - **While open**, calls throw `HttpBreakerException` at once and nothing is
@@ -137,8 +138,8 @@ once (`Future.wait`), each one counts.
 Each isolate counts for itself: with 8 workers, up to 8 × `failures` calls
 fail before every worker has stopped calling, and each sends its own call
 after the cool-down. `maxConcurrent` is per isolate too. The log has one
-line for each change of state and none for each refused call (a full
-service warns once a minute at most), and `/metrics` shows
+line for each change of state, and none for a request that ended in
+`HttpBreakerException` (full services warn once a minute at most), and `/metrics` shows
 `http_client_breaker_state{service,state}` and
 `http_client_breaker_refused_total{service,reason}`
 ([Operations](operations.md)).

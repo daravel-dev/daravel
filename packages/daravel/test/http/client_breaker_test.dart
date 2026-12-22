@@ -221,6 +221,36 @@ void main() {
     expect((await payments().get(url)).ok, isTrue);
   });
 
+  test('a success from before it opened does not end the one try', () async {
+    final before = StreamController<List<int>>();
+    final during = StreamController<List<int>>();
+    answer = before.stream;
+    final late = payments().get(url);
+    await pumpEventQueue();
+    await fail(3);
+    Clock.travel(const Duration(seconds: 30));
+    answer = during.stream;
+    final probe = payments().get(url);
+    await pumpEventQueue();
+    await before.close();
+    expect((await late).ok, isTrue);
+    await expectLater(payments().get(url), refuses(const Duration(seconds: 1)));
+    await during.close();
+    expect((await probe).ok, isTrue);
+  });
+
+  test('the message is one a client may read, the text names it', () async {
+    await fail(3);
+    await expectLater(
+      payments().get(url),
+      throwsA(
+        isA<HttpBreakerException>()
+            .having((e) => e.message, 'message', 'Service Unavailable')
+            .having((e) => '$e', 'text', contains('[payments]')),
+      ),
+    );
+  });
+
   group('with retry', () {
     test('every try counts, and none follows once it is open', () async {
       answer = 503;
@@ -271,11 +301,12 @@ void main() {
           isA<HttpBreakerException>().having(
             (e) => e.service,
             'service',
-            'down.example.com',
+            'down.example.com:443',
           ),
         ),
       );
       expect((await get('https://down.example.com:8443/')).status, 500);
+      expect((await get('http://down.example.com/')).status, 500);
       expect((await get('https://up.example.com/')).status, 500);
     });
 
@@ -300,9 +331,13 @@ void main() {
       }
       expect(http.breakers.length, 1000);
       Clock.travel(const Duration(minutes: 1));
-      answer = 500;
       await call(2).get('https://new.example.com/');
-      expect(http.breakers.length, 1);
+      expect(http.breakers.length, 501); // The open ones wait for their try.
+      Clock.travel(const Duration(minutes: 4));
+      for (var i = 0; i < 500; i++) {
+        await call(2).get('https://other$i.example.com/');
+      }
+      expect(http.breakers.length, lessThanOrEqualTo(501));
     });
 
     test('is forgotten by restore()', () async {

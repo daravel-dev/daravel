@@ -111,7 +111,8 @@ Future<Object?> chargeStatus(String id) async {
 - **Terbuka** setelah `failures` kegagalan (5) dalam rentang `within`
   (1 menit): error koneksi, timeout, atau jawaban 5xx. 4xx tetap sebuah
   jawaban, dan error dari kode Anda sendiri, disk, atau lampiran bukan
-  kesalahan layanan itu. Panggilan yang berhasil di antaranya tidak
+  kesalahan layanan itu; timeout tetap dihitung meskipun penyebabnya disk
+  atau lampiran yang lambat. Panggilan yang berhasil di antaranya tidak
   mengulang hitungan dari nol, jadi naikkan `failures` untuk layanan yang
   Anda panggil berkali-kali per detik.
 - **Selama terbuka**, panggilan langsung melempar `HttpBreakerException`
@@ -151,8 +152,8 @@ Setiap isolate menghitung sendiri: dengan 8 worker, hingga 8 × `failures`
 panggilan gagal sebelum semua worker berhenti memanggil, dan masing-masing
 mengirim panggilannya sendiri setelah `coolDown`. `maxConcurrent` juga
 berlaku per isolate. Log berisi satu baris untuk setiap perubahan status dan
-tidak satu pun untuk tiap panggilan yang ditolak (layanan yang penuh
-memberi peringatan paling banyak sekali semenit), dan `/metrics`
+tidak satu pun untuk request yang berakhir dengan `HttpBreakerException`
+(layanan yang penuh memberi peringatan paling banyak sekali semenit), dan `/metrics`
 menampilkan `http_client_breaker_state{service,state}` dan
 `http_client_breaker_refused_total{service,reason}`
 ([Operasional](operations.md)).

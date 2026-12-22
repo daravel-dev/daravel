@@ -8283,11 +8283,12 @@ member Http.withToken(type:) optional String = 'Bearer'
 member HttpBreakerException.headers getter -> Map<String, String>
 member HttpBreakerException.isFull field final bool
 member HttpBreakerException.prettyJson getter -> bool
-member HttpBreakerException.render method -> Response
+member HttpBreakerException.render method -> Response?
 member HttpBreakerException.render(0) required Request
 member HttpBreakerException.retryAfter field final Duration
 member HttpBreakerException.service field final String
 member HttpBreakerException.status getter -> int
+member HttpBreakerException.toString method -> String
 member HttpClientFactory.close method -> void
 member HttpClientFactory.connectTimeout field var Duration
 member HttpClientFactory.defaultMaxResponseBytes field static const int

@@ -50,9 +50,7 @@ final class HttpBreakers {
   /// Lets a try to [url] through, or throws [HttpBreakerException].
   BreakerTry enter(Uri url, BreakerSettings settings) {
     // Not `authority`, which holds the user and password.
-    final service =
-        settings.service ??
-        (url.hasPort ? '${url.host}:${url.port}' : url.host);
+    final service = settings.service ?? '${url.host}:${url.port}';
     final now = Clock.now();
     if (_all.length >= _sweepAt) {
       _sweep(now);
@@ -104,17 +102,19 @@ final class HttpBreakers {
     );
   }
 
-  /// Drops what nobody asks for any more; twice as many services are let
+  /// Drops what nobody asks for any more: the failures out of their window,
+  /// and a service that stayed failed for ten cool-downs without a call to
+  /// try it (one still called is not closed without that try). Twice as many services are let
   /// in before the next sweep if most of them stay.
   void _sweep(DateTime now) {
     for (final breaker in _all.values.toList()) {
-      if (breaker.running == 0 && breaker.left(now) == null) {
-        if (breaker.state != BreakerState.closed) {
-          _change(breaker, BreakerState.closed, 'not called since');
-        }
-        breaker.forget(now, breaker.within);
-        _dropIdle(breaker);
+      if (breaker.state != BreakerState.closed &&
+          breaker.running == 0 &&
+          now.difference(breaker.openedAt) >= breaker.coolDown * 10) {
+        _change(breaker, BreakerState.closed, 'not called since');
       }
+      breaker.forget(now, breaker.within);
+      _dropIdle(breaker);
     }
     _sweepAt = _all.length * 2 < _minSweep ? _minSweep : _all.length * 2;
   }

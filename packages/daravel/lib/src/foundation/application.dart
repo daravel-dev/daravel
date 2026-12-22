@@ -1118,7 +1118,7 @@ final class Application {
         // and http_client_breaker_refused_total counts them.
         final full = ThrottledReporter(
           (refusal, skipped) => logger.warning(
-            '${(refusal as HttpBreakerException).message}'
+            '$refusal'
             '${skipped == 0 ? '' : ' ($skipped more since the last warning)'}',
           ),
           interval: const Duration(minutes: 1),
