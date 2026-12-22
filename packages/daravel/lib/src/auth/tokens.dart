@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:typed_data';
 
+import '../foundation/cancellation.dart';
 import '../foundation/clock.dart';
 
 import 'package:crypto/crypto.dart' as crypto;
@@ -357,8 +358,9 @@ final class TokenGuard<T extends Authenticatable> extends RequestGuard<T> {
 
   /// Deletes the token this guard authenticated the current request with
   /// ([currentAccessToken]); without one it deletes nothing. Returns rows
-  /// deleted.
-  Future<int> revokeCurrent() async {
+  /// deleted. As [revokeAll] and [revoke], it runs to its end also when the
+  /// request is cancelled meanwhile.
+  Future<int> revokeCurrent() => CancellationToken.uncancellable(() async {
     final token = await currentAccessToken();
     if (token == null) {
       return 0;
@@ -366,14 +368,17 @@ final class TokenGuard<T extends Authenticatable> extends RequestGuard<T> {
     final deleted = await _query().where('id', token.id).delete();
     forgetUser();
     return deleted;
-  }
+  });
 
   /// Deletes every token of [user].
-  Future<int> revokeAll(Authenticatable user) => _ownedBy(user).delete();
+  Future<int> revokeAll(Authenticatable user) =>
+      CancellationToken.uncancellable(() => _ownedBy(user).delete());
 
   /// Deletes one token of [user] by id.
   Future<int> revoke(Authenticatable user, Object tokenId) =>
-      _ownedBy(user).where('id', tokenId).delete();
+      CancellationToken.uncancellable(
+        () => _ownedBy(user).where('id', tokenId).delete(),
+      );
 
   /// Lists the tokens of [user] (newest first).
   Future<List<PersonalAccessToken>> tokens(Authenticatable user) async {

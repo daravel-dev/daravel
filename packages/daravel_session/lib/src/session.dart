@@ -622,13 +622,14 @@ final class Session implements SessionStore {
   }
 
   /// Empties the session and gives it a new id (logout). One that could not
-  /// be read cannot be ended: a [ServiceUnavailableHttpException].
-  Future<void> invalidate() async {
+  /// be read cannot be ended: a [ServiceUnavailableHttpException]. Runs to its
+  /// end also when the request is cancelled meanwhile.
+  Future<void> invalidate() => CancellationToken.uncancellable(() async {
     checkEnds();
     flush();
     await migrate(destroy: true);
     _format = serialization;
-  }
+  });
 
   /// Flashes validation [messages] under [bag]. A PHP session gets Laravel's
   /// `ViewErrorBag`: `ShareErrorsFromSession` passes on anything truthy, so

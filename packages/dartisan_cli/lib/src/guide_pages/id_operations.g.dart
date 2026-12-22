@@ -470,6 +470,11 @@ Anda sendiri, dan bungkus pembersihan yang memerlukan query dengan
 `CancellationToken.uncancellable`. Commit yang sudah dikerjakan database tetap
 berhasil, jadi `503` tidak membuktikan bahwa tidak ada yang tertulis.
 
+Logout yang sudah dimulai (`guard.logout()`, `session.invalidate()`,
+`Auth.jwtGuard().invalidate()`, method `revoke` milik token guard) dengan
+sendirinya berjalan sampai selesai. Client-nya tetap mendapat `503`, dan boleh
+logout lagi.
+
 ## Mendekati batas memori
 
 Pada batas memori container-nya (`docker run --memory`, limit Kubernetes,

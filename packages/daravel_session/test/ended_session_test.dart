@@ -264,6 +264,30 @@ void main() {
         });
       }
 
+      for (final mode in ['observe', 'enforce']) {
+        test('a logout that goes on after its timeout ends the session '
+            '(HTTP_CANCEL_ON_TIMEOUT=$mode)', () async {
+          await start({'HTTP_CANCEL_ON_TIMEOUT': mode});
+          final jar = _Jar();
+          await get('/login?id=1', jar);
+          final stolen = jar.copy();
+          final finish = await slow('/logout-timed?gate=token', jar);
+          await Future<void>.delayed(const Duration(milliseconds: 350));
+          expect((await finish()).status, 503);
+          await Future<void>.delayed(const Duration(milliseconds: 50));
+          expect(await body('/who', stolen), 'guest');
+        });
+      }
+
+      test('session.invalidate() ends the session for cancelled work '
+          'too', () async {
+        final jar = _Jar();
+        await get('/login?id=1', jar);
+        final stolen = jar.copy();
+        await get('/invalidate-cancelled', jar);
+        expect(await body('/who', stolen), 'guest');
+      });
+
       if (env['SESSION_DRIVER'] == 'database') {
         test('one row per user is enough to change the id', () async {
           await app.run(
@@ -671,6 +695,15 @@ Application _app(
             await guard('web').logout();
             await request.session.invalidate();
             request.session.regenerateToken();
+            return 'out';
+          })
+          ..get('/logout-timed', (_) async {
+            await guard('web').logout();
+            return 'out';
+          }).timeout(const Duration(milliseconds: 300))
+          ..get('/invalidate-cancelled', (Request request) async {
+            final token = CancellationToken()..cancel('no longer wanted');
+            await token.run(request.session.invalidate);
             return 'out';
           })
           ..get('/logout-guard-only', (_) async {

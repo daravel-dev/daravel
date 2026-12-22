@@ -210,12 +210,15 @@ final class SessionGuard<T extends Authenticatable> extends RequestGuard<T>
   /// too on a logout route. A session that could not be read cannot be ended:
   /// a [ServiceUnavailableHttpException].
   ///
+  /// Runs to its end also when the request is cancelled meanwhile: of half a
+  /// logout, a new remember token may be all there is.
+  ///
   /// On a read-only session (`session.read`) it is a write like any other:
   /// refused in debug mode, otherwise logged, and the user is forgotten
   /// for this request only. The remember cookie and the remember token in
   /// the database are left as they are.
   @override
-  Future<void> logout() async {
+  Future<void> logout() => CancellationToken.uncancellable(() async {
     final session = _session..checkEnds();
     final current = await user();
     session.forget(sessionKey);
@@ -236,7 +239,7 @@ final class SessionGuard<T extends Authenticatable> extends RequestGuard<T>
     // log in again with the old one.
     await session.migrate(destroy: true);
     forgetUser();
-  }
+  });
 
   /// Laravel's `hashPasswordForCookie`.
   String hashPasswordForCookie(String passwordHash) => Hmac(

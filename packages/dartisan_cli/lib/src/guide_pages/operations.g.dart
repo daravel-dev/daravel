@@ -440,6 +440,11 @@ long loop of your own, and wrap clean-up that needs a query in
 carrying out still succeeds, so a `503` does not prove that nothing was
 written.
 
+A logout that has begun (`guard.logout()`, `session.invalidate()`,
+`Auth.jwtGuard().invalidate()`, the `revoke` methods of a token guard) runs to
+its end by itself. Its client gets the `503` all the same, and may log out
+again.
+
 ## Near the memory limit
 
 At the memory limit of its container (`docker run --memory`, a Kubernetes

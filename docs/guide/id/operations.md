@@ -390,7 +390,7 @@ Penolakan yang terus-menerus (`http_requests_shed_total`) berarti server
 butuh lebih banyak isolate atau instance, bukan batas yang lebih tinggi.
 
 ## Request yang melewati timeout
-<!-- sha256:c5a59460beb2 -->
+<!-- sha256:04a895f46c21 -->
 
 Request yang handler-nya belum menjawab dalam `HTTP_REQUEST_TIMEOUT` (30 detik,
 atau `timeout(...)` milik route) mendapat `503`. Jawaban itu melepas giliran
@@ -473,6 +473,11 @@ Panggil `request.cancellation.throwIfCancelled()` di dalam loop panjang milik
 Anda sendiri, dan bungkus pembersihan yang memerlukan query dengan
 `CancellationToken.uncancellable`. Commit yang sudah dikerjakan database tetap
 berhasil, jadi `503` tidak membuktikan bahwa tidak ada yang tertulis.
+
+Logout yang sudah dimulai (`guard.logout()`, `session.invalidate()`,
+`Auth.jwtGuard().invalidate()`, method `revoke` milik token guard) dengan
+sendirinya berjalan sampai selesai. Client-nya tetap mendapat `503`, dan boleh
+logout lagi.
 
 ## Mendekati batas memori
 <!-- sha256:f02afd8e6fd3 -->
