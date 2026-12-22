@@ -213,10 +213,32 @@ final class CancellationToken {
   /// }
   /// ```
   ///
-  /// Keep [body] short: nothing stops it.
+  /// Keep [body] short: nothing stops it. For several steps that belong
+  /// together, [unbroken] first asks whether the work is still wanted.
   static R uncancellable<R>(R Function() body) => current == null
       ? body()
       : runZoned(body, zoneValues: <Object?, Object?>{_key: null});
+
+  /// Runs [steps] to their end once they have begun: for steps that do harm
+  /// when only the first of them happen, such as taking the old roles away
+  /// and giving the new ones. Work already cancelled throws
+  /// [OperationCancelledException] and does none of them; a cancel that
+  /// comes later no longer stops them, as in [uncancellable].
+  ///
+  /// ```dart
+  /// final order = await Order.query().findOrFail(id); // May be cancelled.
+  /// await CancellationToken.unbroken(() async {
+  ///   await gateway.capture(order.payment);
+  ///   await order.update({'paid': true});
+  /// });
+  /// ```
+  ///
+  /// It is no transaction: a step that fails leaves those before it done.
+  /// What can wait or read on its own stays outside.
+  static R unbroken<R>(R Function() steps) {
+    current?.throwIfCancelled();
+    return uncancellable(steps);
+  }
 }
 
 /// A callback of [CancellationToken.onCancel].
