@@ -531,6 +531,44 @@ void main() {
       expect(ran, [2]);
     });
 
+    test('one made outside a transaction, while the push of an older one '
+        'inside is under way, is the newest', () async {
+      await push(1);
+      // The clock moves on from where the counter started.
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+      final outside = Zone.current;
+      final between = Completer<void>();
+      final owned = Completer<void>();
+      late Future<void> newest;
+      queue.inserted = (_) async {
+        queue.inserted = null;
+        await outside.run(() => work(app));
+        expect(ran, [2]);
+        // It has read the key before the older one owns it.
+        queue.inserting = (_) async {
+          queue.inserting = null;
+          between.complete();
+          await owned.future;
+        };
+        newest = outside.run(() => push(3));
+        await between.future;
+      };
+      await app.run(
+        () => DB.transaction(
+          () => Queue.manager.push(
+            const Sync(2),
+            delay: Duration.zero,
+            afterCommit: false,
+          ),
+        ),
+      );
+      owned.complete();
+      await newest;
+      Clock.travel(const Duration(minutes: 1));
+      await work(app);
+      expect(ran, [2, 3]);
+    });
+
     test('a store that fails once the job is queued: the dispatch does not '
         'throw, and the newest runs', () async {
       await push(1);
@@ -556,13 +594,9 @@ void main() {
       final key = JobProcessor.debounceKey(const Sync(0));
       await Queue.push(const Sync(1));
       final before = await keys.get<Object>(key);
-      // Not counted inside: on MySQL a counter in the database could not be
-      // raised past what the transaction does not see.
-      final counted = await keys.get<Object>('$key:dispatches');
       await DB.transaction(() async {
         await Queue.manager.push(const Sync(2), afterCommit: false);
         expect(await keys.get<Object>(key), before);
-        expect(await keys.get<Object>('$key:dispatches'), counted);
       });
       expect(await keys.get<Object>(key), isNot(before));
       Clock.travel(const Duration(minutes: 1));
