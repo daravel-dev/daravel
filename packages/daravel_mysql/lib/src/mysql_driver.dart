@@ -1566,9 +1566,20 @@ final class _MySqlExecutor implements QueryExecutor, UnpreparedExecutor {
     // Before it runs: a SET that fails half-way may still have changed
     // the session.
     _forgetChecked(sql);
-    if (checked && bindings.isEmpty) {
-      await _ensureSingle(sql);
+    final seen = _single[_connection] ??= _SingleStatements();
+    if (!checked || bindings.isNotEmpty || seen.touch(sql)) {
+      return _send(sql, bindings);
     }
+    // In one turn: a statement called after this one (the ROLLBACK of a
+    // transaction past its timeout, the SAVEPOINT of the next nested one)
+    // must not run between the check and the statement.
+    return _connection.inOneTurn(() async {
+      await _ensureSingle(sql);
+      return _send(sql, bindings);
+    });
+  }
+
+  Future<my.IResultSet> _send(String sql, List<Object?> bindings) async {
     final timeout = _queryTimeout;
     if (!serverSide || timeout == null) {
       return _connection.execute(sql, _normalize(bindings), false, timeout);
