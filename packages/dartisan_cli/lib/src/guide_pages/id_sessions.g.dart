@@ -258,14 +258,35 @@ bisa Anda bungkus dengan 512 tingkat buatan Anda. PHP sendiri membaca 4096
 tingkat secara default (`unserialize_max_depth`): session yang ditulis
 aplikasi Laravel dengan 1025 sampai 4096 tingkat tidak dibaca di sini.
 
+### Session yang berakhir selagi request berjalan
+
+Logout (`guard.logout()`, `session.invalidate()`) dan login mengakhiri session
+dengan id lamanya. Request yang lebih lambat dan sudah memuat session itu tidak
+menghidupkannya lagi: perubahannya tidak disimpan, responsnya tidak memasang
+cookie session maupun `XSRF-TOKEN`, dan `request.session.isGone` bernilai true
+setelah penyimpanan. Hal yang sama berlaku untuk session yang dihapus dari
+store, atau yang masa berlakunya habis di Redis selagi request berjalan.
+`regenerate()` di request itu juga tidak mempertahankan user-nya; login di
+request itu tetap berlaku.
+
+Id di cookie hanya berlaku selama store mengenalnya. Untuk id lain, pengunjung
+mendapat session dengan id baru.
+
+Semua driver milik framework melakukannya dalam satu langkah (`SET ... XX` di
+Redis, `UPDATE` di database), kecuali cache store `file`, yang menyisakan
+beberapa mikrodetik antara pemeriksaan dan penulisan. `SessionHandler` buatan
+Anda melakukannya dengan mengimplementasikan `ReplacingSessionHandler`; tanpa
+itu, session dibaca lagi sebelum ditulis.
+
 ### Session read-only untuk route polling
 
 Setiap request menulis kembali session-nya setelah respons, dan yang
 terakhir selesai yang menang. Route yang melakukan polling (htmx, fallback
 SSE, hitung mundur) bisa membatalkan apa yang baru dilakukan sebuah form:
-poll yang memuat session sebelum logout menyimpannya lagi dengan id lama dan
-memasang cookie itu, sehingga browser login kembali. Beri route seperti itu
-session read-only dengan `session.read`:
+poll yang memuat session sebelum suatu barang masuk ke keranjang menyimpan
+keranjang tanpa barang itu, dan poll yang datang sebelum halaman berikutnya
+menghabiskan pesan flash. Beri route seperti itu session read-only dengan
+`session.read`:
 
 ```dart
 router.get('/status', (request) => {

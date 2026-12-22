@@ -1,0 +1,15 @@
+### Added
+
+- `Cache.replace(key, value, ttl:)`: stores a value only where the key holds one, the opposite of `add`; in one step in the `redis` (`SET ... XX`), `tiered`, `database`, `memory` and `process` stores.
+
+### Changed
+
+- A session that ends while another request runs (a logout, a login that gives it a new id, a row deleted from the store) stays ended: the slower request's session is not saved and its response sets no session or `XSRF-TOKEN` cookie. `request.session.isGone` tells so after the save.
+- `guard.logout()` gives the session a new id and deletes the old one; what else it holds is kept, as before.
+- A session id in the cookie that the store does not know is not used for the new session; the visitor gets a new id.
+
+### Upgrade notes
+
+- New public names: `ReplacingSessionHandler`, `Session.isGone`, `ReplacingCacheStore`, `CacheRepository.replace`. A `SessionHandler` or a `CacheStore` of your own works as it is, with one more read before a save; implement `ReplacingSessionHandler` or `ReplacingCacheStore` to do it in one step.
+- A session whose lifetime runs out in Redis or the cache while its last request runs is over; that request brought it back before.
+- `DatabaseSessionHandler.write` is one `INSERT ... ON CONFLICT` (`ON DUPLICATE KEY`) statement, so `sessions.id` must be the primary key or unique, as in Laravel's migration and in `CreateSessionsTable`.
