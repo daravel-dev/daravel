@@ -1063,7 +1063,9 @@ final class SqliteTableRebuilder {
   }
 
   /// The violations of [table]'s own foreign keys, and of the foreign keys
-  /// of [children] that reference it, counted per child, parent and key:
+  /// of [children] that reference it, counted per child, parent and key
+  /// columns (SQLite numbers the keys anew when the change adds or drops
+  /// one, and a violation that was there before would count as new):
   /// `PRAGMA foreign_key_check` of those tables only, so a broken key
   /// elsewhere in the database does not count.
   Future<Map<String, int>> _violations(
@@ -1073,13 +1075,19 @@ final class SqliteTableRebuilder {
     final counts = <String, int>{};
     final name = table.toLowerCase();
     for (final checked in [table, ...children]) {
+      final columns = <Object?, List<Object?>>{};
+      for (final key in await _executor.select(
+        'PRAGMA foreign_key_list(${_quote(checked)})',
+      )) {
+        (columns[key['id']] ??= []).add(key['from']);
+      }
       for (final row in await _executor.select(
         'PRAGMA foreign_key_check(${_quote(checked)})',
       )) {
         final child = '${row['table']}';
         final parent = '${row['parent']}';
         if (child.toLowerCase() == name || parent.toLowerCase() == name) {
-          final key = '$child -> $parent (key ${row['fkid']})';
+          final key = '$child -> $parent (${columns[row['fkid']]?.join(', ')})';
           counts[key] = (counts[key] ?? 0) + 1;
         }
       }

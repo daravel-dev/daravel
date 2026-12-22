@@ -652,6 +652,34 @@ void main() {
       expect(await db.table('b').count(), 0);
     });
 
+    test('a violation that was there before does not count as new when '
+        'another key is dropped or added', () async {
+      await run([
+        'CREATE TABLE a (id INTEGER PRIMARY KEY)',
+        'CREATE TABLE b (id INTEGER PRIMARY KEY, x INTEGER REFERENCES a, '
+            'y INTEGER REFERENCES a, z INTEGER)',
+        'PRAGMA foreign_keys = OFF',
+        'INSERT INTO b VALUES (1, 9, NULL, NULL)',
+        'PRAGMA foreign_keys = ON',
+      ]);
+      await schema.table('b', (t) => t.dropForeign(['y']));
+      await schema.table(
+        'b',
+        (t) => t.foreign(['z']).references(['id']).on('a'),
+      );
+      expect(await db.select("PRAGMA foreign_key_list('b')"), hasLength(2));
+      // One new violation is not hidden by the one that is dropped.
+      await run(['UPDATE b SET y = 8']);
+      await expectRefused(
+        'b',
+        () => schema.table('b', (t) {
+          t.dropForeign(['x']);
+          t.foreign(['y']).references(['id']).on('a');
+        }),
+        stateError(contains('b -> a (y): 1 new')),
+      );
+    });
+
     test('an inline and a named one are dropped', () async {
       await run([
         'CREATE TABLE a (id INTEGER PRIMARY KEY)',

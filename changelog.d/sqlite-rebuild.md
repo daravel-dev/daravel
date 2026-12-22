@@ -14,3 +14,4 @@
 - SQLite: a table rebuild no longer drops the `WHERE` of partial indexes, which turned a unique index over some rows into one over all rows, so that the migration failed or valid rows were refused afterwards; and it no longer fails on a table with an expression index. `DESC` and `COLLATE` in an index are kept as well (#983).
 - SQLite: a table rebuild works on tables, columns and indexes whose names need quotes, beside tables with such names, and on a foreign key written as `REFERENCES parent` without a column.
 - SQLite: a row is never dropped by an `ON CONFLICT REPLACE` or `IGNORE` of the table while a rebuild copies the rows, and an error after which SQLite has rolled the whole transaction back itself is reported as it is, instead of as "no such savepoint".
+- SQLite: a foreign key that was already broken before a rebuild no longer counts as newly broken when the change drops or adds another foreign key of the table.
