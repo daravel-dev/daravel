@@ -29,7 +29,6 @@ Future<Map<String, (String?, String?)>?> _readingsUnder(
   final result = await Process.run(
     Platform.resolvedExecutable,
     [
-      'run',
       '--packages=${Isolate.packageConfigSync!.toFilePath()}',
       p.join(
         Directory.current.path,

@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:daravel/daravel.dart';
 
 import 'handlers.dart';
+import 'idempotent_route.dart';
 
 /// One request's session (Laravel's `Illuminate\Session\Store`): a map of
 /// attributes loaded from a [SessionHandler] at the start of the request
@@ -62,6 +63,10 @@ final class Session implements SessionStore {
   bool _started = false;
   bool _readOnly = false;
   bool _warned = false;
+  ServiceUnavailableHttpException? _unavailable;
+
+  /// The id and the text [start] read, when they were a session.
+  (String id, String payload)? _loaded;
   void Function(String change)? _onWrite;
 
   /// The session id (the cookie value).
@@ -75,6 +80,18 @@ final class Session implements SessionStore {
   /// it is never saved, and a change stays in this request.
   bool get isReadOnly => _readOnly;
 
+  /// Whether the store could not be read at [start]: what the session
+  /// holds is not known, so reading or changing it, and [save], throw the
+  /// [ServiceUnavailableHttpException] (503) of the handler. A request that
+  /// never touches it goes on.
+  bool get isUnavailable => _unavailable != null;
+
+  void _check() {
+    if (_unavailable case final error?) {
+      throw error;
+    }
+  }
+
   /// Makes the session read-only after [start]: nothing is written back,
   /// and each change first calls [onWrite] (which may throw), then stays
   /// in this request. [StartSessionMiddleware] makes the session of a
@@ -87,6 +104,7 @@ final class Session implements SessionStore {
   /// Called before each change: on a read-only session, the `onWrite` of
   /// [makeReadOnly] for the first change (each, while it throws).
   void _writing(String change) {
+    _check();
     if (!_readOnly || _warned) {
       return;
     }
@@ -98,7 +116,10 @@ final class Session implements SessionStore {
   /// Every attribute, including the framework's `_token`, `_flash` and
   /// `_previous` entries.
   @override
-  Map<String, Object?> get all => Map.unmodifiable(_attributes);
+  Map<String, Object?> get all {
+    _check();
+    return Map.unmodifiable(_attributes);
+  }
 
   /// The session of the current request, or `null` outside one (a job, a
   /// route without `StartSessionMiddleware`).
@@ -118,9 +139,16 @@ final class Session implements SessionStore {
   static String generateId() => Str.random(idLength);
 
   /// Loads the attributes from the handler and makes sure a CSRF token
-  /// exists.
+  /// exists. A handler that throws [ServiceUnavailableHttpException] leaves
+  /// the session [isUnavailable], and the exception is thrown on.
   Future<void> start() async {
-    var payload = await handler.read(_id);
+    String? payload;
+    try {
+      payload = await handler.read(_id);
+    } on ServiceUnavailableHttpException catch (error) {
+      _unavailable = error;
+      rethrow;
+    }
     if (payload != null && payload.isNotEmpty && encrypter != null) {
       try {
         payload = await encrypter!.decrypt<String>(payload);
@@ -132,12 +160,10 @@ final class Session implements SessionStore {
     if (payload != null && payload.isNotEmpty) {
       try {
         final php = looksPhpSerialized(payload);
-        final Object? data = php
-            ? phpUnserialize(payload)
-            : jsonDecode(payload);
-        if (data is Map) {
-          data.forEach((key, value) => _attributes['$key'] = value);
+        if (_parse(payload) case final data?) {
+          _attributes.addAll(data);
           _format = php ? 'php' : 'json';
+          _loaded = (_id, payload);
         }
       } on FormatException {
         // An unreadable session starts empty, as Laravel's does.
@@ -149,16 +175,47 @@ final class Session implements SessionStore {
     _started = true;
   }
 
+  static Map<String, Object?>? _parse(String payload) {
+    final Object? data = looksPhpSerialized(payload)
+        ? phpUnserialize(payload)
+        : jsonDecode(payload);
+    return data is Map
+        ? {for (final MapEntry(:key, :value) in data.entries) '$key': value}
+        : null;
+  }
+
+  String _serialize(Map<String, Object?> attributes) =>
+      _format == 'json' ? jsonEncode(attributes) : phpSerialize(attributes);
+
+  /// Whether a [save] that failed lost something the request did, asked
+  /// after it. Not when the store still holds this session as the request
+  /// found it: the aged flash data (what was flashed is shown once more) and
+  /// the longer life are all that is missing, and with [visited] the
+  /// [previousUrl], which the middleware set and not the route. Compared by
+  /// content, so a list or a map changed in place counts.
+  bool lostChanges({bool visited = false}) {
+    if (_loaded case (final id, final payload) when id == _id) {
+      final found = Session(name: name, handler: handler, id: id)
+        .._attributes.addAll(_parse(payload)!)
+        ..ageFlashData();
+      String content(Session session) => _serialize({
+        for (final MapEntry(:key, :value) in session._attributes.entries)
+          if (!visited || key != '_previous') key: value,
+      });
+      return content(found) != content(this);
+    }
+    return true;
+  }
+
   /// Ages the flash data and writes the attributes back. A read-only
   /// session ([isReadOnly]) is not saved.
   Future<void> save({Request? request}) async {
+    _check();
     if (_readOnly) {
       return;
     }
     ageFlashData();
-    final serialized = _format == 'json'
-        ? jsonEncode(_attributes)
-        : phpSerialize(_attributes);
+    final serialized = _serialize(_attributes);
     await handler.write(
       _id,
       encrypter == null ? serialized : await encrypter!.encrypt(serialized),
@@ -306,6 +363,10 @@ final class Session implements SessionStore {
   /// session destroys nothing.
   Future<void> migrate({bool destroy = false}) async {
     _writing('a new id');
+    // Not when a handler ends the session of someone else.
+    if (identical(current, this)) {
+      warnOfIdempotentRoute();
+    }
     if (destroy && !_readOnly) {
       await handler.destroy(_id);
     }
@@ -394,6 +455,7 @@ final class Session implements SessionStore {
   Object? _get(String key) => _lookup(key).$2;
 
   (bool, Object?) _lookup(String key) {
+    _check();
     Object? node = _attributes;
     for (final part in key.split('.')) {
       if (node is! Map || !node.containsKey(part)) {

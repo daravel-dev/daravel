@@ -246,20 +246,11 @@ final class AuthManager {
   /// [onConfigWarning] is told, once per manager, about each entry of
   /// [AuthConfig.jwtPreviousSecrets] the JWT guards skip, by its position,
   /// never its value.
-  ///
-  /// [onWarning] is taken for code written against 1.27.12, where
-  /// [register] warned about the two registrations it refuses now; it is
-  /// never called.
   AuthManager(
     this.config, {
     this._appKey,
     this.jwtDenylist,
     this._onConfigWarning,
-    @Deprecated(
-      'Never called since 1.28.0: register refuses what 1.27.12 warned '
-      'about. Remove the argument.',
-    )
-    void Function(String message)? onWarning,
   });
 
   /// The auth settings.
@@ -573,6 +564,31 @@ final class AuthManager {
   /// The authenticated user of the guard, or null.
   Future<T?> user<T extends Authenticatable>({String? guard}) async =>
       await this.guard(guard).user() as T?;
+
+  /// The authenticated user, for code that also runs where there is nobody
+  /// to ask (a log, a feature flag, a policy): null for a guest, and also
+  /// without a guard of that name and outside a request (a job, a command),
+  /// where [user] may throw a [StateError].
+  ///
+  /// Nothing else is taken for a guest: when the guard cannot read the user
+  /// (its store is down), its error goes on to the caller. Code that caught
+  /// it and went on would do for every guest what one user asked for.
+  Future<Authenticatable?> optionalUser({String? guard}) async {
+    final Guard<Authenticatable> asked;
+    try {
+      asked = this.guard(guard);
+    } on StateError {
+      return null;
+    }
+    try {
+      return await asked.user();
+    } on StateError {
+      if (AuthScope.request() == null) {
+        return null;
+      }
+      rethrow;
+    }
+  }
 
   /// The authenticated user's id, or null.
   Future<Object?> id({String? guard}) => this.guard(guard).id();

@@ -342,6 +342,33 @@ void main() {
         await closed.future.timeout(const Duration(seconds: 5));
       });
 
+      test('a disk that throws once it reads: its error, and none later when '
+          'the deadline passes or the work is cancelled', () async {
+        final uncaught = <Object>[];
+        final met = Completer<Object>();
+        final token = CancellationToken();
+        final reading = runZonedGuarded(
+          () => token
+              .run(
+                () => download(
+                  _ThrowingDisk(),
+                  timeout: const Duration(milliseconds: 300),
+                ),
+              )
+              .then<void>((_) => met.complete('no error'))
+              .onError((Object error, _) => met.complete(error)),
+          (error, _) => uncaught.add(error),
+        );
+        unawaited(reading);
+        expect(
+          await met.future,
+          isA<FileSystemException>().having((e) => e.message, 'm', 'denied'),
+        );
+        token.cancel();
+        await Future<void>.delayed(const Duration(milliseconds: 400));
+        expect(uncaught, isEmpty);
+      });
+
       test('a disk that reads only after the deadline gets it', () async {
         final disk = _LateDisk();
         await expectLater(
@@ -470,6 +497,18 @@ final class _LateDisk implements Disk {
       error.complete(e);
       rethrow;
     }
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+/// A disk that throws, rather than answers with an error, while it reads.
+final class _ThrowingDisk implements Disk {
+  @override
+  Future<void> putStream(String path, Stream<List<int>> stream) {
+    unawaited(stream.drain<void>().catchError((Object _) {}));
+    throw const FileSystemException('denied');
   }
 
   @override

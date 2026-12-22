@@ -584,6 +584,25 @@ export 'user.dart';
     });
   });
 
+  test('make:policy --model refuses every ability until it is decided', () {
+    Generator(paths).policy('OrderPolicy', model: 'Order');
+    final policy = File(p.join(root.path, 'lib/app/policies/order_policy.dart'))
+        .readAsStringSync();
+    final answers = {
+      for (final m in RegExp(
+        r'Object\? (\w+)\([^)]*\) =>\s*([^;]+);',
+      ).allMatches(policy))
+        m.group(1): m.group(2),
+    };
+    expect(answers, {
+      'viewAny': 'false',
+      'view': 'false',
+      'create': 'false',
+      'update': 'false',
+      'delete': 'false',
+    });
+  });
+
   test('ModelsBarrel.add keeps the exports sorted and once each', () {
     const empty = 'library;\n\n// <dartisan:exports>\n// </dartisan:exports>\n';
     final one = ModelsBarrel.add(empty, 'user.dart')!;

@@ -104,6 +104,11 @@ void main() {
       'embedWorkers': 'SERVER_EMBED_WORKERS, set in the worker environment',
       'embedQueueWorkers':
           'SERVER_EMBED_QUEUE_WORKERS, set in the worker environment',
+      // One watch per process: a worker's own would warn once per isolate
+      // and could only restart itself, which gives no memory back.
+      'memory':
+          'the supervisor watches it: the workers are isolates of its process '
+          'and share its heap and limit (memory_restart_test.dart)',
     };
     final engine = File('lib/src/http/server_engine.dart').readAsStringSync();
     final constructor = RegExp(

@@ -42,6 +42,7 @@ final class MySqlDriver
     implements
         PoolReportingDriver,
         SessionTerminatingDriver,
+        AdvisoryLockingDriver,
         RetryableErrors,
         QueryErrors,
         DataExceptionErrors,
@@ -863,6 +864,15 @@ final class MySqlDriver
         // Not readable: the session is listed, and never ended.
       }
     }
+    try {
+      _origins[connection] = (
+        id: id,
+        server: server == _noTag ? await _hostOf(connection) : server,
+        tag: tag,
+      );
+    } on MySQLServerException {
+      // Not known: a statement of this connection is never killed.
+    }
     _sessions[connection] = '$id:$server:$tag:$user';
     connection.onClose(() => _sessions.remove(connection));
   }
@@ -884,6 +894,46 @@ final class MySqlDriver
         _tags.nextInt(256).toRadixString(16).padLeft(2, '0'),
     ].join(),
   };
+
+  /// The id of each open connection's session, the server that gave it, and
+  /// its tag ([_noTag] when the server does not show it).
+  final Expando<({int id, String server, String tag})> _origins =
+      Expando<({int id, String server, String tag})>('origins');
+
+  /// Whether a `KILL QUERY` of [threadId] sent over [killer] stops the
+  /// statement of [connection], and not one of another client: behind a
+  /// load balancer or a proxy the second connection may reach another
+  /// server, which gives the same numbers to its own sessions. On the same
+  /// server the number is [connection]'s for as long as it is open. The tag
+  /// also tells a server restarted while [connection] heard nothing of it.
+  Future<bool> _mayKill(
+    my.MySQLConnection connection,
+    my.MySQLConnection killer,
+    int threadId,
+  ) async {
+    final origin = _origins[connection];
+    if (origin == null || origin.id != threadId) {
+      return false;
+    }
+    final server = await _serverOf(killer);
+    if (origin.server != (server == _noTag ? await _hostOf(killer) : server)) {
+      return false;
+    }
+    if (origin.tag == _noTag) {
+      return true;
+    }
+    final shown = (await killer.execute(
+      'SELECT ATTR_VALUE AS v FROM '
+      'performance_schema.session_account_connect_attrs WHERE '
+      "PROCESSLIST_ID = $threadId AND ATTR_NAME = '$sessionTagAttribute'",
+    )).rows.firstOrNull?.assoc()['v'];
+    return shown == origin.tag;
+  }
+
+  /// The server's host name and port, for one that has no other identity
+  /// ([_serverOf]).
+  static Future<String> _hostOf(my.MySQLConnection connection) async =>
+      '${(await connection.execute("SELECT CONCAT(@@hostname, ':', @@port) AS s")).rows.firstOrNull?.assoc()['s']}';
 
   /// Which statement reads the server's identity: `@@server_uuid` on
   /// MySQL, `@@server_uid` on MariaDB, none on a server with neither;
@@ -1211,6 +1261,85 @@ final class MySqlDriver
     await _reportSessionOffset(pool);
   }
 
+  /// `GET_LOCK` on a connection of its own. Its names are the server's, not
+  /// one database's, so the database is part of the name. The lock belongs
+  /// to the session: an implicit commit (every DDL statement has one) leaves
+  /// it, the end of the connection releases it, and [AdvisoryLock.isHeld]
+  /// asks for this session's id, so a proxy that answers from another
+  /// connection does not pass for the holder.
+  ///
+  /// It is one server's: the nodes of a Galera cluster or a group that
+  /// takes writes on several members do not see each other's.
+  @override
+  Future<AdvisoryLock?> advisoryLock(
+    String name, {
+    required Duration wait,
+    void Function()? onWait,
+  }) async {
+    final lockName =
+        "CONCAT('daravel:${AdvisoryLock.checkedName(name)}:', "
+        'LEFT(SHA1(DATABASE()), 32))';
+    final connection = await my.MySQLConnection.createConnection(
+      host: host,
+      port: port,
+      userName: username ?? 'root',
+      password: password ?? '',
+      databaseName: database,
+      secure: secure,
+      verifyServerCertificate: verifyServerCertificate,
+      securityContext: tlsContext(),
+      collation: collation,
+      socketTimeout: connectTimeout,
+      allowPublicKeyRetrieval: retrievesServerPublicKey,
+      serverPublicKey: serverPublicKey,
+    );
+    Future<bool> isOne(String expression) async {
+      final result = await connection.execute('SELECT $expression AS answer');
+      return '${result.rows.first.colByName('answer')}' == '1';
+    }
+
+    // The end of the session releases the lock. close() refuses a connection
+    // that waits for an answer (the keep-alive's), which would then stay
+    // open, with the lock, for as long as this process lives.
+    Future<void> end() async {
+      try {
+        await connection.close();
+      } on Object {
+        connection.getSocket().destroy();
+      }
+    }
+
+    try {
+      await connection.connect(timeoutMs: connectTimeout.inMilliseconds);
+      // As the pool's connections: a `USE` moves the migrations to another
+      // database, and DATABASE() of the lock's name with them.
+      for (final command in initCommands) {
+        await connection.execute(command);
+      }
+      // Silent between two checks: longer than a short setting of the server,
+      // and shorter than its default of 8 hours, for a host that vanished.
+      await connection.execute(
+        'SET SESSION wait_timeout = ${AdvisoryLock.silenceLimit.inSeconds}',
+      );
+      final taken = await AdvisoryLock.poll(
+        () => isOne('GET_LOCK($lockName, 0)'),
+        wait: wait,
+        onWait: onWait,
+      );
+      if (!taken) {
+        await end();
+        return null;
+      }
+    } catch (_) {
+      await end();
+      rethrow;
+    }
+    return AdvisoryLock(
+      check: () => isOne('IS_USED_LOCK($lockName) = CONNECTION_ID()'),
+      release: end,
+    );
+  }
+
   /// Warns when the session of the pool just opened is not at UTC although
   /// `DB_TIMEZONE` is not set, once per pool ([warnOfSessionOffset]): the
   /// driver asked for [defaultSessionTimeZone], and an init command, which
@@ -1340,6 +1469,7 @@ final class MySqlDriver
     List<Object?> bindings = const [],
   }) async {
     final pool = _session;
+    final token = CancellationToken.current;
     _inFlight++;
     try {
       final probe = PoolWaitProbe.current;
@@ -1374,6 +1504,14 @@ final class MySqlDriver
           final waited = watch.elapsed;
           probe?.waited = waited;
           _poolWait?.observe(waited.inMicroseconds / 1e6);
+          try {
+            // Given up while it waited: the connection goes straight back.
+            // As the caller's error, not the pool's, which would test it.
+            token?.throwIfCancelled();
+          } on OperationCancelledException catch (error, stack) {
+            result.completeError(error, stack);
+            return null;
+          }
           _lent++;
           final Future<T> done;
           if (metrics == null) {
@@ -1498,6 +1636,7 @@ final class MySqlDriver
     connection,
     queryTimeout,
     dialect,
+    mayKill: (killer, threadId) => _mayKill(connection, killer, threadId),
     serverSide: serverSideTimeouts,
     inTransaction: inTransaction,
   );
@@ -1516,11 +1655,15 @@ final class _MySqlExecutor implements QueryExecutor, UnpreparedExecutor {
     this._connection,
     this._queryTimeout,
     this.dialect, {
+    required this.mayKill,
     this.serverSide = false,
     this.inTransaction = false,
   });
 
   final my.MySQLConnection _connection;
+
+  /// Whether another connection reaches this one's session.
+  final my.MayKill mayKill;
   final Duration? _queryTimeout;
 
   /// The server bounds statements (`max_execution_time`).
@@ -1811,7 +1954,13 @@ final class _MySqlExecutor implements QueryExecutor, UnpreparedExecutor {
       return;
     }
     try {
-      final statement = await _bounded(_connection.prepare(sql));
+      final statement = await (_limit() == null
+          ? _bounded(_connection.prepare(sql))
+          : _connection.prepareWithin(
+              sql,
+              () => _limit() ?? _queryTimeout,
+              mayKill,
+            ));
       await statement.deallocate();
     } on MySQLServerException catch (error) {
       // Several statements fail here with 1064 (a syntax error), which
@@ -1866,6 +2015,23 @@ final class _MySqlExecutor implements QueryExecutor, UnpreparedExecutor {
     await _run(sql, const [], checked: false);
   }
 
+  /// How long the next statement may take because of the work it belongs to;
+  /// null when that has no limit, or a longer one than [_queryTimeout] and
+  /// that one is sure to end the statement: in a transaction with
+  /// [serverSide] it does not end a write on MySQL. Throws when the work was
+  /// given up.
+  Duration? _limit() {
+    final token = CancellationToken.current;
+    if (token == null) {
+      return null;
+    }
+    token.throwIfCancelled();
+    final left = token.remaining;
+    final timeout = _queryTimeout;
+    final bounded = timeout != null && !(serverSide && inTransaction);
+    return left == null || (bounded && left >= timeout) ? null : left;
+  }
+
   Future<my.IResultSet> _run(
     String sql,
     List<Object?> bindings, {
@@ -1887,17 +2053,30 @@ final class _MySqlExecutor implements QueryExecutor, UnpreparedExecutor {
       await _ensureSingle(sql);
     }
     final timeout = _queryTimeout;
-    if (!serverSide || timeout == null) {
-      return _connection.execute(sql, mysqlBindings(bindings), false, timeout);
+    final limited = _limit() != null;
+    if (!limited && timeout == null) {
+      return _connection.execute(sql, mysqlBindings(bindings), false, null);
     }
-    var running = _connection.execute(
-      sql,
-      mysqlBindings(bindings),
-      false,
-      null,
-    );
-    if (!inTransaction) {
-      final limit = timeout + MySqlDriver.backstopGrace;
+    Future<my.IResultSet> running;
+    // Always with [mayKill], also for the connection's own timeout: `execute`
+    // would send its KILL to whichever server answers.
+    if (limited || !serverSide) {
+      // Bounded from here also where the server bounds statements: its limit
+      // is the session's, and MySQL's covers SELECT only. The client sends
+      // KILL QUERY and hands the connection on when the statement has
+      // answered. Asked again at its turn: statements started together wait
+      // for each other.
+      running = _connection.executeWithin(
+        sql,
+        mysqlBindings(bindings),
+        () => _limit() ?? timeout,
+        mayKill,
+      );
+    } else {
+      running = _connection.execute(sql, mysqlBindings(bindings), false, null);
+    }
+    if (!limited && serverSide && !inTransaction) {
+      final limit = timeout! + MySqlDriver.backstopGrace;
       running = running.timeout(
         limit,
         onTimeout: () {
@@ -1917,7 +2096,7 @@ final class _MySqlExecutor implements QueryExecutor, UnpreparedExecutor {
     try {
       return await running;
     } on MySQLServerException catch (error) {
-      if (MySqlDriver.isTimeoutCode(error.errorCode)) {
+      if (serverSide && MySqlDriver.isTimeoutCode(error.errorCode)) {
         throw StatementTimeoutException(
           error.message,
           code: error.errorCode,
@@ -1937,7 +2116,15 @@ final class _MySqlExecutor implements QueryExecutor, UnpreparedExecutor {
     final columns = result.cols.toList(growable: false);
     final names = [for (final column in columns) column.name];
     final readers = [for (final column in columns) _reader(column)];
-    return [for (final row in result.rows) _row(row, names, readers)];
+    Map<String, Object?>? first;
+    return [
+      for (final row in result.rows)
+        // A row after the first starts as a copy of it, in one block: every
+        // value is then written over, and no hash table grows (#750).
+        first == null
+            ? first = _row(row, names, readers, <String, Object?>{})
+            : _row(row, names, readers, Map<String, Object?>.of(first)),
+    ];
   }
 
   /// A row as Laravel reads it: numbers as numbers, TINYINT(1) as 0/1 (not
@@ -1952,8 +2139,8 @@ final class _MySqlExecutor implements QueryExecutor, UnpreparedExecutor {
     my.ResultSetRow row,
     List<String> names,
     List<_Reader?> readers,
+    Map<String, Object?> values,
   ) {
-    final values = <String, Object?>{};
     for (var i = 0; i < names.length; i++) {
       final Object? value = row.colAt(i);
       final reader = readers[i];

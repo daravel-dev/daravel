@@ -12,6 +12,13 @@ import 'cache.dart';
 /// (`CACHE_PREFIX`), where Laravel's stores put their own prefix: a Laravel
 /// application whose `cache.prefix` is the same, on a store both can read
 /// (Redis with `REDIS_SERIALIZER=php`), sees one maintenance state.
+///
+/// The store is read strictly ([CacheRepository.getStrict]): one that
+/// cannot be read is an error, on which the middleware keeps the state it
+/// has. Read as a missing payload it would say "up", and an outage would
+/// open a site that is down. A damaged payload
+/// ([DamagedCacheEntryException]) means down, as one that is no map does:
+/// only `dartisan down` writes one, and `dartisan up` removes it.
 final class CacheBasedMaintenanceMode implements MaintenanceModeDriver {
   /// Maintenance mode under [key] in [store].
   CacheBasedMaintenanceMode(this.store, {this.key = laravelKey});
@@ -26,18 +33,25 @@ final class CacheBasedMaintenanceMode implements MaintenanceModeDriver {
   final String key;
 
   @override
-  Future<bool> active() => store.has(key);
+  Future<bool> active() async => await _payload() != null;
+
+  Future<Object?> _payload() async {
+    try {
+      return await store.getStrict<Object>(key);
+    } on DamagedCacheEntryException {
+      return '';
+    }
+  }
 
   @override
-  Future<Map<String, Object?>?> read() async =>
-      switch (await store.get<Object?>(key)) {
-        null => null,
-        final Map<Object?, Object?> map => <String, Object?>{
-          for (final MapEntry(:key, :value) in map.entries) '$key': value,
-        },
-        final String text => _decode(text),
-        _ => <String, Object?>{},
-      };
+  Future<Map<String, Object?>?> read() async => switch (await _payload()) {
+    null => null,
+    final Map<Object?, Object?> map => <String, Object?>{
+      for (final MapEntry(:key, :value) in map.entries) '$key': value,
+    },
+    final String text => _decode(text),
+    _ => <String, Object?>{},
+  };
 
   /// Laravel's down file, stored as text.
   static Map<String, Object?> _decode(String text) {

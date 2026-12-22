@@ -92,10 +92,21 @@ the route, which answers `419`. Exempt it with `withSession(csrfExcept:
 | `SESSION_TABLE`, `SESSION_CONNECTION` | `sessions`, default | The `database` driver's table and connection; `SESSION_CONNECTION` is the Redis connection of the `redis` driver |
 | `SESSION_STORE` | `CACHE_STORE` | The cache store of the `cache` driver, Laravel's `session.store` |
 | `SESSION_PATH`, `SESSION_DOMAIN` | `/`, none | Cookie scope |
-| `SESSION_SECURE_COOKIE`, `SESSION_HTTP_ONLY`, `SESSION_SAME_SITE` | `false`, `true`, `lax` | Cookie flags; `SESSION_SAME_SITE=none` needs the secure flag, and under `APP_ENV=production` an `https` `APP_URL` without `SESSION_SECURE_COOKIE=true` logs a warning at boot (a failure of `doctor --production`) |
+| `SESSION_SECURE_COOKIE`, `SESSION_HTTP_ONLY`, `SESSION_SAME_SITE` | `true` with an `https` `APP_URL`, else `false`; `true`; `lax` | Cookie flags; `SESSION_SAME_SITE=none` needs the secure flag, and under `APP_ENV=production` an `https` `APP_URL` with `SESSION_SECURE_COOKIE=false` logs a warning at boot (a failure of `doctor --production`) |
 | `SESSION_ENCRYPT` | `false` | Store the payload encrypted with `Crypt`, as Laravel's `EncryptedStore` (`Crypt::encrypt(serialize($attributes))`) |
 | `SESSION_PARTITIONED_COOKIE` | `false` | `Partitioned` (CHIPS) on the session and `XSRF-TOKEN` cookies, for an application embedded in another site |
 | `SESSION_SERIALIZATION` | `php`, `json` with `COMPAT_LARAVEL_VERSION=13` | Format of new sessions, Laravel's `session.serialization` |
+
+Without `SESSION_SECURE_COOKIE`, the session, `XSRF-TOKEN` and remember-me
+cookies are Secure when `APP_URL` starts with `https://` (before 1.31 they were not). A
+browser drops a Secure cookie that arrives over plain `http`, so a site that
+is reached that way while `APP_URL` says `https` starts a new session on
+every request, and its forms answer `419`: serve it over `https` only, or
+set `SESSION_SECURE_COOKIE=false`. What counts is the scheme the browser
+uses: behind a proxy that terminates TLS the browser is on `https`, and the
+cookie works. Before 1.31 `dartisan install session` wrote
+`SESSION_SECURE_COOKIE=false` to `.env`: remove that line where the site
+runs on `https`.
 
 Both formats are always read, and a stored session is written back in the
 format it has, so Daravel never logs anyone out of a Laravel application
@@ -156,6 +167,39 @@ isolate, and a server of several warns of them; with `APP_PROCESSES` above
 1 the server also warns of the `cache` driver on the `process` store, which
 each process keeps ([Operations](operations.md#app_isolatesauto)). Laravel offers the same handler (`CacheBasedSessionHandler`) through
 its `apc`, `memcached`, `dynamodb` and `redis` drivers.
+
+#### When the store is gone
+
+While the store of the `redis` or `cache` driver cannot be read, what a
+session holds is not known, and it is not taken for an empty one. A request
+that reads or changes its session (`Auth.check()`, the `auth` middleware, a
+CSRF token in a form, every `POST` behind `csrf`) gets
+`503 Service Unavailable`. A page of the `web` group that never touches it
+is served, and a warning is logged. Neither writes to the store or sets a
+cookie, so everyone is still logged in once the store is back.
+`request.session.isUnavailable` lets a page do without:
+
+```dart
+router.get('/', (request) async => {
+  'name': request.session.isUnavailable
+      ? null
+      : request.session.get<String>('name'),
+});
+```
+
+When the store is lost between the read and the save at the end of the
+request, the route has run. A request that changed its session (a login, a
+cart, a flashed message) then gets `503` without a cookie, since the change
+is lost and the route's answer says otherwise; what the route did elsewhere,
+in the database, stays done. So does a new visitor, whose session was never
+stored. A request that left its session as it was gets its answer, and a
+warning is logged. Behind a store that takes no writes (a Redis replica),
+this is what every request sees.
+
+Behind a load balancer, none of this is reached while `/up/ready` fails:
+with sessions in Redis, a server leaves the rotation when Redis is down
+([Redis](redis.md)). Set `REDIS_HEALTH_CRITICAL=false` to go on serving the
+pages that do without a session.
 
 ## The session
 

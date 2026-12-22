@@ -1,0 +1,3 @@
+### Fixed
+
+- The `conventions` tool of `dartisan mcp:serve` and of mcp.daravel.dev, and the Daravel section `mcp:install` writes to `AGENTS.md`, taught `.validates(StorePostRequest.new)`, which does not compile (`RouteEntry.validates` takes a form request, not its constructor), and said that `dartisan lint` reports a policy or a listener left out of its registry, which it does not. Their code now comes from a test that is compiled and run with the framework, and they teach what agents got wrong most: `await` on queries and writes, typed columns and relations, form requests with typed input, and how to test. Run `dartisan mcp:install` again to refresh `AGENTS.md`.

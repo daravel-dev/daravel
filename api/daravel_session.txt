@@ -198,10 +198,13 @@ member Session.intendedUrl= setter String?
 member Session.invalidate method -> Future<void>
 member Session.isReadOnly getter -> bool
 member Session.isStarted getter -> bool
+member Session.isUnavailable getter -> bool
 member Session.isValidId static method -> bool
 member Session.isValidId(0) required String
 member Session.keep method -> void
 member Session.keep(0) required List<String>
+member Session.lostChanges method -> bool
+member Session.lostChanges(visited:) optional bool = false
 member Session.makeReadOnly method -> void
 member Session.makeReadOnly(onWrite:) optional void Function(String)?
 member Session.migrate method -> Future<void>

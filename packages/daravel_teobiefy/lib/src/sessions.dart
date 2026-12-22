@@ -52,10 +52,12 @@ final class TeobiefySessions {
         .map((b) => b.toRadixString(16).padLeft(2, '0'))
         .join();
     // Base64, as the Laravel application stores them.
-    await cache.put('$prefix$sessionId', {
-      'rx': base64.encode(keys.rx),
-      'tx': base64.encode(keys.tx),
-    }, ttl: ttl);
+    await ServiceUnavailableHttpException.guard(
+      () => cache.put('$prefix$sessionId', {
+        'rx': base64.encode(keys.rx),
+        'tx': base64.encode(keys.tx),
+      }, ttl: ttl),
+    );
     return (
       sessionId: sessionId,
       serverPublicKey: base64.encode((await server.extractPublicKey()).bytes),
@@ -66,11 +68,23 @@ final class TeobiefySessions {
   /// The keys of [sessionId], kept for [ttl] again, or null when it is not
   /// one of ours or has expired. An id that is not 64 hex digits never
   /// reaches the cache.
+  ///
+  /// A cache that cannot be read is a [ServiceUnavailableHttpException], as
+  /// from [establish] and [useNonce]: on null the client throws its keys
+  /// away and handshakes, which is right for an entry that is damaged: its
+  /// keys are lost. One that takes no writes gives the keys all the same,
+  /// not kept any longer.
   Future<SessionKeys?> find(String? sessionId) async {
     if (sessionId == null || !_id.hasMatch(sessionId)) {
       return null;
     }
-    final stored = await cache.get<Object?>('$prefix$sessionId');
+    final stored = await ServiceUnavailableHttpException.guard(() async {
+      try {
+        return await cache.getStrict<Object>('$prefix$sessionId');
+      } on DamagedCacheEntryException {
+        return null;
+      }
+    });
     if (stored is! Map<Object?, Object?>) {
       return null;
     }
@@ -79,7 +93,11 @@ final class TeobiefySessions {
     if (rx == null || tx == null || rx.length != 32 || tx.length != 32) {
       return null;
     }
-    await cache.put('$prefix$sessionId', stored, ttl: ttl);
+    try {
+      await cache.put('$prefix$sessionId', stored, ttl: ttl);
+    } on CacheUnreachableException {
+      // The next request keeps them.
+    }
     return (rx: rx, tx: tx);
   }
 
@@ -90,5 +108,11 @@ final class TeobiefySessions {
   /// gone. The protocol carries no timestamp or sequence, so this is the
   /// replay check (the Laravel application has none).
   Future<bool> useNonce(String sessionId, List<int> nonce) =>
-      cache.add('$prefix$sessionId:nonce:${base64.encode(nonce)}', 1, ttl: ttl);
+      ServiceUnavailableHttpException.guard(
+        () => cache.add(
+          '$prefix$sessionId:nonce:${base64.encode(nonce)}',
+          1,
+          ttl: ttl,
+        ),
+      );
 }

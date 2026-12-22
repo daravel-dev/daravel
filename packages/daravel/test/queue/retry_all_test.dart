@@ -457,7 +457,7 @@ void main() {
           expect((await manager.retryAllFailed()).remaining, 0);
         });
       });
-    });
+    }, tags: name == 'PostgreSQL' ? 'integration' : null);
   }
 }
 

@@ -737,7 +737,7 @@ database.
   berdasarkan primary key. `--tables=users,posts` membatasi penyalinan.
 
 ### Statement timeout di MySQL dan MariaDB
-<!-- sha256:fb3834c68232 -->
+<!-- sha256:6e98bb8b332d -->
 
 `DB_QUERY_TIMEOUT` (30 detik) membatasi setiap statement. Di MySQL dan
 MariaDB, server yang menegakkannya: setiap koneksi pool mengaturnya sekali,
@@ -753,7 +753,10 @@ berakhir lebih dulu, dengan error 1205, yang diulang (lihat di bawah).
 | `client` | `KILL QUERY` lewat koneksi kedua, seperti sebelumnya | Untuk user database yang tidak boleh `SET SESSION` variabel ini; driver juga kembali ke mode ini, dengan satu peringatan, bila server menolak |
 
 Di dalam transaksi hanya server yang membatasi statement: timeout di sisi
-client akan membuat `ROLLBACK` mengantre di belakangnya. Setiap koneksi
+client akan membuat `ROLLBACK` mengantre di belakangnya. Timeout milik job
+atau request yang menjalankan statement itu berlaku di kedua mode, juga di
+dalam transaksi: `KILL QUERY` lewat koneksi kedua menghentikan statement-nya
+([Operasional](operations.md#request-yang-melewati-timeout)). Setiap koneksi
 juga memasang `innodb_lock_wait_timeout` (default server 50 detik), jadi
 statement yang menunggu lock baris, baik statement tulis maupun locking
 read (`lockForUpdate`, `sharedLock`), gagal dengan error 1205, yang diulang
@@ -844,7 +847,7 @@ batas menandakan cache yang lebih besar akan membantu.
 membuat driver sendiri.
 
 ## Migrasi
-<!-- sha256:fefae523bda7 -->
+<!-- sha256:d6fe77e5f0a4 -->
 
 <!-- include: packages/daravel/test/docs/guide_examples_test.dart#migration -->
 ```dart
@@ -878,6 +881,65 @@ Laravel dan aplikasi Daravel bisa berbagi satu catatan. Command: `migrate`,
 `bool get withinTransaction` dengan false (`$withinTransaction` dari
 Laravel).
 
+Hanya satu proses pada satu waktu yang memigrasi sebuah database. `migrate`,
+`migrate:rollback`, `migrate:reset`, dan `migrate:fresh` memegang lock
+database dari awal sampai akhir. Jadi bila dua rilis mulai bersamaan, atau
+setiap container menjalankan `migrate` saat start, yang kedua menunggu lalu
+mendapati tidak ada lagi yang perlu dimigrasi. Ia menunggu paling lama
+`DB_MIGRATION_LOCK_TIMEOUT` detik (60); setelah itu command gagal dengan exit
+code 1 tanpa mengubah apa pun. Beri nilai yang lebih lama dari migrasi
+terpanjang Anda, `0` untuk langsung gagal, atau `off` untuk tanpa lock. Di
+kode, lock ini ada di `Migrator`; `migrator.locked(...)` menahannya di antara
+beberapa langkah. Seeding (`--seed`) berjalan setelah lock dilepas.
+
+| Database | Lock-nya |
+| --- | --- |
+| PostgreSQL | Advisory lock (`pg_try_advisory_xact_lock`) dalam transaksi yang tetap terbuka dan diam, di koneksinya sendiri, satu key per schema |
+| MySQL, MariaDB | `GET_LOCK` di koneksinya sendiri, satu nama per database |
+| SQLite | Lock eksklusif pada berkas kosong di sebelah database, `database.sqlite-migrate`, yang tetap ada di sana; database in-memory tidak memerlukannya |
+
+- Di PostgreSQL, aplikasi atau tenant yang berbagi satu database dengan schema
+  masing-masing (`DB_SEARCH_PATH`) bisa bermigrasi bersamaan. Yang menentukan
+  adalah schema tempat tabel `migrations` dibuat, yaitu schema pertama di
+  search path yang memang ada.
+- Di SQLite, setiap user yang menjalankan migrasi harus bisa menulis ke
+  `database.sqlite-migrate` dan ke direktorinya. Bila tidak bisa, command
+  ditolak dan pesannya menyebut berkas itu; penyebab yang umum adalah berkas
+  yang ditinggalkan `root`.
+- Koneksi lock ini di luar `DB_POOL_SIZE`: migrasi tetap berjalan dengan pool
+  berisi satu koneksi, dan server harus menerima satu koneksi tambahan.
+- Proses yang di-kill tidak meninggalkan lock: lock berakhir bersama
+  koneksinya. Namun server mungkin masih menjalankan statement terakhir dari
+  proses itu; periksa dulu sebelum mengulang `CREATE INDEX` yang lama.
+- Host yang tiba-tiba hilang (listrik atau jaringan mati) tidak menutup
+  koneksinya. PostgreSQL, MySQL, dan MariaDB mengakhiri lock setelah lima
+  menit tidak mendengar apa pun; proses yang masih hidup memberi kabar setiap
+  30 detik. Migrasi yang menghitung selama lima menit tanpa meng-await apa
+  pun juga dianggap diam: command lalu berhenti sebelum migrasi berikutnya.
+- Bila koneksi lock putus di tengah migrasi, migrasi itu diselesaikan dan
+  command berhenti sebelum migrasi berikutnya.
+- PgBouncer dalam mode transaction aman, karena lock-nya milik transaksi,
+  bukan milik sesi; `idle_transaction_timeout`-nya, bila diisi, harus lebih
+  lama dari migrasi Anda. Pool-nya perlu dua koneksi server untuk setiap
+  rilis yang bermigrasi, satu untuk lock dan satu untuk migrasi, serta satu
+  lagi untuk setiap rilis yang menunggu: sepuluh tenant dengan schema
+  masing-masing yang bermigrasi bersamaan memerlukan dua puluh. Bila hanya
+  ada satu, `migrate` gagal dalam 10 detik (dalam mode session setelah
+  `DB_MIGRATION_LOCK_TIMEOUT`) tanpa mengubah apa pun:
+  naikkan `default_pool_size`, jalankan migrasi langsung ke PostgreSQL, atau
+  set `DB_MIGRATION_LOCK_TIMEOUT=off`. Dalam mode statement tidak ada
+  transaksi yang bisa berjalan, termasuk milik lock ini: jalankan migrasi
+  langsung ke PostgreSQL, tidak lewat PgBouncer.
+- `GET_LOCK` hanya dikenal oleh satu server: jalankan migrasi lewat satu node
+  cluster Galera. Cluster yang menolaknya (`pxc_strict_mode=ENFORCING`)
+  memerlukan `off`. Jalankan migrasi ke server primary, jangan ke read
+  replica: replica punya lock sendiri.
+
+`migrate --isolated` di Laravel bersifat opsional, hanya mencakup `migrate`,
+menyimpan lock-nya di cache (yang harus dipakai bersama oleh semua server)
+paling lama satu jam, dan command kedua langsung selesai dengan status sukses
+padahal yang pertama masih bekerja.
+
 Di SQLite, perubahan yang tidak bisa dilakukan `ALTER TABLE` (`change()`,
 kolom unique atau foreign key baru, ...) membangun ulang tabel: Daravel
 menyalin baris ke samping, menghapus tabel, membuatnya lagi, lalu
@@ -897,6 +959,33 @@ baris dengan aksi `ON DELETE` sekarang mendapat `StateError`, padahal
 dulu lolos sementara baris-baris itu hilang. Hapus dulu baris anaknya,
 atau tulis test itu dengan `test` dan `migrateFresh()` (`DatabaseMigrations`
 dari Laravel), yang tidak membungkus transaksi.
+
+Rebuild hanya mengubah apa yang disebut migrasi dan membiarkan bagian lain
+tabel seperti aslinya, sedangkan Laravel hanya mempertahankan kolom,
+primary key, foreign key, dan kolom-kolom di dalam index:
+
+- Index dibuat lagi dari SQL aslinya, lengkap dengan `WHERE`, ekspresi,
+  `DESC`, dan `COLLATE`-nya; begitu juga trigger. View tidak berubah.
+- `CHECK` (termasuk daftar nilai `enumeration`), `COLLATE`, `UNIQUE`,
+  primary key gabungan, foreign key beserta aksinya, `STRICT`, dan
+  `WITHOUT ROWID` tetap ada, begitu juga rowid dan penghitung
+  `AUTOINCREMENT`.
+- `change()` menyatakan ulang tipe, `nullable()`, default, dan
+  `autoIncrement` sebuah kolom, seperti di Laravel. Primary key, `UNIQUE`,
+  foreign key, collation, dan `CHECK` kolom itu tetap ada; hanya daftar
+  nilai `enumeration` yang diganti.
+- `renameColumn` ikut mengganti nama kolom di index, trigger, view, dan
+  foreign key tabel lain. Di dalam rebuild, ini butuh SQLite 3.25.
+- `dropColumn` menghapus index, `UNIQUE`, dan foreign key yang memuat kolom
+  itu. Bila sebuah index membaca kolom itu di `WHERE` atau di ekspresinya,
+  atau sebuah trigger atau view membacanya, perubahan gagal dengan
+  `StateError` yang menyebut nama objeknya dan tidak mengubah apa pun:
+  hapus objek itu lebih dulu (index boleh dalam perubahan yang sama), lalu
+  buat lagi sesudahnya. Kolom yang menjadi bagian primary key gabungan
+  tidak bisa dihapus.
+
+Bila rebuild gagal, misalnya karena ada baris yang ditolak tabel baru,
+tabel tetap seperti semula. Virtual table tidak bisa dibangun ulang.
 
 ### Kolom generated
 <!-- sha256:f27003ab84fe -->
@@ -1136,7 +1225,7 @@ memberi model itu alias, dan dipakai di
 `No query results for model [App\Models\Post] 1`.
 
 ### Menyinkronkan model
-<!-- sha256:bea4fc14840a -->
+<!-- sha256:b21d4e359f08 -->
 
 `dartisan model:sync` menulis ulang region bangkitan setiap model dari
 tabelnya. Perintah ini tidak mengompilasi aplikasi: ia membaca model dari
@@ -1148,6 +1237,11 @@ diperbaiki dengan sync ulang.
 
 - `--check` tidak menulis apa pun dan keluar dengan kode 1 bila ada model
   yang usang (CI).
+- Model yang tabelnya belum ada tidak bisa disinkronkan: perintah ini
+  menyebutkannya, tetap menulis model lain, lalu keluar dengan kode 1. Jadi
+  jalankan `dartisan migrate` dulu, juga di CI. Yang dibaca adalah koneksi
+  default; model dengan `connection:` sendiri dilewati bila tabelnya tidak
+  ada di sana, dan itu bukan kegagalan.
 - Kolom generated (`ColumnInfo.generation`) mendapat getter dan entri
   `cols`, tetapi tidak mendapat setter maupun parameter `createWith`,
   `makeWith`, `fillWith`, atau `updateWith`: database yang menghitungnya
@@ -1272,7 +1366,7 @@ input yang masuk ke SQL tetap dijaga oleh binding dan lint
 `no_sql_string_interpolation`.
 
 ## Query
-<!-- sha256:63a142084cec -->
+<!-- sha256:c61808fbbe54 -->
 
 <!-- include: packages/daravel/test/docs/guide_examples_test.dart#query -->
 ```dart
@@ -1330,6 +1424,11 @@ yang tidak bisa dilakukan PHP, jadi dua aturan menjaganya tetap aman:
   `await` setiap query di dalam `DB.transaction`; `dartisan lint`
   (`unawaited_in_db_transaction`) menunjukkan yang tidak, termasuk
   `unawaited(...)` dan `.ignore()`.
+  `DB.transaction` bersarang yang masih terbuka saat body di sekitarnya
+  selesai ikut membatalkan body itu: `DB.transaction` melempar `StateError`
+  yang menyebut savepoint yang masih terbuka, menjalankan callback rollback,
+  dan tidak mengirim job apa pun, karena pekerjaan bersarangnya belum punya
+  hasil akhir.
 
 Transaksi menahan koneksinya sampai selesai, sehingga body yang menunggu
 panggilan eksternal yang lambat bisa menghabiskan pool.
@@ -1440,6 +1539,46 @@ final same = await Post.query()
     .get();
 ```
 <!-- /include -->
+
+### Menjual barang terakhir satu kali saja
+<!-- sha256:b884e9f7e9d0 -->
+
+Dua pembeli yang membaca `stock` pada saat yang sama sama-sama melihat 1,
+jadi pengecekan di Dart sebelum update menjual barang itu dua kali. Taruh
+syaratnya di dalam `UPDATE`: database memeriksa dan mengurangi dalam satu
+langkah, pembeli demi pembeli.
+
+<!-- include: packages/daravel/test/docs/database_examples_test.dart#conditional-decrement -->
+```dart
+Future<Order> placeOrder(User user, Product product, int quantity) =>
+    DB.transaction(() async {
+      final changed = await Product.query()
+          .where(Product.cols.id.eq(product.id))
+          .where(Product.cols.stock.gte(quantity))
+          .decrement(Product.cols.stock, quantity);
+      abortIf(changed == 0, 409, 'Not enough in stock.');
+
+      return Order.create({
+        'user_id': user.id,
+        'total': product.price * quantity,
+      });
+    });
+```
+<!-- /include -->
+
+`increment` dan `decrement` pada sebuah query mengembalikan jumlah baris yang
+diubah, seperti di Laravel: di sini 1 bila stok cukup, dan 0 bila tidak
+cukup (atau produknya sudah tidak ada). `abortIf` melempar exception,
+sehingga transaksinya di-rollback dan tidak ada order yang tertulis. Tiga hal
+lagi yang perlu diketahui:
+
+- Validasi bahwa `quantity` minimal 1
+  (`Rules.required().integer().min(1)`): angka negatif lolos dari syarat itu
+  dan justru menambah stok.
+- `product.decrement('stock')` pada sebuah model tidak punya syarat seperti
+  itu.
+- `product.stock` masih berisi nilai yang dibaca sebelumnya; `await
+  product.refresh()` membaca nilai yang baru.
 
 ## Mencocokkan pola
 <!-- sha256:1a7dfbba4330 -->
@@ -1946,7 +2085,7 @@ crash atau dibunuh, karena tidak ada bukti sesi mana yang miliknya. Beri
 role itu hak aksesnya, atau andalkan `DB_IDLE_TRANSACTION_TIMEOUT`.
 
 ## Mendengarkan query
-<!-- sha256:28010b4b0ce9 -->
+<!-- sha256:faaf7b90877f -->
 
 `DB.listen((QueryExecuted query) { ... })` dipanggil setelah setiap query
 dari builder, ORM, SQL mentah, dan migrasi, dengan SQL, binding, durasi, dan
@@ -1972,7 +2111,16 @@ fungsi yang menghapus listener tersebut.
 Saat semua koneksi di pool tetap sibuk selama `DB_CONNECT_TIMEOUT`, query
 atau transaksi melempar `PoolExhaustedException` (sebuah `QueryException`)
 di PostgreSQL, MySQL, dan MariaDB: pool terlalu kecil untuk bebannya, atau
-transaksi memegang koneksinya terlalu lama, bukan query yang lambat.
+transaksi memegang koneksinya terlalu lama, bukan query yang lambat. Request
+yang tidak menangkapnya dijawab seperti [load
+shedding](deployment.md#load-shedding), yaitu `503` dengan `Retry-After` dan
+`{"message": "Service Unavailable"}` (dengan `APP_DEBUG=true`, halaman
+error), dan log hanya mendapat paling banyak satu baris per detik, yang mencatat jumlah sisanya (`suppressed`). Klien yang
+otomatis mengulang `503` bisa mengulang apa yang sudah dikerjakan request itu
+sebelum query yang tidak mendapat koneksi, sama seperti setelah `5xx` lain:
+kumpulkan penulisan seperti itu dalam satu transaksi, yang mengambil
+koneksinya lebih dulu. Di job atau command, ini tetap error seperti yang
+lain.
 
 Untuk anggaran waktu, bukan query lambat satu per satu,
 `whenQueryingForLongerThan` dari Laravel menjumlahkan query setiap request,
@@ -2116,7 +2264,7 @@ time atau timestamp tanpa presisi menyimpan 6 digit), dan untuk kolom
 `time(p)`, yang tidak ditulis cast tanggal mana pun.
 
 ## Paginasi
-<!-- sha256:62e56dd2e245 -->
+<!-- sha256:27da33e1f03f -->
 
 `paginate()`, `simplePaginate()`, dan `cursorPaginate()` membaca halaman
 (atau cursor) dan path absolut dari request saat ini, seperti Laravel, dan
@@ -2127,6 +2275,36 @@ seperti `Cursor::encode()` dari Laravel, sehingga cursor yang diterbitkan
 salah satu framework bekerja di framework lainnya. Pakai
 `withQueryString()` atau `appends({...})` untuk mempertahankan parameter
 query tambahan.
+
+`paginate()` menjalankan `COUNT(*)` untuk total hanya bila perlu. Halaman
+pertama dibaca sebelum dihitung, dan halaman pertama yang tidak penuh
+(termasuk yang kosong) sudah memuat semua baris, jadi hitungannya
+dilewati. Halaman berikutnya tetap dihitung lebih dulu, begitu juga query
+dengan `groupBy`, `having`, `distinct`, union, SQL mentah di pilihan kolom
+atau urutannya, atau kunci baris. Laravel selalu menghitung lebih dulu;
+JSON-nya sama. Test yang mengharapkan jumlah query yang persis
+(`DB.withQueryCount`) melihat satu query lebih sedikit untuk halaman
+pertama seperti itu.
+
+Totalnya adalah jumlah baris yang dihasilkan query di semua halaman. Untuk
+`groupBy` itu berarti jumlah grup, untuk `having` baris yang lolos, dan
+untuk `distinct` atau union baris yang tersisa: semuanya dihitung sebagai
+`SELECT COUNT(*) FROM (<query-nya>)`. MySQL dan MariaDB menolak subquery
+seperti itu bila memilih dua kolom dengan nama yang sama (`posts.id` dan
+`users.id`, atau `*` pada join): pilih kolomnya satu per satu, dengan alias
+untuk salah satunya. SQL mentah yang mengubah jumlah
+baris tidak terdeteksi, jadi tulis `distinct()`, bukan
+`selectRaw('DISTINCT kind')`. Dengan `lockForUpdate()` atau `sharedLock()`,
+PostgreSQL hanya mengunci baris di halaman itu; MySQL dan MariaDB mengunci
+setiap baris yang dihitung, seperti di Laravel.
+
+`count()` dan agregat lainnya membaca union, atau query dengan `having`,
+dengan cara yang sama: `sum('total')` menjumlahkan kolom `total` dari
+baris-barisnya, dan `limit`-nya berlaku. `distinct().count()` adalah jumlah
+baris yang berbeda. Laravel mengabaikan `distinct()` di sana dan di total
+`paginate()`. Setelah `groupBy()` saja, `count()` adalah hitungan grup
+pertama, seperti di Laravel; jumlah grupnya adalah
+`(await query.get()).length`, atau total sebuah halaman.
 
 Untuk endpoint baca yang menyajikan kolom mentah, kembalikan
 `DB.table('users').orderBy('id').paginateJson(columns: ['id', 'name'])`.

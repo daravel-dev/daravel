@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:crypto/crypto.dart';
 import 'package:daravel/daravel.dart';
 
+import 'idempotent_route.dart';
 import 'session.dart';
 
 /// Laravel's `SessionGuard`: the user id lives in the session under the same
@@ -194,6 +195,7 @@ final class SessionGuard<T extends Authenticatable> extends RequestGuard<T>
     final session = _session;
     final current = await user();
     session.forget(sessionKey);
+    warnOfIdempotentRoute();
     AuthScope.request()?.attributes[_loggedOutAttribute] = true;
     if (session.isReadOnly) {
       forgetUser();

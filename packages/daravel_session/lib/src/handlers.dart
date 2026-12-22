@@ -8,10 +8,19 @@ import 'package:path/path.dart' as p;
 /// handlers implement it). [read] returns the serialized payload, or
 /// `null` for a missing or expired session.
 abstract interface class SessionHandler {
-  /// The payload of session [id], or null.
+  /// The payload of session [id], or null when there is none.
+  ///
+  /// A handler whose store cannot be reached must not answer null: the
+  /// request would run as a guest's, and its empty session would be saved
+  /// over the stored one. One that throws a
+  /// [ServiceUnavailableHttpException] lets [StartSessionMiddleware] serve
+  /// the pages that never touch the session and answer 503 for the rest;
+  /// any other error fails the request.
   Future<String?> read(String id);
 
-  /// Stores [payload] as session [id].
+  /// Stores [payload] as session [id]. A [ServiceUnavailableHttpException]
+  /// says that the store is gone: a request that did not change its session
+  /// is answered all the same, any other gets the 503.
   Future<void> write(String id, String payload, {Request? request});
 
   /// Deletes session [id].
@@ -256,7 +265,7 @@ final class DatabaseSessionHandler implements SessionHandler {
     final values = <String, Object?>{
       'payload': base64.encode(utf8.encode(payload)),
       'last_activity': _now,
-      'user_id': await _userId(),
+      ...await _user(),
       if (request != null) ...{
         'ip_address': request.ip,
         'user_agent': _cut(request.header('user-agent'), 500),
@@ -297,17 +306,16 @@ final class DatabaseSessionHandler implements SessionHandler {
         .delete();
   }
 
-  /// The authenticated user's id (Laravel's `Guard::id()`), `null` without
-  /// a guard or a user.
-  Future<Object?> _userId() async {
-    final auth = Container.current.tryMake<AuthManager>();
-    if (auth == null) {
-      return null;
-    }
+  /// `user_id`, the authenticated user's id (Laravel's `Guard::id()`), null
+  /// for a guest. Nothing without a guard, or when the guard cannot read the
+  /// user: the response is made by now, so that is no reason to fail it,
+  /// and the row keeps the user it has.
+  Future<Map<String, Object?>> _user() async {
     try {
-      return await auth.id();
+      final auth = Container.current.tryMake<AuthManager>();
+      return {if (auth != null) 'user_id': await auth.id()};
     } on Object {
-      return null;
+      return const {};
     }
   }
 
@@ -340,20 +348,32 @@ final class CacheSessionHandler implements SessionHandler {
   /// How long a session lasts (the entry's TTL).
   final Duration lifetime;
 
+  /// The session, read strictly ([CacheRepository.getStrict]): a cache that
+  /// cannot be read is a [ServiceUnavailableHttpException], not a missing
+  /// session. An entry that is damaged is one: what it held is lost, and an
+  /// error would refuse its visitor for as long as the cookie lives. The
+  /// next write replaces it.
   @override
-  Future<String?> read(String id) async {
-    final value = await cache.get<Object>(id);
-    return value is String ? value : null;
-  }
+  Future<String?> read(String id) =>
+      ServiceUnavailableHttpException.guard(() async {
+        try {
+          return await cache.getStrict<String>(id);
+        } on DamagedCacheEntryException {
+          return null;
+        }
+      });
 
+  /// Stores the session; a [ServiceUnavailableHttpException] when the cache
+  /// does not take it, as from [destroy].
   @override
   Future<void> write(String id, String payload, {Request? request}) =>
-      cache.put(id, payload, ttl: lifetime);
+      ServiceUnavailableHttpException.guard(
+        () => cache.put(id, payload, ttl: lifetime),
+      );
 
   @override
-  Future<void> destroy(String id) async {
-    await cache.forget(id);
-  }
+  Future<void> destroy(String id) =>
+      ServiceUnavailableHttpException.guard(() => cache.forget(id));
 
   /// Nothing to do: the store expires sessions (Laravel returns 0).
   @override

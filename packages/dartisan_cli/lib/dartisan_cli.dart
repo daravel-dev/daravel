@@ -19,6 +19,7 @@ import 'src/generator.dart';
 import 'src/project_commands.dart';
 import 'src/upgrade_command.dart';
 import 'src/cache_commands.dart';
+import 'src/check_command.dart';
 import 'src/console/brand.dart';
 import 'src/console/console.dart';
 import 'src/console/nudges.dart';
@@ -27,12 +28,13 @@ import 'src/console/runner_console.dart';
 import 'src/security_audit_command.dart';
 import 'src/shutdown_scope.dart';
 import 'src/adopt_command.dart';
+import 'src/api_breaking_command.dart';
 import 'src/env_commands.dart';
 import 'src/tinker_command.dart';
 import 'src/make_commands.dart';
+import 'src/migrate_locked.dart';
 import 'src/queue_commands.dart';
 import 'src/client_flutter.dart';
-import 'src/daragic_export.dart';
 import 'src/db_install.dart';
 import 'src/db_transfer.dart';
 import 'src/replication_commands.dart';
@@ -50,7 +52,7 @@ import 'src/runner_environment.dart';
 export 'src/database_commands.dart';
 export 'src/dev_server.dart';
 export 'src/model_sync.dart';
-export 'src/model_sync_entry.dart';
+export 'src/model_sync_entry.dart' hide writeModelSyncEntry;
 export 'src/request_sync.dart';
 export 'src/new_project.dart';
 export 'src/openapi.dart';
@@ -62,17 +64,19 @@ export 'src/generator.dart';
 export 'src/global_runner.dart';
 export 'src/lint_fix_command.dart';
 export 'src/cache_commands.dart';
+export 'src/check_command.dart';
 export 'src/coordinator_report.dart';
 export 'src/security_audit.dart';
 export 'src/security_audit_command.dart';
 export 'src/env_commands.dart';
 export 'src/adopt_command.dart';
+export 'src/api_breaking_command.dart' show ApiBreakingCommand;
 export 'src/tinker_command.dart';
 export 'src/make_commands.dart';
 export 'src/queue_commands.dart';
+export 'src/canonical.dart';
 export 'src/client_flutter.dart';
 export 'src/client_watcher.dart';
-export 'src/daragic_export.dart';
 export 'src/db_install.dart';
 export 'src/db_transfer.dart';
 export 'src/replication_commands.dart';
@@ -81,7 +85,7 @@ export 'src/route_explain.dart' show RouteExplainCommand;
 export 'src/schema_diff.dart';
 export 'src/stress.dart';
 export 'src/e2e.dart';
-export 'src/mcp_server.dart';
+export 'src/mcp_server.dart' hide writeAgentGuidelines;
 export 'src/guide_pages.g.dart' show guidePages;
 export 'src/redis_install.dart';
 export 'src/shutdown_scope.dart';
@@ -146,7 +150,6 @@ final class DartisanRunner extends CommandRunner<int> with DartisanConsole {
     addCommand(DbRestoreCommand(createApp));
     addCommand(DbReplicasCommand(createApp));
     addCommand(ModelShowCommand(createApp));
-    addCommand(DaragicExportCommand(createApp));
     addCommand(DbTransferCommand(createApp));
     addCommand(SchemaDiffCommand(createApp));
     addCommand(ClientFlutterCommand(createApp));
@@ -202,10 +205,12 @@ final class DartisanRunner extends CommandRunner<int> with DartisanConsole {
     addCommand(E2eInstallCommand());
     addCommand(MakeE2eCommand());
     addCommand(OpenApiGenerateCommand(createApp));
+    addCommand(ApiBreakingCommand(createApp));
     addCommand(ModelSyncCommand(createApp));
     addCommand(RequestSyncCommand());
     addCommand(NamesSyncCommand(createApp));
     addCommand(LintCommand());
+    addCommand(CheckCommand(createApp: createApp));
     addCommand(UpgradeCommand());
     addCommand(SelfUpdateCommand());
     addCommand(McpServeCommand(createApp));
@@ -925,7 +930,8 @@ final class MigrateCommand extends DaravelCommand {
     }
     // The first migrate of a project ends with a closing line (ADR-036).
     final first = !await (await Schema.builder()).hasTable('migrations');
-    final migrated = await App.make<Migrator>().run();
+    final migrator = App.make<Migrator>();
+    final migrated = await migrateLocked(migrator, migrator.run);
     if (migrated.isEmpty) {
       stdout.writeln('Nothing to migrate.');
     } else {
@@ -1002,7 +1008,11 @@ final class MigrateRollbackCommand extends DaravelCommand {
     if (refuseInProduction(app, argResults!, name)) {
       return 1;
     }
-    final rolledBack = await App.make<Migrator>().rollback(steps: steps);
+    final migrator = App.make<Migrator>();
+    final rolledBack = await migrateLocked(
+      migrator,
+      () => migrator.rollback(steps: steps),
+    );
     if (rolledBack.isEmpty) {
       stdout.writeln('Nothing to rollback.');
     } else {
@@ -1032,7 +1042,8 @@ final class MigrateResetCommand extends DaravelCommand {
     if (refuseInProduction(app, argResults!, name)) {
       return 1;
     }
-    final rolledBack = await App.make<Migrator>().reset();
+    final migrator = App.make<Migrator>();
+    final rolledBack = await migrateLocked(migrator, migrator.reset);
     if (rolledBack.isEmpty) {
       stdout.writeln('Nothing to rollback.');
     } else {

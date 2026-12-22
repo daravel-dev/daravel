@@ -391,6 +391,7 @@ final class RedisConfig implements ConfigSection {
     this.serializer = RedisSerializer.json,
     this.tieredMaxKeys = 10000,
     this.tieredTtl = const Duration(seconds: 60),
+    this.healthCritical,
   });
 
   /// The settings in `REDIS_*`.
@@ -425,6 +426,9 @@ final class RedisConfig implements ConfigSection {
       ),
       tieredMaxKeys: env.integer('REDIS_TIERED_MAX_KEYS', 10000),
       tieredTtl: env.duration('REDIS_TIERED_TTL', const Duration(seconds: 60)),
+      healthCritical: env.string('REDIS_HEALTH_CRITICAL', '').trim().isEmpty
+          ? null
+          : env.boolean('REDIS_HEALTH_CRITICAL'),
     );
   }
 
@@ -447,6 +451,12 @@ final class RedisConfig implements ConfigSection {
 
   /// The connections by name (`default`, `cache`...).
   final Map<String, RedisConnectionConfig> connections;
+
+  /// Whether `/up/ready` fails while Redis is down
+  /// (`REDIS_HEALTH_CRITICAL`). Null, the default: when requests are
+  /// authenticated through Redis, by sessions in it (the `redis` driver, or
+  /// `cache` on a Redis store) or by a JWT guard whose denylist is in it.
+  final bool? healthCritical;
 
   /// Put before every key (`REDIS_PREFIX`, Laravel's `<app>-database-`).
   final String prefix;
@@ -505,6 +515,7 @@ final class RedisConfig implements ConfigSection {
     'serializer': serializer.name,
     'tiered_max_keys': tieredMaxKeys,
     'tiered_ttl_ms': tieredTtl.inMilliseconds,
+    'health_critical': healthCritical,
     'connections': {
       for (final MapEntry(key: name, value: connection) in connections.entries)
         name: connection.toMap(),

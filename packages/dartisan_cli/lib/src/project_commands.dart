@@ -2,6 +2,10 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:analyzer/dart/analysis/utilities.dart' show parseString;
+import 'package:analyzer/dart/ast/ast.dart'
+    show ArgumentList, NamedArgument, SimpleStringLiteral;
+import 'package:analyzer/dart/ast/visitor.dart' show RecursiveAstVisitor;
 import 'package:args/command_runner.dart';
 import 'package:daravel/daravel.dart';
 import 'package:daravel_lints/daravel_lints.dart';
@@ -14,7 +18,7 @@ import 'address_in_use.dart';
 import 'bundle_include.dart';
 import 'live_report.dart';
 import 'names_sync.dart';
-import 'pinned_socket.dart';
+import 'pinned_connection.dart';
 import 'region_format.dart';
 import 'runner_environment.dart' show mcpBuildLockVariable;
 
@@ -794,7 +798,7 @@ final class DoctorCommand extends DaravelCommand {
       ..findProxy = (_) => 'DIRECT';
     if (pinned case final addresses?) {
       client.connectionFactory = (uri, _, _) =>
-          _pinnedConnection(uri, addresses);
+          pinnedConnection(uri, addresses, timeout: _connectTimeout);
     }
     var failed = 0;
     var incomplete = false;
@@ -912,94 +916,6 @@ final class DoctorCommand extends DaravelCommand {
   }
 
   static const _connectTimeout = Duration(seconds: 5);
-
-  /// A connection to [uri]'s port at the first of [addresses] that takes
-  /// it, with TLS over it for https (the certificate checked against
-  /// [uri]'s host): `localhost` is not looked up again, so the token goes
-  /// only to an address that was checked.
-  static Future<ConnectionTask<Socket>> _pinnedConnection(
-    Uri uri,
-    List<InternetAddress> addresses,
-  ) async {
-    var cancelled = false;
-    void Function()? cancelTcp;
-    RawSocket? handshaking;
-
-    void cancel() {
-      if (cancelled) {
-        return;
-      }
-      cancelled = true;
-      cancelTcp?.call();
-      handshaking?.close().ignore();
-    }
-
-    Future<T> connect<T>(
-      Future<ConnectionTask<T>> Function(InternetAddress, int) open,
-    ) async {
-      SocketException? failure;
-      for (final address in addresses) {
-        if (cancelled) {
-          break;
-        }
-        try {
-          final task = await open(address, uri.port);
-          cancelTcp = task.cancel;
-          if (cancelled) {
-            task.cancel();
-          }
-          return await task.socket;
-        } on SocketException catch (error) {
-          failure = error;
-        } finally {
-          cancelTcp = null;
-        }
-      }
-      throw failure ?? const SocketException('Connection cancelled');
-    }
-
-    Future<Socket> start() async {
-      if (!uri.isScheme('https')) {
-        final socket = await connect(Socket.startConnect);
-        if (cancelled) {
-          socket.destroy();
-          throw const SocketException('Connection cancelled');
-        }
-        return socket;
-      }
-
-      // SecureSocket.secure detaches the transport. Keep the raw socket
-      // reachable until TLS finishes so cancellation can close it.
-      final raw = await connect(RawSocket.startConnect);
-      handshaking = raw;
-      try {
-        if (cancelled) {
-          throw const SocketException('Connection cancelled');
-        }
-        final secure = await RawSecureSocket.secure(raw, host: uri.host);
-        if (cancelled) {
-          secure.close().ignore();
-          throw const SocketException('Connection cancelled');
-        }
-        return PinnedSecureSocket(secure);
-      } on Object {
-        raw.close().ignore();
-        rethrow;
-      } finally {
-        handshaking = null;
-      }
-    }
-
-    // One deadline covers all TCP attempts and the TLS handshake.
-    final socket = start().timeout(
-      _connectTimeout,
-      onTimeout: () {
-        cancel();
-        throw TimeoutException('Connection timed out', _connectTimeout);
-      },
-    );
-    return ConnectionTask.fromSocket(socket, cancel);
-  }
 
   /// What went wrong asking a server, without the exception's text.
   static String _askFailure(Object error) => switch (error) {
@@ -1674,6 +1590,22 @@ final class DoctorCommand extends DaravelCommand {
         );
       }
     }
+    try {
+      if (CancelOnTimeout.fromEnv(app.env) == .observe) {
+        checks.add(
+          const DoctorCheck(
+            CheckStatus.notice,
+            'HTTP_CANCEL_ON_TIMEOUT=enforce is not set',
+            'The work of a request answered 503 at its timeout runs on, with '
+                'its connection, and may still write. enforce cancels it: '
+                'see first which routes the "timed out after" log lines '
+                'name.',
+          ),
+        );
+      }
+    } on ConfigException {
+      // Refused at serve; not a note.
+    }
     final key = app.env.maybeString('APP_KEY') ?? '';
     if (key.isEmpty) {
       checks.add(
@@ -1702,6 +1634,48 @@ final class DoctorCommand extends DaravelCommand {
               'evicts entries (CACHE_PROCESS_MAX_ENTRIES). Set '
               'CACHE_STORE=database (Laravel\'s cache table) or redis, or '
               'pass the JWT guard a persistent denylist.',
+        ),
+      );
+    }
+    // The answers of idempotent routes are lost in the same two ways, and
+    // then a repeated request runs again.
+    final volatile = {
+      for (final route in app.router.routes)
+        if (route.idempotency case final idempotency?)
+          idempotency.store ?? cacheStore,
+    }.intersection(const {'memory', 'process'});
+    for (final store in volatile) {
+      checks.add(
+        DoctorCheck(
+          CheckStatus.warning,
+          'Idempotent routes in the $store cache store in production',
+          'Stored answers are forgotten on restart and when the store is '
+              'full, and a repeated request then runs again. Set '
+              'CACHE_STORE=database or redis, or name such a store in '
+              'idempotent(store:).',
+        ),
+      );
+    }
+    // Each key a client makes up keeps one answer for the ttl.
+    bool limits(Middleware m) =>
+        m is ThrottleMiddleware || m is AuthenticateMiddleware;
+    final open = app.kernel.middleware.orderedGlobal.any(limits)
+        ? const <String>[]
+        : [
+            for (final route in app.router.routes)
+              if (route.idempotency != null &&
+                  !route.resolvedMiddleware.any(limits))
+                '${route.methods.join('|')} ${route.path}',
+          ];
+    if (open.isNotEmpty) {
+      checks.add(
+        DoctorCheck(
+          CheckStatus.notice,
+          'Idempotent route without throttle or auth',
+          '${open.join(', ')}: each new Idempotency-Key keeps one answer in '
+              'the cache store, and nothing the framework knows limits how '
+              'many a guest sends. Add the throttle middleware, which runs '
+              'first.',
         ),
       );
     }
@@ -2906,7 +2880,7 @@ final class ModelSyncCommand extends DaravelCommand {
         negatable: false,
         help:
             'Write nothing; exit 1 when a model is out of date with the '
-            'schema (for CI).',
+            'schema or its table does not exist (for CI).',
       )
       ..addFlag(
         'typed-ids',
@@ -2927,6 +2901,22 @@ final class ModelSyncCommand extends DaravelCommand {
     return custom.existsSync()
         ? custom.readAsStringSync()
         : builtInStubs['model.id']!;
+  }
+
+  /// Whether the model in [source] names a connection other than the
+  /// default one of [db]. Only what its `ModelDefinition(...)` is given
+  /// counts: a column or another query's argument can be called
+  /// `connection` too. A value that is not a plain string counts as another.
+  static bool _ownConnection(String source, DatabaseManager db) {
+    final found = _DefinitionConnection();
+    parseString(content: source, throwIfDiagnostics: false).unit.accept(found);
+    final argument = found.argument;
+    return argument != null &&
+        switch (argument.argumentExpression) {
+          SimpleStringLiteral(:final value) =>
+            value != db.config.defaultConnection,
+          _ => true,
+        };
   }
 
   @override
@@ -3100,15 +3090,29 @@ regions.''';
     var synced = 0;
     var withPaths = 0;
     var stale = 0;
+    var withoutTable = 0;
     for (final (:file, :source, :model, :columns, :typed) in models) {
       if (only.isNotEmpty &&
           !only.contains(p.basenameWithoutExtension(file.path))) {
         continue;
       }
       if (columns == null) {
+        // The schema read is the default connection's, so the table of a
+        // model with a connection of its own is no failure; neither is a
+        // model without the region, which is never written.
+        if (_ownConnection(source, App.make<DatabaseManager>())) {
+          stdout.writeln(
+            '${model.className}: table [${model.table}] is not on the default '
+            'connection, the only one model:sync reads; skipped.',
+          );
+          continue;
+        }
         stdout.writeln(
           '${model.className}: table [${model.table}] does not exist; run migrate first.',
         );
+        if (source.contains('// <dartisan:accessors>')) {
+          withoutTable++;
+        }
         continue;
       }
       var foreign = (
@@ -3214,9 +3218,28 @@ regions.''';
     if (synced == 0 && only.isEmpty) {
       stdout.writeln('No models synced.');
     }
-    return stale == 0 && missing.isEmpty && (synced > 0 || only.isEmpty)
+    return stale == 0 &&
+            withoutTable == 0 &&
+            missing.isEmpty &&
+            (synced > 0 || only.isEmpty)
         ? 0
         : 1;
+  }
+}
+
+/// Finds the `connection:` argument of `ModelDefinition<X>(...)`.
+final class _DefinitionConnection extends RecursiveAstVisitor<void> {
+  NamedArgument? argument;
+
+  @override
+  void visitArgumentList(ArgumentList node) {
+    if (node.parent?.beginToken.lexeme == 'ModelDefinition') {
+      argument ??= node.arguments
+          .whereType<NamedArgument>()
+          .where((a) => a.name.lexeme == 'connection')
+          .firstOrNull;
+    }
+    super.visitArgumentList(node);
   }
 }
 

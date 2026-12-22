@@ -66,7 +66,6 @@ void main() {
 }
 ''');
     final process = await Process.start(Platform.resolvedExecutable, [
-      'run',
       script.path,
     ]);
     process.stdin.writeln(jsonEncode(headers));

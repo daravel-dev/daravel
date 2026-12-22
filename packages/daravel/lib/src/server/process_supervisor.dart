@@ -6,6 +6,10 @@ import 'package:meta/meta.dart';
 
 import '../http/server_engine.dart';
 import '../logging/logger.dart';
+import 'crash_window.dart';
+import 'memory_watch.dart';
+import 'ready_timeout.dart';
+import 'supervisor.dart' show Supervisor;
 
 /// Runs the server as several operating-system processes on consecutive
 /// ports, for a reverse proxy to balance (ADR-027): `APP_PROCESSES=N` or
@@ -25,10 +29,16 @@ import '../logging/logger.dart';
 /// those are on a shared store (`database`, Redis) or
 /// `APP_PROCESSES_ALLOW_UNSHARED_STATE=true`.
 ///
-/// A child that exits is restarted with a growing delay; more than
-/// [maxCrashesPerMinute] crashes in a minute stop everything with exit
-/// code 1. `SIGINT`/`SIGTERM` forward `SIGTERM` to every child (a kill on
-/// Windows) and wait for [ServeOptions.shutdownTimeout].
+/// A child that exits is restarted with a growing delay (1 second, then 2,
+/// 4, 8, at most 32, as crashes add up within a minute); crash
+/// [maxCrashesPerMinute] of a minute, over all children, stops everything
+/// with exit code 1, as in [Supervisor]. `SIGINT`/`SIGTERM` forward
+/// `SIGTERM` to every child (a kill on Windows) and wait for
+/// [ServeOptions.shutdownTimeout].
+///
+/// Near the memory limit ([MemoryThresholds.restartPercent]) the child that
+/// holds the most memory is drained and started again, one at a time: the
+/// limit is that of all of them together, so no child watches it itself.
 ///
 /// [swap] (`SIGHUP`) replaces the children with a new generation started
 /// from the executable now at the launcher's path ([nextExecutable]), on
@@ -66,11 +76,26 @@ final class ProcessSupervisor {
   }) : environment = Map.unmodifiable(environment),
        _executable = executable,
        _watchSignal = watchSignal ?? ((signal) => signal.watch()),
-       _hasTerminal = hasTerminal ?? (() => stdin.hasTerminal),
+       _hasTerminal = hasTerminal ?? _stdinIsTerminal,
        _startProcess = startProcess ?? Process.start;
 
   final Stream<ProcessSignal> Function(ProcessSignal signal) _watchSignal;
   final bool Function() _hasTerminal;
+
+  /// `stdin.hasTerminal` is true for every character device, also for
+  /// `/dev/null`: the stdin that systemd and `docker run` without `-i` give
+  /// a server. Only a terminal has an echo mode to read.
+  static bool _stdinIsTerminal() {
+    if (!stdin.hasTerminal) {
+      return false;
+    }
+    try {
+      stdin.echoMode;
+      return true;
+    } on StdinException {
+      return false;
+    }
+  }
 
   /// The executable a [swap] should start: [launchedAs]
   /// (`Platform.executable`) made absolute when it is a path, through its
@@ -113,7 +138,14 @@ final class ProcessSupervisor {
   /// process's), before the per-child port and index.
   final Map<String, String> environment;
 
-  /// Crashes in a minute after which a process is not restarted.
+  /// Crash-loop threshold, as [Supervisor.maxCrashesPerMinute]: when this
+  /// many processes have exited unexpectedly within a minute (the fifth
+  /// exit by default), the supervisor stops with exit code 1.
+  ///
+  /// The processes a [swap] replaces are not counted, and the count starts
+  /// again with the new generation. Any other exit counts, also one with
+  /// code 0 (a process that stopped itself with `Application.restart`):
+  /// this process cannot tell why its child ended.
   final int maxCrashesPerMinute;
 
   /// Whether `SIGINT` and `SIGTERM` stop the processes, and `SIGHUP`
@@ -172,11 +204,39 @@ final class ProcessSupervisor {
 
   int _generation = 0;
   bool _swapping = false;
-  final List<DateTime> _crashes = <DateTime>[];
+  late final CrashWindow _crashes = CrashWindow(maxCrashesPerMinute);
   final List<StreamSubscription<ProcessSignal>> _signals = [];
+
+  /// The restarts that wait for their delay.
+  final Set<Timer> _restarts = <Timer>{};
   final Completer<void> _done = Completer<void>();
   bool _stopping = false;
   int _exitCode = 0;
+
+  /// The child being replaced for its memory, whose exit is no crash.
+  Process? _recycled;
+
+  /// How long each child has run.
+  final Expando<Stopwatch> _uptime = Expando<Stopwatch>();
+
+  late final MemoryWatch _memory = MemoryWatch(
+    thresholds: options.memory,
+    logger: logger,
+    restart: _recycle,
+    cannotRestart: () => _swapping
+        ? 'a swap is running'
+        : _children.length < processes
+        ? 'a process is not running'
+        : _heaviest() == null
+        ? 'every process was started less than '
+              '${MemoryProbe.current.minUptime.inMinutes} minutes ago, so the '
+              'limit looks too small for them'
+        : null,
+    collect: () => _children.values.forEach(_askToCollect),
+    children: () => [
+      for (final child in _children.values.followedBy(_outgoing)) child.pid,
+    ],
+  );
 
   /// Spawns whose `Process.start` has not returned yet: [done] waits for
   /// them too, since [stop] cannot signal a child it does not know of.
@@ -230,6 +290,7 @@ final class ProcessSupervisor {
       'Daravel: $processes processes listening on ${options.host}:'
       '${ports.first}-${ports.last}. Proxy upstream:\n${upstreamBlock()}',
     );
+    _memory.start();
   }
 
   /// Starts, waits for the children and returns the exit code. When
@@ -328,6 +389,7 @@ final class ProcessSupervisor {
       rethrow;
     }
     _starting--;
+    _uptime[process] = Stopwatch()..start();
     // Logs go where this process's go; stdin stays open as the lifeline.
     process.stdout.listen(stdout.add, onError: (Object _) {});
     process.stderr.listen(stderr.add, onError: (Object _) {});
@@ -350,8 +412,13 @@ final class ProcessSupervisor {
     }
   }
 
-  Future<void> _waitReady(int index) async {
-    final deadline = DateTime.now().add(options.readyTimeout);
+  /// Waits until child [index] listens; a [StateError] when the supervisor
+  /// stops. With [generation], on the ports of that generation, and a swap
+  /// that replaces it ends the wait too.
+  Future<void> _waitReady(int index, {int? generation}) async {
+    final bank = (generation ?? 0) % 2;
+    final watch = Stopwatch()..start();
+    Duration left() => options.readyTimeout - watch.elapsed;
     while (true) {
       if (_stopping) {
         throw StateError(
@@ -359,12 +426,15 @@ final class ProcessSupervisor {
           '${_exitCode == 0 ? '' : ' (crash loop)'}.',
         );
       }
+      if (generation != null && _generation != generation) {
+        throw StateError('Process $index was replaced by a swap.');
+      }
       // A child missing here exited and is being respawned: keep waiting.
       try {
         final socket = await Socket.connect(
           options.host,
-          portOf(index, bank: 0),
-          timeout: const Duration(seconds: 1),
+          portOf(index, bank: bank),
+          timeout: _atMost(const Duration(seconds: 1), left()),
         );
         // Linux can connect a socket to itself when it dials a free port
         // of the ephemeral range (TCP simultaneous open): source port ==
@@ -376,11 +446,12 @@ final class ProcessSupervisor {
         }
         throw const SocketException('connected to itself');
       } on SocketException {
-        if (DateTime.now().isAfter(deadline)) {
+        if (left() <= Duration.zero) {
           throw TimeoutException(
             'Process $index did not listen on port '
-            '${portOf(index, bank: 0)} within '
-            '${options.readyTimeout.inSeconds}s.',
+            '${portOf(index, bank: bank)} within '
+            '${readyTimeoutText(options.readyTimeout)}. Set '
+            'SERVER_READY_TIMEOUT to a longer time when its boot needs it.',
           );
         }
         await Future<void>.delayed(const Duration(milliseconds: 100));
@@ -414,27 +485,134 @@ final class ProcessSupervisor {
       _finishIfStopped();
       return;
     }
-    final now = DateTime.now();
-    _crashes
-      ..removeWhere((t) => now.difference(t) > const Duration(minutes: 1))
-      ..add(now);
-    if (_crashes.length > maxCrashesPerMinute) {
+    if (identical(_recycled, process)) {
+      unawaited(_respawn(index, _generation));
+      return;
+    }
+    _crashed(index, 'exited ($code)');
+  }
+
+  /// Asks [child] to stop. Not the one being replaced for its memory, which
+  /// was asked: a child listens for the signal no more once it drains, so a
+  /// second one would end it at once, with its requests in flight.
+  void _drain(Process child) {
+    if (!identical(_recycled, child)) {
+      child.kill(
+        Platform.isWindows ? ProcessSignal.sigkill : ProcessSignal.sigterm,
+      );
+    }
+  }
+
+  /// The index of the child that holds the most memory, of those that have
+  /// run long enough to be replaced; null when none has.
+  int? _heaviest() {
+    final probe = MemoryProbe.current;
+    int? heaviest;
+    var most = -1;
+    for (final MapEntry(key: index, value: child) in _children.entries) {
+      final held = probe.heldBy(child.pid);
+      if (held > most &&
+          (_uptime[child]?.elapsed ?? .zero) >= probe.minUptime) {
+        heaviest = index;
+        most = held;
+      }
+    }
+    return heaviest;
+  }
+
+  /// Drains the heaviest child, starts it again on its port and waits until
+  /// it listens: the others serve meanwhile, and the next one is replaced
+  /// only then. Old before new, since both at once is what the limit has no
+  /// room for.
+  Future<void> _recycle() async {
+    final index = _heaviest();
+    final process = _children[index];
+    if (index == null || process == null || _stopping) {
+      return;
+    }
+    final generation = _generation;
+    final bank = generation % 2;
+    for (var other = 0; other < processes; other++) {
+      if (other != index && !await _accepts(portOf(other, bank: bank))) {
+        logger.warning(
+          'Process $index is not replaced now: process $other does not listen.',
+        );
+        return;
+      }
+    }
+    if (_stopping || _swapping || !identical(_children[index], process)) {
+      return;
+    }
+    logger.warning('Replacing process $index (pid ${process.pid}).');
+    _drain(process);
+    _recycled = process;
+    await process.exitCode.timeout(
+      options.shutdownTimeout + const Duration(seconds: 2),
+      onTimeout: () {
+        logger.warning('Process ${process.pid} did not stop in time; killing.');
+        process.kill(ProcessSignal.sigkill);
+        return process.exitCode;
+      },
+    );
+    while (!_stopping && _generation == generation) {
+      try {
+        return await _waitReady(index, generation: generation);
+      } on TimeoutException catch (error) {
+        logger.error('${error.message} No other process is replaced.');
+      } on StateError {
+        // Stopping, or a swap took over.
+        return;
+      }
+    }
+  }
+
+  /// [watchSupervisorParent] of [child] reads it.
+  static void _askToCollect(Process child) {
+    try {
+      child.stdin.done.ignore();
+      child.stdin.writeln('collect');
+    } on Object {
+      // Gone: its exit is handled where it is reported.
+    }
+  }
+
+  /// Counts a crash of child [index], which [what] tells, and starts it
+  /// again after a delay, or gives up. A restart that fails is one too.
+  void _crashed(int index, String what) {
+    final backoff = _crashes.add();
+    if (backoff == null) {
       logger.error(
-        'Process $index exited ($code); ${_crashes.length} exits in a '
-        'minute, stopping.',
+        'Process $index $what. Crash loop: ${_crashes.length} '
+        'exits within a minute; stopping with exit code 1.',
       );
       _exitCode = 1;
       unawaited(stop());
       return;
     }
-    logger.error('Process $index exited ($code); restarting.');
+    logger.error('Process $index $what; restarting in ${backoff.inSeconds}s.');
     final generation = _generation;
-    Timer(Duration(seconds: _crashes.length), () {
-      // A swap in the meantime put a child of the new generation there.
-      if (!_stopping && _generation == generation) {
-        unawaited(_spawn(index));
-      }
+    late final Timer timer;
+    timer = Timer(backoff, () {
+      _restarts.remove(timer);
+      unawaited(_respawn(index, generation));
     });
+    _restarts.add(timer);
+  }
+
+  /// Starts child [index] again, unless a swap in the meantime put a child of
+  /// a new generation there. One that cannot be started (the executable is
+  /// gone) has crashed once more.
+  Future<void> _respawn(int index, int generation) async {
+    if (_stopping || _generation != generation) {
+      return;
+    }
+    try {
+      await _spawn(index);
+    } on Object catch (error) {
+      if (!_stopping && _generation == generation) {
+        _crashed(index, 'could not be started ($error)');
+      }
+    }
   }
 
   /// Asks every child to stop and waits up to the shutdown timeout before
@@ -444,14 +622,16 @@ final class ProcessSupervisor {
       return done;
     }
     _stopping = true;
+    _memory.stop();
+    // A timer left would keep the program running after [done].
+    for (final timer in _restarts) {
+      timer.cancel();
+    }
+    _restarts.clear();
     // Before the first await: a start that returns during it signals its
     // own child, which this loop must not signal again. The generation a
     // swap replaced is already draining.
-    for (final child in _children.values) {
-      child.kill(
-        Platform.isWindows ? ProcessSignal.sigkill : ProcessSignal.sigterm,
-      );
-    }
+    _children.values.forEach(_drain);
     // A generation a swap is starting never served: the swap kills it.
     final failed = _incomingFailed;
     if (failed != null && !failed.isCompleted) {
@@ -630,11 +810,7 @@ final class ProcessSupervisor {
     _token = token;
     _crashes.clear();
     _outgoing.addAll(old);
-    for (final child in old) {
-      child.kill(
-        Platform.isWindows ? ProcessSignal.sigkill : ProcessSignal.sigterm,
-      );
-    }
+    old.forEach(_drain);
     await Future.wait([for (final child in old) child.exitCode]).timeout(
       options.shutdownTimeout + const Duration(seconds: 2),
       onTimeout: () {
@@ -669,7 +845,8 @@ final class ProcessSupervisor {
   /// within [ServeOptions.readyTimeout]. The timeout names what it last
   /// answered.
   Future<void> _waitAnswering(int port, int index, String token) async {
-    final deadline = DateTime.now().add(options.readyTimeout);
+    final watch = Stopwatch()..start();
+    Duration left() => options.readyTimeout - watch.elapsed;
     final path = readinessPath;
     String? last;
     final client = HttpClient()
@@ -682,7 +859,7 @@ final class ProcessSupervisor {
             final socket = await Socket.connect(
               options.host,
               port,
-              timeout: const Duration(seconds: 1),
+              timeout: _atMost(const Duration(seconds: 1), left()),
             );
             final selfConnected = socket.port == socket.remotePort;
             socket.destroy();
@@ -692,12 +869,15 @@ final class ProcessSupervisor {
           } else {
             final request = await client
                 .get(options.host, port, path)
-                .timeout(const Duration(seconds: 2));
+                .timeout(_atMost(const Duration(seconds: 2), left()));
             request.headers.set(_tokenHeader, token);
             final response = await request.close().timeout(
-              const Duration(seconds: 5),
+              _atMost(const Duration(seconds: 5), left()),
             );
-            await response.drain<void>();
+            // The body too: an answer that never ends is not one.
+            await response.drain<void>().timeout(
+              _atMost(const Duration(seconds: 5), left()),
+            );
             final status = response.statusCode;
             if (response.headers.value(_tokenHeader) != token) {
               last =
@@ -711,14 +891,18 @@ final class ProcessSupervisor {
             }
           }
         } on Object catch (error) {
-          // Not listening, or not answering yet.
-          last = '$error';
+          // Not listening, or not answering yet. An attempt that the end of
+          // the time cut short says less than the one before it.
+          if (last == null || left() > Duration.zero) {
+            last = '$error';
+          }
         }
-        if (DateTime.now().isAfter(deadline)) {
+        if (left() <= Duration.zero) {
           throw TimeoutException(
             'process $index on port $port was not ready'
             '${path == null ? '' : ' ($path)'} within '
-            '${options.readyTimeout.inMilliseconds / 1000}s'
+            '${readyTimeoutText(options.readyTimeout)} '
+            '(SERVER_READY_TIMEOUT)'
             '${last == null ? '' : '; last: $last'}',
           );
         }
@@ -729,11 +913,21 @@ final class ProcessSupervisor {
     }
   }
 
+  /// [wait], or the time [left] when that is shorter.
+  static Duration _atMost(Duration wait, Duration left) =>
+      left < wait ? (left.isNegative ? Duration.zero : left) : wait;
+
   /// The header a child's readiness answers with its generation's token,
   /// when asked with it.
   static const String _tokenHeader = 'x-daravel-process-token';
 
+  /// Whether a signal stopped the server: its process is to end.
+  @internal
+  bool get stoppedBySignal => _stoppedBySignal;
+  bool _stoppedBySignal = false;
+
   void _onSignal(String name) {
+    _stoppedBySignal = true;
     logger.info('Received $name, stopping ${_children.length} processes...');
     unawaited(stop());
   }
@@ -768,7 +962,9 @@ final class SwapRolledBack extends SwapOutcome {
 
 /// In a child of [ProcessSupervisor] (`DARAVEL_PROCESS_WATCH_PARENT=stdin`),
 /// calls [onParentGone] once the parent's end of stdin closes: the parent
-/// stopped, crashed or was killed. Does nothing in any other process.
+/// stopped, crashed or was killed. What the parent writes asks for a garbage
+/// collection: the memory of all its children nears their limit. Does nothing
+/// in any other process.
 ///
 /// Returns a function that stops watching. While it watches, stdin keeps
 /// the process running: a child that stopped serving (after `SIGTERM`)
@@ -781,7 +977,7 @@ Future<void> Function() watchSupervisorParent(
     return () async {};
   }
   final subscription = stdin.listen(
-    (_) {},
+    (_) => MemoryProbe.current.collect(),
     onDone: () => unawaited(onParentGone()),
     onError: (Object _) => unawaited(onParentGone()),
     cancelOnError: true,

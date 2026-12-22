@@ -343,7 +343,11 @@ final class _MediaObserver extends ModelObserver<Media> {
 
   @override
   Future<bool?> deleted(Media media) async {
-    await media.removeFiles();
+    // Not before the commit: a rollback brings the row back. Then also in
+    // cancelled work, as nothing else knows of the files any more.
+    await DB.manager.afterCommit(
+      () => CancellationToken.uncancellable(media.removeFiles),
+    );
     return null;
   }
 }

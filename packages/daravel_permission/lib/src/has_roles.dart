@@ -99,15 +99,17 @@ base mixin HasRoles on Model {
   }
 
   Future<void> _assign(List<Role> roles, Object? team) async {
-    for (final role in roles) {
-      await DB.table('model_has_roles').insertOrIgnore({
-        'role_id': role.id,
-        'model_type': _type,
-        'model_id': _id,
-        ..._teamColumn(team),
-      });
-    }
-    await PermissionRegistrar.current.forgetCachedPermissions();
+    await CancellationToken.unbroken(() async {
+      for (final role in roles) {
+        await DB.table('model_has_roles').insertOrIgnore({
+          'role_id': role.id,
+          'model_type': _type,
+          'model_id': _id,
+          ..._teamColumn(team),
+        });
+      }
+      await PermissionRegistrar.current.forgetCachedPermissions();
+    });
   }
 
   /// Removes [roles] (names, ids or models) from the user; with
@@ -115,18 +117,20 @@ base mixin HasRoles on Model {
   Future<void> removeRole(Object roles) async {
     final team = _changeTeam();
     final ids = [for (final role in await _roles(roles, team)) role.id];
-    if (ids.isNotEmpty) {
-      await _inTeam(
-        DB
-            .table('model_has_roles')
-            .where('model_type', _type)
-            .where('model_id', _id)
-            .whereIn('role_id', ids),
-        'model_has_roles',
-        team,
-      ).delete();
-    }
-    await PermissionRegistrar.current.forgetCachedPermissions();
+    await CancellationToken.unbroken(() async {
+      if (ids.isNotEmpty) {
+        await _inTeam(
+          DB
+              .table('model_has_roles')
+              .where('model_type', _type)
+              .where('model_id', _id)
+              .whereIn('role_id', ids),
+          'model_has_roles',
+          team,
+        ).delete();
+      }
+      await PermissionRegistrar.current.forgetCachedPermissions();
+    });
   }
 
   /// Replaces this model's roles (of its guard) with [roles]; with
@@ -147,18 +151,20 @@ base mixin HasRoles on Model {
               .get())
         row['id'],
     ];
-    if (current.isNotEmpty) {
-      await _inTeam(
-        DB
-            .table('model_has_roles')
-            .where('model_type', _type)
-            .where('model_id', _id)
-            .whereIn('role_id', current),
-        'model_has_roles',
-        team,
-      ).delete();
-    }
-    await _assign(resolved, team);
+    await CancellationToken.unbroken(() async {
+      if (current.isNotEmpty) {
+        await _inTeam(
+          DB
+              .table('model_has_roles')
+              .where('model_type', _type)
+              .where('model_id', _id)
+              .whereIn('role_id', current),
+          'model_has_roles',
+          team,
+        ).delete();
+      }
+      await _assign(resolved, team);
+    });
   }
 
   /// What a check looks for in [roles]: a [Role] or an id by its id, a name
@@ -244,15 +250,17 @@ base mixin HasRoles on Model {
   }
 
   Future<void> _give(List<Permission> permissions, Object? team) async {
-    for (final permission in permissions) {
-      await DB.table('model_has_permissions').insertOrIgnore({
-        'permission_id': permission.id,
-        'model_type': _type,
-        'model_id': _id,
-        ..._teamColumn(team),
-      });
-    }
-    await PermissionRegistrar.current.forgetCachedPermissions();
+    await CancellationToken.unbroken(() async {
+      for (final permission in permissions) {
+        await DB.table('model_has_permissions').insertOrIgnore({
+          'permission_id': permission.id,
+          'model_type': _type,
+          'model_id': _id,
+          ..._teamColumn(team),
+        });
+      }
+      await PermissionRegistrar.current.forgetCachedPermissions();
+    });
   }
 
   /// Takes [permissions] the user was given directly; with
@@ -262,18 +270,20 @@ base mixin HasRoles on Model {
     final ids = [
       for (final p in await Permission.resolve(permissions, guardName)) p.id,
     ];
-    if (ids.isNotEmpty) {
-      await _inTeam(
-        DB
-            .table('model_has_permissions')
-            .where('model_type', _type)
-            .where('model_id', _id)
-            .whereIn('permission_id', ids),
-        'model_has_permissions',
-        team,
-      ).delete();
-    }
-    await PermissionRegistrar.current.forgetCachedPermissions();
+    await CancellationToken.unbroken(() async {
+      if (ids.isNotEmpty) {
+        await _inTeam(
+          DB
+              .table('model_has_permissions')
+              .where('model_type', _type)
+              .where('model_id', _id)
+              .whereIn('permission_id', ids),
+          'model_has_permissions',
+          team,
+        ).delete();
+      }
+      await PermissionRegistrar.current.forgetCachedPermissions();
+    });
   }
 
   /// Makes [permissions] the user's only direct permissions; with
@@ -301,18 +311,20 @@ base mixin HasRoles on Model {
       ).get())
         row['id'],
     ];
-    if (current.isNotEmpty) {
-      await _inTeam(
-        DB
-            .table('model_has_permissions')
-            .where('model_type', _type)
-            .where('model_id', _id)
-            .whereIn('permission_id', current),
-        'model_has_permissions',
-        team,
-      ).delete();
-    }
-    await _give(resolved, team);
+    await CancellationToken.unbroken(() async {
+      if (current.isNotEmpty) {
+        await _inTeam(
+          DB
+              .table('model_has_permissions')
+              .where('model_type', _type)
+              .where('model_id', _id)
+              .whereIn('permission_id', current),
+          'model_has_permissions',
+          team,
+        ).delete();
+      }
+      await _give(resolved, team);
+    });
   }
 
   /// Whether this model has [permission], directly or through a role (with

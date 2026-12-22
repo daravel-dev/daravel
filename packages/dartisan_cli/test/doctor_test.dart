@@ -45,6 +45,28 @@ void main() {
       if (c.status == CheckStatus.notice) c.title,
   ];
 
+  group('HTTP_CANCEL_ON_TIMEOUT', () {
+    Future<List<String>> noticesWith(
+      String? mode, {
+      String env = 'production',
+    }) async => notices(
+      await diagnose({'APP_ENV': env, 'HTTP_CANCEL_ON_TIMEOUT': ?mode}),
+    ).where((title) => title.startsWith('HTTP_CANCEL_ON_TIMEOUT')).toList();
+
+    test('observe, set or not, is noted in production', () async {
+      for (final mode in [null, '', 'observe']) {
+        expect(await noticesWith(mode), [
+          'HTTP_CANCEL_ON_TIMEOUT=enforce is not set',
+        ], reason: '$mode');
+      }
+    });
+
+    test('enforce is not, nor is anything elsewhere', () async {
+      expect(await noticesWith('enforce'), isEmpty);
+      expect(await noticesWith(null, env: 'local'), isEmpty);
+    });
+  });
+
   group('HTTP_MAX_QUEUE_DELAY in production', () {
     Future<List<String>> noticesWith(String? delay) async => notices(
       await diagnose({'APP_ENV': 'production', 'HTTP_MAX_QUEUE_DELAY': ?delay}),
@@ -1454,6 +1476,94 @@ Future<void> main() async {
       titled(await diagnose({'APP_ENV': 'production'}), CheckStatus.warning),
       isNot(contains(startsWith('JWT denylist'))),
     );
+  });
+
+  test('production: answers of idempotent routes in a volatile cache store '
+      'warn', () async {
+    Future<List<String>> warnings(
+      Map<String, String> env, {
+      String? store,
+    }) async => [
+      for (final title in titled(
+        await inProject(
+          () => DoctorCommand(
+            () => Application.configure(basePath: root.path)
+                .withEnv({
+                  'APP_ENV': 'production',
+                  'APP_KEY': 'base64:${base64.encode(List<int>.filled(32, 7))}',
+                  'APP_PORT': '0',
+                  'DB_DATABASE': p.join(root.path, 'database.sqlite'),
+                  ...env,
+                })
+                .withRouting(
+                  api: (r) => r
+                      .post('/orders', (_) => Response.noContent())
+                      .idempotent(store: store),
+                )
+                .create(),
+          ).diagnose(),
+        ),
+        CheckStatus.warning,
+      ))
+        if (title.startsWith('Idempotent')) title,
+    ];
+    // Unset is the process store.
+    expect(await warnings(const {}), [
+      'Idempotent routes in the process cache store in production',
+    ]);
+    expect(await warnings(const {'CACHE_STORE': 'database'}), isEmpty);
+    expect(await warnings(const {}, store: 'database'), isEmpty);
+    expect(await warnings(const {'CACHE_STORE': 'database'}, store: 'memory'), [
+      'Idempotent routes in the memory cache store in production',
+    ]);
+    // Without such a route the store does not matter.
+    expect(
+      titled(await diagnose({'APP_ENV': 'production'}), CheckStatus.warning),
+      isNot(contains(startsWith('Idempotent'))),
+    );
+  });
+
+  test('production: an idempotent route that a guest may call without a '
+      'throttle is a notice', () async {
+    Future<Iterable<DoctorCheck>> notices(
+      List<String> middleware, {
+      bool global = false,
+    }) async => (await inProject(
+      () => DoctorCommand(
+        () => Application.configure(basePath: root.path)
+            .withEnv({
+              'APP_ENV': 'production',
+              'APP_KEY': 'base64:${base64.encode(List<int>.filled(32, 7))}',
+              'APP_PORT': '0',
+              'DB_DATABASE': p.join(root.path, 'database.sqlite'),
+              'CACHE_STORE': 'database',
+            })
+            .withMiddleware((m) {
+              m.group('limited', ['throttle:60,1']);
+              if (global) {
+                m.use([
+                  ThrottleMiddleware.fromParams(const ['60', '1']),
+                ]);
+              }
+            })
+            .withRouting(
+              api: (r) => r
+                  .post('/orders', (_) => Response.noContent())
+                  .middleware(middleware)
+                  .idempotent(),
+            )
+            .create(),
+      ).diagnose(),
+    )).where((check) => check.title.startsWith('Idempotent'));
+
+    final open = (await notices(const [])).single;
+    expect(open.status, CheckStatus.notice);
+    expect(open.title, 'Idempotent route without throttle or auth');
+    expect(open.detail, contains('POST /api/orders'));
+    expect(await notices(const ['throttle:60,1']), isEmpty);
+    expect(await notices(const ['limited']), isEmpty);
+    expect(await notices(const ['auth']), isEmpty);
+    expect(await notices(const [], global: true), isEmpty);
   });
 
   test('production: header and multipart limits turned off warn', () async {

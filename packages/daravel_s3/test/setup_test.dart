@@ -48,6 +48,32 @@ void main() {
     });
   });
 
+  test('an application that shuts down leaves the disk of another one, from '
+      'the same builder, open', () async {
+    final builder = Application.configure(basePath: '.')
+        .withEnv(env())
+        .withS3();
+    final one = builder.create();
+    final other = builder.create();
+    await one.boot();
+    await other.boot();
+    addTearDown(other.shutdown);
+    // The connection each request comes on: a client that was closed opens
+    // another one.
+    final connections = <int>[];
+    s3.fault = (request) async {
+      connections.add(request.connectionInfo!.remotePort);
+      return false;
+    };
+    final disk = other.container.make<StorageManager>().disk('s3');
+    await disk.put('a.txt', 'a');
+    await one.container.make<StorageManager>().disk('s3').exists('a.txt');
+    await one.shutdown();
+    expect(await disk.get('a.txt'), 'a');
+    expect(connections, hasLength(3));
+    expect(connections.last, connections.first);
+  });
+
   test('FILESYSTEM_DISK=s3 makes the Storage facade use the bucket', () async {
     final app = await boot(env({'FILESYSTEM_DISK': 's3'}));
     await app.run(() async {

@@ -4,6 +4,8 @@ import 'package:daravel/daravel.dart';
 import 'package:daravel/src/database/orm/pivot_changes.dart';
 import 'package:test/test.dart';
 
+import '../support/growth.dart';
+
 final class Reader extends Model {
   static final ModelDefinition<Reader> definition = ModelDefinition<Reader>(
     table: 'readers',
@@ -159,6 +161,19 @@ void main() {
       base.deleteSync(recursive: true);
     });
 
+    test('the changes of a sync and a toggle: linear in the keys', () async {
+      for (final changes in <PivotChanges Function(List<int>, List<int>)>[
+        (wanted, current) => pivotSyncChanges(wanted, current, detaching: true),
+        pivotToggleChanges,
+      ]) {
+        await expectLinear(500, (n) {
+          final current = [for (var i = 0; i < n; i++) i];
+          final wanted = [for (var i = n ~/ 2; i < n + n ~/ 2; i++) i];
+          return () => changes(wanted, current);
+        });
+      }
+    });
+
     test(
       'a 20,000 by 20,000 sync, in batches the database takes',
       () => app.run(() async {
@@ -168,11 +183,9 @@ void main() {
           for (var i = 1; i <= 20000; i++) i,
         ], const {});
         expect(await attached(), hasLength(20000));
-        final watch = Stopwatch()..start();
         final result = await labels().sync(reader, db, [
           for (var i = 10001; i <= 30000; i++) i,
         ]);
-        watch.stop();
         expect(result['attached'], [for (var i = 20001; i <= 30000; i++) i]);
         expect(result['detached'], [for (var i = 1; i <= 10000; i++) i]);
         expect(result['updated'], isEmpty);
@@ -180,7 +193,6 @@ void main() {
         expect(now, hasLength(20000));
         expect(now.first, 10001);
         expect(now.last, 30000);
-        expect(watch.elapsed, lessThan(const Duration(seconds: 1)));
       }),
     );
 
