@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:daravel/daravel.dart';
@@ -39,6 +40,88 @@ void main() {
 
   Future<int> count() async =>
       (await db.select('SELECT COUNT(*) AS n FROM items')).first['n']! as int;
+
+  test(
+    'a baseline afterCommit callback can await a query on the wrapper',
+    () async {
+      await db.rollbackAfter(() async {
+        var rows = 0;
+        await db.transaction(() async {
+          await db.statement("INSERT INTO items VALUES ('kept')");
+          await db.afterCommit(() async {
+            expect(db.transactionLevel(), 1);
+            expect(db.inApplicationTransaction, isFalse);
+            rows = await count().timeout(
+              const Duration(seconds: 2),
+              onTimeout: () => -1,
+            );
+          });
+        });
+        expect(rows, 1, reason: '-1 means the callback timed out');
+      });
+      expect(await count(), 0);
+    },
+  );
+
+  test('a failing baseline callback leaves the wrapper usable', () async {
+    final failure = StateError('push failed');
+    final events = <String>[];
+    await db.rollbackAfter(() async {
+      await expectLater(
+        db.transaction(() async {
+          db.afterRollback(() => events.add('rollback'));
+          await db.afterCommit(() => throw failure);
+          await db.afterCommit(() => events.add('commit'));
+        }),
+        throwsA(same(failure)),
+      );
+      expect(events, ['commit']);
+      expect(await count(), 0);
+    });
+  });
+
+  test(
+    'a late rollback hook runs immediately and the commit hook is discarded',
+    () async {
+      final resume = Completer<void>();
+      late Future<void> later;
+      final ran = <String>[];
+      await expectLater(
+        db.transaction(() async {
+          later = resume.future.then((_) async {
+            expect(db.inTransaction, isFalse);
+            db.afterRollback(() => ran.add('undo'));
+            await db.afterCommit(() => ran.add('push'));
+          });
+          throw StateError('abort');
+        }),
+        throwsStateError,
+      );
+      resume.complete();
+      await later;
+      expect(ran, ['undo']);
+    },
+  );
+
+  test(
+    'a late registration during commit does not mutate the running list',
+    () async {
+      final resume = Completer<void>();
+      late Future<void> later;
+      final ran = <String>[];
+      await db.transaction(() async {
+        later = resume.future.then((_) async {
+          await db.afterCommit(() => ran.add('late'));
+        });
+        await db.afterCommit(() async {
+          resume.complete();
+          await later;
+        });
+        await db.afterCommit(() => ran.add('last'));
+      });
+      expect(ran, ['late', 'last']);
+    },
+  );
 
   test('run after the outer commit, in order, once', () async {
     final ran = <String>[];

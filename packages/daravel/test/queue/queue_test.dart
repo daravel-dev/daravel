@@ -604,6 +604,127 @@ void main() {
     },
   );
 
+  for (final connection in ['memory', 'database']) {
+    test(
+      'a push from the original zone dispatches after commit ($connection)',
+      () async {
+        await boot(connection);
+        await app!.run(() async {
+          final resume = Completer<void>();
+          late Future<void> later;
+          await DB.transaction(() async {
+            later = resume.future.then((_) async {
+              expect(DB.inTransaction, isFalse);
+              expect(DB.transactionLevel(), 0);
+              expect(DB.applicationTransactionLevel(), 0);
+              expect(DB.inApplicationTransaction, isFalse);
+              await Queue.manager.push(const Greet('after'), afterCommit: true);
+            });
+          });
+          resume.complete();
+          await later;
+          expect(await Queue.size(), 1);
+        });
+      },
+    );
+  }
+
+  test(
+    'a unique push after timeout releases its lock for the next push',
+    () async {
+      await boot('memory');
+      await app!.run(() async {
+        const job = Greet('x', unique: 'order-1');
+        final resume = Completer<void>();
+        late Future<void> dispatch;
+        await expectLater(
+          DB.transaction(() {
+            dispatch = resume.future.then((_) async {
+              expect(DB.inTransaction, isFalse);
+              await Queue.manager.push(job, afterCommit: true);
+            });
+            return dispatch;
+          }, timeout: const Duration(milliseconds: 50)),
+          throwsA(isA<TransactionTimeoutException>()),
+        );
+        resume.complete();
+        await dispatch;
+        expect(await Queue.size(), 0);
+        await Queue.manager.push(job);
+        expect(await Queue.size(), 1);
+      });
+    },
+  );
+
+  test(
+    'a push from a released savepoint still waits for the outer commit',
+    () async {
+      await boot('memory');
+      await app!.run(() async {
+        final resume = Completer<void>();
+        late Future<void> later;
+        await DB.transaction(() async {
+          await DB.transaction(() async {
+            later = resume.future.then((_) async {
+              expect(DB.transactionLevel(), 1);
+              await Queue.manager.push(const Greet('later'), afterCommit: true);
+            });
+          });
+          resume.complete();
+          await later;
+          expect(await Queue.size(), 0);
+        });
+        expect(await Queue.size(), 1);
+      });
+    },
+  );
+
+  for (final timeout in [false, true]) {
+    test('a parent that ${timeout ? 'times out' : 'returns'} frees the unique '
+        'lock of a suspended savepoint', () async {
+      await boot('memory');
+      await app!.run(() async {
+        const job = Greet('nested', unique: 'child');
+        final resume = Completer<void>();
+        final ready = Completer<void>();
+        late Future<void> child;
+        final parent = DB.transaction(() async {
+          child = DB.transaction(() async {
+            await Queue.manager.push(job, afterCommit: true);
+            ready.complete();
+            await resume.future;
+          });
+          await ready.future;
+          if (timeout) {
+            await child;
+          }
+        }, timeout: timeout ? const Duration(milliseconds: 150) : null);
+        if (timeout) {
+          await expectLater(
+            parent,
+            throwsA(isA<TransactionTimeoutException>()),
+          );
+        } else {
+          await parent;
+        }
+        try {
+          expect(ready.isCompleted, isTrue);
+          expect(await Queue.size(), 0);
+          await Queue.manager.push(job);
+          expect(await Queue.size(), 1);
+        } finally {
+          resume.complete();
+          await expectLater(
+            child,
+            timeout
+                ? throwsA(isA<TransactionTimeoutException>())
+                : throwsStateError,
+          );
+        }
+      });
+    });
+  }
+
   test('unique jobs are deduplicated until processed', () async {
     await boot('memory');
     await app!.run(() async {
