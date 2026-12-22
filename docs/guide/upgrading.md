@@ -373,10 +373,9 @@ name under "Upgrading can change what an application sees"
 
 - While the cache store that holds the JWT denylist cannot be read, a
   request with a valid JWT gets `503 Service Unavailable` where its user is
-  asked for. With `redis`, `tiered` or `file` it was served without asking
-  whether the token was revoked; with `database` it was a `500`. A cache
-  store of your own that wraps one of the first three must implement
-  `StrictReadCacheStore` and pass `getStrict` and `manyStrict` on
+  asked for, with every store. A cache store of your own that wraps a
+  `redis`, `tiered` or `file` store must implement `StrictReadCacheStore`
+  and pass `getStrict` and `manyStrict` on
   ([Authentication](auth.md#jwt)).
 - `Schema.getColumns` on PostgreSQL gives the type of a time or timestamp
   column with its precision: `timestamp(0) without time zone`. Code that

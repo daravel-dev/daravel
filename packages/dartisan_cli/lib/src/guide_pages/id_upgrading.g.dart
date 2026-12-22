@@ -408,10 +408,8 @@ nama baru di bawah "Upgrading can change what an application sees"
 
 - Selama cache store yang menyimpan denylist JWT tidak bisa dibaca, request
   yang membawa JWT yang sah dijawab `503 Service Unavailable` di tempat
-  user-nya ditanyakan. Dengan `redis`, `tiered`, atau `file`, request itu
-  dulu dilayani tanpa memeriksa apakah token-nya sudah dicabut; dengan
-  `database` jawabannya `500`. Cache store buatan Anda yang membungkus salah
-  satu dari tiga yang pertama harus mengimplementasikan
+  user-nya ditanyakan, dengan store mana pun. Cache store buatan Anda yang
+  membungkus store `redis`, `tiered`, atau `file` harus mengimplementasikan
   `StrictReadCacheStore` dan meneruskan `getStrict` dan `manyStrict`
   ([Autentikasi](auth.md#jwt)).
 - `Schema.getColumns` di PostgreSQL memberi tipe kolom time atau timestamp

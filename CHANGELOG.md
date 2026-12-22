@@ -27,30 +27,40 @@ These are the changes since `1.30.0-rc.1`. The notes of 1.30.0 are these togethe
 
 1.30 sizes a server by itself: without `APP_ISOLATES` it starts one HTTP isolate for each processor it may use (at most 8, and one with SQLite or with a store it knows to live in one isolate; state in your own static fields it cannot see), and those isolates share the default cache. A server of several processes (`APP_PROCESSES`) can swap to a new release on `SIGHUP`. A guest who opens a page behind `auth` is sent to the login page, as in Laravel; `APP_DEBUG=true` shows an error page with the source, when it is there to read; and a limit in an eager load applies to each parent. New: ES256 for JWTs, `dartisan route:explain`, `dartisan schema:diff` and `dartisan doctor --live`, roles per team in `daravel_permission`, `.xls` workbooks and cell styles in `daravel_excel`, Pulse data of every server in one database, file uploads and streamed downloads in the HTTP client, `TRUSTED_PROXIES`, and schedules that run every few seconds.
 
-Since the release candidate: a revoked JWT is no longer accepted while Redis is down, and the answer to a valid JWT is then `503`; and the conventions that `dartisan mcp:serve` and `AGENTS.md` give coding agents hold only code that compiles.
+Since the release candidate: the answer to a JWT is `503` while the store of its denylist cannot be read; an error of the guard reaches the caller where feature flags, MCP and the activity log went on without a user; every server sees a change of roles and permissions after the cache was cleared; `SIGHUP` swaps a server that systemd or `docker run` started; and the conventions that `dartisan mcp:serve` and `AGENTS.md` give coding agents hold only code that compiles.
 
 Before upgrading an application, read [Upgrading to 1.30](docs/guide/upgrading.md#upgrading-to-130). Its first part, "Before you deploy", lists what reaches a production server without a change to the code: the number of isolates and the shared cache (`APP_ISOLATES=1` with `CACHE_STORE=memory` keeps those two as in 1.29), the redirect of guests, `request.ip` behind a proxy, settings that now stop the boot, and a connection that ends the database sessions of a killed worker (behind ProxySQL, MaxScale, or PgBouncer in transaction or statement mode, set `DB_TERMINATE_ORPHANED_SESSIONS=false`). A MySQL login without TLS needs a setting of yours: see Security under `1.30.0-rc.1`.
-
-### Security
-
-- A revoked JWT was accepted while Redis was down (`CACHE_STORE=redis` or `tiered`): the denylist read a lost connection as "not revoked". The `file` store did the same with a file it could not read. The guard now answers 503 until the store can be read again; not 401, on which clients would throw good tokens away.
 
 ### Added
 
 - `StrictReadCacheStore` (`getStrict`, `manyStrict`), implemented by the Redis, `tiered` and `file` stores and by tagged ones, and `CacheRepository.getStrict` and `manyStrict`: reads that throw when the store cannot be read, where `get` and `many` take that for a miss. A store that does not implement it is read with `get`, so stores of other packages keep working. `ServiceUnavailableHttpException` takes the `cause`, which the log names and the response does not.
+- `AuthManager.optionalUser({guard})`: the user, for code that also runs where there is nobody to ask. It is null for a guest, without a guard of that name and outside a request; an error of the guard (its store is down) goes on to the caller.
 
 ### Changed
 
 **Upgrading can change what an application sees:**
 
-- While the store of the JWT denylist cannot be read (Redis, the database or the coordinator is down or does not answer), a request with a valid JWT gets 503 where its user is asked for (behind `auth`, by `request.user()`, or by a `throttle` limit without a key of its own): with Redis or the `file` store it was served without the check, with the other stores it was a 500. Requests without a token, and routes that never ask for the user, go on.
-- A cache store of your own that wraps a Redis or `file` store must implement `StrictReadCacheStore` and pass `getStrict` and `manyStrict` on; read through its `get`, an outage still looks like a missing key, and a revoked JWT is admitted during it.
-- New public names: `StrictReadCacheStore`.
+- While the store of the JWT denylist cannot be read (Redis, the database or the coordinator is down or does not answer), a request with a valid JWT gets 503 where its user is asked for (behind `auth`, by `request.user()`, or by a `throttle` limit without a key of its own), not 401, on which clients would throw good tokens away. Requests without a token, and routes that never ask for the user, go on.
+- A cache store of your own that wraps a Redis or `file` store must implement `StrictReadCacheStore` and pass `getStrict` and `manyStrict` on: the JWT denylist reads with them.
+- A logout with `CACHE_STORE=file` waits for the disk (`fsync`), some milliseconds on a slow one.
+- While a user cannot be read, `Feature.active`, `Feature.activate`, the `feature:` middleware and the other calls without `forScope`, and MCP requests, fail with the guard's error: 503 for a JWT whose denylist is down; a database that is down stays a 500. Flags went on without the user, and MCP answered 200 or 403. Requests without a token go on.
+- The observer of daravel_activitylog looks the causer up before a model that logs its changes is written (in `creating`, `updating`, `deleting` and `restoring`), and that causer is the one logged: a user logged in or out by a later observer of the same write does not change it. While the user cannot be read the write fails and nothing is written.
+- A `StateError` from inside a guard (a closed connection, a bug in a guard of your own) goes on, a 500, also where the gate, a `throttle` limit without a key of its own, the activity log and the audit of query filters ask for the user. No guard, and no request, still mean no user there.
+- New public names: `AuthManager.optionalUser`, `StrictReadCacheStore`.
 
 ### Fixed
 
 - The `conventions` tool of `dartisan mcp:serve` and of mcp.daravel.dev, and the Daravel section `mcp:install` writes to `AGENTS.md`, taught `.validates(StorePostRequest.new)`, which does not compile (`RouteEntry.validates` takes a form request, not its constructor), and said that `dartisan lint` reports a policy or a listener left out of its registry, which it does not. Their code now comes from a test that is compiled and run with the framework, and they teach what agents got wrong most: `await` on queries and writes, typed columns and relations, form requests with typed input, and how to test. Run `dartisan mcp:install` again to refresh `AGENTS.md`.
 - The README of `daravel_test` taught `refreshDatabase(createApp)` with a plain `test(...)`. In a project made by `dartisan new` that migrates the database of `.env`, and what the test writes stays there. It is `refreshDatabase(() => createApp(env: testEnv()))` with `db.test(...)` now, in the testing guide and the parity table too: correct a test you copied from it.
+- The JWT guard answers 503 when the store of its denylist cannot be read, for every store.
+- The JWT denylist with `CACHE_STORE=file`: a revocation is on the disk before the logout returns (`fsync`), and one whose file is damaged stays a revocation (401). One whose file cannot be read (its permissions) is a 503, as before. No other entry of the store changes.
+- `Auth.jwtGuard().invalidate()` keeps the id of a token without `exp` until 2038, where it kept it for 365 days. Only a guard whose `JWT_REQUIRED_CLAIMS` leaves `exp` out accepts such tokens. An id revoked before the upgrade still leaves after its 365 days: revoke the token again.
+- Feature flags, MCP sessions, the gate and the `throttle` key report an error of the guard where they went on without a user.
+- daravel_activitylog looked the causer up after the model's row was written: while the user could not be read, `POST /orders` answered with an error and left the order behind, without an activity, and a client that tried again made a second one. The same held for updates, deletes, restores and `increment`.
+- daravel_session (`SESSION_DRIVER=database`) leaves `user_id` as it is in the row of a session when the user cannot be read at the end of the request; it wrote null.
+- `daravel_permission`: a permission change is seen by every server although the cache was cleared. The version the servers share is a random number now, not a count, and gets a new value when it is missing from the cache store. A change made while the store cannot be reached still throws the store's error, but the other isolates of the server hear of it at once, and the other servers once the store is back. Servers of an earlier release can run beside this one during a rolling deploy.
+- An after-commit callback that uses the database (a role change with `CACHE_STORE=database`, a job pushed after the commit to the `database` queue) no longer waits for itself without end in a `refreshDatabase` test, and one that throws there no longer makes the test's later queries fail. In an application the same held for an `afterRollback` callback of a nested transaction that rolls back, such as the release of the lock of a unique job dispatched after the commit, with `CACHE_STORE=database`.
+- `SIGHUP` to a server of `APP_PROCESSES` above 1 whose stdin is `/dev/null`, as systemd and `docker run` without `-i` start it, stopped the server with exit code 0 instead of swapping to the new release: `/dev/null` was taken for a terminal. A server that already runs `1.30.0-rc.1` there still stops on `SIGHUP`, so the deploy that brings this version needs a restart.
 
 ## 1.30.0-rc.1
 
