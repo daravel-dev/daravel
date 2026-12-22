@@ -217,7 +217,7 @@ void main() {
     final user = await User.createWith(
       name: 'Ana',
       email: 'ana@example.com',
-      password: 'secret-123',
+      password: await Hash.make('secret-123'),
     );
     final client = db.client.actingAs(user);
 
