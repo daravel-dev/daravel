@@ -8,7 +8,14 @@ import 'package:path/path.dart' as p;
 /// handlers implement it). [read] returns the serialized payload, or
 /// `null` for a missing or expired session.
 abstract interface class SessionHandler {
-  /// The payload of session [id], or null.
+  /// The payload of session [id], or null when there is none.
+  ///
+  /// A handler whose store cannot be reached must not answer null: the
+  /// request would run as a guest's, and its empty session would be saved
+  /// over the stored one. One that throws a
+  /// [ServiceUnavailableHttpException] lets [StartSessionMiddleware] serve
+  /// the pages that never touch the session and answer 503 for the rest;
+  /// any other error fails the request.
   Future<String?> read(String id);
 
   /// Stores [payload] as session [id].
@@ -340,10 +347,19 @@ final class CacheSessionHandler implements SessionHandler {
   /// How long a session lasts (the entry's TTL).
   final Duration lifetime;
 
+  /// The session, read strictly ([CacheRepository.getStrict]): a cache that
+  /// cannot be read is a [ServiceUnavailableHttpException], not a missing
+  /// session.
   @override
   Future<String?> read(String id) async {
-    final value = await cache.get<Object>(id);
-    return value is String ? value : null;
+    try {
+      return await cache.getStrict<String>(id);
+    } on Exception catch (error, stack) {
+      Error.throwWithStackTrace(
+        ServiceUnavailableHttpException('Service Unavailable', error),
+        stack,
+      );
+    }
   }
 
   @override

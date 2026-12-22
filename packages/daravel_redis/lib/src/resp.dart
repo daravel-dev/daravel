@@ -1,6 +1,8 @@
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:daravel/daravel.dart' show CacheUnreachableException;
+
 /// An error reply (`-ERR ...`, RESP3 `!`): the command reached the server
 /// and was refused.
 final class RedisCommandException implements Exception {
@@ -23,7 +25,7 @@ final class RedisCommandException implements Exception {
 
 /// The connection failed, closed, or a command timed out: whether the
 /// command ran is unknown.
-final class RedisConnectionException implements Exception {
+final class RedisConnectionException implements CacheUnreachableException {
   /// The connection failed: [message].
   const RedisConnectionException(this.message);
 

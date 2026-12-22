@@ -62,6 +62,7 @@ final class Session implements SessionStore {
   bool _started = false;
   bool _readOnly = false;
   bool _warned = false;
+  ServiceUnavailableHttpException? _unavailable;
   void Function(String change)? _onWrite;
 
   /// The session id (the cookie value).
@@ -75,6 +76,18 @@ final class Session implements SessionStore {
   /// it is never saved, and a change stays in this request.
   bool get isReadOnly => _readOnly;
 
+  /// Whether the store could not be read at [start]: what the session
+  /// holds is not known, so reading or changing it, and [save], throw the
+  /// [ServiceUnavailableHttpException] (503) of the handler. A request that
+  /// never touches it goes on.
+  bool get isUnavailable => _unavailable != null;
+
+  void _check() {
+    if (_unavailable case final error?) {
+      throw error;
+    }
+  }
+
   /// Makes the session read-only after [start]: nothing is written back,
   /// and each change first calls [onWrite] (which may throw), then stays
   /// in this request. [StartSessionMiddleware] makes the session of a
@@ -87,6 +100,7 @@ final class Session implements SessionStore {
   /// Called before each change: on a read-only session, the `onWrite` of
   /// [makeReadOnly] for the first change (each, while it throws).
   void _writing(String change) {
+    _check();
     if (!_readOnly || _warned) {
       return;
     }
@@ -98,7 +112,10 @@ final class Session implements SessionStore {
   /// Every attribute, including the framework's `_token`, `_flash` and
   /// `_previous` entries.
   @override
-  Map<String, Object?> get all => Map.unmodifiable(_attributes);
+  Map<String, Object?> get all {
+    _check();
+    return Map.unmodifiable(_attributes);
+  }
 
   /// The session of the current request, or `null` outside one (a job, a
   /// route without `StartSessionMiddleware`).
@@ -118,9 +135,16 @@ final class Session implements SessionStore {
   static String generateId() => Str.random(idLength);
 
   /// Loads the attributes from the handler and makes sure a CSRF token
-  /// exists.
+  /// exists. A handler that throws [ServiceUnavailableHttpException] leaves
+  /// the session [isUnavailable], and the exception is thrown on.
   Future<void> start() async {
-    var payload = await handler.read(_id);
+    String? payload;
+    try {
+      payload = await handler.read(_id);
+    } on ServiceUnavailableHttpException catch (error) {
+      _unavailable = error;
+      rethrow;
+    }
     if (payload != null && payload.isNotEmpty && encrypter != null) {
       try {
         payload = await encrypter!.decrypt<String>(payload);
@@ -152,6 +176,7 @@ final class Session implements SessionStore {
   /// Ages the flash data and writes the attributes back. A read-only
   /// session ([isReadOnly]) is not saved.
   Future<void> save({Request? request}) async {
+    _check();
     if (_readOnly) {
       return;
     }
@@ -394,6 +419,7 @@ final class Session implements SessionStore {
   Object? _get(String key) => _lookup(key).$2;
 
   (bool, Object?) _lookup(String key) {
+    _check();
     Object? node = _attributes;
     for (final part in key.split('.')) {
       if (node is! Map || !node.containsKey(part)) {

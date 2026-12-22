@@ -19,7 +19,7 @@ const Set<String> defaultDontFlash = {
 /// (`RedirectResponse::removeFilesFromInput`) and without the
 /// [defaultDontFlash] keys. Clients expecting JSON, requests without a
 /// session and requests with a read-only one (`session.read`, which keeps
-/// no flash data) fall through to the 422.
+/// no flash data) or one that could not be read fall through to the 422.
 ///
 /// See [Session.flashErrors] for a page Laravel renders from this session.
 Future<Response?> redirectInvalidRequest(
@@ -33,7 +33,10 @@ Future<Response?> _redirectInvalid(
   Set<String> dontFlash,
 ) async {
   final session = Session.current;
-  if (session == null || session.isReadOnly || request.expectsJson) {
+  if (session == null ||
+      session.isReadOnly ||
+      session.isUnavailable ||
+      request.expectsJson) {
     return null;
   }
   var input = flashableInput(await request.all());
@@ -64,6 +67,7 @@ Future<Response?> rememberIntendedUrl(
 ) async {
   final session = Session.current;
   if (session == null ||
+      session.isUnavailable ||
       guestRedirectFor(request, redirectTo: error.redirectTo) == null) {
     return null;
   }

@@ -100,11 +100,22 @@ cache dari Daravel (`dartisan cache:clear`), bukan dari Laravel.
 | `REDIS_SENTINEL_USERNAME`, `REDIS_SENTINEL_PASSWORD` | tidak ada | Kredensial Sentinel itu sendiri |
 | `REDIS_SERIALIZER` | `json` | `php` menulis nilai cache seperti `serialize()` dari Laravel; keduanya selalu bisa dibaca |
 | `REDIS_TIERED_MAX_KEYS`, `REDIS_TIERED_TTL` | `10000`, `60s` | Entri store `tiered` per isolate dan umur terpanjangnya |
+| `REDIS_HEALTH_CRITICAL` | menurut pemakaian | `true` membuat `/up/ready` gagal selama Redis mati, `false` tidak pernah lagi setelah Redis pernah tercapai; bila tidak di-set, ditentukan oleh apa yang disimpan di Redis (di bawah) |
 | `QUEUE_REDIS_ENGINE` | `list` | `stream` menyimpan job di stream dengan consumer group |
 | `QUEUE_REDIS_NAMESPACE` | `daravel` | Ruang key untuk queue, terpisah dari `queues:` dari Laravel |
 
-`/up/ready` mendapat pengecekan `redis` (`PING`). Password tidak pernah
-muncul di log maupun error.
+`/up/ready` mendapat pengecekan `redis` (`PING`). Kegagalannya mengeluarkan
+sebuah instance dari rotasi hanya bila tidak ada request yang bisa
+diautentikasi tanpa Redis: session disimpan di sana (`SESSION_DRIVER=redis`,
+atau `cache` di store `redis` atau `tiered`), atau ada guard JWT dengan
+`CACHE_STORE=redis` atau `tiered`, yang denylist-nya ada di sana. Tanpa
+aturan ini, semua instance keluar dari load balancer sekaligus karena cache
+yang sebenarnya tidak mutlak diperlukan; sekarang jawabannya tetap `200`
+dengan `"status": "degraded"`. Server yang belum pernah mencapai Redis sejak
+dijalankan tetap dianggap belum siap, sehingga `REDIS_URL` yang salah tidak
+lolos deployment. Queue di Redis tidak dihitung: hanya request yang mem-push
+job yang gagal. `REDIS_HEALTH_CRITICAL=true` atau `false` menggantikan
+aturan ini. Password tidak pernah muncul di log maupun error.
 
 ## Sentinel dan Cluster
 
@@ -317,7 +328,16 @@ tidak ikut mengompilasi CLI.
 ## Jaminan
 
 - **Pembacaan cache fail-open:** saat Redis mati, pembacaan dianggap miss
-  dan aplikasi menjawab dari sumber aslinya. Penulisan melempar exception.
+  dan aplikasi menjawab dari sumber aslinya. `Cache.remember`,
+  `rememberForever`, dan `flexible` menghitung tanpa lock dan tidak menyimpan
+  apa pun: satu per satu per isolate untuk sebuah key, jadi beban sumbernya
+  lebih besar dari biasanya. Penulisan Anda sendiri (`Cache.put`) melempar
+  exception.
+  Bila sebuah miss menentukan sesuatu (apakah token ini sudah dicabut?),
+  baca dengan `Cache.store().getStrict(key)` atau `manyStrict(keys)`, yang
+  melempar exception; denylist JWT memakainya, dan guard-nya lalu menjawab
+  `503` ([Autentikasi](auth.md#jwt)). Store buatan sendiri yang membungkus
+  store lain mengimplementasikan `StrictReadCacheStore` untuk meneruskannya.
 - **Lock fail-closed** dan dimiliki pemiliknya, seperti `RedisLock` dari
   Laravel. Ini lock satu instance, bukan Redlock: failover dengan replikasi
   asinkron bisa menghilangkannya. Untuk pekerjaan yang tidak boleh berjalan

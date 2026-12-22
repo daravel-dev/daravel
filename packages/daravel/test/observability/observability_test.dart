@@ -370,6 +370,98 @@ void main() {
     });
   });
 
+  group('LeveledHealthCheck', () {
+    var up = true;
+    HealthResult answer() =>
+        up ? const HealthResult.ok() : const HealthResult.failed('down');
+    setUp(() => up = true);
+
+    test('one that is not critical fails readiness until it passed once, '
+        'then only degrades it', () async {
+      final checker = HealthChecker([
+        CallbackHealthCheck('fine', () => const HealthResult.ok()),
+        CallbackHealthCheck('shared', answer, critical: false),
+      ]);
+      expect(checker.last, isEmpty);
+      up = false;
+      var (:healthy, :body) = await checker.run();
+      expect(healthy, isFalse);
+      expect(body['status'], 'failing');
+
+      up = true;
+      (:healthy, :body) = await checker.run();
+      expect(healthy, isTrue);
+      expect(body['status'], 'ok');
+
+      up = false;
+      (:healthy, :body) = await checker.run();
+      expect(healthy, isTrue);
+      expect(body['status'], 'degraded');
+      final checks = body['checks']! as Map<String, Object?>;
+      expect(
+        checks['shared'],
+        allOf(
+          containsPair('ok', false),
+          containsPair('critical', false),
+          containsPair('error', 'down'),
+        ),
+      );
+      expect(checks['fine'], isNot(contains('critical')));
+      expect(checker.last, {
+        'fine': (ok: true, critical: true),
+        'shared': (ok: false, critical: false),
+      });
+    });
+
+    test('a check of before, one that says nothing and one that cannot say '
+        'are critical, however often they passed', () async {
+      for (final check in [
+        _PlainCheck(answer),
+        CallbackHealthCheck('callback', answer),
+        _NoLevel(answer),
+      ]) {
+        up = true;
+        final checker = HealthChecker([check]);
+        expect((await checker.run()).healthy, isTrue);
+        up = false;
+        final (:healthy, :body) = await checker.run();
+        expect(healthy, isFalse, reason: check.name);
+        expect(body['status'], 'failing');
+      }
+    });
+
+    test('a failing critical check decides, whatever the others say', () async {
+      final checker = HealthChecker([
+        CallbackHealthCheck('a', answer),
+        CallbackHealthCheck('b', answer, critical: false),
+      ]);
+      await checker.run();
+      up = false;
+      expect((await checker.run()).body['status'], 'failing');
+    });
+
+    test('the cache check is critical unless told otherwise; told nothing '
+        '(null) it goes by its store', () async {
+      final manager =
+          CacheManager(
+              config: const CacheConfig(defaultStore: 'memory'),
+              prefix: '',
+            )
+            ..extend('memory', MemoryStore.new)
+            ..extend('shared', () => _SharedStore(StateScope.cluster))
+            ..extend('local', () => _SharedStore(StateScope.process));
+      bool critical(String? store) => CacheHealthCheck(
+        () => manager,
+        store: store,
+        critical: null,
+      ).critical;
+      expect(critical(null), isTrue);
+      expect(critical('local'), isTrue);
+      expect(critical('shared'), isFalse);
+      expect(CacheHealthCheck(() => manager, store: 'shared').critical, isTrue);
+    });
+  });
+
   group('HTTP endpoints', () {
     late Application app;
 
@@ -598,4 +690,42 @@ void main() {
       expect(record.context['user'], '7');
     });
   });
+}
+
+/// A check written before levels.
+final class _PlainCheck implements HealthCheck {
+  _PlainCheck(this._answer);
+
+  final HealthResult Function() _answer;
+
+  @override
+  String get name => 'plain';
+
+  @override
+  Future<HealthResult> check() async => _answer();
+}
+
+final class _NoLevel implements LeveledHealthCheck {
+  _NoLevel(this._answer);
+
+  final HealthResult Function() _answer;
+
+  @override
+  String get name => 'no level';
+
+  @override
+  bool get critical => throw StateError('no such store');
+
+  @override
+  Future<HealthResult> check() async => _answer();
+}
+
+final class _SharedStore implements StrictReadCacheStore {
+  _SharedStore(this.scope);
+
+  @override
+  final StateScope scope;
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }

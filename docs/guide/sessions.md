@@ -153,6 +153,28 @@ isolate, and a server of several warns of them; with `APP_PROCESSES` above
 each process keeps ([Operations](operations.md#app_isolatesauto)). Laravel offers the same handler (`CacheBasedSessionHandler`) through
 its `apc`, `memcached`, `dynamodb` and `redis` drivers.
 
+#### When the store is gone
+
+While the store of the `redis` or `cache` driver cannot be read, what a
+session holds is not known, and it is not taken for an empty one. A request
+that reads or changes its session (`Auth.check()`, the `auth` middleware, a
+CSRF token in a form, every `POST` behind `csrf`) gets
+`503 Service Unavailable`. A page of the `web` group that never touches it
+is served, and a warning is logged. Neither writes to the store or sets a
+cookie, so everyone is still logged in once the store is back.
+`request.session.isUnavailable` lets a page do without:
+
+```dart
+router.get('/', (request) async => {
+  'name': request.session.isUnavailable
+      ? null
+      : request.session.get<String>('name'),
+});
+```
+
+A store lost between the read and the save at the end of the request still
+fails it with a `500`, after the route ran.
+
 ## The session
 
 ```dart
