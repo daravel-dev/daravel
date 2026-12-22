@@ -575,7 +575,7 @@ dart run bin/dartisan.dart build --docker          # Dockerfile multi-stage, tan
 ```
 
 ## Struktur proyek
-<!-- sha256:e6957dac3147 -->
+<!-- sha256:0564bfdbe729 -->
 
 Aplikasi starter mengikuti tata letak Laravel 12, jadi developer Laravel tidak akan tersesat:
 
@@ -646,6 +646,7 @@ Monorepo ini adalah pub workspace Dart:
 | [`packages/daravel_redis`](packages/daravel_redis) | Redis dan Valkey untuk beberapa server: cache, lock, rate limit, queue, broadcasting |
 | [`packages/daravel_sqlite`](packages/daravel_sqlite) | Paket driver SQLite (`db:install sqlite`) |
 | [`packages/daravel_postgres`](packages/daravel_postgres) | Paket driver PostgreSQL (`db:install pgsql`) |
+| [`packages/daravel_native`](packages/daravel_native) | Eksperimental: engine HTTP native (`DARAVEL_ENGINE=native`), untuk dipakai di belakang reverse proxy, tanpa WebSocket; `dart:io` tetap menjadi bawaan |
 | [`apps/daravel_starter`](apps/daravel_starter) | Aplikasi referensi dan test end-to-end |
 | [`apps/virtual_classroom`](apps/virtual_classroom) | Aplikasi contoh: jadwal pelajaran di room LiveKit, undangan Google Calendar, role, query filter, activity log |
 | [`apps/websocket_demo`](apps/websocket_demo) | Aplikasi contoh: chat dengan room lewat WebSocket dan `Broadcast`, socket echo, serta endpoint HTTP yang mendorong pesan ke socket |

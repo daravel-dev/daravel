@@ -41,13 +41,21 @@ final class _LeavesTimer extends ServiceProvider {
   }
 }
 
-Future<void> main(List<String> arguments) async {
+Future<void> main(List<String> arguments) => serveHeld(arguments);
+
+/// [main], after [register] in each isolate: what `package:daravel_native`
+/// registers its engine with (#762).
+Future<void> serveHeld(
+  List<String> arguments, {
+  void Function()? register,
+}) async {
   final supervised = arguments.contains('supervised');
   final hook = arguments.contains('hook');
   if (arguments.contains('memory')) {
     MemoryProbe.current = const _High();
   }
   Application createApp() {
+    register?.call();
     var runs = 0;
     var app = Application.configure(basePath: Directory.systemTemp.path)
         .withEnv({

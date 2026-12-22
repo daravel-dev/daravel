@@ -11,6 +11,7 @@ import 'package:daravel/src/auth/bearer.dart';
 import 'package:daravel/src/foundation/regexp_chars.dart';
 import 'package:test/test.dart';
 
+import '../http/support/engine.dart';
 import '../support/growth.dart';
 import '../support/in_time.dart';
 
@@ -237,6 +238,13 @@ void main() {
       test(
         '$target: a long run of spaces inside the token answers at once',
         () => expectInTime(() async {
+          if (dartIoOnly(
+                'relic_native refuses a request head over 16 KiB or 128 header fields itself (431)',
+              )
+              case final why?) {
+            markTestSkipped(why);
+            return null;
+          }
           final (status, ms) = await get(
             target,
             'Bearer $token${' ' * 32768}b',

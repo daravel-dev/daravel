@@ -959,6 +959,294 @@ and give it time to take the server out of rotation before the signal
 (Kubernetes: a short `preStop` sleep; systemd and Caddy: Caddy's active
 health check). The server speaks plain HTTP; TLS is ended in front of it.
 
+## Native HTTP engine (experimental)
+
+Daravel serves HTTP with `dart:io`. From 1.31 the package `daravel_native`
+adds a second engine, experimental: a native library accepts the connections,
+parses HTTP/1.1 and writes the responses in native code instead of `dart:io`
+([what is inside](#what-is-inside)). Routing, middleware, the request scope,
+body and header limits and the access log stay Daravel's. `dart:io` stays the
+default, and the engine may change in a minor release while it is
+experimental.
+
+**Run it only behind a reverse proxy that frames request bodies again** (nginx
+with `proxy_request_buffering on`, its default; Caddy; HAProxy), never with
+clients connecting to it directly. The native library's request framing
+differs from `dart:io`'s in ways a proxy in front may not share: the engine
+refuses what it can recognise (below), but a proxy that passes a request's
+bytes through unchanged could still read a request otherwise than the engine
+does.
+
+`dartisan install native` adds the package and registers it, which by hand is:
+
+```yaml
+# pubspec.yaml
+dependencies:
+  daravel_native: ^1.31.0
+```
+
+```dart
+Application createApp() => Application.configure(basePath: '.')
+    .withNativeEngine() // from package:daravel_native
+    .withRouting(api: apiRoutes)
+    .create();
+```
+
+```bash
+dart run bin/dartisan.dart build      # dart build cli: bundles the library
+DARAVEL_ENGINE=native build/server/bundle/bin/server
+```
+
+`DARAVEL_ENGINE` takes `io` (or nothing) for `dart:io` and `native` for this
+engine. Any other value, and `native` in an application without
+`withNativeEngine()`, stops the start with an error that names the valid ones.
+The server's first line says which one serves: `Daravel server listening on
+http://0.0.0.0:8000 (native engine, experimental)`. Build with `dart build
+cli` (`dartisan build`) or run with `dart run`; `dart compile exe` refuses
+packages with build hooks, and this one has one. The server serves with
+`dart:io`, after one warning that says why, when:
+
+- the platform has no library: there is one for Linux (glibc 2.28 or newer),
+  macOS and Windows, each on x64 and arm64. Alpine (musl) and an older glibc
+  are refused before the library is loaded; on another target (32-bit, another
+  operating system) the library does not load, which is caught;
+- the CPU lacks what the library is compiled for: on Linux, checked from
+  `/proc/cpuinfo`, x86-64-v2 with AES, PCLMUL and AVX on x64, AES and SHA2 on
+  arm64; on macOS x64, `hw.optional.avx1_0` and `hw.optional.aes`
+  (`sysctlbyname`), so an x64 build under Rosetta 2 without AVX falls back; on
+  Windows, AVX on x64 and the ARMv8 crypto extension on arm64
+  (`IsProcessorFeaturePresent`). The AVX check needs Windows 10 2004 or later;
+  older Windows (Windows Server 2016 and 2019 among them) falls back to
+  `dart:io`. Windows has no feature for AES or PCLMUL, so a CPU with AVX but
+  without AES-NI (some Core i3 of the Sandy Bridge and Ivy Bridge generations)
+  passes the check, and the library then stops the process with an illegal
+  instruction: on such a CPU, set `DARAVEL_ENGINE=io`. `dartisan doctor` says
+  under "Native" whether the library loads on this machine and which engine
+  the application would use.
+
+`dartisan doctor` on a server that falls back prints:
+
+```text
+[note] Native: daravel_native 1.31.0 does not run on this machine
+         glibc 2.17 is older than 2.28, which the native engine needs.
+         Library: relic_native >=2.1.1 <2.2.0 (linux_x64, glibc 2.17). Experimental.
+[note] Native: HTTP is served by dart:io, not by the native engine
+         DARAVEL_ENGINE=native is set, and the server falls back for the reason above.
+```
+
+A fall back is a note: it does not fail `doctor --production`. Run it on the
+machine that serves, in the build bundle: the machine that builds can have
+another C library or CPU.
+
+`APP_ISOLATES` isolates (up to 1024) share one native server on the port. That
+server is not told when an isolate ends without closing (an
+`OutOfMemoryError`, a stack overflow, a worker killed because its loop hung):
+it goes on handing the lost worker its share of the new connections, which
+nobody answers. So a server that loses a worker on this engine says so at
+`error`, drains the others and ends with exit code 1, where on `dart:io` the
+supervisor replaces the worker. Run it under something that starts it again
+after a failure: systemd's `Restart=on-failure` (or `always`, as in the units
+below), Docker's `--restart on-failure` or `unless-stopped` (`restart:` in
+Compose), Kubernetes' `restartPolicy: Always`, or `APP_PROCESSES`. Without
+one, the server stays down.
+
+| Variable | Default | |
+|---|---|---|
+| `HTTP_NATIVE_CHUNKED_BODIES` | `false` | Takes request bodies in chunked transfer coding. Off, such a request is answered `411 Length Required` and its connection closed. Turn it on only behind a proxy that frames request bodies again (above), never with direct client access. |
+| `HTTP_NATIVE_INLINE_BODY` | `1048576` | The largest request body read before the request reaches the route (never more than `HTTP_MAX_BODY`); `0` streams every body to the route. |
+| `HTTP_NATIVE_MAX_CONNECTIONS` | `0` | The most connections the engine keeps open at once; `0` sets no cap. |
+
+Not served on this engine yet:
+
+- WebSockets: a WebSocket handshake is answered `501`, with one warning.
+  Serve WebSocket routes (`router.ws`) with `DARAVEL_ENGINE=io`.
+  `dartisan reverb:start` serves with `dart:io` whatever `DARAVEL_ENGINE`
+  says.
+- `ServerEngine.acceptedConnections` stays 0.
+
+### What it saves
+
+The CPU time of the server process per request, for the same AOT build on
+both engines. The page is the timeline of a sample application (Eloquent
+with relations, JSON); the last row is a route that only returns a short
+JSON body. The `dart:io` column is the median, the others are the median
+difference of the pairs with its 95% interval. "A/A" is `dart:io` measured
+against itself, so it shows the noise:
+
+| Route | Requests at once | `dart:io` | A/A | native |
+|---|---|---|---|---|
+| Page, MySQL | 16 | 557 µs | +0.8% (-0.6 to +1.4) | -10.9% (-12.7 to -9.7) |
+| Page, PostgreSQL | 16 | 871 µs | +0.3% (-1.6 to +2.0) | -4.3% (-6.2 to -3.2) |
+| Page, MySQL | 1 | 678 µs | +2.3% (-2.3 to +5.5) | -0.1% (-1.9 to +4.5) |
+| Short JSON, no database | 16 | 77 µs | -1.5% (-2.6 to +0.9) | -57.9% (-59.0 to -56.7) |
+
+The engine saves some 40 to 60 µs a request under load, and nothing that could
+be measured when requests come one at a time. That is much for a route that
+does almost nothing and little for a page that queries a database: measure
+your own application before you choose it. Measured in December 2026 with
+version 2.1.1 of the native library and Dart 3.14.2 on Linux x64, one isolate
+on one core, keep-alive connections without a proxy, 30 to 40 interleaved
+pairs, on a machine that did other work too. Latency and other platforms were
+not measured.
+
+### What differs from dart:io
+
+The same application gives the same responses on both engines, and what
+Daravel does around a request holds on both: cancelling its work at the
+timeout (`HTTP_CANCEL_ON_TIMEOUT=enforce`), idempotent routes, the memory
+limits and the `SIGHUP` swap of `APP_PROCESSES` (with one gap, "The start"
+below). These are the differences on the wire, as the tests of `packages/daravel_native`
+and probes of both engines found them:
+
+- **Request framing.** A request whose transfer coding does not end in
+  `chunked`, names `chunked` twice, or comes with a `Content-Length` or on
+  HTTP/1.0, and a `Content-Length` that is not plain digits, is 2^53 or more,
+  or is there more than once, is refused with `400` and its connection
+  closed. `dart:io` refuses most of them too, as a rule by closing the
+  connection without an answer. A chunked body is refused with `411` unless
+  `HTTP_NATIVE_CHUNKED_BODIES` is on.
+- **Header limits.** The native library refuses a request head (the request
+  line and the header fields) over 16 KiB, or with more than 128 fields,
+  itself: `431` with no body, the connection closed, no log line, not counted.
+  Below that, `HTTP_MAX_HEADER_BYTES`, `HTTP_MAX_HEADER_LINE_BYTES` and
+  `HTTP_MAX_HEADERS` apply as on `dart:io`, with Daravel's JSON `431` and its
+  log line; a limit set higher has no effect past that.
+- **Load shedding and the handler limit.** `HTTP_MAX_IN_FLIGHT`,
+  `HTTP_MAX_QUEUE_DELAY` and `HTTP_MAX_CONCURRENCY` apply as on `dart:io`,
+  from the moment the native library hands a request over: one whose body (up
+  to 1 MiB) still arrives is not in flight yet, and a refused one has had its
+  body read. The native library hands over up to 64 requests it read in one go
+  together, before the first of them has run, so a burst of slow synchronous
+  work is admitted whole where `dart:io` refuses its last requests; those that
+  come after it are refused.
+- **Requests the native library cannot read** get a `400` of its own, without
+  Daravel's JSON body and without a log line, where `dart:io` routes them or
+  answers with Daravel's `400`:
+  - a method other than the nine standard ones (`GET`, `HEAD`, `POST`,
+    `PUT`, `DELETE`, `PATCH`, `OPTIONS`, `TRACE`, `CONNECT`), and a method
+    not in capitals (`get`, `PURGE`, `QUERY`): an empty `400`, and the
+    connection closes;
+  - a head that does not parse (a NUL byte in a field, two
+    `Content-Type` fields): an empty `400`, and the connection closes;
+  - more than one `Host` field, also when they are equal: the same;
+  - no `Host` field on HTTP/1.1, also with an absolute target: the same.
+    `dart:io` serves it under the address it listens on, so a health check
+    that speaks HTTP/1.1 has to send `Host` here (on HTTP/1.0 it may leave it
+    out);
+  - lines that end with LF alone: the same;
+  - a `Host` that is empty, has an empty port (`app.example:`) or is no
+    `host[:port]`, a target with a user name (`http://user@host/`) or a
+    `#fragment`, `OPTIONS *`, a target in authority form (`CONNECT
+    host:443`), a path or query whose `%` escapes are not UTF-8
+    (`?q=%FF`), and a `Content-Type` that does not parse on a request with
+    a body: `400 Bad Request` in plain text. This `400` keeps the
+    connection open, and the next request on it is answered, unless more
+    than 4 MiB of a body, or any of a chunked one, is still to come: then
+    the connection closes.
+- **`Expect`.** `Expect: 100-continue` is answered `100 Continue` by the
+  native library before the route runs, so also when the route then refuses
+  the body (a `404`, a `413` for a length declared over `HTTP_MAX_BODY`): the
+  client starts sending it, and gets the answer while it does. `dart:io` sends
+  none, and the client sends its body after a short wait. Any other `Expect`
+  gets a `417` and the connection closes, where `dart:io` routes the request.
+- **Request bodies.** A body up to 1 MiB (`HTTP_NATIVE_INLINE_BODY`, or
+  `HTTP_MAX_BODY` when lower) is read whole before the request reaches the
+  route; `dart:io` hands the request over at once. While it arrives no route
+  runs, so a client that goes away mid-body leaves no log line, and a client
+  that stops sending gets `408` once `HTTP_REQUEST_TIMEOUT` passes without a
+  byte. That timeout bounds each wait, not the whole body: a client that sends
+  a byte now and then holds its connection and up to 1 MiB of memory for as
+  long as it goes on. The proxy in front bounds that (nginx
+  `client_body_timeout`, and its buffering of the body). A larger body, or a
+  chunked one, streams to the route in pieces of 64 KiB, or less once it ends:
+  a route that reads a body as it arrives sees nothing of the first 64 KiB
+  before they are complete. `HTTP_MAX_BODY` refuses it with `413` as on
+  `dart:io`. A body declared over `HTTP_MAX_BODY` is refused with `413` when
+  the route reads it, before a byte of it is read, and the connection closes. A
+  body left unread does not hold the answer up, as on `dart:io`: once the
+  answer is written, what the client still sends is read and thrown away for
+  up to a second, and the connection closes. Two limits on this engine. While
+  it writes the answer, the native library reads no more of the body: a client
+  that reads nothing before it has sent everything does not get an answer
+  larger than the socket buffers, and is cut off after 30 seconds. And a drain
+  that ends within that second closes the connection at once, so a client
+  still sending can get a reset instead of the answer.
+- **A chunked body that does not decode** (with `HTTP_NATIVE_CHUNKED_BODIES`
+  on) fails the route's read as on `dart:io`: a `400` (`Malformed request
+  body.`), and the connection closes. That `400` reaches the client, where
+  `dart:io` closes the connection without an answer. The native library
+  reports a client that goes away in the middle of a chunked body the same
+  way, so it is logged with that `400` too, where `dart:io` logs `499`.
+- **Responses.** The native library adds a `Date` field, writes the fields in
+  an order of its own and uses its own reason phrases (`418` has none,
+  `dart:io` writes `Status 418`). It answers an HTTP/1.0 request with
+  `HTTP/1.1`; one that asks for `Connection: keep-alive` keeps its connection,
+  any other is answered with `Connection: close`, where `dart:io` answers
+  `HTTP/1.0` and closes. `Content-Type` goes out as the response has it, as on
+  `dart:io`. A response field value with a control character (DEL included,
+  which `dart:io` sends), or a body longer or shorter than its
+  `Content-Length`, is a failed write: logged, counted, and the connection is
+  dropped (the engine answers a plain `500` instead when the request has a
+  streamed body the route left unread). A response body held in memory (text,
+  JSON) is handed to the native library whole, so a client that resets the
+  connection before reading it is not a failed write; `dart:io` counts it as
+  one.
+- **Timeouts.** The native library gives a client 10 seconds to send the
+  request head (`408` past it). `ServeOptions.idleTimeout` closes idle
+  keep-alive connections as on `dart:io`.
+- **Timers.** When an isolate has no request left to start, the native library
+  may hold it to wait for the next one: for up to 0.1 ms, or up to 1 ms as
+  long as the longer waits take no more than about an eighth of the time. A
+  timer, a job of an embedded queue worker or a message from another isolate
+  can be late by that much.
+- **The start.** The native library listens a moment before it can hand a
+  connection to an isolate, and closes one that arrives in between without an
+  answer; `dart:io` keeps it waiting. A client that dials a server while it
+  starts can get that instead of a refused connection. In a `SIGHUP` swap a
+  proxy that lists the ports of the new processes can dial them at that
+  moment: nginx goes on to the next process with a `GET`, but by default not
+  with a `POST` it has sent, which then fails with `502`.
+- **The drain.** On `SIGTERM` the native library keeps accepting during
+  `SHUTDOWN_DRAIN_DELAY` and `drainGrace` (every response carries `Connection:
+  close`), then stops accepting and closes idle connections; a request that
+  arrives on a connection still open after that gets a `503` of the native
+  library's. A connection accepted near the end of the grace whose request the
+  native library has not read yet is closed without an answer: its client sees
+  the connection close before a response, which a client that retries an
+  idempotent request takes as a reason to retry. `dart:io` stops accepting
+  first. `/up/ready` answers `503` from the start of the drain on both, so
+  point the load balancer at it as above.
+- **Logs.** The log lines of the server inside the engine are dropped: they
+  name the path and query, which may carry a signed URL's signature. The
+  application's `print` goes where it goes on `dart:io`. The native library
+  writes to standard error itself, past the logger and its format: a client
+  that resets its connection can leave a line such as `warning(zio):
+  unexpected error: .PIPE (32)`, which asks for nothing.
+
+### What is inside
+
+`daravel_native` holds no native code of Daravel's own. The library is that of
+[`relic_native`](https://pub.dev/packages/relic_native), part of Serverpod's
+Relic, whose version `dartisan doctor` prints. The package,
+`withNativeEngine()` and the settings are named after their role, so they stay
+as they are should another library take its place; what differs from `dart:io`
+(above) may change then, which the changelog says.
+
+`daravel_native` is MIT-licensed, like the rest of Daravel; relic_native is
+BSD-3-Clause. `daravel_native` is an independent Daravel package, not
+affiliated with, sponsored by or endorsed by Serverpod AB or the Relic
+authors. `dart build cli` adds relic_native's prebuilt library to the bundle,
+and that library statically includes AWS-LC (Apache-2.0/ISC, with MIT and
+MIT-0 parts), zlib (Zlib licence), zio and ztls (MIT), the Zig runtime (MIT,
+with code from musl) and, on Windows, parts of mingw-w64; on Linux it also
+holds a few objects of glibc's `libc_nonshared` (LGPL-2.1-or-later, with
+glibc's exception for linking them into any program). An application
+distributed to others (a Docker image, an installer, a customer's server)
+ships the package's
+[THIRD_PARTY_NOTICES.md](https://github.com/daravel-dev/daravel/blob/main/packages/daravel_native/THIRD_PARTY_NOTICES.md)
+with it. Apache-2.0 does not go with GPL-2.0-only: an application under that
+licence should not distribute the library.
+
 ## Topology
 
 Run Daravel behind a reverse proxy (Caddy, nginx) that terminates TLS and
@@ -972,6 +1260,10 @@ TRUSTED_HEADERS=for,proto
 ```
 
 Without it, `X-Forwarded-*` headers are ignored.
+
+On the [native engine](#native-http-engine-experimental) the proxy is not
+optional: it has to frame request bodies again (nginx's default request
+buffering, Caddy, HAProxy), and no client reaches the engine directly.
 
 ### Behind a load balancer
 

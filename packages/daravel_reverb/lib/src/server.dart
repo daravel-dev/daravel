@@ -20,9 +20,12 @@ ApplicationFactory reverbServer(
   bool auth = false,
   bool debug = false,
 }) =>
-    () =>
-        createApp()
-          ..serveBroadcastingOnly(path: path, auth: auth, debug: debug);
+    () => createApp()
+      // Every client is a WebSocket, which only dart:io serves: with
+      // another DARAVEL_ENGINE, set for the application's own server,
+      // each would be refused (#762).
+      ..overrideEnv(const {'DARAVEL_ENGINE': ServeOptions.ioEngine})
+      ..serveBroadcastingOnly(path: path, auth: auth, debug: debug);
 
 /// Asks every `reverb:start` isolate, in every process sharing the signal
 /// store, to restart: `reverb:restart`. Returns false when the queue has

@@ -21,7 +21,20 @@ import '../support/temp_directory.dart';
 /// the new generation takes requests once it is ready, the old one
 /// drains. A swap to code that never gets ready rolls back, and the
 /// clients see nothing of it.
-void main() {
+void main() =>
+    swapUnderLoad(p.join('test', 'server', 'fixtures', 'swap_server.dart'));
+
+/// The tests, of the server [script] runs with [environment] added;
+/// [banner] is a line it logs when it listens, for the engine
+/// `package:daravel_native` runs this on (#762). [compiled] is false for a
+/// script whose packages have a build hook: a kernel file has no native
+/// library.
+void swapUnderLoad(
+  String script, {
+  Map<String, String> environment = const {},
+  String? banner,
+  bool compiled = true,
+}) {
   Future<int> freePorts() async {
     final random = Random();
     while (true) {
@@ -51,14 +64,13 @@ void main() {
       final version = File(p.join(directory.path, 'version'))
         ..writeAsStringSync('1');
       final port = await freePorts();
-      final program = await compileProgram(
-        p.join('test', 'server', 'fixtures', 'swap_server.dart'),
-        directory,
-      );
+      final program = compiled
+          ? await compileProgram(script, directory)
+          : script;
       final server = await Process.start(
         Platform.resolvedExecutable,
         [program, '$port'],
-        environment: {'SERVED_DIRECTORY': directory.path},
+        environment: {'SERVED_DIRECTORY': directory.path, ...environment},
       );
       final output = <String>[];
       final lines = StreamController<String>.broadcast();
@@ -101,6 +113,9 @@ void main() {
       }
 
       await logged('processes listening', const Duration(minutes: 4));
+      if (banner != null) {
+        expect(output, contains(contains(banner)));
+      }
       final proxy = await _Proxy.start([for (var i = 0; i < 4; i++) port + i]);
       addTearDown(proxy.close);
 
@@ -190,10 +205,9 @@ void main() {
       final directory = await Directory.systemTemp.createTemp('daravel_swap_');
       File(p.join(directory.path, 'version')).writeAsStringSync('1');
       final port = await freePorts();
-      final program = await compileProgram(
-        p.join('test', 'server', 'fixtures', 'swap_server.dart'),
-        directory,
-      );
+      final program = compiled
+          ? await compileProgram(script, directory)
+          : script;
       // Process.start gives a pipe, which nobody takes for a terminal.
       final server = await Process.start(
         '/bin/sh',
@@ -204,7 +218,7 @@ void main() {
           program,
           '$port',
         ],
-        environment: {'SERVED_DIRECTORY': directory.path},
+        environment: {'SERVED_DIRECTORY': directory.path, ...environment},
       );
       final output = StringBuffer();
       for (final stream in [server.stdout, server.stderr]) {

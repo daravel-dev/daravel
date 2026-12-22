@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:daravel/daravel.dart';
 import 'package:test/test.dart';
 
+import 'support/engine.dart';
 import 'support/websocket_counts.dart';
 
 /// SQLite that reports, as a pooled driver does, that its selects, inserts
@@ -347,6 +348,10 @@ void main() {
   }
 
   test('an open WebSocket holds a socket, not a slot', () async {
+    if (dartIoOnly('WebSockets are served by dart:io only') case final why?) {
+      markTestSkipped(why);
+      return;
+    }
     final socket = await WebSocket.connect(
       'ws://127.0.0.1:${engine.port}/socket',
     );
@@ -454,6 +459,13 @@ void main() {
     });
 
     test('sheds when the event loop falls behind, recovers after', () async {
+      if (dartIoOnly(
+            'relic_native hands over the requests it read in one go together, so a burst is admitted before the first of them has run',
+          )
+          case final why?) {
+        markTestSkipped(why);
+        return;
+      }
       // Start from a loop that has caught up with setUp (boot, two engines
       // binding): on a slow runner its lag alone could shed the first
       // request.
@@ -1312,6 +1324,11 @@ void main() {
     }
 
     test('sheds with 503 and Retry-After once the loop is behind', () async {
+      if (dartIoOnly('relic_native does not report the connections it accepted')
+          case final why?) {
+        markTestSkipped(why);
+        return;
+      }
       // The loop is put behind here, by blocking it once the requests are
       // sent, and not by a flood of slow requests: dart:io accepts a burst
       // of connections a few at a time, a batch a turn of the loop, so

@@ -1101,6 +1101,36 @@ void _firstReleaseChecks(void Function(String, Object?, Object?) check) {
     _delete(root);
   }
 
+  // A package that declares its version in its code (daravel_native).
+  const declared = 'packages/extra/lib/src/version.dart';
+  for (final (version, problems, written) in [
+    ('1.0.0', <String>[], "const String extraVersion = '1.1.0';\n"),
+    (
+      '0.9.0',
+      ['$declared does not declare the version "1.0.0".'],
+      null as String?,
+    ),
+  ]) {
+    root = _workspace(
+      replace: {declared: "const String extraVersion = '$version';\n"},
+    );
+    try {
+      final plan = planRelease(
+        root.path,
+        '1.1.0',
+        summary: 'A minor',
+        summaryId: 'Sebuah minor',
+      );
+      check(
+        'a version declared in a package at $version',
+        [plan.problems, plan.writes[declared]],
+        [problems, written],
+      );
+    } finally {
+      _delete(root);
+    }
+  }
+
   // A package already released at the version keeps its "## Unreleased".
   root = _workspace(
     replace: {
