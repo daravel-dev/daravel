@@ -197,18 +197,18 @@ jobs:
         # (merge queue, main, release branches); on a pull request only the
         # core's, as analyze above already checks the whole workspace on it.
         run: |
+          # find, sort and awk, not a `**` glob: macOS runs bash 3.2, which
+          # has no globstar and would match one directory level only.
           shard_files() {
-            local i=0 f
-            shopt -s globstar nullglob
-            for f in test/**/*_test.dart; do
-              if (( i % DARAVEL_CI_SHARDS == DARAVEL_CI_SHARD - 1 )); then printf '%s\n' "$f"; fi
-              i=$((i + 1))
-            done
+            find test -name '*_test.dart' | LC_ALL=C sort |
+              awk -v n="$DARAVEL_CI_SHARDS" -v s="$DARAVEL_CI_SHARD" '(NR - 1) % n == s - 1'
           }
           run_shard() {
             [ -d "$1/test" ] || return 0
             local files
-            files=$(cd "$1" && shard_files)
+            # A command substitution does not inherit -e: its status is
+            # checked here.
+            files=$(cd "$1" && shard_files) || { echo "::error::listing the tests of $1 failed"; return 1; }
             if [ -z "$files" ]; then echo "== $1: no test file in shard $DARAVEL_CI_SHARD"; return 0; fi
             echo "== $1 (shard $DARAVEL_CI_SHARD of $DARAVEL_CI_SHARDS, $(echo "$files" | wc -l) files)"
             # shellcheck disable=SC2086 # one argument per file
@@ -273,6 +273,21 @@ jobs:
         working-directory: apps/daravel_starter
         run: dart run tool/smoke.dart
 
+      # The job that carries this OS's required check counts the shards by
+      # these markers, not by needs.<job>.result alone, which can say
+      # success for a matrix entry cancelled before it got a runner. Last,
+      # so a marker means every step before it passed.
+      - name: Mark this shard as passed
+        run: echo "${{ github.sha }}" > "$RUNNER_TEMP/shard-passed"
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: shard-${{ runner.os }}-${{ env.DARAVEL_CI_SDK }}-${{ env.DARAVEL_CI_SHARD }}
+          path: ${{ runner.temp }}/shard-passed
+          retention-days: 1
+          # A re-run of a failed shard writes its marker again.
+          overwrite: true
+
   # The oldest SDK the packages allow (3.14.0).
   test-linux-oldest:
     name: ubuntu-latest / Dart 3.14.0 / shard ${{ matrix.shard }} of 4
@@ -330,18 +345,26 @@ jobs:
     steps: *test-steps
 
   # The checks main's rules require, by the names they had before the
-  # shards: each passes when every shard of its OS and SDK passed. No
-  # matrix (a job with a matrix and a name without its values gets them
-  # appended, which is not the required name), and always(): a job whose
-  # needs failed is skipped, and a skipped job counts as passed.
+  # shards: each passes when its shards' job passed and all four shards
+  # left their marker. No matrix (a job with a matrix and a name without
+  # its values gets them appended, which is not the required name), and
+  # always(): a job whose needs failed is skipped, and a skipped job counts
+  # as passed.
   ubuntu-stable:
     name: ubuntu-latest / Dart stable
     if: always()
     needs: test-linux
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        if: needs.test-linux.result == 'success'
+        with:
+          pattern: shard-Linux-stable-*
+          path: shards
       - name: Every shard of ubuntu-latest passed
-        run: test "${{ needs.test-linux.result }}" = success
+        run: |
+          test "${{ needs.test-linux.result }}" = success
+          test "$(ls shards | wc -l)" -eq 4
 
   ubuntu-oldest:
     name: ubuntu-latest / Dart 3.14.0
@@ -349,8 +372,15 @@ jobs:
     needs: test-linux-oldest
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        if: needs.test-linux-oldest.result == 'success'
+        with:
+          pattern: shard-Linux-3.14.0-*
+          path: shards
       - name: Every shard of ubuntu-latest on Dart 3.14.0 passed
-        run: test "${{ needs.test-linux-oldest.result }}" = success
+        run: |
+          test "${{ needs.test-linux-oldest.result }}" = success
+          test "$(ls shards | wc -l)" -eq 4
 
   windows-stable:
     name: windows-latest / Dart stable
@@ -358,8 +388,15 @@ jobs:
     needs: test-windows
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        if: needs.test-windows.result == 'success'
+        with:
+          pattern: shard-Windows-stable-*
+          path: shards
       - name: Every shard of windows-latest passed
-        run: test "${{ needs.test-windows.result }}" = success
+        run: |
+          test "${{ needs.test-windows.result }}" = success
+          test "$(ls shards | wc -l)" -eq 4
 
   macos-stable:
     name: macos-latest / Dart stable
@@ -367,10 +404,19 @@ jobs:
     needs: test-macos
     runs-on: ubuntu-latest
     steps:
-      # Skipped on a pull request's own run (see test-macos).
-      - name: Every shard of macos-latest passed, or none ran
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        if: needs.test-macos.result == 'success'
+        with:
+          pattern: shard-macOS-stable-*
+          path: shards
+      # Skipped on a pull request's own run (see test-macos), and only there.
+      - name: Every shard of macos-latest passed (none runs on a pull request)
         run: |
-          case "${{ needs.test-macos.result }}" in success|skipped) ;; *) exit 1 ;; esac
+          case "${{ needs.test-macos.result }}" in
+            skipped) test "${{ github.event_name }}" = pull_request ;;
+            success) test "$(ls shards | wc -l)" -eq 4 ;;
+            *) exit 1 ;;
+          esac
 
   cross-build:
     # ADR-032 T3: a Linux bundle built on Windows, run on Linux by
