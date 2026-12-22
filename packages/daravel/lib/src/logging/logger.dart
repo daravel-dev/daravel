@@ -505,6 +505,16 @@ final class DailyFileHandler implements LogHandler {
     _root = root;
     // Now, not when it is needed: the queue's loop runs in the root zone.
     _stderr = _lineWriter(null, error: true);
+    // Now as well: the first line may come after the directory is gone.
+    _follow();
+  }
+
+  void _follow() {
+    try {
+      _linked = Directory(directory).resolveSymbolicLinksSync();
+    } on FileSystemException {
+      // Not made yet, or gone since: what was seen last stands.
+    }
   }
 
   RandomAccessFile? _file;
@@ -556,11 +566,10 @@ final class DailyFileHandler implements LogHandler {
       // The previous day's file is flushed and closed before the next opens.
       await _closeFile();
       try {
-        final directory = await Directory(p.dirname(path))
-            .create(recursive: true);
+        await Directory(p.dirname(path)).create(recursive: true);
         file = await File(path).open(mode: FileMode.append);
         if (_root != null) {
-          _linked = await directory.resolveSymbolicLinks();
+          _follow();
         }
       } catch (error) {
         _fail(path, error);

@@ -433,6 +433,47 @@ void main() {
           logs.records.firstWhere((r) => r.level == LogLevel.error).message,
           contains('answers as down'),
         );
+
+        // Nobody asked for this 503: the handler logs it, unlike one of
+        // `down`.
+        Future<int> logged() async {
+          final before = logs.records.length;
+          try {
+            await middleware.handle(
+              Request.fake(path: '/x'),
+              (_) async => Response.text('ok'),
+            );
+          } on HttpException catch (error, stack) {
+            await app.exceptions.handle(error, stack, Request.fake());
+          }
+          return logs.records.length - before;
+        }
+
+        app.exceptions.logger = app.container.make<Logger>();
+        expect(await logged(), 1);
+      });
+    });
+
+    test('a 503 of a state that was read is not logged', () async {
+      final app = await boot(base());
+      final driver = _FlakyDriver()..state = const <String, Object?>{};
+      final middleware = PreventRequestsDuringMaintenance.using(driver);
+      await app.run(() async {
+        final logs = Log.spy();
+        app.exceptions.logger = app.container.make<Logger>();
+        await expectLater(
+          Future.sync(
+            () => middleware.handle(
+              Request.fake(path: '/x'),
+              (_) async => Response.text('ok'),
+            ),
+          ).onError<HttpException>(
+            (error, stack) =>
+                app.exceptions.handle(error, stack, Request.fake()),
+          ),
+          completion(isA<Response>().having((r) => r.status, 'status', 503)),
+        );
+        expect(logs.records, isEmpty);
       });
     });
 
