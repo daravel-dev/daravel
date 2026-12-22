@@ -2,6 +2,7 @@
 library;
 
 import 'dart:async';
+import 'dart:io';
 
 import 'package:daravel/daravel.dart';
 import 'package:test/test.dart';
@@ -121,4 +122,54 @@ void main() {
     elapsed += const Duration(minutes: 1);
     expect((await v.verify(k2)).subject, 'user-1');
   });
+
+  test('without an application the log says so, and what to do', () async {
+    expect(Container.currentOrNull, isNull);
+    // Not runZoned: the fetch runs in a zone of its own.
+    final lines = _Lines();
+    IOOverrides.global = lines;
+    addTearDown(() => IOOverrides.global = null);
+    await expectLater(
+      JwksVerifier(
+        Uri.parse('https://issuer.example/hunter2?key=hunter2'),
+        issuers: const {'https://issuer.example'},
+        audience: 'my-app',
+        clock: () => testNow,
+        elapsed: () => elapsed,
+      ).verify(tokenOf()),
+      unavailable,
+    );
+    expect(
+      lines.written.single,
+      allOf(
+        startsWith(
+          'The JSON Web Key Set of https://issuer.example could not be loaded: '
+          'no application is active here',
+        ),
+        contains('app.run'),
+        contains('fetch:'),
+        isNot(contains('hunter2')),
+      ),
+    );
+  });
+}
+
+/// Standard error, line by line.
+final class _Lines extends IOOverrides {
+  final List<String> written = [];
+
+  @override
+  Stdout get stderr => _Out(written);
+}
+
+final class _Out implements Stdout {
+  _Out(this.written);
+
+  final List<String> written;
+
+  @override
+  void writeln([Object? object = '']) => written.add('$object');
+
+  @override
+  Object? noSuchMethod(Invocation invocation) => null;
 }

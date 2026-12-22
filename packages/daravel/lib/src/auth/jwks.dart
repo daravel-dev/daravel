@@ -197,12 +197,13 @@ final class JwksVerifier {
   /// token by throwing [JwtException], after every other check, and is
   /// awaited.
   ///
-  /// [fetch] replaces the HTTP request (by default one through `Http`). It
-  /// answers for its own transport: https, redirects, and ending what it
-  /// started when its answer is no longer waited for; the time and size
-  /// limits still hold. [clock] is the time the claims are compared with
-  /// and [elapsed] the time since some fixed moment, which never goes back,
-  /// for the life of the keys; both are for tests.
+  /// [fetch] replaces the HTTP request, by default one through `Http`,
+  /// which only code running in an application has. It answers for its own
+  /// transport: https, redirects, and ending what it started when its answer
+  /// is no longer waited for; the time and size limits still hold. [clock]
+  /// is the time the claims are compared with and [elapsed] the time since
+  /// some fixed moment, which never goes back, for the life of the keys;
+  /// both are for tests.
   JwksVerifier(
     this.uri, {
     required Set<String> issuers,
@@ -658,7 +659,11 @@ final class JwksVerifier {
       // Without the message, which quotes the document.
       problem = 'it is not a JSON Web Key Set';
     } on Object catch (error) {
-      problem = '${error.runtimeType}';
+      problem = _customFetch == null && Container.currentOrNull == null
+          ? 'no application is active here, whose HTTP client would fetch it '
+                '(call verify in a request, a job or a command, or inside '
+                'app.run, or give the verifier a fetch: of its own)'
+          : '${error.runtimeType}';
     }
     held.fetchedAt = ended ?? _elapsed();
     final keys = _current(held)?.keys ?? const <JwtKey>[];
