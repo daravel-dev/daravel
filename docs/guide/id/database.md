@@ -182,7 +182,7 @@ sedangkan nilai lama tidak, jadi nilai lama dikonversi ke arah sebaliknya,
 jam yang berulang di musim gugur tidak bisa dibedakan.
 
 ### Berbagi database dengan aplikasi Laravel yang tidak di UTC
-<!-- sha256:ee8ebbbd816e -->
+<!-- sha256:dc0bf050be1f -->
 
 Aplikasi Laravel yang `app.timezone`-nya bukan `UTC` (misalnya
 `Asia/Makassar`, delapan jam di timur) menulis setiap tanggal sebagai jam
@@ -280,10 +280,11 @@ ditulis.
 `infinity` dan `-infinity` PostgreSQL, di kolom `date`, `timestamp`, atau
 `timestamptz`, bukan tanggal yang bisa disimpan `DateTime`. Baris hasil query
 memberikannya sebagai teks, `'infinity'`, seperti PDO, juga di dalam array di
-samping `DateTime` lainnya. Cast tanggal melempar `FormatException` untuk nilai
-itu, seperti Carbon di Laravel, dan begitu juga `toJson` model tersebut. Untuk
-kolom yang berisi nilai itu, jangan pakai cast tanggal, atau tentukan artinya
-bagi aplikasi:
+samping `DateTime` lainnya. Hal yang sama berlaku untuk tanggal setelah
+September 275760, batas akhir `DateTime` (`'5874897-01-01'`). Cast tanggal
+melempar `FormatException` untuk nilai itu, seperti Carbon di Laravel, dan
+begitu juga `toJson` model tersebut. Untuk kolom yang berisi nilai itu, jangan
+pakai cast tanggal, atau tentukan artinya bagi aplikasi:
 
 ```dart
 // Tidak pernah berakhir: null.
@@ -292,6 +293,11 @@ bagi aplikasi:
   set: Cast.dateTime.set,
 ),
 ```
+
+`daterange`, `tsrange`, atau `tstzrange` dengan batas seperti itu dibaca sebagai
+teks seluruh range (`'[2024-01-01,infinity)'`), yang bisa ditulis kembali apa
+adanya. Range lainnya, juga yang terbuka (`[2024-01-01,)`), adalah `DateRange`
+atau `DateTimeRange` dari `package:postgres`.
 
 ## Driver dan koneksi
 <!-- sha256:e4bc39c1bebd -->
@@ -866,7 +872,7 @@ batas menandakan cache yang lebih besar akan membantu.
 membuat driver sendiri.
 
 ## Migrasi
-<!-- sha256:fb020522f953 -->
+<!-- sha256:3ac34cbc8ef5 -->
 
 <!-- include: packages/daravel/test/docs/guide_examples_test.dart#migration -->
 ```dart
@@ -1022,7 +1028,8 @@ perubahan itu
 (`ALTER TABLE posts RENAME CONSTRAINT posts_kind_check TO posts_kind_known`),
 atau tambahkan lagi di migration baru sesudah perubahan yang sudah
 dijalankan. Mengedit migration yang sudah dijalankan di production hanya
-membantu database baru. Bila sebuah daftar dihapus tanpa pengganti, `migrate`
+membantu database baru. Bila sebuah daftar dihapus tanpa pengganti, atau daftar
+kedua pada kolom itu ikut terhapus bersama daftar yang diganti, `migrate`
 mencetak constraint itu beserta statement untuk mengembalikannya.
 Selengkapnya di [Upgrade](upgrading.md#postgresql).
 

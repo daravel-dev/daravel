@@ -6,6 +6,7 @@ import 'package:postgres/postgres.dart' as pg;
 import 'package:timezone/timezone.dart' as tz;
 
 import '../../foundation/clock.dart';
+import '../postgres_infinity.dart';
 import '../query_executor.dart';
 
 /// Attribute casting (Laravel `$casts`). [get] converts a raw database
@@ -260,19 +261,23 @@ DateTime? parseDateTime(Object? raw) => switch (raw) {
   _ => null,
 };
 
-/// [parseDateTime] for an attribute that is a [DateTime], with PostgreSQL's
-/// infinities refused ([_refuseInfinity]).
+/// [parseDateTime] for an attribute that is a [DateTime], with the dates of
+/// PostgreSQL that lie outside it refused ([_refuseOutside]).
 @internal
 DateTime? castDateTime(Object? raw) {
-  _refuseInfinity(raw);
-  return parseDateTime(raw);
+  final date = parseDateTime(raw);
+  if (date == null) {
+    _refuseOutside(raw);
+  }
+  return date;
 }
 
 /// Throws for PostgreSQL's `infinity` and `-infinity`, as Carbon's parse does
-/// in Laravel: null would read a date that never comes, or lies before all
-/// others, as no date.
-void _refuseInfinity(Object? raw) {
-  if (raw == 'infinity' || raw == '-infinity') {
+/// in Laravel, and for its dates past the last [DateTime] in the year 275760:
+/// null would read a date that never comes, or lies before all others, as no
+/// date.
+void _refuseOutside(Object? raw) {
+  if (raw is String && isOutsideDateTime(raw)) {
     throw FormatException(
       "A DateTime cannot hold PostgreSQL's $raw. Read the column without a "
       'date cast, as text, or with a Cast.custom.',
@@ -725,7 +730,7 @@ final class ZonedDateTimeCast extends Cast {
 
   @override
   Object? get(Object? raw) {
-    _refuseInfinity(raw);
+    _refuseOutside(raw);
     return _readInZone(raw, _location);
   }
 
@@ -764,7 +769,7 @@ final class ZonedDateCast extends Cast {
 
   @override
   Object? get(Object? raw) {
-    _refuseInfinity(raw);
+    _refuseOutside(raw);
     final instant = _readInZone(raw, _location);
     if (instant == null) {
       return null;
