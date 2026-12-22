@@ -4,6 +4,9 @@ import 'dart:io';
 import 'package:daravel/daravel.dart';
 import 'package:path/path.dart' as p;
 
+import 'guard.dart';
+import 'session.dart';
+
 /// Where sessions are kept (PHP's `SessionHandlerInterface`, as Laravel's
 /// handlers implement it). [read] returns the serialized payload, or
 /// `null` for a missing or expired session.
@@ -304,7 +307,7 @@ final class DatabaseSessionHandler implements ReplacingSessionHandler {
     return {
       'payload': base64.encode(utf8.encode(payload)),
       'last_activity': _now,
-      'user_id': await _userId(),
+      ...await _user(),
       if (request != null) ...{
         'ip_address': request.ip,
         'user_agent': _cut(request.header('user-agent'), 500),
@@ -323,18 +326,34 @@ final class DatabaseSessionHandler implements ReplacingSessionHandler {
         .delete();
   }
 
-  /// The authenticated user's id (Laravel's `Guard::id()`), `null` without
-  /// a guard or a user.
-  Future<Object?> _userId() async {
-    final auth = Container.current.tryMake<AuthManager>();
-    if (auth == null) {
-      return null;
-    }
+  /// `user_id`, the authenticated user's id (Laravel's `Guard::id()`), null
+  /// for a guest: the default guard's, or else the one another session guard
+  /// logged in to this session. Nothing without a guard, or when the guard
+  /// cannot read the user: the response is made by now, so that is no reason
+  /// to fail it, and the row keeps the user it has.
+  Future<Map<String, Object?>> _user() async {
     try {
-      return await auth.id();
+      final auth = Container.current.tryMake<AuthManager>();
+      return {
+        if (auth != null)
+          'user_id': await auth.id() ?? _loggedIn(except: auth.defaultGuard),
+      };
     } on Object {
-      return null;
+      return const {};
     }
+  }
+
+  static Object? _loggedIn({required String except}) {
+    final session = Session.current;
+    if (session != null) {
+      for (final MapEntry(:key, :value) in session.all.entries) {
+        if (SessionGuard.isSessionKey(key) &&
+            key != SessionGuard.sessionKeyOf(except)) {
+          return value;
+        }
+      }
+    }
+    return null;
   }
 
   static int? _int(Object? value) => switch (value) {

@@ -307,6 +307,8 @@ member SessionGuard.attempt(remember:) optional bool = false
 member SessionGuard.hashKey field final String?
 member SessionGuard.hashPasswordForCookie method -> String
 member SessionGuard.hashPasswordForCookie(0) required String
+member SessionGuard.isSessionKey static method -> bool
+member SessionGuard.isSessionKey(0) required String
 member SessionGuard.login method -> Future<void>
 member SessionGuard.login(0) required T
 member SessionGuard.login(remember:) optional bool = false
@@ -317,6 +319,8 @@ member SessionGuard.rememberDuration field static const Duration
 member SessionGuard.resolveUser method -> Future<T?>
 member SessionGuard.resolveUser(0) required Request
 member SessionGuard.sessionKey getter -> String
+member SessionGuard.sessionKeyOf static method -> String
+member SessionGuard.sessionKeyOf(0) required String
 member SessionGuard.viaRemember getter -> bool
 member SessionHandler.destroy abstract method -> Future<void>
 member SessionHandler.destroy(0) required String

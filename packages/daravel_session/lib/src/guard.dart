@@ -30,7 +30,14 @@ final class SessionGuard<T extends Authenticatable> extends RequestGuard<T>
   final String? hashKey;
 
   /// Laravel's `getName()`.
-  String get sessionKey => 'login_${name}_$_classHash';
+  String get sessionKey => sessionKeyOf(name);
+
+  /// The [sessionKey] of the guard called [name].
+  static String sessionKeyOf(String name) => 'login_${name}_$_classHash';
+
+  /// Whether a session holds a user of some session guard under [key].
+  static bool isSessionKey(String key) =>
+      key.startsWith('login_') && key.endsWith('_$_classHash');
 
   /// Laravel's `getRecallerName()`.
   String get recallerName => 'remember_${name}_$_classHash';
