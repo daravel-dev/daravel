@@ -399,11 +399,11 @@ void main() {
       await boot(
         (r) => r
             .post('/orders', create)
-            .idempotent(lockFor: const Duration(seconds: 1)),
+            .idempotent(lockFor: const Duration(seconds: 2)),
       );
       gate = Completer();
       final first = send('/orders');
-      for (var i = 0; i < 5; i++) {
+      for (var i = 0; i < 6; i++) {
         await Future<void>.delayed(const Duration(milliseconds: 500));
         expect((await send('/orders')).status, 409, reason: '$i');
       }
@@ -411,6 +411,37 @@ void main() {
       expect((await first).status, 201);
       expect(await json(await send('/orders')), {'order': 1});
       expect(runs, 1);
+    });
+
+    test('the shortest lock holds on the database store, which counts in '
+        'whole seconds, wherever in a second it starts', () async {
+      await boot(
+        (r) => r
+            .post('/orders', create)
+            .idempotent(store: 'database', lockFor: const Duration(seconds: 2)),
+      );
+      await const CreateCacheTable().up(
+        SchemaBuilder(await app.container.make<DatabaseManager>().executor()),
+      );
+      for (final at in [0, 500, 950]) {
+        final now = DateTime.now().millisecond;
+        await Future<void>.delayed(Duration(milliseconds: (at - now) % 1000));
+        runs = 0;
+        gate = Completer();
+        final first = send('/orders', key: 'from-$at');
+        await pumpEventQueue();
+        for (final watch = Stopwatch()..start(); watch.elapsed.inSeconds < 3;) {
+          await Future<void>.delayed(const Duration(milliseconds: 20));
+          final repeat = await send('/orders', key: 'from-$at').timeout(
+            const Duration(seconds: 2),
+            onTimeout: () => fail('from $at, ${watch.elapsed}: it runs twice'),
+          );
+          expect(repeat.status, 409);
+        }
+        gate!.complete();
+        expect((await first).status, 201);
+        expect(runs, 1);
+      }
     });
 
     test('a request that timed out is still running, and its answer is kept '
@@ -712,7 +743,8 @@ void main() {
       );
     });
 
-    test('a route of reads refuses the option', () {
+    test('a route of reads, a ttl under one second and a lockFor under two '
+        'are refused', () {
       final router = Router();
       expect(
         () => router.get('/orders', create).idempotent(),
@@ -725,9 +757,15 @@ void main() {
       expect(
         () => router
             .post('/b', create)
-            .idempotent(lockFor: const Duration(milliseconds: 1)),
+            .idempotent(lockFor: const Duration(milliseconds: 1999)),
         throwsArgumentError,
       );
+      router
+          .post('/c', create)
+          .idempotent(
+            ttl: const Duration(seconds: 1),
+            lockFor: const Duration(seconds: 2),
+          );
     });
   });
 

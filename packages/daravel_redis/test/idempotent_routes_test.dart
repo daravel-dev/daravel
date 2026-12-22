@@ -42,11 +42,11 @@ void main() {
                 .post('/orders', (request) async {
                   final run = ++runs;
                   await Future<void>.delayed(
-                    const Duration(milliseconds: 2500),
+                    const Duration(milliseconds: 3500),
                   );
                   return Response.created({'order': run});
                 })
-                .idempotent(lockFor: const Duration(seconds: 1)),
+                .idempotent(lockFor: const Duration(seconds: 2)),
           )
           .create();
       await app.boot();
@@ -72,8 +72,8 @@ void main() {
     );
 
     final first = [for (var i = 0; i < 50; i++) post(i)];
-    // Past the lock's first second, on both servers.
-    await Future<void>.delayed(const Duration(milliseconds: 1800));
+    // Past the lock's first two seconds, on both servers.
+    await Future<void>.delayed(const Duration(milliseconds: 2800));
     final during = await Future.wait([post(0), post(1)]);
     expect([for (final answer in during) answer.status], [409, 409]);
 

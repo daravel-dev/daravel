@@ -537,7 +537,7 @@ final class RouteEntry {
   ///
   /// It is not exactly-once: the answer is stored after the handler, not in
   /// its database transaction. When the process dies in between, a repeat
-  /// after [lockFor] runs the handler again.
+  /// after [lockFor] (two seconds or more) runs the handler again.
   RouteEntry idempotent({
     bool required = false,
     Duration ttl = const Duration(hours: 24),
@@ -551,11 +551,13 @@ final class RouteEntry {
         'without idempotent().',
       );
     }
-    const second = Duration(seconds: 1);
-    if (ttl < second || lockFor < second) {
+    // A store may count in whole seconds (`database`): a lock of one second
+    // can end right after it was taken, before it is extended.
+    if (ttl < const Duration(seconds: 1) ||
+        lockFor < const Duration(seconds: 2)) {
       throw ArgumentError(
-        'idempotent() of route [$path] needs a ttl and a lockFor of at least '
-        'one second.',
+        'idempotent() of route [$path] needs a ttl of at least one second and '
+        'a lockFor of at least two.',
       );
     }
     _idempotency = IdempotentMiddleware(
