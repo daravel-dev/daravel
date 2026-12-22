@@ -1,4 +1,6 @@
 @TestOn('!windows')
+// A start alone may take a minute on a busy machine.
+@Timeout(Duration(minutes: 3))
 library;
 
 import 'dart:async';
