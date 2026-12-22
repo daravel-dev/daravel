@@ -1,5 +1,5 @@
 <!-- source: README.md -->
-<!-- sha256:12f1107798cd -->
+<!-- sha256:3decd4a052f0 -->
 <img src="https://raw.githubusercontent.com/daravel-dev/daravel/main/docs/brand/png/daravel-icon-128.png" alt="Daravel" width="64" align="right">
 
 # daravel_test
@@ -15,13 +15,16 @@ dart pub add dev:daravel_test
 
 ```dart
 import 'package:daravel_test/daravel_test.dart';
-import 'package:test/test.dart';
+
+import '../../bootstrap/app.dart';
 
 void main() {
-  final db = refreshDatabase(createApp); // setiap test di-rollback
+  // testEnv(): SQLite di memori, bukan database di .env.
+  final db = refreshDatabase(() => createApp(env: testEnv()));
 
-  test('creates a post', () async {
-    final client = TestClient(db.app).actingAs(await UserFactory().create());
+  // db.test, bukan test: yang ditulis test di-rollback.
+  db.test('creates a post', () async {
+    final client = db.client.actingAs(await UserFactory().create());
     (await client.post('/api/posts', json: {'title': 'Hello'}))
         .assertCreated()
         .assertJsonPath('data.title', 'Hello');

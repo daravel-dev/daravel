@@ -27,9 +27,10 @@
   `assertJsonValidationErrors`, headers, cookies, `assertRedirect`, the
   session (`assertSessionHas`, `assertSessionHasErrors`) and the guards
   (`assertAuthenticated`, `assertGuest`).
-- `refreshDatabase(() => createApp(...))` runs each test in a transaction
-  that is rolled back (Laravel's `RefreshDatabase`); `assertDatabaseHas` /
-  `assertDatabaseMissing` / `assertDatabaseCount`. `DB.inTransaction` and
+- `refreshDatabase(() => createApp(env: testEnv()))` runs each `db.test` in
+  a transaction that is rolled back (Laravel's `RefreshDatabase`);
+  `assertDatabaseHas` / `assertDatabaseMissing` / `assertDatabaseCount`.
+  `DB.inTransaction` and
   `DB.transactionLevel()` count that transaction, as in Laravel;
   `DB.inApplicationTransaction` and `DB.applicationTransactionLevel()` do
   not ([Database](database.md#querying)).
