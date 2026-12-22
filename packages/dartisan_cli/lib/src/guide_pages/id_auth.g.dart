@@ -167,6 +167,15 @@ route tanpa guard tetap berjalan. Logout (`Auth.jwtGuard().invalidate()`)
 yang tidak diterima store juga dijawab `503`: token-nya masih berlaku, jadi
 client menyimpannya dan logout lagi nanti.
 
+Dengan `CACHE_STORE=file`, pencabutan sudah tersimpan di disk sebelum
+`invalidate()` selesai, sehingga listrik yang padam tepat setelah logout
+tidak membatalkannya (kecuali disk mengonfirmasi data yang belum ditulisnya).
+Id yang dicabut tetap dianggap dicabut walaupun filenya rusak: hanya logout
+yang menulis file itu, jadi token-nya dijawab `401`. File yang tidak bisa
+dibaca (karena izinnya) dijawab `503`, seperti di atas. Menghapus file itu,
+atau menjalankan `dartisan cache:clear`, berarti melupakan pencabutannya:
+lakukan hanya bila token-nya sudah kedaluwarsa.
+
 Di Linux, token EdDSA ditandatangani dan diverifikasi oleh `libcrypto` sistem
 (OpenSSL 3, `libcrypto.so.3`): token yang sama byte demi byte, sekitar dua
 puluh kali lebih cepat daripada implementasi Dart (sekitar 0,05 ms untuk

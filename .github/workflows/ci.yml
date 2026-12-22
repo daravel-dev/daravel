@@ -115,6 +115,11 @@ jobs:
           dart run tool/publish_checks.dart
           dart run tool/release_workflows_selftest.dart
 
+      # The gates themselves run before a release, by hand (CONTRIBUTING.md).
+      - name: Self-test of the release gates
+        if: env.DARAVEL_CI_SHARD == '1'
+        run: dart run tool/release/gates_selftest.dart
+
       # Blueprint #136: every package has a sample app (or a planned one) and
       # apps/README.md is the generated matrix.
       - name: Sample applications
@@ -150,21 +155,19 @@ jobs:
           esac
 
       # The generator of api/<package>.txt (tool/api/model.dart) gives the
-      # lines its self-test expects. Blocking: a broken generator fails the
-      # build even while the check below only reports.
+      # lines its self-test expects.
       - name: API surface self-test
         if: runner.os == 'Linux' && env.DARAVEL_CI_SDK == 'stable' && env.DARAVEL_CI_SHARD == '3'
         run: dart run tool/api/surface_selftest.dart
 
       # api/<package>.txt lists each package's public API, so that a pull
-      # request shows what it changes there (tool/api/surface.dart). Report
-      # only for now: a stale file is a warning annotation and its diff is
-      # in the step summary; this step becomes blocking (no
-      # continue-on-error) after 1.30.0 final. Once, on Linux with the
-      # stable SDK, the SDK the files are written with.
-      - name: API surface (report only)
+      # request shows what it changes there (tool/api/surface.dart). A
+      # stale file fails the job (its diff is in the step summary): run
+      # `dart run tool/api/surface.dart --write` and commit what it
+      # changes. Once, on Linux with the stable SDK, the SDK the files are
+      # written with.
+      - name: API surface
         if: runner.os == 'Linux' && env.DARAVEL_CI_SDK == 'stable' && env.DARAVEL_CI_SHARD == '3'
-        continue-on-error: true
         run: dart run tool/api/surface.dart --check
 
       # The example applications are what users copy, so they pass the same
@@ -549,6 +552,8 @@ jobs:
           (cd packages/daravel && dart test --tags integration --reporter=expanded)
           (cd packages/daravel && dart test test/notifications --reporter=expanded)
           (cd packages/dartisan_cli && dart test test/db_transfer_test.dart test/doctor_test.dart test/mcp_db_query_test.dart --reporter=expanded)
+          # Alone: it compares the whole database, tables of other files too.
+          (cd packages/dartisan_cli && dart test test/schema_diff_test.dart --reporter=expanded)
           (cd packages/daravel_permission && dart test --tags integration --reporter=expanded)
           (cd packages/daravel_activitylog && dart test --tags integration --reporter=expanded)
           (cd packages/daravel_teorion && dart test --tags integration --reporter=expanded)
@@ -800,3 +805,5 @@ jobs:
           (cd packages/daravel_activitylog && dart test --tags integration --reporter=expanded)
           (cd packages/daravel_teorion && dart test --tags integration --reporter=expanded)
           (cd packages/dartisan_cli && dart test test/db_transfer_test.dart test/doctor_test.dart test/mcp_db_query_test.dart test/model_sync_types_integration_test.dart --reporter=expanded)
+          # Alone, as above, and as root: it makes temporary databases.
+          (cd packages/dartisan_cli && DARAVEL_TEST_MYSQL="$DARAVEL_TEST_MYSQL_ROOT" dart test test/schema_diff_test.dart --reporter=expanded)

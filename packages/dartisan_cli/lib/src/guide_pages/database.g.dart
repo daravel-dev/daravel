@@ -711,7 +711,10 @@ error 1205, which is retried (see below).
 | `client` | `KILL QUERY` through a second connection, as before | For a database user that may not `SET SESSION` these variables; the driver also falls back to it, with one warning, when the server refuses |
 
 Inside a transaction only the server bounds a statement: a client timeout
-would leave the `ROLLBACK` queued behind it. Each connection also sets
+would leave the `ROLLBACK` queued behind it. The timeout of the job or request
+a statement belongs to works in both modes, inside a transaction too: `KILL
+QUERY` through a second connection stops the statement
+([Operations](operations.md#requests-past-their-timeout)). Each connection also sets
 `innodb_lock_wait_timeout` (the server's default is 50 s), so a statement
 waiting for a row lock, a write or a locking read (`lockForUpdate`,
 `sharedLock`), fails with error 1205, which `transaction(attempts:)`
@@ -1313,6 +1316,10 @@ cannot, so two rules keep it safe:
   `await` every query inside `DB.transaction`; `dartisan lint`
   (`unawaited_in_db_transaction`) points out the ones that are not,
   including `unawaited(...)` and `.ignore()`.
+  A nested `DB.transaction` still open when the body around it returns
+  rolls that body back too: `DB.transaction` throws a `StateError` naming
+  the open savepoint, runs the rollback callbacks and sends no job, because
+  the nested work has no outcome yet.
 
 A transaction holds its connection until it ends, so a body waiting on a
 slow external call can empty the pool. `DB.transaction(fn, timeout:
@@ -2105,11 +2112,29 @@ a cursor issued by either framework works in the other. Use
 `paginate()` runs `COUNT(*)` for the total only when it has to. It reads
 the first page before it counts, and a first page that is not full (an
 empty one too) is every row there is, so its count is left out. Later pages
-are counted first, and so is a query whose count may differ from its number
-of rows, or that locks them: one with `groupBy`, `having`, raw SQL in the
-selection or the order, or a row lock. Laravel always counts first; the
-JSON is the same. A test that expects an exact number of
-queries (`DB.withQueryCount`) sees one less for such a first page.
+are counted first, and so is a query with `groupBy`, `having`, `distinct`,
+a union, raw SQL in the selection or the order, or a row lock. Laravel
+always counts first; the JSON is the same. A test that expects an exact
+number of queries (`DB.withQueryCount`) sees one less for such a first page.
+
+The total is the number of rows the query returns over all pages. For
+`groupBy` it is the number of groups, for `having` what it keeps, and for
+`distinct` or a union the rows that are left: these are counted as
+`SELECT COUNT(*) FROM (<the query>)`. MySQL and MariaDB refuse such a
+subquery when it selects two columns of one name (`posts.id` and
+`users.id`, or `*` over a join): select the columns, with an alias for one
+of the two. Raw SQL that changes the number of rows is
+not seen, so write `distinct()`, not `selectRaw('DISTINCT kind')`. With
+`lockForUpdate()` or `sharedLock()` PostgreSQL locks the rows of the page
+only; MySQL and MariaDB lock every row they count, as in Laravel.
+
+`count()` and the other aggregates read a union, or a query with `having`,
+the same way: `sum('total')` adds up the `total` column of its rows, and
+its `limit` holds. `distinct().count()` is the number of distinct rows.
+Laravel ignores the `distinct()` there and in the total of `paginate()`.
+After `groupBy()` alone, `count()` is the count of the first group, as in
+Laravel; the number of groups is `(await query.get()).length`, or the total
+of a page.
 
 For a read endpoint that serves raw columns, return
 `DB.table('users').orderBy('id').paginateJson(columns: ['id', 'name'])`.

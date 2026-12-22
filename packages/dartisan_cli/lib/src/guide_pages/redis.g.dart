@@ -163,7 +163,8 @@ broadcast; locks and rate limits go to the `redis` store as usual. Until
 tracking is running, and on servers without it, every read goes to Redis.
 An entry lives at most `REDIS_TIERED_TTL` and follows the key's own time to
 live; at most `REDIS_TIERED_MAX_KEYS` stay, the least recently read leaving
-first.
+first. A read from L1 gives the object kept there, the same one to every
+caller in the isolate: copy a list or a map before you change it.
 
 ## Cache tags
 
@@ -324,8 +325,8 @@ CLI.
   per isolate for a key, so the source gets more load than usual. Writes of
   your own (`Cache.put`), like locks and pushed jobs, throw. A request that
   does not catch the error is answered with `503`, `Retry-After` and
-  `{"message": "Service Unavailable"}`, and the log gets one line a second
-  at most. `exceptions.unavailable<SearchDown>()` in `withExceptions` does
+  `{"message": "Service Unavailable"}` (with `APP_DEBUG=true`, the error page
+  that names the cause), and the log gets one line a second at most. `exceptions.unavailable<SearchDown>()` in `withExceptions` does
   the same for an error of your own. Where a miss decides
   something (is this token revoked?), read with
   `Cache.store().getStrict(key)` or `manyStrict(keys)`, which throw

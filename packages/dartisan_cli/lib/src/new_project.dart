@@ -553,6 +553,10 @@ APP_PORT=8000
 # CACHE_STORE, CACHE_LIMITER or QUEUE_UNIQUE_LOCK_STORE is not shared;
 # unset, production warns; false checks nothing
 # APP_CLUSTERED=
+# Near the container's memory limit, in percent of it: a warning in the log,
+# and a drain with exit code 12 for the process manager to start it again
+# SERVER_MEMORY_WARN_PERCENT=80
+# SERVER_MEMORY_RESTART_PERCENT=0
 # Load shedding: 503 + Retry-After while a worker's event loop is late, or
 # its queries keep waiting for a pooled database connection, by more than
 # this (500ms in production when unset; 0 or off for none)
@@ -563,6 +567,10 @@ APP_PORT=8000
 # the connections of a busy database, and none otherwise. A number fixes it;
 # 0 or off for no limit
 # HTTP_MAX_CONCURRENCY=auto
+# The work of a request answered 503 at its timeout: enforce cancels it, so
+# its transaction rolls back and its connection is free; observe, the default
+# when unset, lets it run on and logs what it waited on
+HTTP_CANCEL_ON_TIMEOUT=enforce
 # Request body limit in bytes (50 MiB; 0 for none), and the lower limits of
 # JSON and form bodies (1 MiB each; 0 for none of their own).
 # BodyLimitsMiddleware replaces the JSON and form limits with its own, never

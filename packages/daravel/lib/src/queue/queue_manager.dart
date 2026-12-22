@@ -4,6 +4,7 @@ import 'dart:math' as math;
 
 import 'package:uuid/uuid.dart';
 
+import '../foundation/cancellation.dart';
 import '../foundation/clock.dart';
 
 import '../cache/cache.dart';
@@ -364,6 +365,12 @@ final class JobProcessor {
 
   /// Processes [queued] from [driver]. [tries]/[backoff] override the job's
   /// own values when the worker was started with `--tries/--backoff`.
+  ///
+  /// Inside cancellable work (the `sync` queue runs a job in the request
+  /// that dispatches it) the handler is cancelled with that work: its
+  /// [JobContext.cancellation] follows the [CancellationToken] of the
+  /// caller. The bookkeeping around it is not, so the job is still recorded
+  /// as failed and its unique lock given back.
   Future<JobOutcome> process(
     QueueDriver driver,
     QueuedJob queued, {
@@ -372,6 +379,32 @@ final class JobProcessor {
     Duration? timeout,
     Duration? extendEvery,
     void Function(QueuedJob job, DateTime until)? onReservationExtended,
+  }) {
+    final caller = CancellationToken.current;
+    return CancellationToken.uncancellable(
+      () => _process(
+        driver,
+        queued,
+        caller: caller,
+        tries: tries,
+        backoff: backoff,
+        timeout: timeout,
+        extendEvery: extendEvery,
+        onReservationExtended: onReservationExtended,
+      ),
+    );
+  }
+
+  Future<JobOutcome> _process(
+    QueueDriver driver,
+    QueuedJob queued, {
+    required CancellationToken? caller,
+    required int? tries,
+    required List<Duration>? backoff,
+    required Duration? timeout,
+    required Duration? extendEvery,
+    required void Function(QueuedJob job, DateTime until)?
+    onReservationExtended,
   }) async {
     final payload = queued.payload;
     final Job job;
@@ -466,6 +499,9 @@ final class JobProcessor {
     // and started attempt 2 beside attempt 1 in this very worker.
     (Object, StackTrace)? stray;
     var running = true;
+    if (caller != null) {
+      ctx.cancellation.follow(caller);
+    }
     try {
       await ctx.cancellation.run(
         // Whether a failure is retried: not on `sync`, which runs the job
@@ -481,19 +517,30 @@ final class JobProcessor {
                 // Only this timer is the job's timeout: a TimeoutException
                 // of the handler's own (an HTTP client's) is an ordinary
                 // failure, retried with backoff, as it was not before.
-                await job
-                    .handle(ctx)
-                    .timeout(
-                      limit,
-                      onTimeout: () {
-                        ctx.cancelled = true;
-                        timedOut = true;
-                        throw TimeoutExceededException(
-                          payload.displayName,
-                          limit,
-                        );
-                      },
-                    );
+                ctx.cancellation.expireIn(limit, ctx.givenUp);
+                try {
+                  await job
+                      .handle(ctx)
+                      .timeout(
+                        limit,
+                        onTimeout: () {
+                          ctx.cancelled = true;
+                          timedOut = true;
+                          throw TimeoutExceededException(
+                            payload.displayName,
+                            limit,
+                          );
+                        },
+                      );
+                } on OperationCancelledException {
+                  if (!ctx.cancellation.expired) {
+                    rethrow;
+                  }
+                  // A query stopped at the same moment, heard of before the
+                  // timer: the same timeout, with a handler that has ended.
+                  timedOut = true;
+                  throw TimeoutExceededException(payload.displayName, limit);
+                }
               });
             },
             onUncaughtError: (e, s) {
@@ -516,6 +563,9 @@ final class JobProcessor {
       trace = s;
     } finally {
       running = false;
+      ctx.cancellation
+        ..unfollow()
+        ..disarm();
       heartbeat?.cancel();
     }
     final strayError = stray;
@@ -582,7 +632,7 @@ final class JobProcessor {
         stackTrace: trace,
       ),
     );
-    if (timedOut && !exhausted) {
+    if (timedOut && ctx.abandoned && !exhausted) {
       // The handler's future was abandoned, not cancelled: it is still
       // running while the job is released for another attempt. The worker
       // that sees this stops after its bookkeeping, so the process is
@@ -1346,8 +1396,20 @@ final class QueueManager {
     final db = database;
     if ((afterCommit ?? config.afterCommit) && db != null) {
       if (!db.inTransaction) {
+        if (db.transactionLost) {
+          // Cancelled work that goes on hears of it, as at a query.
+          CancellationToken.current?.throwIfCancelled();
+        }
         // The zone may outlive a commit or rollback. Let the database
         // route the push before taking any unique lock.
+        var dropped = false;
+        db.afterRollback(() {
+          dropped = true;
+          _logDropped(job);
+        });
+        if (dropped) {
+          return null;
+        }
         Object? id;
         await db.afterCommit(() async {
           id = await _pushNow(job, targetQueue, targetConnection, delay);
@@ -1361,14 +1423,29 @@ final class QueueManager {
       // not after its commit; a rollback gives it back, before a retry of
       // `transaction(attempts:)` runs the body again; the push itself waits
       // for the commit (G1.5).
-      final locks = await _takeLocks(job, delay);
+      //
+      // The hook comes first: the transaction can roll back while the store
+      // has not answered yet, and a later push must know that this lock is
+      // on its way back ([_rolledBackTakes]).
+      final take = _LockTake();
+      db.afterRollback(take.rollBack);
+      // Nobody has to await a dispatch, and a lock store in the database
+      // takes its locks inside this transaction: its end waits for them.
+      final locks = job.uniqueId == null
+          ? await _takeLocks(job, delay)
+          : await db.holdOpen(
+              () => _takeLocks(job, delay, take),
+              orFail:
+                  'The transaction was rolled back: its body returned while '
+                  'the unique lock of the job ${job.displayName} was being '
+                  'taken, and the lock store has not answered.',
+            );
       if (locks == null) {
+        if (take.rolledBack) {
+          _logDropped(job);
+        }
         return null;
       }
-      // The transaction can roll back while lock acquisition is awaiting
-      // the store. In that case the rollback hook fires immediately.
-      Future<void>? releasing;
-      db.afterRollback(() => releasing = locks.release());
       await db.afterCommit(() async {
         try {
           await _pushHeld(job, targetQueue, targetConnection, locks);
@@ -1395,13 +1472,19 @@ final class QueueManager {
           Error.throwWithStackTrace(error, stackTrace);
         }
       });
-      if (releasing != null) {
-        await releasing;
-      }
       return null;
     }
     return _pushNow(job, targetQueue, targetConnection, delay);
   }
+
+  /// Says why a push of late work (a timer or an un-awaited future started
+  /// in a transaction's body) queued nothing. One made in time is dropped by
+  /// a rollback too, as its caller expects, and is not logged.
+  void _logDropped(Job job) => logger?.debug(
+    'Job ${job.displayName} was not pushed: the transaction it was dispatched '
+    'from has rolled back. Start work that must outlive the transaction '
+    'outside its body, or push with afterCommit: false.',
+  );
 
   /// `DebounceLock::acquire`: the last dispatch owns the key, and each job
   /// checks it when it runs, so this works on every driver. Answers the
@@ -1476,36 +1559,156 @@ final class QueueManager {
   /// at the push ([_pushHeld]): taken at a dispatch inside a transaction, it
   /// would make the job still queued drop itself while the transaction is
   /// open, and a rollback would then lose both.
-  Future<_DispatchLocks?> _takeLocks(Job job, Duration? delay) async {
-    String? uniqueKey;
-    Lock? unique;
+  ///
+  /// A cancel stops it before the first lock or not at all ([_acquireUnique]).
+  ///
+  /// With a [take], the push belongs to a transaction that may roll back
+  /// meanwhile: the lock is then given back here, and null returned.
+  Future<_DispatchLocks?> _takeLocks(
+    Job job,
+    Duration? delay, [
+    _LockTake? take,
+  ]) async {
+    CancellationToken.current?.throwIfCancelled();
     final uniqueId = job.uniqueId;
-    if (uniqueId != null) {
-      final store = lockStore;
-      if (store == null) {
-        throw const ConfigException('Unique jobs need a cache lock store.');
-      }
-      uniqueKey = QueueLockKeys.unique(
-        job.displayName,
+    if (uniqueId == null) {
+      return _DispatchLocks(null, null, delay, job, logger);
+    }
+    final store = lockStore;
+    if (store == null) {
+      throw const ConfigException('Unique jobs need a cache lock store.');
+    }
+    final uniqueKey = QueueLockKeys.unique(
+      job.displayName,
+      uniqueId,
+      hashed: job.uniqueKeyHashesDisplayName,
+    );
+    await _rolledBackTakes(uniqueKey, job);
+    if (take == null) {
+      return _acquireUnique(store, uniqueKey, uniqueId, job, delay);
+    }
+    if (take.rolledBack) {
+      return null;
+    }
+    final takes = _takes[uniqueKey] ??= [];
+    takes.add(take);
+    try {
+      final locks = await _acquireUnique(
+        store,
+        uniqueKey,
         uniqueId,
-        hashed: job.uniqueKeyHashesDisplayName,
+        job,
+        delay,
+        take,
       );
-      // Laravel's `uniqueFor` 0 is a lock that never expires; 365 days
-      // here, so a lock left behind recovers (a deliberate difference,
-      // ADR-041).
-      final ttl = job.uniqueFor == Duration.zero
-          ? const Duration(days: 365)
-          : job.uniqueFor;
-      unique = store.lock(uniqueKey, ttl: ttl);
-      if (!await unique.acquire()) {
-        logger?.debug(
-          'Unique job ${job.displayName} [$uniqueId] already pending; skipped.',
-        );
+      if (take.rolledBack) {
+        if (locks != null) {
+          await _releaseAfterRollback(locks);
+        }
         return null;
       }
+      return take.locks = locks;
+    } finally {
+      takes.remove(take);
+      if (takes.isEmpty) {
+        _takes.remove(uniqueKey);
+      }
+      take.settled.complete();
     }
-    return _DispatchLocks(uniqueKey, unique, delay, job, logger);
   }
+
+  /// Gives back [locks] of a push whose transaction has rolled back: through
+  /// the database manager, which runs it in a zone whose queries still work
+  /// (a lock store in the database), at once or when the transaction around
+  /// the failed one has ended. A push that waits for the lock waits for that
+  /// too.
+  Future<void> _releaseAfterRollback(_DispatchLocks locks) {
+    final released = Completer<void>();
+    database!.afterRollback(
+      () => locks.release().whenComplete(released.complete),
+    );
+    return released.future;
+  }
+
+  /// The unique locks being taken for transactions, by lock key.
+  final Map<String, List<_LockTake>> _takes = {};
+
+  /// Waits for the locks of [uniqueKey] that a rolled-back transaction is
+  /// still taking: the store may already hold one for it, and this push (a
+  /// retry of `transaction(attempts:)`, say) would be skipped as a duplicate
+  /// of a job that is never queued (#1024). A store that does not answer
+  /// fails this push, which rolls its transaction back, rather than hold it
+  /// for ever or lose the job. A cancel ends the wait: no lock is held yet.
+  Future<void> _rolledBackTakes(String uniqueKey, Job job) async {
+    final pending = [
+      for (final take in _takes[uniqueKey] ?? const <_LockTake>[])
+        if (take.rolledBack) take.settled.future,
+    ];
+    if (pending.isEmpty) {
+      return;
+    }
+    const limit = Duration(seconds: 10);
+    final token = CancellationToken.current;
+    final cancelled = Completer<void>();
+    final listener = token?.onCancel(cancelled.complete);
+    try {
+      await Future.any([Future.wait(pending), cancelled.future]).timeout(
+        limit,
+        onTimeout: () => throw TimeoutException(
+          'A transaction that rolled back is still taking the unique lock of '
+          '${job.displayName}; the lock store has not answered',
+          limit,
+        ),
+      );
+    } finally {
+      listener?.remove();
+    }
+    token?.throwIfCancelled();
+  }
+
+  /// Takes the unique lock, or leaves no key of it: one left behind would
+  /// skip the dispatches of this id until it expires. So a cancel does not
+  /// stop it between the store's answer and what is done with it.
+  Future<_DispatchLocks?> _acquireUnique(
+    CacheRepository store,
+    String uniqueKey,
+    String uniqueId,
+    Job job,
+    Duration? delay, [
+    _LockTake? take,
+  ]) => CancellationToken.uncancellable(() async {
+    // Laravel's `uniqueFor` 0 is a lock that never expires; 365 days
+    // here, so a lock left behind recovers (a deliberate difference,
+    // ADR-041).
+    final ttl = job.uniqueFor == Duration.zero
+        ? const Duration(days: 365)
+        : job.uniqueFor;
+    final unique = store.lock(uniqueKey, ttl: ttl);
+    final locks = _DispatchLocks(uniqueKey, unique, delay, job, logger);
+    try {
+      if (await unique.acquire()) {
+        return locks;
+      }
+    } catch (_) {
+      // The store may have the key, and only its answer is lost.
+      if (take == null || database!.inTransaction) {
+        await locks.release();
+      } else if (take.rolledBack) {
+        // Not waited for, here or by the next push: on a database of one
+        // connection that push may hold the one this needs.
+        unawaited(_releaseAfterRollback(locks));
+      } else {
+        // The transaction can only roll back now, which gives it back. Not
+        // waited for: its body may still run, and wait for this push.
+        take.locks = locks;
+      }
+      rethrow;
+    }
+    logger?.debug(
+      'Unique job ${job.displayName} [$uniqueId] already pending; skipped.',
+    );
+    return null;
+  });
 
   /// Pushes [job] holding [locks], taking its debounce owner first; a
   /// failed push gives both back.
@@ -1522,10 +1725,9 @@ final class QueueManager {
         if (store == null) {
           throw const ConfigException('Debounced jobs need a cache store.');
         }
-        final (token, overdue, undo) = await _acquireDebounce(
-          store,
-          job,
-          debounce,
+        // Whole, or a cancel in the middle would lose [undo].
+        final (token, overdue, undo) = await CancellationToken.uncancellable(
+          () => _acquireDebounce(store, job, debounce),
         );
         locks
           ..owner = token
@@ -2160,7 +2362,7 @@ final class _DispatchLocks {
 
   bool _released = false;
 
-  /// Gives both back, once.
+  /// Gives back the one it holds, once.
   Future<void> release() async {
     if (_released) {
       return;
@@ -2168,7 +2370,9 @@ final class _DispatchLocks {
     _released = true;
     try {
       await unique?.release();
-      await undoDebounce?.call();
+      if (undoDebounce case final undo?) {
+        await CancellationToken.uncancellable(undo);
+      }
     } on Object catch (error, stackTrace) {
       logger?.error(
         'Could not undo the locks of a failed push of ${job.displayName}',
@@ -2176,6 +2380,26 @@ final class _DispatchLocks {
         stackTrace: stackTrace,
       );
     }
+  }
+}
+
+/// The unique lock a push inside a transaction is taking.
+final class _LockTake {
+  bool rolledBack = false;
+
+  /// The lock, once the store gave it, or failed, before a rollback.
+  _DispatchLocks? locks;
+
+  /// Completes when the store has answered, and the lock of a transaction
+  /// that rolled back meanwhile is given back.
+  final Completer<void> settled = Completer<void>();
+
+  /// Gives the lock back. One the store has not answered for is given back
+  /// by the push itself: waiting for it here would hold up the caller of a
+  /// transaction that timed out.
+  Future<void> rollBack() async {
+    rolledBack = true;
+    await locks?.release();
   }
 }
 

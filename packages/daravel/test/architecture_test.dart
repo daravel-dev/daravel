@@ -540,6 +540,11 @@ const Map<String, (int, String)> _knownLongLived = {
     'the coordinator and its lag probe (_probeLag), created at boot; the '
         "channels' timeout sweep runs detached",
   ),
+  'server/memory_watch.dart': (
+    1,
+    'reads the memory of the server from the time it listens until it '
+        'stops, in the main isolate',
+  ),
   'server/process_supervisor.dart': (
     6,
     'the process supervisor: children output, SIGINT, SIGTERM, SIGHUP '
@@ -567,6 +572,8 @@ const Map<String, String> _knownFutureFields = {
   'broadcasting/cluster.dart:_loop':
       'the relay loop, awaited only by close() at shutdown',
   'broadcasting/cluster.dart:_wake': 'wakes the relay loop; one owner',
+  'cache/cache.dart:_turn':
+      'completed with no error, by a joined caller in its finally',
   'cache/stores.dart:_lastRun':
       'background prune: never fails (catchError), awaited by tests only',
   'cache/stores.dart:_pruning': 'background prune: never fails (catchError)',
@@ -575,6 +582,10 @@ const Map<String, String> _knownFutureFields = {
   'concurrency/compute_pool.dart:completer': 'one worker spawn, one owner',
   'concurrency/compute_pool.dart:_stopped': 'completed with no error',
   'database/database_manager.dart:_children': 'a chain that never fails',
+  'database/database_manager.dart:_done': 'completed with no error',
+  'database/database_manager.dart:_ended': 'completed with no error',
+  'database/database_manager.dart:_running':
+      'no future but a count, read in the getter of one (_turn)',
   'database/orm/model.dart:_allowed':
       'completed with a value; kept only during one synchronous call',
   'database/orm/model.dart:future': 'per object, one owner',
@@ -582,6 +593,7 @@ const Map<String, String> _knownFutureFields = {
       'endings under way: each tracked future catches its error, never fails',
   'database/sqlite_driver.dart:_transactionQueue': 'a chain that never fails',
   'database/sqlite_driver.dart:_activeDone': 'completed with no error',
+  'queue/queue_manager.dart:settled': 'completed with no error',
   'server/supervisor.dart:releasing': 'in one zone; it never fails',
   'foundation/embedded_workers.dart:_stopped':
       'the first stop, completing without an error for later callers',

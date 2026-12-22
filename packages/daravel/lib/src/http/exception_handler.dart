@@ -69,13 +69,15 @@ final class _SolutionProvider<T extends Object> {
 /// the errors named with [unavailable] (the application names the cache's
 /// `CacheUnreachableException`): something is busy or gone, and nothing is
 /// wrong with the request. They are answered as load shedding answers,
-/// `503` with `Retry-After` and `{"message": "Service Unavailable"}`; those
-/// named with [unavailable] also with [debug].
+/// `503` with `Retry-After` and `{"message": "Service Unavailable"}`.
 ///
-/// With [debug] (`APP_DEBUG`), everything else but an [HttpException] gets
-/// the error page (Ignition's), a full pool with its `503` too (a query
-/// awaited outside its transaction fills a small one without any load): for
-/// a browser ([Request.acceptsHtml], not [Request.expectsJson]) an HTML page with the exception, the frames with
+/// With [debug] (`APP_DEBUG`), everything but an [HttpException] gets the
+/// error page (Ignition's). So do those errors, also as the cause of a
+/// [ServiceUnavailableHttpException] (a session, a denylist), and stay a
+/// `503`: a query awaited outside its transaction fills a small pool without
+/// any load, and a developer whose Redis does not run reads why. For a
+/// browser ([Request.acceptsHtml], not [Request.expectsJson]) it is an HTML
+/// page with the exception, the frames with
 /// the source around each line ([sourceLocator]), the request with its
 /// sensitive headers masked, the route, the request's queries, the
 /// application, the [solution]s, and the whole as Markdown to copy; for
@@ -260,15 +262,17 @@ final class ExceptionHandler {
     if (error is ValidationException) {
       return Response.json(error.toJson(), status: 422);
     }
-    if (error is HttpException) {
-      // Laravel's renderable exceptions: one that renders itself.
-      if (error.render(request) case final response?) {
-        return response;
-      }
+    final http = error is HttpException ? error : null;
+    // Laravel's renderable exceptions: one that renders itself.
+    if (http?.render(request) case final response?) {
+      return response;
+    }
+    final busy = _unavailableCause(error) != null;
+    if (error is HttpException && !(busy && debug)) {
       final body = <String, Object?>{'message': error.message};
-      final headers = _unavailableCause(error) == null
-          ? error.headers
-          : {..._busyHeaders(), ...error.headers};
+      final headers = busy
+          ? {..._busyHeaders(), ...error.headers}
+          : error.headers;
       final missed = debug ? _routeMisses[error] : null;
       if (missed != null) {
         final solutions = _solutionsFor(error, request, missed);
@@ -301,19 +305,13 @@ final class ExceptionHandler {
           ? Response.json(body, status: 401, headers: error.headers)
           : laravelErrorResponse(body, status: error.status, headers: headers);
     }
-    final cause = _unavailableCause(error);
-    if (cause != null && cause is! PoolExhaustedException) {
-      return laravelErrorResponse(
-        const <String, Object?>{'message': 'Service Unavailable'},
-        status: 503,
-        headers: _busyHeaders(),
-      );
-    }
-    final busy = cause != null;
     final status = busy ? 503 : 500;
-    final headers = busy ? _busyHeaders() : const <String, String>{};
+    final headers = busy
+        ? {..._busyHeaders(), ...?http?.headers}
+        : const <String, String>{};
     final payload = <String, Object?>{
-      'message': busy ? 'Service Unavailable' : 'Server Error',
+      'message':
+          http?.message ?? (busy ? 'Service Unavailable' : 'Server Error'),
     };
     if (!debug) {
       return laravelErrorResponse(payload, status: status, headers: headers);

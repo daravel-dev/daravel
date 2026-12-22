@@ -65,11 +65,12 @@ A step that does not apply is skipped, with the reason: a project without
 form requests, a database without the tables of the models (run
 `dartisan migrate` first), or code that does not compile, which
 `analyze` reports and which would stop `names:sync` and the tests. A
-skipped step does not fail the check. When only some models have no table,
-`model:sync` compares the others and names those; `dartisan model:sync
---check` on its own exits 1 for them. `names:sync` compares with the routes
-of this machine's environment, so run the check with the same `APP_ENV`
-everywhere.
+skipped step does not fail the check. As soon as one model has its table, a
+model without one fails `model:sync`, with its table named: run
+`dartisan migrate`, or check the `table:` of the model. (A model without the
+`<dartisan:accessors>` region, or on a `connection:` of its own, is named and
+does not fail.) `names:sync` compares with the routes of this machine's environment, so run the check with the same
+`APP_ENV` everywhere.
 
 `--fix` runs the safe fixer of a step that failed and checks it again: the
 three sync commands, `lint --fix` and `dart format`. It never changes a file
@@ -186,6 +187,7 @@ mechanical, and `dart analyze` finds the rest.
 | `route:list` | The route table |
 | `route:explain <METHOD> <path> [--host] [--json]` | Why a request matches a route, misses (`404`, `405`) or runs the middleware it runs, without a server ([Routing](routing.md#explaining-a-request)) |
 | `openapi:generate [--output]` | OpenAPI 3.1 from the routes and their declared metadata |
+| `api:breaking --against=<ref\|file> [--allow] [--strict] [--json]` | The API changes that break clients built for an older version; exits 1 when there are any, 2 when it could not compare ([Flutter client](flutter-client.md#old-versions-of-the-app)) |
 | `client:flutter [--output] [--package-name] [--prefix] [--state] [--watch]` | A typed Dart/Flutter client package from the routes, with the server's validation rules ([Flutter client](flutter-client.md)) |
 
 ## Database

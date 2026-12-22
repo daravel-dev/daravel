@@ -5,6 +5,8 @@ ctor AccessorPlan.new(0) required List<String>
 ctor AccessorPlan.new(1) required List<String>
 ctor AdoptCommand.new generative
 ctor AdoptCommand.new(root:) optional String?
+ctor ApiBreakingCommand.new generative
+ctor ApiBreakingCommand.new(0) required Application Function()
 ctor AuditCheck.new const generative
 ctor AuditCheck.new(0) required String
 ctor AuditCheck.new(1) required String
@@ -211,6 +213,7 @@ ctor ModelSource.new(guarded:) optional List<String> = const <String>['*']
 ctor ModelSource.new(primaryKey:) required String
 ctor ModelSource.new(relations:) optional List<({String kind, String name, String? related})> = const <ModelRelation>[]
 ctor ModelSource.new(table:) required String
+ctor ModelSource.new(timestampColumns:) optional Set<String> = const <String>{}
 ctor ModelSyncCommand.new generative
 ctor ModelSyncCommand.new(0) required Application Function()
 ctor ModelsBarrel.new generative
@@ -397,6 +400,7 @@ lib dartisan_cli.dart AboutCommand
 lib dartisan_cli.dart AccessorPlan
 lib dartisan_cli.dart AdoptCommand
 lib dartisan_cli.dart Ansi
+lib dartisan_cli.dart ApiBreakingCommand
 lib dartisan_cli.dart AppFactory
 lib dartisan_cli.dart ApplicationShutdownScope
 lib dartisan_cli.dart AuditCheck
@@ -760,6 +764,9 @@ member Ansi.gray value
 member Ansi.green value
 member Ansi.red value
 member Ansi.yellow value
+member ApiBreakingCommand.description getter -> String
+member ApiBreakingCommand.name getter -> String
+member ApiBreakingCommand.run method -> Future<int>
 member ApplicationShutdownScope.shutdownScope getter -> ShutdownScope
 member AuditCheck.id field final String
 member AuditCheck.name field final String
@@ -1209,6 +1216,7 @@ member ModelSource.parse(0) required String
 member ModelSource.primaryKey field final String
 member ModelSource.relations field final List<({String kind, String name, String? related})>
 member ModelSource.table field final String
+member ModelSource.timestampColumns field final Set<String>
 member ModelSyncCommand.description getter -> String
 member ModelSyncCommand.inEntryFlag field static const String
 member ModelSyncCommand.name getter -> String
@@ -2155,6 +2163,7 @@ type AboutCommand final class extends DaravelCommand
 type AccessorPlan final class
 type AdoptCommand final class extends Command<int>
 type Ansi enum
+type ApiBreakingCommand final class extends DaravelCommand
 type AppFactory typedef Application Function()
 type ApplicationShutdownScope extension on Application
 type AuditCheck final class

@@ -154,7 +154,7 @@ membutuhkannya (`{user:7}:a`, `{user:7}:b`), atau server menjawab
 berlaku di sana.
 
 ## Cache di setiap isolate
-<!-- sha256:a79782ff0f70 -->
+<!-- sha256:0cba6c7b019b -->
 
 `CACHE_STORE=tiered` menyimpan apa yang dibaca setiap isolate di memorinya
 sendiri (L1) di depan Redis (L2), dan Redis memberi tahu setiap server saat
@@ -173,7 +173,9 @@ nilai-nilai itu yang di-broadcast; lock dan rate limit tetap ke store
 tidak mendukungnya, setiap pembacaan langsung ke Redis. Sebuah entri hidup
 paling lama `REDIS_TIERED_TTL` dan mengikuti time to live key-nya sendiri;
 paling banyak `REDIS_TIERED_MAX_KEYS` yang disimpan, dan yang paling lama
-tidak dibaca keluar lebih dulu.
+tidak dibaca keluar lebih dulu. Pembacaan dari L1 memberi objek yang disimpan
+di sana, objek yang sama bagi setiap pemanggil di isolate itu: salin list atau
+map sebelum mengubahnya.
 
 ## Cache tags
 <!-- sha256:699fef3ada84 -->
@@ -340,7 +342,7 @@ tidak ikut mengompilasi CLI.
 | `cache:prune-stale-tags [--store]` | Membuang key yang sudah kedaluwarsa dari daftar tag |
 
 ## Jaminan
-<!-- sha256:e020f44b639d -->
+<!-- sha256:690deae3b683 -->
 
 - **Pembacaan cache fail-open:** saat Redis mati, pembacaan dianggap miss
   dan aplikasi menjawab dari sumber aslinya. `Cache.remember`,
@@ -349,7 +351,8 @@ tidak ikut mengompilasi CLI.
   lebih besar dari biasanya. Penulisan Anda sendiri (`Cache.put`), juga lock
   dan job yang di-push, melempar exception. Request yang tidak menangkapnya
   dijawab `503` dengan `Retry-After` dan `{"message": "Service
-  Unavailable"}`, dan log mendapat paling banyak satu baris per detik.
+  Unavailable"}` (dengan `APP_DEBUG=true`, halaman error yang menyebutkan
+  penyebabnya), dan log mendapat paling banyak satu baris per detik.
   `exceptions.unavailable<SearchDown>()` di `withExceptions` melakukan hal
   yang sama untuk error Anda sendiri.
   Bila sebuah miss menentukan sesuatu (apakah token ini sudah dicabut?),

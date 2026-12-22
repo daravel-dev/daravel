@@ -152,8 +152,10 @@ accept `text/event-stream` gets JSON and no notifications.
 
 `notifications/cancelled` cancels `context.cancellation`, Daravel's
 `CancellationToken`: `isCancelled` turns true, `throwIfCancelled()` throws,
-and a `DB.transaction` rolls back instead of committing. No response is
-sent for a cancelled request. When the cancellation reaches another isolate
+a query does not start, and a `DB.transaction` rolls back instead of
+committing. No response is sent for a cancelled request. The same happens to a
+call whose HTTP request passes its timeout before the answer has begun, with
+`HTTP_CANCEL_ON_TIMEOUT=enforce`; the client gets the `503`. When the cancellation reaches another isolate
 than the one running the tool, it goes through the session store and is
 seen within `MCP_STREAM_POLL`.
 
@@ -283,7 +285,9 @@ one handlers see.
   sessions each process keeps; read past the near copy of `CACHE_PROCESS_L1_TTL`, so a
   session ended in one isolate is gone at once in the others) for
   `MCP_SESSION_TTL` after its last request. It is bound to the user who
-  started it: another user's request with it is a 403. A request without the
+  started it: another user's request with it is a 403, and one whose user
+  cannot be read (the store of the guard is down) fails with the guard's
+  error, for a JWT a 503. A request without the
   header is a 400, with an expired one a 404 (the client starts again).
   While the store cannot be reached (Redis is down) it is a 503: the session
   is still there, and the client tries again later.

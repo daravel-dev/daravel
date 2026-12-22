@@ -292,15 +292,9 @@ final class CheckCommand extends Command<int> {
     if (found.isEmpty) {
       return null;
     }
-    // git names a file from the root of the repository, which may be above
-    // the project.
-    final named = [
-      for (final file in asked)
-        if (found.any((f) => f.$1 == file || f.$1.endsWith('/$file'))) file,
-    ];
     return 'not fixed: git checkout could not bring back what is uncommitted '
         'in these files; commit or stash them, or pass --fix --force: '
-        '${(named.isEmpty ? [for (final f in found) f.$1] : named).join(', ')}';
+        '${[for (final (file, _) in found) file].join(', ')}';
   }
 
   /// A step that cannot run has failed: nothing was checked.
@@ -346,7 +340,7 @@ final class CheckCommand extends Command<int> {
     final folder = _relative(_paths.requests);
     final findings = <_Finding>[
       for (final line in const LineSplitter().convert(output))
-        if (RegExp(r'^(\S+\.dart): (.+)$').firstMatch(line) case final match?)
+        if (RegExp(r'^(.+?\.dart): (.+)$').firstMatch(line) case final match?)
           if (match[2]!.startsWith('out of date'))
             (
               file: '$folder/${match[1]}',
@@ -389,47 +383,82 @@ final class CheckCommand extends Command<int> {
     List<String> named(String said) => [
       for (final line in lines) ?RegExp('^(\\w+): $said').firstMatch(line)?[1],
     ];
+    bool hasRegion(String model) =>
+        files[model] != null &&
+        File(files[model]!)
+            .readAsStringSync()
+            .contains('// <dartisan:accessors>');
     final noTable = named(r'table \[.*\] does not exist');
     final elsewhere = named(r'table \[.*\] is not on the default connection');
     final stale = named('out of date');
+    // One that has its table but no region counts: the database is
+    // migrated.
+    final nothingThere =
+        lines.contains('No models synced.') &&
+        named('no // <dartisan:accessors> region').isEmpty;
+    // Without the region model:sync writes nothing in a model, so it does
+    // not need the table.
+    final missing = {
+      for (final line in lines)
+        if (RegExp(r'^(\w+): table \[(.*)\] does not exist').firstMatch(line)
+            case final match? when hasRegion(match[1]!))
+          match[1]!: match[2]!,
+    };
+    final excused = [
+      for (final model in noTable)
+        if (nothingThere || !missing.containsKey(model)) model,
+    ];
     final notes = [
-      if (noTable.isNotEmpty)
+      if (excused.isNotEmpty)
         'not compared, no table (run dartisan migrate): '
-            '${noTable.join(', ')}',
+            '${excused.join(', ')}',
       if (elsewhere.isNotEmpty)
         'not compared, on a connection of its own: ${elsewhere.join(', ')}',
     ];
     final note = notes.isEmpty ? null : notes.join('; ');
-    // A missing table alone makes model:sync exit 1, for a CI job that
-    // migrates first. Here it is a database that has yet to be migrated,
-    // not a fault in the change, unless model:sync also says that it
-    // could not go on.
-    final onlyNoTable =
-        code == 1 &&
-        noTable.isNotEmpty &&
-        stale.isEmpty &&
-        !lines.any((line) => line.startsWith('model:sync: '));
-    if (code == 0 || onlyNoTable) {
-      if (!lines.contains('No models synced.')) {
-        return _Outcome.passed(note: note);
-      }
+    final stopped =
+        (code != 0 && code != 1) ||
+        lines.any((line) => line.startsWith('model:sync: '));
+    if (stopped) {
+      return _Outcome.said('model:sync --check', code, output);
+    }
+    // model:sync exits 1 for any missing table. When not one is there, it
+    // is a database that has yet to be migrated, not a fault in the change.
+    if (nothingThere && noTable.isNotEmpty) {
       return _Outcome.skipped(
-        noTable.isNotEmpty && elsewhere.isEmpty
+        elsewhere.isEmpty
             ? 'the database has no table of the models; run dartisan migrate'
-            : note ?? 'no model has a // <dartisan:accessors> region',
+            : note!,
       );
     }
-    return stale.isEmpty
+    if (code == 0) {
+      return lines.contains('No models synced.')
+          ? _Outcome.skipped(
+              note ?? 'no model has a // <dartisan:accessors> region',
+            )
+          : _Outcome.passed(note: note);
+    }
+    final findings = <_Finding>[
+      for (final model in stale)
+        (
+          file: files[model] == null ? null : _relative(files[model]!),
+          line: null,
+          message: '$model is out of date with the database schema',
+          fix: 'dartisan model:sync',
+        ),
+      for (final MapEntry(key: model, value: table) in missing.entries)
+        (
+          file: files[model] == null ? null : _relative(files[model]!),
+          line: null,
+          message:
+              '$model: table [$table] does not exist; run dartisan migrate, '
+              'or check `table:`',
+          fix: null,
+        ),
+    ];
+    return findings.isEmpty
         ? _Outcome.said('model:sync --check', code, output)
-        : _Outcome.failed([
-            for (final model in stale)
-              (
-                file: files[model] == null ? null : _relative(files[model]!),
-                line: null,
-                message: '$model is out of date with the database schema',
-                fix: 'dartisan model:sync',
-              ),
-          ], note: note);
+        : _Outcome.failed(findings, note: note);
   }
 
   Future<String?> _fixModels() async {

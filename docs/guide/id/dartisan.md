@@ -38,7 +38,7 @@ sebuah command.
 | `--version` (`-V`) | Versi CLI atau, di dalam proyek, versi framework-nya |
 
 ### Memeriksa perubahan
-<!-- sha256:75ba397cf5bc -->
+<!-- sha256:e7659ba686d7 -->
 
 `dartisan check` menjalankan semua yang harus dilewati sebuah perubahan,
 dengan urutan ini, dan keluar dengan kode 0 hanya bila setiap langkah lolos:
@@ -69,11 +69,13 @@ Langkah yang tidak berlaku dilewati, beserta alasannya: proyek tanpa form
 request, database yang belum punya tabel untuk model (jalankan
 `dartisan migrate` dulu), atau kode yang tidak bisa dikompilasi, yang
 dilaporkan `analyze` dan akan menghentikan `names:sync` serta test. Langkah
-yang dilewati tidak menggagalkan pemeriksaan. Bila hanya sebagian model yang
-belum punya tabel, `model:sync` membandingkan sisanya dan menyebut model-model
-itu; `dartisan model:sync --check` yang dijalankan sendiri keluar dengan kode
-1 untuk model tersebut. `names:sync` membandingkan dengan route di environment mesin ini, jadi jalankan pemeriksaan dengan
-`APP_ENV` yang sama di mana pun.
+yang dilewati tidak menggagalkan pemeriksaan. Begitu satu model sudah punya
+tabel, model yang belum punya membuat `model:sync` gagal, dan tabelnya
+disebut: jalankan `dartisan migrate`, atau periksa `table:` di model itu.
+(Model tanpa region `<dartisan:accessors>`, atau dengan `connection:` sendiri,
+hanya disebut dan tidak menggagalkan.)
+`names:sync` membandingkan dengan route di environment mesin ini, jadi
+jalankan pemeriksaan dengan `APP_ENV` yang sama di mana pun.
 
 `--fix` menjalankan perbaikan yang aman untuk langkah yang gagal, lalu
 memeriksanya lagi: ketiga command sync, `lint --fix`, dan `dart format`. File
@@ -186,7 +188,7 @@ Yang ia ketahui adalah catatan versinya sendiri: jalankan
 menemukan sisanya.
 
 ## Serve, test, dan build
-<!-- sha256:ec07719e925a -->
+<!-- sha256:c8901f0dec8f -->
 
 | Command | Fungsinya |
 | :-- | :-- |
@@ -196,6 +198,7 @@ menemukan sisanya.
 | `route:list` | Tabel route |
 | `route:explain <METHOD> <path> [--host] [--json]` | Mengapa sebuah request cocok dengan sebuah route, meleset (`404`, `405`) atau menjalankan middleware yang dijalankannya, tanpa server ([Routing](routing.md#menjelaskan-sebuah-request)) |
 | `openapi:generate [--output]` | OpenAPI 3.1 dari route dan metadata yang dideklarasikan |
+| `api:breaking --against=<ref\|file> [--allow] [--strict] [--json]` | Perubahan API yang merusak client yang dibuat untuk versi lama; exit 1 bila ada, 2 bila tidak bisa membandingkan ([Client Flutter](flutter-client.md#aplikasi-versi-lama)) |
 | `client:flutter [--output] [--package-name] [--prefix] [--state] [--watch]` | Paket client Dart/Flutter bertipe dari route, dengan rule validasi milik server ([Client Flutter](flutter-client.md)) |
 
 ## Database

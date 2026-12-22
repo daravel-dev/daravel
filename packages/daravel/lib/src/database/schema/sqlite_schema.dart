@@ -1,3 +1,4 @@
+import '../../foundation/cancellation.dart';
 import '../query_executor.dart';
 import 'blueprint.dart';
 import 'sqlite_generated.dart';
@@ -463,7 +464,10 @@ final class SqliteTableRebuilder {
       );
     } finally {
       if (switchedOff) {
-        await _executor.execute('PRAGMA foreign_keys = ON');
+        // Or the connection goes back to the pool without them.
+        await CancellationToken.uncancellable(
+          () => _executor.execute('PRAGMA foreign_keys = ON'),
+        );
       }
     }
   }
@@ -620,8 +624,10 @@ final class SqliteTableRebuilder {
       }
       await _executor.execute('RELEASE SAVEPOINT daravel_rebuild');
     } catch (_) {
-      await _executor.execute('ROLLBACK TO SAVEPOINT daravel_rebuild');
-      await _executor.execute('RELEASE SAVEPOINT daravel_rebuild');
+      await CancellationToken.uncancellable(() async {
+        await _executor.execute('ROLLBACK TO SAVEPOINT daravel_rebuild');
+        await _executor.execute('RELEASE SAVEPOINT daravel_rebuild');
+      });
       rethrow;
     }
   }

@@ -118,7 +118,7 @@ Exception lain dicatat ke log beserta stack trace-nya, dan model membaca
 `An internal error occurred.` (pesannya juga ikut jika `APP_DEBUG=true`).
 
 ### Progres, log, dan pembatalan
-<!-- sha256:9c536ce79685 -->
+<!-- sha256:c3b1a8d7ed50 -->
 
 <!-- include: packages/daravel_mcp/test/guide_examples_test.dart#mcp-progress -->
 ```dart
@@ -162,8 +162,11 @@ notifikasi.
 
 `notifications/cancelled` membatalkan `context.cancellation`, yaitu
 `CancellationToken` Daravel: `isCancelled` menjadi true,
-`throwIfCancelled()` melempar exception, dan `DB.transaction` di-rollback
-alih-alih di-commit. Request yang dibatalkan tidak dijawab. Jika pembatalan
+`throwIfCancelled()` melempar exception, query baru tidak dijalankan, dan
+`DB.transaction` di-rollback alih-alih di-commit. Request yang dibatalkan
+tidak dijawab. Hal yang sama terjadi pada panggilan yang request HTTP-nya
+melewati timeout sebelum jawabannya dimulai, dengan
+`HTTP_CANCEL_ON_TIMEOUT=enforce`; klien mendapat `503`. Jika pembatalan
 sampai ke isolate lain dari isolate yang menjalankan tool, pembatalan itu
 lewat session store dan terlihat dalam `MCP_STREAM_POLL`.
 
@@ -252,7 +255,7 @@ Argumen sebuah prompt adalah key tingkat atas dari rule-nya (wajib jika
 rule-nya `required`), dijelaskan oleh `argumentDescriptions`.
 
 ## Melayani
-<!-- sha256:074dfd704a42 -->
+<!-- sha256:0a5d2fb73fe5 -->
 
 <!-- include: packages/daravel_mcp/test/guide_examples_test.dart#mcp-server -->
 ```dart
@@ -298,7 +301,9 @@ user yang diautentikasinya adalah user yang dilihat handler.
   sehingga session yang diakhiri di satu isolate langsung hilang di isolate
   lain) selama `MCP_SESSION_TTL` sejak
   request terakhirnya. Session terikat ke user yang memulainya: request user
-  lain dengan session itu menjadi 403. Request tanpa header itu menjadi
+  lain dengan session itu menjadi 403, dan request yang user-nya tidak bisa
+  dibaca (store milik guard sedang mati) gagal dengan error dari guard,
+  untuk JWT sebuah 503. Request tanpa header itu menjadi
   400, dengan session yang sudah kedaluwarsa menjadi 404 (client memulai
   lagi). Selama store-nya tidak bisa dihubungi (Redis mati), jawabannya
   503: session itu masih ada, dan client mencoba lagi nanti. `GET` membuka stream pesan server untuk session itu, `DELETE`

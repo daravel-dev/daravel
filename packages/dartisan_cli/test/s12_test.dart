@@ -429,7 +429,7 @@ final class Post extends Model with AuthenticatableModel {
           "  bool get isDraft => getAttr('is_draft');",
           "  Object? get archived => getAttr('archived');",
           "  Object? get meta => getAttr('meta');",
-          "  String? get createdAt => getAttr('created_at');",
+          "  DateTime? get createdAt => getAttr('created_at');",
         ]),
       );
       expect(plan.lines, isNot(contains(contains('set id('))));
@@ -455,7 +455,7 @@ final class Post extends Model with AuthenticatableModel {
           contains('remember_token'),
           contains('Cast.boolean'),
           contains('Cast.json'),
-          contains('Cast.dateTime'),
+          isNot(contains('Cast.dateTime')),
         ),
       );
     });
@@ -813,6 +813,21 @@ final class Score extends Model {
         expect(env, contains('# HTTP_MAX_QUEUE_DELAY=500ms'));
       }
       expect(block(starter), block(files['.env.example']!));
+    });
+
+    test('the template and the starter cancel the work of a request past its '
+        'timeout', () {
+      final files = newProjectFiles(
+        package: 'blog',
+        appName: 'Blog',
+        source: const PathSource('/repo'),
+      );
+      final starter = File(
+        p.join(repoRoot, 'apps', 'daravel_starter', '.env.example'),
+      ).readAsStringSync();
+      for (final env in [files['.env']!, files['.env.example']!, starter]) {
+        expect(parseEnvKeys(env)['HTTP_CANCEL_ON_TIMEOUT'], 'enforce');
+      }
     });
 
     test('the template and the starter leave APP_ISOLATES unset: auto, '
@@ -1173,6 +1188,7 @@ final class Score extends Model {
         ['make:migration', 'create_posts_table'],
         ['make:policy', '--help'],
         ['help', 'make:test'],
+        ['stub:publish'],
         ['request:sync'],
         ['request:sync', 'StoreNoteRequest', '--check'],
         ['help', 'request:sync'],

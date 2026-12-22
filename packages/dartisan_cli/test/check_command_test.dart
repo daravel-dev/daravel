@@ -392,32 +392,68 @@ final class Post extends Model {
         },
       );
 
-      test('one table that is missing is said', () async {
-        await migrate(['users']);
-        model('User', 'users');
-        await checkJson(['--fix', '--force']);
-        final (code, steps) = await checkJson();
-        expect(dart.modelSyncCode, 1);
-        expect(code, 0);
-        expect(steps['model:sync']!['status'], 'passed');
-        expect(
-          steps['model:sync']!['note'],
-          'not compared, no table (run dartisan migrate): Post',
-        );
-      });
+      const postHasNoTable = {
+        'file': 'lib/app/models/post.dart',
+        'line': null,
+        'message':
+            'Post: table [posts] does not exist; run dartisan migrate, or '
+            'check `table:`',
+        'fix': null,
+      };
 
-      test('a stale model fails, beside one without a table', () async {
+      test('one model without a table fails, beside one that has its '
+          'table', () async {
         await migrate(['users']);
         model('User', 'users');
         final (code, steps) = await checkJson();
         expect(code, 1);
-        expect(
-          findings(steps['model:sync']).single['file'],
-          endsWith('user.dart'),
+        expect(steps['model:sync']!['status'], 'failed');
+        expect(findings(steps['model:sync']), [
+          {
+            'file': 'lib/app/models/user.dart',
+            'line': null,
+            'message': 'User is out of date with the database schema',
+            'fix': 'dartisan model:sync',
+          },
+          postHasNoTable,
+        ]);
+
+        // --fix writes the one it can and leaves the other a failure.
+        final (fixed, after) = await checkJson(['--fix', '--force']);
+        expect(dart.modelSyncCode, 1);
+        expect(fixed, 1);
+        expect(findings(after['model:sync']), [postHasNoTable]);
+      });
+
+      test('a table counts when its model has no accessors region', () async {
+        await migrate(['users']);
+        model('User', 'users');
+        write(
+          'lib/app/models/user.dart',
+          file('lib/app/models/user.dart')
+              .readAsStringSync()
+              .replaceAll(RegExp('  // </?dartisan:accessors>\n'), ''),
         );
+        final (code, steps) = await checkJson();
+        expect(code, 1);
+        expect(findings(steps['model:sync']), [postHasNoTable]);
+      });
+
+      test('a model without the region needs no table', () async {
+        await migrate(['posts']);
+        model('ViewRow', 'view_rows');
+        write(
+          'lib/app/models/viewrow.dart',
+          file('lib/app/models/viewrow.dart')
+              .readAsStringSync()
+              .replaceAll(RegExp('  // </?dartisan:accessors>\n'), ''),
+        );
+        final (code, steps) = await checkJson(['--fix', '--force']);
+        expect(code, 0);
+        expect(steps['model:sync']!['status'], 'passed');
         expect(
           steps['model:sync']!['note'],
-          'not compared, no table (run dartisan migrate): Post',
+          'not compared, no table (run dartisan migrate): ViewRow',
         );
       });
 
@@ -460,7 +496,8 @@ final class Post extends Model {
           'run',
           code: code,
           output:
-              'Post: table [posts] does not exist; run migrate first.\n$end\n',
+              'Post: table [posts] does not exist; run migrate first.\n'
+              'No models synced.\n$end\n',
         );
         final (result, steps) = await checkJson();
         expect(result, 1);
@@ -662,6 +699,98 @@ final class StoreRequest extends FormRequest<StoreRequestInput> {
       expect(code, 1);
       expect(steps['request:sync']!['note'], endsWith(': $request'));
       expect(file(request).readAsStringSync(), stale);
+    });
+
+    test('a repository inside the project has uncommitted work of its '
+        'own', () async {
+      write('lib/a.dart', '');
+      commit();
+      write('packages/shared/lib/b.dart', '');
+      final outer = root;
+      root = Directory(p.join(outer.path, 'packages', 'shared'));
+      commit();
+      write('lib/b.dart', '// Mine.\n');
+      root = outer;
+      dart.on(
+        'format',
+        code: 1,
+        output: 'Changed lib/a.dart\nChanged packages/shared/lib/b.dart\n',
+      );
+      final (code, steps) = await checkJson(['--fix']);
+      expect(code, 1);
+      expect(
+        steps['format']!['note'],
+        endsWith(': packages/shared/lib/b.dart'),
+      );
+      expect(dart.calls, isNot(contains(equals(['format', '.']))));
+    });
+
+    test('names the file itself, not one whose path is the end of '
+        'its', () async {
+      write('lib/a.dart', '');
+      write('packages/x/lib/a.dart', '');
+      commit();
+      write('packages/x/lib/a.dart', '// Mine.\n');
+      dart.on(
+        'format',
+        code: 1,
+        output: 'Changed lib/a.dart\nChanged packages/x/lib/a.dart\n',
+      );
+      final (_, steps) = await checkJson(['--fix']);
+      expect(steps['format']!['note'], endsWith(': packages/x/lib/a.dart'));
+    });
+
+    test('a file behind a link: asked where it is, refused when that is '
+        'outside the project', () async {
+      final elsewhere = Directory.systemTemp.createTempSync('dartisan_link');
+      addTearDown(() => elsewhere.deleteSync(recursive: true));
+      File(p.join(elsewhere.path, 'c.dart')).writeAsStringSync('');
+      write('lib/a.dart', '');
+      write('shared/b.dart', '');
+      Link(p.join(root.path, 'lib', 'shared')).createSync('../shared');
+      Link(p.join(root.path, 'lib', 'far')).createSync(elsewhere.path);
+      commit();
+      Future<Object?> note(String path) async {
+        dart.on('format', code: 1, output: 'Changed $path\n');
+        final (_, steps) = await checkJson(['--fix']);
+        return steps['format']!['note'];
+      }
+
+      expect(await note('lib/shared/b.dart'), isNull);
+      write('shared/b.dart', '// Mine.\n');
+      expect(await note('lib/shared/b.dart'), endsWith(': lib/shared/b.dart'));
+      expect(await note('lib/far/c.dart'), endsWith(': lib/far/c.dart'));
+    }, testOn: '!windows');
+
+    test('a name with a * asks git for that file alone', () async {
+      write('lib/g*.dart', '');
+      write('lib/g1.dart', '');
+      commit();
+      write('lib/g1.dart', '// Mine.\n');
+      dart.on('format', code: 1, output: 'Changed lib/g*.dart\n');
+      final (_, steps) = await checkJson(['--fix']);
+      expect(steps['format']!['note'], isNull);
+    }, testOn: '!windows');
+
+    test('a write through a link changes its file and keeps the link', () {
+      write('shared/b.dart', 'old');
+      final link = Link(p.join(root.path, 'lib', 'b.dart'));
+      write('lib/a.dart', '');
+      link.createSync('../shared/b.dart');
+      writeFileAtomically(link.path, 'new');
+      expect(link.existsSync(), isTrue);
+      expect(file('shared/b.dart').readAsStringSync(), 'new');
+    }, testOn: '!windows');
+
+    test('a file with a space in its name counts', () async {
+      write('lib/app/http/requests/my request.dart', stale);
+      write(request, stale.replaceAll('StoreRequest', 'OtherRequest'));
+      git(['init', '-q']);
+      git(['add', request]);
+      git(['commit', '-q', '-m', 'one']);
+      final (_, steps) = await checkJson(['--fix']);
+      expect(steps['request:sync']!['note'], endsWith('my request.dart'));
+      expect(file(request).readAsStringSync(), isNot(contains('extension')));
     });
 
     test('lint: refused, then done with --force', () async {

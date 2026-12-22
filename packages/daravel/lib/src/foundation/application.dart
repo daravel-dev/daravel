@@ -41,6 +41,7 @@ import '../translation/translator.dart';
 import '../storage/storage.dart';
 import '../events/events.dart';
 import '../http/client.dart';
+import '../http/client_breaker.dart';
 import '../http/exception_handler.dart';
 import '../http/error_report.dart';
 import '../http/handler_concurrency.dart';
@@ -51,6 +52,7 @@ import '../http/proxy/upstream_proxy.dart';
 import '../http/middleware/maintenance_mode.dart';
 import '../http/middleware/method_override.dart';
 import '../http/middleware/validate_signature.dart';
+import '../http/cancel_on_timeout.dart';
 import '../http/http_exceptions.dart';
 import '../http/kernel.dart';
 import '../http/realtime.dart';
@@ -90,6 +92,7 @@ import '../broadcasting/pusher_observer.dart';
 import '../broadcasting/pusher_server.dart';
 import '../server/broadcast.dart';
 import '../server/coordinator.dart';
+import '../server/memory_watch.dart';
 import '../server/process_supervisor.dart';
 import '../server/supervisor.dart';
 import '../validation/auth_rules.dart';
@@ -967,7 +970,7 @@ final class Application {
             : cache.store('process').store;
       }, prefix: '${config.section<CacheConfig>().prefix}jwt_denylist:'),
     );
-    final gate = AuthorizationGate(userResolver: () => _currentUser(auth));
+    final gate = AuthorizationGate(userResolver: auth.optionalUser);
     final channel =
         coordinator ??
         LocalCoordinatorChannel(
@@ -1174,7 +1177,33 @@ final class Application {
           ..onHashAboveMemoryBound = _memoryBoundWarning(c),
       )
       ..singleton<Encrypter>((c) => _encrypter(c.make<Env>()))
-      ..singleton<HttpClientFactory>((_) => HttpClientFactory())
+      ..singleton<HttpClientFactory>((_) {
+        final http = HttpClientFactory();
+        // A line a minute at most: a full service refuses call after call,
+        // and http_client_breaker_refused_total counts them.
+        final full = ThrottledReporter(
+          (refusal, skipped) => logger.warning(
+            '$refusal'
+            '${skipped == 0 ? '' : ' ($skipped more since the last warning)'}',
+          ),
+          interval: const Duration(minutes: 1),
+        );
+        http.breakers
+          ..onChange = (service, state, message) {
+            metrics.recordBreaker(service, state);
+            final context = {'service': service, 'state': state.label};
+            state == BreakerState.open
+                ? logger.warning(message, context)
+                : logger.info(message, context);
+          }
+          ..onRefused = (refusal) {
+            metrics.recordBreakerRefusal(refusal);
+            if (refusal.isFull) {
+              full(refusal);
+            }
+          };
+        return http;
+      })
       ..instance<RateLimiter>(rateLimiter)
       ..instance<AuthorizationGate>(gate)
       ..instance<AuthManager>(auth)
@@ -1413,6 +1442,8 @@ final class Application {
     if (_liveDoctor != null) {
       middleware.prepend(FunctionalMiddleware(_liveDoctorGate));
     }
+    // The change of the breaker is logged, not every call it refuses.
+    exceptions.dontReport<HttpBreakerException>();
     _builder._exceptionsConfig?.call(exceptions);
 
     for (final configure in _builder._bindings) {
@@ -1517,6 +1548,11 @@ final class Application {
       jsonBodyLimit: BodyLimits.jsonFromEnv(env),
       formBodyLimit: BodyLimits.formFromEnv(env),
       requestIdTrustHeader: RequestId.trustHeaderFromEnv(env),
+      cancelOnTimeout: CancelOnTimeout.fromEnv(env),
+      onTimeout: (mode, waitingOn) =>
+          container.make<AppMetrics>().recordTimeout(mode, waitingOn),
+      onOverrun: (mode, overrun) =>
+          container.make<AppMetrics>().recordOverrun(mode, overrun),
     )..namesRoutes = config.section<AppConfig>().debug;
     container.instance<HttpKernel>(kernel);
     final upstream = _builder._upstream;
@@ -1776,19 +1812,13 @@ final class Application {
     onResult: onResult,
   );
 
-  static Future<Authenticatable?> _currentUser(AuthManager auth) async {
-    try {
-      return await auth.user<Authenticatable>();
-    } on StateError {
-      return null;
-    }
-  }
-
+  /// The id a rate limit counts by, null for a guest.
   static Future<Object?> _currentUserId(AuthManager auth) async {
+    final user = await auth.optionalUser();
     try {
-      return await auth.id();
+      return user?.authIdentifier;
     } on StateError {
-      return null;
+      return null; // A model not saved yet, as a test may act as.
     }
   }
 
@@ -2253,6 +2283,19 @@ final class Application {
         headers: headers,
       );
     }
+    if (_memoryHigh) {
+      // At once, over a cached result: the checks themselves may pass.
+      return Response.json(
+        const <String, Object?>{
+          'status': 'failing',
+          'checks': {
+            'memory': {'ok': false},
+          },
+        },
+        status: 503,
+        headers: headers,
+      );
+    }
     final result = await _readiness();
     final debug = config.section<AppConfig>().debug;
     return Response.json(
@@ -2706,6 +2749,10 @@ final class Application {
   /// all of these checks. The checks run once, in the process that calls
   /// this (the parent of [processes], not its children); [serve] on its
   /// own does not check.
+  ///
+  /// Returns the exit code for `exitCode`: 0 after a stop, 1 after a crash
+  /// loop, and [MemoryThresholds.exitCode] when the server stopped near its
+  /// memory limit (`SERVER_MEMORY_RESTART_PERCENT`) to be started again.
   static Future<int> serveWith(
     ApplicationFactory factory, {
     String? host,
@@ -3123,8 +3170,24 @@ final class Application {
       }
       if (options.isolates <= 1) {
         probeShutDown = Future<void>.value();
-        await probe.serve(options: options);
-        return 0;
+        var code = 0;
+        final memory = MemoryWatch(
+          thresholds: options.memory,
+          logger: probe.logger,
+          restart: () async {
+            code = MemoryThresholds.exitCode;
+            await probe._engine?.stop();
+          },
+          setReady: (ready) => probe.markMemoryHigh(!ready),
+        );
+        // Not while it drains for another reason: that has its own code.
+        probe.drainSignal.onDrain(memory.stop);
+        try {
+          await probe.serve(options: options, onStarted: (_) => memory.start());
+        } finally {
+          memory.stop();
+        }
+        return code;
       }
       final logger = probe.logger;
       final hooks = probe._builder._supervisorHooks;
@@ -3923,6 +3986,14 @@ final class Application {
     _draining = true;
     drainSignal.signal();
   }
+
+  bool _memoryHigh = false;
+
+  /// Makes `/up/ready` fail while the memory of the server is near its limit
+  /// ([MemoryThresholds.failReadiness]); `/up` still passes: the server is
+  /// alive, and answers what it gets.
+  @internal
+  void markMemoryHigh(bool high) => _memoryHigh = high;
 
   /// Completes when this application starts draining (long-lived responses
   /// such as server-sent events end on it).

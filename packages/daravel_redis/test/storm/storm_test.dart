@@ -295,23 +295,6 @@ void main() {
       elsewhere: const Duration(milliseconds: 300),
     );
   });
-
-  test(
-    'a hung upstream the application does not catch',
-    () async {
-      await gate(
-        'hung upstream, uncaught',
-        env: inDatabase,
-        begin: (app) => Storm.hungUpstream(app, 'api.pay.test/*'),
-        during: {'GET /api/charge-uncaught': anyOf(502, 503, 504), ...signedIn},
-        ready: 200,
-      );
-    },
-    // Run with `--run-skipped` to see it.
-    skip:
-        'ExceptionHandler answers an uncaught ConnectionException of Http '
-        'with 500; whether it should be a 504 is not decided.',
-  );
 }
 
 String _table(Map<String, Map<int, int>> answers) => [
