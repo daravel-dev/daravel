@@ -389,7 +389,9 @@ runs N server processes on consecutive ports, `APP_PORT` to
 (Caddy: `reverse_proxy` with the same addresses). A process that exits
 unexpectedly is started again as a worker isolate is, after 1, 2, 4 and
 8 seconds, and the fifth such exit within a minute, counted over all
-processes, stops the server with exit code 1. One that is started again
+processes, stops the server with exit code 1. While another process still
+serves, the server stays up instead: it logs the crash loop as an error and
+starts the one that exits again after 32 seconds. One that is started again
 and does not listen within `SERVER_READY_TIMEOUT` is killed, which is one
 more such exit. Each process keeps its
 own `process` cache store, rate limits and locks, so the server refuses to
@@ -479,6 +481,23 @@ an AOT binary behind a symlink (`/srv/app/current/server`): build the new
 release next to the old one, move the symlink, send `SIGHUP`
 (`systemctl reload` with `ExecReload=/bin/kill -HUP $MAINPID`). Not on
 Windows.
+
+Start the server in the directory of its release
+(`WorkingDirectory=/srv/app/current`). Every process then runs in the
+directory of the release its program belongs to, also one that is started
+again later: it reads `.env`, `public/`, `storage/` and the relative path of
+a SQLite database there. The release before may be deleted once the swap is
+done. Files that must outlive a release belong in a shared directory that
+each release links to: `.env`, `storage/`, and a SQLite database, which
+needs an absolute path when it is not in `storage/`. `public/` belongs to
+the release. A server started in a directory that does not hold its bundle,
+or that holds all the releases, keeps that directory for every process, and
+an absolute `basePath` of `Application.configure` is used as it is. When the
+directory a process should run in is gone, an error in the log says so and
+the process runs in the directory of its bundle.
+
+`APP_PROCESSES`, `APP_HOST` and `APP_PORT` are read when the server is
+started: changing one takes a restart, not a swap.
 
 ### Several replicas
 

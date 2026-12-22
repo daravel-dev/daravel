@@ -346,8 +346,9 @@ and the server logs the same line. The way back is a number:
 **A crash loop.** Affected: a server with `APP_PROCESSES` above 1. It stops
 with exit code 1 at the fifth unexpected exit within a minute, counted over
 all its processes, where it stopped at the sixth. With five processes or
-more, one failure that ends them all is enough. A
-`ProcessSupervisor(maxCrashesPerMinute: N)` of your own stops at crash N, not
+more, one failure that ends them all is enough. While another process still
+serves, the server now stays up, logs an error and starts the one that exits
+again. A `ProcessSupervisor(maxCrashesPerMinute: N)` of your own stops at crash N, not
 N + 1. Run the server under something that starts it again: systemd, or a
 container with a restart policy.
 

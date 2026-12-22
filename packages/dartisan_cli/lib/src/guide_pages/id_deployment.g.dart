@@ -413,8 +413,10 @@ menjalankan ulang proses yang mati, dan menghentikan semuanya bersama saat
 depannya (Caddy: `reverse_proxy` dengan alamat yang sama). Proses yang
 berhenti tanpa diminta dijalankan lagi seperti worker isolate, setelah 1, 2,
 4, dan 8 detik, dan henti seperti itu yang kelima dalam satu menit, dihitung
-dari semua proses, menghentikan server dengan exit code 1. Proses yang
-dijalankan lagi tetapi tidak listen dalam `SERVER_READY_TIMEOUT` dimatikan,
+dari semua proses, menghentikan server dengan exit code 1. Selama masih ada
+proses lain yang melayani, server tetap berjalan: crash loop itu dicatat di
+log sebagai error, dan proses yang mati dijalankan lagi setelah 32 detik.
+Proses yang dijalankan lagi tetapi tidak listen dalam `SERVER_READY_TIMEOUT` dimatikan,
 dan itu juga dihitung sebagai henti seperti itu. Setiap proses punya penyimpanan cache `process`, rate limit, dan lock sendiri, sehingga
 server menolak start sampai `CACHE_STORE`, `CACHE_LIMITER`, dan
 `QUEUE_UNIQUE_LOCK_STORE` menunjuk ke `database` atau Redis
@@ -508,6 +510,23 @@ cocok untuk binary AOT di balik symlink (`/srv/app/current/server`): build
 rilis baru di samping yang lama, pindahkan symlink, kirim `SIGHUP`
 (`systemctl reload` dengan `ExecReload=/bin/kill -HUP $MAINPID`). Tidak
 tersedia di Windows.
+
+Jalankan server di direktori rilisnya (`WorkingDirectory=/srv/app/current`).
+Dengan begitu setiap proses berjalan di direktori rilis asal programnya,
+termasuk proses yang belakangan dijalankan ulang: dari sanalah `.env`,
+`public/`, `storage/`, dan path relatif database SQLite dibaca. Rilis
+sebelumnya boleh dihapus setelah swap selesai. File yang harus bertahan
+melewati pergantian rilis disimpan di direktori bersama yang ditautkan oleh
+setiap rilis: `.env`, `storage/`, dan database SQLite, yang perlu path
+absolut bila tidak berada di `storage/`. `public/` adalah bagian dari rilis.
+Server yang dijalankan di direktori yang tidak memuat bundle-nya, atau yang
+memuat semua rilis, memakai direktori itu untuk setiap proses, dan `basePath`
+absolut di `Application.configure` dipakai apa adanya. Bila direktori tempat
+sebuah proses seharusnya berjalan sudah tidak ada, log mencatatnya sebagai
+error dan proses itu berjalan di direktori bundle-nya.
+
+`APP_PROCESSES`, `APP_HOST`, dan `APP_PORT` dibaca saat server dijalankan:
+mengubahnya perlu restart, bukan swap.
 
 ### Beberapa replika
 
