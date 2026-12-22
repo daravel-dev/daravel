@@ -402,7 +402,7 @@ final class CacheSessionHandler implements ReplacingSessionHandler {
   /// cannot be read is a [ServiceUnavailableHttpException], not a missing
   /// session. An entry that is damaged is one: what it held is lost, and an
   /// error would refuse its visitor for as long as the cookie lives. The
-  /// next write replaces it.
+  /// visitor gets a session with a new id.
   @override
   Future<String?> read(String id) =>
       ServiceUnavailableHttpException.guard(() async {
