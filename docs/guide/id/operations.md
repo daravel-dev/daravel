@@ -390,7 +390,7 @@ Penolakan yang terus-menerus (`http_requests_shed_total`) berarti server
 butuh lebih banyak isolate atau instance, bukan batas yang lebih tinggi.
 
 ## Request yang melewati timeout
-<!-- sha256:c5a59460beb2 -->
+<!-- sha256:47248937bb1c -->
 
 Request yang handler-nya belum menjawab dalam `HTTP_REQUEST_TIMEOUT` (30 detik,
 atau `timeout(...)` milik route) mendapat `503`. Jawaban itu melepas giliran
@@ -432,7 +432,7 @@ bahwa request-nya gagal:
 | Saat timeout, pekerjaan sedang berada di | Yang terjadi |
 | :-- | :-- |
 | `DB.transaction`, tanpa query yang berjalan | langsung di-rollback; apa pun yang masih dicoba di dalamnya melempar `OperationCancelledException` |
-| sebuah query | PostgreSQL, MySQL, dan MariaDB menghentikannya, transaksinya di-rollback, dan koneksinya kembali ke pool. SQLite menjalankan statement sekaligus, jadi tidak ada yang sedang berjalan saat timeout |
+| sebuah query | PostgreSQL, MySQL, dan MariaDB menghentikannya, transaksinya di-rollback, dan koneksinya kembali ke pool. SQLite menjalankan statement sekaligus, jadi tidak ada yang sedang berjalan saat timeout. Query milik logout (lihat di bawah) atau `CancellationToken.uncancellable` berjalan terus, dalam batas `DB_QUERY_TIMEOUT` |
 | menunggu koneksi dari pool | tidak ada yang dijalankan pada koneksi yang didapat kemudian |
 | request dari klien `Http`, atau jeda sebelum mencoba lagi | koneksinya ditutup, dan tidak dicoba lagi |
 | `Cache.lock(...).block` | berhenti menunggu, dan lock tidak diambil |
@@ -473,6 +473,12 @@ Panggil `request.cancellation.throwIfCancelled()` di dalam loop panjang milik
 Anda sendiri, dan bungkus pembersihan yang memerlukan query dengan
 `CancellationToken.uncancellable`. Commit yang sudah dikerjakan database tetap
 berhasil, jadi `503` tidak membuktikan bahwa tidak ada yang tertulis.
+
+Logout yang sudah dimulai (`guard.logout()`, `session.invalidate()`,
+`Auth.jwtGuard().invalidate()`, method `revoke` milik token guard) dengan
+sendirinya berjalan sampai selesai. Client-nya tetap mendapat `503`, dan boleh
+logout lagi. Panggil logout di luar `DB.transaction`: di dalamnya, pembatalan
+itu me-rollback logout atau menghentikannya di tengah jalan.
 
 ## Mendekati batas memori
 <!-- sha256:f02afd8e6fd3 -->

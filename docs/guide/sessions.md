@@ -189,6 +189,19 @@ router.get('/', (request) async => {
 });
 ```
 
+Two things work all the same:
+
+- A visitor with a valid remember cookie is known by it. It counts until the
+  session can be read again, also where the session knows another user: one
+  who logged in later without `remember`. Nothing is written, and the cookies
+  stay as they are.
+- A login makes a new session with a new id, once the store takes it (else it
+  is a `503`). The old one is not touched and stays valid until its lifetime
+  is over; what it held, a cart or the user of another guard, is not in the
+  new one. A login form behind `csrf` still gets the `503`.
+
+A logout gets the `503`, since the session cannot be ended.
+
 When the store is lost between the read and the save at the end of the
 request, the route has run. A request that changed its session (a login, a
 cart, a flashed message) then gets `503` without a cookie, since the change

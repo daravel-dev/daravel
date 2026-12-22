@@ -66,6 +66,10 @@ final class Session implements SessionStore {
   bool _warned = false;
   ServiceUnavailableHttpException? _unavailable;
 
+  /// Why what the visitor's session held is not known, also after a login
+  /// made a new one ([SessionOutage.startAnew]).
+  ServiceUnavailableHttpException? _unread;
+
   /// The id and the text [start] read, when they were a session.
   (String id, String payload)? _loaded;
 
@@ -103,7 +107,8 @@ final class Session implements SessionStore {
   /// Whether the store could not be read at [start]: what the session
   /// holds is not known, so reading or changing it, and [save], throw the
   /// [ServiceUnavailableHttpException] (503) of the handler. A request that
-  /// never touches it goes on.
+  /// never touches it goes on. False again once a session guard has logged a
+  /// user in: that made a new session, which is saved as any other.
   bool get isUnavailable => _unavailable != null;
 
   /// Whether [save] stored nothing because the session this request read has
@@ -174,7 +179,7 @@ final class Session implements SessionStore {
     try {
       payload = await handler.read(_id);
     } on ServiceUnavailableHttpException catch (error) {
-      _unavailable = error;
+      _unavailable = _unread = error;
       rethrow;
     }
     final text = payload == null ? null : await _decrypt(payload);
@@ -616,12 +621,15 @@ final class Session implements SessionStore {
     }
   }
 
-  /// Empties the session and gives it a new id (logout).
-  Future<void> invalidate() async {
+  /// Empties the session and gives it a new id (logout). One that could not
+  /// be read cannot be ended: a [ServiceUnavailableHttpException]. Runs to its
+  /// end also when the request is cancelled meanwhile.
+  Future<void> invalidate() => CancellationToken.uncancellable(() async {
+    checkEnds();
     flush();
     await migrate(destroy: true);
     _format = serialization;
-  }
+  });
 
   /// Flashes validation [messages] under [bag]. A PHP session gets Laravel's
   /// `ViewErrorBag`: `ShareErrorsFromSession` passes on anything truthy, so
@@ -741,6 +749,35 @@ final class Session implements SessionStore {
       node = child;
     }
     node.remove(parts.last);
+  }
+}
+
+/// What the session guard and the middleware ask about a session whose store
+/// could not be read ([Session.start]).
+extension SessionOutage on Session {
+  /// The error of the store, when what the visitor's session holds is not
+  /// known: who was logged in there may still be.
+  ServiceUnavailableHttpException? get outage => _unread;
+
+  /// Makes this a new session with a new id, for a login while it is
+  /// [Session.isUnavailable]. The one the visitor had is not touched: nobody
+  /// knows what it holds. A read-only session stays as it is.
+  void startAnew() {
+    if (_unavailable == null || _readOnly) {
+      return;
+    }
+    _unavailable = null;
+    _id = Session.generateId();
+    regenerateToken();
+    _started = true;
+  }
+
+  /// Throws [outage]: a logout would leave the session of the visitor as it
+  /// is, also after a login of this request made another one.
+  void checkEnds() {
+    if (_unread case final error?) {
+      throw error;
+    }
   }
 }
 

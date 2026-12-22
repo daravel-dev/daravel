@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:math';
 import 'dart:typed_data';
 
+import '../foundation/cancellation.dart';
 import '../foundation/clock.dart';
 
 import 'package:crypto/crypto.dart' as crypto;
@@ -955,7 +956,13 @@ final class JwtGuard<T extends Authenticatable> extends RequestGuard<T> {
   /// thrown, as for a `jti` that is not a string or an `exp` no date
   /// holds. Before, its `jti` was read unverified, so a forged token could
   /// revoke someone else's.
-  Future<void> invalidate([String? token]) async {
+  ///
+  /// Runs to its end also when the request is cancelled meanwhile
+  /// ([CancellationToken.uncancellable]).
+  Future<void> invalidate([String? token]) =>
+      CancellationToken.uncancellable(() => _invalidate(token));
+
+  Future<void> _invalidate(String? token) async {
     final list = denylist;
     if (list == null) {
       throw StateError(
