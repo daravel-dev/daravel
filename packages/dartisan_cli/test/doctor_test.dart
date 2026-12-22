@@ -1,3 +1,6 @@
+// The HTTP engines are experimental (#762).
+// ignore_for_file: experimental_member_use
+
 import 'dart:convert';
 import 'dart:io';
 
@@ -155,6 +158,142 @@ void main() {
         notices(checks).where((t) => t.startsWith('HTTP_MAX_QUEUE_DELAY')),
         isEmpty,
       );
+    });
+  });
+
+  group('Native:', () {
+    Future<List<(CheckStatus, String, String?)>> native(
+      Map<String, String> env, {
+      ServerTransport Function(Env env)? engine,
+    }) async => [
+      for (final check in await inProject(
+        () => DoctorCommand(() {
+          final builder = Application.configure(basePath: root.path).withEnv({
+            'APP_ENV': 'local',
+            'APP_KEY': 'base64:${base64.encode(List<int>.filled(32, 7))}',
+            'APP_PORT': '0',
+            'DB_DATABASE': p.join(root.path, 'database.sqlite'),
+            ...env,
+          });
+          if (engine != null) {
+            builder.withHttpEngine('native', engine);
+          }
+          return builder.create();
+        }).diagnose(),
+      ))
+        if (check.title.startsWith('Native:'))
+          (check.status, check.title, check.detail),
+    ];
+
+    test('an application without the package is served by dart:io', () async {
+      expect(await native({}), [
+        (
+          CheckStatus.ok,
+          'Native: HTTP is served by dart:io, the default',
+          null,
+        ),
+      ]);
+    });
+
+    test('names the package, what is behind it and the machine, whether or '
+        'not it is selected', () async {
+      final loads = (
+        CheckStatus.ok,
+        'Native: daravel_fake 1.2.3 loads on this machine',
+        'Library: fake_backend >=2.0.0 <3.0.0 (test_x64, glibc 2.39). '
+            'Experimental.',
+      );
+      expect(await native({}, engine: (_) => _Engine()), [
+        loads,
+        (
+          CheckStatus.ok,
+          'Native: HTTP is served by dart:io',
+          'DARAVEL_ENGINE=native selects the native engine.',
+        ),
+      ]);
+      expect(
+        await native({'DARAVEL_ENGINE': 'native'}, engine: (_) => _Engine()),
+        [
+          loads,
+          (
+            CheckStatus.ok,
+            'Native: HTTP is served by the native engine '
+                '(DARAVEL_ENGINE=native)',
+            null,
+          ),
+        ],
+      );
+    });
+
+    test('a library that does not load: dart:io serves, and why', () async {
+      final checks = await native({
+        'DARAVEL_ENGINE': 'native',
+      }, engine: (_) => _Engine('glibc 2.17 is older than 2.28.'));
+      expect(
+        [for (final (status, title, _) in checks) (status, title)],
+        [
+          (
+            CheckStatus.notice,
+            'Native: daravel_fake 1.2.3 does not run on this machine',
+          ),
+          (
+            CheckStatus.notice,
+            'Native: HTTP is served by dart:io, not by the native engine',
+          ),
+        ],
+      );
+      expect(checks.first.$3, startsWith('glibc 2.17 is older than 2.28.'));
+    });
+
+    test('a DARAVEL_ENGINE the server does not start with is an '
+        'error', () async {
+      final unknown = await native({
+        'DARAVEL_ENGINE': 'relic',
+      }, engine: (_) => _Engine());
+      expect(unknown.single.$1, CheckStatus.error);
+      expect(
+        unknown.single.$3,
+        startsWith('DARAVEL_ENGINE "relic" is not an HTTP engine: use io '),
+      );
+      final missing = await native({'DARAVEL_ENGINE': 'native'});
+      expect(missing.single.$1, CheckStatus.error);
+      expect(missing.single.$3, contains('dartisan install native'));
+    });
+
+    test('a setting the engine refuses is an error, not a crash', () async {
+      final checks = await native({
+        'HTTP_NATIVE_INLINE_BODY': '-1',
+      }, engine: (env) => throw EnvException('HTTP_NATIVE_INLINE_BODY is -1.'));
+      expect(checks.single.$1, CheckStatus.error);
+      expect(checks.single.$3, contains('HTTP_NATIVE_INLINE_BODY'));
+    });
+
+    test('the versions are those pub resolved for the project', () async {
+      for (final (name, version) in [
+        ('daravel_fake', '4.5.6'),
+        ('fake_backend', '2.1.1'),
+      ]) {
+        Directory(p.join(root.path, name)).createSync();
+        File(p.join(root.path, name, 'pubspec.yaml'))
+            .writeAsStringSync('name: $name\nversion: $version\n');
+      }
+      Directory(p.join(root.path, '.dart_tool')).createSync();
+      File(p.join(root.path, '.dart_tool', 'package_config.json'))
+          .writeAsStringSync(
+            jsonEncode({
+              'configVersion': 2,
+              'packages': [
+                for (final name in ['daravel_fake', 'fake_backend'])
+                  {'name': name, 'rootUri': '../$name', 'packageUri': 'lib/'},
+              ],
+            }),
+          );
+      final checks = await native({}, engine: (_) => _Engine());
+      expect(
+        checks.first.$2,
+        'Native: daravel_fake 4.5.6 loads on this machine',
+      );
+      expect(checks.first.$3, startsWith('Library: fake_backend 2.1.1 ('));
     });
   });
 
@@ -2847,4 +2986,29 @@ final class DoctorUser extends Model with AuthenticatableModel {
 
   @override
   ModelDefinition<DoctorUser> get modelDefinition => DoctorUser.definition;
+}
+
+/// An engine that says why it cannot serve, and is never asked to.
+final class _Engine implements ServerTransport {
+  _Engine([this.reason]);
+
+  final String? reason;
+
+  @override
+  ServerTransportInfo get info => const ServerTransportInfo(
+    package: 'daravel_fake',
+    version: '1.2.3',
+    backend: 'fake_backend',
+    backendVersion: '>=2.0.0 <3.0.0',
+    platform: 'test_x64, glibc 2.39',
+  );
+
+  @override
+  Future<String?> unavailableReason() async => reason;
+
+  @override
+  Future<ServerTransportListener> bind(
+    ServeOptions options,
+    void Function(ServerTransportExchange exchange) onExchange,
+  ) => throw StateError('doctor starts no server');
 }

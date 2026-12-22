@@ -1009,7 +1009,7 @@ health check milik Caddy). Server berbicara HTTP biasa; TLS diakhiri di
 depannya.
 
 ## Engine HTTP native (eksperimental)
-<!-- sha256:73a43ecc485b -->
+<!-- sha256:01aadf4d7b29 -->
 
 Daravel melayani HTTP dengan `dart:io`. Mulai 1.31, package `daravel_native`
 menambahkan engine kedua, masih eksperimental: sebuah library native menerima
@@ -1078,6 +1078,20 @@ alasannya, jika:
   `DARAVEL_ENGINE=io`. `dartisan doctor` menyebut di bagian "Native" apakah
   library-nya bisa dimuat di mesin ini dan engine mana yang akan dipakai
   aplikasi.
+
+Di server yang beralih ke `dart:io`, `dartisan doctor` mencetak:
+
+```text
+[note] Native: daravel_native 1.31.0 does not run on this machine
+         glibc 2.17 is older than 2.28, which the native engine needs.
+         Library: relic_native >=2.1.1 <2.2.0 (linux_x64, glibc 2.17). Experimental.
+[note] Native: HTTP is served by dart:io, not by the native engine
+         DARAVEL_ENGINE=native is set, and the server falls back for the reason above.
+```
+
+Peralihan itu hanya catatan: `doctor --production` tidak gagal karenanya.
+Jalankan di mesin yang melayani, di dalam build bundle: mesin yang mem-build
+bisa punya library C atau CPU yang berbeda.
 
 Isolate dari `APP_ISOLATES` (sampai 1024) berbagi satu server native di port
 itu. Server itu tidak diberi tahu ketika sebuah isolate berakhir tanpa

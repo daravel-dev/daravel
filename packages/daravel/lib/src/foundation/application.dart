@@ -232,7 +232,7 @@ final class Application {
 
   /// The HTTP engine registered as [name] with
   /// [ApplicationBuilder.withHttpEngine], made from [env], or `null`.
-  @internal
+  @experimental
   ServerTransport? httpEngine(String name) =>
       _builder._httpEngines[name]?.call(env);
 
@@ -241,8 +241,9 @@ final class Application {
   /// `dart:io`. A name this application registers nothing under is a
   /// [ConfigException] that lists the ones it can serve with: a setting
   /// that was mistyped, or a package whose registration is missing, does
-  /// not serve with another engine than the one asked for.
-  @internal
+  /// not serve with another engine than the one asked for. The server asks
+  /// before it starts, and `dartisan doctor`.
+  @experimental
   (String, ServerTransport)? selectHttpEngine(String? engine) {
     final named = (engine ?? Platform.environment['DARAVEL_ENGINE'])?.trim();
     if (named == null || named.isEmpty || named == ServeOptions.ioEngine) {

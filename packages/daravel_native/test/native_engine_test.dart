@@ -4,6 +4,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:typed_data';
 
 import 'package:daravel/daravel.dart';
@@ -199,6 +200,64 @@ void main() {
       memory.records.map((record) => record.message),
       contains(contains('the native library could not start')),
     );
+  });
+
+  group('what dartisan doctor asks', () {
+    test('info names the package, the backend and the machine', () {
+      final info = NativeTransport().info;
+      expect(info.package, 'daravel_native');
+      expect(info.version, daravelVersion);
+      expect(info.backend, 'relic_native');
+      expect(info.backendVersion, startsWith('>='));
+      expect(info.platform, contains('_'));
+      if (Platform.isLinux) {
+        expect(info.platform, matches(RegExp(r'^linux_\w+, glibc 2\.\d+$')));
+      }
+    });
+
+    test('unavailableReason loads the library, and a server starts after '
+        'it as before', () async {
+      final transport = NativeTransport();
+      expect(await transport.unavailableReason(), isNull);
+      expect(await transport.unavailableReason(), isNull);
+      final (server, _) = await serve('native', transport: transport);
+      expect(server.engineName, 'native');
+      expect((await _send(server.port!, _getClose('/hello'))).body, 'Hello');
+    });
+
+    test('unavailableReason leaves nothing open: the isolate that asked '
+        'ends', () async {
+      final ended = ReceivePort();
+      addTearDown(ended.close);
+      final isolate = await Isolate.spawn(
+        _askWhetherItLoads,
+        null,
+        onExit: ended.sendPort,
+        onError: ended.sendPort,
+      );
+      addTearDown(() => isolate.kill(priority: Isolate.immediate));
+      expect(
+        await ended.first.timeout(const Duration(seconds: 20)),
+        isNull,
+        reason: 'an error, or the isolate runs on',
+      );
+    });
+
+    test('unavailableReason says what the start would warn of', () async {
+      expect(
+        await NativeTransport(unavailable: () => 'glibc 2.17 is older.')
+            .unavailableReason(),
+        'glibc 2.17 is older.',
+      );
+      expect(
+        await NativeTransport(
+          unavailable: () => null,
+          bindAdapter: (_, _, _, _) async =>
+              throw UnsupportedError('no native library'),
+        ).unavailableReason(),
+        contains('the native library could not be loaded'),
+      );
+    });
   });
 
   group('the wire', () {
@@ -1198,5 +1257,12 @@ final class _Replies {
       }
       return false;
     });
+  }
+}
+
+Future<void> _askWhetherItLoads(void _) async {
+  final reason = await NativeTransport().unavailableReason();
+  if (reason != null) {
+    throw StateError(reason);
   }
 }

@@ -1,3 +1,6 @@
+// `doctor` reports on the HTTP engines, experimental while they are (#762).
+// ignore_for_file: experimental_member_use
+
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -151,6 +154,137 @@ final class DoctorCheck {
     .warning => '[warn]',
     .error => '[FAIL]',
   };
+}
+
+/// The "Native" checks: which HTTP engine a server with [serve] would use
+/// (`DARAVEL_ENGINE`), and why it is `dart:io` when another was asked for;
+/// for each registered engine that is not `dart:io`'s, its package, the
+/// library behind it and whether that loads in this process. A server that
+/// falls back to `dart:io` serves all the same: a note, which does not fail
+/// `--production`. A value it does not start with is an error.
+///
+/// [root] is the project, whose resolved packages tell the exact versions;
+/// null in a build bundle, which has no list of them.
+Future<List<DoctorCheck>> _nativeChecks(
+  Application app,
+  ServeOptions serve,
+  String? root,
+) async {
+  const native = 'native';
+  final String name;
+  final ServerTransport? engine;
+  try {
+    final selected = app.selectHttpEngine(serve.engine);
+    name = selected?.$1 ?? native;
+    engine = selected?.$2 ?? app.httpEngine(native);
+    if (engine == null) {
+      return const [
+        DoctorCheck(
+          CheckStatus.ok,
+          'Native: HTTP is served by dart:io, the default',
+        ),
+      ];
+    }
+    final info = engine.info;
+    final package =
+        '${info.package} '
+        '${_resolvedVersion(root, info.package) ?? info.version}';
+    final backend =
+        '${info.backend} '
+        '${_resolvedVersion(root, info.backend) ?? info.backendVersion}';
+    final reason = await engine.unavailableReason();
+    return [
+      reason == null
+          ? DoctorCheck(
+              CheckStatus.ok,
+              'Native: $package loads on this machine',
+              'Library: $backend (${info.platform}). Experimental.',
+            )
+          : DoctorCheck(
+              CheckStatus.notice,
+              'Native: $package does not run on this machine',
+              '$reason\n         Library: $backend (${info.platform}). '
+                  'Experimental.',
+            ),
+      if (selected == null)
+        const DoctorCheck(
+          CheckStatus.ok,
+          'Native: HTTP is served by dart:io',
+          'DARAVEL_ENGINE=native selects the native engine.',
+        )
+      else if (reason == null)
+        DoctorCheck(
+          CheckStatus.ok,
+          'Native: HTTP is served by the $name engine '
+          '(DARAVEL_ENGINE=$name)',
+        )
+      else
+        DoctorCheck(
+          CheckStatus.notice,
+          'Native: HTTP is served by dart:io, not by the $name engine',
+          'DARAVEL_ENGINE=$name is set, and the server falls back for the '
+              'reason above.',
+        ),
+    ];
+  } on ConfigException catch (error) {
+    return [
+      DoctorCheck(
+        CheckStatus.error,
+        'Native: the server does not start with this DARAVEL_ENGINE',
+        error.message,
+      ),
+    ];
+  } on Object catch (error) {
+    // A setting of the engine it refuses (HTTP_NATIVE_INLINE_BODY=-1).
+    return [
+      DoctorCheck(
+        CheckStatus.error,
+        'Native: the native engine cannot be used',
+        '$error',
+      ),
+    ];
+  }
+}
+
+/// The version of [package] that `dart pub get` resolved in the project at
+/// [root], from the pubspec `package_config.json` points to; null when that
+/// is not known.
+String? _resolvedVersion(String? root, String package) {
+  if (root == null) {
+    return null;
+  }
+  try {
+    // Of the workspace, for a member of one.
+    for (var directory = Directory(root).absolute; ;) {
+      final file = File(
+        p.join(directory.path, '.dart_tool', 'package_config.json'),
+      );
+      if (file.existsSync()) {
+        final config = jsonDecode(file.readAsStringSync());
+        for (final entry in (config as Map)['packages'] as List) {
+          if ((entry as Map)['name'] == package) {
+            final uri = '${entry['rootUri']}';
+            final pubspec = file.uri
+                .resolve(uri.endsWith('/') ? uri : '$uri/')
+                .resolve('pubspec.yaml');
+            return RegExp(
+              r'^version:\s*(\S+)',
+              multiLine: true,
+            ).firstMatch(File.fromUri(pubspec).readAsStringSync())?.group(1);
+          }
+        }
+        return null;
+      }
+      final parent = directory.parent;
+      if (parent.path == directory.path) {
+        return null;
+      }
+      directory = parent;
+    }
+  } on Object {
+    // Not a reason to fail: the caller has the version it was built for.
+    return null;
+  }
 }
 
 /// `.dart_tool/package_config.json` written by `dart pub get` on another
@@ -1229,6 +1363,7 @@ final class DoctorCommand extends DaravelCommand {
           ),
         );
       }
+      checks.addAll(await _nativeChecks(app, serve, paths?.root));
     }
     // What serve warns of once with APP_PROCESSES.
     if (processes != null) {

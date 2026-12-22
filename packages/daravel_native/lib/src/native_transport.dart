@@ -12,6 +12,7 @@ import 'package:relic_core/relic_core.dart' as relic;
 import 'package:relic_native/relic_native.dart' as rn;
 
 import 'preflight.dart';
+import 'version.dart';
 
 /// The native HTTP engine (`DARAVEL_ENGINE=native`, experimental, #762): a
 /// [daravel.ServerTransport] on `relic_native`'s adapter, which accepts
@@ -148,14 +149,57 @@ final class NativeTransport implements daravel.ServerTransport {
         ),
       ),
     );
-    try {
-      await quiet.run(
+    await _loading(
+      () => quiet.run(
         () => server.mountAndStart((request) {
           final exchange = _NativeExchange(request, chunkedBodies);
           caller.run(() => onExchange(exchange));
           return exchange._result.future;
         }),
+      ),
+    );
+    return _NativeListener(server, address);
+  }
+
+  @override
+  daravel.ServerTransportInfo get info => daravel.ServerTransportInfo(
+    package: 'daravel_native',
+    version: daravelNativeVersion,
+    backend: 'relic_native',
+    backendVersion: relicNativeVersions,
+    platform: platformText(),
+  );
+
+  @override
+  Future<String?> unavailableReason() async {
+    if (_unavailable() case final reason?) {
+      return reason;
+    }
+    try {
+      // The library is loaded by the first call into it: a port of the
+      // loopback address, given back at once.
+      final adapter = await _loading(
+        () => _bindAdapter(
+          InternetAddress.loopbackIPv4,
+          0,
+          null,
+          const rn.NativeOptions(),
+        ),
       );
+      // Only the forced close ends the adapter's port, which would keep
+      // the process running.
+      await adapter.close(force: true);
+      return null;
+    } on daravel.ServerTransportUnavailable catch (unavailable) {
+      return unavailable.reason;
+    }
+  }
+
+  /// [start], the first call into the library, with the error of one that
+  /// cannot be loaded as [daravel.ServerTransportUnavailable].
+  static Future<T> _loading<T>(Future<T> Function() start) async {
+    try {
+      return await start();
     } on UnsupportedError catch (error) {
       // No library to load: a target relic_native's hook gave none
       // (musl, 32-bit, another operating system).
@@ -172,7 +216,6 @@ final class NativeTransport implements daravel.ServerTransport {
         'the native library could not start: ${error.message}.',
       );
     }
-    return _NativeListener(server, address);
   }
 }
 

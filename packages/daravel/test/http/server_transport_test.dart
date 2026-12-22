@@ -881,6 +881,18 @@ final class _FakeTransport implements ServerTransport {
   late void Function(ServerTransportExchange exchange) _onExchange;
 
   @override
+  ServerTransportInfo get info => const ServerTransportInfo(
+    package: 'fake',
+    version: '1.0.0',
+    backend: 'none',
+    backendVersion: '0',
+    platform: 'test',
+  );
+
+  @override
+  Future<String?> unavailableReason() async => null;
+
+  @override
   Future<ServerTransportListener> bind(
     ServeOptions options,
     void Function(ServerTransportExchange exchange) onExchange,

@@ -361,6 +361,20 @@ ReleasePlan _plan(
         .replaceAllMapped(dependency, (m) => '${m[1]}: ^$target');
   }
   writes[versionFile] = versionSource!.replaceFirst("'$current'", "'$target'");
+  // A package that names its own version (daravel_native, for `dartisan
+  // doctor`) declares it as daravel does.
+  for (final member in members.where((m) => m.startsWith('packages/'))) {
+    final path = '$member/lib/src/version.dart';
+    if (!File('$root/$path').existsSync()) {
+      continue;
+    }
+    final text = read(path)!;
+    if (text.contains("'$current'")) {
+      writes[path] = text.replaceFirst("'$current'", "'$target'");
+    } else {
+      problems.add('$path does not declare the version "$current".');
+    }
+  }
   final bugReport = read(_bugReport);
   if (bugReport != null) {
     if (bugReport.contains('placeholder: $current')) {

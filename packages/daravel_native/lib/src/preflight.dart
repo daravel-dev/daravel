@@ -227,6 +227,16 @@ int? _macosFeature(String name) {
   });
 }
 
+/// This process's platform and, on Linux, its C library.
+String platformText() {
+  final abi = '${Abi.current()}';
+  if (!Platform.isLinux) {
+    return abi;
+  }
+  final version = _glibcVersion();
+  return '$abi, ${version == null ? 'no glibc' : 'glibc $version'}';
+}
+
 String? _cpuInfo() {
   try {
     return File('/proc/cpuinfo').readAsStringSync();

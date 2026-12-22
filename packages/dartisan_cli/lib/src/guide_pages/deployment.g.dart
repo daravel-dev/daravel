@@ -996,6 +996,20 @@ packages with build hooks, and this one has one. The server serves with
   under "Native" whether the library loads on this machine and which engine
   the application would use.
 
+`dartisan doctor` on a server that falls back prints:
+
+```text
+[note] Native: daravel_native 1.31.0 does not run on this machine
+         glibc 2.17 is older than 2.28, which the native engine needs.
+         Library: relic_native >=2.1.1 <2.2.0 (linux_x64, glibc 2.17). Experimental.
+[note] Native: HTTP is served by dart:io, not by the native engine
+         DARAVEL_ENGINE=native is set, and the server falls back for the reason above.
+```
+
+A fall back is a note: it does not fail `doctor --production`. Run it on the
+machine that serves, in the build bundle: the machine that builds can have
+another C library or CPU.
+
 `APP_ISOLATES` isolates (up to 1024) share one native server on the port. That
 server is not told when an isolate ends without closing (an
 `OutOfMemoryError`, a stack overflow, a worker killed because its loop hung):

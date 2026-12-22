@@ -117,7 +117,7 @@ Daftarkan di `bootstrap/app.dart`, lalu baca dengan
 setelah boot.
 
 ## Variabel umum
-<!-- sha256:23ff0a655000 -->
+<!-- sha256:d42c9af8deea -->
 
 | Variabel | Default | Kegunaan |
 | :-- | :-- | :-- |
@@ -196,6 +196,7 @@ setelah boot.
 | `HTTP_MULTIPART_MAX_PART_HEADERS` | `100` | Baris header satu part; `400` di atasnya. `0` untuk tanpa batas |
 | `HTTP_MAX_QUEUE_DELAY`, `HTTP_MAX_IN_FLIGHT` | `500ms` di production, mati di tempat lain (`0` atau `off` mematikannya), mati | [Load shedding](deployment.md#load-shedding): `503` selama event loop worker terlambat sebanyak ini atau query-nya terus menunggu selama ini untuk koneksi database dari pool, atau di atas sekian request sekaligus |
 | `HTTP_MAX_CONCURRENCY` | `auto` | [Konkurensi handler](deployment.md#konkurensi-handler): jumlah request terbanyak yang handler-nya dijalankan satu worker sekaligus; sisanya menunggu giliran. Dengan `auto` tiap worker menentukannya sendiri, dan batas pilihannya tidak lagi menghitung handler yang sudah diberi 100 koneksi (batas atasnya tetap menghitungnya); sebuah angka menetapkannya, `0` atau `off` mematikannya |
+| `DARAVEL_ENGINE` | `io` | Yang membaca dan menulis HTTP: `io` adalah `dart:io`; `native` adalah [engine native](deployment.md#engine-http-native-eksperimental) dari `daravel_native`, eksperimental, setelah aplikasi mendaftarkannya dengan `withNativeEngine()`. Nilai lain membuat server tidak mau start. Setelannya sendiri, `HTTP_NATIVE_CHUNKED_BODIES` (`false`), `HTTP_NATIVE_INLINE_BODY` (1 MiB), dan `HTTP_NATIVE_MAX_CONNECTIONS` (`0`, tanpa batas), dijelaskan di sana |
 | `HTTP_COMPRESS_OFFLOAD_WAIT` | `2s` | Berapa lama body 1 MiB atau lebih menunggu isolate worker bagi `CompressResponseMiddleware`, termasuk waktu untuk menjalankan worker baru; lewat dari itu body dikirim tanpa kompresi. `0` tidak pernah menunggu worker yang sibuk, hanya worker yang baru dijalankannya, berapa pun lamanya ([Kompresi](responses.md#caching-dan-kompresi)) |
 | `SERVER_EMBED_QUEUE`, `SERVER_EMBED_SCHEDULER` | `false` | Queue worker dan scheduler di dalam proses server |
 | `SERVER_EMBED_QUEUE_WORKERS` | tidak ada (satu worker pada `SERVER_EMBED_QUEUES`) | [Queue worker tertanam](deployment.md#satu-proses-queue-dan-scheduler-tertanam) per grup queue: `webhooks,messages;media*2` |

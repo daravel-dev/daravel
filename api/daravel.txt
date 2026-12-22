@@ -2382,6 +2382,12 @@ ctor ServerSizing.new(sqlite:) optional bool = false
 ctor ServerSizing.new(value:) optional String = ''
 ctor ServerTransport.new generative
 ctor ServerTransportExchange.new generative
+ctor ServerTransportInfo.new const generative
+ctor ServerTransportInfo.new(backend:) required String
+ctor ServerTransportInfo.new(backendVersion:) required String
+ctor ServerTransportInfo.new(package:) required String
+ctor ServerTransportInfo.new(platform:) required String
+ctor ServerTransportInfo.new(version:) required String
 ctor ServerTransportListener.new generative
 ctor ServerTransportResponse.new const generative
 ctor ServerTransportResponse.new(bytes:) optional List<int>?
@@ -3625,6 +3631,7 @@ lib daravel.dart ServerEngine
 lib daravel.dart ServerSizing
 lib daravel.dart ServerTransport
 lib daravel.dart ServerTransportExchange
+lib daravel.dart ServerTransportInfo
 lib daravel.dart ServerTransportListener
 lib daravel.dart ServerTransportResponse
 lib daravel.dart ServerTransportUnavailable
@@ -4355,6 +4362,7 @@ lib http.dart ServeOptions
 lib http.dart ServerEngine
 lib http.dart ServerTransport
 lib http.dart ServerTransportExchange
+lib http.dart ServerTransportInfo
 lib http.dart ServerTransportListener
 lib http.dart ServerTransportResponse
 lib http.dart ServerTransportUnavailable
@@ -4744,6 +4752,8 @@ member Application.handle(prepare:) optional FutureOr<void> Function()?
 member Application.healthChecker getter -> HealthChecker
 member Application.healthPath getter -> String?
 member Application.holdForIsolateState method -> List<String>
+member Application.httpEngine method -> ServerTransport? [experimental]
+member Application.httpEngine(0) required String
 member Application.inspecting getter -> bool
 member Application.isolateLocalState method -> List<({String advice, StateScope scope, String setting})>
 member Application.isolateLocalState(0) required int
@@ -4771,6 +4781,8 @@ member Application.run(scope:) optional String = 'command'
 member Application.scheduler method -> Scheduler
 member Application.scheduler(commandRunner:) optional Future<int> Function(String, List<String>)?
 member Application.scheduler(onResult:) optional void Function(TaskRunResult)?
+member Application.selectHttpEngine method -> (String, ServerTransport)? [experimental]
+member Application.selectHttpEngine(0) required String?
 member Application.serve method -> Future<void>
 member Application.serve(onStarted:) optional void Function(ServerEngine)?
 member Application.serve(options:) optional ServeOptions?
@@ -14981,6 +14993,8 @@ member ServerSizing.value field final String
 member ServerTransport.bind abstract method -> Future<ServerTransportListener>
 member ServerTransport.bind(0) required ServeOptions
 member ServerTransport.bind(1) required void Function(ServerTransportExchange)
+member ServerTransport.info abstract getter -> ServerTransportInfo
+member ServerTransport.unavailableReason abstract method -> Future<String?>
 member ServerTransportExchange.abort abstract method -> void
 member ServerTransportExchange.body abstract getter -> List<int>?
 member ServerTransportExchange.bodyStream abstract getter -> Stream<List<int>>?
@@ -14991,6 +15005,11 @@ member ServerTransportExchange.remoteAddress abstract getter -> String
 member ServerTransportExchange.respond abstract method -> Future<void>
 member ServerTransportExchange.respond(0) required ServerTransportResponse
 member ServerTransportExchange.target abstract getter -> Uri
+member ServerTransportInfo.backend field final String
+member ServerTransportInfo.backendVersion field final String
+member ServerTransportInfo.package field final String
+member ServerTransportInfo.platform field final String
+member ServerTransportInfo.version field final String
 member ServerTransportListener.address abstract getter -> InternetAddress
 member ServerTransportListener.close abstract method -> Future<void>
 member ServerTransportListener.forceClose abstract method -> Future<void>
@@ -17538,6 +17557,7 @@ type ServerEngine final class
 type ServerSizing final class
 type ServerTransport abstract interface class [experimental]
 type ServerTransportExchange abstract interface class [experimental]
+type ServerTransportInfo final class [experimental]
 type ServerTransportListener abstract interface class [experimental]
 type ServerTransportResponse final class [experimental]
 type ServerTransportUnavailable final class implements Exception [experimental]

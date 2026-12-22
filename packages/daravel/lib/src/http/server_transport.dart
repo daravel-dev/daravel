@@ -39,6 +39,15 @@ abstract interface class ServerTransport {
     void Function(ServerTransportExchange exchange) onExchange,
   );
 
+  /// What serves behind this transport, for `dartisan doctor`: reading it
+  /// loads nothing.
+  ServerTransportInfo get info;
+
+  /// Why [bind] would throw [ServerTransportUnavailable] in this process,
+  /// or `null` when it would not, found by loading what it needs without
+  /// serving a request (`dartisan doctor`).
+  Future<String?> unavailableReason();
+
   static final Map<String, ServerTransport Function(Env env)> _forTests =
       <String, ServerTransport Function(Env env)>{};
 
@@ -75,6 +84,36 @@ abstract interface class ServerTransport {
       throw ArgumentError.value(name, 'name', 'is reserved for dart:io');
     }
   }
+}
+
+/// What a [ServerTransport] is made of, as `dartisan doctor` names it: the
+/// name of an engine says its role, not whose code reads the requests.
+@experimental
+final class ServerTransportInfo {
+  /// The transport of [package], at [version], on the library of
+  /// [backend].
+  const ServerTransportInfo({
+    required this.package,
+    required this.version,
+    required this.backend,
+    required this.backendVersion,
+    required this.platform,
+  });
+
+  /// The package that registers the engine.
+  final String package;
+
+  /// The version of [package].
+  final String version;
+
+  /// The package whose code reads and writes the wire.
+  final String backend;
+
+  /// The versions of [backend] that [package] takes.
+  final String backendVersion;
+
+  /// The machine it would run on, such as `linux_x64, glibc 2.39`.
+  final String platform;
 }
 
 /// Thrown by [ServerTransport.bind] when the transport cannot serve in
