@@ -118,8 +118,9 @@ lain, kecuali bila ia membuat isolate-nya sibuk lebih lama dari batas waktu
 itu tanpa meng-await apa pun. Karena itu, callback yang tidak pernah selesai,
 misalnya request ke layanan lain tanpa timeout, menahan key-nya selama lima
 menit tersebut: pemanggil di tempat lain mendapat error sampai saat itu, dan
-pemanggil di isolate yang sama ikut menunggunya. Beri timeout pada apa pun
-yang ditunggu callback.
+pemanggil di isolate yang sama yang datang selama itu ikut menunggu selama
+callback-nya berjalan, tanpa akhir. Beri timeout pada apa pun yang ditunggu
+callback.
 
 Store yang menyimpan JSON (`redis`, `file`, `database`) mengembalikan koleksi
 tanpa tipenya: `List<Map<String, Object?>>`, yaitu hasil

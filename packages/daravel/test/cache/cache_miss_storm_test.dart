@@ -273,6 +273,26 @@ void main() {
       });
     }
 
+    test(
+      'a caller with a shorter lockTimeout shares the one under way',
+      () async {
+        final cache = CacheRepository(MemoryStore());
+        final first = cache.remember<int>('k', null, () async {
+          await ms(300);
+          return 1;
+        });
+        // Past 30 times its own lockTimeout, not the running one's.
+        await ms(100);
+        for (final short in const [Duration(milliseconds: 1), Duration.zero]) {
+          expect(
+            await cache.remember<int>('k', null, () => 2, lockTimeout: short),
+            1,
+          );
+        }
+        expect(await first, 1);
+      },
+    );
+
     test('a background refresh longer than its lock is not started a second '
         'time', () async {
       Clock.freeze();

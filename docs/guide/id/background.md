@@ -16,7 +16,7 @@ await Queue.dispatch(const PublishPost(1)).onQueue('posts');
 <!-- /include -->
 
 ## Cache
-<!-- sha256:eb22378173bb -->
+<!-- sha256:23767f959d73 -->
 
 Store: `process` (bawaan: dibagi semua isolate server melalui
 coordinator), `memory` (per isolate, LRU), `file`, dan `database` (tabel
@@ -117,8 +117,9 @@ lain, kecuali bila ia membuat isolate-nya sibuk lebih lama dari batas waktu
 itu tanpa meng-await apa pun. Karena itu, callback yang tidak pernah selesai,
 misalnya request ke layanan lain tanpa timeout, menahan key-nya selama lima
 menit tersebut: pemanggil di tempat lain mendapat error sampai saat itu, dan
-pemanggil di isolate yang sama ikut menunggunya. Beri timeout pada apa pun
-yang ditunggu callback.
+pemanggil di isolate yang sama yang datang selama itu ikut menunggu selama
+callback-nya berjalan, tanpa akhir. Beri timeout pada apa pun yang ditunggu
+callback.
 
 Store yang menyimpan JSON (`redis`, `file`, `database`) mengembalikan koleksi
 tanpa tipenya: `List<Map<String, Object?>>`, yaitu hasil

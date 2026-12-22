@@ -876,7 +876,8 @@ final class CacheRepository {
     final full = _key(key);
     final shared = inFlight[full];
     if (shared != null &&
-        shared.running.elapsed < lockTimeout * _maxExtension) {
+        (shared.limit == Duration.zero ||
+            shared.running.elapsed < shared.limit)) {
       final value = await shared.result.value;
       if (value is T) {
         return value;
@@ -885,6 +886,7 @@ final class CacheRepository {
     final mine = (
       result: SharedResult<Object?>(miss),
       running: Stopwatch()..start(),
+      limit: lockTimeout * _maxExtension,
     );
     inFlight[full] = mine;
     try {
@@ -1156,8 +1158,13 @@ final class CacheRepository {
   );
 }
 
-/// A computation of a missing value, and for how long it has run.
-typedef _Miss = ({SharedResult<Object?> result, Stopwatch running});
+/// A computation of a missing value, for how long it has run, and up to when
+/// others may join it.
+typedef _Miss = ({
+  SharedResult<Object?> result,
+  Stopwatch running,
+  Duration limit,
+});
 
 /// A cache event (Laravel's `Illuminate\Cache\Events\CacheEvent`): the
 /// store's name ([CacheRepository.name]), the key as the application gave
