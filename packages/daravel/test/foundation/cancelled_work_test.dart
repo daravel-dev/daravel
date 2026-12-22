@@ -515,6 +515,28 @@ void main() {
       }),
     );
 
+    // Only the locks are queries here, as with a queue on Redis.
+    for (final (what, job) in const [
+      ('unique', _Only()),
+      ('debounced', _Settle()),
+    ]) {
+      test(
+        '($what) cancelled while it takes its lock is not pushed to a queue '
+        'outside the database',
+        () => app.run(() async {
+          final token = CancellationToken();
+          cancelAfter(token, 'cache');
+          await expectLater(
+            token.run(() => Queue.manager.push(job, connection: 'memory')),
+            cancelled,
+          );
+          expect(await Queue.manager.connection('memory').size('default'), 0);
+          expect(await locks(), 0);
+          expect(await DB.table('cache').count(), 0);
+        }),
+      );
+    }
+
     test(
       'late, after its transaction has committed, is pushed',
       () => app.run(() async {

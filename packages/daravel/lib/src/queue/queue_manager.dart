@@ -1739,6 +1739,9 @@ final class QueueManager {
         uniqueKey: locks.uniqueKey,
         debounceOwner: locks.owner,
       );
+      // The locks were taken whole, and a queue outside the database does
+      // not look at the token.
+      CancellationToken.current?.throwIfCancelled();
       return await this
           .connection(connection)
           .push(payload, queue: queue, delay: locks.wait);
