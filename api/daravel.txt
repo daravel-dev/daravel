@@ -978,6 +978,7 @@ ctor IdType.new(parse:) required I Function(String)
 ctor IdempotentMiddleware.new const generative
 ctor IdempotentMiddleware.new(lockFor:) optional Duration = const Duration(seconds: 30)
 ctor IdempotentMiddleware.new(required:) optional bool = false
+ctor IdempotentMiddleware.new(scope:) optional FutureOr<String?> Function(Request)?
 ctor IdempotentMiddleware.new(store:) optional String?
 ctor IdempotentMiddleware.new(ttl:) optional Duration = const Duration(hours: 24)
 ctor ImageRule.new const generative
@@ -8338,6 +8339,7 @@ member IdempotentMiddleware.lockFor field final Duration
 member IdempotentMiddleware.maxStoredBytes field static const int
 member IdempotentMiddleware.replayedHeader field static const String
 member IdempotentMiddleware.required field final bool
+member IdempotentMiddleware.scope field final FutureOr<String?> Function(Request)?
 member IdempotentMiddleware.store field final String?
 member IdempotentMiddleware.ttl field final Duration
 member ImageRule.parameters getter -> Map<String, Object?>
@@ -13131,6 +13133,7 @@ member RouteEntry.idempotency getter -> IdempotentMiddleware?
 member RouteEntry.idempotent method -> RouteEntry
 member RouteEntry.idempotent(lockFor:) optional Duration = const Duration(seconds: 30)
 member RouteEntry.idempotent(required:) optional bool = false
+member RouteEntry.idempotent(scope:) optional FutureOr<String?> Function(Request)?
 member RouteEntry.idempotent(store:) optional String?
 member RouteEntry.idempotent(ttl:) optional Duration = const Duration(hours: 24)
 member RouteEntry.includesTrashed getter -> bool

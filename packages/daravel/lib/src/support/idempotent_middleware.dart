@@ -34,6 +34,7 @@ final class IdempotentMiddleware implements Middleware {
     this.ttl = const Duration(hours: 24),
     this.lockFor = const Duration(seconds: 30),
     this.store,
+    this.scope,
   });
 
   /// Whether a request without the header is refused with a 400.
@@ -49,6 +50,9 @@ final class IdempotentMiddleware implements Middleware {
   /// The cache store of the locks and the answers; the default one
   /// (`CACHE_STORE`) when null.
   final String? store;
+
+  /// What else tells two requests apart, such as a tenant named by a header.
+  final FutureOr<String?> Function(Request request)? scope;
 
   /// The largest body kept: 256 KiB. A larger one, or a stream, is not:
   /// a repeat of that request gets a 409 and does not run.
@@ -197,10 +201,11 @@ final class IdempotentMiddleware implements Middleware {
     return match[1] ?? match[2];
   }
 
-  /// What the record and the lock are kept under: the route, the host when
-  /// the route has a domain (a tenant), the method, who asks and the key.
-  /// The cache store adds the prefix of the application.
-  static Future<String> _identify(
+  /// What the record and the lock are kept under: the route, the host (it may
+  /// be the tenant, and users of two tenants can share an id), the method,
+  /// [scope], who asks and the key. The cache store adds the prefix of the
+  /// application.
+  Future<String> _identify(
     Request request,
     String key,
     Container container,
@@ -210,8 +215,9 @@ final class IdempotentMiddleware implements Middleware {
       utf8.encode(
         jsonEncode([
           route?.path ?? request.path,
-          if (route?.domainPattern != null) request.host.toLowerCase() else '',
+          request.host.toLowerCase(),
           request.method,
+          await scope?.call(request),
           ...await _who(request, container.tryMake<AuthManager>()),
           key,
         ]),

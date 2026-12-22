@@ -520,8 +520,10 @@ final class RouteEntry {
   ///
   /// - The key is optional; with [required], a request without one is a
   ///   400, as is a malformed key.
-  /// - An answer below 400 is kept for [ttl], for one user, route and
-  ///   method. A guest is its client address.
+  /// - An answer below 400 is kept for [ttl], for one user, route, method
+  ///   and host. A guest is its client address. An application that finds
+  ///   its tenant in another way, such as a header, must return it from
+  ///   [scope], or users of two tenants with one id share their answers.
   /// - The same key with another path, query or body is a 422, and one
   ///   whose first request still runs a 409 with `Retry-After`.
   /// - When the cache [store] (`CACHE_STORE` by default) cannot be reached,
@@ -543,6 +545,7 @@ final class RouteEntry {
     Duration ttl = const Duration(hours: 24),
     Duration lockFor = const Duration(seconds: 30),
     String? store,
+    FutureOr<String?> Function(Request request)? scope,
   }) {
     _ensureNotDeciding();
     if (methods.every(const {'GET', 'HEAD', 'OPTIONS'}.contains)) {
@@ -565,6 +568,7 @@ final class RouteEntry {
       ttl: ttl,
       lockFor: lockFor,
       store: store,
+      scope: scope,
     );
     return this;
   }

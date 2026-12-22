@@ -318,6 +318,39 @@ void main() {
     });
   });
 
+  group('the tenant', () {
+    Future<Object?> order(String host, {String? tenant, String path = '/a'}) =>
+        send(
+          path,
+          headers: {'host': host, 'x-user': '7', 'x-tenant': ?tenant},
+        ).then(json);
+
+    setUp(
+      () => boot((r) {
+        r.post('/a', create).idempotent();
+        r
+            .post('/scoped', create)
+            .idempotent(scope: (request) => request.header('x-tenant'));
+      }),
+    );
+
+    test('told by the host is another record, on a route without a '
+        'domain', () async {
+      expect(await order('a.example.com'), {'order': 1});
+      expect(await order('b.example.com'), {'order': 2});
+      expect(await order('A.Example.com:8080'), {'order': 1});
+    });
+
+    test('told by a header is another record with a scope', () async {
+      Future<Object?> scoped(String? tenant) =>
+          order('api.example.com', tenant: tenant, path: '/scoped');
+      expect(await scoped('a'), {'order': 1});
+      expect(await scoped('b'), {'order': 2});
+      expect(await scoped(null), {'order': 3});
+      expect(await scoped('a'), {'order': 1});
+    });
+  });
+
   group('the same key with another request is a 422', () {
     setUp(
       () => boot((r) {
