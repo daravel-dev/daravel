@@ -7,6 +7,7 @@ import 'package:daravel/daravel.dart'
     show Application, commandFailureReport, daravelVersion;
 import 'package:path/path.dart' as p;
 
+import 'check_command.dart';
 import 'console/console.dart';
 import 'console/nudges.dart';
 import 'console/runner_console.dart';
@@ -47,6 +48,8 @@ final class GlobalDartisanRunner extends CommandRunner<int>
     addCommand(MakeModelCommand());
     addCommand(StubPublishCommand());
     addCommand(RequestSyncCommand());
+    // Without the application: it reports code that does not compile.
+    addCommand(CheckCommand());
     // Runs model:sync's program in the project (never --boot here: that
     // goes to the project's bin/dartisan.dart); no application is built.
     addCommand(ModelSyncCommand(_noApplication));
@@ -90,7 +93,8 @@ final class GlobalDartisanRunner extends CommandRunner<int>
   /// `model:sync` is one too (#329): it reads the models from their
   /// sources and the schema through a program that compiles only the
   /// framework, the CLI and the database drivers; `model:sync --boot`
-  /// reads through the application, in its `bin/dartisan.dart`.
+  /// reads through the application, in its `bin/dartisan.dart`. `check`
+  /// is one because it reports code that does not compile.
   ///
   /// So are the generators (`make:*`, `stub:publish`): they write files
   /// from templates and add registry entries, and need no application.
@@ -114,7 +118,7 @@ final class GlobalDartisanRunner extends CommandRunner<int>
   }
 
   static const Set<String> _globalOnly = {'new', 'upgrade', 'self-update'};
-  static const Set<String> _fromSource = {'request:sync'};
+  static const Set<String> _fromSource = {'request:sync', 'check'};
   static final Set<String> _generators = {
     for (final command in _makeCommands()) command.name,
   };

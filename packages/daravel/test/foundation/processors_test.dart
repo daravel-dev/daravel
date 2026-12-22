@@ -540,6 +540,112 @@ void main() {
     });
   });
 
+  group('the memory in use', () {
+    const mib = 1024 * 1024;
+
+    MemoryUse? use({bool linux = true}) =>
+        readMemoryUse(root: root.path, linux: linux);
+
+    /// The group [at] under the mount point, with [current] MiB counted by
+    /// the kernel, [active] and [inactive] of them page cache.
+    void group(
+      String at, {
+      required String max,
+      required int current,
+      int active = 0,
+      int inactive = 0,
+      int slab = 0,
+    }) {
+      write('/sys/fs/cgroup$at/memory.max', '$max\n');
+      write('/sys/fs/cgroup$at/memory.current', '${current * mib}\n');
+      write(
+        '/sys/fs/cgroup$at/memory.stat',
+        'anon 1\nfile ${(active + inactive) * mib}\n'
+            'inactive_anon 7\nactive_anon 7\n'
+            'inactive_file ${inactive * mib}\nactive_file ${active * mib}\n'
+            'slab_reclaimable ${slab * mib}\nslab_unreclaimable 9\n',
+      );
+    }
+
+    test('leaves out what the kernel can drop: the page cache, active or '
+        'not, and its own caches', () {
+      process('/', const {});
+      group(
+        '',
+        max: '${512 * mib}',
+        current: 500,
+        active: 150,
+        inactive: 100,
+        slab: 10,
+      );
+      expect(use(), (used: 240 * mib, limit: 512 * mib));
+    });
+
+    test('is never less than nothing: the two files are read one after the '
+        'other', () {
+      process('/', const {});
+      group('', max: '${512 * mib}', current: 10, inactive: 11);
+      expect(use(), (used: 0, limit: 512 * mib));
+    });
+
+    test('of the group closest to its limit, not of the smallest limit', () {
+      process('/a/b', const {});
+      group('/a', max: '${1024 * mib}', current: 900);
+      group('/a/b', max: '${512 * mib}', current: 100);
+      expect(use(), (used: 900 * mib, limit: 1024 * mib));
+    });
+
+    test('without a limit, or with one the machine cannot reach: nothing', () {
+      process('/', const {});
+      group('', max: 'max', current: 100);
+      expect(use(), isNull);
+      group('', max: '${2048 * mib}', current: 100);
+      expect(use(), isNotNull);
+      write('/proc/meminfo', 'MemTotal:       ${2048 * 1024} kB\n');
+      expect(use(), isNull);
+    });
+
+    test('nothing to read, a limit of 0, and other systems: nothing', () {
+      expect(use(), isNull);
+      process('/', const {});
+      write('/sys/fs/cgroup/memory.max', '${512 * mib}\n');
+      expect(use(), isNull, reason: 'no memory.current');
+      group('', max: '0', current: 1);
+      expect(use(), isNull);
+      group('', max: '${512 * mib}', current: 1);
+      expect(use(linux: false), isNull);
+    });
+
+    test('cgroup v1', () {
+      write('/proc/self/cgroup', '9:memory:/docker/id\n');
+      write(
+        '/proc/self/mountinfo',
+        '36 25 0:32 /docker/id /sys/fs/cgroup/memory ro - cgroup cgroup '
+            'rw,memory\n',
+      );
+      const at = '/sys/fs/cgroup/memory';
+      write('$at/memory.limit_in_bytes', '${512 * mib}\n');
+      write('$at/memory.usage_in_bytes', '${300 * mib}\n');
+      write(
+        '$at/memory.stat',
+        'inactive_file 1\nhierarchical_memory_limit ${512 * mib}\n'
+            'total_inactive_file ${50 * mib}\ntotal_active_file '
+            '${20 * mib}\n',
+      );
+      expect(use(), (used: 230 * mib, limit: 512 * mib));
+    });
+
+    test('of one process: what is its own, not the files it maps', () {
+      write(
+        '/proc/42/status',
+        'Name:\tserver\nVmRSS:\t  900 kB\nRssAnon:\t  500 kB\n'
+            'RssFile:\t  300 kB\nRssShmem:\t  100 kB\n',
+      );
+      expect(readHeldMemory(42, root: root.path), 600 * 1024);
+      expect(readHeldMemory(43, root: root.path), 0);
+    });
+  });
+
   test('a process name that is not UTF-8 hides nothing', () {
     File('${root.path}/proc/self/status')
       ..parent.createSync(recursive: true)

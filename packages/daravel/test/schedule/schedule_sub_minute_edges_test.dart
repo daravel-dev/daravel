@@ -790,6 +790,39 @@ void main() {
       expect(await signals.get<int>(Scheduler.interruptKey), 1);
     });
 
+    test('a count the file store finds damaged starts over, and the first '
+        'interrupt stops the run', () async {
+      final dir = Directory.systemTemp.createTempSync('daravel_interrupt');
+      addTearDown(() => dir.deleteSync(recursive: true));
+      final signals = CacheRepository(FileStore(dir.path));
+      await signals.increment(Scheduler.interruptKey, 3);
+      dir
+          .listSync(recursive: true)
+          .whereType<File>()
+          .singleWhere((file) => file.path.endsWith('.json'))
+          .writeAsStringSync('');
+      final ticks = <int>[];
+      late final Scheduler scheduler;
+      final schedule = Schedule();
+      schedule
+          .call(() async {
+            ticks.add(second());
+            if (second() == 10) {
+              await scheduler.interrupt();
+            }
+          })
+          .everyTenSeconds()
+          .named('ten');
+      Clock.fake(at);
+      scheduler = Scheduler(
+        schedule,
+        environment: 'testing',
+        signalStore: signals,
+      );
+      await scheduler.run();
+      expect(ticks, [0, 10]);
+    });
+
     test('a signal left from the minute before interrupts nothing', () async {
       await app.run(() async {
         final ticks = <int>[];

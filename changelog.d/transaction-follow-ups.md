@@ -10,4 +10,4 @@
 - An eager load with a limit left over from a transaction that has ended no longer fails the same first load of a concurrent caller with its own `StateError` (#1025).
 - `Queue.dispatch` of a unique job that nothing awaits, inside a transaction and with the unique locks in the database, no longer loses the job when the body returns before the lock is taken.
 - A query or a nested `DB.transaction` waiting for its turn behind a nested one that hangs now fails when the transaction around both ends, for example at its `timeout`. It used to wait as long as the other one hung.
-- The background refresh of `Cache.flexible` started inside a transaction now runs outside it. It used to fail once the transaction had ended, and its queries were part of that transaction.
+- The background refresh of `Cache.flexible` started inside a transaction now runs outside it. It used to fail once the transaction had ended, and its queries were part of that transaction. What the body set for its own work only (`ActivityLog.withoutLogs`, `DB.withQueryCount`) does not reach that refresh.

@@ -531,7 +531,9 @@ final class FileAdder {
         // The disk failed again: the row still goes, and the error that
         // stopped the write is the one thrown.
       }
-      await Media.query().whereKey(media.id).builder.delete();
+      await CancellationToken.uncancellable(
+        () => Media.query().whereKey(media.id).builder.delete(),
+      );
       rethrow;
     }
     return _stored(media, mediaCollection);
@@ -691,7 +693,9 @@ final class FileAdder {
       } on Object {
         // The error that stopped the copy is the one thrown.
       }
-      await Media.query().whereKey(media.id).builder.delete();
+      await CancellationToken.uncancellable(
+        () => Media.query().whereKey(media.id).builder.delete(),
+      );
       rethrow;
     }
     try {

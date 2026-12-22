@@ -7,6 +7,7 @@
 //   dart run tool/docs/includes_selftest.dart
 import 'dart:io';
 
+import 'conventions.dart';
 import 'includes.dart';
 
 const String self = 'tool/docs/includes_selftest.dart';
@@ -150,6 +151,7 @@ void main() {
   for (final path in '${listed.stdout}'.split('\x00')) {
     if (path.isEmpty ||
         path.startsWith('docs/guide/') ||
+        path == conventionsSource ||
         expanded.contains(path) ||
         !File(path).existsSync()) {
       continue;

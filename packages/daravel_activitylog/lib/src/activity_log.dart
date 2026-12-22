@@ -55,6 +55,9 @@ abstract final class ActivityLog {
   /// The causer of an activity that does not name one: the one set with
   /// [causedBy], else the authenticated user of [ActivityLogConfig.authGuard]
   /// (the request's guard when unset), when that user is a model.
+  ///
+  /// A user who cannot be read (the guard's store is down) is not
+  /// anonymous: the guard's error goes on.
   static Future<Model?> resolveCauser() async {
     if (Zone.current[_causerKey] case final _Causer causer) {
       return causer.model;
@@ -63,18 +66,11 @@ abstract final class ActivityLog {
     if (!container.bound<AuthManager>()) {
       return null;
     }
-    final auth = container.make<AuthManager>();
-    final guard = config.authGuard;
-    if (guard != null && !auth.hasGuard(guard)) {
-      return null;
-    }
-    try {
-      final user = await auth.user<Authenticatable>(guard: guard);
-      return user is Model ? user as Model : null;
-    } on StateError {
-      // No such guard, or no request: a command or a job logs anonymously.
-      return null;
-    }
+    // No such guard, or no request: a command or a job logs anonymously.
+    final user = await container.make<AuthManager>().optionalUser(
+      guard: config.authGuard,
+    );
+    return user is Model ? user as Model : null;
   }
 
   /// The model stored as [type] in a `*_type` column: its morph alias

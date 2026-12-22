@@ -2,6 +2,8 @@ import 'dart:async';
 
 import 'package:meta/meta.dart';
 
+import '../foundation/cancellation.dart';
+import '../foundation/wait_marks.dart';
 import 'column_rows.dart';
 
 /// SQL dialects known to the framework.
@@ -577,6 +579,9 @@ final class QueryExceptionExecutor implements ColumnSelect, UnpreparedExecutor {
     List<Object?> bindings,
     Future<T> Function() run,
   ) async {
+    // Work that was given up (a job past its timeout) starts nothing more.
+    CancellationToken.current?.throwIfCancelled();
+    final mark = WaitMark.enter(WaitKind.query, connectionName);
     try {
       return await run();
     } on QueryException {
@@ -584,7 +589,13 @@ final class QueryExceptionExecutor implements ColumnSelect, UnpreparedExecutor {
     } on TransactionTimeoutException {
       // Not the query's failure: the transaction it was part of timed out.
       rethrow;
+    } on OperationCancelledException {
+      // Nor this: the work it was part of was given up.
+      rethrow;
     } on Exception catch (error, stack) {
+      // Stopped by the driver because the work ran out of time, or failed
+      // in work given up meanwhile: whatever it says, nobody waits for it.
+      CancellationToken.current?.throwIfCancelled();
       // A driver that completes a query from a socket callback may fail it
       // without a stack trace, and the exception would then say which SQL
       // failed but not which code ran it: the trace of this call, with the
@@ -603,6 +614,8 @@ final class QueryExceptionExecutor implements ColumnSelect, UnpreparedExecutor {
             : QueryException(connectionName, sql, bindings, error),
         trace,
       );
+    } finally {
+      mark?.leave();
     }
   }
 

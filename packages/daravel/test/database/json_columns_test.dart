@@ -169,7 +169,7 @@ void main() {
         final row = (await db.table('json_rows').where('id', 1).first())!;
         expect(row['name'], 'z');
       });
-    });
+    }, tags: name == 'postgres' ? 'integration' : null);
   }
 
   suite(

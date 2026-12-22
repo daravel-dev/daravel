@@ -30,7 +30,8 @@ string. Strings, rule objects and chains mix freely in one list.
 Rule strings are parsed when the route or request is defined, so a typo fails
 at boot or in the first test; `dartisan lint` (`invalid_validation_rule`)
 reports it earlier, with the line, including a missing argument such as
-`max` without a value.
+`max` without a value. Both suggest the nearest rule: `Unknown validation
+rule "emial" (did you mean "email"?)`.
 
 Failures throw `ValidationException`, rendered as Laravel's 422 body:
 

@@ -10,6 +10,8 @@ import '../database/query_executor.dart';
 import '../foundation/config.dart';
 import '../foundation/env.dart';
 import '../foundation/exceptions.dart';
+import '../http/client.dart' show HttpBreakerException;
+import '../http/client_breaker.dart' show BreakerState;
 import '../http/middleware.dart';
 import '../http/request.dart';
 import '../http/response.dart';
@@ -761,6 +763,17 @@ final class AppMetrics {
       'http_request_duration_seconds',
       'HTTP request latency by method and route.',
     );
+    timeouts = registry.counter(
+      'http_request_timeouts_total',
+      'Requests that ran past their timeout, by mode '
+          '(HTTP_CANCEL_ON_TIMEOUT) and by what their work waited on '
+          '(query, transaction, http, lock, after_commit, sync_job, '
+          'handler).',
+    );
+    overrun = registry.histogram(
+      'http_request_overrun_seconds',
+      'How long the work of a request ran on past its timeout, by mode.',
+    );
     inFlight = registry.gauge(
       'http_requests_in_flight',
       'Requests currently being handled, by worker isolate.',
@@ -953,6 +966,12 @@ final class AppMetrics {
   /// Request durations.
   late final Histogram duration;
 
+  /// Requests that ran past their timeout.
+  late final Counter timeouts;
+
+  /// How long the work of such a request ran on.
+  late final Histogram overrun;
+
   /// Requests in progress.
   late final Gauge inFlight;
 
@@ -1074,6 +1093,15 @@ final class AppMetrics {
   void recordWaiting(int change) =>
       waiting._incKey(_workerKey, change.toDouble());
 
+  /// Counts one request that ran past its timeout while its work waited
+  /// on [waitingOn], under the [mode] of `HTTP_CANCEL_ON_TIMEOUT`.
+  void recordTimeout(String mode, String waitingOn) =>
+      timeouts.inc({'mode': mode, 'waiting_on': waitingOn});
+
+  /// Records that the work of such a request ended [past] its timeout.
+  void recordOverrun(String mode, Duration past) =>
+      overrun.observe(past.inMicroseconds / 1e6, {'mode': mode});
+
   /// Counts one response this worker could not write whole.
   void recordWriteFailure() => writeFailures._incKey(_workerKey);
 
@@ -1137,6 +1165,36 @@ final class AppMetrics {
         buckets: poolWaitBuckets,
       )
       .labelled({'connection': connection});
+
+  /// Shows that this isolate's `Http.breaker` of [service] is in [state].
+  @internal
+  void recordBreaker(String service, BreakerState state) {
+    final gauge = registry.gauge(
+      'http_client_breaker_state',
+      'Worker isolates whose Http.breaker of a service is open or '
+          'half_open (one call tries it again), by service and state. No '
+          'series before the first change.',
+    );
+    for (final shown in const [BreakerState.open, BreakerState.halfOpen]) {
+      gauge.set(shown == state ? 1 : 0, {
+        'service': service,
+        'state': shown.label,
+      });
+    }
+  }
+
+  /// Counts a call that `Http.breaker` refused.
+  @internal
+  void recordBreakerRefusal(HttpBreakerException refusal) => registry
+      .counter(
+        'http_client_breaker_refused_total',
+        'Outgoing calls that Http.breaker did not make, by service and '
+            'reason (open, full).',
+      )
+      .inc({
+        'service': refusal.service,
+        'reason': refusal.isFull ? 'full' : 'open',
+      });
 
   /// Shows the database pools and the cache stores on /metrics, read at
   /// render time from [pools] and [caches] (#689):

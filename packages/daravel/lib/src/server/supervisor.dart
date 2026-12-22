@@ -18,6 +18,7 @@ import 'broadcast.dart';
 import 'channels.dart';
 import 'coordinator.dart';
 import 'crash_window.dart';
+import 'memory_watch.dart';
 import 'ready_timeout.dart';
 import 'worker_reports.dart';
 
@@ -381,6 +382,26 @@ final class Supervisor {
   bool _stopping = false;
   int _exitCode = 0;
 
+  /// Restarts the whole process: the isolates share one heap and one limit.
+  late final MemoryWatch _memory = MemoryWatch(
+    thresholds: options.memory,
+    logger: logger,
+    restart: () {
+      _exitCode = MemoryThresholds.exitCode;
+      return stop();
+    },
+    setReady: (ready) {
+      _unready = !ready;
+      for (final worker in _workers) {
+        worker.control?.send(ready ? 'ready' : 'unready');
+      }
+    },
+  );
+
+  /// Whether the memory makes readiness fail; a worker spawned meanwhile is
+  /// told once it is ready.
+  bool _unready = false;
+
   /// The session endings still running ([_endSessions]): [done] waits for
   /// them, so that what ends them (serveWith's database manager) is not
   /// closed under them, nor opened again after its close.
@@ -399,7 +420,8 @@ final class Supervisor {
   /// those that were killed or died have been ended.
   Future<void> get done => _done.future;
 
-  /// Exit code to use after [done] (1 on crash loop).
+  /// Exit code to use after [done]: 1 on a crash loop,
+  /// [MemoryThresholds.exitCode] when it stopped for its memory.
   int get exitCode => _exitCode;
 
   /// Ports reported by ready workers (all equal with `shared: true`).
@@ -453,6 +475,7 @@ final class Supervisor {
       'Daravel supervisor: ${options.isolates} workers listening on '
       'http://${options.host}:${ports.isEmpty ? options.port : ports.first}',
     );
+    _memory.start();
   }
 
   /// Boots, serves until stopped and returns the exit code.
@@ -607,6 +630,9 @@ final class Supervisor {
         }
         worker.control = message.control;
         worker.port = message.port;
+        if (_unready) {
+          message.control.send('unready');
+        }
         ready.complete();
         worker.replaced?.complete(true);
         worker.replaced = null;
@@ -931,6 +957,7 @@ final class Supervisor {
       return done;
     }
     _stopping = true;
+    _memory.stop();
     // A timer left would keep the program running after [done].
     for (final timer in _respawns) {
       timer.cancel();
@@ -1299,8 +1326,11 @@ final class Supervisor {
       drainDelay: spawn.options.drainDelay,
     );
     control.listen((Object? message) {
-      if (message == 'drain') {
-        unawaited(app.shutdown());
+      switch (message) {
+        case 'drain':
+          unawaited(app.shutdown());
+        case 'unready' || 'ready':
+          app.markMemoryHigh(message == 'unready');
       }
     });
     try {
