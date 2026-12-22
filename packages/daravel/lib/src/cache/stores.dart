@@ -1183,11 +1183,14 @@ final class FileStore
     }
   }
 
-  static Future<void> _delete(File file) async {
+  /// Whether this call deleted [file]: of several at once, one alone did.
+  static Future<bool> _delete(File file) async {
     try {
       await file.delete();
+      return true;
     } on FileSystemException {
       // Already gone.
+      return false;
     }
   }
 
@@ -1272,8 +1275,7 @@ final class FileStore
     if (!await file.exists()) {
       return false;
     }
-    await _delete(file);
-    return true;
+    return _delete(file);
   }
 
   /// Removes every value; the locks stay (see [flushLocks]), and so do the

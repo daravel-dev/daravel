@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/sessions.md`.
 const String pageIdSessions =
-    r'''<!-- source: sessions.md sha256:a6618712d8fd -->
+    r'''<!-- source: sessions.md sha256:e4a4d0e797f6 -->
 # Session, cookie, dan CSRF
 
 `daravel_session` memberi route web sebuah session seperti di Laravel: id
@@ -219,8 +219,7 @@ request itu tetap berlaku. Pada id baru, yang diperiksa hanya user milik guard
 session, bukan login buatan Anda sendiri yang disimpan di session.
 
 Jika dua request bersamaan sama-sama memberi session id baru (form yang
-terkirim dua kali), biasanya keduanya tetap mempertahankan user, dan salah
-satunya pasti. Untuk itu, session yang berganti id selagi ada user yang login
+terkirim dua kali), biasanya keduanya tetap mempertahankan user. Untuk itu, session yang berganti id selagi ada user yang login
 meninggalkan entri di tempat id lama yang menunjuk ke id baru; logout yang
 mendapati session-nya sudah tidak ada juga meninggalkan entri. Entri itu tidak
 bisa dipakai pengunjung sebagai session, dan di tabel `sessions` ia berupa baris
