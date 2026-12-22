@@ -3,6 +3,8 @@ import 'dart:math';
 import 'package:daravel/daravel.dart';
 import 'package:test/test.dart';
 
+import '../support/growth.dart';
+
 /// Tokens built from a grammar of URLs (`redactUrlInText`, `redactUrl`):
 /// credential forms whose secret is marked, benign URLs, separators and
 /// benign tails, 1 to 4 URLs a token. Three properties:
@@ -396,9 +398,7 @@ void main() {
     expect(failures.take(20), isEmpty, reason: '${failures.length} failures');
   });
 
-  test('linear: 256 KiB against 1 MiB of each hostile shape, best of 7 '
-      'after a warm-up', () {
-    const kib = 1024;
+  group('linear up to 1 MiB of each hostile shape', () {
     final shapes = <String, String Function(int)>{
       'many @ in one path': (n) => 'x://h/${'a@' * (n ~/ 2)}',
       'many @ after a port': (n) => 'x://h:1/${'a@' * (n ~/ 2)}',
@@ -429,28 +429,16 @@ void main() {
           'https://discord.com/api/${'/' * n}webhooks/x',
     };
     for (final MapEntry(key: name, value: build) in shapes.entries) {
-      final small = build(256 * kib);
-      final large = build(1024 * kib);
-      int time(String text) {
-        final watch = Stopwatch()..start();
-        redactUrlInText(text);
-        redactUrl(text);
-        return watch.elapsedMicroseconds;
-      }
-
-      time(small);
-      time(large);
-      var bestSmall = 1 << 62;
-      var bestLarge = 1 << 62;
-      for (var round = 0; round < 7; round++) {
-        bestSmall = min(bestSmall, time(small));
-        bestLarge = min(bestLarge, time(large));
-      }
-      final ratio = bestLarge / bestSmall;
-      // Linear is 4; a scan per `@` or per URL is 16.
-      expect(ratio, lessThan(8), reason: '$name: ${ratio.toStringAsFixed(2)}');
+      test(
+        name,
+        () => expectLinear(1 << 20, (n) {
+          final text = build(n);
+          return () => (redactUrlInText(text), redactUrl(text));
+        }),
+        timeout: const Timeout(Duration(minutes: 2)),
+      );
     }
-  }, timeout: const Timeout(Duration(minutes: 2)));
+  });
 
   group('fixed seeds: the shapes found by review', () {
     for (final (input, expected) in [
