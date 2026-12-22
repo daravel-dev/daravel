@@ -436,7 +436,7 @@ yang dihitung sebelum upgrade tidak dibaca lagi, dan setiap batas mulai dari
 awal satu kali.
 
 ## Percobaan ulang yang aman
-<!-- sha256:93f92a287e85 -->
+<!-- sha256:122e68a1760d -->
 
 Sebuah ponsel mengirim `POST /orders`, server menulis pesanannya, lalu
 jawabannya hilang di perjalanan pulang. Aplikasi tidak tahu bagian mana yang
@@ -465,9 +465,9 @@ Header-nya mengikuti draft IETF `draft-ietf-httpapi-idempotency-key-header`.
 | key yang bentuknya salah: bukan 1 sampai 255 karakter ASCII yang terlihat, atau berisi koma, backslash, atau tanda kutip (tanda kutip pembungkus dari draft boleh ada, boleh tidak); atau header yang dikirim dua kali | `400` |
 | key yang sama saat request pertama masih berjalan | `409` dengan `Retry-After` |
 | key yang sama dengan path, query, atau body lain | `422` |
-| key yang sama setelah jawaban di bawah 400 | jawaban itu |
+| key yang sama setelah jawaban di bawah 400, termasuk jawaban yang dirender dari exception di handler | jawaban itu |
 | key yang sama setelah handler mulai berjalan dan jawabannya 5xx (exception, `503` dari handler sendiri, cache atau pool yang gagal di dalamnya, request yang dibatalkan karena timeout) | 5xx itu juga; handler tidak dijalankan lagi |
-| key yang sama setelah 4xx, atau setelah 5xx yang muncul sebelum handler (maintenance, `throttle`, validasi yang dideklarasikan) | dijalankan lagi |
+| key yang sama setelah 4xx (termasuk error validasi atau otorisasi yang dirender sebagai redirect), atau setelah 5xx yang muncul sebelum handler (maintenance, `throttle`, validasi yang dideklarasikan) | dijalankan lagi |
 | key yang sama setelah handler menjawab di bawah 400, lalu sesuatu sesudahnya gagal (middleware, penyimpanan session, timeout route) | jawaban dari handler |
 | cache store tidak bisa dihubungi, atau terlalu lambat untuk menjaga key tetap terkunci | `503` dengan `Retry-After`; handler tidak dijalankan |
 
@@ -567,7 +567,8 @@ handler sebelum jawaban seperti itu akan ditulis lagi oleh request
 berikutnya: menulislah di dalam transaksi. `Set-Cookie`, header milik
 koneksi, stream, dan body di atas 256 KiB juga tidak disimpan. Pengulangan
 request yang jawabannya berupa stream atau terlalu besar mendapat `409`
-tanpa `Retry-After` dan tidak dijalankan. Pengulangan membawa cookie yang
+dengan `Idempotency-Replayed: true` dan tanpa `Retry-After`, dan tidak
+dijalankan. Pengulangan membawa cookie yang
 dipasang middleware session untuk pengirimnya, tetapi halaman di dalam
 jawaban tersimpan masih memuat token CSRF dari jawaban pertama.
 
@@ -633,8 +634,9 @@ mendapat `503` atau `409`, bukan eksekusi kedua. Tersisa tiga keadaan yang
 masih bisa menjalankannya lagi: proses berakhir saat store masih mati; store
 mati lebih lama daripada percobaan tadi; atau lock-nya tidak bertahan
 (gangguannya lebih lama dari `lockFor:`, atau store menyala lagi dalam keadaan
-kosong) dan pengulangan datang pada detik pertama setelah store pulih,
-sebelum percobaan berikutnya.
+kosong) dan pengulangan datang sebelum percobaan pertama yang berhasil: dalam
+satu detik, atau, bila sebuah percobaan masih menggantung di koneksi lama,
+setelah batas waktu di atas mengakhirinya.
 
 **Ini bukan exactly-once.** Yang dicegah adalah request yang diulang. Jawaban
 disimpan setelah handler selesai, bukan di dalam transaksi penulisan

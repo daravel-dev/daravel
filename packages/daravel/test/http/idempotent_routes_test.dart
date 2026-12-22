@@ -35,10 +35,6 @@ final class _Admin extends _Account {
   const _Admin(super.authIdentifier);
 }
 
-final class _Refused implements Exception {
-  const _Refused();
-}
-
 /// Allows what [allowed] says when it is asked.
 final class _ReportForm extends FormRequest {
   _ReportForm(this.allowed);
@@ -195,7 +191,10 @@ void main() {
             }),
         )
         .withExceptions(
-          (e) => e.render<_Refused>((_, _) async => Response.redirect('/form')),
+          (e) => e.render<ValidationException>(
+            (_, request) async =>
+                request.path == '/form' ? Response.redirect('/form') : null,
+          ),
         )
         .withRouting(apiPrefix: '', api: routes)
         .create();
@@ -894,7 +893,11 @@ void main() {
         r
             .post(
               '/form',
-              (_) => runs++ == 0 ? throw const _Refused() : 'saved',
+              (_) => runs++ == 0
+                  ? throw ValidationException(const {
+                      'item': ['Sold out.'],
+                    })
+                  : 'saved',
             )
             .idempotent();
       });
@@ -934,6 +937,11 @@ void main() {
         final again = await send(path);
         expect(again.status, 409, reason: path);
         expect(again.headers.has('retry-after'), isFalse);
+        expect(
+          again.headers['idempotency-replayed'],
+          'true',
+          reason: 'the client learns that the key is spent',
+        );
         expect(runs, 1);
       }
     });

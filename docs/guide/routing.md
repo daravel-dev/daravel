@@ -428,9 +428,9 @@ Laravel has no such option in its core. The header follows the IETF draft
 | a malformed key: not 1 to 255 visible ASCII characters, or with a comma, a backslash or a quote inside (the draft's quotes around it are optional); or the header sent twice | `400` |
 | the same key while the first request still runs | `409` with `Retry-After` |
 | the same key with another path, query or body | `422` |
-| the same key after an answer below 400 | that answer |
+| the same key after an answer below 400, also one an exception of the handler was rendered as | that answer |
 | the same key after the handler began and the answer was a 5xx (an exception, a `503` of its own, a cache or a pool that failed inside it, a request cancelled at its timeout) | that 5xx; the handler does not run again |
-| the same key after a 4xx, or after a 5xx from before the handler (maintenance, `throttle`, the declared validation) | runs again |
+| the same key after a 4xx (also a validation or authorization error rendered as a redirect), or after a 5xx from before the handler (maintenance, `throttle`, the declared validation) | runs again |
 | the same key after the handler answered below 400 and something after it failed (a middleware, the save of the session, the timeout of the route) | the answer of the handler |
 | the cache store cannot be reached, or was too slow to keep the key locked | `503` with `Retry-After`; the handler does not run |
 
@@ -519,7 +519,8 @@ throw const HttpException(
 succeed. Whatever the handler wrote before such an answer is written again by
 the next one: write in a transaction. `Set-Cookie`, headers of the
 connection, a stream and a body above 256 KiB are not kept either. A repeat of a request whose answer was a stream or too large gets a
-`409` without `Retry-After` and does not run. A repeat has the cookies that
+`409` with `Idempotency-Replayed: true` and without `Retry-After`, and does
+not run. A repeat has the cookies that
 the session middleware sets for the one who sends it, but a page in a stored
 answer still holds the CSRF token of the first.
 
@@ -578,7 +579,8 @@ meanwhile is a `503` or a `409`, not a second run. Three cases remain in
 which it can run again: the process ends during the outage; the store is away
 for longer than those tries last; or the lock did not survive the outage (it
 was longer than `lockFor:`, or the store restarted empty) and the repeat comes
-in the first second after it, before the next try.
+before the first try that succeeds: within a second, or, when a try still
+hangs on the old connection, once the timeout above has ended it.
 
 **It is not exactly-once.** This protects against a request that is repeated.
 The answer is stored after the handler, not in the transaction of its

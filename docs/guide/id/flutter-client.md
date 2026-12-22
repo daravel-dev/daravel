@@ -90,7 +90,7 @@ try {
 ```
 
 ## Percobaan ulang yang aman
-<!-- sha256:ea7481cce883 -->
+<!-- sha256:567854164c71 -->
 
 Ponsel sering kehilangan koneksi, dan sering kali setelah server
 menyelesaikan pekerjaannya. Karena itu operasi tulis ke route dengan
@@ -161,7 +161,8 @@ mengirim berjam-jam kemudian membutuhkan salah satunya.
 Pertahankan key-nya selama hasilnya belum pasti: setelah koneksi terputus,
 timeout, atau `ApiException` yang `replayed`-nya false. Bila `replayed`
 bernilai true, itulah jawaban akhir untuk key tersebut. Pesanannya sempat
-diproses lalu gagal, dan mungkin sudah tersimpan sebagian. Jadi jangan
+diproses lalu gagal, dan mungkin sudah tersimpan sebagian (pada `409`
+pesanannya sudah selesai, hanya jawabannya yang tidak ada lagi). Jadi jangan
 mengirimnya lagi dengan key yang sama (hasilnya tidak berubah), dan jangan
 pula otomatis dengan key baru (bisa menjadi pesanan kedua). Tampilkan kepada
 user agar ia memeriksa apakah pesanannya ada; ketukan berikutnya adalah

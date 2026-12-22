@@ -107,7 +107,7 @@ dipakai di luar itu, yaitu sesi yang menganggur lebih lama dari sebanyak
 itu request; Redis tidak punya batas seperti itu.
 
 ## Middleware
-<!-- sha256:05db9e235501 -->
+<!-- sha256:d4e974849f82 -->
 
 Pasang `teobiefy` di route yang payload-nya dienkripsi, sesuai daftar di
 aplikasi Laravel.
@@ -140,7 +140,10 @@ aplikasi Laravel.
   dienkripsi, jadi client mengirim `Idempotency-Key` yang sama dan
   mengenkripsi ulang body-nya di setiap percobaan. Ini berlaku juga untuk
   `teobiefy.aes` dan profile di bawah. Jawabannya disimpan tanpa enkripsi di
-  store milik route itu, lalu dienkripsi lagi untuk setiap pengulangan.
+  store milik route itu, lalu dienkripsi lagi untuk setiap pengulangan dengan
+  key milik sesi yang bertanya: client boleh handshake lagi di antara dua
+  percobaan. Tanpa `auth`, itu berarti siapa pun di alamat yang sama yang
+  memegang key dan input-nya, jadi taruh route itu di balik `auth`.
 
 `LIBSODIUM_PAYLOAD_V2_ENABLED=true` menyegel byte zstd secara langsung dan
 menambahkan `enc_v: 2`; client mengenalinya dari magic number zstd setelah

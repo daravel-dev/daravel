@@ -6,4 +6,4 @@
 ### Upgrade notes
 
 - A caller of `Cache.remember`, `rememberForever` or `flexible` that waited for the computation of another no longer gets the identical object, except where the store hands out the object it keeps; a value of a class of your own is copied as between isolates, and a model in the copy uses the application's `DatabaseManager`, also when it was loaded through another one. The copies cost time when many callers wait for a large value: 100 callers for 1 MB of rows are served within 1.2 seconds, less than half the time of 100 reads of it.
-- Breaking: callers of `Cache.remember` or `rememberForever` that are inside `DB.transaction` run the callback once each when they miss a key at the same moment. Ask for an expensive value before the transaction.
+- Breaking: callers of `Cache.remember` or `rememberForever` that are inside `DB.transaction` run the callback once each when they miss a key at the same moment. Ask for an expensive value before the transaction. A test with `refreshDatabase` runs in a transaction as a whole, so one that expects concurrent misses to share one computation sees one for each caller.

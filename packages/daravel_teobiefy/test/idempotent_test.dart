@@ -20,7 +20,7 @@ void main() {
 
   final key = base64.encode(List<int>.generate(32, (i) => i));
 
-  setUp(() async {
+  Future<void> boot([Map<String, String> env = const {}]) async {
     runs = 0;
     Future<Response> store(Request request) async {
       final input = await request.all();
@@ -38,6 +38,7 @@ void main() {
           'CACHE_STORE': 'process',
           'OPENSSL_KEY': key,
           'TEOBIEFY_ENCRYPTION_KEY': key,
+          ...env,
         })
         .withLogLevel(LogLevel.emergency)
         .withTeobiefy()
@@ -93,7 +94,7 @@ void main() {
         }, TeobiefyProfile.encrypted),
       ),
     };
-  });
+  }
 
   Future<Response> send(String path, Map<String, Object?> body) => app.handle(
     Request.fake(
@@ -109,6 +110,7 @@ void main() {
 
   for (final path in ['/session', '/aes', '/profile']) {
     test('$path: a body sealed anew gets the first answer', () async {
+      await boot();
       const input = {
         'item': 'tea',
         'lines': [1, 2],
@@ -124,6 +126,7 @@ void main() {
 
     test('$path: another input, sealed or beside it in clear, is a 422, not '
         'the answer', () async {
+      await boot();
       expect(
         (await send(path, await seal[path]!(const {'item': 'tea'}))).status,
         201,
@@ -140,4 +143,23 @@ void main() {
       expect(runs, 1);
     });
   }
+
+  test('a file beside the sealed body is compared, also when nothing else in '
+      'clear is let through', () async {
+    await boot(const {'LIBSODIUM_STRICT_PAYLOAD': 'true'});
+    Future<Response> upload(String content) async => app.handle(
+      Request.fake(
+        method: 'POST',
+        path: '/session',
+        form: (await seal['/session']!(const {'item': 'tea'}))
+            .cast<String, String>(),
+        files: {'photo': UploadedFile.fake.withContent('a.txt', content)},
+        headers: {TeobiefySessions.header: session, 'idempotency-key': 'key-1'},
+      ),
+    );
+    expect((await upload('one')).status, 201);
+    expect((await upload('one')).headers['idempotency-replayed'], 'true');
+    expect((await upload('two')).status, 422);
+    expect(runs, 1);
+  });
 }

@@ -26,6 +26,13 @@ void main() {
           'LOG_CHANNEL': 'null',
           ...env,
         })
+        .withExceptions(
+          (e) => e
+            ..report<_Unreportable>((_, _, _) => throw StateError('no table'))
+            ..render<_Rendered>(
+              (_, _) async => Response.json(const {'ok': false}),
+            ),
+        )
         .withRouting(apiPrefix: '', api: routes)
         .create();
     await app.boot();
@@ -129,6 +136,38 @@ void main() {
       final again = await send('/orders');
       expect(again.status, 500);
       expect(again.headers['idempotency-replayed'], 'true');
+      expect(await orders(), 1);
+    });
+
+    test('an error whose reporter fails too', () async {
+      await boot(
+        (r) => r.post('/orders', (_) async {
+          await commit();
+          throw const _Unreportable();
+        }).idempotent(),
+      );
+      try {
+        expect((await send('/orders')).status, 500);
+      } on StateError {
+        // Nobody renders it here; the server answers 500.
+      }
+      final again = await send('/orders');
+      expect(again.status, 500);
+      expect(again.headers['idempotency-replayed'], 'true');
+      expect(await orders(), 1);
+    });
+
+    test('an error the application renders below 400', () async {
+      await boot(
+        (r) => r.post('/orders', (_) async {
+          await commit();
+          throw const _Rendered();
+        }).idempotent(),
+      );
+      expect((await send('/orders')).status, 200);
+      final again = await send('/orders');
+      expect(again.headers['idempotency-replayed'], 'true');
+      expect(await json(again), {'ok': false});
       expect(await orders(), 1);
     });
 
@@ -257,6 +296,16 @@ final class _CacheGone implements CacheUnreachableException {
 
   @override
   Object? noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+/// An error whose reporter throws.
+final class _Unreportable implements Exception {
+  const _Unreportable();
+}
+
+/// An error the application answers with a 200.
+final class _Rendered implements Exception {
+  const _Rendered();
 }
 
 /// Declared validation that asks something first.

@@ -244,20 +244,12 @@ final class IdempotentMiddleware implements Middleware {
       }
       running = true;
       request.attributes[runningAttribute] = true;
-      final Response response;
-      try {
-        response = await next(request);
-      } on Object catch (error) {
-        // Only when the exceptions are not rendered (`rethrowAttribute`).
-        release =
-            !request.handlerBegan ||
-            error is HttpException && error.status < 500;
-        rethrow;
-      } finally {
+      Future<void> settle(Response response) async {
         running = false;
         request.attributes.remove(runningAttribute);
-      }
-      if (_isFinal(request, response)) {
+        if (!_isFinal(request, response)) {
+          return;
+        }
         // From here a second run would be a second order: until the record
         // is written, the lock stays and only time ends it.
         // The same when the request was cancelled at its timeout meanwhile.
@@ -270,6 +262,21 @@ final class IdempotentMiddleware implements Middleware {
           _storeLater(cache, record, value, lock, heartbeat, longest, logger);
         }
       }
+
+      final Response response;
+      try {
+        response = await next(request);
+      } on Object catch (error) {
+        // The exception handler failed itself (a reporter that writes to the
+        // database that went away), or does not render (`rethrowAttribute`).
+        await settle(
+          Response.json(const {
+            'message': 'Server Error',
+          }, status: error is HttpException ? error.status : 500),
+        );
+        rethrow;
+      }
+      await settle(response);
       return response;
     } finally {
       if (!extend) {
@@ -365,7 +372,11 @@ final class IdempotentMiddleware implements Middleware {
     final opened = request.attributes[_bodyAttribute];
     final Object body;
     if (opened != null) {
-      body = {'opened': await _parts(opened)};
+      body = {
+        'opened': await _parts(opened),
+        // The handler has them, whether [compareBody] was given them or not.
+        'files': await _parts(await request.uploadedFiles()),
+      };
     } else if (multipartBoundary(type) != null) {
       body = await _parts(await request.body()) ?? '';
     } else {
@@ -437,16 +448,24 @@ final class IdempotentMiddleware implements Middleware {
     });
   }
 
-  /// Whether [response] ends the matter. A refusal (4xx, also the redirect
-  /// of a validation error) does not: nothing was done, and a corrected
-  /// request must be able to succeed. Neither does a failure before the
-  /// handler. One after it began does: a handler that committed an order and
-  /// then lost the cache must not run again.
-  static bool _isFinal(Request request, Response response) =>
-      response.webSocket == null &&
-      (response.status >= 500
-          ? request.handlerBegan
-          : response.status < 400 && response.exception == null);
+  /// Whether [response] ends the matter. A refusal (4xx, also one rendered
+  /// as something else: the redirect of a validation error) does not:
+  /// nothing was done, and a corrected request must be able to succeed.
+  /// Neither does a failure before the handler. One after it began does,
+  /// whatever it is rendered as: a handler that committed an order and then
+  /// lost the cache must not run again.
+  static bool _isFinal(Request request, Response response) {
+    if (response.webSocket != null ||
+        response.status >= 400 && response.status < 500) {
+      return false;
+    }
+    return switch (response.exception) {
+      HttpException(:final status) when status < 500 && response.status < 400 =>
+        false,
+      null when response.status < 400 => true,
+      _ => request.handlerBegan,
+    };
+  }
 
   /// Writes the record, unless a request that ran after this one lost its
   /// lock was first. Whether it is written; three tries, since the handler
@@ -581,6 +600,7 @@ final class IdempotentMiddleware implements Middleware {
       throw const HttpException(
         409,
         'This request was completed before; its answer was not stored.',
+        headers: {replayedHeader: 'true'},
       );
     }
     final headers = Headers({

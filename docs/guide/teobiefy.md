@@ -130,7 +130,10 @@ application lists them.
 - On such a route a repeat is compared by the input that was sealed, so the
   client sends the same `Idempotency-Key` and seals the body anew for each
   try. The same goes for `teobiefy.aes` and the profiles below. The answer is
-  kept in clear in the store of the route and sealed again for each repeat.
+  kept in clear in the store of the route and sealed again for each repeat,
+  with the key of the session that asks: a client may handshake again between
+  two tries. Without `auth` that is anyone at the same address who has the key
+  and the input, so put the route behind `auth`.
 
 `LIBSODIUM_PAYLOAD_V2_ENABLED=true` seals the zstd bytes directly and adds
 `enc_v: 2`; clients recognise it by zstd's magic number after decrypting.
