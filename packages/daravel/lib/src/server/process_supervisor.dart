@@ -397,7 +397,11 @@ final class ProcessSupervisor {
     }
   }
 
-  Future<void> _waitReady(int index, {int bank = 0}) async {
+  /// Waits until child [index] listens; a [StateError] when the supervisor
+  /// stops. With [generation], on the ports of that generation, and a swap
+  /// that replaces it ends the wait too.
+  Future<void> _waitReady(int index, {int? generation}) async {
+    final bank = (generation ?? 0) % 2;
     final watch = Stopwatch()..start();
     Duration left() => options.readyTimeout - watch.elapsed;
     while (true) {
@@ -406,6 +410,9 @@ final class ProcessSupervisor {
           'Process $index exited before it was ready'
           '${_exitCode == 0 ? '' : ' (crash loop)'}.',
         );
+      }
+      if (generation != null && _generation != generation) {
+        throw StateError('Process $index was replaced by a swap.');
       }
       // A child missing here exited and is being respawned: keep waiting.
       try {
@@ -470,6 +477,17 @@ final class ProcessSupervisor {
     _crashed(index, 'exited ($code)');
   }
 
+  /// Asks [child] to stop. Not the one being replaced for its memory, which
+  /// was asked: a child listens for the signal no more once it drains, so a
+  /// second one would end it at once, with its requests in flight.
+  void _drain(Process child) {
+    if (!identical(_recycled, child)) {
+      child.kill(
+        Platform.isWindows ? ProcessSignal.sigkill : ProcessSignal.sigterm,
+      );
+    }
+  }
+
   /// The index of the child that holds the most memory, of those that have
   /// run long enough to be replaced; null when none has.
   int? _heaviest() {
@@ -511,10 +529,8 @@ final class ProcessSupervisor {
       return;
     }
     logger.warning('Replacing process $index (pid ${process.pid}).');
+    _drain(process);
     _recycled = process;
-    process.kill(
-      Platform.isWindows ? ProcessSignal.sigkill : ProcessSignal.sigterm,
-    );
     await process.exitCode.timeout(
       options.shutdownTimeout + const Duration(seconds: 2),
       onTimeout: () {
@@ -525,10 +541,11 @@ final class ProcessSupervisor {
     );
     while (!_stopping && _generation == generation) {
       try {
-        return await _waitReady(index, bank: bank);
+        return await _waitReady(index, generation: generation);
       } on TimeoutException catch (error) {
         logger.error('${error.message} No other process is replaced.');
       } on StateError {
+        // Stopping, or a swap took over.
         return;
       }
     }
@@ -599,11 +616,7 @@ final class ProcessSupervisor {
     // Before the first await: a start that returns during it signals its
     // own child, which this loop must not signal again. The generation a
     // swap replaced is already draining.
-    for (final child in _children.values) {
-      child.kill(
-        Platform.isWindows ? ProcessSignal.sigkill : ProcessSignal.sigterm,
-      );
-    }
+    _children.values.forEach(_drain);
     // A generation a swap is starting never served: the swap kills it.
     final failed = _incomingFailed;
     if (failed != null && !failed.isCompleted) {
@@ -782,11 +795,7 @@ final class ProcessSupervisor {
     _token = token;
     _crashes.clear();
     _outgoing.addAll(old);
-    for (final child in old) {
-      child.kill(
-        Platform.isWindows ? ProcessSignal.sigkill : ProcessSignal.sigterm,
-      );
-    }
+    old.forEach(_drain);
     await Future.wait([for (final child in old) child.exitCode]).timeout(
       options.shutdownTimeout + const Duration(seconds: 2),
       onTimeout: () {

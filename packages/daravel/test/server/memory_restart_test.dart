@@ -204,6 +204,8 @@ void main() {
 
     test('asks every process for a collection first', () async {
       await start([30, 30, 30]);
+      memory.percent = 95;
+      await until('the collection', () => memory.collections == 1);
       memory.percent = 85;
       await until(
         'the warning',
@@ -228,8 +230,10 @@ void main() {
 
     /// Until the heaviest child of three has been told to drain, which it
     /// does only when the test ends it.
-    Future<_FakeChild> draining() async {
-      await start([20, 50, 25]);
+    Future<_FakeChild> draining({
+      Future<void> Function(_FakeChild child)? beforeListening,
+    }) async {
+      await start([20, 50, 25], beforeListening: beforeListening);
       final child = started[1]..drains = true;
       memory.percent = 95;
       await until('the drain', () => child.signals.isNotEmpty);
@@ -242,6 +246,8 @@ void main() {
       final stopping = supervisor.stop().then((_) => done = true);
       await until('the others', () => started[0].exited && started[2].exited);
       expect(done, isFalse);
+      // A second signal would end it at once: it no longer listens for one.
+      expect(child.signals, [ProcessSignal.sigterm]);
       child.end();
       await stopping.timeout(const Duration(seconds: 10));
       expect(started, hasLength(3));
@@ -253,6 +259,9 @@ void main() {
       final child = await draining();
       final swapping = supervisor.swap();
       await until('the new generation', () => started.length == 6);
+      await until('the flip', () => supervisor.generation == 1);
+      await pumpEventQueue();
+      expect(child.signals, [ProcessSignal.sigterm]);
       child.end();
       expect(await swapping, isA<Swapped>());
       memory.percent = 10;
@@ -262,8 +271,12 @@ void main() {
       expect(running.map((child) => child.index).toList()..sort(), [0, 1, 2]);
     });
 
-    test('a swap once the replacement starts takes over too', () async {
-      final child = await draining();
+    test('a swap while the replacement starts takes over too, and the watch '
+        'goes on', () async {
+      final child = await draining(
+        beforeListening: (child) =>
+            child.pid == 1003 ? Completer<void>().future : Future<void>.value(),
+      );
       child.end();
       await until('the replacement', () => started.length == 4);
       expect(await supervisor.swap(), isA<Swapped>());
@@ -273,6 +286,8 @@ void main() {
         () => started.every((c) => c.exited == (c.generation == 0)),
       );
       expect(started.where((child) => !child.exited), hasLength(3));
+      final reads = memory.reads;
+      await until('a reading', () => memory.reads > reads);
     });
 
     test('a crash of another meanwhile is a crash still, and is started '

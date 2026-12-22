@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:daravel/daravel.dart';
+import 'package:daravel/src/foundation/processors.dart';
 import 'package:daravel/src/server/memory_watch.dart';
 import 'package:test/test.dart';
 
@@ -134,15 +135,10 @@ void main() {
       expect(restarts, 0);
     });
 
-    test('not for garbage: a collection comes before it', () {
+    test('alone never asks for a collection, which stops the isolates', () {
       watch(restart: null);
-      memory.onCollect = () => memory.percent = 30;
-      read(85, count: 3);
-      expect(memory.collections, 1);
-      for (var i = 0; i < 10; i++) {
-        tick!();
-      }
-      expect(messages(), isEmpty);
+      read(99, count: 30);
+      expect(memory.collections, 0);
     });
 
     test('comes again only once the memory was well below', () {
@@ -184,10 +180,25 @@ void main() {
       expect(restarts, 0);
       read(91, count: 4);
       expect(restarts, 0);
-      expect(memory.collections, 1, reason: 'at most one a minute');
+      expect(memory.collections, 1);
       read(91);
       expect(restarts, 1);
       expect(ready, isEmpty, reason: 'readiness was not asked for');
+    });
+
+    test('not for garbage: what the collection frees is no reason', () {
+      watch();
+      memory.onCollect = () => memory.percent = 30;
+      read(95, count: 3);
+      expect(memory.collections, 1);
+      for (var i = 0; i < 10; i++) {
+        tick!();
+      }
+      expect(restarts, 0);
+      // At most one a minute, for a memory that goes up and down.
+      read(95, count: 3);
+      read(30);
+      expect(memory.collections, 1);
     });
 
     test('nothing is read while it runs, and it needs five readings '
@@ -274,6 +285,7 @@ void main() {
       watch(failReadiness: true);
       read(85, count: 4);
       expect(ready, isEmpty);
+      expect(memory.collections, 1);
       read(85, count: 3);
       expect(ready, [false]);
       read(60);
@@ -291,16 +303,27 @@ void main() {
     });
   });
 
-  test(
-    'collectGarbage() collects what nothing would collect for now',
-    () async {
+  test('collectGarbage() collects old garbage at once, however busy the '
+      'isolate is, and leaves the VM collecting', () async {
+    int held() => readHeldMemory(pid);
+    for (var round = 0; round < 3; round++) {
       // Large enough to skip new space, whose collections are frequent.
       final garbage = WeakReference(List<int>.filled(1 << 20, 1));
-      await Future<void>.delayed(const Duration(milliseconds: 300));
-      expect(garbage.target, isNotNull);
-      await collectGarbage();
-      await Future<void>.delayed(const Duration(milliseconds: 300));
+      for (var i = 0; i < 100; i++) {
+        List<String>.generate(1000, (i) => '$i');
+      }
+      await Future<void>.delayed(Duration.zero);
+      collectGarbage();
+      await Future<void>.delayed(Duration.zero);
       expect(garbage.target, isNull);
-    },
-  );
+    }
+    // A hint that misleads the VM about its heap lets it grow instead: this
+    // makes 800 MiB of garbage.
+    final before = held();
+    for (var i = 0; i < 100; i++) {
+      List<int>.filled(1 << 20, i);
+      await Future<void>.delayed(const Duration(milliseconds: 2));
+    }
+    expect(held() - before, lessThan(400 << 20));
+  }, testOn: 'linux');
 }

@@ -390,7 +390,7 @@ Penolakan yang terus-menerus (`http_requests_shed_total`) berarti server
 butuh lebih banyak isolate atau instance, bukan batas yang lebih tinggi.
 
 ## Mendekati batas memori
-<!-- sha256:8d802fb1b4fa -->
+<!-- sha256:6efe842ea060 -->
 
 Pada batas memori container-nya (`docker run --memory`, limit Kubernetes,
 `MemoryMax=` systemd) kernel mematikan proses: semua isolate beserta semua
@@ -410,24 +410,29 @@ cgroup tanpa page cache-nya. Server yang banyak membaca atau menulis file
 mengisi cache sampai ke batas, dan itu tidak merugikan apa pun. Angkanya
 lebih kecil daripada working set yang ditampilkan `kubectl top`, yang ikut
 menghitung cache yang baru dipakai. Dart membiarkan sampah memori sampai
-heap-nya cukup besar dan tidak mengetahui batas itu, jadi sebelum memberi
-peringatan atau memulai ulang, server meminta garbage collection, paling
-sering sekali semenit, lalu membaca lagi. Sebagian besar prosesnya berjalan
-di samping request.
+heap-nya cukup besar dan tidak mengetahui batas itu, jadi angka di sebuah
+peringatan bisa memuat sampah. Sebelum restart, dan sebelum readiness gagal,
+server membersihkannya, paling sering sekali semenit, lalu membaca lagi. Itu
+menghentikan isolate sesaat (sekitar 200 ms untuk heap 500 MiB), jadi tidak
+dilakukan untuk peringatan saja.
 
 **Aktifkan restart bila ada yang menjalankan server kembali**: Kubernetes,
 `restart: unless-stopped` atau `on-failure`, `Restart=on-failure` pada
 systemd. Tanpa itu, server yang berhenti karena memorinya akan tetap mati;
 karena itulah default-nya mati. Dengan satu instance, selama satu kali boot
 tidak ada server, sama seperti setelah dimatikan kernel, tetapi request yang
-sedang berjalan tetap dijawab. Tidak ada restart:
+sedang berjalan tetap dijawab. Tidak ada restart, dan readiness pun tidak
+gagal:
 
 - dalam lima menit pertama setelah start: batas yang terlalu kecil untuk
   aplikasi akan membuatnya restart terus-menerus;
 - selama server sendiri memegang kurang dari separuh memori itu: restart
   tidak membebaskan yang dipegang program lain di container.
 
-Masing-masing dicatat sekali sebagai `no restart`, beserta alasannya.
+Masing-masing dicatat sekali sebagai `no restart`, beserta alasannya. Server
+yang naik dari ambang ke batas dalam waktu kurang dari sekitar 25 detik,
+yaitu waktu lima pembacaan, tetap dimatikan kernel: sisakan ruang di antara
+keduanya.
 
 **Gagalkan readiness hanya bila ada instance lain** di belakang load
 balancer yang memeriksa `/up/ready`. Pada satu-satunya instance, peringatan

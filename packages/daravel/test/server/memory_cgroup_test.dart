@@ -87,11 +87,12 @@ void main() {
     return (container, get);
   }
 
-  /// Keeps 4 MiB more at a time until the server is gone.
+  /// Keeps 2 MiB more at a time until the server is gone: slowly enough that
+  /// the last tenth of the limit takes longer than five readings.
   Future<void> leak(Future<String> Function(String path) get) async {
     try {
       while (true) {
-        await get('/keep/4');
+        await get('/keep/2');
         await Future<void>.delayed(const Duration(milliseconds: 150));
       }
     } on Exception {

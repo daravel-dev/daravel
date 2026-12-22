@@ -2,7 +2,6 @@ import 'dart:async';
 import 'dart:ffi';
 import 'dart:io';
 
-import 'package:ffi/ffi.dart';
 import 'package:meta/meta.dart';
 
 import '../foundation/processors.dart';
@@ -33,17 +32,19 @@ class MemoryProbe {
   /// The bytes process [pid] holds itself.
   int heldBy(int pid) => readHeldMemory(pid);
 
-  /// Asks for a garbage collection of this process.
-  void collect() => unawaited(collectGarbage());
+  /// Collects the garbage of this process.
+  void collect() => collectGarbage();
 }
 
 /// Watches the memory of the server against its cgroup's limit, at which
 /// the kernel kills every isolate and every request in flight
 /// ([MemoryThresholds]).
 ///
-/// It acts on what lasts: [_readings] readings in a row over a threshold,
-/// with a garbage collection asked for on the way, since Dart lets garbage
-/// lie until its heap has grown enough and knows nothing of the limit.
+/// It acts on what lasts: [_readings] readings in a row over a threshold.
+/// Before a restart, and before readiness fails, it collects garbage and
+/// reads again, since Dart lets garbage lie until its heap has grown enough
+/// and knows nothing of the limit. For a warning alone it does not: a
+/// collection stops the isolates.
 @internal
 final class MemoryWatch {
   /// Watches for [thresholds]; [restart] replaces what holds the memory.
@@ -75,7 +76,7 @@ final class MemoryWatch {
   /// reason, which is logged once.
   final String? Function()? cannotRestart;
 
-  /// Asks the other processes of the server for a garbage collection.
+  /// Makes the other processes of the server collect their garbage.
   final void Function()? collect;
 
   /// The other processes of the server.
@@ -143,7 +144,8 @@ final class MemoryWatch {
       _calm();
       return;
     }
-    if (_high == _collectAt || _critical == _collectAt) {
+    if (_critical == _collectAt ||
+        thresholds.failReadiness && _high == _collectAt) {
       _collect();
     }
     if (_high < _readings) {
@@ -257,30 +259,23 @@ final class MemoryWatch {
   }
 }
 
-final class _Ballast implements Finalizable {}
-
-final NativeFinalizer _ballasts = NativeFinalizer(malloc.nativeFree);
-
-/// Asks the VM to collect the garbage of this process, all its isolates
-/// included, and waits until it had the time to.
+/// Collects the garbage of this process, that of all its isolates, which
+/// wait meanwhile: about 200 ms for a heap of 500 MiB.
 ///
-/// Dart has no call for it. An object that claims a large size outside the
-/// heap makes the VM start the collection it would start under memory
-/// pressure: marking runs beside the application, which pauses for some
-/// milliseconds. Nothing is allocated, and the object lets go at once. The
-/// second and third claim are for garbage of a collection already under way,
-/// and of new space, which the first only moves.
+/// Dart has no call for it, but the VM exports the one an embedder makes when
+/// it expects the memory in use to shrink (`dart_api.h` of the SDK: "The VM
+/// may spend O(heap-size) time performing clean up work"). Its neighbour,
+/// `Dart_NotifyLowMemory`, frees almost nothing, and an object that claims a
+/// large size outside the heap (`NativeFinalizer.attach`) can leave the VM
+/// with a threshold so high that it stops collecting.
 @internal
-Future<void> collectGarbage() async {
+void collectGarbage() {
   try {
-    for (var i = 0; i < 3; i++) {
-      final ballast = _Ballast();
-      _ballasts
-        ..attach(ballast, nullptr, detach: ballast, externalSize: 1 << 40)
-        ..detach(ballast);
-      await Future<void>.delayed(const Duration(milliseconds: 100));
-    }
-  } on Object {
-    // Only a hint: without it the watch goes by what it reads.
+    _notifyDestroyed();
+  } on ArgumentError {
+    // A VM that does not export it: the watch goes by what it reads.
   }
 }
+
+final void Function() _notifyDestroyed = DynamicLibrary.process()
+    .lookupFunction<Void Function(), void Function()>('Dart_NotifyDestroyed');

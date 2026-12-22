@@ -377,23 +377,26 @@ cgroup without its page cache. A server that reads or writes many files
 fills the cache up to the limit, and that harms nothing. This is less than
 the working set that `kubectl top` shows, which counts recently used cache.
 Dart lets garbage lie until its heap has grown enough, and does not know
-the limit, so before it warns or restarts the server asks for a garbage
-collection, at most once a minute, and reads again. It runs mostly beside
-the requests.
+the limit, so the number in a warning can hold garbage. Before a restart, and
+before readiness fails, the server collects it, at most once a minute, and
+reads again. That stops the isolates for a moment (about 200 ms for a heap of
+500 MiB), so it is not done for a warning alone.
 
 **Turn the restart on when something starts the server again**: Kubernetes,
 `restart: unless-stopped` or `on-failure`, systemd's `Restart=on-failure`.
 Without that, a server that restarts for its memory stays down, which is
 why it is off by default. With one instance, the time of a boot is without a
 server, as after a kill, but the requests in flight are answered. There is no
-restart:
+restart, and readiness does not fail either:
 
 - in the first five minutes after a start: a limit too small for the
   application would restart it for ever;
 - while the server itself holds less than half of the memory: a restart
   would not free what another program in the container holds.
 
-Each is logged once as `no restart`, with the reason.
+Each is logged once as `no restart`, with the reason. A server that goes from
+the threshold to the limit in less than about 25 seconds, the time of five
+readings, is still killed: leave room between the two.
 
 **Fail readiness only with other instances** behind a load balancer that
 checks `/up/ready`. On the only instance it turns a warning into an outage,
