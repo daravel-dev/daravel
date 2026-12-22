@@ -75,19 +75,29 @@ final class SessionGuard<T extends Authenticatable> extends RequestGuard<T>
     if (session == null || request.attributes[_loggedOutAttribute] == true) {
       return null;
     }
-    final id = session.get<Object>(sessionKey);
+    final outage = session.outage;
+    // One that could not be read may still know a user of this guard.
+    final id = session.isUnavailable ? null : session.get<Object>(sessionKey);
     final user = id == null ? null : await provider!.retrieveById(id);
     if (user != null) {
       return user;
     }
-    final remembered = await _userFromRecaller(request);
+    final remembered = outage == null
+        ? await _userFromRecaller(request)
+        // The users may be out of reach with the sessions.
+        : await ServiceUnavailableHttpException.guard(
+            () => _userFromRecaller(request),
+          );
     if (remembered != null) {
       request.attributes[_viaRememberAttribute] = true;
       // A read-only session (a polling route) keeps its id: the user is
-      // known for this request, and the next page logs them in.
-      if (!session.isReadOnly) {
+      // known for this request, and the next page logs them in. So does one
+      // that could not be read, which may be there again by then.
+      if (!session.isReadOnly && !session.isUnavailable) {
         await _updateSession(session, remembered);
       }
+    } else if (id == null && outage != null) {
+      throw outage;
     }
     return remembered;
   }
@@ -149,9 +159,13 @@ final class SessionGuard<T extends Authenticatable> extends RequestGuard<T>
   /// On a read-only session (`session.read`) it is a write: refused in
   /// debug mode, otherwise logged, and the user is logged in for this
   /// request only, without a remember cookie or a new remember token.
+  ///
+  /// When the session could not be read ([Session.isUnavailable]) the login
+  /// makes a new one, which holds [user] alone. The old one is left as it is,
+  /// until its lifetime is over.
   @override
   Future<void> login(T user, {bool remember = false}) async {
-    final session = _session;
+    final session = _session..startAnew();
     AuthScope.request()?.attributes.remove(_loggedOutAttribute);
     await _updateSession(session, user);
     // Laravel 12 added this entry; older versions keep none on login.
@@ -193,7 +207,8 @@ final class SessionGuard<T extends Authenticatable> extends RequestGuard<T>
   /// Forgets the user and gives the session a new id, so that a request that
   /// is still running with the old one cannot save the user back. The rest of
   /// the session stays, as with Laravel's guard: call `session.invalidate()`
-  /// too on a logout route.
+  /// too on a logout route. A session that could not be read cannot be ended:
+  /// a [ServiceUnavailableHttpException].
   ///
   /// On a read-only session (`session.read`) it is a write like any other:
   /// refused in debug mode, otherwise logged, and the user is forgotten
@@ -201,7 +216,7 @@ final class SessionGuard<T extends Authenticatable> extends RequestGuard<T>
   /// the database are left as they are.
   @override
   Future<void> logout() async {
-    final session = _session;
+    final session = _session..checkEnds();
     final current = await user();
     session.forget(sessionKey);
     warnOfIdempotentRoute();

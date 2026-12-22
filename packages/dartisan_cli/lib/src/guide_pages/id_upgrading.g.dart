@@ -120,8 +120,10 @@ replica, atau cluster-nya mati), aplikasi menjawab seperti ini:
 | membaca dengan `Cache.get` | dilayani, sebagai miss | sama |
 | `Cache.remember`, `rememberForever`, `flexible` | `500` | dilayani; nilainya dihitung ulang setiap kali, satu perhitungan pada satu waktu di tiap isolate |
 | `Cache.put`, lock, job yang di-push, dan error-nya tidak ditangkap | `500` | `503` dengan `Retry-After` |
-| membaca atau mengubah session yang disimpan di Redis | dijawab seperti untuk tamu; route di grup `web` lalu gagal dengan `500` saat session disimpan, atau mengganti session yang tersimpan | `503`, dan semua orang tetap login sesudahnya |
-| halaman di grup `web` yang tidak pernah menyentuh session-nya | `500` | dilayani |
+| menanyakan siapa yang login lewat session yang disimpan di Redis, logout, atau mengubah session itu | `503` (`419` untuk `POST` di balik pemeriksaan CSRF), dan semua orang tetap login sesudahnya | `503`, juga untuk `POST` itu |
+| hanya membaca session itu | seolah session-nya kosong | `503` |
+| membawa cookie remember, atau login dan Redis menerima session barunya | dikenali dari cookie-nya, dan berhasil login | sama |
+| halaman di grup `web` yang tidak pernah menyentuh session-nya | dilayani untuk pengunjung dengan cookie session, `500` untuk yang tanpa cookie | dilayani |
 | membawa JWT yang denylist-nya ada di Redis | `503` | sama |
 | datang saat situs sedang `down`, yang disimpan dengan `APP_MAINTENANCE_DRIVER=cache` | dilayani, seolah situsnya aktif | halaman maintenance; server yang start selama gangguan menjawab `503` di semua route, juga bila situsnya aktif |
 | `/up/ready`, Redis hanya untuk cache atau antrean | `503` di semua instance | `200` dengan `"status": "degraded"`, setelah Redis pernah tercapai sejak start |

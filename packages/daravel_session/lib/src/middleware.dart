@@ -43,7 +43,8 @@ import 'session.dart';
 /// drivers), the session is [Session.isUnavailable]: a request that reads
 /// or changes it gets 503, one that never does is served, and neither
 /// writes anything or sets a cookie, so the stored session and the
-/// browser's cookies are as they were once the store is back.
+/// browser's cookies are as they were once the store is back. A login makes a
+/// new session all the same, and a remember cookie says who the user is.
 ///
 /// When the store is lost between the read and the save, the route has run.
 /// A request that changed its session gets 503 all the same, without a
@@ -97,24 +98,36 @@ final class StartSessionMiddleware implements RunsBeforeBindings {
     final manager = App.make<SessionManager>();
     final config = manager.config;
     final session = manager.session(request.cookie(config.cookie));
+    ServiceUnavailableHttpException? unread;
     try {
       await session.start();
     } on ServiceUnavailableHttpException catch (error) {
-      return _withoutSession(request, next, session, error);
+      unread = error;
     }
     // `TestClient.withSession`: put there in process, never by a client.
     final seed = request.attributes.remove(SessionStore.seedAttribute);
-    if (seed is Map<String, Object?>) {
+    if (seed is Map<String, Object?> && unread == null) {
       seed.forEach(session.put);
     }
     request.attributes[RequestSession.sessionAttribute] = session;
     Container.current.currentScope?.put<Session>(session);
     if (_readsOnly(request)) {
       session.makeReadOnly(onWrite: (change) => _onWrite(request, change));
-      return next(request);
     }
 
     final response = await next(request);
+    // Unless a login made a new one, there is nothing to save.
+    if (unread != null && session.isUnavailable) {
+      if (response.status < 500) {
+        // One that touched the session is in the log as a 503 already.
+        _served(
+          request,
+          'without its session, which could not be read',
+          unread,
+        );
+      }
+      return response;
+    }
     // Started before routing (a global middleware), this one did not know
     // the route. It is bound now, also when the response came before the
     // route's `session.read` ran.
@@ -193,25 +206,6 @@ final class StartSessionMiddleware implements RunsBeforeBindings {
     return kept.length == lines.length
         ? response
         : response.withHeaderList('set-cookie', kept);
-  }
-
-  /// Runs [request] with a [session] whose store could not be read: it
-  /// throws [error] where it is touched, and is not saved.
-  Future<Response> _withoutSession(
-    Request request,
-    Next next,
-    Session session,
-    ServiceUnavailableHttpException error,
-  ) async {
-    request.attributes.remove(SessionStore.seedAttribute);
-    request.attributes[RequestSession.sessionAttribute] = session;
-    Container.current.currentScope?.put<Session>(session);
-    final response = await next(request);
-    if (response.status < 500) {
-      // One that touched the session is in the log as a 503 already.
-      _served(request, 'without its session, which could not be read', error);
-    }
-    return response;
   }
 
   static void _served(Request request, String how, Object error) =>

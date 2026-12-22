@@ -206,6 +206,20 @@ router.get('/', (request) async => {
 });
 ```
 
+Dua hal tetap berjalan:
+
+- Pengunjung dengan cookie remember yang sah dikenali dari cookie itu. Ini
+  berlaku sampai session bisa dibaca lagi, juga bila session-nya mengenal user
+  lain, yaitu yang login belakangan tanpa `remember`. Tidak ada yang ditulis,
+  dan cookie-nya tetap seperti semula.
+- Login membuat session baru dengan id baru, begitu penyimpanan menerimanya
+  (bila tidak, jawabannya `503`). Session yang lama tidak disentuh dan tetap
+  berlaku sampai masa berlakunya habis; isinya, seperti keranjang atau user
+  milik guard lain, tidak ikut ke session baru. Form login di belakang `csrf`
+  tetap dijawab `503`.
+
+Logout dijawab `503`, karena session-nya tidak bisa diakhiri.
+
 Bila penyimpanannya hilang di antara pembacaan dan penyimpanan session di
 akhir request, route-nya sudah berjalan. Request yang mengubah session-nya
 (login, keranjang, pesan flash) lalu dijawab `503` tanpa cookie, karena

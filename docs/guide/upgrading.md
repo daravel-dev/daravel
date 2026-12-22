@@ -104,8 +104,10 @@ cluster is down), an application answers like this:
 | reads with `Cache.get` | served, as a miss | the same |
 | `Cache.remember`, `rememberForever`, `flexible` | `500` | served; the value is computed again each time, once at a time per isolate |
 | `Cache.put`, a lock, a pushed job, and does not catch the error | `500` | `503` with `Retry-After` |
-| reads or changes a session kept in Redis | answered as for a guest; a route of the `web` group then failed with a `500` when the session was saved, or replaced the stored one | `503`, and everybody is still signed in afterwards |
-| a page of the `web` group that never touches its session | `500` | served |
+| asks who is logged in through a session kept in Redis, logs out or changes the session | `503` (`419` for a `POST` behind the CSRF check), and everybody is still signed in afterwards | `503`, for the `POST` too |
+| only reads such a session | as if it were empty | `503` |
+| has a remember cookie, or logs in and Redis takes the new session | known by the cookie, logged in | the same |
+| a page of the `web` group that never touches its session | served to a visitor with a session cookie, `500` to one without | served |
 | carries a JWT whose denylist is in Redis | `503` | the same |
 | arrives while the site is `down`, kept with `APP_MAINTENANCE_DRIVER=cache` | served, as if the site were up | the maintenance page; a server that starts during the outage answers `503` on every route, also when the site is up |
 | `/up/ready`, Redis only a cache or a queue | `503` on every instance | `200` with `"status": "degraded"`, once Redis was reached since the start |

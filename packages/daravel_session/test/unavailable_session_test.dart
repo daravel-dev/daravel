@@ -167,6 +167,268 @@ void main() {
       expect(await status(app, '/plain'), 500);
     });
   });
+
+  group('while the store cannot be read', () {
+    late _Switch store;
+    late Application app;
+    late Map<String, String> cookies;
+    late bool usersDown;
+
+    SessionGuard<_Member> guard(String name) =>
+        Auth.guard(name) as SessionGuard<_Member>;
+
+    setUp(() async {
+      store = _Switch();
+      cookies = {};
+      usersDown = false;
+      final base = Directory.systemTemp.createTempSync('daravel_unavailable');
+      addTearDown(() => base.deleteSync(recursive: true));
+      final users = _Members(() => usersDown);
+      app = Application.configure(basePath: base.path)
+          .withSession()
+          .withAuth(
+            (auth) => auth
+              ..session<_Member>('web', users)
+              ..session<_Member>('admin', users),
+          )
+          .withRouting(
+            // Without cookie encryption, for the ids to be seen.
+            webMiddleware: const ['session'],
+            web: (router) {
+              router
+                ..get('/login', (request) async {
+                  await guard(request.query['guard'] ?? 'web').login(
+                    _Member(request.queryInt('id')),
+                    remember: request.query['remember'] != null,
+                  );
+                  return 'in';
+                })
+                ..get('/login-and-out', (request) async {
+                  await guard('web').login(const _Member(2));
+                  await guard('web').logout();
+                  return 'out';
+                })
+                ..get('/login-and-look', (request) async {
+                  await guard('web').login(const _Member(2));
+                  final cart = request.session.get<int>('cart');
+                  return '${request.session.isUnavailable} $cart';
+                })
+                ..get('/put', (request) {
+                  request.session.put('cart', 1);
+                  return 'put';
+                })
+                ..get('/all', (request) => request.session.all.keys.join(' '))
+                ..get(
+                  '/who',
+                  (request) async =>
+                      '${await guard(request.query['guard'] ?? 'web').id()}',
+                );
+              router
+                  .get('/poll-login', (_) async {
+                    await guard('web').login(const _Member(2));
+                    return 'in';
+                  })
+                  .middleware(const ['session.read']);
+            },
+          )
+          .withEnv({
+            'APP_ENV': 'testing',
+            'APP_NAME': 'My App',
+            'APP_KEY': 'base64:AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=',
+            'DB_DATABASE': ':memory:',
+            'SESSION_DRIVER': 'switch',
+            'SESSION_LOTTERY': '0,100',
+          })
+          .withLogLevel(LogLevel.emergency)
+          .create();
+      await app.boot();
+      addTearDown(app.shutdown);
+      await app.run(
+        () async => App.make<SessionManager>().extend('switch', (_) => store),
+      );
+    });
+
+    /// The status and the body.
+    Future<String> get(String path) async {
+      final uri = Uri.parse(path);
+      final response = await app.handle(
+        Request.fake(
+          path: uri.path,
+          query: uri.queryParameters,
+          headers: {
+            'accept': 'application/json',
+            'cookie': [
+              for (final MapEntry(:key, :value) in cookies.entries)
+                '$key=$value',
+            ].join('; '),
+          },
+        ),
+      );
+      for (final line in response.headers.all('set-cookie')) {
+        final pair = line.split(';').first;
+        final at = pair.indexOf('=');
+        cookies[pair.substring(0, at)] = pair.substring(at + 1);
+      }
+      return '${response.status} ${await response.bodyText()}';
+    }
+
+    const session = 'my_app_session';
+
+    test('a login has a session of its own, and the old one stays as it '
+        'was', () async {
+      await get('/login?id=1');
+      await get('/put');
+      final old = cookies[session]!;
+      final held = store.held[old];
+
+      store.failingReads = 1;
+      expect(await get('/login?id=2'), '200 in');
+      expect(cookies[session], isNot(old));
+      expect(store.held[old], held);
+      expect(await get('/who'), '200 2');
+      expect(await get('/all'), isNot(contains('cart')));
+    });
+
+    test('the rest of that request has the new session; who was logged in '
+        'with another guard is not known, and no logout is '
+        'claimed', () async {
+      await get('/login?id=1');
+      await get('/put');
+      final old = cookies[session];
+      store.failingReads = 1;
+      expect(await get('/login-and-out'), startsWith('503'));
+      expect(await get('/who'), '200 2');
+      cookies[session] = old!;
+      store.failingReads = 1;
+      expect(await get('/login-and-look'), '200 false null');
+    });
+
+    test('a login on a read-only route is refused, and nothing is '
+        'written', () async {
+      await get('/login?id=1');
+      final held = {...store.held};
+      store.failingReads = 1;
+      expect(await get('/poll-login'), startsWith('503'));
+      expect(store.held, held);
+      expect(await get('/who'), '200 1');
+    });
+
+    test('a remember cookie says who the user is of its own guard only, and '
+        'the session decides again afterwards', () async {
+      // The cookie of user 1, and later a login of user 2.
+      await get('/login?id=1&remember=1');
+      await get('/login?id=2');
+      expect(await get('/who'), '200 2');
+      final before = {...cookies};
+      final held = {...store.held};
+
+      store.down = true;
+      expect(await get('/who'), '200 1');
+      expect(await get('/who?guard=admin'), startsWith('503'));
+      expect(await get('/put'), startsWith('503'));
+      usersDown = true;
+      expect(
+        await get('/who'),
+        startsWith('503'),
+        reason: 'the users are gone too',
+      );
+      expect(cookies, before);
+      expect(store.held, held);
+
+      store.down = usersDown = false;
+      expect(await get('/who'), '200 2');
+    });
+
+    test('a remember cookie with a token that is no longer the '
+        "user's is a 503, not a guest", () async {
+      await get('/login?id=1&remember=1');
+      final name = cookies.keys.singleWhere((k) => k.startsWith('remember_'));
+      cookies[name] = cookies[name]!.replaceFirst('token-1', 'token-2');
+      store.down = true;
+      expect(await get('/who'), startsWith('503'));
+    });
+  });
+}
+
+/// Sessions in memory, with reads and writes that can fail.
+final class _Switch implements SessionHandler {
+  final Map<String, String> held = {};
+  bool down = false;
+  int failingReads = 0;
+
+  void _check() {
+    if (down) {
+      throw const ServiceUnavailableHttpException();
+    }
+  }
+
+  @override
+  Future<String?> read(String id) async {
+    _check();
+    if (failingReads > 0) {
+      failingReads--;
+      throw const ServiceUnavailableHttpException();
+    }
+    return held[id];
+  }
+
+  @override
+  Future<void> write(String id, String payload, {Request? request}) async {
+    _check();
+    held[id] = payload;
+  }
+
+  @override
+  Future<void> destroy(String id) async {
+    _check();
+    held.remove(id);
+  }
+
+  @override
+  Future<void> gc(Duration lifetime) async {}
+}
+
+final class _Member implements Authenticatable {
+  const _Member(this.authIdentifier);
+
+  @override
+  final int authIdentifier;
+
+  @override
+  String get authIdentifierName => 'id';
+
+  @override
+  String get authPassword => 'hash';
+
+  @override
+  String get authPasswordName => 'password';
+
+  @override
+  String get rememberToken => 'token-$authIdentifier';
+}
+
+final class _Members implements UserProvider<_Member> {
+  _Members(this._down);
+
+  final bool Function() _down;
+
+  @override
+  Future<_Member?> retrieveById(Object id) async => _Member(id as int);
+
+  @override
+  Future<_Member?> retrieveByToken(Object id, String token) async {
+    if (_down()) {
+      throw const SocketException('refused');
+    }
+    final user = _Member(id as int);
+    return token == user.rememberToken ? user : null;
+  }
+
+  @override
+  Future<void> updateRememberToken(_Member user, String token) async {}
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
 final class _Gone implements SessionHandler {
