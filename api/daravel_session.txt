@@ -88,7 +88,7 @@ lib daravel_session.dart defaultDontFlash
 lib daravel_session.dart flashableInput
 lib daravel_session.dart redirectInvalidRequest
 lib daravel_session.dart rememberIntendedUrl
-member ArraySessionHandler.destroy method -> Future<bool>
+member ArraySessionHandler.destroy method -> Future<void>
 member ArraySessionHandler.destroy(0) required String
 member ArraySessionHandler.gc method -> Future<void>
 member ArraySessionHandler.gc(0) required Duration
@@ -96,6 +96,8 @@ member ArraySessionHandler.lifetime field final Duration
 member ArraySessionHandler.payloads getter -> Map<String, String>
 member ArraySessionHandler.read method -> Future<String?>
 member ArraySessionHandler.read(0) required String
+member ArraySessionHandler.remove method -> Future<bool>
+member ArraySessionHandler.remove(0) required String
 member ArraySessionHandler.replace method -> Future<bool>
 member ArraySessionHandler.replace(0) required String
 member ArraySessionHandler.replace(1) required String
@@ -105,13 +107,15 @@ member ArraySessionHandler.write(0) required String
 member ArraySessionHandler.write(1) required String
 member ArraySessionHandler.write(request:) optional Request?
 member CacheSessionHandler.cache field final CacheRepository
-member CacheSessionHandler.destroy method -> Future<bool>
+member CacheSessionHandler.destroy method -> Future<void>
 member CacheSessionHandler.destroy(0) required String
 member CacheSessionHandler.gc method -> Future<void>
 member CacheSessionHandler.gc(0) required Duration
 member CacheSessionHandler.lifetime field final Duration
 member CacheSessionHandler.read method -> Future<String?>
 member CacheSessionHandler.read(0) required String
+member CacheSessionHandler.remove method -> Future<bool>
+member CacheSessionHandler.remove(0) required String
 member CacheSessionHandler.replace method -> Future<bool>
 member CacheSessionHandler.replace(0) required String
 member CacheSessionHandler.replace(1) required String
@@ -135,13 +139,15 @@ member CreateSessionsTable.name getter -> String
 member CreateSessionsTable.up method -> Future<void>
 member CreateSessionsTable.up(0) required SchemaBuilder
 member DatabaseSessionHandler.connection field final String?
-member DatabaseSessionHandler.destroy method -> Future<bool>
+member DatabaseSessionHandler.destroy method -> Future<void>
 member DatabaseSessionHandler.destroy(0) required String
 member DatabaseSessionHandler.gc method -> Future<void>
 member DatabaseSessionHandler.gc(0) required Duration
 member DatabaseSessionHandler.lifetime field final Duration
 member DatabaseSessionHandler.read method -> Future<String?>
 member DatabaseSessionHandler.read(0) required String
+member DatabaseSessionHandler.remove method -> Future<bool>
+member DatabaseSessionHandler.remove(0) required String
 member DatabaseSessionHandler.replace method -> Future<bool>
 member DatabaseSessionHandler.replace(0) required String
 member DatabaseSessionHandler.replace(1) required String
@@ -155,7 +161,7 @@ member EncryptCookiesMiddleware.except field final List<String>
 member EncryptCookiesMiddleware.handle method -> Future<Response>
 member EncryptCookiesMiddleware.handle(0) required Request
 member EncryptCookiesMiddleware.handle(1) required Future<Response> Function(Request)
-member FileSessionHandler.destroy method -> Future<bool>
+member FileSessionHandler.destroy method -> Future<void>
 member FileSessionHandler.destroy(0) required String
 member FileSessionHandler.directory field final String
 member FileSessionHandler.gc method -> Future<void>
@@ -166,6 +172,8 @@ member FileSessionHandler.gcPosition getter -> int
 member FileSessionHandler.lifetime field final Duration
 member FileSessionHandler.read method -> Future<String?>
 member FileSessionHandler.read(0) required String
+member FileSessionHandler.remove method -> Future<bool>
+member FileSessionHandler.remove(0) required String
 member FileSessionHandler.replace method -> Future<bool>
 member FileSessionHandler.replace(0) required String
 member FileSessionHandler.replace(1) required String
@@ -174,8 +182,8 @@ member FileSessionHandler.write method -> Future<void>
 member FileSessionHandler.write(0) required String
 member FileSessionHandler.write(1) required String
 member FileSessionHandler.write(request:) optional Request?
-member ReplacingSessionHandler.destroy abstract method -> Future<bool>
-member ReplacingSessionHandler.destroy(0) required String
+member ReplacingSessionHandler.remove abstract method -> Future<bool>
+member ReplacingSessionHandler.remove(0) required String
 member ReplacingSessionHandler.replace abstract method -> Future<bool>
 member ReplacingSessionHandler.replace(0) required String
 member ReplacingSessionHandler.replace(1) required String

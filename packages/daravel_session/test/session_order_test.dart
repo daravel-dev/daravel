@@ -1,0 +1,300 @@
+import 'dart:async';
+
+import 'package:daravel/daravel.dart';
+import 'package:daravel_session/daravel_session.dart';
+import 'package:test/test.dart';
+
+/// Requests of one session that give it a new id, or end it: every order
+/// their reads and writes of the store can come in.
+void main() {
+  final login = 'login_web_${'a' * 40}';
+  const lifetime = Duration(minutes: 1);
+
+  bool holds(ArraySessionHandler store, [String? id]) => id == null
+      ? store.payloads.values.any((payload) => payload.contains(login))
+      : store.payloads[id]?.contains(login) ?? false;
+
+  Future<(ArraySessionHandler, String)> loggedIn() async {
+    final store = ArraySessionHandler(lifetime: lifetime);
+    final made = Session(name: 's', handler: store);
+    await made.start();
+    made.put(login, 1);
+    await made.save();
+    return (store, made.id);
+  }
+
+  /// Runs [bodies], each with its own [Session] of one login, in every order,
+  /// after [before], and [check] after each, with the requests as they ended;
+  /// returns how many there were. Longer ones have millions of them: with
+  /// [interruptions] only those where that many times at most a request has to
+  /// wait for another between two of its own accesses.
+  Future<int> inEveryOrder(
+    List<Future<void> Function(Session session)> bodies,
+    void Function(ArraySessionHandler store, List<_Request> ended) check, {
+    Future<void> Function(Session session)? before,
+    int? interruptions,
+  }) async {
+    // At every step: which of how many went on.
+    final choices = <(int, int)>[];
+    var orders = 0;
+    while (true) {
+      final (store, id) = await loggedIn();
+      final first = Session(name: 's', handler: store, id: id);
+      final requests = [for (final body in bodies) _Request(store, id, body)];
+      for (final session in [first, for (final r in requests) r.session]) {
+        await session.start();
+      }
+      await before?.call(first);
+      final ended = <_Request>[];
+      for (final request in requests) {
+        request.run(() => ended.add(request));
+      }
+      _Request? last;
+      var left = interruptions ?? -1;
+      for (var step = 0; ; step++) {
+        for (final request in requests) {
+          await request.settled;
+        }
+        final open = [
+          for (final request in requests)
+            if (!ended.contains(request)) request,
+        ];
+        if (open.isEmpty) {
+          break;
+        }
+        final goesOn = open.contains(last);
+        if (goesOn && left == 0) {
+          open.removeWhere((request) => request != last);
+        }
+        if (step == choices.length) {
+          choices.add((0, open.length));
+        }
+        final next = open[choices[step].$1];
+        if (goesOn && next != last) {
+          left--;
+        }
+        (last = next).step();
+      }
+      orders++;
+      check(store, ended);
+      while (choices.isNotEmpty && choices.last.$1 == choices.last.$2 - 1) {
+        choices.removeLast();
+      }
+      if (choices.isEmpty) {
+        return orders;
+      }
+      final (choice, of) = choices.removeLast();
+      choices.add((choice + 1, of));
+    }
+  }
+
+  Future<void> move(Session session) async {
+    await session.regenerate(destroy: true);
+    await session.save();
+  }
+
+  Future<void> copy(Session session) async {
+    await session.regenerate();
+    await session.save();
+  }
+
+  Future<void> logout(Session session) async {
+    await session.invalidate();
+    await session.save();
+  }
+
+  /// A request that ends after the logout does not bring the user back.
+  void endedByLogout(ArraySessionHandler store, List<_Request> ended) {
+    final at = ended.indexWhere((request) => request.body == logout);
+    for (final request in ended.skip(at)) {
+      expect(holds(store, request.session.id), isFalse);
+    }
+  }
+
+  test('a logout ends a session that moves, whenever it comes', () async {
+    final orders = await inEveryOrder([
+      move,
+      logout,
+    ], (store, _) => expect(holds(store), isFalse));
+    expect(orders, greaterThan(50));
+  });
+
+  test('also when the id changes twice in one request', () async {
+    await inEveryOrder(
+      [
+        (session) async {
+          await session.regenerate(destroy: true);
+          await move(session);
+        },
+        logout,
+      ],
+      (store, _) => expect(holds(store), isFalse),
+      interruptions: 5,
+    );
+  });
+
+  test('and beside a request that only saves', () async {
+    await inEveryOrder([
+      (session) => session.save(),
+      logout,
+    ], (store, _) => expect(holds(store), isFalse));
+  });
+
+  test('a new id beside the old one does not outlive a logout', () async {
+    await inEveryOrder([copy, logout], endedByLogout);
+  });
+
+  test('two slow requests after a logout stay without the user', () async {
+    for (final bodies in [
+      [move, move],
+      [move, copy],
+    ]) {
+      await inEveryOrder(
+        bodies,
+        (store, _) => expect(holds(store), isFalse),
+        before: logout,
+        interruptions: 3,
+      );
+    }
+  });
+
+  test('nor do they beside it', () async {
+    for (final other in [move, copy]) {
+      await inEveryOrder(
+        [move, other, logout],
+        endedByLogout,
+        interruptions: 3,
+      );
+    }
+  });
+
+  test('of two new ids one always keeps the user', () async {
+    await inEveryOrder([move, move], (store, ended) {
+      final kept = [
+        for (final request in ended)
+          if (holds(store, request.session.id)) request,
+      ];
+      expect(kept, isNotEmpty);
+      for (final request in ended) {
+        expect(request.session.isGone, !kept.contains(request));
+      }
+    });
+  });
+
+  test('a store that fails during a move brings nobody back', () async {
+    for (var works = 0; ; works++) {
+      final (store, id) = await loggedIn();
+      var left = 1 << 30;
+      final moving = Session(
+        name: 's',
+        handler: _Steps(store, () async {
+          if (left-- <= 0) {
+            throw StateError('down');
+          }
+        }),
+        id: id,
+      );
+      final [leaving, late] = [
+        for (var i = 0; i < 2; i++) Session(name: 's', handler: store, id: id),
+      ];
+      for (final session in [moving, leaving, late]) {
+        await session.start();
+      }
+      left = works;
+      var failed = false;
+      try {
+        await move(moving);
+      } on StateError {
+        failed = true;
+      }
+      await logout(leaving);
+      await move(late);
+      expect(holds(store), isFalse, reason: 'failed after $works');
+      if (!failed) {
+        expect(works, greaterThan(3));
+        break;
+      }
+    }
+  });
+}
+
+final class _Request {
+  _Request(this._store, String id, this.body) {
+    session = Session(name: 's', handler: _Steps(_store, _wait), id: id);
+  }
+
+  final ArraySessionHandler _store;
+  final Future<void> Function(Session session) body;
+  late final Session session;
+  bool _stepping = false;
+  Completer<void> _gate = Completer();
+  Completer<void> _settled = Completer();
+
+  /// Completes when the request waits for its next [step], or has ended.
+  Future<void> get settled => _settled.future;
+
+  void run(void Function() ended) {
+    _stepping = true;
+    unawaited(
+      body(session).then((_) {
+        ended();
+        _settled.complete();
+      }, onError: _settled.completeError),
+    );
+  }
+
+  /// Lets the request make its next access to the store.
+  void step() {
+    final gate = _gate;
+    _gate = Completer();
+    _settled = Completer();
+    gate.complete();
+  }
+
+  Future<void> _wait() async {
+    if (_stepping) {
+      _settled.complete();
+      await _gate.future;
+    }
+  }
+}
+
+/// [_store], with a wait before each access.
+final class _Steps implements ReplacingSessionHandler {
+  _Steps(this._store, this._wait);
+
+  final ArraySessionHandler _store;
+  final Future<void> Function() _wait;
+
+  @override
+  Future<String?> read(String id) async {
+    await _wait();
+    return _store.read(id);
+  }
+
+  @override
+  Future<void> write(String id, String payload, {Request? request}) async {
+    await _wait();
+    return _store.write(id, payload);
+  }
+
+  @override
+  Future<bool> replace(String id, String payload, {Request? request}) async {
+    await _wait();
+    return _store.replace(id, payload);
+  }
+
+  @override
+  Future<void> destroy(String id) async {
+    await remove(id);
+  }
+
+  @override
+  Future<bool> remove(String id) async {
+    await _wait();
+    return _store.remove(id);
+  }
+
+  @override
+  Future<void> gc(Duration lifetime) async {}
+}

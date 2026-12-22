@@ -220,6 +220,22 @@ void main() {
       });
 
       if (driver == 'database') {
+        test('one row per user is enough to change the id', () async {
+          await app.run(
+            () => DB.statement(
+              'CREATE UNIQUE INDEX one_each ON sessions (user_id)',
+            ),
+          );
+          final jar = _Jar();
+          await get('/login?id=1', jar);
+          for (final path in ['/regenerate', '/login-admin?id=2']) {
+            final before = jar.session;
+            await get(path, jar);
+            expect(jar.session, isNot(before));
+            expect(await body('/who', jar), startsWith('web 1'));
+          }
+        });
+
         test('nor when its rows are deleted after it changed its id', () async {
           final jar = _Jar();
           await get('/login?id=1', jar);
@@ -297,11 +313,33 @@ void main() {
       test('flash data beside a parallel request', () async {
         final jar = _Jar();
         await get('/login?id=1', jar);
-        final finish = await slow('/slow?gate=a', jar);
-        await finish();
+        // One that loaded the message too and ends after the page showed it.
         await get('/flash?value=saved', jar);
+        final reader = await slow('/slow?gate=a', jar);
         expect(await body('/value?key=status', jar), 'saved');
+        await reader();
         expect(await body('/value?key=status', jar), 'none');
+        // One that comes and goes while the message is being made.
+        final writer = await slow('/flash?value=again&gate=b', jar);
+        expect(await body('/who', jar), 'web 1');
+        await writer();
+        expect(await body('/value?key=status', jar), 'again');
+        expect(await body('/value?key=status', jar), 'none');
+        expect(await body('/who', jar), 'web 1');
+      });
+
+      test('an application may use any name in its session', () async {
+        for (final key in ['_moved_to', '__daravel_moved_to']) {
+          for (final value in ['checkout', 'M' * Session.idLength]) {
+            final jar = _Jar();
+            await get('/login?id=1', jar);
+            await get('/put?key=$key&value=$value', jar);
+            final id = jar.session;
+            expect(await body('/value?key=$key', jar), value);
+            expect(await body('/who', jar), 'web 1');
+            expect(jar.session, id);
+          }
+        }
       });
 
       test('the remember cookie logs in once the session is gone', () async {
@@ -340,6 +378,103 @@ void main() {
       });
     });
   }
+
+  // Servers of 1.29, 1.30 and 1.31 may share one store.
+  test('the entry at the old id is the same in every version', () async {
+    final login = 'login_web_${'a' * 40}';
+    for (final (serialization, text) in [
+      ('php', (String id) => 'a:1:{s:18:"__daravel_moved_to";s:40:"$id";}'),
+      ('json', (String id) => '{"__daravel_moved_to":"$id"}'),
+    ]) {
+      final handler = ArraySessionHandler(lifetime: const Duration(minutes: 1));
+      Session session([String? id]) => Session(
+        name: 's',
+        handler: handler,
+        id: id,
+        serialization: serialization,
+      );
+      final old = session();
+      await old.start();
+      old.put(login, 1);
+      await old.save();
+      final held = handler.payloads[old.id]!;
+      final moving = session(old.id);
+      await moving.start();
+      await moving.regenerate(destroy: true);
+      final place = '${sha1.convert(utf8.encode('moved:${old.id}'))}';
+      expect(handler.payloads[place], text(moving.id));
+
+      // Written by another version, in the other format too.
+      for (final own in [
+        text(moving.id),
+        'a:1:{s:18:"__daravel_moved_to";s:40:"${moving.id}";}',
+        '{"__daravel_moved_to":"${moving.id}"}',
+      ]) {
+        await handler.write(old.id, held);
+        final other = session(old.id);
+        await other.start();
+        await handler.destroy(old.id);
+        await handler.write(place, own);
+        await other.regenerate(destroy: true);
+        await other.save();
+        expect(other.isGone, isFalse, reason: own);
+        expect(handler.payloads, contains(other.id));
+      }
+
+      // What a logout leaves that finds its session gone.
+      await handler.write(old.id, held);
+      final leaving = session(old.id);
+      await leaving.start();
+      await handler.destroy(old.id);
+      await leaving.invalidate();
+      final mark = '${sha1.convert(utf8.encode('ended:${old.id}'))}';
+      expect(handler.payloads[mark], text(leaving.id));
+    }
+  });
+
+  test('a failed destroy can be recovered from as before', () async {
+    // The runtime type of the future decides what the callback may return.
+    final handlers = <SessionHandler>[
+      ArraySessionHandler(lifetime: Duration.zero),
+      FileSessionHandler('unused', lifetime: Duration.zero),
+      DatabaseSessionHandler(lifetime: Duration.zero),
+      CacheSessionHandler(
+        CacheRepository(MemoryStore()),
+        lifetime: Duration.zero,
+      ),
+    ];
+    for (final handler in handlers) {
+      final destroyed = handler.destroy('x' * Session.idLength);
+      expect(destroyed, isNot(isA<Future<bool>>()), reason: '$handler');
+      await destroyed.catchError((Object error) {});
+    }
+  });
+
+  test('a row of the same user under another id is left alone', () async {
+    final app = Application.configure(basePath: '.')
+        .withEnv({'APP_ENV': 'testing', 'DB_DATABASE': ':memory:'})
+        .withMigrations(const [CreateSessionsTable()])
+        .withLogLevel(LogLevel.emergency)
+        .create();
+    await app.boot();
+    addTearDown(app.shutdown);
+    await app.run(() async {
+      await App.make<Migrator>().run();
+      await DB.statement(
+        'CREATE UNIQUE INDEX one_each ON sessions (user_agent)',
+      );
+      final handler = DatabaseSessionHandler(
+        lifetime: const Duration(hours: 1),
+      );
+      final request = Request.fake(headers: {'user-agent': 'one'});
+      await handler.write('a', 'first', request: request);
+      await handler.write('b', 'second', request: request);
+      expect(await handler.read('a'), 'first');
+      expect(await handler.read('b'), isNull);
+      await handler.write('a', 'third', request: request);
+      expect(await handler.read('a'), 'third');
+    });
+  });
 
   test('a session saved twice by the route is one session', () async {
     final handler = ArraySessionHandler(lifetime: const Duration(minutes: 1));
@@ -492,7 +627,8 @@ Application _app(
             await wait(request.query['gate']);
             return 'new id';
           })
-          ..get('/flash', (Request request) {
+          ..get('/flash', (Request request) async {
+            await wait(request.query['gate']);
             request.session.flash('status', request.query['value']);
             return 'flashed';
           })
