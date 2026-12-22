@@ -307,7 +307,7 @@ final class ProcessSupervisor {
     return buffer.toString();
   }
 
-  Future<void> _spawn(int index) async {
+  Future<Process> _spawn(int index) async {
     final generation = _generation;
     final process = await _launch(index, generation, _executable, _token);
     if (generation != _generation) {
@@ -318,7 +318,7 @@ final class ProcessSupervisor {
       process.kill(
         Platform.isWindows ? ProcessSignal.sigkill : ProcessSignal.sigterm,
       );
-      return;
+      return process;
     }
     _children[index] = process;
     unawaited(process.exitCode.then((code) => _onExit(index, process, code)));
@@ -332,6 +332,7 @@ final class ProcessSupervisor {
             : ProcessSignal.sigterm,
       );
     }
+    return process;
   }
 
   /// Starts child [index] of [generation] from [executable], on that
@@ -491,11 +492,44 @@ final class ProcessSupervisor {
     if (_stopping || _generation != generation) {
       return;
     }
+    final Process process;
     try {
-      await _spawn(index);
+      process = await _spawn(index);
     } on Object catch (error) {
       if (!_stopping && _generation == generation) {
         _crashed(index, 'could not be started ($error)');
+      }
+      return;
+    }
+    await _killUnlessListening(index, process, generation % 2);
+  }
+
+  /// Kills child [index] of [bank], started again as [process], when it does
+  /// not listen within [ServeOptions.readyTimeout]: a boot that hangs would
+  /// leave its port closed for good. Its exit counts as a crash.
+  Future<void> _killUnlessListening(
+    int index,
+    Process process,
+    int bank,
+  ) async {
+    final port = portOf(index, bank: bank);
+    final watch = Stopwatch()..start();
+    // Until it exits, is stopped, or a swap replaces it.
+    while (!_stopping && identical(_children[index], process)) {
+      if (await _accepts(port, within: const Duration(milliseconds: 500))) {
+        return;
+      }
+      if (watch.elapsed < options.readyTimeout) {
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+      } else if (!_stopping && identical(_children[index], process)) {
+        logger.error(
+          'Process $index (pid ${process.pid}) was started again and did not '
+          'listen on port $port within '
+          '${readyTimeoutText(options.readyTimeout)} (SERVER_READY_TIMEOUT); '
+          'killing it.',
+        );
+        process.kill(ProcessSignal.sigkill);
+        return;
       }
     }
   }
@@ -733,13 +767,12 @@ final class ProcessSupervisor {
   }
 
   /// Whether something accepts a connection on [port].
-  Future<bool> _accepts(int port) async {
+  Future<bool> _accepts(
+    int port, {
+    Duration within = const Duration(seconds: 1),
+  }) async {
     try {
-      final socket = await Socket.connect(
-        options.host,
-        port,
-        timeout: const Duration(seconds: 1),
-      );
+      final socket = await Socket.connect(options.host, port, timeout: within);
       final selfConnected = socket.port == socket.remotePort;
       socket.destroy();
       return !selfConnected;

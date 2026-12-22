@@ -411,6 +411,38 @@ void main() {
     expect(children.sublist(4).map((c) => c.signals), everyElement(isEmpty));
   });
 
+  test('a process started again that does not listen in time is killed, which '
+      'is one more crash; one that does is left alone', () async {
+    final log = MemoryHandler();
+    final manager = await started(
+      readyTimeout: const Duration(milliseconds: 600),
+      logger: Logger(handlers: [log]),
+    );
+    // Its boot hangs without exiting.
+    silent.add(port + 1);
+    children[1].exit(1);
+    await pumpUntil(
+      () => children.length == 3 && children[2].exited,
+      timeout: 10,
+    );
+    expect(children[2].signals, [ProcessSignal.sigkill]);
+    expect(
+      log.hasLogged(
+        LogLevel.error,
+        'did not listen on port ${port + 1} within 0.6s '
+        '(SERVER_READY_TIMEOUT)',
+      ),
+      isTrue,
+    );
+    silent.clear();
+    await pumpUntil(() => children.length == 4, timeout: 10);
+    expect(log.hasLogged(LogLevel.error, 'restarting in 2s'), isTrue);
+    await Future<void>.delayed(const Duration(milliseconds: 1000));
+    expect(children[3].signals, isEmpty);
+    expect(children[0].signals, isEmpty);
+    expect(manager.exitCode, 0);
+  });
+
   test('an old child that crashed during a swap is not restarted once the '
       'new generation took over', () async {
     final manager = await started();

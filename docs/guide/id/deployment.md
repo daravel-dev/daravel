@@ -410,7 +410,7 @@ Agar tetap dalam batas itu:
   berjalan.
 
 ### Beberapa proses
-<!-- sha256:828add041f40 -->
+<!-- sha256:a0f39ea9f316 -->
 
 Isolate berbagi satu heap, sehingga endpoint yang banyak melakukan alokasi
 per request (seribu baris lebar yang di-decode dan di-encode menjadi JSON)
@@ -423,8 +423,9 @@ menjalankan ulang proses yang mati, dan menghentikan semuanya bersama saat
 depannya (Caddy: `reverse_proxy` dengan alamat yang sama). Proses yang
 berhenti tanpa diminta dijalankan lagi seperti worker isolate, setelah 1, 2,
 4, dan 8 detik, dan henti seperti itu yang kelima dalam satu menit, dihitung
-dari semua proses, menghentikan server dengan exit code 1. Setiap proses
-punya penyimpanan cache `process`, rate limit, dan lock sendiri, sehingga
+dari semua proses, menghentikan server dengan exit code 1. Proses yang
+dijalankan lagi tetapi tidak listen dalam `SERVER_READY_TIMEOUT` dimatikan,
+dan itu juga dihitung sebagai henti seperti itu. Setiap proses punya penyimpanan cache `process`, rate limit, dan lock sendiri, sehingga
 server menolak start sampai `CACHE_STORE`, `CACHE_LIMITER`, dan
 `QUEUE_UNIQUE_LOCK_STORE` menunjuk ke `database` atau Redis
 (`APP_PROCESSES_ALLOW_UNSHARED_STATE=true` menerima state per proses).
