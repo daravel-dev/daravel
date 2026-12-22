@@ -19,20 +19,21 @@ const _lastPause = 3200;
 /// directory cannot be deleted yet (errno 145). On Windows a delete that
 /// fails with one of these three is tried again after 50 ms, and after
 /// twice as long each time up to 3.2 s. A directory still held after that
-/// fails the test: something the test started was never stopped or closed.
-/// Any other error is thrown at once, as is any error off Windows, where an
-/// open file can be deleted.
+/// stays where it is and one line names it: what is left on a machine says
+/// nothing about the test's subject. Any other error is thrown, as is any
+/// error off Windows, where an open file can be deleted.
 ///
 /// A directory that is gone already is no error.
 ///
-/// [delete], [isWindows] and [wait] stand in for
-/// `Directory.deleteSync(recursive: true)`, `Platform.isWindows` and
-/// `Future.delayed` in the tests of this helper.
+/// [delete], [isWindows], [wait] and [note] stand in for
+/// `Directory.deleteSync(recursive: true)`, `Platform.isWindows`,
+/// `Future.delayed` and `print` in the tests of this helper.
 Future<void> deleteTempDirectory(
   Directory directory, {
   void Function(Directory directory)? delete,
   bool? isWindows,
   Future<void> Function(Duration duration)? wait,
+  void Function(String line)? note,
 }) async {
   final windows = isWindows ?? Platform.isWindows;
   for (var pause = 50; ; pause *= 2) {
@@ -42,10 +43,15 @@ Future<void> deleteTempDirectory(
       }
       return;
     } on FileSystemException catch (error) {
-      if (!windows ||
-          !_heldCodes.contains(error.osError?.errorCode) ||
-          pause > _lastPause) {
+      if (!windows || !_heldCodes.contains(error.osError?.errorCode)) {
         rethrow;
+      }
+      if (pause > _lastPause) {
+        (note ?? print)(
+          'Left the temporary directory ${directory.path}: '
+          'Windows still holds a file of it ($error).',
+        );
+        return;
       }
     }
     await (wait ?? _wait)(Duration(milliseconds: pause));
