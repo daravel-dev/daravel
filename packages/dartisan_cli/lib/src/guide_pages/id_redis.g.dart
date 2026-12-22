@@ -135,6 +135,11 @@ master baru. Penulisan yang diterima master lama sesaat sebelum Sentinel
 menurunkannya bisa hilang: jendela itu berasal dari replikasi asinkron
 Redis.
 
+Tanpa Sentinel, alamat yang berpindah ke master baru (endpoint primary milik
+layanan terkelola, sebuah proxy) bekerja dengan cara yang sama: saat dijawab
+`READONLY` atau `MASTERDOWN`, client menyambung lagi ke alamat itu dan
+mengirim perintahnya sekali lagi, paling banyak satu koneksi baru per detik.
+
 Di cluster, setiap perintah dikirim ke master hash slot key-nya, berdasarkan
 slot map yang dibaca dengan `CLUSTER SLOTS` dan dikoreksi oleh `MOVED` dan
 `ASK` saat slot berpindah. `MGET`, `DEL`, `UNLINK`, `EXISTS`, dan `TOUCH`
@@ -331,13 +336,24 @@ tidak ikut mengompilasi CLI.
   dan aplikasi menjawab dari sumber aslinya. `Cache.remember`,
   `rememberForever`, dan `flexible` menghitung tanpa lock dan tidak menyimpan
   apa pun: satu per satu per isolate untuk sebuah key, jadi beban sumbernya
-  lebih besar dari biasanya. Penulisan Anda sendiri (`Cache.put`) melempar
-  exception.
+  lebih besar dari biasanya. Penulisan Anda sendiri (`Cache.put`), juga lock
+  dan job yang di-push, melempar exception. Request yang tidak menangkapnya
+  dijawab `503` dengan `Retry-After` dan `{"message": "Service
+  Unavailable"}`, dan log mendapat paling banyak satu baris per detik.
+  `exceptions.unavailable<SearchDown>()` di `withExceptions` melakukan hal
+  yang sama untuk error Anda sendiri.
   Bila sebuah miss menentukan sesuatu (apakah token ini sudah dicabut?),
   baca dengan `Cache.store().getStrict(key)` atau `manyStrict(keys)`, yang
   melempar exception; denylist JWT memakainya, dan guard-nya lalu menjawab
   `503` ([Autentikasi](auth.md#jwt)). Store buatan sendiri yang membungkus
   store lain mengimplementasikan `StrictReadCacheStore` untuk meneruskannya.
+- **Redis yang menjawab tetapi tidak bisa melayani juga dianggap mati.**
+  Selama ia memuat data setelah restart (`LOADING`), menjadi replica dan
+  tetap begitu (`READONLY` untuk penulisan dan lock, `MASTERDOWN`), atau
+  cluster-nya mati (`CLUSTERDOWN`), perintah melempar
+  `RedisUnavailableException`, dan semua yang di atas berlaku seperti pada
+  koneksi yang putus. Jawaban error lain (`WRONGTYPE`, `NOAUTH`, `OOM`)
+  tetap error, juga untuk pembacaan.
 - **Lock fail-closed** dan dimiliki pemiliknya, seperti `RedisLock` dari
   Laravel. Ini lock satu instance, bukan Redlock: failover dengan replikasi
   asinkron bisa menghilangkannya. Untuk pekerjaan yang tidak boleh berjalan

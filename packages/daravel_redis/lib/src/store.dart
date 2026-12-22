@@ -16,7 +16,8 @@ import 'tags.dart';
 /// Laravel's `serialize()` writes it; both are read. Locks are Laravel's
 /// `RedisLock`:
 /// `SET name owner NX PX` and a release that checks the owner. Reads fail
-/// open (a dropped connection is a miss), except the strict ones
+/// open (a dropped connection is a miss, and so is a server that cannot
+/// serve now, [RedisUnavailableException]), except the strict ones
 /// ([getStrict], [manyStrict]); writes and locks throw.
 final class RedisStore
     implements
@@ -130,7 +131,7 @@ final class RedisStore
   Future<Object?> get(String key) async {
     try {
       return await getStrict(key);
-    } on RedisConnectionException {
+    } on CacheUnreachableException {
       return null;
     }
   }
@@ -143,7 +144,7 @@ final class RedisStore
   Future<Map<String, Object?>> many(List<String> keys) async {
     try {
       return await manyStrict(keys);
-    } on RedisConnectionException {
+    } on CacheUnreachableException {
       return {for (final key in keys) key: null};
     }
   }

@@ -131,6 +131,11 @@ did not run and is sent again to the new master. Writes accepted by the old
 master in the moment before Sentinel demotes it can be lost: that window
 belongs to Redis's asynchronous replication.
 
+Without Sentinel, an address that moves to the new master (a managed
+service's primary endpoint, a proxy) works the same way: on a `READONLY` or
+`MASTERDOWN` reply the client connects to the address again and sends the
+command once more, at most one new connection a second.
+
 In a cluster, each command goes to the master of its key's hash slot, from
 a slot map read with `CLUSTER SLOTS` and corrected by `MOVED` and `ASK`
 while slots move. `MGET`, `DEL`, `UNLINK`, `EXISTS` and `TOUCH` over keys of
@@ -317,12 +322,22 @@ CLI.
   application answers from the source. `Cache.remember`, `rememberForever`
   and `flexible` compute without the lock and store nothing: once at a time
   per isolate for a key, so the source gets more load than usual. Writes of
-  your own (`Cache.put`) throw. Where a miss decides
+  your own (`Cache.put`), like locks and pushed jobs, throw. A request that
+  does not catch the error is answered with `503`, `Retry-After` and
+  `{"message": "Service Unavailable"}`, and the log gets one line a second
+  at most. `exceptions.unavailable<SearchDown>()` in `withExceptions` does
+  the same for an error of your own. Where a miss decides
   something (is this token revoked?), read with
   `Cache.store().getStrict(key)` or `manyStrict(keys)`, which throw
   instead; the JWT denylist does, and its guard then answers `503`
   ([Authentication](auth.md#jwt)). A store of your own that wraps another
   implements `StrictReadCacheStore` to pass them on.
+- **A Redis that answers but cannot serve is down too.** While it loads its
+  data set after a restart (`LOADING`), is a replica and stays one
+  (`READONLY` for writes and locks, `MASTERDOWN`), or its cluster is down
+  (`CLUSTERDOWN`), commands throw `RedisUnavailableException`, and all of
+  the above holds as for a lost connection. Any other error reply
+  (`WRONGTYPE`, `NOAUTH`, `OOM`) stays an error, for a read as well.
 - **Locks fail closed** and belong to their owner, as Laravel's
   `RedisLock`. They are single-instance locks, not Redlock: a failover with
   asynchronous replication can lose one. For work that must never run twice

@@ -141,7 +141,8 @@ final class Application {
       container = Container(),
       router = Router(),
       middleware = MiddlewareRegistry(),
-      exceptions = ExceptionHandler();
+      // Named here: `http` does not know `cache`.
+      exceptions = ExceptionHandler()..unavailable<CacheUnreachableException>();
 
   /// Starts fluent configuration (`Application.configure(basePath: ...)`).
   static ApplicationBuilder configure({String? basePath}) =>
@@ -2326,7 +2327,7 @@ final class Application {
       CacheHealthCheck(() => container.make<CacheManager>(), critical: null),
     ],
     ..._builder._healthChecks,
-  ]);
+  ], coordinator: container.make<CoordinatorChannel>());
 
   /// Starts the measurements of `dartisan doctor --live` (event loop lag,
   /// and publishing this isolate's report) when `DOCTOR_LIVE_TOKEN` is set;

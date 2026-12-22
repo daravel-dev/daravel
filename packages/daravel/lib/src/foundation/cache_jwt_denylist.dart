@@ -31,6 +31,9 @@ final class CacheJwtDenylist implements JwtDenylist {
   /// The cache store holding them.
   CacheStore get store => _resolved ??= _store();
 
+  /// Revokes [jti]; a [ServiceUnavailableHttpException] when the store does
+  /// not take it. The token may still be good then, so a logout must not
+  /// answer as if it were done: the client tries again.
   @override
   Future<void> add(String jti, DateTime expiresAt) async {
     if (expiresAt.year >= 9999) {
@@ -40,7 +43,10 @@ final class CacheJwtDenylist implements JwtDenylist {
     }
     final left = expiresAt.difference(Clock.now().toUtc());
     if (left > Duration.zero) {
-      await store.put('$prefix$jti', true, ttl: left);
+      final store = this.store;
+      await ServiceUnavailableHttpException.guard(
+        () => store.put('$prefix$jti', true, ttl: left),
+      );
     }
   }
 
@@ -52,16 +58,11 @@ final class CacheJwtDenylist implements JwtDenylist {
   Future<bool> contains(String jti) async {
     final key = '$prefix$jti';
     final store = this.store;
-    try {
+    return ServiceUnavailableHttpException.guard(() async {
       final revoked = store is StrictReadCacheStore
           ? await store.getStrict(key)
           : await store.get(key);
       return revoked != null;
-    } on Exception catch (error, stack) {
-      Error.throwWithStackTrace(
-        ServiceUnavailableHttpException('Service Unavailable', error),
-        stack,
-      );
-    }
+    });
   }
 }

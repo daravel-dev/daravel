@@ -1406,12 +1406,16 @@ final class FileStore
   /// Windows refuses for the moment another process replaces it is tried
   /// again, as [_delete] does.
   @override
-  Future<Object?> getStrict(String key) async {
+  Future<Object?> getStrict(String key) async => (await _readStrict(key))?['v'];
+
+  /// [_read] for what is written back: an entry that cannot be read is not
+  /// a missing one, whose count would start over.
+  Future<Map<String, Object?>?> _readStrict(String key) async {
     final file = File(_path(key));
     final waited = Stopwatch()..start();
     for (var wait = 1; ; wait = min(wait * 2, 20)) {
       try {
-        return (await _entry(file))?['v'];
+        return await _entry(file);
       } on PathNotFoundException {
         return null;
       } on FileSystemException catch (error) {
@@ -1432,7 +1436,7 @@ final class FileStore
 
   @override
   Future<bool> touch(String key, Duration ttl) => _exclusive(key, () async {
-    final entry = await _read(key);
+    final entry = await _readStrict(key);
     if (entry == null) {
       return false;
     }
@@ -1460,7 +1464,7 @@ final class FileStore
   @override
   Future<bool> add(String key, Object? value, {Duration? ttl}) =>
       _exclusive(key, () async {
-        if (await _read(key) != null) {
+        if (await _readStrict(key) != null) {
           return false;
         }
         await _write(key, value, ttl);
@@ -1471,7 +1475,7 @@ final class FileStore
   /// lost to one made at the same time.
   @override
   Future<int> increment(String key, [int by = 1]) => _exclusive(key, () async {
-    final current = await _read(key);
+    final current = await _readStrict(key);
     final value = current?['v'];
     final next = (value is num ? value.toInt() : 0) + by;
     final exp = current?['e'] as int?;

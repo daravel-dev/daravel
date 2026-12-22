@@ -94,9 +94,10 @@ abstract interface class StrictReadCacheStore implements CacheStore {
 }
 
 /// What a store throws, from [StrictReadCacheStore.getStrict], a write or a
-/// lock, when it cannot be reached (daravel_redis's
-/// `RedisConnectionException`), as opposed to one that answered with an
-/// error. [CacheRepository.remember] and [CacheRepository.flexible] then
+/// lock, when it cannot be reached or says that it cannot serve now
+/// (daravel_redis's `RedisConnectionException` and
+/// `RedisUnavailableException`), as opposed to one that refused what it was
+/// asked. [CacheRepository.remember] and [CacheRepository.flexible] then
 /// compute without the store; a store of your own gets the same by throwing
 /// an exception that implements this.
 abstract interface class CacheUnreachableException implements Exception {}
@@ -516,6 +517,7 @@ final class CacheRepository {
     this.name,
     this.events,
     this._tagNames = const [],
+    this._taggedOn,
   }) : prefix = switch (store) {
          final CachePrefixShaping shaping => shaping.shapePrefix(prefix),
          _ => prefix,
@@ -540,6 +542,12 @@ final class CacheRepository {
 
   /// The tags of a repository made by [tags], as the events report them.
   final List<String> _tagNames;
+
+  /// For a repository made by [tags]: the store under its tagged one, and
+  /// what sets its keys apart there. An application calls `Cache.tags` for
+  /// each use, and each call makes a tagged store of its own, so what the
+  /// calls share in this isolate ([_shareMiss]) is kept with this one.
+  final (CacheStore store, String namespace)? _taggedOn;
 
   int _eventsRevision = -1;
   bool _hitListened = false;
@@ -652,6 +660,7 @@ final class CacheRepository {
       name: name,
       events: events,
       tagNames: names,
+      taggedOn: (store, '$prefix\x00${names.join('\x00')}\x00'),
     );
   }
 
@@ -972,8 +981,9 @@ final class CacheRepository {
     Duration lockTimeout,
     Future<T> Function() miss,
   ) async {
+    final (store, namespace) = _taggedOn ?? (this.store, prefix);
+    final full = '$namespace$key';
     final inFlight = misses[store] ??= <String, _Miss>{};
-    final full = _key(key);
     final shared = inFlight[full];
     if (shared != null &&
         (shared.limit == Duration.zero ||
@@ -1037,7 +1047,7 @@ final class CacheRepository {
           try {
             await guard.release();
           } on CacheUnreachableException {
-            // It ends with its time to live.
+            unawaited(_releaseLater(guard));
           }
         }
       }
@@ -1054,6 +1064,29 @@ final class CacheRepository {
       final value = await _recheck<T>(key);
       if (value != null && (usable == null || usable(value))) {
         return value;
+      }
+    }
+  }
+
+  /// Gives [guard] back once its store answers again: every caller of the
+  /// key would wait for the end of a lock that guards nothing. Until that
+  /// end, after which there is nothing to give back; the store checks the
+  /// owner, so a lock another caller took meanwhile stays.
+  static Future<void> _releaseLater(Lock guard) async {
+    final waited = Stopwatch()..start();
+    for (
+      var wait = 100;
+      waited.elapsed < guard.ttl;
+      wait = min(wait * 2, 1000)
+    ) {
+      await Future<void>.delayed(Duration(milliseconds: wait));
+      try {
+        await guard.release();
+        return;
+      } on CacheUnreachableException {
+        // Not yet.
+      } on Object {
+        return; // Closed meanwhile: it ends with its time to live.
       }
     }
   }
@@ -1198,8 +1231,9 @@ final class CacheRepository {
     Duration stale,
     FutureOr<T> Function() compute,
   ) {
+    final (store, namespace) = _taggedOn ?? (this.store, prefix);
     final refreshing = _refreshing[store] ??= <String>{};
-    final full = _key(key);
+    final full = '$namespace$key';
     if (!refreshing.add(full)) {
       return; // Already refreshing in this isolate.
     }

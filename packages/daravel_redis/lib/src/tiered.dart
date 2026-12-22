@@ -91,6 +91,8 @@ final class RedisInvalidations {
           }
         });
         await Future.any([for (final c in connections) c.done]);
+      } on RedisUnavailableException {
+        // It loads its data set, or a cluster is down: reconnect below.
       } on RedisCommandException catch (error) {
         // HELLO or CLIENT TRACKING refused: Redis before 6, or a proxy.
         unsupported = error.message;
@@ -234,7 +236,7 @@ final class TieredStore
   Future<Object?> get(String key) async {
     try {
       return await getStrict(key);
-    } on RedisConnectionException {
+    } on CacheUnreachableException {
       return null; // fail open, as the redis store
     }
   }

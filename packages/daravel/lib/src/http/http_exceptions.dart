@@ -108,6 +108,23 @@ final class ServiceUnavailableHttpException extends HttpException {
     this.cause,
   ]) : super(503, message);
 
+  /// What [ask] gives, or this exception with the error [ask] failed with
+  /// as its [cause]. For what a request cannot do without (the store of a
+  /// session, of a revocation): not to know it is neither a "no" nor a bug
+  /// of the request, and the client may try again.
+  static Future<T> guard<T>(Future<T> Function() ask) async {
+    try {
+      return await ask();
+    } on ServiceUnavailableHttpException {
+      rethrow;
+    } on Exception catch (error, stack) {
+      Error.throwWithStackTrace(
+        ServiceUnavailableHttpException('Service Unavailable', error),
+        stack,
+      );
+    }
+  }
+
   /// The error behind it (a cache or a database that is gone), if one is
   /// known. It is part of [toString], so the log names it; the response
   /// carries [message] only.

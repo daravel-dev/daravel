@@ -56,7 +56,7 @@ void main() {
   };
 
   /// Each on a key of its own: a lock whose release was lost holds its key
-  /// for the ten seconds it lasts.
+  /// for a moment after Redis is back.
   Map<String, Future<String> Function()> reads(
     CacheRepository cache,
     FutureOr<String> Function() compute,
@@ -104,6 +104,56 @@ void main() {
       });
     }
 
+    test('$store: one computation for callers that each ask for the cache, '
+        'as requests do', () async {
+      final plain = RedisStore(client);
+      final tiered = TieredStore(
+        RedisStore(client, prefix: 'tiered:'),
+        shared: plain,
+      );
+      // `Cache.tags([...])` makes a repository at every call.
+      final base = CacheRepository(
+        store.startsWith('tiered') ? tiered : plain,
+        prefix: 'p_',
+      );
+      CacheRepository ask([List<String> tags = const ['a', 'b']]) =>
+          store.endsWith('tags') ? base.tags(tags) : base;
+      await redis.stop();
+      for (final name in ['remember', 'rememberForever', 'flexible']) {
+        var runs = 0;
+        Future<String> compute() async {
+          runs++;
+          await Future<void>.delayed(const Duration(milliseconds: 100));
+          return 'fresh';
+        }
+
+        expect(
+          await Future.wait([
+            for (var i = 0; i < 5; i++) reads(ask(), compute)[name]!(),
+          ]),
+          List.filled(5, 'fresh'),
+        );
+        expect(runs, 1, reason: name);
+      }
+      if (store.endsWith('tags')) {
+        // Other tags, and another prefix, hold another value.
+        expect(
+          await Future.wait([
+            for (final (i, cache) in [
+              ask(),
+              ask(['a']),
+              CacheRepository(base.store, prefix: 'q_').tags(['a', 'b']),
+            ].indexed)
+              cache.remember('k', null, () async {
+                await Future<void>.delayed(const Duration(milliseconds: 50));
+                return i;
+              }),
+          ]),
+          [0, 1, 2],
+        );
+      }
+    });
+
     test('$store: Redis lost while computing: the value is returned', () async {
       for (final name in ['remember', 'rememberForever', 'flexible']) {
         final cache = open();
@@ -114,6 +164,22 @@ void main() {
         expect(await read(), 'fresh', reason: name);
         await redis.start();
         expect(await cache.get<Object>(name), isNull, reason: name);
+      }
+    });
+
+    test('$store: Redis lost while computing does not hold the key once it '
+        'is back', () async {
+      for (final name in ['remember', 'flexible']) {
+        final cache = open();
+        await reads(cache, () async {
+          redis.mode = FakeRedisMode.dropping;
+          return 'fresh';
+        })[name]!();
+        redis.mode = FakeRedisMode.up;
+        final waited = Stopwatch()..start();
+        expect(await reads(cache, () => 'again')[name]!(), 'again');
+        // Not the ten seconds the lock lasts.
+        expect(waited.elapsed, lessThan(const Duration(seconds: 3)));
       }
     });
 

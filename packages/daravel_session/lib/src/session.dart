@@ -63,6 +63,9 @@ final class Session implements SessionStore {
   bool _readOnly = false;
   bool _warned = false;
   ServiceUnavailableHttpException? _unavailable;
+
+  /// The id and the text [start] read, when they were a session.
+  (String id, String payload)? _loaded;
   void Function(String change)? _onWrite;
 
   /// The session id (the cookie value).
@@ -156,12 +159,10 @@ final class Session implements SessionStore {
     if (payload != null && payload.isNotEmpty) {
       try {
         final php = looksPhpSerialized(payload);
-        final Object? data = php
-            ? phpUnserialize(payload)
-            : jsonDecode(payload);
-        if (data is Map) {
-          data.forEach((key, value) => _attributes['$key'] = value);
+        if (_parse(payload) case final data?) {
+          _attributes.addAll(data);
           _format = php ? 'php' : 'json';
+          _loaded = (_id, payload);
         }
       } on FormatException {
         // An unreadable session starts empty, as Laravel's does.
@@ -173,6 +174,38 @@ final class Session implements SessionStore {
     _started = true;
   }
 
+  static Map<String, Object?>? _parse(String payload) {
+    final Object? data = looksPhpSerialized(payload)
+        ? phpUnserialize(payload)
+        : jsonDecode(payload);
+    return data is Map
+        ? {for (final MapEntry(:key, :value) in data.entries) '$key': value}
+        : null;
+  }
+
+  String _serialize(Map<String, Object?> attributes) =>
+      _format == 'json' ? jsonEncode(attributes) : phpSerialize(attributes);
+
+  /// Whether a [save] that failed lost something the request did, asked
+  /// after it. Not when the store still holds this session as the request
+  /// found it: the aged flash data (what was flashed is shown once more) and
+  /// the longer life are all that is missing, and with [visited] the
+  /// [previousUrl], which the middleware set and not the route. Compared by
+  /// content, so a list or a map changed in place counts.
+  bool lostChanges({bool visited = false}) {
+    if (_loaded case (final id, final payload) when id == _id) {
+      final found = Session(name: name, handler: handler, id: id)
+        .._attributes.addAll(_parse(payload)!)
+        ..ageFlashData();
+      String content(Session session) => _serialize({
+        for (final MapEntry(:key, :value) in session._attributes.entries)
+          if (!visited || key != '_previous') key: value,
+      });
+      return content(found) != content(this);
+    }
+    return true;
+  }
+
   /// Ages the flash data and writes the attributes back. A read-only
   /// session ([isReadOnly]) is not saved.
   Future<void> save({Request? request}) async {
@@ -181,9 +214,7 @@ final class Session implements SessionStore {
       return;
     }
     ageFlashData();
-    final serialized = _format == 'json'
-        ? jsonEncode(_attributes)
-        : phpSerialize(_attributes);
+    final serialized = _serialize(_attributes);
     await handler.write(
       _id,
       encrypter == null ? serialized : await encrypter!.encrypt(serialized),

@@ -944,6 +944,7 @@ ctor HealthCheck.new generative
 ctor HealthChecker.new generative
 ctor HealthChecker.new(0) required List<HealthCheck>
 ctor HealthChecker.new(abandonAfter:) optional Duration?
+ctor HealthChecker.new(coordinator:) optional CoordinatorChannel?
 ctor HealthChecker.new(timeout:) optional Duration = const Duration(seconds: 2)
 ctor HealthResult.failed const generative
 ctor HealthResult.failed(0) required String?
@@ -7657,6 +7658,7 @@ member ExceptionHandler.rethrowAttribute field static const String
 member ExceptionHandler.solution method <T extends Object> -> void
 member ExceptionHandler.solution(0) required List<Solution> Function(T, Request)
 member ExceptionHandler.sourceLocator field var SourceLocator
+member ExceptionHandler.unavailable method <T extends Object> -> void
 member ExcludeRule.implicit getter -> bool
 member ExcludeRule.name field final String
 member ExcludeRule.names field static const Set<String>
@@ -8233,6 +8235,7 @@ member HealthCheck.check abstract method -> Future<HealthResult>
 member HealthCheck.name abstract getter -> String
 member HealthChecker.abandonAfter field final Duration
 member HealthChecker.checks field final List<HealthCheck>
+member HealthChecker.coordinator field final CoordinatorChannel?
 member HealthChecker.defaultAbandonAfter static method -> Duration
 member HealthChecker.defaultAbandonAfter(0) required Duration
 member HealthChecker.last getter -> Map<String, ({bool critical, bool ok})>
@@ -14844,6 +14847,8 @@ member ServiceProvider.register(0) required Container
 member ServiceProvider.shutdown method -> FutureOr<void>
 member ServiceProvider.shutdown(0) required Container
 member ServiceUnavailableHttpException.cause field final Object?
+member ServiceUnavailableHttpException.guard static method <T> -> Future<T>
+member ServiceUnavailableHttpException.guard(0) required Future<T> Function()
 member ServiceUnavailableHttpException.toString method -> String
 member SessionReassignedException.message field final String
 member SessionReassignedException.toString method -> String

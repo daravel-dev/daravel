@@ -131,6 +131,9 @@ ctor RedisTaggedCacheStore.new(prefix:) optional String = ''
 ctor RedisThrottleBuilder.new generative
 ctor RedisThrottleBuilder.new(0) required RedisClient
 ctor RedisThrottleBuilder.new(1) required String
+ctor RedisUnavailableException.new const generative
+ctor RedisUnavailableException.new(0) required String
+ctor RedisUnavailableException.new(code:) optional String?
 ctor RespDecoder.new generative
 ctor RespDecoder.new(0) required void Function(Object?)
 ctor RespDecoder.new(maxBulkBytes:) optional int = 512 * 1024 * 1024
@@ -193,6 +196,7 @@ lib daravel_redis.dart RedisStore
 lib daravel_redis.dart RedisSubscription
 lib daravel_redis.dart RedisTaggedCacheStore
 lib daravel_redis.dart RedisThrottleBuilder
+lib daravel_redis.dart RedisUnavailableException
 lib daravel_redis.dart RedisUndo
 lib daravel_redis.dart RespDecoder
 lib daravel_redis.dart RespError
@@ -761,6 +765,11 @@ member RedisThrottleBuilder.sleep(0) required Duration
 member RedisThrottleBuilder.then method <T> -> Future<T>
 member RedisThrottleBuilder.then(0) required FutureOr<T> Function()
 member RedisThrottleBuilder.then(1) optional FutureOr<T> Function(LimiterTimeoutException)?
+member RedisUnavailableException.code getter -> String
+member RedisUnavailableException.fromReplica getter -> bool
+member RedisUnavailableException.ofReply static method -> RedisCommandException
+member RedisUnavailableException.ofReply(0) required String
+member RedisUnavailableException.toString method -> String
 member RespDecoder.add method -> void
 member RespDecoder.add(0) required List<int>
 member RespDecoder.maxBulkBytes field final int
@@ -910,6 +919,7 @@ type RedisStore final class implements CachePrefixShaping, LockRefreshingCacheSt
 type RedisSubscription final class
 type RedisTaggedCacheStore final class implements LockRefreshingCacheStore, StrictReadCacheStore, TaggedCacheStore
 type RedisThrottleBuilder final class
+type RedisUnavailableException final class extends RedisCommandException implements CacheUnreachableException
 type RedisUndo typedef List<Object?> Function(Duration)
 type RespDecoder final class
 type RespError final class

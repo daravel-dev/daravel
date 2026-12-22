@@ -154,7 +154,9 @@ While that store cannot be read (Redis or the database is down), a request
 with a token gets `503 Service Unavailable`: whether the token was revoked
 is not known, so it is not admitted, and it is not a `401`, on which a
 client would throw a good token away. A request without a token, and a
-route without the guard, go on.
+route without the guard, go on. A logout (`Auth.jwtGuard().invalidate()`)
+that the store does not take is a `503` too: the token still works, so the
+client keeps it and logs out again later.
 
 On Linux, EdDSA tokens are signed and verified by the system's `libcrypto`
 (OpenSSL 3, `libcrypto.so.3`): the same tokens, byte for byte, some twenty

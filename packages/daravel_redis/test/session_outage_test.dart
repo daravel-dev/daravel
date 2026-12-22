@@ -65,6 +65,40 @@ void main() {
                 return 'valid';
               });
             router
+              ..get('/show', (request) async {
+                final n = request.session.get<int>('n');
+                await during?.call();
+                return {'n': n, 'status': request.session.get<String>('s')};
+              })
+              ..get('/token', (request) => request.session.token)
+              ..post('/work', (_) async {
+                ran.add('work');
+                await during?.call();
+                return 'done';
+              })
+              ..get('/change', (request) async {
+                switch (request.query['how']) {
+                  case 'put':
+                    request.session.put('n', 2);
+                  case 'flash':
+                    request.session.flash('s', 'again');
+                  case 'in':
+                    request.session.get<Map<Object?, Object?>>('cart')!['a'] =
+                        2;
+                  case 'id':
+                    await request.session.regenerate();
+                }
+                await during?.call();
+                return 'changed';
+              })
+              ..get('/start', (request) {
+                request.session
+                  ..put('n', 1)
+                  ..put('cart', {'a': 1})
+                  ..flash('s', 'welcome');
+                return 'ok';
+              });
+            router
                 .get('/poll', (r) => {'n': r.session.get<int>('n') ?? 0})
                 .middleware(['session.read']);
           },
@@ -93,6 +127,7 @@ void main() {
     Application app,
     String path, {
     String method = 'GET',
+    String? token,
   }) async {
     final response = await app.handle(
       Request.fake(
@@ -100,6 +135,7 @@ void main() {
         path: path,
         headers: {
           'accept': 'text/html',
+          'x-csrf-token': ?token,
           if (cookies.isNotEmpty)
             'cookie': [
               for (final MapEntry(:key, :value) in cookies.entries)
@@ -166,6 +202,87 @@ void main() {
       expect(await (await send(app, '/count')).bodyText(), '{"n":2}');
     });
   }
+
+  group('Redis lost between the read of the session and its save', () {
+    final losses = <String, void Function()>{
+      'gone': () => redis.mode = FakeRedisMode.dropping,
+      'a replica now': () => redis.answer = (args, _) =>
+          args.first.toUpperCase() == 'GET'
+          ? null
+          : "-READONLY You can't write against a read only replica.",
+    };
+    void back() {
+      redis
+        ..mode = FakeRedisMode.up
+        ..answer = null;
+    }
+
+    for (final MapEntry(key: loss, value: lose) in losses.entries) {
+      test('$loss: a request that did not change it has its answer', () async {
+        void Function()? during;
+        final app = await boot(
+          drivers['redis']!,
+          during: () async => during?.call(),
+        );
+        await send(app, '/start');
+        final token = await (await send(app, '/token')).bodyText();
+        await send(app, '/start');
+        final stored = redis[redis.keys.single];
+
+        during = lose;
+        final shown = await send(app, '/show');
+        expect(shown.status, 200);
+        expect(await shown.bodyText(), '{"n":1,"status":"welcome"}');
+        back();
+        expect(redis[redis.keys.single], stored);
+
+        final worked = await send(app, '/work', method: 'POST', token: token);
+        expect(worked.status, 200);
+        expect(ran, ['work']);
+        back();
+        // What was flashed is shown again rather than lost.
+        during = null;
+        expect(
+          await (await send(app, '/show')).bodyText(),
+          '{"n":1,"status":"welcome"}',
+        );
+        expect(
+          await (await send(app, '/show')).bodyText(),
+          '{"n":1,"status":null}',
+        );
+      });
+
+      for (final how in ['put', 'flash', 'in place', 'id']) {
+        test('$loss: one that changed it ($how) is a 503 without a '
+            'cookie', () async {
+          void Function()? during;
+          final app = await boot(
+            drivers['redis']!,
+            during: () async => during?.call(),
+          );
+          await send(app, '/start');
+          during = lose;
+          final response = await send(app, '/change?how=${how.split(' ')[0]}');
+          expect(response.status, 503);
+          expect(response.headers.all('set-cookie'), isEmpty);
+          back();
+          during = null;
+          expect(
+            await (await send(app, '/show')).bodyText(),
+            '{"n":1,"status":"welcome"}',
+          );
+        });
+      }
+
+      test('$loss: a new visitor, whose session it would be, gets '
+          '503', () async {
+        final app = await boot(drivers['redis']!, during: () async => lose());
+        final response = await send(app, '/plain');
+        expect(response.status, 503);
+        expect(response.headers.all('set-cookie'), isEmpty);
+      });
+    }
+  });
 
   test(
     'a failed validation that cannot flash its errors answers 422',

@@ -42,6 +42,12 @@ void main() {
                 )
                 .middleware(['auth:jwt']);
             router.get('/open', (_) => 'ok');
+            router.post('/logout', (request) async {
+              await Auth.jwtGuard().invalidate(
+                request.header('authorization')!.substring('Bearer '.length),
+              );
+              return Response.noContent();
+            });
           },
         )
         .withEnv({
@@ -59,15 +65,38 @@ void main() {
     return app;
   }
 
-  Future<int> status(Application app, String path, [String? token]) async =>
-      (await app.handle(
-        Request.fake(
-          path: path,
-          headers: {if (token != null) 'authorization': 'Bearer $token'},
-        ),
-      )).status;
+  Future<int> status(
+    Application app,
+    String path, [
+    String? token,
+    String method = 'GET',
+  ]) async => (await app.handle(
+    Request.fake(
+      method: method,
+      path: path,
+      headers: {if (token != null) 'authorization': 'Bearer $token'},
+    ),
+  )).status;
 
   for (final store in ['redis', 'tiered']) {
+    test('CACHE_STORE=$store: a logout Redis does not take is a 503, not a '
+        '204 and not a 500, and works once it does', () async {
+      final app = await boot(store);
+      final token = await app.run(() => Auth.jwtGuard().issue(const _User(1)));
+      await redis.stop();
+      expect(await status(app, '/api/logout', token, 'POST'), 503);
+      await redis.start();
+      expect(await status(app, '/api/me', token), 200);
+      // A replica takes no writes, and its reads work.
+      redis.answer = (args, _) => args.first.toUpperCase() == 'SET'
+          ? "-READONLY You can't write against a read only replica."
+          : null;
+      expect(await status(app, '/api/logout', token, 'POST'), 503);
+      redis.answer = null;
+      expect(await status(app, '/api/logout', token, 'POST'), 204);
+      expect(await status(app, '/api/me', token), 401);
+    });
+
     for (final name in outages.keys) {
       test('CACHE_STORE=$store, Redis $name: a revoked token gets 503, and '
           'so does a good one; a request without a token and a route '

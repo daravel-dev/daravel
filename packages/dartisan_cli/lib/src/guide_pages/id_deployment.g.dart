@@ -1555,7 +1555,7 @@ untuk masing-masing pada tabel bersama.
   di-restart. Tanpa `APP_DEBUG`, body `/up/ready` tidak memuat apa yang dikatakan pengecekan
   yang gagal (host, connection string): itu masuk ke log.
 - Pengecekan yang gagal menjawab `503`, kecuali bila tidak kritis: setelah
-  pernah lolos di worker itu, jawabannya tetap `200` dengan
+  pernah lolos di salah satu isolate server itu, jawabannya tetap `200` dengan
   `"status": "degraded"` dan pengecekannya ditandai `"critical": false`.
   Pakai ini untuk layanan yang dipakai bersama oleh semua instance dan tidak
   mutlak diperlukan request: `503` dari semuanya sekaligus tidak menolong

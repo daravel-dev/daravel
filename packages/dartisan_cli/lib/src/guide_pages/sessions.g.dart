@@ -187,8 +187,19 @@ router.get('/', (request) async => {
 });
 ```
 
-A store lost between the read and the save at the end of the request still
-fails it with a `500`, after the route ran.
+When the store is lost between the read and the save at the end of the
+request, the route has run. A request that changed its session (a login, a
+cart, a flashed message) then gets `503` without a cookie, since the change
+is lost and the route's answer says otherwise; what the route did elsewhere,
+in the database, stays done. So does a new visitor, whose session was never
+stored. A request that left its session as it was gets its answer, and a
+warning is logged. Behind a store that takes no writes (a Redis replica),
+this is what every request sees.
+
+Behind a load balancer, none of this is reached while `/up/ready` fails:
+with sessions in Redis, a server leaves the rotation when Redis is down
+([Redis](redis.md)). Set `REDIS_HEALTH_CRITICAL=false` to go on serving the
+pages that do without a session.
 
 ## The session
 
