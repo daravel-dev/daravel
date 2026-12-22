@@ -325,6 +325,10 @@ final class ProcessSupervisor {
   /// many starts in a row did not listen in time.
   final Map<int, int> _down = <int, int>{};
 
+  /// The children started in place of one that exited: another server can have
+  /// taken the port meanwhile.
+  final Expando<bool> _startedAgain = Expando<bool>();
+
   /// How long each child has run.
   final Expando<Stopwatch> _uptime = Expando<Stopwatch>();
 
@@ -744,7 +748,10 @@ final class ProcessSupervisor {
         in _children.entries.toList()) {
       if (index != except &&
           !(_asked[child] ?? false) &&
-          await _answers(portOf(index, bank: bank)) &&
+          await _answers(
+            portOf(index, bank: bank),
+            withToken: _startedAgain[child] ?? false,
+          ) &&
           identical(_children[index], child)) {
         return index;
       }
@@ -772,6 +779,7 @@ final class ProcessSupervisor {
     final Process process;
     try {
       process = await _spawn(index);
+      _startedAgain[process] = true;
     } on Object catch (error) {
       if (!_stopping && _generation == generation) {
         _crashed(index, 'could not be started ($error)');
@@ -1045,11 +1053,14 @@ final class ProcessSupervisor {
   }
 
   /// Whether the child on [port] answers a request, with any status: its
-  /// store may be down. With the generation's token, as in [_waitAnswering]:
-  /// once a child has crashed, another server can have its port. A connect
-  /// alone says nothing of a child whose event loop hangs, for which the
-  /// system accepts. Without a [readinessPath], that it accepts must do.
-  Future<bool> _answers(int port) async {
+  /// store may be down. For a child that was [_startedAgain], [withToken]: only
+  /// the generation's token, as in [_waitAnswering], tells it from another
+  /// server on its port. One that never gave its port up needs none, which a
+  /// middleware that answers first, or a readiness route of the application's
+  /// own, may leave out. A connect alone says nothing of a child whose event
+  /// loop hangs, for which the system accepts. Without a [readinessPath], that
+  /// it accepts must do.
+  Future<bool> _answers(int port, {required bool withToken}) async {
     final path = readinessPath;
     if (path == null) {
       return _accepts(port);
@@ -1065,7 +1076,7 @@ final class ProcessSupervisor {
       final response = await request.close().timeout(
         const Duration(seconds: 5),
       );
-      return response.headers.value(_tokenHeader) == token;
+      return !withToken || response.headers.value(_tokenHeader) == token;
     } on Object {
       return false;
     } finally {

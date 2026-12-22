@@ -448,10 +448,12 @@ a terminal (`docker run -t`, Compose `tty: true`) has one too: there
 `403`, `404` or a redirect rolls every swap back after the timeout. The
 supervisor sends its token in `x-daravel-process-token`, and the route
 `withRouting` adds answers with it; a custom `/up/ready` route must echo
-it too. Without it a swap is rolled back, and in a crash loop the process
-does not count as one that still serves. With an `APP_HOST` that is not a
-loopback address the token crosses the network in clear: it only tells a
-child from another server, and grants nothing.
+it too. Without it a swap is rolled back, and a process that was started
+again after it exited does not count, in the crash loop of another one, as
+one that still serves; one that has run since the start or the last swap
+counts with any answer. With an `APP_HOST` that is not a loopback address
+the token crosses the network in clear: it only tells a child from another
+server, and grants nothing.
 
 During the drain both generations run: what `SERVER_EMBED_SCHEDULER` and
 `SERVER_EMBED_QUEUE` start (the scheduler, queue workers) runs in the old
