@@ -324,7 +324,9 @@ abstract interface class TypedCoordinatorService<M extends Object>
 /// A [CoordinatorService] holding state on behalf of worker isolates
 /// (presence members, broadcast ports): told when a worker is gone, so
 /// what it registered does not outlive it. Workers name themselves with
-/// `Isolate.current.debugName` (`daravel-worker-N` under a supervisor).
+/// `Isolate.current.debugName` (`daravel-worker-N` under a supervisor), in
+/// the argument `worker` of the call: one still put off when that worker is
+/// gone is dropped, as it would register what was just forgotten.
 abstract interface class WorkerAwareService {
   /// Forgets everything registered by [worker], which has exited without
   /// unregistering it (a crash, a kill).
@@ -481,8 +483,21 @@ final class Coordinator {
 
   /// Tells every [WorkerAwareService] that [worker] is gone (the
   /// supervisor calls it on a worker's exit).
+  ///
+  /// The calls put off that register something for it are dropped: served
+  /// after this, they would bring it back (its last metrics, a presence
+  /// member) with nobody left to forget it (#993). Its other calls (a
+  /// message it published) are served in their turn.
   void forgetWorker(String worker) {
     _peerPorts.remove(_peers.remove(worker));
+    bool registers(CoordinatorRequest call) =>
+        _services[call.service] is WorkerAwareService &&
+        switch (call.args) {
+          {'worker': final Object? name} => name == worker,
+          _ => false,
+        };
+    _deferredNormal.removeWhere(registers);
+    _deferredBulk.removeWhere(registers);
     for (final service in _services.values) {
       if (service is WorkerAwareService) {
         (service as WorkerAwareService).forgetWorker(worker);
