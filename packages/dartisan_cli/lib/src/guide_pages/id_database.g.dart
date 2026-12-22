@@ -996,14 +996,20 @@ Di PostgreSQL, nilai-nilai sebuah `enumeration` adalah `CHECK` milik tabel.
 baris dengan nilai yang tidak dimuat daftar baru; `change()` ke tipe lain
 menghapusnya. Daravel mengenali constraint-nya dari kolomnya
 (`VARCHAR(255)`), nama otomatisnya (`<tabel>_<kolom>_check`), dan isinya yang
-hanya berupa daftar nilai. Constraint yang Anda beri nama sendiri tetap ada,
+hanya berupa daftar nilai. Constraint dengan nama lain tetap ada,
 dan harus dihapus atau diubah di dalam migration. Begitu juga check pada
 tabel atau kolom yang diganti namanya dalam perubahan sebelumnya, karena
 namanya tetap seperti saat dibuat. Daftar milik Anda pada kolom `string` yang
 ditambahkan tanpa nama (`ADD CHECK (kind IN ('x', 'y'))`) tampak sama dengan
-milik Daravel dan dihapus oleh `change()` pada kolom itu: beri nama dengan
-`ADD CONSTRAINT`. Bila sebuah daftar dihapus tanpa pengganti, `migrate`
+milik Daravel dan dihapus oleh `change()` pada kolom itu. Untuk
+mempertahankannya, beri nama lain di migration baru yang tanggalnya sebelum
+perubahan itu
+(`ALTER TABLE posts RENAME CONSTRAINT posts_kind_check TO posts_kind_known`),
+atau tambahkan lagi di migration baru sesudah perubahan yang sudah
+dijalankan. Mengedit migration yang sudah dijalankan di production hanya
+membantu database baru. Bila sebuah daftar dihapus tanpa pengganti, `migrate`
 mencetak constraint itu beserta statement untuk mengembalikannya.
+Selengkapnya di [Upgrade](upgrading.md#postgresql).
 
 ### Kolom generated
 

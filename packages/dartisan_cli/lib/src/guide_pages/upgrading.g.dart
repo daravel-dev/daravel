@@ -426,15 +426,31 @@ git grep -nEi 'create trigger|\.change\(\)|dropColumn\(|dropForeign\(|_check\b|a
 `enumeration(...).change()` now puts the new list of values into force, and
 `change()` to another type drops the list. Up to 1.30 the constraint
 `<table>_<column>_check` stayed as it was, and a new value was refused at the
-first write. A constraint you named yourself, or that says more than a list
+first write. A constraint under another name, or that says more than a list
 of values, stays.
 
 - **A list of your own without a name** on a `string` column
   (`ADD CHECK (kind IN ('x', 'y'))`) looks the same as Daravel's, and any
   `change()` of that column to a type other than `enumeration` now drops it.
-  `migrate` then prints the constraint and the statement that puts it back:
-  add that to the migration, or give the constraint a name where you create
-  it, `ADD CONSTRAINT posts_kind_known CHECK (...)`.
+  `migrate` then prints the constraint and the statement that puts it back.
+  To keep the list, give the constraint a name of its own, not
+  `<table>_<column>_check`, in a **new** migration, dated before the one that
+  changes the column:
+
+  ```sql
+  ALTER TABLE posts RENAME CONSTRAINT posts_kind_check TO posts_kind_known;
+  ```
+
+  When the change has already run, date the new migration right after it. The
+  list may be gone there or not (1.30 kept it), so write both:
+
+  ```sql
+  ALTER TABLE posts DROP CONSTRAINT IF EXISTS posts_kind_check,
+    ADD CONSTRAINT posts_kind_known CHECK (kind IN ('x', 'y'));
+  ```
+
+  Editing a migration that production has run helps new databases only:
+  production keeps the list without a name, and the next `change()` drops it.
 - **A migration that repairs this itself after `change()`** can fail when it
   runs on a new database. After a change to `string` the constraint is gone:
   write `DROP CONSTRAINT IF EXISTS`. After a change of the list it is there

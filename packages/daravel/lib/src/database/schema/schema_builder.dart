@@ -85,7 +85,19 @@ final class SchemaBuilder {
           ? PostgresValueChecks(_executor, g)
           : null;
       final checks = await valueChecks?.plan(blueprint);
-      for (final statement in [...g.compileAlter(blueprint), ...?checks]) {
+      final alter = g.compileAlter(blueprint);
+      // [SchemaGrammar.compileAlter] drops, renames, then does the rest.
+      final renamed =
+          blueprint.dropForeignKeys.length +
+          blueprint.dropIndexes.length +
+          blueprint.dropColumns.length +
+          blueprint.renameColumns.length;
+      for (final statement in [
+        ...alter.take(renamed),
+        ...?valueChecks?.renames,
+        ...alter.skip(renamed),
+        ...?checks,
+      ]) {
         await _executor.execute(statement);
       }
       // Beside the lines of `migrate`, not in a log nobody has open.

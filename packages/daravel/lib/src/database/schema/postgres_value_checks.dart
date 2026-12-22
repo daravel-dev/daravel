@@ -32,6 +32,10 @@ final class PostgresValueChecks {
   /// place, with the statement that puts it back.
   final List<String> notices = [];
 
+  /// The `ALTER TABLE` statements to run right after the columns of [plan]
+  /// are renamed, before anything that may be refused.
+  final List<String> renames = [];
+
   /// The `ALTER TABLE` statements to run after those of [blueprint]: one
   /// for each changed column whose check must go, come or be replaced. Read
   /// before the change, while a column renamed by it still has the name its
@@ -51,7 +55,7 @@ final class PostgresValueChecks {
       if (before.containsKey(column.name) && old.isNotEmpty) {
         // A renamed column keeps the check under its old name, by which no
         // later change would know it, nor this one when it is run again
-        // after the statement below refused a row.
+        // after a later statement was refused.
         final taken = await _names(blueprint.table);
         for (final name in [...old.keys]) {
           final next = automaticNames(
@@ -60,7 +64,7 @@ final class PostgresValueChecks {
           ).firstWhere((name) => !taken.contains(name));
           taken.add(next);
           old[next] = old.remove(name)!;
-          statements.add(
+          renames.add(
             'ALTER TABLE $table RENAME CONSTRAINT ${_quote(name)} '
             'TO ${_quote(next)}',
           );
@@ -87,8 +91,8 @@ final class PostgresValueChecks {
           final own = _quote('${blueprint.table}_${column.name}_values');
           notices.add(
             'PostgreSQL: change() of ${blueprint.table}.${column.name} dropped '
-            'the constraint ${_quote(name)}, $check. To keep it, run this in '
-            'the migration after the change: '
+            'the constraint ${_quote(name)}, $check. To keep it, put it back '
+            'in a new migration after this one, not in one that has run: '
             'ALTER TABLE $table ADD CONSTRAINT $own $check;',
           );
         }

@@ -199,15 +199,14 @@ void main() {
     expect(told, [
       'PostgreSQL: change() of enum_posts.kind dropped the constraint '
           '"enum_posts_kind_check", CHECK ("kind" IN (\'it\'\'s\', \'x\')). To '
-          'keep it, run this in the migration after the change: '
+          'keep it, put it back in a new migration after this one, not in '
+          'one that has run: '
           'ALTER TABLE "enum_posts" ADD CONSTRAINT "enum_posts_kind_values" '
           'CHECK ("kind" IN (\'it\'\'s\', \'x\'));',
     ]);
 
     // The statement works, and what it adds stays from then on.
-    await (await db.executor()).execute(
-      told.single.split('after the change: ').last,
-    );
+    await (await db.executor()).execute(told.single.split('has run: ').last);
     await schema.table('enum_posts', (t) => t.string('kind').change());
     expect(await checks(), contains('enum_posts_kind_values'));
     await expectLater(
@@ -231,9 +230,7 @@ void main() {
       stderr: () => _Stderr(told),
     );
     expect(await checks(), isEmpty);
-    await (await db.executor()).execute(
-      told.single.split('after the change: ').last,
-    );
+    await (await db.executor()).execute(told.single.split('has run: ').last);
     await expectLater(insert('other', column: 'state'), refused);
   });
 
@@ -389,6 +386,29 @@ void main() {
       'enum_posts_state_check',
       'enum_posts_state_check1',
     ]);
+  });
+
+  test('a rename whose change is refused before the list is reached can be '
+      'run again without the rename', () async {
+    await (await db.executor()).execute(
+      'CREATE TABLE enum_posts (id BIGSERIAL PRIMARY KEY, old INT, '
+      "status VARCHAR(255) CHECK (status IN ('draft', 'published')))",
+    );
+    await db.table('enum_posts').insert({'status': null});
+    await expectLater(
+      schema.table('enum_posts', (t) {
+        t.dropColumn('old');
+        t.renameColumn('status', 'state');
+        t.enumeration('state', ['draft', 'archived']).change();
+      }),
+      throwsA(isA<QueryException>()),
+    );
+    await db.table('enum_posts').delete();
+    await schema.table('enum_posts', (t) {
+      t.enumeration('state', ['draft', 'archived']).change();
+    });
+    await insert('archived', column: 'state');
+    expect((await checks()).keys, ['enum_posts_state_check']);
   });
 
   test('the same list in another order stays in force', () async {

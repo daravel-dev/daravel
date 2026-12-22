@@ -456,15 +456,33 @@ git grep -nEi 'create trigger|\.change\(\)|dropColumn\(|dropForeign\(|_check\b|a
 `enumeration(...).change()` kini memberlakukan daftar nilai yang baru, dan
 `change()` ke tipe lain menghapus daftarnya. Sampai 1.30 constraint
 `<tabel>_<kolom>_check` tetap seperti semula, dan nilai baru ditolak pada
-penulisan pertama. Constraint yang Anda beri nama sendiri, atau yang isinya
+penulisan pertama. Constraint dengan nama lain, atau yang isinya
 lebih dari sebuah daftar nilai, tetap ada.
 
 - **Daftar milik Anda tanpa nama** pada kolom `string`
   (`ADD CHECK (kind IN ('x', 'y'))`) tampak sama dengan milik Daravel, dan
   setiap `change()` pada kolom itu ke tipe selain `enumeration` kini
   menghapusnya. `migrate` lalu mencetak constraint itu beserta statement untuk
-  mengembalikannya: tambahkan ke migration, atau beri nama di tempat Anda
-  membuatnya, `ADD CONSTRAINT posts_kind_known CHECK (...)`.
+  mengembalikannya. Untuk mempertahankan daftarnya, beri constraint itu nama
+  sendiri, bukan `<tabel>_<kolom>_check`, di sebuah migration **baru** yang
+  tanggalnya sebelum migration yang mengubah kolomnya:
+
+  ```sql
+  ALTER TABLE posts RENAME CONSTRAINT posts_kind_check TO posts_kind_known;
+  ```
+
+  Bila perubahan itu sudah dijalankan, beri migration baru itu tanggal tepat
+  sesudahnya. Di sana daftarnya bisa sudah hilang atau masih ada (1.30
+  mempertahankannya), jadi tulis keduanya:
+
+  ```sql
+  ALTER TABLE posts DROP CONSTRAINT IF EXISTS posts_kind_check,
+    ADD CONSTRAINT posts_kind_known CHECK (kind IN ('x', 'y'));
+  ```
+
+  Mengedit migration yang sudah dijalankan di production hanya membantu
+  database baru: production tetap memakai daftar tanpa nama, dan `change()`
+  berikutnya menghapusnya.
 - **Migration yang memperbaikinya sendiri setelah `change()`** bisa gagal saat
   dijalankan di database baru. Setelah diubah ke `string`, constraint itu
   sudah tidak ada: tulis `DROP CONSTRAINT IF EXISTS`. Setelah daftarnya
