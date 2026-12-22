@@ -21,9 +21,13 @@ No reflection, no build_runner. What Laravel discovers is an explicit list
 in `bootstrap/`: migrations, models, seeders, jobs, policies, listeners,
 commands. Create these files with the generators (`dartisan make:model`,
 `dartisan make:migration`, `dartisan make:job`, ...), which add the entry
-too. `dartisan lint` reports a migration, model, seeder, job or command that
-is in no registry (`registry_entry_missing`), but not a policy or listener.
-Code between `// <dartisan:...>` markers is generated: do not edit it.
+too, but for a policy only with its model, and for a listener only with its
+event: `dartisan make:policy Post --model=Post`,
+`dartisan make:listener NotifyAuthor --event=PostStored`. `dartisan lint`
+reports a migration, model, seeder, job or command that is in no registry
+(`registry_entry_missing`), but not a policy or listener: add a missing entry
+of those by hand. Other code between `// <dartisan:...>` markers is
+generated: do not edit it.
 
 ## Models
 
@@ -68,11 +72,11 @@ await post.updateWith(title: 'New title');
 ## Routes and validation
 
 `dartisan make:request` writes a form request. After changing its fields,
-`dartisan request:sync` writes the typed input class (`StorePostInput`):
+`dartisan request:sync` writes the typed input class (`StorePostRequestInput`):
 
 <!-- include: packages/daravel/test/docs/conventions_examples_test.dart#request -->
 ```dart
-final class StorePostRequest extends FormRequest<StorePostInput> {
+final class StorePostRequest extends FormRequest<StorePostRequestInput> {
   const StorePostRequest();
 
   static const title = Field<String>('title');
@@ -100,7 +104,7 @@ router
 
 <!-- include: packages/daravel/test/docs/conventions_examples_test.dart#controller -->
 ```dart
-Future<Object?> store(Request request, StorePostInput data) async {
+Future<Object?> store(Request request, StorePostRequestInput data) async {
   final user = await request.user<User>() ?? abort(401);
   return PostResource(
     await Post.createWith(userId: user.id, title: data.title),
@@ -118,12 +122,19 @@ DateTime.now(), so tests can `freezeTime()` and `travel(1.hours)`. A
 
 ## Tests and checks
 
+Give `createApp` the test environment, `testEnv()`: without it a test runs
+on the database of `.env`.
+
 <!-- include: packages/daravel/test/docs/conventions_examples_test.dart#test -->
 ```dart
-final db = refreshDatabase(createApp);
+final db = refreshDatabase(() => createApp(env: testEnv()));
 
 db.test('a user stores a post', () async {
-  final user = await User.createWith(name: 'Ana', email: 'ana@example.com');
+  final user = await User.createWith(
+    name: 'Ana',
+    email: 'ana@example.com',
+    password: 'secret-123',
+  );
   final client = db.client.actingAs(user);
 
   (await client.post('/api/posts', json: {'title': 'Hi'})).assertCreated();
