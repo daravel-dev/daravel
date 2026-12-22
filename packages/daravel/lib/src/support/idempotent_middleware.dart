@@ -259,9 +259,11 @@ final class IdempotentMiddleware implements Middleware {
         );
       }
       running = true;
+      // A transaction around the route may try it again: what the handler
+      // of the try before did is undone.
+      request.handlerBegan = false;
       request.attributes[runningAttribute] = true;
       Future<void> settle(Response response) async {
-        running = false;
         request.attributes.remove(runningAttribute);
         if (!_isFinal(request, response)) {
           return;
@@ -274,6 +276,7 @@ final class IdempotentMiddleware implements Middleware {
         await CancellationToken.uncancellable(
           () => DatabaseManager.afterOutcome(
             committed: () async {
+              running = false;
               if (await _store(cache, record, value, longest, logger)) {
                 await giveBack();
               } else {
@@ -462,14 +465,17 @@ final class IdempotentMiddleware implements Middleware {
       if (held.elapsed >= longest) {
         timer.cancel();
         onLost(
-          ', since its handler has run for longer than '
+          ', since it has run for longer than '
           '${longest.inSeconds} s',
         );
         return;
       }
       try {
-        if (!await CancellationToken.uncancellable(lock.refresh) &&
-            timer.isActive) {
+        // The transaction the lock was taken in may be over by now.
+        final extended = await DatabaseManager.outsideEndedTransactions.run(
+          () => CancellationToken.uncancellable(lock.refresh),
+        );
+        if (!extended && timer.isActive) {
           timer.cancel();
           onLost('');
         }
