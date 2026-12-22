@@ -151,6 +151,9 @@ void main() {
   /// How often the handler ran.
   late int runs;
 
+  /// What reading a user of the guard `users` fails with.
+  Object? outage;
+
   /// What the handler waits for.
   Completer<void>? gate;
 
@@ -160,6 +163,7 @@ void main() {
   }) async {
     store = _BreakableStore();
     runs = 0;
+    outage = null;
     gate = null;
     app = Application.configure(basePath: Directory.systemTemp.path)
         .withEnv({
@@ -175,6 +179,9 @@ void main() {
           (auth) => auth
             ..viaRequest<_User>('users', (r) {
               final id = r.header('x-user');
+              if (outage case final error? when id != null) {
+                throw error;
+              }
               // A tenant named by the token, say.
               if (r.header('x-token-tenant') case final tenant?) {
                 IdempotentMiddleware.tellApart(r, 'tenant', tenant);
@@ -360,6 +367,31 @@ void main() {
       await send('/open');
       final user = await send('/open', headers: const {'x-user': '10.0.0.1'});
       expect(await json(user), {'order': 2});
+    });
+
+    test('a user who cannot be read is not a guest: the error is the '
+        'answer', () async {
+      await send('/open');
+      final user = {'x-user': '1'};
+      for (final (error, status) in [
+        (const ServiceUnavailableHttpException(), 503),
+        (StateError('the pool is closed'), 500),
+      ]) {
+        outage = error;
+        // A key that a guest of this address used, and a new one.
+        for (final key in ['key-1', 'key-2']) {
+          final answer = await send('/open', headers: user, key: key);
+          expect(answer.status, status, reason: key);
+          expect(answer.headers.has('idempotency-replayed'), isFalse);
+        }
+      }
+      expect(runs, 1, reason: 'the guest only');
+
+      outage = null;
+      expect(await json(await send('/open', headers: user, key: 'key-2')), {
+        'order': 2,
+      });
+      expect(await json(await send('/open')), {'order': 1});
     });
 
     test('another route, method or tenant is another record', () async {
