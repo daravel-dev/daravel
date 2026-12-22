@@ -284,6 +284,14 @@ there a moment is left between the look and the write. A `SessionHandler` of
 your own does it by implementing `ReplacingSessionHandler`; for one that does
 not, the session is read again before it is written.
 
+Log in, log out and call `regenerate(destroy: true)` outside `DB.transaction`.
+With the `database` driver, or the `cache` driver on a `database` store, a
+transaction that rolls back brings the session back under its old id, and a
+copy of the old cookie works again. After a `regenerate(destroy: true)` the
+visitor stays on that old id too: what the request puts in the session after
+the rollback, such as a flash message, is not saved, and the response sets no
+session cookie.
+
 ### Read-only sessions for polling routes
 
 Every request writes its session back after the response, the last one to

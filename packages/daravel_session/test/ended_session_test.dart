@@ -250,6 +250,39 @@ void main() {
         expect(await body('/value?key=cart', jar), 'full');
       });
 
+      test('a new id in a transaction that rolls back', () async {
+        // The store of the session is in the transaction: what the guide says
+        // of the `database` driver and the `database` cache store.
+        final undone = driver.contains('database');
+        for (final (what, who) in [
+          ('regenerate', 'web 1'),
+          ('login', 'web 2'),
+          ('invalidate', 'guest'),
+        ]) {
+          final jar = _Jar();
+          await get('/login?id=1', jar);
+          final old = jar.copy();
+          final response = await get('/rolled-back?do=$what&id=2', jar);
+          final lost = undone && what == 'regenerate';
+          expect(
+            response.headers.all('set-cookie'),
+            lost ? isEmpty : isNotEmpty,
+            reason: what,
+          );
+          expect(
+            await body('/value?key=note', jar),
+            lost ? 'none' : 'failed',
+            reason: what,
+          );
+          expect(await body('/who-all', jar), who, reason: what);
+          expect(
+            await body('/who-all', old),
+            undone ? 'web 1' : 'guest',
+            reason: 'the old id after $what',
+          );
+        }
+      });
+
       test('but not the login of another user there', () async {
         final jar = _Jar();
         await get('/login?id=1', jar);
@@ -836,6 +869,22 @@ Application _app(
             await request.session.invalidate();
             request.session.regenerateToken();
             return 'out';
+          })
+          ..get('/rolled-back', (Request request) async {
+            final session = request.session;
+            await expectLater(
+              DB.transaction(() async {
+                await switch (request.query['do']) {
+                  'regenerate' => session.regenerate(destroy: true),
+                  'login' => guard('web').login(await user(request)),
+                  _ => session.invalidate(),
+                };
+                throw StateError('rolls back');
+              }),
+              throwsStateError,
+            );
+            session.flash('note', 'failed');
+            return 'done';
           })
           ..get('/logout-both', (Request request) async {
             await wait(request.query['gate']);
