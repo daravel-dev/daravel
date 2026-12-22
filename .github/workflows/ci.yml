@@ -113,6 +113,11 @@ jobs:
           dart run tool/publish_checks.dart
           dart run tool/release_workflows_selftest.dart
 
+      # The gates themselves run before a release, by hand (CONTRIBUTING.md).
+      - name: Self-test of the release gates
+        if: env.DARAVEL_CI_SHARD == '1'
+        run: dart run tool/release/gates_selftest.dart
+
       # Blueprint #136: every package has a sample app (or a planned one) and
       # apps/README.md is the generated matrix.
       - name: Sample applications

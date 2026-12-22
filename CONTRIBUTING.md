@@ -88,6 +88,22 @@ it in a later pull request), or add the label. Callgrind's dumps are in
 the job's artifact; `callgrind_annotate callgrind.out.1` lists the
 functions a route's instructions went to (`.1` is the first route).
 
+### A test that fails now and then
+
+`tool/release/repeat.dart` runs the tests of a package again and again and
+lists which failed, how often and in which rounds. What follows the package
+goes to `dart test`:
+
+```bash
+dart run tool/release/repeat.dart --times=20 packages/daravel test/server/serve_swap_test.dart
+dart run tool/release/repeat.dart --load=16 packages/daravel test/http   # beside 16 busy processes
+```
+
+`--limit=<minutes>` ends it early, `--shard=2/4` takes a part of the
+package's test files, `--json` gives one document. On a machine shared with
+others, start it with `taskset -c 0-3`: the number of suites at once
+follows from the processors it may use.
+
 ### Secrets and local files
 
 The repository is public, and a commit that was pushed stays readable
@@ -248,6 +264,16 @@ Daravel follows Laravel's branch model, one branch per major version:
   and `tool/release.dart` (and its preview) refuses a patch release while
   a fragment in `changelog.d/` or a note under `## Unreleased` of
   CHANGELOG.md holds one, naming the file and line.
+- Before a minor release, `dart run tool/release/gates.dart` checks what a
+  release has to hold (`--list` names each gate): `pass`, `fail` or
+  `not-run`, with its number, and the exit code 0 only when every gate
+  passes. What could not run (no `valgrind`, a skipped or missing test, the
+  time limit) is never a pass. It takes hours, so it works in parts:
+  `--only=perf,swap`, `--shard=2/4` for the suites, `--rounds=1`,
+  `--limit=<minutes>`. The results of a commit are kept in `build/gates/`
+  and not run again, so the same command goes on where it stopped; copy the
+  files of a macOS and a Windows machine there, and `--report` shows the
+  whole. A failure stays until `--fresh`, which the report mentions.
 - Never publish a package by hand before the versions it depends on are on
   pub.dev: pub.dev analyses a package as soon as it is published, and one
   whose dependencies cannot be resolved keeps a 50/160 score until its next
