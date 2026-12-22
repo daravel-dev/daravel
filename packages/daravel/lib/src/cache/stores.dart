@@ -1918,8 +1918,19 @@ final class DatabaseStore
   /// overflow (2038).
   static const int foreverTtlSeconds = 315360000;
 
-  /// The `expiration` written by [forever] right now.
-  static int get foreverExpiration => _now + foreverTtlSeconds;
+  /// The `expiration` written by [forever] right now: ten years from now,
+  /// or the last second the column holds (2038-01-19), which is nearer from
+  /// 2028-01-22 on. Once that second has come it would be an entry expired
+  /// already: ten years again then, which only a wider column holds, and
+  /// a narrow one refuses.
+  static int get foreverExpiration {
+    final now = _now;
+    final end = now + foreverTtlSeconds;
+    return now < _maxExpiration ? min(end, _maxExpiration) : end;
+  }
+
+  /// The largest value of a 32-bit `integer` column.
+  static const int _maxExpiration = 0x7fffffff;
 
   @override
   StateScope get scope => StateScope.cluster;
