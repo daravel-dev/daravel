@@ -1393,6 +1393,10 @@ bool _serverFollows(
       dots += c == 0x2e ? 1 : 0;
       letters = letters || _isLetter(c);
     }
+    // The full stop of a sentence is no part of the host (`@10.0.0.5.`).
+    for (var i = end; i > from && text.codeUnitAt(i - 1) == 0x2e; i--) {
+      dots--;
+    }
     bareHost = letters ? dots == 0 : dots == 3;
   }
   int at(int i) => i < limit ? text.codeUnitAt(i) : 0x20;
