@@ -18,6 +18,7 @@
 
 ### Fixed
 
+- The dashboards (Horizon, Pulse, Reverb, the log viewer) answered 403 and logged an error on each request while the session or the denylist of the user could not be read; they answer 503 now (#1041).
 - An MCP endpoint whose session store is down answered 404, "the session has ended", and the client started a new one; it is 503 now, and the session goes on once the store is back. Messages queued for a `GET` stream are no longer skipped as expired during the outage. And a signed-in user whom the guard could not check, because its session or denylist was down, was taken for a guest: refused with 403, or given a session bound to nobody. That is 503 too (#1041).
 - Teobiefy read a cache that is down as a session that is not there, so every client was told 409, threw its keys away and asked for a handshake, which failed with a 500; and a sealed body whose nonce could not be kept was a 406. All of these are 503 now, and the session works again once the cache is back. A cache that is read but takes no writes no longer fails a request over renewing its session.
 - Logging out a JWT (`JwtGuard.invalidate`) while the store of the denylist does not take the revocation was a 500; it is a 503 now, since the token still works and the client should try again. `CacheJwtDenylist.add` throws a `ServiceUnavailableHttpException` with the store's error as its cause.

@@ -4,7 +4,7 @@ import 'package:daravel/daravel.dart';
 import 'package:test/test.dart';
 
 /// `DashboardGate`, the one rule of every dashboard: local passes; else
-/// the callback, else the gate; never middleware; never throws.
+/// the callback, else the gate; never middleware; throws only a 503.
 void main() {
   tearDown(() => Container.setRoot(null));
 
@@ -72,6 +72,24 @@ void main() {
       ..define('viewThing', (Authenticatable? user, _) => false);
     containerFor('production', gate: gate);
     expect(await allows(), isFalse);
+  });
+
+  test('a 503 passes: whether the user may is not known, and nobody was '
+      'refused', () async {
+    final gate = AuthorizationGate(
+      userResolver: () async => throw ServiceUnavailableHttpException(),
+    )..define('viewThing', (Authenticatable? user, _) => user != null);
+    final container = containerFor('production', gate: gate);
+    await expectLater(
+      allows(),
+      throwsA(isA<ServiceUnavailableHttpException>()),
+    );
+    await expectLater(
+      allows(callback: (_) => throw ServiceUnavailableHttpException()),
+      throwsA(isA<ServiceUnavailableHttpException>()),
+    );
+    final logged = container.make<Logger>().handlers.single as MemoryHandler;
+    expect(logged.records, isEmpty);
   });
 
   test('a callback or gate that throws is no, logged', () async {
