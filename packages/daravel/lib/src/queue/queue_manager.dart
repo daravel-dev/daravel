@@ -434,15 +434,38 @@ final class JobProcessor {
       return .failed;
     }
     unawaited(_releaseAgain()); // Also where no worker loop runs (`sync`).
+    final maxTries = (tries ?? payload.maxTries);
     final debounce = _debounceOf(payload, job);
     if (debounce != null) {
-      if (await debounce.isSuperseded(payload.debounceOwner!)) {
+      var superseded = false;
+      try {
+        superseded = await debounce.isSuperseded(payload.debounceOwner!);
+        if (!superseded) {
+          // Also asks a store that answers a lost connection as a miss.
+          await debounce.endBurst();
+        }
+      } on Object catch (error) {
+        final wait = _outageWait(payload, backoff, queued.attempts);
+        final last =
+            driver is SyncQueue ||
+            _isLastTry(payload, queued.attempts, maxTries, wait);
+        logger?.warning(
+          'Could not ask whether the debounced job ${payload.displayName} was '
+          'replaced by a newer one; '
+          '${last ? 'on its last try it counts as the newest' : 'it is tried '
+                    'again in ${wait.inSeconds}s'}: $error',
+        );
+        if (!last) {
+          await driver.release(queued, wait);
+          return .released;
+        }
+        // Rather an older one too often than the newest one never.
+      }
+      if (superseded) {
         await _finish(driver, queued, payload);
         return .deleted;
       }
-      await debounce.endBurst();
     }
-    final maxTries = (tries ?? payload.maxTries);
     final ctx = JobContext(
       id: queued.id,
       attempt: queued.attempts,
@@ -629,7 +652,7 @@ final class JobProcessor {
         (timedOut
             ? await failsAfterTimeout(payload, queued.attempts, tries: maxTries)
             : _exhausted(payload, queued.attempts, maxTries) ||
-                  await _exceptionsExhausted(payload));
+                  !ctx.lockStoreFailed && await _exceptionsExhausted(payload));
     await _announce(
       JobExceptionOccurred(
         connection: driver.name,
@@ -655,10 +678,9 @@ final class JobProcessor {
       await _fail(driver, queued, error, trace ?? StackTrace.current, job: job);
       return .failed;
     }
-    final delay = _backoff(
-      backoff ?? [for (final s in payload.backoffSeconds) Duration(seconds: s)],
-      queued.attempts,
-    );
+    final delay = ctx.lockStoreFailed
+        ? _outageWait(payload, backoff, queued.attempts)
+        : _backoffOf(payload, backoff, queued.attempts);
     logger?.warning(
       'Job ${payload.displayName} attempt ${queued.attempts} failed; '
       'retrying in ${delay.inSeconds}s: $error',
@@ -877,6 +899,49 @@ final class JobProcessor {
       return _clock().millisecondsSinceEpoch ~/ 1000 >= retryUntil;
     }
     return maxTries > 0 && attempts >= maxTries;
+  }
+
+  /// Whether a job released for [wait] now may find no try left: its tries
+  /// or the attempts the database queue can count are used up, or its
+  /// `retryUntil` comes before the try after the next one (the next one may
+  /// be late, when the workers are busy).
+  bool _isLastTry(
+    JobPayload payload,
+    int attempts,
+    int maxTries,
+    Duration wait,
+  ) {
+    final retryUntil = payload.retryUntil;
+    return attempts >= DatabaseQueue.maxAttempts ||
+        _exhausted(payload, attempts, maxTries) ||
+        retryUntil != null &&
+            _clock().add(wait * 2).millisecondsSinceEpoch ~/ 1000 >= retryUntil;
+  }
+
+  static Duration _backoffOf(
+    JobPayload payload,
+    List<Duration>? backoff,
+    int attempt,
+  ) => _backoff(
+    backoff ?? [for (final s in payload.backoffSeconds) Duration(seconds: s)],
+    attempt,
+  );
+
+  /// The wait after a try that a store of the queue's own (locks, debounce
+  /// keys) kept from running: 5 seconds, then longer, up to a minute, or the
+  /// job's backoff when that is longer. At once, again and again, a job used
+  /// up its tries within seconds.
+  static Duration _outageWait(
+    JobPayload payload,
+    List<Duration>? backoff,
+    int attempt,
+  ) {
+    final own = _backoffOf(payload, backoff, attempt);
+    final outage = QueueWorker.errorBackoff(
+      const Duration(seconds: 5),
+      attempt,
+    );
+    return own > outage ? own : outage;
   }
 
   static Duration _backoff(List<Duration> backoff, int attempt) {
@@ -1463,14 +1528,34 @@ final class QueueManager {
 
   Future<void> _retry(FailedJob failed) => _push(failed, _retryPayload(failed));
 
-  /// The payload [failed] runs again with (its unique lock is not taken
-  /// again); throws when it cannot be read.
-  static JobPayload _retryPayload(FailedJob failed) =>
-      JobPayload.fromJson(<String, Object?>{
-        ...JobPayload.decode(failed.payload).toJson(),
-        'uniqueKey': null,
-        'uniqueOwner': null,
-      });
+  /// The payload [failed] runs again with: its unique lock is not taken
+  /// again, and its retry window ([Job.retryUntil]) starts again, as in
+  /// Laravel (`RetryCommand::refreshRetryUntil`), or a job retried after the
+  /// window would fail without running. Throws when it cannot be read.
+  JobPayload _retryPayload(FailedJob failed) {
+    final payload = JobPayload.decode(failed.payload);
+    return JobPayload.fromJson(<String, Object?>{
+      ...payload.toJson(),
+      'retryUntil': _newRetryUntil(payload),
+      'uniqueKey': null,
+      'uniqueOwner': null,
+    });
+  }
+
+  /// The end of a retry window of [payload]'s job that starts now; null when
+  /// the job has none. A job that cannot be built here keeps the end it had:
+  /// the worker reports what is wrong with it.
+  int? _newRetryUntil(JobPayload payload) {
+    final Duration? window;
+    try {
+      window = registry.make(payload.jobName, payload.data).retryUntil;
+    } on Object {
+      return payload.retryUntil;
+    }
+    return window == null
+        ? null
+        : Clock.now().millisecondsSinceEpoch ~/ 1000 + window.inSeconds;
+  }
 
   Future<void> _push(FailedJob failed, JobPayload payload) async {
     // A queue outside the database does not look at the token.

@@ -111,6 +111,24 @@ final class Deadline extends Job {
   Future<void> handle(JobContext ctx) async => log.add('deadline:ran');
 }
 
+/// One a window of 2.5 seconds; the others are released until it ends.
+final class Limited extends Job {
+  const Limited();
+  @override
+  String get jobName => 'limited';
+  @override
+  int get tries => 4;
+  @override
+  List<JobMiddleware> get middleware => const [
+    RateLimitedJob('l', maxAttempts: 1, decay: Duration(milliseconds: 2500)),
+  ];
+  @override
+  Map<String, Object?> toJson() => const {};
+  @override
+  Future<void> handle(JobContext ctx) async =>
+      log.add('limited:${ctx.attempt}');
+}
+
 /// Runs for two minutes at most: longer than a small retry_after.
 final class Long extends Job {
   const Long();
@@ -207,6 +225,7 @@ final List<JobDefinition> definitions = [
   JobDefinition('blocked', (_) => const Blocked()),
   JobDefinition('throwing', (_) => const Throwing()),
   JobDefinition('deadline', (_) => const Deadline()),
+  JobDefinition('limited', (_) => const Limited()),
   JobDefinition('long', (_) => const Long()),
   JobDefinition('plain', (j) => Plain(j['name']! as String)),
   JobDefinition('impossible', (_) => const Impossible()),
@@ -359,6 +378,61 @@ void main() {
           .run(const WorkerOptions(stopWhenEmpty: true));
       expect(log, isEmpty);
       expect(await failedJobs(), hasLength(1));
+    });
+  });
+
+  test('a failed job retried after its retryUntil gets a new window, as in '
+      'Laravel', () async {
+    await boot('memory');
+    freezeTime();
+    await app!.run(() async {
+      await Queue.push(const Deadline());
+      travel(const Duration(minutes: 2));
+      Future<void> work() =>
+          QueueWorker(Queue.manager)
+              .run(const WorkerOptions(stopWhenEmpty: true));
+      await work();
+      expect(log, isEmpty);
+
+      final failed = (await failedJobs()).single;
+      expect(await Queue.manager.retryFailed(failed.uuid), isNotNull);
+      await work();
+      expect(log, ['deadline:ran']);
+      expect(await failedJobs(), isEmpty);
+
+      // The new window is a window: it ends a minute after the retry.
+      log.clear();
+      await Queue.push(const Deadline());
+      travel(const Duration(minutes: 2));
+      await work();
+      expect((await Queue.manager.retryAllFailed()).retried, hasLength(1));
+      travel(const Duration(minutes: 2));
+      await work();
+      expect(log, isEmpty);
+      expect(await failedJobs(), hasLength(1));
+    });
+  });
+
+  test('database: a rate limited job is not reserved again before its window '
+      'ends, so each window takes one try', () async {
+    await boot('database');
+    // The window ends at 13.4 on the clock.
+    Clock.travelTo(DateTime.utc(2027, 1, 4, 7, 30, 10, 900));
+    addTearDown(Clock.restore);
+    await app!.run(() async {
+      await Queue.push(const Limited());
+      await Queue.push(const Limited());
+      Future<void> work() =>
+          QueueWorker(Queue.manager)
+              .run(const WorkerOptions(stopWhenEmpty: true));
+      await work();
+      expect(log, ['limited:1']);
+      for (var i = 0; i < 8; i++) {
+        travel(const Duration(milliseconds: 500));
+        await work();
+      }
+      expect(log, ['limited:1', 'limited:2']);
+      expect(await failedJobs(), isEmpty);
     });
   });
 

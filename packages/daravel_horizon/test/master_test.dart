@@ -1304,6 +1304,61 @@ void main() {
   );
 
   test(
+    'commands sent within one reading of the signals all reach the master, '
+    'in the order they were sent',
+    timeout: const Timeout(Duration(minutes: 2)),
+    () async {
+      final signals = app.container.make<QueueManager>().signalStore;
+      SupervisorPlan plan(String name, String queue) => SupervisorPlan(
+        name: SupervisorName(name),
+        queues: [QueueName(queue)],
+        balance: BalanceStrategy.off,
+        maxProcesses: 1,
+        sleep: const Duration(milliseconds: 50),
+      );
+      final m = HorizonMaster(
+        masterApp,
+        HorizonConfig(
+          plans: [plan('s', 'a'), plan('t', 'b')],
+          heartbeat: const Duration(milliseconds: 500),
+        ),
+        driver: (c) => app.container.make<QueueManager>().connection(c),
+        logger: Logger(minimumLevel: LogLevel.critical),
+        signals: signals,
+      );
+      addTearDown(() => m.stop(timeout: const Duration(seconds: 20)));
+      await HorizonSignals.send(signals, 'horizon', 'pause-supervisor:t');
+      await m.start();
+      await until(
+        () => ['s', 't'].every((n) => m.workers(n).any((w) => w.ready)),
+        'two ready workers',
+      );
+
+      // One before the start does not count; these three are read at once.
+      for (final command in ['pause', 'pause-supervisor:s', 'continue']) {
+        await HorizonSignals.send(signals, 'horizon', command);
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 1500));
+      await app.run(() async {
+        await Queue.push(const Hang('while-paused'), queue: 'a');
+        await Queue.push(const Hang('goes-on'), queue: 'b');
+      });
+      await until(() => marks().isNotEmpty, 'the job of the other supervisor');
+      await Future<void>.delayed(const Duration(seconds: 1));
+      expect(marks(), hasLength(1));
+
+      await HorizonSignals.send(signals, 'horizon', 'continue-supervisor:s');
+      await until(() => marks().length == 2, 'the job after continue');
+      // One a command line of 1.30 or earlier sent: under the one key only.
+      await signals!.store.forever(
+        HorizonSignals.key('horizon'),
+        'terminate|${DateTime.now().microsecondsSinceEpoch}',
+      );
+      await until(() => m.workers('s').isEmpty, 'every worker gone');
+    },
+  );
+
+  test(
     'the status a terminate leaves lists no worker once they have exited, so '
     'horizon:terminate --wait ends for a Horizon whose process lives on',
     timeout: const Timeout(Duration(minutes: 2)),

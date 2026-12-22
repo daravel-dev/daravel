@@ -285,7 +285,7 @@ membuat isolate sibuk dengan microtask, sehingga timer di sekitar loop itu
 (`timeout`, batas waktu) baru menyala setelah loop selesai.
 
 ### Percobaan, timeout, dan `retry_after`
-<!-- sha256:bc71a2a3a447 -->
+<!-- sha256:1f62eee814a3 -->
 
 - Queue database menjalankan setiap job paling sedikit sekali, seperti di
   Laravel, bukan tepat sekali: worker yang kehilangan koneksi setelah job
@@ -308,7 +308,8 @@ membuat isolate sibuk dengan microtask, sehingga timer di sekitar loop itu
   (`WithoutOverlapping`, `RateLimitedJob`) atau `ctx.release()`. Job yang
   direservasi lagi setelah percobaan terakhirnya gagal dengan
   `MaxAttemptsExceededException` tanpa dijalankan, seperti di Laravel, begitu
-  pula job yang direservasi setelah `retryUntil`-nya lewat; job yang
+  pula job yang direservasi setelah `retryUntil`-nya lewat
+  (`queue:retry` memulai lagi jangka waktu itu); job yang
   di-release sampai sebuah lock bebas membutuhkan `tries` (atau `retryUntil`)
   yang mencakup waktu tunggu itu. `int? get maxExceptions` menggagalkan job
   setelah exception sebanyak itu, berapa pun sisa percobaannya. Di antrean
@@ -317,6 +318,13 @@ membuat isolate sibuk dengan microtask, sehingga timer di sekitar loop itu
   UNSIGNED`): job yang direservasi sesering itu gagal dengan
   `MaxAttemptsExceededException` tanpa dijalankan, dan job di belakangnya
   tetap berjalan (increment Laravel gagal di titik itu pada MySQL).
+- Selama store untuk lock `WithoutOverlapping` mati, job yang memakainya tidak
+  berjalan. Setiap percobaan lalu menunggu 5 detik sebelum percobaan
+  berikutnya, makin lama sampai satu menit (atau `backoff` milik job bila itu
+  lebih panjang), dan tidak dihitung ke `maxExceptions`. Tetap saja itu satu
+  percobaan: `tries` (atau `retryUntil`) menentukan seberapa lama gangguan
+  yang dapat dilewati job tersebut. `RateLimitedJob` sementara itu menghitung
+  di memori worker sendiri.
 - `timeout` bersifat kooperatif: ia menandai job dan membatalkan apa pun
   yang memeriksa `ctx.cancelled` atau token pembatalan, tetapi tidak
   menghentikan kerja sinkron yang berat CPU.
@@ -544,13 +552,21 @@ Horizon):
   menghabiskan jatah percobaan.
 - `Duration? get debounceFor` hanya menjalankan dispatch terakhir dari satu burst
   dengan `debounceId` yang sama, selama itu setelahnya. `debounceMaxWait` meloloskan
-  burst yang panjang, dan job tidak bisa debounced sekaligus unique. Dispatch yang
+  burst yang panjang: dispatch pertama setelah waktu itu tidak menunggu. Dispatch
+  itu tetap harus diambil worker sebelum digantikan dispatch berikutnya. Jadi bila
+  jarak antar-dispatch lebih pendek daripada waktu tunggu job akan worker (antrean
+  menumpuk, atau jeda 3 detik worker menganggur di MySQL, `--sleep`), burst bisa
+  berjalan lebih lambat dari waktu itu, atau baru setelah burst berakhir. Job tidak
+  bisa debounced sekaligus unique. Dispatch yang
   sudah digantikan oleh yang lebih baru tidak berjalan setelahnya, berapa pun
   delay-nya sendiri, dan tidak dicoba lagi: cache store mengingat yang terbaru
   sampai satu jam (atau sepuluh kali `debounceFor`, bila itu lebih lama) setelah
   dispatch lama yang terakhir jatuh tempo. Bila store kehilangan catatan itu, atau
   queue berhenti lebih lama dari itu, dispatch lama ikut berjalan: job yang
-  di-debounce harus aman dijalankan dua kali.
+  di-debounce harus aman dijalankan dua kali. Selama store itu mati, job-nya
+  menunggu di antara percobaan seperti job `WithoutOverlapping`, dan job pada
+  percobaan terakhirnya dijalankan, sudah digantikan atau belum: dengan
+  `tries: 1`, nilai default, itu berarti langsung.
 
 ### Memangkas job gagal dan batch
 <!-- sha256:3a9d378141a4 -->
@@ -703,7 +719,7 @@ loop yang menambahkan key baru setiap kali membuatnya terus membesar
 selama isolate hidup.
 
 ## Penjadwalan
-<!-- sha256:d266dab924c3 -->
+<!-- sha256:0fd29a450039 -->
 
 `routes/console.dart` mendeklarasikan jadwal:
 
@@ -730,6 +746,23 @@ task itu dengan `ArgumentError`; task lain tetap berjalan. Task menyimpan
 string apa adanya, sebagai namanya di `schedule:list` dan lock
 `onOneServer`, dan scheduler yang diberi command runner sendiri menerima
 string itu apa adanya.
+
+`schedule:work` dan scheduler embedded mulai dari menit yang sedang
+berjalan, sehingga restart yang lama tidak menghilangkan satu menit pun
+(`schedule:work` di Laravel menunggu menit penuh berikutnya). Setiap task
+pada menit itu dicatat saat dimulai, dan scheduler yang dijalankan di mesin
+yang sama dalam menit tersebut, setelah scheduler lama atau di sampingnya,
+hanya menjalankan task yang belum dimulai. Task yang sudah dimulai tidak
+dijalankan lagi, juga bila terpotong di tengah jalan, dan scheduler baru tidak
+menunggu task yang masih berjalan di scheduler lama: task yang membutuhkan
+hasil task sebelumnya harus memeriksanya sendiri. Catatannya ada di cache store
+default, jadi store itu harus tetap ada setelah proses berakhir (`file`,
+`database`, atau `redis`); mesin yang memakainya bersama harus memiliki nama
+host yang berbeda. Bila sebuah task tidak dapat dikenali,
+task itu dijalankan lagi daripada tidak sama sekali: store yang sedang mati,
+container baru (nama host-nya lain), closure tanpa nama (beri nama dengan
+`named()`). `onOneServer()` menjaga task tetap satu kali dalam semua keadaan
+ini.
 
 Saat `SIGTERM`, `schedule:work`, `schedule:run`, dan scheduler embedded
 tidak memulai task baru dan menunggu task yang sedang berjalan, termasuk yang di background,

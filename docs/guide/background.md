@@ -277,14 +277,20 @@ keep the isolate busy with microtasks, so a timer around that loop (a
 - `tries` counts every reservation, including a release by middleware
   (`WithoutOverlapping`, `RateLimitedJob`) or `ctx.release()`. A job reserved
   again after its last try fails with `MaxAttemptsExceededException` without
-  running, as in Laravel, and so does a job reserved after its `retryUntil`;
-  a job released until a lock frees up needs `tries` (or `retryUntil`) that
-  cover the wait. `int? get maxExceptions` fails a job after that many
+  running, as in Laravel, and so does a job reserved after its `retryUntil`
+  (`queue:retry` starts that window again); a job released until a lock frees
+  up needs `tries` (or `retryUntil`) that cover the wait. `int? get maxExceptions` fails a job after that many
   exceptions, however many tries are left. On the database queue `tries: 0`
   (unlimited) ends at 255 attempts, the most Laravel's `attempts` column
   (`TINYINT UNSIGNED`) holds: a job reserved that often fails with
   `MaxAttemptsExceededException` without running, and the jobs behind it
   keep running (Laravel's increment fails there on MySQL).
+- While the store of the `WithoutOverlapping` locks is down, its jobs do not
+  run. Each try then waits 5 seconds before the next, later up to a minute (or
+  the job's `backoff`, when that is longer), and does not count towards
+  `maxExceptions`. It is still a try: `tries` (or `retryUntil`) decides how
+  long an outage such a job outlasts. `RateLimitedJob` counts in the worker's
+  own memory meanwhile.
 - Dart cannot stop a running future, so a handler past its `timeout` keeps
   running. Its `ctx.cancelled` is set, and it runs with `ctx.cancellation` as
   `CancellationToken.current`: a `DB.transaction` it is still in rolls back
@@ -497,13 +503,20 @@ on):
   missing model now fails a job at once, as in Laravel, instead of using up its
   tries.
 - `Duration? get debounceFor` runs only the last dispatch of a burst with the same
-  `debounceId`, that long after it. `debounceMaxWait` lets a long burst through,
-  and a job cannot be both debounced and unique. A dispatch that a newer one
+  `debounceId`, that long after it. `debounceMaxWait` lets a long burst through:
+  the first dispatch after that time does not wait. It still has to be taken by
+  a worker before the next dispatch replaces it, so with dispatches closer
+  together than the time a job waits for a worker (a backlog, or the 3 seconds
+  between two looks of an idle worker on MySQL, `--sleep`), a burst can run
+  later than that, or only once it ends. A job cannot be both debounced and
+  unique. A dispatch that a newer one
   replaced does not run after it, whatever its own delay, nor is it tried again:
   the cache store remembers the newest one until an hour (or ten times
   `debounceFor`, when that is longer) after the last older one fell due. If the
   store loses that, or a queue stands still for longer, the older ones run too:
-  a debounced job must be safe to run twice.
+  a debounced job must be safe to run twice. While that store is down, its jobs
+  wait between tries as those of `WithoutOverlapping` do, and one on its last
+  try runs, replaced or not: with `tries: 1`, the default, that is at once.
 
 ### Pruning failed jobs and batches
 
@@ -661,6 +674,20 @@ a backslash at the end, fails that task with an `ArgumentError`; the other
 tasks run. The task keeps the string as written, as its name in
 `schedule:list` and `onOneServer` locks, and a scheduler given a command
 runner of its own receives the string as written.
+
+`schedule:work` and the embedded scheduler begin with the minute under way,
+so a restart that takes long loses no minute (Laravel's `schedule:work`
+waits for the next full minute). Each task of the minute is noted as it
+begins, and a scheduler that starts on the same machine within that minute,
+after the old one or beside it, runs only the tasks that have not begun. A
+task that had begun is not run again, also when it was cut off, and the new
+scheduler does not wait for one that the old one still runs: a task that needs
+the result of an earlier one has to check for it. The notes are in the default
+cache store, which has to outlive the process (`file`, `database` or
+`redis`); machines that share it need host names of their own. Where a task cannot be recognised it runs again
+rather than not at all: a store that is down, a new container (it has
+another host name), a closure without a name (give it one with `named()`).
+`onOneServer()` keeps a task to one run in all of these.
 
 On `SIGTERM`, `schedule:work`, `schedule:run` and the embedded scheduler
 start nothing new and wait for the tasks under way, background ones

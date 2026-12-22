@@ -5,6 +5,9 @@ import 'package:test/test.dart';
 
 final List<int> ran = [];
 
+/// The [Job.retryUntil] of [Sync].
+Duration? window;
+
 /// How [Sync] number N ends: the first of its list, then the next.
 final Map<int, List<String>> ends = {};
 
@@ -15,6 +18,8 @@ final class Sync extends Job {
   String get jobName => 'sync';
   @override
   int get tries => 3;
+  @override
+  Duration? get retryUntil => window;
   @override
   List<Duration> get backoff => const [Duration(hours: 3)];
   @override
@@ -45,14 +50,22 @@ final class Sync extends Job {
 }
 
 /// Stops in the middle of a dispatch: the key under the old name fails.
+/// While [down] nothing answers; while [mute] reads are misses and writes
+/// fail, as on Redis without a connection.
 final class _Failing implements CacheStore {
   final MemoryStore _inner = MemoryStore();
   bool fails = false;
+  bool down = false;
+  bool mute = false;
 
   @override
   StateScope get scope => _inner.scope;
   @override
-  Future<Object?> get(String key) => _inner.get(key);
+  Future<Object?> get(String key) async => down
+      ? throw const SocketException('Connection refused')
+      : mute
+      ? null
+      : await _inner.get(key);
   @override
   Future<void> put(String key, Object? value, {Duration? ttl}) =>
       fails &&
@@ -61,7 +74,9 @@ final class _Failing implements CacheStore {
       ? throw StateError('out of reach')
       : _inner.put(key, value, ttl: ttl);
   @override
-  Future<bool> forget(String key) => _inner.forget(key);
+  Future<bool> forget(String key) async => down || mute
+      ? throw const SocketException('Connection refused')
+      : await _inner.forget(key);
   @override
   Object? noSuchMethod(Invocation invocation) =>
       throw UnimplementedError('${invocation.memberName}');
@@ -323,5 +338,108 @@ void main() {
     store.fails = false;
     await work(app);
     expect(ran, [1]);
+  });
+
+  group('while the store of the keys is down', () {
+    late _Failing store;
+    late Application app;
+
+    Future<void> start([String queue = 'database']) async {
+      ran.clear();
+      ends.clear();
+      Clock.fake(DateTime.utc(2026, 12, 22, 8));
+      addTearDown(() {
+        Clock.restore();
+        window = null;
+      });
+      store = _Failing();
+      app = await boot(':memory:', store, queue: queue);
+      await app.run(
+        () async => const CreateJobsTable().up(await Schema.builder()),
+      );
+    }
+
+    /// One look of a worker; its options replace the job's own.
+    Future<void> look({int? tries}) => app.run(
+      () => QueueWorker(Queue.manager).run(
+        WorkerOptions(stopWhenEmpty: true, tries: tries, backoff: const []),
+      ),
+    );
+    Future<List<FailedJob>> failed() =>
+        app.run(() => Queue.manager.processor.failedJobs.all());
+    Future<void> burst() => app.run(() async {
+      await Queue.push(const Sync(1));
+      await Queue.push(const Sync(2));
+      Clock.travel(const Duration(seconds: 20));
+    });
+
+    for (final how in ['refuses', 'answers reads as misses']) {
+      test('($how) its jobs wait, and only the newest runs after it', () async {
+        await start();
+        await burst();
+        how == 'refuses' ? store.down = true : store.mute = true;
+        await look();
+        Clock.travel(const Duration(seconds: 4));
+        await look();
+        expect(ran, isEmpty);
+        store.down = store.mute = false;
+        Clock.travel(const Duration(seconds: 1));
+        await look();
+        expect(ran, [2]);
+        expect(await failed(), isEmpty);
+      });
+    }
+
+    test('a job on its last try runs rather than being lost', () async {
+      await start();
+      await burst();
+      store.down = true;
+      await look(tries: 2);
+      expect(ran, isEmpty);
+      Clock.travel(const Duration(seconds: 5));
+      await look(tries: 2);
+      expect(ran, [1, 2]);
+      expect(await failed(), isEmpty);
+    });
+
+    test('a job with retryUntil runs before its window ends', () async {
+      window = const Duration(minutes: 10);
+      await start();
+      await burst();
+      store.down = true;
+      for (var seconds = 20; seconds < 420; seconds += 10) {
+        await look();
+        Clock.travel(const Duration(seconds: 10));
+      }
+      expect(ran, isEmpty, reason: 'the store may still come back');
+      for (var seconds = 420; seconds < 900; seconds += 10) {
+        await look();
+        Clock.travel(const Duration(seconds: 10));
+      }
+      expect(ran, unorderedEquals([1, 2]));
+      expect(await failed(), isEmpty);
+    });
+
+    test('a job of the database queue runs before its attempts can no longer '
+        'be counted', () async {
+      await start();
+      await burst();
+      await app.run(() => DB.table('jobs').update({'attempts': 253}));
+      store.down = true;
+      await look(tries: 0);
+      expect(ran, isEmpty);
+      Clock.travel(const Duration(minutes: 1));
+      await look(tries: 0);
+      expect(ran, [1, 2]);
+      expect(await failed(), isEmpty);
+    });
+
+    test('a job of the sync queue, which has one try, runs', () async {
+      window = const Duration(minutes: 10);
+      await start('sync');
+      store.mute = true;
+      await app.run(() => Queue.push(const Sync(1)));
+      expect(ran, [1]);
+    });
   });
 }

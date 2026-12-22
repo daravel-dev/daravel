@@ -4,6 +4,7 @@ import 'dart:math' as math;
 
 import '../foundation/clock.dart';
 
+import 'package:meta/meta.dart';
 import 'package:uuid/uuid.dart';
 
 import '../database/database_manager.dart';
@@ -876,7 +877,8 @@ final class DatabaseQueue
   /// There `attempts` no longer grows, so it no longer tells two
   /// reservations of that row apart as the ownership token; the row is
   /// failed on its next reservation anyway.
-  static const int _maxAttempts = 255;
+  @internal
+  static const int maxAttempts = 255;
 
   /// Whether [raw] was pushed by Laravel rather than Daravel.
   ///
@@ -1164,14 +1166,14 @@ final class DatabaseQueue
       }
       prefix = false;
       final attempts = (row['attempts'] as num).toInt();
-      final exhausted = attempts >= _maxAttempts;
+      final exhausted = attempts >= maxAttempts;
       final previousReserved = row['reserved_at'];
       final int claimed;
       try {
         // The claim compares what this worker read (#766): a row another
         // worker reserved, ran and released since then (`release` keeps
         // `attempts`, clears `reserved_at` and sets `available_at`) has
-        // other `attempts` or, at [_maxAttempts] where they no longer
+        // other `attempts` or, at [maxAttempts] where they no longer
         // grow, an `available_at` not due yet when released with a delay;
         // it is passed over as one taken first. A stale reservation read
         // must still be the same one: its `reserved_at`, and its
@@ -1340,12 +1342,21 @@ final class DatabaseQueue
   /// reservation ([_owned]); otherwise it does nothing and warns once.
   /// Stricter than Laravel, whose `deleteAndRelease` checks only that the
   /// row exists.
+  ///
+  /// `available_at` counts whole seconds. A [delay] with part of a second
+  /// (the rest of a rate limit window) ends at the next whole one, never
+  /// before it: a job taken again before its window ends loses a try each
+  /// time.
   @override
   Future<void> release(QueuedJob job, Duration delay) =>
       _whileReserved(() async {
         final updated = await _owned(job).update(<String, Object?>{
           'reserved_at': null,
-          'available_at': _now + delay.inSeconds,
+          'available_at': delay == Duration(seconds: delay.inSeconds)
+              ? _now + delay.inSeconds
+              : (_clock().add(delay).microsecondsSinceEpoch /
+                        Duration.microsecondsPerSecond)
+                    .ceil(),
         });
         if (updated == 0) {
           _notOwner(job, 'release');
@@ -1498,7 +1509,7 @@ final class DatabaseQueue
 
   /// [reclaim], only while the row's `attempts` are [attempts]: a row
   /// another worker reserved since (`attempts` + 1) is left alone. At 255
-  /// `attempts` no longer grows ([_maxAttempts]), so there a later
+  /// `attempts` no longer grows ([maxAttempts]), so there a later
   /// reservation also matches; that row is failed at its next reservation
   /// anyway.
   @override
