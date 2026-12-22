@@ -65,7 +65,8 @@ void main() {
       await file.delete();
       throw PathNotFoundException(file.path, const OSError('gone', 2));
     };
-    expect(await store.forget('mark'), isTrue);
+    // Another call deleted it, and that one answers true.
+    expect(await store.forget('mark'), isFalse);
     expect(await store.get('mark'), isNull);
   });
 

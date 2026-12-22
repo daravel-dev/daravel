@@ -1477,16 +1477,17 @@ final class FileStore
   /// cannot be deleted for that moment: the delete is tried again, as
   /// [_replace] does, and an error past [_replaceTimeout]. Taken for "already
   /// gone", it let `forget` answer true and leave the entry (#617).
-  static Future<void> _delete(File file) async {
+  /// Whether this call deleted [file]: of several at once, one alone did.
+  static Future<bool> _delete(File file) async {
     final waited = Stopwatch()..start();
     for (var wait = 1; ; wait = min(wait * 2, 20)) {
       try {
         await debugDeleteFile(file);
-        return;
+        return true;
       } on FileSystemException catch (error) {
         if (!_busy(error)) {
           // Already gone, or an error that waiting does not change.
-          return;
+          return false;
         }
         if (waited.elapsed > _replaceTimeout) {
           rethrow;
@@ -1652,9 +1653,13 @@ final class FileStore
       case FileSystemEntityType.directory:
         await _removeDirectory(path);
       case FileSystemEntityType.link:
-        await Link(path).delete();
+        try {
+          await Link(path).delete();
+        } on PathNotFoundException {
+          return false;
+        }
       default:
-        await _delete(File(path));
+        return _delete(File(path));
     }
     return true;
   }

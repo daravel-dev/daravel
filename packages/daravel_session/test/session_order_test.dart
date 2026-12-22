@@ -1,5 +1,8 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
 
+import 'package:crypto/crypto.dart';
 import 'package:daravel/daravel.dart';
 import 'package:daravel_session/daravel_session.dart';
 import 'package:test/test.dart';
@@ -216,6 +219,58 @@ void main() {
       }
     }
   });
+
+  Future<String> loggedInAt(SessionHandler handler) async {
+    final made = Session(name: 's', handler: handler);
+    await made.start();
+    made.put(login, 1);
+    await made.save();
+    return made.id;
+  }
+
+  test('the file cache store has one winner too', () async {
+    final base = Directory.systemTemp.createTempSync('daravel_order');
+    addTearDown(() => base.deleteSync(recursive: true));
+    final handler = CacheSessionHandler(
+      CacheRepository(FileStore(base.path)),
+      lifetime: lifetime,
+    );
+    for (var i = 0; i < 200; i++) {
+      final id = await loggedInAt(handler);
+      final [moving, leaving] = [
+        for (var i = 0; i < 2; i++)
+          Session(name: 's', handler: handler, id: id),
+      ];
+      await moving.start();
+      await leaving.start();
+      // Not the save: there this store looks and writes in two steps.
+      await Future.wait([moving.regenerate(destroy: true), logout(leaving)]);
+      final kept = await handler.read(moving.id) ?? '';
+      expect(kept, isNot(contains(login)), reason: 'round $i');
+    }
+  });
+
+  test('a mark that cannot be read is not a missing one', () async {
+    final store = _Dropping(MemoryStore());
+    final handler = CacheSessionHandler(
+      CacheRepository(store),
+      lifetime: lifetime,
+    );
+    final id = await loggedInAt(handler);
+    final [moving, leaving] = [
+      for (var i = 0; i < 2; i++) Session(name: 's', handler: handler, id: id),
+    ];
+    await moving.start();
+    await leaving.start();
+    store.afterForget = () async {
+      await logout(leaving);
+      store.unreadable = '${sha1.convert(utf8.encode('ended:$id'))}';
+    };
+    await expectLater(moving.regenerate(destroy: true), throwsA(anything));
+    store.unreadable = null;
+    await moving.save();
+    expect(moving.isGone, isTrue);
+  });
 }
 
 final class _Request {
@@ -297,4 +352,38 @@ final class _Steps implements ReplacingSessionHandler {
 
   @override
   Future<void> gc(Duration lifetime) async {}
+}
+
+/// [_store] as Redis when the connection drops: a plain read is a miss, a
+/// strict one throws.
+final class _Dropping implements StrictReadCacheStore {
+  _Dropping(this._store);
+
+  final MemoryStore _store;
+  String? unreadable;
+  Future<void> Function()? afterForget;
+
+  @override
+  Future<Object?> get(String key) async =>
+      key == unreadable ? null : _store.get(key);
+
+  @override
+  Future<Object?> getStrict(String key) async =>
+      key == unreadable ? throw StateError('dropped') : _store.get(key);
+
+  @override
+  Future<void> put(String key, Object? value, {Duration? ttl}) =>
+      _store.put(key, value, ttl: ttl);
+
+  @override
+  Future<bool> forget(String key) async {
+    final held = await _store.forget(key);
+    final after = afterForget;
+    afterForget = null;
+    await after?.call();
+    return held;
+  }
+
+  @override
+  Object? noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
