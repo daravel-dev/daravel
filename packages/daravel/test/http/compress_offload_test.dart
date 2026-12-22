@@ -66,25 +66,37 @@ void main() {
     });
   });
 
-  test(
-    'on the real pool the body comes back whole, at the level asked',
-    () async {
-      addTearDown(Concurrency.shutdown);
-      final large = body(2 << 20);
-      final (fast, fastBytes) = await compress(
-        const CompressResponseMiddleware(level: 1),
-        large,
-      );
-      final (_, smallBytes) = await compress(
-        const CompressResponseMiddleware(level: 9),
-        large,
-      );
-      expect(fast.headers.first('content-encoding'), 'gzip');
-      expect(gzip.decode(fastBytes), large);
-      expect(gzip.decode(smallBytes), large);
-      expect(smallBytes.length, lessThan(fastBytes.length));
-    },
-  );
+  test('on the real pool the body comes back whole, at the level asked, '
+      'compressed on a worker isolate', () async {
+    addTearDown(Concurrency.shutdown);
+    // Where each task ran, through the real pool: a task the pool cannot
+    // send (a closure that captures the request) would fail here, and
+    // the middleware would compress in place without a word.
+    final ranOn = <String?>[];
+    addTearDown(() => CompressResponseMiddleware.debugOffload = null);
+    CompressResponseMiddleware.debugOffload = (task) async {
+      final [(gzipped, isolate)] = await Concurrency.run([
+        () => (task(), Isolate.current.debugName),
+      ]);
+      ranOn.add(isolate);
+      return gzipped;
+    };
+    final large = body(2 << 20);
+    final (fast, fastBytes) = await compress(
+      const CompressResponseMiddleware(level: 1),
+      large,
+    );
+    final (_, smallBytes) = await compress(
+      const CompressResponseMiddleware(level: 9),
+      large,
+    );
+    expect(fast.headers.first('content-encoding'), 'gzip');
+    expect(gzip.decode(fastBytes), large);
+    expect(gzip.decode(smallBytes), large);
+    expect(smallBytes.length, lessThan(fastBytes.length));
+    expect(ranOn, ['daravel-compute', 'daravel-compute']);
+    expect(Isolate.current.debugName, isNot('daravel-compute'));
+  });
 
   test('a pool that refuses the task (maxQueue) leaves it to be compressed '
       'here', () async {
