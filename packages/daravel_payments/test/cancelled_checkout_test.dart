@@ -294,11 +294,27 @@ void _tests(Map<String, String> Function(String dir) env) {
     expect(await orders(), 0);
   });
 
-  test('only a savepoint ran past its timeout: the record is part of the '
-      'transaction that goes on', () async {
+  test('the transaction ran past its timeout before the checkout', () async {
+    answer.complete();
     await app.run(
-      () => DB.transaction(() async {
-        await order();
+      () => expectLater(
+        DB.transaction(() async {
+          await goOn.future;
+          await checkout();
+        }, timeout: const Duration(milliseconds: 100)),
+        throwsA(isA<TransactionTimeoutException>()),
+      ),
+    );
+    goOn.complete();
+    await until(() => lines(.warning).isNotEmpty, 3);
+    expect((await find())?.reference, 'inv-1');
+  });
+
+  for (final commits in [true, false]) {
+    test('only a savepoint ran past its timeout: recorded once the '
+        'transaction around it has ${commits ? 'committed' : 'failed'}, '
+        'which it does not touch', () async {
+      Future<void> outer() => DB.transaction(() async {
         try {
           await DB.transaction(
             checkout,
@@ -308,16 +324,24 @@ void _tests(Map<String, String> Function(String dir) env) {
           answer.complete();
           await ended.future;
         }
-        await until(() => lines(.warning).isNotEmpty, 3);
-        expect((await Payment.find('ORDER-1'))?.reference, 'inv-1');
-      }),
-    );
-    expect((await find())?.reference, 'inv-1');
-    expect(await orders(), 1);
-  });
+        await order();
+        expect(lines(.warning), isEmpty);
+        if (!commits) {
+          throw const FormatException('out of stock');
+        }
+      });
+      await app.run(
+        () => commits ? outer() : expectLater(outer(), throwsFormatException),
+      );
+      await until(() => lines(.warning).isNotEmpty, 3);
+      expect((await find())?.reference, 'inv-1');
+      expect(await orders(), commits ? 1 : 0);
+      expect(lines(.error), isEmpty);
+    });
+  }
 
-  test('the order has a payment on record already: said, and the '
-      'transaction that goes on is not harmed', () async {
+  test('the order has a payment on record already: one error, and the '
+      'transaction around the savepoint is not harmed', () async {
     answer.complete();
     await app.run(checkout);
     answer = Completer<void>();
@@ -333,10 +357,10 @@ void _tests(Map<String, String> Function(String dir) env) {
           answer.complete();
           await ended.future;
         }
-        await until(() => lines(.error).isNotEmpty, 3);
         await order();
       }),
     );
+    await until(() => lines(.error).isNotEmpty, 3);
     expect(await orders(), 1);
     expect(lines(.error).single.context, containsPair('reference', 'inv-1'));
     expect(lines(.warning), isEmpty);

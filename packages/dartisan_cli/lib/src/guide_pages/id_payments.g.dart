@@ -87,13 +87,15 @@ di samping Payment Session; invoice tetap didukung penuh.
 
 Panggil `Payment.checkout` setelah transaksi, bukan di dalamnya: simpan order
 di `DB.transaction`, lalu mulai pembayaran setelah transaksi itu selesai, atau
-di `DB.afterCommit`. Gateway tidak ikut dalam rollback, jadi pembayaran yang
+di `DB.manager.afterCommit`. Gateway tidak ikut dalam rollback, jadi pembayaran yang
 dimulai di dalam transaksi tetap ada walaupun ordernya tidak.
 
 - **Transaksi dihentikan**, karena pembatalan (request yang melewati batas
-  waktunya dengan `HTTP_CANCEL_ON_TIMEOUT=enforce`, atau job yang melewati batas
-  waktunya sendiri) atau karena `timeout` transaksi itu habis saat gateway sedang
-  ditanya: pembayaran dicatat setelah rollback, disertai peringatan di log. Order
+  waktunya dengan `HTTP_CANCEL_ON_TIMEOUT=enforce`) atau karena `timeout`
+  transaksi itu habis sebelum checkout selesai: pembayaran dicatat setelah
+  rollback, disertai peringatan di log. Ini tidak terjadi bila prosesnya berakhir
+  lebih dulu, seperti `queue:work` setelah job yang habis waktunya dan masih punya
+  sisa percobaan. Order
   dan semua yang ditulis transaksi itu hilang. Notifikasi `paid` tetap dijawab
   `applied`, menandai pembayaran lunas, dan mengirim `PaymentPaid`, tetapi
   listener Anda tidak menemukan ordernya: periksa apakah update-nya mengubah

@@ -84,13 +84,14 @@ Payment Sessions; they remain fully supported.
 
 Call `Payment.checkout` after a transaction, not inside it: save the order in
 `DB.transaction`, and start the payment once that has returned, or in
-`DB.afterCommit`. A gateway takes no part in a rollback, so a payment started
+`DB.manager.afterCommit`. A gateway takes no part in a rollback, so a payment started
 inside is there even when the order is not.
 
 - **The transaction is given up**, by a cancel (a request past its timeout with
-  `HTTP_CANCEL_ON_TIMEOUT=enforce`, a job past its own) or by its `timeout`
-  while the gateway is asked: the payment is recorded after the rollback, with a
-  warning in the log. The order and everything else the transaction wrote are
+  `HTTP_CANCEL_ON_TIMEOUT=enforce`) or by its `timeout` before the checkout has
+  returned: the payment is recorded after the rollback, with a warning in the
+  log. Not when the process ends first, as `queue:work` does after a job that
+  timed out and has tries left. The order and everything else the transaction wrote are
   gone. A `paid` notification then still answers `applied`, marks the payment
   paid and dispatches `PaymentPaid`, but your listener finds no order: check that
   its update changed a row, and refund or repair when it did not.

@@ -318,7 +318,7 @@ final class PaymentManager {
   /// the gateway is asked does not, so that the payment is recorded.
   ///
   /// Call it after a transaction, not inside. When one around it is given
-  /// up by a cancel, or by its own `timeout` while the gateway is asked, the
+  /// up by a cancel, or by its own `timeout` before `checkout` returns, the
   /// payment is recorded once that transaction has rolled back, and a
   /// warning names it: the rest of the transaction, such as the order, is
   /// gone. A transaction that its body rolls back takes the record with it.
@@ -338,65 +338,46 @@ final class PaymentManager {
     // its answer is read or not, and its webhook would find no order.
     final caller = CancellationToken.current;
     return CancellationToken.unbroken(() async {
-      final inTransaction = DB.inTransaction;
       final checkout = await target.create(request);
-      await _record(
-        request,
-        checkout,
-        gateway: target.name,
-        caller: caller,
-        inTransaction: inTransaction,
-      );
+      Future<void> save() => _save(request, checkout, target.name);
+      try {
+        await _record(request, checkout, target.name);
+      } finally {
+        // The payment is there whatever becomes of a transaction around
+        // this. A cancel or a timeout rolls that back in the middle of its
+        // body: the row is then written once more, after the rollback.
+        if (!DB.inTransaction) {
+          DB.afterRollback(save); // None, or given up already.
+        } else if (caller != null) {
+          DB.afterRollback(() => caller.isCancelled ? save() : null);
+        }
+      }
       return checkout;
     });
   }
 
-  /// Writes the pending row of [checkout], in the transaction of the
-  /// current zone if there is one ([inTransaction]: there was one when the
-  /// gateway was asked).
-  ///
-  /// The payment is there whatever becomes of that transaction. A cancel of
-  /// [caller] or a timeout rolls it back in the middle of its body, which
-  /// cannot know: the row is then written again, after the rollback.
+  /// Writes the pending row of [checkout].
   Future<void> _record(
     PaymentRequest request,
-    PaymentCheckout checkout, {
-    required String gateway,
-    required CancellationToken? caller,
-    required bool inTransaction,
-  }) async {
-    void saveAfterRollback({required bool Function() when}) =>
-        DB.afterRollback(() async {
-          if (when()) {
-            await _save(request, checkout, gateway: gateway, caller: caller);
-          }
-        });
+    PaymentCheckout checkout,
+    String gateway,
+  ) async {
     final now = Clock.now().toUtc();
-    try {
-      await DB.table(transactionsTable).insert({
-        'order_id': request.orderId,
-        'gateway': gateway,
-        'gateway_reference': checkout.reference,
-        'amount': request.amount,
-        'currency': request.currency.toUpperCase(),
-        'status': PaymentStatus.pending.name,
-        'payer_email': request.customer?.email,
-        'payer_name': request.customer?.name,
-        'metadata': request.metadata.isEmpty
-            ? null
-            : jsonEncode(request.metadata),
-        'created_at': now,
-        'updated_at': now,
-      });
-    } on Object {
-      if (inTransaction && !DB.inTransaction) {
-        saveAfterRollback(when: () => true);
-      }
-      rethrow;
-    }
-    if (inTransaction && caller != null) {
-      saveAfterRollback(when: () => caller.isCancelled);
-    }
+    await DB.table(transactionsTable).insert({
+      'order_id': request.orderId,
+      'gateway': gateway,
+      'gateway_reference': checkout.reference,
+      'amount': request.amount,
+      'currency': request.currency.toUpperCase(),
+      'status': PaymentStatus.pending.name,
+      'payer_email': request.customer?.email,
+      'payer_name': request.customer?.name,
+      'metadata': request.metadata.isEmpty
+          ? null
+          : jsonEncode(request.metadata),
+      'created_at': now,
+      'updated_at': now,
+    });
   }
 
   /// How long [_save] may take, the wait for a connection included.
@@ -407,10 +388,16 @@ final class PaymentManager {
   /// how it ended, with what a person needs to find the payment.
   Future<void> _save(
     PaymentRequest request,
-    PaymentCheckout checkout, {
-    required String gateway,
-    required CancellationToken? caller,
-  }) async {
+    PaymentCheckout checkout,
+    String gateway,
+  ) async {
+    if (DB.manager.inApplicationTransaction) {
+      // Only a savepoint was given up. In the transaction that goes on the
+      // row could still be lost, and a refused one would end it: wait.
+      Future<void> save() => _save(request, checkout, gateway);
+      DB.afterRollback(save);
+      return DB.manager.afterCommit(save);
+    }
     final logger = Container.currentOrNull?.tryMake<Logger>();
     final context = {
       'gateway': gateway,
@@ -423,20 +410,7 @@ final class PaymentManager {
       () => limit.cancel('no answer in ${_saveTimeout.inSeconds}s'),
     );
     try {
-      await limit.run(() async {
-        // Asked first: in a transaction that goes on around a savepoint, a
-        // refused insert would end that one too (PostgreSQL).
-        if (await find(request.orderId, gateway: gateway) != null) {
-          throw StateError('The order has another payment on record.');
-        }
-        await _record(
-          request,
-          checkout,
-          gateway: gateway,
-          caller: caller,
-          inTransaction: DB.inTransaction,
-        );
-      });
+      await limit.run(() => _record(request, checkout, gateway));
       logger?.warning(
         'Payment recorded for a transaction that was given up: what else it '
         'wrote is gone',
