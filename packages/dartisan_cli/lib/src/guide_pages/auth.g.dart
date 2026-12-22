@@ -149,8 +149,16 @@ keeps `JWT_DENYLIST_MAX_ENTRIES` ids (100 000): expired ones go first,
 and if a live one must go, the server logs a warning once. Size it from
 the token lifetime times the logouts per second, or use `database` or
 Redis. The id of a token without `exp`, which passes only where
-`JWT_REQUIRED_CLAIMS` leaves `exp` out, is kept for good (ten years at most in the
-`database` store), so such ids add up.
+`JWT_REQUIRED_CLAIMS` leaves `exp` out, is kept for good, so such ids add up. The
+`database` store keeps an id until 18 January 2038 at the latest, near the end
+of its `expiration` column.
+
+> **`dartisan cache:clear` and `Cache.flush()` delete the revoked ids too**
+> when `CACHE_STORE` is `file`, `database`, `redis` or `tiered`. After either,
+> a revoked token counts again until it expires, and one without `exp` for
+> good. If that must not happen, change the signing key with it and leave the
+> old one out of `JWT_PREVIOUS_SECRETS`, which ends every token. A short
+> `JWT_TTL` keeps the time small.
 
 While that store cannot be read (Redis or the database is down), a request
 with a token gets `503 Service Unavailable`: whether the token was revoked
