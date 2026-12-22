@@ -410,7 +410,7 @@ Agar tetap dalam batas itu:
   berjalan.
 
 ### Beberapa proses
-<!-- sha256:415ea8bec4bc -->
+<!-- sha256:105e05894d0a -->
 
 Isolate berbagi satu heap, sehingga endpoint yang banyak melakukan alokasi
 per request (seribu baris lebar yang di-decode dan di-encode menjadi JSON)
@@ -432,8 +432,9 @@ server menolak start sampai `CACHE_STORE`, `CACHE_LIMITER`, dan
 `QUEUE_UNIQUE_LOCK_STORE` menunjuk ke `database` atau Redis
 (`APP_PROCESSES_ALLOW_UNSHARED_STATE=true` menerima state per proses).
 Penyimpanan buatan sendiri (`withCacheStore`) bernama `memory`, `array`, atau
-`process` dinilai menurut scope-nya: diterima bila `StateScope.cluster`. Yang
-bernama `file` diterima seperti penyimpanan bawaannya, dengan peringatan di
+`process` dinilai menurut scope-nya: diterima bila `StateScope.cluster`
+(`CACHE_LIMITER=process`, juga bila tidak diset, selalu berarti penyimpanan
+bawaan). Yang bernama `file` diterima seperti penyimpanan bawaannya, dengan peringatan di
 log bila scope-nya isolate.
 Gabungkan dengan `APP_ISOLATES` untuk endpoint yang terikat I/O: empat
 proses berisi dua isolate di mesin delapan core. Platform container
@@ -548,7 +549,7 @@ yang tidak dibagi antarproses di-rollback, sama seperti server dengan
 pengaturan itu menolak start.
 
 ### Beberapa replika
-<!-- sha256:badd1c4e075d -->
+<!-- sha256:6da1f1146f8e -->
 
 Replika dari satu server di belakang load balancer (Kubernetes, ECS, Cloud
 Run, beberapa VM) sering masing-masing berjalan dengan `APP_PROCESSES=1`,
@@ -570,9 +571,9 @@ menerimanya, karena proses-proses di satu mesin berbagi direktori itu).
 Replika yang penyimpanan `file`-nya ada di storage bersama butuh
 `APP_PROCESSES_ALLOW_UNSHARED_STATE=true`, yang juga mematikan pemeriksaan
 dua setelan lainnya. Penyimpanan buatan sendiri (`withCacheStore`) dengan
-salah satu nama ini ditolak kecuali scope-nya `StateScope.cluster`. Yang
-memakai nama lain, atau ditambahkan dengan `CacheManager.extend`, tidak
-diperiksa. Mode maintenance
+salah satu nama ini ditolak kecuali scope-nya `StateScope.cluster`; yang
+ditambahkan `CacheManager.extend` dengan nama itu selalu ditolak. Penyimpanan
+dengan nama lain tidak diperiksa. Mode maintenance
 adalah state lain yang akan disimpan setiap replika untuk dirinya sendiri:
 simpan di penyimpanan bersama dengan `APP_MAINTENANCE_DRIVER=cache`
 ([Beberapa server](#beberapa-server)).

@@ -103,7 +103,8 @@ void main() {
         ('array', 'memory'),
         ('file', 'file'),
       ]) {
-        for (final shared in [true, false]) {
+        // Null: a store that cannot be built is not known to be shared.
+        for (final shared in [true, false, null]) {
           final logs = dir.createTempSync('logs');
           final app = Application.configure(basePath: dir.path)
               .withEnv({
@@ -117,9 +118,11 @@ void main() {
               })
               .withCacheStore(
                 name,
-                (c) => shared
-                    ? DatabaseStore(c.make<DatabaseManager>())
-                    : MemoryStore(),
+                (c) => switch (shared) {
+                  true => DatabaseStore(c.make<DatabaseManager>()),
+                  false => MemoryStore(),
+                  null => throw StateError('no store'),
+                },
               )
               .create();
           apps.add(app);
@@ -134,7 +137,7 @@ void main() {
               for (final check in app.configChecks)
                 for (final issue in check(app.env, app.config)) issue.message,
             ]),
-            hasLength(shared ? 0 : 1),
+            hasLength(shared ?? false ? 0 : 1),
             reason: '$setting $name shared: $shared',
           );
           // Written by now.
@@ -145,7 +148,7 @@ void main() {
               for (final file in logs.listSync().whereType<File>())
                 ...file.readAsLinesSync(),
             ]),
-            hasLength(shared ? 0 : 1),
+            hasLength(shared ?? false ? 0 : 1),
             reason: '$setting $name shared: $shared',
           );
         }

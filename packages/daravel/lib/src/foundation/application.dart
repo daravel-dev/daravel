@@ -827,8 +827,8 @@ final class Application {
     final issues = QueueConfig.check(env, config);
     final locks = config.section<QueueConfig>().uniqueLockStore;
     if (issues.isNotEmpty && _isOwnStore(locks)) {
-      final scope = _bootedStoreScope(locks, locks: true);
-      if (scope == null || scope == StateScope.cluster) {
+      if (!container.bound<CacheManager>() ||
+          _bootedStoreScope(locks, locks: true) == StateScope.cluster) {
         return const [];
       }
     }
