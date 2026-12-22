@@ -73,7 +73,11 @@ void main() {
       addTearDown(() => base.deleteSync(recursive: true));
       final app = Application.configure(basePath: base.path)
           .withSession()
-          .withAuth((auth) => auth.session<_User>('web', _Users()))
+          .withAuth(
+            (auth) => auth
+              ..session<_User>('web', _Users())
+              ..jwt<_User>('jwt', _Users()),
+          )
           .withRouting(
             web: (router) {
               router
@@ -83,6 +87,8 @@ void main() {
                   (_) async => {'guest': !await Auth.guard('web').check()},
                 );
               router.get('/mine', (_) => 'mine').middleware(['auth:web']);
+              router.get('/login', (_) => 'login').name('login');
+              router.get('/token', (_) => 'mine').middleware(['auth:jwt']);
             },
           )
           .withEnv({
@@ -111,6 +117,19 @@ void main() {
       expect(await status(app, '/mine'), 503);
       expect(await status(app, '/who'), 503);
       expect(await status(app, '/plain'), 200);
+    });
+
+    test('a guest that another guard sends to the login page goes there, '
+        'without the page to come back to', () async {
+      final handler = _Gone();
+      final app = await boot(handler);
+      final response = await app.handle(
+        Request.fake(path: '/token', headers: {'accept': 'text/html'}),
+      );
+      expect(response.status, 302);
+      expect(response.headers.first('location'), endsWith('/login'));
+      expect(response.headers.all('set-cookie'), isEmpty);
+      expect(handler.writes, 0);
     });
 
     test('any other error of a handler still fails the request', () async {
