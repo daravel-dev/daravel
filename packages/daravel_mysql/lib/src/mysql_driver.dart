@@ -1249,6 +1249,17 @@ final class MySqlDriver
       return '${result.rows.first.colByName('answer')}' == '1';
     }
 
+    // The end of the session releases the lock. close() refuses a connection
+    // that waits for an answer (the keep-alive's), which would then stay
+    // open, with the lock, for as long as this process lives.
+    Future<void> end() async {
+      try {
+        await connection.close();
+      } on Object {
+        connection.getSocket().destroy();
+      }
+    }
+
     try {
       await connection.connect(timeoutMs: connectTimeout.inMilliseconds);
       // Silent between two checks: longer than a short setting of the server.
@@ -1259,17 +1270,16 @@ final class MySqlDriver
         onWait: onWait,
       );
       if (!taken) {
-        await connection.close();
+        await end();
         return null;
       }
     } catch (_) {
-      await connection.close();
+      await end();
       rethrow;
     }
     return AdvisoryLock(
       check: () => isOne('IS_USED_LOCK($lockName) = CONNECTION_ID()'),
-      // The end of the session releases it.
-      release: connection.close,
+      release: end,
     );
   }
 

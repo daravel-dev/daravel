@@ -98,6 +98,47 @@ void main() {
     await holding;
   });
 
+  test(
+    'a release while the keep-alive is under way ends the session',
+    () async {
+      final server = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(server.close);
+      var silent = false;
+      final ended = Completer<void>();
+      server.listen((client) async {
+        final upstream = await Socket.connect(uri.host, uri.port);
+        client.listen(
+          upstream.add,
+          onError: (_) {},
+          onDone: () {
+            upstream.destroy();
+            ended.complete();
+          },
+        );
+        upstream.listen((bytes) {
+          if (!silent) {
+            client.add(bytes);
+          }
+        }, onError: (_) {});
+      });
+      final driver = MySqlDriver(
+        host: '127.0.0.1',
+        port: server.port,
+        database: uri.path.substring(1),
+        username: user.first,
+        password: user.length > 1 ? Uri.decodeComponent(user[1]) : null,
+      );
+      final lock = (await driver.advisoryLock('migrate', wait: Duration.zero))!;
+      // What the keep-alive asks, still without its answer.
+      silent = true;
+      unawaited(lock.isHeld());
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      await lock.release();
+      await ended.future.timeout(const Duration(seconds: 5));
+      expect(await Migrator(release(wait: '2'), const []).run(), isEmpty);
+    },
+  );
+
   test('a lost lock stops the run before the next migration', () async {
     final admin = release();
     final log = <String>[];
