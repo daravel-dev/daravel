@@ -61,7 +61,7 @@ atau `--path`) mengambil paket dari checkout yang sama, termasuk paket
 database dan Redis (`db:install`, `redis:install`).
 
 ### Upgrade
-<!-- sha256:fe4a7bbdda9f -->
+<!-- sha256:eba5cf04220a -->
 
 `dartisan upgrade` memindahkan proyek ke rilis terbaru di pub.dev: semua
 paket Daravel di `pubspec.yaml` (`daravel`, `dartisan_cli`, `daravel_test`,
@@ -94,6 +94,13 @@ dartisan self-update            # hanya dartisan global
 di proyek yang CLI-nya lebih tua dari command ini. Baca
 [changelog](https://github.com/daravel-dev/daravel/blob/main/CHANGELOG.md)
 sebelum pindah ke versi minor baru.
+
+Setelah selesai, `upgrade` menampilkan apa yang perlu dilihat di proyek
+sebelum deploy, misalnya berkas yang menyebut API yang dihapus versi baru.
+Yang ia ketahui adalah catatan versinya sendiri: jalankan
+`dartisan self-update` dulu untuk mendapat catatan rilis terbaru. Lalu
+`dart fix --apply` membuat perubahan yang mekanis, dan `dart analyze`
+menemukan sisanya.
 
 ## Serve, test, dan build
 <!-- sha256:ec07719e925a -->

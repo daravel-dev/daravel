@@ -355,10 +355,6 @@ final class JobProcessor {
   /// The cache key debouncing [job] (Laravel's, ADR-041).
   static String debounceKey(Job job) =>
       QueueLockKeys.debounce(job.displayName, job.debounceId);
-
-  /// The key the previous release debounced [job] under (ADR-041).
-  static String legacyDebounceKey(Job job) =>
-      QueueLockKeys.legacyDebounce(job.jobName, job.debounceId);
   final DateTime Function() _clock;
 
   /// How many jobs were released after a timeout with their handler still
@@ -394,13 +390,7 @@ final class JobProcessor {
     if (debounce != null) {
       // A newer dispatch took over. No owner at all is run: the cache may
       // have lost it, and a lost update is worse than an extra run.
-      // Laravel's key, else the previous release's (a dispatch made by an
-      // instance of it during a deploy; ADR-041).
-      final current =
-          await debounce.get<String>(debounced) ??
-          (QueueLockKeys.legacyKeys
-              ? await debounce.get<String>(legacyDebounceKey(job))
-              : null);
+      final current = await debounce.get<String>(debounced);
       if (current != null && current != owner) {
         await _finish(driver, queued, payload);
         return .deleted;
@@ -837,18 +827,12 @@ final class JobProcessor {
     await _releaseUnique(payload);
   }
 
-  /// Releases the unique-job lock(s) of [payload].
+  /// Releases the unique-job lock of [payload], under the key its dispatch
+  /// took.
   Future<void> _releaseUnique(JobPayload payload) async {
     final unique = payload.uniqueKey;
     if (unique != null) {
-      // Both formats, whichever release dispatched it (ADR-041).
-      for (final key in QueueLockKeys.uniqueKeysOf(
-        unique,
-        displayName: payload.displayName,
-        jobName: payload.jobName,
-      )) {
-        await uniqueLockRelease?.call(key);
-      }
+      await uniqueLockRelease?.call(unique);
     }
   }
 
@@ -1360,9 +1344,16 @@ final class QueueManager {
       return fake.pushed.length;
     }
     final db = database;
-    final deferToCommit =
-        (afterCommit ?? config.afterCommit) && db != null && db.inTransaction;
-    if (deferToCommit) {
+    if ((afterCommit ?? config.afterCommit) && db != null) {
+      if (!db.inTransaction) {
+        // The zone may outlive a commit or rollback. Let the database
+        // route the push before taking any unique lock.
+        Object? id;
+        await db.afterCommit(() async {
+          id = await _pushNow(job, targetQueue, targetConnection, delay);
+        });
+        return id;
+      }
       // Laravel's PendingDispatch::shouldDispatch and Queue::enqueueUsing:
       // the unique lock is taken now, at dispatch (the debounce owner only
       // at the push, after the commit: [_takeLocks]),
@@ -1374,7 +1365,10 @@ final class QueueManager {
       if (locks == null) {
         return null;
       }
-      db.afterRollback(locks.release);
+      // The transaction can roll back while lock acquisition is awaiting
+      // the store. In that case the rollback hook fires immediately.
+      Future<void>? releasing;
+      db.afterRollback(() => releasing = locks.release());
       await db.afterCommit(() async {
         try {
           await _pushHeld(job, targetQueue, targetConnection, locks);
@@ -1401,6 +1395,9 @@ final class QueueManager {
           Error.throwWithStackTrace(error, stackTrace);
         }
       });
+      if (releasing != null) {
+        await releasing;
+      }
       return null;
     }
     return _pushNow(job, targetQueue, targetConnection, delay);
@@ -1424,17 +1421,6 @@ final class QueueManager {
     final owner = const Uuid().v4();
     final previous = await store.get<String>(key);
     await store.put(key, owner, ttl: ttl);
-    // The previous release's key too, for its workers during a deploy
-    // (ADR-041); `first_dispatched_at` lives under Laravel's key only.
-    final legacy = QueueLockKeys.legacyKeys
-        ? JobProcessor.legacyDebounceKey(job)
-        : null;
-    final previousLegacy = legacy == null
-        ? null
-        : await store.get<String>(legacy);
-    if (legacy != null) {
-      await store.put(legacy, owner, ttl: QueueLockKeys.legacyTtl(ttl));
-    }
     final firstKey = '$key:first_dispatched_at';
     int? restoreFirst;
     var forgetFirst = false;
@@ -1444,17 +1430,6 @@ final class QueueManager {
           await store.forget(key);
         } else {
           await store.put(key, previous, ttl: ttl);
-        }
-      }
-      if (legacy != null && await store.get<String>(legacy) == owner) {
-        if (previousLegacy == null) {
-          await store.forget(legacy);
-        } else {
-          await store.put(
-            legacy,
-            previousLegacy,
-            ttl: QueueLockKeys.legacyTtl(ttl),
-          );
         }
       }
       if (forgetFirst) {
@@ -1504,7 +1479,6 @@ final class QueueManager {
   Future<_DispatchLocks?> _takeLocks(Job job, Duration? delay) async {
     String? uniqueKey;
     Lock? unique;
-    Lock? legacyUnique;
     final uniqueId = job.uniqueId;
     if (uniqueId != null) {
       final store = lockStore;
@@ -1522,32 +1496,15 @@ final class QueueManager {
       final ttl = job.uniqueFor == Duration.zero
           ? const Duration(days: 365)
           : job.uniqueFor;
-      // The previous release's key first, then Laravel's: an instance of
-      // either release refuses the other's dispatch during a deploy.
-      if (QueueLockKeys.legacyKeys) {
-        legacyUnique = store.lock(
-          QueueLockKeys.legacyUnique(job.jobName, uniqueId),
-          ttl: QueueLockKeys.legacyTtl(ttl),
-        );
-        if (!await legacyUnique.acquire()) {
-          logger?.debug(
-            'Unique job ${job.displayName} [$uniqueId] already pending; '
-            'skipped.',
-          );
-          return null;
-        }
-      }
       unique = store.lock(uniqueKey, ttl: ttl);
       if (!await unique.acquire()) {
-        await legacyUnique?.release();
         logger?.debug(
           'Unique job ${job.displayName} [$uniqueId] already pending; skipped.',
         );
         return null;
       }
     }
-    return _DispatchLocks(uniqueKey, unique, delay, job, logger)
-      ..legacyUnique = legacyUnique;
+    return _DispatchLocks(uniqueKey, unique, delay, job, logger);
   }
 
   /// Pushes [job] holding [locks], taking its debounce owner first; a
@@ -2201,8 +2158,6 @@ final class _DispatchLocks {
   String? owner;
   Future<void> Function()? undoDebounce;
 
-  /// The previous release's unique lock, taken with [unique] (ADR-041).
-  Lock? legacyUnique;
   bool _released = false;
 
   /// Gives both back, once.
@@ -2213,7 +2168,6 @@ final class _DispatchLocks {
     _released = true;
     try {
       await unique?.release();
-      await legacyUnique?.release();
       await undoDebounce?.call();
     } on Object catch (error, stackTrace) {
       logger?.error(

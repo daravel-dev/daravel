@@ -323,6 +323,22 @@ void main() {
       jar.remove(cookie);
     }
 
+    test('the cookie is Secure with an https APP_URL, as the session cookie '
+        '(#844)', () async {
+      for (final (secure, expected) in [(null, true), ('false', false)]) {
+        await app.shutdown();
+        await start({
+          'APP_URL': 'https://shop.test',
+          'SESSION_SECURE_COOKIE': ?secure,
+        });
+        final response = await client.post('/remember');
+        final line = response.headers
+            .all('set-cookie')
+            .singleWhere((line) => line.startsWith('${recaller()}='));
+        expect(line.split('; ').contains('secure'), expected);
+      }
+    });
+
     test('viaRemember is true for the request the cookie logged in', () async {
       await rememberThenLoseTheSession();
       final first = keep(await client.get('/via', headers: headers()));

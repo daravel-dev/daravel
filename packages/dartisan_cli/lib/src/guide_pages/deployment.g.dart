@@ -86,7 +86,7 @@ dart run bin/dartisan.dart doctor --production
 dart run bin/dartisan.dart env:encrypt --env=production
 ```
 
-`dartisan doctor --production` requires `APP_ENV=production` and checks database connectivity, the application key (`APP_KEY`), password hashing (`HASH_VERIFY`, `BCRYPT_ROUNDS`), that `/metrics` is protected and that the queue connection is not `sync`; see [Configuration](configuration.md). With `withSession()` and an `https` `APP_URL`, a session cookie that is not Secure (`SESSION_SECURE_COOKIE` not `true`, which `dartisan install session` writes as `false`) is a warning, so `doctor --production` fails until `SESSION_SECURE_COOKIE=true`. Jobs left waiting on the database queue are a note, not a failure, so a backlog never blocks the deploy that would drain it.
+`dartisan doctor --production` requires `APP_ENV=production` and checks database connectivity, the application key (`APP_KEY`), password hashing (`HASH_VERIFY`, `BCRYPT_ROUNDS`), that `/metrics` is protected and that the queue connection is not `sync`; see [Configuration](configuration.md). With `withSession()` and an `https` `APP_URL`, a session cookie that is not Secure (`SESSION_SECURE_COOKIE=false`, which `dartisan install session` wrote before 1.31) is a warning, so `doctor --production` fails until the line is removed or says `true`. Jobs left waiting on the database queue are a note, not a failure, so a backlog never blocks the deploy that would drain it.
 
 ---
 
@@ -1434,8 +1434,9 @@ request fails. Keep a different `CACHE_PREFIX` for each on a shared table.
   explicitly allowed), a 32-byte `APP_KEY` from a secret manager (the
   server does not start in production without one; `migrate` and the other
   commands that do not serve still run).
-- With an `https` `APP_URL`, `SESSION_SECURE_COOKIE=true`: otherwise a
-  production boot logs a warning and `doctor --production` fails.
+- With an `https` `APP_URL`, no `SESSION_SECURE_COOKIE=false`: with it a
+  production boot logs a warning and `doctor --production` fails. Unset,
+  the session cookie is Secure.
 - `dart run bin/dartisan.dart doctor --production` checks configuration,
   database reachability, public `/metrics`, `QUEUE_CONNECTION=sync` and
   more; run it in the container entrypoint.

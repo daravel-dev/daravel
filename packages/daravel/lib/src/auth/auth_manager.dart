@@ -233,20 +233,11 @@ final class AuthManager {
   /// [onConfigWarning] is told, once per manager, about each entry of
   /// [AuthConfig.jwtPreviousSecrets] the JWT guards skip, by its position,
   /// never its value.
-  ///
-  /// [onWarning] is taken for code written against 1.27.12, where
-  /// [register] warned about the two registrations it refuses now; it is
-  /// never called.
   AuthManager(
     this.config, {
     this._appKey,
     this.jwtDenylist,
     this._onConfigWarning,
-    @Deprecated(
-      'Never called since 1.28.0: register refuses what 1.27.12 warned '
-      'about. Remove the argument.',
-    )
-    void Function(String message)? onWarning,
   });
 
   /// The auth settings.

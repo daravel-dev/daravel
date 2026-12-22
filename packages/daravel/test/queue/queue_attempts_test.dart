@@ -320,9 +320,11 @@ void main() {
   test('releases count against tries (MaxAttemptsExceeded)', () async {
     await boot('memory');
     await app!.run(() async {
-      final lock = Cache.store(
-        app!.config.section<QueueConfig>().uniqueLockStore,
-      ).lock('overlap:blocked:k', ttl: const Duration(minutes: 5));
+      final lock =
+          Cache.store(app!.config.section<QueueConfig>().uniqueLockStore).lock(
+            'laravel-queue-overlap:Blocked:k',
+            ttl: const Duration(minutes: 5),
+          );
       expect(await lock.acquire(), isTrue);
       await Queue.push(const Blocked());
       await QueueWorker(Queue.manager)
