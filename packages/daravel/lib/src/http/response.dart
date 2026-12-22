@@ -201,8 +201,11 @@ final class Response {
 
   /// Raw bytes with an explicit content type.
   /// Laravel's `back()`: to the `Referer` when it is this site, else
-  /// [previous] (the session's previous URL), else [fallback]. A foreign
-  /// `Referer` is ignored, so it cannot make this an open redirect.
+  /// [previous] (the session's previous URL) when it is a URL of this site
+  /// (the scheme, host and port the client used, the forwarded ones behind a
+  /// trusted proxy) or a path of it (one `/`, not `//`), else [fallback]. A
+  /// foreign URL in either is ignored, so it cannot make this an open
+  /// redirect.
   ///
   /// Inertia needs 303 after PUT, PATCH and DELETE: browsers repeat the
   /// method on a 302.
@@ -218,7 +221,11 @@ final class Response {
         referer.hasAuthority &&
         referer.authority == request.uri.authority;
     return Response.redirect(
-      sameSite ? referer.toString() : previous ?? fallback,
+      sameSite
+          ? referer.toString()
+          : previous != null && _ofThisSite(request, previous)
+          ? previous
+          : fallback,
       status:
           status ??
           (request.headers.first('x-inertia') == 'true' &&
@@ -226,6 +233,26 @@ final class Response {
               ? 303
               : 302),
     );
+  }
+
+  static bool _ofThisSite(Request request, String url) {
+    // Parsers disagree on what these name.
+    if (url.contains(r'\') ||
+        url.codeUnits.any((unit) => unit <= 0x20 || unit == 0x7f)) {
+      return false;
+    }
+    if (url.startsWith('/')) {
+      return !url.startsWith('//');
+    }
+    final uri = Uri.tryParse(url);
+    // Uri knows the default port of http and https, and no other scheme is
+    // the request's.
+    return uri != null &&
+        uri.hasAuthority &&
+        uri.userInfo.isEmpty &&
+        uri.scheme == request.scheme.toLowerCase() &&
+        uri.host.toLowerCase() == request.host.toLowerCase() &&
+        uri.port == request.port;
   }
 
   /// `response()->download()`: [fileOrPath], a `File` or a path, as an
