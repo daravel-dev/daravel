@@ -1323,6 +1323,8 @@ final class QueueManager {
       });
 
   Future<void> _push(FailedJob failed, JobPayload payload) async {
+    // A queue outside the database does not look at the token.
+    CancellationToken.current?.throwIfCancelled();
     await connection(failed.connection).push(payload, queue: failed.queue);
     // It is queued again: a record left behind would be retried once more.
     await CancellationToken.uncancellable(
@@ -1722,8 +1724,19 @@ final class QueueManager {
     _DispatchLocks locks,
   ) async {
     try {
+      final driver = this.connection(connection);
+      Future<Object?> pushed() => driver.push(
+        JobPayload.forJob(
+          job,
+          uniqueKey: locks.uniqueKey,
+          debounceOwner: locks.owner,
+        ),
+        queue: queue,
+        delay: locks.wait,
+      );
       final debounce = job.debounceFor;
       if (debounce != null) {
+        CancellationToken.current?.throwIfCancelled();
         final store = lockStore;
         if (store == null) {
           throw const ConfigException('Debounced jobs need a cache store.');
@@ -1736,18 +1749,17 @@ final class QueueManager {
           ..owner = token
           ..undoDebounce = undo
           ..wait ??= overdue ? Duration.zero : debounce;
+        if (driver is! SyncQueue) {
+          // Also in cancelled work: a worker that met the new owner has
+          // dropped the job queued before, and neither would run. The sync
+          // queue runs the job here, and a cancel must reach it.
+          return await CancellationToken.uncancellable(pushed);
+        }
       }
-      final payload = JobPayload.forJob(
-        job,
-        uniqueKey: locks.uniqueKey,
-        debounceOwner: locks.owner,
-      );
-      // The locks were taken whole, and a queue outside the database does
-      // not look at the token.
+      // The unique lock was taken whole, and a queue outside the database
+      // does not look at the token.
       CancellationToken.current?.throwIfCancelled();
-      return await this
-          .connection(connection)
-          .push(payload, queue: queue, delay: locks.wait);
+      return await pushed();
     } catch (_) {
       // Nothing was queued: a unique lock left behind would skip every
       // dispatch of this id for `uniqueFor` (a year by default), and a
