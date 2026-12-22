@@ -16,13 +16,15 @@ List<String> includeReadmes() => [
 
 // An opening tag ends its line; one inside a sentence is a mention of the
 // syntax.
-final RegExp _opening = RegExp(r'<!-- include: ([^#\s]+)#([\w-]+) -->(?=\n|$)');
+final RegExp _opening = RegExp(
+  r'<!-- include: ([^#\s]+)#([\w-]+) -->(?=\r?\n|$)',
+);
 const String _closing = '<!-- /include -->';
 
 /// Replaces include blocks with the referenced regions. Throws a
 /// [StateError] that names the line of a block whose closing tag is
 /// missing: up to the closing tag of the next block it would take the text
-/// between the two.
+/// between the two. A block gets the line endings of its opening tag.
 String expandIncludes(String markdown) {
   final out = StringBuffer();
   var end = 0;
@@ -40,9 +42,10 @@ String expandIncludes(String markdown) {
       );
     }
     final code = extractRegion(File(path).readAsStringSync(), region, path);
+    final newline = markdown.startsWith('\r', opening.end) ? '\r\n' : '\n';
     out
       ..write(markdown.substring(end, opening.end))
-      ..write('\n```dart\n$code\n```\n$_closing');
+      ..write('\n```dart\n$code\n```\n$_closing'.replaceAll('\n', newline));
     end = close + _closing.length;
   }
   return '${out..write(markdown.substring(end))}';

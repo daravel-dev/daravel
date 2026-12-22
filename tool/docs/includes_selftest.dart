@@ -90,6 +90,13 @@ void main() {
     'expanding twice changes nothing',
   );
 
+  // A page with CRLF line endings: its blocks are refreshed, with those.
+  check(
+    expandIncludes(stale.replaceAll('\n', '\r\n')) ==
+        expandIncludes(stale).replaceAll('\n', '\r\n'),
+    'a page with CRLF line endings is expanded and keeps them',
+  );
+
   // A block without its closing tag is refused, with its line: read up to
   // the closing tag of a later block, it would take the prose in between.
   const open = '<!-- include: $self#selftest-inner -->';
@@ -100,6 +107,7 @@ void main() {
     ('on the last line', '${whole}Between.\n$open', 4),
     ('directly above another', '$open\n$whole', 1),
     ('after a list marker', 'Before.\n- $open\nBetween.\n- $whole', 2),
+    ('with CRLF', 'Before.\r\n$open\r\nBetween.\r\n$open\r\n', 2),
   ]) {
     try {
       expandIncludes(page);
