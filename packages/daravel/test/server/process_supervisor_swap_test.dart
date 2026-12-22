@@ -50,6 +50,9 @@ void main() {
   /// The readiness requests each port got.
   final hits = <int, int>{};
 
+  /// Ports whose children answer their readiness and never end the body.
+  final endless = <int>{};
+
   /// Ports whose children do not listen.
   final silent = <int>{};
 
@@ -69,6 +72,7 @@ void main() {
     ready.clear();
     hits.clear();
     silent.clear();
+    endless.clear();
     holdFirstGeneration = null;
     held = 0;
     stubborn = false;
@@ -119,6 +123,12 @@ void main() {
         request.response.headers.set('x-daravel-process-token', token);
       }
       request.response.statusCode = status;
+      if (endless.contains(at)) {
+        request.response
+          ..bufferOutput = false
+          ..write('ok');
+        return;
+      }
       unawaited(request.response.close());
     });
   }
@@ -244,6 +254,21 @@ void main() {
     expect(fresh.map((c) => c.signals), everyElement(isEmpty));
     expect(manager.generation, 1);
     expect(manager.ports, [port + 2, port + 3]);
+  });
+
+  test('a child whose readiness answer never ends is not ready, within the '
+      'ready timeout', () async {
+    final manager = await started(
+      readyTimeout: const Duration(milliseconds: 800),
+    );
+    endless.add(port + 2);
+    final watch = Stopwatch()..start();
+    final result = await manager.swap().timeout(const Duration(seconds: 20));
+    expect(result, isA<SwapRolledBack>());
+    expect((result as SwapRolledBack).reason, contains('${port + 2}'));
+    // Not the five seconds one answer may take.
+    expect(watch.elapsed, lessThan(const Duration(seconds: 4)));
+    expect(manager.generation, 0);
   });
 
   test('a generation that is not ready in time is killed and the old one '

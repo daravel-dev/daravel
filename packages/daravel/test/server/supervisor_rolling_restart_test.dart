@@ -261,6 +261,29 @@ void main() {
     expect(rounds.every((r) => r.completed), isTrue);
   }, timeout: const Timeout(Duration(minutes: 2)));
 
+  test('the round after it has a ready timeout of its own, the longest asked '
+      'for', () async {
+    final supervisor = await supervised(1);
+    final waits = <int>[];
+    await runZoned(
+      () => Future.wait([
+        supervisor.rollingRestart(readyTimeout: const Duration(seconds: 71)),
+        supervisor.rollingRestart(readyTimeout: const Duration(seconds: 72)),
+        supervisor.rollingRestart(readyTimeout: const Duration(seconds: 74)),
+        supervisor.rollingRestart(readyTimeout: const Duration(seconds: 73)),
+      ]),
+      zoneSpecification: ZoneSpecification(
+        createTimer: (self, parent, zone, duration, callback) {
+          if (duration.inSeconds > 70 && duration.inSeconds < 75) {
+            waits.add(duration.inSeconds);
+          }
+          return parent.createTimer(zone, duration, callback);
+        },
+      ),
+    );
+    expect(waits, [71, 74]);
+  }, timeout: const Timeout(Duration(minutes: 2)));
+
   test('an unexpected error ends the round with a result, never as a '
       'failed future; a call during it still gets its round', () async {
     final supervisor = await supervised(3);

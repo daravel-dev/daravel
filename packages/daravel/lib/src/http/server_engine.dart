@@ -448,8 +448,9 @@ final class ServeOptions {
   final bool handleSignals;
 
   /// How long the supervisor waits for a worker isolate to boot and bind
-  /// the port, and that of `APP_PROCESSES` for a process to listen, at the
-  /// start, after a restart and in a swap (`SERVER_READY_TIMEOUT`, 30 s).
+  /// the port, at the start and after a restart, and that of `APP_PROCESSES`
+  /// for a process, at the start and in a swap (`SERVER_READY_TIMEOUT`,
+  /// 30 s).
   final Duration readyTimeout;
 
   /// Runs a queue worker in its own isolate next to the HTTP workers

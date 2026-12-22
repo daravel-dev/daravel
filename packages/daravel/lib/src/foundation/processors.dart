@@ -247,11 +247,23 @@ int? _bytes(String path) {
   return bytes == null || bytes < 0 ? null : bytes;
 }
 
-/// `memory.limit_in_bytes` of [group] (cgroup v1), which without a limit
-/// holds the most the kernel counts to: 2^63 less a page or so.
+/// `memory.limit_in_bytes` of [group] (cgroup v1), or the smaller limit of
+/// a group around it, which `hierarchical_memory_limit` of `memory.stat`
+/// tells also when that group is not mounted here. Without a limit both
+/// hold the most the kernel counts to: 2^63 less a page or so.
 int? _legacyBytes(String group) {
-  final bytes = _bytes('$group/memory.limit_in_bytes');
-  return bytes == null || bytes >= 1 << 62 ? null : bytes;
+  int? tightest;
+  for (final bytes in [
+    _bytes('$group/memory.limit_in_bytes'),
+    for (final line in _lines('$group/memory.stat'))
+      if (line.startsWith('hierarchical_memory_limit '))
+        int.tryParse(line.split(' ').last.trim()),
+  ]) {
+    if (bytes != null && bytes >= 0 && bytes < 1 << 62) {
+      tightest = math.min(tightest ?? bytes, bytes);
+    }
+  }
+  return tightest;
 }
 
 /// `mountinfo` writes a space in a path as `\040`.

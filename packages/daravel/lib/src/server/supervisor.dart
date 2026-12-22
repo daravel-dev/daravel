@@ -140,7 +140,12 @@ final class WorkerSessions {
 /// drain failed after it was ready.
 final class WorkerFailed {
   /// Worker [index] (its spawn [generation]) failed: [error].
-  const WorkerFailed(this.index, this.error, {this.generation});
+  const WorkerFailed(
+    this.index,
+    this.error, {
+    this.generation,
+    this.releasing = false,
+  });
 
   /// The worker's index.
   final int index;
@@ -152,15 +157,22 @@ final class WorkerFailed {
   /// earlier spawn, which can come in after its replacement was spawned,
   /// does not fail the replacement. Null counts as the current spawn.
   final int? generation;
+
+  /// Whether the worker is still closing what it opened, and sends a
+  /// [WorkerDrained] once it has.
+  final bool releasing;
 }
 
 /// Sent by a worker after draining.
 final class WorkerDrained {
   /// Worker [index] finished its requests and stopped.
-  const WorkerDrained(this.index);
+  const WorkerDrained(this.index, {this.generation});
 
   /// The worker's index.
   final int index;
+
+  /// Which spawn of it, as [WorkerFailed.generation].
+  final int? generation;
 }
 
 /// Sent by a worker whose application asked to be started again
@@ -227,6 +239,10 @@ final class _Worker {
 
   /// Completes with whether its replacement became ready.
   Completer<bool>? replaced;
+
+  /// Set while a worker that failed to start closes what it opened;
+  /// completes when it has, or has exited.
+  Completer<void>? releasing;
   ReceivePort? exitPort;
   ReceivePort? errorPort;
 }
@@ -330,6 +346,14 @@ final class Supervisor {
   late final CrashWindow _crashes = CrashWindow(maxCrashesPerMinute);
   final Completer<void> _done = Completer<void>();
   final List<StreamSubscription<ProcessSignal>> _signals = [];
+
+  /// The respawns that wait for their delay.
+  final Set<Timer> _respawns = <Timer>{};
+
+  /// How long a worker that failed to start may take to close what it
+  /// opened before it is killed: a little more than the application gives
+  /// itself ([Application.failedStartTimeout]).
+  static const Duration _releaseAllowance = Duration(seconds: 12);
   late final ReceivePort _inbox;
   late final SendPort _coordinatorPort;
   bool _stopping = false;
@@ -454,6 +478,7 @@ final class Supervisor {
       );
     } on Object {
       worker.spawning = false;
+      _ready.remove(worker.index);
       exitPort.close();
       errorPort.close();
       if (_stopping) {
@@ -502,6 +527,17 @@ final class Supervisor {
       // the port once ready and served as a worker nobody tracked,
       // drained or counted, next to the one spawned in its place.
       _ready.remove(worker.index);
+      if (worker.releasing case final releasing?) {
+        await releasing.future.timeout(
+          _releaseAllowance,
+          onTimeout: () => logger.warning(
+            'Worker ${worker.index} failed to start, and did not close what '
+            'it had opened within ${_releaseAllowance.inSeconds}s; killing '
+            'it. $error',
+          ),
+        );
+        worker.releasing = null;
+      }
       exitPort.close();
       errorPort.close();
       worker.exitPort = null;
@@ -578,13 +614,21 @@ final class Supervisor {
           );
           return;
         }
+        if (message.releasing) {
+          failed?.releasing = Completer<void>();
+        }
         ready.completeError(
           StateError('Worker ${message.index} failed: ${message.error}'),
         );
         failed?.replaced?.complete(false);
         failed?.replaced = null;
       case WorkerDrained():
-        workerAt(message.index)?.drained = true;
+        final worker = workerAt(message.index);
+        if (worker != null &&
+            (message.generation ?? worker.generation) == worker.generation) {
+          worker.drained = true;
+          _released(worker);
+        }
       case WorkerSessions():
         final worker = workerAt(message.index);
         if (worker != null && worker.generation == message.generation) {
@@ -595,13 +639,26 @@ final class Supervisor {
     }
   }
 
+  void _released(_Worker worker) {
+    if (worker.releasing case final releasing? when !releasing.isCompleted) {
+      releasing.complete();
+    }
+  }
+
   void _onWorkerExit(_Worker worker) {
+    if (worker.releasing != null) {
+      // It failed to start: _spawn, which waits for this, reports that.
+      _released(worker);
+      return;
+    }
     worker.exitPort?.close();
     worker.errorPort?.close();
     if (worker.killed || !worker.drained) {
       // Killed (a rolling restart whose drain timed out: its server may
       // have stopped, but a request still held its transaction) or
-      // crashed: its sockets stay open, and its sessions with them.
+      // crashed: its sockets stay open, and its sessions with them. One
+      // that drained and ended by itself has none open, whatever it last
+      // reported: an open socket keeps its isolate alive.
       _endSessionsLater(
         worker,
         worker.killed ? 'killed after its drain timed out' : 'crashed',
@@ -641,7 +698,7 @@ final class Supervisor {
       unawaited(_respawn(worker));
       return;
     }
-    final backoff = _crashes.add(DateTime.now());
+    final backoff = _crashes.add();
     if (backoff == null) {
       logger.error(
         'Crash loop: ${_crashes.length} worker exits within a minute; '
@@ -655,7 +712,12 @@ final class Supervisor {
       'Worker ${worker.index} exited unexpectedly; respawning in '
       '${backoff.inSeconds}s.',
     );
-    unawaited(Future<void>.delayed(backoff, () => _respawn(worker)));
+    late final Timer timer;
+    timer = Timer(backoff, () {
+      _respawns.remove(timer);
+      unawaited(_respawn(worker));
+    });
+    _respawns.add(timer);
   }
 
   Future<void> _respawn(_Worker worker) async {
@@ -679,6 +741,9 @@ final class Supervisor {
   Future<RollingRestart>? _rolling;
   Completer<RollingRestart>? _pendingRoll;
 
+  /// The longest ready timeout asked for the pending round.
+  Duration _pendingTimeout = Duration.zero;
+
   /// Called with the outcome of each [rollingRestart] (the application
   /// dispatches it as [WorkersRestarted]).
   void Function(RollingRestart result)? onRollingRestart;
@@ -698,13 +763,17 @@ final class Supervisor {
   /// skipped.
   ///
   /// One round at a time: called during a round, it runs one more round
-  /// after it (however many calls came meanwhile), whose result the later
-  /// calls get.
+  /// after it (however many calls came meanwhile, with the longest
+  /// [readyTimeout] of theirs), whose result the later calls get.
   Future<RollingRestart> rollingRestart({Duration? readyTimeout}) {
+    final timeout = readyTimeout ?? options.readyTimeout;
     if (_rolling != null) {
+      if (_pendingRoll == null || timeout > _pendingTimeout) {
+        _pendingTimeout = timeout;
+      }
       return (_pendingRoll ??= Completer<RollingRestart>()).future;
     }
-    final round = _roll(readyTimeout ?? options.readyTimeout);
+    final round = _roll(timeout);
     _rolling = round;
     unawaited(
       round.whenComplete(() {
@@ -712,7 +781,7 @@ final class Supervisor {
         final pending = _pendingRoll;
         _pendingRoll = null;
         if (pending != null) {
-          pending.complete(rollingRestart(readyTimeout: readyTimeout));
+          pending.complete(rollingRestart(readyTimeout: _pendingTimeout));
         }
       }),
     );
@@ -840,6 +909,11 @@ final class Supervisor {
       return done;
     }
     _stopping = true;
+    // A timer left would keep the program running after [done].
+    for (final timer in _respawns) {
+      timer.cancel();
+    }
+    _respawns.clear();
     try {
       onStopping?.call();
     } on Object catch (error, stackTrace) {
@@ -1132,11 +1206,32 @@ final class Supervisor {
     );
     final Application app;
     _SessionReporter? reporting;
+    var failed = false;
+    void reportFailure(Object error, {bool releasing = false}) {
+      if (!failed) {
+        failed = true;
+        spawn.supervisor.send(
+          WorkerFailed(
+            spawn.index,
+            '$error',
+            generation: spawn.generation,
+            releasing: releasing,
+          ),
+        );
+      }
+    }
+
     try {
       app = guard.create(spawn.factory);
       reporting = _reportSessions(app, spawn);
       final options = spawn.options;
       app
+        // At once, with the sessions open now: closing them may take longer
+        // than the supervisor waits.
+        ..onStartFailed = (error) {
+          reporting?.report();
+          reportFailure(error, releasing: true);
+        }
         ..coordinator = channel
         ..markSupervised()
         // What the server runs, also when `serve` flags rather than the
@@ -1152,8 +1247,9 @@ final class Supervisor {
       await app.boot();
     } catch (error) {
       reporting?.cancel();
+      reportFailure(error);
       spawn.supervisor.send(
-        WorkerFailed(spawn.index, '$error', generation: spawn.generation),
+        WorkerDrained(spawn.index, generation: spawn.generation),
       );
       control.close();
       return;
@@ -1200,12 +1296,12 @@ final class Supervisor {
         spawn.supervisor.send(WorkerRestarting(spawn.index));
       }
     } catch (error) {
-      spawn.supervisor.send(
-        WorkerFailed(spawn.index, '$error', generation: spawn.generation),
-      );
+      reportFailure(error);
     } finally {
       reporting.cancel();
-      spawn.supervisor.send(WorkerDrained(spawn.index));
+      spawn.supervisor.send(
+        WorkerDrained(spawn.index, generation: spawn.generation),
+      );
       channel.close();
       control.close();
     }

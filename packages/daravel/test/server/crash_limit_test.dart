@@ -41,13 +41,18 @@ void main() {
   }
 
   group('the crashes of one minute', () {
-    final start = DateTime(2026, 12, 22, 12);
-    DateTime at(int seconds) => start.add(Duration(seconds: seconds));
+    late Duration now;
+    setUp(() => now = Duration.zero);
+    CrashWindow window(int max) => CrashWindow(max, elapsed: () => now);
+    Duration? crash(CrashWindow crashes, Duration at) {
+      now = at;
+      return crashes.add();
+    }
 
     test('are restarted after 1, 2, 4 and 8 seconds; the fifth is not', () {
-      final crashes = CrashWindow(5);
+      final crashes = window(5);
       expect(
-        [for (var i = 0; i < 5; i++) crashes.add(at(i))],
+        [for (var i = 0; i < 5; i++) crash(crashes, Duration(seconds: i))],
         const [
           Duration(seconds: 1),
           Duration(seconds: 2),
@@ -60,20 +65,224 @@ void main() {
     });
 
     test('wait 32 seconds at most', () {
-      final crashes = CrashWindow(100);
-      final waits = [for (var i = 0; i < 20; i++) crashes.add(at(i))];
+      final crashes = window(100);
+      final waits = [
+        for (var i = 0; i < 20; i++) crash(crashes, Duration(seconds: i)),
+      ];
       expect(waits.skip(5), everyElement(const Duration(seconds: 32)));
     });
 
-    test('are forgotten after it, and by a clear', () {
-      final crashes = CrashWindow(2);
-      expect(crashes.add(at(0)), const Duration(seconds: 1));
-      expect(crashes.add(at(61)), const Duration(seconds: 1));
+    test('are forgotten a whole minute later, and by a clear', () {
+      const minute = Duration(minutes: 1);
+      const moment = Duration(milliseconds: 1);
+      final crashes = window(2);
+      expect(crash(crashes, Duration.zero), const Duration(seconds: 1));
+      // A minute later to the moment: outside the minute.
+      expect(crash(crashes, minute), const Duration(seconds: 1));
       crashes.clear();
-      expect(crashes.add(at(62)), const Duration(seconds: 1));
-      expect(crashes.add(at(63)), isNull);
+      expect(crash(crashes, minute), const Duration(seconds: 1));
+      expect(crash(crashes, minute * 2 - moment), isNull);
     });
   });
+
+  group('ProcessSupervisor', () {
+    late MemoryHandler log;
+    late List<_FakeChild> children;
+    late List<(Duration, _FakeTimer)> timers;
+
+    /// Whether the executable is gone.
+    late bool gone;
+    late ServerSocket listener;
+    setUp(() async {
+      log = MemoryHandler();
+      children = [];
+      timers = [];
+      gone = false;
+      listener = await ServerSocket.bind('127.0.0.1', 0);
+      addTearDown(listener.close);
+      listener.listen((socket) => socket.destroy());
+    });
+
+    ProcessSupervisor supervisor() {
+      final made = ProcessSupervisor(
+        executable: 'unused',
+        arguments: const [],
+        options: ServeOptions(host: '127.0.0.1', port: listener.port),
+        processes: 1,
+        logger: Logger(handlers: [log]),
+        handleSignals: false,
+        startProcess: (executable, arguments, {environment}) async {
+          if (gone) {
+            throw const ProcessException('unused', [], 'no such file');
+          }
+          children.add(_FakeChild());
+          return children.last;
+        },
+      );
+      addTearDown(made.stop);
+      return made;
+    }
+
+    /// Runs [body] with the restarts' timers, those of whole seconds, in the
+    /// test's hands.
+    Future<void> withTimers(Future<void> Function() body) => runZoned(
+      body,
+      zoneSpecification: ZoneSpecification(
+        createTimer: (self, parent, zone, duration, callback) {
+          if (duration < const Duration(seconds: 1) ||
+              duration.inSeconds > 16) {
+            return parent.createTimer(zone, duration, callback);
+          }
+          final timer = _FakeTimer(() => zone.runGuarded(callback));
+          timers.add((duration, timer));
+          return timer;
+        },
+      ),
+    );
+
+    List<int> delays() => [
+      for (final (duration, _) in timers) duration.inSeconds,
+    ];
+
+    test(
+      'a restart that cannot start the program is a crash, tried again '
+      'after a longer delay',
+      () => withTimers(() async {
+        final server = supervisor();
+        await server.start();
+        timers.clear();
+        gone = true;
+        children.single.exit(1);
+        await pumpEventQueue();
+        expect(delays(), [1]);
+        timers.last.$2.fire();
+        await pumpEventQueue();
+        expect(delays(), [1, 2]);
+        expect(server.exitCode, 0);
+        // It is back: the third try starts it.
+        gone = false;
+        timers.last.$2.fire();
+        await pumpEventQueue();
+        expect(children, hasLength(2));
+        expect(delays(), [1, 2]);
+        expect(log.hasLogged(LogLevel.error, 'could not be started'), isTrue);
+      }),
+    );
+
+    test(
+      'gives up on a program that never starts again',
+      () => withTimers(() async {
+        final server = supervisor();
+        await server.start();
+        timers.clear();
+        gone = true;
+        children.single.exit(1);
+        await pumpEventQueue();
+        for (var i = 0; i < 4; i++) {
+          timers.last.$2.fire();
+          await pumpEventQueue();
+        }
+        expect(delays(), [1, 2, 4, 8]);
+        await server.done.timeout(const Duration(seconds: 5));
+        expect(server.exitCode, 1);
+      }),
+    );
+
+    test(
+      'a stop cancels the restart that waits',
+      () => withTimers(() async {
+        final server = supervisor();
+        await server.start();
+        timers.clear();
+        children.single.exit(1);
+        await pumpEventQueue();
+        final restart = timers.single.$2;
+        expect(restart.isActive, isTrue);
+        await server.stop();
+        expect(restart.isActive, isFalse);
+        expect(children, hasLength(1));
+      }),
+    );
+  });
+
+  test('Supervisor: a respawn that cannot spawn its isolate is a crash, '
+      'tried again; a stop cancels the one that waits', () async {
+    final log = MemoryHandler();
+    // A factory that can be sent to an isolate until the test puts a port in
+    // what it captures.
+    final captured = <Object>[];
+    final supervisor = Supervisor(
+      _factory(captured),
+      ServeOptions(
+        host: '127.0.0.1',
+        port: await freePort(),
+        isolates: 1,
+        handleSignals: false,
+        readyTimeout: const Duration(seconds: 60),
+      ),
+      logger: Logger(handlers: [log]),
+    );
+    addTearDown(supervisor.stop);
+    final timers = <Timer>[];
+    await runZoned(
+      () async {
+        await supervisor.start();
+        final unsendable = ReceivePort();
+        addTearDown(unsendable.close);
+        captured.add(unsendable);
+        final server = _Isolates(supervisor, supervisor.ports.single);
+        await server.crash();
+        final deadline = DateTime.now().add(const Duration(seconds: 20));
+        while (!log.hasLogged(LogLevel.warning, 'respawning in 2s') &&
+            DateTime.now().isBefore(deadline)) {
+          await Future<void>.delayed(const Duration(milliseconds: 20));
+        }
+        expect(log.hasLogged(LogLevel.error, 'Respawn of worker 0'), isTrue);
+        expect(log.hasLogged(LogLevel.warning, 'respawning in 2s'), isTrue);
+        final waiting = timers.last;
+        expect(waiting.isActive, isTrue);
+        await supervisor.stop();
+        expect(waiting.isActive, isFalse);
+      },
+      zoneSpecification: ZoneSpecification(
+        createTimer: (self, parent, zone, duration, callback) {
+          final timer = parent.createTimer(zone, duration, callback);
+          if (duration == const Duration(seconds: 2)) {
+            timers.add(timer);
+          }
+          return timer;
+        },
+      ),
+    );
+  }, timeout: const Timeout(Duration(minutes: 2)));
+}
+
+ApplicationFactory _factory(List<Object> captured) => () {
+  // Read, so that the closure holds it.
+  captured.length;
+  return crashingApp();
+};
+
+final class _FakeTimer implements Timer {
+  _FakeTimer(this._callback);
+
+  final void Function() _callback;
+
+  void fire() {
+    if (isActive) {
+      isActive = false;
+      _callback();
+    }
+  }
+
+  @override
+  bool isActive = true;
+
+  @override
+  void cancel() => isActive = false;
+
+  @override
+  int get tick => isActive ? 0 : 1;
 }
 
 /// A server under a supervisor whose only worker the test crashes.

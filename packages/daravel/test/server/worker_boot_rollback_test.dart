@@ -18,6 +18,12 @@ final String traceFile =
 /// While this file is there, a worker does not boot.
 final String brokenFile = '$traceFile.broken';
 
+/// While this file is there, a session does not close.
+final String stuckFile = '$traceFile.stuck';
+
+/// While this file is there, a provider takes three seconds to shut down.
+final String slowFile = '$traceFile.slow';
+
 void _trace(String line) =>
     File(traceFile)
         .writeAsStringSync('$line\n', mode: FileMode.append, flush: true);
@@ -27,6 +33,10 @@ final class _SessionDriver implements SessionTerminatingDriver {
 
   @override
   String get name => 'fake';
+
+  // Read by each report of the worker's sessions.
+  @override
+  SqlDialect get dialect => SqlDialect.postgres;
 
   @override
   bool get isConnected => _open;
@@ -39,6 +49,10 @@ final class _SessionDriver implements SessionTerminatingDriver {
 
   @override
   Future<void> close() async {
+    if (File(stuckFile).existsSync()) {
+      _trace('session kept');
+      throw StateError('the connection does not close');
+    }
     // Slower than a message to the supervisor.
     await Future<void>.delayed(const Duration(milliseconds: 200));
     _open = false;
@@ -56,10 +70,6 @@ final class _OpensSession extends ServiceProvider {
   @override
   Future<void> boot(Container container) async {
     await container.make<DatabaseManager>().connection('fake');
-    // Long enough for the worker to have reported it.
-    await Future<void>.delayed(
-      Supervisor.sessionReportInterval + const Duration(milliseconds: 300),
-    );
   }
 }
 
@@ -71,8 +81,11 @@ final class _StartsTimer extends ServiceProvider {
       _timer = Timer.periodic(const Duration(seconds: 1), (_) {});
 
   @override
-  void shutdown(Container container) {
+  Future<void> shutdown(Container container) async {
     _timer?.cancel();
+    if (File(slowFile).existsSync()) {
+      await Future<void>.delayed(const Duration(seconds: 3));
+    }
     _trace('timer stopped');
   }
 }
@@ -103,7 +116,7 @@ Application app() => Application.configure(basePath: Directory.systemTemp.path)
 
 void main() {
   void clean() {
-    for (final path in [traceFile, brokenFile]) {
+    for (final path in [traceFile, brokenFile, stuckFile, slowFile]) {
       if (File(path).existsSync()) {
         File(path).deleteSync();
       }
@@ -113,12 +126,15 @@ void main() {
   setUp(clean);
   tearDown(clean);
 
-  test('a worker that fails to boot closes what it opened before the '
-      'supervisor hears of it', () async {
-    File(brokenFile).writeAsStringSync('');
-    final log = MemoryHandler();
-    final terminated = <String>[];
-    final supervisor = Supervisor(
+  late MemoryHandler log;
+  late List<String> terminated;
+
+  Future<Supervisor> supervisor({
+    Duration readyTimeout = const Duration(seconds: 60),
+  }) async {
+    log = MemoryHandler();
+    terminated = [];
+    final made = Supervisor(
       app,
       ServeOptions(
         host: '127.0.0.1',
@@ -126,32 +142,63 @@ void main() {
         isolates: 1,
         handleSignals: false,
         shutdownTimeout: const Duration(seconds: 5),
-        readyTimeout: const Duration(seconds: 60),
+        readyTimeout: readyTimeout,
       ),
       logger: Logger(handlers: [log]),
       terminateSession: (connection, id, proceed) async {
-        terminated.add(id);
+        terminated.add('$connection $id');
         return true;
       },
     );
-    await expectLater(
-      supervisor.start(),
-      throwsA(
-        isA<StateError>().having(
-          (e) => e.message,
-          'message',
-          contains('the third provider fails'),
-        ),
-      ),
-    );
+    addTearDown(made.stop);
+    return made;
+  }
+
+  final throwsWhy = throwsA(
+    isA<StateError>().having(
+      (e) => e.message,
+      'message',
+      contains('the third provider fails'),
+    ),
+  );
+
+  test('a worker that fails to boot closes what it opened before the '
+      'supervisor ends it', () async {
+    File(brokenFile).writeAsStringSync('');
+    final server = await supervisor();
+    await expectLater(server.start(), throwsWhy);
     expect(File(traceFile).readAsLinesSync(), [
       'session opened',
       'timer stopped',
       'session closed',
     ]);
-    await supervisor.done.timeout(const Duration(seconds: 10));
+    await server.done.timeout(const Duration(seconds: 10));
     // Closed by the worker: the supervisor has none to end from outside.
     expect(terminated, isEmpty);
     expect(log.hasLogged(LogLevel.warning, 'session'), isFalse);
+  }, timeout: const Timeout(Duration(minutes: 2)));
+
+  test('a session that a worker which failed to boot does not close is ended '
+      'from outside, however short it was open', () async {
+    File(brokenFile).writeAsStringSync('');
+    File(stuckFile).writeAsStringSync('');
+    final server = await supervisor();
+    await expectLater(server.start(), throwsWhy);
+    await server.done.timeout(const Duration(seconds: 10));
+    expect(File(traceFile).readAsLinesSync(), contains('session kept'));
+    expect(terminated, ['fake session']);
+  }, timeout: const Timeout(Duration(minutes: 2)));
+
+  test('why a worker did not boot is told, also when what it opened takes '
+      'longer to close than the ready timeout', () async {
+    File(brokenFile).writeAsStringSync('');
+    File(slowFile).writeAsStringSync('');
+    final server = await supervisor(readyTimeout: const Duration(seconds: 2));
+    await expectLater(server.start(), throwsWhy);
+    expect(File(traceFile).readAsLinesSync(), [
+      'session opened',
+      'timer stopped',
+      'session closed',
+    ], reason: 'it is not killed while it closes');
   }, timeout: const Timeout(Duration(minutes: 2)));
 }

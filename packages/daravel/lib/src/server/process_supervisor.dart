@@ -186,6 +186,9 @@ final class ProcessSupervisor {
   bool _swapping = false;
   late final CrashWindow _crashes = CrashWindow(maxCrashesPerMinute);
   final List<StreamSubscription<ProcessSignal>> _signals = [];
+
+  /// The restarts that wait for their delay.
+  final Set<Timer> _restarts = <Timer>{};
   final Completer<void> _done = Completer<void>();
   bool _stopping = false;
   int _exitCode = 0;
@@ -363,7 +366,8 @@ final class ProcessSupervisor {
   }
 
   Future<void> _waitReady(int index) async {
-    final deadline = DateTime.now().add(options.readyTimeout);
+    final watch = Stopwatch()..start();
+    Duration left() => options.readyTimeout - watch.elapsed;
     while (true) {
       if (_stopping) {
         throw StateError(
@@ -376,7 +380,7 @@ final class ProcessSupervisor {
         final socket = await Socket.connect(
           options.host,
           portOf(index, bank: 0),
-          timeout: const Duration(seconds: 1),
+          timeout: _atMost(const Duration(seconds: 1), left()),
         );
         // Linux can connect a socket to itself when it dials a free port
         // of the ephemeral range (TCP simultaneous open): source port ==
@@ -388,7 +392,7 @@ final class ProcessSupervisor {
         }
         throw const SocketException('connected to itself');
       } on SocketException {
-        if (DateTime.now().isAfter(deadline)) {
+        if (left() <= Duration.zero) {
           throw TimeoutException(
             'Process $index did not listen on port '
             '${portOf(index, bank: 0)} within '
@@ -427,26 +431,46 @@ final class ProcessSupervisor {
       _finishIfStopped();
       return;
     }
-    final backoff = _crashes.add(DateTime.now());
+    _crashed(index, 'exited ($code)');
+  }
+
+  /// Counts a crash of child [index], which [what] tells, and starts it
+  /// again after a delay, or gives up. A restart that fails is one too.
+  void _crashed(int index, String what) {
+    final backoff = _crashes.add();
     if (backoff == null) {
       logger.error(
-        'Process $index exited ($code). Crash loop: ${_crashes.length} '
+        'Process $index $what. Crash loop: ${_crashes.length} '
         'exits within a minute; stopping with exit code 1.',
       );
       _exitCode = 1;
       unawaited(stop());
       return;
     }
-    logger.error(
-      'Process $index exited ($code); restarting in ${backoff.inSeconds}s.',
-    );
+    logger.error('Process $index $what; restarting in ${backoff.inSeconds}s.');
     final generation = _generation;
-    Timer(backoff, () {
-      // A swap in the meantime put a child of the new generation there.
-      if (!_stopping && _generation == generation) {
-        unawaited(_spawn(index));
-      }
+    late final Timer timer;
+    timer = Timer(backoff, () {
+      _restarts.remove(timer);
+      unawaited(_respawn(index, generation));
     });
+    _restarts.add(timer);
+  }
+
+  /// Starts child [index] again, unless a swap in the meantime put a child of
+  /// a new generation there. One that cannot be started (the executable is
+  /// gone) has crashed once more.
+  Future<void> _respawn(int index, int generation) async {
+    if (_stopping || _generation != generation) {
+      return;
+    }
+    try {
+      await _spawn(index);
+    } on Object catch (error) {
+      if (!_stopping && _generation == generation) {
+        _crashed(index, 'could not be started ($error)');
+      }
+    }
   }
 
   /// Asks every child to stop and waits up to the shutdown timeout before
@@ -456,6 +480,11 @@ final class ProcessSupervisor {
       return done;
     }
     _stopping = true;
+    // A timer left would keep the program running after [done].
+    for (final timer in _restarts) {
+      timer.cancel();
+    }
+    _restarts.clear();
     // Before the first await: a start that returns during it signals its
     // own child, which this loop must not signal again. The generation a
     // swap replaced is already draining.
@@ -681,7 +710,8 @@ final class ProcessSupervisor {
   /// within [ServeOptions.readyTimeout]. The timeout names what it last
   /// answered.
   Future<void> _waitAnswering(int port, int index, String token) async {
-    final deadline = DateTime.now().add(options.readyTimeout);
+    final watch = Stopwatch()..start();
+    Duration left() => options.readyTimeout - watch.elapsed;
     final path = readinessPath;
     String? last;
     final client = HttpClient()
@@ -694,7 +724,7 @@ final class ProcessSupervisor {
             final socket = await Socket.connect(
               options.host,
               port,
-              timeout: const Duration(seconds: 1),
+              timeout: _atMost(const Duration(seconds: 1), left()),
             );
             final selfConnected = socket.port == socket.remotePort;
             socket.destroy();
@@ -704,12 +734,15 @@ final class ProcessSupervisor {
           } else {
             final request = await client
                 .get(options.host, port, path)
-                .timeout(const Duration(seconds: 2));
+                .timeout(_atMost(const Duration(seconds: 2), left()));
             request.headers.set(_tokenHeader, token);
             final response = await request.close().timeout(
-              const Duration(seconds: 5),
+              _atMost(const Duration(seconds: 5), left()),
             );
-            await response.drain<void>();
+            // The body too: an answer that never ends is not one.
+            await response.drain<void>().timeout(
+              _atMost(const Duration(seconds: 5), left()),
+            );
             final status = response.statusCode;
             if (response.headers.value(_tokenHeader) != token) {
               last =
@@ -723,10 +756,13 @@ final class ProcessSupervisor {
             }
           }
         } on Object catch (error) {
-          // Not listening, or not answering yet.
-          last = '$error';
+          // Not listening, or not answering yet. An attempt that the end of
+          // the time cut short says less than the one before it.
+          if (last == null || left() > Duration.zero) {
+            last = '$error';
+          }
         }
-        if (DateTime.now().isAfter(deadline)) {
+        if (left() <= Duration.zero) {
           throw TimeoutException(
             'process $index on port $port was not ready'
             '${path == null ? '' : ' ($path)'} within '
@@ -741,6 +777,10 @@ final class ProcessSupervisor {
       client.close(force: true);
     }
   }
+
+  /// [wait], or the time [left] when that is shorter.
+  static Duration _atMost(Duration wait, Duration left) =>
+      left < wait ? (left.isNegative ? Duration.zero : left) : wait;
 
   /// The header a child's readiness answers with its generation's token,
   /// when asked with it.

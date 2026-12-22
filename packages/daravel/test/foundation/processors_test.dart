@@ -317,6 +317,25 @@ void main() {
       expect(memory(), 536870912);
     });
 
+    test('the limit of a parent that is not mounted here', () {
+      container();
+      limit('9223372036854771712');
+      String stat(int bytes) =>
+          'cache 0\nrss 4096\nhierarchical_memory_limit $bytes\n'
+          'hierarchical_memsw_limit 9223372036854771712\ntotal_cache 0\n';
+      const file = '/sys/fs/cgroup/memory/memory.stat';
+      write(file, stat(536870912));
+      expect(memory(), 536870912);
+      // The group's own, when it is the smaller one.
+      limit('268435456');
+      expect(memory(), 268435456);
+      limit('9223372036854771712');
+      write(file, stat(9223372036854771712));
+      expect(memory(), isNull);
+      write(file, 'hierarchical_memory_limit x\n');
+      expect(memory(), isNull);
+    });
+
     for (final value in [
       // What the kernel writes for no limit: the most its page counter
       // holds, with pages of 4 KiB and of 64 KiB.

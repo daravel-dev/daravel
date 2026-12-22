@@ -23,18 +23,24 @@ abstract class ServiceProvider {
   /// but not what this call started itself before it threw.
   FutureOr<void> boot(Container container) {}
 
-  /// Releases what [boot] started (a timer, a connection, a subscription):
-  /// called when the application shuts down, and when a later provider, or
-  /// a later step of the boot, fails.
+  /// Stops what [boot] started (a timer, a loop, a subscription): called
+  /// when the application shuts down, and when a later provider, or a later
+  /// step of the boot, fails.
   ///
   /// Called once, for a provider whose [boot] completed, in the reverse
   /// order of [boot]: a provider that used another one is released before
-  /// it. The facades and the services of the framework (the database, the
-  /// cache, the HTTP client, the logger) still work here; they close after
-  /// every provider. A failure is reported and does not keep the others
-  /// from being released. What only a binding opens, when it is first
-  /// resolved, is closed with `ApplicationBuilder.withShutdown`, which also
-  /// runs when this provider never booted.
+  /// it. The providers come first, before every hook of
+  /// `ApplicationBuilder.withShutdown`: they stop what produces work, then
+  /// the hooks write out what is left of it. So the facades and the clients
+  /// (the database, the cache, Redis, the HTTP client, the logger) still
+  /// work here, and a client that a hook may need is not closed here but
+  /// with `withShutdown(..., phase: ShutdownPhase.close)`. So is what a
+  /// binding opens when it is first resolved: a hook also runs when this
+  /// provider never booted.
+  ///
+  /// A failure is reported and does not keep the others from being released.
+  /// What this provider keeps in a field belongs to one application: create
+  /// it where the application is built, rather than sharing it.
   FutureOr<void> shutdown(Container container) {}
 }
 

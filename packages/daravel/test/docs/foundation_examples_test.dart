@@ -69,6 +69,33 @@ final class ExchangeRateServiceProvider extends ServiceProvider {
 }
 // #endregion architecture-provider-shutdown
 
+final class SearchClient {
+  bool closed = false;
+  Future<void> close() async => closed = true;
+}
+
+final class AuditTrail {
+  AuditTrail(this.client);
+  final SearchClient client;
+  bool? flushedOpen;
+  Future<void> flush() async => flushedOpen = !client.closed;
+}
+
+ApplicationBuilder withSearch(ApplicationBuilder app) => app
+    .withBindings((c) {
+      c.singleton((c) => SearchClient());
+      c.singleton((c) => AuditTrail(c()));
+    })
+    // #region architecture-shutdown
+    // bootstrap/app.dart
+    .withShutdown((c) async => c.resolved<AuditTrail>()?.flush())
+    .withShutdown(
+      (c) async => c.resolved<SearchClient>()?.close(),
+      phase: ShutdownPhase.close,
+    )
+// #endregion architecture-shutdown
+;
+
 // #region architecture-inject
 final class OrderController {
   OrderController({OrderService? orders}) : orders = orders ?? inject();
@@ -248,6 +275,20 @@ void main() {
   });
 
   group('architecture.md', () {
+    test('withShutdown writes what is left before it closes the '
+        'client', () async {
+      final search = withSearch(
+        Application.configure(basePath: base.path)
+            .withEnv({'APP_ENV': 'testing', 'DB_DATABASE': ':memory:'})
+            .withLogLevel(LogLevel.critical),
+      ).create();
+      await search.boot();
+      final audit = search.container.make<AuditTrail>();
+      await search.shutdown();
+      expect(audit.flushedOpen, isTrue);
+      expect(audit.client.closed, isTrue);
+    });
+
     test('a provider stops at shutdown what it started at boot', () async {
       final timers = <Timer>[];
       await runZoned(

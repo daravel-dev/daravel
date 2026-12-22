@@ -536,9 +536,7 @@ const Map<String, String> _knownFutureFields = {
       'endings under way: each tracked future catches its error, never fails',
   'database/sqlite_driver.dart:_transactionQueue': 'a chain that never fails',
   'database/sqlite_driver.dart:_activeDone': 'completed with no error',
-  'foundation/application.dart:_booting': 'boot, in one zone',
-  'foundation/application.dart:_rollback':
-      'the release after a failed boot, which never fails: it logs',
+  'server/supervisor.dart:releasing': 'in one zone; it never fails',
   'foundation/embedded_workers.dart:_stopped':
       'the first stop, completing without an error for later callers',
   'foundation/embedded_workers.dart:_spawning':

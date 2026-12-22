@@ -41,8 +41,14 @@ final class _Driver implements DatabaseDriver {
   @override
   bool get isConnected => _open;
 
+  /// While set, a connection waits for it to open.
+  static Completer<void>? gate;
+
   @override
-  Future<void> connect() async => _open = true;
+  Future<void> connect() async {
+    await gate?.future;
+    _open = true;
+  }
 
   @override
   Future<void> close() async {
@@ -52,6 +58,31 @@ final class _Driver implements DatabaseDriver {
 
   @override
   Object? noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+/// Says when it closes, and fails to send afterwards.
+final class _Transport implements MailTransport {
+  bool _closed = false;
+
+  @override
+  Future<void> send(MailMessage message, String mime) async {
+    if (_closed) {
+      throw StateError('the transport is closed');
+    }
+    trace.add('mail sent');
+  }
+
+  @override
+  Future<void> close() async {
+    _closed = true;
+    trace.add('transport closed');
+  }
+}
+
+/// An error that cannot say what it is.
+final class _Mute implements Exception {
+  @override
+  String toString() => throw StateError('mute');
 }
 
 /// Takes the log, and says when it closes.
@@ -71,6 +102,8 @@ final class _Log implements LogHandler {
   Future<void> close() async => trace.add('log closed');
 }
 
+typedef Hook = Future<void> Function(Container c);
+
 void main() {
   late _Log log;
   setUp(() {
@@ -87,6 +120,7 @@ void main() {
         'DB_CONNECTION': 'fake',
         'DB_DATABASE': 'x',
         'LOG_CHANNEL': 'null',
+        'MAIL_MAILER': 'test',
         ...env,
       })
       .withDatabaseConnection(
@@ -94,6 +128,7 @@ void main() {
         (_) => const ConnectionConfig(driver: 'fake', database: 'x'),
       )
       .withDatabaseDriver('fake', (_, _) => _Driver())
+      .withMailTransport('test', (_) => _Transport())
       .withProviders([
         _Provider('log', onRegister: (c) => c.make<Logger>().addHandler(log)),
         ...providers,
@@ -209,7 +244,7 @@ void main() {
         database(),
         _Provider('B', onShutdown: (_) => Completer<void>().future),
         fails(),
-      ]).create()..bootReleaseTimeout = const Duration(milliseconds: 600);
+      ]).create()..failedStartTimeout = const Duration(milliseconds: 600);
       await expectLater(
         app.boot().timeout(const Duration(seconds: 20)),
         failsAs('C does not boot'),
@@ -314,13 +349,221 @@ void main() {
       expect(Container.rootOrNull, isNot(same(app.container)));
     });
 
-    test('shuts each provider down once', () async {
-      final app = build([_Provider('A')]).create();
+    for (final (label, wire) in [
+      (
+        'the hook that writes first',
+        (ApplicationBuilder b, Hook writes, Hook closes) => b
+            .withShutdown(writes)
+            .withShutdown(closes, phase: ShutdownPhase.close),
+      ),
+      (
+        'the client first',
+        (ApplicationBuilder b, Hook writes, Hook closes) => b
+            .withShutdown(closes, phase: ShutdownPhase.close)
+            .withShutdown(writes),
+      ),
+    ]) {
+      test(
+        'a hook that still writes finds every client open: $label',
+        () async {
+          final app = wire(build([database()]), (c) async {
+            await c.make<Mailer>().transport.send(
+              MailMessage(
+                from: MailAddress('shop@example.com'),
+                to: [MailAddress('a@example.com')],
+                subject: 'Bye',
+                text: 'Bye',
+              ),
+              '',
+            );
+            trace.add('written');
+          }, (_) async => trace.add('client closed')).create();
+          await app.boot();
+          await app.shutdown();
+          expect(trace, [
+            'A shut down',
+            'log shut down',
+            'mail sent',
+            'written',
+            'transport closed',
+            'client closed',
+            'driver closed',
+            'log closed',
+          ]);
+        },
+      );
+    }
+
+    test('a hook that adds a hook disturbs nothing', () async {
+      final builder = build([database()]);
+      final app = builder
+          .withShutdown((_) async => trace.add('hook'))
+          .withShutdown((_) async => builder.withShutdown((_) async {}))
+          .create();
       await app.boot();
       await app.shutdown();
-      await app.shutdown();
-      expect(trace.where((entry) => entry == 'A shut down'), hasLength(1));
+      expect(trace, containsAllInOrder(['hook', 'driver closed']));
     });
+
+    const once = [
+      'A shut down',
+      'log shut down',
+      'hook',
+      'driver closed',
+      'log closed',
+    ];
+
+    test('happens once: a later call gets the same result', () async {
+      final app = build([database()]).withShutdown((_) async {
+        trace.add('hook');
+        throw StateError('no');
+      }).create();
+      await app.boot();
+      await expectLater(app.shutdown(), failsAs('no'));
+      await expectLater(app.shutdown(), failsAs('no'));
+      expect(trace, once);
+    });
+
+    test('happens once: a call meanwhile waits for it', () async {
+      final gate = Completer<void>();
+      final app = build([_Provider('A', onShutdown: (_) => gate.future)])
+          .withShutdown((_) async => trace.add('hook'))
+          .create();
+      await app.boot();
+      final first = app.shutdown();
+      await pumpEventQueue();
+      var done = false;
+      final second = app.shutdown().then((_) => done = true);
+      await pumpEventQueue();
+      expect(done, isFalse);
+      expect(trace, ['A shut down']);
+      gate.complete();
+      await Future.wait([first, second]);
+      expect(trace, [
+        for (final step in once)
+          if (step != 'driver closed') step,
+      ]);
+    });
+
+    for (final fails in [false, true]) {
+      test('a call from a provider or a hook does not wait for itself'
+          '${fails ? ', after a boot that failed' : ''}', () async {
+        final app =
+            build([
+              database(),
+              _Provider(
+                'B',
+                onShutdown: (c) => c.make<Application>().shutdown(),
+              ),
+              if (fails)
+                _Provider('C', onBoot: (_) => throw StateError('no boot')),
+            ]).withShutdown((c) async {
+              await c.make<Application>().shutdown();
+              trace.add('hook');
+            }).create();
+        if (fails) {
+          await expectLater(
+            app.boot().timeout(const Duration(seconds: 5)),
+            failsAs('no boot'),
+          );
+        } else {
+          await app.boot();
+          await app.shutdown().timeout(const Duration(seconds: 5));
+        }
+        expect(log.errors, isEmpty);
+        expect(trace, ['B shut down', ...once]);
+      });
+    }
+
+    test('during the boot ends it after the step that runs, and releases '
+        'what booted', () async {
+      final booting = Completer<void>();
+      final gate = Completer<void>();
+      final app = build([
+        database(),
+        _Provider(
+          'B',
+          onBoot: (_) {
+            booting.complete();
+            return gate.future;
+          },
+        ),
+        _Provider('C', onBoot: (_) => trace.add('C booted')),
+      ]).create();
+      final boot = expectLater(
+        app.boot(),
+        failsAs('The application was shut down before it had booted.'),
+      );
+      await booting.future;
+      var down = false;
+      final shutdown = app.shutdown().then((_) => down = true);
+      await pumpEventQueue();
+      expect(down, isFalse);
+      expect(trace, isEmpty);
+      gate.complete();
+      await Future.wait([boot, shutdown]);
+      expect(trace.take(3), ['B shut down', 'A shut down', 'log shut down']);
+      expect(trace, contains('driver closed'));
+      expect(app.booted, isFalse);
+      expect(Container.rootOrNull, isNot(same(app.container)));
+    });
+
+    test('from a boot step ends the boot after it', () async {
+      final app = build([
+        _Provider('A', onBoot: (c) => c.make<Application>().shutdown()),
+        _Provider('B', onBoot: (_) => trace.add('B booted')),
+      ]).create();
+      await expectLater(
+        app.boot().timeout(const Duration(seconds: 5)),
+        failsAs('The application was shut down before it had booted.'),
+      );
+      expect(trace.first, 'A shut down');
+      expect(trace, isNot(contains('B booted')));
+    });
+
+    test('before the boot: there is none', () async {
+      final app = build([database()]).create();
+      await app.shutdown();
+      await expectLater(
+        app.boot(),
+        failsAs('The application was shut down before it had booted.'),
+      );
+      expect(trace, isEmpty);
+    });
+  });
+
+  test('a connection that opens after a boot has failed is closed', () async {
+    final gate = _Driver.gate = Completer<void>();
+    addTearDown(() => _Driver.gate = null);
+    Future<Object?>? opening;
+    final app = build([
+      _Provider(
+        'A',
+        onBoot: (c) {
+          opening = c
+              .make<DatabaseManager>()
+              .connection('fake')
+              .then<Object?>((driver) => driver, onError: (Object e) => e);
+        },
+      ),
+      fails(),
+    ]).create();
+    await expectLater(app.boot(), failsAs('C does not boot'));
+    expect(trace, isNot(contains('driver closed')));
+    gate.complete();
+    expect('${await opening}', contains('closed while it was opening'));
+    expect(trace, contains('driver closed'));
+    expect(app.container.make<DatabaseManager>().hasOpenConnections, isFalse);
+  });
+
+  test('a release that fails with an error that cannot say what it is, '
+      'before the application can log', () async {
+    final app = build(const [], env: {'APP_ISOLATES': 'auto:0'})
+        .withShutdown((_) async => trace.add('hook'))
+        .withShutdown((_) => throw _Mute())
+        .create();
+    await expectLater(app.boot(), throwsA(isA<EnvException>()));
+    expect(trace, ['hook']);
   });
 
   group('a server that is refused once booted closes what the boot '
@@ -372,5 +615,26 @@ void main() {
       );
       expect(trace.where((entry) => entry == 'driver closed'), hasLength(1));
     });
+
+    for (final (name, start) in [
+      ('serve()', (Application Function() make) => make().serve()),
+      ('serveWith()', Application.serveWith),
+    ]) {
+      test('$name gives its refusal although a release hangs', () async {
+        Application make() => build(
+          [
+            database(),
+            _Provider('B', onShutdown: (_) => Completer<void>().future),
+          ],
+          env: {'APP_ENV': 'production', 'APP_KEY': ''},
+        ).create()..failedStartTimeout = const Duration(milliseconds: 600);
+        await expectLater(
+          start(make).timeout(const Duration(seconds: 20)),
+          throwsA(isA<ConfigException>()),
+        );
+        expect(trace, containsAllInOrder(['A shut down', 'driver closed']));
+        expect(log.errors.single, contains('releasing _Provider failed'));
+      });
+    }
   });
 }
