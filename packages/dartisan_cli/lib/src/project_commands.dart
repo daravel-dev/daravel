@@ -1791,6 +1791,29 @@ final class DoctorCommand extends DaravelCommand {
         ),
       );
     }
+    // Each key a client makes up keeps one answer for the ttl.
+    bool limits(Middleware m) =>
+        m is ThrottleMiddleware || m is AuthenticateMiddleware;
+    final open = app.kernel.middleware.orderedGlobal.any(limits)
+        ? const <String>[]
+        : [
+            for (final route in app.router.routes)
+              if (route.idempotency != null &&
+                  !route.resolvedMiddleware.any(limits))
+                '${route.methods.join('|')} ${route.path}',
+          ];
+    if (open.isNotEmpty) {
+      checks.add(
+        DoctorCheck(
+          CheckStatus.notice,
+          'Idempotent route without throttle or auth',
+          '${open.join(', ')}: each new Idempotency-Key keeps one answer in '
+              'the cache store, and nothing the framework knows limits how '
+              'many a guest sends. Add the throttle middleware, which runs '
+              'first.',
+        ),
+      );
+    }
     final hashing = app.config.section<HashConfig>();
     if (!hashing.verify) {
       checks.add(

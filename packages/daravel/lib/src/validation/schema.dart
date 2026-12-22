@@ -76,36 +76,87 @@ final class _Node {
   /// whether `address` was sent, is null or has the rule `sometimes`; what
   /// `*` stands for it only looks for in the elements there are
   /// ([PathPattern.expand]).
-  late final List<int> _demands = [
+  late final List<int> _demands = _demandsWithout(path);
+
+  /// The [_demands] of an input without the field [gone], which is this one
+  /// or one above it, or with null there ([goneIsNull]).
+  List<int> _demandsWithout(String gone, {bool goneIsNull = false}) => [
     if (rules.any(_requires) && !rules.any(_canBe<SometimesRule>)) order,
-    ..._demandsBelow,
+    ..._demandsBelowWithout(gone, goneIsNull: goneIsNull),
   ];
 
-  late final List<int> _demandsBelow = [
+  List<int> _demandsBelowWithout(String gone, {bool goneIsNull = false}) => [
     for (final child in children.values)
-      for (final demand in child._demands)
-        if (!child._excludes(demand, missing: true)) demand,
+      for (final demand in child._demandsWithout(gone, goneIsNull: goneIsNull))
+        if (!child._excludes(
+          demand,
+          missing: true,
+          gone: gone,
+          goneIsNull: goneIsNull,
+        ))
+          demand,
   ];
 
   /// Whether some input excludes this field before [demand] is read. When it
   /// is [missing], `sometimes` ends its rules before an exclude rule runs.
-  bool _excludes(int demand, {required bool missing}) {
+  /// The field [gone] is missing or, with [goneIsNull], null, and what is
+  /// below it is missing.
+  bool _excludes(
+    int demand, {
+    required bool missing,
+    String? gone,
+    bool goneIsNull = false,
+  }) {
     if (missing && rules.any((rule) => rule is SometimesRule)) {
       return false;
     }
+    bool excludes(Rule rule) => _canExclude(rule, gone, isNull: goneIsNull);
     return demand == order
         ? rules
               .takeWhile((rule) => !(missing ? _requires : _refusesNull)(rule))
-              .any(_canBe<ExcludeRule>)
-        : demand > order && rules.any(_canBe<ExcludeRule>);
+              .any(excludes)
+        : demand > order && rules.any(excludes);
+  }
+
+  /// Whether [rule] can exclude its field without the field [gone]:
+  /// `exclude_if` and `exclude_with` do nothing when the field that they
+  /// look at is missing.
+  static bool _canExclude(Rule rule, String? gone, {required bool isNull}) {
+    bool can(Rule rule) => _canExclude(rule, gone, isNull: isNull);
+    return switch (rule) {
+      ConditionalRule(:final rules, :final otherwise) =>
+        rules.any(can) || otherwise.any(can),
+      ExcludeRule(
+        name: 'exclude_if' || 'exclude_with',
+        :final other?,
+        :final values,
+      )
+          when gone != null && (other == gone || other.startsWith('$gone.')) =>
+        // A null field is there: `exclude_with` sees it, `exclude_if` when
+        // null is one of its values.
+        isNull &&
+            other == gone &&
+            (rule.name == 'exclude_with' ||
+                values.any((value) => value.toLowerCase() == 'null')),
+      _ => rule is ExcludeRule,
+    };
   }
 
   /// The fields above this one that some input excludes, and this one with
   /// them, before [demand] is read.
-  Iterable<_Node> _excludedAbove(int demand) sync* {
+  Iterable<_Node> _excludedAbove(
+    int demand, {
+    String? gone,
+    bool goneIsNull = false,
+  }) sync* {
     if (parent case final parent?) {
-      yield* parent._excludedAbove(demand);
-      if (parent._excludes(demand, missing: false)) {
+      yield* parent._excludedAbove(demand, gone: gone, goneIsNull: goneIsNull);
+      if (parent._excludes(
+        demand,
+        missing: false,
+        gone: gone,
+        goneIsNull: goneIsNull,
+      )) {
         yield parent;
       }
     }
@@ -115,16 +166,20 @@ final class _Node {
   /// refuses under a condition only is optional, and [_conditions] says when.
   late final bool required = _demands.any(
     (demand) =>
-        !_excludes(demand, missing: true) && _excludedAbove(demand).isEmpty,
+        !_excludes(demand, missing: true, gone: path) &&
+        _excludedAbove(demand, gone: path).isEmpty,
   );
 
   /// Whether null is refused although the rules say `nullable`, which only
   /// skips the rules that are not implicit.
   bool get _neverNull =>
-      [if (rules.any(_refusesNull)) order, ..._demandsBelow].any(
+      [
+        if (rules.any(_refusesNull)) order,
+        ..._demandsBelowWithout(path, goneIsNull: true),
+      ].any(
         (demand) =>
-            !_excludes(demand, missing: false) &&
-            _excludedAbove(demand).isEmpty,
+            !_excludes(demand, missing: false, gone: path, goneIsNull: true) &&
+            _excludedAbove(demand, gone: path, goneIsNull: true).isEmpty,
       );
 
   static bool _refusesNull(Rule rule) => switch (rule) {
@@ -147,12 +202,16 @@ final class _Node {
   /// sentences: a JSON Schema of single fields has no keyword for it.
   List<String> get _conditions {
     final ignored = rules.map(_ignoredWhen).nonNulls.toList();
-    final above = {for (final demand in _demands) ..._excludedAbove(demand)};
+    final above = {
+      for (final demand in _demands) ..._excludedAbove(demand, gone: path),
+    };
     return [
       ...ignored,
       if (required || ignored.contains('Ignored.'))
         ...const <String>[]
-      else if (_demands.any((demand) => _excludes(demand, missing: true)))
+      else if (_demands.any(
+        (demand) => _excludes(demand, missing: true, gone: path),
+      ))
         'Required otherwise.'
       else if (_demands.isNotEmpty)
         'Required, unless ${_or(above.map((node) => node.path))} is ignored.'

@@ -762,6 +762,26 @@ final class StoreRequest extends FormRequest<StoreRequestInput> {
       expect(await note('lib/far/c.dart'), endsWith(': lib/far/c.dart'));
     }, testOn: '!windows');
 
+    test('a name with a * asks git for that file alone', () async {
+      write('lib/g*.dart', '');
+      write('lib/g1.dart', '');
+      commit();
+      write('lib/g1.dart', '// Mine.\n');
+      dart.on('format', code: 1, output: 'Changed lib/g*.dart\n');
+      final (_, steps) = await checkJson(['--fix']);
+      expect(steps['format']!['note'], isNull);
+    }, testOn: '!windows');
+
+    test('a write through a link changes its file and keeps the link', () {
+      write('shared/b.dart', 'old');
+      final link = Link(p.join(root.path, 'lib', 'b.dart'));
+      write('lib/a.dart', '');
+      link.createSync('../shared/b.dart');
+      writeFileAtomically(link.path, 'new');
+      expect(link.existsSync(), isTrue);
+      expect(file('shared/b.dart').readAsStringSync(), 'new');
+    }, testOn: '!windows');
+
     test('a file with a space in its name counts', () async {
       write('lib/app/http/requests/my request.dart', stale);
       write(request, stale.replaceAll('StoreRequest', 'OtherRequest'));

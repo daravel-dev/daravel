@@ -1036,7 +1036,15 @@ final class Scheduler {
     }
     try {
       // Zero only where there is still no count.
-      await store.add(interruptKey, 0);
+      if (!await store.add(interruptKey, 0)) {
+        try {
+          await store.getStrict<int>(interruptKey);
+        } on DamagedCacheEntryException {
+          // The count is lost. The next interrupt counts from zero again;
+          // a zero written here could hide one that has just been counted.
+          return 0;
+        }
+      }
     } on Object catch (error, stackTrace) {
       logger?.error(
         'Could not write the schedule interrupt signal',

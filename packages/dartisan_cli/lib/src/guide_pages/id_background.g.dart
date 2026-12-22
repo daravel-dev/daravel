@@ -215,6 +215,18 @@ id token yang dicabut) dihapus oleh `dartisan cache:prune-expired [store]`
 (seperti Laravel membersihkan `cache_locks`), dan oleh proses latar belakang
 file store paling sering sekali per jam.
 
+Store `file` menulis entri ke file sementara lalu me-rename-nya, sehingga
+proses yang crash atau disk yang penuh menyisakan entri lama, tidak pernah
+separuh entri baru. Store ini tidak menunggu disk: listrik yang padam dapat
+menghilangkan penulisan beberapa detik terakhir atau meninggalkan file yang
+rusak. `get` dan `remember` menganggap file seperti itu tidak ada, dan `put`
+berikutnya menggantinya. `getStrict` melempar `DamagedCacheEntryException`,
+dan `add` menjawab `false`, karena key itu pernah ada, sampai umur file
+melewati `ttl` yang diberikan (tanpa `ttl`: sampai ada `put` atau
+`forget`); penghitung mulai lagi dari awal.
+`FileStore.putDurably` menunggu disk (satu `fsync` atau lebih), untuk
+sedikit entri yang tidak boleh hilang.
+
 ## Event
 
 `Event.listen<OrderShipped>((event) async {...})` atau kelas listener di

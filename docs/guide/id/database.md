@@ -2237,7 +2237,7 @@ time atau timestamp tanpa presisi menyimpan 6 digit), dan untuk kolom
 `time(p)`, yang tidak ditulis cast tanggal mana pun.
 
 ## Paginasi
-<!-- sha256:685c6e54053d -->
+<!-- sha256:27da33e1f03f -->
 
 `paginate()`, `simplePaginate()`, dan `cursorPaginate()` membaca halaman
 (atau cursor) dan path absolut dari request saat ini, seperti Laravel, dan
@@ -2253,12 +2253,31 @@ query tambahan.
 pertama dibaca sebelum dihitung, dan halaman pertama yang tidak penuh
 (termasuk yang kosong) sudah memuat semua baris, jadi hitungannya
 dilewati. Halaman berikutnya tetap dihitung lebih dulu, begitu juga query
-yang hasil hitungannya bisa berbeda dari jumlah barisnya atau yang mengunci
-barisnya: query dengan `groupBy`, `having`, SQL mentah di pilihan kolom
-atau urutannya, atau kunci baris. Laravel selalu
-menghitung lebih dulu; JSON-nya sama. Test yang mengharapkan jumlah query
-yang persis (`DB.withQueryCount`) melihat satu query lebih sedikit untuk
-halaman pertama seperti itu.
+dengan `groupBy`, `having`, `distinct`, union, SQL mentah di pilihan kolom
+atau urutannya, atau kunci baris. Laravel selalu menghitung lebih dulu;
+JSON-nya sama. Test yang mengharapkan jumlah query yang persis
+(`DB.withQueryCount`) melihat satu query lebih sedikit untuk halaman
+pertama seperti itu.
+
+Totalnya adalah jumlah baris yang dihasilkan query di semua halaman. Untuk
+`groupBy` itu berarti jumlah grup, untuk `having` baris yang lolos, dan
+untuk `distinct` atau union baris yang tersisa: semuanya dihitung sebagai
+`SELECT COUNT(*) FROM (<query-nya>)`. MySQL dan MariaDB menolak subquery
+seperti itu bila memilih dua kolom dengan nama yang sama (`posts.id` dan
+`users.id`, atau `*` pada join): pilih kolomnya satu per satu, dengan alias
+untuk salah satunya. SQL mentah yang mengubah jumlah
+baris tidak terdeteksi, jadi tulis `distinct()`, bukan
+`selectRaw('DISTINCT kind')`. Dengan `lockForUpdate()` atau `sharedLock()`,
+PostgreSQL hanya mengunci baris di halaman itu; MySQL dan MariaDB mengunci
+setiap baris yang dihitung, seperti di Laravel.
+
+`count()` dan agregat lainnya membaca union, atau query dengan `having`,
+dengan cara yang sama: `sum('total')` menjumlahkan kolom `total` dari
+baris-barisnya, dan `limit`-nya berlaku. `distinct().count()` adalah jumlah
+baris yang berbeda. Laravel mengabaikan `distinct()` di sana dan di total
+`paginate()`. Setelah `groupBy()` saja, `count()` adalah hitungan grup
+pertama, seperti di Laravel; jumlah grupnya adalah
+`(await query.get()).length`, atau total sebuah halaman.
 
 Untuk endpoint baca yang menyajikan kolom mentah, kembalikan
 `DB.table('users').orderBy('id').paginateJson(columns: ['id', 'name'])`.

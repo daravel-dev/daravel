@@ -586,6 +586,24 @@ void main() {
       expect((await mallory.terminate()).status, 403);
       (await alice.ping()).assertSuccessful();
     });
+
+    test('a user who cannot be read is no guest (503)', () async {
+      addTearDown(() => guardOutage = null);
+      final alice = McpTestClient(http.withToken('member-1'));
+      await alice.initialize();
+      guardOutage = const ServiceUnavailableHttpException();
+      expect((await alice.ping()).status, 503);
+      expect((await alice.terminate()).status, 503);
+
+      // A session made now would be a guest's, open to who knows its id.
+      final late = McpTestClient(http.withToken('member-1'));
+      expect((await late.initialize()).status, 503);
+      expect(late.sessionId, isNull);
+      await McpTestClient(http).initialize();
+
+      guardOutage = null;
+      (await alice.ping()).assertSuccessful();
+    });
   });
 
   group('stateless endpoint', () {

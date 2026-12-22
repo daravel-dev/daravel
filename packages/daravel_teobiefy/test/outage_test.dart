@@ -165,6 +165,13 @@ void main() {
     expect((await send('GET', '/me')).status, 409);
   });
 
+  test('a session whose entry is damaged is a 409, on which the client '
+      'shakes hands again, not a 503 for as long as the entry lies '
+      'there', () async {
+    store.damaged = true;
+    expect((await send('GET', '/me', session: session)).status, 409);
+  });
+
   test('a profile whose replay nonce cannot be kept is a 503', () async {
     final profiles = TeobiefyProfiles(
       const TeobiefyProfilesConfig(replayProtection: true),
@@ -192,6 +199,7 @@ final class _Flaky implements StrictReadCacheStore {
   final MemoryStore _store = MemoryStore();
   bool down = false;
   bool readOnly = false;
+  bool damaged = false;
   int reads = 0;
   int writes = 0;
 
@@ -207,6 +215,9 @@ final class _Flaky implements StrictReadCacheStore {
   @override
   Future<Object?> getStrict(String key) async {
     reads++;
+    if (damaged) {
+      throw const DamagedCacheEntryException('/cache/ab/abc.json');
+    }
     return down ? throw const _Gone() : _store.get(key);
   }
 

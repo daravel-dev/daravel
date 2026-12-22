@@ -120,7 +120,10 @@ that must stay a string is encoded first: `jsonEncode(value)`. `accessors:` and 
 and `dartisan model:sync` writes typed getters and setters from the table, so
 `user.email` is a `String` checked by the compiler. The types follow the
 database: on PostgreSQL a `timestamp` column is a `DateTime`, on SQLite and
-MySQL it needs `Cast.dateTime`. A `decimal` column without a cast is
+MySQL it needs `Cast.dateTime`. The model's own `created_at`, `updated_at`
+and, with soft deletes, `deleted_at` need no cast for that: their accessors
+are `DateTime` on every database, as Laravel's `getDates()` gives them. A
+`decimal` column without a cast is
 `Object?`, because MySQL returns it as a string and SQLite as a number;
 `Cast.decimalString(2)` makes it a `String` on every database.
 
@@ -811,10 +814,19 @@ conformance test. These differences are deliberate:
   - a save inside such an observer compares with what the row holds, so a
     value put back to the one before the save is written, and it finds the
     row of a save that changed the key;
+  - a value set for a column and not saved when `increment()` raises it, or
+    set by an `updating` observer of the increment, stays dirty: the
+    database added to what the row held (`hits` 1 in the row and 50 on the
+    model become 2 and 51), and the next `save()` writes the model's.
+    Laravel marks the column saved;
   - after a save whose observer threw, the next one writes the same columns
-    again, also a value put back to the one before. Not when it changed the
-    key: as in Laravel, the next one looks for the key from before, so read
-    the model again by its new key;
+    again, also a value put back to the one before. When that save changed
+    the key, the next `save()`, `increment()`, `delete()`, `refresh()` or
+    `fresh()` asks the database which key the row has, the new one or,
+    after a rollback, the one from before; Laravel takes the one from
+    before, and changes no row. With no row for either, `save()`,
+    `increment()` and a soft delete throw a `ModelNotFoundException`, and
+    with a row for each all of them throw a `StateError`;
   - `Cast.decimal` sees a change near zero (`0.0` to `1e-16`), and numbers
     without a cast compare by all their digits, where PHP's text keeps 14.
 - **`increment()` and `decrement()`** name in `getChanges()` only the

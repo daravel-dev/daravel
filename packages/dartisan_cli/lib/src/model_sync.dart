@@ -24,6 +24,7 @@ final class ModelSource {
     this.dateFormat,
     this.generated,
     this.generatedFromStatic = false,
+    this.timestampColumns = const <String>{},
   });
 
   /// Parses `final class X extends Model`, `table: '...'`, the casts map
@@ -45,6 +46,12 @@ final class ModelSource {
     final attributes = RegExp(
       r'\battributes:\s*(?:const\s*)?(?:<[^>]*>\s*)?\{([^}]*)\}',
     ).firstMatch(source)?.group(1);
+    // Without the lines that are comments, for what an option left out means.
+    final code = source.replaceAll(RegExp(r'^\s*//.*$', multiLine: true), '');
+    String? option(String name, String value) =>
+        RegExp('\\b$name:\\s*$value').firstMatch(code)?.group(1);
+    String column(String name, String byDefault) =>
+        option(name, "'([^']+)'") ?? byDefault;
     return ModelSource(
       className: className,
       table: table,
@@ -69,6 +76,15 @@ final class ModelSource {
       generatedFromStatic: RegExp(
         r'\bgenerated:\s*(?:\w+\.)?generatedColumns\b',
       ).hasMatch(source),
+      timestampColumns: {
+        // A value that is not written out is not known: no date then.
+        if ((option('timestamps', r'(\w+)') ?? 'true') == 'true') ...[
+          column('createdAt', 'created_at'),
+          column('updatedAt', 'updated_at'),
+        ],
+        if (option('softDeletes', r'(\w+)') == 'true')
+          column('deletedAt', 'deleted_at'),
+      },
     );
   }
 
@@ -119,6 +135,11 @@ final class ModelSource {
   /// Whether it passes `generated: generatedColumns`, the list `model:sync`
   /// writes.
   final bool generatedFromStatic;
+
+  /// The columns the model writes its timestamps to: `created_at` and
+  /// `updated_at` unless it has `timestamps: false`, `deleted_at` with
+  /// `softDeletes: true`, under the names its definition gives them.
+  final Set<String> timestampColumns;
 
   /// Whether [column] may be mass assigned, as `ModelDefinition.isFillable`
   /// decides (`test/model_sync_fillable_test.dart` keeps the two equal).
@@ -320,6 +341,10 @@ _Stored _declaredStored(String name) {
   return .text;
 }
 
+/// What `model:sync` says of a date column without a cast, whose driver
+/// gives text.
+const String _dateHint = 'add Cast.dateTime for a DateTime accessor';
+
 /// Maps a column to a Dart type: casts win, then the database type, read
 /// from the type's name ([_typeName]) and never from the values of an enum
 /// or a set, which are a `String` whatever they are called.
@@ -376,10 +401,7 @@ _Stored _declaredStored(String name) {
             "Laravel's decimal:$places (MySQL returns a string, SQLite a number)",
       );
     case .temporal:
-      return (
-        type: 'String',
-        hint: 'add Cast.dateTime for a DateTime accessor',
-      );
+      return (type: 'String', hint: _dateHint);
     case .json:
       return (type: 'Object', hint: 'add Cast.json for decoded access');
     case .bytes:
@@ -536,14 +558,27 @@ String columnType(
   if (foreign != null && !model.casts.containsKey(column.name)) {
     return column.nullable ? '$foreign?' : foreign;
   }
-  final mapped = dartTypeFor(
-    column,
-    model.casts[column.name],
-    dialect: dialect,
-  );
+  final mapped = _mappedType(model, column, dialect);
   return mapped.type == 'Object'
       ? 'Object?'
       : (column.nullable ? '${mapped.type}?' : mapped.type);
+}
+
+/// [dartTypeFor] of [column] with the cast [model] gives it. A timestamp the
+/// model writes itself needs none to be a `DateTime`: `getAttr` reads the
+/// text SQLite and MySQL give for it as one, as Laravel's `getDates()` does.
+({String type, String? hint}) _mappedType(
+  ModelSource model,
+  ColumnInfo column,
+  SqlDialect dialect,
+) {
+  final cast = model.casts[column.name];
+  final mapped = dartTypeFor(column, cast, dialect: dialect);
+  return cast == null &&
+          mapped.hint == _dateHint &&
+          model.timestampColumns.contains(column.name)
+      ? (type: 'DateTime', hint: null)
+      : mapped;
 }
 
 /// The `static const cols = (...)` lines of [model] for [names]: one typed
@@ -624,11 +659,7 @@ AccessorPlan planAccessors(
       );
       continue;
     }
-    final mapped = dartTypeFor(
-      column,
-      model.casts[column.name],
-      dialect: dialect,
-    );
+    final mapped = _mappedType(model, column, dialect);
     if (mapped.hint != null) {
       warnings.add('Column [${column.name}]: ${mapped.hint}.');
     }

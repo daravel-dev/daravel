@@ -246,6 +246,32 @@ void main() {
     },
   );
 
+  test(
+    'an exclude rule that looks below a missing parent excludes nothing',
+    () async {
+      for (final exclude in [
+        'exclude_if:shipping.pickup,1',
+        'exclude_with:shipping.pickup',
+      ]) {
+        final rules = {
+          'shipping': 'nullable|array',
+          'shipping.pickup': 'boolean',
+          'shipping.street': '$exclude|required|string',
+        };
+        expect(await Validator(const {}, rules).passes(), isFalse);
+        expect(
+          await Validator(const {'shipping': null}, rules).passes(),
+          isFalse,
+        );
+        final schema = rulesToJsonSchema(rules);
+        expect(schema['required'], ['shipping'], reason: exclude);
+        final shipping = (schema['properties']! as Json)['shipping']! as Json;
+        expect(shipping['type'], 'object', reason: exclude);
+        expect(shipping, isNot(contains('required')), reason: exclude);
+      }
+    },
+  );
+
   // The order of the keys and of the rules decides what is excluded in
   // time, so every combination is asked, not only those a person thinks of.
   test('random rules: required and nullable as every input shows', () async {
@@ -255,6 +281,8 @@ void main() {
       'sometimes',
       'exclude_if:p,1',
       'exclude_if:q,1',
+      'exclude_if:a.b.c,1',
+      'exclude_with:a.b',
       'required',
       'present',
       'filled',

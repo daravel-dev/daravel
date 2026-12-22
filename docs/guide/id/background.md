@@ -16,7 +16,7 @@ await Queue.dispatch(const PublishPost(1)).onQueue('posts');
 <!-- /include -->
 
 ## Cache
-<!-- sha256:0fb67338fa24 -->
+<!-- sha256:979f06321eb7 -->
 
 Store: `process` (bawaan: dibagi semua isolate server melalui
 coordinator), `memory` (per isolate, LRU), `file`, dan `database` (tabel
@@ -213,6 +213,18 @@ id token yang dicabut) dihapus oleh `dartisan cache:prune-expired [store]`
 (jadwalkan setiap jam), oleh lotre pada 2 dari 100 penulisan database
 (seperti Laravel membersihkan `cache_locks`), dan oleh proses latar belakang
 file store paling sering sekali per jam.
+
+Store `file` menulis entri ke file sementara lalu me-rename-nya, sehingga
+proses yang crash atau disk yang penuh menyisakan entri lama, tidak pernah
+separuh entri baru. Store ini tidak menunggu disk: listrik yang padam dapat
+menghilangkan penulisan beberapa detik terakhir atau meninggalkan file yang
+rusak. `get` dan `remember` menganggap file seperti itu tidak ada, dan `put`
+berikutnya menggantinya. `getStrict` melempar `DamagedCacheEntryException`,
+dan `add` menjawab `false`, karena key itu pernah ada, sampai umur file
+melewati `ttl` yang diberikan (tanpa `ttl`: sampai ada `put` atau
+`forget`); penghitung mulai lagi dari awal.
+`FileStore.putDurably` menunggu disk (satu `fsync` atau lebih), untuk
+sedikit entri yang tidak boleh hilang.
 
 ## Event
 <!-- sha256:602a793b9738 -->
