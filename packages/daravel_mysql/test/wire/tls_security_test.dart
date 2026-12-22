@@ -333,17 +333,34 @@ void main() {
         expect('$error', contains('before the TLS handshake'));
         expect(server.credentialsReceived.isCompleted, isFalse);
       });
-
-      test('$name after the request for TLS never gets the credentials',
-          () async {
-        final server =
-            await _FakeTlsServer.start(certDir!, late: bytes, login: denied);
-        addTearDown(server.close);
-        expect(await _connectTo(server, context: trustTestCertificate()),
-            isNotNull);
-        expect(server.credentialsReceived.isCompleted, isFalse);
-      });
     }
+
+    test('sent after the request for TLS, it fails the handshake', () async {
+      final server =
+          await _FakeTlsServer.start(certDir!, late: begun, login: denied);
+      addTearDown(server.close);
+      expect(await _connectTo(server, context: trustTestCertificate()),
+          isA<HandshakeException>());
+      expect(server.credentialsReceived.isCompleted, isFalse);
+    });
+
+    test('bytes the system holds are seen before an event tells of them',
+        () async {
+      final listener =
+          await RawServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(listener.close);
+      final accepted = listener.first;
+      final adapter = RawSocketAdapter(
+          await RawSocket.connect(listener.address, listener.port));
+      addTearDown(adapter.destroy);
+      final peer = await accepted;
+      addTearDown(peer.close);
+      expect(adapter.takeUnreadData(), isFalse);
+      peer.write([1]);
+      sleep(const Duration(milliseconds: 20));
+      expect(adapter.takeUnreadData(), isTrue);
+      expect(adapter.takeUnreadData(), isFalse);
+    });
 
     test('without any, the server is asked', () async {
       final server = await _FakeTlsServer.start(certDir!, login: denied);

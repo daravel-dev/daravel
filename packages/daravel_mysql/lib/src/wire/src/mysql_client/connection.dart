@@ -876,7 +876,7 @@ class MySQLConnection {
     }
     if (_pendingPacketBytes != null ||
         _largePacket != null ||
-        plain.hasUnreadData) {
+        plain.takeUnreadData()) {
       throw _dataBeforeTls;
     }
     final detached = plain.detachForUpgrade();
