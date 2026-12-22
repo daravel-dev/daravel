@@ -267,6 +267,8 @@ response.header('content-type');
   besar. Bila salah satunya habis, koneksi ditutup dan tidak ada yang
   disimpan: `sinkToFile` menulis ke file sementara di samping target lalu
   mengganti namanya setelah selesai, dan disk local melakukan hal yang sama.
+  Setelah seluruh body tiba, disk memakai waktu yang ia perlukan untuk
+  menyelesaikannya.
 - Error dari disk atau file, misalnya `FileSystemException`, dilempar apa
   adanya, bukan sebagai `ConnectionException`, dan koneksi ditutup.
 - Dengan `retry`, hanya percobaan yang berhasil yang ditulis.

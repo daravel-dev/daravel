@@ -471,6 +471,8 @@ final class HttpClientFactory {
           outgoing,
           sink,
           token,
+          // What the disk still does is no call of the service.
+          () => guard?.leave(ClientResponse(incoming.statusCode, ''), null),
         );
         return ClientResponse(
           incoming.statusCode,
@@ -678,6 +680,10 @@ final class HttpClientFactory {
   /// held whole. On the deadline, the limit or the cancel of [token] the
   /// request is aborted and the sink sees an error, so it keeps no partial
   /// file. An error of the sink itself comes out as a [_SinkError].
+  ///
+  /// [onReceived] is called once the whole body has come. From then on the
+  /// sink takes the time it takes to finish, and only a cancel ends the
+  /// wait for it.
   static Future<int> _sinkBody(
     io.HttpClientResponse incoming,
     Duration timeout,
@@ -686,6 +692,7 @@ final class HttpClientFactory {
     io.HttpClientRequest outgoing,
     _Sink sink,
     CancellationToken? token,
+    void Function() onReceived,
   ) async {
     _refuseDeclared(incoming, maxBytes, url);
     var written = 0;
@@ -741,6 +748,7 @@ final class HttpClientFactory {
         onDone: () {
           if (!body.isClosed) {
             body.close();
+            onReceived();
           }
         },
         cancelOnError: true,
@@ -753,9 +761,14 @@ final class HttpClientFactory {
       timeout,
       () => fail(TimeoutException('The response body was too slow.', timeout)),
     );
-    final cancelled = token?.onCancel(
-      () => fail(OperationCancelledException(token.reason)),
-    );
+    final cancelled = token?.onCancel(() {
+      final error = OperationCancelledException(token.reason);
+      fail(error);
+      if (!failed.isCompleted) {
+        // The sink has the whole body, and finishes it unwatched.
+        failed.completeError(error);
+      }
+    });
     final writing = sink.write(body.stream);
     try {
       await Future.any([writing, failed.future]);

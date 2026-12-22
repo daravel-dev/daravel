@@ -17,6 +17,18 @@ final class _DownDisk implements Disk {
   Object? noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
+/// A disk that takes the whole file and never ends writing it.
+final class _StuckDisk implements Disk {
+  @override
+  Future<void> putStream(String path, Stream<List<int>> contents) async {
+    await contents.drain<void>();
+    await Completer<void>().future;
+  }
+
+  @override
+  Object? noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
 /// `Http.breaker`: a service that keeps failing is not called for a while.
 void main() {
   late HttpClientFactory http;
@@ -702,6 +714,36 @@ void main() {
       );
       expect((await call().get(file)).ok, isTrue);
     });
+  });
+
+  test('a download that has arrived takes no room of maxConcurrent, however '
+      'long the disk takes', () async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    var asked = 0;
+    server.listen((request) async {
+      asked++;
+      request.response.add(Uint8List(10));
+      await request.response.close();
+    });
+    final real = HttpClientFactory();
+    addTearDown(real.close);
+    PendingRequest call() => real
+        .request()
+        .breaker(service: 'cdn', maxConcurrent: 1)
+        .timeout(const Duration(milliseconds: 200));
+    final file = 'http://127.0.0.1:${server.port}/a.pdf';
+    unawaited(
+      call()
+          .sink(_StuckDisk(), 'a.pdf')
+          .get(file)
+          .then<void>((_) {}, onError: (Object _) {}),
+    );
+    while (asked == 0) {
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+    }
+    await Future<void>.delayed(const Duration(milliseconds: 400));
+    expect((await call().get(file)).ok, isTrue);
   });
 
   group('a call cancelled', () {
