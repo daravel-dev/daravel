@@ -284,6 +284,7 @@ final class BreakerTry {
   final BreakerSettings _settings;
   final int _changes;
   final DateTime _began = Clock.now();
+  bool _left = false;
   bool _excused = false;
   bool _cutOff = false;
 
@@ -301,8 +302,13 @@ final class BreakerTry {
 
   /// The try ended with [response] or [error], or with neither: something
   /// else failed, or the work it belongs to was cancelled, which tells
-  /// nothing about the service unless it was [cutOff] late.
+  /// nothing about the service unless it was [cutOff] late. Only the first
+  /// call counts.
   void leave(ClientResponse? response, ConnectionException? error) {
+    if (_left) {
+      return;
+    }
+    _left = true;
     final breaker = _breaker..running -= 1;
     if (_changes == breaker.changes) {
       final failure = switch ((response, error)) {

@@ -405,6 +405,36 @@ void main() {
       expect(await one.run(() => store().find(session.id!)), isNull);
     });
 
+    test('a message of cancelled work leaves no gap, which would hold back '
+        'every later one', () async {
+      final server = testServer();
+      final app = buildApp(server: server, env: {'DB_DATABASE': ':memory:'});
+      await app.boot();
+      addTearDown(app.shutdown);
+      await app.run(() async {
+        await const CreateCacheTable().up(await Schema.builder());
+        final store = McpSessionStore(
+          server,
+          cache: CacheRepository(DatabaseStore(DB.manager)),
+          ttl: const Duration(minutes: 5),
+        );
+        final id = McpSessionStore.newId();
+        final token = CancellationToken();
+        final stop = DB.listen((event) {
+          if (event.sql.toLowerCase().startsWith('insert')) {
+            token.cancel('timeout');
+          }
+        });
+        await token.run(() => store.push(id, {'a': 1}));
+        stop();
+        expect(token.isCancelled, isTrue);
+        await store.push(id, {'a': 2});
+        final (:events, :gap) = await store.eventsAfter(id, 0);
+        expect(events.map((e) => e.$1), [1, 2]);
+        expect(gap, isNull);
+      });
+    });
+
     test('a session ended in another isolate is gone at once, past the '
         'near cache of the process store', () async {
       final coordinator = createStandardCoordinator();

@@ -241,7 +241,7 @@ await Http.withToken(token)
   map, tidak bisa dikirim bersama lampiran dan melempar `ArgumentError`.
 
 ## Unduhan
-<!-- sha256:bf8e339edd7f -->
+<!-- sha256:1748281cdbf1 -->
 
 `sink(disk, path)` mengalirkan body response yang berhasil ke disk
 `Storage`, seperti `sink()` di Laravel; `sinkToFile(file)` mengalirkannya
@@ -268,6 +268,8 @@ response.header('content-type');
   besar. Bila salah satunya habis, koneksi ditutup dan tidak ada yang
   disimpan: `sinkToFile` menulis ke file sementara di samping target lalu
   mengganti namanya setelah selesai, dan disk local melakukan hal yang sama.
+  Setelah seluruh body tiba, disk memakai waktu yang ia perlukan untuk
+  menyelesaikannya.
 - Error dari disk atau file, misalnya `FileSystemException`, dilempar apa
   adanya, bukan sebagai `ConnectionException`, dan koneksi ditutup.
 - Dengan `retry`, hanya percobaan yang berhasil yang ditulis.

@@ -73,6 +73,7 @@ void main() {
     Future<Application> start({
       int pool = 1,
       String name = _app,
+      Duration queryTimeout = const Duration(seconds: 30),
       void Function(Router router)? routes,
     }) async {
       final uri = Uri.parse(_url!);
@@ -109,6 +110,7 @@ void main() {
               username: config.username,
               password: config.password,
               maxConnections: pool,
+              queryTimeout: queryTimeout,
               applicationName: name,
             ),
           )
@@ -253,6 +255,31 @@ void main() {
         5,
       );
     });
+
+    // DB_QUERY_TIMEOUT does not hold for a script, so the time a request has
+    // left does, also when that is longer.
+    test(
+      'a script is stopped at a timeout later than DB_QUERY_TIMEOUT',
+      () async {
+        app = await start(
+          queryTimeout: const Duration(seconds: 1),
+          routes: (router) {
+            router
+                .get('/script', (_) async {
+                  await DB.unprepared('select 1; select pg_sleep(8)');
+                  return null;
+                })
+                .timeout(const Duration(milliseconds: 1800));
+            router.get('/session', (_) async => {'id': await _session()});
+          },
+        );
+        expect(await status('/script'), 503);
+        await within(soon, () => overruns() == 1);
+        expect(await other.run(_busy), 0);
+        // On another connection: the package closes this one.
+        expect(await status('/session').timeout(soon), 200);
+      },
+    );
 
     test('a wait for a row lock ends, and does not write once the row is '
         'free', () async {
@@ -411,6 +438,31 @@ void main() {
       }
       expect(committed, inExclusiveRange(5, rounds - 5), reason: 'both');
     }, timeout: const Timeout(Duration(minutes: 1)));
+
+    // The insert and its NOTIFY are two statements: with the job in the
+    // table, a dispatch that throws would be made again by its caller.
+    test('a dispatch cancelled right after its row is written is a dispatch '
+        'all the same', () async {
+      app = await start();
+      await app.run(() async {
+        final schema = await Schema.builder();
+        await const CreateJobsTable().down(schema);
+        await const CreateJobsTable().up(schema);
+        final token = CancellationToken();
+        final stop = DB.listen((event) {
+          if (event.sql.toLowerCase().contains('insert into "jobs"')) {
+            token.cancel('timeout');
+          }
+        });
+        final id = await token.run(
+          () => Queue.manager.push(const _Sleeps(), connection: 'database'),
+        );
+        stop();
+        expect(token.isCancelled, isTrue);
+        expect(await DB.table('jobs').pluck('id'), [id]);
+        await const CreateJobsTable().down(schema);
+      });
+    });
 
     test('what follows the answer has no limit of the request: a stream, '
         'work left running and an after-commit callback', () async {

@@ -302,4 +302,53 @@ void main() {
     token.cancel('gone');
     expect(token.throwIfCancelled, throwsA(isA<OperationCancelledException>()));
   });
+
+  group('unbroken', () {
+    test('goes on after a cancel between two steps', () async {
+      final token = CancellationToken();
+      final done = <String>[];
+      await token.run(
+        () => CancellationToken.unbroken(() async {
+          done.add('first');
+          token.cancel('timeout');
+          await Future<void>.value();
+          CancellationToken.current?.throwIfCancelled();
+          done.add('second');
+        }),
+      );
+      expect(done, ['first', 'second']);
+    });
+
+    test('does none of the steps of work already cancelled', () {
+      final token = CancellationToken()..cancel('timeout');
+      expect(
+        () => token.run(() => CancellationToken.unbroken(() => fail('ran'))),
+        throwsA(isA<OperationCancelledException>()),
+      );
+    });
+
+    test('does none once the time of the work is up', () async {
+      final token = CancellationToken()
+        ..expireIn(const Duration(milliseconds: 1), 'timeout');
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+      expect(
+        () => token.run(() => CancellationToken.unbroken(() => fail('ran'))),
+        throwsA(isA<OperationCancelledException>()),
+      );
+    });
+
+    test('is a plain call without a token, or in one around it', () {
+      expect(CancellationToken.unbroken(() => 1), 1);
+      final token = CancellationToken();
+      expect(
+        token.run(
+          () => CancellationToken.unbroken(() {
+            token.cancel();
+            return CancellationToken.unbroken(() => 2);
+          }),
+        ),
+        2,
+      );
+    });
+  });
 }

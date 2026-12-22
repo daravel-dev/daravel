@@ -934,10 +934,16 @@ final class DatabaseQueue
     // Wakes idle workers on every machine (PostgreSQL; sent at commit when
     // pushed inside a transaction). Delayed jobs wait for their time.
     if (delay == null || delay <= Duration.zero) {
-      await db.notify(_channel, queue, connection);
+      await _wake(queue);
     }
     return id!;
   }
+
+  /// Tells the workers of [queue]. Also in cancelled work: the job is there,
+  /// and a dispatch that threw now would be made again by its caller.
+  Future<void> _wake(String queue) => CancellationToken.uncancellable(
+    () => db.notify(_channel, queue, connection),
+  );
 
   /// The notification channel of this jobs table.
   String get _channel => 'daravel_queue_$table';
@@ -1500,7 +1506,7 @@ final class DatabaseQueue
       'available_at': _now,
     });
     if (reclaimed > 0) {
-      await db.notify(_channel, queue, connection);
+      await _wake(queue);
     }
     return reclaimed > 0;
   }

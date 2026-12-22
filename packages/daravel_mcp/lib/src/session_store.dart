@@ -122,22 +122,27 @@ final class McpSessionStore {
     if (!plausibleId(id)) {
       return false;
     }
-    return ServiceUnavailableHttpException.guard(() async {
-      final existed = await cache.forget(_key(id, 'session'));
-      await cache.forget(_key(id, 'seq'));
-      await cache.forget(_key(id, 'stream'));
-      return existed;
-    });
+    return ServiceUnavailableHttpException.guard(
+      () => CancellationToken.unbroken(() async {
+        final existed = await cache.forget(_key(id, 'session'));
+        await cache.forget(_key(id, 'seq'));
+        await cache.forget(_key(id, 'stream'));
+        return existed;
+      }),
+    );
   }
 
   /// Queues [message] for the `GET` stream of session [id] and returns its
   /// event number.
   Future<int> push(String id, Map<String, Object?> message) async {
     final seqKey = _key(id, 'seq');
-    final seq = await cache.increment(seqKey);
-    await cache.touch(seqKey, ttl);
-    await cache.put(_key(id, 'ev.$seq'), jsonEncode(message), ttl: ttl);
-    return seq;
+    // A number without its message holds back every message after it.
+    return CancellationToken.unbroken(() async {
+      final seq = await cache.increment(seqKey);
+      await cache.touch(seqKey, ttl);
+      await cache.put(_key(id, 'ev.$seq'), jsonEncode(message), ttl: ttl);
+      return seq;
+    });
   }
 
   /// The number of the last message queued for session [id] (0 for none).

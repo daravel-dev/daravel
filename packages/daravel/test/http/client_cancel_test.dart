@@ -4,6 +4,21 @@ import 'dart:io';
 import 'package:daravel/daravel.dart';
 import 'package:test/test.dart';
 
+/// A disk that takes the whole file and never ends writing it.
+final class _StuckDisk implements Disk {
+  bool complete = false;
+
+  @override
+  Future<void> putStream(String path, Stream<List<int>> contents) async {
+    await contents.drain<void>();
+    complete = true;
+    await Completer<void>().future;
+  }
+
+  @override
+  Object? noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
 /// An `Http` request of work that is cancelled (#845): it stops in every
 /// phase, closes its connection, is not tried again, and leaves nothing on
 /// the token.
@@ -140,6 +155,16 @@ void main() {
     );
     await waitFor(() => closed.single);
     expect(temp.listSync(), isEmpty);
+  });
+
+  test('stops while a disk that has the whole body does not end', () async {
+    answer = 'HTTP/1.1 200 OK\r\ncontent-length: 4\r\n\r\npart';
+    final disk = _StuckDisk();
+    await cancelWhen(
+      () => disk.complete,
+      () => Http.sink(disk, 'out.bin').get(_url),
+      after: const Duration(milliseconds: 50),
+    );
   });
 
   test('stops while it sends an attachment', () async {

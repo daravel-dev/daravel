@@ -201,7 +201,11 @@ final class ActivityLogObserver<T extends Model> extends ModelObserver<T> {
     return null;
   }
 
-  Future<bool?> _record(T model, String event) async {
+  /// Also in cancelled work: the change is made, and must not be missing.
+  Future<bool?> _record(T model, String event) =>
+      CancellationToken.uncancellable(() => _write(model, event));
+
+  Future<bool?> _write(T model, String event) async {
     final causer = _causers[model]?.remove(event);
     if (!eventsToBeRecorded(model).contains(event)) {
       return null;

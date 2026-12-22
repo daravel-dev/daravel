@@ -446,9 +446,12 @@ final class SqliteTableRebuilder {
     final foreignKeysOn = await _foreignKeysOn();
     var switchedOff = false;
     if (foreignKeysOn) {
-      // A no-op inside a transaction: read it back.
-      await _executor.execute('PRAGMA foreign_keys = OFF');
-      switchedOff = !await _foreignKeysOn();
+      // A no-op inside a transaction: read it back. Whole, or a cancel in
+      // the middle would leave them off for good.
+      switchedOff = await CancellationToken.unbroken(() async {
+        await _executor.execute('PRAGMA foreign_keys = OFF');
+        return !await _foreignKeysOn();
+      });
       if (!switchedOff) {
         await _refuseActions(table);
       }

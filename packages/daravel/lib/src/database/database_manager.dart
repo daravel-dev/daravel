@@ -338,6 +338,10 @@ final class DatabaseManager {
   List<_DurationHandler> _durationHandlers = const <_DurationHandler>[];
   final _QueryTime _isolateQueryTime = _QueryTime();
 
+  /// The time of scopes that have ended, and hold nothing any more, while
+  /// their work runs on.
+  final Expando<_QueryTime> _lateQueryTimes = Expando<_QueryTime>();
+
   /// Calls [handler] once the queries of the current request, job or
   /// command have taken more than [threshold] in total (Laravel's
   /// `DB::whenQueryingForLongerThan`), once per scope. Register it once;
@@ -367,6 +371,9 @@ final class DatabaseManager {
     }
     if (scope == null) {
       return _isolateQueryTime;
+    }
+    if (scope.disposed) {
+      return _lateQueryTimes[scope] ??= _QueryTime();
     }
     final existing = scope.get<_QueryTime>();
     if (existing != null) {
@@ -842,7 +849,10 @@ final class DatabaseManager {
   /// cancel of the zone's [CancellationToken] does the same: a body that
   /// waits on something else than a query must not keep its connection and
   /// row locks until that ends.
-  static Future<T> _bounded<T>(
+  ///
+  /// Nobody waits for the body then. An error it still throws is logged,
+  /// unless it only says that the transaction was given up.
+  Future<T> _bounded<T>(
     Future<T> work,
     Duration? timeout,
     _TransactionScope scope,
@@ -878,8 +888,20 @@ final class DatabaseManager {
     );
     work.then(
       (value) => settle(() => done.complete(value)),
-      onError: (Object error, StackTrace stack) =>
-          settle(() => done.completeError(error, stack)),
+      onError: (Object error, StackTrace stack) {
+        final givenUp = done.isCompleted;
+        settle(() => done.completeError(error, stack));
+        if (givenUp &&
+            error is! OperationCancelledException &&
+            error is! TransactionTimeoutException &&
+            !identical(error, scope._closedBy)) {
+          _logger?.error(
+            'The body of a transaction that was given up failed',
+            error: error,
+            stackTrace: stack,
+          );
+        }
+      },
     );
     return done.future;
   }

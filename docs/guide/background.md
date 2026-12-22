@@ -294,6 +294,11 @@ keep the isolate busy with microtasks, so a timer around that loop (a
   and work others wait for (the `compute` of `Cache.remember`, the background
   refresh of `Cache.flexible`). Wrap clean-up of your own that runs a query:
   `await CancellationToken.uncancellable(() => row.delete())`.
+- Steps that belong together go through `CancellationToken.unbroken`, such as
+  a captured payment and the row that records it: a cancel between two of
+  them no longer stops the rest, and work already cancelled does none.
+  `syncRoles`, a dispatch and the other changes of Daravel that take several
+  steps run this way.
 - A job of the `sync` queue dispatched by cancelled work is cancelled with
   it, and is then recorded as failed; dispatched after the cancel, it is
   refused with `OperationCancelledException`.

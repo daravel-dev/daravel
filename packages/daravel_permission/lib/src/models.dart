@@ -213,7 +213,12 @@ final class Role extends Model {
   /// Grants [permissions] (names, [Permission]s, or a list of them) of this
   /// role's guard; names must exist ([PermissionDoesNotExist]).
   Future<void> givePermissionTo(Object permissions) async {
-    for (final permission in await Permission.resolve(permissions, guardName)) {
+    final resolved = await Permission.resolve(permissions, guardName);
+    await CancellationToken.unbroken(() => _give(resolved));
+  }
+
+  Future<void> _give(List<Permission> permissions) async {
+    for (final permission in permissions) {
       await DB.table('role_has_permissions').insertOrIgnore({
         'permission_id': permission.id,
         'role_id': id,
@@ -227,21 +232,25 @@ final class Role extends Model {
     final ids = [
       for (final p in await Permission.resolve(permissions, guardName)) p.id,
     ];
-    if (ids.isNotEmpty) {
-      await DB
-          .table('role_has_permissions')
-          .where('role_id', id)
-          .whereIn('permission_id', ids)
-          .delete();
-    }
-    await PermissionRegistrar.current.forgetCachedPermissions();
+    await CancellationToken.unbroken(() async {
+      if (ids.isNotEmpty) {
+        await DB
+            .table('role_has_permissions')
+            .where('role_id', id)
+            .whereIn('permission_id', ids)
+            .delete();
+      }
+      await PermissionRegistrar.current.forgetCachedPermissions();
+    });
   }
 
   /// Replaces this role's permissions with [permissions].
   Future<void> syncPermissions(Object permissions) async {
     final resolved = await Permission.resolve(permissions, guardName);
-    await DB.table('role_has_permissions').where('role_id', id).delete();
-    await givePermissionTo(resolved);
+    await CancellationToken.unbroken(() async {
+      await DB.table('role_has_permissions').where('role_id', id).delete();
+      await _give(resolved);
+    });
   }
 
   /// Whether the role has [permission].
@@ -253,7 +262,7 @@ final class Role extends Model {
   }
 
   @override
-  Future<bool> delete() async {
+  Future<bool> delete() => CancellationToken.unbroken(() async {
     // The row delete() removes, whatever key the model holds now.
     final key = keyForSaveQuery;
     if (!await super.delete()) {
@@ -264,7 +273,7 @@ final class Role extends Model {
     await DB.table('model_has_roles').where('role_id', key).delete();
     await PermissionRegistrar.current.forgetCachedPermissions();
     return true;
-  }
+  });
 }
 
 /// A permission (`permissions`, spatie/laravel-permission's table).
@@ -354,7 +363,7 @@ final class Permission extends Model {
   ];
 
   @override
-  Future<bool> delete() async {
+  Future<bool> delete() => CancellationToken.unbroken(() async {
     // The row delete() removes, whatever key the model holds now.
     final key = keyForSaveQuery;
     if (!await super.delete()) {
@@ -367,7 +376,7 @@ final class Permission extends Model {
         .delete();
     await PermissionRegistrar.current.forgetCachedPermissions();
     return true;
-  }
+  });
 }
 
 /// Throws [error], a role or permission of [guard] that does not exist,

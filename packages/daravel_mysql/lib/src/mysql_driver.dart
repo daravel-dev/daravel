@@ -2054,11 +2054,13 @@ final class _MySqlExecutor implements QueryExecutor, UnpreparedExecutor {
     }
     final timeout = _queryTimeout;
     final limited = _limit() != null;
-    if (!limited && (!serverSide || timeout == null)) {
-      return _connection.execute(sql, mysqlBindings(bindings), false, timeout);
+    if (!limited && timeout == null) {
+      return _connection.execute(sql, mysqlBindings(bindings), false, null);
     }
     Future<my.IResultSet> running;
-    if (limited) {
+    // Always with [mayKill], also for the connection's own timeout: `execute`
+    // would send its KILL to whichever server answers.
+    if (limited || !serverSide) {
       // Bounded from here also where the server bounds statements: its limit
       // is the session's, and MySQL's covers SELECT only. The client sends
       // KILL QUERY and hands the connection on when the statement has
@@ -2073,7 +2075,7 @@ final class _MySqlExecutor implements QueryExecutor, UnpreparedExecutor {
     } else {
       running = _connection.execute(sql, mysqlBindings(bindings), false, null);
     }
-    if (!limited && !inTransaction) {
+    if (!limited && serverSide && !inTransaction) {
       final limit = timeout! + MySqlDriver.backstopGrace;
       running = running.timeout(
         limit,

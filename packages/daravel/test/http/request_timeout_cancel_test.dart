@@ -444,6 +444,52 @@ void main() {
     expect(await notes(), ['reported: a bug']);
   });
 
+  // The transaction has ended for its caller by then: nobody waits for what
+  // its body still throws.
+  for (final nested in [false, true]) {
+    test('another error of a transaction left behind is reported, the '
+        'cancel itself is not (nested: $nested)', () async {
+      Future<Object?> fails() => DB.transaction(() async {
+        await _note('first');
+        await _hold.future;
+        throw StateError('a bug');
+      });
+      Future<Object?> goesOn() => DB.transaction(() async {
+        await _note('first');
+        await _hold.future;
+        await _note('second');
+        return null;
+      });
+      app = await boot((router) {
+        for (final (path, body) in [('/fails', fails), ('/goes-on', goesOn)]) {
+          router
+              .get(
+                path,
+                (_) => nested
+                    ? DB.transaction(() async {
+                        await _note('outer');
+                        return body();
+                      })
+                    : body(),
+              )
+              .timeout(short);
+        }
+      });
+      for (final path in ['/goes-on', '/fails']) {
+        expect((await get(path)).status, 503);
+      }
+      log.records.clear();
+      _hold.complete();
+      await waitFor(() => log.matching(LogLevel.error).isNotEmpty);
+      await pumpEventQueue();
+      final record = log.matching(LogLevel.error).single;
+      expect('${record.error}', contains('a bug'));
+      expect(record.message, contains('transaction'));
+      expect(record.stackTrace, isNotNull);
+      expect(await notes(), isEmpty);
+    });
+  }
+
   test("request.cancellation tells the handler's own loop", () async {
     app = await boot((router) {
       router

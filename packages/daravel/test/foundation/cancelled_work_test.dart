@@ -515,6 +515,69 @@ void main() {
       }),
     );
 
+    // Only the locks are queries here, as with a queue on Redis.
+    test(
+      'cancelled while it takes its unique lock is not pushed to a queue '
+      'outside the database',
+      () => app.run(() async {
+        final token = CancellationToken();
+        cancelAfter(token, 'cache');
+        await expectLater(
+          token.run(
+            () => Queue.manager.push(const _Only(), connection: 'memory'),
+          ),
+          cancelled,
+        );
+        expect(await Queue.manager.connection('memory').size('default'), 0);
+        expect(await locks(), 0);
+        expect(await DB.table('cache').count(), 0);
+      }),
+    );
+
+    test(
+      'of a failed job, cancelled once it is queued, takes it off the '
+      'failed jobs',
+      () => app.run(() async {
+        _work = (_) => throw StateError('failed');
+        await Queue.push(const _Works());
+        await work();
+        final failed = (await Queue.manager.processor.failedJobs.all()).single;
+        final token = CancellationToken();
+        cancelAfter(token, 'insert into "jobs"');
+        await token.run(() => Queue.manager.retryFailed(failed.id));
+        expect(token.isCancelled, isTrue);
+        expect(await Queue.manager.connection().size('default'), 1);
+        expect(await Queue.manager.processor.failedJobs.all(), isEmpty);
+      }),
+    );
+
+    test(
+      'of all failed jobs, cancelled after the first, leaves the others '
+      'failed',
+      () => app.run(() async {
+        final failed = Queue.manager.processor.failedJobs;
+        for (final name in ['a', 'b']) {
+          await failed.log(
+            connection: 'memory',
+            queue: 'default',
+            payload: JobPayload.forJob(const _Alone()).encode(),
+            exception: name,
+          );
+        }
+        final token = CancellationToken();
+        await expectLater(
+          token.run(
+            () => Queue.manager.retryAllFailed(
+              onRetried: (_) => token.cancel('timeout'),
+            ),
+          ),
+          cancelled,
+        );
+        expect(await Queue.manager.connection('memory').size('default'), 1);
+        expect(await failed.all(), hasLength(1));
+      }),
+    );
+
     test(
       'late, after its transaction has committed, is pushed',
       () => app.run(() async {
@@ -550,23 +613,25 @@ void main() {
       }),
     );
 
-    test(
-      'cancelled while it takes the debounce owner leaves the queued '
-      'job the one that runs',
-      () => app.run(() async {
-        await Queue.push(const _Settle());
-        final token = CancellationToken();
-        cancelAfter(token, 'insert into "cache"');
-        await expectLater(
-          token.run(() => Queue.push(const _Settle())),
-          cancelled,
-        );
-        expect(await DB.table('jobs').count(), 1);
-        await Future<void>.delayed(const Duration(milliseconds: 1100));
-        await work();
-        expect(_log, ['settled']);
-      }),
-    );
+    // A worker that reaches the job queued before drops it once the new
+    // dispatch owns the key: without the new job, neither would run.
+    for (final connection in ['database', 'memory']) {
+      test(
+        'cancelled once it owns the debounce key is queued ($connection)',
+        () => app.run(() async {
+          Future<Object?> push() =>
+              Queue.manager.push(const _Settle(), connection: connection);
+          await push();
+          final token = CancellationToken();
+          cancelAfter(token, 'insert into "cache"');
+          expect(await token.run(push), isNotNull);
+          expect(token.isCancelled, isTrue);
+          expect(await Queue.manager.connection(connection).size('default'), 2);
+          await expectLater(token.run(push), cancelled);
+          expect(await Queue.manager.connection(connection).size('default'), 2);
+        }),
+      );
+    }
 
     test(
       'that is already cancelled takes no lock',

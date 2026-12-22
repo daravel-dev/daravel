@@ -290,6 +290,31 @@ void activitylogTests({String? databaseUrl}) {
     });
   });
 
+  test('a change of cancelled work is in the log', () async {
+    final app = await migrated();
+    await app.run(() async {
+      final exam = await assessment({'title': 'Exam'});
+      Future<void> cancelledAt(String sql, Future<void> Function() change) {
+        final token = CancellationToken();
+        late final void Function() stop;
+        stop = DB.listen((event) {
+          if (event.sql.toLowerCase().startsWith(sql)) {
+            stop();
+            token.cancel('timeout');
+          }
+        });
+        return token.run(change);
+      }
+
+      await cancelledAt('update', () => exam.update({'score': 95}));
+      await cancelledAt('delete', exam.delete);
+      expect(
+        [for (final activity in await activities()) activity.event],
+        ['created', 'updated', 'deleted'],
+      );
+    });
+  });
+
   test('database defaults are logged, as Spatie reads the row again', () async {
     final app = await migrated();
     await app.run(() async {
