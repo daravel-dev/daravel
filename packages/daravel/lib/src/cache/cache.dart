@@ -93,6 +93,30 @@ abstract interface class StrictReadCacheStore implements CacheStore {
   Future<Map<String, Object?>> manyStrict(List<String> keys);
 }
 
+/// What [StrictReadCacheStore.getStrict] throws for an entry that is there
+/// and cannot be understood: a file of the `file` store that a power loss
+/// left empty or cut off. Unlike an outage it does not pass: the value is
+/// lost, and the entry stays until a write or `forget` replaces it, or until
+/// its time to live ends where that can still be read. `get` takes it for a
+/// miss.
+///
+/// Whoever reads strictly decides what it means. A revocation or a used
+/// nonce was there, so the answer is not "never seen"; a lost session is one
+/// that ended.
+final class DamagedCacheEntryException implements Exception {
+  /// The entry kept at [location] is damaged.
+  const DamagedCacheEntryException(this.location);
+
+  /// Where the store keeps the entry (the path of its file). Not the key,
+  /// which may be a secret, such as the id of a session.
+  final String location;
+
+  @override
+  String toString() =>
+      'DamagedCacheEntryException: the cache entry $location is damaged '
+      '(empty, cut off or not one of this store)';
+}
+
 /// What a store throws, from [StrictReadCacheStore.getStrict], a write or a
 /// lock, when it cannot be reached or says that it cannot serve now
 /// (daravel_redis's `RedisConnectionException` and

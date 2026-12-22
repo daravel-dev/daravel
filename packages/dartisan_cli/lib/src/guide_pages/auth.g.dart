@@ -158,6 +158,13 @@ route without the guard, go on. A logout (`Auth.jwtGuard().invalidate()`)
 that the store does not take is a `503` too: the token still works, so the
 client keeps it and logs out again later.
 
+With `CACHE_STORE=file` a revocation is on the disk before `invalidate()`
+returns, so a power failure right after a logout does not undo it (unless
+the disk confirms what it has not written). Should the file of a revoked id be damaged all
+the same, only the token it belongs to gets the `503`, until it expires; the
+log names the file. Deleting that file, or `dartisan cache:clear`, forgets
+the revocation: do it only when the token has expired.
+
 On Linux, EdDSA tokens are signed and verified by the system's `libcrypto`
 (OpenSSL 3, `libcrypto.so.3`): the same tokens, byte for byte, some twenty
 times as fast as the Dart implementation (about 0.05 ms to sign a token and

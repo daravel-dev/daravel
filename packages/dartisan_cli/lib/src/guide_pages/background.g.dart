@@ -184,6 +184,16 @@ cache:prune-expired [store]` (schedule it hourly), by a lottery on 2 in 100
 database writes (as Laravel prunes `cache_locks`) and by a background pass
 of the file store at most once an hour.
 
+The `file` store writes an entry to a temporary file and renames it, so a
+crash of the process or a full disk leaves the old entry, never half of a new
+one. It does not wait for the disk: a power failure can take back the last
+seconds of writes or leave damaged files. `get` and `remember` take such a
+file for a miss, and the next `put` replaces it. `getStrict` throws a
+`DamagedCacheEntryException`, and `add` answers `false`, since the key was
+there, until the file is older than the `ttl` it is given; a counter starts
+over. `FileStore.putDurably` waits for the disk (one or more `fsync`s), for
+the few entries that must not be lost.
+
 ## Events
 
 `Event.listen<OrderShipped>((event) async {...})` or listener classes in

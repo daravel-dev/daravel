@@ -59,9 +59,19 @@ final class CacheRateLimitStore implements AlgorithmRateLimitStore {
   };
 
   /// A store that cannot be read is an error, as the other limiters' is: a
-  /// miss would say that nobody has used the limit.
-  static Future<Object?> _read(CacheStore store, String key) =>
-      store is StrictReadCacheStore ? store.getStrict(key) : store.get(key);
+  /// miss would say that nobody has used the limit. A damaged entry is a
+  /// miss: what it counted is lost, the hits start over with the next
+  /// attempt, and an error would leave the limit off until somebody removes
+  /// the entry.
+  static Future<Object?> _read(CacheStore store, String key) async {
+    try {
+      return store is StrictReadCacheStore
+          ? await store.getStrict(key)
+          : await store.get(key);
+    } on DamagedCacheEntryException {
+      return null;
+    }
+  }
 
   /// Where a [WindowCounterStore] keeps the window of [key]: a key of its
   /// own, since its value format differs from the two-key algorithm's.

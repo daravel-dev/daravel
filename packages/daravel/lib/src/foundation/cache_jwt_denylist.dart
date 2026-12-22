@@ -10,7 +10,10 @@ part of 'application.dart';
 /// application keys that could evict them (#169). A store that fails makes
 /// the guard fail, never admit: [contains] reads strictly
 /// ([StrictReadCacheStore]) and answers a store it cannot read with a
-/// [ServiceUnavailableHttpException].
+/// [ServiceUnavailableHttpException]; so it does for an entry that is
+/// damaged ([DamagedCacheEntryException]). A `file` store writes a
+/// revocation to the disk before [add] returns ([FileStore.putDurably]), so
+/// that a power failure seldom takes it back.
 ///
 /// The id of a token without `exp` is stored with `forever`, which is ten
 /// years in the database store, as in Laravel, and to 2038 at most.
@@ -36,18 +39,22 @@ final class CacheJwtDenylist implements JwtDenylist {
   /// answer as if it were done: the client tries again.
   @override
   Future<void> add(String jti, DateTime expiresAt) async {
-    if (expiresAt.year >= 9999) {
-      // A token without `exp`: a time to live that long overflows the
-      // `expiration` column of the database store.
-      return store.forever('$prefix$jti', true);
-    }
+    // A token without `exp`: a time to live that long overflows the
+    // `expiration` column of the database store.
+    final forever = expiresAt.year >= 9999;
     final left = expiresAt.difference(Clock.now().toUtc());
-    if (left > Duration.zero) {
-      final store = this.store;
-      await ServiceUnavailableHttpException.guard(
-        () => store.put('$prefix$jti', true, ttl: left),
-      );
+    if (!forever && left <= Duration.zero) {
+      return;
     }
+    final key = '$prefix$jti';
+    final store = this.store;
+    await ServiceUnavailableHttpException.guard(
+      () => switch (store) {
+        FileStore() => store.putDurably(key, true, ttl: forever ? null : left),
+        _ when forever => store.forever(key, true),
+        _ => store.put(key, true, ttl: left),
+      },
+    );
   }
 
   /// Whether [jti] is revoked; a [ServiceUnavailableHttpException] when the

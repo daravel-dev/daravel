@@ -351,10 +351,18 @@ final class CacheSessionHandler implements SessionHandler {
 
   /// The session, read strictly ([CacheRepository.getStrict]): a cache that
   /// cannot be read is a [ServiceUnavailableHttpException], not a missing
-  /// session.
+  /// session. An entry that is damaged is one: what it held is lost, and an
+  /// error would refuse its visitor for as long as the cookie lives. The
+  /// next write replaces it.
   @override
   Future<String?> read(String id) =>
-      ServiceUnavailableHttpException.guard(() => cache.getStrict<String>(id));
+      ServiceUnavailableHttpException.guard(() async {
+        try {
+          return await cache.getStrict<String>(id);
+        } on DamagedCacheEntryException {
+          return null;
+        }
+      });
 
   /// Stores the session; a [ServiceUnavailableHttpException] when the cache
   /// does not take it, as from [destroy].
