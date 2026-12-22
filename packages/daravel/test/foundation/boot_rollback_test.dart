@@ -694,6 +694,23 @@ void main() {
     expect(app.container.make<DatabaseManager>().hasOpenConnections, isFalse);
   });
 
+  test('a connection asked for right before closeAll is closed too', () async {
+    final app = build(const []).create();
+    await app.boot();
+    final manager = app.container.make<DatabaseManager>();
+    // In one turn: the connection has not begun to open.
+    final opening = manager
+        .connection('fake')
+        .then<Object?>((driver) => driver, onError: (Object e) => e);
+    await manager.closeAll();
+    expect('${await opening}', contains('closed while it was opening'));
+    expect(manager.hasOpenConnections, isFalse);
+    // One asked for afterwards opens as usual.
+    await manager.connection('fake');
+    expect(manager.hasOpenConnections, isTrue);
+    await app.shutdown();
+  });
+
   test('a release that fails with an error that cannot say what it is, '
       'before the application can log', () async {
     final app = build(const [], env: {'APP_ISOLATES': 'auto:0'})
