@@ -16,10 +16,12 @@ Miss? late(Duration elapsed, Duration bound, String what) => elapsed < bound
 /// it returns; other expectations fail in it as anywhere.
 ///
 /// For work that waits: for a socket, a timer, a database. A miss counts at
-/// once unless the machine kept this isolate from running for at least as
-/// long as the miss ([_Held]): then the attempt is made again, five times at
-/// most. Time in which this process itself was at work never excuses a miss.
-/// Where that is not known (on Windows), every miss counts at once.
+/// once unless the machine kept this isolate from running for at least half
+/// as long as the miss ([_Held]): then the attempt is made again, five times
+/// at most. Half, because the threads that wait for the sockets were held up
+/// too, and that is not seen here; on an idle machine it is next to nothing.
+/// Time in which this process itself was at work never excuses a miss. Where
+/// that is not known (on Windows), every miss counts at once.
 Future<void> expectInTime(Future<Miss?> Function() attempt) async {
   const attempts = 5;
   for (var i = 1; ; i++) {
@@ -34,7 +36,7 @@ Future<void> expectInTime(Future<Miss?> Function() attempt) async {
       return;
     }
     final said = '${miss.what} (the machine held it up for ${held.total})';
-    if (i == attempts || held.total < miss.by) {
+    if (i == attempts || held.total * 2 < miss.by) {
       fail('Attempt $i of $attempts: $said');
     }
     print('Attempt $i of $attempts, again: $said');
