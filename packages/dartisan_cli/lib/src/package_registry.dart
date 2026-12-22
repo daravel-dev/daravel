@@ -470,6 +470,19 @@ const List<PackageManifest> officialPackages = [
     ],
   ),
   PackageManifest(
+    package: 'daravel_relic_native',
+    title: 'Relic engine',
+    category: 'Server',
+    description: 'Experimental HTTP engine on relic_native, behind a proxy',
+    aliases: ['relic', 'relic_native', 'engine'],
+    registration: ['.withRelicEngine()'],
+    env: ['DARAVEL_ENGINE=relic', 'HTTP_RELIC_CHUNKED_BODIES=false'],
+    next: [
+      'Set DARAVEL_ENGINE=relic in .env; without it dart:io serves.',
+      'Build with `dart build cli`: `dart compile exe` cannot run build hooks.',
+    ],
+  ),
+  PackageManifest(
     package: 'daravel_test',
     title: 'Testing toolkit',
     category: 'Development',
