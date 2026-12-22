@@ -887,6 +887,10 @@ beberapa langkah. Seeding (`--seed`) berjalan setelah lock dilepas.
   masing-masing (`DB_SEARCH_PATH`) bisa bermigrasi bersamaan. Yang menentukan
   adalah schema tempat tabel `migrations` dibuat, yaitu schema pertama di
   search path yang memang ada.
+- Di SQLite, setiap user yang menjalankan migrasi harus bisa menulis ke
+  `database.sqlite-migrate` dan ke direktorinya. Bila tidak bisa, command
+  ditolak dan pesannya menyebut berkas itu; penyebab yang umum adalah berkas
+  yang ditinggalkan `root`.
 - Koneksi lock ini di luar `DB_POOL_SIZE`: migrasi tetap berjalan dengan pool
   berisi satu koneksi, dan server harus menerima satu koneksi tambahan.
 - Proses yang di-kill tidak meninggalkan lock: lock berakhir bersama

@@ -849,6 +849,9 @@ several steps. Seeding (`--seed`) runs after the lock is released.
   own schema (`DB_SEARCH_PATH`), migrate at the same time. The schema is the
   one the `migrations` table is created in, the first of the search path that
   exists.
+- On SQLite every user that migrates has to be able to write
+  `database.sqlite-migrate` and its directory. A run that may not is refused
+  and names the file: a file that `root` left behind is the usual case.
 - The lock's connection comes on top of `DB_POOL_SIZE`: a migration works with
   a pool of one, and the server has to accept one connection more.
 - A process that is killed leaves no lock behind: the lock ends with its
