@@ -225,6 +225,45 @@ Future<List<(String, String)>?> uncommittedFiles(
   String root,
   List<String> paths,
 ) async {
+  final byRepository = <String, List<String>>{};
+  for (final path in paths) {
+    final nested = _nestedRepository(root, path);
+    (byRepository[nested] ??= []).add(
+      nested.isEmpty ? path : p.posix.relative(path, from: nested),
+    );
+  }
+  final found = <(String, String)>[];
+  for (final MapEntry(key: nested, value: inside) in byRepository.entries) {
+    final dirty = await _uncommittedIn(p.join(root, nested), inside);
+    if (dirty == null) {
+      return null;
+    }
+    found.addAll([
+      for (final (path, why) in dirty) (p.posix.join(nested, path), why),
+    ]);
+  }
+  return found;
+}
+
+/// The folder of [path] below [root] that is a git repository of its own (a
+/// submodule, a clone inside the project), from [root]; empty when there is
+/// none. The repository around it says nothing of the files in there.
+String _nestedRepository(String root, String path) {
+  var folder = p.posix.dirname(path.replaceAll(r'\', '/'));
+  while (folder != '.' && folder != '/') {
+    final git = p.join(root, folder, '.git');
+    if (FileSystemEntity.typeSync(git) != FileSystemEntityType.notFound) {
+      return folder;
+    }
+    folder = p.posix.dirname(folder);
+  }
+  return '';
+}
+
+Future<List<(String, String)>?> _uncommittedIn(
+  String root,
+  List<String> paths,
+) async {
   final ProcessResult result;
   try {
     result = await Process.run(

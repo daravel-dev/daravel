@@ -117,7 +117,8 @@ command yang memperbaiki temuan itu.
 `dartisan` global menjalankan pemeriksaan ini tanpa mengompilasi aplikasi,
 sehingga kode yang tidak bisa dikompilasi menjadi temuan dengan file dan
 barisnya. File CI proyek baru menjalankan `dart run bin/dartisan.dart check`
-setelah `cp .env.example .env` dan `migrate`.
+setelah `cp .env.example .env`, `migrate`, dan `model:sync --check`, yang gagal
+bila tabel sebuah model tidak dibuat oleh migration mana pun.
 
 ### Paket
 

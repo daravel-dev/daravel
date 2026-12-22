@@ -4,7 +4,9 @@
 
 ### Changed
 
-- The CI file of a new project (`dartisan new`) copies `.env.example`, migrates and runs `dartisan check` in place of `dart format`, `dart analyze` and `dart test`, so it also checks the lints and the generated code.
+- The CI file of a new project (`dartisan new`) copies `.env.example`, migrates, runs `model:sync --check` (a model whose table the migrations do not create fails there) and then `dartisan check` in place of `dart format`, `dart analyze` and `dart test`, so it also checks the lints and the generated code.
+
+- `dartisan lint --fix` also leaves uncommitted work alone in a repository inside the project (a submodule, a clone): it asked the outer repository only, which says nothing of those files.
 
 ### Upgrade notes
 

@@ -38,7 +38,7 @@ sebuah command.
 | `--version` (`-V`) | Versi CLI atau, di dalam proyek, versi framework-nya |
 
 ### Memeriksa perubahan
-<!-- sha256:75ba397cf5bc -->
+<!-- sha256:3adaa2b6ea07 -->
 
 `dartisan check` menjalankan semua yang harus dilewati sebuah perubahan,
 dengan urutan ini, dan keluar dengan kode 0 hanya bila setiap langkah lolos:
@@ -117,7 +117,8 @@ command yang memperbaiki temuan itu.
 `dartisan` global menjalankan pemeriksaan ini tanpa mengompilasi aplikasi,
 sehingga kode yang tidak bisa dikompilasi menjadi temuan dengan file dan
 barisnya. File CI proyek baru menjalankan `dart run bin/dartisan.dart check`
-setelah `cp .env.example .env` dan `migrate`.
+setelah `cp .env.example .env`, `migrate`, dan `model:sync --check`, yang gagal
+bila tabel sebuah model tidak dibuat oleh migration mana pun.
 
 ### Paket
 <!-- sha256:2955f026c11e -->

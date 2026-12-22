@@ -664,6 +664,41 @@ final class StoreRequest extends FormRequest<StoreRequestInput> {
       expect(file(request).readAsStringSync(), stale);
     });
 
+    test('a repository inside the project has uncommitted work of its '
+        'own', () async {
+      write('lib/a.dart', '');
+      commit();
+      write('packages/shared/lib/b.dart', '');
+      final outer = root;
+      root = Directory(p.join(outer.path, 'packages', 'shared'));
+      commit();
+      write('lib/b.dart', '// Mine.\n');
+      root = outer;
+      dart.on(
+        'format',
+        code: 1,
+        output: 'Changed lib/a.dart\nChanged packages/shared/lib/b.dart\n',
+      );
+      final (code, steps) = await checkJson(['--fix']);
+      expect(code, 1);
+      expect(
+        steps['format']!['note'],
+        endsWith(': packages/shared/lib/b.dart'),
+      );
+      expect(dart.calls, isNot(contains(equals(['format', '.']))));
+    });
+
+    test('a file with a space in its name counts', () async {
+      write('lib/app/http/requests/my request.dart', stale);
+      write(request, stale.replaceAll('StoreRequest', 'OtherRequest'));
+      git(['init', '-q']);
+      git(['add', request]);
+      git(['commit', '-q', '-m', 'one']);
+      final (_, steps) = await checkJson(['--fix']);
+      expect(steps['request:sync']!['note'], endsWith('my request.dart'));
+      expect(file(request).readAsStringSync(), isNot(contains('extension')));
+    });
+
     test('lint: refused, then done with --force', () async {
       write(
         'analysis_options.yaml',

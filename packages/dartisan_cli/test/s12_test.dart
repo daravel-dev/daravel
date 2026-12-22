@@ -1171,6 +1171,7 @@ final class Score extends Model {
         ['make:migration', 'create_posts_table'],
         ['make:policy', '--help'],
         ['help', 'make:test'],
+        ['stub:publish'],
         ['request:sync'],
         ['request:sync', 'StoreNoteRequest', '--check'],
         ['help', 'request:sync'],
@@ -1443,6 +1444,10 @@ final class Score extends Model {
             'migrating, which model:sync --check needs',
           ),
           indexWhere(
+            (s) => s['run'] == 'dart run bin/dartisan.dart model:sync --check',
+            'a model without a table',
+          ),
+          indexWhere(
             (s) => s['run'] == 'dart run bin/dartisan.dart check',
             'dartisan check',
           ),
@@ -1451,10 +1456,10 @@ final class Score extends Model {
           order,
           [...order]..sort(),
           reason:
-              '$template: pub get, restore, hook, save, migrate, then '
-              'dartisan check',
+              '$template: pub get, restore, hook, save, migrate, '
+              'model:sync, then dartisan check',
         );
-        final [_, restore, hook, save, _, _] = order;
+        final [_, restore, hook, save, _, _, _] = order;
         final restoreStep = steps[restore];
         final saveStep = steps[save];
         for (final step in [restoreStep, saveStep]) {

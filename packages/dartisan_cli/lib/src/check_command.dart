@@ -346,7 +346,7 @@ final class CheckCommand extends Command<int> {
     final folder = _relative(_paths.requests);
     final findings = <_Finding>[
       for (final line in const LineSplitter().convert(output))
-        if (RegExp(r'^(\S+\.dart): (.+)$').firstMatch(line) case final match?)
+        if (RegExp(r'^(.+?\.dart): (.+)$').firstMatch(line) case final match?)
           if (match[2]!.startsWith('out of date'))
             (
               file: '$folder/${match[1]}',

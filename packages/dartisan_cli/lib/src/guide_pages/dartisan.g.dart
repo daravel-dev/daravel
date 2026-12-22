@@ -115,7 +115,8 @@ there is more to say (why it was skipped, for one) and `"fixed": true` when
 The global `dartisan` runs the check without compiling the application, so
 code that does not compile is a finding with its file and line. The CI file
 of a new project runs `dart run bin/dartisan.dart check` after
-`cp .env.example .env` and `migrate`.
+`cp .env.example .env`, `migrate` and `model:sync --check`, which fails for a
+model whose table the migrations do not create.
 
 ### Packages
 
