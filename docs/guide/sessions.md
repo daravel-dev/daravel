@@ -147,13 +147,19 @@ the store's prefix and the session id, and the entry expires with the
 session. Laravel offers the same handler (`CacheBasedSessionHandler`) through
 its `apc`, `memcached`, `dynamodb` and `redis` drivers.
 
-While that store cannot be read, a visitor who sent a session cookie is not
-taken for a guest. A request that asks a session guard for the user (`auth`,
-`Auth.user()`, a feature flag, an MCP request), logs out, or changed its
-session gets `503 Service Unavailable`. Any other page is served without a
-user, writes nothing and leaves the browser's cookies alone, so its visitor
-is still logged in once the store is back. A `POST` behind the CSRF check is
-refused with a `419`, since the token cannot be compared.
+While a `redis`, `tiered` or `file` store cannot be read, a visitor who sent a
+session cookie is not taken for a guest. A request that asks a session guard
+for the user (`auth`, `Auth.user()`, a feature flag, an MCP request), logs
+out, or changed its session gets `503 Service Unavailable`. Any other page is
+served without a user, writes nothing and leaves the browser's cookies alone,
+so its visitor is still logged in once the store is back. A `POST` behind the
+CSRF check is refused with a `419`, since the token cannot be compared. A
+login makes a new session, as always: its cookie takes the place of the one
+whose session could not be read, also when the store is back before the
+response, or when the request then ends with an error. With
+`SESSION_DRIVER=database`, and with `cache` on the `database` store, every
+request that starts a session fails with a `500` while the database cannot be
+read.
 
 ## The session
 
@@ -299,6 +305,10 @@ final class LoginController {
 }
 ```
 <!-- /include -->
+
+Log out before any slow work in that route. When the request runs into its
+timeout before `logout()` is called, the client gets a `503` and is still
+logged in: it has to try again.
 
 `guard.login(user)` logs in a user you already hold (after a registration,
 say), with the same new session id and token.

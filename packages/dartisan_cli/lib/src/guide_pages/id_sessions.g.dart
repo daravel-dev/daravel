@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/sessions.md`.
 const String pageIdSessions =
-    r'''<!-- source: sessions.md sha256:fe8664174a8b -->
+    r'''<!-- source: sessions.md sha256:be680f52725c -->
 # Session, cookie, dan CSRF
 
 `daravel_session` memberi route web sebuah session seperti di Laravel: id
@@ -163,14 +163,19 @@ session, dan entry-nya kedaluwarsa bersama session. Laravel menyediakan
 handler yang sama (`CacheBasedSessionHandler`) melalui driver `apc`,
 `memcached`, `dynamodb`, dan `redis`.
 
-Selama penyimpanan itu tidak bisa dibaca, pengunjung yang mengirim cookie
-session tidak dianggap sebagai tamu. Request yang menanyakan user ke guard
+Selama store `redis`, `tiered`, atau `file` tidak bisa dibaca, pengunjung yang
+mengirim cookie session tidak dianggap sebagai tamu. Request yang menanyakan user ke guard
 session (`auth`, `Auth.user()`, feature flag, request MCP), yang logout, atau
 yang mengubah session-nya dijawab `503 Service Unavailable`. Halaman lain
 tetap disajikan tanpa user, tidak menulis apa pun, dan tidak mengubah cookie
 di browser, sehingga pengunjungnya masih login setelah penyimpanan itu
 kembali. `POST` di balik pemeriksaan CSRF ditolak dengan `419`, karena
-token-nya tidak bisa dibandingkan.
+token-nya tidak bisa dibandingkan. Login membuat session baru, seperti
+biasa: cookie-nya menggantikan cookie milik session yang tidak bisa dibaca,
+juga bila store sudah kembali sebelum response dikirim, atau bila request itu
+kemudian berakhir dengan error. Dengan `SESSION_DRIVER=database`, dan dengan
+`cache` di store `database`, setiap request yang memulai session gagal dengan
+`500` selama database tidak bisa dibaca.
 
 ## Session
 
@@ -318,6 +323,10 @@ final class LoginController {
 }
 ```
 <!-- /include -->
+
+Lakukan logout sebelum pekerjaan yang lambat di route itu. Bila request
+mencapai batas waktunya sebelum `logout()` dipanggil, client menerima `503`
+dan masih login, jadi harus mencoba lagi.
 
 `guard.login(user)` me-login-kan user yang sudah Anda pegang (misalnya
 setelah registrasi), dengan id session dan token baru yang sama.
