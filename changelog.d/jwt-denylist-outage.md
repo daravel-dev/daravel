@@ -5,9 +5,9 @@
 ### Upgrade notes
 
 - While the store of the JWT denylist cannot be read (Redis, the database or the coordinator is down or does not answer), every request that carries a valid JWT gets 503. Requests without a token go on.
-- A cache store of your own that wraps a Redis store must implement `StrictReadCacheStore` and pass `getStrict` and `manyStrict` on, or the denylist reads an outage of Redis as a missing key.
+- A cache store of your own that wraps a Redis store must implement `StrictReadCacheStore` and pass `getStrict` and `manyStrict` on, so that the denylist hears of an outage of Redis.
 - New public name, the same as in 1.30: `StrictReadCacheStore`.
 
 ### Fixed
 
-- The JWT denylist reads its store strictly: an outage of the store is a 503 now, not a missing key.
+- The JWT guard answers 503 while the store of the JWT denylist cannot be read.
