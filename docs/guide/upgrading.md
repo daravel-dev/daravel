@@ -354,8 +354,8 @@ with exit code 1 at the fifth unexpected exit within a minute, counted over
 all its processes, where it stopped at the sixth. With five processes or
 more, one failure that ends them all is enough. A
 `ProcessSupervisor(maxCrashesPerMinute: N)` of your own stops at crash N, not
-N + 1. Run the server under something that
-starts it again: systemd, or a container with a restart policy.
+N + 1. Run the server under something that starts it again: systemd, or a
+container with a restart policy.
 
 **What runs at a stop.** Affected: code with a `withShutdown` hook, or a
 service provider with a method named `shutdown`.
