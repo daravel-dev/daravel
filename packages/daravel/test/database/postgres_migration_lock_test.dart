@@ -234,6 +234,34 @@ void main() {
     expect(log, ['second']);
   });
 
+  test('a pooler with one server connection fails early, by name', () async {
+    final uri = Uri.parse(url);
+    final proxy = await _Proxy.start(uri.host, uri.port);
+    proxy.oneAtATime = true;
+    final through = uri.replace(host: '127.0.0.1', port: proxy.port);
+    final watch = Stopwatch()..start();
+    await expectLater(
+      Migrator(connect('$through'), const [_Items()]).run(),
+      throwsA(
+        isA<MigrationLockException>().having(
+          (e) => e.message,
+          'message',
+          allOf(
+            contains('PgBouncer'),
+            contains('DB_MIGRATION_LOCK_TIMEOUT=off'),
+          ),
+        ),
+      ),
+    );
+    expect(watch.elapsed, lessThan(const Duration(seconds: 15)));
+    expect(await held(connect(url)), 0);
+    // What the message says to do.
+    expect(
+      await Migrator(connect('$through', wait: 'off'), const [_Items()]).run(),
+      ['items'],
+    );
+  });
+
   final bouncer = Platform.environment['DARAVEL_TEST_PGBOUNCER'];
   test(
     'through PgBouncer in transaction mode one release migrates at a time, '
@@ -315,7 +343,9 @@ final class _Do extends Migration {
 }
 
 /// A TCP proxy to a server, which can go silent as a network does when a host
-/// vanishes: its connections stay open, and nothing passes.
+/// vanishes: its connections stay open, and nothing passes. Or give one
+/// connection at a time to the server, as a pooler does with one to give:
+/// what the others send waits until the newest one has left.
 final class _Proxy {
   _Proxy._(this._server);
 
@@ -328,7 +358,17 @@ final class _Proxy {
       final upstream = await Socket.connect(host, port);
       addTearDown(upstream.destroy);
       proxy
-        .._forward(client, upstream, onDone: proxy._left.complete)
+        .._open.add(client)
+        .._forward(
+          client,
+          upstream,
+          onDone: () {
+            proxy._open.remove(client);
+            if (!proxy._left.isCompleted) {
+              proxy._left.complete();
+            }
+          },
+        )
         .._forward(upstream, client);
     });
     return proxy;
@@ -338,6 +378,8 @@ final class _Proxy {
   final Completer<void> _left = Completer<void>();
 
   bool silent = false;
+  bool oneAtATime = false;
+  final List<Socket> _open = [];
 
   int get port => _server.port;
 
@@ -346,7 +388,10 @@ final class _Proxy {
 
   void _forward(Socket from, Socket to, {void Function()? onDone}) =>
       from.listen(
-        (bytes) {
+        (bytes) async {
+          while (oneAtATime && _open.contains(from) && _open.last != from) {
+            await Future<void>.delayed(const Duration(milliseconds: 20));
+          }
           if (!silent) {
             to.add(bytes);
           }
