@@ -33,6 +33,75 @@ void main() {
       atOnce: false,
     );
   });
+  test('with the cache table on a connection of its own, a transaction there '
+      'takes the name back when it fails', () async {
+    _ran.clear();
+    final app = Application.configure(basePath: '.')
+        .withEnv({
+          'APP_ENV': 'testing',
+          'LOG_CHANNEL': 'null',
+          'DB_CONNECTION': 'sqlite',
+          'DB_DATABASE': ':memory:',
+          'QUEUE_CONNECTION': 'memory',
+          'QUEUE_UNIQUE_LOCK_STORE': 'locks',
+        })
+        .withDatabaseConnection(
+          'locks',
+          (_) => const ConnectionConfig(driver: 'sqlite', database: ':memory:'),
+        )
+        .withCacheStore(
+          'locks',
+          (c) => DatabaseStore(c.make<DatabaseManager>(), connection: 'locks'),
+        )
+        .create();
+    await app.boot();
+    addTearDown(app.shutdown);
+    await app.run(() async {
+      await const CreateCacheTable().up(await Schema.builder('locks'));
+      Future<String?> owner() => Queue.manager.processor.debounceStore!()!
+          .get<String>(JobProcessor.debounceKey(const Sync(0, 'a')));
+      Future<void> dispatch(int number) =>
+          Queue.manager.push(Sync(number, 'a'), afterCommit: false);
+
+      await dispatch(1);
+      final first = await owner();
+      expect(first, isNotNull);
+      await DB.transaction(() async {
+        await dispatch(2);
+        // The transaction of the default connection knows nothing of it.
+        expect(await owner(), isNot(first));
+      }, connection: 'locks');
+      final second = await owner();
+      expect(second, isNot(first));
+      await expectLater(
+        DB.transaction(() async {
+          await dispatch(3);
+          expect(await owner(), isNot(second));
+          throw const FormatException('rolled back');
+        }, connection: 'locks'),
+        throwsFormatException,
+      );
+      expect(await owner(), second);
+
+      // The name cannot be written: the transaction hears of it, a dispatch
+      // outside one does not fail.
+      final locks = await app.container.make<DatabaseManager>().executor(
+        'locks',
+      );
+      await locks.execute(
+        'CREATE TRIGGER refused BEFORE UPDATE ON cache '
+        "WHEN NEW.key LIKE '%laravel_debounced_job:%' "
+        "BEGIN SELECT RAISE(ABORT, 'refused'); END",
+      );
+      await expectLater(
+        DB.transaction(() => dispatch(4), connection: 'locks'),
+        throwsA(isA<QueryException>()),
+      );
+      await dispatch(5);
+      expect(await owner(), second);
+    });
+  });
+
   final url = Platform.environment['DARAVEL_TEST_PG'];
   if (url != null && url.isNotEmpty) {
     group('pgsql', () {
@@ -230,6 +299,29 @@ void debounceLockTests(
     expect(second, isNot(first));
     await expectLater(dispatch(3, fail: true), throwsFormatException);
     expect(await app.run(owner), second);
+  });
+
+  test('a cache table named with its schema counts too', () async {
+    final settings = environment();
+    final schema = switch (settings['DB_CONNECTION']) {
+      'sqlite' => 'main',
+      'pgsql' => 'public',
+      _ => settings['DB_DATABASE'],
+    };
+    const ttl = Duration(hours: 1);
+    await app.run(() async {
+      final store = DatabaseStore(
+        app.container.make<DatabaseManager>(),
+        table: '$schema.cache',
+      );
+      expect(await store.raise('count', 100, ttl: ttl), 100);
+      expect(await store.raise('count', 5, ttl: ttl), 101);
+      expect(await store.raise('count', 500, ttl: ttl), 500);
+      final inside = await DB.transaction(
+        () => store.raise('count', 1, ttl: ttl),
+      );
+      expect(inside, 501);
+    });
   });
 
   if (!atOnce) {
