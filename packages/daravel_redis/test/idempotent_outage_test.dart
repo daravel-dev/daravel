@@ -38,8 +38,11 @@ void main() {
         .withRedis()
         .withConfig<RedisConfig>((_) {
           RedisConnectionConfig to(FakeRedis redis) =>
-              RedisConnectionConfig.fromUrl(redis.url)
-                  .copyWith(commandTimeout: const Duration(milliseconds: 200));
+              RedisConnectionConfig.fromUrl(redis.url).copyWith(
+                commandTimeout: const Duration(milliseconds: 200),
+                // Windows takes two seconds to refuse a connection.
+                connectTimeout: const Duration(milliseconds: 500),
+              );
           return RedisConfig(
             connections: {'default': to(locks), 'cache': to(values)},
           );

@@ -18,7 +18,12 @@ void main() {
   setUp(() async {
     redis = await FakeRedis.listen();
     client = RedisClient(
-      RedisConnectionConfig(port: redis.port, commandTimeout: timeout),
+      RedisConnectionConfig(
+        port: redis.port,
+        commandTimeout: timeout,
+        // Windows takes two seconds to refuse a connection.
+        connectTimeout: timeout,
+      ),
     );
   });
 
