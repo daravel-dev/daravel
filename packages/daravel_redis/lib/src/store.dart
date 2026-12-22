@@ -358,10 +358,18 @@ return {1, hits, redis.call('PTTL', KEYS[1])}''');
 
   @override
   Future<({int hits, DateTime resetAt})?> currentWindow(String key) async {
-    final (raw, ttl) = await (
-      client.get(_key(key)),
-      client.command(['PTTL', _key(key)]),
-    ).wait;
+    // One pipeline: of two commands sent apart, a lost connection is two
+    // errors in one, which nobody takes for an outage.
+    final replies = await client.pipeline([
+      ['GET', _key(key)],
+      ['PTTL', _key(key)],
+    ]);
+    for (final reply in replies) {
+      if (reply is RedisCommandException) {
+        throw reply;
+      }
+    }
+    final [raw as String?, ttl] = replies;
     if (raw == null) {
       return null;
     }

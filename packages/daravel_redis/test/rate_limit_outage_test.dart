@@ -41,4 +41,23 @@ void main() {
     );
     expect(await guess('bob'), 401);
   });
+
+  test('RateLimiter asked by hand without Redis: one error, a 503', () async {
+    final client = RedisClient(
+      RedisConnectionConfig.fromUrl('redis://127.0.0.1:1'),
+    );
+    addTearDown(client.close);
+    final limiter = RateLimiter(
+      store: CacheRateLimitStore(() => RedisStore(client)),
+    );
+    const minute = Duration(minutes: 1);
+    for (final ask in [
+      () => limiter.tooManyAttempts('ann', 5, minute),
+      () => limiter.attempts('ann', minute),
+      () => limiter.remaining('ann', 5, minute),
+      () => limiter.availableIn('ann', 5, minute),
+    ]) {
+      await expectLater(ask(), throwsA(isA<CacheUnreachableException>()));
+    }
+  });
 }
