@@ -324,7 +324,7 @@ void webRoutes(Router router) {
   `<body hx-headers='{"X-CSRF-TOKEN": "..."}'>`.
 
 ## Caching dan kompresi
-<!-- sha256:521e5f801664 -->
+<!-- sha256:bd76cc164fe6 -->
 
 Middleware `cache.headers` dari Laravel memasang `Cache-Control`, `ETag`,
 dan `Last-Modified` pada respons `GET`/`HEAD` yang sukses, dan menjawab
@@ -357,7 +357,7 @@ lebih (`offloadAbove`) dikompresi di isolate worker `Concurrency`, sehingga
 request lain di isolate itu tidak menunggunya (4 sampai 24 ms per MiB pada
 level default, makin lama bila isi body makin sedikit berulang);
 `offloadAbove: null` membuat setiap body tetap di event loop. Body besar
-menunggu worker yang kosong paling lama 2 detik
+menunggu worker paling lama 2 detik
 (`HTTP_COMPRESS_OFFLOAD_WAIT`, atau `offloadWait` pada middleware). Bila
 semua worker tetap sibuk selama itu, atau `Concurrency.maxQueue` yang
 dibatasi menolaknya, body dikirim tanpa kompresi: mengompresinya di event

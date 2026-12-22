@@ -1424,8 +1424,8 @@ final class Application {
       _registerBroadcastingOnly(served, only.path, auth: only.auth);
       served.compile(middleware);
     }
-    // Read again by the middleware, for the first large body: a value that
-    // is no duration stops the boot instead.
+    // Read again by the middleware, for each large body: a value that is
+    // no duration stops the boot instead.
     CompressResponseMiddleware.offloadWaitFromEnv(env);
     kernel = HttpKernel(
       router: served,

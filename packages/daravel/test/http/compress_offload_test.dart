@@ -267,21 +267,121 @@ void main() {
     expect(gzip.decode(gzipped), large);
   });
 
-  test('a request cancelled while its body waited fails with the '
-      'cancellation when the wait ends', () async {
+  test('a request cancelled while its body waits fails with the '
+      'cancellation at once', () async {
     final release = await holdTheWorker();
     final token = CancellationToken();
     final answer = token.run(
       () => compress(
-        const CompressResponseMiddleware(
-          offloadWait: Duration(milliseconds: 1),
-        ),
+        const CompressResponseMiddleware(offloadWait: Duration(hours: 1)),
         body(1 << 20),
       ),
     );
+    final failed = expectLater(
+      answer,
+      throwsA(isA<OperationCancelledException>()),
+    );
+    await pumpEventQueue();
     token.cancel('client gone');
-    await expectLater(answer, throwsA(isA<OperationCancelledException>()));
+    await failed;
     await release();
+  });
+
+  test('no wait (zero or less) with every worker busy: sent at once, with '
+      'no place of maxQueue taken', () async {
+    final release = await holdTheWorker();
+    Concurrency.maxQueue = 1;
+    final large = body(1 << 20);
+    for (final wait in [Duration.zero, const Duration(seconds: -1)]) {
+      final (response, sent) = await compress(
+        CompressResponseMiddleware(offloadWait: wait),
+        large,
+      );
+      expectSentAsIs(response, sent, large);
+    }
+    final queued = Concurrency.run<int>([() => 1]);
+    await release();
+    expect(await queued, [1]);
+  });
+
+  test('no wait on a pool without workers starts one', () async {
+    await Concurrency.shutdown();
+    addTearDown(Concurrency.shutdown);
+    final large = body(1 << 20);
+    final (response, gzipped) = await compress(
+      const CompressResponseMiddleware(offloadWait: Duration.zero),
+      large,
+    );
+    expect(response.headers.first('content-encoding'), 'gzip');
+    expect(gzip.decode(gzipped), large);
+  });
+
+  test('a setting that cannot be read is an error, not a pool that '
+      'failed', () async {
+    final container = Container()
+      ..instance<Env>(
+        Env.fromMap(const {'HTTP_COMPRESS_OFFLOAD_WAIT': 'soon'}),
+      );
+    await expectLater(
+      container.runBound(
+        () => compress(const CompressResponseMiddleware(), body(1 << 20)),
+      ),
+      throwsA(isA<EnvException>()),
+    );
+  });
+
+  group('Vary', () {
+    Future<List<String>> varyOf(List<String> lines, {int size = 2048}) async {
+      final response = await const CompressResponseMiddleware().handle(
+        Request.fake(path: '/', headers: {'accept-encoding': 'gzip'}),
+        (_) async => Response(
+          headers: Headers({'content-type': 'text/plain', 'vary': lines}),
+          body: BytesBody(body(size)),
+        ),
+      );
+      return response.headers.all('vary');
+    }
+
+    test('every line is kept: a shared cache must not mix users', () async {
+      expect(await varyOf(['Origin', 'Cookie']), [
+        'Origin, Cookie, Accept-Encoding',
+      ]);
+      expect(await varyOf(['Origin', 'Accept-Encoding', 'Cookie']), [
+        'Origin, Accept-Encoding, Cookie',
+      ]);
+    });
+
+    test('* covers everything, and names are compared whole', () async {
+      expect(await varyOf(['*']), ['*']);
+      expect(await varyOf(['X-Accept-Encoding']), [
+        'X-Accept-Encoding, Accept-Encoding',
+      ]);
+      expect(await varyOf(['accept-encoding']), ['accept-encoding']);
+    });
+
+    test('on a body sent as it is too', () async {
+      final release = await holdTheWorker();
+      Concurrency.maxQueue = 0;
+      expect(await varyOf(['Origin', 'Cookie'], size: 1 << 20), [
+        'Origin, Cookie, Accept-Encoding',
+      ]);
+      await release();
+    });
+  });
+
+  test('a compressed answer keeps the exception it was rendered '
+      'from', () async {
+    final error = StateError('boom');
+    final response = await const CompressResponseMiddleware().handle(
+      Request.fake(path: '/', headers: {'accept-encoding': 'gzip'}),
+      (_) async => Response(
+        status: 500,
+        headers: Headers({'content-type': 'application/json'}),
+        body: BytesBody(body(2048)),
+      ).withException(error),
+    );
+    expect(response.headers.first('content-encoding'), 'gzip');
+    expect(response.exception, same(error));
   });
 
   test('a wait that is no duration stops the boot', () async {

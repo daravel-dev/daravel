@@ -183,7 +183,7 @@ frozen after boot.
 | `HTTP_MULTIPART_MAX_PART_HEADERS` | `100` | Header lines of one part; `400` above it. `0` for none |
 | `HTTP_MAX_QUEUE_DELAY`, `HTTP_MAX_IN_FLIGHT` | `500ms` in production, off elsewhere (`0` or `off` turns it off), off | [Load shedding](deployment.md#load-shedding): `503` while a worker's event loop is this late or its queries keep waiting this long for a pooled database connection, or above this many requests at once |
 | `HTTP_MAX_CONCURRENCY` | `auto` | [Handler concurrency](deployment.md#handler-concurrency): the most requests whose handler one worker runs at once; the others wait their turn. `auto` lets each worker set it, and the limit it sets no longer counts a handler that was given 100 connections (its upper bound still does); a number fixes it, `0` or `off` turns it off |
-| `HTTP_COMPRESS_OFFLOAD_WAIT` | `2s` | How long a body of 1 MiB or more waits for a free worker isolate of `CompressResponseMiddleware`; past it the body is sent uncompressed. `0` uses a worker only when one is free or can be started ([Compression](responses.md#caching-and-compression)) |
+| `HTTP_COMPRESS_OFFLOAD_WAIT` | `2s` | How long a body of 1 MiB or more waits for a worker isolate of `CompressResponseMiddleware`, a new one's start included; past it the body is sent uncompressed. `0` never waits for a busy worker, only for one it starts, however long that takes ([Compression](responses.md#caching-and-compression)) |
 | `SERVER_EMBED_QUEUE`, `SERVER_EMBED_SCHEDULER` | `false` | Queue worker and scheduler in the server process |
 | `SERVER_EMBED_QUEUE_WORKERS` | none (one worker on `SERVER_EMBED_QUEUES`) | [Embedded queue workers](deployment.md#one-process-embedded-queue-and-scheduler) per group of queues: `webhooks,messages;media*2` |
 

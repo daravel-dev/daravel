@@ -351,7 +351,7 @@ lebih (`offloadAbove`) dikompresi di isolate worker `Concurrency`, sehingga
 request lain di isolate itu tidak menunggunya (4 sampai 24 ms per MiB pada
 level default, makin lama bila isi body makin sedikit berulang);
 `offloadAbove: null` membuat setiap body tetap di event loop. Body besar
-menunggu worker yang kosong paling lama 2 detik
+menunggu worker paling lama 2 detik
 (`HTTP_COMPRESS_OFFLOAD_WAIT`, atau `offloadWait` pada middleware). Bila
 semua worker tetap sibuk selama itu, atau `Concurrency.maxQueue` yang
 dibatasi menolaknya, body dikirim tanpa kompresi: mengompresinya di event

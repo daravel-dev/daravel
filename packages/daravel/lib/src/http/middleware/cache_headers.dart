@@ -14,6 +14,7 @@ import '../headers.dart';
 import '../middleware.dart';
 import '../request.dart';
 import '../response.dart';
+import 'vary.dart';
 
 /// Laravel's `cache.headers` middleware (`SetCacheHeaders`):
 ///
@@ -255,7 +256,7 @@ final class CompressResponseMiddleware implements Middleware {
       env.duration('HTTP_COMPRESS_OFFLOAD_WAIT', _defaultOffloadWait);
 
   /// Replaces the hand-over to the worker pool in tests (a pool that
-  /// fails); null uses `Concurrency.runBytes`.
+  /// fails); null uses `Concurrency.runBytesWithin`.
   @visibleForTesting
   static Future<Uint8List> Function(Uint8List Function() task)? debugOffload;
 
@@ -263,11 +264,15 @@ final class CompressResponseMiddleware implements Middleware {
   /// compresses every body on this isolate's event loop.
   final int? offloadAbove;
 
-  /// The longest a body waits for a free worker before it is sent
-  /// uncompressed; null, the default, is the application's
-  /// `HTTP_COMPRESS_OFFLOAD_WAIT` (2 s). [Duration.zero] uses a worker only
-  /// when one is free or can be started. The compression itself is not
-  /// timed: a body a worker has taken is waited for.
+  /// The longest a body waits for a worker, one that starts included,
+  /// before it is sent uncompressed; null, the default, is the
+  /// application's `HTTP_COMPRESS_OFFLOAD_WAIT` (2 s). The compression
+  /// itself is not timed: a body a worker has taken is waited for.
+  ///
+  /// [Duration.zero] or less never waits for a busy worker: when all are
+  /// busy, the body is sent uncompressed at once. A free worker takes it,
+  /// and where there is room for another worker, one is started and waited
+  /// for, however long its start takes.
   final Duration? offloadWait;
 
   @override
@@ -291,7 +296,10 @@ final class CompressResponseMiddleware implements Middleware {
     final gzipped = await _gzip(bytes);
     // Also when no worker was free: the next answer to the same request may
     // be compressed.
-    final varied = _varyingByEncoding(response);
+    final varied = response.withHeader(
+      'vary',
+      varyWith(response.headers, 'Accept-Encoding'),
+    );
     if (gzipped == null) {
       return varied;
     }
@@ -306,17 +314,8 @@ final class CompressResponseMiddleware implements Middleware {
       status: response.status,
       headers: headers,
       body: BytesBody(gzipped),
+      exception: response.exception,
     );
-  }
-
-  static Response _varyingByEncoding(Response response) {
-    final vary = response.headers.first('vary');
-    if (vary == null) {
-      return response.withHeader('vary', 'Accept-Encoding');
-    }
-    return vary.toLowerCase().contains('accept-encoding')
-        ? response
-        : response.withHeader('vary', '$vary, Accept-Encoding');
   }
 
   /// [bytes] compressed, or null when no worker was free to do it.
@@ -325,17 +324,19 @@ final class CompressResponseMiddleware implements Middleware {
     if (above == null || bytes.length < above) {
       return GZipCodec(level: level).encode(bytes);
     }
+    // Not in the `try`: a setting that cannot be read is no failure of the
+    // pool.
+    final wait = _wait();
     try {
       final task = _gzipTask(bytes, level);
       return await (debugOffload?.call(task) ??
-          Concurrency.runBytesWithin(task, _wait()));
+          Concurrency.runBytesWithin(task, wait));
     } on OperationCancelledException {
       // The request was given up: compressing here would do the work the
       // cancellation stopped, on the event loop every other request waits
       // for.
       rethrow;
     } on ComputePoolSaturatedError {
-      CancellationToken.current?.throwIfCancelled();
       // The pool dropped the task: it holds the body no longer and never
       // runs it. Not compressed here, however small: bodies that waited
       // together give up together, and one after the other on the event

@@ -340,7 +340,7 @@ more (`offloadAbove`) is compressed on a worker isolate of `Concurrency`,
 so the other requests of the isolate do not wait for it (4 to 24 ms per MiB
 at the default level, more the less the body repeats itself);
 `offloadAbove: null` keeps every body on the event loop. A large body waits
-up to 2 seconds for a free worker (`HTTP_COMPRESS_OFFLOAD_WAIT`, or
+up to 2 seconds for a worker (`HTTP_COMPRESS_OFFLOAD_WAIT`, or
 `offloadWait` of the middleware). When every worker stays busy that long, or
 a bounded `Concurrency.maxQueue` refuses the body, it is sent uncompressed:
 compressing it on the event loop would hold up every other request just when
