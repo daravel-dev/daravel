@@ -782,7 +782,10 @@ final class PostgresDriver
     try {
       final taken = await AdvisoryLock.poll(
         () async {
-          await run('BEGIN ISOLATION LEVEL READ COMMITTED READ ONLY');
+          // Bounded: a pooler without a connection to give may answer
+          // after minutes, or never.
+          await run('BEGIN ISOLATION LEVEL READ COMMITTED READ ONLY')
+              .timeout(wait + connectTimeout);
           // The server's limits on a transaction that is long (since 17) or
           // idle, for this one: it is both by design. The second is not off
           // but longer than the keep-alive, for a host that vanished.

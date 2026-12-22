@@ -905,9 +905,12 @@ beberapa langkah. Seeding (`--seed`) berjalan setelah lock dilepas.
   command berhenti sebelum migrasi berikutnya.
 - PgBouncer dalam mode transaction aman, karena lock-nya milik transaksi,
   bukan milik sesi; `idle_transaction_timeout`-nya, bila diisi, harus lebih
-  lama dari migrasi Anda. Pool-nya perlu dua koneksi server, satu untuk lock
-  dan satu untuk migrasi, serta satu lagi untuk rilis yang menunggu. Bila
-  hanya ada satu, `migrate` gagal dalam 10 detik tanpa mengubah apa pun:
+  lama dari migrasi Anda. Pool-nya perlu dua koneksi server untuk setiap
+  rilis yang bermigrasi, satu untuk lock dan satu untuk migrasi, serta satu
+  lagi untuk setiap rilis yang menunggu: sepuluh tenant dengan schema
+  masing-masing yang bermigrasi bersamaan memerlukan dua puluh. Bila hanya
+  ada satu, `migrate` gagal dalam 10 detik (dalam mode session setelah
+  `DB_MIGRATION_LOCK_TIMEOUT`) tanpa mengubah apa pun:
   naikkan `default_pool_size`, jalankan migrasi langsung ke PostgreSQL, atau
   set `DB_MIGRATION_LOCK_TIMEOUT=off`. Dalam mode statement tidak ada
   transaksi yang bisa berjalan, termasuk milik lock ini: jalankan migrasi

@@ -863,9 +863,11 @@ several steps. Seeding (`--seed`) runs after the lock is released.
 - PgBouncer in transaction mode is safe, because the lock belongs to a
   transaction and not to a session; its `idle_transaction_timeout`, when set,
   has to be longer than your migrations. Its pool needs two server
-  connections, one for the lock and one for the migrations, and a third for a
-  release that waits. With a single one `migrate` fails within 10 seconds and
-  has changed nothing: raise `default_pool_size`, migrate past PgBouncer, or
+  connections for each release that migrates, one for the lock and one for the
+  migrations, and one more for each that waits: ten tenants with a schema of
+  their own that migrate at once need twenty. With a single one `migrate`
+  fails within 10 seconds (in session mode after `DB_MIGRATION_LOCK_TIMEOUT`)
+  and has changed nothing: raise `default_pool_size`, migrate past PgBouncer, or
   set `DB_MIGRATION_LOCK_TIMEOUT=off`. In statement mode no transaction works,
   the lock's included: migrate past PgBouncer.
 - `GET_LOCK` is known to one server only: migrate through one node of a

@@ -23,6 +23,7 @@ void main() {
     String url, {
     String wait = '10',
     String? searchPath,
+    int? timeout,
   }) {
     final uri = Uri.parse(url);
     final user = uri.userInfo.split(':');
@@ -41,6 +42,8 @@ void main() {
               'pool': 1,
               'migration_lock_timeout': wait,
               'search_path': ?searchPath,
+              'connect_timeout': ?timeout,
+              'query_timeout': ?timeout,
             },
           ),
         },
@@ -262,6 +265,30 @@ void main() {
     );
   });
 
+  test('a pooler that gives the lock no connection is named too', () async {
+    // In session mode the pool keeps the only one from its first query on.
+    final uri = Uri.parse(url);
+    final proxy = await _Proxy.start(uri.host, uri.port);
+    proxy.firstOnly = true;
+    final db = connect(
+      '${uri.replace(host: '127.0.0.1', port: proxy.port)}',
+      timeout: 1,
+    );
+    await expectLater(
+      Migrator(db, const [_Items()]).run(),
+      throwsA(
+        isA<MigrationLockException>().having(
+          (e) => e.message,
+          'message',
+          allOf(
+            contains('PgBouncer'),
+            contains('DB_MIGRATION_LOCK_TIMEOUT=off'),
+          ),
+        ),
+      ),
+    );
+  });
+
   final bouncer = Platform.environment['DARAVEL_TEST_PGBOUNCER'];
   test(
     'through PgBouncer in transaction mode one release migrates at a time, '
@@ -379,6 +406,9 @@ final class _Proxy {
 
   bool silent = false;
   bool oneAtATime = false;
+
+  /// The oldest connection keeps the server's only one: session mode.
+  bool firstOnly = false;
   final List<Socket> _open = [];
 
   int get port => _server.port;
@@ -389,7 +419,9 @@ final class _Proxy {
   void _forward(Socket from, Socket to, {void Function()? onDone}) =>
       from.listen(
         (bytes) async {
-          while (oneAtATime && _open.contains(from) && _open.last != from) {
+          while (_open.contains(from) &&
+              (oneAtATime && _open.last != from ||
+                  firstOnly && _open.first != from)) {
             await Future<void>.delayed(const Duration(milliseconds: 20));
           }
           if (!silent) {
