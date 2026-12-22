@@ -69,7 +69,12 @@ void main() {
   });
 
   test('a DatabaseDateTime and its plain date are what they were', () {
-    for (final date in _dates(50000)) {
+    final edges = [
+      // The first and the last moment a DateTime holds.
+      for (final micros in const [-8640000000000000000, 8640000000000000000])
+        DateTime.fromMicrosecondsSinceEpoch(micros, isUtc: true),
+    ];
+    for (final date in edges.followedBy(_dates(50000))) {
       final value = DatabaseDateTime(date, 'text');
       // The fields of the date given, in UTC.
       final was = DateTime.utc(
@@ -84,6 +89,9 @@ void main() {
       );
       expect(value.microsecondsSinceEpoch, was.microsecondsSinceEpoch);
       expect(value.isUtc, isTrue);
+      expect(value, was);
+      expect(value.hashCode, was.hashCode);
+      expect('$value', '$was');
       expect(value.plain, was);
       expect(value.plain.isUtc, isTrue);
       expect(value.plain.runtimeType, DateTime);
