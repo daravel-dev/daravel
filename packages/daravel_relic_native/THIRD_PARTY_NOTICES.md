@@ -8,19 +8,24 @@ holds the code below, statically linked. Whoever distributes such a
 bundle (a Docker image, an installer, a copy on a customer's server)
 includes these notices with it.
 
-These notices are for relic_native 2.0.1, whose library is built with
-Zig 0.17.1. `pubspec.yaml` keeps relic_native below 2.1, which links more
-(zlib, AWS-LC's libssl, perhaps libc++) and needs these notices checked
-again.
+These notices are for relic_native 2.1.1, whose library is built with
+Zig 0.17.1. `pubspec.yaml` keeps relic_native below 2.2: a later version
+may link more, and these notices are checked again before the bound moves.
+relic_native ships a `THIRD_PARTY_NOTICES` file of its own since 2.1.0;
+this one adds the notices of the Dart SDK's `dart_api_dl.c`, of the
+Go-derived code in zio, of s2n-bignum, and of mingw-w64's winpthreads and
+getopt.
 
 | Component | Version / commit | Licence |
 |---|---|---|
-| relic_native | 2.0.1 | BSD-3-Clause |
+| relic_native | 2.1.1 | BSD-3-Clause |
 | Dart SDK `dart_api_dl.c` | copy in relic_native | BSD-3-Clause |
-| zio (nielsenko/zio) | db810c0523d938503a621c1cfee713a53b559b2a, 0.20.1 | MIT; contains libxev code (MIT), Zig std code (MIT) and Go-derived code (BSD-3, The Go Authors) |
-| ztls | v0.2.1, a367bac13af75c3c8c4b428cacbd584fd828f813 | MIT |
-| AWS-LC libcrypto | v1.73.0, 44766fa7daa88e5afc7fc6de3311c48eeeb02f39 | Apache-2.0, ISC and others, per its LICENSE (s2n-bignum, fiat-crypto, mlkem-native, mldsa-native inside) |
-| Zig std + compiler_rt | 0.17.1 | MIT |
+| zio (nielsenko/zio) | 24f366c657ad3265369d1ce153f125913184af35, 0.20.1 | MIT; contains libxev code (MIT), Zig std code (MIT) and Go-derived code (BSD-3, The Go Authors) |
+| ztls (nielsenko/ztls) | 0.3.0, fc485bce916a87669143f7e209fe3510574aa901 | MIT |
+| AWS-LC libcrypto and libssl | v5.15.0 | Apache-2.0, ISC and others, per its LICENSE (s2n-bignum, fiat-crypto, mlkem-native, mldsa-native inside) |
+| zlib | 1.3.1 | Zlib |
+| Zig std + compiler_rt | 0.17.1 | MIT; contains code from musl (MIT) |
+| libc++ headers (in libssl) | bundled with Zig 0.17.1 | Apache-2.0 with LLVM exceptions, which ask for no notice for code compiled in from headers |
 | glibc `libc_nonshared` objects (Linux) | bundled with Zig 0.17.1 | LGPL-2.1-or-later with the glibc linking exception |
 | mingw-w64 CRT + winpthreads (Windows) | bundled with Zig 0.17.1 | ZPL-2.1, public domain, MIT, Lucent gdtoa, ISC and BSD-2-Clause (getopt) |
 
@@ -45,7 +50,7 @@ Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 
 ## relic_native
 
-Source: <https://github.com/serverpod/relic>, tag `v2.0.1`,
+Source: <https://github.com/serverpod/relic>, version 2.1.1,
 `packages/relic_native/LICENSE`. The Dart SDK's `dart_api_dl.c`, which
 relic_native compiles in, is under the same BSD-3-Clause terms, with the
 Dart project authors' copyright (the first line below).
@@ -84,7 +89,7 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ## zio
 
 Source: <https://github.com/nielsenko/zio> at
-`db810c0523d938503a621c1cfee713a53b559b2a`, `LICENSE`:
+`24f366c657ad3265369d1ce153f125913184af35`, `LICENSE`:
 
 ~~~~text
 Copyright (c) 2025 Lukas Lalinsky
@@ -204,8 +209,9 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ## ztls
 
-Source: <https://github.com/lalinsky/ztls>, v0.2.1
-(`a367bac13af75c3c8c4b428cacbd584fd828f813`), `LICENSE`:
+Source: <https://github.com/nielsenko/ztls>, a fork of
+<https://github.com/lalinsky/ztls>, 0.3.0
+(`fc485bce916a87669143f7e209fe3510574aa901`), `LICENSE`:
 
 ~~~~text
 MIT License
@@ -234,8 +240,7 @@ SOFTWARE.
 
 ## AWS-LC
 
-Source: <https://github.com/aws/aws-lc>, v1.73.0
-(`44766fa7daa88e5afc7fc6de3311c48eeeb02f39`), `LICENSE`:
+Source: <https://github.com/aws/aws-lc>, v5.15.0, `LICENSE`:
 
 ~~~~text
 AWS Libcrypto (AWS-LC)
@@ -556,6 +561,35 @@ Permission is hereby granted, free of charge, to any person obtaining a copy of 
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ~~~~
 
+## zlib
+
+Source: <https://github.com/madler/zlib>, 1.3.1, `LICENSE`:
+
+~~~~text
+Copyright notice:
+
+ (C) 1995-2022 Jean-loup Gailly and Mark Adler
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely, subject to the following restrictions:
+
+  1. The origin of this software must not be misrepresented; you must not
+     claim that you wrote the original software. If you use this software
+     in a product, an acknowledgment in the product documentation would be
+     appreciated but is not required.
+  2. Altered source versions must be plainly marked as such, and must not be
+     misrepresented as being the original software.
+  3. This notice may not be removed or altered from any source distribution.
+
+  Jean-loup Gailly        Mark Adler
+  jloup@gzip.org          madler@alumni.caltech.edu
+~~~~
+
 ## Zig
 
 Source: <https://codeberg.org/ziglang/zig>, 0.17.1, `LICENSE`:
@@ -582,6 +616,73 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
+~~~~
+
+Zig's standard library and compiler_rt contain code from musl:
+
+~~~~text
+musl as a whole is licensed under the following standard MIT license:
+
+Copyright © 2005-2020 Rich Felker, et al.
+
+Permission is hereby granted, free of charge, to any person obtaining
+a copy of this software and associated documentation files (the
+"Software"), to deal in the Software without restriction, including
+without limitation the rights to use, copy, modify, merge, publish,
+distribute, sublicense, and/or sell copies of the Software, and to
+permit persons to whom the Software is furnished to do so, subject to
+the following conditions:
+
+The above copyright notice and this permission notice shall be
+included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
+TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
+SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+~~~~
+
+## Linux only: glibc
+
+The objects of glibc's `libc_nonshared` that Zig links into every library:
+
+~~~~text
+Copyright (C) 1996-2020 Free Software Foundation, Inc.
+This file is part of the GNU C Library.
+
+The GNU C Library is free software; you can redistribute it and/or
+modify it under the terms of the GNU Lesser General Public
+License as published by the Free Software Foundation; either
+version 2.1 of the License, or (at your option) any later version.
+
+In addition to the permissions in the GNU Lesser General Public
+License, the Free Software Foundation gives you unlimited
+permission to link the compiled version of this file with other
+programs, and to distribute those programs without any restriction
+coming from the use of this file. (The GNU Lesser General Public
+License restrictions do apply in other respects; for example, they
+cover modification of the file, and distribution when not linked
+into another program.)
+
+Note that people who make modified versions of this file are not
+obligated to grant this special exception for their modified
+versions; it is their choice whether to do so. The GNU Lesser
+General Public License gives permission to release a modified
+version without this exception; this exception also makes it
+possible to release a modified version which carries forward this
+exception.
+
+The GNU C Library is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+Lesser General Public License for more details.
+
+You should have received a copy of the GNU Lesser General Public
+License along with the GNU C Library; if not, see
+<https://www.gnu.org/licenses/>.
 ~~~~
 
 ## Windows only: mingw-w64

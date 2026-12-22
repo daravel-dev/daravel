@@ -277,17 +277,43 @@ void main() {
       );
     }
 
-    test('a transfer coding spelt Chunked: its 400, and the connection '
-        'closes', () async {
+    test('its 400 to a body it streams (over 1 MiB): the connection carries '
+        'the next request', () async {
+      final (native, _) = await serve('relic');
+      final socket = await Socket.connect('127.0.0.1', native.port!);
+      addTearDown(socket.destroy);
+      final replies = _Replies(socket);
+      const length = 2 << 20;
+      socket.write(
+        'POST /echo HTTP/1.1\r\nHost: x:\r\nContent-Length: $length\r\n\r\n'
+        '${'a' * length}GET /hello HTTP/1.1\r\nHost: x\r\n\r\n',
+      );
+      await replies.until('Hello');
+      expect(replies.text, startsWith('HTTP/1.1 400 Bad Request'));
+    });
+
+    test('a transfer coding spelt Chunked is a chunked body: 411 by default, '
+        'and read with HTTP_RELIC_CHUNKED_BODIES=true', () async {
       final (native, _) = await serve('relic');
       final reply = await _send(
         native.port!,
         'POST /echo HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: Chunked\r\n'
         '\r\n3\r\nabc\r\n0\r\n\r\nGET /hello HTTP/1.1\r\nHost: x\r\n\r\n',
       );
-      expect(reply.status, 'HTTP/1.1 400 Bad Request');
+      expect(reply.status, 'HTTP/1.1 411 Length Required');
       expect(reply.closed, isTrue);
       expect(reply.raw, isNot(contains('Hello')));
+      final (chunked, _) = await serve(
+        'relic',
+        transport: RelicTransport(chunkedBodies: true),
+      );
+      final read = await _send(
+        chunked.port!,
+        'POST /echo HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: Chunked\r\n'
+        'Connection: close\r\n\r\n3\r\nabc\r\n0\r\n\r\n',
+      );
+      expect(read.status, 'HTTP/1.1 200 OK');
+      expect(read.body, '3');
     });
 
     test('an Expect other than 100-continue: its 417, and the connection '
@@ -521,7 +547,36 @@ void main() {
       expect(() => RelicTransport(inlineBody: -1), throwsArgumentError);
     });
 
-    test("relic_native's options: a slot for every isolate past 64, the "
+    test('more than 64 isolates share one server, each bound as a worker '
+        'isolate binds it', () async {
+      final probe = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+      final port = probe.port;
+      await probe.close();
+      final listeners = <ServerTransportListener>[];
+      addTearDown(() async {
+        for (final listener in listeners) {
+          await listener.forceClose();
+        }
+      });
+      for (var i = 0; i < 70; i++) {
+        listeners.add(
+          await RelicTransport().bind(
+            // What the supervisor gives a worker: one isolate, shared port.
+            ServeOptions(
+              host: '127.0.0.1',
+              port: port,
+              isolates: 1,
+              shared: true,
+              handleSignals: false,
+            ),
+            (_) {},
+          ),
+        );
+      }
+      expect({for (final listener in listeners) listener.port}, {port});
+    });
+
+    test("relic_native's options: a slot for every isolate, the "
         'inline body under HTTP_MAX_BODY, the connection cap', () async {
       final seen = <rn.NativeOptions>[];
       Future<Never> capture(
@@ -534,7 +589,7 @@ void main() {
         throw UnsupportedError('captured');
       }
 
-      for (final (isolates, maxBody) in [(1, null), (100, 4096)]) {
+      for (final maxBody in [null, 4096]) {
         await serve(
           'relic',
           transport: RelicTransport(
@@ -547,12 +602,11 @@ void main() {
             port: 0,
             handleSignals: false,
             engine: 'relic',
-            isolates: isolates,
             maxBodyBytes: maxBody,
           ),
         );
       }
-      expect(seen.map((options) => options.reactorCapacity), [64, 100]);
+      expect(seen.map((options) => options.reactorCapacity), [1024, 1024]);
       expect(seen.map((options) => options.maxInlineBody), [1 << 20, 4096]);
       expect(seen.map((options) => options.maxConnections), [500, 500]);
     });
@@ -606,7 +660,7 @@ void main() {
     for (final expect100 in [false, true]) {
       test('a declared length past HTTP_MAX_BODY whose body has not '
           'arrived${expect100 ? ', with Expect: 100-continue,' : ''}: the 413 '
-          'at once, and the connection closes when the drain ends', () async {
+          'at once, and the connection closes', () async {
         final (native, _) = await serve(
           'relic',
           options: const ServeOptions(
@@ -626,7 +680,7 @@ void main() {
           '${expect100 ? 'Expect: 100-continue\r\n' : ''}\r\n',
         );
         await replies.until('too large."\n}');
-        // Before the drain's 2 s: the answer did not wait for it.
+        // The answer waits for nothing of the body.
         expect(stopwatch.elapsed, lessThan(const Duration(seconds: 1)));
         expect(replies.text, contains('HTTP/1.1 413 '));
         expect(replies.text, contains('\r\nconnection: close\r\n'));
@@ -681,8 +735,7 @@ void main() {
       });
     }
 
-    test('a response that streams the request body back after the engine '
-        'took it off the connection ends within the drain, without a '
+    test('a response that streams the request body back ends, without a '
         'reset', () async {
       final (native, _) = await serve('relic');
       final socket = await Socket.connect('127.0.0.1', native.port!);

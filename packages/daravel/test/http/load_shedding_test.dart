@@ -275,15 +275,6 @@ void main() {
         '${length.isEmpty ? '' : 'Content-Length: 0 and '}'
         'Transfer-Encoding: $encoding is answered at once, then its '
         'connection is closed', () async {
-      if (encoding == 'Chunked') {
-        if (dartIoOnly(
-              'relic_native refuses a transfer coding that is not in lower case itself (400)',
-            )
-            case final why?) {
-          markTestSkipped(why);
-          return;
-        }
-      }
       final held = [get('/block'), get('/block')];
       await waitFor(() => engine.inFlight == 2);
 
@@ -316,13 +307,6 @@ void main() {
         '${length.isEmpty ? '' : 'Content-Length: 0 and '}'
         'Transfer-Encoding: Chunked is answered without waiting for all of '
         'it', () async {
-      if (dartIoOnly(
-            'relic_native refuses a transfer coding that is not in lower case itself (400)',
-          )
-          case final why?) {
-        markTestSkipped(why);
-        return;
-      }
       // `GET /fast` reads no body: the normal path answers without it.
       final unfinished =
           'GET /fast HTTP/1.1\r\nHost: x\r\n$length'
