@@ -92,10 +92,21 @@ the route, which answers `419`. Exempt it with `withSession(csrfExcept:
 | `SESSION_TABLE`, `SESSION_CONNECTION` | `sessions`, default | The `database` driver's table and connection; `SESSION_CONNECTION` is the Redis connection of the `redis` driver |
 | `SESSION_STORE` | `CACHE_STORE` | The cache store of the `cache` driver, Laravel's `session.store` |
 | `SESSION_PATH`, `SESSION_DOMAIN` | `/`, none | Cookie scope |
-| `SESSION_SECURE_COOKIE`, `SESSION_HTTP_ONLY`, `SESSION_SAME_SITE` | `false`, `true`, `lax` | Cookie flags; `SESSION_SAME_SITE=none` needs the secure flag, and under `APP_ENV=production` an `https` `APP_URL` without `SESSION_SECURE_COOKIE=true` logs a warning at boot (a failure of `doctor --production`) |
+| `SESSION_SECURE_COOKIE`, `SESSION_HTTP_ONLY`, `SESSION_SAME_SITE` | `true` with an `https` `APP_URL`, else `false`; `true`; `lax` | Cookie flags; `SESSION_SAME_SITE=none` needs the secure flag, and under `APP_ENV=production` an `https` `APP_URL` with `SESSION_SECURE_COOKIE=false` logs a warning at boot (a failure of `doctor --production`) |
 | `SESSION_ENCRYPT` | `false` | Store the payload encrypted with `Crypt`, as Laravel's `EncryptedStore` (`Crypt::encrypt(serialize($attributes))`) |
 | `SESSION_PARTITIONED_COOKIE` | `false` | `Partitioned` (CHIPS) on the session and `XSRF-TOKEN` cookies, for an application embedded in another site |
 | `SESSION_SERIALIZATION` | `php`, `json` with `COMPAT_LARAVEL_VERSION=13` | Format of new sessions, Laravel's `session.serialization` |
+
+Without `SESSION_SECURE_COOKIE`, the session and `XSRF-TOKEN` cookies are
+Secure when `APP_URL` starts with `https://` (before 1.31 they were not). A
+browser drops a Secure cookie that arrives over plain `http`, so a site that
+is reached that way while `APP_URL` says `https` starts a new session on
+every request, and its forms answer `419`: serve it over `https` only, or
+set `SESSION_SECURE_COOKIE=false`. What counts is the scheme the browser
+uses: behind a proxy that terminates TLS the browser is on `https`, and the
+cookie works. `dartisan install session` writes
+`SESSION_SECURE_COOKIE=false` for development on `http://localhost`; remove
+the line, or set it to `true`, where the site runs on `https`.
 
 Both formats are always read, and a stored session is written back in the
 format it has, so Daravel never logs anyone out of a Laravel application
