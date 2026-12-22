@@ -420,6 +420,10 @@ The exception that ends a cancelled handler is not reported as an error, and
 the global middleware, `terminate()` and `request.defer` callbacks run as for
 any answer.
 
+A project of `dartisan new` has `enforce` in its `.env`. For an older one
+`dartisan doctor --production` notes that it is not set, which does not fail
+the check.
+
 What a handler wrote outside a transaction before the timeout stays. Before
 you turn `enforce` on, let `observe` run for a day and look at the routes it
 names: put a write of several steps in `DB.transaction`, and work that must

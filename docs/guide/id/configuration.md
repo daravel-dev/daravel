@@ -117,7 +117,7 @@ Daftarkan di `bootstrap/app.dart`, lalu baca dengan
 setelah boot.
 
 ## Variabel umum
-<!-- sha256:f8a1a9a9e915 -->
+<!-- sha256:0c2a4def4691 -->
 
 | Variabel | Default | Kegunaan |
 | :-- | :-- | :-- |
@@ -174,7 +174,7 @@ setelah boot.
 | `TRUSTED_HEADERS` | semua | Header forwarded yang diambil dari proxy tepercaya: `for`, `proto`, `host`, `port`, atau `aws-elb` (`for,proto,port`), sejak 1.30.0 |
 | `REQUEST_ID_TRUST_HEADER` | tidak diisi (mati) | Header tempat proxy tepercaya mengirim request id-nya (`X-Request-Id`), yang lalu menjadi id request: hanya dari peer yang dipercaya `TrustProxiesMiddleware`, hanya 8 sampai 128 karakter `A-Za-z0-9._-`, sejak 1.29.0 ([Operasional](operations.md#request-id-dan-trace-context)) |
 | `SHUTDOWN_TIMEOUT`, `HTTP_REQUEST_TIMEOUT` | `30s`, `30s` | Graceful shutdown dan timeout handler |
-| `HTTP_CANCEL_ON_TIMEOUT` | `observe` | Apa yang terjadi pada pekerjaan request yang dijawab `503` saat timeout: `observe` membiarkannya terus berjalan, lalu mencatat dan menghitung apa yang ditunggunya; `enforce` juga membatalkannya ([Operasional](operations.md#request-yang-melewati-timeout)), sejak 1.31.0. Nilai lain menghentikan boot |
+| `HTTP_CANCEL_ON_TIMEOUT` | `observe` | Apa yang terjadi pada pekerjaan request yang dijawab `503` saat timeout: `observe` membiarkannya terus berjalan, lalu mencatat dan menghitung apa yang ditunggunya; `enforce` juga membatalkannya ([Operasional](operations.md#request-yang-melewati-timeout)), sejak 1.31.0. `dartisan new` menulis `enforce` ke `.env`. Nilai lain menghentikan boot |
 | `SHUTDOWN_DRAIN_DELAY` | `0s` | Berapa lama penghentian tetap menerima koneksi, dengan `/up/ready` menjawab `503`, sebelum menutup port: isi dengan interval health check proxy atau load balancer, agar request yang dikirimnya sebelum menyadarinya dijawab, bukan di-reset ([Operasional](operations.md#graceful-shutdown)) |
 | `HTTP_IDLE_TIMEOUT` | `60s` | Koneksi keep-alive yang menganggur selama ini di antara request ditutup oleh server. Di dalam request, body yang tidak dibaca aplikasi tidak ditunggu: server langsung menjawab (setelah paling lama 1 detik untuk body sampai 256 KiB, agar koneksi tetap terbuka) dan menutup koneksi jika body belum tiba |
 | `HTTP_MAX_BODY` | `52428800` (50 MiB) | Batas body yang dimiliki setiap request sejak awal (`413` di atasnya; `0` untuk tanpa batas). Body JSON dan form mendapat batas sendiri yang lebih rendah, di bawah. `BodyLimitsMiddleware` tidak pernah melampauinya; `bodyLimit` pada route boleh |

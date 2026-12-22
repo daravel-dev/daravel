@@ -387,7 +387,7 @@ Penolakan yang terus-menerus (`http_requests_shed_total`) berarti server
 butuh lebih banyak isolate atau instance, bukan batas yang lebih tinggi.
 
 ## Request yang melewati timeout
-<!-- sha256:9eade04dc416 -->
+<!-- sha256:c5a59460beb2 -->
 
 Request yang handler-nya belum menjawab dalam `HTTP_REQUEST_TIMEOUT` (30 detik,
 atau `timeout(...)` milik route) mendapat `503`. Jawaban itu melepas giliran
@@ -457,6 +457,10 @@ Warning kedua kemudian hanya muncul untuk pekerjaan yang masih berjalan satu
 detik atau lebih. Exception yang mengakhiri handler yang dibatalkan tidak
 dilaporkan sebagai galat. Middleware global, `terminate()`, dan callback
 `request.defer` tetap berjalan seperti pada jawaban lain.
+
+Proyek dari `dartisan new` sudah memiliki `enforce` di `.env`-nya. Untuk proyek
+yang lebih lama, `dartisan doctor --production` memberi catatan bahwa nilainya
+belum diatur, tanpa menggagalkan pemeriksaan.
 
 Yang sudah ditulis handler di luar transaksi sebelum timeout tetap ada.
 Sebelum menyalakan `enforce`, biarkan `observe` berjalan sehari dan periksa

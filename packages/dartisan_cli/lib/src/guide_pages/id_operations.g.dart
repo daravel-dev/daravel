@@ -454,6 +454,10 @@ detik atau lebih. Exception yang mengakhiri handler yang dibatalkan tidak
 dilaporkan sebagai galat. Middleware global, `terminate()`, dan callback
 `request.defer` tetap berjalan seperti pada jawaban lain.
 
+Proyek dari `dartisan new` sudah memiliki `enforce` di `.env`-nya. Untuk proyek
+yang lebih lama, `dartisan doctor --production` memberi catatan bahwa nilainya
+belum diatur, tanpa menggagalkan pemeriksaan.
+
 Yang sudah ditulis handler di luar transaksi sebelum timeout tetap ada.
 Sebelum menyalakan `enforce`, biarkan `observe` berjalan sehari dan periksa
 route yang disebutnya: taruh penulisan yang terdiri dari beberapa langkah di
