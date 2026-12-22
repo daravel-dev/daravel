@@ -8,6 +8,8 @@ import 'dart:io';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
+import 'fixtures/abandoned_job_in.dart' as fixture;
+
 /// A command of a project's CLI in a process of its own, with a job that ran
 /// past its timeout and whose handler goes on: Dart cannot stop it, and the
 /// process must not wait for it.
@@ -158,4 +160,10 @@ void main() {
       expect(output, containsAllInOrder(['gave up', 'closed']));
     },
   );
+
+  test('in a test the command returns: the run of the tests goes on', () async {
+    addTearDown(() => exitCode = 0);
+    await fixture.main([folder.path, 'none', 'hang-inline']);
+    expect(exitCode, 5);
+  });
 }
