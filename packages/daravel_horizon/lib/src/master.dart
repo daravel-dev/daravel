@@ -304,7 +304,10 @@ final class HorizonMaster {
       await _resize(plan, plan.minProcesses, _spreadAll(plan));
       if (plan.balance == BalanceStrategy.auto) {
         _timers.add(
-          Timer.periodic(plan.balanceCooldown, (_) => unawaited(_tick(plan))),
+          Timer.periodic(
+            plan.balanceCooldown,
+            (_) => unawaited(_settle(_tick(plan))),
+          ),
         );
       } else {
         await balance(plan);
@@ -542,12 +545,19 @@ final class HorizonMaster {
     final name = plan.name.value;
     final queue = driver(plan.connection);
     final loads = <QueueLoad>[];
-    for (final q in plan.queues) {
+    // Asked before each read: one after the stop would open a connection.
+    void running() {
       if (_stopped) {
         throw StateError('Horizon has stopped.');
       }
+    }
+
+    for (final q in plan.queues) {
+      running();
       final size = await queue.size(q.value);
+      running();
       final wait = await queue.oldestWait(q.value);
+      running();
       final (arrival, service) = await _rates(q.value);
       loads.add(
         QueueLoad(
@@ -560,6 +570,8 @@ final class HorizonMaster {
         ),
       );
     }
+    // The listeners of a long wait may use the application.
+    running();
     detectLongWaits(queue.name, loads);
     final previous = ScalingState(
       workers: _pools[name]?.where((w) => !w.stopping).length ?? 0,
@@ -1531,9 +1543,12 @@ final class HorizonMaster {
         if (!w._saidExited) _afterStopKill(w),
     ]);
     await Future.wait([for (final w in all) ?w._sessionsEnded]);
-    final left = timeout - watch.elapsed;
-    await _settled(left > _leastSettling ? left : _leastSettling);
-    _stopped = true;
+    if (!_stopped) {
+      // Once: the command stops a master that `horizon:terminate` stopped.
+      final left = timeout - watch.elapsed;
+      await _settled(left > _leastSettling ? left : _leastSettling);
+      _stopped = true;
+    }
     for (final w in all) {
       _disarmLimit(w);
     }

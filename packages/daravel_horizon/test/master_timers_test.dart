@@ -22,6 +22,7 @@ Application timersApp() =>
 final class _HeldDriver implements QueueDriver {
   Completer<void>? hold;
   int sizes = 0;
+  int waits = 0;
 
   @override
   String get name => 'held';
@@ -34,8 +35,10 @@ final class _HeldDriver implements QueueDriver {
   }
 
   @override
-  Future<Duration?> oldestWait(String queue) async =>
-      const Duration(minutes: 5);
+  Future<Duration?> oldestWait(String queue) async {
+    waits++;
+    return const Duration(minutes: 5);
+  }
 
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
@@ -133,6 +136,45 @@ void main() {
     addTearDown(() => master.stop(timeout: const Duration(seconds: 20)));
     await expectLater(master.start(), throwsA(anything));
     expect(master.workers('s'), isEmpty, reason: 'no worker without isolate');
+  });
+
+  test('an evaluation under way when the master stops asks the queue nothing '
+      'more after it, and a second stop does not wait for it again', () async {
+    final driver = _HeldDriver();
+    final master = HorizonMaster(
+      timersApp,
+      const HorizonConfig(
+        plans: [
+          SupervisorPlan(
+            name: SupervisorName('s'),
+            queues: [QueueName('a')],
+            balance: BalanceStrategy.auto,
+            minProcesses: 1,
+            maxProcesses: 1,
+            balanceCooldown: Duration(milliseconds: 50),
+            sleep: Duration(milliseconds: 50),
+          ),
+        ],
+        heartbeat: Duration(seconds: 1),
+      ),
+      driver: (_) => driver,
+      logger: Logger(minimumLevel: LogLevel.critical),
+      store: _CountingChannel(),
+    );
+    await master.start();
+    await until(() => master.workers('s').every((w) => w.ready), 'the worker');
+    final hold = driver.hold = Completer<void>();
+    final before = driver.sizes;
+    await until(() => driver.sizes > before, 'an evaluation');
+    await master.stop(timeout: const Duration(seconds: 1));
+    final again = Stopwatch()..start();
+    await master.stop(timeout: const Duration(seconds: 20));
+    expect(again.elapsed, lessThan(const Duration(seconds: 1)));
+
+    final waits = driver.waits;
+    hold.complete();
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    expect(driver.waits, waits);
   });
 
   test('a balance slower than its cooldown does not overlap the next one: '

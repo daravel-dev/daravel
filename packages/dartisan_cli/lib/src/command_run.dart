@@ -26,9 +26,13 @@ final class CommandRun {
 
   /// Runs [body], and ends the process with its exit code when it left work
   /// behind and is what the process was started for: not inside another
-  /// command, nor where an application runs already.
+  /// command, nor where an application or a test runs already.
   static Future<int> execute(Future<int> Function() body) async {
-    if (Zone.current[_key] != null || Container.currentOrNull != null) {
+    if (Zone.current[_key] != null ||
+        Container.currentOrNull != null ||
+        // package:test's own mark: an exit 0 here would end the whole run of
+        // the tests as if they had passed.
+        Zone.current[#test.invoker] != null) {
       return body();
     }
     final run = CommandRun._();
