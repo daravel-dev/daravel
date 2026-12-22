@@ -27,7 +27,17 @@ dan `lock` (atomic lock, gagal tertutup) mengikuti Laravel.
 Lock pada store `file` berlaku antar-proses yang berbagi direktorinya
 (berkas lock) dan antar-isolate di setiap proses (coordinator), diambil dan
 dilepas di keduanya sekaligus; biayanya beberapa milidetik per acquire dan
-release (sekitar 2,5 ms di Linux, 5,5 ms di Windows). `increment` pada store
+release (sekitar 2,5 ms di Linux, 5,5 ms di Windows).
+`add`, `increment`, `decrement`, dan `touch` pada store `file` berjalan
+sebagai satu langkah bagi semua pemanggil di mesin itu: isolate sebuah
+server, proses-prosesnya, queue worker, dan perintah `dartisan`. Pemanggil
+key yang sama bergiliran, key lain tidak ikut menunggu, dan pemanggil yang
+mati tidak meninggalkan lock. Satu giliran makan waktu kurang dari satu
+milidetik, dan penyerahannya ke isolate atau proses lain satu atau dua
+milidetik lagi, jadi key yang dihitung di setiap request lebih cepat di
+`process` atau Redis. `put`, `replace`, dan `forget` tidak menunggu giliran:
+`increment` atau `touch` pada saat yang sama bisa menimpanya dengan nilai
+yang sudah dibacanya. `increment` pada store
 `database` hanya menghitung bilangan bulat (digit, atau bilangan bulat yang
 tersimpan sebagai angka) dan selebihnya tidak menyentuh nilai lalu melempar
 galat, sedangkan Laravel menjawab `false`; store `memory` dan `file`

@@ -23,7 +23,16 @@ A lock on the `file` store holds across the processes sharing its
 directory (a lock file) and across the isolates of each process (the
 coordinator), taken and released in both together; it costs a few
 milliseconds per acquire and release (about 2.5 ms on Linux, 5.5 ms on
-Windows). `increment` on the `database` store counts only a whole number
+Windows). `add`, `increment`, `decrement` and `touch` on the `file` store
+are one step for every caller on the machine: the isolates of a server, its
+processes, queue workers, a `dartisan` command. The callers of one key take
+turns, other keys do not wait, and one that dies leaves no lock behind. A
+turn costs less than a millisecond, handing it to another isolate or process
+one or two more, so a key that every request counts is faster on `process`
+or Redis. `put`, `replace` and `forget` do not wait for
+a turn: an `increment` or a `touch` at the same moment can write the value
+it had read over theirs.
+`increment` on the `database` store counts only a whole number
 (digits, or a whole number stored as one) and otherwise leaves the value
 alone and throws, where Laravel's answers `false`; the `memory` and `file`
 stores count anything else as 0, as Laravel's array and file stores do.

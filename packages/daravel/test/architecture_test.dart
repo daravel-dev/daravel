@@ -526,7 +526,7 @@ const Map<String, String> _knownFutureFields = {
   'cache/stores.dart:_lastRun':
       'background prune: never fails (catchError), awaited by tests only',
   'cache/stores.dart:_pruning': 'background prune: never fails (catchError)',
-  'cache/stores.dart:_queued': 'completed with no error',
+  'cache/stores.dart:done': 'completed with no error',
   'cache/stores.dart:next': 'completed with no error',
   'concurrency/compute_pool.dart:completer': 'one worker spawn, one owner',
   'concurrency/compute_pool.dart:_stopped': 'completed with no error',
