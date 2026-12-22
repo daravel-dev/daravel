@@ -5,6 +5,7 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:collection/collection.dart';
+import 'package:meta/meta.dart';
 import 'package:mime/mime.dart';
 import 'package:path/path.dart' as p;
 
@@ -14,7 +15,12 @@ import '../foundation/glob.dart';
 import '../foundation/url_redaction.dart';
 import '../foundation/wait_marks.dart';
 import '../storage/storage.dart' show Disk;
+import 'client_breaker.dart';
+import 'exception_handler.dart' show laravelErrorResponse;
 import 'headers.dart';
+import 'http_exceptions.dart' show HttpException;
+import 'request.dart' show Request;
+import 'response.dart' show Response;
 
 /// Outgoing HTTP requests, like Laravel's `Http` facade:
 ///
@@ -100,6 +106,22 @@ abstract final class Http {
     jitter: jitter,
     honorRetryAfter: honorRetryAfter,
     maxRetryAfter: maxRetryAfter,
+  );
+
+  /// A request that fails at once while its [service] keeps failing
+  /// (see [PendingRequest.breaker]).
+  static PendingRequest breaker({
+    String? service,
+    int failures = 5,
+    Duration within = const Duration(minutes: 1),
+    Duration coolDown = const Duration(seconds: 30),
+    int? maxConcurrent,
+  }) => request().breaker(
+    service: service,
+    failures: failures,
+    within: within,
+    coolDown: coolDown,
+    maxConcurrent: maxConcurrent,
   );
 
   /// Waits of [base], then [factor] times longer after each try, at most
@@ -280,11 +302,17 @@ final class HttpClientFactory {
     _fake ??= HttpFake._();
   }
 
-  /// Removes the fake (tests that share an application).
+  /// Removes the fake and forgets the failures [PendingRequest.breaker]
+  /// counted (tests that share an application).
   void restore() {
     _fake = null;
     _preventStray = false;
+    breakers.clear();
   }
+
+  /// The services of [PendingRequest.breaker], as this isolate sees them.
+  @internal
+  final HttpBreakers breakers = HttpBreakers();
 
   /// The largest response body read by default (32 MiB); larger ones throw
   /// [ResponseTooLargeException]. `PendingRequest.maxResponseSize` changes
@@ -308,6 +336,7 @@ final class HttpClientFactory {
     Duration timeout,
     int? maxBytes, [
     _Sink? sink,
+    BreakerTry? guard,
   ]) async {
     final fake = _fake;
     final multipart = request._multipart;
@@ -407,10 +436,12 @@ final class HttpClientFactory {
     } on _BodyError catch (error) {
       // An attachment failed to read (or gave another length than it
       // said): its own error, not a connection one.
+      guard?.excuse();
       outgoing?.abort();
       Error.throwWithStackTrace(error.error, error.stackTrace);
     } on _SinkError catch (error) {
       // The disk or file failed: its own error, not a connection one.
+      guard?.excuse();
       outgoing?.abort();
       Error.throwWithStackTrace(error.error, error.stackTrace);
     } on TimeoutException {
@@ -693,6 +724,7 @@ final class PendingRequest {
   double _retryJitter = 0;
   bool _honorRetryAfter = false;
   Duration _maxRetryAfter = const Duration(seconds: 10);
+  BreakerSettings? _breaker;
   bool _asForm = false;
   _Sink? _sink;
 
@@ -919,6 +951,65 @@ final class PendingRequest {
     return this;
   }
 
+  /// Stops calling [service] for a while once it keeps failing, so that
+  /// with one that hangs not every caller waits for its timeout.
+  /// Daravel-only.
+  ///
+  /// After [failures] failures [within] a sliding window (connection
+  /// errors, timeouts and 5xx; not 4xx), however many calls succeed in
+  /// between, calls throw [HttpBreakerException] at once. When [coolDown]
+  /// has passed one call goes through while the others still fail: an
+  /// answer below 500 lets every call through again, another failure starts
+  /// the cool-down again.
+  ///
+  /// Every try of [retry] counts. Once the breaker has opened no further
+  /// try is made, and the call ends with the answer or the error of its
+  /// own last try. A call refused at the start is not retried.
+  ///
+  /// With [maxConcurrent], a call made while that many run is refused at
+  /// once too ([HttpBreakerException.isFull]): it bounds what waits on a
+  /// service in the time before its first timeouts.
+  ///
+  /// Calls that name the same [service] share the count, whatever their
+  /// URL; without a name it is the host and port of the URL. The settings are
+  /// those of each call, so configure a service in one place. Each isolate
+  /// counts for itself.
+  PendingRequest breaker({
+    String? service,
+    int failures = 5,
+    Duration within = const Duration(minutes: 1),
+    Duration coolDown = const Duration(seconds: 30),
+    int? maxConcurrent,
+  }) {
+    if (service != null && service.isEmpty) {
+      throw ArgumentError.value(service, 'service', 'must not be empty');
+    }
+    if (failures < 1) {
+      throw ArgumentError.value(failures, 'failures', 'must be 1 or more');
+    }
+    if (within <= Duration.zero) {
+      throw ArgumentError.value(within, 'within', 'must be above zero');
+    }
+    if (coolDown <= Duration.zero) {
+      throw ArgumentError.value(coolDown, 'coolDown', 'must be above zero');
+    }
+    if (maxConcurrent != null && maxConcurrent < 1) {
+      throw ArgumentError.value(
+        maxConcurrent,
+        'maxConcurrent',
+        'must be 1 or more',
+      );
+    }
+    _breaker = (
+      service: service,
+      failures: failures,
+      within: within,
+      coolDown: coolDown,
+      maxConcurrent: maxConcurrent,
+    );
+    return this;
+  }
+
   /// The wait after try [attempt], which got [response].
   Duration _retryWait(int attempt, ClientResponse? response) {
     if (_honorRetryAfter &&
@@ -1012,31 +1103,50 @@ final class PendingRequest {
   }
 
   Future<ClientResponse> _sendRetrying(ClientRequest request) async {
+    ClientResponse? response;
+    ConnectionException? error;
+    StackTrace? stackTrace;
+    ClientResponse outcome() => error == null
+        ? response!
+        : Error.throwWithStackTrace(error, stackTrace!);
+
     for (var attempt = 1; ; attempt++) {
-      ClientResponse? response;
-      Object? error;
-      StackTrace? stackTrace;
+      BreakerTry? guard;
+      if (_breaker case final settings?) {
+        try {
+          guard = _factory.breakers.enter(request.url, settings);
+        } on HttpBreakerException {
+          if (attempt == 1) {
+            rethrow;
+          }
+          // Others opened it during the wait: this call's own last answer
+          // says more than the refusal.
+          return outcome();
+        }
+      }
+      response = error = stackTrace = null;
       try {
         response = await _factory._send(
           request,
           _timeout,
           _maxResponseBytesSet ? _maxResponseBytes : _factory.maxResponseBytes,
           _sink,
+          guard,
         );
       } on ConnectionException catch (e, s) {
         error = e;
         stackTrace = s;
+      } finally {
+        guard?.leave(response, error);
       }
       final retryable =
           _retryWhen?.call(response, error) ??
           (error != null || response!.failed);
       // A stream attachment was read by this try: it cannot be sent again.
       final once = request._multipart?.oneShot ?? false;
-      if (attempt >= _tries || !retryable || once) {
-        if (error != null) {
-          Error.throwWithStackTrace(error, stackTrace!);
-        }
-        return response!;
+      final refused = guard != null && !guard.mayFollow;
+      if (attempt >= _tries || !retryable || once || refused) {
+        return outcome();
       }
       final wait = _retryWait(attempt, response);
       if (wait > Duration.zero) {
@@ -1706,6 +1816,56 @@ final class ConnectionException extends DaravelException {
   /// so the server may have received or processed it. A retry policy must
   /// not resend a non-idempotent request when this is true.
   final bool mayHaveBeenSent;
+}
+
+/// A call that [PendingRequest.breaker] did not make: its service kept
+/// failing, or has as many calls running as it may. Nothing was sent.
+///
+/// A [ConnectionException], so code that falls back when the service cannot
+/// be reached falls back here too. Uncaught in a request it is answered
+/// `503 Service Unavailable` with `Retry-After`, and does not name the
+/// service. The log has a line when the breaker opens, not one per call.
+final class HttpBreakerException extends ConnectionException
+    implements HttpException {
+  /// A call to [service] refused for [retryAfter].
+  HttpBreakerException(this.service, this.retryAfter, {this.isFull = false})
+    : super(
+        isFull
+            ? 'The HTTP service [$service] has as many calls running as it '
+                  'may (maxConcurrent).'
+            : 'The HTTP service [$service] keeps failing: it is not called '
+                  'for another ${_seconds(retryAfter)}s.',
+      );
+
+  /// The name given to `breaker`, or the host and port.
+  final String service;
+
+  /// When a call may go through again: the rest of the cool-down, or 1 s
+  /// when that hangs on calls that are running.
+  final Duration retryAfter;
+
+  /// Whether `maxConcurrent` refused the call, not a failing service.
+  final bool isFull;
+
+  @override
+  int get status => 503;
+
+  @override
+  Map<String, String> get headers => {'retry-after': _seconds(retryAfter)};
+
+  /// Rounded up: a client that comes back sooner is refused again.
+  static String _seconds(Duration wait) =>
+      '${(wait.inMilliseconds / 1000).ceil()}';
+
+  @override
+  bool get prettyJson => true;
+
+  @override
+  Response render(Request request) => laravelErrorResponse(
+    const {'message': 'Service Unavailable'},
+    status: status,
+    headers: headers,
+  );
 }
 
 /// A response body larger than the request allows
