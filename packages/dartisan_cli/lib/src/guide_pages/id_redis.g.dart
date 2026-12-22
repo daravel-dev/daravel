@@ -339,7 +339,8 @@ tidak ikut mengompilasi CLI.
   lebih besar dari biasanya. Penulisan Anda sendiri (`Cache.put`), juga lock
   dan job yang di-push, melempar exception. Request yang tidak menangkapnya
   dijawab `503` dengan `Retry-After` dan `{"message": "Service
-  Unavailable"}`, dan log mendapat paling banyak satu baris per detik.
+  Unavailable"}` (dengan `APP_DEBUG=true`, halaman error yang menyebutkan
+  penyebabnya), dan log mendapat paling banyak satu baris per detik.
   `exceptions.unavailable<SearchDown>()` di `withExceptions` melakukan hal
   yang sama untuk error Anda sendiri.
   Bila sebuah miss menentukan sesuatu (apakah token ini sudah dicabut?),

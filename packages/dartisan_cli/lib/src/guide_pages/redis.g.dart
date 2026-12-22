@@ -324,8 +324,8 @@ CLI.
   per isolate for a key, so the source gets more load than usual. Writes of
   your own (`Cache.put`), like locks and pushed jobs, throw. A request that
   does not catch the error is answered with `503`, `Retry-After` and
-  `{"message": "Service Unavailable"}`, and the log gets one line a second
-  at most. `exceptions.unavailable<SearchDown>()` in `withExceptions` does
+  `{"message": "Service Unavailable"}` (with `APP_DEBUG=true`, the error page
+  that names the cause), and the log gets one line a second at most. `exceptions.unavailable<SearchDown>()` in `withExceptions` does
   the same for an error of your own. Where a miss decides
   something (is this token revoked?), read with
   `Cache.store().getStrict(key)` or `manyStrict(keys)`, which throw

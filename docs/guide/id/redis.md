@@ -340,7 +340,7 @@ tidak ikut mengompilasi CLI.
 | `cache:prune-stale-tags [--store]` | Membuang key yang sudah kedaluwarsa dari daftar tag |
 
 ## Jaminan
-<!-- sha256:e020f44b639d -->
+<!-- sha256:690deae3b683 -->
 
 - **Pembacaan cache fail-open:** saat Redis mati, pembacaan dianggap miss
   dan aplikasi menjawab dari sumber aslinya. `Cache.remember`,
@@ -349,7 +349,8 @@ tidak ikut mengompilasi CLI.
   lebih besar dari biasanya. Penulisan Anda sendiri (`Cache.put`), juga lock
   dan job yang di-push, melempar exception. Request yang tidak menangkapnya
   dijawab `503` dengan `Retry-After` dan `{"message": "Service
-  Unavailable"}`, dan log mendapat paling banyak satu baris per detik.
+  Unavailable"}` (dengan `APP_DEBUG=true`, halaman error yang menyebutkan
+  penyebabnya), dan log mendapat paling banyak satu baris per detik.
   `exceptions.unavailable<SearchDown>()` di `withExceptions` melakukan hal
   yang sama untuk error Anda sendiri.
   Bila sebuah miss menentukan sesuatu (apakah token ini sudah dicabut?),

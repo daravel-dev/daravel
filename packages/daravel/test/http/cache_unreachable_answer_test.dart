@@ -59,19 +59,46 @@ void main() {
     return TestClient(app);
   }
 
-  for (final debug in [false, true]) {
-    test('put, lock, one inside a transaction and one a session or a denylist '
-        'met: 503 with Retry-After (APP_DEBUG=$debug)', () async {
-      final client = await boot(debug: debug);
-      for (final path in ['/put', '/lock', '/wrapped', '/guarded']) {
-        final response = await client.get(path);
+  test('put, lock, one inside a transaction and one a session or a denylist '
+      'met: 503 with Retry-After', () async {
+    final client = await boot();
+    for (final path in ['/put', '/lock', '/wrapped', '/guarded']) {
+      for (final accept in ['application/json', 'text/html']) {
+        final response = await client.get(path, headers: {'accept': accept});
         expect(response.status, 503, reason: path);
         expect(jsonDecode(response.body), {'message': 'Service Unavailable'});
         expect(response.headers['retry-after'], anyOf('1', '2', '3'));
         expect(response.headers['cache-control'], contains('no-store'));
       }
+    }
+  });
+
+  for (final path in ['/put', '/lock', '/wrapped', '/guarded']) {
+    test('APP_DEBUG shows what happened at $path, still a 503', () async {
+      final client = await boot(debug: true);
+      final page = await client.get(path, headers: {'accept': 'text/html'});
+      expect(page.headers['content-type'], contains('text/html'));
+      expect(page.body, contains('no server at cache.test'));
+      final json = await client.get(path);
+      final body = jsonDecode(json.body) as Map<String, Object?>;
+      expect(body['message'], 'Service Unavailable');
+      expect(body['error'], contains('no server at cache.test'));
+      expect(body['trace'], isNotEmpty);
+      for (final response in [page, json]) {
+        expect(response.status, 503);
+        expect(response.headers['retry-after'], anyOf('1', '2', '3'));
+        expect(response.headers['cache-control'], contains('no-store'));
+      }
     });
   }
+
+  test('APP_DEBUG leaves a 503 of the application plain', () async {
+    final client = await boot(debug: true);
+    final own = await client.get('/own-503', headers: {'accept': 'text/html'});
+    expect(own.status, 503);
+    expect(jsonDecode(own.body), {'message': 'Closed'});
+    expect(own.headers['retry-after'], isNull);
+  });
 
   test('any other error stays what it was', () async {
     final client = await boot();
@@ -122,6 +149,9 @@ void main() {
 
 final class _Gone implements CacheUnreachableException {
   const _Gone();
+
+  @override
+  String toString() => 'no server at cache.test';
 }
 
 final class _SearchDown implements Exception {
@@ -133,6 +163,9 @@ final class _Wrapped implements TransactionFailure {
 
   @override
   final Object cause;
+
+  @override
+  String toString() => 'not committed: $cause';
 }
 
 final class _GoneStore implements CacheStore {
