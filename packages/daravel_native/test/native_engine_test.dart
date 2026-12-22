@@ -258,6 +258,18 @@ void main() {
         contains('the native library could not be loaded'),
       );
     });
+
+    test('a machine without the IPv4 loopback address: the library '
+        'loads', () async {
+      expect(
+        await NativeTransport(
+          unavailable: () => null,
+          bindAdapter: (_, _, _, _) async =>
+              throw const SocketException('relic_native could not bind'),
+        ).unavailableReason(),
+        isNull,
+      );
+    });
   });
 
   group('the wire', () {

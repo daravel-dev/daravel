@@ -244,6 +244,11 @@ void main() {
           return (await send(port, '/up')).$1 == 200;
         } on SocketException {
           return false;
+        } on HttpException {
+          // The library listens a moment before an isolate takes its
+          // connections, and closes one that comes in between ("The start"
+          // in the guide's list of differences).
+          return false;
         }
       });
       expect((await send(port, '/orders')).$3.value('x-engine'), 'native');

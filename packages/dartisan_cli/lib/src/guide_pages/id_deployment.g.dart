@@ -1133,8 +1133,8 @@ mengerjakan hal lain. Latensi dan platform lain tidak diukur.
 Aplikasi yang sama memberi respons yang sama di kedua engine, dan yang
 dikerjakan Daravel di sekitar sebuah request berlaku di keduanya: pembatalan
 pekerjaannya saat timeout (`HTTP_CANCEL_ON_TIMEOUT=enforce`), route idempoten,
-batas memori, dan pertukaran lewat `SIGHUP` pada `APP_PROCESSES`. Berikut
-perbedaannya di jaringan, sebagaimana ditemukan oleh test di
+batas memori, dan pertukaran lewat `SIGHUP` pada `APP_PROCESSES` (dengan satu
+celah, lihat "Start" di bawah). Berikut perbedaannya di jaringan, sebagaimana ditemukan oleh test di
 `packages/daravel_native` dan oleh uji coba terhadap kedua engine:
 
 - **Framing request.** Request yang transfer coding-nya tidak diakhiri
@@ -1240,6 +1240,14 @@ perbedaannya di jaringan, sebagaimana ditemukan oleh test di
   0,1 ms, atau sampai 1 ms selama penantian yang lebih panjang itu tidak
   memakan lebih dari sekitar seperdelapan waktu. Timer, job dari queue worker
   yang disematkan, atau pesan dari isolate lain bisa terlambat selama itu.
+- **Start.** Library native itu mulai listen sesaat sebelum bisa menyerahkan
+  koneksi ke sebuah isolate, dan koneksi yang datang di sela itu ditutup tanpa
+  jawaban; `dart:io` membuatnya menunggu. Klien yang menghubungi server yang
+  sedang start bisa mengalami itu, bukan koneksi yang ditolak. Saat pertukaran
+  lewat `SIGHUP`, proxy yang mencantumkan port proses baru bisa menghubunginya
+  tepat pada saat itu: untuk `GET` nginx beralih ke proses berikutnya, tetapi
+  secara default tidak untuk `POST` yang sudah dikirimnya, yang lalu gagal
+  dengan `502`.
 - **Drain.** Saat `SIGTERM`, library native itu tetap menerima koneksi selama
   `SHUTDOWN_DRAIN_DELAY` dan `drainGrace` (setiap respons membawa `Connection:
   close`), lalu berhenti menerima dan menutup koneksi yang menganggur; request

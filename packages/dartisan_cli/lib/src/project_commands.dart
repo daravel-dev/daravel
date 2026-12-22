@@ -158,10 +158,11 @@ final class DoctorCheck {
 
 /// The "Native" checks: which HTTP engine a server with [serve] would use
 /// (`DARAVEL_ENGINE`), and why it is `dart:io` when another was asked for;
-/// for each registered engine that is not `dart:io`'s, its package, the
-/// library behind it and whether that loads in this process. A server that
-/// falls back to `dart:io` serves all the same: a note, which does not fail
-/// `--production`. A value it does not start with is an error.
+/// for that engine, or the native one when it is registered and `dart:io`
+/// serves, its package, the library behind it and whether that loads in this
+/// process. A server that serves with `dart:io` starts whatever is wrong
+/// with the engine: a note, which does not fail `--production`. A value it
+/// does not start with is an error.
 ///
 /// [root] is the project, whose resolved packages tell the exact versions;
 /// null in a build bundle, which has no list of them.
@@ -173,8 +174,10 @@ Future<List<DoctorCheck>> _nativeChecks(
   const native = 'native';
   final String name;
   final ServerTransport? engine;
+  var asked = true;
   try {
     final selected = app.selectHttpEngine(serve.engine);
+    asked = selected != null;
     name = selected?.$1 ?? native;
     engine = selected?.$2 ?? app.httpEngine(native);
     if (engine == null) {
@@ -237,11 +240,19 @@ Future<List<DoctorCheck>> _nativeChecks(
   } on Object catch (error) {
     // A setting of the engine it refuses (HTTP_NATIVE_INLINE_BODY=-1).
     return [
-      DoctorCheck(
-        CheckStatus.error,
-        'Native: the native engine cannot be used',
-        '$error',
-      ),
+      if (asked)
+        DoctorCheck(
+          CheckStatus.error,
+          'Native: the server does not start with the native engine',
+          '$error',
+        )
+      else
+        DoctorCheck(
+          CheckStatus.notice,
+          'Native: HTTP is served by dart:io, and the native engine would '
+              'not start',
+          '$error',
+        ),
     ];
   }
 }

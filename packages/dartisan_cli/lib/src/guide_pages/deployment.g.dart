@@ -1066,7 +1066,8 @@ not measured.
 The same application gives the same responses on both engines, and what
 Daravel does around a request holds on both: cancelling its work at the
 timeout (`HTTP_CANCEL_ON_TIMEOUT=enforce`), idempotent routes, the memory
-limits and the `SIGHUP` swap of `APP_PROCESSES`. These are the differences on the wire, as the tests of `packages/daravel_native`
+limits and the `SIGHUP` swap of `APP_PROCESSES` (with one gap, "The start"
+below). These are the differences on the wire, as the tests of `packages/daravel_native`
 and probes of both engines found them:
 
 - **Request framing.** A request whose transfer coding does not end in
@@ -1164,6 +1165,13 @@ and probes of both engines found them:
   long as the longer waits take no more than about an eighth of the time. A
   timer, a job of an embedded queue worker or a message from another isolate
   can be late by that much.
+- **The start.** The native library listens a moment before it can hand a
+  connection to an isolate, and closes one that arrives in between without an
+  answer; `dart:io` keeps it waiting. A client that dials a server while it
+  starts can get that instead of a refused connection. In a `SIGHUP` swap a
+  proxy that lists the ports of the new processes can dial them at that
+  moment: nginx goes on to the next process with a `GET`, but by default not
+  with a `POST` it has sent, which then fails with `502`.
 - **The drain.** On `SIGTERM` the native library keeps accepting during
   `SHUTDOWN_DRAIN_DELAY` and `drainGrace` (every response carries `Connection:
   close`), then stops accepting and closes idle connections; a request that

@@ -190,6 +190,10 @@ final class NativeTransport implements daravel.ServerTransport {
       // the process running.
       await adapter.close(force: true);
       return null;
+    } on SocketException {
+      // The library is loaded: it is the loopback address this machine
+      // does not have.
+      return null;
     } on daravel.ServerTransportUnavailable catch (unavailable) {
       return unavailable.reason;
     }

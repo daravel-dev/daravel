@@ -260,12 +260,20 @@ void main() {
       expect(missing.single.$3, contains('dartisan install native'));
     });
 
-    test('a setting the engine refuses is an error, not a crash', () async {
-      final checks = await native({
-        'HTTP_NATIVE_INLINE_BODY': '-1',
-      }, engine: (env) => throw EnvException('HTTP_NATIVE_INLINE_BODY is -1.'));
-      expect(checks.single.$1, CheckStatus.error);
-      expect(checks.single.$3, contains('HTTP_NATIVE_INLINE_BODY'));
+    test('a setting the engine refuses is an error when it is selected, a '
+        'note when dart:io serves', () async {
+      for (final (selected, status) in [
+        ('native', CheckStatus.error),
+        ('io', CheckStatus.notice),
+        ('', CheckStatus.notice),
+      ]) {
+        final checks = await native(
+          {'DARAVEL_ENGINE': selected},
+          engine: (env) => throw EnvException('HTTP_NATIVE_INLINE_BODY is -1.'),
+        );
+        expect(checks.single.$1, status, reason: selected);
+        expect(checks.single.$3, contains('HTTP_NATIVE_INLINE_BODY'));
+      }
     });
 
     test('the versions are those pub resolved for the project', () async {
