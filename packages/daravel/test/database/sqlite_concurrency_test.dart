@@ -5,6 +5,8 @@ import 'package:daravel/daravel.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
+import '../support/temp_directory.dart';
+
 /// Opens the file database and writes, as a worker isolate does at boot.
 Future<int> _writer((String path, int id) args) async {
   final driver = SqliteDriver(path: args.$1);
@@ -27,7 +29,7 @@ void main() {
     'isolates opening one new WAL file at once wait instead of failing',
     () async {
       final dir = Directory.systemTemp.createTempSync('daravel_sqlite_busy');
-      addTearDown(() => dir.deleteSync(recursive: true));
+      addTearDown(() => deleteTempDirectory(dir));
       final path = p.join(dir.path, 'shared.sqlite');
       final results = await Future.wait([
         for (var id = 0; id < 8; id++) Isolate.run(() => _writer((path, id))),

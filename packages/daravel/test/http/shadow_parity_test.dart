@@ -5,6 +5,8 @@ import 'dart:io';
 import 'package:daravel/daravel.dart';
 import 'package:test/test.dart';
 
+import '../support/temp_directory.dart';
+
 void main() {
   group('JsonStructuralDiffer', () {
     List<String> diff(
@@ -227,7 +229,7 @@ void main() {
 
     tearDown(() async {
       await upstream.close(force: true);
-      base.deleteSync(recursive: true);
+      await deleteTempDirectory(base);
     });
 
     test('the same answer is quiet', () async {

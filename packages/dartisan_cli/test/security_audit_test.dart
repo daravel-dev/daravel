@@ -5,6 +5,8 @@ import 'package:daravel/daravel.dart';
 import 'package:dartisan_cli/dartisan_cli.dart';
 import 'package:test/test.dart';
 
+import '../../daravel/test/support/temp_directory.dart';
+
 /// A server that makes every mistake the audit looks for.
 Future<HttpServer> vulnerableServer() async {
   final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
@@ -269,7 +271,7 @@ void main() {
     final server = await vulnerableServer();
     addTearDown(() => server.close(force: true));
     final dir = Directory.systemTemp.createTempSync('daravel_audit_');
-    addTearDown(() => dir.deleteSync(recursive: true));
+    addTearDown(() => deleteTempDirectory(dir));
     Future<int?> dartisan(List<String> args) =>
         DartisanRunner(
           () =>

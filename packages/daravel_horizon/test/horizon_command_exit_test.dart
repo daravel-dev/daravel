@@ -3,6 +3,8 @@ import 'dart:io';
 import 'package:daravel_test/daravel_test.dart';
 import 'package:test/test.dart';
 
+import '../../daravel/test/support/temp_directory.dart';
+
 /// `dartisan horizon` ends its process once the supervisors have stopped.
 /// In a process of its own, since only there an open port shows: it keeps
 /// the isolate, and with it the process, alive after `main` has returned.
@@ -10,7 +12,7 @@ void main() {
   test('the process of the horizon command ends after horizon:terminate, '
       'with the code the command returned', () async {
     final dir = Directory.systemTemp.createTempSync('horizon_exit_');
-    addTearDown(() => dir.deleteSync(recursive: true));
+    addTearDown(() => deleteTempDirectory(dir));
     final run = await runDartScript(
       'test/horizon_command_exit_main.dart',
       environment: {'HORIZON_TEST_DIR': dir.path},
@@ -28,7 +30,7 @@ void main() {
     'and the job it cut short is available again, its attempt counted',
     () async {
       final dir = Directory.systemTemp.createTempSync('horizon_deadline_');
-      addTearDown(() => dir.deleteSync(recursive: true));
+      addTearDown(() => deleteTempDirectory(dir));
       final run = await runDartScript(
         'test/horizon_shutdown_deadline_main.dart',
         environment: {'HORIZON_TEST_DIR': dir.path},

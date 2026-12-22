@@ -10,6 +10,8 @@ import 'package:daravel_medialibrary/src/url_download.dart';
 import 'package:image/image.dart' as img;
 import 'package:test/test.dart';
 
+import '../../daravel/test/support/temp_directory.dart';
+
 /// A model to add media to.
 final class Photo extends Model with InteractsWithMedia {
   static final ModelDefinition<Photo> definition = ModelDefinition<Photo>(
@@ -514,7 +516,7 @@ void main() {
       }
       apps.clear();
       await server.close();
-      dir.deleteSync(recursive: true);
+      await deleteTempDirectory(dir);
     });
 
     Future<List<InternetAddress>> lookup(String host) async {
@@ -1342,7 +1344,7 @@ void main() {
       setUpAll(() async {
         final temp = Directory.systemTemp.createTempSync('daravel_tls_');
         certificates = await TestCertificates.make(temp);
-        temp.deleteSync(recursive: true);
+        await deleteTempDirectory(temp);
       });
 
       setUp(() async {

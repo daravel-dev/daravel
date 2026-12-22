@@ -7,6 +7,8 @@ import 'package:daravel/daravel.dart';
 import 'package:dartisan_cli/dartisan_cli.dart';
 import 'package:test/test.dart';
 
+import '../../daravel/test/support/temp_directory.dart';
+
 final class Post extends Model {
   static final ModelDefinition<Post> definition = ModelDefinition<Post>(
     table: 'posts',
@@ -34,7 +36,7 @@ final class Comment extends Model {
 void main() {
   late Application app;
   final logs = Directory.systemTemp.createTempSync('mcp_logs_');
-  tearDownAll(() => logs.deleteSync(recursive: true));
+  tearDownAll(() => deleteTempDirectory(logs));
   final ran = <List<String>>[];
 
   Future<Application> boot({String env = 'local'}) async {

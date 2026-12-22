@@ -5,10 +5,12 @@ import 'dart:typed_data';
 import 'package:daravel/daravel.dart';
 import 'package:test/test.dart';
 
+import '../support/temp_directory.dart';
+
 void main() {
   test('uploads stream from a real socket to temporary files', () async {
     final base = Directory.systemTemp.createTempSync('daravel_socket_upload');
-    addTearDown(() => base.deleteSync(recursive: true));
+    addTearDown(() => deleteTempDirectory(base));
     final app = Application.configure(basePath: base.path)
         .withEnv(const {'APP_ENV': 'testing', 'DB_DATABASE': ':memory:'})
         .withRouting(

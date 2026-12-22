@@ -6,6 +6,8 @@ import 'package:dartisan_cli/dartisan_cli.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
+import '../../daravel/test/support/temp_directory.dart';
+
 /// A server shaped like a new Daravel project: the health check, ping,
 /// token registration and `me`, a login limited to 5 attempts, and two
 /// routes for `--path`: one that fails and one that works.
@@ -512,7 +514,7 @@ void main() {
     group('custom scenarios', () {
       late Directory dir;
       setUp(() => dir = Directory.systemTemp.createTempSync('stress_'));
-      tearDown(() => dir.deleteSync(recursive: true));
+      tearDown(() => deleteTempDirectory(dir));
 
       List<String> settings() => [
         'test:stress',
@@ -883,7 +885,7 @@ void main() {
     test('the command: pass, fail, and a public report that hides the '
         'target', () async {
       final dir = Directory.systemTemp.createTempSync('stress_');
-      addTearDown(() => dir.deleteSync(recursive: true));
+      addTearDown(() => deleteTempDirectory(dir));
       final private = p.join(dir.path, 'stress.json');
       final public = p.join(dir.path, 'public', 'stress.json');
       Future<int?> stress(List<String> args) =>

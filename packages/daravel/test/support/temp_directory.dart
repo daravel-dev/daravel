@@ -17,22 +17,22 @@ const _lastPause = 3200;
 /// or a virus scanner on a file just written (#742). A file deleted while
 /// such a handle is open stays pending delete for that moment, and its
 /// directory cannot be deleted yet (errno 145). On Windows a delete that
-/// fails with one of these three is tried again after 50 ms, and after twice as long each time
-/// up to 3.2 s. A directory still held after that stays where it is and
-/// one line names it: the test does not fail for it. Any other error is
-/// thrown, as is any error off Windows, where an open file can be deleted.
+/// fails with one of these three is tried again after 50 ms, and after
+/// twice as long each time up to 3.2 s. A directory still held after that
+/// fails the test: something the test started was never stopped or closed.
+/// Any other error is thrown at once, as is any error off Windows, where an
+/// open file can be deleted.
 ///
 /// A directory that is gone already is no error.
 ///
-/// [delete], [isWindows], [wait] and [note] stand in for
-/// `Directory.deleteSync(recursive: true)`, `Platform.isWindows`,
-/// `Future.delayed` and `print` in the tests of this helper.
+/// [delete], [isWindows] and [wait] stand in for
+/// `Directory.deleteSync(recursive: true)`, `Platform.isWindows` and
+/// `Future.delayed` in the tests of this helper.
 Future<void> deleteTempDirectory(
   Directory directory, {
   void Function(Directory directory)? delete,
   bool? isWindows,
   Future<void> Function(Duration duration)? wait,
-  void Function(String line)? note,
 }) async {
   final windows = isWindows ?? Platform.isWindows;
   for (var pause = 50; ; pause *= 2) {
@@ -42,15 +42,10 @@ Future<void> deleteTempDirectory(
       }
       return;
     } on FileSystemException catch (error) {
-      if (!windows || !_heldCodes.contains(error.osError?.errorCode)) {
+      if (!windows ||
+          !_heldCodes.contains(error.osError?.errorCode) ||
+          pause > _lastPause) {
         rethrow;
-      }
-      if (pause > _lastPause) {
-        (note ?? print)(
-          'Left the temporary directory ${directory.path}: '
-          'Windows still holds a file of it ($error).',
-        );
-        return;
       }
     }
     await (wait ?? _wait)(Duration(milliseconds: pause));

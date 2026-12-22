@@ -9,6 +9,8 @@ import 'package:dartisan_cli/src/runner_environment.dart'
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
+import '../../daravel/test/support/temp_directory.dart';
+
 void main() {
   late Directory root;
 
@@ -21,7 +23,7 @@ void main() {
           .resolveSymbolicLinksSync(),
     ),
   );
-  tearDown(() => root.deleteSync(recursive: true));
+  tearDown(() => deleteTempDirectory(root));
 
   File file(String name) => File(p.join(root.path, name));
 

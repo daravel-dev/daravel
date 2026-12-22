@@ -8,6 +8,7 @@ import 'package:daravel_medialibrary/src/url_download.dart';
 import 'package:daravel_s3/daravel_s3.dart';
 import 'package:test/test.dart';
 
+import '../../daravel/test/support/temp_directory.dart';
 import 'support/fake_s3.dart';
 import 'support/post_form.dart';
 
@@ -101,7 +102,7 @@ void main() {
   tearDown(() async {
     await app.shutdown();
     await s3.close();
-    dir.deleteSync(recursive: true);
+    await deleteTempDirectory(dir);
   });
 
   Uint8List pdf(int length) {

@@ -7,6 +7,8 @@ import 'package:daravel/daravel.dart';
 import 'package:daravel_test/daravel_test.dart';
 import 'package:test/test.dart';
 
+import '../support/temp_directory.dart';
+
 /// Reads the body before routing, as the global middleware may.
 final class _EarlyReader implements Middleware {
   const _EarlyReader();
@@ -29,7 +31,7 @@ void main() {
   late Directory temp;
 
   setUp(() => temp = Directory.systemTemp.createTempSync('m1_'));
-  tearDown(() => temp.deleteSync(recursive: true));
+  tearDown(() => deleteTempDirectory(temp));
 
   /// Files the multipart parser left under this test's temporary
   /// directory (the requests run with it as `Directory.systemTemp`).

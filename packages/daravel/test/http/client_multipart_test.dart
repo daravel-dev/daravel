@@ -7,6 +7,8 @@ import 'package:daravel/daravel.dart';
 import 'package:mime/mime.dart';
 import 'package:test/test.dart';
 
+import '../support/temp_directory.dart';
+
 /// One part as the test server read it.
 typedef _Part = ({Map<String, String> headers, List<int> bytes});
 
@@ -35,7 +37,7 @@ void main() {
   });
   tearDown(() async {
     await app.shutdown();
-    temp.deleteSync(recursive: true);
+    await deleteTempDirectory(temp);
   });
 
   File file(String name, List<int> bytes) =>

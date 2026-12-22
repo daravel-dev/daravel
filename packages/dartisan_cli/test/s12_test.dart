@@ -8,6 +8,8 @@ import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 import 'package:yaml/yaml.dart';
 
+import '../../daravel/test/support/temp_directory.dart';
+
 /// The repository root, from where this package's library is rather than
 /// the working directory: `dart test` runs the test files as isolates of
 /// one process, so a working directory one of them moved would move this.
@@ -35,7 +37,7 @@ void main() {
     paths = ProjectPaths.locate(root.path);
   });
 
-  tearDown(() => root.delete(recursive: true));
+  tearDown(() => deleteTempDirectory(root));
 
   group('stubs', () {
     test('renderStub fills known placeholders and keeps unknown ones', () {

@@ -5,6 +5,8 @@ import 'dart:math';
 import 'package:daravel/daravel.dart';
 import 'package:test/test.dart';
 
+import '../support/temp_directory.dart';
+
 /// `ProcessSupervisor.swap()` (#447): a new generation of the children on
 /// the other bank of ports, from the executable at the launcher's path; it
 /// takes over once every new child answers its readiness path with 200,
@@ -518,7 +520,7 @@ void main() {
   test('a swap starts the release a symlink points to then, and restarts '
       'of that generation stay on it when the symlink moves', () async {
     final dir = await Directory.systemTemp.createTemp('swap_symlink_');
-    addTearDown(() => dir.delete(recursive: true));
+    addTearDown(() => deleteTempDirectory(dir));
     for (final release in ['release-1', 'release-2']) {
       final file = File('${dir.path}/$release/server');
       await file.create(recursive: true);

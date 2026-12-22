@@ -5,6 +5,8 @@ import 'package:daravel/daravel.dart';
 import 'package:daravel_payments/daravel_payments.dart';
 import 'package:test/test.dart';
 
+import '../../daravel/test/support/temp_directory.dart';
+
 const serverKey = 'SB-Mid-server-TEST';
 
 /// A Midtrans HTTP notification for ORDER-42, signed with [serverKey].
@@ -164,7 +166,7 @@ void main() {
     tearDown(() async {
       await app.shutdown();
       Container.setRoot(null);
-      dir.deleteSync(recursive: true);
+      await deleteTempDirectory(dir);
     });
 
     Future<void> order() => app.run(
@@ -728,7 +730,7 @@ void main() {
     addTearDown(() async {
       await app.shutdown();
       Container.setRoot(null);
-      dir.deleteSync(recursive: true);
+      await deleteTempDirectory(dir);
     });
     await app.run(() => App.make<Migrator>().run());
     await app.run(() async {

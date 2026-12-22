@@ -8,6 +8,8 @@ import 'package:daravel_lints/daravel_lints.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
+import '../../daravel/test/support/temp_directory.dart';
+
 /// `dartisan lint` prints each finding as `dart analyze` does, keeps
 /// `--json` for tools and fails when there are findings.
 void main() {
@@ -18,7 +20,7 @@ void main() {
     File(p.join(root.path, 'pubspec.yaml')).writeAsStringSync('name: demo\n');
     Directory(p.join(root.path, 'bootstrap')).createSync();
   });
-  tearDown(() => root.deleteSync(recursive: true));
+  tearDown(() => deleteTempDirectory(root));
 
   var errors = StringBuffer();
 

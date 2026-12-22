@@ -9,7 +9,6 @@ import 'temp_directory.dart';
 void main() {
   late Directory dir;
   late List<Duration> waits;
-  late List<String> notes;
 
   setUp(() {
     dir = Directory.systemTemp.createTempSync('daravel_temp_directory');
@@ -17,7 +16,6 @@ void main() {
     Directory('${dir.path}/b').createSync();
     File('${dir.path}/b/c.txt').writeAsStringSync('c');
     waits = [];
-    notes = [];
   });
   tearDown(() {
     if (dir.existsSync()) {
@@ -61,14 +59,12 @@ void main() {
         delete: heldFor(2),
         isWindows: true,
         wait: wait,
-        note: notes.add,
       );
       expect(dir.existsSync(), isFalse);
       expect(waits, const [
         Duration(milliseconds: 50),
         Duration(milliseconds: 100),
       ]);
-      expect(notes, isEmpty);
     },
   );
 
@@ -78,7 +74,6 @@ void main() {
       delete: heldFor(1, code: 5),
       isWindows: true,
       wait: wait,
-      note: notes.add,
     );
     expect(dir.existsSync(), isFalse);
     expect(waits, const [Duration(milliseconds: 50)]);
@@ -91,28 +86,34 @@ void main() {
       delete: heldFor(2, code: 145),
       isWindows: true,
       wait: wait,
-      note: notes.add,
     );
     expect(dir.existsSync(), isFalse);
     expect(waits, const [
       Duration(milliseconds: 50),
       Duration(milliseconds: 100),
     ]);
-    expect(notes, isEmpty);
   });
 
-  test('still held after the last try: it stays, one line names it, '
-      'and the teardown does not throw', () async {
+  test('still held after the last try: the error is thrown, so the test '
+      'fails', () async {
     var calls = 0;
-    await deleteTempDirectory(
-      dir,
-      delete: (directory) {
-        calls++;
-        heldFor(1)(directory);
-      },
-      isWindows: true,
-      wait: wait,
-      note: notes.add,
+    await expectLater(
+      deleteTempDirectory(
+        dir,
+        delete: (directory) {
+          calls++;
+          heldFor(1)(directory);
+        },
+        isWindows: true,
+        wait: wait,
+      ),
+      throwsA(
+        isA<FileSystemException>().having(
+          (error) => error.osError?.errorCode,
+          'errno',
+          32,
+        ),
+      ),
     );
     expect(dir.existsSync(), isTrue);
     expect(calls, 8);
@@ -120,8 +121,6 @@ void main() {
       for (final ms in [50, 100, 200, 400, 800, 1600, 3200])
         Duration(milliseconds: ms),
     ]);
-    expect(notes, hasLength(1));
-    expect(notes.single, contains(dir.path));
   });
 
   test('another errno on Windows is thrown at once', () async {
@@ -131,12 +130,10 @@ void main() {
         delete: heldFor(1, code: 3),
         isWindows: true,
         wait: wait,
-        note: notes.add,
       ),
       throwsA(isA<FileSystemException>()),
     );
     expect(waits, isEmpty);
-    expect(notes, isEmpty);
   });
 
   test('errno 32 off Windows is thrown at once', () async {
@@ -146,11 +143,9 @@ void main() {
         delete: heldFor(1),
         isWindows: false,
         wait: wait,
-        note: notes.add,
       ),
       throwsA(isA<FileSystemException>()),
     );
     expect(waits, isEmpty);
-    expect(notes, isEmpty);
   });
 }
