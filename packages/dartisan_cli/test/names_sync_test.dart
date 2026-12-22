@@ -328,7 +328,6 @@ Future<void> main(List<String> args) async {
 ''');
       // No exit() in the script: it must end once main returns.
       final result = await Process.run(Platform.resolvedExecutable, [
-        'run',
         script.path,
         project.path,
       ]).timeout(const Duration(minutes: 2));
@@ -340,12 +339,6 @@ Future<void> main(List<String> args) async {
       );
     },
     timeout: const Timeout(Duration(minutes: 3)),
-    // dart run in the child bundles sqlite3.dll into .dart_tool/lib, which
-    // Windows refuses while this test process (which loaded it for the
-    // tests above) holds it; Linux and macOS run the check.
-    skip: Platform.isWindows
-        ? 'the child dart run cannot replace sqlite3.dll held by this process'
-        : false,
   );
 }
 

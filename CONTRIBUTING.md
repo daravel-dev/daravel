@@ -42,6 +42,13 @@ dart run tool/docs/generate.dart --check
 Run tests from inside each package directory. `DARAVEL_E2E=1` enables the
 `dartisan new` end-to-end test in `packages/dartisan_cli`.
 
+A test that starts a script of the workspace as a process of its own uses
+`dart <script>` or `runDartScript`, not `dart run`: `dart run` points the
+workspace's `.dart_tool/native_assets.yaml` at a copy of the SQLite library
+that it deletes when it ends, so every process started after it fails to
+load SQLite. For the same reason, do not start a `dart run` or a second
+`dart test` in the same checkout while a suite runs.
+
 ### CPU per request
 
 A pull request that touches `packages/daravel`, `packages/daravel_mysql`,

@@ -108,7 +108,6 @@ void main() {
 }
 ''');
       final result = await Process.run(Platform.resolvedExecutable, [
-        'run',
         script.path,
       ]);
       expect(result.exitCode, 0, reason: '${result.stdout}${result.stderr}');
@@ -186,7 +185,6 @@ void main() {
 }
 ''');
       final result = await Process.run(Platform.resolvedExecutable, [
-        'run',
         script.path,
       ]);
       expect(result.exitCode, 0, reason: '${result.stdout}${result.stderr}');

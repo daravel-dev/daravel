@@ -248,7 +248,6 @@ void main() {
         final result = await Process.run(
           Platform.resolvedExecutable,
           [
-            'run',
             '--packages=${Isolate.packageConfigSync!.toFilePath()}',
             script.path,
           ],

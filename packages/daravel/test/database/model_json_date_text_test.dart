@@ -31,7 +31,6 @@ Future<List<Object?>> _readingsUnder(String zone) async {
   final result = await Process.run(
     Platform.resolvedExecutable,
     [
-      'run',
       '--packages=${Isolate.packageConfigSync!.toFilePath()}',
       p.join(
         Directory.current.path,

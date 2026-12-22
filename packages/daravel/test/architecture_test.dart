@@ -112,40 +112,64 @@ Iterable<File> _dartFiles(String dir) =>
 
 String _module(String file) => p.split(p.relative(file, from: _src)).first;
 
+/// Every Dart file under the `test/` of a package or an application of the
+/// workspace, with its path from the root.
+Iterable<(String, File)> _testFiles() sync* {
+  final root = p.normalize(p.join(Directory.current.path, '..', '..'));
+  for (final group in ['packages', 'apps']) {
+    final dir = Directory(p.join(root, group));
+    if (!dir.existsSync()) {
+      continue;
+    }
+    for (final package in dir.listSync().whereType<Directory>()) {
+      final tests = Directory(p.join(package.path, 'test'));
+      if (tests.existsSync()) {
+        for (final file in _dartFiles(tests.path)) {
+          yield (p.relative(file.path, from: root), file);
+        }
+      }
+    }
+  }
+}
+
 void main() {
   test('no test sets the working directory: dart test runs the files of a '
       'package as isolates of one process', () {
     // `IOOverrides.runZoned(getCurrentDirectory: ...)` moves it for one
     // zone; assigning it moves it for every test file running beside.
     final assigns = RegExp(r'Directory\.current\s*=(?!=)');
-    final root = p.normalize(p.join(Directory.current.path, '..', '..'));
     final offenders = <String>[];
-    for (final group in ['packages', 'apps']) {
-      final dir = Directory(p.join(root, group));
-      if (!dir.existsSync()) {
-        continue;
-      }
-      for (final package in dir.listSync().whereType<Directory>()) {
-        final tests = Directory(p.join(package.path, 'test'));
-        if (!tests.existsSync()) {
-          continue;
-        }
-        for (final file
-            in tests
-                .listSync(recursive: true)
-                .whereType<File>()
-                .where((f) => f.path.endsWith('.dart'))) {
-          final lines = file.readAsLinesSync();
-          for (var i = 0; i < lines.length; i++) {
-            final line = lines[i].trimLeft();
-            if (!line.startsWith('//') && assigns.hasMatch(line)) {
-              offenders.add('${p.relative(file.path, from: root)}:${i + 1}');
-            }
-          }
+    for (final (path, file) in _testFiles()) {
+      final lines = file.readAsLinesSync();
+      for (var i = 0; i < lines.length; i++) {
+        final line = lines[i].trimLeft();
+        if (!line.startsWith('//') && assigns.hasMatch(line)) {
+          offenders.add('$path:${i + 1}');
         }
       }
     }
     expect(offenders, isEmpty);
+  });
+
+  test('no test starts a script of the workspace with dart run: it would '
+      'take the SQLite library from the tests beside it (#1002)', () {
+    // `dart run` copies the native libraries to a directory of its own,
+    // points the workspace's one `.dart_tool/native_assets.yaml` at it, and
+    // deletes it when it ends: every process started after that fails to
+    // load SQLite. `dart <script>` and `runDartScript` only read the file,
+    // which names the copy that `dart test` keeps while the suite runs. A
+    // project made by a test has a file of its own; those tests start
+    // `dartExecutable()`.
+    final runs = RegExp(
+      r'Platform\.resolvedExecutable,\s*(?:const\s*)?(?:<String>)?'
+      r'''\[\s*['"](?:run|test)['"]''',
+    );
+    expect([
+      for (final (path, file) in _testFiles())
+        if (file.readAsStringSync() case final text)
+          for (final match in runs.allMatches(text))
+            '$path:${'\n'.allMatches(text.substring(0, match.end)).length + 1}',
+    ], isEmpty);
   });
 
   test('module imports follow the allowed dependency graph', () {
