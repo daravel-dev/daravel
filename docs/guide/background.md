@@ -435,6 +435,13 @@ keep the isolate busy with microtasks, so a timer around that loop (a
   microtask, after the setters chained on it), as Laravel pushes a
   `PendingDispatch` when it goes out of scope. Awaiting it gives the job id
   or the error of the push; a failed push that nothing awaits is logged.
+  In a `DB.transaction` whose commit the job waits for, it then also rolls the
+  transaction back with that error when the unique lock could not be taken, as
+  the exception of the dispatch does in Laravel: otherwise the change would
+  commit and its job would be missing. To commit without the job, say so:
+  `Queue.dispatch(job).ignore()`, or a `catchError` of your own. A push that
+  fails after the commit cannot undo it: `DB.transaction` throws its error, and
+  the event `JobPushFailedAfterCommit` is sent.
 
 An idle worker waits up to `--sleep` (3 seconds, as Laravel's) between
 empty polls, but a push wakes it at once: on PostgreSQL the database queue

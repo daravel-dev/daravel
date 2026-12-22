@@ -955,6 +955,12 @@ final class DatabaseManager {
     // reaches the driver and the retry classifier unchanged.
     scope.ensureOpen('COMMIT');
     token?.throwIfCancelled();
+    for (final (unheard, error, stackTrace) in scope._failed) {
+      if (unheard()) {
+        scope.close(error);
+        Error.throwWithStackTrace(error, stackTrace);
+      }
+    }
     if (scope._pending > 0) {
       // Its writes would commit with this level while its callbacks (jobs,
       // cache invalidations) count as rolled back. Closed with the error,
@@ -1014,13 +1020,16 @@ final class DatabaseManager {
   ///
   /// With [orFail], work that takes longer than ten seconds after the body
   /// returned rolls the transaction back with a [StateError] of that text,
-  /// instead of committing without it. Outside a transaction [work] just
-  /// runs.
+  /// instead of committing without it. With [unheard], work that fails rolls
+  /// it back with its own error if that returns true once the body has
+  /// returned: nothing awaits the work, so nothing else would tell the
+  /// application. Outside a transaction [work] just runs.
   @internal
   Future<T> holdOpen<T>(
     Future<T> Function() work, {
     String? connection,
     String? orFail,
+    bool Function()? unheard,
   }) {
     final scope = _activeScope(connection)?.callbackScope;
     if (scope == null || scope.isClosed) {
@@ -1028,7 +1037,19 @@ final class DatabaseManager {
     }
     final held = _HeldWork(orFail);
     scope._held.add(held);
-    return runZoned(work, zoneValues: {_heldKey: scope}).whenComplete(() {
+    Future<T> noted() async {
+      try {
+        return await work();
+      } on Object catch (error, stackTrace) {
+        scope._failed.add((unheard!, error, stackTrace));
+        rethrow;
+      }
+    }
+
+    return runZoned(
+      unheard == null ? work : noted,
+      zoneValues: {_heldKey: scope},
+    ).whenComplete(() {
       scope._held.remove(held);
       held._done.complete();
     });
@@ -1852,6 +1873,10 @@ final class _TransactionScope {
   /// The framework's own work this level waits for before it ends
   /// ([DatabaseManager.holdOpen]).
   final Set<_HeldWork> _held = {};
+
+  /// Held work that failed: whether the application still has not asked for
+  /// its outcome, and the error.
+  final List<(bool Function() unheard, Object, StackTrace)> _failed = [];
 
   /// When the child savepoints called so far have ended, or this level has:
   /// behind one that hangs, a call would wait for ever although the level's
