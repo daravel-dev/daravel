@@ -178,16 +178,19 @@ final class OpenFileMutex extends FileMutex implements Finalizable {
 
   @override
   Future<bool> _tryLock(int byte, {bool shared = false}) async {
-    final error = _record(shared ? _readLock : _writeLock, byte);
+    var error = _record(shared ? _readLock : _writeLock, byte);
     if (error == 0) {
       return true;
     }
-    if (error == _invalidArgument) {
+    if (_unknownCommand.contains(error)) {
       // A system without locks of an open file (an old gVisor sandbox, for
       // one) does not know the command. `flock` is one too, but on the whole
       // file: the mutex works, its waiters are not known.
-      return byte != FileMutex._mutexByte ||
-          _flock(_descriptor, _flockExclusiveNow) == 0;
+      if (byte != FileMutex._mutexByte ||
+          _flock(_descriptor, _flockExclusiveNow) == 0) {
+        return true;
+      }
+      error = _errno().value;
     }
     if (_held.contains(error)) {
       return false;
@@ -249,7 +252,13 @@ final class OpenFileMutex extends FileMutex implements Finalizable {
   static final int _readWriteCloseOnExec = 2 | (_darwin ? 0x1000000 : 0x80000);
   static const int _flockExclusiveNow = 2 | 4;
   static const int _flockUnlock = 8;
-  static const int _invalidArgument = 22;
+
+  /// What a system that does not know the command answers: `EINVAL`. macOS
+  /// hands it to the file system, which says `ENOTTY` or `ENOTSUP`.
+  static final Set<int> _unknownCommand = {
+    22,
+    if (_darwin) ...{25, 45},
+  };
 
   /// The errors that say another holds the lock (`EAGAIN`, `EACCES`), or that
   /// a signal came first (`EINTR`).

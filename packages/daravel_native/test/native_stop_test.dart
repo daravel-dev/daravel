@@ -1,4 +1,6 @@
 @TestOn('!windows')
+// Each server compiles from source: more than the usual 30 s on a busy machine.
+@Timeout(Duration(minutes: 3))
 library;
 
 import 'package:daravel_native/src/preflight.dart';

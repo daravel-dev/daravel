@@ -193,15 +193,15 @@ void main() {
 
     test('cancels the token at the first check after it passed', () {
       final token = CancellationToken()
-        ..expireIn(const Duration(milliseconds: 5), 'too late');
+        ..expireIn(const Duration(milliseconds: 200), 'too late');
       final reasons = <Object?>[];
       token.onCancel(() => reasons.add(token.reason));
       token.throwIfCancelled();
       expect(
         token.remaining,
-        lessThanOrEqualTo(const Duration(milliseconds: 5)),
+        lessThanOrEqualTo(const Duration(milliseconds: 200)),
       );
-      wait(const Duration(milliseconds: 6));
+      wait(const Duration(milliseconds: 201));
       expect(token.remaining, Duration.zero);
       expect(token.isCancelled, isFalse, reason: 'nobody checked');
       expect(

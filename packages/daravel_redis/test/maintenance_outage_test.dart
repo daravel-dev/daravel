@@ -38,6 +38,8 @@ void main() {
           'APP_MAINTENANCE_STORE': store,
           'REDIS_URL': redis.url,
           'REDIS_COMMAND_TIMEOUT': '200ms',
+          // Windows takes two seconds to refuse a connection.
+          'REDIS_CONNECT_TIMEOUT': '200ms',
         })
         .withLogLevel(LogLevel.emergency)
         .create();
