@@ -132,6 +132,7 @@ final class HorizonMaster {
     this.signals,
     this.name = 'horizon',
     this.onTerminate,
+    this.shutdownTimeout = const Duration(seconds: 30),
     this.restartAfterKill,
     this.onRestartNeeded,
     this.terminateSession,
@@ -182,6 +183,11 @@ final class HorizonMaster {
 
   /// Called after `horizon:terminate` stopped the workers.
   final void Function()? onTerminate;
+
+  /// How long `horizon:terminate` waits for running jobs before it kills
+  /// their workers: the timeout it gives [stop]
+  /// (`HORIZON_SHUTDOWN_TIMEOUT` for `dartisan horizon`).
+  final Duration shutdownTimeout;
 
   /// Why a kill needs a fresh process, or null when it does not: `sqlite_lock`
   /// for a SQLite file queue ([HorizonConfig.onSqliteFile]), whose write
@@ -365,7 +371,7 @@ final class HorizonMaster {
       case final String command when command.startsWith('continue-supervisor:'):
         resumeSupervisor(command.substring('continue-supervisor:'.length));
       case 'terminate':
-        await stop();
+        await stop(timeout: shutdownTimeout);
         onTerminate?.call();
       case 'snapshot':
         // horizon:snapshot: the store lives in this process's coordinator.

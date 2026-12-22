@@ -25,26 +25,34 @@ void main() {
     expect(run.exitCode, 0, reason: '${run.stdout}${run.stderr}');
   }, timeout: const Timeout(Duration(minutes: 3)));
 
-  test(
-    'on SIGTERM the horizon command stops within HORIZON_SHUTDOWN_TIMEOUT, '
-    'and the job it cut short is available again, its attempt counted',
-    () async {
-      final dir = Directory.systemTemp.createTempSync('horizon_deadline_');
-      addTearDown(() => deleteTempDirectory(dir));
-      final run = await runDartScript(
-        'test/horizon_shutdown_deadline_main.dart',
-        environment: {'HORIZON_TEST_DIR': dir.path},
-      );
-      final out = '${run.stdout}';
-      expect(run.exitCode, 0, reason: '$out${run.stderr}');
-      final stopped = RegExp(r'horizon returned 0 after (\d+) ms')
-          .firstMatch(out);
-      expect(stopped, isNotNull, reason: '$out${run.stderr}');
-      // 2 s, plus ending the worker; the default would be 30 s.
-      expect(int.parse(stopped!.group(1)!), lessThan(15000), reason: out);
-      expect(out, contains('jobs 1: reserved_at=null attempts=1'));
-    },
-    testOn: '!windows',
-    timeout: const Timeout(Duration(minutes: 3)),
-  );
+  for (final (how, stop) in [
+    ('SIGTERM', 'signal'),
+    ('horizon:terminate', 'terminate'),
+  ]) {
+    test(
+      'on $how the horizon command stops within HORIZON_SHUTDOWN_TIMEOUT, '
+      'and the job it cut short is available again, its attempt counted',
+      () async {
+        final dir = Directory.systemTemp.createTempSync('horizon_deadline_');
+        addTearDown(() => deleteTempDirectory(dir));
+        final run = await runDartScript(
+          'test/horizon_shutdown_deadline_main.dart',
+          environment: {
+            'HORIZON_TEST_DIR': dir.path,
+            'HORIZON_TEST_STOP': stop,
+          },
+        );
+        final out = '${run.stdout}';
+        expect(run.exitCode, 0, reason: '$out${run.stderr}');
+        final stopped = RegExp(r'horizon returned 0 after (\d+) ms')
+            .firstMatch(out);
+        expect(stopped, isNotNull, reason: '$out${run.stderr}');
+        // 2 s, plus ending the worker; the default would be 30 s.
+        expect(int.parse(stopped!.group(1)!), lessThan(15000), reason: out);
+        expect(out, contains('jobs 1: reserved_at=null attempts=1'));
+      },
+      testOn: stop == 'signal' ? '!windows' : null,
+      timeout: const Timeout(Duration(minutes: 3)),
+    );
+  }
 }

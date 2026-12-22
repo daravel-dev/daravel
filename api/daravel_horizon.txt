@@ -92,6 +92,7 @@ ctor HorizonMaster.new(onEvent:) optional void Function(String, Map<String, Obje
 ctor HorizonMaster.new(onRestartNeeded:) optional void Function()?
 ctor HorizonMaster.new(onTerminate:) optional void Function()?
 ctor HorizonMaster.new(restartAfterKill:) optional String?
+ctor HorizonMaster.new(shutdownTimeout:) optional Duration = const Duration(seconds: 30)
 ctor HorizonMaster.new(signals:) optional CacheRepository?
 ctor HorizonMaster.new(store:) optional CoordinatorChannel?
 ctor HorizonMaster.new(terminateSession:) optional Future<bool> Function(String, String)?
@@ -498,6 +499,7 @@ member HorizonMaster.resume method -> void
 member HorizonMaster.resumeSupervisor method -> void
 member HorizonMaster.resumeSupervisor(0) required String
 member HorizonMaster.rssReader field var int Function()
+member HorizonMaster.shutdownTimeout field final Duration
 member HorizonMaster.signals field final CacheRepository?
 member HorizonMaster.snapshot method -> Future<void>
 member HorizonMaster.start method -> Future<void>
@@ -564,6 +566,10 @@ member HorizonSignals.publishStatus(2) required Map<String, Object?>
 member HorizonSignals.read static method -> Future<(String, int)?>
 member HorizonSignals.read(0) required CacheRepository?
 member HorizonSignals.read(1) required String
+member HorizonSignals.readSince static method -> Future<List<(String, int)>>
+member HorizonSignals.readSince(0) required CacheRepository?
+member HorizonSignals.readSince(1) required String
+member HorizonSignals.readSince(2) required int
 member HorizonSignals.send static method -> Future<bool>
 member HorizonSignals.send(0) required CacheRepository?
 member HorizonSignals.send(1) required String

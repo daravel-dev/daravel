@@ -202,6 +202,7 @@ final class HorizonCommand extends DaravelCommand {
             done.complete();
           }
         },
+        shutdownTimeout: config.shutdownTimeout,
         restartAfterKill: policy.restartAfterKill,
         terminateSession: policy.terminate,
         workerIdleTransactionTimeout: policy.idleTransactionTimeout,
