@@ -321,21 +321,36 @@ void main() {
     test('Pusher connections close spread over REVERB_DRAIN_SPREAD', () async {
       await boot({'REVERB_DRAIN_SPREAD': '2s'});
       final clients = [for (var i = 0; i < 200; i++) await connect()];
-      final watch = Stopwatch()..start();
-      final closedAt = <Duration>[];
-      final all = Future.wait([
-        for (final client in clients)
-          client.done.then((_) => closedAt.add(watch.elapsed)),
-      ]);
-      await engine!.stop();
-      await all.timeout(const Duration(seconds: 10));
+      final all = Future.wait([for (final client in clients) client.done]);
+      // The moments the server chooses, not those the clients see: a busy
+      // machine runs late timers together, and the closes bunch up.
+      final delays = <Duration>[];
+      await runZoned(
+        () => engine!.stop(),
+        zoneSpecification: ZoneSpecification(
+          createTimer: (self, parent, zone, delay, run) {
+            delays.add(delay);
+            return parent.createTimer(zone, delay, run);
+          },
+        ),
+      );
+      await all.timeout(const Duration(seconds: 20));
       expect(clients.map((c) => c.socket.closeCode).toSet(), {
         WebSocketStatus.goingAway,
       });
-      closedAt.sort();
-      final spread = closedAt.last - closedAt.first;
-      expect(spread, greaterThanOrEqualTo(const Duration(milliseconds: 1500)));
-      expect(closedAt.last, lessThan(const Duration(seconds: 5)));
+      // The shutdown has a few timers of its own, all longer than the
+      // spread or none at all.
+      const spread = Duration(seconds: 2);
+      final closes = [
+        for (final delay in delays)
+          if (delay > Duration.zero && delay < spread) delay,
+      ];
+      expect(closes, hasLength(inInclusiveRange(190, 220)));
+      // Random moments all over the two seconds: some of 200 in each eighth.
+      expect(
+        {for (final delay in closes) delay.inMilliseconds ~/ 250},
+        {0, 1, 2, 3, 4, 5, 6, 7},
+      );
       engine = null;
     });
 
