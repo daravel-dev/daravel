@@ -23,7 +23,7 @@ dibagi oleh bahasa bertipe statis yang dikompilasi ahead-of-time dengan PHP.
 Laravel, dan exception dirender sebagai body error JSON dari Laravel.
 
 ## Service container
-<!-- sha256:7d062421144e -->
+<!-- sha256:368e91b48d87 -->
 
 `Container` mengikat service sebagai singleton, scoped (satu per request,
 job, atau command), atau factory transient. Service provider punya dua fase
@@ -46,6 +46,41 @@ final class BillingServiceProvider extends ServiceProvider {
 }
 ```
 <!-- /include -->
+
+Apa yang dimulai di `boot()` dihentikan di `shutdown()`:
+
+<!-- include: packages/daravel/test/docs/foundation_examples_test.dart#architecture-provider-shutdown -->
+```dart
+final class ExchangeRateServiceProvider extends ServiceProvider {
+  Timer? _refresh;
+
+  @override
+  void boot(Container container) {
+    _refresh = Timer.periodic(
+      const Duration(minutes: 5),
+      (_) => unawaited(container.make<ExchangeRates>().refresh()),
+    );
+  }
+
+  @override
+  void shutdown(Container container) => _refresh?.cancel();
+}
+```
+<!-- /include -->
+
+`shutdown()` berjalan saat aplikasi berhenti, dan juga saat provider
+berikutnya, atau langkah boot sesudahnya, gagal. Yang dipanggil hanya
+provider yang `boot()`-nya selesai, mulai dari yang terakhir, selagi
+database, cache, dan logger masih bisa dipakai. Provider yang gagal di
+tengah `boot()`-nya sendiri harus melepas sendiri apa yang sudah dimulainya.
+
+Apa yang dibuka sebuah binding saat pertama kali di-resolve ditutup dengan
+`withShutdown((c) => c.resolved<Client>()?.close())`. Hook ini berjalan
+setelah semua provider, mulai dari yang terakhir ditambahkan, baik boot
+selesai maupun tidak. Provider atau hook yang melempar error tidak
+menghalangi yang lain: `Application.shutdown()` melempar error pertama
+setelah semuanya berjalan, dan mencatat sisanya di log. Kalau boot-nya
+sendiri yang gagal, error boot itulah yang terlihat.
 
 `DeferredServiceProvider` mendaftarkan binding-nya saat salah satu tipenya
 pertama kali di-resolve.

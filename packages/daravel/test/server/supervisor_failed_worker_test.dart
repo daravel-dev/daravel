@@ -407,8 +407,9 @@ void main() {
       final logs = Directory(badShutdownLogs);
       badShutdownApp = null;
       addTearDown(() async {
-        // The hook threw before the application closed its logger, so its
-        // daily file is still open; Windows refuses to delete an open file.
+        // The failure is logged after the application closed its logger,
+        // which opens the daily file again; Windows refuses to delete an
+        // open file.
         await badShutdownApp?.logger.close();
         if (logs.existsSync()) logs.deleteSync(recursive: true);
       });
@@ -436,16 +437,14 @@ void main() {
                 file.readAsStringSync(),
             ].join();
       final deadline = DateTime.now().add(const Duration(seconds: 5));
-      while (!logged().contains('the shutdown hook fails') &&
-          DateTime.now().isBefore(deadline)) {
+      // Worker 1, whose boot failed, logs the failure of the hook as well.
+      const line = 'Shutdown after the failed supervisor start failed';
+      while (!logged().contains(line) && DateTime.now().isBefore(deadline)) {
         await Future<void>.delayed(const Duration(milliseconds: 20));
       }
       expect(
         logged(),
-        allOf(
-          contains('Shutdown after the failed supervisor start failed'),
-          contains('the shutdown hook fails'),
-        ),
+        allOf(contains(line), contains('the shutdown hook fails')),
       );
       await expectNothingListens(port);
     }, timeout: const Timeout(Duration(minutes: 1)));

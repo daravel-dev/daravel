@@ -768,9 +768,36 @@ final class Application {
   /// Boots the application exactly once (safe to call concurrently). Boot
   /// runs with this container as [Container.current], so facades work in
   /// providers, bindings and routing callbacks.
+  ///
+  /// A boot that fails releases what it had started, as [shutdown] does
+  /// (the providers that booted, in reverse order, then the hooks of
+  /// [ApplicationBuilder.withShutdown] and the framework's own
+  /// connections), and then throws the error that stopped it. A failure of
+  /// that release is logged, and one that takes more than ten seconds is
+  /// not waited for. A [shutdown] afterwards has nothing left to do, and an
+  /// application that did not boot cannot be booted again: build another.
   Future<void> boot() => _booting ??= _bootBound();
 
-  Future<void> _bootBound() => container.runBound<Future<void>>(_boot);
+  Future<void> _bootBound() => container.runBound<Future<void>>(() async {
+    try {
+      await _boot();
+    } on Object {
+      await (_rollback = _release(within: bootReleaseTimeout));
+      rethrow;
+    }
+  });
+
+  /// The release after a boot that failed; null unless one did.
+  Future<void>? _rollback;
+
+  /// How long the release after a failed boot is waited for, so that a
+  /// connection that does not close cannot hide why the boot failed.
+  @visibleForTesting
+  Duration bootReleaseTimeout = const Duration(seconds: 10);
+
+  /// The providers whose boot completed, in that order, until they are
+  /// shut down.
+  final List<ServiceProvider> _bootedProviders = <ServiceProvider>[];
 
   /// [boot], in [guard]'s zone when this call is the one that starts it:
   /// what providers start at boot is then guarded once serving.
@@ -1359,6 +1386,7 @@ final class Application {
         continue;
       }
       await provider.boot(container);
+      _bootedProviders.add(provider);
     }
 
     for (final configure in _builder._authConfigs) {
@@ -2676,7 +2704,63 @@ final class Application {
       probe.overrideEnv(flags);
     }
     probe.sizeForServing();
+    // Releases what it started when it fails.
     await probe._bootGuarded(guard);
+    try {
+      return await _serveBooted(
+        factory,
+        probe,
+        host: host,
+        port: port,
+        isolates: isolates,
+        embedQueue: embedQueue,
+        embedScheduler: embedScheduler,
+        embedWorkers: embedWorkers,
+        maxInFlight: maxInFlight,
+        maxQueueDelay: maxQueueDelay,
+        maxConcurrency: maxConcurrency,
+        concurrency: concurrency,
+        commandRunner: commandRunner,
+        processes: processes,
+        childArguments: childArguments,
+      );
+    } on Object {
+      // Refused before it served (a setting, a store that is not shared):
+      // what the boot opened is closed. The refusal is what is thrown.
+      if (!probe._released) {
+        try {
+          await probe.shutdown();
+        } on Object catch (error, stackTrace) {
+          probe.logger.error(
+            'Closing the application after a refused start failed',
+            error: error,
+            stackTrace: stackTrace,
+          );
+        }
+      }
+      rethrow;
+    }
+  }
+
+  /// [serveWith] once [probe], the application of the main isolate, has
+  /// booted.
+  static Future<int> _serveBooted(
+    ApplicationFactory factory,
+    Application probe, {
+    required String? host,
+    required int? port,
+    required int? isolates,
+    required bool? embedQueue,
+    required bool? embedScheduler,
+    required List<String>? embedWorkers,
+    required int? maxInFlight,
+    required Duration? maxQueueDelay,
+    required int? maxConcurrency,
+    required HandlerConcurrency? concurrency,
+    required ScheduleCommandRunner? commandRunner,
+    required int? processes,
+    required List<String> childArguments,
+  }) async {
     // APP_ISOLATES=auto chose several isolates, and the booted application
     // shows a store or queue of one isolate the environment did not (one
     // of withCacheStore or a provider): one isolate, without a second boot
@@ -3190,40 +3274,41 @@ final class Application {
   }) async {
     final guard = ServeGuard()..app = this;
     await _bootGuarded(guard);
-    ensureAppKey();
-    final resolved = options ?? ServeOptions.fromEnv(env);
-    _ensureServeable(resolved);
-    final metrics = container.make<AppMetrics>();
-    final engine = ServerEngine(
-      this,
-      resolved,
-      kernel: kernel,
-      logger: logger,
-      onShed: metrics.recordShed,
-      onHandlerLimit: metrics.recordHandlerLimit,
-      onWaiting: metrics.recordWaiting,
-      onWriteFailure: metrics.recordWriteFailure,
-      onUncaughtError: metrics.recordUncaughtError,
-    );
-    _engine = engine;
-    final stopWatchingPools = resolved.maxQueueDelay == null
-        ? null
-        : _reportPoolWaits(engine);
+    ServerEngine? engine;
+    void Function()? stopWatchingPools;
     try {
-      await engine.start();
+      ensureAppKey();
+      final resolved = options ?? ServeOptions.fromEnv(env);
+      _ensureServeable(resolved);
+      final metrics = container.make<AppMetrics>();
+      final serving = engine = _engine = ServerEngine(
+        this,
+        resolved,
+        kernel: kernel,
+        logger: logger,
+        onShed: metrics.recordShed,
+        onHandlerLimit: metrics.recordHandlerLimit,
+        onWaiting: metrics.recordWaiting,
+        onWriteFailure: metrics.recordWriteFailure,
+        onUncaughtError: metrics.recordUncaughtError,
+      );
+      stopWatchingPools = resolved.maxQueueDelay == null
+          ? null
+          : _reportPoolWaits(serving);
+      await serving.start();
       // Not when a stop came while the port was being bound: nothing
       // listens, and a worker must not report itself ready.
-      if (engine.port != null && onStarted != null) {
-        guard.zone.run(() => onStarted(engine));
+      if (serving.port != null && onStarted != null) {
+        guard.zone.run(() => onStarted(serving));
       }
-      await engine.done;
+      await serving.done;
     } on Object {
-      // A start that fails (the port is taken) closes what boot opened, as
-      // a stop does; the failure is what is thrown. One that fails once
-      // bound (onStarted threw) stops the listener first.
+      // A start that fails (a setting refused, the port taken) closes what
+      // boot opened, as a stop does; the failure is what is thrown. One
+      // that fails once bound (onStarted threw) stops the listener first.
       stopWatchingPools?.call();
       try {
-        await engine.stop(force: true);
+        await engine?.stop(force: true);
       } on Object catch (error, stackTrace) {
         logger.error(
           'Stopping the server after a failed serve failed',
@@ -3718,8 +3803,29 @@ final class Application {
     }
   }
 
-  /// Stops the server (if running) and releases resources.
+  /// Stops the server (if running) and releases resources: the providers
+  /// that booted, in reverse order ([ServiceProvider.shutdown]), the hooks
+  /// of [ApplicationBuilder.withShutdown], the last one added first, then
+  /// the framework's own connections, the database and the logger.
+  ///
+  /// Each of these runs also when one before it fails. The first failure is
+  /// thrown once all have run, and any other is logged. After a [boot] that
+  /// failed, which released all of this itself, it does nothing but wait
+  /// for that and write out the log.
   Future<void> shutdown() async {
+    if (_rollback case final rollback?) {
+      await rollback;
+      if (_hasLogger) {
+        // What was logged since, such as why the boot failed. The callers
+        // are reporting that failure: one of the log must not replace it.
+        try {
+          await logger.close();
+        } on Object {
+          // Nowhere left to report it.
+        }
+      }
+      return;
+    }
     final engine = _engine;
     if (engine != null) {
       await engine.stop();
@@ -3751,38 +3857,131 @@ final class Application {
   final DrainSignal drainSignal = DrainSignal();
 
   Future<void> _closeResources() async {
-    _metricsTimer?.cancel();
-    _metricsTimer = null;
-    _liveDoctor?.stop();
-    // A worker's last bulk calls (its final reports, records, metrics)
-    // reach the coordinator before it says it exited (K1b), bounded; first,
-    // while the channel's timeout sweep (a detached task) still runs.
-    final channel = coordinator;
-    if (channel is RemoteCoordinatorChannel) {
-      await channel.flush();
+    if (await _release() case (final error, final stackTrace)?) {
+      Error.throwWithStackTrace(error, stackTrace);
     }
-    // Timers and loops started outside requests (runDetached), before the
-    // database and the coordinator they use close.
-    await container.resolved<DetachedTasks>()?.cancelAll();
-    container.resolved<HttpClientFactory>()?.close();
-    container.resolved<UpstreamProxy>()?.close();
-    await container.resolved<Mailer>()?.transport.close();
-    await container.resolved<BroadcastManager>()?.server?.close();
-    await container.resolved<Broadcaster>()?.close();
-    for (final hook in _builder._shutdownHooks) {
-      await hook(container);
+  }
+
+  /// Whether releasing this application has begun, at its shutdown or after
+  /// a boot that failed.
+  bool _released = false;
+
+  /// Releases what the application holds, in the reverse order of its
+  /// start, and returns the first failure; the others are logged.
+  ///
+  /// Every step runs, whichever one fails. After a boot that failed there
+  /// is a limit, [within]: no failure is returned, since the caller throws
+  /// that of the boot, but each is logged, and a step that takes longer is
+  /// left behind while the next ones go on.
+  Future<(Object, StackTrace)?> _release({Duration? within}) =>
+      // Bound to this container: after a failed boot it is no root, and the
+      // facades in a hook would find another application, or none.
+      container.runBound(() async {
+        _released = true;
+        final clock = Stopwatch()..start();
+        (Object, StackTrace)? first;
+        Future<void> step(String what, FutureOr<void> Function() body) async {
+          try {
+            final done = Future<void>.sync(body);
+            if (within == null) {
+              await done;
+            } else {
+              // At least a moment, also for the steps after a slow one.
+              final left = within - clock.elapsed;
+              const moment = Duration(milliseconds: 500);
+              await done.timeout(left > moment ? left : moment);
+            }
+          } on Object catch (error, stackTrace) {
+            if (within == null && first == null) {
+              first = (error, stackTrace);
+            } else {
+              _reportReleaseFailure(what, error, stackTrace);
+            }
+          }
+        }
+
+        await step('the metrics', () {
+          _metricsTimer?.cancel();
+          _metricsTimer = null;
+          _liveDoctor?.stop();
+        });
+        // A worker's last bulk calls (its final reports, records, metrics)
+        // reach the coordinator before it says it exited (K1b), bounded;
+        // first, while the channel's timeout sweep (a detached task) still
+        // runs.
+        await step('the coordinator channel', () async {
+          final channel = coordinator;
+          if (channel is RemoteCoordinatorChannel) {
+            await channel.flush();
+          }
+        });
+        // What still works on its own stops before what it uses closes:
+        // timers and loops started outside requests (runDetached), and the
+        // WebSocket connections.
+        await step(
+          'the detached tasks',
+          () => container.resolved<DetachedTasks>()?.cancelAll(),
+        );
+        await step(
+          'the broadcasting server',
+          () => container.resolved<BroadcastManager>()?.server?.close(),
+        );
+        while (_bootedProviders.isNotEmpty) {
+          final provider = _bootedProviders.removeLast();
+          await step(
+            '${provider.runtimeType}',
+            () => provider.shutdown(container),
+          );
+        }
+        await step(
+          'the HTTP client',
+          () => container.resolved<HttpClientFactory>()?.close(),
+        );
+        await step(
+          'the upstream proxy',
+          () => container.resolved<UpstreamProxy>()?.close(),
+        );
+        await step(
+          'the mailer',
+          () => container.resolved<Mailer>()?.transport.close(),
+        );
+        await step(
+          'the broadcaster',
+          () => container.resolved<Broadcaster>()?.close(),
+        );
+        for (final hook in _builder._shutdownHooks.reversed) {
+          await step('a withShutdown hook', () => hook(container));
+        }
+        await step(
+          'the hashing isolates',
+          () => container.resolved<HashManager>()?.close(),
+        );
+        await step('the Concurrency workers', () {
+          final held = _holdsWorkers;
+          _holdsWorkers = false;
+          return Concurrency.releaseApplication(held: held);
+        });
+        await step(
+          'the database connections',
+          () => container.resolved<DatabaseManager>()?.closeAll(),
+        );
+        Container.removeRoot(container);
+        // Last: it takes the failures of all the others.
+        await step('the logger', () => _hasLogger ? logger.close() : null);
+        return first;
+      });
+
+  void _reportReleaseFailure(String what, Object error, StackTrace stackTrace) {
+    final message = 'Shutdown: releasing $what failed';
+    if (!_hasLogger) {
+      // The boot failed before it read how to log.
+      stderr.writeln('$message: $error');
+      return;
     }
-    await container.resolved<HashManager>()?.close();
-    final held = _holdsWorkers;
-    _holdsWorkers = false;
-    await Concurrency.releaseApplication(held: held);
-    final db = container.resolved<DatabaseManager>();
-    if (db != null) {
-      await db.closeAll();
-    }
-    Container.removeRoot(container);
-    if (_hasLogger) {
-      await logger.close();
+    try {
+      logger.error(message, error: error, stackTrace: stackTrace);
+    } on Object {
+      // A log that fails keeps nothing from being released.
     }
   }
 }
@@ -4365,7 +4564,15 @@ final class ApplicationBuilder {
   }
 
   /// Runs [hook] when the application shuts down, before the database
-  /// closes (a driver's connections, for example).
+  /// closes (a driver's connections, for example), and after a boot that
+  /// failed: resolve what it closes with `c.resolved<T>()`, which is null
+  /// for what was never made.
+  ///
+  /// The hooks run after the providers are shut down
+  /// ([ServiceProvider.shutdown]), the last one added first, so that what
+  /// was registered first (`withRedis()`) is there for what builds on it.
+  /// One that throws does not keep the others from running
+  /// ([Application.shutdown]).
   ApplicationBuilder withShutdown(Future<void> Function(Container c) hook) {
     _shutdownHooks.add(hook);
     return this;

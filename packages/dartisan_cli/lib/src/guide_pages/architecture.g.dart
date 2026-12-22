@@ -47,6 +47,41 @@ final class BillingServiceProvider extends ServiceProvider {
 ```
 <!-- /include -->
 
+What `boot()` starts, `shutdown()` stops:
+
+<!-- include: packages/daravel/test/docs/foundation_examples_test.dart#architecture-provider-shutdown -->
+```dart
+final class ExchangeRateServiceProvider extends ServiceProvider {
+  Timer? _refresh;
+
+  @override
+  void boot(Container container) {
+    _refresh = Timer.periodic(
+      const Duration(minutes: 5),
+      (_) => unawaited(container.make<ExchangeRates>().refresh()),
+    );
+  }
+
+  @override
+  void shutdown(Container container) => _refresh?.cancel();
+}
+```
+<!-- /include -->
+
+`shutdown()` runs when the application shuts down, and also when a later
+provider, or a later step of the boot, fails. Only the providers whose
+`boot()` completed are called, the last one first, while the database, the
+cache and the logger still work. A provider that throws half-way through its
+own `boot()` releases what it started itself.
+
+What a binding opens when it is first resolved is closed with
+`withShutdown((c) => c.resolved<Client>()?.close())`. These hooks run after
+the providers, the last one added first, whether or not the boot completed.
+A provider or a hook that throws does not keep the others from running:
+`Application.shutdown()` throws the first failure once all of them have run,
+and logs the others. When the boot itself failed, its error is the one you
+see.
+
 `DeferredServiceProvider` registers its bindings the first time one of its
 types is resolved.
 

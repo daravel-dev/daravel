@@ -3,6 +3,7 @@
 // `#region name` are copied into the guides by
 // `dart run tool/docs/generate.dart`, so they compile, and the tests below
 // run them.
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -17,6 +18,11 @@ abstract interface class PaymentGateway {}
 final class StripeGateway implements PaymentGateway {
   StripeGateway(this.env);
   final Env env;
+}
+
+final class ExchangeRates {
+  int refreshed = 0;
+  Future<void> refresh() async => refreshed++;
 }
 
 final class OrderService {
@@ -45,6 +51,23 @@ final class BillingServiceProvider extends ServiceProvider {
   }
 }
 // #endregion architecture-provider
+
+// #region architecture-provider-shutdown
+final class ExchangeRateServiceProvider extends ServiceProvider {
+  Timer? _refresh;
+
+  @override
+  void boot(Container container) {
+    _refresh = Timer.periodic(
+      const Duration(minutes: 5),
+      (_) => unawaited(container.make<ExchangeRates>().refresh()),
+    );
+  }
+
+  @override
+  void shutdown(Container container) => _refresh?.cancel();
+}
+// #endregion architecture-provider-shutdown
 
 // #region architecture-inject
 final class OrderController {
@@ -225,6 +248,33 @@ void main() {
   });
 
   group('architecture.md', () {
+    test('a provider stops at shutdown what it started at boot', () async {
+      final timers = <Timer>[];
+      await runZoned(
+        () async {
+          final rates = Application.configure(basePath: base.path)
+              .withEnv({'APP_ENV': 'testing', 'DB_DATABASE': ':memory:'})
+              .withLogLevel(LogLevel.critical)
+              .withBindings((c) => c.instance(ExchangeRates()))
+              .withProviders([ExchangeRateServiceProvider()])
+              .create();
+          await rates.boot();
+          expect(timers.single.isActive, isTrue);
+          await rates.shutdown();
+          expect(timers.single.isActive, isFalse);
+        },
+        zoneSpecification: ZoneSpecification(
+          createPeriodicTimer: (self, parent, zone, period, tick) {
+            final timer = parent.createPeriodicTimer(zone, period, tick);
+            if (period == const Duration(minutes: 5)) {
+              timers.add(timer);
+            }
+            return timer;
+          },
+        ),
+      );
+    });
+
     test('the provider binds the gateway as a singleton', () async {
       await app.run(() {
         final gateway = App.make<PaymentGateway>();

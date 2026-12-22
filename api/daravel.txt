@@ -14713,6 +14713,8 @@ member ServiceProvider.boot method -> FutureOr<void>
 member ServiceProvider.boot(0) required Container
 member ServiceProvider.register method -> FutureOr<void>
 member ServiceProvider.register(0) required Container
+member ServiceProvider.shutdown method -> FutureOr<void>
+member ServiceProvider.shutdown(0) required Container
 member SessionReassignedException.message field final String
 member SessionReassignedException.toString method -> String
 member SessionStore.all abstract getter -> Map<String, Object?>
