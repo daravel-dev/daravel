@@ -1823,6 +1823,7 @@ final class _TransactionScope {
     queue
       ..last = done.future
       ..free = free
+      ..queued.add(free)
       ..callbacks?.waitedFor();
     _running++;
     if (!held) {
@@ -1846,25 +1847,22 @@ final class _TransactionScope {
     }
 
     return turn
-        .then(
-          // Its callbacks were waited for long enough: behind the savepoints
-          // that waited for them.
-          (_) => queue.ended
-              ? runChild(body, held: held)
-              : body(queue, (callbacks) {
-                  closed();
-                  final own = apart ??= _CallbackTurn(
-                    this,
-                    queue,
-                    done.future,
-                    end,
-                  );
-                  return runZoned(
-                    callbacks,
-                    zoneValues: {(_queueKey, this): own.queue},
-                  );
-                }),
-        )
+        .then((_) {
+          if (queue.ended) {
+            // The callbacks it belongs to were waited for long enough: behind
+            // the savepoints that waited for them.
+            return runChild(body, held: held);
+          }
+          queue.queued.remove(free);
+          return body(queue, (callbacks) {
+            closed();
+            final own = apart ??= _CallbackTurn(this, queue, done.future, end);
+            return runZoned(
+              callbacks,
+              zoneValues: {(_queueKey, this): own.queue},
+            );
+          });
+        })
         .whenComplete(() {
           if (!held) {
             _pending--;
@@ -1893,23 +1891,14 @@ final class _TransactionScope {
   /// could open there.
   Future<R> send<R>(String sql, Future<R> Function() run) async {
     ensureOpen(sql);
-    while (true) {
-      final queue = _queue;
-      final free = queue.untilFree;
-      if (free == null) {
-        break;
-      }
+    final queue = _queue;
+    if (queue.untilFree case final free?) {
       queue
         ..queries += 1
         ..callbacks?.waitedFor();
       await _orClosed(free, Completer<void>.sync());
       queue.queries--;
       ensureOpen(sql);
-      // Not for a savepoint queued meanwhile: that one may wait for this
-      // query. In a queue that has ended, the next one may be open already.
-      if (!queue.ended) {
-        break;
-      }
     }
     traffic.begin();
     try {
@@ -1951,6 +1940,9 @@ final class _SavepointQueue {
 
   /// Completes when the statement that ends the last savepoint has run.
   Completer<void>? free;
+
+  /// The [free] of each savepoint that has not started yet.
+  final Set<Completer<void>> queued = {};
 
   /// The savepoint of this queue that is open on the connection.
   _TransactionScope? open;
@@ -2029,9 +2021,15 @@ final class _CallbackTurn {
     final open = queues.map((queue) => queue.open).nonNulls.firstOrNull;
     if (open == null) {
       // Nothing of the callbacks is on the connection: the next savepoint can
-      // start, and what they still ask of the level waits its turn there.
+      // start, and what they still ask of the level waits its turn there. So
+      // do their savepoints that have not started. The queries behind those
+      // are sent now, while none is open: the next one may wait for them.
       for (final queue in queues) {
         queue.ended = true;
+        for (final free in queue.queued) {
+          free.complete();
+        }
+        queue.queued.clear();
       }
       _endTurn();
       return;

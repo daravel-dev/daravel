@@ -285,6 +285,64 @@ void savepointCallbackWaits(
         );
       });
 
+      // The callback's second transaction waits behind the slow callbacks of
+      // its first one, and leaves their queue when the limit has passed.
+      test('a query that waits for a transaction that has to line up again '
+          'is no part of one its callbacks open', () async {
+        limit(200);
+        await limited(
+          () => outer(() async {
+            final runs = Completer<void>();
+            late Future<void> left;
+            final a = first(() async {
+              final both = Future.wait([
+                first(() => pause(500)),
+                first(() async {
+                  left = undone(() async {
+                    await add('undone');
+                    await pause(400);
+                  });
+                  await pause(100);
+                }),
+              ]);
+              runs.complete();
+              await both;
+            });
+            await runs.future;
+            await Future.wait([a, add('query')]);
+            await left;
+            expect(await items(), {'query'});
+          }),
+        );
+      });
+
+      test('nor does the next savepoint hang when it waits for that '
+          'query', () async {
+        limit(200);
+        await limited(
+          () => outer(() async {
+            final runs = Completer<void>();
+            final a = first(() async {
+              final both = Future.wait([
+                first(() => pause(500)),
+                db.transaction(() => add('again')),
+              ]);
+              runs.complete();
+              await both;
+            });
+            await runs.future;
+            final query = add('query');
+            await pause(); // It waits behind `again` by now.
+            final b = db.transaction(() async {
+              await query;
+              await add('next');
+            });
+            await Future.wait([a, query, b]);
+            expect(await items(), {'query', 'next', 'again'});
+          }),
+        );
+      });
+
       test('a transaction of a callback that still runs queries is not given '
           'up', () async {
         limit(300);
