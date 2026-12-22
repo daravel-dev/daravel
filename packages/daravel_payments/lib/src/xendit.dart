@@ -13,7 +13,7 @@ import 'webhook_checks.dart';
 /// This is Xendit's Invoice API (`POST /v2/invoices`), which Xendit
 /// calls legacy next to its Payment Sessions; it remains the payment link
 /// most Xendit merchants use.
-final class XenditGateway implements PaymentGateway {
+final class XenditGateway implements PaymentGateway, PaymentLookup {
   /// Xendit invoices, with the secret key from `XENDIT_SECRET_KEY`; an
   /// empty or blank key or callback token is an [ArgumentError].
   XenditGateway({
@@ -87,6 +87,47 @@ final class XenditGateway implements PaymentGateway {
       redirectUrl: body['invoice_url']! as String,
       raw: body,
     );
+  }
+
+  /// Xendit makes an invoice for every request, also for an external id it
+  /// has one for.
+  @override
+  Future<PaymentCheckout?> findCheckout(PaymentRequest request) async {
+    final response = await _http.get(
+      '$baseUrl/v2/invoices',
+      query: {'external_id': request.orderId},
+    );
+    if (!response.successful) {
+      throw PaymentGatewayException(
+        'Xendit did not say whether it has the invoice (${response.status}).',
+        status: response.status,
+        body: response.body,
+      );
+    }
+    final currency = request.currency.toUpperCase();
+    for (final invoice in jsonDecode(response.body) as List<Object?>) {
+      if (invoice
+          case {
+            'id': final String id,
+            'invoice_url': final String url,
+            'external_id': final String orderId,
+            'status': 'PENDING',
+            'amount': final num amount,
+          }
+          when orderId == request.orderId &&
+              (invoice['currency'] ?? currency) == currency &&
+              toMinorUnits(amount, currency) ==
+                  toMinorUnits(request.amount, currency)) {
+        return PaymentCheckout(
+          gateway: name,
+          orderId: orderId,
+          reference: id,
+          redirectUrl: url,
+          raw: invoice.cast(),
+        );
+      }
+    }
+    return null;
   }
 
   @override
