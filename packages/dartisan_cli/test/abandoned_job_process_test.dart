@@ -38,6 +38,7 @@ void main() {
     String job,
     List<String> command, {
     void Function(Process process, String line)? onLine,
+    Duration limit = const Duration(seconds: 25),
   }) async {
     final process = await Process.start(Platform.resolvedExecutable, [
       program,
@@ -61,7 +62,7 @@ void main() {
     ];
     try {
       await started.future.timeout(const Duration(minutes: 2));
-      final code = await process.exitCode.timeout(const Duration(seconds: 25));
+      final code = await process.exitCode.timeout(limit);
       await Future.wait(read);
       return (code, output);
     } on TimeoutException {
@@ -149,42 +150,56 @@ void main() {
 
   for (final (command, job, how) in [
     ('schedule:run', 'again', ''),
+    ('schedule:run', 'limit', ', also past its --memory'),
+    ('schedule:run', 'throws', ', also when its shutdown fails'),
     ('schedule:work', 'again', ''),
-    ('schedule:work', 'limit', ', also past its --memory'),
-    ('schedule:work', 'throws', ', also when its shutdown fails'),
   ]) {
     test(
-      '$command ends at once when its worker released a job whose handler '
-      'still runs$how: no retry beside it',
+      '$command ends with 1 when its worker released a job whose handler '
+      'still runs$how: after the other tasks of the minute, and before '
+      'anything can take the retry',
       timeout: const Timeout(Duration(minutes: 4)),
       () async {
-        final (exit, output) = await run(job, [command]);
-        expect(exit, 1, reason: output.join('\n'));
+        // schedule:work stays until the minute is over.
+        final (exit, output) = await run(job, [
+          command,
+        ], limit: const Duration(seconds: 90));
+        final log = output.join('\n');
+        expect(exit, 1, reason: log);
         expect(output.where((line) => line == 'handling'), hasLength(1));
-        expect(output, isNot(contains(contains('Running [queue:work'))));
-        expect(output, isNot(contains(contains('may run beside'))));
+        expect(log, contains('attempt 1 failed; retrying in 120s'));
+        expect(log, contains('no job is taken'));
+        expect(output, contains('other done'), reason: log);
+        final told = output.where((line) => line.contains('Its next try'));
+        expect(told, hasLength(1), reason: log);
+        expect(
+          told.single,
+          allOf(
+            contains('$command ends with exit code 1'),
+            contains('Run queue:work in a process of its own'),
+            contains('waits 2 minutes'),
+          ),
+        );
       },
     );
   }
 
-  for (final command in ['schedule:run', 'schedule:work']) {
-    test(
-      '$command releases the overlap lock of its worker before it ends so: '
-      'the next one takes the task',
-      timeout: const Timeout(Duration(minutes: 4)),
-      () async {
-        for (var i = 0; i < 2; i++) {
-          final (exit, output) = await run('locked', [command]);
-          expect(exit, 1, reason: output.join('\n'));
-          expect(
-            output.where((line) => line == 'handling'),
-            hasLength(1),
-            reason: 'run ${i + 1}:\n${output.join('\n')}',
-          );
-        }
-      },
-    );
-  }
+  test(
+    'schedule:run releases the overlap lock of its worker before it ends so: '
+    'the next one takes the task',
+    timeout: const Timeout(Duration(minutes: 4)),
+    () async {
+      for (var i = 0; i < 2; i++) {
+        final (exit, output) = await run('locked', ['schedule:run']);
+        expect(exit, 1, reason: output.join('\n'));
+        expect(
+          output.where((line) => line == 'handling'),
+          hasLength(1),
+          reason: 'run ${i + 1}:\n${output.join('\n')}',
+        );
+      }
+    },
+  );
 
   for (final (job, command, code) in [
     ('hang', ['queue:work', '--once'], 0),

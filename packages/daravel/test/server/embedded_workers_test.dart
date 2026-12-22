@@ -94,6 +94,30 @@ Application servedApp() =>
     servedProbe = embeddedApp()
       ..coordinator = LocalCoordinatorChannel(servedCoordinator);
 
+/// Top-level, so it can be sent to the embedded isolates: its schedule runs a
+/// command, and a task after it.
+Application commandApp() =>
+    Application.configure(basePath: Directory.systemTemp.path)
+        .withEnv({'APP_ENV': 'testing', 'DB_DATABASE': databasePath()})
+        .withLogLevel(LogLevel.critical)
+        .withSchedule((schedule) {
+          schedule
+            ..command('releases').everyMinute()
+            ..call(() => DB.table('marks').insert({'label': 'other'}))
+                .everyMinute()
+                .named('other');
+        })
+        .create();
+
+int _runs = 0;
+
+/// What `queue:work` does after it released a job whose handler still runs.
+Future<int> releases(String command, List<String> args) async {
+  await DB.table('marks').insert({'label': 'run ${++_runs} of an isolate'});
+  Scheduler.current!.restart();
+  return 1;
+}
+
 Future<List<String>> labels() async {
   final app = embeddedApp();
   await app.boot();
@@ -109,8 +133,11 @@ Future<List<String>> labels() async {
   }
 }
 
-Future<void> waitFor(bool Function(List<String>) done) async {
-  final deadline = DateTime.now().add(const Duration(seconds: 30));
+Future<void> waitFor(
+  bool Function(List<String>) done, {
+  Duration limit = const Duration(seconds: 30),
+}) async {
+  final deadline = DateTime.now().add(limit);
   while (!done(await labels())) {
     if (DateTime.now().isAfter(deadline)) {
       fail('timed out; marks: ${await labels()}');
@@ -159,6 +186,32 @@ void main() {
       // The scheduler wakes from its minute sleep; the queue finishes its
       // poll sleep (3 s).
       expect(stopwatch.elapsed, lessThan(const Duration(seconds: 15)));
+    },
+  );
+
+  test(
+    'the scheduler isolate is started again when a scheduled command asks '
+    'for a restart, after the other tasks of the minute',
+    timeout: const Timeout(Duration(minutes: 3)),
+    () async {
+      final embedded = EmbeddedWorkers(
+        commandApp,
+        roles: const [EmbeddedRole.scheduler],
+        logger: Logger(minimumLevel: .critical),
+        commandRunner: releases,
+      );
+      await embedded.start();
+      addTearDown(() => embedded.stop(timeout: const Duration(seconds: 20)));
+      // At the end of the minute.
+      await waitFor(
+        (marks) => marks.where((m) => m == 'run 1 of an isolate').length == 2,
+        limit: const Duration(seconds: 90),
+      );
+      expect((await labels()).take(3), [
+        'run 1 of an isolate',
+        'other',
+        'run 1 of an isolate',
+      ]);
     },
   );
 

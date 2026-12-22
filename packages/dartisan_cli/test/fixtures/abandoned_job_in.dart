@@ -12,7 +12,8 @@ import 'package:dartisan_cli/dartisan_cli.dart';
 ///
 /// The handler of the job goes on for an hour, whatever its timeout. `hang`
 /// has one try and `again` two. `none` pushes no job. The schedule runs
-/// `queue:work --stop-when-empty` twice a minute, one after the other. `limit`
+/// `queue:work --stop-when-empty` twice a minute, one after the other, and
+/// then a task that takes a second and prints `other done`. `limit`
 /// is `again` under a schedule whose workers pass their `--memory`, and
 /// `throws` is `again` in an application whose shutdown fails; `locked` is
 /// `again` under a schedule without overlapping. The jobs with
@@ -67,6 +68,13 @@ Future<int> _execute(String folder, String job, List<String> command) {
             task.withoutOverlapping();
           }
         }
+        schedule
+            .call(() async {
+              await Future<void>.delayed(const Duration(seconds: 1));
+              stdout.writeln('other done');
+            })
+            .everyMinute()
+            .named('other');
       })
       .withShutdown((_) async {
         stdout.writeln('closed');

@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:crypto/crypto.dart';
+import 'package:meta/meta.dart';
 import 'package:timezone/timezone.dart' as tz;
 
 import '../foundation/clock.dart';
@@ -627,6 +628,85 @@ final class Scheduler {
   /// process should end them rather than let them run on unprotected.
   int get abandonedTasks => _abandoned;
   int _abandoned = 0;
+
+  static final Object _currentKey = Object();
+
+  /// The scheduler whose scheduled command this code is part of, when it can
+  /// be started again ([afterRestart]).
+  @internal
+  static Scheduler? get current => Zone.current[_currentKey] as Scheduler?;
+
+  /// What becomes of the scheduler after a [restart], for its log line: set
+  /// by a caller that then ends the process, or the isolate, once [work] or
+  /// [finish] returns, within [cleanupTimeout].
+  @internal
+  String? afterRestart;
+
+  /// How long the application's shutdown may take after [work] or [finish],
+  /// when the process or the isolate has to end.
+  @internal
+  static const Duration cleanupTimeout = Duration(seconds: 10);
+
+  /// How long this process or isolate goes on after a [restart], at most: the
+  /// rest of the minute, [defaultDrain], [releaseTimeout] and
+  /// [cleanupTimeout], with some to spare.
+  @internal
+  static const Duration restartWithin = Duration(minutes: 2);
+
+  /// Whether [restart] was called: a scheduled worker takes no job then.
+  @internal
+  bool get restarting => _restartAt != null;
+
+  /// Counts from [restart], and [_restartAt] is where it must have ended.
+  final Stopwatch _sinceRestart = Stopwatch();
+  Duration? _restartAt;
+  Timer? _restartTimer;
+  final Set<void Function()> _onRestart = {};
+
+  /// Calls [listener] at [restart], until the function it returns is called:
+  /// for a scheduled worker, to take no more jobs.
+  @internal
+  void Function() onRestart(void Function() listener) {
+    _onRestart.add(listener);
+    return () => _onRestart.remove(listener);
+  }
+
+  /// Asked for by a scheduled worker about to release a job whose handler
+  /// still runs. Only the end of this process, or isolate, ends that handler:
+  /// answers how long the job has to wait for it.
+  ///
+  /// The tasks of the minute under way still run, also those that have not
+  /// begun, and no other minute begins. [work] ends once the minute is over
+  /// and they are done, [finish] once they are done, and both
+  /// [defaultDrain] after the minute at the latest. Not within the minute:
+  /// the scheduler started next could run its tasks a second time, when it
+  /// cannot read which have begun.
+  @internal
+  Duration restart() {
+    if (restarting) {
+      return restartWithin;
+    }
+    final left = _untilNextMinute() + defaultDrain;
+    _restartAt = left;
+    _sinceRestart.start();
+    _restartTimer = Timer(left, () => stop(drain: Duration.zero));
+    for (final listener in _onRestart.toList()) {
+      listener();
+    }
+    logger?.warning(
+      'A job of a scheduled queue:work ran past its timeout, and its handler '
+      'still runs. Its next try waits ${restartWithin.inMinutes} minutes, '
+      'until that handler has ended with the scheduler: once the other tasks '
+      'of this minute are done, $afterRestart. Run queue:work in a process of '
+      'its own when its jobs can time out.',
+    );
+    return restartWithin;
+  }
+
+  Duration _untilNextMinute() {
+    final now = _clock();
+    return Duration(seconds: 60 - now.second, milliseconds: -now.millisecond);
+  }
 
   /// Waits for the runs ([run]) and task executions under way, background
   /// ones included, before a one-shot run (`schedule:run`) lets the
@@ -1391,7 +1471,12 @@ final class Scheduler {
             'Scheduling commands needs a command runner (run via dartisan).',
           );
         }
-        final code = await runner(command, args);
+        final code = await (afterRestart == null
+            ? runner(command, args)
+            : runZoned(
+                () => runner(command, args),
+                zoneValues: {_currentKey: this},
+              ));
         if (code != 0) {
           throw StateError('Command [$command] exited with code $code.');
         }
@@ -1455,6 +1540,9 @@ final class Scheduler {
       final now = _clock();
       final minute = _minuteKey(now);
       if (minute != lastMinute) {
+        if (restarting) {
+          break;
+        }
         final notes = store == null
             ? null
             : _MinuteNotes(
@@ -1479,18 +1567,18 @@ final class Scheduler {
           ),
         );
       }
-      final wait =
-          tick ??
-          Duration(seconds: 60 - now.second, milliseconds: -now.millisecond);
+      final wait = tick ?? _untilNextMinute();
       await _sleep(wait.isNegative ? const Duration(seconds: 1) : wait);
     }
-    await _drainRunning();
+    // Stopped, or a restart: that one waits for the minute's tasks first.
+    await finish();
   }
 
   /// Waits for the minute runs and executions under way, for the drain of
   /// [stop]; answers how many executions were abandoned, with their overlap
   /// locks released ([abandonedTasks]).
   Future<int> _drainRunning() async {
+    _restartTimer?.cancel();
     _abandoned = 0;
     // The runs in progress first: they may still start tasks (they check
     // [_stop] before each), then whatever runs.
@@ -1508,7 +1596,9 @@ final class Scheduler {
         continue;
       }
       logger?.warning(
-        'A scheduled task still runs after the ${_drain.inSeconds}s drain; '
+        'A scheduled task still runs '
+        '${restarting ? 'when the scheduler has to end' : 'after the '
+                  '${_drain.inSeconds}s drain'}; '
         'its overlap lock is released.',
       );
       releases.add(
@@ -1554,6 +1644,15 @@ final class Scheduler {
   void stop({Duration drain = defaultDrain}) {
     _stop = true;
     _drain = drain;
+    if (_restartAt case final at?) {
+      // A job waits for the end of this process, which does not move.
+      final left = at - _sinceRestart.elapsed;
+      _drain = left.isNegative
+          ? Duration.zero
+          : left < drain
+          ? left
+          : drain;
+    }
     for (final wake in _sleepers.toList()) {
       if (!wake.isCompleted) {
         wake.complete();

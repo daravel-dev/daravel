@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:math' as math;
 
+import 'package:meta/meta.dart';
 import 'package:uuid/uuid.dart';
 
 import '../foundation/cancellation.dart';
@@ -375,6 +376,13 @@ final class JobProcessor {
   /// the process is restarted and attempt 1 does not run next to attempt 2.
   int timedOutAndReleased = 0;
 
+  /// Called before a job is released with its handler still running, in a
+  /// process that does not end with the worker (the scheduler's): answers how
+  /// long that process goes on at most. The job waits at least so long, or
+  /// another worker would run it beside that handler.
+  @internal
+  Duration Function()? onHandlerLeft;
+
   /// How many handlers were given up past their timeout, whatever became of
   /// their jobs. Any of them may still run, and keep this process alive.
   int abandonedHandlers = 0;
@@ -666,6 +674,7 @@ final class JobProcessor {
         stackTrace: trace,
       ),
     );
+    var processEnds = Duration.zero;
     if (timedOut && ctx.abandoned && !exhausted) {
       // The handler's future was abandoned, not cancelled: it is still
       // running while the job is released for another attempt. The worker
@@ -673,14 +682,18 @@ final class JobProcessor {
       // restarted (as Laravel kills a worker on timeout) and attempt 1 does
       // not go on next to attempt 2.
       timedOutAndReleased++;
+      processEnds = onHandlerLeft?.call() ?? Duration.zero;
     }
     if (exhausted) {
       await _fail(driver, queued, error, trace ?? StackTrace.current, job: job);
       return .failed;
     }
-    final delay = ctx.lockStoreFailed
+    var delay = ctx.lockStoreFailed
         ? _outageWait(payload, backoff, queued.attempts)
         : _backoffOf(payload, backoff, queued.attempts);
+    if (delay < processEnds) {
+      delay = processEnds;
+    }
     logger?.warning(
       'Job ${payload.displayName} attempt ${queued.attempts} failed; '
       'retrying in ${delay.inSeconds}s: $error',

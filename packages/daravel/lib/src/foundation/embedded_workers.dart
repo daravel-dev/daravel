@@ -503,6 +503,7 @@ Future<void> _embeddedMain(_EmbeddedStart start) async {
   start.control.send(inbox.sendPort);
   var outcome = _EmbeddedOutcome.stopped;
   Application? app;
+  Scheduler? running;
   try {
     app = start.factory();
     if (start.environment.isNotEmpty) {
@@ -602,7 +603,11 @@ Future<void> _embeddedMain(_EmbeddedStart start) async {
                 ];
             await worker.run(WorkerOptions(queues: queues));
           case EmbeddedRole.scheduler:
-            final scheduler = booted.scheduler(commandRunner: start.commands);
+            final scheduler = running =
+                booted.scheduler(commandRunner: start.commands)
+                  ..afterRestart =
+                      'the embedded scheduler is started again by the '
+                      'server, which serves on';
             inbox.listen(
               (message) => scheduler.stop(
                 drain: message is int
@@ -637,7 +642,11 @@ Future<void> _embeddedMain(_EmbeddedStart start) async {
     letGo();
     inbox.close();
     try {
-      await app?.shutdown();
+      final shutdown = app?.shutdown();
+      // A job waits for the end of this isolate, and of the handler in it.
+      await (running?.restarting ?? false
+          ? shutdown?.timeout(Scheduler.cleanupTimeout)
+          : shutdown);
     } catch (_) {
       // Already reported, or nothing to release.
     }

@@ -810,7 +810,7 @@ melempar exception saat boot, dan `dartisan lint` melaporkannya
 (`invalid_timezone`).
 
 ### Task sub-menit
-<!-- sha256:7a38267eb903 -->
+<!-- sha256:7fed1ef66d2e -->
 
 Seperti di Laravel 10.x ke atas, sebuah task bisa berjalan lebih dari sekali
 per menit: `everySecond()`, `everyTwoSeconds()`, `everyFiveSeconds()`,
@@ -931,14 +931,26 @@ dibuat ulang: run-nya bergiliran di runner itu. Berikan sebagai factory
 (`DartisanRunner(createApp, commands: [ReportsCommand.new])`) agar run-nya
 bisa bertumpuk.
 
-Jalankan `queue:work` sebagai proses tersendiri bila job-nya bisa timeout:
-bila yang terjadwal me-release job yang handler-nya masih berjalan, ia
-langsung mengakhiri proses `schedule:work` atau `schedule:run` dengan exit
-code 1, termasuk task lainnya, dan scheduler tertanam
-(`serve --embed-scheduler`) hanya mencatat peringatan di log, karena
-percobaan ulangnya bisa berjalan di samping handler pertama. Lock overlap
-(`withoutOverlapping`) milik task yang berakhir dengan cara itu dilepas
-lebih dulu.
+Jalankan `queue:work` sebagai proses tersendiri bila job-nya bisa timeout. Dart
+tidak bisa menghentikan handler yang melewati timeout-nya; yang mengakhirinya
+hanya berakhirnya proses atau isolate tempat ia berjalan, dan worker terjadwal
+berbagi tempat itu dengan scheduler. Bila worker itu harus me-release job
+seperti itu, scheduler ikut berakhir, supaya percobaan berikutnya tidak
+berjalan di samping yang pertama:
+
+- Task lain di menit yang sedang berjalan tetap dijalankan, sampai 30 detik
+  setelah menit itu. Tidak ada menit baru yang dimulai, dan tidak ada worker
+  terjadwal yang mengambil job lagi.
+- Setelah itu `schedule:work` berakhir dengan exit code 1, agar process
+  manager-nya menjalankannya lagi, begitu juga `schedule:run`, segera setelah
+  semua task-nya selesai. Scheduler tertanam (`serve --embed-scheduler`)
+  dijalankan lagi oleh server, yang tetap melayani.
+- Job itu menunggu dua menit sebelum percobaan berikutnya, atau selama
+  backoff-nya bila itu lebih lama. Saat itu handler pertama sudah berakhir,
+  jadi worker di proses lain pun tidak berjalan di sampingnya.
+
+Satu peringatan di log menjelaskan hal ini. Task yang berjalan lebih lama dari
+30 detik itu dipotong, seperti pada `SIGTERM`.
 
 Di test, bekukan jam: dengan `Clock.fake(...)` dan tanpa `clock:` yang
 diberikan ke `Scheduler`, `run()` memajukan waktu beku dari tick ke tick

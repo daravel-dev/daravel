@@ -936,6 +936,31 @@ void main() {
     },
   );
 
+  test('a job released with its handler still running waits for as long as its '
+      'process may go on; another failure waits as it did', () async {
+    await boot('database');
+    await app!.run(() async {
+      final processor = Queue.manager.processor
+        ..onHandlerLeft = () => const Duration(minutes: 2);
+      Future<int> wait() async {
+        final row = (await DB.table('jobs').get()).single;
+        final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+        return (row['available_at']! as int) - now;
+      }
+
+      await Queue.push(const Lingering());
+      await QueueWorker(Queue.manager).run(const WorkerOptions());
+      expect(processor.timedOutAndReleased, 1);
+      expect(await wait(), inInclusiveRange(110, 121));
+      await DB.table('jobs').delete();
+      // Its own backoff is longer.
+      await Queue.push(const Lingering());
+      await QueueWorker(Queue.manager)
+          .run(const WorkerOptions(backoff: [Duration(minutes: 5)]));
+      expect(await wait(), inInclusiveRange(290, 301));
+    });
+  });
+
   test('worker honours max-jobs, delay and restart signals', () async {
     await boot('memory');
     await app!.run(() async {
