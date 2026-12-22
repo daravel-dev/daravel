@@ -537,6 +537,9 @@ final class RouteEntry {
   ///   the answer is a 503 and the handler does not run. A store of your
   ///   own that takes an error for a miss must implement
   ///   `StrictReadCacheStore`, or the handler runs again.
+  /// - When what the store kept of the answer is damaged, a repeat is a 409
+  ///   without `Retry-After` until [ttl] ends: whether the first request did
+  ///   its work is not known.
   ///
   /// It runs after every other middleware of the route, wherever it is
   /// named: a stored answer is only for who may still ask for it, and the

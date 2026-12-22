@@ -436,7 +436,7 @@ yang dihitung sebelum upgrade tidak dibaca lagi, dan setiap batas mulai dari
 awal satu kali.
 
 ## Percobaan ulang yang aman
-<!-- sha256:316fa59bd0c5 -->
+<!-- sha256:47d4a41bca03 -->
 
 Sebuah ponsel mengirim `POST /orders`, server menulis pesanannya, lalu
 jawabannya hilang di perjalanan pulang. Aplikasi tidak tahu bagian mana yang
@@ -471,6 +471,7 @@ Header-nya mengikuti draft IETF `draft-ietf-httpapi-idempotency-key-header`.
 | key yang sama setelah handler menjawab di bawah 400, lalu sesuatu sesudahnya gagal (middleware, penyimpanan session, timeout route) | jawaban dari handler |
 | key yang sama setelah transaksi yang dibuka middleware di sekeliling route di-rollback | dijalankan lagi |
 | cache store tidak bisa dihubungi, atau terlalu lambat untuk menjaga key tetap terkunci | `503` dengan `Retry-After`; handler tidak dijalankan |
+| key yang sama, tetapi catatan jawabannya rusak | `409` dengan `Idempotency-Replayed: true` dan tanpa `Retry-After`; handler tidak dijalankan |
 
 **Siapa yang meminta.** Sebuah jawaban milik satu route, method, host, dan user,
 jadi key yang kebetulan sama atau ditebak oleh user lain tidak pernah
@@ -611,7 +612,7 @@ route yang boleh dipanggil tamu. Ia berjalan lebih dulu, jadi yang ditolaknya
 tidak menyimpan apa pun. Di production, `dartisan doctor` menyebutkan route
 yang tidak punya `throttle` maupun `auth`.
 
-**Bila store-nya gagal.** Catatan yang tidak bisa dibaca menghasilkan `503`,
+**Bila store-nya gagal.** Store yang tidak bisa dibaca menghasilkan `503`,
 bukan eksekusi kedua, termasuk saat hanya data di Redis yang tidak terjangkau
 sementara lock-nya masih bekerja. Semua store bawaan framework melaporkan
 error seperti itu. Store buatan Anda sendiri yang `get`-nya menganggap error
@@ -639,6 +640,22 @@ mati lebih lama daripada percobaan tadi; atau lock-nya tidak bertahan
 kosong) dan pengulangan datang sebelum percobaan pertama yang berhasil: dalam
 satu detik, atau, bila sebuah percobaan masih menggantung di koneksi lama,
 setelah batas waktu di atas mengakhirinya.
+
+**Catatan yang rusak.** Listrik padam bisa meninggalkan file store `file` yang
+terpotong, dan program lain bisa menimpa sebuah baris atau key Redis. Catatan
+seperti itu masih menunjukkan bahwa key-nya pernah dipakai, tetapi tidak lagi
+apa jawabannya. Server tidak bisa tahu apakah pesanannya jadi dibuat, jadi
+pengulangan mendapat `409` yang final dan tidak dijalankan. Client harus
+memastikannya dulu sebelum mengirim pesanan itu lagi dengan key baru: cari
+pesanannya, atau tanyakan ke orang. Key itu bebas lagi setelah `ttl:`-nya
+habis. Untuk setiap pengulangan seperti itu log mencatat sebuah error berisi
+route, store, dan nama entrinya, tanpa key dan jawabannya. Bila Anda tahu
+request pertama tidak melakukan apa pun, hapus entri itu, dan key yang sama
+akan dijalankan:
+
+```dart
+await Cache.store('redis').forget('idempotency:5f0c…');
+```
 
 **Ini bukan exactly-once.** Yang dicegah adalah request yang diulang. Jawaban
 disimpan setelah handler selesai, bukan di dalam transaksi penulisan

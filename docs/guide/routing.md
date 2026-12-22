@@ -434,6 +434,7 @@ Laravel has no such option in its core. The header follows the IETF draft
 | the same key after the handler answered below 400 and something after it failed (a middleware, the save of the session, the timeout of the route) | the answer of the handler |
 | the same key after a transaction that a middleware opened around the route rolled back | runs again |
 | the cache store cannot be reached, or was too slow to keep the key locked | `503` with `Retry-After`; the handler does not run |
+| the same key, when what was kept of its answer is damaged | `409` with `Idempotency-Replayed: true` and without `Retry-After`; the handler does not run |
 
 **Who asks.** An answer belongs to one route, method, host and user, so a key
 another user happens to send, or guesses, never shows it. The user is the
@@ -559,7 +560,7 @@ pushes out the answers of others. Put `throttle` on a route that guests may
 call; it runs first, so what it refuses keeps nothing. `dartisan doctor`
 names the routes in production that have neither `throttle` nor `auth`.
 
-**When the store fails.** A record that cannot be read is a `503`, never a
+**When the store fails.** A store that cannot be read is a `503`, never a
 second run, also when only the values of Redis are gone and its locks still
 work. The stores of the framework report such an error. A store of your own
 whose `get` takes an error for a missing key must implement
@@ -583,6 +584,20 @@ for longer than those tries last; or the lock did not survive the outage (it
 was longer than `lockFor:`, or the store restarted empty) and the repeat comes
 before the first try that succeeds: within a second, or, when a try still
 hangs on the old connection, once the timeout above has ended it.
+
+**A damaged record.** A power failure can leave a file of the `file` store cut
+off, and another program can overwrite a row or a Redis key. Such a record
+still says that the key was used, but not what was answered. The server
+cannot know whether the order was made, so a repeat gets a final `409` and
+does not run. The client must find out before it sends the order again with a
+new key: look the order up, or ask a person. The key is free again when its
+`ttl:` ends. The log has an error for each such repeat, with the route, the
+store and the name of the entry, without the key and the answer. If you know
+that the first request did nothing, forget that entry, and the same key runs:
+
+```dart
+await Cache.store('redis').forget('idempotency:5f0c…');
+```
 
 **It is not exactly-once.** This protects against a request that is repeated.
 The answer is stored after the handler, not in the transaction of its

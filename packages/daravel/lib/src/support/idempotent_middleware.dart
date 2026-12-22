@@ -29,6 +29,8 @@ import '../logging/logger.dart';
 /// One key runs the handler at most once, whatever it answers but a 4xx: a
 /// handler that failed may have written before it did, so its 5xx is kept
 /// and repeated as well. What failed before the handler gives the key back.
+/// A record that is damaged says that there was a run and no more: a repeat
+/// gets a 409 and does not run.
 ///
 /// The record is written after the handler, not in the transaction of its
 /// database writes: when the process dies between the two, the lock of the
@@ -197,9 +199,26 @@ final class IdempotentMiddleware implements Middleware {
     }
 
     // Strictly, both times: a store may take an error for a miss (Redis
-    // does), and here a miss runs the handler.
-    final known = await reach(() => cache.getStrict<String>(record));
-    if (known != null) {
+    // does), and here a miss runs the handler. What is there and is no
+    // record is `damage`: it was written after a run.
+    Future<({Map<String, Object?>? stored, String? damage})> look() =>
+        reach(() async {
+          final Object? value;
+          try {
+            value = await cache.getIntact(record);
+          } on DamagedCacheEntryException catch (error) {
+            return (stored: null, damage: '$error');
+          }
+          final stored = _decode(value);
+          return (
+            stored: stored,
+            damage: value != null && stored == null
+                ? 'it is no record of an answer'
+                : null,
+          );
+        });
+
+    if ((await look()).stored case final known?) {
       return _replay(request, known, fingerprint);
     }
     // A name of its own: Redis keeps locks and values in one key space.
@@ -239,9 +258,30 @@ final class IdempotentMiddleware implements Middleware {
 
     try {
       // The holder before this one may have finished since the first look.
-      final finished = await reach(() => cache.getStrict<String>(record));
-      if (finished != null) {
-        return await _replay(request, finished, fingerprint);
+      final (:stored, :damage) = await look();
+      if (stored != null) {
+        return await _replay(request, stored, fingerprint);
+      }
+      if (damage != null) {
+        // A file that was cut off may not tell when it ends. `add` goes by
+        // its age then, and takes the place of one older than [ttl].
+        if (!await reach(() => cache.add(record, '', ttl: ttl))) {
+          logger?.error(
+            'Idempotency: what was kept of a finished ${request.method} '
+            '${request.route?.path ?? request.path} cannot be read ($damage). '
+            'A repeat gets a 409 and does not run, until the entry ends. To '
+            'let it run, once you know that the first one did nothing, forget '
+            "'$record' in the cache store [${cache.name}].",
+          );
+          throw const HttpException(
+            409,
+            'This Idempotency-Key was used before, and what was answered can '
+            'no longer be read. Find out whether the request was carried out '
+            'before you send it again with a new key.',
+            headers: {replayedHeader: 'true'},
+          );
+        }
+        await reach(() => cache.forget(record));
       }
       // After a slow read the lock may be gone all the same (the isolate
       // stood still, or the locks could not be reached). Nothing has run
@@ -607,15 +647,28 @@ final class IdempotentMiddleware implements Middleware {
     });
   }
 
-  /// The answer of [record], for a [request] that is the same and is still
+  /// The record that [value] is, null when it is none (any more).
+  static Map<String, Object?>? _decode(Object? value) {
+    try {
+      return switch (value is String ? jsonDecode(value) : null) {
+        final Map<String, Object?> record
+            when record['f'] is String && record['s'] is int =>
+          record,
+        _ => null,
+      };
+    } on FormatException {
+      return null; // Not logged: it quotes the answer.
+    }
+  }
+
+  /// The answer of [stored], for a [request] that is the same and is still
   /// allowed. The middleware of the route have asked already, its form
   /// request has not: it runs with the validation, after this.
   static Future<Response> _replay(
     Request request,
-    String record,
+    Map<String, Object?> stored,
     String fingerprint,
   ) async {
-    final stored = jsonDecode(record) as Map<String, Object?>;
     if (stored['f'] != fingerprint) {
       throw const HttpException(
         422,
