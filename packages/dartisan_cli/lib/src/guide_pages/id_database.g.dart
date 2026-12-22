@@ -2161,6 +2161,17 @@ salah satu framework bekerja di framework lainnya. Pakai
 `withQueryString()` atau `appends({...})` untuk mempertahankan parameter
 query tambahan.
 
+`paginate()` menjalankan `COUNT(*)` untuk total hanya bila perlu. Halaman
+pertama dibaca sebelum dihitung, dan halaman pertama yang tidak penuh
+(termasuk yang kosong) sudah memuat semua baris, jadi hitungannya
+dilewati. Halaman berikutnya tetap dihitung lebih dulu, begitu juga query
+yang hasil hitungannya bisa berbeda dari jumlah barisnya atau yang mengunci
+barisnya: query dengan `groupBy`, `having`, SQL mentah di pilihan kolom
+atau urutannya, atau kunci baris. Laravel selalu
+menghitung lebih dulu; JSON-nya sama. Test yang mengharapkan jumlah query
+yang persis (`DB.withQueryCount`) melihat satu query lebih sedikit untuk
+halaman pertama seperti itu.
+
 Untuk endpoint baca yang menyajikan kolom mentah, kembalikan
 `DB.table('users').orderBy('id').paginateJson(columns: ['id', 'name'])`.
 Respons JSON memuat data dan tautan yang sama dengan
