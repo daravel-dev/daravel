@@ -398,7 +398,7 @@ bisa ditaruh di `api:` atau `then:`, di luar route web.
 ```
 
 ## Login
-<!-- sha256:4efe1be4cd6d -->
+<!-- sha256:f450cef25be2 -->
 
 `SessionGuard` adalah session guard Laravel. Guard ini menyimpan id user pada
 key `login_web_<sha1>` yang sama, sehingga user yang login di salah satu
@@ -472,9 +472,9 @@ mungkin dituju; route yang akhirnya dituju lalu memeriksa `bodyLimit`-nya
 sendiri terhadap apa yang sudah dibaca.
 
 Pasang `Mw.auth(['web'])` (`auth:web`) setelah grup `web` pada route yang
-dilindungi. Mulai `COMPAT_LARAVEL_VERSION=12`, login juga menyimpan
-`password_hash_web` yang dibandingkan oleh `AuthenticateSession` dari
-Laravel.
+dilindungi. Login juga menyimpan
+`password_hash_web` yang dibandingkan oleh
+[`auth.session`](#setelah-password-diganti).
 
 Guest yang ditolak `auth` dikirim ke halaman login bila request tidak
 mengharapkan JSON, sama seperti Laravel: ke route bernama `login`, atau ke
@@ -515,16 +515,21 @@ tidak disimpan. `redirectIntended` hanya mengikuti path situs ini (satu `/`,
 bukan `//`) atau URL dari origin-nya, dan ke fallback bila tidak.
 
 ### Setelah password diganti
-<!-- sha256:31519c43c551 -->
+<!-- sha256:81a1d932ce98 -->
 
-Password baru tidak mengakhiri session user di perangkat lain: siapa pun yang
-memegangnya tetap login sampai ia logout atau session-nya habis. Daravel belum
-punya middleware `AuthenticateSession` maupun `logoutOtherDevices()`. Akhiri
-session itu di route yang mengganti password. Dengan
-`SESSION_DRIVER=database`, setiap baris menyebut user-nya: milik guard default,
-atau, bila itu bukan guard session, user yang login lewat guard session. Bila
-beberapa guard session memakai tabel user yang berbeda, id saja tidak memberi
-tahu asal tabelnya:
+`auth.session` (`AuthenticateSessionMiddleware`) adalah `AuthenticateSession`
+milik Laravel: begitu password seorang user berganti, session-nya di perangkat
+lain berakhir, apa pun driver session-nya. `dartisan install session` menyalakannya
+untuk grup `web`. Di aplikasi yang sudah memakai session, nyalakan sendiri:
+
+```dart
+.withSession(authenticateSessions: true)
+```
+
+Tanpa itu, password baru tidak mengakhiri session mana pun: siapa pun yang
+memegangnya tetap login sampai ia logout atau session-nya habis.
+`guard.logoutOtherDevices(password)` me-logout user di semua perangkat lain tanpa
+mengganti password; bila password juga diganti, panggil ini lebih dulu:
 
 <!-- include: packages/daravel_session/test/guide_examples_test.dart#session-password -->
 ```dart
@@ -535,26 +540,63 @@ final class PasswordController {
       'current_password': Rules.required().currentPassword(guard: 'web'),
       'password': Rules.required().string().min(8).confirmed(),
     });
-    final user = (await Auth.guard('web').user())! as User;
-    user
-      ..setAttr('password', await Hash.make(data.string('password')))
-      // "Remember me" cookies of every device.
-      ..setAttr('remember_token', Str.random(60));
+    final guard = Auth.guard('web') as SessionGuard<User>;
+    // First: it ends the other sessions and remember cookies.
+    await guard.logoutOtherDevices(data.string('current_password'));
+    // The guard's own user, so that this session goes on.
+    final user = (await guard.user())!
+      ..setAttr('password', await Hash.make(data.string('password')));
     await user.save();
-    // Every other device: SESSION_DRIVER=database.
-    await DB
-        .table('sessions')
-        .where('user_id', user.authIdentifier)
-        .where('id', '!=', request.session.id)
-        .delete();
     return Response.back(request);
   }
 }
 ```
 <!-- /include -->
 
-Request yang saat itu sedang berjalan di perangkat tersebut tidak menghidupkan
-session-nya lagi. Driver lain tidak menyimpan daftar session milik satu user.
+Session menyimpan HMAC dari hash password user (`password_hash_web`), dan setiap
+request membandingkannya. Bila sudah tidak cocok, session dikosongkan dan
+pengunjung dikirim ke halaman login seperti guest (`401` untuk JSON).
+
+- `logoutOtherDevices` menyimpan password yang sekarang sebagai hash baru dan
+  memberi user remember token baru. Cookie remember di perangkat ini ikut
+  diperbarui. Password yang salah menghasilkan `ArgumentError`, jadi validasi
+  dulu. Panggil di luar `DB.transaction`.
+- Perangkat ini tetap login, dengan id session baru. Request-nya yang sudah
+  berjalan tetap mendapat jawaban, atau `401`, dan tidak bisa menghidupkan
+  session lama. Request yang dimulai sebelum jawaban dari penggantian itu tiba
+  dianggap dari guest, sama seperti saat login: bila jawabannya tiba paling
+  akhir, browser ini ikut logout.
+- Route yang hanya menyimpan password baru juga bisa, asalkan yang disimpan
+  adalah user dari `guard.user()`, dan itu penyimpanan terakhir user tersebut.
+  Request perangkat ini tepat pada saat itu bisa mengakhiri session.
+- User yang class-nya bukan `Model` disimpan dulu dengan password baru; setelah
+  itu panggil `logoutOtherDevices` dengan password baru tersebut.
+- Setiap guard session yang punya user di session ikut dibandingkan. Bila
+  password salah satunya berganti, seluruh session berakhir. User yang login
+  lewat dua guard tetap login di keduanya.
+- Session dari sebelum fitur ini dinyalakan belum punya nilai itu: nilainya
+  ditambahkan dan session berlanjut. Session dengan nilai lama berakhir, jadi
+  user yang mengganti password sejak login terakhirnya perlu login sekali lagi.
+- Bila data user tidak bisa dibaca tepat setelah route menyimpan password baru,
+  tidak ada yang tahu apakah password itu tersimpan: perangkat ini perlu login
+  lagi.
+- Setiap request dengan session yang login membaca user-nya, juga untuk halaman
+  yang tidak menanyakannya. Selama data user tidak bisa dibaca, jawabannya `503`
+  dan user tetap login.
+- Bila `BCRYPT_ROUNDS` dinaikkan, login berikutnya menyimpan hash baru, dan itu
+  mengakhiri session user tersebut di perangkat lain, sama seperti di Laravel.
+- Sebut `auth.session` di sebuah route hanya bila ia tidak ada di grup `web`:
+  route web yang menyebut middleware dari grup itu tidak dipasang di dalamnya.
+
+Aplikasi Laravel yang memakai session yang sama membaca nilai yang sama.
+Laravel 8 sampai 11, dan 12 sebelum 12.45, menyimpan hash-nya langsung: atur
+`COMPAT_LARAVEL_VERSION` ke versinya, dan ke 11 untuk 12 tersebut, kalau tidak,
+aplikasi yang satu me-logout user dari aplikasi yang lain. Pengaturan itu
+menentukan bentuk hash yang ditulis; hash-nya dibandingkan di semua versi, begitu
+juga hash di remember cookie. Nyalakan juga
+`$middleware->authenticateSessions()` di sana, sebab tanpa itu session yang sudah
+berakhir di sini masih berlaku di sana.
+
 Token API terpisah: `Auth.tokenGuard().revokeAll(user)` menghapusnya, sedangkan
 JWT berlaku sampai masa berlakunya habis.
 

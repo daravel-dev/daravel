@@ -80,18 +80,13 @@ final class PasswordController {
       'current_password': Rules.required().currentPassword(guard: 'web'),
       'password': Rules.required().string().min(8).confirmed(),
     });
-    final user = (await Auth.guard('web').user())! as User;
-    user
-      ..setAttr('password', await Hash.make(data.string('password')))
-      // "Remember me" cookies of every device.
-      ..setAttr('remember_token', Str.random(60));
+    final guard = Auth.guard('web') as SessionGuard<User>;
+    // First: it ends the other sessions and remember cookies.
+    await guard.logoutOtherDevices(data.string('current_password'));
+    // The guard's own user, so that this session goes on.
+    final user = (await guard.user())!
+      ..setAttr('password', await Hash.make(data.string('password')));
     await user.save();
-    // Every other device: SESSION_DRIVER=database.
-    await DB
-        .table('sessions')
-        .where('user_id', user.authIdentifier)
-        .where('id', '!=', request.session.id)
-        .delete();
     return Response.back(request);
   }
 }
@@ -129,10 +124,10 @@ void main() {
           'APP_ENV': 'testing',
           'APP_KEY': Encrypter.generateKey(),
           'DB_DATABASE': ':memory:',
-          'SESSION_DRIVER': 'database',
+          'SESSION_DRIVER': 'file',
         })
         .withLogLevel(LogLevel.critical)
-        .withSession()
+        .withSession(authenticateSessions: true)
         .withMigrations(const [CreateUsers(), CreateSessionsTable()])
         .withAuth(
           (auth) =>

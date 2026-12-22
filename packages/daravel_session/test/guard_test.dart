@@ -273,15 +273,23 @@ void main() {
     );
   });
 
-  test('Laravel 11 and older keep no password hash on login', () async {
-    await app.shutdown();
-    await start(const {'COMPAT_LARAVEL_VERSION': '11'});
-    await login();
-    final me = keep(await client.get('/me', headers: headers()));
-    expect(
-      (me.jsonMap['all']! as Map).containsKey('password_hash_web'),
-      isFalse,
-    );
+  test('for Laravel 8 to 11 a login keeps the password hash itself', () async {
+    for (final compat in const ['8', '9', '10', '11']) {
+      await app.shutdown();
+      await start({'COMPAT_LARAVEL_VERSION': compat});
+      await login();
+      final me = keep(await client.get('/me', headers: headers()));
+      final hash = await app.run(
+        () async =>
+            (await DB.table('users').where('id', 1).first())!['password'],
+      );
+      // What AuthenticateSession there compares it with.
+      expect(
+        (me.jsonMap['all']! as Map)['password_hash_web'],
+        hash,
+        reason: compat,
+      );
+    }
   });
 
   test('a session Laravel wrote is a login here', () async {

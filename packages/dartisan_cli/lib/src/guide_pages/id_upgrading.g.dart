@@ -12,11 +12,84 @@ kembalinya. Ini bukan daftar lengkap: daftar lengkapnya ada di
 [changelog](https://github.com/daravel-dev/daravel/blob/main/CHANGELOG.md).
 1.31 mensyaratkan Dart 3.14 atau lebih baru, sama seperti 1.30. Aplikasi
 yang masih di 1.29 mengerjakan [Upgrade ke 1.30](#upgrade-ke-130) di bawah
-lebih dulu.
+lebih dulu, dan yang lanjut ke 1.32 mengerjakan
+[Upgrade ke 1.32](#upgrade-ke-132) sesudahnya.
 
 Pencariannya memakai `git grep`, yang bekerja sama di semua shell dan
 membaca file yang dilacak git. Bila pencarian tidak menemukan apa-apa,
 butir itu tidak berlaku untuk Anda, kecuali disebutkan lain.
+
+## Upgrade ke 1.32
+
+Bagian ini untuk aplikasi yang berjalan di Daravel 1.31.x. Yang masih di
+1.30 mengerjakan bagian lain halaman ini lebih dulu.
+
+### Bersama Laravel 8 sampai 11: password lama tidak berlaku lagi
+
+Berlaku untuk Anda hanya bila `COMPAT_LARAVEL_VERSION` bernilai 8, 9, 10, atau
+11 (`git grep -n COMPAT_LARAVEL_VERSION`; `dartisan adopt` menulisnya ke `.env`,
+yang tidak dilacak git). Mulai 12, nilai bawaannya, keduanya sudah berlaku.
+Sekarang pengaturan itu menentukan bentuk hash password yang ditulis, bukan
+apakah hash itu dibandingkan:
+
+- Remember cookie yang dibuat dengan password lama tidak me-login siapa pun. User
+  yang mencentang "remember me" di dua perangkat lalu mengganti password di salah
+  satunya mendapat halaman login di perangkat lain begitu session-nya habis,
+  sama seperti di Laravel 12. Di Laravel 11 cookie itu tetap berlaku di setiap
+  route tanpa `AuthenticateSession`.
+- Login menyimpan `password_hash_<guard>` di session. Isinya hash password itu
+  sendiri, bentuk yang ditulis dan dibandingkan oleh `AuthenticateSession` di
+  Laravel 8 sampai 11, jadi aplikasi Laravel yang memakai session yang sama
+  menganggapnya miliknya sendiri. Bila aplikasi itu menjalankan middleware
+  tersebut dan password sudah berganti sejak login, session kini berakhir pada
+  request pertamanya; sebelumnya hash baru ditulis ke session dan user tetap
+  login.
+
+Tidak ada pengaturan untuk kembali ke perilaku lama.
+
+### Password baru bisa me-logout perangkat lain milik user
+
+Berlaku untuk Anda bila user login dengan session:
+`git grep -n "withSession("` menemukan pemanggilannya.
+
+Tidak ada yang berubah sebelum Anda mengaktifkannya. Saat ini password baru
+tidak mengakhiri session mana pun: siapa pun yang memegangnya tetap login
+sampai logout atau masa berlakunya habis. Untuk mengakhirinya, seperti
+`AuthenticateSession` milik Laravel:
+
+```dart
+.withSession(authenticateSessions: true)
+```
+
+Project baru mendapatkannya dari `dartisan install session`. Sejak itu:
+
+- Setiap request web dengan session yang login membaca user-nya, juga untuk
+  halaman yang tidak memintanya. Selama data user tidak bisa dibaca, jawabannya
+  `503`.
+- Session dari sebelum deploy tetap berlaku. Hanya user yang mengganti password
+  sejak login terakhirnya yang perlu login sekali lagi.
+- Route yang menyimpan password baru membiarkan perangkat yang memanggilnya
+  tetap login bila yang disimpan adalah user dari `guard.user()`. Cara lain ikut
+  mengakhiri session itu: lihat
+  [Setelah password diganti](sessions.md#setelah-password-diganti).
+- Hapus `auth.session` dari route web yang menyebutnya sendiri: group `web`
+  sudah memuatnya.
+- Aplikasi Laravel yang berbagi session juga memerlukan
+  `$middleware->authenticateSessions()`. Atur `COMPAT_LARAVEL_VERSION` di sini ke
+  versinya, dan ke 11 bila itu 12 sebelum 12.45.
+
+Jalan kembalinya: hapus lagi argumen itu.
+
+Tiga hal ini berlaku juga tanpa argumen tersebut, di semua versi:
+
+- `withSession()` mendaftarkan alias middleware `auth.session`. Bila Anda punya
+  alias dengan nama itu (`git grep -n "auth\.session'"`), daftarkan setelah
+  `withSession()`, atau beri nama lain.
+- Remember cookie yang dibuat dengan key yang kini ada di `APP_PREVIOUS_KEYS`
+  tetap bisa me-login user-nya. Untuk mengakhiri semuanya, hapus key lama dari
+  daftar itu.
+- Login dengan "remember me" yang didahului logout dari browser yang sama tidak
+  lagi mengirim remember cookie. Sebelumnya cookie itu me-login user kembali.
 
 ## Sebelum deploy
 

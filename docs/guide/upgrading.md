@@ -6,11 +6,77 @@ applications first. Each item says how to find out whether it concerns
 you, what changes, and the way back. It is not the complete list: that is
 the [changelog](https://github.com/daravel-dev/daravel/blob/main/CHANGELOG.md).
 1.31 requires Dart 3.14 or later, as 1.30 does. An application still on
-1.29 does [Upgrading to 1.30](#upgrading-to-130) below first.
+1.29 does [Upgrading to 1.30](#upgrading-to-130) below first, and one that
+goes on to 1.32 does [Upgrading to 1.32](#upgrading-to-132) after it.
 
 The searches are `git grep`, which works the same in every shell and looks
 at the files git tracks. A search that finds nothing means the item does
 not concern you, unless the item says otherwise.
+
+## Upgrading to 1.32
+
+This part is for an application that runs on Daravel 1.31.x. One still on
+1.30 does the rest of this page first.
+
+### Beside Laravel 8 to 11: an old password counts no more
+
+Concerns you only when `COMPAT_LARAVEL_VERSION` is 8, 9, 10 or 11
+(`git grep -n COMPAT_LARAVEL_VERSION`; `dartisan adopt` writes it to `.env`,
+which git does not track). From 12 on, the default, both held already. The
+setting now says how a password hash is written, not whether it is compared:
+
+- A remember cookie made with an old password logs nobody in. Who ticked
+  "remember me" on two devices and changes the password on one gets the login
+  page on the other once its session is over, as with Laravel 12. In Laravel 11
+  the cookie kept working on every route without `AuthenticateSession`.
+- A login puts `password_hash_<guard>` into the session. It is the bare password
+  hash, the form in which `AuthenticateSession` of Laravel 8 to 11 writes and
+  compares it, so a Laravel application on the same sessions takes it for its
+  own. If it runs that middleware and the password has changed since the login,
+  it now ends the session at its first request; before, it wrote the new hash
+  into it and let the user on.
+
+There is no setting to go back.
+
+### A new password can log the user's other devices out
+
+Concerns you when users log in with a session:
+`git grep -n "withSession("` finds the call.
+
+Nothing changes until you turn it on. Today a new password ends no session:
+whoever holds one stays logged in until they log out or it runs out. To end
+them, as Laravel's `AuthenticateSession` does:
+
+```dart
+.withSession(authenticateSessions: true)
+```
+
+A new project has this from `dartisan install session`. From then on:
+
+- Every web request with a logged-in session reads its user, also for a page
+  that does not ask for them. While the users cannot be read, it gets a `503`.
+- A session from before the deploy goes on. Only a user who changed the
+  password since their last login has to log in once more.
+- A route that stores a new password keeps the device it runs for logged in when
+  it saves the user that `guard.user()` gave it. Any other way ends that session
+  too: see [After a password change](sessions.md#after-a-password-change).
+- Take `auth.session` off web routes that name it themselves: the `web` group
+  has it.
+- A Laravel application that shares the sessions needs
+  `$middleware->authenticateSessions()` too. Set `COMPAT_LARAVEL_VERSION` here to
+  its version, and to 11 when it is 12 before 12.45.
+
+The way back is to take the argument out again.
+
+These three reach you without it, with every version:
+
+- `withSession()` registers the middleware alias `auth.session`. If you have an
+  alias with that name (`git grep -n "auth\.session'"`), register it after
+  `withSession()`, or give it another name.
+- A remember cookie made with a key that is now in `APP_PREVIOUS_KEYS` still logs
+  its user in. To end them all, take the old key out of that list.
+- A login with "remember me" that a logout of the same browser overtakes sends no
+  remember cookie any more. The cookie logged the user in again.
 
 ## Before you deploy
 
