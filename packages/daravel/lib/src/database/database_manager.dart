@@ -1101,21 +1101,24 @@ final class DatabaseManager {
       }
     }
 
-    // A query in the caller's zone waits for runChild. Even on failure,
-    // wait for it to leave the parent's queue before running callbacks.
-    final T result;
-    try {
-      result = await parent.runChild(
-        run,
-        held: identical(Zone.current[_heldKey], parent),
-      );
-    } finally {
-      await child?.finish();
-    }
-    if (child?.outcome == _Outcome.committed) {
-      await _runAfterCommitCallbacks(child!.commits);
-    }
-    return result;
+    // The callbacks run before the next savepoint of the parent starts: it
+    // may need what they give back (the lock of a unique job).
+    return parent.runChild(() async {
+      final T result;
+      try {
+        result = await run();
+      } finally {
+        if (child case final child?) {
+          await parent.runCallbacks(child.finish);
+        }
+      }
+      if (child?.outcome == _Outcome.committed) {
+        await parent.runCallbacks(
+          () => _runAfterCommitCallbacks(child!.commits),
+        );
+      }
+      return result;
+    }, held: identical(Zone.current[_heldKey], parent));
   }
 
   /// Runs [callback] after the default connection commits. Registrations
@@ -1519,6 +1522,10 @@ final class _TransactionGone extends StateError {
   final Object cause;
 }
 
+/// Internal: with a [_TransactionScope], the zone key of the queue that
+/// scope's callbacks use ([_TransactionScope.runCallbacks]).
+const Object _queueKey = #daravelCallbackQueue;
+
 /// Internal: forces [DatabaseManager.rollbackAfter] to roll back.
 final class _RollbackSignal implements Exception {
   const _RollbackSignal();
@@ -1582,7 +1589,38 @@ final class _TransactionScope {
   late final QueryExecutor executor;
   bool _closed = false;
   Object? _closedBy;
-  Future<void> _children = Future<void>.value();
+  final _SavepointQueue _children = _SavepointQueue();
+
+  /// The queue for a query or savepoint of the current zone: that of the
+  /// callbacks it belongs to while they run, else this level's own.
+  _SavepointQueue get _queue {
+    var queue = Zone.current[(_queueKey, this)] as _SavepointQueue?;
+    while (queue != null && queue.ended) {
+      queue = queue.outer;
+    }
+    return queue ?? _children;
+  }
+
+  /// Runs the callbacks of a savepoint that has just ended, in its turn
+  /// ([runChild]). The savepoints queued after it wait for them. So their
+  /// own queries and savepoints get a queue apart: in the level's they would
+  /// wait for those, and so for themselves.
+  Future<void> runCallbacks(Future<void> Function() callbacks) async {
+    final queue = _SavepointQueue(
+      Zone.current[(_queueKey, this)] as _SavepointQueue?,
+    );
+    try {
+      await runZoned(callbacks, zoneValues: {(_queueKey, this): queue});
+    } finally {
+      // The savepoints nobody awaited; what comes later belongs in the
+      // queue around this one.
+      for (Future<void>? seen; !identical(seen, queue.last);) {
+        seen = queue.last;
+        await _turnOf(queue);
+      }
+      queue.ended = true;
+    }
+  }
 
   // The executor closes when the body returns. The driver can still
   // fail COMMIT, so registrations remain pending until the outcome is
@@ -1720,13 +1758,14 @@ final class _TransactionScope {
   /// When the child savepoints called so far have ended, or this level has:
   /// behind one that hangs, a call would wait for ever although the level's
   /// timeout passed. Check that the level is open afterwards.
-  Future<void> get _turn =>
-      _running == 0 ? _children : Future.any([_children, _ended.future]);
+  Future<void> _turnOf(_SavepointQueue queue) =>
+      _running == 0 ? queue.last : Future.any([queue.last, _ended.future]);
 
   Future<T> runChild<T>(Future<T> Function() body, {bool held = false}) {
-    final turn = _turn;
+    final queue = _queue;
+    final turn = _turnOf(queue);
     final done = Completer<void>();
-    _children = done.future;
+    queue.last = done.future;
     _running++;
     if (!held) {
       _pending++;
@@ -1745,9 +1784,24 @@ final class _TransactionScope {
   /// have ended meanwhile.
   Future<void> _ready(String sql) async {
     ensureOpen(sql);
-    await _turn;
+    await _turnOf(_queue);
     ensureOpen(sql);
   }
+}
+
+/// Savepoints of one level, one after the other: on a connection they form a
+/// stack.
+final class _SavepointQueue {
+  _SavepointQueue([this.outer]);
+
+  /// For callbacks inside other callbacks: the queue of those.
+  final _SavepointQueue? outer;
+
+  /// Completes when the savepoints queued so far have ended.
+  Future<void> last = Future<void>.value();
+
+  /// Whether nothing may be queued any more.
+  bool ended = false;
 }
 
 final class _ScopedExecutor implements QueryExecutor, UnpreparedExecutor {
