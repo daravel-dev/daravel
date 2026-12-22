@@ -1061,10 +1061,27 @@ final class _PgExecutor implements QueryExecutor, UnpreparedExecutor {
         if (_textTypes.contains(column.typeOid))
           column.columnName ?? '': column.typeOid,
     };
-    return [
-      for (final row in result)
-        if (text.isEmpty) row.toColumnMap() else _withText(row, text),
+    // `ResultRow.toColumnMap` for the first row; a later one starts as a
+    // copy of it, in one block, and every value is written over, so no
+    // hash table grows (#750).
+    final names = [
+      for (final (i, column) in result.schema.columns.indexed)
+        column.columnName ?? '[$i]',
     ];
+    Map<String, Object?>? first;
+    final rows = <Map<String, Object?>>[];
+    for (final row in result) {
+      final map = first == null
+          ? <String, Object?>{}
+          : Map<String, Object?>.of(first);
+      for (var i = 0; i < names.length; i++) {
+        map[names[i]] = row[i];
+      }
+      _readTexts(map, text);
+      first ??= map;
+      rows.add(map);
+    }
+    return rows;
   }
 
   // pg_type: date, timestamp, timestamptz.
@@ -1086,11 +1103,7 @@ final class _PgExecutor implements QueryExecutor, UnpreparedExecutor {
     _macaddr8,
   };
 
-  static Map<String, Object?> _withText(
-    pg.ResultRow row,
-    Map<String, int> columns,
-  ) {
-    final map = row.toColumnMap();
+  static void _readTexts(Map<String, Object?> map, Map<String, int> columns) {
     for (final MapEntry(:key, :value) in columns.entries) {
       switch (map[key]) {
         case final DateTime date:
@@ -1104,7 +1117,6 @@ final class _PgExecutor implements QueryExecutor, UnpreparedExecutor {
               : raw.asString;
       }
     }
-    return map;
   }
 
   /// A binary `inet`, `cidr` or `macaddr[8]` value as PostgreSQL prints it:
