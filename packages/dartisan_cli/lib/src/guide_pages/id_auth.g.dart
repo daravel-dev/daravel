@@ -154,10 +154,12 @@ dari masa berlaku token dikali jumlah logout per detik, atau pakai
 `database` atau Redis.
 
 Selama store itu tidak bisa dibaca (Redis atau database mati), request yang
-membawa token dijawab `503 Service Unavailable`: tidak diketahui apakah token
-itu sudah dicabut, jadi token tidak diterima, dan jawabannya bukan `401`,
-yang membuat client membuang token yang masih sah. Request tanpa token dan
-route tanpa guard tetap berjalan.
+membawa token yang sah dijawab `503 Service Unavailable` di tempat user-nya
+ditanyakan: di balik `auth`, oleh `request.user()`, atau oleh limit
+`throttle` tanpa kunci sendiri, yang menghitung per user. Tidak diketahui
+apakah token itu sudah dicabut, jadi token tidak diterima, dan jawabannya
+bukan `401`, yang membuat client membuang token yang masih sah. Request tanpa
+token dan route yang tidak pernah menanyakan user tetap berjalan.
 
 Di Linux, token EdDSA ditandatangani dan diverifikasi oleh `libcrypto` sistem
 (OpenSSL 3, `libcrypto.so.3`): token yang sama byte demi byte, sekitar dua

@@ -4,7 +4,7 @@
 
 ### Upgrade notes
 
-- While the store of the JWT denylist cannot be read (Redis, the database or the coordinator is down or does not answer), every request that carries a valid JWT gets 503: with Redis or the `file` store it was served without the check, with the other stores it was a 500. Requests without a token go on.
+- While the store of the JWT denylist cannot be read (Redis, the database or the coordinator is down or does not answer), a request with a valid JWT gets 503 where its user is asked for (behind `auth`, by `request.user()`, or by a `throttle` limit without a key of its own): with Redis or the `file` store it was served without the check, with the other stores it was a 500. Requests without a token, and routes that never ask for the user, go on.
 - A cache store of your own that wraps a Redis or `file` store must implement `StrictReadCacheStore` and pass `getStrict` and `manyStrict` on; read through its `get`, an outage still looks like a missing key, and a revoked JWT is admitted during it.
 - New public names: `StrictReadCacheStore`.
 
