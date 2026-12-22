@@ -65,6 +65,10 @@ final class Session implements SessionStore {
 
   /// Why the session the visitor named could not be read.
   ServiceUnavailableHttpException? _unread;
+
+  /// Whether anything was changed since [start], also what is not there: of
+  /// a session that could not be read nobody knows what it holds.
+  bool _changed = false;
   String _format;
   final Map<String, Object?> _attributes = <String, Object?>{};
   bool _started = false;
@@ -120,6 +124,7 @@ final class Session implements SessionStore {
   /// Called before each change: on a read-only session, the `onWrite` of
   /// [makeReadOnly] for the first change (each, while it throws).
   void _writing(String change) {
+    _changed = true;
     if (!_readOnly || _warned) {
       return;
     }
@@ -182,6 +187,7 @@ final class Session implements SessionStore {
       regenerateToken();
     }
     _started = true;
+    _changed = false;
   }
 
   static bool _isLogin(String key) => _login.hasMatch(key);
@@ -734,11 +740,6 @@ extension SessionOutage on Session {
       throw _unread!;
     }
   }
-
-  /// Whether the request put something of its own there, which is lost.
-  bool get _changed => _attributes.keys.any(
-    (key) => !const {'_token', '_previous', '_flash'}.contains(key),
-  );
 }
 
 /// `request.session`: the session started by `StartSessionMiddleware`.

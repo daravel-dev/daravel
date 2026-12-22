@@ -3,7 +3,8 @@ library;
 
 import 'dart:io';
 
-import 'package:daravel/daravel.dart' show NulInSqlException, SqlDialect;
+import 'package:daravel/daravel.dart'
+    show NulInSqlException, QueryExecutor, SqlDialect, UnpreparedExecutor;
 import 'package:daravel_mysql/daravel_mysql.dart';
 import 'package:test/test.dart';
 
@@ -461,6 +462,88 @@ void main() {
       expect(await db.select('SELECT n FROM db1_single'), [
         {'n': 4},
       ]);
+    });
+  });
+
+  group('statements called together: what changes how text splits counts '
+      'for those after it:', () {
+    // One statement while a backslash escapes, three once it does not.
+    const text = r"SELECT 'a\'; DROP TABLE db1_victim; -- ' AS v";
+    const set = "SET SESSION sql_mode = 'NO_BACKSLASH_ESCAPES'";
+    setUp(() async {
+      await db.execute('DROP TABLE IF EXISTS db1_victim');
+      await db.execute('CREATE TABLE db1_victim (n INT)');
+    });
+    tearDown(() => db.unprepared('DROP TABLE IF EXISTS db1_victim'));
+
+    Future<void> refusedAfter(
+      Future<void> Function(QueryExecutor tx) change, {
+      bool checkedBefore = false,
+      bool sameTurn = true,
+    }) async {
+      await db.transaction((tx) async {
+        if (checkedBefore) {
+          await tx.select(text);
+        }
+        await Future.wait([
+          if (sameTurn) tx.select(text),
+          change(tx),
+          expectLater(tx.select(text), throwsA(isA<MySQLServerException>())),
+        ]);
+      });
+      expect(await db.select('SELECT n FROM db1_victim'), isEmpty);
+    }
+
+    test('a text new to the connection', () async {
+      await refusedAfter((tx) => tx.execute(set));
+    });
+
+    test('a text checked before', () async {
+      await refusedAfter(
+        (tx) => tx.execute(set),
+        checkedBefore: true,
+        sameTurn: false,
+      );
+      await db.execute('SET SESSION sql_mode = DEFAULT');
+      await refusedAfter((tx) => tx.execute(set), checkedBefore: true);
+    });
+
+    test('a script', () async {
+      await refusedAfter(
+        (tx) => (tx as UnpreparedExecutor).unprepared('SELECT 1; $set'),
+      );
+    });
+
+    test('one that fails half-way', () async {
+      await refusedAfter(
+        (tx) => expectLater(
+          (tx as UnpreparedExecutor).unprepared('$set; SELECT nothing'),
+          throwsA(isA<MySQLServerException>()),
+        ),
+      );
+    });
+
+    test('a statement the prepared protocol does not take', () async {
+      addTearDown(() => db.unprepared('DEALLOCATE PREPARE db1_ps'));
+      const count = 'SELECT COUNT(*) AS c FROM db1_single';
+      const other = "PREPARE db1_ps FROM 'SELECT 1'";
+      Future<int> cost(
+        Future<void> Function(QueryExecutor tx) statements,
+      ) async {
+        await db.select(count);
+        final before = await prepares();
+        await db.transaction(statements);
+        return await prepares() - before;
+      }
+
+      final inTurn = await cost((tx) async {
+        await tx.execute(other);
+        await tx.select(count);
+      });
+      final together = await cost(
+        (tx) => Future.wait([tx.execute(other), tx.select(count)]),
+      );
+      expect(together, inTurn);
     });
   });
 }

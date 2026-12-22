@@ -168,6 +168,10 @@ apakah token itu sudah dicabut, jadi token tidak diterima, dan jawabannya
 bukan `401`, yang membuat client membuang token yang masih sah. Request tanpa
 token dan route yang tidak pernah menanyakan user tetap berjalan.
 
+Panggil `invalidate()` sebelum pekerjaan yang lambat di route logout. Bila
+request mencapai batas waktunya sebelum pemanggilan itu, client menerima `503`
+dan token-nya masih berlaku, jadi harus mencoba lagi.
+
 Di Linux, token EdDSA ditandatangani dan diverifikasi oleh `libcrypto` sistem
 (OpenSSL 3, `libcrypto.so.3`): token yang sama byte demi byte, sekitar dua
 puluh kali lebih cepat daripada implementasi Dart (sekitar 0,05 ms untuk

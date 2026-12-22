@@ -154,6 +154,10 @@ known, so it is not admitted, and it is not a `401`, on which a client would
 throw a good token away. A request without a token, and a route that never
 asks for the user, go on.
 
+Call `invalidate()` before any slow work in the logout route. When the request
+runs into its timeout before that call, the client gets a `503` and the token
+is still valid: it has to try again.
+
 On Linux, EdDSA tokens are signed and verified by the system's `libcrypto`
 (OpenSSL 3, `libcrypto.so.3`): the same tokens, byte for byte, some twenty
 times as fast as the Dart implementation (about 0.05 ms to sign a token and

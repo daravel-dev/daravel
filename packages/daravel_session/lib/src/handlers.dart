@@ -297,9 +297,9 @@ final class DatabaseSessionHandler implements ReplacingSessionHandler {
   Future<void> write(String id, String payload, {Request? request}) async {
     final values = await _values(id, payload, request);
     final row = {'id': id, ...values};
+    // Of the connection itself: its driver may have a name of its own.
+    final db = App.make<DatabaseManager>();
     try {
-      // Of the connection itself: its driver may have a name of its own.
-      final db = App.make<DatabaseManager>();
       if ((await db.executor(connection)).dialect.isMySqlFamily) {
         await _query.insert(row);
       } else {
@@ -307,6 +307,22 @@ final class DatabaseSessionHandler implements ReplacingSessionHandler {
       }
     } on UniqueConstraintViolationException {
       await _query.where('id', id).update(values);
+    } on QueryException {
+      // A driver that does not name its errors ([QueryErrors]): if the row
+      // is there, that is why.
+      if (await db.connection(connection) is QueryErrors ||
+          !await _exists(id)) {
+        rethrow;
+      }
+      await _query.where('id', id).update(values);
+    }
+  }
+
+  Future<bool> _exists(String id) async {
+    try {
+      return await _query.where('id', id).exists();
+    } on QueryException {
+      return false;
     }
   }
 
