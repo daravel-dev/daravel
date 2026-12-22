@@ -14,7 +14,8 @@ import 'package:dartisan_cli/dartisan_cli.dart';
 /// has one try and `again` two. `none` pushes no job. The schedule runs
 /// `queue:work --stop-when-empty` twice a minute, one after the other. `limit`
 /// is `again` under a schedule whose workers pass their `--memory`, and
-/// `throws` is `again` in an application whose shutdown fails. The jobs with
+/// `throws` is `again` in an application whose shutdown fails; `locked` is
+/// `again` under a schedule without overlapping. The jobs with
 /// two tries are pushed once, on a queue the applications of the process
 /// share.
 ///
@@ -46,21 +47,25 @@ Future<int> _execute(String folder, String job, List<String> command) {
         'APP_ENV': 'testing',
         'DB_DATABASE': ':memory:',
         'CACHE_STORE': 'array',
+        'QUEUE_UNIQUE_LOCK_STORE': 'file',
         'QUEUE_CONNECTION': _once(job) ? 'shared' : 'memory',
       })
       .withQueueDriver('shared', (_) => _shared)
       .withLogLevel(LogLevel.warning)
       .withJobs([
-        for (final name in const ['hang', 'again', 'limit', 'throws'])
+        for (final name in const ['hang', 'again', 'limit', 'throws', 'locked'])
           JobDefinition(name, (_) => _Job(name)),
       ])
       .withProviders([_Pushes(job)])
       .withSchedule((schedule) {
         for (var i = 0; i < 2; i++) {
-          schedule.command('queue:work', [
+          final task = schedule.command('queue:work', [
             '--stop-when-empty',
             if (job == 'limit') '--memory=1',
           ]).everyMinute();
+          if (job == 'locked') {
+            task.withoutOverlapping();
+          }
         }
       })
       .withShutdown((_) async {

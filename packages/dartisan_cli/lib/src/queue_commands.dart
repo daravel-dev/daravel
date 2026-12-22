@@ -66,7 +66,7 @@ final class QueueWorkCommand extends DaravelCommand {
     if (_mustEnd) {
       // At once, whatever the worker returned: the scheduler's next one would
       // take the retry and run it beside the first handler.
-      await CommandRun.end(1);
+      await CommandRun.endScheduler();
     }
     if (code == 1) {
       // A restart: the process manager must not wait for what the jobs left
@@ -622,9 +622,12 @@ final class ScheduleRunCommand extends DaravelCommand {
     final code = await withApp((app) async {
       // Each result as it comes: with sub-minute tasks the run lasts until
       // their last tick of the minute.
-      final scheduler = app.scheduler(
-        commandRunner: (command, args) =>
-            CommandRun.scheduled(() => dartisan.runNamed(command, args)),
+      late final Scheduler scheduler;
+      scheduler = app.scheduler(
+        commandRunner: (command, args) => CommandRun.scheduled(
+          scheduler,
+          () => dartisan.runNamed(command, args),
+        ),
         onResult: (result) => stdout.writeln(
           '${_timestamp(Clock.now())} Running [${result.task.name}] ... '
           '${_status(result)}',
@@ -641,7 +644,9 @@ final class ScheduleRunCommand extends DaravelCommand {
         // the run itself (a foreground task, a filter or a cache read that
         // never answers), and the background tasks before the application
         // shuts down.
-        if (await scheduler.finish() > 0) {
+        final abandoned = await scheduler.finish();
+        await CommandRun.unlessEnding();
+        if (abandoned > 0) {
           // Tasks still running after the drain had their locks released:
           // end them with the process rather than let them run on
           // unprotected, once the shutdown is done or [_cleanup] passed.
@@ -732,15 +737,19 @@ final class ScheduleWorkCommand extends DaravelCommand {
   Future<int> run() async {
     Timer? deadline;
     final code = await withApp((app) async {
-      final scheduler = app.scheduler(
-        commandRunner: (command, args) =>
-            CommandRun.scheduled(() => dartisan.runNamed(command, args)),
+      late final Scheduler scheduler;
+      scheduler = app.scheduler(
+        commandRunner: (command, args) => CommandRun.scheduled(
+          scheduler,
+          () => dartisan.runNamed(command, args),
+        ),
       );
       final stopWatching = _watchSignals(() => scheduler.stop(drain: _drain));
       stdout.writeln(
         'Schedule worker started (${app.config.section<AppConfig>().env}).',
       );
       await scheduler.work().whenComplete(stopWatching);
+      await CommandRun.unlessEnding();
       if (scheduler.abandonedTasks > 0) {
         // Tasks still running after the drain had their locks released:
         // end them with the process rather than let them run on
