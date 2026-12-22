@@ -70,11 +70,15 @@ final class _Slow extends ServiceProvider {
   }
 }
 
-Future<void> main() async {
+Future<void> main() => serveBooting(createApp);
+
+/// Serves what [factory] creates: [createApp], or that of
+/// `package:daravel_native`, which registers its engine first (#762).
+Future<void> serveBooting(Application Function() factory) async {
   if (Platform.environment['BOOT_SERVE'] == 'alone') {
-    await createApp().serve();
+    await factory().serve();
   } else {
-    exitCode = await Application.serveWith(createApp);
+    exitCode = await Application.serveWith(factory);
   }
   stdout.writeln('served');
 }

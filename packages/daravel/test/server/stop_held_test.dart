@@ -16,16 +16,25 @@ import 'support/free_port.dart';
 /// application left behind: a timer alone keeps an isolate, and with it the
 /// process, running, while nothing listens any more
 /// (fixtures/held_server.dart).
-void main() {
+void main() =>
+    stopHeld(p.join('test', 'server', 'fixtures', 'held_server.dart'));
+
+/// The tests, of the server [script] runs with [environment] added;
+/// [banner] is in the line it logs when it listens. For the engine
+/// `package:daravel_native` runs them on (#762), whose program is not
+/// [compiled]: a kernel file has no native library.
+void stopHeld(
+  String script, {
+  Map<String, String> environment = const {},
+  String? banner,
+  bool compiled = true,
+}) {
   late Directory directory;
   late String program;
 
   setUpAll(() async {
     directory = await Directory.systemTemp.createTemp('daravel_held_');
-    program = await compileProgram(
-      p.join('test', 'server', 'fixtures', 'held_server.dart'),
-      directory,
-    );
+    program = compiled ? await compileProgram(script, directory) : script;
   });
   tearDownAll(() => deleteTempDirectory(directory));
 
@@ -41,7 +50,7 @@ void main() {
       program,
       '$port',
       ...modes,
-    ]);
+    ], environment: environment);
     final output = StringBuffer();
     final read = Future.wait([
       for (final stream in [server.stdout, server.stderr])
@@ -63,6 +72,9 @@ void main() {
         fail('it did not start:\n$output');
       }
       await Future<void>.delayed(const Duration(milliseconds: 20));
+    }
+    if (banner != null) {
+      expect('$output', contains(banner));
     }
     final client = HttpClient();
     for (final path in requests) {

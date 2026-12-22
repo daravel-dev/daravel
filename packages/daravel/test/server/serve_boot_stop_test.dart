@@ -13,19 +13,30 @@ import 'support/free_port.dart';
 /// A stop asked for while the server still boots (#1037): what had booted is
 /// released, within SHUTDOWN_TIMEOUT, and the process ends as after any
 /// other stop (fixtures/boot_stop_server.dart).
-void main() {
+void main() => stopWhileBooting(
+  p.join('test', 'server', 'fixtures', 'boot_stop_server.dart'),
+);
+
+/// The tests, of the server [script] runs with [environment] added, for
+/// the engine `package:daravel_native` runs them on (#762).
+void stopWhileBooting(
+  String script, {
+  Map<String, String> environment = const {},
+}) {
+  final added = environment;
   Future<_Booting> start(Map<String, String> environment) async {
     final directory = await Directory.systemTemp.createTemp('daravel_boot_');
     addTearDown(() => directory.delete(recursive: true));
     final process = await Process.start(
       Platform.resolvedExecutable,
-      [p.join('test', 'server', 'fixtures', 'boot_stop_server.dart')],
+      [script],
       environment: {
         'SERVED_DIRECTORY': directory.path,
         'APP_HOST': '127.0.0.1',
         'APP_PORT': '${await freePort()}',
         'APP_ISOLATES': '1',
         'BOOT_TAKES': '1500',
+        ...added,
         ...environment,
       },
     );

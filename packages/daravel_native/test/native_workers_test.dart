@@ -6,7 +6,11 @@ import 'dart:isolate';
 import 'package:daravel/daravel.dart';
 import 'package:daravel_native/daravel_native.dart';
 import 'package:daravel_native/src/preflight.dart';
+import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
+
+import '../../daravel/test/foundation/server_sizing_boot_test.dart' as sizing;
+import '../../daravel/test/server/support/free_port.dart';
 
 /// Top-level factory: sendable to worker isolates.
 Application _app() =>
@@ -115,4 +119,68 @@ void main() {
       contains(contains('ended without closing the native engine')),
     );
   });
+
+  for (final (store, held) in [('process', false), ('memory', true)]) {
+    test(
+      held
+          ? 'APP_ISOLATES=auto with a store of one isolate: one serves'
+          : 'APP_ISOLATES=auto: every isolate it came to answers',
+      () async {
+        final port = await freePort();
+        final server = await Process.start(
+          Platform.resolvedExecutable,
+          [p.join('test', 'fixtures', 'auto_server.dart'), '$port'],
+          environment: {
+            'DARAVEL_ENGINE': 'native',
+            'APP_ISOLATES': 'auto',
+            'CACHE_STORE': store,
+          },
+        );
+        final output = StringBuffer();
+        addTearDown(() => printOnFailure('$output'));
+        for (final stream in [server.stdout, server.stderr]) {
+          stream.transform(utf8.decoder).listen(output.write);
+        }
+        int? code;
+        final exited = server.exitCode.then((value) => code = value);
+        addTearDown(() async {
+          if (code == null) {
+            server.kill(ProcessSignal.sigkill);
+            await exited;
+          }
+        });
+        final waited = Stopwatch()..start();
+        while (!'$output'.contains('listening on')) {
+          if (code != null || waited.elapsed > const Duration(minutes: 1)) {
+            fail('it did not start, exit code $code:\n$output');
+          }
+          await Future<void>.delayed(const Duration(milliseconds: 50));
+        }
+        final first = (await get(port, '/worker')).single.split(' ');
+        expect(first[1], 'native');
+        final isolates = int.parse(first[2]);
+        expect(isolates, held ? 1 : sizing.expected().isolates);
+        // Connections enough for each: a new one goes to the isolate that
+        // has the fewest.
+        final answers = (await get(
+          port,
+          '/worker',
+          count: isolates * 4,
+        )).toSet();
+        expect(answers, {
+          if (isolates == 1)
+            'main native 1'
+          else
+            for (var i = 0; i < isolates; i++)
+              'daravel-worker-$i native $isolates',
+        });
+        server.kill();
+        final ended = await exited.timeout(const Duration(seconds: 20));
+        if (!Platform.isWindows) {
+          expect(ended, 0, reason: '$output');
+        }
+      },
+      timeout: const Timeout(Duration(minutes: 2)),
+    );
+  }
 }

@@ -3,11 +3,12 @@
 // for every application they build.
 // What differs is skipped by the tests themselves (`dartIoOnly`, in
 // packages/daravel/test/http/support/engine.dart), with the reason the
-// deployment guide lists. Left out: the WebSocket and realtime files
-// (WebSockets are served by dart:io only), the framing filter in front of
-// dart:io's parser, the HTTP client's own files, those that start a server
-// process of their own, and those that read fixtures relative to
-// packages/daravel. A new file of packages/daravel/test/http that serves
+// deployment guide lists. The files of packages/daravel_session that send
+// requests run too: what a browser gets of a session is headers. Left out:
+// the WebSocket and realtime files (WebSockets are served by dart:io
+// only), the framing filter in front of dart:io's parser, the HTTP
+// client's own files, and those that start a server process of their own
+// (native_stop_test.dart and native_swap_test.dart run some). A new file of packages/daravel/test/http that serves
 // through a socket goes in here too: it tells whether the transport's side
 // of the engine (transport_serving.dart) learned the same.
 // ignore_for_file: experimental_member_use
@@ -179,6 +180,45 @@ import '../../daravel/test/security/bearer_token_test.dart'
     as security_bearer_token;
 import '../../daravel/test/security/slash_trimming_test.dart'
     as security_slash_trimming;
+import '../../daravel/test/http/debug_error_page_test.dart'
+    as http_debug_error_page;
+import '../../daravel/test/http/debug_route_miss_test.dart'
+    as http_debug_route_miss;
+import '../../daravel/test/http/idempotent_hung_test.dart'
+    as http_idempotent_hung;
+import '../../daravel/test/http/idempotent_routes_test.dart'
+    as http_idempotent_routes;
+import '../../daravel/test/http/json_depth_test.dart' as http_json_depth;
+import '../../daravel/test/foundation/boot_rollback_test.dart'
+    as foundation_boot_rollback;
+import '../../daravel/test/security/rate_limit_outage_test.dart'
+    as security_rate_limit_outage;
+import '../../daravel/test/security/security_test.dart' as security_security;
+import '../../daravel_session/test/echo_no_build_test.dart'
+    as session_echo_no_build;
+import '../../daravel_session/test/garbage_collection_test.dart'
+    as session_garbage_collection;
+import '../../daravel_session/test/guard_test.dart' as session_guard;
+import '../../daravel_session/test/guard_tokens_test.dart'
+    as session_guard_tokens;
+import '../../daravel_session/test/guest_redirect_test.dart'
+    as session_guest_redirect;
+import '../../daravel_session/test/guide_examples_test.dart'
+    as session_guide_examples;
+import '../../daravel_session/test/login_check_count_test.dart'
+    as session_login_check_count;
+import '../../daravel_session/test/read_only_session_test.dart'
+    as session_read_only_session;
+import '../../daravel_session/test/session_depth_test.dart'
+    as session_session_depth;
+import '../../daravel_session/test/session_test.dart' as session_session;
+import '../../daravel_session/test/test_client_test.dart'
+    as session_test_client;
+import '../../daravel_session/test/user_id_outage_test.dart'
+    as session_user_id_outage;
+import '../../daravel_session/test/validation_redirect_test.dart'
+    as session_validation_redirect;
+import '../../daravel_session/test/web_routes_test.dart' as session_web_routes;
 
 void main() {
   final env = Platform.environment;
@@ -379,4 +419,35 @@ void main() {
   );
   group('security/bearer_token_test.dart', security_bearer_token.main);
   group('security/slash_trimming_test.dart', security_slash_trimming.main);
+  group('http/debug_error_page_test.dart', http_debug_error_page.main);
+  group('http/debug_route_miss_test.dart', http_debug_route_miss.main);
+  group('http/idempotent_hung_test.dart', http_idempotent_hung.main);
+  group('http/idempotent_routes_test.dart', http_idempotent_routes.main);
+  group('http/json_depth_test.dart', http_json_depth.main);
+  group('foundation/boot_rollback_test.dart', foundation_boot_rollback.main);
+  group(
+    'security/rate_limit_outage_test.dart',
+    security_rate_limit_outage.main,
+  );
+  group('security/security_test.dart', security_security.main);
+  group('session/echo_no_build_test.dart', session_echo_no_build.main);
+  group(
+    'session/garbage_collection_test.dart',
+    session_garbage_collection.main,
+  );
+  group('session/guard_test.dart', session_guard.main);
+  group('session/guard_tokens_test.dart', session_guard_tokens.main);
+  group('session/guest_redirect_test.dart', session_guest_redirect.main);
+  group('session/guide_examples_test.dart', session_guide_examples.main);
+  group('session/login_check_count_test.dart', session_login_check_count.main);
+  group('session/read_only_session_test.dart', session_read_only_session.main);
+  group('session/session_depth_test.dart', session_session_depth.main);
+  group('session/session_test.dart', session_session.main);
+  group('session/test_client_test.dart', session_test_client.main);
+  group('session/user_id_outage_test.dart', session_user_id_outage.main);
+  group(
+    'session/validation_redirect_test.dart',
+    session_validation_redirect.main,
+  );
+  group('session/web_routes_test.dart', session_web_routes.main);
 }

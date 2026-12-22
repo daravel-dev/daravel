@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 
 import 'package:daravel/daravel.dart';
 import 'package:daravel/src/http/json_nesting.dart';
@@ -19,8 +20,12 @@ import '../support/growth.dart';
 void main() {
   final golden =
       (jsonDecode(
-            File('test/http/fixtures/laravel_json_depth.json')
-                .readAsStringSync(),
+            // By the package, as daravel_native runs this file too.
+            File.fromUri(
+              Isolate.resolvePackageUriSync(
+                Uri.parse('package:daravel/daravel.dart'),
+              )!.resolve('../test/http/fixtures/laravel_json_depth.json'),
+            ).readAsStringSync(),
           ) as Map<String, Object?>)['cases']!
           as List<Object?>;
   final cases = [

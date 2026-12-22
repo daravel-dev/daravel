@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 
 import 'package:crypto/crypto.dart' show sha256;
 import 'package:daravel/daravel.dart';
@@ -72,7 +73,11 @@ const _headers = {
 /// #441: the APP_DEBUG error page (Ignition's), as HTML for a browser and
 /// as more JSON keys for an API client; nothing of it without APP_DEBUG.
 void main() {
-  final source = File('test/http/debug_error_page_test.dart');
+  // By the package, as daravel_native runs this file too.
+  final source = File.fromUri(
+    Isolate.resolvePackageUriSync(Uri.parse('package:daravel/daravel.dart'))!
+        .resolve('../test/http/debug_error_page_test.dart'),
+  );
   // The line of the throw in /boom (the text is split so that this line
   // does not match).
   final throwLine =
