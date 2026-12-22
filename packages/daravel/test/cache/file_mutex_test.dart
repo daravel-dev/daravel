@@ -57,6 +57,21 @@ void main() {
     excludes();
   });
 
+  test('an error of the system is told, not taken for a holder', () async {
+    final closed = OpenFileMutex.open(path)!;
+    await closed.close();
+    await expectLater(
+      closed.tryLock(),
+      throwsA(
+        isA<FileSystemException>().having(
+          (error) => error.osError?.errorCode,
+          'errno',
+          9, // EBADF
+        ),
+      ),
+    );
+  });
+
   test('a file that is not there', () {
     expect(OpenFileMutex.open(p.join(temp.path, 'no', 'file')), isNull);
   });

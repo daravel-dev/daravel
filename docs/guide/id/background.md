@@ -16,7 +16,7 @@ await Queue.dispatch(const PublishPost(1)).onQueue('posts');
 <!-- /include -->
 
 ## Cache
-<!-- sha256:2c1a5d52399f -->
+<!-- sha256:a67ffcb756da -->
 
 Store: `process` (bawaan: dibagi semua isolate server melalui
 coordinator), `memory` (per isolate, LRU), `file`, dan `database` (tabel
@@ -32,7 +32,8 @@ sebagai satu langkah bagi semua pemanggil di mesin itu: isolate sebuah
 server, proses-prosesnya, queue worker, dan perintah `dartisan`. Pemanggil
 key yang sama bergiliran, key lain tidak ikut menunggu, dan pemanggil yang
 mati tidak meninggalkan lock. Satu giliran makan waktu kurang dari satu
-milidetik, tetapi key yang dihitung di setiap request lebih cepat di
+milidetik, dan penyerahannya ke isolate atau proses lain satu atau dua
+milidetik lagi, jadi key yang dihitung di setiap request lebih cepat di
 `process` atau Redis. `put`, `replace`, dan `forget` tidak menunggu giliran:
 `increment` atau `touch` pada saat yang sama bisa menimpanya dengan nilai
 yang sudah dibacanya. `increment` pada store

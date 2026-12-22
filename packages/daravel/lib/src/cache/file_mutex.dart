@@ -157,7 +157,7 @@ typedef _ErrnoNative = Pointer<Int> Function();
 /// those of an isolate that does.
 @visibleForTesting
 final class OpenFileMutex extends FileMutex implements Finalizable {
-  OpenFileMutex._(this._descriptor) {
+  OpenFileMutex._(this._descriptor, this._path) {
     _closer.attach(this, Pointer.fromAddress(_descriptor), detach: this);
   }
 
@@ -167,30 +167,41 @@ final class OpenFileMutex extends FileMutex implements Finalizable {
     final name = path.toNativeUtf8();
     try {
       final descriptor = _open(name, _readWriteCloseOnExec, 0);
-      return descriptor < 0 ? null : OpenFileMutex._(descriptor);
+      return descriptor < 0 ? null : OpenFileMutex._(descriptor, path);
     } finally {
       malloc.free(name);
     }
   }
 
   final int _descriptor;
+  final String _path;
 
   @override
   Future<bool> _tryLock(int byte, {bool shared = false}) async {
-    if (_record(shared ? _readLock : _writeLock, byte)) {
+    final error = _record(shared ? _readLock : _writeLock, byte);
+    if (error == 0) {
       return true;
     }
-    // A system without locks of an open file (an old gVisor sandbox, for
-    // one) does not know the command. `flock` is one too, but on the whole
-    // file: the mutex works, its waiters are not known.
-    return _errno().value == _invalidArgument &&
-        (byte != FileMutex._mutexByte ||
-            _flock(_descriptor, _flockExclusiveNow) == 0);
+    if (error == _invalidArgument) {
+      // A system without locks of an open file (an old gVisor sandbox, for
+      // one) does not know the command. `flock` is one too, but on the whole
+      // file: the mutex works, its waiters are not known.
+      return byte != FileMutex._mutexByte ||
+          _flock(_descriptor, _flockExclusiveNow) == 0;
+    }
+    if (_held.contains(error)) {
+      return false;
+    }
+    throw FileSystemException(
+      'Cannot lock the file',
+      _path,
+      OSError('', error),
+    );
   }
 
   @override
   Future<void> _unlock(int byte) async {
-    if (!_record(_noLock, byte) && byte == FileMutex._mutexByte) {
+    if (_record(_noLock, byte) != 0 && byte == FileMutex._mutexByte) {
       _flock(_descriptor, _flockUnlock);
     }
   }
@@ -204,15 +215,19 @@ final class OpenFileMutex extends FileMutex implements Finalizable {
     _close(_descriptor);
   }
 
-  /// Sets the lock of one [byte] to [type]; false when it cannot.
-  bool _record(int type, int byte) {
+  /// Sets the lock of one [byte] to [type]: 0, or the `errno` of the refusal.
+  int _record(int type, int byte) {
     // A `struct flock`; what is not set stays 0 (`SEEK_SET`, no process).
     final record = calloc<Uint8>(_recordSize);
     try {
       (record + _typeOffset).cast<Int16>().value = type;
       (record + _startOffset).cast<Int64>().value = byte;
       (record + _startOffset + 8).cast<Int64>().value = 1; // The length.
-      return _fcntl(_descriptor, debugCommand, record) == 0;
+      // Two leaf calls with nothing between them, not even the `free`: other
+      // work of the VM could change `errno`.
+      return _fcntl(_descriptor, debugCommand, record) == 0
+          ? 0
+          : _errno().value;
     } finally {
       calloc.free(record);
     }
@@ -236,6 +251,10 @@ final class OpenFileMutex extends FileMutex implements Finalizable {
   static const int _flockUnlock = 8;
   static const int _invalidArgument = 22;
 
+  /// The errors that say another holds the lock (`EAGAIN`, `EACCES`), or that
+  /// a signal came first (`EINTR`).
+  static final Set<int> _held = {_darwin ? 35 : 11, 13, 4};
+
   /// `F_OFD_SETLK`; replaced in a test by a command no system knows.
   @visibleForTesting
   static int debugCommand = _darwin ? 90 : 37;
@@ -245,7 +264,7 @@ final class OpenFileMutex extends FileMutex implements Finalizable {
       .lookupFunction<_OpenNative, int Function(Pointer<Utf8>, int, int)>(
         'open',
       );
-  // Leaf calls, so that nothing of the VM runs before `errno` is read.
+  // Leaf calls: see [_record].
   static final _fcntl = _libc
       .lookupFunction<_FcntlNative, int Function(int, int, Pointer<Uint8>)>(
         // The one with a 64-bit `off_t`: glibc on a 32-bit system has two.
