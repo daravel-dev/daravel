@@ -1016,7 +1016,8 @@ perubahan itu
 (`ALTER TABLE posts RENAME CONSTRAINT posts_kind_check TO posts_kind_known`),
 atau tambahkan lagi di migration baru sesudah perubahan yang sudah
 dijalankan. Mengedit migration yang sudah dijalankan di production hanya
-membantu database baru. Bila sebuah daftar dihapus tanpa pengganti, `migrate`
+membantu database baru. Bila sebuah daftar dihapus tanpa pengganti, atau daftar
+kedua pada kolom itu ikut terhapus bersama daftar yang diganti, `migrate`
 mencetak constraint itu beserta statement untuk mengembalikannya.
 Selengkapnya di [Upgrade](upgrading.md#postgresql).
 

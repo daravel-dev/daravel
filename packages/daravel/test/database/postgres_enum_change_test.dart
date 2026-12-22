@@ -393,6 +393,36 @@ void main() {
     });
   }
 
+  test('a column renamed there and back keeps the name of its list', () async {
+    await posts();
+    await schema.table('enum_posts', (t) {
+      t.renameColumn('status', 'state');
+      t.renameColumn('state', 'status');
+      t.enumeration('status', ['draft', 'archived']).change();
+    });
+    await insert('archived');
+    expect((await checks()).keys, ['enum_posts_status_check']);
+  });
+
+  test('a list dropped with a rename is told under the name the database '
+      'knew', () async {
+    await posts();
+    final lines = await told((t) {
+      t.renameColumn('status', 'state');
+      t.string('state').change();
+    });
+    expect(
+      lines.single,
+      contains(
+        'change() of enum_posts.state (renamed from status) dropped the '
+        'constraint "enum_posts_status_check", '
+        "CHECK (\"state\" IN ('draft', 'published'))",
+      ),
+    );
+    await putBack(lines.single);
+    expect((await checks()).keys, ['enum_posts_state_values']);
+  });
+
   test('a list dropped with a rename is told under the new names', () async {
     await posts();
     final told = <String>[];

@@ -970,8 +970,8 @@ migration dated before the change
 (`ALTER TABLE posts RENAME CONSTRAINT posts_kind_check TO posts_kind_known`),
 or add it again in a new one after a change that has run. Editing a migration
 that production has run helps new databases only. When a list goes and none
-takes its place, `migrate` prints the constraint and the statement that puts
-it back. More in [Upgrading](upgrading.md#postgresql).
+takes its place, or a second list of the column goes with the one that is
+replaced, `migrate` prints the constraint and the statement that puts it back. More in [Upgrading](upgrading.md#postgresql).
 
 ### Generated columns
 
