@@ -5,8 +5,10 @@ import 'dart:io';
 /// which a busy machine lets something else run: the processor time of the
 /// thread it runs on, where the system tells it (Linux and macOS).
 ///
-/// Elsewhere, and for work that went on in another thread than it began
-/// in, it is the time on the clock.
+/// Elsewhere, and for work that ended in another thread than it began in,
+/// it is the time on the clock. Not for work that waits: what an isolate
+/// does after a wait may run in another thread, which is not counted when
+/// the last of it is back in the first.
 final class OwnTime {
   /// Starts to measure.
   OwnTime() : _thread = _clock?.thread(), _began = _clock?.micros() ?? 0 {
@@ -16,7 +18,13 @@ final class OwnTime {
   /// Whether this system tells the processor time of a thread.
   static bool get isProcessorTime => _clock != null;
 
-  static final _ThreadClock? _clock = _ThreadClock.open();
+  /// The processor time this process has used, all its threads together, in
+  /// microseconds; null where the system does not tell it as Linux and
+  /// macOS do.
+  static int? processMicroseconds() => _process?.micros();
+
+  static final _CpuClock? _clock = _CpuClock.open(linux: 3, macOS: 16);
+  static final _CpuClock? _process = _CpuClock.open(linux: 2, macOS: 12);
 
   final Stopwatch _watch = Stopwatch();
   final int? _thread;
@@ -40,16 +48,18 @@ final class _Timespec extends Struct {
   external int nanoseconds;
 }
 
-/// `clock_gettime(CLOCK_THREAD_CPUTIME_ID)` of the C library.
-final class _ThreadClock {
-  _ThreadClock._(this._id, this._time, this._gettime, this.thread);
+/// `clock_gettime` of the C library, for one of its processor clocks:
+/// `CLOCK_THREAD_CPUTIME_ID` or `CLOCK_PROCESS_CPUTIME_ID`.
+final class _CpuClock {
+  _CpuClock._(this._id, this._time, this._gettime, this.thread);
 
-  /// Null where there is none.
-  static _ThreadClock? open() {
+  /// The clock with the number the system gives it; null where there is
+  /// none.
+  static _CpuClock? open({required int linux, required int macOS}) {
     final id = Platform.isLinux
-        ? 3
+        ? linux
         : Platform.isMacOS
-        ? 16
+        ? macOS
         : null;
     if (id == null || sizeOf<IntPtr>() != 8) {
       return null;
@@ -73,7 +83,7 @@ final class _ThreadClock {
       // Kept for the life of the isolate.
       final time = allocate(sizeOf<_Timespec>());
       return gettime(id, time) == 0
-          ? _ThreadClock._(id, time, gettime, self)
+          ? _CpuClock._(id, time, gettime, self)
           : null;
     } on ArgumentError {
       return null; // No such symbol.

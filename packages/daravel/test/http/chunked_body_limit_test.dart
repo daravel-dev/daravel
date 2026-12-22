@@ -351,9 +351,17 @@ void main() {
     }
 
     // One request first, so the code the path needs is loaded.
-    await sendChunkedTo(port, '/echo', 'application/octet-stream', [
-      1,
-    ], accepted: true);
+    await timed(() async {
+      final (first, _) = await sendChunkedTo(
+        port,
+        '/echo',
+        'application/octet-stream',
+        [1],
+        accepted: true,
+      );
+      expect(first, startsWith('HTTP/1.1 200'));
+      return null;
+    });
     final before = await rss();
     var sent = 0;
     await timed(() async {
@@ -390,14 +398,17 @@ void main() {
       reason: 'RSS grew $grown bytes while the client sent $sent',
     );
     // The isolate is free: a normal request is answered at once.
-    final (ok, _) = await sendChunkedTo(
-      port,
-      '/echo',
-      'application/octet-stream',
-      Uint8List(10),
-      accepted: true,
-    );
-    expect(ok, startsWith('HTTP/1.1 200'));
+    await timed(() async {
+      final (ok, _) = await sendChunkedTo(
+        port,
+        '/echo',
+        'application/octet-stream',
+        Uint8List(10),
+        accepted: true,
+      );
+      expect(ok, startsWith('HTTP/1.1 200'));
+      return null;
+    });
   }, timeout: const Timeout(Duration(minutes: 4)));
 }
 

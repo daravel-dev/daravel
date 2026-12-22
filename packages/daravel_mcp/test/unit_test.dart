@@ -53,7 +53,7 @@ void main() {
     test('hostile URIs match in linear time', () async {
       final template = McpUriTemplate('x://{a}-{b}-{c}-{d}.json');
       for (final tail in ['', '.jso']) {
-        await expectLinear(200000, within: const Duration(milliseconds: 500), (
+        await expectLinear(200000, within: const Duration(milliseconds: 250), (
           n,
         ) {
           final hostile = 'x://${'-' * n}$tail';

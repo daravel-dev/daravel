@@ -2,6 +2,8 @@ import 'dart:async';
 
 import 'package:test/test.dart';
 
+import 'own_time.dart';
+
 /// By how much something was too late (or too soon), and what it was.
 typedef Miss = ({Duration by, String what});
 
@@ -14,57 +16,78 @@ Miss? late(Duration elapsed, Duration bound, String what) => elapsed < bound
 /// it returns; other expectations fail in it as anywhere.
 ///
 /// For work that waits: for a socket, a timer, a database. A miss counts at
-/// once on a machine that let this isolate run when it wanted to. When it
-/// did not, the miss may be the machine's, and the attempt is made again,
-/// five times at most: what the code causes is there every time.
+/// once unless the machine kept this isolate from running for at least as
+/// long as the miss ([_Held]): then the attempt is made again, five times at
+/// most. Time in which this process itself was at work never excuses a miss.
+/// Where that is not known (on Windows), every miss counts at once.
 Future<void> expectInTime(Future<Miss?> Function() attempt) async {
   const attempts = 5;
   for (var i = 1; ; i++) {
-    final lateness = _Lateness();
+    final held = _Held();
     final Miss? miss;
     try {
       miss = await attempt();
     } finally {
-      lateness.stop();
+      held.stop();
     }
     if (miss == null) {
       return;
     }
-    final said = '${miss.what} (timers ran ${lateness.total} late in all)';
-    if (i == attempts || lateness.total * 4 < miss.by) {
+    final said = '${miss.what} (the machine held it up for ${held.total})';
+    if (i == attempts || held.total < miss.by) {
       fail('Attempt $i of $attempts: $said');
     }
     print('Attempt $i of $attempts, again: $said');
   }
 }
 
-/// How long the timers of this isolate had to wait for it, while it runs.
-final class _Lateness {
-  _Lateness() {
+/// How long the machine kept this isolate waiting for a processor, while it
+/// runs: by how much a timer that is always set was late, without the
+/// processor time the process used meanwhile. That is this isolate's own
+/// work and, to be sure not to call work a wait, all other work of the
+/// process.
+final class _Held {
+  _Held() {
     _next();
   }
 
   static const Duration _turn = Duration(milliseconds: 10);
 
+  /// What a timer is late on an idle machine: it is set to the millisecond
+  /// after its time.
+  static const Duration _usual = Duration(milliseconds: 2);
+
   Duration total = Duration.zero;
   final Stopwatch _watch = Stopwatch();
+  int? _used;
   Timer? _timer;
 
   void _next() {
+    _used = OwnTime.processMicroseconds();
     _watch
       ..reset()
       ..start();
     _timer = Timer(_turn, () {
-      total += _watch.elapsed - _turn;
+      _count();
       _next();
     });
   }
 
+  void _count() {
+    final before = _used;
+    final now = OwnTime.processMicroseconds();
+    if (before == null || now == null) {
+      return;
+    }
+    final waited =
+        _watch.elapsed - _turn - _usual - Duration(microseconds: now - before);
+    if (waited > Duration.zero) {
+      total += waited;
+    }
+  }
+
   void stop() {
     _timer?.cancel();
-    final waited = _watch.elapsed - _turn;
-    if (waited > Duration.zero) {
-      total += waited; // Held up to the end.
-    }
+    _count();
   }
 }

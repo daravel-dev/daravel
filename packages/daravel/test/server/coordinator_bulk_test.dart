@@ -517,7 +517,9 @@ void main() {
 
   test('lagging with only bulk calls put off, a normal call is served '
       'without waiting behind them', () async {
-    final slow = _SlowBulk(const Duration(milliseconds: 3));
+    // Short beside the second a call may take, on a busy machine too: that it
+    // waits for no bulk call is seen from the order below.
+    final slow = _SlowBulk(const Duration(milliseconds: 1));
     final ordered = _Ordered();
     coordinator
       ..register(slow)
