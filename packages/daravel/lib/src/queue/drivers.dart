@@ -94,7 +94,8 @@ final class JobPayload {
     retryUntil: (json['retryUntil'] as num?)?.toInt(),
     uniqueKey: json['uniqueKey'] as String?,
     uniqueOwner: json['uniqueOwner'] as String?,
-    debounceOwner: json['debounceOwner'] as String?,
+    debounceOwner:
+        (json['debounceDispatch'] ?? json['debounceOwner']) as String?,
     tags: [
       for (final tag in (json['tags'] as List<Object?>?) ?? const <Object?>[])
         if (tag is String) tag,
@@ -164,6 +165,10 @@ final class JobPayload {
   final String? uniqueOwner;
 
   /// The dispatch this payload belongs to; see [Job.debounceFor].
+  ///
+  /// Written as `debounceDispatch`. The workers up to 1.31.0 read
+  /// `debounceOwner` and drop the job unless the cache names it as the newest
+  /// by then, which it may not yet: without that field they run it.
   final String? debounceOwner;
 
   /// Monitoring tags ([Job.tags]; Laravel Horizon's `tags` payload key).
@@ -187,7 +192,7 @@ final class JobPayload {
     'pushedAt': pushedAt,
     'uniqueKey': uniqueKey,
     if (uniqueOwner != null) 'uniqueOwner': uniqueOwner,
-    if (debounceOwner != null) 'debounceOwner': debounceOwner,
+    'debounceDispatch': ?debounceOwner,
     'tags': tags,
     if (context != null) 'context': context,
     'data': data,

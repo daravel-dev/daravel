@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:daravel/daravel.dart';
@@ -49,14 +50,16 @@ final class Sync extends Job {
   }
 }
 
-/// Stops in the middle of a dispatch: the key under the old name fails.
-/// While [down] nothing answers; while [mute] reads are misses and writes
+/// While [keeps] it forgets nothing; while [down] nothing answers; while [mute] reads are misses and writes
 /// fail, as on Redis without a connection.
 final class _Failing implements CacheStore {
   final MemoryStore _inner = MemoryStore();
-  bool fails = false;
+  bool keeps = false;
   bool down = false;
   bool mute = false;
+
+  /// Called once the owner is written.
+  void Function()? afterKey;
 
   @override
   StateScope get scope => _inner.scope;
@@ -67,19 +70,71 @@ final class _Failing implements CacheStore {
       ? null
       : await _inner.get(key);
   @override
-  Future<void> put(String key, Object? value, {Duration? ttl}) =>
-      fails &&
-          key.endsWith('debounced_job:sync:stock') &&
-          !key.contains('laravel_')
-      ? throw StateError('out of reach')
-      : _inner.put(key, value, ttl: ttl);
+  Future<void> put(String key, Object? value, {Duration? ttl}) async {
+    if (down || mute) {
+      throw const SocketException('Connection refused');
+    }
+    await _inner.put(key, value, ttl: ttl);
+    if (key.contains('laravel_debounced_job:') && key.endsWith(':stock')) {
+      afterKey?.call();
+    }
+  }
+
   @override
-  Future<bool> forget(String key) async => down || mute
+  Future<bool> forget(String key) async => down || mute || keeps
       ? throw const SocketException('Connection refused')
       : await _inner.forget(key);
   @override
+  Future<bool> add(String key, Object? value, {Duration? ttl}) async =>
+      down || mute
+      ? throw const SocketException('Connection refused')
+      : await _inner.add(key, value, ttl: ttl);
+  @override
+  Future<int> increment(String key, [int by = 1]) async => down || mute
+      ? throw const SocketException('Connection refused')
+      : await _inner.increment(key, by);
+  @override
   Object? noSuchMethod(Invocation invocation) =>
       throw UnimplementedError('${invocation.memberName}');
+}
+
+/// A memory queue whose [push] first waits for [inserting], which may throw.
+final class _Gated implements QueueDriver {
+  final MemoryQueue _inner = MemoryQueue();
+  Future<void> Function(JobPayload payload)? inserting;
+
+  /// Once the job is on the queue, before the dispatch hears of it.
+  Future<void> Function(JobPayload payload)? inserted;
+
+  @override
+  String get name => 'gated';
+  @override
+  StateScope get scope => _inner.scope;
+  @override
+  Future<Object> push(
+    JobPayload payload, {
+    required String queue,
+    Duration? delay,
+  }) async {
+    await inserting?.call(payload);
+    final id = await _inner.push(payload, queue: queue, delay: delay);
+    await inserted?.call(payload);
+    return id;
+  }
+
+  @override
+  Future<QueuedJob?> pop(String queue) => _inner.pop(queue);
+  @override
+  Future<void> release(QueuedJob job, Duration delay) =>
+      _inner.release(job, delay);
+  @override
+  Future<void> delete(QueuedJob job) => _inner.delete(job);
+  @override
+  Future<int> size(String queue) => _inner.size(queue);
+  @override
+  Future<Duration?> oldestWait(String queue) => _inner.oldestWait(queue);
+  @override
+  Future<int> clear(String queue) => _inner.clear(queue);
 }
 
 /// Of the dispatches of one debounced job only the newest runs, also when
@@ -273,6 +328,7 @@ void main() {
     String database,
     CacheStore store, {
     String queue = 'database',
+    QueueDriver? gated,
   }) async {
     final app = Application.configure(basePath: '.')
         .withEnv({
@@ -285,6 +341,7 @@ void main() {
           'DB_DATABASE': database,
         })
         .withCacheStore('given', (_) => store)
+        .withQueueDriver('gated', (_) => gated!)
         .withJobs([
           JobDefinition('sync', (json) => Sync(json['number']! as int)),
         ])
@@ -324,18 +381,282 @@ void main() {
     expect(ran, [1, 2]);
   });
 
-  test('a dispatch whose debounce keys fail half way leaves the one before '
-      'the owner', () async {
+  group('no dispatch makes an older one disappear before it is on the queue '
+      'itself:', () {
+    late _Failing store;
+    late _Gated queue;
+    late Application app;
+
+    setUp(() async {
+      ran.clear();
+      ends.clear();
+      Clock.fake(DateTime.utc(2026, 12, 22, 8));
+      addTearDown(Clock.restore);
+      store = _Failing();
+      queue = _Gated();
+      app = await boot(':memory:', store, queue: 'gated', gated: queue);
+    });
+
+    Future<void> push(int number, [Duration? delay]) =>
+        app.run(() => Queue.push(Sync(number), delay: delay));
+
+    test('one released while the insert of a newer one, which then fails, is '
+        'under way runs again', () async {
+      ends[1] = ['release'];
+      await push(1, Duration.zero);
+      final releasing = Completer<void>();
+      final inserting = Completer<void>();
+      queue.inserting = (_) {
+        inserting.complete();
+        return releasing.future.then((_) => throw StateError('refused'));
+      };
+      final newer = expectLater(push(2), throwsStateError);
+      await inserting.future;
+      await work(app);
+      expect(ran, [1]);
+      releasing.complete();
+      await newer;
+      Clock.travel(const Duration(hours: 4));
+      await work(app);
+      expect(ran, [1, 1]);
+    });
+
+    for (final how in ['refuses', 'answers reads as misses']) {
+      test('the store goes down between the two writes of the newer one '
+          '($how)', () async {
+        await push(1);
+        store.afterKey = () =>
+            how == 'refuses' ? store.down = true : store.mute = true;
+        try {
+          await push(2);
+        } on Object {
+          // Whether the dispatch hears of it is not asked here.
+        }
+        store
+          ..afterKey = null
+          ..down = false
+          ..mute = false;
+        Clock.travel(const Duration(minutes: 1));
+        await work(app);
+        expect(ran, [2]);
+      });
+    }
+
+    test('one that a worker takes before its dispatch has returned runs, and '
+        'the older one does not follow', () async {
+      await push(1);
+      queue.inserted = (_) => work(app);
+      await push(2, Duration.zero);
+      queue.inserted = null;
+      expect(ran, [2]);
+      Clock.travel(const Duration(minutes: 1));
+      await work(app);
+      expect(ran, [2]);
+    });
+
+    test('one that it dispatches itself, before its own dispatch has '
+        'returned, is the newest', () async {
+      ends[1] = ['dispatch'];
+      queue.inserted = (_) {
+        queue.inserted = null;
+        return work(app);
+      };
+      await push(1, Duration.zero);
+      expect(ran, [1]);
+      Clock.travel(const Duration(minutes: 1));
+      await work(app);
+      expect(ran, [1, 2]);
+    });
+
+    /// What a worker of 1.30 or 1.31.0 does with [payload]: it drops the job
+    /// when the key names any other dispatch.
+    Future<bool> earlierWorkerDrops(Map<String, Object?> payload) =>
+        app.run(() async {
+          final owner = payload['debounceOwner'];
+          final current = await Queue.manager.processor.debounceStore!()!
+              .get<Object>(JobProcessor.debounceKey(const Sync(0)));
+          return owner != null && current != null && current != owner;
+        });
+
+    for (final delay in [Duration.zero, null]) {
+      test('a worker of an earlier release does not drop the newest whose '
+          'dispatch has not noted it, or never could (delay $delay)', () async {
+        await push(1);
+        late Map<String, Object?> newest;
+        queue.inserted = (payload) async {
+          newest = payload.toJson();
+          expect(await earlierWorkerDrops(newest), isFalse);
+          store.down = true;
+        };
+        await push(2, delay);
+        store.down = false;
+        expect(await earlierWorkerDrops(newest), isFalse);
+      });
+    }
+
+    test('one of an earlier release, made while the push of this one is '
+        'under way, keeps the key', () async {
+      await push(1);
+      final key = JobProcessor.debounceKey(const Sync(0));
+      Future<CacheRepository> keys() =>
+          app.run(() async => Queue.manager.processor.debounceStore!()!);
+      queue.inserted = (_) async => (await keys()).put(key, 'random');
+      await push(2);
+      expect(await (await keys()).get<Object>(key), 'random');
+    });
+
+    test('the order does not come from the clocks: a counter that the store '
+        'lost starts above the owner it still has', () async {
+      final key = JobProcessor.debounceKey(const Sync(0));
+      final keys = await app.run(
+        () async => Queue.manager.processor.debounceStore!()!,
+      );
+      // From a machine whose clock is a day ahead.
+      final ahead = DateTime.now()
+          .add(const Duration(days: 1))
+          .microsecondsSinceEpoch;
+      await keys.put(key, '$ahead:random');
+      final names = <String>[];
+      queue.inserted = (payload) async => names.add(payload.debounceOwner!);
+      await push(1);
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+      await push(2);
+      final moments = [
+        for (final name in names) int.parse(name.split(':').first),
+      ];
+      expect(moments.first, greaterThan(ahead));
+      expect(moments.last, moments.first + 1);
+      Clock.travel(const Duration(minutes: 1));
+      await work(app);
+      expect(ran, [2]);
+    });
+
+    test('one made outside a transaction, while the push of an older one '
+        'inside is under way, is the newest', () async {
+      await push(1);
+      // The clock moves on from where the counter started.
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+      final outside = Zone.current;
+      final between = Completer<void>();
+      final owned = Completer<void>();
+      late Future<void> newest;
+      queue.inserted = (_) async {
+        queue.inserted = null;
+        await outside.run(() => work(app));
+        expect(ran, [2]);
+        // It has read the key before the older one owns it.
+        queue.inserting = (_) async {
+          queue.inserting = null;
+          between.complete();
+          await owned.future;
+        };
+        newest = outside.run(() => push(3));
+        await between.future;
+      };
+      await app.run(
+        () => DB.transaction(
+          () => Queue.manager.push(
+            const Sync(2),
+            delay: Duration.zero,
+            afterCommit: false,
+          ),
+        ),
+      );
+      owned.complete();
+      await newest;
+      Clock.travel(const Duration(minutes: 1));
+      await work(app);
+      expect(ran, [2, 3]);
+    });
+
+    test('a store that fails once the job is queued: the dispatch does not '
+        'throw, and the newest runs', () async {
+      await push(1);
+      queue.inserted = (_) async => store.down = true;
+      await push(2);
+      queue.inserted = null;
+      store.down = false;
+      Clock.travel(const Duration(minutes: 1));
+      await work(app);
+      expect(ran, contains(2));
+    });
+  });
+
+  test('a push inside a transaction that commits replaces the older one, '
+      'and not before', () async {
     ran.clear();
-    final store = _Failing();
-    final app = await boot(':memory:', store, queue: 'memory');
-    await app.run(() => Queue.push(const Sync(1), delay: Duration.zero));
-    store.fails = true;
-    await expectLater(
-      app.run(() => Queue.push(const Sync(2))),
-      throwsA(anything),
-    );
-    store.fails = false;
+    final app = await boot(':memory:', _Failing());
+    Clock.fake(DateTime.utc(2026, 12, 22, 8));
+    addTearDown(Clock.restore);
+    await app.run(() async {
+      await const CreateJobsTable().up(await Schema.builder());
+      final keys = Queue.manager.processor.debounceStore!()!;
+      final key = JobProcessor.debounceKey(const Sync(0));
+      await Queue.push(const Sync(1));
+      final before = await keys.get<Object>(key);
+      await DB.transaction(() async {
+        await Queue.manager.push(const Sync(2), afterCommit: false);
+        expect(await keys.get<Object>(key), before);
+      });
+      expect(await keys.get<Object>(key), isNot(before));
+      Clock.travel(const Duration(minutes: 1));
+    });
+    await work(app);
+    expect(ran, [2]);
+  });
+
+  test('a job that an earlier release queued runs, unless a dispatch of this '
+      'one replaced it', () async {
+    Clock.fake(DateTime.utc(2026, 12, 22, 8));
+    addTearDown(Clock.restore);
+    for (final replaced in [false, true]) {
+      ran.clear();
+      final app = await boot(':memory:', _Failing());
+      await app.run(() async {
+        await const CreateJobsTable().up(await Schema.builder());
+        await Queue.push(const Sync(1));
+        // Its owner is a random part alone.
+        final row = (await DB.table('jobs').first())!;
+        final payload = row['payload']! as String;
+        final owner = RegExp(r'"debounceDispatch":"(\d+:([^"]+))"')
+            .firstMatch(payload)!;
+        await DB.table('jobs').update({
+          'payload': payload
+              .replaceAll(owner[1]!, owner[2]!)
+              .replaceAll('debounceDispatch', 'debounceOwner'),
+        });
+        await Queue.manager.processor.debounceStore!()!.put(
+          JobProcessor.debounceKey(const Sync(1)),
+          owner[2],
+        );
+        if (replaced) {
+          await Queue.push(const Sync(2));
+        }
+        Clock.travel(const Duration(minutes: 1));
+      });
+      await work(app);
+      expect(ran, [replaced ? 2 : 1]);
+    }
+  });
+
+  test('a push inside a transaction that rolls back leaves the older one '
+      'the newest', () async {
+    ran.clear();
+    final app = await boot(':memory:', _Failing());
+    Clock.fake(DateTime.utc(2026, 12, 22, 8));
+    addTearDown(Clock.restore);
+    await app.run(() async {
+      await const CreateJobsTable().up(await Schema.builder());
+      await Queue.push(const Sync(1));
+      await expectLater(
+        DB.transaction(() async {
+          await Queue.manager.push(const Sync(2), afterCommit: false);
+          throw StateError('abort');
+        }),
+        throwsStateError,
+      );
+      Clock.travel(const Duration(minutes: 1));
+    });
     await work(app);
     expect(ran, [1]);
   });
@@ -437,7 +758,7 @@ void main() {
     test('a job of the sync queue, which has one try, runs', () async {
       window = const Duration(minutes: 10);
       await start('sync');
-      store.mute = true;
+      store.keeps = true;
       await app.run(() => Queue.push(const Sync(1)));
       expect(ran, [1]);
     });

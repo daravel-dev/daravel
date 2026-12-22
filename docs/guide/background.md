@@ -461,9 +461,10 @@ does not stop:
   cannot be read counts as not paused. On PostgreSQL a `LISTEN` that cannot
   be opened, or that drops, is opened again 30 seconds later
   (`DatabaseQueue(listenRetry:)`); meanwhile the worker polls.
-- A push that fails releases the unique-job lock it took and puts back the
-  debounce owner it replaced, so the next dispatch of the unique job is not
-  skipped and the debounced dispatch already queued still runs. When the
+- A push that fails releases the unique-job lock it took, so the next dispatch
+  of the unique job is not skipped. A debounced dispatch replaces the ones
+  before it only once it is queued, so when its push fails they still run; when
+  the store fails just after the push, that is logged, and both may run. When the
   lock store is down at that moment too (the queue and the locks in one
   database that goes away just after the commit), the order is stored, its
   job is not queued, and its unique lock stays until `uniqueFor` has passed:
