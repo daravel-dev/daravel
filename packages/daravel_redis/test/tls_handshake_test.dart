@@ -8,6 +8,7 @@ import 'dart:io';
 import 'package:daravel_redis/daravel_redis.dart';
 import 'package:test/test.dart';
 
+import '../../daravel/test/support/temp_directory.dart';
 import 'support/tls.dart';
 
 /// A generous bound for what is to happen at once: only a client that
@@ -258,9 +259,9 @@ void main() {
       ..setTrustedCertificates('$certificates/cert.pem')
       ..setTrustedCertificates('$otherName/cert.pem');
   });
-  tearDownAll(() {
-    Directory(certificates).deleteSync(recursive: true);
-    Directory(otherName).deleteSync(recursive: true);
+  tearDownAll(() async {
+    await deleteTempDirectory(Directory(certificates));
+    await deleteTempDirectory(Directory(otherName));
   });
 
   group('a TLS handshake the server never answers', () {

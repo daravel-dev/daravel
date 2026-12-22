@@ -9,6 +9,8 @@ import 'package:dartisan_cli/src/stubs.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
+import '../../daravel/test/support/temp_directory.dart';
+
 /// `request:sync` (W9.5): the typed input of a `FormRequest<Input>` is
 /// written from its `Field` constants, like `model:sync` writes accessors.
 void main() {
@@ -319,7 +321,7 @@ extension type const RInput(ValidatedData _d) implements ValidatedData {}
       ).writeAsStringSync('final class LegacyRequest extends FormRequest {}\n');
     });
 
-    tearDown(() => project.deleteSync(recursive: true));
+    tearDown(() => deleteTempDirectory(project));
 
     // What a run prints, and its exit code.
     Future<({int? code, String text})> capture(

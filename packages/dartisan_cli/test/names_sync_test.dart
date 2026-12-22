@@ -10,6 +10,8 @@ import 'package:dartisan_cli/src/region_format.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
+import '../../daravel/test/support/temp_directory.dart';
+
 /// `dartisan names:sync` (W9.6): the registered names as constants and URL
 /// builders, read from an application booted for inspection.
 void main() {
@@ -230,7 +232,7 @@ final String missing = Routes.postsShow();
       Directory(p.join(project.path, 'bootstrap')).createSync();
     });
 
-    tearDown(() => project.deleteSync(recursive: true));
+    tearDown(() => deleteTempDirectory(project));
 
     Application Function() app({bool extra = false}) =>
         () => Application.configure(basePath: project.path)

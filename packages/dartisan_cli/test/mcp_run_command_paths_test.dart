@@ -6,6 +6,8 @@ import 'package:dartisan_cli/dartisan_cli.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
+import '../../daravel/test/support/temp_directory.dart';
+
 /// `run_command` keeps the files an offered command reads and writes
 /// inside the project, and hands on the paths it checked, not the client's
 /// text: a path given in a form Windows reads elsewhere, through a link
@@ -24,7 +26,7 @@ void main() {
     File(p.join(root.path, '.env'))
         .writeAsStringSync('APP_ENV=production\nMARKER_VALUE=zq9marker7\n');
   });
-  tearDown(() {
+  tearDown(() async {
     // Links first: a recursive delete must not follow them out.
     for (final entity in root.listSync(recursive: true, followLinks: false)) {
       if (entity is Link) {
@@ -41,7 +43,7 @@ void main() {
         }
       }
     }
-    parent.deleteSync(recursive: true);
+    await deleteTempDirectory(parent);
   });
 
   Application project() => Application.configure(basePath: root.path)

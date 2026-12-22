@@ -9,6 +9,8 @@ import 'package:dartisan_cli/src/address_in_use.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
+import '../../daravel/test/support/temp_directory.dart';
+
 /// `doctor`: the tuning notices (worker count, log level, SQLite under
 /// several isolates, the PostgreSQL pool) and that a notice never fails
 /// `doctor --production`, which deployments use as a gate.
@@ -21,7 +23,7 @@ void main() {
     Directory(p.join(root.path, 'bootstrap')).createSync();
     File(p.join(root.path, '.env')).writeAsStringSync('');
   });
-  tearDown(() => root.deleteSync(recursive: true));
+  tearDown(() => deleteTempDirectory(root));
 
   AppFactory appWith(Map<String, String> env) =>
       () => Application.configure(basePath: root.path).withEnv({
@@ -750,6 +752,7 @@ void main() {
       final script = File(p.join(root.path, 'hold_port.dart'))
         ..writeAsStringSync('''
 import 'dart:io';
+
 Future<void> main() async {
   final socket = await ServerSocket.bind('127.0.0.1', 0, shared: true);
   stdout.writeln(socket.port);
@@ -2314,7 +2317,7 @@ Future<void> main() async {
     setUp(() {
       elsewhere = Directory.systemTemp.createTempSync('dartisan_doctor_cwd');
     });
-    tearDown(() => elsewhere.deleteSync(recursive: true));
+    tearDown(() => deleteTempDirectory(elsewhere));
 
     /// What `dartisan build --with-cli` leaves in [directory]: compiled
     /// executables and no sources.

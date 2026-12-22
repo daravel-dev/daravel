@@ -8,6 +8,8 @@ import 'package:daravel_mysql/daravel_mysql.dart';
 import 'package:daravel_mysql/src/wire/src/mysql_client/caching_sha2_auth.dart';
 import 'package:test/test.dart';
 
+import '../../daravel/test/support/temp_directory.dart';
+
 /// #853 without a server: what the client sends, through a scripted server
 /// (the MySQL 9.7 exchange of test/wire/fixtures, as protocol_faults_test
 /// replays it), when `caching_sha2_password` wants the full password over a
@@ -28,7 +30,7 @@ void main() {
 
   late Directory dir;
   setUp(() => dir = Directory.systemTemp.createTempSync('mysql_key_'));
-  tearDown(() => dir.deleteSync(recursive: true));
+  tearDown(() => deleteTempDirectory(dir));
 
   String file(String name, String content) {
     final path = '${dir.path}${Platform.pathSeparator}$name';

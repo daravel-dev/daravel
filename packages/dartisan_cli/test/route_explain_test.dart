@@ -6,6 +6,8 @@ import 'package:daravel/daravel.dart';
 import 'package:dartisan_cli/dartisan_cli.dart';
 import 'package:test/test.dart';
 
+import '../../daravel/test/support/temp_directory.dart';
+
 final class Stamp implements Middleware {
   const Stamp();
   @override
@@ -139,7 +141,7 @@ void main() {
   test('--output holds the report alone, whatever detached boot work '
       'prints', () async {
     final dir = Directory.systemTemp.createTempSync('route_explain_');
-    addTearDown(() => dir.deleteSync(recursive: true));
+    addTearDown(() => deleteTempDirectory(dir));
     for (final json in [true, false]) {
       final file = '${dir.path}/report-$json';
       final result = await Process.run(Platform.resolvedExecutable, [

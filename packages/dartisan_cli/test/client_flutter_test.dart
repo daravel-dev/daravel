@@ -7,6 +7,8 @@ import 'package:dartisan_cli/dartisan_cli.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
+import '../../daravel/test/support/temp_directory.dart';
+
 /// The server rules of `POST /api/signup`; [taken] is the server-only part.
 final Rule taken = ClosureRule(
   (c) => c.value == 'taken@daravel.dev' ? 'The email is taken.' : null,
@@ -555,7 +557,7 @@ void main() {
 
   test('watch regenerates on a saved source, not on other files', () async {
     final root = await Directory.systemTemp.createTemp('client_watch_');
-    addTearDown(() => root.delete(recursive: true));
+    addTearDown(() => deleteTempDirectory(root));
     for (final dir in ['routes', 'lib', 'out']) {
       Directory(p.join(root.path, dir)).createSync();
     }

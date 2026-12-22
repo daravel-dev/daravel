@@ -4,6 +4,8 @@ import 'dart:isolate';
 import 'package:daravel/daravel.dart';
 import 'package:test/test.dart';
 
+import '../support/temp_directory.dart';
+
 /// Models in the `process` store of a server with several isolates. A model
 /// loaded by a query knows the [DatabaseManager] it came through, which
 /// holds what cannot cross isolates (sockets, timers, native handles): the
@@ -71,7 +73,7 @@ Future<T> _application<T>(
     });
   } finally {
     await app.shutdown();
-    base.deleteSync(recursive: true);
+    await deleteTempDirectory(base);
   }
 }
 

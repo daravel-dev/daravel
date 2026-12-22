@@ -4,6 +4,8 @@ import 'dart:io';
 import 'package:daravel/daravel.dart';
 import 'package:test/test.dart';
 
+import '../support/temp_directory.dart';
+
 /// Adds [handler] to the application's logger once it is booted.
 final class _SpyProvider extends ServiceProvider {
   const _SpyProvider(this.handler);
@@ -142,7 +144,7 @@ void main() {
   });
   tearDown(() async {
     Container.setRoot(null);
-    await _base.delete(recursive: true);
+    await deleteTempDirectory(_base);
   });
 
   group('APP_CLUSTERED=true (#734)', () {

@@ -11,6 +11,7 @@ import 'package:daravel/src/http/multipart.dart'
 import 'package:test/test.dart';
 
 import '../http/support/engine.dart';
+import '../support/temp_directory.dart';
 
 void main() {
   test('generated inputs within the limit match the original parser', () {
@@ -134,7 +135,7 @@ void main() {
     } finally {
       await engine.stop();
       await app.shutdown();
-      dir.deleteSync(recursive: true);
+      await deleteTempDirectory(dir);
     }
   });
 
@@ -257,7 +258,7 @@ void main() {
       }
     } finally {
       await app.shutdown();
-      dir.deleteSync(recursive: true);
+      await deleteTempDirectory(dir);
     }
   });
 

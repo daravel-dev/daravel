@@ -41,6 +41,19 @@ final class AuthConfig implements ConfigSection {
     this.jwtRequiredClaims = const ['exp'],
   });
 
+  static const ConfigException _rs256Guard = ConfigException(
+    'JWT_ALGO=RS256 is for verifying tokens of an identity provider '
+    '(JwksVerifier); the JWT guard signs its own tokens with HS256, '
+    'EdDSA or ES256.',
+  );
+
+  /// `JWT_ALGO`; RS256, which only verifies, stops the boot as any other
+  /// algorithm the guard cannot sign with.
+  static JwtAlgorithm _guardAlgorithm(String value) {
+    final algorithm = JwtAlgorithm.parse(value);
+    return algorithm == .rs256 ? throw _rs256Guard : algorithm;
+  }
+
   /// The settings in `AUTH_*`, `JWT_*` and `SANCTUM_*`.
   factory AuthConfig.fromEnv(Env env) => AuthConfig(
     defaultGuard: env.string('AUTH_GUARD', 'token'),
@@ -53,7 +66,7 @@ final class AuthConfig implements ConfigSection {
     jwtPreviousSecrets: _splitPreviousSecrets(
       env.maybeString('JWT_PREVIOUS_SECRETS'),
     ),
-    jwtAlgorithm: JwtAlgorithm.parse(env.string('JWT_ALGO', 'HS256')),
+    jwtAlgorithm: _guardAlgorithm(env.string('JWT_ALGO', 'HS256')),
     jwtTtl: Duration(minutes: env.integer('JWT_TTL', 60)),
     jwtLeeway: Duration(seconds: env.integer('JWT_LEEWAY', 30)),
     jwtIssuer: env.maybeString('JWT_ISSUER'),
@@ -415,6 +428,11 @@ final class AuthManager {
   JwtCodec defaultJwtCodec() {
     final keys = <JwtKey>[];
     final publicKey = config.jwtPublicKey;
+    if (config.jwtAlgorithm == .rs256) {
+      // Without this, a config made in code would fall through to the HMAC
+      // branch below.
+      throw AuthConfig._rs256Guard;
+    }
     if (config.jwtAlgorithm == .es256) {
       keys.add(_es256Key());
     } else if (config.jwtAlgorithm == .eddsa) {

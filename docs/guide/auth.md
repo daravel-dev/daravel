@@ -126,7 +126,8 @@ tokens. A token must also carry the claims in `JWT_REQUIRED_CLAIMS`
 set it empty to require none): one without them is refused like any
 invalid token, so a token without `exp` no longer lasts for ever. An
 `exp`, `nbf` or `iat` that is not a finite NumericDate within `DateTime`'s
-range is always refused. The guard
+range is always refused, and so is a token with a `crit` header, since
+Daravel knows no critical extension (RFC 7515 §4.1.11). The guard
 writes `exp`, `iat`, `sub` and `jti` into its own tokens, and `nbf` and
 `iss` when they are required; the boot warns about a required claim it
 does not write. `Auth.jwtGuard().invalidate()` revokes a token until it expires (plus
@@ -257,6 +258,102 @@ holds; one with a `kid`, for the tokens of that `kid` and those without
 one. The length rules above are the guard's: such a codec only gets the
 refusal of `HmacJwtKey`, which throws for a secret that is empty or all
 zero bytes.
+
+### Tokens of an identity provider (RS256, JWKS)
+
+Google, Firebase Authentication, Auth0, Okta, Keycloak and the like sign
+their tokens with RS256 and publish the public keys as a JSON Web Key Set.
+`JwksVerifier` checks a token with those keys:
+
+<!-- include: packages/daravel/test/docs/security_examples_test.dart#auth-jwks -->
+```dart
+// ID tokens of Firebase Authentication (Google, email, ...).
+final firebase = JwksVerifier.firebase('my-project');
+
+// ID tokens of Google Sign-In, for one OAuth client.
+final google = JwksVerifier.google('123.apps.googleusercontent.com');
+
+// Any other provider: here the access tokens Auth0 issues for an API.
+final auth0 = JwksVerifier(
+  Uri.parse('https://tenant.eu.auth0.com/.well-known/jwks.json'),
+  issuers: {'https://tenant.eu.auth0.com/'},
+  audience: 'https://api.example.com',
+  algorithms: {JwtAlgorithm.rs256},
+);
+
+Future<String?> firebaseUid(String idToken) async {
+  try {
+    return (await firebase.verify(idToken)).subject;
+  } on JwtKeysUnavailableException {
+    abort(503); // Google's keys could not be loaded: not the token's fault
+  } on JwtException {
+    return null; // refused
+  }
+}
+```
+<!-- /include -->
+
+**Whose tokens.** `issuers` and `audience` must be given. A provider signs
+the tokens of all its customers with the same keys, so a token issued to
+somebody else's application has a good signature too, and only `aud` tells it
+apart. `algorithms` narrows the RS256, ES256 and EdDSA accepted by default;
+the presets take RS256 only. `validate:` is for any further claim: it may be
+asynchronous, and throws `JwtException` to refuse.
+
+**What kind of token.** An ID token tells an application who signed in, and
+its `aud` is the OAuth client. An access token opens an API, and its `aud` is
+that API. Do not accept one for the other: `verify` checks who signed a token
+and for whom, not its kind, so where both can carry the same audience, check
+what the provider documents, such as the `typ` header (`at+jwt`) in
+`claims.header` or a claim. Amazon Cognito's access tokens, for one, carry an
+`aud` only when a resource was asked for: pass `audience: null`, and check
+`token_use` (`access`), `client_id` and the scopes in `validate:`.
+
+**Which user.** A `sub` is unique within its issuer: store the two together
+when you accept several. With tenants, the project's keys sign the tokens of
+all of them, so check the tenant as well (`firebase.tenant` in a Firebase
+token). In Microsoft Entra ID, give the URL and the issuer of one tenant and
+not those of `common`: which issuer each key there may sign for is written in
+the key set, and `JwksVerifier` does not read it. Nor does it ask the
+provider about a token, so a user disabled after sign-in passes until `exp`.
+
+**The keys** are fetched on first use and kept for the rest of their
+`Cache-Control: max-age` (less `Age`), a day at most, or for a minute
+(`refetchInterval`) with `no-store` or `no-cache`. A token whose `kid` is
+unknown fetches them again, since providers rotate keys, at most once a
+minute whoever sent it. So a new key can be refused for up to a minute when a
+fetch has just happened, and a key replaced under the same `kid` is noticed
+only when the set's time is up. `flush()` forgets the keys at once, in the
+isolate that calls it.
+
+When a fetch fails, the keys held go on verifying for a day (`maxStale`) and
+a warning is logged. The requests that meet the first failure wait for it, 10
+seconds at most; later tries run in the background. After the day, or with no
+keys yet, `verify` throws `JwtKeysUnavailableException`. It is a
+`JwtException`, so code that catches that refuses the token; catch it first
+to answer `503`. The JWT guard (`auth.jwt`) never meets it: it verifies its
+own tokens with its own keys.
+
+The fetch is strict, because the key set decides whom the application
+believes: https only (`allowHttp: true` permits http, to any host: use it for
+a provider on the local machine), no redirect followed, 10 seconds, 512 KiB
+and 100 keys at most. A key or a URL in the token's own header (`jwk`, `jku`,
+`x5u`) is ignored, and a token without a `kid` is refused when several keys
+could be meant.
+
+Keep one verifier per provider, as a top-level `final` or a container
+singleton: the keys live in it, one copy per isolate and application
+container.
+
+RS256 keys (`RsaJwtKey`: 2048 to 8192 bits, exponent 65537 or more) only
+verify: `JwtCodec` refuses to sign with them, and `JWT_ALGO=RS256` stops the
+boot, since the JWT guard signs its own tokens, with HS256, EdDSA or ES256.
+Verification is pure Dart and runs on the isolate of the request: compiled,
+about 0.1 ms with a key of 2048 bits and 0.6 ms with 4096 on the server we
+measured. `JsonWebKeySet.parse` reads a JWKS document on its own (RS256, ES256
+and EdDSA signature keys; others are skipped), for keys you load yourself and
+a `JwtCodec`, to which you then give the `issuer`, the `audience` and
+`requiredClaims: ['exp']`.
 
 ## Hashing
 

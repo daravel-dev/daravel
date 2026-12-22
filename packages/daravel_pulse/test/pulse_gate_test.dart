@@ -6,6 +6,8 @@ import 'package:daravel/daravel.dart';
 import 'package:daravel_pulse/daravel_pulse.dart';
 import 'package:test/test.dart';
 
+import '../../daravel/test/support/temp_directory.dart';
+
 /// Lets a request through untouched: middleware that is not
 /// authorization, like `throttle`.
 final class _Passthrough implements Middleware {
@@ -55,7 +57,7 @@ void main() {
     Pulse.auth(null);
     await app?.shutdown();
     app = null;
-    dir.deleteSync(recursive: true);
+    await deleteTempDirectory(dir);
   });
 
   Future<Application> boot({

@@ -6,6 +6,8 @@ import 'dart:math';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
+import '../support/temp_directory.dart';
+
 /// `Application.serveWith` with two processes, run as a project runs it
 /// (fixtures/served_processes.dart): the children it starts are this same
 /// script with the same arguments, a port among them.
@@ -67,7 +69,7 @@ void main() {
       }
       // The children leave once they see the parent gone.
       await Future<void>.delayed(const Duration(seconds: 1));
-      await directory.delete(recursive: true);
+      await deleteTempDirectory(directory);
     });
     await Future.any([
       served.listening.future,

@@ -4,6 +4,8 @@ import 'dart:io';
 import 'package:daravel/daravel.dart';
 import 'package:test/test.dart';
 
+import '../support/temp_directory.dart';
+
 /// #735: a disk that the instances of a clustered application must share,
 /// but that keeps its files on one machine.
 void main() {
@@ -14,7 +16,7 @@ void main() {
   });
   tearDown(() async {
     Container.setRoot(null);
-    await base.delete(recursive: true);
+    await deleteTempDirectory(base);
   });
 
   /// A booted application with [env], whose media are on `MEDIA_DISK`

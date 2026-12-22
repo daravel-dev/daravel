@@ -8,6 +8,8 @@ import 'package:daravel/daravel.dart';
 import 'package:test/test.dart';
 import 'package:timezone/timezone.dart' as tz;
 
+import 'temp_directory.dart';
+
 // `isToday`, `today()` and `diffForHumans` as Carbon reads them:
 // `isToday()` and `diffForHumans()` take "now" in the receiver's own zone
 // (`nowWithSameTz()`), and
@@ -90,7 +92,7 @@ void main() {
       expect(compiled.exitCode, 0, reason: '${compiled.stderr}');
     });
 
-    tearDownAll(() => dir.delete(recursive: true));
+    tearDownAll(() => deleteTempDirectory(dir));
 
     // The local wall clock of the instant, and the local date's day.
     const zones = {

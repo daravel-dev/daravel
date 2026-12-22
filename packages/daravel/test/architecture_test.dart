@@ -51,7 +51,8 @@ const Map<String, Set<String>> allowedDependencies = {
     'concurrency',
   },
   // Password hashing runs on a bounded compute pool (#163).
-  'auth': {'foundation', 'http', 'database', 'concurrency'},
+  // A key set that cannot be fetched is logged (RS256, #452).
+  'auth': {'foundation', 'http', 'database', 'concurrency', 'logging'},
   // The supervisor ends a killed worker's database sessions (#207).
   'server': {
     'foundation',

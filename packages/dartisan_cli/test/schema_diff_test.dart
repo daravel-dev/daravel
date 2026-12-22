@@ -9,6 +9,8 @@ import 'package:path/path.dart' as p;
 import 'package:sqlite3/sqlite3.dart' as raw;
 import 'package:test/test.dart';
 
+import '../../daravel/test/support/temp_directory.dart';
+
 /// The issue's table, as the migrations write it: `ts_created_at` without
 /// the default the live table has.
 final class CreateDiffUsers extends Migration {
@@ -607,7 +609,7 @@ void main() {
     tearDown(() async {
       await scratch.closeAll();
       await target.closeAll();
-      dir.deleteSync(recursive: true);
+      await deleteTempDirectory(dir);
     });
 
     test('readSchema leaves out the migrations ledger and SQLite\'s own '
@@ -740,7 +742,7 @@ void main() {
       File(p.join(root.path, 'pubspec.yaml')).writeAsStringSync('name: demo\n');
       Directory(p.join(root.path, 'bootstrap')).createSync();
     });
-    tearDown(() => root.deleteSync(recursive: true));
+    tearDown(() => deleteTempDirectory(root));
 
     var appMigrations = migrations;
     var appEnv = const <String, String>{};
@@ -1190,7 +1192,7 @@ void main() {
             createApp,
             removeSnapshot: (dir) {
               left = dir;
-              addTearDown(() => dir.deleteSync(recursive: true));
+              addTearDown(() => deleteTempDirectory(dir));
               throw const FileSystemException('delete denied');
             },
           ),
