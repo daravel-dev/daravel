@@ -1316,16 +1316,22 @@ final class ServerEngine {
   /// would get the worker restarted, which is the opposite of help) or
   /// `/metrics`.
   bool _mustShed(HttpRequest httpRequest) {
-    final limit = options.maxInFlight;
-    final delay = options.maxQueueDelay;
-    final overloaded =
-        (limit != null && _inFlight >= limit) ||
-        (delay != null && _queueDelayUs() > delay.inMicroseconds);
+    if (!_overloaded) {
+      return false;
+    }
     final path = httpRequest.uri.path;
-    return overloaded &&
-        !_neverShed.contains(path) &&
+    return !_neverShed.contains(path) &&
         !_isPublish(path) &&
         !_doctorAsked(httpRequest);
+  }
+
+  /// Whether [ServeOptions.maxInFlight] or [ServeOptions.maxQueueDelay] is
+  /// reached.
+  bool get _overloaded {
+    final limit = options.maxInFlight;
+    final delay = options.maxQueueDelay;
+    return (limit != null && _inFlight >= limit) ||
+        (delay != null && _queueDelayUs() > delay.inMicroseconds);
   }
 
   /// A broadcast another server is publishing through this one
@@ -1484,6 +1490,40 @@ final class ServerEngine {
       httpRequest.response.persistentConnection = false;
     }
     final body = _discardBody(httpRequest);
+    _countShed(httpRequest.method, httpRequest.uri.path);
+    if (body != null) {
+      final refusal = Response(
+        status: HttpStatus.serviceUnavailable,
+        headers: Headers(const <String, Object>{
+          'content-type': 'application/json',
+          'retry-after': '1',
+          'cache-control': 'no-store',
+        }),
+        body: BytesBody(utf8.encode('{"message":"Service Unavailable"}')),
+      );
+      unawaited(
+        _writeClosing(httpRequest, refusal).catchError((Object _) {
+          // Client gone.
+        }),
+      );
+      return;
+    }
+    final response = httpRequest.response
+      ..statusCode = HttpStatus.serviceUnavailable
+      ..headers.contentType = ContentType.json
+      ..headers.set(HttpHeaders.retryAfterHeader, '1')
+      ..headers.set(HttpHeaders.cacheControlHeader, 'no-store');
+    response.write('{"message":"Service Unavailable"}');
+    unawaited(
+      response.close().catchError((Object _) {
+        // Client gone.
+      }),
+    );
+  }
+
+  /// Counts a request refused by load shedding and logs why, once a second
+  /// at most.
+  void _countShed(String method, String path) {
     _shed++;
     onShed?.call();
     final now = DateTime.now().millisecondsSinceEpoch;
@@ -1520,39 +1560,11 @@ final class ServerEngine {
       }
       logger.warning(
         'Load shedding: $reason; refused '
-        '${Request.methodTextOf(httpRequest.method)} '
-        '${httpRequest.uri.path} with 503 '
+        '${Request.methodTextOf(method)} '
+        '$path with 503 '
         '($_shed refused so far).',
       );
     }
-    if (body != null) {
-      final refusal = Response(
-        status: HttpStatus.serviceUnavailable,
-        headers: Headers(const <String, Object>{
-          'content-type': 'application/json',
-          'retry-after': '1',
-          'cache-control': 'no-store',
-        }),
-        body: BytesBody(utf8.encode('{"message":"Service Unavailable"}')),
-      );
-      unawaited(
-        _writeClosing(httpRequest, refusal).catchError((Object _) {
-          // Client gone.
-        }),
-      );
-      return;
-    }
-    final response = httpRequest.response
-      ..statusCode = HttpStatus.serviceUnavailable
-      ..headers.contentType = ContentType.json
-      ..headers.set(HttpHeaders.retryAfterHeader, '1')
-      ..headers.set(HttpHeaders.cacheControlHeader, 'no-store');
-    response.write('{"message":"Service Unavailable"}');
-    unawaited(
-      response.close().catchError((Object _) {
-        // Client gone.
-      }),
-    );
   }
 
   /// The bound port (useful when `port: 0` was requested).

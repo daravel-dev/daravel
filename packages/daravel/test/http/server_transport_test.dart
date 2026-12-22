@@ -77,6 +77,7 @@ void main() {
       kernel: app.kernel,
       logger: logger,
     );
+    fake.engine = server;
     await server.start();
     addTearDown(server.stop);
     return (server, fake);
@@ -204,22 +205,6 @@ void main() {
       addTearDown(() => ServerTransport.unregisterForTests('fake-env'));
       await serve(engine: 'fake-env');
       expect(seen?.string('APP_ENV'), 'testing');
-    });
-
-    test('a transport with load shedding configured is warned about', () async {
-      await serve(
-        transport: _FakeTransport('fake-shedding'),
-        options: const ServeOptions(
-          host: '127.0.0.1',
-          port: 0,
-          handleSignals: false,
-          engine: 'fake-shedding',
-          maxInFlight: 10,
-        ),
-      );
-      expect(warnings(), [
-        contains('The fake-shedding engine does not shed load yet'),
-      ]);
     });
   });
 
@@ -551,7 +536,205 @@ void main() {
     });
   });
 
+  group('the limits, as on dart:io', () {
+    ServeOptions limited({
+      int? maxInFlight,
+      Duration? maxQueueDelay,
+      int? maxConcurrency,
+      HandlerConcurrency? concurrency,
+    }) => ServeOptions(
+      host: '127.0.0.1',
+      port: 0,
+      handleSignals: false,
+      engine: 'fake',
+      maxInFlight: maxInFlight,
+      maxQueueDelay: maxQueueDelay,
+      maxConcurrency: maxConcurrency,
+      concurrency: concurrency,
+    );
+
+    test('HTTP_MAX_IN_FLIGHT: 503 with Retry-After, the connection kept, '
+        'counted and logged; the health probes are answered', () async {
+      final (engine, fake) = await serve(options: limited(maxInFlight: 1));
+      release = Completer<void>();
+      final held = fake.send(_FakeExchange('GET', '/slow'));
+      await pumpEventQueue();
+      reached = false;
+      final refused = await fake.send(_FakeExchange('GET', '/ok?token=x'));
+      expect(refused.status, 503);
+      expect(refused.close, isFalse);
+      expect(refused.headers.first('retry-after'), '1');
+      expect(refused.headers.first('cache-control'), 'no-store');
+      expect(utf8.decode(refused.bytes!), '{"message":"Service Unavailable"}');
+      expect(reached, isFalse);
+      expect(engine.shedRequests, 1);
+      expect(warnings(), [
+        'Load shedding: 1 requests in flight (HTTP_MAX_IN_FLIGHT=1); '
+            'refused GET /ok with 503 (1 refused so far).',
+      ]);
+      for (final path in ['/up', '/up/ready']) {
+        final probe = await fake.send(_FakeExchange('GET', path));
+        expect(probe.status, 200, reason: path);
+      }
+      release.complete();
+      expect((await held).status, 200);
+      await pumpEventQueue();
+      expect((await fake.send(_FakeExchange('GET', '/ok'))).status, 200);
+      expect(engine.shedRequests, 1);
+    });
+
+    test('HTTP_MAX_QUEUE_DELAY: refused once the loop is behind, served '
+        'once it has caught up', () async {
+      final (engine, fake) = await serve(
+        options: limited(maxQueueDelay: const Duration(milliseconds: 50)),
+      );
+      expect(engine.lagTimerActive, isFalse);
+      release = Completer<void>();
+      final held = fake.send(_FakeExchange('GET', '/slow'));
+      expect(engine.lagTimerActive, isTrue);
+      await pumpEventQueue();
+      final blocked = Stopwatch()..start();
+      while (blocked.elapsed < const Duration(milliseconds: 300)) {}
+      final refused = await fake.send(_FakeExchange('GET', '/ok'));
+      expect(refused.status, 503);
+      expect(warnings(), [contains('event loop')]);
+      final deadline = DateTime.now().add(const Duration(seconds: 10));
+      while (engine.queueDelay > const Duration(milliseconds: 20) &&
+          DateTime.now().isBefore(deadline)) {
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+      }
+      expect((await fake.send(_FakeExchange('GET', '/ok'))).status, 200);
+      release.complete();
+      expect((await held).status, 200);
+    });
+
+    for (final (label, options) in [
+      ('a number', limited(maxConcurrency: 1)),
+      (
+        'auto',
+        limited(concurrency: const HandlerConcurrency.auto(min: 1, max: 1)),
+      ),
+    ]) {
+      test('HTTP_MAX_CONCURRENCY, $label: the second handler waits for the '
+          "first's turn, a health probe does not", () async {
+        final (engine, fake) = await serve(options: options);
+        expect(engine.handlerLimit, 1);
+        release = Completer<void>();
+        final first = fake.send(_FakeExchange('GET', '/slow'));
+        await pumpEventQueue();
+        reached = false;
+        var answered = false;
+        final second = fake.send(_FakeExchange('GET', '/ok'))
+          ..then((_) => answered = true).ignore();
+        await pumpEventQueue();
+        expect(reached, isFalse);
+        expect(answered, isFalse);
+        expect(engine.waitingRequests, 1);
+        expect(engine.inFlight, 2);
+        expect((await fake.send(_FakeExchange('GET', '/up'))).status, 200);
+        release.complete();
+        expect((await first).status, 200);
+        expect((await second).status, 200);
+        expect(engine.waitingRequests, 0);
+      });
+    }
+  });
+
   group('the drain', () {
+    test('SHUTDOWN_DRAIN_DELAY comes before the grace, still accepting; a '
+        'forced stop ends it at once', () async {
+      const options = ServeOptions(
+        host: '127.0.0.1',
+        port: 0,
+        handleSignals: false,
+        engine: 'fake',
+        drainGrace: Duration.zero,
+        drainDelay: Duration(milliseconds: 300),
+      );
+      final (engine, fake) = await serve(options: options);
+      final watch = Stopwatch()..start();
+      final stopped = engine.stop();
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      expect(fake.listener.closed, isFalse);
+      final ready = await fake.send(_FakeExchange('GET', '/up/ready'));
+      expect(ready.status, 503);
+      expect(ready.close, isTrue);
+      await stopped;
+      expect(watch.elapsedMilliseconds, greaterThanOrEqualTo(290));
+      expect(fake.listener.closed, isTrue);
+
+      final (other, _) = await serve(
+        transport: _FakeTransport('fake'),
+        options: const ServeOptions(
+          host: '127.0.0.1',
+          port: 0,
+          handleSignals: false,
+          engine: 'fake',
+          drainDelay: Duration(seconds: 10),
+        ),
+      );
+      unawaited(other.stop());
+      await other.stop(force: true).timeout(const Duration(seconds: 5));
+    });
+
+    test('a stop asked from a request ends once nothing new is accepted, '
+        'and done waits for that request', () async {
+      final fake = _FakeTransport('fake-self');
+      late ServerEngine engine;
+      final order = <String>[];
+      final app = Application.configure(basePath: Directory.systemTemp.path)
+          .withHttpEngine('fake-self', (_) => fake)
+          .withEnv(const {'APP_ENV': 'testing', 'DB_DATABASE': ':memory:'})
+          .withLogLevel(LogLevel.critical)
+          .withRouting(
+            apiPrefix: '',
+            api: (router) => router.get('/stop', (request) async {
+              await engine.stop();
+              order.add('stopped');
+              expect(fake.listener.closed, isTrue);
+              return 'stopping';
+            }),
+          )
+          .create();
+      await app.boot();
+      addTearDown(app.shutdown);
+      fake.closeUntilAnswered = true;
+      engine = ServerEngine(
+        app,
+        const ServeOptions(
+          host: '127.0.0.1',
+          port: 0,
+          handleSignals: false,
+          engine: 'fake-self',
+          drainGrace: Duration.zero,
+          shutdownTimeout: Duration(seconds: 20),
+        ),
+        kernel: app.kernel,
+        logger: Logger(handlers: [memory]),
+      );
+      await engine.start();
+      unawaited(engine.done.then((_) => order.add('done')));
+      final answer = await fake
+          .send(_FakeExchange('GET', '/stop'))
+          .timeout(const Duration(seconds: 10));
+      expect(answer.status, 200);
+      await engine.done.timeout(const Duration(seconds: 10));
+      expect(order, ['stopped', 'done']);
+    });
+
+    test('a stop while the transport binds leaves nothing listening', () async {
+      final binding = Completer<void>();
+      final fake = _FakeTransport('fake-late')..binding = binding.future;
+      final starting = serve(engine: 'fake-late', transport: fake);
+      await fake.asked.future;
+      final engine = fake.engine!;
+      await engine.stop();
+      binding.complete();
+      await starting;
+      expect(engine.port, isNull);
+      expect(fake.listener.forced, isTrue);
+    });
+
     test('answers what is in flight with Connection: close, after the '
         'grace stops accepting, then drops the rest', () async {
       final (engine, fake) = await serve();
@@ -618,6 +801,18 @@ final class _FakeTransport implements ServerTransport {
   final String? unavailable;
   final Object? bindError;
   bool closeHangs = false;
+
+  /// Whether the listener's close waits for the exchanges handed over, as
+  /// a real one does.
+  bool closeUntilAnswered = false;
+
+  /// What [bind] waits for once it was [asked].
+  Future<void> binding = Future<void>.value();
+  final Completer<void> asked = Completer<void>();
+
+  /// The engine served, for a test that stops it before it has started.
+  ServerEngine? engine;
+  final List<Future<void>> _answers = [];
   bool bound = false;
   late final _FakeListener listener;
   late void Function(ServerTransportExchange exchange) _onExchange;
@@ -633,22 +828,31 @@ final class _FakeTransport implements ServerTransport {
     if (bindError case final error?) {
       throw error;
     }
+    asked.complete();
+    await binding;
     bound = true;
     _onExchange = onExchange;
-    return listener = _FakeListener(closeHangs: closeHangs);
+    return listener = _FakeListener(
+      closing: () => closeHangs
+          ? Completer<void>().future
+          : closeUntilAnswered
+          ? Future.wait(_answers)
+          : Future<void>.value(),
+    );
   }
 
   /// Hands [exchange] to the engine and waits for its response.
   Future<ServerTransportResponse> send(_FakeExchange exchange) {
+    _answers.add(exchange.response.future);
     _onExchange(exchange);
     return exchange.response.future;
   }
 }
 
 final class _FakeListener implements ServerTransportListener {
-  _FakeListener({required this.closeHangs});
+  _FakeListener({required this.closing});
 
-  final bool closeHangs;
+  final Future<void> Function() closing;
   bool closed = false;
   bool forced = false;
 
@@ -661,7 +865,7 @@ final class _FakeListener implements ServerTransportListener {
   @override
   Future<void> close() {
     closed = true;
-    return closeHangs ? Completer<void>().future : Future<void>.value();
+    return closing();
   }
 
   @override

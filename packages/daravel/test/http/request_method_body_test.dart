@@ -414,7 +414,9 @@ void main() {
 
   test('a request refused under load is logged with the first 32 characters '
       'of its method', () async {
-    if (dartIoOnly('load shedding is not applied on this engine yet (#753)')
+    if (dartIoOnly(
+          'relic_native refuses a method other than the nine standard ones (400)',
+        )
         case final why?) {
       markTestSkipped(why);
       return;
