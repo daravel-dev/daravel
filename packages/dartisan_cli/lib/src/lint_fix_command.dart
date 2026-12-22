@@ -169,8 +169,12 @@ List<(String, String)> lineEdits(List<String> a, List<String> b) {
 /// replaces the file at once). A process killed in between leaves the old
 /// file and a stray `*.lint-fix.tmp`, never a cut-off one. On Linux and
 /// macOS the new file gets the permissions of the old one (a script in
-/// `bin/` stays executable); Windows has no such bits.
+/// `bin/` stays executable); Windows has no such bits. Through a symbolic
+/// link the file behind it is written, and the link stays.
 void writeFileAtomically(String path, String content) {
+  if (FileSystemEntity.isLinkSync(path)) {
+    path = File(path).resolveSymbolicLinksSync();
+  }
   final temp = File('$path.lint-fix.tmp')
     ..writeAsStringSync(content, flush: true);
   final target = File(path);
@@ -305,6 +309,8 @@ Future<List<(String, String)>?> _uncommittedIn(
     result = await Process.run(
       'git',
       [
+        // A `*` in the name of a file is no pattern.
+        '--literal-pathspecs',
         'status',
         '--porcelain',
         // NUL-separated, paths as they are (no C quoting of non-ASCII).
