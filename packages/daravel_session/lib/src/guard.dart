@@ -225,8 +225,10 @@ final class SessionGuard<T extends Authenticatable> extends RequestGuard<T>
       return;
     }
     // A route may have stored the new password already: the session still has
-    // the one it was logged in with.
-    final entry = session.get<Object>(passwordHashKey);
+    // the one it was logged in with, unless it could not be read.
+    final entry = session.isUnavailable
+        ? null
+        : session.get<Object>(passwordHashKey);
     if (segments[0] == '${user.authIdentifier}' &&
         constantTimeEquals(token, segments[1]) &&
         (_fits(password, segments[2]) ||
