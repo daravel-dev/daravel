@@ -465,6 +465,14 @@ does not stop:
   the job sets no `uniqueFor`.
 - On the Redis queue, as on the database queue, a job whose payload does not
   decode is removed and recorded in `failed_jobs`.
+- A finished unique job gives its lock back together with its row when the
+  queue and the locks are in one database, and before it is removed otherwise,
+  as in Laravel. A worker killed in between leaves a job that runs again, not an
+  id that is skipped. When the lock store is down then, the job is removed all
+  the same: the worker logs one warning with the job and its key, and tries the
+  release again for an hour, as long as it lives. A dispatch that is skipped
+  because the lock is held is logged at `notice` level, once per id and hour in
+  each isolate, and otherwise at `debug`.
 - `serve` refuses `QUEUE_UNIQUE_LOCK_STORE=memory` with several isolates or
   the embedded queue worker: each isolate would keep locks of its own.
 - `queue:work --memory=128` stops the worker with exit code 12 once the
@@ -489,7 +497,12 @@ on):
   tries.
 - `Duration? get debounceFor` runs only the last dispatch of a burst with the same
   `debounceId`, that long after it. `debounceMaxWait` lets a long burst through,
-  and a job cannot be both debounced and unique.
+  and a job cannot be both debounced and unique. A dispatch that a newer one
+  replaced does not run after it, whatever its own delay, nor is it tried again:
+  the cache store remembers the newest one until an hour (or ten times
+  `debounceFor`, when that is longer) after the last older one fell due. If the
+  store loses that, or a queue stands still for longer, the older ones run too:
+  a debounced job must be safe to run twice.
 
 ### Pruning failed jobs and batches
 

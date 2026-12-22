@@ -504,6 +504,14 @@ berhenti:
   itu, selama setahun bila job tidak menetapkan `uniqueFor`.
 - Di queue Redis, seperti di queue database, job yang payload-nya tidak bisa
   di-decode dihapus dan dicatat di `failed_jobs`.
+- Unique job yang selesai mengembalikan lock-nya bersama barisnya bila queue dan
+  lock ada di satu database, dan sebelum job-nya dihapus bila tidak, seperti di
+  Laravel. Worker yang dibunuh di antaranya meninggalkan job yang berjalan lagi,
+  bukan id yang terus dilewati. Bila lock store sedang tidak terjangkau, job-nya
+  tetap dihapus: worker mencatat satu peringatan berisi job dan key-nya, lalu
+  mencoba melepasnya lagi selama satu jam, selama worker itu hidup. Dispatch
+  yang dilewati karena lock-nya dipegang dicatat di level `notice`, sekali per id
+  dan per jam di setiap isolate, dan selebihnya di level `debug`.
 - `serve` menolak `QUEUE_UNIQUE_LOCK_STORE=memory` dengan beberapa isolate
   atau dengan queue worker embedded: setiap isolate akan menyimpan lock-nya
   sendiri.
@@ -530,7 +538,13 @@ Horizon):
   menghabiskan jatah percobaan.
 - `Duration? get debounceFor` hanya menjalankan dispatch terakhir dari satu burst
   dengan `debounceId` yang sama, selama itu setelahnya. `debounceMaxWait` meloloskan
-  burst yang panjang, dan job tidak bisa debounced sekaligus unique.
+  burst yang panjang, dan job tidak bisa debounced sekaligus unique. Dispatch yang
+  sudah digantikan oleh yang lebih baru tidak berjalan setelahnya, berapa pun
+  delay-nya sendiri, dan tidak dicoba lagi: cache store mengingat yang terbaru
+  sampai satu jam (atau sepuluh kali `debounceFor`, bila itu lebih lama) setelah
+  dispatch lama yang terakhir jatuh tempo. Bila store kehilangan catatan itu, atau
+  queue berhenti lebih lama dari itu, dispatch lama ikut berjalan: job yang
+  di-debounce harus aman dijalankan dua kali.
 
 ### Memangkas job gagal dan batch
 

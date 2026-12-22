@@ -1846,7 +1846,7 @@ final class Application {
       logger: logger,
       debounceStore: () => lockStore,
       exceptionStore: () => lockStore,
-      uniqueLockRelease: (key) => manager.releaseUniqueLock(key),
+      uniqueLockStore: () => lockStore,
     );
     manager =
         QueueManager(

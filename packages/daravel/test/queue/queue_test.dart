@@ -456,19 +456,19 @@ void main() {
       });
     });
 
-    test('a job that fails for good gives up its place', () async {
+    test('a job that failed for good keeps none after it waiting', () async {
       await boot('memory');
       Clock.fake(DateTime.utc(2026, 11, 1, 8));
       await app!.run(() async {
-        const job = SavedFailing();
-        final store = Queue.manager.processor.debounceStore!()!;
-        final key = JobProcessor.debounceKey(job);
-        await Queue.push(job);
-        expect(await store.get<String>(key), isNotNull);
-        Clock.travel(const Duration(minutes: 2));
-        await drain();
-        expect(await Queue.manager.processor.failedJobs.all(), hasLength(1));
-        expect(await store.get<String>(key), isNull);
+        for (var times = 1; times <= 2; times++) {
+          await Queue.push(const SavedFailing());
+          Clock.travel(const Duration(minutes: 2));
+          await drain();
+          expect(
+            await Queue.manager.processor.failedJobs.all(),
+            hasLength(times),
+          );
+        }
       });
     });
 
