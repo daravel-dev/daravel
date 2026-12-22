@@ -116,9 +116,10 @@ final class HttpKernel {
   Future<Response> Function(Request request)? unmatched;
 
   /// Whether a 404 or 405 may name routes to the client: the
-  /// application's `APP_DEBUG`, which production refuses to boot with.
-  /// Kept apart from `ExceptionHandler.debug`, which an application can
-  /// turn on by hand anywhere.
+  /// application's `APP_DEBUG`, but never in production, also not where
+  /// `APP_ALLOW_DEBUG_IN_PRODUCTION` lets it boot. Kept apart from
+  /// `ExceptionHandler.debug`, which an application can turn on by hand
+  /// anywhere.
   @internal
   bool namesRoutes = false;
 

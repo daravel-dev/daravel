@@ -1,5 +1,6 @@
 import '../http/error_report.dart' show Solution;
 import '../support/nearest_name.dart';
+import 'domain_pattern.dart';
 import 'radix_tree.dart';
 import 'route_entry.dart';
 import 'route_explanation.dart';
@@ -16,7 +17,7 @@ List<Solution> routeNotFoundSolutions(
 }) {
   // By path and domain: `/users` counts once, with each of its methods.
   final places = <String, List<RouteEntry>>{};
-  for (final route in _nearest(router, method, path)) {
+  for (final route in _nearest(router, method, path, host)) {
     final place = _place(route);
     if (places.length == _mostPlaces && !places.containsKey(place)) {
       continue;
@@ -111,8 +112,14 @@ String _shown(String pattern) =>
     : pattern;
 
 /// The routes near [path], the nearest first: of two as near the one that
-/// answers [method], then the one registered first.
-List<RouteEntry> _nearest(Router router, String method, String path) {
+/// answers [host], then the one that answers [method], then the one
+/// registered first.
+List<RouteEntry> _nearest(
+  Router router,
+  String method,
+  String path,
+  String? host,
+) {
   final search = _PathSearch(path);
   final found = <({RouteEntry route, int distance, int order})>[];
   for (final (order, route) in router.routes.indexed) {
@@ -127,14 +134,21 @@ List<RouteEntry> _nearest(Router router, String method, String path) {
       found.add((route: route, distance: least, order: order));
     }
   }
-  int other(RouteEntry route) => route.methods.contains(method) ? 0 : 1;
+  final name = host == null ? null : DomainPattern.normalize(host);
+  int other(RouteEntry route) {
+    final domain = route.domainPattern;
+    final elsewhere =
+        domain != null && (name == null || domain.match(name) == null);
+    return (elsewhere ? 2 : 0) + (route.methods.contains(method) ? 0 : 1);
+  }
+
   found.sort((a, b) {
     final byDistance = a.distance.compareTo(b.distance);
     if (byDistance != 0) {
       return byDistance;
     }
-    final byMethod = other(a.route).compareTo(other(b.route));
-    return byMethod != 0 ? byMethod : a.order.compareTo(b.order);
+    final byOther = other(a.route).compareTo(other(b.route));
+    return byOther != 0 ? byOther : a.order.compareTo(b.order);
   });
   return [for (final one in found) one.route];
 }

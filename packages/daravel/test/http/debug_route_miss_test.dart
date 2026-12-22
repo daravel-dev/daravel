@@ -168,6 +168,24 @@ void main() {
       );
     });
 
+    test('of routes as near prefers those of the requested host', () async {
+      final running = await app(
+        routes: (router) {
+          for (final host in ['a', 'b', 'c', 'd']) {
+            router.group(
+              domain: '$host.example.com',
+              (router) => router.get('/items', (Request request) => host),
+            );
+          }
+        },
+      );
+      final response = await TestClient(running).get(
+        '/itmes',
+        headers: {'accept': 'application/json', 'host': 'd.example.com'},
+      );
+      expect(solution(response)['title'], 'Did you mean d.example.com/items?');
+    });
+
     test('of a handler or a missing model keeps its body: the route was '
         'found', () async {
       final running = await app();
@@ -286,6 +304,27 @@ void main() {
           for (final name in ['users.index', 'admin.area', 'secret-area (']) {
             expect(response.body, isNot(contains(name)), reason: path);
           }
+        }
+      }
+    });
+
+    test('nor in production where APP_ALLOW_DEBUG_IN_PRODUCTION lets '
+        'APP_DEBUG=true boot', () async {
+      final running = await app(
+        env: {
+          'APP_ENV': 'production',
+          'APP_ALLOW_DEBUG_IN_PRODUCTION': 'true',
+          'APP_KEY': 'base64:${base64.encode(List.filled(32, 7))}',
+        },
+      );
+      for (final (method, path) in [
+        ('GET', '/admin/secret-aera'),
+        ('PATCH', '/admin/secret-area'),
+      ]) {
+        for (final html in [false, true]) {
+          final response = await ask(running, path, method: method, html: html);
+          expect((jsonDecode(response.body) as Map).keys, ['message']);
+          expect(response.body, isNot(contains('admin.area')));
         }
       }
     });

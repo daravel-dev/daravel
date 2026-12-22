@@ -864,7 +864,8 @@ always had:
 
 A renderer you registered for the exception still comes first, and a 404
 that a handler throws (`abort(404)`, `findOrFail`) keeps its body. Without
-`APP_DEBUG` no route is searched for or named.
+`APP_DEBUG` no route is searched for or named, and with
+`APP_ENV=production` never, also not with `APP_ALLOW_DEBUG_IN_PRODUCTION=true`.
 
 Solutions are fixes shown on the page: an exception can name its own
 (`implements ProvidesSolution`), a provider registered for a type adds

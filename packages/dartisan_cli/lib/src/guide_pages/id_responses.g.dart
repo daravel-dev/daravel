@@ -907,7 +907,9 @@ samping `message` yang selalu ada:
 
 Renderer yang Anda daftarkan untuk exception itu tetap didahulukan, dan 404
 yang dilempar handler (`abort(404)`, `findOrFail`) tetap memakai body-nya.
-Tanpa `APP_DEBUG` tidak ada route yang dicari atau disebut.
+Tanpa `APP_DEBUG` tidak ada route yang dicari atau disebut, dan dengan
+`APP_ENV=production` tidak pernah, juga dengan
+`APP_ALLOW_DEBUG_IN_PRODUCTION=true`.
 
 Solusi adalah perbaikan yang ditampilkan di halaman: exception bisa
 menyebut solusinya sendiri (`implements ProvidesSolution`), provider yang
