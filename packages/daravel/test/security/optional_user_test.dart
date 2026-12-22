@@ -11,9 +11,11 @@ import 'package:test/test.dart';
 void main() {
   late Object? outage;
   late AuthManager auth;
+  late bool keyless;
 
   setUp(() {
     outage = null;
+    keyless = false;
     auth = AuthManager(const AuthConfig())
       ..register(
         'token',
@@ -26,7 +28,7 @@ void main() {
             if (outage case final error?) {
               throw error;
             }
-            return _Member();
+            return _Member()..setAttr('id', keyless ? null : 1);
           },
         ),
       )
@@ -68,6 +70,71 @@ void main() {
         expect(await ask(), isNull);
       }
       await expectLater(ask(guard: 'strict'), throwsStateError);
+    });
+  });
+
+  group('in an application, a user who cannot be read is no guest', () {
+    late Application app;
+
+    setUp(() async {
+      app = Application.configure(basePath: Directory.systemTemp.path)
+          .withEnv({
+            'APP_ENV': 'testing',
+            'APP_KEY': 'base64:AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=',
+            'DB_DATABASE': ':memory:',
+          })
+          .withAuth((manager) => manager.register('token', auth.guard()))
+          // A public page that some members may not see.
+          .withPolicies(
+            (gate) => gate.define('read', (user, _) => user == null),
+          )
+          .withLogLevel(LogLevel.emergency)
+          .withRouting(
+            apiPrefix: '',
+            api: (router) {
+              router.get('/read', (_) => {'ok': true}).middleware(const [
+                'can:read',
+              ]);
+              router.get('/limited', (_) => {'ok': true}).middleware(const [
+                'throttle:60,1',
+              ]);
+            },
+          )
+          .create();
+      await app.boot();
+    });
+    tearDown(() => app.shutdown());
+
+    Future<int> get(String path, {bool member = true}) async {
+      final response = await app.handle(
+        Request.fake(
+          path: path,
+          headers: {if (member) 'authorization': 'Bearer 1'},
+        ),
+      );
+      return response.status;
+    }
+
+    test('for an ability that guests have', () async {
+      expect(await get('/read', member: false), 200);
+      expect(await get('/read'), 403);
+      outage = const ServiceUnavailableHttpException();
+      expect(await get('/read'), 503);
+      outage = StateError('the pool is closed');
+      expect(await get('/read'), 500);
+      expect(await get('/read', member: false), 200);
+    });
+
+    test('for the key of a rate limit', () async {
+      expect(await get('/limited'), 200);
+      outage = const ServiceUnavailableHttpException();
+      expect(await get('/limited'), 503);
+      outage = StateError('the pool is closed');
+      expect(await get('/limited'), 500);
+      expect(await get('/limited', member: false), 200);
+      outage = null;
+      keyless = true;
+      expect(await get('/limited'), 200, reason: 'a model not saved yet');
     });
   });
 }

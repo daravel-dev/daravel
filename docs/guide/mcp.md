@@ -285,7 +285,9 @@ one handlers see.
   sessions each process keeps; read past the near copy of `CACHE_PROCESS_L1_TTL`, so a
   session ended in one isolate is gone at once in the others) for
   `MCP_SESSION_TTL` after its last request. It is bound to the user who
-  started it: another user's request with it is a 403. A request without the
+  started it: another user's request with it is a 403, and one whose user
+  cannot be read (the store of the guard is down) fails with the guard's
+  error, for a JWT a 503. A request without the
   header is a 400, with an expired one a 404 (the client starts again).
   While the store cannot be reached (Redis is down) it is a 503: the session
   is still there, and the client tries again later.
