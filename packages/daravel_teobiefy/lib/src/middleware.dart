@@ -151,10 +151,10 @@ final class TeobiefyMiddleware implements Middleware {
         final clear = service.config.strictPayload
             ? const <String, Object?>{}
             : await request.bodyInput();
-        request.replace(
-          {...clear, ...payload}
-            ..removeWhere((k, _) => k == 'nonce' || k == 'data_enc'),
-        );
+        final input = {...clear, ...payload}
+          ..removeWhere((k, _) => k == 'nonce' || k == 'data_enc');
+        request.replace(input);
+        IdempotentMiddleware.compareBody(request, input);
       } on ServiceUnavailableHttpException {
         rethrow; // Whether the body is a replay is not known.
       } on Object catch (error) {

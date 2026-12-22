@@ -8529,6 +8529,9 @@ member IdType.integer(0) required I Function(int)
 member IdType.parse field final I Function(String)
 member IdType.string static method <I extends Object> -> IdType<I>
 member IdType.string(0) required I Function(String)
+member IdempotentMiddleware.compareBody static method -> void
+member IdempotentMiddleware.compareBody(0) required Request
+member IdempotentMiddleware.compareBody(1) required Object
 member IdempotentMiddleware.handle method -> Future<Response>
 member IdempotentMiddleware.handle(0) required Request
 member IdempotentMiddleware.handle(1) required Future<Response> Function(Request)

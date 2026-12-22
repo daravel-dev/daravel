@@ -129,6 +129,16 @@ final class IdempotentMiddleware implements Middleware {
     }
   }
 
+  static const String _bodyAttribute = 'daravel.idempotent.body';
+
+  /// Compares [request] with a repeat by [body] instead of by the bytes that
+  /// came. For a middleware that opens a sealed body: a client seals it anew
+  /// for each try, so the bytes differ and what is in them does not. [body]
+  /// is all the handler gets, made of what JSON has and uploaded files,
+  /// without what differs in each try (a nonce).
+  static void compareBody(Request request, Object body) =>
+      request.attributes[_bodyAttribute] = body;
+
   @override
   Future<Response> handle(Request request, Next next) async {
     if (const {'GET', 'HEAD', 'OPTIONS'}.contains(request.method)) {
@@ -349,11 +359,14 @@ final class IdempotentMiddleware implements Middleware {
 
   /// A hash of the path, the query and the body. A multipart body is
   /// hashed by its fields and files: its boundary differs in each attempt
-  /// of most clients.
+  /// of most clients. What [compareBody] was given goes before both.
   static Future<String> _fingerprint(Request request) async {
     final type = request.headers.contentType;
+    final opened = request.attributes[_bodyAttribute];
     final Object body;
-    if (multipartBoundary(type) != null) {
+    if (opened != null) {
+      body = {'opened': await _parts(opened)};
+    } else if (multipartBoundary(type) != null) {
       body = await _parts(await request.body()) ?? '';
     } else {
       body = _hash(await request.bytes());
