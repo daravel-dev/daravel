@@ -96,6 +96,18 @@ isolate langsung terlihat di isolate lain.
 bawaan sebelum 1.30; `APP_ISOLATES=auto` lalu menahan server pada satu
 isolate ([Operasional](operations.md#app_isolatesauto)).
 
+Nilai yang Anda dapat dari `get`, `remember`, `rememberForever`, dan
+`flexible` boleh Anda ubah tanpa terlihat pemanggil lain pada store yang
+menyimpan JSON (`redis`, `file`, `database`, dan `process` untuk nilai
+berbentuk JSON), baik nilai itu sudah tersimpan, Anda yang menghitungnya,
+maupun Anda menunggu pemanggil lain yang menghitungnya; `memory`, `tiered`,
+dan `process` untuk nilai lain bisa memberi semua pemanggil satu objek yang
+disimpannya, jadi salin dulu sebelum mengubahnya.
+Pemanggil yang menunggu mendapat salinan dengan tipe yang sama seperti hasil
+callback, termasuk objek dari kelas Anda sendiri, dibuat seperti pesan ke
+isolate lain; nilai yang tidak bisa dikirim ke isolate lain (misalnya karena
+memegang socket) tetap menjadi satu objek bagi semua yang menunggu.
+
 `Cache.flexible` menyajikan nilai stale sementara satu refresh di latar
 belakang per key berjalan. Jika refresh itu gagal, error-nya dicatat di log
 (pemanggil sudah mendapat nilainya) dan key tersebut tidak di-refresh lagi

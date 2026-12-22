@@ -159,7 +159,8 @@ broadcast; locks and rate limits go to the `redis` store as usual. Until
 tracking is running, and on servers without it, every read goes to Redis.
 An entry lives at most `REDIS_TIERED_TTL` and follows the key's own time to
 live; at most `REDIS_TIERED_MAX_KEYS` stay, the least recently read leaving
-first.
+first. A read from L1 gives the object kept there, the same one to every
+caller in the isolate: copy a list or a map before you change it.
 
 ## Cache tags
 

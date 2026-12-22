@@ -170,7 +170,9 @@ nilai-nilai itu yang di-broadcast; lock dan rate limit tetap ke store
 tidak mendukungnya, setiap pembacaan langsung ke Redis. Sebuah entri hidup
 paling lama `REDIS_TIERED_TTL` dan mengikuti time to live key-nya sendiri;
 paling banyak `REDIS_TIERED_MAX_KEYS` yang disimpan, dan yang paling lama
-tidak dibaca keluar lebih dulu.
+tidak dibaca keluar lebih dulu. Pembacaan dari L1 memberi objek yang disimpan
+di sana, objek yang sama bagi setiap pemanggil di isolate itu: salin list atau
+map sebelum mengubahnya.
 
 ## Cache tags
 
