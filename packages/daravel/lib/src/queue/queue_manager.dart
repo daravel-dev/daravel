@@ -672,15 +672,19 @@ final class JobProcessor {
         !_exhausted(payload, queued.attempts, maxTries);
     // A step that fails (the store is down) leaves the job reserved: it runs
     // again once that ends, also one that was to fail with tries left.
+    void stillReserved() {
+      if (canRunBeside) {
+        timedOutAndReleased++;
+        onHandlerLeft?.call();
+        onStillReserved?.call();
+      }
+    }
+
     Future<T> orStillReserved<T>(Future<T> step) async {
       try {
         return await step;
       } on Object {
-        if (canRunBeside) {
-          timedOutAndReleased++;
-          onHandlerLeft?.call();
-          onStillReserved?.call();
-        }
+        stillReserved();
         rethrow;
       }
     }
@@ -708,9 +712,12 @@ final class JobProcessor {
       ),
     );
     if (exhausted) {
-      await orStillReserved(
+      final removed = await orStillReserved(
         _fail(driver, queued, error, trace ?? StackTrace.current, job: job),
       );
+      if (!removed) {
+        stillReserved();
+      }
       return .failed;
     }
     // The worker that sees the job released beside its handler stops after its
@@ -1168,7 +1175,10 @@ final class JobProcessor {
   /// as a whole, [_failAttempts] times in all, and not the removal alone. After the
   /// last one the error is thrown: nothing is recorded, and the job stays
   /// reserved until `retry_after` and is failed again then.
-  Future<({Object id})?> _recordThenFinish(
+  ///
+  /// Answers the id of the record and whether the job left the queue; null
+  /// when another worker has the job.
+  Future<({Object id, bool removed})?> _recordThenFinish(
     QueueDriver driver,
     QueuedJob queued,
     Object error,
@@ -1224,7 +1234,7 @@ final class JobProcessor {
               released = true;
               await _releaseUnique(queued.payload);
             }
-            return (id: id!);
+            return (id: id!, removed: true);
           },
           connection: driver.connection,
           attempts: _failAttempts,
@@ -1247,9 +1257,11 @@ final class JobProcessor {
       }
       rethrow;
     }
+    var removed = true;
     try {
       await _finish(driver, queued, queued.payload);
     } on Object catch (removeError, removeTrace) {
+      removed = false;
       logger?.error(
         'Job ${queued.id} is in failed_jobs but could not be removed from '
         'queue [${queued.queue}]; it may run again',
@@ -1258,10 +1270,12 @@ final class JobProcessor {
         context: <String, Object?>{'job_id': queued.id, 'queue': queued.queue},
       );
     }
-    return (id: id);
+    return (id: id, removed: removed);
   }
 
-  Future<void> _fail(
+  /// Fails [queued] for good; false when it is still in the queue all the
+  /// same, and runs again once its reservation ends.
+  Future<bool> _fail(
     QueueDriver driver,
     QueuedJob queued,
     Object error,
@@ -1270,7 +1284,7 @@ final class JobProcessor {
   }) async {
     final recorded = await _recordThenFinish(driver, queued, error, stackTrace);
     if (recorded == null) {
-      return; // Another worker runs it: no record, no hook, no event.
+      return true; // Another worker runs it: no record, no hook, no event.
     }
     final failedId = recorded.id;
     logger?.error(
@@ -1300,6 +1314,7 @@ final class JobProcessor {
         failedId: failedId,
       ),
     );
+    return recorded.removed;
   }
 
   static DateTime _utcNow() => Clock.now().toUtc();

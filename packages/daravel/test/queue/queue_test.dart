@@ -227,7 +227,7 @@ final class Outlasting extends Job {
   }
 }
 
-/// A queue that [releases] a job as the test says, and does nothing else.
+/// A queue that [releases] a job as the test says and cannot delete one.
 final class _ReleaseQueue implements QueueDriver {
   _ReleaseQueue(this.releases);
 
@@ -238,6 +238,9 @@ final class _ReleaseQueue implements QueueDriver {
 
   @override
   Future<void> release(QueuedJob job, Duration delay) => releases();
+
+  @override
+  Future<void> delete(QueuedJob job) async => throw StateError('read only');
 
   @override
   Object? noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
@@ -998,6 +1001,11 @@ void main() {
   // take it again once retry_after is over.
   for (final (what, job, trigger) in [
     (
+      'counted (maxExceptions)',
+      const Outlasting(maxExceptions: 2),
+      "before insert on cache when new.key like '%job-exceptions%'",
+    ),
+    (
       'released',
       const Outlasting(),
       'before update on jobs when new.reserved_at is null',
@@ -1015,7 +1023,10 @@ void main() {
   ]) {
     test('a job past its timeout that cannot be $what stops the worker for a '
         'restart too', () async {
-      await boot('database', env: {'QUEUE_RETRY_AFTER': '1s'});
+      await boot(
+        'database',
+        env: {'QUEUE_RETRY_AFTER': '1s', 'CACHE_STORE': 'database'},
+      );
       await app!.run(() async {
         Outlasting.running = Outlasting.most = 0;
         // The rest of the store works: only this one write fails.
@@ -1024,8 +1035,13 @@ void main() {
           "begin select raise(abort, 'no store'); end",
         );
         await Queue.push(job);
-        var told = 0;
-        Queue.manager.processor.onStillReserved = () => told++;
+        final told = <String>[];
+        Queue.manager.processor
+          ..onHandlerLeft = () {
+            told.add('left');
+            return Duration.zero;
+          }
+          ..onStillReserved = () => told.add('reserved');
         final code = await QueueWorker(Queue.manager).run(
           const WorkerOptions(
             sleep: Duration(milliseconds: 100),
@@ -1034,12 +1050,32 @@ void main() {
         );
         expect(Outlasting.most, 1, reason: 'no try beside the first');
         expect(code, 1, reason: 'a restart, as after a release');
-        expect(told, 1, reason: 'a scheduler has to end as well');
+        expect(told.first, 'left', reason: 'a scheduler ends as well');
+        expect(told.last, 'reserved', reason: 'and at once');
         final row = (await DB.table('jobs').get()).single;
         expect(row['reserved_at'], isNotNull, reason: 'for another worker');
       });
     });
   }
+
+  test('a job past its timeout that is in failed_jobs but still in its queue '
+      'counts as one that can run again', () async {
+    await boot('memory');
+    await app!.run(() async {
+      var told = 0;
+      final processor = Queue.manager.processor..onStillReserved = () => told++;
+      await Queue.push(const Outlasting(failOnTimeout: true));
+      final queued = await Queue.connection().pop('default');
+      final outcome = await processor.process(
+        _ReleaseQueue(() async {}),
+        queued!,
+      );
+      expect(outcome, JobOutcome.failed);
+      expect(await processor.failedJobs.all(), hasLength(1));
+      expect(processor.timedOutAndReleased, 1);
+      expect(told, 1);
+    });
+  });
 
   test('a job on its last try that cannot be failed does not stop the worker: '
       'it never runs again', () async {
