@@ -82,4 +82,41 @@ void main() {
     expect(model.readAsStringSync(), contains('String get text'));
     expect(await run(['model:sync', '--boot', '--check']), 0);
   });
+
+  test('a model whose table does not exist fails the run', () async {
+    expect(await run(['model:sync', '--boot']), 1);
+    expect(await run(['model:sync', '--boot', '--check']), 1);
+    expect(await run(['model:sync', '--boot', '--dry-run']), 1);
+    expect(await run(['model:sync', '--boot', 'Note']), 1);
+  });
+
+  test('the other models are still written when one has no table', () async {
+    expect(await run(['migrate']), 0);
+    File(p.join(model.parent.path, 'order.dart')).writeAsStringSync(
+      _model.replaceAll('Note', 'Order').replaceAll('notes', 'orders'),
+    );
+    expect(await run(['model:sync', '--boot']), 1);
+    expect(model.readAsStringSync(), contains('String get text'));
+    // Asked for the one that has its table, the run did what it was told.
+    expect(await run(['model:sync', '--boot', 'Note']), 0);
+  });
+
+  test('a model that is not synced from this database does not', () async {
+    expect(await run(['migrate']), 0);
+    // On another connection: model:sync reads the default one only.
+    File(p.join(model.parent.path, 'legacy_order.dart')).writeAsStringSync(
+      _model
+          .replaceAll('Note', 'LegacyOrder')
+          .replaceAll("table: 'notes',", "table: 'o', connection: 'legacy',"),
+    );
+    // Without the region model:sync writes nothing in it.
+    File(p.join(model.parent.path, 'view_row.dart')).writeAsStringSync(
+      _model
+          .replaceAll('Note', 'ViewRow')
+          .replaceAll('notes', 'view_rows')
+          .replaceAll(RegExp('  // </?dartisan:accessors>\n'), ''),
+    );
+    expect(await run(['model:sync', '--boot']), 0);
+    expect(await run(['model:sync', '--boot', '--check']), 0);
+  });
 }

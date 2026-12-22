@@ -1075,6 +1075,10 @@ application no longer accepts, say an accessor whose type changed, is
 repaired by syncing again.
 
 - `--check` writes nothing and exits 1 when a model is out of date (CI).
+- A model whose table does not exist cannot be synced: the run says so,
+  writes the others and exits 1, so run `dartisan migrate` first, in CI too.
+  It reads the default connection; a model with a `connection:` of its own
+  is skipped when its table is not there, and that is no failure.
 - A generated column (`ColumnInfo.generation`) gets a getter and a `cols`
   entry, but no setter and no `createWith`, `makeWith`, `fillWith` or
   `updateWith` parameter: the database computes it and refuses a value

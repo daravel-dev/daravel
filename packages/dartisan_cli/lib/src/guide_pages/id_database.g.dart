@@ -1131,6 +1131,11 @@ diperbaiki dengan sync ulang.
 
 - `--check` tidak menulis apa pun dan keluar dengan kode 1 bila ada model
   yang usang (CI).
+- Model yang tabelnya belum ada tidak bisa disinkronkan: perintah ini
+  menyebutkannya, tetap menulis model lain, lalu keluar dengan kode 1. Jadi
+  jalankan `dartisan migrate` dulu, juga di CI. Yang dibaca adalah koneksi
+  default; model dengan `connection:` sendiri dilewati bila tabelnya tidak
+  ada di sana, dan itu bukan kegagalan.
 - Kolom generated (`ColumnInfo.generation`) mendapat getter dan entri
   `cols`, tetapi tidak mendapat setter maupun parameter `createWith`,
   `makeWith`, `fillWith`, atau `updateWith`: database yang menghitungnya
