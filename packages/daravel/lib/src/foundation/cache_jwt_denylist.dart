@@ -10,6 +10,9 @@ part of 'application.dart';
 /// application keys that could evict them (#169). A store that fails makes
 /// the guard fail, never admit.
 ///
+/// The id of a token without `exp` is stored with `forever`, which is ten
+/// years in the database store, as in Laravel.
+///
 /// It lives in the composition root because it joins the auth and cache
 /// modules, which may not import each other.
 final class CacheJwtDenylist implements JwtDenylist {
@@ -28,6 +31,11 @@ final class CacheJwtDenylist implements JwtDenylist {
 
   @override
   Future<void> add(String jti, DateTime expiresAt) async {
+    if (expiresAt.year >= 9999) {
+      // A token without `exp`: a time to live that long overflows the
+      // `expiration` column of the database store.
+      return store.forever('$prefix$jti', true);
+    }
     final left = expiresAt.difference(Clock.now().toUtc());
     if (left > Duration.zero) {
       await store.put('$prefix$jti', true, ttl: left);

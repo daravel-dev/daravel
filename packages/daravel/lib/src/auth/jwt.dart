@@ -785,7 +785,11 @@ final class JwtCodec {
 
 /// Revoked token ids (`jti`) until their expiry.
 abstract interface class JwtDenylist {
-  /// Revokes the token [jti] until [expiresAt].
+  /// Revokes the token [jti] until [expiresAt]. A token without `exp` never
+  /// stops verifying by itself, so its id must be kept without an end: it
+  /// comes with the last second of the year 9999, which a denylist whose
+  /// storage ends before that (a MySQL `TIMESTAMP`, in 2038) must hold to
+  /// what it can store.
   Future<void> add(String jti, DateTime expiresAt);
 
   /// Whether the token [jti] is revoked.
@@ -943,7 +947,8 @@ final class JwtGuard<T extends Authenticatable> extends RequestGuard<T> {
 
   /// Revokes [token] (defaults to the token this guard authenticated the
   /// current request with, [claims]; without one nothing is revoked) via
-  /// the denylist until it expires. Throws [StateError] without a denylist.
+  /// the denylist until it expires, or for good when it has no `exp`.
+  /// Throws [StateError] without a denylist.
   ///
   /// A [token] given is verified first: its signature must be one of the
   /// ring's (an expired token may still be revoked), or [JwtException] is
@@ -978,14 +983,16 @@ final class JwtGuard<T extends Authenticatable> extends RequestGuard<T> {
     final expires = current!.expiresAt;
     await list.add(
       jti,
-      expires == null
-          ? _clock().add(const Duration(days: 365))
-          : _laterWithin(expires, codec.leeway),
+      expires == null ? _noExpiry : _laterWithin(expires, codec.leeway),
     );
     if (token == null) {
       forgetUser();
     }
   }
+
+  /// The end of a token without `exp`: a `DATETIME` holds it, unlike
+  /// [JwtClaims._maxMs].
+  static final DateTime _noExpiry = DateTime.utc(9999, 12, 31, 23, 59, 59);
 
   /// [time] plus [duration], held to the latest instant a [DateTime] holds:
   /// a claim's `exp` near it plus the leeway would not fit.
