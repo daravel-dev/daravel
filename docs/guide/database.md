@@ -2236,9 +2236,11 @@ only; MySQL and MariaDB lock every row they count, as in Laravel.
 
 `count()` and the other aggregates read a union, or a query with `having`,
 the same way: `sum('total')` adds up the `total` column of its rows, and
-its `limit` holds. Raw SQL (`sum(DB.raw('n * 2'))`) reads those rows too, and
-over a join without a `select()` they hold the columns of the query's own
-table alone: write `sum('item_id')`, or select what is summed. `distinct().count()` is the number of distinct rows.
+its `limit` holds. Raw SQL (`sum(DB.raw('n * 2'))`) reads those rows too.
+Over a join without a `select()` a column name, `sum('item_id')` or
+`sum(DB.raw('item_id'))`, may be one of any table, and must be in only one of
+them; other raw SQL finds the columns of the query's own table alone, so select
+what is summed. `distinct().count()` is the number of distinct rows.
 Laravel ignores the `distinct()` there and in the total of `paginate()`.
 After `groupBy()` alone, `count()` is the count of the first group, as in
 Laravel; the number of groups is `(await query.get()).length`, or the total

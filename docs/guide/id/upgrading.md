@@ -118,6 +118,55 @@ User guard itu perlu login sekali lagi, termasuk yang memakai "remember me",
 karena keduanya disimpan dengan nama guard. Jalan kembali ke 1.31 adalah nama
 lama: session dan cookie yang tersimpan dengan nama itu lalu berlaku lagi.
 
+### PostgreSQL: tanggal di array dan di kolom teks
+<!-- sha256:645e4af53cf6 -->
+
+Menyangkut Anda bila aplikasi mengikat `DateTime` ke kolom `text` atau
+`varchar`, atau list-nya ke `timestamp[]`, `text[]`, atau `varchar[]`. Catatan
+upgrade di changelog menjelaskan cara mendaftar kolom-kolomnya dan apa isi
+masing-masing. Perbaiki baris lama selagi aplikasi dihentikan, sebelum versi
+baru dijalankan, semua tabel dan kolom dalam satu transaksi:
+
+```sql
+BEGIN;
+CREATE TABLE dates_corrected_132 AS SELECT now() AS corrected_at;
+UPDATE shifts SET starts = ARRAY(
+  SELECT d AT TIME ZONE 'Europe/Berlin' AT TIME ZONE 'UTC'
+  FROM unnest(starts) WITH ORDINALITY AS u(d, n) ORDER BY n)
+WHERE array_ndims(starts) = 1;
+UPDATE shifts SET notes = ARRAY(
+  SELECT CASE
+    WHEN d ~ '^[1-9]\d{3}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3,6}[+-]\d\d:\d\d$'
+    THEN to_char(d::timestamptz AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS')
+      || substring(d FROM '\.\d+') || 'Z'
+    ELSE d END
+  FROM unnest(notes) WITH ORDINALITY AS u(d, n) ORDER BY n)
+WHERE array_ndims(notes) = 1
+  AND notes::text ~ 'T\d\d:\d\d:\d\d\.\d{3,6}[+-]\d\d:\d\d';
+UPDATE shifts SET note = btrim(note::text, '''')
+WHERE note::text ~
+  '^''\d{4,6}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3,6}Z( BC)?''$';
+COMMIT;
+```
+
+- `UPDATE` yang pertama harus mengubah sebuah baris satu kali saja, dan tidak
+  boleh mengenai baris yang ditulis versi baru: keduanya akan membuat waktunya
+  bergeser. Karena itu script ini diawali dengan membuat tabelnya sendiri. Bila
+  script dijalankan lagi, tabel itu sudah ada, sehingga script gagal dan tidak
+  mengubah apa pun. Hapus tabel itu setelah upgrade selesai.
+- `starts` adalah `timestamp[]` dari proses yang tidak berjalan di UTC: ganti
+  `Europe/Berlin` dengan zona proses itu, dan ulangi statement-nya untuk setiap
+  kolom seperti itu. Lewati untuk proses di UTC, dan kecualikan baris yang
+  list-nya memang sudah UTC.
+- `notes` adalah `text[]` atau `varchar[]`, `note` kolom teks: juga satu
+  statement untuk setiap kolom. Tanggal dikenali dari bentuk yang ditulis versi
+  lama. Di dalam list bentuk itu adalah ISO 8601 dengan offset, jadi teks Anda
+  sendiri yang bentuknya persis sama ikut menjadi waktu yang sama dalam UTC.
+  Tahun sebelum 1000 atau sesudah 9999 di dalam list dibiarkan apa adanya.
+- `date[]` tetap menyimpan harinya. Tanggal yang dimasukkan SQL Anda sendiri ke
+  JSON atau ke teks yang lebih panjang (`jsonb_build_object('at', ?::text)`)
+  tetap bertanda kutip: perbaiki di tempatnya.
+
 ## Sebelum deploy
 <!-- sha256:cef9784cee3b -->
 
