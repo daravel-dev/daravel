@@ -8342,6 +8342,10 @@ member IdempotentMiddleware.required field final bool
 member IdempotentMiddleware.runningAttribute field static const String
 member IdempotentMiddleware.scope field final FutureOr<String?> Function(Request)?
 member IdempotentMiddleware.store field final String?
+member IdempotentMiddleware.tellApart static method -> void
+member IdempotentMiddleware.tellApart(0) required Request
+member IdempotentMiddleware.tellApart(1) required String
+member IdempotentMiddleware.tellApart(2) required Object?
 member IdempotentMiddleware.ttl field final Duration
 member ImageRule.parameters getter -> Map<String, Object?>
 member InArrayRule.name getter -> String

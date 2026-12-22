@@ -421,7 +421,7 @@ yang dihitung sebelum upgrade tidak dibaca lagi, dan setiap batas mulai dari
 awal satu kali.
 
 ## Percobaan ulang yang aman
-<!-- sha256:fad7dd28f8cb -->
+<!-- sha256:c6e4f8869222 -->
 
 Sebuah ponsel mengirim `POST /orders`, server menulis pesanannya, lalu
 jawabannya hilang di perjalanan pulang. Aplikasi tidak tahu bagian mana yang
@@ -478,6 +478,16 @@ router
     .post('/orders', orders.store)
     .idempotent(scope: (request) => request.header('X-Tenant'));
 ```
+
+Middleware yang mengenali tenant juga bisa mengatakannya sekali untuk semua
+route:
+
+```dart
+IdempotentMiddleware.tellApart(request, 'tenant', tenant.id);
+```
+
+Team aktif dari [permission](permissions.md#teams) sudah dibedakan tanpa
+keduanya, asalkan ditetapkan sebelum handler.
 
 **Di mana ia berjalan.** Setelah semua middleware lain di route itu, di mana
 pun Anda menulis `.idempotent()`: user yang sudah tidak berhak mendapat `401`

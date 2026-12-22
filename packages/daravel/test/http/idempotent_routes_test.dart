@@ -356,6 +356,38 @@ void main() {
     });
   });
 
+  test(
+    'what a middleware tells apart is another record on every route',
+    () async {
+      await boot((r) {
+        Middleware tenant() => FunctionalMiddleware((request, next) {
+          final id = request.header('x-tenant');
+          IdempotentMiddleware.tellApart(request, 'tenant', id);
+          return next(request);
+        });
+        r.post('/a', create).middleware([tenant()]).idempotent();
+        r
+            .post('/scoped', create)
+            .middleware([tenant()])
+            .idempotent(scope: (request) => request.header('x-shop'));
+      });
+      Future<Object?> order(
+        String path,
+        String? tenant, [
+        String? shop,
+      ]) async => json(
+        await send(path, headers: {'x-tenant': ?tenant, 'x-shop': ?shop}),
+      );
+      expect(await order('/a', '1'), {'order': 1});
+      expect(await order('/a', '2'), {'order': 2});
+      expect(await order('/a', null), {'order': 3});
+      expect(await order('/a', '1'), {'order': 1});
+      expect(await order('/scoped', '1', '9'), {'order': 4});
+      expect(await order('/scoped', '9', '1'), {'order': 5});
+      expect(await order('/scoped', '1', '9'), {'order': 4});
+    },
+  );
+
   group('a form request that no longer allows it', () {
     late bool allowed;
 

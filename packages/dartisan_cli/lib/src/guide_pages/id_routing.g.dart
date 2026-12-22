@@ -473,6 +473,16 @@ router
     .idempotent(scope: (request) => request.header('X-Tenant'));
 ```
 
+Middleware yang mengenali tenant juga bisa mengatakannya sekali untuk semua
+route:
+
+```dart
+IdempotentMiddleware.tellApart(request, 'tenant', tenant.id);
+```
+
+Team aktif dari [permission](permissions.md#teams) sudah dibedakan tanpa
+keduanya, asalkan ditetapkan sebelum handler.
+
 **Di mana ia berjalan.** Setelah semua middleware lain di route itu, di mana
 pun Anda menulis `.idempotent()`: user yang sudah tidak berhak mendapat `401`
 atau `403`, bukan jawaban yang tersimpan. Ia berjalan sebelum validasi yang

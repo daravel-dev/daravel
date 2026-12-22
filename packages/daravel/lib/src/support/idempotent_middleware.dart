@@ -92,6 +92,26 @@ final class IdempotentMiddleware implements Middleware {
     'date',
   };
 
+  static const String _apartAttribute = 'daravel.idempotent.apart';
+
+  /// Keeps the answers of [request] apart from those to requests with
+  /// another [value] under [name], on every idempotent route it reaches; a
+  /// null [value] takes the name out. For the middleware that finds the
+  /// tenant: user 7 of two tenants is one user to the framework. Call it
+  /// before the handler, with a value whose text says which one it is (an
+  /// id). `setPermissionsTeamId` of `daravel_permission` does so for the
+  /// team.
+  static void tellApart(Request request, String name, Object? value) {
+    final apart =
+        (request.attributes[_apartAttribute] ??= <String, String>{})
+            as Map<String, String>;
+    if (value == null) {
+      apart.remove(name);
+    } else {
+      apart[name] = '$value';
+    }
+  }
+
   @override
   Future<Response> handle(Request request, Next next) async {
     if (const {'GET', 'HEAD', 'OPTIONS'}.contains(request.method)) {
@@ -235,7 +255,7 @@ final class IdempotentMiddleware implements Middleware {
 
   /// What the record and the lock are kept under: the route, the host (it may
   /// be the tenant, and users of two tenants can share an id), the method,
-  /// [scope], who asks and the key. The cache store adds the prefix of the
+  /// what [tellApart] was given and [scope], who asks and the key. The cache store adds the prefix of the
   /// application.
   Future<String> _identify(
     Request request,
@@ -243,12 +263,17 @@ final class IdempotentMiddleware implements Middleware {
     Container container,
   ) async {
     final route = request.route;
+    final apart =
+        request.attributes[_apartAttribute] as Map<String, String>? ?? const {};
     return _hash(
       utf8.encode(
         jsonEncode([
           route?.path ?? request.path,
           request.host.toLowerCase(),
           request.method,
+          [
+            for (final name in apart.keys.toList()..sort()) [name, apart[name]],
+          ],
           await scope?.call(request),
           ...await _who(request, container.tryMake<AuthManager>()),
           key,

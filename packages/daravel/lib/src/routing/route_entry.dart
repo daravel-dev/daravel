@@ -523,7 +523,9 @@ final class RouteEntry {
   /// - An answer below 400 is kept for [ttl], for one user of one guard,
   ///   route, method and host. A guest is its client address. An application that finds
   ///   its tenant in another way, such as a header, must return it from
-  ///   [scope], or users of two tenants with one id share their answers.
+  ///   [scope], or give it to `IdempotentMiddleware.tellApart` in the
+  ///   middleware that finds it, or users of two tenants with one id share
+  ///   their answers.
   /// - The same key with another path, query or body is a 422, and one
   ///   whose first request still runs a 409 with `Retry-After`.
   /// - When the cache [store] (`CACHE_STORE` by default) cannot be reached,

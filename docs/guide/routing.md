@@ -440,6 +440,15 @@ router
     .idempotent(scope: (request) => request.header('X-Tenant'));
 ```
 
+The middleware that finds the tenant can say it once for all routes instead:
+
+```dart
+IdempotentMiddleware.tellApart(request, 'tenant', tenant.id);
+```
+
+The current team of [permissions](permissions.md#teams) is told apart
+without either, when it is set before the handler.
+
 **Where it runs.** After every other middleware of the route, wherever you
 write `.idempotent()`: a user who may no longer do this gets the `401` or
 `403`, not the stored answer. It runs before the declared validation, because
