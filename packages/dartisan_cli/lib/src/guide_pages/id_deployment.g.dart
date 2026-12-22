@@ -593,7 +593,7 @@ bisa menjalankan proses dengan `.env` lain; selain itu, sebelum queue dan
 scheduler tertanam start. `queue:work`, `schedule:run`,
 dan command lain tidak menjalankannya, jadi beri mereka environment yang
 sama dengan replika. `dartisan doctor` melaporkan apa yang ditolak
-`APP_CLUSTERED=true` sebagai error; peringatannya tidak ikut dilaporkan,
+`APP_CLUSTERED=true` atau `APP_PROCESSES` sebagai error; peringatannya tidak ikut dilaporkan,
 karena akan menggagalkan `doctor --production`. Laravel tidak punya
 pemeriksaan seperti ini (`CACHE_STORE` default-nya `database`): ini
 tambahan Daravel.
