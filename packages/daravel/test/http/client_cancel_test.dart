@@ -203,6 +203,58 @@ void main() {
     });
   });
 
+  for (final own in [true, false]) {
+    test('${own ? 'past its own timeout' : 'cancelled'} after a redirect, it '
+        'closes the connection it waits on, and none of another '
+        'call', () async {
+      // Answers `/moved` with a redirect to [server], `/slow` once told.
+      final slow = Completer<void>();
+      final origin = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => origin.close(force: true));
+      var slowCalls = 0;
+      origin.listen((r) async {
+        if (r.uri.path == '/moved') {
+          r.response
+            ..statusCode = 302
+            ..headers.set('location', _url);
+        } else {
+          slowCalls++;
+          await slow.future;
+          r.response.write('slow');
+        }
+        await r.response.close();
+      });
+      final from = 'http://127.0.0.1:${origin.port}';
+      await app.run(() async {
+        App.make<HttpClientFactory>().maxConnectionsPerHost = 1;
+        final token = CancellationToken();
+        final moved = expectLater(
+          token.run(
+            () =>
+                Http.timeout(Duration(milliseconds: own ? 500 : 30000))
+                    .get('$from/moved'),
+          ),
+          own ? throwsA(isA<ConnectionException>()) : cancelled,
+        );
+        await waitFor(() => received.any((n) => n > 0));
+        // Takes the connection that the redirect came on.
+        final other = Http.get('$from/slow')
+            .then<Object?>((r) => r.body, onError: (Object e) => e);
+        await waitFor(() => slowCalls == 1);
+        if (!own) {
+          token.cancel('x');
+        }
+        await moved.timeout(soon);
+        await waitFor(() => closed.single);
+        slow.complete();
+        expect(await other.timeout(soon), 'slow');
+        // The only place of that host is free again.
+        answer = 'HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nok';
+        expect((await Http.get(_url).timeout(soon)).body, 'ok');
+      });
+    });
+  }
+
   for (final (what, send) in [
     ('a GET', () => Http.get(_url)),
     // More than dart:io holds back until the request is closed.

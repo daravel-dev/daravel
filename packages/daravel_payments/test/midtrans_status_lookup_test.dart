@@ -27,6 +27,8 @@ final class _Response extends Stream<List<int>> implements HttpClientResponse {
   @override
   int get contentLength => bytes.length;
   @override
+  bool get isRedirect => false;
+  @override
   final headers = _Headers();
   @override
   StreamSubscription<List<int>> listen(
@@ -49,6 +51,8 @@ final class _Request implements HttpClientRequest {
   final Uri url;
   final _Client client;
   final result = Completer<HttpClientResponse>();
+  @override
+  bool followRedirects = true;
   @override
   final headers = _Headers();
   @override
