@@ -2,9 +2,11 @@ import 'dart:io';
 
 import 'package:yaml/yaml.dart';
 
+import 'conventions.dart';
 import 'guide_pages.dart';
 import 'includes.dart';
 import 'landing.dart';
+import 'llms.dart';
 import 'i18n.dart';
 import 'site.dart';
 
@@ -22,9 +24,12 @@ import 'site.dart';
 ///    block of the guide and of the READMEs ([includeReadmes]) with that
 ///    region of a compiled test file, so their snippets are the code the
 ///    test suite runs.
-/// 3. Builds the site into `build/site`: the landing pages, and the guide
+/// 3. Bundles the guide, and docs/conventions.md, into `dartisan_cli` for
+///    `mcp:serve`, AGENTS.md and mcp.daravel.dev.
+/// 4. Builds the site into `build/site`: the landing pages, and the guide
 ///    of this checkout as `docs/<version>/` (sidebar from
-///    `docs/guide/navigation.yaml`, versions from `docs/versions.yaml`).
+///    `docs/guide/navigation.yaml`, versions from `docs/versions.yaml`),
+///    with each English page also as Markdown, and `llms.txt`.
 ///    `--keep` adds to an existing build, so the docs workflow can build
 ///    every version from its own branch into one site.
 void main(List<String> args) {
@@ -118,6 +123,10 @@ void main(List<String> args) {
       ).replaceAll(releaseMarker, '<!-- release -->$release<!-- /release -->'),
     );
   }
+  // What agents read before they write code (`conventions`, AGENTS.md).
+  final conventions = File(conventionsSource);
+  final conventionsText = expanded(conventions);
+  write(conventions, conventionsText);
   if (broken.isNotEmpty) {
     stderr.writeln(
       'Include blocks that cannot be filled:\n  ${broken.join('\n  ')}',
@@ -147,6 +156,7 @@ void main(List<String> args) {
     }
   }
   write(File(guidePagesIndex), renderGuidePagesIndex(guidePages.keys));
+  write(File(conventionsFile), renderConventions(conventionsText));
   // Translations: a stale or unstamped one fails the check; pages without
   // one are listed (the site shows them in English with a notice).
   final translations = checkTranslations(guide);
@@ -182,7 +192,13 @@ void main(List<String> args) {
     return;
   }
   final localNav = readNavigation(File('docs/guide/navigation.yaml'));
-  final problems = checkNavigation(guide, localNav);
+  final problems = [
+    ...checkNavigation(guide, localNav),
+    ...checkIndexLines(
+      File('docs/guide/index.md').readAsStringSync(),
+      localNav,
+    ),
+  ];
   if (problems.isNotEmpty) {
     stderr.writeln(problems.join('\n'));
     exitCode = 1;
@@ -221,6 +237,8 @@ void main(List<String> args) {
   final out = Directory(option('out') ?? 'build/site');
   final pages = buildSite(
     guide: siteGuide,
+    // The conventions of the same branch as the guide.
+    conventions: File('${siteGuide.parent.path}/conventions.md'),
     out: out,
     version: version,
     defaultVersion: defaultVersion,

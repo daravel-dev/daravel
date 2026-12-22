@@ -1,5 +1,5 @@
 <!-- source: testing.md -->
-<!-- sha256:17a8f1b80faa -->
+<!-- sha256:1cc0fdd1b62b -->
 # Testing
 
 `package:daravel_test` menjalankan aplikasi Anda tanpa membuka socket:
@@ -53,7 +53,9 @@
   test seperti itu.
 
 Jalankan suite-nya dengan `dartisan test` (`--coverage` menulis
-`coverage/`).
+`coverage/`), atau bersama semua yang harus dilewati sebuah perubahan,
+termasuk format dan analisis, lewat
+[`dartisan check`](dartisan.md#memeriksa-perubahan).
 
 ### Aplikasi untuk test
 <!-- sha256:83582e0ed7da -->

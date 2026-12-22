@@ -55,7 +55,9 @@ const String pageIdTesting = r'''# Testing
   test seperti itu.
 
 Jalankan suite-nya dengan `dartisan test` (`--coverage` menulis
-`coverage/`).
+`coverage/`), atau bersama semua yang harus dilewati sebuah perubahan,
+termasuk format dan analisis, lewat
+[`dartisan check`](dartisan.md#memeriksa-perubahan).
 
 ### Aplikasi untuk test
 

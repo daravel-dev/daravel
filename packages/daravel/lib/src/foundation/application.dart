@@ -24,6 +24,7 @@ import '../concurrency/concurrency.dart';
 import '../database/database_manager.dart';
 import '../database/orphaned_session_ender.dart';
 import '../database/query_executor.dart';
+import '../database/orm/discarded_attributes.dart';
 import '../database/orm/model.dart';
 import '../database/orm/model_definition.dart';
 import '../database/orm/model_registry.dart';
@@ -1322,6 +1323,12 @@ final class Application {
         }
         return manager;
       });
+
+    if (appConfig.debug || appConfig.isTesting) {
+      container.instance<DiscardedAttributes>(
+        DiscardedAttributes(logger.warning),
+      );
+    }
 
     middleware
       ..aliasFactory('auth', AuthenticateMiddleware.new)

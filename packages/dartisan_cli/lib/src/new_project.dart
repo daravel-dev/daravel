@@ -327,7 +327,9 @@ final class NewCommand extends Command<int> {
       ..addFlag(
         'mcp',
         negatable: false,
-        help: 'Also write .mcp.json and AGENTS.md for AI coding agents.',
+        help:
+            'Also register the MCP server for AI coding agents (.mcp.json); '
+            'AGENTS.md is always written.',
       )
       ..addFlag(
         'force',
@@ -434,8 +436,10 @@ or create the project with the published CLI
     }
     if (r['mcp'] as bool) {
       installMcp(directory);
+    } else {
+      writeAgentGuidelines(directory);
     }
-    stdout.writeln('Created ${files.length} files in ${r.rest.first}.');
+    stdout.writeln('Created ${files.length + 1} files in ${r.rest.first}.');
     if (!(r['no-pub'] as bool)) {
       final pub = await Process.run(dartExecutable(), const [
         'pub',
@@ -510,6 +514,12 @@ daravel_lints:
     string_validation_rule: true
     string_column_name: true
     prefer_sql_identifier: true
+
+# The same rules in the editor, as you type, come from a plugin:
+# https://pub.dev/packages/daravel_lints_plugin. It is not on by default:
+# `dart analyze` takes several seconds more with it, reports nothing when
+# the plugin cannot be downloaded, and takes its version apart from
+# pubspec.lock. `dartisan check` runs the rules without it.
 ''';
 
 const String _gitignore = r'''
@@ -627,6 +637,7 @@ A [Daravel](https://github.com/daravel-dev/daravel) application.
 ```bash
 dartisan migrate --seed
 dartisan serve --watch           # hot reload, http://127.0.0.1:8000
+dartisan check                   # all a change must pass; --fix repairs what it can
 dartisan test                    # = dart test
 dartisan test --conformance      # Laravel wire-format contract
 dartisan build --docker          # native bundle + Dockerfile
@@ -1640,9 +1651,14 @@ jobs:
         with:
           path: .dart_tool/hooks_runner/shared/sqlite3/build/download-*
           key: sqlite3-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pubspec.lock') }}
-      - run: dart format --output=none --set-exit-if-changed .
-      - run: dart analyze --fatal-infos
-      - run: dart test
+      # The environment and the database of a development machine:
+      # model:sync compares the models with the migrated tables, and
+      # names:sync the names with the routes of that environment.
+      - run: cp .env.example .env
+      - run: dart run bin/dartisan.dart migrate
+      # Generated code, lints, format, analysis and tests: what
+      # `dartisan check` runs on your machine.
+      - run: dart run bin/dartisan.dart check
       - name: Laravel conformance
         run: dart run bin/dartisan.dart test --conformance
       - name: Native bundle

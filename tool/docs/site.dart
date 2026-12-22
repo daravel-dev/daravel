@@ -4,8 +4,10 @@ import 'dart:io';
 import 'package:markdown/markdown.dart' as md;
 import 'package:yaml/yaml.dart';
 
+import 'conventions.dart';
 import 'i18n.dart';
 import 'landing.dart';
+import 'llms.dart';
 
 /// One entry of `docs/versions.yaml`.
 final class DocsVersion {
@@ -141,9 +143,11 @@ final class _Page {
 }
 
 /// Builds the whole site (landing pages, shared assets, redirects) and the
-/// documentation of [version] into [out].
+/// documentation of [version] into [out]. The default version also writes
+/// `llms.txt` and [conventions], when its branch has that file.
 int buildSite({
   required Directory guide,
+  File? conventions,
   required Directory out,
   required String version,
   required String defaultVersion,
@@ -220,6 +224,12 @@ int buildSite({
       count++;
     }
   }
+  // For AI agents: the English pages as Markdown, next to the HTML.
+  for (final slug in order) {
+    File('${docsDir.path}/$slug.md').writeAsStringSync(
+      publishedMarkdown(File('${guide.path}/$slug.md').readAsStringSync()),
+    );
+  }
   // The versions built before this one wrote their switchers without this
   // version's pages: every build rewrites theirs (the last build wins, as
   // for the landing pages below).
@@ -291,6 +301,23 @@ int buildSite({
       File('${out.path}/$slug.html')
           .writeAsStringSync(_redirect('docs/$defaultVersion/$slug.html'));
     }
+    final guideIndex = File('${guide.path}/index.md');
+    final hasConventions = conventions != null && conventions.existsSync();
+    if (hasConventions) {
+      File('${out.path}/conventions.md')
+          .writeAsStringSync(conventionsText(conventions.readAsStringSync()));
+    }
+    File('${out.path}/llms.txt').writeAsStringSync(
+      renderLlms(
+        version: version,
+        nav: nav,
+        titles: {
+          for (final slug in order) slug: pages['en']![slug]!.title.trim(),
+        },
+        index: guideIndex.existsSync() ? guideIndex.readAsStringSync() : '',
+        conventions: hasConventions,
+      ),
+    );
   }
   // Every build writes the landing pages (the last build wins); links go
   // to a version that has the page.

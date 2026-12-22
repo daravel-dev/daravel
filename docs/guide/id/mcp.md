@@ -1,5 +1,5 @@
 <!-- source: mcp.md -->
-<!-- sha256:5ece9c4cc57e -->
+<!-- sha256:b5a26fb895b5 -->
 # Server MCP (daravel_mcp)
 
 [Model Context Protocol](https://modelcontextprotocol.io) memungkinkan
@@ -34,7 +34,9 @@ nama class yang sama, jadi satu file boleh meng-import keduanya.
 > itu dibangun dengan paket ini
 > ([`apps/docs_mcp`](https://github.com/daravel-dev/daravel/tree/main/apps/docs_mcp)),
 > dan `dartisan mcp:serve` adalah padanan lokalnya yang juga mengenal
-> proyek Anda.
+> proyek Anda. Agent tanpa MCP bisa mulai dari
+> [daravel.dev/llms.txt](https://daravel.dev/llms.txt), yang mendaftar
+> setiap halaman sebagai Markdown.
 
 ```bash
 dart pub add daravel_mcp          # atau: dartisan pub:add mcp

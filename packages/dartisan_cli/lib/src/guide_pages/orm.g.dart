@@ -52,6 +52,20 @@ name stored in polymorphic columns, `App\Models\User` by default). With
 `timestamps`, an insert stamps `createdAt` and `updatedAt` unless the
 model set them, as Laravel does: one set to `null` stays `null`.
 
+### Mass assignment
+
+`create`, `update` and `fill` write only what `fillable` lists (or all but
+what `guarded` lists) and drop the rest, as in Laravel. In debug mode and in
+tests (`APP_ENV=testing`) a warning in the log names what was dropped, once
+per model and attribute. The way out depends on who sets the value:
+
+- a request may set it: add it to `fillable`;
+- only your code sets it (a role, an owner): assign it,
+  `user['role'] = 'admin'`, or use `forceFill`.
+
+`Model.preventSilentlyDiscardingAttributes = true` at boot throws a
+`MassAssignmentException` instead.
+
 ### Generated columns
 
 `generated:` lists the columns the database computes (`virtualAs` and

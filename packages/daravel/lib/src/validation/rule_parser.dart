@@ -1,6 +1,7 @@
 import '../database/query/query_builder.dart';
 import 'rule_builder.dart';
 import 'rule.dart';
+import 'rule_names.dart';
 import 'rules.dart';
 
 /// Parses Laravel's string rule DSL (`'required|email|max:255'`) into
@@ -200,10 +201,15 @@ abstract final class RuleParser {
       _ => throw ArgumentError.value(
         segment,
         'rule',
-        'Unknown validation rule "$name"',
+        'Unknown validation rule "$name"${_suggestion(name)}',
       ),
     };
   }
+
+  static String _suggestion(String name) => switch (RuleNames.nearest(name)) {
+    null => '',
+    final meant => ' (did you mean "$meant"?)',
+  };
 
   /// `unique:table,column,ignore,idColumn`. The ignore is Laravel's
   /// (13.x getUniqueIds 1136-1141, prepareUniqueId 1149-1164): `[field]`
