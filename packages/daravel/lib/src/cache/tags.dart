@@ -37,7 +37,8 @@ abstract interface class TaggedCacheStore implements CacheStore {
 /// random id (`tag:<name>:key`), keys live under the SHA-1 of the ids, and a
 /// flush gives the tags new ids, so what they tagged is no longer reached
 /// (and expires, or leaves the memory store's LRU).
-final class TagSetCacheStore implements TaggedCacheStore, StrictReadCacheStore {
+final class TagSetCacheStore
+    implements TaggedCacheStore, ReplacingCacheStore, StrictReadCacheStore {
   /// The values of [store] tagged with every one of [names].
   TagSetCacheStore(this.store, this.names, {this.prefix = ''});
 
@@ -132,6 +133,11 @@ final class TagSetCacheStore implements TaggedCacheStore, StrictReadCacheStore {
   @override
   Future<bool> add(String key, Object? value, {Duration? ttl}) async =>
       store.add(await itemKey(key), value, ttl: ttl);
+
+  /// In one step where [store] can ([ReplacingCacheStore]).
+  @override
+  Future<bool> replace(String key, Object? value, {Duration? ttl}) async =>
+      CacheRepository(store).replace(await itemKey(key), value, ttl: ttl);
 
   @override
   Future<int> increment(String key, [int by = 1]) async =>
