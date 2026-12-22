@@ -278,7 +278,7 @@ atau `Cast.dateIn` accessor `DateTime`, dan membiarkan map `casts:` seperti
 ditulis.
 
 ## Driver dan koneksi
-<!-- sha256:638ca9d7b0de -->
+<!-- sha256:e4bc39c1bebd -->
 
 Setiap client database adalah sebuah paket. MySQL dan MariaDB sudah bekerja
 dengan cara ini. Untuk SQLite (`daravel_sqlite`) dan PostgreSQL
@@ -301,7 +301,7 @@ dart run bin/dartisan.dart db:install pgsql     # atau sqlite, mysql, mariadb
 | :-- | :-- |
 | `pubspec.yaml` | `daravel_postgres: ^<version>` (lalu `dart pub get`; `--no-get` melewatinya) |
 | `bootstrap/app.dart` | import dan `.withPostgres()` (`.withSqlite()`, atau baris `withDatabaseDriver` untuk MySQL) setelah `Application.configure(...)` |
-| `.env.example` | blok berkomentar dengan key `DB_*` dari driver; untuk PostgreSQL juga catatan bahwa `DB_POOL_SIZE` yang kosong berarti 10 per isolate, atau disesuaikan untuk `APP_ISOLATES=auto` ([Operasional](operations.md#koneksi-database)) |
+| `.env.example` | blok berkomentar dengan key `DB_*` dari driver; untuk PostgreSQL juga catatan bahwa `DB_POOL_SIZE` yang kosong disesuaikan untuk isolate bila `APP_ISOLATES` bernilai `auto` atau tidak diisi, dan 10 per isolate dengan angka ([Operasional](operations.md#koneksi-database)) |
 
 Menjalankannya lagi tidak mengubah apa pun.
 

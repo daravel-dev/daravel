@@ -47,6 +47,7 @@ sealed class CacheOp {
       ),
       CacheAdd.op => CacheAdd(key, args['value'], ttlMs: ttlMs),
       CacheIncrement.op => CacheIncrement(key, args['by'] as int? ?? 1),
+      CacheTouch.op => CacheTouch(key, ttlMs: ttlMs ?? 0),
       CacheForget.op => CacheForget(key),
       CacheFlush.op => const CacheFlush(),
       CacheFlushLocks.op => const CacheFlushLocks(),
@@ -232,6 +233,28 @@ final class CacheIncrement extends CacheOp {
 
   @override
   Map<String, Object?> toArgs() => {'key': key, 'by': by};
+}
+
+/// `touch`: gives the value under [key] a new time to live.
+final class CacheTouch extends CacheOp {
+  /// Gives [key] [ttlMs] milliseconds from now.
+  const CacheTouch(this.key, {required this.ttlMs});
+
+  /// Its name.
+  static const String op = 'touch';
+
+  /// The key touched.
+  final String key;
+
+  /// Its new time to live, in milliseconds; 0 when not given, which
+  /// expires the value.
+  final int ttlMs;
+
+  @override
+  String get name => op;
+
+  @override
+  Map<String, Object?> toArgs() => {'key': key, 'ttl': ttlMs};
 }
 
 /// `forget`: removes [key].
