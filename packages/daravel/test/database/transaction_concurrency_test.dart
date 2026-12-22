@@ -434,5 +434,40 @@ void transactionConcurrencyTests(DatabaseOpener open) {
         expect(await names(), isEmpty);
       });
     }
+
+    test('a nested call made while the body has returned and waits for one '
+        'rolls it back, and the error says when it was made', () async {
+      final asked = Completer<void>();
+      final answer = Completer<void>();
+      late Future<void> late_;
+      await expectLater(
+        db
+            .transaction(() async {
+              db.holdOpen(() => answer.future).ignore();
+              late_ = asked.future.then(
+                (_) => db.transaction(() => insert('late')),
+              )..ignore();
+              // Once the body has returned.
+              Timer(const Duration(milliseconds: 20), () {
+                asked.complete();
+                Timer.run(answer.complete);
+              });
+            })
+            .timeout(limit),
+        throwsA(
+          isA<StateError>().having(
+            (e) => e.message,
+            'message',
+            allOf(
+              contains('daravel_sp_2'),
+              contains('after its body had returned'),
+              isNot(contains('returned while')),
+            ),
+          ),
+        ),
+      );
+      await expectLater(late_, throwsStateError);
+      expect(await names(), isEmpty);
+    });
   });
 }

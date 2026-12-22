@@ -938,6 +938,7 @@ final class DatabaseManager {
     final token = CancellationToken.current;
     token?.throwIfCancelled();
     final result = await body();
+    final openAtReturn = scope._pending > 0;
     Stopwatch? waited; // One limit for all of it, from here.
     // A nested call of the application may be what that work waits behind,
     // and may never end: not waited for, but refused below.
@@ -958,10 +959,15 @@ final class DatabaseManager {
       // Its writes would commit with this level while its callbacks (jobs,
       // cache invalidations) count as rolled back. Closed with the error,
       // so the nested transaction reports the same cause.
+      final nested =
+          'a nested transaction '
+          '(savepoint ${_savepointName(transactionDepth + 1)})';
+      final what = openAtReturn
+          ? 'its body returned while $nested was still open'
+          : '$nested, called after its body had returned, was still open';
       final error = StateError(
-        'The transaction was rolled back: its body returned while a nested '
-        'transaction (savepoint ${_savepointName(transactionDepth + 1)}) was '
-        'still open. Await every DB.transaction inside DB.transaction.',
+        'The transaction was rolled back: $what. Await every DB.transaction '
+        'inside DB.transaction.',
       );
       scope.close(error);
       throw error;
