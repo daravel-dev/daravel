@@ -79,19 +79,25 @@ String dartLiteral(String text) {
 
 /// The file of [page] holding [content].
 String renderGuidePage(String page, String content) {
-  final declaration = 'const String ${guidePageConstant(page)} =';
-  final literal = dartLiteral(
-    page.startsWith('id/') ? stripTranslationMarkers(content) : content,
-  );
-  // As `dart format` lays it out: on the same line while the literal's
-  // first line fits in 80 columns, else on the next one, indented.
+  final text = page.startsWith('id/')
+      ? stripTranslationMarkers(content)
+      : content;
+  return '$_header\n'
+      '/// `docs/guide/$page`.\n'
+      '${stringConstant(guidePageConstant(page), text)}';
+}
+
+/// `const String [name] = ...;` holding [text], as `dart format` lays it
+/// out: the value on the same line while the literal's first line fits in
+/// 80 columns, else on the next one, indented.
+String stringConstant(String name, String text) {
+  final declaration = 'const String $name =';
+  final literal = dartLiteral(text);
   final firstLine = literal.split('\n').first;
   final value = '$declaration $firstLine'.length <= 80
       ? ' $literal'
       : '\n    $literal';
-  return '$_header\n'
-      '/// `docs/guide/$page`.\n'
-      '$declaration$value;\n';
+  return '$declaration$value;\n';
 }
 
 /// The index of [pages] (their names).
