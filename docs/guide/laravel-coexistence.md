@@ -137,9 +137,13 @@ unique lock of a job class that defines `displayName()` by the XXH3-128
 hash of that name; set `Job.uniqueKeyHashesDisplayName` on the Daravel job
 to do the same. Code that reads these keys itself builds them with
 `QueueLockKeys`. These are the only names since 1.31. The releases before
-1.28 used names of their own, and 1.28 to 1.30 took both: a rolling deploy
-from 1.27 or earlier goes through one of those first, or drains the queue
-before it, or the old and the new instances do not see each other's locks.
+1.28 used names of their own, and 1.28 to 1.30 took both. So a rolling
+deploy from 1.27 or earlier goes through one of those first, and every job
+queued by 1.27 or earlier finishes, delayed ones included, before 1.31
+follows; or the queue is drained before the deploy. Otherwise the old and
+the new instances do not see each other's locks: a unique job may be queued
+twice, and a debounced one may run twice or not at all. From 1.28 to 1.30,
+upgrade what dispatches jobs before the workers.
 
 **Queues.** Both frameworks can use one `jobs` table, but each runs only its
 own jobs: Laravel's payloads carry a PHP-serialized command and Daravel's a

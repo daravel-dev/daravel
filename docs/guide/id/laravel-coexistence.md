@@ -125,7 +125,7 @@ bertipe statis. Daravel mempertahankan tujuannya dan mengubah mekanismenya:
 | UI reflektif yang dikendalikan server (Livewire, Filament, Nova) | Bergantung pada hydration property secara reflektif | Flutter (web, mobile, desktop) atau SPA di atas API JSON |
 
 ## Yang belum dibagi
-<!-- sha256:61623c494ecd -->
+<!-- sha256:d1f9e98cb329 -->
 
 **Nilai cache.** Kedua framework bisa memakai satu tabel `cache`, tetapi Laravel
 menyimpan teks `serialize()` dan Daravel menyimpan JSON. Nilai tulisan pihak lain
@@ -149,9 +149,13 @@ XXH3-128 dari nama itu; set `Job.uniqueKeyHashesDisplayName` pada job
 Daravel agar melakukan hal yang sama. Kode yang membaca key ini sendiri
 menyusunnya dengan `QueueLockKeys`. Sejak 1.31 hanya nama-nama ini yang
 dipakai. Rilis sebelum 1.28 memakai nama sendiri, dan 1.28 sampai 1.30
-mengambil keduanya: rolling deploy dari 1.27 atau yang lebih lama harus
-melewati salah satu rilis itu dulu, atau mengosongkan queue sebelumnya;
-bila tidak, instance lama dan baru tidak melihat lock satu sama lain.
+mengambil keduanya. Jadi rolling deploy dari 1.27 atau yang lebih lama
+melewati salah satu rilis itu dulu, lalu semua job yang masuk queue dari 1.27
+atau yang lebih lama diselesaikan, termasuk yang ditunda, sebelum naik ke
+1.31; atau queue dikosongkan sebelum deploy. Bila tidak, instance lama dan
+baru tidak melihat lock satu sama lain: job unik bisa masuk queue dua kali,
+dan job yang di-debounce bisa berjalan dua kali atau tidak sama sekali. Dari
+1.28 sampai 1.30, upgrade dulu yang men-dispatch job, baru worker-nya.
 
 **Queue.** Kedua framework bisa memakai satu tabel `jobs`, tetapi
 masing-masing hanya menjalankan job miliknya sendiri: payload Laravel

@@ -106,8 +106,8 @@ final class SessionConfig implements ConfigSection {
   /// The cookie's domain.
   final String? domain;
 
-  /// Whether the session and `XSRF-TOKEN` cookies are sent over HTTPS only
-  /// (`SESSION_SECURE_COOKIE`). [SessionConfig.fromEnv] sets it for an
+  /// Whether the session, `XSRF-TOKEN` and remember-me cookies are sent over
+  /// HTTPS only (`SESSION_SECURE_COOKIE`). [SessionConfig.fromEnv] sets it for an
   /// `https` `APP_URL`; a site also reached over plain `http` needs
   /// `SESSION_SECURE_COOKIE=false`, or a browser there never sends the
   /// session back.

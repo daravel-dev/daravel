@@ -512,7 +512,7 @@ final class UpgradeCommand extends Command<int> {
 /// besides its constraints, one line each: an `HTTP_MAX_QUEUE_DELAY`
 /// below the 500ms default in an `.env` or `.env.*` file (from 1.29 on it
 /// also counts queries waiting for a pooled connection), a Dart file that
-/// names an API or a command 1.31 removed when [to] is 1.31 or later, and a
+/// names an API or a command 1.31 removed when the move crosses 1.31, and a
 /// test under `test/` that names [from] beside `daravelVersion` (it may pin
 /// it) when [to] is another version.
 ///
@@ -532,15 +532,20 @@ List<String> upgradeNotes(
 }) {
   final platform = environment ?? Platform.environment;
   final notes = <String>[];
-  final target = RegExp(r'^(\d+)\.(\d+)\.').firstMatch(to);
-  // A number too large for an int is a version past 1.29 too.
-  final major = int.tryParse(target?.group(1) ?? '0');
-  final minor = int.tryParse(target?.group(2) ?? '0');
-  bool reaches(int release) =>
-      major == null ||
-      major > 1 ||
-      (major == 1 && (minor == null || minor >= release));
-  if (reaches(29)) {
+
+  /// Whether [version] is of 1.[release] or later, a pre-release of it
+  /// included.
+  bool reaches(String version, int release) {
+    final numbers = RegExp(r'^(\d+)\.(\d+)\.').firstMatch(version);
+    // A number too large for an int is a later version too.
+    final major = int.tryParse(numbers?.group(1) ?? '0');
+    final minor = int.tryParse(numbers?.group(2) ?? '0');
+    return major == null ||
+        major > 1 ||
+        (major == 1 && (minor == null || minor >= release));
+  }
+
+  if (reaches(to, 29)) {
     final envFiles = <File>[];
     try {
       for (final entry in Directory(root).listSync(followLinks: false)) {
@@ -596,7 +601,7 @@ List<String> upgradeNotes(
       }
     }
   }
-  if (reaches(31)) {
+  if (reaches(to, 31) && (from == null || !reaches(from, 31))) {
     for (final file in _dartFiles(root)) {
       final String text;
       try {
@@ -643,8 +648,8 @@ List<String> upgradeNotes(
 final List<(RegExp, String)> _removedIn131 = [
   (
     RegExp(r'\bAuthManager\([^;]*\bonWarning\s*:'),
-    'AuthManager(onWarning:) is removed in 1.31; `dart fix --apply` drops '
-        'the argument.',
+    'may pass onWarning: to AuthManager, which 1.31 removed; '
+        '`dart fix --apply` drops the argument.',
   ),
   (
     RegExp(r'\bAuthScope\s*\.\s*state\(\)\s*\.{1,2}\s*token\b'),
@@ -659,7 +664,7 @@ final List<(RegExp, String)> _removedIn131 = [
   (
     RegExp(r'\bmcpRefusedCommands\b'),
     'mcpRefusedCommands is removed in 1.31; `dart fix --apply` writes '
-        'mcpNeverOffered.',
+        'mcpNeverOffered, but not behind an import prefix or in a `show`.',
   ),
   (
     RegExp(r'\bmcpProductionRefused\b'),
@@ -676,6 +681,16 @@ final List<(RegExp, String)> _removedIn131 = [
         'answer the same questions.',
   ),
   (
+    RegExp(
+      r'\bQueueLockKeys\s*\.\s*(?:legacyKeys|legacyWindow|legacyTtl|'
+      r'legacyUnique|legacyOverlap|legacyDebounce|uniqueKeysOf)\b|'
+      r'\bJobProcessor\s*\.\s*legacyDebounceKey\b',
+    ),
+    'the lock names of 1.27 and earlier (QueueLockKeys.legacy*, uniqueKeysOf, '
+        'JobProcessor.legacyDebounceKey) are removed in 1.31; '
+        'QueueLockKeys.unique, overlap and debounce build the names in use.',
+  ),
+  (
     RegExp(r'\btypedef Page<T> = ApiPage<T>;'),
     'the client `dartisan client:flutter` writes from 1.31 on has no Page; '
         'use ApiPage.',
@@ -683,8 +698,8 @@ final List<(RegExp, String)> _removedIn131 = [
 ];
 
 /// The Dart files under [path], by path. Links are not followed, and
-/// hidden directories, `build` and `node_modules` hold no source of the
-/// project.
+/// hidden directories, `build`, `node_modules` and a pub cache hold no
+/// source of the project.
 List<File> _dartFiles(String path) {
   // Directory by directory, so one it cannot list leaves the others.
   final files = <File>[];
@@ -701,7 +716,9 @@ List<File> _dartFiles(String path) {
         final name = p.basename(entry.path);
         if (!name.startsWith('.') &&
             name != 'build' &&
-            name != 'node_modules') {
+            name != 'node_modules' &&
+            // CI often sets PUB_CACHE to a directory of the project.
+            !Directory(p.join(entry.path, 'hosted', 'pub.dev')).existsSync()) {
           directories.add(entry);
         }
       } else if (entry is File &&

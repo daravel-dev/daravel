@@ -801,11 +801,22 @@ class Page<T> {}
 ''');
       write('.dart_tool/x.dart', 'mcpRefusedCommands');
       write('build/x.dart', 'mcpRefusedCommands');
+      write(
+        'pub-cache/hosted/pub.dev/dartisan_cli-1.30.0/lib/x.dart',
+        'mcpRefusedCommands',
+      );
+      write(
+        'app/locks.dart',
+        "QueueLockKeys.legacyUnique('job', '1');\n"
+            "QueueLockKeys.unique('Job', '1');\n",
+      );
+      write('app/locks_in_use.dart', "QueueLockKeys.unique('Job', '1');\n");
       final expected = [
         allOf(
           startsWith('${p.join('app', 'guard.dart')}: '),
           contains('tokenOf'),
         ),
+        startsWith('${p.join('app', 'locks.dart')}: the lock names of 1.27 '),
         startsWith('${p.join('app', 'rules.dart')}: DistinctRule.'),
         allOf(
           startsWith('${p.join('bin', 'mcp.dart')}: mcpRefusedCommands '),
@@ -816,7 +827,7 @@ class Page<T> {}
           contains('mcpProductionOnlyInTerminal'),
         ),
         allOf(
-          startsWith('${p.join('bootstrap', 'auth.dart')}: AuthManager('),
+          startsWith('${p.join('bootstrap', 'auth.dart')}: may pass '),
           contains('dart fix'),
         ),
         allOf(
@@ -832,7 +843,19 @@ class Page<T> {}
           reason: to,
         );
       }
-      expect(upgradeNotes(project.path, from: '1.29.0', to: '1.30.0'), isEmpty);
+      expect(upgradeNotes(project.path, to: '1.31.0'), expected);
+      // Only the move that crosses 1.31 reads the project.
+      for (final (from, to) in [
+        ('1.29.0', '1.30.0'),
+        ('1.31.0-rc.1', '1.31.0'),
+        ('1.31.0', '1.32.0'),
+      ]) {
+        expect(
+          upgradeNotes(project.path, from: from, to: to),
+          isEmpty,
+          reason: '$from to $to',
+        );
+      }
     });
 
     test('a version too large for an int still gets the notes', () {

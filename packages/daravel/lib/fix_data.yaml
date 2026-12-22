@@ -6,7 +6,7 @@ transforms:
   - title: "Remove the argument 'onWarning'"
     date: 2026-12-22
     element:
-      uris: ['daravel.dart']
+      uris: ['daravel.dart', 'auth.dart']
       constructor: ''
       inClass: 'AuthManager'
     changes:

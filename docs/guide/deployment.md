@@ -82,7 +82,7 @@ dart run bin/dartisan.dart doctor --production
 dart run bin/dartisan.dart env:encrypt --env=production
 ```
 
-`dartisan doctor --production` requires `APP_ENV=production` and checks database connectivity, the application key (`APP_KEY`), password hashing (`HASH_VERIFY`, `BCRYPT_ROUNDS`), that `/metrics` is protected and that the queue connection is not `sync`; see [Configuration](configuration.md). With `withSession()` and an `https` `APP_URL`, a session cookie that is not Secure (`SESSION_SECURE_COOKIE=false`, which `dartisan install session` writes) is a warning, so `doctor --production` fails until the line is removed or says `true`. Jobs left waiting on the database queue are a note, not a failure, so a backlog never blocks the deploy that would drain it.
+`dartisan doctor --production` requires `APP_ENV=production` and checks database connectivity, the application key (`APP_KEY`), password hashing (`HASH_VERIFY`, `BCRYPT_ROUNDS`), that `/metrics` is protected and that the queue connection is not `sync`; see [Configuration](configuration.md). With `withSession()` and an `https` `APP_URL`, a session cookie that is not Secure (`SESSION_SECURE_COOKIE=false`, which `dartisan install session` wrote before 1.31) is a warning, so `doctor --production` fails until the line is removed or says `true`. Jobs left waiting on the database queue are a note, not a failure, so a backlog never blocks the deploy that would drain it.
 
 ---
 

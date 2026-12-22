@@ -97,8 +97,8 @@ the route, which answers `419`. Exempt it with `withSession(csrfExcept:
 | `SESSION_PARTITIONED_COOKIE` | `false` | `Partitioned` (CHIPS) on the session and `XSRF-TOKEN` cookies, for an application embedded in another site |
 | `SESSION_SERIALIZATION` | `php`, `json` with `COMPAT_LARAVEL_VERSION=13` | Format of new sessions, Laravel's `session.serialization` |
 
-Without `SESSION_SECURE_COOKIE`, the session and `XSRF-TOKEN` cookies are
-Secure when `APP_URL` starts with `https://` (before 1.31 they were not). A
+Without `SESSION_SECURE_COOKIE`, the session, `XSRF-TOKEN` and remember-me
+cookies are Secure when `APP_URL` starts with `https://` (before 1.31 they were not). A
 browser drops a Secure cookie that arrives over plain `http`, so a site that
 is reached that way while `APP_URL` says `https` starts a new session on
 every request, and its forms answer `419`: serve it over `https` only, or

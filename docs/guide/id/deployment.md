@@ -79,7 +79,7 @@ Berikut adalah panduan langkah demi langkah mempersiapkan, mem-build, dan mendep
 ---
 
 ## 1. Persiapan & Audit Pra-Build
-<!-- sha256:39220e5b88be -->
+<!-- sha256:eb3e530978f3 -->
 
 Sebelum mem-build bundle, lakukan verifikasi integritas konfigurasi:
 
@@ -91,7 +91,7 @@ dart run bin/dartisan.dart doctor --production
 dart run bin/dartisan.dart env:encrypt --env=production
 ```
 
-`dartisan doctor --production` mewajibkan `APP_ENV=production` dan memeriksa keterjangkauan database, kunci aplikasi (`APP_KEY`), hashing password (`HASH_VERIFY`, `BCRYPT_ROUNDS`), proteksi route `/metrics`, dan memastikan driver queue bukan `sync`; lihat [Konfigurasi](configuration.md). Dengan `withSession()` dan `APP_URL` `https`, cookie sesi yang tidak Secure (`SESSION_SECURE_COOKIE=false`, yang ditulis `dartisan install session`) adalah peringatan, jadi `doctor --production` gagal sampai baris itu dihapus atau diisi `true`. Job yang masih menunggu di queue database hanya catatan, bukan kegagalan, sehingga antrean tidak pernah menghalangi deploy yang akan menghabiskannya.
+`dartisan doctor --production` mewajibkan `APP_ENV=production` dan memeriksa keterjangkauan database, kunci aplikasi (`APP_KEY`), hashing password (`HASH_VERIFY`, `BCRYPT_ROUNDS`), proteksi route `/metrics`, dan memastikan driver queue bukan `sync`; lihat [Konfigurasi](configuration.md). Dengan `withSession()` dan `APP_URL` `https`, cookie sesi yang tidak Secure (`SESSION_SECURE_COOKIE=false`, yang ditulis `dartisan install session` sebelum 1.31) adalah peringatan, jadi `doctor --production` gagal sampai baris itu dihapus atau diisi `true`. Job yang masih menunggu di queue database hanya catatan, bukan kegagalan, sehingga antrean tidak pernah menghalangi deploy yang akan menghabiskannya.
 
 ---
 
