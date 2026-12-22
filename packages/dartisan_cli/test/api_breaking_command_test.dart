@@ -5,6 +5,8 @@ import 'dart:io';
 import 'package:args/command_runner.dart';
 import 'package:daravel/daravel.dart';
 import 'package:dartisan_cli/dartisan_cli.dart';
+import 'package:dartisan_cli/src/api_breaking_command.dart'
+    show apiBreakingLimit;
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
@@ -88,6 +90,13 @@ Future<void> main(List<String> args) async {
       return;
     case 'hangs':
       await Future<void>.delayed(const Duration(minutes: 5));
+    case 'ignores the signal':
+      ProcessSignal.sigterm.watch().listen((_) {});
+      await Future<void>.delayed(const Duration(minutes: 5));
+    case 'reads stdin':
+      await stdin.drain<void>();
+    case 'leaves a program':
+      await Process.start('sleep', ['20'], mode: ProcessStartMode.inheritStdio);
   }
   File('openapi.json').writeAsStringSync(jsonEncode({
     'openapi': '3.1.0',
@@ -110,8 +119,12 @@ Future<void> main(List<String> args) async {
       },
     },
   }));
+  exit(0);
 }
 ''';
+
+/// An old application that `SIGTERM` does not end.
+const _deaf = 'ignores the signal';
 
 const password = 'hunter2-not-in-any-output';
 
@@ -337,6 +350,45 @@ ${removed.replaceFirst('UserController@show', 'Old@show')}
         expect(result.out, isEmpty);
         expect(result.code, 2);
       }
+    });
+
+    test('a malformed document: exit 2, with the operation', () async {
+      Json returning(Json schema) => {
+        'openapi': '3.1.0',
+        'paths': {
+          '/api/users/{id}': {
+            'get': {
+              'responses': {
+                '200': {
+                  'content': {
+                    'application/json': {'schema': schema},
+                  },
+                },
+              },
+            },
+          },
+        },
+      };
+      for (final schema in <Json>[
+        {r'$ref': '#/components/schemas/50%'},
+        {'type': 'object', 'required': true},
+        {'type': 'object', 'enum': 'a'},
+      ]) {
+        write('old.json', jsonEncode(returning(schema)));
+        final result = await run(['--against=old.json']);
+        expect(result.err, contains('malformed: GET /api/users/{id}: '));
+        expect(result.out, isEmpty);
+        expect(result.code, 2, reason: '$schema');
+      }
+      // The same in what the application itself returns.
+      final result = await run(
+        ['--against=openapi.json'],
+        routes: (r) => r
+            .get('/users/{id}', (_) => const <String, Object?>{})
+            .returns(const {'type': 'object', 'required': true}),
+      );
+      expect(result.err, contains('malformed: GET /api/users/{id}: '));
+      expect(result.code, 2);
     });
 
     test('an application that does not boot is not a break: exit 2', () async {
@@ -617,7 +669,15 @@ dependencies:
 
     test('a ref that is not there', () async {
       commit('v1');
-      for (final ref in ['v9', '--output=x']) {
+      commit('v2');
+      // git prints something for the last two, but no single commit.
+      for (final ref in [
+        'v9',
+        '--output=x',
+        '--since=today',
+        '^v1',
+        'v1..v2',
+      ]) {
         final result = await run(['--against=$ref']);
         expect(
           result.err,
@@ -653,6 +713,47 @@ dependencies:
       expect(result.code, 2);
     });
 
+    test('an old application that reads stdin gets none', () async {
+      old('reads stdin');
+      final result = await run(['--against=v1']);
+      expect(result.err, isEmpty);
+      expect(result.code, 1);
+      nothingLeft();
+    }, timeout: const Timeout(Duration(minutes: 1)));
+
+    test(
+      'a program it leaves behind is not waited for',
+      testOn: '!windows',
+      () async {
+        old('leaves a program');
+        final watch = Stopwatch()..start();
+        final result = await run(['--against=v1']);
+        expect(result.code, 1, reason: result.err);
+        expect(watch.elapsed, lessThan(const Duration(seconds: 18)));
+        nothingLeft();
+      },
+    );
+
+    test('one that does not end: stopped, exit 2, nothing left', () async {
+      final before = apiBreakingLimit;
+      addTearDown(() => apiBreakingLimit = before);
+      // Longer than `git worktree add` and `dart pub get` take here.
+      apiBreakingLimit = const Duration(seconds: 12);
+      for (final how in ['hangs', if (!Platform.isWindows) _deaf]) {
+        old(how);
+        final result = await run(['--against=v1']);
+        expect(result.err, contains('openapi:generate` at v1 did not end'));
+        expect(result.err, contains('--against=<file.json>'));
+        expect(result.code, 2);
+        nothingLeft();
+        if (!Platform.isWindows) {
+          final alive = Process.runSync('kill', ['-0', '${log()['pid']}']);
+          expect(alive.exitCode, isNot(0), reason: how);
+        }
+        git(['tag', '-d', 'v1']);
+      }
+    }, timeout: const Timeout(Duration(minutes: 2)));
+
     /// The CLI of `fixtures/api_breaking_in.dart`, compiled once.
     String? compiled;
     tearDownAll(() {
@@ -660,6 +761,43 @@ dependencies:
         File(kernel).parent.deleteSync(recursive: true);
       }
     });
+
+    Future<void> compile() async {
+      if (compiled == null) {
+        final out = Directory.systemTemp.createTempSync('api_breaking_in_');
+        compiled = p.join(out.path, 'cli.dill');
+        final result = await Process.run(Platform.resolvedExecutable, [
+          'compile', 'kernel', '-o', compiled!, //
+          p.absolute('test', 'fixtures', 'api_breaking_in.dart'),
+        ]);
+        expect(result.exitCode, 0, reason: '${result.stderr}');
+      }
+    }
+
+    test(
+      'no temporary directory: exit 2, and the process ends',
+      testOn: '!windows',
+      timeout: const Timeout(Duration(minutes: 3)),
+      () async {
+        old('works');
+        await compile();
+        final process = await Process.start(
+          Platform.resolvedExecutable,
+          [compiled!, 'api:breaking', '--against=v1'],
+          workingDirectory: project,
+          environment: {'TMPDIR': p.join(temp.path, 'not-there')},
+        );
+        addTearDown(() => process.kill(ProcessSignal.sigkill));
+        final error = process.stderr.transform(utf8.decoder).join();
+        unawaited(process.stdout.drain<void>());
+        final code = await process.exitCode.timeout(
+          const Duration(seconds: 60),
+          onTimeout: () => -1,
+        );
+        expect(code, 2);
+        expect(await error, contains('not-there'));
+      },
+    );
 
     for (final signal in [
       ProcessSignal.sigint,
@@ -672,15 +810,7 @@ dependencies:
         timeout: const Timeout(Duration(minutes: 3)),
         () async {
           old('hangs');
-          if (compiled == null) {
-            final out = Directory.systemTemp.createTempSync('api_breaking_in_');
-            compiled = p.join(out.path, 'cli.dill');
-            final result = await Process.run(Platform.resolvedExecutable, [
-              'compile', 'kernel', '-o', compiled!, //
-              p.absolute('test', 'fixtures', 'api_breaking_in.dart'),
-            ]);
-            expect(result.exitCode, 0, reason: '${result.stderr}');
-          }
+          await compile();
           final boxes = Directory(p.join(temp.path, 'tmp'))..createSync();
           final process = await Process.start(
             Platform.resolvedExecutable,

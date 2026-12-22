@@ -1,6 +1,8 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:meta/meta.dart';
 import 'package:path/path.dart' as p;
 
 import '../dartisan_cli.dart';
@@ -13,6 +15,11 @@ final class _NotCompared implements Exception {
   const _NotCompared(this.message);
   final String message;
 }
+
+/// How long each program of the old version may run. `dart pub get` and the
+/// first compilation can take minutes on a CI machine.
+@visibleForTesting
+Duration apiBreakingLimit = const Duration(minutes: 10);
 
 /// `api:breaking --against=<ref or file> [--allow=<file>] [--strict] [--json]`:
 /// what breaks a client built for an older version of the API.
@@ -83,13 +90,21 @@ final class ApiBreakingCommand extends DaravelCommand {
         ? _document(_read(file, against), 'the file $against')
         : await _Checkout(root, against).document();
 
-    final (:findings, :unseen) = compareApis(old, now);
+    final ({List<ApiFinding> findings, List<String> unseen}) result;
+    try {
+      result = compareApis(old, now);
+    } on FormatException catch (error) {
+      throw _NotCompared(
+        'one of the two documents is malformed: ${error.message}',
+      );
+    }
+    final (:findings, :unseen) = result;
     final left = findings.where((f) => !reasons.containsKey(f.key)).toList();
     final failed =
         left.any((f) => f.risk == .breaking) ||
         argResults!['strict'] == true && left.isNotEmpty;
     if (argResults!['json'] == true) {
-      final result = {
+      final json = {
         'against': source,
         'failed': failed,
         'findings': [
@@ -105,7 +120,7 @@ final class ApiBreakingCommand extends DaravelCommand {
         ],
         'unseen': unseen,
       };
-      stdout.writeln(const JsonEncoder.withIndent('  ').convert(result));
+      stdout.writeln(const JsonEncoder.withIndent('  ').convert(json));
       return failed ? 1 : 0;
     }
     left.forEach(stdout.writeln);
@@ -190,7 +205,10 @@ final class _Checkout {
   final String root;
   final String ref;
   Process? _running;
+  Timer? _force;
   bool _stopped = false;
+
+  static final RegExp _sha = RegExp(r'^[0-9a-f]{40,}$');
 
   Future<ProcessResult> _git(List<String> args) => Process.run(
     'git',
@@ -200,12 +218,10 @@ final class _Checkout {
   );
 
   Future<(_Json, String)> document() async {
-    // One that starts with `-` is an option to git, never a ref.
-    final commit = ref.startsWith('-')
-        ? ''
-        : '${(await _git(['rev-parse', '-q', '--verify', '$ref^{commit}'])).stdout}'
-              .trim();
-    if (commit.isEmpty) {
+    final parsed = await _git(['rev-parse', '-q', '--verify', '$ref^{commit}']);
+    final commit = '${parsed.stdout}'.trim();
+    // git also resolves `^v1`, to `^3f32102…`.
+    if (parsed.exitCode != 0 || !_sha.hasMatch(commit)) {
       throw _NotCompared(await _missing());
     }
     final at = '$ref, ${commit.substring(0, 7)}';
@@ -244,13 +260,14 @@ final class _Checkout {
       ])
         signal.watch().listen((_) {
           _stopped = true;
-          _running?.kill();
+          _end(_running);
         }),
     ];
-    // Made with mode 0700.
-    final box = Directory.systemTemp.createTempSync('api_breaking_');
-    final tree = p.join(box.path, 'tree');
+    Directory? box;
     try {
+      // Made with mode 0700.
+      box = Directory.systemTemp.createTempSync('api_breaking_');
+      final tree = p.join(box.path, 'tree');
       await _run('git worktree add', root, 'git', [
         // Without the project's post-checkout hook.
         '-c', 'core.hooksPath=${p.join(box.path, 'none')}', //
@@ -276,15 +293,32 @@ final class _Checkout {
         'the openapi.json of `$command` at $ref',
       );
     } finally {
-      await _remove(box, tree);
+      _force?.cancel();
+      if (box != null) {
+        await _remove(box, p.join(box.path, 'tree'));
+      }
       for (final signal in signals) {
         await signal.cancel();
       }
     }
   }
 
-  /// Runs [program], which a stop signal ends, and throws when it fails:
-  /// with what it wrote to stderr, unless that may hold a [secret].
+  /// Asks [process] to end, and makes it when it does not.
+  void _end(Process? process) {
+    if (process == null) {
+      return;
+    }
+    process.kill();
+    _force?.cancel();
+    _force = Timer(
+      const Duration(seconds: 5),
+      () => process.kill(ProcessSignal.sigkill),
+    );
+  }
+
+  /// Runs [program], which a stop signal or the time limit ends, and throws
+  /// when it fails: with what it wrote to stderr, unless that may hold a
+  /// [secret].
   Future<void> _run(
     String name,
     String at,
@@ -293,7 +327,8 @@ final class _Checkout {
     bool secret = false,
   }) async {
     var code = 0;
-    var error = '';
+    var overdue = false;
+    final error = StringBuffer();
     if (!_stopped) {
       final process = _running = await Process.start(
         program,
@@ -301,22 +336,45 @@ final class _Checkout {
         workingDirectory: at,
       );
       if (_stopped) {
-        process.kill();
+        _end(process);
       }
-      final printed = process.stdout.drain<void>();
-      error = await process.stderr
-          .transform(const Utf8Decoder(allowMalformed: true))
-          .join();
-      await printed;
+      // A program that asks something gets no answer, and does not wait.
+      process.stdin.close().ignore();
+      final output = [
+        process.stdout.listen(null),
+        process.stderr
+            .transform(const Utf8Decoder(allowMalformed: true))
+            .listen(error.write),
+      ];
+      final read = [for (final each in output) each.asFuture<void>()].wait;
+      final limit = Timer(apiBreakingLimit, () {
+        overdue = true;
+        _end(process);
+      });
       code = await process.exitCode;
+      limit.cancel();
+      _force?.cancel();
+      // What it started and left behind can hold the pipes open.
+      await read.timeout(const Duration(seconds: 2), onTimeout: () => const []);
+      for (final each in output) {
+        await each.cancel();
+      }
     }
     if (_stopped) {
       throw const _NotCompared('Stopped; the temporary worktree is removed.');
     }
+    if (overdue) {
+      throw _NotCompared(
+        '`$name` at $ref did not end within ${apiBreakingLimit.inMinutes} '
+        'minutes and was stopped. Does it wait for a service that the current '
+        '.env names? A document written elsewhere can be given as a file: '
+        '--against=<file.json>.',
+      );
+    }
     if (code != 0) {
       throw _NotCompared(
         '`$name` failed at $ref (exit code $code). '
-        '${secret ? 'What it printed can hold values of the .env, so it is not shown: run it in a checkout of $ref.' : error.trim()}',
+        '${secret ? 'What it printed can hold values of the .env, so it is not shown: run it in a checkout of $ref.' : '$error'.trim()}',
       );
     }
   }

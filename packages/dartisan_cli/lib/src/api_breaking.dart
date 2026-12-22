@@ -51,6 +51,10 @@ final class ApiFinding {
 /// read a missing optional field as null (a paginator's `total` too). So a
 /// request may only become wider and a response only narrower.
 ///
+/// Throws a [FormatException] that names the operation when a keyword in one
+/// of the documents holds what OpenAPI does not allow (`"required": true` in
+/// a schema).
+///
 /// `unseen` names the bodies neither document declares (`GET /x: response
 /// 200`): no difference to report, and none that could be seen.
 ({List<ApiFinding> findings, List<String> unseen}) compareApis(
@@ -317,16 +321,27 @@ final class _Comparison {
       final (was, now) = (_map(before[path]), _map(after[newPath]));
       for (final verb in _verbs.where(was.containsKey)) {
         final method = verb.toUpperCase();
-        final action = _map(was[verb])['x-daravel-action'] as String?;
+        final action = switch (_map(was[verb])['x-daravel-action']) {
+          final String name => name,
+          _ => null,
+        };
         _route = '$method $path';
-        final found = now[verb] is _Json
-            ? _collect(() => _operation(path, newPath!, was, now, verb))
-            : [
-                (
-                  ApiRisk.breaking,
-                  '${newPath == null ? 'route' : 'method'} removed',
-                ),
-              ];
+        final List<(ApiRisk, String)> found;
+        try {
+          found = now[verb] is _Json
+              ? _collect(() => _operation(path, newPath!, was, now, verb))
+              : [
+                  (
+                    ApiRisk.breaking,
+                    '${newPath == null ? 'route' : 'method'} removed',
+                  ),
+                ];
+        } on TypeError catch (error) {
+          throw FormatException('$_route: $error');
+        } on ArgumentError catch (error) {
+          // Uri.decodeComponent, on the `$ref` it was given.
+          throw FormatException('$_route: ${error.message}');
+        }
         result.addAll([
           for (final (risk, message) in found)
             ApiFinding(risk, method, path, action, message),
