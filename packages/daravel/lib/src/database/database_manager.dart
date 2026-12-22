@@ -1511,6 +1511,7 @@ final class _TransactionScope {
       return;
     }
     _closed = true;
+    _ended.complete();
     if (error != null || isBaseline) {
       // A timeout, a failed savepoint or the end of the test wrapper
       // already rules out commit, even before the driver returns.
@@ -1544,6 +1545,12 @@ final class _TransactionScope {
     }
   }
 
+  /// Child transactions called and not ended, held work included.
+  int _running = 0;
+
+  /// Completes when the level has ended.
+  final Completer<void> _ended = Completer<void>();
+
   /// Child transactions called and not ended, one waiting for its turn in
   /// [runChild] included, those of [_held] work left out.
   int _pending = 0;
@@ -1553,13 +1560,19 @@ final class _TransactionScope {
   final Set<_HeldWork> _held = {};
 
   Future<T> runChild<T>(Future<T> Function() body, {bool held = false}) {
-    final previous = _children;
+    // Behind a sibling that hangs, a call would wait for ever although the
+    // level has ended (its timeout): it fails then ([body] checks).
+    final turn = _running == 0
+        ? _children
+        : Future.any([_children, _ended.future]);
     final done = Completer<void>();
     _children = done.future;
+    _running++;
     if (!held) {
       _pending++;
     }
-    return previous.then((_) => body()).whenComplete(() {
+    return turn.then((_) => body()).whenComplete(() {
+      _running--;
       if (!held) {
         _pending--;
       }

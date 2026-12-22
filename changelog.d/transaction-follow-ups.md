@@ -5,8 +5,9 @@
 
 ### Fixed
 
-- A unique job is no longer lost when it is pushed again while an un-awaited push of a transaction that rolled back is still taking its lock: by the next attempt of `transaction(attempts:)`, by the parent of a failed savepoint, or after a timeout. The new push waits until that lock is given back. If the lock store does not answer within 10 seconds, the push throws a `TimeoutException`, so its transaction rolls back instead of committing without the job (#1024).
+- A unique job is no longer lost when it is pushed again while an un-awaited push of a transaction that rolled back is still taking its lock: by the next attempt of `transaction(attempts:)`, by the parent of a failed savepoint, or after a timeout. The new push waits until that lock is given back. If the lock store does not answer within 10 seconds, the push throws a `TimeoutException`, so a transaction that awaits it rolls back instead of committing without the job; a push that nothing awaits logs its error, as before (#1024).
 - A push or an `afterCommit` callback made by late work (a timer, an un-awaited future) of a transaction that rolled back is still dropped, and a debug line now says so, with the name of the job (#1025).
 - An eager load with a limit left over from a transaction that has ended no longer fails the same first load of a concurrent caller with its own `StateError` (#1025).
 - `Queue.dispatch` of a unique job that nothing awaits, inside a transaction and with the unique locks in the database, no longer loses the job when the body returns before the lock is taken.
+- A nested `DB.transaction` waiting for its turn behind one that hangs now fails when the transaction around both ends, for example at its `timeout`. It used to wait as long as the other one hung.
 - The background refresh of `Cache.flexible` started inside a transaction now runs outside it. It used to fail once the transaction had ended, and its queries were part of that transaction.

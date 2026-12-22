@@ -760,6 +760,28 @@ void main() {
       );
     }
 
+    test('its lock queued behind a nested call that hangs past the '
+        'timeout', () async {
+      await boot({'QUEUE_UNIQUE_LOCK_STORE': 'database'});
+      await app!.run(() async {
+        await App.make<Migrator>().run();
+        final hung = Completer<void>();
+        await expectLater(
+          DB.transaction(() async {
+            Queue.dispatch(job).ignore();
+            await DB.transaction(() => hung.future);
+          }, timeout: const Duration(milliseconds: 50)),
+          throwsA(isA<TransactionTimeoutException>()),
+        );
+        final next = DB.transaction(
+          () => Queue.manager.push(job, afterCommit: true),
+        );
+        await next.timeout(const Duration(seconds: 2));
+        expect(await Queue.size(), 1);
+        hung.complete();
+      });
+    });
+
     test('its release waiting for the COMMIT of the parent', () async {
       await boot({'QUEUE_UNIQUE_LOCK_STORE': 'flaky'}, true);
       await app!.run(() async {
