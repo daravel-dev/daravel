@@ -1,6 +1,6 @@
 ### Upgrade notes
 
-- Breaking: on PostgreSQL, a date cast (`Cast.dateTime`, `Cast.date`, `Cast.dateTimeFormat`, `Cast.dateTimeIn`, `Cast.dateIn`) of a `timestamp` or `timestamptz` column that holds `infinity` or `-infinity` now throws a `FormatException`, as Carbon does in Laravel, when the attribute is read and in `toJson` of the model. It read as null before. Where null is what the application wants, cast the column with `Cast.custom<DateTime>(get: parseDateTime, set: (value) => value)`.
+- Breaking: a date cast (`Cast.dateTime`, `Cast.date`, `Cast.dateTimeFormat`, `Cast.dateTimeIn`, `Cast.dateIn`) now throws a `FormatException` for the text `infinity` and `-infinity`, as Carbon does in Laravel, when the attribute is read and in `toJson` of the model. A PostgreSQL `timestamp` or `timestamptz` column can hold them, a text column of any database too; they read as null before. `daravel_activitylog` logs the text, where it logged null. Where null is what the application wants, cast the column with `Cast.custom<Object>(get: parseDateTime, set: Cast.dateTime.set)`.
 
 ### Fixed
 

@@ -89,6 +89,15 @@ void main() {
         final days = [DateTime.utc(2024, 1, 2), DateTime.utc(2024, 1, 3)];
         await db.table('pg_terms').insert({'days': days});
         expect((await db.table('pg_terms').get()).single['days'], days);
+        // A typed binding goes through the codec of the array.
+        final typed = pg.TypedValue(switch (type) {
+          'date' => pg.Type.dateArray,
+          'timestamp' => pg.Type.timestampArray,
+          _ => pg.Type.timestampTzArray,
+        }, days);
+        expect((await db.select('SELECT ? AS days', [typed])).single, {
+          'days': days,
+        });
       });
     }
 

@@ -271,7 +271,7 @@ or say what they mean to the application:
 
 ```dart
 // Never ends: null.
-'ends_at': Cast.custom<DateTime>(get: parseDateTime, set: (value) => value),
+'ends_at': Cast.custom<Object>(get: parseDateTime, set: Cast.dateTime.set),
 ```
 
 ## Drivers and connections
