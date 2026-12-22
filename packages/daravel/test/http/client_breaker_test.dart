@@ -704,7 +704,7 @@ void main() {
     });
   });
 
-  group('a call cancelled with the work that made it', () {
+  group('a call cancelled', () {
     late ServerSocket server;
     late int asked;
     void Function()? onRequest;
@@ -734,9 +734,12 @@ void main() {
       maxConcurrent: 1,
     ).get('http://127.0.0.1:${server.port}/');
 
-    Future<void> cancelled() async {
+    Future<void> cancelled({Duration after = Duration.zero}) async {
       final token = CancellationToken();
-      onRequest = token.cancel;
+      onRequest = () {
+        Clock.travel(after);
+        token.cancel('the client left');
+      };
       await expectLater(
         token.run(call),
         throwsA(isA<OperationCancelledException>()),
@@ -744,8 +747,9 @@ void main() {
       onRequest = null;
     }
 
-    test('counts neither way, and gives its place back', () async {
-      await cancelled();
+    test('for another reason than its deadline counts neither way however '
+        'long it ran, and gives its place back', () async {
+      await cancelled(after: const Duration(minutes: 1));
       expect(asked, 1);
       expect((await call()).status, 200);
       expect(asked, 2);

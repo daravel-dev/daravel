@@ -172,12 +172,13 @@ line for each change of state, and none for a request that ended in
 `http_client_breaker_refused_total{service,reason}`
 ([Operations](operations.md)).
 
-A call that is cancelled with the request or job that made it
-(`HTTP_CANCEL_ON_TIMEOUT=enforce`, a job past its `timeout`) counts neither
-way: it may have had only a moment left. So keep the call's `timeout` well
-below that of the request (both are 30 s by default), or a service that
-hangs never opens the breaker. With `observe` the call goes on to its own
-`timeout`, and what comes of it counts.
+A call that is cut off because the time of its request or job ran out
+(`HTTP_CANCEL_ON_TIMEOUT=enforce`, a job past its `timeout`) counts as a
+failure once it has run for 10 s. A shorter one counts neither way, since it
+may have had only a moment left, and so does a call that is cancelled for
+another reason. With `observe` the call goes on to its own `timeout`, and
+what comes of it counts. Where requests have less than 10 s, give the call a
+`timeout` below theirs, or a service that hangs never opens the breaker.
 
 The breaker works with `Http.fake` as with the network, and reads
 `Clock.now()`, so a test opens it with failing stubs and passes the

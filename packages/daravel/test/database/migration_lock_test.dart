@@ -5,12 +5,15 @@ import 'package:daravel/daravel.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
+import 'support/test_databases.dart';
+
 /// Two releases that migrate at once: the second waits for the first and
 /// finds nothing pending. On a SQLite file here, and on PostgreSQL when
 /// `DARAVEL_TEST_PG` is set (`postgres_migration_lock_test.dart` has what is
 /// PostgreSQL's own; package:daravel_mysql tests its driver).
 void main() {
   final pg = Platform.environment['DARAVEL_TEST_PG'];
+  late String ownUrl;
 
   for (final database in ['sqlite', if (pg != null && pg.isNotEmpty) 'pgsql']) {
     group(database, () {
@@ -26,7 +29,7 @@ void main() {
             options: options,
           );
         } else {
-          final uri = Uri.parse(pg!);
+          final uri = Uri.parse(ownUrl);
           final user = uri.userInfo.split(':');
           connection = ConnectionConfig(
             driver: 'pgsql',
@@ -47,6 +50,13 @@ void main() {
         );
         addTearDown(db.closeAll);
         return db;
+      }
+
+      // Every test drops all tables: not those of the files beside it.
+      if (database == 'pgsql') {
+        setUpAll(() async {
+          ownUrl = await ownPostgresDatabase(pg!, 'migration_lock');
+        });
       }
 
       setUp(() async {
@@ -183,7 +193,7 @@ void main() {
         expect(await refreshing, ['a']);
         expect(log, ['a down', 'a up']);
       });
-    });
+    }, tags: database == 'pgsql' ? 'integration' : null);
   }
 
   test('a killed process leaves no lock behind', () async {

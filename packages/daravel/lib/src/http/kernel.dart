@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import '../foundation/cancellation.dart';
+import '../foundation/past_deadline.dart';
 import '../foundation/slashes.dart';
 import '../foundation/config.dart';
 import '../foundation/container.dart';
@@ -382,8 +383,8 @@ final class HttpKernel {
       '${request.methodText} ${request.route?.path ?? 'unmatched'}';
 
   /// Why the work of a request is cancelled.
-  static String _pastTimeout(Duration timeout) =>
-      'the request ran past its timeout of ${_seconds(timeout)}';
+  static PastDeadline _pastTimeout(Duration timeout) =>
+      PastDeadline('the request ran past its timeout of ${_seconds(timeout)}');
 
   static String _seconds(Duration duration) =>
       '${(duration.inMicroseconds / 1e6).toStringAsFixed(1)}s';
