@@ -13,6 +13,7 @@ import '../database_manager.dart';
 import '../query/query_ast.dart';
 import '../query_executor.dart';
 import 'casts.dart';
+import 'discarded_attributes.dart';
 import 'generated_columns.dart';
 import 'keys.dart';
 import 'model_collection.dart';
@@ -167,8 +168,11 @@ abstract base class Model implements JsonSerializable, Responsable {
   /// An empty model; `ModelDefinition.factory` creates models through it.
   Model();
 
-  /// When true, assigning a guarded attribute throws instead of being
-  /// silently dropped (recommended outside production).
+  /// Laravel's `Model::preventSilentlyDiscardingAttributes()`: when true,
+  /// mass assigning an attribute that is not fillable throws a
+  /// [MassAssignmentException] instead of dropping it. When false, it is
+  /// dropped; in debug mode and with `APP_ENV=testing` a warning in the log
+  /// names it, once per model and attribute.
   static bool preventSilentlyDiscardingAttributes = false;
 
   /// Laravel's `Model::automaticallyEagerLoadRelationships()`: `load('author')`
@@ -419,6 +423,7 @@ abstract base class Model implements JsonSerializable, Responsable {
   /// generated columns of `ModelDefinition.generated` are ignored, never
   /// refused, so the attributes of another model can be given whole.
   Model fill(Map<String, Object?> attributes) {
+    List<String>? discarded;
     for (final entry in attributes.entries) {
       if (modelDefinition.isGenerated(entry.key)) {
         continue;
@@ -428,7 +433,16 @@ abstract base class Model implements JsonSerializable, Responsable {
       } else if (preventSilentlyDiscardingAttributes ||
           modelDefinition.totallyGuarded) {
         throw MassAssignmentException(entry.key, table);
+      } else {
+        (discarded ??= <String>[]).add(entry.key);
       }
+    }
+    if (discarded != null) {
+      DiscardedAttributes.current?.report(
+        runtimeType,
+        discarded,
+        fillable: modelDefinition.fillable.isNotEmpty,
+      );
     }
     return this;
   }

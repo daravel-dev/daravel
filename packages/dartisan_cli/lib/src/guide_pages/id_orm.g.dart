@@ -50,6 +50,21 @@ nama kolom `createdAt` / `updatedAt` / `deletedAt`, `perPage`, `touches`,
 Laravel yang disimpan di kolom polimorfik, `App\Models\User` secara
 default).
 
+### Mass assignment
+
+`create`, `update`, dan `fill` hanya menulis yang disebut `fillable` (atau
+semua selain yang disebut `guarded`) dan membuang sisanya, seperti di
+Laravel. Dalam mode debug dan di test (`APP_ENV=testing`), sebuah peringatan
+di log menyebut apa yang dibuang, sekali per model dan atribut. Jalan
+keluarnya bergantung pada siapa yang mengisi nilainya:
+
+- boleh diisi oleh request: tambahkan ke `fillable`;
+- hanya diisi oleh kode Anda (role, pemilik): isi langsung,
+  `user['role'] = 'admin'`, atau pakai `forceFill`.
+
+`Model.preventSilentlyDiscardingAttributes = true` saat boot melempar
+`MassAssignmentException` sebagai gantinya.
+
 ### Kolom generated
 
 `generated:` menyebut kolom yang dihitung database (`virtualAs` dan
