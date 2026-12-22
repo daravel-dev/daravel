@@ -280,6 +280,53 @@ void main() {
     expect(failures.take(20), isEmpty, reason: '${failures.length} failures');
   });
 
+  test('P2 for log lines that name a server and an address (#1035): 20 000 '
+      'stay whole', () {
+    final failures = <String>[];
+    for (var seed = 0; seed < 20000; seed++) {
+      final r = Random(seed);
+      T one<T>(List<T> of) => of[r.nextInt(of.length)];
+      final server = one([
+        'redis://cache:6379',
+        'mysql://db:3306',
+        'pgsql://db.internal:5432/shop',
+        'amqp://[::1]:5672',
+        'mongodb://a:27017,b:27017/db',
+        'pgsql://db.internal/shop',
+        'redis://cache',
+        'redis://host:port',
+        'sqlite://:memory:',
+        'file://C:/a.txt',
+      ]);
+      final quoted = one([
+        server,
+        "'$server'",
+        '`$server`',
+        '($server)',
+        '[$server]',
+        '"$server"',
+        '*$server*',
+      ]);
+      final words = one(['refused', 'is down', 'timed out after 5 s', 'gone']);
+      final address = one([
+        'ops@example.com',
+        'ops@example.com.',
+        '<ops@example.com>',
+        "'app'@'10.0.0.5'",
+        "'app'@'%'",
+      ]);
+      final text =
+          'Error: $quoted${one(['', ',', ':', '.', ';', ' -', ' …'])} '
+          '$words${one([',', '.', ':', ';', '', ' -', '!'])} '
+          '${one(['ask', 'mail', 'for user', 'see'])} $address';
+      final out = redactUrlInText(text);
+      if (out != text) {
+        failures.add('seed $seed: $text -> $out');
+      }
+    }
+    expect(failures.take(20), isEmpty, reason: '${failures.length} failures');
+  });
+
   test('P4: 20 000 arbitrary strings never throw', () {
     // Non-ASCII (one and two code units), lone and broken `%`, brackets,
     // `'`, `(` and `)` (which do not cut a token), and every character the

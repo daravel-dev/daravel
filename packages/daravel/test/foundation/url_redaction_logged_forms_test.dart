@@ -199,7 +199,6 @@ void main() {
         ),
         ('pgsql://u:1one $secret@h/db', 'pgsql://u:***@h/db'),
         ('pgsql://u:one $secret@x@h/db', 'pgsql://u:***@h/db'),
-        ('redis://se://one $secret@h', 'redis://se:***@h'),
       ]) {
         expect(redactUrlInText(text), expected, reason: text);
       }
@@ -209,9 +208,70 @@ void main() {
       for (final text in [
         'pgsql://u:one\nmail ops@example.com',
         'pgsql://u:one\r\nmail ops@example.com',
+        'pgsql://u:one two\nmail ops@db/x',
+        'pgsql://u:one two\r\nmail ops@db/x',
         'pgsql://u:one two, see https://h/files/a@2x.png',
       ]) {
         expect(redactUrlInText(text), text);
+      }
+    });
+
+    test('a line about a URL and an address is left whole', () {
+      for (final text in [
+        // The colon is a port's, whatever punctuation closes the phrase.
+        "Cannot connect to 'mysql://db:3306', Access denied for user "
+            "'app'@'10.0.0.5' (using password: YES)",
+        "'mysql://db:3306' refused deploy@box:22",
+        '(redis://cache:6379), ask ops@example.com',
+        'Could not connect to `redis://cache:6379` - ask ops@example.com',
+        'Could not connect to `redis://cache:6379` - ask deploy@box:22',
+        '**redis://cache:6379** is down, see deploy@box:22',
+        '_redis://cache:6379_ is down, see deploy@box:22',
+        'redis://cache:6379… see deploy@box:22',
+        'redis://cache:6379- see deploy@box:22',
+        // Not a port, but no password either.
+        'REDIS_URL must look like redis://host:port (now: empty). '
+            'Contact support@example.com',
+        'sqlite://:memory: opened; contact admin@example.com',
+        'file://C:/Users/x/a.txt missing, mail admin@example.com',
+        'file://C:/Users/x/a.txt missing on deploy@box:22',
+        // What follows the `@` could be a server, the words before it are a
+        // sentence.
+        'redis://host:port is wrong, ask deploy@box:22',
+        'redis://host:port (empty) on deploy@box:22',
+        'redis://host:port - see deploy@box:22',
+        'redis://host:port is wrong: deploy@box/srv',
+        "redis://host:port refused 'app'@box:22",
+        'redis://host:port refused <deploy@box:22>',
+        // The words could be a password, what follows the `@` is an address.
+        'redis://host:port refused ask ops@example.com',
+        'redis://host:port ops@example.com',
+        'redis://host:port ops@example.com.',
+        'redis://host:port ops@example.com: urgent',
+        'redis://host:port ops@example.com? yes',
+        'redis://host:port refused for root@localhost',
+        'redis://host:port refused for root@10.0.0.5',
+        "redis://host:port for app@'10.0.0.5'",
+      ]) {
+        expect(redactUrlInText(text), text);
+      }
+    });
+
+    test('is masked before what can only be a server', () {
+      for (final (text, expected) in [
+        ('pgsql://u:a b $secret@h:5432 x', 'pgsql://u:***@h:5432 x'),
+        ('pgsql://u:a b $secret@db.x.com/s', 'pgsql://u:***@db.x.com/s'),
+        ('pgsql://u:a b $secret@db.x.com?a=1', 'pgsql://u:***@db.x.com?a=1'),
+        ('pgsql://u:a b $secret@[::1]:5432/s', 'pgsql://u:***@[::1]:5432/s'),
+        ('pgsql://u:a b $secret@/s?host=/run', 'pgsql://u:***@/s?host=/run'),
+        ('pgsql://u:a  b\t$secret@h_1/s', 'pgsql://u:***@h_1/s'),
+        // A bare name or IP address, after one space.
+        ('pgsql://u:one $secret@db refused', 'pgsql://u:***@db refused'),
+        ("'pgsql://u:one $secret@db', x", "'pgsql://u:***@db', x"),
+        ('pgsql://u:one $secret@10.0.0.5', 'pgsql://u:***@10.0.0.5'),
+        ('pgsql://u:one $secret@[::1]', 'pgsql://u:***@[::1]'),
+      ]) {
+        expect(redactUrlInText(text), expected, reason: text);
       }
     });
 
@@ -370,7 +430,21 @@ void main() {
       'https://a/?state=${encode('{"token":"$secret"}')}',
       'https://a/?next=https%3A%2F%2Fu%3Apa&$secret%40h',
       'pgsql://u:1234 $secret@h',
+      // Digits, then punctuation: a port and what closes the phrase.
+      'pgsql://u:1,abc $secret@h/db',
+      'pgsql://u:12;ab $secret@h/db',
+      'pgsql://u:1234! $secret@h/db',
+      'pgsql://u:1-a $secret@h/db',
       'pgsql://u: $secret@h',
+      'pgsql://u:/one $secret@h/db',
+      // Punctuation beside a space: a sentence.
+      'pgsql://u:one, $secret@h/db',
+      'pgsql://u:one ($secret@h/db',
+      // An e-mail address or `user@machine`, as far as the text says.
+      'pgsql://u:one $secret@db.example.com',
+      'pgsql://u:one two $secret@h',
+      // An encoded path that does not start with `/`.
+      'https://h/?next=${encode('reset?token=$secret')}',
       'redis://one $secret@h',
       'https://u:one $secret@h',
     ]) {

@@ -1107,12 +1107,22 @@ List<_Span> _pairSpans(
 /// A password with a space, which no URL holds but a connection string
 /// typed by hand can, is masked for every scheme that is not of the web: up
 /// to the first `@` in the rest of the line, before the next `scheme://`
-/// (`postgres://app:correct horse@db` → `postgres://app:***@db`). Not when
-/// the `:` is followed by a port (`redis://cache:6379 refused, ask
-/// ops@example.com` stays), or by the space itself (`redis://cache: …`).
+/// (`postgres://app:correct horse@db/shop` → `postgres://app:***@db/shop`).
+/// A log line can also name a server and then somebody's address
+/// (`redis://cache:6379 refused, ask ops@example.com`), so it stays whole
+/// unless all of these hold:
+/// - a port, a path or a query follows the host after the `@`; or the
+///   password holds a single space, and that host is a name without a dot
+///   (`…horse@db`) or an IP address;
+/// - no punctuation (`.,;:!?`, a bracket, a quote, `*`, `_`, a dash) stands
+///   beside a space of the password, as in a sentence;
+/// - the password does not start with `/`, a space, or digits with anything
+///   but a letter after them, which are a port.
 ///
-/// Known limits, besides those of [redactUrl]: a password whose space comes
-/// first, or after digits only (`pgsql://u:1234 x@h`) or after an `@`
+/// Known limits, besides those of [redactUrl]: a password with a space that
+/// one of these rules leaves out (`pgsql://u:1234 x@h/db`,
+/// `pgsql://u:1,a b@h/db`, `pgsql://u:one, two@h/db`,
+/// `pgsql://u:one two@db.example.com`) or that has an `@` before the space
 /// (`pgsql://u:p@x y@h`), a user without a password that holds a space, and
 /// a password with a space in a web URL are not masked past the space.
 /// Matrix parameters before a query and text without a scheme remain
@@ -1208,11 +1218,14 @@ String _redactTextToken(
 }
 
 /// The password of every URL of [text] that a space cuts before its `@`
-/// (`postgres://app:correct horse@db`): where it starts, and its `@`, the
-/// first one in the rest of the line, before the next `scheme://`. The URLs
-/// of the web are left out, and so is a `:` that reads as a port or as the
-/// end of a phrase ([_isPortInProse]). Each URL is read up to the next one,
-/// so the time is linear.
+/// (`postgres://app:correct horse@db/shop`): where it starts, and its `@`,
+/// the first one in the rest of the line, before the next `scheme://`.
+///
+/// Such a text can also be a sentence that names a server and then somebody's
+/// address, so only what reads as a password is one: the URL is not of the
+/// web, its `:` is not a port's ([_isPortInProse]), no sentence stands in it
+/// ([_isPhraseEnd]), and a server follows it ([_serverFollows]). Each URL is
+/// read up to the next one, so the time is linear.
 List<(int, int)> _spacedPasswords(String text) {
   final starts = _urlStarts(text);
   if (starts.isEmpty) {
@@ -1238,14 +1251,12 @@ List<(int, int)> _spacedPasswords(String text) {
       end++;
     }
     final colon = _authorityColon(text, start, end);
-    if (colon < 0 || _isPortInProse(text, colon + 1, end, token)) {
+    if (colon < 0 || _isPortInProse(text, colon + 1, end)) {
       continue;
     }
+    var spaces = 0;
     for (var at = token; at < limit; at++) {
       final c = text.codeUnitAt(at);
-      if (c == 0x0a || c == 0x0d) {
-        break;
-      }
       if (c == 0x40) {
         var last = at;
         for (var j = at + 1; j < limit; j++) {
@@ -1257,9 +1268,20 @@ List<(int, int)> _spacedPasswords(String text) {
             last = j;
           }
         }
-        spans.add((colon + 1, last));
+        if (_serverFollows(text, last + 1, limit, twoWords: spaces == 1)) {
+          spans.add((colon + 1, last));
+        }
         break;
       }
+      if (!_isTextBoundary(c)) {
+        continue;
+      }
+      if (!_isSpaceInLine(c) ||
+          _isPhraseEnd(text.codeUnitAt(at - 1)) ||
+          (at + 1 < limit && _isPhraseEnd(text.codeUnitAt(at + 1)))) {
+        break; // the end of the line, or a sentence
+      }
+      spaces++;
     }
   }
   return spans;
@@ -1270,28 +1292,67 @@ List<(int, int)> _spacedPasswords(String text) {
 bool _isSpaceInLine(int c) => c <= 0x20 && c != 0x0a && c != 0x0d;
 
 /// Whether what follows a `:` at `text[from, end)`, in an authority that
-/// ends at [end] and a token that ends at [token], is no password: nothing
-/// (`redis://cache: refused`), or the digits of a port, then the end, the
-/// next host or pair (`a:27017,b:27017`, `cache:6379&page=2`), or only
-/// closing punctuation (`(redis://cache:6379).`).
-bool _isPortInProse(String text, int from, int end, int token) {
-  if (from == end) {
-    return end == token;
-  }
+/// ends at [end], is no password: nothing (`redis://cache: refused`,
+/// `file://C:/a.txt`), or the digits of a port with no letter after them
+/// (`a:27017,b:27017`, `(redis://cache:6379),`).
+bool _isPortInProse(String text, int from, int end) {
   var i = from;
   while (i < end && _isPort(text, i, i + 1)) {
     i++;
   }
-  if (i == from) {
+  return i == end || (i > from && !_isLetter(text.codeUnitAt(i)));
+}
+
+/// Whether [c], beside a space, is punctuation that ends, opens or parts a
+/// phrase: `.,;:!?`, a bracket or quote, `*`, `_`, a dash or `…`.
+bool _isPhraseEnd(int c) =>
+    ".,;:!?()[]'`*_-\u2013\u2014\u2018\u2019\u201c\u201d\u2026".codeUnits
+        .contains(c);
+
+/// Whether the server of a URL stands at `text[from, limit)`, not the rest
+/// of an e-mail address or of `user@machine`: a host with a port, a path or
+/// a query after it. A bare host is one only when no e-mail address ends so
+/// (no dot, or an IP address) and the password before it is of [twoWords].
+bool _serverFollows(
+  String text,
+  int from,
+  int limit, {
+  required bool twoWords,
+}) {
+  var end = from;
+  var letters = false;
+  var dots = false;
+  if (from < limit && text.codeUnitAt(from) == 0x5b) {
+    end = _firstIn(text, 0x5d, from, limit) + 1;
+    if (end == 0) {
+      return false;
+    }
+  } else {
+    for (; end < limit; end++) {
+      final c = text.codeUnitAt(end);
+      dots = dots || c == 0x2e;
+      letters = letters || _isLetter(c);
+      // A `_` is in the names of containers.
+      if (c == 0x2b || c != 0x5f && !_isSchemeCharacter(c)) {
+        break;
+      }
+    }
+  }
+  int at(int i) => i < limit ? text.codeUnitAt(i) : 0x20;
+  final next = at(end);
+  if (next == 0x2f) {
+    return true; // also without a host: a socket (`@/shop?host=/run`)
+  }
+  if (end == from) {
     return false;
   }
-  if (i == end || ',;|&'.contains(text[i])) {
+  final after = at(end + 1);
+  final digit = after >= 0x30 && after <= 0x39;
+  if ((next == 0x3a && digit) ||
+      (next == 0x3f && (digit || _isLetter(after)))) {
     return true;
   }
-  while (i < end && ".:!)]'".contains(text[i])) {
-    i++;
-  }
-  return i == end;
+  return twoWords && !(dots && letters);
 }
 
 bool _isLetter(int c) => (c | 0x20) >= 0x61 && (c | 0x20) <= 0x7a;
