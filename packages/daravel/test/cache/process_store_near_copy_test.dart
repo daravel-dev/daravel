@@ -6,8 +6,8 @@ import 'package:test/test.dart';
 /// What the near copy of the `process` store (`CACHE_PROCESS_L1_TTL`) gives
 /// for a value that does not cross as JSON, between the isolates of a
 /// server: the isolate that stored it reads its own object, not a copy, as
-/// the guide says (docs/guide/background.md, "do not change it after
-/// caching it"). These tests pin that down; without a near copy, and for a
+/// the guide says (docs/guide/background.md, "do not change it after you
+/// cache or read it"). These tests pin that down; without a near copy, and for a
 /// JSON-shaped value, every read is a copy.
 void main() {
   late Coordinator coordinator;
