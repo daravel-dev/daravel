@@ -227,7 +227,7 @@ void main() {
           during: {'GET /api/put': 503, 'GET /api/locked': 503, ...signedIn},
           ready: 200,
         );
-      }, skip: _unreachableIs500);
+      });
     });
   }
 
@@ -252,7 +252,7 @@ void main() {
         );
       }
       expect(seen, everyElement(503));
-    }, skip: _unreachableIs500);
+    });
   }
 
   // Everything in the database: sessions, cache, limits, revoked tokens.
@@ -307,17 +307,12 @@ void main() {
         ready: 200,
       );
     },
+    // Run with `--run-skipped` to see it.
     skip:
         'ExceptionHandler answers an uncaught ConnectionException of Http '
         'with 500; whether it should be a 504 is not decided.',
   );
 }
-
-/// Run with `--run-skipped` to see it.
-const _unreachableIs500 =
-    'ExceptionHandler answers a CacheUnreachableException (Cache.put, '
-    'Cache.lock, the save of a session) with 500, not with the 503 of an '
-    'exhausted pool. The stored sessions are unharmed.';
 
 String _table(Map<String, Map<int, int>> answers) => [
   for (final MapEntry(key: page, value: seen) in answers.entries)
