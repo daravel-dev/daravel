@@ -136,7 +136,7 @@ dinamai `passwordKey`, yang dikeluarkan Daravel sebagai tambahan:
 `passwordKey` tidak pernah menjadi kolom pencarian.
 
 ## JWT
-<!-- sha256:bf4985e41b1d -->
+<!-- sha256:50fbca3e2269 -->
 
 `Auth.issueJwt(user)` menandatangani token HS256 dengan `JWT_SECRET` (atau
 `APP_KEY`), atau EdDSA atau ES256 dengan `JWT_PUBLIC_KEY` / `JWT_PRIVATE_KEY`.
@@ -192,12 +192,13 @@ nanti.
 
 Dengan `CACHE_STORE=file`, pencabutan sudah tersimpan di disk sebelum
 `invalidate()` selesai, sehingga listrik yang padam tepat setelah logout
-tidak membatalkannya (kecuali disk mengonfirmasi data yang belum ditulisnya).
-Id yang dicabut tetap dianggap dicabut walaupun filenya rusak: hanya logout
-yang menulis file itu, jadi token-nya dijawab `401`. File yang tidak bisa
-dibaca (karena izinnya) dijawab `503`, seperti di atas. Menghapus file itu,
-atau menjalankan `dartisan cache:clear`, berarti melupakan pencabutannya:
-lakukan hanya bila token-nya sudah kedaluwarsa.
+tidak membatalkannya (kecuali disk mengonfirmasi data yang belum
+ditulisnya). Id yang dicabut tetap dianggap dicabut walaupun filenya, atau
+barisnya pada `CACHE_STORE=database`, rusak: hanya logout yang menulisnya,
+jadi token-nya dijawab `401`. File yang tidak bisa dibaca (karena izinnya)
+dijawab `503`, seperti di atas. Menghapus file itu, atau menjalankan
+`dartisan cache:clear`, berarti melupakan pencabutannya: lakukan hanya bila
+token-nya sudah kedaluwarsa.
 
 Panggil `invalidate()` sebelum pekerjaan yang lambat di route logout. Bila
 request mencapai batas waktunya sebelum pemanggilan itu, client menerima `503`
