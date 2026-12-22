@@ -197,7 +197,19 @@ Future<List<DoctorCheck>> _nativeChecks(
     final backend =
         '${info.backend} '
         '${_resolvedVersion(root, info.backend) ?? info.backendVersion}';
-    final reason = await engine.unavailableReason();
+    final String? reason;
+    try {
+      reason = await engine.unavailableReason();
+    } on SocketException catch (error) {
+      return [
+        DoctorCheck(
+          asked ? CheckStatus.warning : CheckStatus.notice,
+          'Native: the trial bind of $package on the loopback address failed',
+          '$error. The server binds APP_HOST, which was not tried. '
+              'Library: $backend (${info.platform}). Experimental.',
+        ),
+      ];
+    }
     return [
       reason == null
           ? DoctorCheck(

@@ -45,7 +45,8 @@ abstract interface class ServerTransport {
 
   /// Why [bind] would throw [ServerTransportUnavailable] in this process,
   /// or `null` when it would not, found by loading what it needs without
-  /// serving a request (`dartisan doctor`).
+  /// serving a request (`dartisan doctor`). Throws a `SocketException` when
+  /// it tried that on the loopback address and could not bind there.
   Future<String?> unavailableReason();
 
   static final Map<String, ServerTransport Function(Env env)> _forTests =

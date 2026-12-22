@@ -1147,7 +1147,7 @@ proxy, 30 sampai 40 pasangan yang diselang-seling, di mesin yang juga
 mengerjakan hal lain. Latensi dan platform lain tidak diukur.
 
 ### Perbedaan dengan dart:io
-<!-- sha256:d563c4cf5f85 -->
+<!-- sha256:f7da9337faa6 -->
 
 Aplikasi yang sama memberi respons yang sama di kedua engine, dan yang
 dikerjakan Daravel di sekitar sebuah request berlaku di keduanya: pembatalan
@@ -1160,8 +1160,8 @@ celah, lihat "Start" di bawah). Berikut perbedaannya di jaringan, sebagaimana di
   `chunked`, menyebut `chunked` dua kali, atau datang bersama
   `Content-Length` atau di HTTP/1.0, serta `Content-Length` yang bukan angka
   biasa, bernilai 2^53 atau lebih, atau muncul lebih dari sekali, ditolak
-  dengan `400` dan koneksinya ditutup. `dart:io` juga menolak semuanya,
-  sebagian besar dengan menutup koneksi tanpa jawaban. Body chunked ditolak
+  dengan `400` dan koneksinya ditutup. `dart:io` juga menolak
+  sebagian besar di antaranya, biasanya dengan menutup koneksi tanpa jawaban. Body chunked ditolak
   dengan `411` kecuali `HTTP_NATIVE_CHUNKED_BODIES` dinyalakan.
 - **Batas header.** Library native itu sendiri menolak head request (baris
   request dan field header) yang lebih dari 16 KiB, atau yang punya lebih dari

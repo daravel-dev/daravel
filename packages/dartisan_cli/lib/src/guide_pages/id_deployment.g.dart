@@ -1141,8 +1141,8 @@ celah, lihat "Start" di bawah). Berikut perbedaannya di jaringan, sebagaimana di
   `chunked`, menyebut `chunked` dua kali, atau datang bersama
   `Content-Length` atau di HTTP/1.0, serta `Content-Length` yang bukan angka
   biasa, bernilai 2^53 atau lebih, atau muncul lebih dari sekali, ditolak
-  dengan `400` dan koneksinya ditutup. `dart:io` juga menolak semuanya,
-  sebagian besar dengan menutup koneksi tanpa jawaban. Body chunked ditolak
+  dengan `400` dan koneksinya ditutup. `dart:io` juga menolak
+  sebagian besar di antaranya, biasanya dengan menutup koneksi tanpa jawaban. Body chunked ditolak
   dengan `411` kecuali `HTTP_NATIVE_CHUNKED_BODIES` dinyalakan.
 - **Batas header.** Library native itu sendiri menolak head request (baris
   request dan field header) yang lebih dari 16 KiB, atau yang punya lebih dari

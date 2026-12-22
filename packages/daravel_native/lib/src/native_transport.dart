@@ -185,8 +185,8 @@ final class NativeTransport implements daravel.ServerTransport {
       try {
         adapter = await bindTo(InternetAddress.loopbackIPv4);
       } on SocketException {
-        // A machine with IPv6 alone. That neither binds is no question of
-        // the library, and the start would fail the same way.
+        // A machine with IPv6 alone. When neither binds, this trial failed
+        // and says nothing of the address the server will bind.
         adapter = await bindTo(InternetAddress.loopbackIPv6);
       }
       // Only the forced close ends the adapter's port, which would keep
@@ -279,7 +279,7 @@ final class _NativeExchange implements daravel.ServerTransportExchange {
     _wire.headers.forEach((name, value) => headers.add(name.lower, value));
     if (protocolVersion == '1.0' && headers.has('transfer-encoding')) {
       // HTTP/1.0 has no transfer coding: what is in front may have read
-      // the body otherwise (RFC 9112 6.1). dart:io refuses it too.
+      // the body otherwise (RFC 9112 6.1).
       throw const daravel.BadRequestHttpException('Malformed request framing.');
     }
     if (!_chunkedBodies && _chunkedOnce(headers.all('transfer-encoding'))) {

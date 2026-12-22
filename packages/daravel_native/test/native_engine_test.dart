@@ -261,6 +261,15 @@ void main() {
 
     test('a machine without the IPv4 loopback address: the library loads '
         'and binds the IPv6 one', () async {
+      try {
+        await (await ServerSocket.bind(
+          InternetAddress.loopbackIPv6,
+          0,
+        )).close();
+      } on SocketException {
+        markTestSkipped('This machine has no IPv6 loopback address');
+        return;
+      }
       final asked = <InternetAddress>[];
       expect(
         await NativeTransport(
@@ -271,7 +280,7 @@ void main() {
               throw const SocketException('relic_native could not bind');
             }
             return rn.NativeAdapter.bind(
-              InternetAddress.loopbackIPv4,
+              address,
               port: port,
               group: group,
               options: options,

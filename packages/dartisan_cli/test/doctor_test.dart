@@ -285,6 +285,25 @@ void main() {
       }
     });
 
+    test('a trial bind that fails is a warning when the engine is selected, '
+        'a note when dart:io serves', () async {
+      for (final (selected, status) in [
+        ('native', CheckStatus.warning),
+        ('io', CheckStatus.notice),
+      ]) {
+        final checks = await native({
+          'DARAVEL_ENGINE': selected,
+        }, engine: (_) => _Engine(null, true));
+        expect(checks.single.$1, status, reason: selected);
+        expect(
+          checks.single.$2,
+          'Native: the trial bind of daravel_fake 1.2.3 on the loopback '
+          'address failed',
+        );
+        expect(checks.single.$3, contains('APP_HOST, which was not tried'));
+      }
+    });
+
     test('an error names the engine that was asked for', () async {
       final checks = await inProject(
         () => DoctorCommand(
@@ -3075,9 +3094,10 @@ final class DoctorUser extends Model with AuthenticatableModel {
 
 /// An engine that says why it cannot serve, and is never asked to.
 final class _Engine implements ServerTransport {
-  _Engine([this.reason]);
+  _Engine([this.reason, this.trialFails = false]);
 
   final String? reason;
+  final bool trialFails;
 
   @override
   ServerTransportInfo get info => const ServerTransportInfo(
@@ -3089,7 +3109,8 @@ final class _Engine implements ServerTransport {
   );
 
   @override
-  Future<String?> unavailableReason() async => reason;
+  Future<String?> unavailableReason() async =>
+      trialFails ? throw const SocketException('No address') : reason;
 
   @override
   Future<ServerTransportListener> bind(

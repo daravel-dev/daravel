@@ -1074,8 +1074,8 @@ and probes of both engines found them:
   `chunked`, names `chunked` twice, or comes with a `Content-Length` or on
   HTTP/1.0, and a `Content-Length` that is not plain digits, is 2^53 or more,
   or is there more than once, is refused with `400` and its connection
-  closed. `dart:io` refuses them all too, most by closing the connection
-  without an answer. A chunked body is refused with `411` unless
+  closed. `dart:io` refuses most of them too, as a rule by closing the
+  connection without an answer. A chunked body is refused with `411` unless
   `HTTP_NATIVE_CHUNKED_BODIES` is on.
 - **Header limits.** The native library refuses a request head (the request
   line and the header fields) over 16 KiB, or with more than 128 fields,
