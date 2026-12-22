@@ -78,8 +78,11 @@ void main() {
         'SHUTDOWN_TIMEOUT': '3s',
       });
       await server.seen('booting main');
+      final watch = Stopwatch()..start();
       server.process.kill(ProcessSignal.sigterm);
       expect(await server.exit(), 0, reason: server.log);
+      // SHUTDOWN_TIMEOUT and two seconds, from the signal on.
+      expect(watch.elapsed, lessThan(const Duration(milliseconds: 6500)));
       expect(server.output, contains('served'), reason: server.log);
       expect(server.log, contains('its process still runs'));
     },

@@ -847,8 +847,9 @@ final class Application {
   }
 
   /// What stops this application while it starts, on its own or under
-  /// [serveWith] ([StartStop]).
-  StartStop _startStop() => StartStop(
+  /// [serveWith] ([StartStop]); [given] is the shutdown timeout that the
+  /// code set, which the environment does not change.
+  StartStop _startStop({Duration? given}) => StartStop(
     stop: (why) {
       if (_hasLogger) {
         logger.info('$why, stopping...');
@@ -860,6 +861,9 @@ final class Application {
       }
     },
     within: () {
+      if (given != null) {
+        return given;
+      }
       final unset = const ServeOptions().shutdownTimeout;
       if (!_hasLogger) {
         // The boot has not read the environment yet.
@@ -2906,7 +2910,7 @@ final class Application {
     Future<void> ended() async {
       await starting.close();
       if (starting.asked) {
-        probe._limitExit(ServeOptions(shutdownTimeout: starting.within()), 0);
+        probe._limitExit(ServeOptions(shutdownTimeout: starting.left), 0);
       }
     }
 
@@ -3097,7 +3101,7 @@ final class Application {
       var code = 0;
       try {
         code = await running;
-      } on StateError {
+      } on Object {
         if (!supervisor.stoppedWhileStarting) {
           rethrow;
         }
@@ -3560,7 +3564,7 @@ final class Application {
     // As [serveWith], which boots before it calls this.
     final starting = _booted || _supervised || options?.handleSignals == false
         ? null
-        : (_startStop()..watchSignals());
+        : (_startStop(given: options?.shutdownTimeout)..watchSignals());
     try {
       await _bootGuarded(guard);
       if (_releasing != null || (starting?.asked ?? false)) {

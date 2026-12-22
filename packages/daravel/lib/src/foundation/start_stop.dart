@@ -36,6 +36,14 @@ final class StartStop {
   bool get asked => _asked;
   bool _asked = false;
 
+  /// What is left of [within] since the stop was asked for.
+  Duration get left {
+    final rest = within() - _sinceAsked.elapsed;
+    return rest.isNegative ? Duration.zero : rest;
+  }
+
+  final Stopwatch _sinceAsked = Stopwatch();
+
   /// Whether the parent of this process is gone.
   bool _parentGone = false;
 
@@ -75,6 +83,7 @@ final class StartStop {
       return;
     }
     _asked = true;
+    _sinceAsked.start();
     // As the engine and the supervisors do: a second signal ends the
     // process at once.
     handOver();
