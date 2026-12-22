@@ -1328,22 +1328,10 @@ abstract base class Model implements JsonSerializable, Responsable {
   // Events
   // ---------------------------------------------------------------------------
 
-  Future<bool> _fire(ModelEvent event) {
-    // Every model read from the database comes here: without an observer
-    // no future is made for it (#750).
-    if (modelDefinition.observers.isEmpty || !_eventsEnabled) {
-      return eventAllowed;
+  Future<bool> _fire(ModelEvent event) async {
+    if (!_eventsEnabled) {
+      return true;
     }
-    return _notify(event);
-  }
-
-  /// What firing an event that nobody observes returns.
-  @internal
-  static final Future<bool> eventAllowed = Zone.root.run(
-    () => Future<bool>.value(true),
-  );
-
-  Future<bool> _notify(ModelEvent event) async {
     for (final observer in modelDefinition.observers) {
       final result = await observer.handle(event, this);
       if (result == false) {
@@ -1354,7 +1342,33 @@ abstract base class Model implements JsonSerializable, Responsable {
   }
 
   /// Fires [event] (used by queries for `retrieved`).
-  Future<bool> fireEvent(ModelEvent event) => _fire(event);
+  Future<bool> fireEvent(ModelEvent event) {
+    final allowed = _allowed;
+    if (allowed != null &&
+        (modelDefinition.observers.isEmpty || !_eventsEnabled)) {
+      return allowed;
+    }
+    return _fire(event);
+  }
+
+  /// What [fireEvent] returns when nobody observes, while [fireRetrieved]
+  /// calls it: set and cleared within that one synchronous call.
+  static Future<bool>? _allowed;
+
+  /// Fires `retrieved` on [model], one of many a query read. Returns null
+  /// when there is nothing to wait for, without making a future (#750).
+  /// [allowed] is a future of `true` that the query made in its own zone,
+  /// for an overridden [fireEvent] that waits for `super.fireEvent`.
+  @internal
+  static Future<bool>? fireRetrieved(Model model, Future<bool> allowed) {
+    _allowed = allowed;
+    try {
+      final fired = model.fireEvent(ModelEvent.retrieved);
+      return identical(fired, allowed) ? null : fired;
+    } finally {
+      _allowed = null;
+    }
+  }
 
   /// Runs [body] with model events disabled.
   Future<R> withoutEvents<R>(Future<R> Function() body) async {

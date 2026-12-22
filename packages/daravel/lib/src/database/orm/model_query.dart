@@ -18,7 +18,6 @@ import 'generated_columns.dart';
 import 'model.dart';
 import 'model_collection.dart';
 import 'model_definition.dart';
-import 'observer.dart';
 import 'relations.dart';
 
 /// Model-aware query (Laravel's Eloquent `Builder`): wraps a [QueryBuilder]
@@ -1285,11 +1284,10 @@ final class ModelQuery<T extends Model> {
     }
     final autoload = _autoload || Model.automaticallyEagerLoad;
     final models = ModelCollection<T>([for (final row in rows) _hydrate(row)]);
+    final allowed = Future<bool>.value(true);
     for (final model in models) {
-      // Nothing to wait for when nobody observes it; a model may override
-      // fireEvent, so it is called all the same.
-      final fired = model.fireEvent(ModelEvent.retrieved);
-      if (!identical(fired, Model.eventAllowed)) {
+      final fired = Model.fireRetrieved(model, allowed);
+      if (fired != null) {
         await fired;
       }
     }

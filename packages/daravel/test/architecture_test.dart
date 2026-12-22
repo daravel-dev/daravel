@@ -531,8 +531,8 @@ const Map<String, String> _knownFutureFields = {
   'concurrency/compute_pool.dart:completer': 'one worker spawn, one owner',
   'concurrency/compute_pool.dart:_stopped': 'completed with no error',
   'database/database_manager.dart:_children': 'a chain that never fails',
-  'database/orm/model.dart:eventAllowed':
-      'made completed with a value: never fails, and nothing waits for it',
+  'database/orm/model.dart:_allowed':
+      'completed with a value; kept only during one synchronous call',
   'database/orm/model.dart:future': 'per object, one owner',
   'database/orphaned_session_ender.dart:_running':
       'endings under way: each tracked future catches its error, never fails',

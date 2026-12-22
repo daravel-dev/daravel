@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:daravel/daravel.dart';
 import 'package:test/test.dart';
 
@@ -82,5 +84,38 @@ void main() {
     expect(_seen, isEmpty);
     await observed.fireEvent(ModelEvent.retrieved);
     expect(_seen, ['start 4', 'end 4']);
+  });
+
+  // A zone with a microtask queue of its own, as package:fake_async makes:
+  // what a model waits for must come through that queue.
+  test('events nobody observes complete on the queue of the zone', () {
+    final queue = <void Function()>[];
+    final done = <String>[];
+    Zone.current
+        .fork(
+          specification: ZoneSpecification(
+            scheduleMicrotask: (_, _, _, task) => queue.add(task),
+          ),
+        )
+        .run(() {
+          for (final event in ModelEvent.values) {
+            final model = _Overriding.definition.hydrate(const {'id': 1});
+            unawaited(model.fireEvent(event).then((_) => done.add(event.name)));
+          }
+          unawaited(
+            _Overriding.definition
+                .query(db: db)
+                .orderBy('id')
+                .get()
+                .then((models) => done.add('${models.length} models')),
+          );
+        });
+    while (queue.isNotEmpty) {
+      queue.removeAt(0)();
+    }
+    expect(
+      done,
+      unorderedEquals([for (final e in ModelEvent.values) e.name, '2 models']),
+    );
   });
 }
