@@ -109,7 +109,7 @@ Future<Object?> chargeStatus(String id) async {
 <!-- /include -->
 
 - **Terbuka** bila paling sedikit `failures` panggilan (5) gagal dalam
-  rentang `within` (1 menit) dan jumlah itu paling sedikit `share` (0.5,
+  rentang `within` (1 menit, dihitung per sepersepuluh, jadi bisa 6 detik lebih) dan jumlah itu paling sedikit `share` (0.5,
   separuh) dari panggilan yang sudah selesai. Yang dihitung gagal adalah
   error koneksi, timeout, atau jawaban 5xx. 4xx tetap sebuah jawaban, dan
   error dari kode Anda sendiri, disk, atau lampiran bukan kesalahan layanan
@@ -120,10 +120,13 @@ Future<Object?> chargeStatus(String id) async {
   karena keberhasilan lamanya: `share` juga terpenuhi bila terpenuhi pada
   bagian terakhir rentang itu. Bila semua panggilan gagal, breaker
   terbuka begitu seperlima `within` (12 detik) berlalu sejak kegagalan
-  pertama dan sudah ada `failures` panggilan yang gagal, atau lebih cepat.
+  pertama dan sudah ada `failures` panggilan yang gagal dalam rentang itu,
+  atau lebih cepat. Satu pemanggil yang menunggu 30 detik untuk setiap
+  panggilan tidak pernah mencapai lima dalam semenit: perpendek
+  `timeout`-nya, atau naikkan `within`.
   Pada layanan yang
   menggantung, kegagalan pertama baru muncul saat panggilan pertama kena
-  timeout, jadi buat `timeout` pendek.
+  timeout, jadi buat `timeout` pendek juga untuk pemanggil yang sibuk.
 - **Selama terbuka**, panggilan langsung melempar `HttpBreakerException`
   dan tidak ada yang dikirim. `service` menyebut nama layanannya dan
   `retryAfter` menyatakan berapa lama lagi sampai layanan itu dicoba

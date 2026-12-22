@@ -298,6 +298,42 @@ void main() {
       );
     });
 
+    test('nor those before a success in the same slot', () async {
+      Future<void> once(int status) async {
+        answer = status;
+        expect((await charge().get(url)).status, status);
+      }
+
+      for (var i = 0; i < 4; i++) {
+        await once(500);
+      }
+      for (var i = 0; i < 100; i++) {
+        await once(200);
+      }
+      Clock.travel(const Duration(seconds: 13));
+      await once(500);
+      Clock.travel(const Duration(seconds: 13));
+      await once(500);
+      await once(200); // Two in a row did not open it.
+    });
+
+    test('one window holds for a service: that of the first call', () async {
+      PendingRequest poll() => http.request().breaker(
+        service: 'payments',
+        within: const Duration(minutes: 10),
+      );
+      answer = 500;
+      await poll().get(url);
+      for (var i = 0; i < 4; i++) {
+        Clock.travel(const Duration(minutes: 2));
+        expect((await charge().get(url)).status, 500);
+      }
+      await expectLater(
+        charge().get(url),
+        refuses(const Duration(seconds: 30)),
+      );
+    });
+
     test('a clock set back counts from there', () async {
       await traffic(seconds: 12, perSecond: 10);
       await fail(4);

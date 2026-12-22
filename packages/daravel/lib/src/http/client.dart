@@ -966,7 +966,8 @@ final class PendingRequest {
   /// too when it is met over the latest part of the window, a fifth of it
   /// or more. When every call fails, the breaker opens at the first failure
   /// that is number [failures] or later and comes a fifth of [within]
-  /// (12 s) after the first, or sooner.
+  /// (12 s) after the first, or sooner; one caller that waits 30 s for each
+  /// call never has five of them within a minute.
   ///
   /// When [coolDown] has passed one call goes through while the others
   /// still fail: an answer below 500 lets every call through again, another

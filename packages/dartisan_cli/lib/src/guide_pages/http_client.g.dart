@@ -107,7 +107,7 @@ Future<Object?> chargeStatus(String id) async {
 <!-- /include -->
 
 - **Opens** when at least `failures` calls (5) failed within `within`
-  (1 minute) and they are at least `share` (0.5, half) of the calls that
+  (1 minute, counted in tenths, so up to 6 s more) and they are at least `share` (0.5, half) of the calls that
   finished. A failure is a connection error, a timeout or a 5xx answer. A
   4xx is an answer, and an error of your own code, a disk or an attachment
   is not the service's; a timeout counts even when a slow disk or
@@ -117,8 +117,10 @@ Future<Object?> chargeStatus(String id) async {
   old successes: `share` is also met when it is met over the latest part of
   the window. When every call fails, the breaker opens once a fifth of
   `within` (12 s) has passed since the first failure and `failures` calls
-  have failed, or sooner. With a service that hangs the first failures come only when the
-  first calls time out, so keep `timeout` short.
+  have failed within the window, or sooner. One caller that
+  waits 30 s for each call never gets to five in a minute: shorten its
+  `timeout`, or raise `within`. With a service that hangs the first failures come only when the
+  first calls time out, so keep `timeout` short for busy callers too.
 - **While open**, calls throw `HttpBreakerException` at once and nothing is
   sent. `service` names the service and `retryAfter` says how long until it
   is tried again.
