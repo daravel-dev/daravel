@@ -2717,6 +2717,7 @@ ctor WorkerReady.new const generative
 ctor WorkerReady.new(0) required int
 ctor WorkerReady.new(1) required int
 ctor WorkerReady.new(2) required SendPort
+ctor WorkerReady.new(transport:) optional String?
 ctor WorkerReportService.new generative
 ctor WorkerReports.new generative
 ctor WorkerReports.new(0) required CoordinatorChannel
@@ -15892,6 +15893,7 @@ member WorkerOptions.tries field final int?
 member WorkerReady.control field final SendPort
 member WorkerReady.index field final int
 member WorkerReady.port field final int
+member WorkerReady.transport field final String?
 member WorkerReportService.bulkOperations getter -> Set<String>
 member WorkerReportService.forgetWorker method -> void
 member WorkerReportService.forgetWorker(0) required String
