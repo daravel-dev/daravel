@@ -117,6 +117,22 @@ sehingga callback yang lambat tidak dijalankan untuk kedua kalinya di tempat
 lain, kecuali bila ia membuat isolate-nya sibuk lebih lama dari batas waktu
 itu tanpa meng-await apa pun.
 
+Store yang menyimpan JSON (`redis`, `file`, `database`) mengembalikan koleksi
+tanpa tipenya: `List<Map<String, Object?>>`, yaitu hasil
+`DB.table(...).get()`, dibaca sebagai `List<dynamic>`. Bila yang diminta
+adalah yang bertipe, `Cache.flexible` dan `Cache.remember` tidak pernah
+menemukannya dan menghitung ulang di setiap panggilan; `flexible` mencatat
+peringatan tentang ini di log. Minta yang tanpa tipe, lalu cast:
+
+```dart
+final rows = await Cache.flexible<List<Object?>>(
+  'stats',
+  (1.minutes, 10.minutes),
+  () => DB.table('stats').get(),
+);
+final typed = rows.cast<Map<String, Object?>>();
+```
+
 Setiap store menghitung pembacaan yang menemukan nilai atau tidak, key
 yang ditulis, dan key yang dilupakan (`cache_operations_total{store,result}`
 di [`/metrics`](operations.md#yang-dipantau), `hit`, `miss`, `write`, dan

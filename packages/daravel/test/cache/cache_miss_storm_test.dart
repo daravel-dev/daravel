@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:daravel/daravel.dart';
 import 'package:test/test.dart';
@@ -138,6 +139,63 @@ void main() {
         cache.flexible<Object>('k', window, () async => 'flexible'),
       ]);
       expect(values, ['remembered', 'flexible']);
+    });
+  });
+
+  group('flexible with a type its store does not give back', () {
+    test('computes in every caller, without waiting, and says so', () async {
+      final dir = Directory.systemTemp.createTempSync('daravel_flexible_type');
+      addTearDown(() => dir.deleteSync(recursive: true));
+      final told = <Object>[];
+      // A store of its own each, as isolates have. The file holds JSON.
+      final locks = MemoryStore();
+      final caches = [
+        for (var i = 0; i < 5; i++)
+          CacheRepository(
+            FileStore(dir.path),
+            lockStore: locks,
+            onRefreshError: (key, error, _) => told.add(error),
+          ),
+      ];
+      var computed = 0;
+      Future<List<Map<String, Object?>>> rows() async {
+        computed++;
+        await ms(200);
+        return [
+          {'id': 1},
+        ];
+      }
+
+      // Nothing stored first, then what the first round stored. In turn the
+      // five need a second, and may wait for half of one.
+      for (var round = 0; round < 2; round++) {
+        final values = await Future.wait([
+          for (final cache in caches)
+            cache.flexible(
+              'rows',
+              window,
+              rows,
+              lockTimeout: const Duration(milliseconds: 500),
+            ),
+        ]);
+        expect(
+          values,
+          everyElement([
+            {'id': 1},
+          ]),
+        );
+      }
+      expect(computed, 10);
+      expect('${told.single}', contains('List<Map<String, Object?>>'));
+      expect('${told.single}', contains('rows'));
+      // What the message says to do.
+      final untyped = await caches.first.flexible<List<Object?>>(
+        'rows',
+        window,
+        rows,
+      );
+      expect(untyped.cast<Map<String, Object?>>().single['id'], 1);
+      expect(computed, 10);
     });
   });
 

@@ -107,6 +107,22 @@ extended, up to 30 times the timeout, so a slow one is not started a
 second time elsewhere, unless it keeps its isolate busy for longer than
 the timeout without awaiting anything.
 
+A store that keeps JSON (`redis`, `file`, `database`) gives a collection back
+without its types: a `List<Map<String, Object?>>`, what
+`DB.table(...).get()` returns, is read as a `List<dynamic>`. Asked for the
+typed one, `Cache.flexible` and `Cache.remember` never find it and compute on
+every call; `flexible` logs a warning that says so. Ask for the untyped one
+and cast it:
+
+```dart
+final rows = await Cache.flexible<List<Object?>>(
+  'stats',
+  (1.minutes, 10.minutes),
+  () => DB.table('stats').get(),
+);
+final typed = rows.cast<Map<String, Object?>>();
+```
+
 Every store counts its reads that found a value or none, the keys written
 and the keys forgotten (`cache_operations_total{store,result}` on
 [`/metrics`](operations.md#what-to-watch), `hit`, `miss`, `write` and

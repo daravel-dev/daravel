@@ -141,6 +141,21 @@ final class LockTimeoutException extends DaravelException {
       );
 }
 
+/// [CacheRepository.flexible] found a value under its key that is not of the
+/// type it was asked for: told to [CacheRepository.onRefreshError], once per
+/// type and isolate, never thrown.
+final class CacheTypeException extends DaravelException {
+  /// [found] is stored under [key], and [wanted] was asked for.
+  CacheTypeException(String key, Type found, Type wanted)
+    : super(
+        'Cache.flexible found a $found under [$key] and was asked for a '
+        '$wanted, so its callback runs on every call. A store that keeps '
+        'JSON (redis, file, database) gives a collection back without its '
+        'types: ask for List<Object?> or Map<String, Object?> and cast what '
+        'you get.',
+      );
+}
+
 /// An atomic lock (Laravel `Cache::lock`). Semantics are **fail-closed**:
 /// a coordinator error surfaces as an exception instead of a false "got it".
 final class Lock {
@@ -507,7 +522,7 @@ final class CacheRepository {
   /// Receives the error of a background [flexible] refresh, with the key
   /// (the application logs it as a warning). The caller already has the
   /// stale value, so the error is not thrown anywhere; without this
-  /// handler it is dropped.
+  /// handler it is dropped. A [CacheTypeException] comes here too.
   final void Function(String key, Object error, StackTrace stack)?
   onRefreshError;
 
@@ -971,6 +986,11 @@ final class CacheRepository {
   /// [lockTimeout] and errors. Unlike there, a null is a value: it is stored
   /// and served.
   ///
+  /// A stored value that is not a [T] is computed again on every call, by
+  /// every caller for itself, and [onRefreshError] gets a
+  /// [CacheTypeException]: a typed collection
+  /// (`List<Map<String, Object?>>`) on a store that keeps JSON.
+  ///
   /// The background refresh runs once at a time per key (a lock across
   /// isolates, and no lock call at all while this isolate already refreshes
   /// it). Its error goes to [onRefreshError], never to the zone (where it
@@ -997,22 +1017,41 @@ final class CacheRepository {
       return (raw! as Map<String, Object?>)['v'] as T;
     }
     return _shareMiss<T>(_flexing, key, () async {
-      final entry = await _rememberMiss<Map<String, Object?>>(
-        key,
-        stale,
-        () async => <String, Object?>{
-          'v': await compute(),
-          'c': Clock.now().toUtc().millisecondsSinceEpoch,
-        },
-        lockTimeout,
-        usable: (entry) => switch (_flexibleAge<T>(entry)) {
-          final age? => age < stale,
-          null => false,
-        },
-      );
+      Future<Map<String, Object?>> make() async => <String, Object?>{
+        'v': await compute(),
+        'c': Clock.now().toUtc().millisecondsSinceEpoch,
+      };
+      Map<String, Object?> entry;
+      try {
+        entry = await _rememberMiss<Map<String, Object?>>(
+          key,
+          stale,
+          make,
+          lockTimeout,
+          usable: (entry) {
+            final value = entry['v'];
+            if (value is! T && entry['c'] is int) {
+              throw CacheTypeException(key, value.runtimeType, T);
+            }
+            final age = _flexibleAge<T>(entry);
+            return age != null && age < stale;
+          },
+        );
+      } on CacheTypeException catch (error, stack) {
+        // No caller can use what another stores: to wait in turn for it
+        // would only end in a LockTimeoutException.
+        if (_mistyped.add(T)) {
+          _reportRefreshError(key, error, stack);
+        }
+        entry = await make();
+        await put(key, entry, ttl: stale);
+      }
       return entry['v'] as T;
     });
   }
+
+  /// The types a [CacheTypeException] was reported for in this isolate.
+  static final Set<Type> _mistyped = <Type>{};
 
   /// How long ago [flexible] stored [raw], or null when it is not an entry
   /// of its with a [T].

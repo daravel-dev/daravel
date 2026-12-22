@@ -1296,13 +1296,16 @@ final class Application {
                 channel: channel,
               )
               ..events = EventDispatcherCacheSink(events)
-              ..onRefreshError = (key, error, stack) => logger.error(
-                'Cache: the background refresh of [$key] failed; the stale value '
-                'is served until it succeeds.',
-                error: error,
-                stackTrace: stack,
-                context: {'key': key},
-              );
+              ..onRefreshError = (key, error, stack) =>
+                  error is CacheTypeException
+                  ? logger.warning(error.message)
+                  : logger.error(
+                      'Cache: the background refresh of [$key] failed; the '
+                      'stale value is served until it succeeds.',
+                      error: error,
+                      stackTrace: stack,
+                      context: {'key': key},
+                    );
         for (final MapEntry(key: name, value: factory)
             in _builder._cacheStores.entries) {
           manager.extend(name, () => factory(c));
