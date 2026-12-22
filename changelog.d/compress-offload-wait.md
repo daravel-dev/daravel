@@ -8,8 +8,8 @@
 
 ### Upgrade notes
 
-- `CompressResponseMiddleware` sends a body of 1 MiB or more uncompressed when no worker isolate took it within 2 seconds, or when a bounded `Concurrency.maxQueue` refuses it; the first waited without end, the second was compressed on the event loop. Compressing there makes every other request wait: 50 bodies of 1 MiB that gave up together held the event loop for 1.4 seconds. `HTTP_COMPRESS_OFFLOAD_WAIT` sets the wait. A pool that was shut down or lost its worker still leaves the body to the event loop (#998).
-- The `timeout` of `Concurrency.run` and `HASH_QUEUE_TIMEOUT` cover the start of a worker isolate too. A hash whose isolate does not start in that time (30 seconds by default) is answered `503`, as one that waits for a busy isolate is; it waited without end. A value of a few milliseconds can now refuse the first hashes of a process; `HASH_QUEUE_TIMEOUT=0` still waits for an isolate it starts, and refuses at once when all are busy (#998).
+- Breaking: `CompressResponseMiddleware` sends a body of 1 MiB or more uncompressed when no worker isolate took it within 2 seconds, or when a bounded `Concurrency.maxQueue` refuses it; the first waited without end, the second was compressed on the event loop. Compressing there makes every other request wait: 50 bodies of 1 MiB that gave up together held the event loop for 1.4 seconds. `HTTP_COMPRESS_OFFLOAD_WAIT` sets the wait. A pool that was shut down or lost its worker still leaves the body to the event loop (#998).
+- Breaking: the `timeout` of `Concurrency.run` and `HASH_QUEUE_TIMEOUT` cover the start of a worker isolate too. A hash whose isolate does not start in that time (30 seconds by default) is answered `503`, as one that waits for a busy isolate is; it waited without end. A value of a few milliseconds can now refuse the first hashes of a process; `HASH_QUEUE_TIMEOUT=0` still waits for an isolate it starts, and refuses at once when all are busy (#998).
 
 ### Fixed
 

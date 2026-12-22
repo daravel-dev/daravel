@@ -1,6 +1,6 @@
 ### Upgrade notes
 
-- `Role.create` and `Role.findOrCreate` throw the `UniqueConstraintViolationException` of the database, no longer `RoleAlreadyExists`, when a unique index refuses the row and no role of that name is there: the primary key, with a PostgreSQL sequence left behind by an import with ids, or an index of your own. In a transaction on MariaDB with `innodb_snapshot_isolation` it is still `RoleAlreadyExists`, as nothing there can tell the two apart (#965).
+- Breaking: `Role.create` and `Role.findOrCreate` throw the `UniqueConstraintViolationException` of the database, no longer `RoleAlreadyExists`, when a unique index refuses the row and no role of that name is there: the primary key, with a PostgreSQL sequence left behind by an import with ids, or an index of your own. In a transaction on MariaDB with `innodb_snapshot_isolation` it is still `RoleAlreadyExists`, as nothing there can tell the two apart (#965).
 
 ### Fixed
 

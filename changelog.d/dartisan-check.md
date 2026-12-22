@@ -10,4 +10,4 @@
 
 ### Upgrade notes
 
-- `package:dartisan_cli/dartisan_cli.dart` exports `CheckCommand`, and `check` is a command of dartisan: a project whose own command (`bootstrap/commands.dart`) is named `check` stops with "Duplicate command" until that command is renamed.
+- Breaking: `package:dartisan_cli/dartisan_cli.dart` exports `CheckCommand`, and `check` is a command of dartisan: a project whose own command (`bootstrap/commands.dart`) is named `check` stops with "Duplicate command" until that command is renamed.

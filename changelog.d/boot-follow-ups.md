@@ -1,7 +1,7 @@
 ### Upgrade notes
 
-- `SIGTERM` or `SIGINT` while a server still boots no longer ends the process at that moment: the provider that is booting finishes first, and what had booted is released, for up to `SHUTDOWN_TIMEOUT`. The exit code is 0, where it was that of the signal (143 in a shell). A second signal ends the process at once (#1037).
-- A process of `APP_PROCESSES` that is started again after a crash has `SERVER_READY_TIMEOUT` (`30s`) to listen on its port, as it has at the start of the server: raise it when a boot takes longer on a busy machine (#1037).
+- Breaking: `SIGTERM` or `SIGINT` while a server still boots no longer ends the process at that moment: the provider that is booting finishes first, and what had booted is released, for up to `SHUTDOWN_TIMEOUT`. The exit code is 0, where it was that of the signal (143 in a shell). A second signal ends the process at once (#1037).
+- Breaking: a process of `APP_PROCESSES` that is started again after a crash has `SERVER_READY_TIMEOUT` (`30s`) to listen on its port, as it has at the start of the server: raise it when a boot takes longer on a busy machine (#1037).
 - Breaking: `await app.shutdown()` while the application serves takes as long as the release takes. A loop that a provider's `shutdown()` waits for must not await it: each would wait for the other (#1038).
 
 ### Fixed

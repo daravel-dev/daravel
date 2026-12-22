@@ -4,7 +4,7 @@
 
 ### Upgrade notes
 
-- `dartisan route:explain` exits with 2 when the application does not boot, or fails while it explains; it exited with 1, as for a request that no route answers, so a tool that reads the file of `--output` could not tell a new report from an older one. A script that takes 1 for a failed boot has to look for 2 (#1028).
+- Breaking: `dartisan route:explain` exits with 2 when the application does not boot, or fails while it explains; it exited with 1, as for a request that no route answers, so a tool that reads the file of `--output` could not tell a new report from an older one. A script that takes 1 for a failed boot has to look for 2 (#1028).
 - New public names: `AppMetrics.uncompressed` and `AppMetrics.recordUncompressed` (#1028).
 
 ### Fixed

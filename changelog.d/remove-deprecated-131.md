@@ -1,7 +1,7 @@
 ### Added
 
 - `daravel` and `dartisan_cli` ship data for `dart fix` (`lib/fix_data.yaml`): `dart fix --apply` in an application drops the `onWarning:` argument of `AuthManager` and renames `mcpRefusedCommands` (#843).
-- `dartisan upgrade` to 1.31 or later names the Dart files of the project that use an API or a command 1.31 removed, with what to do about each. The notes are those of the `dartisan` that runs: run `dartisan self-update` first, since a `dartisan` of 1.30 does not know them (#842, #843).
+- `dartisan upgrade` to 1.31 or later names the Dart files of the project that use an API or a command 1.31 removed, with what to do about each; it does not read other files, such as a CI workflow. The notes are those of the `dartisan` that runs: run `dartisan self-update` first, since a `dartisan` of 1.30 does not know them (#842, #843).
 
 ### Changed
 

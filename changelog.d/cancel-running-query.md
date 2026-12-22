@@ -15,5 +15,5 @@
 
 ### Upgrade notes
 
-- On MySQL and MariaDB the query of a job past its `timeout` is stopped with `KILL QUERY` over a second connection, also with `statement_timeout_mode` `server`, which needed none before: leave the servers room for one more connection. It is sent only when that connection reaches the server that runs the query; otherwise the query's own connection is closed (#845).
+- Breaking: on MySQL and MariaDB the query of a job past its `timeout` is stopped with `KILL QUERY` over a second connection, also with `statement_timeout_mode` `server`, which needed none before: leave the servers room for one more connection. It is sent only when that connection reaches the server that runs the query; otherwise the query's own connection is closed (#845).
 - New public name: `CancellationToken.remaining` (#845).

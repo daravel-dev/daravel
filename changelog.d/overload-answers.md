@@ -11,9 +11,9 @@
 
 ### Upgrade notes
 
-- A migration command opens one database connection more than `DB_POOL_SIZE` while it runs, and on SQLite it leaves an empty file `<database>-migrate` beside the database. It fails after `DB_MIGRATION_LOCK_TIMEOUT` seconds (60) while another process migrates: raise it when your migrations take longer. Set it to `off` where the server refuses `GET_LOCK` (Percona XtraDB Cluster with `pxc_strict_mode=ENFORCING`).
+- Breaking: a migration command opens one database connection more than `DB_POOL_SIZE` while it runs, and on SQLite it leaves an empty file `<database>-migrate` beside the database. It fails after `DB_MIGRATION_LOCK_TIMEOUT` seconds (60) while another process migrates: raise it when your migrations take longer. Set it to `off` where the server refuses `GET_LOCK` (Percona XtraDB Cluster with `pxc_strict_mode=ENFORCING`).
 - `AdvisoryLock`, `AdvisoryLockingDriver` and `MigrationLockException` are new public names of `package:daravel/daravel.dart` and `package:daravel/database.dart`: a file that imports one of them and another library with one of those names has to hide one of the two.
 
-- A caller of `Cache.flexible` in another isolate or process than the one computing can get a `LockTimeoutException` when the callback takes more than 10 seconds, as one of `Cache.remember` could already; one of `remember` now gets it also where it would have started the callback again. For a callback that slow, pass a longer one: `Cache.store().flexible(key, window, callback, lockTimeout: 60.seconds)`.
+- Breaking: a caller of `Cache.flexible` in another isolate or process than the one computing can get a `LockTimeoutException` when the callback takes more than 10 seconds, as one of `Cache.remember` could already; one of `remember` now gets it also where it would have started the callback again. For a callback that slow, pass a longer one: `Cache.store().flexible(key, window, callback, lockTimeout: 60.seconds)`.
 
-- An alert or a client that counts `500` answers no longer sees an exhausted database pool there: it is a `503` now. A monitor or test that expects `Retry-After: 1` exactly has to accept 1 to 3.
+- Breaking: an alert or a client that counts `500` answers no longer sees an exhausted database pool there: it is a `503` now. A monitor or test that expects `Retry-After: 1` exactly has to accept 1 to 3.

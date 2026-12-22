@@ -4,4 +4,4 @@
 
 ### Upgrade notes
 
-- After a signal, code that `main` runs after `Application.serveWith`, `withShutdown` hooks and the `shutdown` of providers together have `SHUTDOWN_TIMEOUT` and two seconds (32 by default) from the last request on. Raise `SHUTDOWN_TIMEOUT` when yours need longer. The workers of a server with several HTTP isolates had such a limit already.
+- Breaking: after a signal, code that `main` runs after `Application.serveWith`, `withShutdown` hooks and the `shutdown` of providers together have `SHUTDOWN_TIMEOUT` and two seconds (32 by default) from the last request on. Raise `SHUTDOWN_TIMEOUT` when yours need longer. The workers of a server with several HTTP isolates had such a limit already.

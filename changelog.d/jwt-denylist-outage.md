@@ -10,4 +10,4 @@
 
 ### Fixed
 
-- Security: a revoked JWT was accepted while Redis was down (`CACHE_STORE=redis` or `tiered`): the denylist read a lost connection as "not revoked". The `file` store did the same with a file it could not read. The guard now answers 503 until the store can be read again; not 401, on which clients would throw good tokens away.
+- The JWT guard answers 503 when the store of its denylist cannot be read, for every store.

@@ -10,7 +10,7 @@
 
 ### Upgrade notes
 
-- A script or CI job that runs `model:sync` (or `model:sync --check`) on a database without the tables now fails, where it passed without having compared anything: run `migrate` first. A model without the `<dartisan:accessors>` region, or with a `connection:` of its own whose table is not on the default connection, is skipped as before and does not fail the run.
+- Breaking: a script or CI job that runs `model:sync` (or `model:sync --check`) on a database without the tables now fails, where it passed without having compared anything: run `migrate` first. A model without the `<dartisan:accessors>` region, or with a `connection:` of its own whose table is not on the default connection, is skipped as before and does not fail the run.
 
 - A policy that `make:policy --model` writes from now on answers `false` for `viewAny`, `view` and `create` too: open the abilities you want. The policies you have, and a stub you published with `stub:publish`, do not change; look through policies generated earlier for a `create` that still says `user != null`.
 - A log that is searched for "Database connection [...] opened." needs `DB_LOG_CONNECTIONS=true`.

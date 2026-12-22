@@ -2,7 +2,7 @@
 
 - `Session.isUnavailable`: whether the store of the sessions could not be read for this request, for a page that can do without its session.
 - `CacheUnreachableException`: what a cache store throws when it cannot be reached; `RedisConnectionException` implements it. `Cache.remember` and `flexible` compute without a store that throws it, one of your own included.
-- Health checks have a level: `LeveledHealthCheck` with `critical`, `CallbackHealthCheck(critical:)` and `CacheHealthCheck(critical:)`. One that is not critical fails `/up/ready` only until it passed once in that worker; after that a failure is reported (`"critical": false`, `"status": "degraded"`) and the answer stays 200. The metric `health_check_up{check,critical,worker}` has what every check answered last, and `doctor --live` prints a warning for one that is not critical.
+- Health checks have a level: `LeveledHealthCheck` with `critical`, `CallbackHealthCheck(critical:)` and `CacheHealthCheck(critical:)`. One that is not critical fails `/up/ready` only until it passed once in that server; after that a failure is reported (`"critical": false`, `"status": "degraded"`) and the answer stays 200. The metric `health_check_up{check,critical,worker}` has what every check answered last, and `doctor --live` prints a warning for one that is not critical.
 - `REDIS_HEALTH_CRITICAL` (`RedisConfig.healthCritical`): whether `/up/ready` fails while Redis is down. Unset, it does when requests are authenticated through Redis (sessions, or the denylist of a JWT guard).
 
 ### Upgrade notes

@@ -1,6 +1,6 @@
 ### Fixed
 
-- Security: a JWT without `exp` revoked with `Auth.jwtGuard().invalidate()` verified again after 365 days, when its id left the denylist. Its id is now kept for good, or for the ten years of `forever` (to 2038 at most) when the denylist lives in the `database` cache store. Only a guard with an empty `JWT_REQUIRED_CLAIMS`, or one without `exp` in it, accepts such tokens. An id revoked before the upgrade still leaves after its 365 days: revoke the token again (#1030).
+- `Auth.jwtGuard().invalidate()` keeps the id of a token without `exp` until 2038, where it kept it for 365 days. Only a guard whose `JWT_REQUIRED_CLAIMS` leaves `exp` out accepts such tokens. An id revoked before the upgrade still leaves after its 365 days: revoke the token again (#1030).
 - `Cache.forever` in the `database` cache store writes 2038-01-19 as its latest expiration until that day. From 2028-01-22 on, its ten years would no longer have fitted the 32-bit `expiration` column, and MySQL and PostgreSQL would have refused the write (#1030).
 
 ### Upgrade notes
