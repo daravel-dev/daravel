@@ -1,4 +1,4 @@
-<!-- source: sessions.md sha256:c57ffc414c6d -->
+<!-- source: sessions.md sha256:c50a172ee348 -->
 # Session, cookie, dan CSRF
 
 `daravel_session` memberi route web sebuah session seperti di Laravel: id
@@ -210,7 +210,8 @@ cookie session maupun `XSRF-TOKEN`, dan `request.session.isGone` bernilai true
 setelah penyimpanan. Hal yang sama berlaku untuk session yang dihapus dari
 store, atau yang masa berlakunya habis di Redis selagi request berjalan.
 `regenerate()` di request itu juga tidak mempertahankan user-nya; login di
-request itu tetap berlaku.
+request itu tetap berlaku. Pada id baru, yang diperiksa hanya user milik guard
+session, bukan login buatan Anda sendiri yang disimpan di session.
 
 Dua request yang sama-sama memberi session id baru (form yang terkirim dua
 kali) tetap mempertahankan user di keduanya. Untuk itu, session yang berganti

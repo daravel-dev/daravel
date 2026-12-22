@@ -197,7 +197,8 @@ bring it back: its changes are not saved, its response sets no session or
 `XSRF-TOKEN` cookie, and `request.session.isGone` is true after the save. The
 same holds for a session deleted from the store, or one whose lifetime ran out
 in Redis while the request ran. A `regenerate()` in that request does not keep
-the user either; a login in it does.
+the user either; a login in it does. A new id is checked for the users of the
+session guards only, not for a login of your own kept in the session.
 
 Two requests that both give the session a new id (a form sent twice) keep the
 user in both. For that, a session that changes its id while somebody is logged
