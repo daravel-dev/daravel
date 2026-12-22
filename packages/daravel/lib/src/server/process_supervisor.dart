@@ -149,7 +149,7 @@ final class ProcessSupervisor {
   /// Crash-loop threshold, as [Supervisor.maxCrashesPerMinute]: when this
   /// many processes have exited unexpectedly within a minute (the fifth
   /// exit by default), the supervisor stops with exit code 1. Not while
-  /// another child accepts connections: that one is left to serve, and the
+  /// another child answers requests: that one is left to serve, and the
   /// one that crashed is started again after 32 seconds.
   ///
   /// The processes a [swap] replaces are not counted, and the count starts
@@ -696,7 +696,7 @@ final class ProcessSupervisor {
   /// The longest of [CrashWindow]'s delays.
   static const Duration _crashLoopDelay = Duration(seconds: 32);
 
-  /// The index of a child that accepts connections and stays: not [except],
+  /// The index of a child that answers requests and stays: not [except],
   /// nor one that drains for its memory. Null when there is none.
   Future<int?> _serving({required int except}) async {
     final bank = _generation % 2;
@@ -704,7 +704,7 @@ final class ProcessSupervisor {
         in _children.entries.toList()) {
       if (index != except &&
           !identical(child, _recycled) &&
-          await _accepts(portOf(index, bank: bank)) &&
+          await _answers(portOf(index, bank: bank)) &&
           identical(_children[index], child)) {
         return index;
       }
@@ -995,6 +995,31 @@ final class ProcessSupervisor {
         return const <int>[];
       },
     );
+  }
+
+  /// Whether the child on [port] answers a request, with any status: its
+  /// store may be down. A connect alone says nothing of a child whose event
+  /// loop hangs, for which the system accepts. Without a [readinessPath],
+  /// that it accepts must do.
+  Future<bool> _answers(int port) async {
+    final path = readinessPath;
+    if (path == null) {
+      return _accepts(port);
+    }
+    final client = HttpClient()
+      ..connectionTimeout = const Duration(seconds: 1)
+      ..idleTimeout = Duration.zero;
+    try {
+      final request = await client
+          .get(options.host, port, path)
+          .timeout(const Duration(seconds: 2));
+      await request.close().timeout(const Duration(seconds: 5));
+      return true;
+    } on Object {
+      return false;
+    } finally {
+      client.close(force: true);
+    }
   }
 
   /// Whether something accepts a connection on [port].

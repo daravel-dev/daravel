@@ -444,6 +444,38 @@ void main() {
     expect(manager.exitCode, 1);
   });
 
+  test('a child in a crash loop comes back when it can start again', () async {
+    await runZoned(
+      () async {
+        await started(maxCrashesPerMinute: 1);
+        children[1].exit(255);
+        await pumpUntil(() => children.length == 3);
+        expect(children[2].environment['APP_PORT'], '${port + 1}');
+        expect(children[0].signals, isEmpty);
+      },
+      zoneSpecification: ZoneSpecification(
+        // The half minute until the next try, in no time.
+        createTimer: (self, parent, zone, duration, callback) =>
+            parent.createTimer(
+              zone,
+              duration == const Duration(seconds: 32)
+                  ? Duration.zero
+                  : duration,
+              callback,
+            ),
+      ),
+    );
+  });
+
+  test('a child that accepts connections and answers nothing does not hold '
+      'the server up in a crash loop', () async {
+    final manager = await started(maxCrashesPerMinute: 1);
+    ready[port] = -1;
+    children[1].exit(255);
+    await manager.done.timeout(const Duration(seconds: 20));
+    expect(manager.exitCode, 1);
+  });
+
   group('the directory of a child', () {
     late Directory root;
 
