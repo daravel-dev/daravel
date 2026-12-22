@@ -406,7 +406,11 @@ isolate tetap di throughput satu isolate, sedangkan empat proses memberi
 server di port berurutan, `APP_PORT` sampai `APP_PORT + N - 1`,
 menjalankan ulang proses yang mati, dan menghentikan semuanya bersama saat
 `SIGTERM`; perintah ini mencetak blok `upstream` nginx untuk dipasang di
-depannya (Caddy: `reverse_proxy` dengan alamat yang sama). Setiap proses
+depannya (Caddy: `reverse_proxy` dengan alamat yang sama). Bila dalam satu
+menit ada enam proses yang berhenti tanpa diminta, dihitung dari semua
+proses, server berhenti dengan exit code 1. Selama masih ada proses lain yang
+melayani, server tetap berjalan: crash loop itu dicatat di log sebagai error,
+dan proses yang mati dijalankan lagi setelah 32 detik. Setiap proses
 punya penyimpanan cache `process`, rate limit, dan lock sendiri, sehingga
 server menolak start sampai `CACHE_STORE`, `CACHE_LIMITER`, dan
 `QUEUE_UNIQUE_LOCK_STORE` menunjuk ke `database` atau Redis
@@ -497,6 +501,24 @@ cocok untuk binary AOT di balik symlink (`/srv/app/current/server`): build
 rilis baru di samping yang lama, pindahkan symlink, kirim `SIGHUP`
 (`systemctl reload` dengan `ExecReload=/bin/kill -HUP $MAINPID`). Tidak
 tersedia di Windows.
+
+Jalankan server di direktori rilisnya (`WorkingDirectory=/srv/app/current`).
+Dengan begitu setiap proses berjalan di direktori rilis asal programnya,
+termasuk proses yang belakangan dijalankan ulang: dari sanalah `.env`,
+`public/`, `storage/`, dan path relatif database SQLite dibaca. Rilis
+sebelumnya boleh dihapus setelah swap selesai. File yang harus bertahan
+melewati pergantian rilis disimpan di direktori bersama yang ditautkan oleh
+setiap rilis: `.env`, `storage/`, dan database SQLite, yang perlu path
+absolut bila tidak berada di `storage/`. `public/` adalah bagian dari rilis.
+Server yang dijalankan di direktori yang tidak memuat bundle-nya, atau yang
+memuat semua rilis, memakai direktori itu untuk setiap proses, dan `basePath`
+absolut di `Application.configure` dipakai apa adanya. Bila direktori tempat
+sebuah proses seharusnya berjalan sudah tidak ada, log mencatatnya sebagai
+error dan proses itu berjalan di direktori bundle-nya.
+
+Ukuran dan tempat server dibaca saat server dijalankan: `APP_PROCESSES`,
+`APP_ISOLATES`, `APP_HOST`, `APP_PORT`, `DB_POOL_SIZE`, dan `SERVER_EMBED_*`.
+Mengubah salah satunya perlu restart, bukan swap.
 
 ### Beberapa replika
 

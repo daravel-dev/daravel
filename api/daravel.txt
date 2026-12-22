@@ -1739,7 +1739,7 @@ ctor ProcessSupervisor.new(onSwap:) optional void Function(SwapOutcome)?
 ctor ProcessSupervisor.new(options:) required ServeOptions
 ctor ProcessSupervisor.new(processes:) required int
 ctor ProcessSupervisor.new(readinessPath:) optional String?
-ctor ProcessSupervisor.new(startProcess:) optional Future<Process> Function(String, List<String>, {Map<String, String>? environment})?
+ctor ProcessSupervisor.new(startProcess:) optional Future<Process> Function(String, List<String>, {Map<String, String>? environment, String? workingDirectory})?
 ctor ProcessSupervisor.new(watchSignal:) optional Stream<ProcessSignal> Function(ProcessSignal)?
 ctor ProcessTimedOutException.new generative
 ctor ProcessTimedOutException.new(0) required List<String>
