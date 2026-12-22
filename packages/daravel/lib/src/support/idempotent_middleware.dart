@@ -250,8 +250,9 @@ final class IdempotentMiddleware implements Middleware {
     );
   }
 
-  /// The user, with its class (a user and an admin can share an id), or
-  /// for a guest the client's address, as the `throttle` middleware counts.
+  /// The user, with the guard that knows it and its class (a teacher and a
+  /// student can share an id, and both be rows of one class), or for a guest
+  /// the client's address, as the `throttle` middleware counts.
   static Future<List<String>> _who(Request request, AuthManager? auth) async {
     final Guard<Authenticatable>? guard;
     try {
@@ -262,7 +263,12 @@ final class IdempotentMiddleware implements Middleware {
     final user = await guard?.user();
     return user == null
         ? ['guest', request.ip]
-        : ['user', '${user.runtimeType}', '${user.authIdentifier}'];
+        : [
+            'user',
+            guard!.name,
+            '${user.runtimeType}',
+            '${user.authIdentifier}',
+          ];
   }
 
   /// A hash of the path, the query and the body. A multipart body is

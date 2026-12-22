@@ -180,6 +180,10 @@ void main() {
             ..viaRequest<_Admin>('admins', (r) {
               final id = r.header('x-admin');
               return id == null ? null : _Admin(id);
+            })
+            ..viaRequest<_User>('staff', (r) {
+              final id = r.header('x-staff');
+              return id == null ? null : _User(id);
             }),
         )
         .withExceptions(
@@ -284,6 +288,9 @@ void main() {
         r.post('/both', create).idempotent().middleware(const [
           'auth:users,admins',
         ]);
+        r.post('/two', create).idempotent().middleware(const [
+          'auth:users,staff',
+        ]);
         r.post('/open', create).idempotent();
         r.post('/other', create).idempotent();
         r.put('/open', create).idempotent();
@@ -311,6 +318,16 @@ void main() {
       await send('/both', headers: const {'x-user': '1'});
       final admin = await send('/both', headers: const {'x-admin': '1'});
       expect(await json(admin), {'order': 2});
+    });
+
+    test('two guards whose users are of one class and id are two', () async {
+      await send('/two', headers: const {'x-user': '1'});
+      final staff = await send('/two', headers: const {'x-staff': '1'});
+      expect(staff.headers.has('idempotency-replayed'), isFalse);
+      expect(await json(staff), {'order': 2});
+      expect(await json(await send('/two', headers: const {'x-staff': '1'})), {
+        'order': 2,
+      });
     });
 
     test('a guest is its address', () async {

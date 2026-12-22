@@ -421,7 +421,7 @@ yang dihitung sebelum upgrade tidak dibaca lagi, dan setiap batas mulai dari
 awal satu kali.
 
 ## Percobaan ulang yang aman
-<!-- sha256:4813eb731995 -->
+<!-- sha256:3c15246effd7 -->
 
 Sebuah ponsel mengirim `POST /orders`, server menulis pesanannya, lalu
 jawabannya hilang di perjalanan pulang. Aplikasi tidak tahu bagian mana yang
@@ -456,7 +456,12 @@ Header-nya mengikuti draft IETF `draft-ietf-httpapi-idempotency-key-header`.
 
 **Siapa yang meminta.** Sebuah jawaban milik satu route, method, host, dan user,
 jadi key yang kebetulan sama atau ditebak oleh user lain tidak pernah
-menampilkannya. Tamu dibedakan dengan alamat kliennya, seperti pada
+menampilkannya. User-nya adalah user dari guard yang diloloskan `auth` (tanpa
+`auth`, dari guard default), dan user 7 di dua guard adalah dua user:
+pengulangan yang masuk lewat guard lain dijalankan lagi. Handler yang
+bertanya sendiri ke sebuah guard (`request.user(guard: 'admins')`) harus
+memasang `auth:admins` di route-nya. Tanpa itu, jawabannya menjadi milik tamu.
+Tamu dibedakan dengan alamat kliennya, seperti pada
 `throttle`. Ponsel yang pindah dari Wi-Fi ke jaringan seluler berganti
 alamat, dan pengulangannya dijalankan lagi: taruh route yang pengulangannya
 penting di balik `auth`.

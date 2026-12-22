@@ -520,8 +520,8 @@ final class RouteEntry {
   ///
   /// - The key is optional; with [required], a request without one is a
   ///   400, as is a malformed key.
-  /// - An answer below 400 is kept for [ttl], for one user, route, method
-  ///   and host. A guest is its client address. An application that finds
+  /// - An answer below 400 is kept for [ttl], for one user of one guard,
+  ///   route, method and host. A guest is its client address. An application that finds
   ///   its tenant in another way, such as a header, must return it from
   ///   [scope], or users of two tenants with one id share their answers.
   /// - The same key with another path, query or body is a 422, and one

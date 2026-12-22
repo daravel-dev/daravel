@@ -422,7 +422,12 @@ Laravel has no such option in its core. The header follows the IETF draft
 | the cache store cannot be reached, or was too slow to keep the key locked | `503` with `Retry-After`; the handler does not run |
 
 **Who asks.** An answer belongs to one route, method, host and user, so a key
-another user happens to send, or guesses, never shows it. A guest is told
+another user happens to send, or guesses, never shows it. The user is the
+one of the guard that `auth` let in (without `auth`, of the default guard),
+and user 7 of two guards is two users: a repeat that signs in through another
+guard runs again. A handler that asks a guard itself
+(`request.user(guard: 'admins')`) must put `auth:admins` on the route, or the
+answer belongs to a guest. A guest is told
 apart by the client address, as `throttle` does. A phone that moves from
 Wi-Fi to the mobile network has another address, and its repeat runs again:
 put a route whose repeats matter behind `auth`.
