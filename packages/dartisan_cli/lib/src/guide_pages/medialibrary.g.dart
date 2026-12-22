@@ -441,7 +441,8 @@ final thumbs = [
 ```
 <!-- /include -->
 
-The page runs three queries: the count, the posts and their media. With
+The page runs three queries: the posts, their count and their media. A first
+page that is not full runs two, as it needs no count. With
 `Model.automaticallyEagerLoad` on, the first of these reads on a model
 that declares the relation loads it for every model of its query at
 once; a query's own `withRelationshipAutoloading()` is not seen by these

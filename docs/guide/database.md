@@ -1995,6 +1995,15 @@ simple pagination, and cursors encoded like Laravel's `Cursor::encode()` so
 a cursor issued by either framework works in the other. Use
 `withQueryString()` or `appends({...})` to keep extra query parameters.
 
+`paginate()` runs `COUNT(*)` for the total only when it has to. It reads
+the first page before it counts, and a first page that is not full (an
+empty one too) is every row there is, so its count is left out. Later pages
+are counted first, and so is a query whose count may differ from its number
+of rows, or that locks them: one with `groupBy`, `having`, raw SQL in the
+selection or the order, or a row lock. Laravel always counts first; the
+JSON is the same. A test that expects an exact number of
+queries (`DB.withQueryCount`) sees one less for such a first page.
+
 For a read endpoint that serves raw columns, return
 `DB.table('users').orderBy('id').paginateJson(columns: ['id', 'name'])`.
 This returns a JSON response with the same data and links as a matching

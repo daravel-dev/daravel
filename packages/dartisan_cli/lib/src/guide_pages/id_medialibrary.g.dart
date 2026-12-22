@@ -455,7 +455,9 @@ final thumbs = [
 ```
 <!-- /include -->
 
-Halaman ini menjalankan tiga query: hitungan, post, dan media-nya. Dengan
+Halaman ini menjalankan tiga query: post, jumlah totalnya, dan media-nya.
+Halaman pertama yang tidak penuh hanya menjalankan dua, karena totalnya
+sudah terlihat dari isinya. Dengan
 `Model.automaticallyEagerLoad` aktif, pembacaan pertama pada model yang
 mendeklarasikan relasi itu memuatnya untuk semua model dari query-nya
 sekaligus; `withRelationshipAutoloading()` milik satu query tidak

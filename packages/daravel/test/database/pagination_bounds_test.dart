@@ -611,7 +611,9 @@ void main() {
           final result = await items()
               .orderBy('id')
               .paginate(page: page, perPage: perPage, path: '/items');
-          final (limit, offset) = limitAndOffset(queries.last);
+          final (limit, offset) = limitAndOffset(
+            queries.singleWhere((query) => !query.sql.contains('COUNT(')),
+          );
           expect(
             limit,
             inInclusiveRange(1, Pagination.maxPerPage),

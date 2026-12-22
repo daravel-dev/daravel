@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:meta/meta.dart';
 
@@ -1412,6 +1413,11 @@ final class QueryBuilder {
   /// beyond the last is an empty page with the same metadata (its offset
   /// bounded by [Pagination.maxOffset]); [perPage] is read as at least 1
   /// and at most [Pagination.maxPerPage].
+  ///
+  /// The first page is read before it is counted, and one that is not full
+  /// is not counted: its rows are the total. The count comes first on a
+  /// later page, and for a query with a group, raw SQL in the selection or
+  /// the order, or a row lock.
   Future<LengthAwarePaginator<Map<String, Object?>>> paginate({
     int? page,
     int perPage = 15,
@@ -1458,6 +1464,21 @@ final class QueryBuilder {
     return Response.json(result.toJson());
   }
 
+  /// Whether [count] is the number of rows the query returns. It is not
+  /// said for a `DISTINCT`, a grouped query or a union, nor where raw SQL
+  /// in the selection or the order may hold an aggregate, a `DISTINCT` or a
+  /// function that returns a set. A locked query is left out as its count
+  /// locks too: every matching row on MySQL, which a page alone does not.
+  bool get _countsItsRows =>
+      !_ast.distinct &&
+      _ast.groups.isEmpty &&
+      _ast.havings.isEmpty &&
+      _ast.unions.isEmpty &&
+      _ast.groupLimit == null &&
+      _ast.lock == LockMode.none &&
+      !_ast.columns.any((column) => column is RawExpression) &&
+      !_ast.orders.any((o) => o.raw != null || o.column is RawExpression);
+
   Future<LengthAwarePaginator<Map<String, Object?>>> _page(
     int? page,
     int perPage,
@@ -1469,10 +1490,23 @@ final class QueryBuilder {
     final current = Pagination.pageNumber(page, pageName);
     final size = Pagination.pageSize(perPage);
     final base = path ?? Pagination.resolvePath();
-    final total = await count();
-    final items = total == 0
-        ? <Map<String, Object?>>[]
-        : await clone().forPage(current, size)._get(positional: positional);
+    final int total;
+    final List<Map<String, Object?>> items;
+    if (current == 1 && _countsItsRows) {
+      // The rows first: a first page that is not full is all of them, and
+      // the count is one round trip more to read what is known.
+      final first = clone().forPage(1, size);
+      items = await first._get(positional: positional);
+      // At least the rows just read, should some be deleted in between.
+      total = items.length < size
+          ? items.length
+          : math.max(items.length, await first.count());
+    } else {
+      total = await count();
+      items = total == 0
+          ? <Map<String, Object?>>[]
+          : await clone().forPage(current, size)._get(positional: positional);
+    }
     return LengthAwarePaginator(
       items: items,
       total: total,

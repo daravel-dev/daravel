@@ -32,7 +32,9 @@
 //   `cursor` is the text that is base64-encoded as `Cursor::encode()` does
 //   it, with a backtick for each double quote; `cursor_raw` is the value
 //   of `cursor` itself;
-// - answers: the rows of each statement, in order (none left: no rows);
+// - answers: the rows of each statement, in order (none left: no rows).
+//   A first page of `paginate` that is not full holds as many rows as its
+//   count says, as a database answers: Daravel does not count one;
 // - sql: per grammar, the statements that ran, [sql, bindings] each;
 // - outcome: {"page": toArray()} of the paginator, or {"error": [class,
 //   message]} of what was thrown.
@@ -103,16 +105,16 @@ class EdgePost extends Model
 $cases = [
     // The page number of the request, with the default page size: a page,
     // page 1 for what is no page number, a page far beyond the last one.
-    '["builder-paginate-page-1","builder","paginate",[["id","asc"]],null,null,{"page":"1"},[[{"aggregate":40}],[{"id":1,"title":"a"},{"id":2,"title":"b"}]]]',
-    '["builder-paginate-page-0","builder","paginate",[["id","asc"]],null,null,{"page":"0"},[[{"aggregate":40}],[{"id":1,"title":"a"},{"id":2,"title":"b"}]]]',
-    '["builder-paginate-page--1","builder","paginate",[["id","asc"]],null,null,{"page":"-1"},[[{"aggregate":40}],[{"id":1,"title":"a"},{"id":2,"title":"b"}]]]',
-    '["builder-paginate-page-abc","builder","paginate",[["id","asc"]],null,null,{"page":"abc"},[[{"aggregate":40}],[{"id":1,"title":"a"},{"id":2,"title":"b"}]]]',
-    '["builder-paginate-page-1.5","builder","paginate",[["id","asc"]],null,null,{"page":"1.5"},[[{"aggregate":40}],[{"id":1,"title":"a"},{"id":2,"title":"b"}]]]',
+    '["builder-paginate-page-1","builder","paginate",[["id","asc"]],null,null,{"page":"1"},[[{"aggregate":2}],[{"id":1,"title":"a"},{"id":2,"title":"b"}]]]',
+    '["builder-paginate-page-0","builder","paginate",[["id","asc"]],null,null,{"page":"0"},[[{"aggregate":2}],[{"id":1,"title":"a"},{"id":2,"title":"b"}]]]',
+    '["builder-paginate-page--1","builder","paginate",[["id","asc"]],null,null,{"page":"-1"},[[{"aggregate":2}],[{"id":1,"title":"a"},{"id":2,"title":"b"}]]]',
+    '["builder-paginate-page-abc","builder","paginate",[["id","asc"]],null,null,{"page":"abc"},[[{"aggregate":2}],[{"id":1,"title":"a"},{"id":2,"title":"b"}]]]',
+    '["builder-paginate-page-1.5","builder","paginate",[["id","asc"]],null,null,{"page":"1.5"},[[{"aggregate":2}],[{"id":1,"title":"a"},{"id":2,"title":"b"}]]]',
     '["builder-paginate-page-2","builder","paginate",[["id","asc"]],null,null,{"page":"2"},[[{"aggregate":40}],[{"id":1,"title":"a"},{"id":2,"title":"b"}]]]',
     '["builder-paginate-page-1000000","builder","paginate",[["id","asc"]],null,null,{"page":"1000000"},[[{"aggregate":40}],[]]]',
     '["builder-paginate-page-9223372036854775807","builder","paginate",[["id","asc"]],null,null,{"page":"9223372036854775807"},[[{"aggregate":40}],[]]]',
-    '["builder-paginate-page-30-digits","builder","paginate",[["id","asc"]],null,null,{"page":"123456789012345678901234567890"},[[{"aggregate":40}],[{"id":1,"title":"a"},{"id":2,"title":"b"}]]]',
-    '["builder-paginate-page-none","builder","paginate",[["id","asc"]],null,null,{},[[{"aggregate":40}],[{"id":1,"title":"a"},{"id":2,"title":"b"}]]]',
+    '["builder-paginate-page-30-digits","builder","paginate",[["id","asc"]],null,null,{"page":"123456789012345678901234567890"},[[{"aggregate":2}],[{"id":1,"title":"a"},{"id":2,"title":"b"}]]]',
+    '["builder-paginate-page-none","builder","paginate",[["id","asc"]],null,null,{},[[{"aggregate":2}],[{"id":1,"title":"a"},{"id":2,"title":"b"}]]]',
     '["builder-simplePaginate-page-1","builder","simplePaginate",[["id","asc"]],null,null,{"page":"1"},[[{"id":1,"title":"a"},{"id":2,"title":"b"}]]]',
     '["builder-simplePaginate-page-0","builder","simplePaginate",[["id","asc"]],null,null,{"page":"0"},[[{"id":1,"title":"a"},{"id":2,"title":"b"}]]]',
     '["builder-simplePaginate-page--1","builder","simplePaginate",[["id","asc"]],null,null,{"page":"-1"},[[{"id":1,"title":"a"},{"id":2,"title":"b"}]]]',
@@ -123,11 +125,11 @@ $cases = [
     '["builder-simplePaginate-page-9223372036854775807","builder","simplePaginate",[["id","asc"]],null,null,{"page":"9223372036854775807"},[[]]]',
     '["builder-simplePaginate-page-30-digits","builder","simplePaginate",[["id","asc"]],null,null,{"page":"123456789012345678901234567890"},[[{"id":1,"title":"a"},{"id":2,"title":"b"}]]]',
     '["builder-simplePaginate-page-none","builder","simplePaginate",[["id","asc"]],null,null,{},[[{"id":1,"title":"a"},{"id":2,"title":"b"}]]]',
-    '["model-paginate-page-1","model","paginate",[["id","asc"]],null,null,{"page":"1"},[[{"aggregate":40}],[{"id":1,"title":"a"},{"id":2,"title":"b"}]]]',
-    '["model-paginate-page-abc","model","paginate",[["id","asc"]],null,null,{"page":"abc"},[[{"aggregate":40}],[{"id":1,"title":"a"},{"id":2,"title":"b"}]]]',
+    '["model-paginate-page-1","model","paginate",[["id","asc"]],null,null,{"page":"1"},[[{"aggregate":2}],[{"id":1,"title":"a"},{"id":2,"title":"b"}]]]',
+    '["model-paginate-page-abc","model","paginate",[["id","asc"]],null,null,{"page":"abc"},[[{"aggregate":2}],[{"id":1,"title":"a"},{"id":2,"title":"b"}]]]',
     '["model-paginate-page-2","model","paginate",[["id","asc"]],null,null,{"page":"2"},[[{"aggregate":40}],[{"id":1,"title":"a"},{"id":2,"title":"b"}]]]',
     '["model-paginate-page-9223372036854775807","model","paginate",[["id","asc"]],null,null,{"page":"9223372036854775807"},[[{"aggregate":40}],[]]]',
-    '["model-paginate-page-30-digits","model","paginate",[["id","asc"]],null,null,{"page":"123456789012345678901234567890"},[[{"aggregate":40}],[{"id":1,"title":"a"},{"id":2,"title":"b"}]]]',
+    '["model-paginate-page-30-digits","model","paginate",[["id","asc"]],null,null,{"page":"123456789012345678901234567890"},[[{"aggregate":2}],[{"id":1,"title":"a"},{"id":2,"title":"b"}]]]',
     '["model-simplePaginate-page-1","model","simplePaginate",[["id","asc"]],null,null,{"page":"1"},[[{"id":1,"title":"a"},{"id":2,"title":"b"}]]]',
     '["model-simplePaginate-page--1","model","simplePaginate",[["id","asc"]],null,null,{"page":"-1"},[[{"id":1,"title":"a"},{"id":2,"title":"b"}]]]',
     '["model-simplePaginate-page-1000000","model","simplePaginate",[["id","asc"]],null,null,{"page":"1000000"},[[]]]',
@@ -135,20 +137,20 @@ $cases = [
     // What a request can write where a page number belongs: other ways of
     // writing a number, signs, spaces around it, a digit of another script,
     // no value, and an array.
-    '["builder-paginate-page-0x10","builder","paginate",[["id","asc"]],null,null,{"page":"0x10"},[[{"aggregate":40}],[{"id":1,"title":"a"},{"id":2,"title":"b"}]]]',
-    '["builder-paginate-page-010","builder","paginate",[["id","asc"]],null,null,{"page":"010"},[[{"aggregate":40}],[{"id":1,"title":"a"},{"id":2,"title":"b"}]]]',
+    '["builder-paginate-page-0x10","builder","paginate",[["id","asc"]],null,null,{"page":"0x10"},[[{"aggregate":2}],[{"id":1,"title":"a"},{"id":2,"title":"b"}]]]',
+    '["builder-paginate-page-010","builder","paginate",[["id","asc"]],null,null,{"page":"010"},[[{"aggregate":2}],[{"id":1,"title":"a"},{"id":2,"title":"b"}]]]',
     '["builder-paginate-page-plus-5","builder","paginate",[["id","asc"]],null,null,{"page":"+5"},[[{"aggregate":40}],[{"id":1,"title":"a"},{"id":2,"title":"b"}]]]',
     '["builder-paginate-page-space-5","builder","paginate",[["id","asc"]],null,null,{"page":" 5"},[[{"aggregate":40}],[{"id":1,"title":"a"},{"id":2,"title":"b"}]]]',
     '["builder-paginate-page-5-space","builder","paginate",[["id","asc"]],null,null,{"page":"5 "},[[{"aggregate":40}],[{"id":1,"title":"a"},{"id":2,"title":"b"}]]]',
-    '["builder-paginate-page-minus-0","builder","paginate",[["id","asc"]],null,null,{"page":"-0"},[[{"aggregate":40}],[{"id":1,"title":"a"},{"id":2,"title":"b"}]]]',
-    '["builder-paginate-page-1e2","builder","paginate",[["id","asc"]],null,null,{"page":"1e2"},[[{"aggregate":40}],[{"id":1,"title":"a"},{"id":2,"title":"b"}]]]',
-    '["builder-paginate-page-5.0","builder","paginate",[["id","asc"]],null,null,{"page":"5.0"},[[{"aggregate":40}],[{"id":1,"title":"a"},{"id":2,"title":"b"}]]]',
-    '["builder-paginate-page-arabic-indic-3","builder","paginate",[["id","asc"]],null,null,{"page_encoded":"%D9%A3"},[[{"aggregate":40}],[{"id":1,"title":"a"},{"id":2,"title":"b"}]]]',
-    '["builder-paginate-page-0b11","builder","paginate",[["id","asc"]],null,null,{"page":"0b11"},[[{"aggregate":40}],[{"id":1,"title":"a"},{"id":2,"title":"b"}]]]',
-    '["builder-paginate-page-0o7","builder","paginate",[["id","asc"]],null,null,{"page":"0o7"},[[{"aggregate":40}],[{"id":1,"title":"a"},{"id":2,"title":"b"}]]]',
-    '["builder-paginate-page-5_0","builder","paginate",[["id","asc"]],null,null,{"page":"5_0"},[[{"aggregate":40}],[{"id":1,"title":"a"},{"id":2,"title":"b"}]]]',
-    '["builder-paginate-page-empty","builder","paginate",[["id","asc"]],null,null,{"page":""},[[{"aggregate":40}],[{"id":1,"title":"a"},{"id":2,"title":"b"}]]]',
-    '["builder-paginate-page-array","builder","paginate",[["id","asc"]],null,null,{"page[]":"2"},[[{"aggregate":40}],[{"id":1,"title":"a"},{"id":2,"title":"b"}]]]',
+    '["builder-paginate-page-minus-0","builder","paginate",[["id","asc"]],null,null,{"page":"-0"},[[{"aggregate":2}],[{"id":1,"title":"a"},{"id":2,"title":"b"}]]]',
+    '["builder-paginate-page-1e2","builder","paginate",[["id","asc"]],null,null,{"page":"1e2"},[[{"aggregate":2}],[{"id":1,"title":"a"},{"id":2,"title":"b"}]]]',
+    '["builder-paginate-page-5.0","builder","paginate",[["id","asc"]],null,null,{"page":"5.0"},[[{"aggregate":2}],[{"id":1,"title":"a"},{"id":2,"title":"b"}]]]',
+    '["builder-paginate-page-arabic-indic-3","builder","paginate",[["id","asc"]],null,null,{"page_encoded":"%D9%A3"},[[{"aggregate":2}],[{"id":1,"title":"a"},{"id":2,"title":"b"}]]]',
+    '["builder-paginate-page-0b11","builder","paginate",[["id","asc"]],null,null,{"page":"0b11"},[[{"aggregate":2}],[{"id":1,"title":"a"},{"id":2,"title":"b"}]]]',
+    '["builder-paginate-page-0o7","builder","paginate",[["id","asc"]],null,null,{"page":"0o7"},[[{"aggregate":2}],[{"id":1,"title":"a"},{"id":2,"title":"b"}]]]',
+    '["builder-paginate-page-5_0","builder","paginate",[["id","asc"]],null,null,{"page":"5_0"},[[{"aggregate":2}],[{"id":1,"title":"a"},{"id":2,"title":"b"}]]]',
+    '["builder-paginate-page-empty","builder","paginate",[["id","asc"]],null,null,{"page":""},[[{"aggregate":2}],[{"id":1,"title":"a"},{"id":2,"title":"b"}]]]',
+    '["builder-paginate-page-array","builder","paginate",[["id","asc"]],null,null,{"page[]":"2"},[[{"aggregate":2}],[{"id":1,"title":"a"},{"id":2,"title":"b"}]]]',
     '["builder-simplePaginate-page-0x10","builder","simplePaginate",[["id","asc"]],null,null,{"page":"0x10"},[[{"id":1,"title":"a"},{"id":2,"title":"b"}]]]',
     '["builder-simplePaginate-page-010","builder","simplePaginate",[["id","asc"]],null,null,{"page":"010"},[[{"id":1,"title":"a"},{"id":2,"title":"b"}]]]',
     '["builder-simplePaginate-page-plus-5","builder","simplePaginate",[["id","asc"]],null,null,{"page":"+5"},[[{"id":1,"title":"a"},{"id":2,"title":"b"}]]]',
@@ -198,7 +200,7 @@ $cases = [
     // The page passed by the code, beside a request for page 2: 0 reads the
     // request, a negative number is page 1.
     '["builder-paginate-arg-page-0","builder","paginate",[["id","asc"]],null,0,{"page":"2"},[[{"aggregate":40}],[{"id":1,"title":"a"},{"id":2,"title":"b"}]]]',
-    '["builder-paginate-arg-page--1","builder","paginate",[["id","asc"]],null,-1,{"page":"2"},[[{"aggregate":40}],[{"id":1,"title":"a"},{"id":2,"title":"b"}]]]',
+    '["builder-paginate-arg-page--1","builder","paginate",[["id","asc"]],null,-1,{"page":"2"},[[{"aggregate":2}],[{"id":1,"title":"a"},{"id":2,"title":"b"}]]]',
     '["builder-paginate-arg-page-3","builder","paginate",[["id","asc"]],null,3,{"page":"2"},[[{"aggregate":40}],[{"id":1,"title":"a"},{"id":2,"title":"b"}]]]',
     '["builder-simplePaginate-arg-page-0","builder","simplePaginate",[["id","asc"]],null,0,{"page":"2"},[[{"id":1,"title":"a"},{"id":2,"title":"b"}]]]',
     '["builder-simplePaginate-arg-page--1","builder","simplePaginate",[["id","asc"]],null,-1,{"page":"2"},[[{"id":1,"title":"a"},{"id":2,"title":"b"}]]]',
@@ -208,9 +210,9 @@ $cases = [
     // The page size passed by the code: 1, 0, a negative number, the largest
     // integer.
     '["builder-paginate-per-page-1","builder","paginate",[["id","asc"]],1,null,{},[[{"aggregate":3}],[{"id":1,"title":"a"}]]]',
-    '["builder-paginate-per-page-0","builder","paginate",[["id","asc"]],0,null,{},[[{"aggregate":3}],[]]]',
-    '["builder-paginate-per-page--5","builder","paginate",[["id","asc"]],-5,null,{},[[{"aggregate":3}],[]]]',
-    '["builder-paginate-per-page-largest","builder","paginate",[["id","asc"]],9223372036854775807,null,{},[[{"aggregate":3}],[{"id":1,"title":"a"}]]]',
+    '["builder-paginate-per-page-0","builder","paginate",[["id","asc"]],0,null,{},[[{"aggregate":3}],[{"id":1,"title":"a"}]]]',
+    '["builder-paginate-per-page--5","builder","paginate",[["id","asc"]],-5,null,{},[[{"aggregate":3}],[{"id":1,"title":"a"}]]]',
+    '["builder-paginate-per-page-largest","builder","paginate",[["id","asc"]],9223372036854775807,null,{},[[{"aggregate":1}],[{"id":1,"title":"a"}]]]',
     '["builder-simplePaginate-per-page-1","builder","simplePaginate",[["id","asc"]],1,null,{},[[{"id":1,"title":"a"},{"id":2,"title":"b"}]]]',
     '["builder-simplePaginate-per-page-0","builder","simplePaginate",[["id","asc"]],0,null,{},[[{"id":1,"title":"a"}]]]',
     '["builder-simplePaginate-per-page--5","builder","simplePaginate",[["id","asc"]],-5,null,{},[[{"id":1,"title":"a"}]]]',
@@ -219,10 +221,10 @@ $cases = [
     '["builder-cursorPaginate-per-page-0","builder","cursorPaginate",[["id","asc"]],0,null,{},[[{"id":1,"title":"a"}]]]',
     '["builder-cursorPaginate-per-page--5","builder","cursorPaginate",[["id","asc"]],-5,null,{},[[{"id":1,"title":"a"}]]]',
     '["builder-cursorPaginate-per-page-largest","builder","cursorPaginate",[["id","asc"]],9223372036854775807,null,{},[[{"id":1,"title":"a"}]]]',
-    '["model-paginate-per-page-0","model","paginate",[["id","asc"]],0,null,{},[[{"aggregate":3}],[{"id":1,"title":"a"}]]]',
+    '["model-paginate-per-page-0","model","paginate",[["id","asc"]],0,null,{},[[{"aggregate":1}],[{"id":1,"title":"a"}]]]',
     '["model-simplePaginate-per-page-0","model","simplePaginate",[["id","asc"]],0,null,{},[[{"id":1,"title":"a"}]]]',
     '["model-cursorPaginate-per-page-0","model","cursorPaginate",[["id","asc"]],0,null,{},[[{"id":1,"title":"a"}]]]',
-    '["model-paginate-per-page--5","model","paginate",[["id","asc"]],-5,null,{},[[{"aggregate":3}],[]]]',
+    '["model-paginate-per-page--5","model","paginate",[["id","asc"]],-5,null,{},[[{"aggregate":3}],[{"id":1,"title":"a"}]]]',
 
     // Cursors over one ascending column, two rows a page: none, the next
     // pages, the previous ones.

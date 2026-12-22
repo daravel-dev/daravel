@@ -2116,7 +2116,7 @@ time atau timestamp tanpa presisi menyimpan 6 digit), dan untuk kolom
 `time(p)`, yang tidak ditulis cast tanggal mana pun.
 
 ## Paginasi
-<!-- sha256:62e56dd2e245 -->
+<!-- sha256:685c6e54053d -->
 
 `paginate()`, `simplePaginate()`, dan `cursorPaginate()` membaca halaman
 (atau cursor) dan path absolut dari request saat ini, seperti Laravel, dan
@@ -2127,6 +2127,17 @@ seperti `Cursor::encode()` dari Laravel, sehingga cursor yang diterbitkan
 salah satu framework bekerja di framework lainnya. Pakai
 `withQueryString()` atau `appends({...})` untuk mempertahankan parameter
 query tambahan.
+
+`paginate()` menjalankan `COUNT(*)` untuk total hanya bila perlu. Halaman
+pertama dibaca sebelum dihitung, dan halaman pertama yang tidak penuh
+(termasuk yang kosong) sudah memuat semua baris, jadi hitungannya
+dilewati. Halaman berikutnya tetap dihitung lebih dulu, begitu juga query
+yang hasil hitungannya bisa berbeda dari jumlah barisnya atau yang mengunci
+barisnya: query dengan `groupBy`, `having`, SQL mentah di pilihan kolom
+atau urutannya, atau kunci baris. Laravel selalu
+menghitung lebih dulu; JSON-nya sama. Test yang mengharapkan jumlah query
+yang persis (`DB.withQueryCount`) melihat satu query lebih sedikit untuk
+halaman pertama seperti itu.
 
 Untuk endpoint baca yang menyajikan kolom mentah, kembalikan
 `DB.table('users').orderBy('id').paginateJson(columns: ['id', 'name'])`.
