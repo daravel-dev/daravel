@@ -218,6 +218,38 @@ void main() {
         }
       });
 
+      test('also with several guards, whose session moves meanwhile', () async {
+        // One guard after the other, and `session.invalidate()` at the end
+        // or alone.
+        for (final path in ['/logout', '/logout-both', '/invalidate']) {
+          for (final logoutLast in [true, false]) {
+            final jar = _Jar();
+            await get('/login?id=1', jar);
+            await get('/login-admin?id=2', jar);
+            expect(await body('/who-all', jar), 'web 1 admin 2');
+            final (moving, out) = (jar.copy(), jar.copy());
+            final logout = await slow('$path?gate=a', out);
+            final move = await slow('/regenerate-at-once?gate=b', moving);
+            for (final finish in logoutLast ? [move, logout] : [logout, move]) {
+              expect((await finish()).status, 200);
+            }
+            final reason = '$path, logout last: $logoutLast';
+            expect(await body('/who-all', moving), 'guest', reason: reason);
+            expect(await body('/who-all', out), 'guest', reason: reason);
+          }
+        }
+      });
+
+      test('a guard that stays logged in keeps its session', () async {
+        final jar = _Jar();
+        await get('/login?id=1', jar);
+        await get('/login-admin?id=2', jar);
+        await get('/put?key=cart&value=full', jar);
+        await get('/logout-guard-only', jar);
+        expect(await body('/who-all', jar), 'admin 2');
+        expect(await body('/value?key=cart', jar), 'full');
+      });
+
       test('but not the login of another user there', () async {
         final jar = _Jar();
         await get('/login?id=1', jar);
@@ -803,6 +835,18 @@ Application _app(
             await guard('web').logout();
             await request.session.invalidate();
             request.session.regenerateToken();
+            return 'out';
+          })
+          ..get('/logout-both', (Request request) async {
+            await wait(request.query['gate']);
+            await guard('web').logout();
+            await guard('admin').logout();
+            await request.session.invalidate();
+            return 'out';
+          })
+          ..get('/invalidate', (Request request) async {
+            await wait(request.query['gate']);
+            await request.session.invalidate();
             return 'out';
           })
           ..get('/logout-timed', (_) async {
