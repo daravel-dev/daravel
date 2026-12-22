@@ -181,6 +181,62 @@ void main() {
       expect(await server.exitCode.timeout(const Duration(seconds: 30)), 0);
     },
   );
+
+  test(
+    'SIGHUP swaps a server whose stdin is /dev/null, as systemd and '
+    'docker run start it',
+    timeout: const Timeout(Duration(minutes: 5)),
+    () async {
+      final directory = await Directory.systemTemp.createTemp('daravel_swap_');
+      File(p.join(directory.path, 'version')).writeAsStringSync('1');
+      final port = await freePorts();
+      final program = await compileProgram(
+        p.join('test', 'server', 'fixtures', 'swap_server.dart'),
+        directory,
+      );
+      // Process.start gives a pipe, which nobody takes for a terminal.
+      final server = await Process.start(
+        '/bin/sh',
+        [
+          '-c',
+          r'exec "$0" "$@" </dev/null',
+          Platform.resolvedExecutable,
+          program,
+          '$port',
+        ],
+        environment: {'SERVED_DIRECTORY': directory.path},
+      );
+      final output = StringBuffer();
+      for (final stream in [server.stdout, server.stderr]) {
+        stream.transform(utf8.decoder).listen(output.write);
+      }
+      int? code;
+      unawaited(server.exitCode.then((value) => code = value));
+      addTearDown(() async {
+        if (code == null) {
+          server.kill(ProcessSignal.sigkill);
+          await server.exitCode.timeout(const Duration(seconds: 20));
+        }
+        await deleteTempDirectory(directory);
+      });
+
+      Future<void> logged(String text) async {
+        final waited = Stopwatch()..start();
+        while (!'$output'.contains(text)) {
+          if (code != null || waited.elapsed > const Duration(minutes: 2)) {
+            fail('no "$text", exit code $code:\n$output');
+          }
+          await Future<void>.delayed(const Duration(milliseconds: 50));
+        }
+      }
+
+      await logged('processes listening');
+      server.kill(ProcessSignal.sighup);
+      await logged('Swapped to generation 1');
+      server.kill(ProcessSignal.sigterm);
+      expect(await server.exitCode.timeout(const Duration(seconds: 30)), 0);
+    },
+  );
 }
 
 /// What the supervisor logs when a new generation did not get ready.

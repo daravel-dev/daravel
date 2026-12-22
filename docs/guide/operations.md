@@ -841,6 +841,15 @@ supervisor two seconds on top:
   `SHUTDOWN_TIMEOUT=8s` there.
 - With systemd, keep `TimeoutStopSec` above it.
 
+After the last request the server releases what the application holds
+(providers, `withShutdown` hooks, connections). When a signal stopped it, or
+its own memory limit, that and what your `main` does after `serveWith` have
+`SHUTDOWN_TIMEOUT` and two seconds. Then the process ends, and the log says
+which step was still running, or that something of the application (a
+timer, a listener, an open connection) kept the process. Start a timer
+with `runDetached`, or cancel it in the provider's `shutdown`, and it does
+not hold the stop.
+
 A proxy or load balancer that checks `/up/ready` notices the `503` only
 at its next check, and meanwhile still opens connections; one that waits
 in the port's backlog when the port closes is reset, which nginx and Caddy

@@ -76,11 +76,26 @@ final class ProcessSupervisor {
   }) : environment = Map.unmodifiable(environment),
        _executable = executable,
        _watchSignal = watchSignal ?? ((signal) => signal.watch()),
-       _hasTerminal = hasTerminal ?? (() => stdin.hasTerminal),
+       _hasTerminal = hasTerminal ?? _stdinIsTerminal,
        _startProcess = startProcess ?? Process.start;
 
   final Stream<ProcessSignal> Function(ProcessSignal signal) _watchSignal;
   final bool Function() _hasTerminal;
+
+  /// `stdin.hasTerminal` is true for every character device, also for
+  /// `/dev/null`: the stdin that systemd and `docker run` without `-i` give
+  /// a server. Only a terminal has an echo mode to read.
+  static bool _stdinIsTerminal() {
+    if (!stdin.hasTerminal) {
+      return false;
+    }
+    try {
+      stdin.echoMode;
+      return true;
+    } on StdinException {
+      return false;
+    }
+  }
 
   /// The executable a [swap] should start: [launchedAs]
   /// (`Platform.executable`) made absolute when it is a path, through its
@@ -906,7 +921,13 @@ final class ProcessSupervisor {
   /// when asked with it.
   static const String _tokenHeader = 'x-daravel-process-token';
 
+  /// Whether a signal stopped the server: its process is to end.
+  @internal
+  bool get stoppedBySignal => _stoppedBySignal;
+  bool _stoppedBySignal = false;
+
   void _onSignal(String name) {
+    _stoppedBySignal = true;
     logger.info('Received $name, stopping ${_children.length} processes...');
     unawaited(stop());
   }

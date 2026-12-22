@@ -598,8 +598,12 @@ database-nya. Bila proses mati di antara keduanya, key tetap terkunci selama
 `lockFor:` (default 30 detik, paling sedikit 2), lalu pengulangannya
 menjalankan handler lagi.
 Bila itu sama sekali tidak boleh terjadi, simpan juga key-nya di kolom dengan
-unique index. Handler yang lambat bukan masalah: lock-nya diperpanjang selama
-ia berjalan. Buka transaksi di dalam handler, bukan di middleware yang
+unique index. Lock milik handler yang lambat diperpanjang selama ia berjalan,
+paling lama 30 kali `lockFor:` (default 15 menit) atau selama timeout
+request-nya, mana yang lebih lama. Handler yang setelah itu masih berjalan,
+karena yang ditunggunya tidak pernah menjawab, kehilangan key-nya, log
+mencatatnya, dan pengulangan berjalan di sampingnya: naikkan `lockFor:` untuk
+handler yang butuh waktu lebih lama. Buka transaksi di dalam handler, bukan di middleware yang
 membungkusnya: dengan store `database`, lock-nya akan ikut transaksi itu dan
 tidak terlihat oleh yang lain sampai commit.
 

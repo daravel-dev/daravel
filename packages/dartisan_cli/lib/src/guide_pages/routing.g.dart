@@ -557,7 +557,11 @@ database writes. If the process dies between the two, the key stays locked for
 `lockFor:` (30 seconds by default, at least 2) and then a repeat runs the
 handler again.
 Where that must never happen, keep the key in a column with a unique index as
-well. A slow handler is no problem: it extends its lock while it runs. Open
+well. A slow handler extends its lock while it runs, for 30 times `lockFor:`
+(15 minutes by default) or for the timeout of the request, whichever is
+longer. One that still runs then, because what it waits for never answers,
+loses its key, the log says so, and a repeat runs beside it: raise `lockFor:`
+for a handler that needs longer. Open
 the transaction in the handler, not in a middleware around it: with the
 `database` store the lock would be part of that transaction, unseen by
 others until the commit.

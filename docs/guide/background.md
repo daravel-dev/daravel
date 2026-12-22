@@ -107,8 +107,10 @@ reaches the caller.
 misses in one isolate share that computation, and callers elsewhere poll
 for the value (every 10 ms at first, up to every 100 ms) until it is
 stored or the lock timeout passes, which throws `LockTimeoutException`.
-`Cache.flexible` computes a missing value in the same way; Laravel's runs
-the callback in every caller that misses. The lock timeout is 10 seconds
+`Cache.flexible` computes a missing value in the same way, except that a
+caller inside `DB.transaction` computes for itself: the one it would wait for
+may need the connection its transaction holds. Laravel's runs the callback in
+every caller that misses. The lock timeout is 10 seconds
 (`Cache.store().remember(..., lockTimeout: 30.seconds)`, `flexible` too):
 give it the time the callback needs. While the callback runs its lock is
 extended, up to 30 times the timeout, so a slow one is not started a
@@ -432,7 +434,12 @@ does not stop:
   (`DatabaseQueue(listenRetry:)`); meanwhile the worker polls.
 - A push that fails releases the unique-job lock it took and puts back the
   debounce owner it replaced, so the next dispatch of the unique job is not
-  skipped and the debounced dispatch already queued still runs.
+  skipped and the debounced dispatch already queued still runs. When the
+  lock store is down at that moment too (the queue and the locks in one
+  database that goes away just after the commit), the order is stored, its
+  job is not queued, and its unique lock stays until `uniqueFor` has passed:
+  a later dispatch for that order is skipped until then, for a year when
+  the job sets no `uniqueFor`.
 - On the Redis queue, as on the database queue, a job whose payload does not
   decode is removed and recorded in `failed_jobs`.
 - `serve` refuses `QUEUE_UNIQUE_LOCK_STORE=memory` with several isolates or
