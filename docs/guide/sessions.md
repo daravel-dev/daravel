@@ -527,7 +527,9 @@ visitor goes to the login page as a guest does (a `401` for JSON).
 - This device stays logged in, under a new session id. A request it has running
   already gets its answer, or a `401`, and cannot bring the old session back. One
   that starts before the answer of the change is there counts as a guest's, as
-  during a login: if its own answer comes last, this browser is logged out.
+  during a login: if its own answer comes last, this browser is logged out. So it
+  is when a request that was running already gives the session a new id itself
+  (`session.regenerate()`, a login with another guard) and answers last.
 - A route that only saves the new password works too, when it saves the user
   that `guard.user()` gave it, in the last save of that user. A request of this
   device at that very moment can then end the session.

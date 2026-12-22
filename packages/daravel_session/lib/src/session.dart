@@ -212,7 +212,7 @@ final class Session implements SessionStore {
       if (_isLogin(key)) key: value,
   };
 
-  static final RegExp _login = RegExp(r'^login_.+_[0-9a-f]{40}$');
+  static final RegExp _login = RegExp(r'^login_(.+)_[0-9a-f]{40}$');
 
   /// What [payload] holds, null when it is no session.
   static Map<String, Object?>? _parse(String payload) {
@@ -318,16 +318,26 @@ final class Session implements SessionStore {
   /// after it. Not when the store still holds this session as the request
   /// found it: the aged flash data (what was flashed is shown once more) and
   /// the longer life are all that is missing, and with [visited] the
-  /// [previousUrl], which the middleware set and not the route. Compared by
-  /// content, so a list or a map changed in place counts.
+  /// [previousUrl], which the middleware set and not the route. Neither when a
+  /// session from before `auth.session` ran lacked the password hash of a user
+  /// in it: the next request adds it. One that takes the place of another is a
+  /// change. Compared by content, so a list or a map changed in place counts.
   bool lostChanges({bool visited = false}) {
     if (_loaded case (final id, final payload) when id == _id) {
       final found = Session(name: name, handler: handler, id: id)
         .._attributes.addAll(_parse(payload)!)
         ..ageFlashData();
+      final added = {
+        for (final key in found._attributes.keys)
+          if (_login.firstMatch(key) case final login?)
+            if ('password_hash_${login[1]}' case final hash
+                when !found._attributes.containsKey(hash))
+              hash,
+      };
       String content(Session session) => _serialize({
         for (final MapEntry(:key, :value) in session._attributes.entries)
-          if (!visited || key != '_previous') key: value,
+          if (!added.contains(key) && (!visited || key != '_previous'))
+            key: value,
       });
       return content(found) != content(this);
     }
