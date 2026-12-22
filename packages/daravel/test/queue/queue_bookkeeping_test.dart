@@ -56,6 +56,8 @@ final class FlakyStore implements CacheStore {
   final MemoryStore inner = MemoryStore();
   bool failing = false;
   int reads = 0;
+  Future<void> Function()? beforeAcquire;
+  Future<void> Function()? beforeRelease;
 
   void _check() {
     reads++;
@@ -94,11 +96,17 @@ final class FlakyStore implements CacheStore {
   @override
   Future<void> flush() => inner.flush();
   @override
-  Future<bool> acquireLock(String name, String owner, Duration ttl) =>
-      inner.acquireLock(name, owner, ttl);
+  Future<bool> acquireLock(String name, String owner, Duration ttl) async {
+    await beforeAcquire?.call();
+    return inner.acquireLock(name, owner, ttl);
+  }
+
   @override
-  Future<bool> releaseLock(String name, String owner) =>
-      inner.releaseLock(name, owner);
+  Future<bool> releaseLock(String name, String owner) async {
+    await beforeRelease?.call();
+    return inner.releaseLock(name, owner);
+  }
+
   @override
   Future<void> forceReleaseLock(String name) => inner.forceReleaseLock(name);
   @override
@@ -341,6 +349,47 @@ void main() {
       expect(log, ['plain:a']);
     });
   });
+
+  test('a unique push still acquiring at rollback waits for release', () async {
+    await boot({'QUEUE_UNIQUE_LOCK_STORE': 'flaky'});
+    await app!.run(() async {
+      const job = Plain('unique');
+      final acquiring = Completer<void>();
+      final acquire = Completer<void>();
+      final releasing = Completer<void>();
+      final release = Completer<void>();
+      flaky.beforeAcquire = () {
+        flaky.beforeAcquire = null;
+        acquiring.complete();
+        return acquire.future;
+      };
+      flaky.beforeRelease = () {
+        flaky.beforeRelease = null;
+        releasing.complete();
+        return release.future;
+      };
+      late Future<void> push;
+      var finished = false;
+      await expectLater(
+        DB.transaction(() async {
+          push = Queue.manager.push(job, afterCommit: true).then<void>((_) {
+            finished = true;
+          });
+          await acquiring.future;
+          throw StateError('abort');
+        }),
+        throwsStateError,
+      );
+      acquire.complete();
+      await releasing.future.timeout(const Duration(seconds: 2));
+      await Future<void>.delayed(Duration.zero);
+      expect(finished, isFalse);
+      release.complete();
+      await push;
+      expect(await Queue.size(), 0);
+      expect(await Queue.push(job), isNotNull);
+    });
+  }, timeout: const Timeout(Duration(seconds: 6)));
 
   group('a push that fails', () {
     test('releases the unique lock', () async {

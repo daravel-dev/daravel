@@ -92,6 +92,21 @@ void main() {
     },
   );
 
+  test('a late broadcast after commit is sent once', () async {
+    await app.run(() async {
+      final fake = Broadcast.fake();
+      final resume = Completer<void>();
+      late Future<void> later;
+      await DB.transaction(() async {
+        later = resume.future.then((_) => Broadcast.event(OrderShipped(7)));
+      });
+      fake.assertNothingBroadcasted();
+      resume.complete();
+      await later;
+      fake.assertBroadcastedTimes<OrderShipped>(1);
+    });
+  });
+
   test('restore() sends again', () async {
     await app.run(() async {
       Broadcast.fake();

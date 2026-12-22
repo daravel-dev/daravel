@@ -63,6 +63,37 @@ void main() {
     },
   );
 
+  test('late work under a baseline follows the application commit', () async {
+    final events = <int>[];
+    final outside = Completer<void>();
+    late Future<void> afterWrapper;
+    await db.rollbackAfter(() async {
+      final resume = Completer<void>();
+      late Future<void> later;
+      await db.transaction(() async {
+        await db.statement("INSERT INTO items VALUES ('temporary')");
+        later = resume.future.then((_) async {
+          expect(db.inTransactionOn(), isFalse);
+          await db.afterCommit(() async {
+            expect(db.inTransaction, isTrue);
+            events.add(await count());
+          });
+        });
+      });
+      resume.complete();
+      await later;
+      expect(events, [1]);
+      afterWrapper = outside.future.then((_) async {
+        expect(db.inTransaction, isFalse);
+        await db.afterCommit(() => events.add(-1));
+      });
+    });
+    outside.complete();
+    await afterWrapper;
+    expect(events, [1]);
+    expect(await count(), 0);
+  }, timeout: const Timeout(Duration(seconds: 5)));
+
   test('a failing baseline callback leaves the wrapper usable', () async {
     final failure = StateError('push failed');
     final events = <String>[];
@@ -122,6 +153,33 @@ void main() {
       expect(ran, ['late', 'last']);
     },
   );
+
+  test('late async callback errors reach a guarded awaiter', () async {
+    final failure = StateError('push failed');
+    final caught = Completer<Object>();
+    final resume = Completer<void>();
+    await db.transaction(() async {
+      runZonedGuarded(() {
+        unawaited(
+          resume.future.then((_) async {
+            try {
+              await db.afterCommit(() async {
+                await count();
+                throw failure;
+              });
+            } catch (error) {
+              caught.complete(error);
+            }
+          }),
+        );
+      }, (error, stack) => fail('uncaught: $error'));
+    });
+    resume.complete();
+    expect(
+      await caught.future.timeout(const Duration(seconds: 2)),
+      same(failure),
+    );
+  });
 
   test('run after the outer commit, in order, once', () async {
     final ran = <String>[];

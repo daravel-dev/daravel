@@ -725,6 +725,61 @@ void main() {
     });
   }
 
+  test('a savepoint rollback releases a database unique lock without waiting on itself', () async {
+    await boot('database');
+    await app!.run(() async {
+      const job = Greet('nested', unique: 'database-child');
+      await DB.transaction(() async {
+        final failure = StateError('abort');
+        await expectLater(
+          DB
+              .transaction(() async {
+                await Queue.manager.push(job, afterCommit: true);
+                expect(await DB.table('cache_locks').count(), greaterThan(0));
+                throw failure;
+              })
+              .timeout(const Duration(seconds: 2)),
+          throwsA(same(failure)),
+        );
+        expect(await DB.table('cache_locks').count(), 0);
+        await Queue.manager.push(job, afterCommit: true);
+      });
+      expect(await Queue.size(), 1);
+    });
+  }, timeout: const Timeout(Duration(seconds: 6)));
+
+  test(
+    'a released parent frees the database lock of an abandoned child',
+    () async {
+      await boot('database');
+      await app!.run(() async {
+        const job = Greet('nested', unique: 'abandoned');
+        final ready = Completer<void>();
+        final resume = Completer<void>();
+        late Future<void> child;
+        await DB.transaction(() async {
+          await DB
+              .transaction(() async {
+                child = DB.transaction(() async {
+                  await Queue.manager.push(job, afterCommit: true);
+                  expect(await DB.table('cache_locks').count(), greaterThan(0));
+                  ready.complete();
+                  await resume.future;
+                });
+                await ready.future;
+              })
+              .timeout(const Duration(seconds: 2));
+          expect(await DB.table('cache_locks').count(), 0);
+          resume.complete();
+          await expectLater(child, throwsStateError);
+          await Queue.manager.push(job, afterCommit: true);
+        });
+        expect(await Queue.size(), 1);
+      });
+    },
+    timeout: const Timeout(Duration(seconds: 6)),
+  );
+
   test('unique jobs are deduplicated until processed', () async {
     await boot('memory');
     await app!.run(() async {
