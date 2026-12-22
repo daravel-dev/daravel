@@ -1,4 +1,0 @@
-### Fixed
-
-- A data key that holds a dot or an asterisk is one key under a wildcard, as Laravel's `Validator::parseData` makes it: `{"items": {"a.b": {"role": "admin"}}}` against `items.*.role` runs the rules on `items.a.b.role` and reports it under that key, where before the key was read as the levels `a` and `b`, so its rules were skipped (or `required` failed on a value that was there) and `validated()` left it out. `validated()` keeps such a key as sent, and `confirmed`, `distinct`, the dependent rules and `Rules.forEachNested` read it as one key; a key `*` under `forEachNested` no longer stands for every key beside it (#832).
-- A custom attribute name or message keyed by the rule key (`items.*.role`) no longer names a field whose key holds a dot (`items.a.b.role`), as in Laravel, whose `*` there matches no dot; one keyed by the field itself still does (#832).
