@@ -3900,8 +3900,14 @@ final class Application {
   /// The settings among `CACHE_STORE`, `CACHE_LIMITER` and
   /// `QUEUE_UNIQUE_LOCK_STORE` that name a store in [local], as
   /// `NAME=store`. An unset `CACHE_LIMITER` is the `process` store. With
-  /// them the stores routes name in `idempotent(store:)`.
-  List<String> _unsharedStores(Set<String> local) {
+  /// them the stores routes name in `idempotent(store:)`. `array` is the
+  /// `memory` store, unless a store has that name.
+  List<String> _unsharedStores(Set<String> stores) {
+    final local = {
+      ...stores,
+      if (_builtInIsolateStore(CacheManager.arrayStore))
+        CacheManager.arrayStore,
+    };
     final cache = config.section<CacheConfig>();
     final queue = config.section<QueueConfig>();
     return <String>[
@@ -3935,12 +3941,7 @@ final class Application {
     }
     // The scopes of the built-in stores: memory (array) is the isolate's,
     // process the process's, file the machine's (StateScope.process).
-    final unshared = _unsharedStores(const {
-      'array',
-      'memory',
-      'process',
-      'file',
-    });
+    final unshared = _unsharedStores(const {'memory', 'process', 'file'});
     if (unshared.isEmpty || _allowsUnsharedState(strict: clustered == true)) {
       return;
     }

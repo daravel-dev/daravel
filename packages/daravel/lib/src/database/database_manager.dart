@@ -1180,6 +1180,33 @@ final class DatabaseManager {
     }
   }
 
+  /// Runs [committed] once every transaction around the current zone has
+  /// committed, whatever its connection, or [rolledBack] once one of them has
+  /// not: exactly one of the two, and neither may throw. Outside a
+  /// transaction, or directly inside [rollbackAfter], [committed] runs now.
+  @internal
+  static Future<void> afterOutcome({
+    required Future<void> Function() committed,
+    required Future<void> Function() rolledBack,
+  }) async {
+    final scope =
+        (Zone.current[_scopeKey] as _TransactionScope?)?.callbackScope;
+    if (scope == null || scope.isBaseline) {
+      return committed();
+    }
+    // In the zone of the caller of this transaction, which may be in another.
+    Future<void> next() =>
+        afterOutcome(committed: committed, rolledBack: rolledBack);
+    if (scope.outcome == _Outcome.rolledBack) {
+      scope.lateRollback(rolledBack);
+    } else if (scope.outcome == _Outcome.committed && scope.endedIn != null) {
+      await scope.endedIn!.run(next);
+    } else {
+      scope.commits.add(next);
+      scope.rollbacks.add(rolledBack);
+    }
+  }
+
   /// Also in cancelled work, whose transaction rolls back because of that.
   Future<void> _runRollbackCallbacks(
     List<FutureOr<void> Function()> callbacks,
