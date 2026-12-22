@@ -45,6 +45,28 @@ void main() {
       if (c.status == CheckStatus.notice) c.title,
   ];
 
+  group('HTTP_CANCEL_ON_TIMEOUT', () {
+    Future<List<String>> noticesWith(
+      String? mode, {
+      String env = 'production',
+    }) async => notices(
+      await diagnose({'APP_ENV': env, 'HTTP_CANCEL_ON_TIMEOUT': ?mode}),
+    ).where((title) => title.startsWith('HTTP_CANCEL_ON_TIMEOUT')).toList();
+
+    test('observe, set or not, is noted in production', () async {
+      for (final mode in [null, '', 'observe']) {
+        expect(await noticesWith(mode), [
+          'HTTP_CANCEL_ON_TIMEOUT=enforce is not set',
+        ], reason: '$mode');
+      }
+    });
+
+    test('enforce is not, nor is anything elsewhere', () async {
+      expect(await noticesWith('enforce'), isEmpty);
+      expect(await noticesWith(null, env: 'local'), isEmpty);
+    });
+  });
+
   group('HTTP_MAX_QUEUE_DELAY in production', () {
     Future<List<String>> noticesWith(String? delay) async => notices(
       await diagnose({'APP_ENV': 'production', 'HTTP_MAX_QUEUE_DELAY': ?delay}),

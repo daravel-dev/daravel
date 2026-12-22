@@ -1590,6 +1590,22 @@ final class DoctorCommand extends DaravelCommand {
         );
       }
     }
+    try {
+      if (CancelOnTimeout.fromEnv(app.env) == .observe) {
+        checks.add(
+          const DoctorCheck(
+            CheckStatus.notice,
+            'HTTP_CANCEL_ON_TIMEOUT=enforce is not set',
+            'The work of a request answered 503 at its timeout runs on, with '
+                'its connection, and may still write. enforce cancels it: '
+                'see first which routes the "timed out after" log lines '
+                'name.',
+          ),
+        );
+      }
+    } on ConfigException {
+      // Refused at serve; not a note.
+    }
     final key = app.env.maybeString('APP_KEY') ?? '';
     if (key.isEmpty) {
       checks.add(

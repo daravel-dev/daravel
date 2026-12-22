@@ -737,7 +737,7 @@ database.
   berdasarkan primary key. `--tables=users,posts` membatasi penyalinan.
 
 ### Statement timeout di MySQL dan MariaDB
-<!-- sha256:fb3834c68232 -->
+<!-- sha256:6e98bb8b332d -->
 
 `DB_QUERY_TIMEOUT` (30 detik) membatasi setiap statement. Di MySQL dan
 MariaDB, server yang menegakkannya: setiap koneksi pool mengaturnya sekali,
@@ -753,7 +753,10 @@ berakhir lebih dulu, dengan error 1205, yang diulang (lihat di bawah).
 | `client` | `KILL QUERY` lewat koneksi kedua, seperti sebelumnya | Untuk user database yang tidak boleh `SET SESSION` variabel ini; driver juga kembali ke mode ini, dengan satu peringatan, bila server menolak |
 
 Di dalam transaksi hanya server yang membatasi statement: timeout di sisi
-client akan membuat `ROLLBACK` mengantre di belakangnya. Setiap koneksi
+client akan membuat `ROLLBACK` mengantre di belakangnya. Timeout milik job
+atau request yang menjalankan statement itu berlaku di kedua mode, juga di
+dalam transaksi: `KILL QUERY` lewat koneksi kedua menghentikan statement-nya
+([Operasional](operations.md#request-yang-melewati-timeout)). Setiap koneksi
 juga memasang `innodb_lock_wait_timeout` (default server 50 detik), jadi
 statement yang menunggu lock baris, baik statement tulis maupun locking
 read (`lockForUpdate`, `sharedLock`), gagal dengan error 1205, yang diulang

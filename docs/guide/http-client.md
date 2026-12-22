@@ -32,6 +32,12 @@ Future<Object?> createCharge(String apiKey) async {
   limit), `withoutRedirecting()` (a redirect is returned as the response;
   by default up to five are followed, to any host: those of `get` and
   `head`, and the `303` of a `post`, with a `GET`).
+- A request belongs to the work that sends it: when a job passes its
+  `timeout`, or an HTTP request its own with `HTTP_CANCEL_ON_TIMEOUT=enforce`
+  ([operations](operations.md)), the connection is closed and the call throws
+  `OperationCancelledException`, which `retry` does not try again. The other
+  side may have received it: send an idempotency key with a payment, and run
+  a call that must not be cut off in `CancellationToken.uncancellable`.
 - `retry(times, delay:, when:)` tries up to `times` times when the connection
   fails or the response is 4xx/5xx, or when `when(response, error)` says so,
   and returns the last response. Laravel's `retry` throws a

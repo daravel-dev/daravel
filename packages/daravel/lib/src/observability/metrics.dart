@@ -761,6 +761,17 @@ final class AppMetrics {
       'http_request_duration_seconds',
       'HTTP request latency by method and route.',
     );
+    timeouts = registry.counter(
+      'http_request_timeouts_total',
+      'Requests that ran past their timeout, by mode '
+          '(HTTP_CANCEL_ON_TIMEOUT) and by what their work waited on '
+          '(query, transaction, http, lock, after_commit, sync_job, '
+          'handler).',
+    );
+    overrun = registry.histogram(
+      'http_request_overrun_seconds',
+      'How long the work of a request ran on past its timeout, by mode.',
+    );
     inFlight = registry.gauge(
       'http_requests_in_flight',
       'Requests currently being handled, by worker isolate.',
@@ -953,6 +964,12 @@ final class AppMetrics {
   /// Request durations.
   late final Histogram duration;
 
+  /// Requests that ran past their timeout.
+  late final Counter timeouts;
+
+  /// How long the work of such a request ran on.
+  late final Histogram overrun;
+
   /// Requests in progress.
   late final Gauge inFlight;
 
@@ -1073,6 +1090,15 @@ final class AppMetrics {
   /// handler turn (0 shows the series before the first one waits).
   void recordWaiting(int change) =>
       waiting._incKey(_workerKey, change.toDouble());
+
+  /// Counts one request that ran past its timeout while its work waited
+  /// on [waitingOn], under the [mode] of `HTTP_CANCEL_ON_TIMEOUT`.
+  void recordTimeout(String mode, String waitingOn) =>
+      timeouts.inc({'mode': mode, 'waiting_on': waitingOn});
+
+  /// Records that the work of such a request ended [past] its timeout.
+  void recordOverrun(String mode, Duration past) =>
+      overrun.observe(past.inMicroseconds / 1e6, {'mode': mode});
 
   /// Counts one response this worker could not write whole.
   void recordWriteFailure() => writeFailures._incKey(_workerKey);

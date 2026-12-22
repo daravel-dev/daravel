@@ -361,6 +361,85 @@ connections, except toward its upper bound. `0` turns that off
 A steady stream of refusals (`http_requests_shed_total`) means the server
 needs more isolates or instances, not a higher limit.
 
+## Requests past their timeout
+
+A request whose handler has not answered within `HTTP_REQUEST_TIMEOUT` (30 s,
+or the route's own `timeout(...)`) gets a `503`. The answer frees its handler
+turn, but Dart cannot stop a running handler: its work runs on to its end,
+holds its database connection, and may still commit after the client was told
+it failed. `HTTP_CANCEL_ON_TIMEOUT=observe`, the default, changes nothing of
+that and makes it visible:
+
+- At the timeout, a `warning` with the request's id and route says what the
+  work waits on: `GET /reports/{id} timed out after 30.0s and its work still
+  runs: waiting on query [pgsql] for 29.4s`. It names the connection, host,
+  lock or job, never the SQL or the URL.
+- `http_request_timeouts_total{mode,waiting_on}` counts them.
+- When the work ends after all, a second `warning` says how long after, and
+  `http_request_overrun_seconds{mode}` records it.
+
+| `waiting_on` | The work was in |
+| :-- | :-- |
+| `query` | a query, or its wait for a connection of the pool |
+| `transaction` | `DB.transaction` with no query running: its body between two queries, its wait for a connection to begin on, or its commit |
+| `http` | a request of the `Http` client, its retries included |
+| `lock` | `Cache.lock(...).block`, before it had the lock |
+| `after_commit` | a callback that runs after the commit |
+| `sync_job` | a job of the `sync` queue |
+| `handler` | none of these: a computation, a timer, the request's body, a Redis command |
+
+Of several at once the one that says most is named: a transaction only when no
+query runs in it. A steady `query` or `transaction` points at the database
+(a missing index, a row lock), or at a pool that is too small; `http` at a
+client timeout longer than the request's. A stream or a WebSocket that stays
+open after its handler returned is not a request past its timeout.
+
+`HTTP_CANCEL_ON_TIMEOUT=enforce` also cancels that work, so that it gives its
+connection back and does not write after the client was told it failed:
+
+| At the timeout the work is in | What happens to it |
+| :-- | :-- |
+| `DB.transaction`, no query running | it rolls back at once; what its body still tries throws `OperationCancelledException` |
+| a query | PostgreSQL, MySQL and MariaDB stop it, its transaction rolls back, and the connection goes back to the pool. SQLite runs a statement in one go, so none is running at the timeout |
+| a wait for a connection of the pool | nothing runs on the connection it gets later |
+| a request of the `Http` client, or its wait before a retry | its connection is closed, and it is not tried again |
+| `Cache.lock(...).block` | the wait ends, and the lock is not taken |
+| a job of the `sync` queue | the job is cancelled and fails, without a retry |
+| an after-commit callback | the callbacks run to their end: the transaction has committed |
+| anything else | it runs on until its next query, lock or dispatch, which throws |
+
+A query is stopped with PostgreSQL's cancel request, or with `KILL QUERY` over
+a second connection on MySQL and MariaDB, so those servers need room for one
+more connection then. Behind a load balancer that second connection may reach
+another server: the `KILL` is sent only on the server that runs the query. When
+it cannot be sent, or the server does not answer within 5 s, the query's own
+connection is closed, the pool opens another, and the server may run the
+statement to its end. The query an MCP tool is in is not stopped: its
+transaction rolls back when that query ends.
+
+A handler that answers in time may leave work running that it does not wait
+for. What that work starts after the answer has no limit of the request, but a
+query or `Http` request it was already in keeps the time the request had. Start
+such work in `request.defer`, a queued job, or `CancellationToken.uncancellable`.
+
+The second warning then comes only for work that ran on for a second or more.
+The exception that ends a cancelled handler is not reported as an error, and
+the global middleware, `terminate()` and `request.defer` callbacks run as for
+any answer.
+
+A project of `dartisan new` has `enforce` in its `.env`. For an older one
+`dartisan doctor --production` notes that it is not set, which does not fail
+the check.
+
+What a handler wrote outside a transaction before the timeout stays. Before
+you turn `enforce` on, let `observe` run for a day and look at the routes it
+names: put a write of several steps in `DB.transaction`, and work that must
+finish in a queued job. Check `request.cancellation.throwIfCancelled()` in a
+long loop of your own, and wrap clean-up that needs a query in
+`CancellationToken.uncancellable`. A commit that the database is already
+carrying out still succeeds, so a `503` does not prove that nothing was
+written.
+
 ## Near the memory limit
 
 At the memory limit of its container (`docker run --memory`, a Kubernetes
@@ -550,6 +629,7 @@ of every worker are merged.
 | `http_request_duration_seconds` | p99 per route (`histogram_quantile(0.99, ...)`): the latency users feel, without the wait for a handler turn (`http_requests_waiting`, where `HTTP_MAX_CONCURRENCY` limits a worker) |
 | `http_requests_shed_total{worker}` | any steady rate: the server is overloaded |
 | `http_responses_uncompressed_total{reason}` | a steady rate: `CompressResponseMiddleware` left bodies of 1 MiB or more uncompressed, so the server sends more bytes than usual, because no worker isolate came free in time (`wait`, `HTTP_COMPRESS_OFFLOAD_WAIT`) or `Concurrency.maxQueue` was reached (`queue_full`); see [Compression](responses.md#caching-and-compression) |
+| `http_request_timeouts_total{mode,waiting_on}`, `http_request_overrun_seconds{mode}` | any steady rate: requests answered `503` at their timeout while their work ran on, by what it waited on, and how long it ran on; see [Requests past their timeout](#requests-past-their-timeout) |
 | `http_response_write_failures_total{worker}` | any steady rate: responses that could not be written whole (a stream that does not match its declared length, a source that fails), each logged as `Failed to write response` |
 | `http_server_uncaught_errors_total{worker}` | anything above zero: an error nothing in the server caught, logged at `error` as `Uncaught error in the server's zone` with its stack trace (at most one line a second, which says how many more came since the last one); the server went on serving. That includes an error of a timer or stream subscription that a provider started while the server booted the application; one while boot still runs fails the start instead, and an `OutOfMemoryError` or a `StackOverflowError` ends the worker |
 | `http_requests_in_flight{worker}` | one worker much busier than the others: connection distribution (see above) |

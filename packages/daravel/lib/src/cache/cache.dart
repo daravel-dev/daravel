@@ -15,6 +15,7 @@ import '../foundation/cancellation.dart';
 import '../foundation/env.dart';
 import '../foundation/exceptions.dart';
 import '../foundation/shared_result.dart';
+import '../foundation/wait_marks.dart';
 import '../server/coordinator.dart';
 import 'stores.dart';
 import 'tags.dart';
@@ -237,6 +238,21 @@ final class Lock {
     FutureOr<T> Function() callback, {
     Duration interval = const Duration(milliseconds: 100),
   }) async {
+    final mark = WaitMark.enter(WaitKind.lock, name);
+    try {
+      await _acquireWithin(timeout, interval);
+    } finally {
+      mark?.leave();
+    }
+    try {
+      return await callback();
+    } finally {
+      await release();
+    }
+  }
+
+  /// The wait of [block]: returns once the lock is held.
+  Future<void> _acquireWithin(Duration timeout, Duration interval) async {
     final token = CancellationToken.current;
     // A Stopwatch: the wait is wall time, and neither a frozen `Clock` nor
     // a system clock change may stretch or cut it.
@@ -253,17 +269,12 @@ final class Lock {
           }
           token.throwIfCancelled();
         }
-        break;
+        return;
       }
       if (waited.elapsed >= timeout) {
         throw LockTimeoutException(name, timeout);
       }
       await _pause(interval, token);
-    }
-    try {
-      return await callback();
-    } finally {
-      await release();
     }
   }
 
@@ -286,8 +297,17 @@ final class Lock {
     }
   }
 
-  /// Takes the lock if it is free; returns whether it did.
-  Future<bool> acquire() => _store.acquireLock(name, owner, ttl);
+  /// Takes the lock if it is free; returns whether it did. Under a
+  /// [CancellationToken] already cancelled it throws
+  /// [OperationCancelledException] instead.
+  Future<bool> acquire() async {
+    CancellationToken.current?.throwIfCancelled();
+    // Cancelled half-way, a store that needs several queries would leave a
+    // lock behind that nobody knows of.
+    return CancellationToken.uncancellable(
+      () => _store.acquireLock(name, owner, ttl),
+    );
+  }
 
   Future<bool> _tryAcquire() async {
     try {
@@ -297,8 +317,10 @@ final class Lock {
     }
   }
 
-  /// Releases only when this instance owns the lock.
-  Future<bool> release() => _store.releaseLock(name, owner);
+  /// Releases only when this instance owns the lock. Work that was
+  /// cancelled still gives its locks back.
+  Future<bool> release() =>
+      CancellationToken.uncancellable(() => _store.releaseLock(name, owner));
 
   /// Makes the lock last [ttl] (the lock's own [ttl] unless given) from
   /// now, when [owner] still holds it; returns whether it did. The owner
@@ -331,7 +353,8 @@ final class Lock {
   }
 
   /// Releases the lock whoever holds it.
-  Future<void> forceRelease() => _store.forceReleaseLock(name);
+  Future<void> forceRelease() =>
+      CancellationToken.uncancellable(() => _store.forceReleaseLock(name));
 
   /// The current owner, or null when the lock is free.
   Future<String?> currentOwner() => _store.lockOwner(name);
@@ -1255,13 +1278,12 @@ final class CacheRepository {
     }
     // No part of a transaction the caller is in: that one would end without
     // waiting for it, or roll back over a transaction [compute] still runs.
+    // Nor cancelled with the caller, which got its value already. In this
+    // order: the zone outside the transaction has the caller's token again.
     DatabaseManager.outsideTransactions.run(
       () => unawaited(
-        _refresh(
-          key,
-          stale,
-          compute,
-        ).whenComplete(() => refreshing.remove(full)),
+        CancellationToken.uncancellable(() => _refresh(key, stale, compute))
+            .whenComplete(() => refreshing.remove(full)),
       ),
     );
   }

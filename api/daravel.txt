@@ -975,6 +975,7 @@ ctor HttpException.new(0) required int
 ctor HttpException.new(1) required String
 ctor HttpException.new(headers:) optional Map<String, String> = const <String, String>{}
 ctor HttpKernel.new generative
+ctor HttpKernel.new(cancelOnTimeout:) optional CancelOnTimeout = CancelOnTimeout.observe
 ctor HttpKernel.new(exceptions:) required ExceptionHandler
 ctor HttpKernel.new(formBodyLimit:) optional int? = BodyLimits.form
 ctor HttpKernel.new(jsonBodyLimit:) optional int? = BodyLimits.json
@@ -983,6 +984,8 @@ ctor HttpKernel.new(logger:) optional Logger?
 ctor HttpKernel.new(maxInputVars:) optional int? = Request.defaultMaxInputVars
 ctor HttpKernel.new(middleware:) required MiddlewareRegistry
 ctor HttpKernel.new(multipartLimits:) optional MultipartLimits = const MultipartLimits()
+ctor HttpKernel.new(onOverrun:) optional void Function(String, Duration)?
+ctor HttpKernel.new(onTimeout:) optional void Function(String, String)?
 ctor HttpKernel.new(requestIdTrustHeader:) optional String?
 ctor HttpKernel.new(router:) required Router
 ctor IdParsers.new generative
@@ -2979,6 +2982,7 @@ lib daravel.dart CallQueuedListener
 lib daravel.dart CallbackAction
 lib daravel.dart CallbackHealthCheck
 lib daravel.dart CanRule
+lib daravel.dart CancelOnTimeout
 lib daravel.dart CancellationListener
 lib daravel.dart CancellationToken
 lib daravel.dart Cast
@@ -4216,6 +4220,7 @@ lib http.dart BodyLimitsMiddleware
 lib http.dart BytesBody
 lib http.dart CacheBasedMaintenanceMode
 lib http.dart CacheHeadersMiddleware
+lib http.dart CancelOnTimeout
 lib http.dart Cidr
 lib http.dart ClientDisconnectedException
 lib http.dart ClientPart
@@ -4619,6 +4624,7 @@ member AppMetrics.jobs field late final Counter
 member AppMetrics.knownMethods field static const Set<String>
 member AppMetrics.methodLabel static method -> String
 member AppMetrics.methodLabel(0) required String
+member AppMetrics.overrun field late final Histogram
 member AppMetrics.poolWait static method -> LabelledHistogram
 member AppMetrics.poolWait(0) required MetricsRegistry
 member AppMetrics.poolWait(1) required String
@@ -4627,6 +4633,9 @@ member AppMetrics.recordBroadcastShed method -> void
 member AppMetrics.recordBroadcastShed(0) required String
 member AppMetrics.recordHandlerLimit method -> void
 member AppMetrics.recordHandlerLimit(0) required int
+member AppMetrics.recordOverrun method -> void
+member AppMetrics.recordOverrun(0) required String
+member AppMetrics.recordOverrun(1) required Duration
 member AppMetrics.recordRequest method -> void
 member AppMetrics.recordRequest(0) required String
 member AppMetrics.recordRequest(1) required String
@@ -4651,6 +4660,9 @@ member AppMetrics.recordReverbSubscription(2) required int
 member AppMetrics.recordShed method -> void
 member AppMetrics.recordSlowClient method -> void
 member AppMetrics.recordSlowClient(0) required String
+member AppMetrics.recordTimeout method -> void
+member AppMetrics.recordTimeout(0) required String
+member AppMetrics.recordTimeout(1) required String
 member AppMetrics.recordUncaughtError method -> void
 member AppMetrics.recordUncompressed method -> void
 member AppMetrics.recordUncompressed(0) required String
@@ -4671,6 +4683,7 @@ member AppMetrics.slowClients field late final Counter
 member AppMetrics.startPublishing method -> Timer?
 member AppMetrics.startPublishing(every:) optional Duration = const Duration(seconds: 1)
 member AppMetrics.startPublishing(heartbeat:) optional int = 15
+member AppMetrics.timeouts field late final Counter
 member AppMetrics.uncaughtErrors field late final Counter
 member AppMetrics.uncompressed field late final Counter
 member AppMetrics.waiting field late final Gauge
@@ -5909,6 +5922,10 @@ member CanRule.arguments field final List<Object?>
 member CanRule.name getter -> String
 member CanRule.passes method -> Future<String?>
 member CanRule.passes(0) required ValidationContext
+member CancelOnTimeout.enforce value
+member CancelOnTimeout.fromEnv static method -> CancelOnTimeout
+member CancelOnTimeout.fromEnv(0) required Env
+member CancelOnTimeout.observe value
 member CancellationListener.remove method -> void
 member CancellationToken.cancel method -> void
 member CancellationToken.cancel(0) optional Object?
@@ -5917,9 +5934,12 @@ member CancellationToken.isCancelled getter -> bool
 member CancellationToken.onCancel method -> CancellationListener
 member CancellationToken.onCancel(0) required void Function()
 member CancellationToken.reason getter -> Object?
+member CancellationToken.remaining getter -> Duration?
 member CancellationToken.run method <R> -> R
 member CancellationToken.run(0) required R Function()
 member CancellationToken.throwIfCancelled method -> void
+member CancellationToken.uncancellable static method <R> -> R
+member CancellationToken.uncancellable(0) required R Function()
 member CancellationToken.whenCancelled getter -> Future<void>
 member Cast.boolean field static const Cast
 member Cast.custom static method <T> -> Cast
@@ -8417,6 +8437,7 @@ member HttpFake.assertSentCount(0) required int
 member HttpFake.recorded field final List<ClientRequest>
 member HttpFake.sent method -> Iterable<ClientRequest>
 member HttpFake.sent(0) optional bool Function(ClientRequest)?
+member HttpKernel.cancelOnTimeout field final CancelOnTimeout
 member HttpKernel.defaultTimeout field var Duration?
 member HttpKernel.exceptions field final ExceptionHandler
 member HttpKernel.explain method -> RouteExplanation
@@ -8433,6 +8454,8 @@ member HttpKernel.maxInputVars field final int?
 member HttpKernel.middleware field final MiddlewareRegistry
 member HttpKernel.multipartLimits field final MultipartLimits
 member HttpKernel.observeRoute field var void Function(Request, Response)?
+member HttpKernel.onOverrun field final void Function(String, Duration)?
+member HttpKernel.onTimeout field final void Function(String, String)?
 member HttpKernel.requestIdTrustHeader field final String?
 member HttpKernel.router field final Router
 member HttpKernel.terminate method -> Future<void>
@@ -12841,6 +12864,7 @@ member Request.boolean method -> Future<bool>
 member Request.boolean(0) required String
 member Request.boolean(1) optional bool = false
 member Request.bytes method -> Future<List<int>>
+member Request.cancellation getter -> CancellationToken
 member Request.contentLength getter -> int?
 member Request.cookie method -> String?
 member Request.cookie(0) required String
@@ -16790,6 +16814,7 @@ type CallQueuedListener final class extends Job
 type CallbackAction final class extends ScheduledAction
 type CallbackHealthCheck final class implements LeveledHealthCheck
 type CanRule final class extends Rule
+type CancelOnTimeout enum
 type CancellationListener final class
 type CancellationToken final class
 type Cast sealed class

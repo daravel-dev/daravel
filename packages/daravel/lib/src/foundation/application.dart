@@ -51,6 +51,7 @@ import '../http/proxy/upstream_proxy.dart';
 import '../http/middleware/maintenance_mode.dart';
 import '../http/middleware/method_override.dart';
 import '../http/middleware/validate_signature.dart';
+import '../http/cancel_on_timeout.dart';
 import '../http/http_exceptions.dart';
 import '../http/kernel.dart';
 import '../http/realtime.dart';
@@ -1518,6 +1519,11 @@ final class Application {
       jsonBodyLimit: BodyLimits.jsonFromEnv(env),
       formBodyLimit: BodyLimits.formFromEnv(env),
       requestIdTrustHeader: RequestId.trustHeaderFromEnv(env),
+      cancelOnTimeout: CancelOnTimeout.fromEnv(env),
+      onTimeout: (mode, waitingOn) =>
+          container.make<AppMetrics>().recordTimeout(mode, waitingOn),
+      onOverrun: (mode, overrun) =>
+          container.make<AppMetrics>().recordOverrun(mode, overrun),
     );
     container.instance<HttpKernel>(kernel);
     final upstream = _builder._upstream;
