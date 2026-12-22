@@ -18,6 +18,7 @@
 
 ### Fixed
 
+- A connection to Redis that dropped while `remember` or `flexible` computed a value left the lock of the key behind, and for up to 10 seconds after Redis was back every caller of that key waited for it. The lock is given back once Redis answers.
 - A readiness check that is not critical "passed once" per isolate, so with several isolates `/up/ready` went back and forth between 200 and 503 during an outage of Redis, by the isolate that answered: one that no probe had reached before the outage, or that was started during it, failed. The isolates of a server share it now. And until such a check has passed it is reported as critical (no `"critical": false`, `critical="true"` in `health_check_up`), so `dartisan doctor --live` shows an error when `/up/ready` answers 503.
 - The `file` cache store counted again from zero when it could not read an entry that is there (no file descriptor left, a share that is gone): `increment`, `add` and `touch` throw now and leave it. With `CACHE_LIMITER=file`, `RateLimiter.attempts`, `tooManyAttempts` and `availableIn` throw as with the other stores, instead of answering that nobody has used the limit (#1041).
 - The dashboards (Horizon, Pulse, Reverb, the log viewer) answered 403 and logged an error on each request while the session or the denylist of the user could not be read; they answer 503 now (#1041).

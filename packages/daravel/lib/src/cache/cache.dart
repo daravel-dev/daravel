@@ -1021,7 +1021,7 @@ final class CacheRepository {
           try {
             await guard.release();
           } on CacheUnreachableException {
-            // It ends with its time to live.
+            unawaited(_releaseLater(guard));
           }
         }
       }
@@ -1038,6 +1038,29 @@ final class CacheRepository {
       final value = await _recheck<T>(key);
       if (value != null && (usable == null || usable(value))) {
         return value;
+      }
+    }
+  }
+
+  /// Gives [guard] back once its store answers again: every caller of the
+  /// key would wait for the end of a lock that guards nothing. Until that
+  /// end, after which there is nothing to give back; the store checks the
+  /// owner, so a lock another caller took meanwhile stays.
+  static Future<void> _releaseLater(Lock guard) async {
+    final waited = Stopwatch()..start();
+    for (
+      var wait = 100;
+      waited.elapsed < guard.ttl;
+      wait = min(wait * 2, 1000)
+    ) {
+      await Future<void>.delayed(Duration(milliseconds: wait));
+      try {
+        await guard.release();
+        return;
+      } on CacheUnreachableException {
+        // Not yet.
+      } on Object {
+        return; // Closed meanwhile: it ends with its time to live.
       }
     }
   }

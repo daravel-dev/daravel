@@ -56,7 +56,7 @@ void main() {
   };
 
   /// Each on a key of its own: a lock whose release was lost holds its key
-  /// for the ten seconds it lasts.
+  /// for a moment after Redis is back.
   Map<String, Future<String> Function()> reads(
     CacheRepository cache,
     FutureOr<String> Function() compute,
@@ -164,6 +164,22 @@ void main() {
         expect(await read(), 'fresh', reason: name);
         await redis.start();
         expect(await cache.get<Object>(name), isNull, reason: name);
+      }
+    });
+
+    test('$store: Redis lost while computing does not hold the key once it '
+        'is back', () async {
+      for (final name in ['remember', 'flexible']) {
+        final cache = open();
+        await reads(cache, () async {
+          redis.mode = FakeRedisMode.dropping;
+          return 'fresh';
+        })[name]!();
+        redis.mode = FakeRedisMode.up;
+        final waited = Stopwatch()..start();
+        expect(await reads(cache, () => 'again')[name]!(), 'again');
+        // Not the ten seconds the lock lasts.
+        expect(waited.elapsed, lessThan(const Duration(seconds: 3)));
       }
     });
 
