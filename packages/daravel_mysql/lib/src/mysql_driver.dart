@@ -845,10 +845,6 @@ final class MySqlDriver
       return;
     }
     final server = await _serverOf(connection);
-    _origins[connection] = (
-      id: id,
-      server: server == _noTag ? await _hostOf(connection) : server,
-    );
     var tag = _noTag;
     if (connection.connectAttributes[sessionTagAttribute] case final sent?) {
       // Listed only when the server shows it back: performance_schema is on
@@ -866,6 +862,15 @@ final class MySqlDriver
       } on MySQLServerException {
         // Not readable: the session is listed, and never ended.
       }
+    }
+    try {
+      _origins[connection] = (
+        id: id,
+        server: server == _noTag ? await _hostOf(connection) : server,
+        tag: tag,
+      );
+    } on MySQLServerException {
+      // Not known: a statement of this connection is never killed.
     }
     _sessions[connection] = '$id:$server:$tag:$user';
     connection.onClose(() => _sessions.remove(connection));
@@ -889,15 +894,17 @@ final class MySqlDriver
     ].join(),
   };
 
-  /// The id of each open connection's session, and the server that gave it.
-  final Expando<({int id, String server})> _origins =
-      Expando<({int id, String server})>('origins');
+  /// The id of each open connection's session, the server that gave it, and
+  /// its tag ([_noTag] when the server does not show it).
+  final Expando<({int id, String server, String tag})> _origins =
+      Expando<({int id, String server, String tag})>('origins');
 
   /// Whether a `KILL QUERY` of [threadId] sent over [killer] stops the
   /// statement of [connection], and not one of another client: behind a
   /// load balancer or a proxy the second connection may reach another
   /// server, which gives the same numbers to its own sessions. On the same
-  /// server the number is [connection]'s for as long as it is open.
+  /// server the number is [connection]'s for as long as it is open. The tag
+  /// also tells a server restarted while [connection] heard nothing of it.
   Future<bool> _mayKill(
     my.MySQLConnection connection,
     my.MySQLConnection killer,
@@ -908,7 +915,18 @@ final class MySqlDriver
       return false;
     }
     final server = await _serverOf(killer);
-    return origin.server == (server == _noTag ? await _hostOf(killer) : server);
+    if (origin.server != (server == _noTag ? await _hostOf(killer) : server)) {
+      return false;
+    }
+    if (origin.tag == _noTag) {
+      return true;
+    }
+    final shown = (await killer.execute(
+      'SELECT ATTR_VALUE AS v FROM '
+      'performance_schema.session_account_connect_attrs WHERE '
+      "PROCESSLIST_ID = $threadId AND ATTR_NAME = '$sessionTagAttribute'",
+    )).rows.firstOrNull?.assoc()['v'];
+    return shown == origin.tag;
   }
 
   /// The server's host name and port, for one that has no other identity
@@ -1918,8 +1936,10 @@ final class _MySqlExecutor implements QueryExecutor, UnpreparedExecutor {
   }
 
   /// How long the next statement may take because of the work it belongs to;
-  /// null when that has no limit, or a longer one than [_queryTimeout].
-  /// Throws when the work was given up.
+  /// null when that has no limit, or a longer one than [_queryTimeout] and
+  /// that one is sure to end the statement: in a transaction with
+  /// [serverSide] it does not end a write on MySQL. Throws when the work was
+  /// given up.
   Duration? _limit() {
     final token = CancellationToken.current;
     if (token == null) {
@@ -1928,7 +1948,8 @@ final class _MySqlExecutor implements QueryExecutor, UnpreparedExecutor {
     token.throwIfCancelled();
     final left = token.remaining;
     final timeout = _queryTimeout;
-    return left == null || (timeout != null && left >= timeout) ? null : left;
+    final bounded = timeout != null && !(serverSide && inTransaction);
+    return left == null || (bounded && left >= timeout) ? null : left;
   }
 
   Future<my.IResultSet> _run(
@@ -1952,30 +1973,28 @@ final class _MySqlExecutor implements QueryExecutor, UnpreparedExecutor {
       await _ensureSingle(sql);
     }
     final timeout = _queryTimeout;
-    if (_limit() != null) {
+    final limited = _limit() != null;
+    if (!limited && (!serverSide || timeout == null)) {
+      return _connection.execute(sql, mysqlBindings(bindings), false, timeout);
+    }
+    Future<my.IResultSet> running;
+    if (limited) {
       // Bounded from here also where the server bounds statements: its limit
       // is the session's, and MySQL's covers SELECT only. The client sends
       // KILL QUERY and hands the connection on when the statement has
       // answered. Asked again at its turn: statements started together wait
       // for each other.
-      return _connection.executeWithin(
+      running = _connection.executeWithin(
         sql,
         mysqlBindings(bindings),
         () => _limit() ?? timeout,
         mayKill,
       );
+    } else {
+      running = _connection.execute(sql, mysqlBindings(bindings), false, null);
     }
-    if (!serverSide || timeout == null) {
-      return _connection.execute(sql, mysqlBindings(bindings), false, timeout);
-    }
-    var running = _connection.execute(
-      sql,
-      mysqlBindings(bindings),
-      false,
-      null,
-    );
-    if (!inTransaction) {
-      final limit = timeout + MySqlDriver.backstopGrace;
+    if (!limited && !inTransaction) {
+      final limit = timeout! + MySqlDriver.backstopGrace;
       running = running.timeout(
         limit,
         onTimeout: () {
@@ -1995,7 +2014,7 @@ final class _MySqlExecutor implements QueryExecutor, UnpreparedExecutor {
     try {
       return await running;
     } on MySQLServerException catch (error) {
-      if (MySqlDriver.isTimeoutCode(error.errorCode)) {
+      if (serverSide && MySqlDriver.isTimeoutCode(error.errorCode)) {
         throw StatementTimeoutException(
           error.message,
           code: error.errorCode,

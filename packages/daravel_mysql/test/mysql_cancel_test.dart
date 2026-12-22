@@ -153,6 +153,7 @@ void main() {
     Future<Application> start({
       int pool = 1,
       int? port,
+      int? queryTimeout,
       void Function(Router router)? routes,
     }) async {
       final uri = Uri.parse(_url!);
@@ -174,7 +175,7 @@ void main() {
                   database: uri.pathSegments.first,
                   username: Uri.decodeComponent(user.first),
                   password: Uri.decodeComponent(user.last),
-                  options: {'pool': pool},
+                  options: {'pool': pool, 'query_timeout': ?queryTimeout},
                 ),
               },
             ),
@@ -447,6 +448,69 @@ void main() {
         proxy.silent = false;
       }
       expect(await status('/session').timeout(soon), 200);
+    });
+
+    test('a write in a transaction ends at the timeout also when that is '
+        'later than DB_QUERY_TIMEOUT, which MySQL has for a SELECT '
+        'only', () async {
+      app = await start(
+        queryTimeout: 1,
+        routes: (router) {
+          router
+              .get(
+                '/update',
+                (_) => DB.transaction(
+                  () => DB.statement(
+                    "update cancel_notes set body = if(sleep(8), 'a', 'b')",
+                  ),
+                ),
+              )
+              .timeout(const Duration(milliseconds: 1800));
+          router.get('/session', (_) async => {'id': await _session()});
+        },
+      );
+      await other.run(() => _note('kept'));
+      // MariaDB stops it itself, before.
+      expect(await status('/update'), anyOf(500, 503));
+      expect(await status('/session').timeout(const Duration(seconds: 3)), 200);
+      expect(await notes(), ['kept']);
+      expect(await other.run(_busy), 0);
+    });
+
+    test('a number that names another session of the same server by now is '
+        'not killed', () async {
+      final proxy = await _Proxy.start(Uri.parse(_url!));
+      app = await start(
+        port: proxy.port,
+        routes: (router) {
+          router.get('/sleep', (_) => _sleep(1)).timeout(short);
+          router.get('/session', (_) async => {'id': await _session()});
+        },
+      );
+      final id = jsonDecode(
+        await (await app.handle(Request.fake(path: '/session'))).bodyText(),
+      ) as Map<String, Object?>;
+      final tag = await other.run(() async {
+        try {
+          return (await DB.select(
+            'select attr_value as v from '
+            'performance_schema.session_account_connect_attrs where '
+            "processlist_id = ? and attr_name = 'daravel_tag'",
+            [id['id']],
+          )).firstOrNull?['v'];
+        } on QueryException {
+          return null;
+        }
+      });
+      if (tag == null) {
+        markTestSkipped('the server does not show connection attributes');
+        return;
+      }
+      proxy.disguise = '$tag';
+      expect(await status('/sleep'), 503);
+      await within(soon, () => overruns() == 1);
+      expect(proxy.killed, isFalse);
+      await within(soon, () => other.run(() async => await _busy() == 0));
     });
 
     test('a statement whose turn comes after the timeout is not even '
