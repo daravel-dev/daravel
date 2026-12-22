@@ -1,6 +1,6 @@
 ### Upgrade notes
 
-- Breaking: on MySQL and MariaDB, a `DB.transaction` whose body catches a deadlock (1213) and goes on now fails with that error, and with `attempts:` runs again. It returned normally before, although the server had already undone everything written before the deadlock. Catch the error around `DB.transaction`, not inside it.
+- Breaking: on MySQL and MariaDB, a `DB.transaction` whose body catches a deadlock (1213, or 1020 on MariaDB 11.6 and newer) and goes on now fails with that error, and with `attempts:` runs again. It returned normally before, although the server had already undone everything written before it. Catch the error around `DB.transaction`, not inside it.
 
 ### Fixed
 

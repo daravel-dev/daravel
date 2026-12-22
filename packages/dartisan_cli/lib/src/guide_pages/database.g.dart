@@ -1807,7 +1807,7 @@ collided do not collide again. A frozen test clock retries at once.
 On MySQL and MariaDB, a deadlock (and error 1020 on MariaDB 11.6 or newer, for a
 row changed since the transaction first read) undoes the whole transaction, so
 catch it around `DB.transaction`, not inside: after it, every later statement
-in the body and the commit fail with the same error.
+in the body fails, and so does the commit.
 
 ## Transactions left open
 
