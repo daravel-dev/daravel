@@ -1,0 +1,225 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:daravel/daravel.dart';
+import 'package:test/test.dart';
+
+import '../database/support/test_databases.dart' show ownPostgresDatabase;
+
+final class Sync extends Job {
+  const Sync(this.number, this.of);
+
+  final int number;
+  final String of;
+
+  @override
+  String get jobName => 'sync';
+  @override
+  Duration get debounceFor => const Duration(seconds: 30);
+  @override
+  String get debounceId => of;
+  @override
+  Map<String, Object?> toJson() => {'number': number, 'of': of};
+  @override
+  Future<void> handle(JobContext ctx) async => _ran.add(number);
+}
+
+final List<int> _ran = [];
+
+void main() {
+  group('sqlite', () {
+    debounceLockTests(
+      () => {'DB_CONNECTION': 'sqlite', 'DB_DATABASE': ':memory:'},
+      atOnce: false,
+    );
+  });
+  final url = Platform.environment['DARAVEL_TEST_PG'];
+  if (url != null && url.isNotEmpty) {
+    group('pgsql', () {
+      late String own;
+      setUpAll(() async {
+        own = await ownPostgresDatabase(url, 'debounce_lock');
+      });
+      debounceLockTests(() => databaseEnvironment('pgsql', own));
+    }, tags: 'integration');
+  }
+}
+
+/// The settings of the database at [url].
+Map<String, String> databaseEnvironment(String connection, String url) {
+  final uri = Uri.parse(url);
+  final user = uri.userInfo.split(':');
+  return {
+    'DB_CONNECTION': connection,
+    'DB_HOST': uri.host,
+    'DB_PORT': '${uri.port}',
+    'DB_DATABASE': uri.path.replaceFirst('/', ''),
+    'DB_USERNAME': user.first,
+    'DB_PASSWORD': user.length > 1 ? Uri.decodeComponent(user[1]) : '',
+    'DB_SSLMODE': 'disable',
+    'DB_POOL_SIZE': '20',
+  };
+}
+
+/// Debounced dispatches with their owner in the `cache` table of
+/// [environment]: transactions that dispatch one job at once wait for each
+/// other and none fails, and of all of them one job runs. Not [atOnce] on a
+/// database that has one connection. `daravel_mysql` runs these on MySQL and
+/// MariaDB.
+void debounceLockTests(
+  Map<String, String> Function() environment, {
+  bool atOnce = true,
+  ApplicationBuilder Function(ApplicationBuilder builder)? configure,
+}) {
+  const tables = ['cache', 'cache_locks', 'jobs', 'job_batches', 'failed_jobs'];
+  late Application app;
+
+  Future<void> drop() => app.run(() async {
+    for (final table in tables) {
+      await (await Schema.builder()).dropIfExists(table);
+    }
+  });
+
+  setUp(() async {
+    _ran.clear();
+    Clock.fake(DateTime.utc(2026, 12, 22, 8));
+    final builder = Application.configure(basePath: '.')
+        .withEnv({
+          'APP_ENV': 'testing',
+          'LOG_CHANNEL': 'null',
+          'QUEUE_CONNECTION': 'database',
+          'CACHE_STORE': 'database',
+          ...environment(),
+        })
+        .withJobs([
+          JobDefinition(
+            'sync',
+            (json) => Sync(json['number']! as int, json['of']! as String),
+          ),
+        ]);
+    app = (configure?.call(builder) ?? builder).create();
+    await app.boot();
+    await drop();
+    await app.run(() async {
+      await const CreateCacheTable().up(await Schema.builder());
+      await const CreateJobsTable().up(await Schema.builder());
+    });
+  });
+  tearDown(() async {
+    Clock.restore();
+    await drop();
+    await app.shutdown();
+  });
+
+  Future<void> push(int number, String of) =>
+      app.run(() => Queue.push(Sync(number, of)));
+  Future<void> pushInside(int number, String of) => app.run(
+    () => DB.transaction(
+      () => Queue.manager.push(Sync(number, of), afterCommit: false),
+    ),
+  );
+  Future<void> work() async {
+    Clock.travel(const Duration(minutes: 1));
+    await app.run(
+      () =>
+          QueueWorker(Queue.manager)
+              .run(const WorkerOptions(stopWhenEmpty: true)),
+    );
+  }
+
+  Future<List<Map<String, Object?>>> counters() => app.run(
+    () => DB.table('cache').where('key', 'like', '%debounced_job_order%').get(),
+  );
+
+  test('the newest runs, inside a transaction and outside', () async {
+    await push(1, 'a');
+    await pushInside(2, 'a');
+    await pushInside(3, 'a');
+    await push(4, 'a');
+    await work();
+    expect(_ran, [4]);
+    // One counter, whatever the id.
+    expect(await counters(), hasLength(1));
+  });
+
+  test('an id whose key fills the column is taken', () async {
+    final prefix = app.config.section<CacheConfig>().prefix;
+    final id =
+        'x' *
+        (255 - '$prefix${JobProcessor.debounceKey(const Sync(0, ''))}'.length);
+    expect('$prefix${JobProcessor.debounceKey(Sync(0, id))}', hasLength(255));
+    await push(1, id);
+    await push(2, id);
+    await work();
+    expect(_ran, [2]);
+  });
+
+  test('a counter that expired, or that the store lost behind the owner it '
+      'still has, goes on above it', () async {
+    final key = JobProcessor.debounceKey(const Sync(0, 'a'));
+    await push(1, 'a');
+    await app.run(
+      () => DB
+          .table('cache')
+          .where('key', 'like', '%debounced_job_order%')
+          .update({'expiration': 1}),
+    );
+    await push(2, 'a');
+    final keys = await app.run(
+      () async => Queue.manager.processor.debounceStore!()!,
+    );
+    // From a machine whose clock is a day ahead.
+    final ahead = DateTime.now()
+        .add(const Duration(days: 1))
+        .microsecondsSinceEpoch;
+    await keys.put(key, '$ahead:random');
+    await push(3, 'a');
+    final owner = (await keys.get<String>(key))!;
+    expect(int.parse(owner.split(':').first), greaterThan(ahead));
+    await work();
+    expect(_ran, [3]);
+  });
+
+  if (!atOnce) {
+    return;
+  }
+
+  for (final (counter, prepare) in <(String, Future<void> Function())>[
+    ('missing', () async {}),
+    ('there', () => push(0, 'a')),
+    (
+      'expired',
+      () async {
+        await push(0, 'a');
+        await app.run(() => DB.table('cache').update({'expiration': 1}));
+      },
+    ),
+  ]) {
+    test('transactions that dispatch one job at once all commit (the counter '
+        'is $counter)', () async {
+      await prepare();
+      await Future.wait([for (var i = 1; i <= 20; i++) pushInside(i, 'a')]);
+      await work();
+      expect(_ran, hasLength(1));
+    });
+
+    test('two such transactions, again and again (the counter is '
+        '$counter)', () async {
+      for (var round = 0; round < 15; round++) {
+        await prepare();
+        await Future.wait([pushInside(1, 'a'), pushInside(2, 'a')]);
+      }
+      await work();
+      expect(_ran, hasLength(1));
+    });
+  }
+
+  test('of a burst outside a transaction one job runs', () async {
+    for (var round = 0; round < 5; round++) {
+      _ran.clear();
+      await Future.wait([for (var i = 0; i < 50; i++) push(i, 'b$round')]);
+      await work();
+      expect(_ran, hasLength(1), reason: 'round $round');
+    }
+  });
+}

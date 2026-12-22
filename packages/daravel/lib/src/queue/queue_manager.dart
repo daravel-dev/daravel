@@ -1,7 +1,9 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
 
+import 'package:crypto/crypto.dart' show sha1;
 import 'package:uuid/uuid.dart';
 
 import '../foundation/cancellation.dart';
@@ -2692,25 +2694,20 @@ final class _Debounce {
 
   /// Counts the dispatches of this key, for all machines: their clocks and
   /// what they have read may differ by more than two dispatches lie apart.
-  String get _countKey => '$key:dispatches';
+  /// A hash: the `cache` table refuses a key longer than 255 characters, and
+  /// [key] may fill that.
+  String get _countKey =>
+      'laravel_debounced_job_order:${sha1.convert(utf8.encode(key))}';
 
-  /// The place of a new dispatch in the order of all, above [current]. A
+  /// The place of a new dispatch in the order of all, after [above]. A
   /// counter that is new, or that the store lost, starts at the time in
   /// microseconds, which is above all that were counted from an earlier time.
-  Future<int> _nextMoment(String? current) async {
-    final now = DateTime.now().microsecondsSinceEpoch;
-    final last = _momentOf(current) ?? 0;
-    await store.add(_countKey, now, ttl: _grace * 2);
-    var next = await store.increment(_countKey);
-    if (next == 1) {
-      // It ended between the two: the new one has no end and no start.
-      await store.touch(_countKey, _grace * 2);
-      next = await store.increment(_countKey, now);
-    }
-    return next > last
-        ? next
-        : await store.increment(_countKey, last + 1 - next);
-  }
+  Future<int> _nextMoment([int above = 0]) => store.raise(
+    _countKey,
+    DateTime.now().microsecondsSinceEpoch,
+    above: above,
+    ttl: _grace * 2,
+  );
 
   /// The job runs: a dispatch from now on is the first of a new burst.
   Future<void> endBurst() => store.forget(_firstKey);
@@ -2733,6 +2730,10 @@ final class _Debounce {
   Future<(String, String?, bool, Future<void> Function()?)> prepare(
     Duration wait,
   ) async {
+    // The first statement of a dispatch, as it writes. Read before it, the
+    // key would fix what a transaction sees, and MariaDB since 11.6 refuses
+    // to write what another one has changed since (error 1020).
+    var moment = await _nextMoment();
     String? current;
     try {
       // Strictly: a dispatch without the store throws, on Redis too.
@@ -2740,7 +2741,11 @@ final class _Debounce {
     } on DamagedCacheEntryException {
       // Nobody can own it: the next one writes it anew.
     }
-    final owner = '${await _nextMoment(current)}:${const Uuid().v4()}';
+    if (_momentOf(current) case final last? when last >= moment) {
+      // The store lost the counter, and this clock is behind.
+      moment = await _nextMoment(last);
+    }
+    final owner = '$moment:${const Uuid().v4()}';
     // Before the owner is written: whoever writes one after this reads it.
     await expect(wait);
     final maxWait = job.debounceMaxWait;
@@ -2775,12 +2780,22 @@ final class _Debounce {
   /// that failed, or a process that ended, would have lost them for nothing.
   Future<void> own(String owner, String? replaced, Duration wait) async {
     final ttl = _lifeAfter(wait);
-    final current = await store.get<String>(key);
-    if (current == null ||
-        current == replaced ||
-        _momentOf(current) != null && _isNewer(owner, current)) {
-      await store.put(key, owner, ttl: ttl);
-      await store.put(_oldKey, owner, ttl: ttl);
+    for (var attempt = 1; ; attempt++) {
+      final current = await store.get<String>(key);
+      if (current != null &&
+          current != replaced &&
+          (_momentOf(current) == null || !_isNewer(owner, current))) {
+        break;
+      }
+      // Of dispatches that come here at once, an older one must not write
+      // over a newer one: the newer one would run beside the newest.
+      if (await store.putOver(key, current, owner, ttl: ttl)) {
+        await store.put(_oldKey, owner, ttl: ttl);
+        break;
+      }
+      if (attempt >= 100) {
+        throw StateError('[$key] kept changing.');
+      }
     }
     final due = await store.get<int>(_dueKey);
     if (due != null) {

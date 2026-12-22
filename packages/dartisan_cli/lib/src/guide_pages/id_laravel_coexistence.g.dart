@@ -156,7 +156,9 @@ dan job yang di-debounce bisa berjalan dua kali atau tidak sama sekali. Dari
 1.31.0 atau yang lebih lama menjalankan setiap dispatch dari satu burst
 debounced yang dibuat rilis setelahnya, bukan hanya yang terbaru, sampai
 worker itu ikut di-upgrade, dan burst yang di-dispatch oleh keduanya bisa
-berjalan satu kali untuk masing-masing.
+berjalan satu kali untuk masing-masing; dalam kasus yang jarang, pada
+penyimpanan lock selain `database`, hanya yang lebih lama dari dua dispatch
+yang dibuat bersamaan yang berjalan.
 
 **Queue.** Kedua framework bisa memakai satu tabel `jobs`, tetapi
 masing-masing hanya menjalankan job miliknya sendiri: payload Laravel
