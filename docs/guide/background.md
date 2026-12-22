@@ -678,9 +678,11 @@ so a restart that takes long loses no minute (Laravel's `schedule:work`
 waits for the next full minute). Each task of the minute is noted as it
 begins, and a scheduler that starts on the same machine within that minute,
 after the old one or beside it, runs only the tasks that have not begun. A
-task that had begun is not run again, also when it was cut off. The notes are
-in the default cache store, which has to outlive the process (`file`,
-`database` or `redis`). Where a task cannot be recognised it runs again
+task that had begun is not run again, also when it was cut off, and the new
+scheduler does not wait for one that the old one still runs: a task that needs
+the result of an earlier one has to check for it. The notes are in the default
+cache store, which has to outlive the process (`file`, `database` or
+`redis`); machines that share it need host names of their own. Where a task cannot be recognised it runs again
 rather than not at all: a store that is down, a new container (it has
 another host name), a closure without a name (give it one with `named()`).
 `onOneServer()` keeps a task to one run in all of these.

@@ -743,9 +743,12 @@ berjalan, sehingga restart yang lama tidak menghilangkan satu menit pun
 pada menit itu dicatat saat dimulai, dan scheduler yang dijalankan di mesin
 yang sama dalam menit tersebut, setelah scheduler lama atau di sampingnya,
 hanya menjalankan task yang belum dimulai. Task yang sudah dimulai tidak
-dijalankan lagi, juga bila terpotong di tengah jalan. Catatannya ada di cache
-store default, jadi store itu harus tetap ada setelah proses berakhir
-(`file`, `database`, atau `redis`). Bila sebuah task tidak dapat dikenali,
+dijalankan lagi, juga bila terpotong di tengah jalan, dan scheduler baru tidak
+menunggu task yang masih berjalan di scheduler lama: task yang membutuhkan
+hasil task sebelumnya harus memeriksanya sendiri. Catatannya ada di cache store
+default, jadi store itu harus tetap ada setelah proses berakhir (`file`,
+`database`, atau `redis`); mesin yang memakainya bersama harus memiliki nama
+host yang berbeda. Bila sebuah task tidak dapat dikenali,
 task itu dijalankan lagi daripada tidak sama sekali: store yang sedang mati,
 container baru (nama host-nya lain), closure tanpa nama (beri nama dengan
 `named()`). `onOneServer()` menjaga task tetap satu kali dalam semua keadaan

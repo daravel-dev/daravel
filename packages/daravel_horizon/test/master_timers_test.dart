@@ -76,9 +76,11 @@ final class _HeldStore implements CacheStore {
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
-/// A store that takes locks and fails to release them.
+/// A store that takes locks and fails to release them, and that fails to
+/// keep a value for ever while [refuseKey].
 final class _KeepsLocks implements CacheStore {
   final Map<String, Object?> values = {};
+  bool refuseKey = false;
 
   @override
   StateScope get scope => StateScope.process;
@@ -87,7 +89,12 @@ final class _KeepsLocks implements CacheStore {
   Future<Object?> get(String key) async => values[key];
 
   @override
-  Future<void> forever(String key, Object? value) async => values[key] = value;
+  Future<void> forever(String key, Object? value) async {
+    if (refuseKey) {
+      throw const SocketException('Connection reset');
+    }
+    values[key] = value;
+  }
 
   @override
   Future<void> put(String key, Object? value, {Duration? ttl}) async =>
@@ -375,6 +382,20 @@ void main() {
       ],
       ['continue'],
     );
+  });
+
+  test('a command that could not be sent does not come along with the next '
+      'one', () async {
+    final signals = _KeepsLocks()..refuseKey = true;
+    final store = CacheRepository(signals);
+    await expectLater(
+      HorizonSignals.send(store, 'horizon', 'terminate'),
+      throwsA(isA<SocketException>()),
+    );
+    signals.refuseKey = false;
+    await HorizonSignals.send(store, 'horizon', 'snapshot');
+    final commands = await HorizonSignals.readSince(store, 'horizon', 0);
+    expect([for (final (command, _) in commands) command], ['snapshot']);
   });
 
   test('a command whose lock cannot be given back is sent once', () async {

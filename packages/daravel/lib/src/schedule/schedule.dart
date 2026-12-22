@@ -1421,7 +1421,8 @@ final class Scheduler {
   /// waits for the next second 0). Each minute task is noted in
   /// [signalStore] as it begins; a scheduler started on the same machine
   /// within the minute, after this one or beside it, leaves out those that
-  /// are noted and runs the others. When in doubt it runs a task again
+  /// are noted and runs the others, without waiting for one that still runs
+  /// in the other scheduler. When in doubt it runs a task again
   /// rather than losing it: without a store the new one can read (one in the
   /// process's memory, one that is down, a machine with another host name),
   /// and for tasks that cannot be told apart (closures without a name).

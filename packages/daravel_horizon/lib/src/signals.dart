@@ -113,7 +113,22 @@ abstract final class HorizonSignals {
         );
       }
       // Last: the master looks at the others once this one is new.
-      await store.store.forever(key(name), '$command|$at');
+      try {
+        await store.store.forever(key(name), '$command|$at');
+      } on Object {
+        // The sender hears that it failed: the next command must not bring
+        // this one along.
+        if (!alone) {
+          await store.store.put(
+            _recentKey(name),
+            jsonEncode([
+              for (final (command, at) in recent) [command, at],
+            ]),
+            ttl: _recentTtl,
+          );
+        }
+        rethrow;
+      }
     }
 
     var locked = false;
