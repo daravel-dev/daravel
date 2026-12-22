@@ -470,7 +470,9 @@ does not stop:
 - A push that fails releases the unique-job lock it took, so the next dispatch
   of the unique job is not skipped. A debounced dispatch replaces the ones
   before it only once it is queued, so when its push fails they still run; when
-  the store fails just after the push, that is logged, and both may run. When the
+  the store fails just after the push, that is logged, and both may run; inside
+  a transaction on the connection of the cache table, when that is not the
+  default connection, it is thrown, so that the transaction rolls back. When the
   lock store is down at that moment too (the queue and the locks in one
   database that goes away just after the commit), the order is stored, its
   job is not queued, and its unique lock stays until `uniqueFor` has passed:
