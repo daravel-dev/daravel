@@ -859,7 +859,7 @@ final class DatabaseManager {
     _TransactionScope scope,
   ) {
     final token = CancellationToken.current;
-    if (timeout == null && token == null && !scope.inCallback) {
+    if (timeout == null && token == null && !scope.mayGiveUp) {
       return work;
     }
     final done = Completer<T>();
@@ -1032,7 +1032,7 @@ final class DatabaseManager {
       final name = _savepointName(depth);
       final scope = _TransactionScope(tx, this, parent.connectionName, parent)
         ..calledIn = caller
-        ..inCallback = queue.outer != null;
+        ..mayGiveUp = queue.outer != null || parent.callbacksLate;
       child = scope;
       queue.open = scope;
       scope.traffic.touch();
@@ -1193,12 +1193,15 @@ final class DatabaseManager {
   /// [rollbackAfter] it does nothing. Callback errors are logged and the
   /// remaining callbacks still run. The original rollback error is preserved.
   ///
-  /// The next savepoint of the level waits ten seconds at most for the
-  /// callbacks, then starts beside them. A query of the level does not wait
-  /// for them, but it does wait for a savepoint called before it. A
-  /// transaction that a callback started, and that is still open but has run
-  /// no query for ten seconds while work outside the callback waits for it,
-  /// rolls back with a [StateError]: it may be waiting for that work.
+  /// After ten seconds the next savepoint of the level starts beside the
+  /// callbacks, unless a transaction they started is open. When they then
+  /// need the connection and it has run no query for ten seconds, it rolls
+  /// back with a [StateError]: it may be waiting for them.
+  ///
+  /// A query of the level does not wait for the callbacks, but it does wait
+  /// for a savepoint called before it. A transaction that a callback started,
+  /// and that is still open but has run no query for ten seconds while work
+  /// outside the callback waits for it, rolls back with a [StateError] too.
   void afterRollback(FutureOr<void> Function() callback) {
     final scope = _activeScope(null)?.callbackScope;
     if (scope == null || scope.isBaseline) {
@@ -1646,9 +1649,10 @@ final class _TransactionScope {
   /// The queries of the whole transaction.
   late final _Traffic traffic = _parent?.traffic ?? _Traffic();
 
-  /// Whether a callback of a savepoint started this one, and the function
-  /// that then ends its body with an error ([DatabaseManager._bounded]).
-  bool inCallback = false;
+  /// Whether a wait of or for the callbacks of a savepoint may end this one,
+  /// and the function that then ends its body with an error
+  /// ([DatabaseManager._bounded]).
+  bool mayGiveUp = false;
   void Function(Object error)? giveUp;
 
   /// For a transaction (not a savepoint): the one of the zone it began in,
@@ -1680,6 +1684,18 @@ final class _TransactionScope {
   bool isBaseline = false;
   _Outcome? outcome;
   Zone? endedIn;
+
+  /// Ends the body with an error that says [why] when no query has run for
+  /// [DatabaseManager.callbackWaitLimit]. When to ask again.
+  Duration giveUpIfIdle(String why) {
+    final limit = DatabaseManager.callbackWaitLimit;
+    final idle = traffic.idle;
+    if (idle < limit) {
+      return limit - idle;
+    }
+    giveUp?.call(StateError('The transaction was rolled back: $why'));
+    return limit;
+  }
 
   _TransactionScope get callbackScope =>
       outcome == _Outcome.released ? _parent!.callbackScope : this;
@@ -1844,6 +1860,19 @@ final class _TransactionScope {
     return turn.future;
   }
 
+  /// Whether callbacks of this level lost their turn ([_CallbackTurn]).
+  bool callbacksLate = false;
+
+  /// For work of such callbacks that has to wait in [queue]; null for other
+  /// work.
+  _LateWait? _lateWait(_SavepointQueue queue) {
+    if (!callbacksLate) {
+      return null;
+    }
+    final asked = Zone.current[(_queueKey, this)] as _SavepointQueue?;
+    return asked != null && asked.ended ? _LateWait(queue) : null;
+  }
+
   /// Runs a savepoint, [body], when those queued before it have ended.
   ///
   /// [body] runs its callbacks with the function it is given, once the
@@ -1861,6 +1890,7 @@ final class _TransactionScope {
   }) {
     final queue = _queue;
     final turn = _turnOf(queue);
+    final late = _lateWait(queue);
     final done = Completer<void>();
     // Sync: the queries that waited are sent before a callback, or the next
     // savepoint, can open a savepoint they would land in.
@@ -1893,6 +1923,7 @@ final class _TransactionScope {
 
     return turn
         .then((_) {
+          late?.end();
           if (queue.ended) {
             // The callbacks it belongs to were waited for long enough: behind
             // the savepoints that waited for them.
@@ -1942,7 +1973,9 @@ final class _TransactionScope {
       queue
         ..queries.add(waiting)
         ..callbacks?.waitedFor();
+      final late = _lateWait(queue);
       await _orClosed(free, Completer<void>.sync());
+      late?.end();
       queue.queries.remove(waiting);
       ensureOpen(sql);
     }
@@ -1999,6 +2032,18 @@ final class _SavepointQueue {
   /// How long each query that waits for a savepoint has waited, the first
   /// one first.
   final Set<Stopwatch> queries = {};
+
+  /// The savepoint open on the connection, in this queue or in one of the
+  /// callbacks that run.
+  _TransactionScope? get openNow {
+    for (_SavepointQueue? queue = this; queue != null;) {
+      if (queue.open case final open?) {
+        return open;
+      }
+      queue = queue.callbacks?.queue;
+    }
+    return null;
+  }
 
   /// What a query has to wait for, so that it lands in no savepoint of this
   /// queue or of the callbacks that run; null when none is open or queued.
@@ -2074,39 +2119,58 @@ final class _CallbackTurn {
       _limit = Timer(limit - waited, _check);
       return;
     }
-    final queues = <_SavepointQueue>[];
-    for (_SavepointQueue? next = queue; next != null;) {
-      queues.add(next);
-      next = next.callbacks?.queue;
-    }
-    final open = queues.map((queue) => queue.open).nonNulls.firstOrNull;
+    final open = queue.openNow;
     if (open == null) {
       // Nothing of the callbacks is on the connection: the next savepoint can
       // start, and what they still ask of the level waits its turn there. So
       // do their savepoints that have not started. The queries behind those
       // are sent now, while none is open: the next one may wait for them.
-      for (final queue in queues) {
-        queue.ended = true;
-        for (final free in queue.queued) {
+      _level.callbacksLate = true;
+      for (_SavepointQueue? late = queue; late != null;) {
+        late.ended = true;
+        for (final free in late.queued) {
           free.complete();
         }
-        queue.queued.clear();
+        late.queued.clear();
+        late = late.callbacks?.queue;
       }
       _endTurn();
       return;
     }
-    final idle = open.traffic.idle;
-    if (idle >= limit) {
-      open.giveUp?.call(
-        StateError(
-          'The transaction was rolled back: a callback of a savepoint started '
-          'it, and it ran no query for ${limit.inSeconds} seconds while other '
-          'work of the transaction around it waited for it to end. Do not '
-          'wait for that work inside it.',
-        ),
-      );
-    }
-    _limit = Timer(idle < limit ? limit - idle : limit, _check);
+    _limit = Timer(
+      open.giveUpIfIdle(
+        'a callback of a savepoint started it, and it ran no query for '
+        '${limit.inSeconds} seconds while other work of the transaction '
+        'around it waited for it to end. Do not wait for that work inside it.',
+      ),
+      _check,
+    );
+  }
+}
+
+/// Work of callbacks that lost their turn ([_CallbackTurn]), while it waits
+/// behind the savepoints of the level: those may wait for the callbacks.
+final class _LateWait {
+  _LateWait(this._queue) {
+    _limit = Timer(DatabaseManager.callbackWaitLimit, _check);
+  }
+
+  final _SavepointQueue _queue;
+  late Timer _limit;
+
+  void end() => _limit.cancel();
+
+  void _check() {
+    final limit = DatabaseManager.callbackWaitLimit;
+    _limit = Timer(
+      _queue.openNow?.giveUpIfIdle(
+            'it ran no query for ${limit.inSeconds} seconds while a callback '
+            'of an earlier one waited for it to end. Do not wait for that '
+            'earlier one inside it.',
+          ) ??
+          limit,
+      _check,
+    );
   }
 }
 

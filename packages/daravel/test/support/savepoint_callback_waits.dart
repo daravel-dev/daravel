@@ -343,6 +343,84 @@ void savepointCallbackWaits(
         );
       });
 
+      // The callback has lost its turn when it needs the connection, and the
+      // next savepoint waits for the end of the callback.
+      for (final (what, late, written) in [
+        (
+          'a query',
+          () async {
+            await pause(500);
+            await add('callback');
+          },
+          {'callback'},
+        ),
+        (
+          'a transaction',
+          () async {
+            await pause(500);
+            await db.transaction(() => add('callback'));
+          },
+          {'callback'},
+        ),
+        (
+          'a transaction that has to line up again',
+          () async {
+            await Future.wait([
+              first(() => pause(500)),
+              db.transaction(() => add('callback')),
+            ]);
+          },
+          {'callback'},
+        ),
+      ]) {
+        test('the next savepoint is rolled back with an error when it waits '
+            'for a callback that waits for it with $what', () async {
+          limit(200);
+          await limited(
+            () => outer(() async {
+              final a = first(late);
+              final b = expectLater(
+                db.transaction(() async {
+                  await add('next');
+                  await a;
+                }),
+                throwsA(
+                  isA<StateError>().having(
+                    (e) => e.message,
+                    'message',
+                    contains('a callback of an earlier one waited'),
+                  ),
+                ),
+              );
+              await Future.wait([a, b]);
+              expect(await items(), written);
+            }),
+          );
+        });
+      }
+
+      test('it is not when it still runs queries', () async {
+        limit(200);
+        await limited(
+          () => outer(() async {
+            final a = first(() async {
+              await pause(300);
+              await add('callback');
+            });
+            await Future.wait([
+              a,
+              db.transaction(() async {
+                for (var i = 0; i < 8; i++) {
+                  await add('import $i');
+                  await pause(100);
+                }
+              }),
+            ]);
+            expect(await items(), hasLength(9));
+          }),
+        );
+      });
+
       test('a transaction of a callback that still runs queries is not given '
           'up', () async {
         limit(300);

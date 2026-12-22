@@ -1383,12 +1383,13 @@ cannot, so three rules keep it safe:
   the nested work has no outcome yet.
 - The callbacks of a nested transaction (`DB.afterRollback`, and
   `afterCommit` in a `refreshDatabase` test) run before the next nested
-  transaction of the same level starts. That one waits ten seconds at most,
-  then starts beside them. A query of the level does not wait for callbacks,
-  only for nested transactions called before it. `await` a transaction that
-  a callback starts, and do not wait in it for work of the transaction
-  around it: once it has run no query for ten seconds while work outside the
-  callback waits for it, it rolls back with a `StateError`.
+  transaction of the same level starts. After ten seconds that one starts
+  beside them, unless a transaction they started is open. A query of the
+  level does not wait for callbacks, only for nested transactions called
+  before it. `await` a transaction that a callback starts, and do not let it
+  and the transactions around the callback wait for each other: one that has
+  run no query for ten seconds, while the other needs the connection, rolls
+  back with a `StateError`.
 
 A transaction holds its connection until it ends, so a body waiting on a
 slow external call can empty the pool. `DB.transaction(fn, timeout:
