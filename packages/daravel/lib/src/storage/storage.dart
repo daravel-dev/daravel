@@ -8,6 +8,7 @@ import 'package:path/path.dart' as p;
 import '../foundation/config.dart';
 import '../foundation/env.dart';
 import '../foundation/exceptions.dart';
+import '../support/str.dart';
 import 'temporary_urls.dart';
 
 /// Raised for paths escaping the disk root or missing files.
@@ -170,9 +171,7 @@ final class LocalDisk implements Disk {
   Future<void> put(String path, Object contents) async {
     final file = _file(path);
     await file.parent.create(recursive: true);
-    final temp = File(
-      '${file.path}.${DateTime.now().microsecondsSinceEpoch}.tmp',
-    );
+    final temp = _temporary(file);
     try {
       await temp.writeAsBytes(_bytesOf(contents), flush: true);
       await temp.rename(file.path);
@@ -189,9 +188,7 @@ final class LocalDisk implements Disk {
     await file.parent.create(recursive: true);
     // Through a temporary file and a rename, like put: a stream that fails
     // half way used to leave a truncated file that exists() reported.
-    final temp = File(
-      '${file.path}.${DateTime.now().microsecondsSinceEpoch}.tmp',
-    );
+    final temp = _temporary(file);
     // Not openWrite(): after a failure its sink says it is closed while the
     // file still is not, and Windows does not delete an open file.
     final out = await temp.open(mode: FileMode.write);
@@ -214,6 +211,12 @@ final class LocalDisk implements Disk {
       rethrow;
     }
   }
+
+  /// The file a write to [file] goes through. Random, not the time: two
+  /// writers of one file, in this or another process, may start in the same
+  /// microsecond, and would write over and rename each other's.
+  static File _temporary(File file) =>
+      File('${file.path}.${Str.random(16)}.tmp');
 
   /// Deletes [temp] after a failure. Never throws: the caller rethrows that
   /// failure. Windows refuses for a moment while another handle, such as a
