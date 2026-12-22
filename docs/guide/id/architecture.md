@@ -23,7 +23,7 @@ dibagi oleh bahasa bertipe statis yang dikompilasi ahead-of-time dengan PHP.
 Laravel, dan exception dirender sebagai body error JSON dari Laravel.
 
 ## Service container
-<!-- sha256:6bca3cefa33e -->
+<!-- sha256:9586699c7d3e -->
 
 `Container` mengikat service sebagai singleton, scoped (satu per request,
 job, atau command), atau factory transient. Service provider punya dua fase
@@ -106,8 +106,9 @@ dengan urutan ini, apa pun urutan pemanggilan di `bootstrap/app.dart`:
 Pekerjaan yang masih berjalan sesudahnya, misalnya job yang melewati
 timeout-nya, mendapat `StateError` ("the application has shut down") saat
 meminta koneksi database atau Redis: koneksi itu tidak akan ditutup oleh siapa
-pun lagi. Untuk Redis ini berlaku sejak langkah 3, jadi hook
-`ShutdownPhase.close` tidak bisa lagi menulis ke sana.
+pun lagi. Untuk Redis ini berlaku sejak langkah 3, saat
+`withRedis()` menutupnya, jadi hook yang menulis ke Redis tempatnya di
+langkah 2.
 
 Di dalam satu fase, hook yang ditambahkan terakhir berjalan lebih dulu. Ini
 penting untuk dua hook fase pertama yang saling memakai: dengan `withPulse()`

@@ -102,7 +102,8 @@ whatever the order of the calls in `bootstrap/app.dart`:
 Work that still runs after that, such as a job past its timeout, gets a
 `StateError` ("the application has shut down") when it asks for a database or a
 Redis connection: nothing would close that one any more. For Redis this begins
-in step 3, so a hook of `ShutdownPhase.close` no longer writes to it.
+in step 3, where `withRedis()` closes it, so a hook that writes to Redis
+belongs in step 2.
 
 Within a phase, the hook added last runs first. That matters for two hooks of
 the first phase that use each other: `withPulse()` before `withHorizon()`
