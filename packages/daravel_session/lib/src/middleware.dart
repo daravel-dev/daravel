@@ -171,6 +171,10 @@ final class StartSessionMiddleware implements RunsBeforeBindings {
     var result = session.isGone ? _withoutXsrfCookie(response) : response;
     for (final MapEntry(key: name, value: (value, maxAge))
         in session.queuedCookies.entries) {
+      // It would log in again whom a logout has just logged out.
+      if (session.isGone && value != null && _remember.hasMatch(name)) {
+        continue;
+      }
       result = value == null
           ? result.withoutCookie(name, path: config.path, domain: config.domain)
           : result.withCookie(
@@ -200,6 +204,9 @@ final class StartSessionMiddleware implements RunsBeforeBindings {
       partitioned: config.partitioned,
     );
   }
+
+  /// The remember cookie of a session guard.
+  static final RegExp _remember = RegExp(r'^remember_.+_[0-9a-f]{40}$');
 
   static Response _withoutXsrfCookie(Response response) {
     final lines = response.headers.all('set-cookie');

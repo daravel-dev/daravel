@@ -192,12 +192,13 @@ nanti.
 
 Dengan `CACHE_STORE=file`, pencabutan sudah tersimpan di disk sebelum
 `invalidate()` selesai, sehingga listrik yang padam tepat setelah logout
-tidak membatalkannya (kecuali disk mengonfirmasi data yang belum ditulisnya).
-Id yang dicabut tetap dianggap dicabut walaupun filenya rusak: hanya logout
-yang menulis file itu, jadi token-nya dijawab `401`. File yang tidak bisa
-dibaca (karena izinnya) dijawab `503`, seperti di atas. Menghapus file itu,
-atau menjalankan `dartisan cache:clear`, berarti melupakan pencabutannya:
-lakukan hanya bila token-nya sudah kedaluwarsa.
+tidak membatalkannya (kecuali disk mengonfirmasi data yang belum
+ditulisnya). Id yang dicabut tetap dianggap dicabut walaupun filenya rusak,
+atau `value`-nya di tabel `cache` pada `CACHE_STORE=database`: hanya logout
+yang menulisnya, jadi token-nya dijawab `401`. File yang tidak bisa dibaca
+(karena izinnya) dijawab `503`, seperti di atas. Menghapus file itu, atau
+menjalankan `dartisan cache:clear`, berarti melupakan pencabutannya: lakukan
+hanya bila token-nya sudah kedaluwarsa.
 
 Panggil `invalidate()` sebelum pekerjaan yang lambat di route logout. Bila
 request mencapai batas waktunya sebelum pemanggilan itu, client menerima `503`

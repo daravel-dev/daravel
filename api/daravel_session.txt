@@ -1,5 +1,6 @@
 ctor ArraySessionHandler.new generative
 ctor ArraySessionHandler.new(lifetime:) required Duration
+ctor AuthenticateSessionMiddleware.new const generative
 ctor CacheSessionHandler.new generative
 ctor CacheSessionHandler.new(0) required CacheRepository
 ctor CacheSessionHandler.new(lifetime:) required Duration
@@ -63,6 +64,7 @@ ctor VerifyCsrfTokenMiddleware.new const generative
 ctor VerifyCsrfTokenMiddleware.new(addHttpCookie:) optional bool = true
 ctor VerifyCsrfTokenMiddleware.new(except:) optional List<String> = const <String>[]
 lib daravel_session.dart ArraySessionHandler
+lib daravel_session.dart AuthenticateSessionMiddleware
 lib daravel_session.dart CacheSessionHandler
 lib daravel_session.dart CookieValuePrefix
 lib daravel_session.dart CreateSessionsTable
@@ -106,6 +108,9 @@ member ArraySessionHandler.write method -> Future<void>
 member ArraySessionHandler.write(0) required String
 member ArraySessionHandler.write(1) required String
 member ArraySessionHandler.write(request:) optional Request?
+member AuthenticateSessionMiddleware.handle method -> Future<Response>
+member AuthenticateSessionMiddleware.handle(0) required Request
+member AuthenticateSessionMiddleware.handle(1) required Future<Response> Function(Request)
 member CacheSessionHandler.cache field final CacheRepository
 member CacheSessionHandler.destroy method -> Future<void>
 member CacheSessionHandler.destroy(0) required String
@@ -276,6 +281,7 @@ member Session.serialization field final String
 member Session.start method -> Future<void>
 member Session.token getter -> String?
 member SessionApplicationBuilder.withSession method -> ApplicationBuilder
+member SessionApplicationBuilder.withSession(authenticateSessions:) optional bool = false
 member SessionApplicationBuilder.withSession(cookiesExcept:) optional List<String> = const <String>[]
 member SessionApplicationBuilder.withSession(csrfExcept:) optional List<String> = const <String>[]
 member SessionApplicationBuilder.withSession(dontFlash:) optional List<String> = const <String>[]
@@ -321,6 +327,8 @@ member SessionGuard.login method -> Future<void>
 member SessionGuard.login(0) required T
 member SessionGuard.login(remember:) optional bool = false
 member SessionGuard.logout method -> Future<void>
+member SessionGuard.logoutOtherDevices method -> Future<void>
+member SessionGuard.logoutOtherDevices(0) required String
 member SessionGuard.passwordHashKey getter -> String
 member SessionGuard.recallerName getter -> String
 member SessionGuard.rememberDuration field static const Duration
@@ -369,6 +377,7 @@ top rememberIntendedUrl function -> Future<Response?>
 top rememberIntendedUrl(0) required AuthenticationException
 top rememberIntendedUrl(1) required Request
 type ArraySessionHandler final class implements ReplacingSessionHandler
+type AuthenticateSessionMiddleware final class implements RunsBeforeBindings
 type CacheSessionHandler final class implements ReplacingSessionHandler
 type CookieValuePrefix abstract final class
 type CreateSessionsTable final class extends Migration

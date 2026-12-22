@@ -153,10 +153,11 @@ one of those.
 Keep the key as long as the outcome is open: after a lost connection, a
 timeout, or an `ApiException` whose `replayed` is false. One whose `replayed`
 is true is the final answer to that key. The order was begun and failed, and
-may exist in part (with a `409` it was done, and only its answer is gone), so do not send it again under the same key (nothing
-changes) or by itself under a new one (it could be the second). Show it to the
-user, who looks whether the order is there; their next tap is a new call with
-a new key:
+may exist in part. With a `409` its answer is gone: it was most likely done,
+but the server cannot promise it. So do not send it again under the same key
+(nothing changes) or by itself under a new one (it could be the second). Show
+it to the user, who looks whether the order is there; their next tap is a new
+call with a new key:
 
 ```dart
 try {

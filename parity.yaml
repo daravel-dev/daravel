@@ -162,6 +162,8 @@ sections:
       - { php: "csrf_token()", dart: "session.token", symbol: Session.token }
       - { php: "$exceptions->dontFlash(['card.number'])", dart: "withSession(dontFlash: ['card.number'])", symbol: defaultDontFlash, note: "Added to current_password, password and password_confirmation; dot notation as Arr::forget. Uploaded files are never flashed, at any depth (RedirectResponse::removeFilesFromInput); a list that loses one keeps the other indices, as a PHP array." }
       - { php: "Auth::guard('web')->attempt($credentials) / login($user) / logout()", dart: "guard.attempt(credentials) / login(user) / logout()", symbol: SessionGuard, async: true, note: "auth.session<User>('web', provider). The login_web_<sha1> key and, from Laravel 12, password_hash_web, so a login holds on both sides, with remember-me cookies." }
+      - { php: "$middleware->authenticateSessions() / 'auth.session'", dart: "withSession(authenticateSessions: true) / 'auth.session'", symbol: AuthenticateSessionMiddleware, note: "A session ends once its user has another password. Compares every session guard with a user in the session (Laravel: the default guard), reads both forms of password_hash_<guard> and accepts APP_PREVIOUS_KEYS." }
+      - { php: "Auth::logoutOtherDevices($password)", dart: "await guard.logoutOtherDevices(password)", symbol: SessionGuard.logoutOtherDevices, async: true, note: "Also gives the user a new remember token and this session a new id." }
       - { php: "EncryptCookies middleware", dart: "EncryptCookiesMiddleware", symbol: EncryptCookiesMiddleware, note: "Crypt payload with CookieValuePrefix (hmac_sha1(name.'v2', key).'|'), so cookies are shared with the Laravel app." }
       - { php: "VerifyCsrfToken ($except, X-CSRF-TOKEN, X-XSRF-TOKEN)", dart: "VerifyCsrfTokenMiddleware(except: [...])", symbol: VerifyCsrfTokenMiddleware, note: "419 CSRF token mismatch.; the XSRF-TOKEN cookie is set on every response." }
       - { php: "SESSION_DRIVER=file|database", dart: "SESSION_DRIVER=file|database (array for tests)", symbol: SessionManager.extend, note: "Laravel's sessions table (payload base64(serialize()) or base64(json_encode()), last_activity) and file format; extend() adds a driver." }
@@ -624,6 +626,7 @@ middlewareAliases:
   can: can
   signed: signed
   cache.headers: cache.headers
+  auth.session: auth.session
   'Laravel\Pennant\Middleware\EnsureFeaturesAreActive': feature
 
 exceptions:

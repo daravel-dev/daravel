@@ -212,7 +212,7 @@ final class Session implements SessionStore {
       if (_isLogin(key)) key: value,
   };
 
-  static final RegExp _login = RegExp(r'^login_.+_[0-9a-f]{40}$');
+  static final RegExp _login = RegExp(r'^login_(.+)_[0-9a-f]{40}$');
 
   /// What [payload] holds, null when it is no session.
   static Map<String, Object?>? _parse(String payload) {
@@ -318,16 +318,26 @@ final class Session implements SessionStore {
   /// after it. Not when the store still holds this session as the request
   /// found it: the aged flash data (what was flashed is shown once more) and
   /// the longer life are all that is missing, and with [visited] the
-  /// [previousUrl], which the middleware set and not the route. Compared by
-  /// content, so a list or a map changed in place counts.
+  /// [previousUrl], which the middleware set and not the route. Neither when a
+  /// session from before `auth.session` ran lacked the password hash of a user
+  /// in it: the next request adds it. One that takes the place of another is a
+  /// change. Compared by content, so a list or a map changed in place counts.
   bool lostChanges({bool visited = false}) {
     if (_loaded case (final id, final payload) when id == _id) {
       final found = Session(name: name, handler: handler, id: id)
         .._attributes.addAll(_parse(payload)!)
         ..ageFlashData();
+      final added = {
+        for (final key in found._attributes.keys)
+          if (_login.firstMatch(key) case final login?)
+            if ('password_hash_${login[1]}' case final hash
+                when !found._attributes.containsKey(hash))
+              hash,
+      };
       String content(Session session) => _serialize({
         for (final MapEntry(:key, :value) in session._attributes.entries)
-          if (!visited || key != '_previous') key: value,
+          if (!added.contains(key) && (!visited || key != '_previous'))
+            key: value,
       });
       return content(found) != content(this);
     }
@@ -762,7 +772,7 @@ final class Session implements SessionStore {
 }
 
 /// What the session guard and the middleware ask about a session whose store
-/// could not be read ([Session.start]).
+/// could not be read ([Session.start]), or whose user has a new password.
 extension SessionOutage on Session {
   /// The error of the store, when what the visitor's session holds is not
   /// known: who was logged in there may still be.
@@ -779,6 +789,27 @@ extension SessionOutage on Session {
     _id = Session.generateId();
     regenerateToken();
     _started = true;
+  }
+
+  /// Empties this session and ends it under the id it was read with, for a new
+  /// one of a guest. False when it is not there any more: another request
+  /// has moved or ended it, and this one is [Session.isGone]. Unlike a logout
+  /// it does not end a session that has moved.
+  Future<bool> endHere() async {
+    flush();
+    final old = _id;
+    _id = Session.generateId();
+    _format = serialization;
+    regenerateToken();
+    if (_stored != old) {
+      return true;
+    }
+    _stored = _early = null;
+    if (await _destroy(old)) {
+      return true;
+    }
+    _gone = true;
+    return false;
   }
 
   /// Throws [outage]: a logout would leave the session of the visitor as it

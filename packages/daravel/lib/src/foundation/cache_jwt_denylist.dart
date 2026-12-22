@@ -11,7 +11,8 @@ part of 'application.dart';
 /// the guard fail, never admit: [contains] reads strictly
 /// ([StrictReadCacheStore]) and answers a store it cannot read with a
 /// [ServiceUnavailableHttpException]. An entry that is damaged
-/// ([DamagedCacheEntryException]) is a revocation all the same, since only
+/// ([DamagedCacheEntryException]), a file or the value of a database row
+/// ([DatabaseStore.getIntact]), is a revocation all the same, since only
 /// [add] writes one. A `file` store writes a revocation to the disk before
 /// [add] returns ([FileStore.putDurably]), so that a power failure seldom
 /// takes it back.
@@ -79,14 +80,16 @@ final class CacheJwtDenylist implements JwtDenylist {
     final store = this.store;
     return ServiceUnavailableHttpException.guard(() async {
       try {
-        final revoked = store is StrictReadCacheStore
-            ? await store.getStrict(key)
-            : await store.get(key);
+        final revoked = switch (store) {
+          DatabaseStore() => await store.getIntact(key),
+          StrictReadCacheStore() => await store.getStrict(key),
+          _ => await store.get(key),
+        };
         return revoked != null;
       } on DamagedCacheEntryException {
         // A store around it (tags) may keep entries of its own there, which
         // say nothing about this token.
-        if (store is! FileStore) {
+        if (store is! FileStore && store is! DatabaseStore) {
           rethrow;
         }
         return true;

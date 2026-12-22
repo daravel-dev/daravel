@@ -1,5 +1,5 @@
 <!-- source: http-client.md -->
-<!-- sha256:70e54bb649dd -->
+<!-- sha256:a41981893a51 -->
 # HTTP client
 
 `Http` mengirim request keluar ke payment gateway, API pesan, dan layanan
@@ -34,6 +34,10 @@ Future<Object?> createCharge(String apiKey) async {
   batas), `withoutRedirecting()` (redirect dikembalikan sebagai respons;
   secara default sampai lima redirect diikuti, ke host mana pun: milik
   `get` dan `head`, serta `303` dari `post`, dengan `GET`).
+- Bila redirect menuju origin lain, `Authorization` dan `Cookie` tidak ikut
+  dikirim. Header lainnya tetap ikut, seperti di Laravel, termasuk yang berisi
+  rahasia seperti `X-Api-Key`: kirim request semacam itu dengan
+  `withoutRedirecting()`. Body request tidak pernah diteruskan.
 - Sebuah request ikut dengan pekerjaan yang mengirimnya: bila job melewati
   `timeout`-nya, atau request HTTP melewati timeout-nya dengan
   `HTTP_CANCEL_ON_TIMEOUT=enforce` ([Operasional](operations.md)), koneksinya

@@ -1,8 +1,10 @@
 @Tags(['conformance'])
 library;
 
+import 'dart:convert';
 import 'dart:io';
 
+import 'package:crypto/crypto.dart' show sha1;
 import 'package:daravel/daravel.dart';
 import 'package:daravel_test/conformance.dart';
 import 'package:test/test.dart';
@@ -297,7 +299,8 @@ void main() {
           // Daravel's own: the order of the dispatches, until when an older
           // one is delayed, and the owner once more for the workers of 1.28
           // to 1.30.
-          '$key:dispatches',
+          'laravel_debounced_job_order:'
+              '${sha1.convert(utf8.encode(key))}',
           '$key:last_due_at',
           'debounced_job:sync-stock:7',
         });

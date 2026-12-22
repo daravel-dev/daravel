@@ -400,7 +400,14 @@ and does not listen within `SERVER_READY_TIMEOUT` (its boot hangs) is stopped
 as by `SIGTERM`, and killed when it still runs after `SHUTDOWN_TIMEOUT` (on
 Windows it is killed at once). That is one more such exit, and the wait before
 the next try grows with such starts in a row, up to 32 seconds. The others serve on, and a
-[swap](#swapping-to-a-new-release) takes over at any time. Each process keeps its
+[swap](#swapping-to-a-new-release) takes over at any time. When none serves,
+five starts in a row that did not come to listen stop the server with exit
+code 1 too, however long they took: with two processes and the default
+timeouts after about three minutes. The process manager then starts it anew.
+A database that is down is no reason to stop: the processes listen without
+it, and `/up/ready` answers 503 until it is back. Only an application that
+waits for its database in its own boot (a service provider that runs a query)
+does not get that far. Each process keeps its
 own `process` cache store, rate limits and locks, so the server refuses to
 start until `CACHE_STORE`, `CACHE_LIMITER` and `QUEUE_UNIQUE_LOCK_STORE`
 point at `database` or Redis (`APP_PROCESSES_ALLOW_UNSHARED_STATE=true`

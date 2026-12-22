@@ -285,7 +285,7 @@ membuat isolate sibuk dengan microtask, sehingga timer di sekitar loop itu
 (`timeout`, batas waktu) baru menyala setelah loop selesai.
 
 ### Percobaan, timeout, dan `retry_after`
-<!-- sha256:f72890c2fd21 -->
+<!-- sha256:cf91498dc0bd -->
 
 - Queue database menjalankan setiap job paling sedikit sekali, seperti di
   Laravel, bukan tepat sekali: worker yang kehilangan koneksi setelah job
@@ -527,7 +527,9 @@ berhenti:
   berikutnya dari unique job tidak dilewati. Dispatch debounced baru
   menggantikan dispatch sebelumnya setelah ia sendiri masuk queue: bila
   push-nya gagal, yang sebelumnya tetap berjalan; bila store gagal tepat
-  setelah push, hal itu dicatat di log dan keduanya bisa berjalan. Bila penyimpanan lock saat itu juga mati (queue dan lock
+  setelah push, hal itu dicatat di log dan keduanya bisa berjalan; di dalam
+  transaction pada koneksi tabel cache, bila itu bukan koneksi default, error-nya
+  dilempar sehingga transaction itu di-rollback. Bila penyimpanan lock saat itu juga mati (queue dan lock
   berada di satu database yang hilang tepat setelah commit), order-nya
   tersimpan, job-nya tidak masuk queue, dan unique lock-nya tetap ada sampai
   `uniqueFor` lewat: dispatch berikutnya untuk order itu dilewati sampai saat

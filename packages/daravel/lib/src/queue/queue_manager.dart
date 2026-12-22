@@ -1,7 +1,9 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
 
+import 'package:crypto/crypto.dart' show sha1;
 import 'package:meta/meta.dart';
 import 'package:uuid/uuid.dart';
 
@@ -2072,8 +2074,9 @@ final class QueueManager {
             ? await pushed()
             : await CancellationToken.uncancellable(pushed);
         final db = database;
-        if (driver is DatabaseQueue && db != null) {
-          // The row is there once the transaction around it commits.
+        if (db != null && (driver is DatabaseQueue || keys.isInTransaction)) {
+          // The row is there once the transaction around it commits, and a
+          // statement that fails in one would end it.
           await db.afterCommit(() => _own(keys, locks));
         } else {
           await _own(keys, locks);
@@ -2101,6 +2104,11 @@ final class QueueManager {
         try {
           await debounce.own(locks.owner!, locks.replaced, locks.wait!);
         } on Object catch (error) {
+          if (debounce.isInTransaction) {
+            // One that [DatabaseManager.afterCommit] does not know. The
+            // database may have rolled it back, so its body must hear of it.
+            rethrow;
+          }
           logger?.warning(
             'The debounced job ${debounce.job.displayName} is queued, but the '
             'store could not note that it replaces the ones before it: they '
@@ -2766,6 +2774,14 @@ final class _Debounce {
 
   static int get _now => Clock.now().millisecondsSinceEpoch;
 
+  /// Whether what is written now is part of an open transaction.
+  bool get isInTransaction => switch (store.store) {
+    DatabaseStore(:final db, :final connection) => db.inTransactionOn(
+      connection,
+    ),
+    _ => false,
+  };
+
   /// Whether a newer dispatch took over from [owner]. Not when there is no
   /// owner at all: the store may have lost it, and a lost update is worse
   /// than an extra run.
@@ -2797,25 +2813,20 @@ final class _Debounce {
 
   /// Counts the dispatches of this key, for all machines: their clocks and
   /// what they have read may differ by more than two dispatches lie apart.
-  String get _countKey => '$key:dispatches';
+  /// A hash: the `cache` table refuses a key longer than 255 characters, and
+  /// [key] may fill that.
+  String get _countKey =>
+      'laravel_debounced_job_order:${sha1.convert(utf8.encode(key))}';
 
-  /// The place of a new dispatch in the order of all, above [current]. A
+  /// The place of a new dispatch in the order of all, after [above]. A
   /// counter that is new, or that the store lost, starts at the time in
   /// microseconds, which is above all that were counted from an earlier time.
-  Future<int> _nextMoment(String? current) async {
-    final now = DateTime.now().microsecondsSinceEpoch;
-    final last = _momentOf(current) ?? 0;
-    await store.add(_countKey, now, ttl: _grace * 2);
-    var next = await store.increment(_countKey);
-    if (next == 1) {
-      // It ended between the two: the new one has no end and no start.
-      await store.touch(_countKey, _grace * 2);
-      next = await store.increment(_countKey, now);
-    }
-    return next > last
-        ? next
-        : await store.increment(_countKey, last + 1 - next);
-  }
+  Future<int> _nextMoment([int above = 0]) => store.raise(
+    _countKey,
+    DateTime.now().microsecondsSinceEpoch,
+    above: above,
+    ttl: _grace * 2,
+  );
 
   /// The job runs: a dispatch from now on is the first of a new burst.
   Future<void> endBurst() => store.forget(_firstKey);
@@ -2838,6 +2849,10 @@ final class _Debounce {
   Future<(String, String?, bool, Future<void> Function()?)> prepare(
     Duration wait,
   ) async {
+    // The first statement of a dispatch, as it writes. Read before it, the
+    // key would fix what a transaction sees, and MariaDB since 11.6 refuses
+    // to write what another one has changed since (error 1020).
+    var moment = await _nextMoment();
     String? current;
     try {
       // Strictly: a dispatch without the store throws, on Redis too.
@@ -2845,7 +2860,11 @@ final class _Debounce {
     } on DamagedCacheEntryException {
       // Nobody can own it: the next one writes it anew.
     }
-    final owner = '${await _nextMoment(current)}:${const Uuid().v4()}';
+    if (_momentOf(current) case final last? when last >= moment) {
+      // The store lost the counter, and this clock is behind.
+      moment = await _nextMoment(last);
+    }
+    final owner = '$moment:${const Uuid().v4()}';
     // Before the owner is written: whoever writes one after this reads it.
     await expect(wait);
     final maxWait = job.debounceMaxWait;
@@ -2880,12 +2899,28 @@ final class _Debounce {
   /// that failed, or a process that ended, would have lost them for nothing.
   Future<void> own(String owner, String? replaced, Duration wait) async {
     final ttl = _lifeAfter(wait);
-    final current = await store.get<String>(key);
-    if (current == null ||
-        current == replaced ||
-        _momentOf(current) != null && _isNewer(owner, current)) {
-      await store.put(key, owner, ttl: ttl);
+    for (var attempt = 1; ; attempt++) {
+      final current = await store.get<String>(key);
+      if (current != null &&
+          current != replaced &&
+          (_momentOf(current) == null || !_isNewer(owner, current))) {
+        break;
+      }
+      // Of dispatches that come here at once, an older one must not write
+      // over a newer one: the newer one would run beside the newest.
+      final written = await store.putOver(key, current, owner, ttl: ttl);
+      if (!written && current == null && attempt > 1) {
+        // Nobody was faster: there is an entry that this framework cannot
+        // read, such as the owner of a Laravel application.
+        await store.put(key, owner, ttl: ttl);
+      } else if (!written) {
+        if (attempt >= 100) {
+          throw StateError('[$key] kept changing.');
+        }
+        continue;
+      }
       await store.put(_oldKey, owner, ttl: ttl);
+      break;
     }
     final due = await store.get<int>(_dueKey);
     if (due != null) {

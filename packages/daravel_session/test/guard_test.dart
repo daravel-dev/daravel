@@ -228,6 +228,40 @@ void main() {
     base.deleteSync(recursive: true);
   });
 
+  test('a session guard whose name holds a dot stops the boot', () async {
+    for (final (name, fits) in [
+      ('my.app', false),
+      ('.', false),
+      ('my-app_2', true),
+    ]) {
+      final other = Application.configure(basePath: base.path)
+          .withEnv(const {'APP_ENV': 'testing', 'APP_KEY': appKey})
+          .withLogLevel(LogLevel.emergency)
+          .withSession()
+          .withAuth(
+            (auth) => auth.session<User>(
+              name,
+              ModelUserProvider<User>(User.definition),
+            ),
+          )
+          .create();
+      addTearDown(other.shutdown);
+      await expectLater(
+        other.boot(),
+        fits
+            ? completes
+            : throwsA(
+                isA<ConfigException>().having(
+                  (e) => e.message,
+                  'message',
+                  allOf(contains('[$name]'), contains('dot')),
+                ),
+              ),
+        reason: name,
+      );
+    }
+  });
+
   test('the session key is Laravel\'s', () {
     final guard = SessionGuard<User>(
       name: 'web',
@@ -273,15 +307,23 @@ void main() {
     );
   });
 
-  test('Laravel 11 and older keep no password hash on login', () async {
-    await app.shutdown();
-    await start(const {'COMPAT_LARAVEL_VERSION': '11'});
-    await login();
-    final me = keep(await client.get('/me', headers: headers()));
-    expect(
-      (me.jsonMap['all']! as Map).containsKey('password_hash_web'),
-      isFalse,
-    );
+  test('for Laravel 8 to 11 a login keeps the password hash itself', () async {
+    for (final compat in const ['8', '9', '10', '11']) {
+      await app.shutdown();
+      await start({'COMPAT_LARAVEL_VERSION': compat});
+      await login();
+      final me = keep(await client.get('/me', headers: headers()));
+      final hash = await app.run(
+        () async =>
+            (await DB.table('users').where('id', 1).first())!['password'],
+      );
+      // What AuthenticateSession there compares it with.
+      expect(
+        (me.jsonMap['all']! as Map)['password_hash_web'],
+        hash,
+        reason: compat,
+      );
+    }
   });
 
   test('a session Laravel wrote is a login here', () async {
