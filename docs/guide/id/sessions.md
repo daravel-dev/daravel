@@ -261,7 +261,7 @@ tingkat secara default (`unserialize_max_depth`): session yang ditulis
 aplikasi Laravel dengan 1025 sampai 4096 tingkat tidak dibaca di sini.
 
 ### Session yang berakhir selagi request berjalan
-<!-- sha256:900c6cd2be21 -->
+<!-- sha256:c0b4348820ae -->
 
 Logout (`guard.logout()`, `session.invalidate()`) dan login mengakhiri session
 dengan id lamanya. Request yang lebih lambat dan sudah memuat session itu tidak
@@ -272,12 +272,18 @@ store, atau yang masa berlakunya habis di Redis selagi request berjalan.
 `regenerate()` di request itu juga tidak mempertahankan user-nya; login di
 request itu tetap berlaku.
 
+Dua request yang sama-sama memberi session id baru (form yang terkirim dua
+kali) tetap mempertahankan user di keduanya. Untuk itu, session yang berganti
+id selagi ada user yang login meninggalkan entri di tempat id lama yang
+menunjuk ke id baru; entri itu tidak bisa dipakai pengunjung sebagai session,
+dan di tabel `sessions` ia berupa baris tanpa `user_id`.
+
 Id di cookie hanya berlaku selama store mengenalnya. Untuk id lain, pengunjung
 mendapat session dengan id baru.
 
 Semua driver milik framework melakukannya dalam satu langkah (`SET ... XX` di
-Redis, `UPDATE` di database), kecuali cache store `file`, yang menyisakan
-beberapa mikrodetik antara pemeriksaan dan penulisan. `SessionHandler` buatan
+Redis, `UPDATE` di database), kecuali driver `file` dan cache store `file`:
+di sana tersisa jeda singkat antara pemeriksaan dan penulisan. `SessionHandler` buatan
 Anda melakukannya dengan mengimplementasikan `ReplacingSessionHandler`; tanpa
 itu, session dibaca lagi sebelum ditulis.
 
@@ -473,13 +479,16 @@ tidak disimpan. `redirectIntended` hanya mengikuti path situs ini (satu `/`,
 bukan `//`) atau URL dari origin-nya, dan ke fallback bila tidak.
 
 ### Setelah password diganti
-<!-- sha256:5623d0ded790 -->
+<!-- sha256:31519c43c551 -->
 
 Password baru tidak mengakhiri session user di perangkat lain: siapa pun yang
 memegangnya tetap login sampai ia logout atau session-nya habis. Daravel belum
 punya middleware `AuthenticateSession` maupun `logoutOtherDevices()`. Akhiri
 session itu di route yang mengganti password. Dengan
-`SESSION_DRIVER=database`, setiap baris menyebut user-nya:
+`SESSION_DRIVER=database`, setiap baris menyebut user-nya: milik guard default,
+atau, bila itu bukan guard session, user yang login lewat guard session. Bila
+beberapa guard session memakai tabel user yang berbeda, id saja tidak memberi
+tahu asal tabelnya:
 
 <!-- include: packages/daravel_session/test/guide_examples_test.dart#session-password -->
 ```dart

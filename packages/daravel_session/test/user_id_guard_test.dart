@@ -9,6 +9,7 @@ void main() {
   late Application app;
   late Object? outage;
   late bool token;
+  var defaultGuard = 'token';
 
   setUp(() async {
     outage = null;
@@ -39,7 +40,8 @@ void main() {
               ),
             )
             ..session<_User>('web', _Users())
-            ..shouldUse('token'),
+            ..session<_User>('admin', _Users())
+            ..shouldUse(defaultGuard),
         )
         .withRouting(
           webMiddleware: const ['session'],
@@ -47,6 +49,12 @@ void main() {
             ..get('/', (_) => 'home')
             ..get('/login', (_) async {
               await (Auth.guard('web') as StatefulGuard<_User>).login(
+                _User()..setAttr('id', 7),
+              );
+              return 'in';
+            })
+            ..get('/login-admin', (_) async {
+              await (Auth.guard('admin') as StatefulGuard<_User>).login(
                 _User()..setAttr('id', 7),
               );
               return 'in';
@@ -86,6 +94,19 @@ void main() {
     token = true;
     await send('/login');
     expect(await owner(), 9);
+  });
+
+  group('the default guard is a session guard', () {
+    setUpAll(() => defaultGuard = 'web');
+    tearDownAll(() => defaultGuard = 'token');
+
+    test('the id of an admin is not taken for a user\'s', () async {
+      final cookie = await send('/login-admin');
+      expect(await owner(), isNull);
+      await send('/login', cookie);
+      final rows = await app.run(() => DB.table('sessions').get());
+      expect(rows.map((row) => row['user_id']), unorderedEquals([7, null]));
+    });
   });
 
   for (final error in [

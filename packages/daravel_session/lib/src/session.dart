@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'package:crypto/crypto.dart';
 import 'package:daravel/daravel.dart';
 
 import 'handlers.dart';
@@ -72,8 +73,12 @@ final class Session implements SessionStore {
   /// wrote it: [save] stores nothing once that session is gone.
   String? _stored;
 
-  /// Whether [migrate] found that session gone.
-  bool _lost = false;
+  /// The session whose user this one goes on with under a new id: the one
+  /// [start] read, or the one [migrate] left behind.
+  String? _before;
+
+  /// The id [migrate] stored the session under before its [save].
+  String? _early;
   bool _gone = false;
 
   /// The `login_<guard>_<sha1>` keys (Laravel's `SessionGuard::getName`)
@@ -172,30 +177,17 @@ final class Session implements SessionStore {
       _unavailable = error;
       rethrow;
     }
-    if (payload == null) {
+    final text = payload == null ? null : await _decrypt(payload);
+    final data = text == null ? null : _parse(text);
+    if (text == null || data != null && data.containsKey(_movedTo)) {
       _id = generateId();
     } else {
-      _stored = _id;
-    }
-    if (payload != null && payload.isNotEmpty && encrypter != null) {
-      try {
-        payload = await encrypter!.decrypt<String>(payload);
-      } on DecryptException {
-        // EncryptedStore::prepareForUnserialize: an empty session.
-        payload = null;
-      }
-    }
-    if (payload != null && payload.isNotEmpty) {
-      try {
-        final php = looksPhpSerialized(payload);
-        if (_parse(payload) case final data?) {
-          _attributes.addAll(data);
-          _format = php ? 'php' : 'json';
-          _loaded = (_id, payload);
-          _users = data.keys.where(_isLogin).toSet();
-        }
-      } on FormatException {
-        // An unreadable session starts empty, as Laravel's does.
+      _before = _stored = _id;
+      if (data != null) {
+        _attributes.addAll(data);
+        _format = looksPhpSerialized(text) ? 'php' : 'json';
+        _loaded = (_id, text);
+        _users = data.keys.where(_isLogin).toSet();
       }
     }
     if (!has('_token')) {
@@ -208,17 +200,79 @@ final class Session implements SessionStore {
 
   static final RegExp _login = RegExp(r'^login_.+_[0-9a-f]{40}$');
 
+  /// What [payload] holds, null when it is no session.
   static Map<String, Object?>? _parse(String payload) {
-    final Object? data = looksPhpSerialized(payload)
-        ? phpUnserialize(payload)
-        : jsonDecode(payload);
-    return data is Map
-        ? {for (final MapEntry(:key, :value) in data.entries) '$key': value}
-        : null;
+    if (payload.isEmpty) {
+      return null;
+    }
+    try {
+      final Object? data = looksPhpSerialized(payload)
+          ? phpUnserialize(payload)
+          : jsonDecode(payload);
+      return data is Map
+          ? {for (final MapEntry(:key, :value) in data.entries) '$key': value}
+          : null;
+    } on FormatException {
+      // An unreadable session starts empty, as Laravel's does.
+      return null;
+    }
   }
 
   String _serialize(Map<String, Object?> attributes) =>
       _format == 'json' ? jsonEncode(attributes) : phpSerialize(attributes);
+
+  /// [payload] in the clear, empty when it cannot be decrypted
+  /// (`EncryptedStore::prepareForUnserialize`: an empty session).
+  Future<String> _decrypt(String payload) async {
+    if (encrypter == null || payload.isEmpty) {
+      return payload;
+    }
+    try {
+      return await encrypter!.decrypt<String>(payload);
+    } on DecryptException {
+      return '';
+    }
+  }
+
+  Future<String> _encrypted(Map<String, Object?> attributes) async {
+    final text = _serialize(attributes);
+    return encrypter == null ? text : await encrypter!.encrypt(text);
+  }
+
+  /// The key of the entry that says under which new id a session goes on.
+  static const String _movedTo = '_moved_to';
+
+  /// Where that entry is, for the session [id] was before: an id as any
+  /// other to the store, and none a visitor can use ([start]).
+  static String _forwarding(String id) =>
+      '${sha1.convert(utf8.encode('moved:$id'))}';
+
+  /// What the session [id] holds now, under its present id when it moved
+  /// ([migrate]); empty when it ended.
+  Future<Map<String, Object?>> _follow(String id) async {
+    // As often as a session changes its id while one request runs.
+    for (var hops = 0; hops < 20; hops++) {
+      if (await handler.read(id) case final payload?) {
+        return _parse(await _decrypt(payload)) ?? const {};
+      }
+      final forward = await handler.read(_forwarding(id));
+      final next = forward == null
+          ? null
+          : _parse(await _decrypt(forward))?[_movedTo];
+      if (next is! String) {
+        break;
+      }
+      id = next;
+    }
+    return const {};
+  }
+
+  /// The logins [start] read that are still in this session, other than those
+  /// this request made itself.
+  List<String> get _usersKept => [
+    for (final key in _users)
+      if (_attributes.containsKey(key) && !_loggedIn.contains(key)) key,
+  ];
 
   /// Whether a [save] that failed lost something the request did, asked
   /// after it. Not when the store still holds this session as the request
@@ -250,13 +304,14 @@ final class Session implements SessionStore {
       return;
     }
     if (_stored != _id) {
-      // Those the ended session had logged in must not live on under the new
-      // id. A login of this request stands.
-      final users = [
-        for (final key in _users)
-          if (_attributes.containsKey(key) && !_loggedIn.contains(key)) key,
-      ];
-      if (users.isNotEmpty && await _ended()) {
+      // A user whom another request has logged out meanwhile must not live on
+      // under the new id. A login of this request stands.
+      final users = _usersKept;
+      if (_before case final before? when users.isNotEmpty) {
+        final now = await _follow(before);
+        users.removeWhere((key) => now[key] == _attributes[key]);
+      }
+      if (users.isNotEmpty) {
         if (_loggedIn.isEmpty) {
           _gone = true;
           return;
@@ -265,10 +320,7 @@ final class Session implements SessionStore {
       }
     }
     ageFlashData();
-    final serialized = _serialize(_attributes);
-    final payload = encrypter == null
-        ? serialized
-        : await encrypter!.encrypt(serialized);
+    final payload = await _encrypted(_attributes);
     if (_stored != _id) {
       await handler.write(_id, payload, request: request);
       _stored = _id;
@@ -276,13 +328,8 @@ final class Session implements SessionStore {
       _gone = true;
       return;
     }
+    _early = null;
     _started = false;
-  }
-
-  /// Whether the session [start] read is gone, other than by this request.
-  Future<bool> _ended() async {
-    final stored = _stored;
-    return _lost || stored != null && await handler.read(stored) == null;
   }
 
   Future<bool> _replace(String payload, Request? request) async {
@@ -295,6 +342,19 @@ final class Session implements SessionStore {
     }
     await handler.write(_id, payload, request: request);
     return true;
+  }
+
+  /// Stores this session at once and says at the place of [old] where it is,
+  /// so that another request that holds [old], and changes its id too, finds
+  /// out whether the user is still logged in ([_follow]).
+  Future<void> _forward(String old) async {
+    await handler.write(
+      _id,
+      await _encrypted(_attributes),
+      request: AuthScope.request(),
+    );
+    await handler.write(_forwarding(old), await _encrypted({_movedTo: _id}));
+    _before = _stored = _early = _id;
   }
 
   Future<bool> _destroy(String id) async {
@@ -450,11 +510,16 @@ final class Session implements SessionStore {
     if (identical(current, this)) {
       warnOfIdempotentRoute();
     }
-    if (destroy && !_readOnly && _stored == _id) {
-      _lost = !await _destroy(_id);
-      _stored = null;
-    }
+    final old = _id;
     _id = generateId();
+    // One this request stored itself has nobody else who knows its id.
+    if ((destroy || _early == old) && !_readOnly && _stored == old) {
+      final ended = !await _destroy(old);
+      _stored = _early = null;
+      if (!ended && _usersKept.isNotEmpty) {
+        await _forward(old);
+      }
+    }
   }
 
   /// Empties the session and gives it a new id (logout).

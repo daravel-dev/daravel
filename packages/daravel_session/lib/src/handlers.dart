@@ -290,7 +290,10 @@ final class DatabaseSessionHandler implements ReplacingSessionHandler {
   /// Inserts the row, or updates the one with this id, in one statement.
   @override
   Future<void> write(String id, String payload, {Request? request}) async {
-    await _query.upsert({'id': id, ...await _values(payload, request)}, ['id']);
+    await _query.upsert(
+      {'id': id, ...await _values(id, payload, request)},
+      ['id'],
+    );
   }
 
   /// One UPDATE, so a row deleted before it stays deleted. MySQL and MariaDB
@@ -299,15 +302,24 @@ final class DatabaseSessionHandler implements ReplacingSessionHandler {
   @override
   Future<bool> replace(String id, String payload, {Request? request}) async {
     final row = _query.where('id', id);
-    return await row.update(await _values(payload, request)) > 0 ||
+    return await row.update(await _values(id, payload, request)) > 0 ||
         await _query.where('id', id).exists();
   }
 
-  Future<Map<String, Object?>> _values(String payload, Request? request) async {
+  Future<Map<String, Object?>> _values(
+    String id,
+    String payload,
+    Request? request,
+  ) async {
+    final session = Session.current;
     return {
       'payload': base64.encode(utf8.encode(payload)),
       'last_activity': _now,
-      ...await _user(),
+      // What a session leaves at its old id is nobody's session.
+      if (session == null || session.id == id)
+        ...await _user()
+      else
+        'user_id': null,
       if (request != null) ...{
         'ip_address': request.ip,
         'user_agent': _cut(request.header('user-agent'), 500),
@@ -327,8 +339,8 @@ final class DatabaseSessionHandler implements ReplacingSessionHandler {
   }
 
   /// `user_id`, the authenticated user's id (Laravel's `Guard::id()`), null
-  /// for a guest: the default guard's, or else the one another session guard
-  /// logged in to this session. Nothing without a guard, or when the guard
+  /// for a guest: the default guard's, or when that is no session guard, the
+  /// one a session guard logged in to this session. Nothing without a guard, or when the guard
   /// cannot read the user: the response is made by now, so that is no reason
   /// to fail it, and the row keeps the user it has.
   Future<Map<String, Object?>> _user() async {
@@ -336,19 +348,20 @@ final class DatabaseSessionHandler implements ReplacingSessionHandler {
       final auth = Container.current.tryMake<AuthManager>();
       return {
         if (auth != null)
-          'user_id': await auth.id() ?? _loggedIn(except: auth.defaultGuard),
+          'user_id':
+              await auth.id() ??
+              (auth.guard() is SessionGuard ? null : _loggedIn()),
       };
     } on Object {
       return const {};
     }
   }
 
-  static Object? _loggedIn({required String except}) {
+  static Object? _loggedIn() {
     final session = Session.current;
     if (session != null) {
       for (final MapEntry(:key, :value) in session.all.entries) {
-        if (SessionGuard.isSessionKey(key) &&
-            key != SessionGuard.sessionKeyOf(except)) {
+        if (SessionGuard.isSessionKey(key)) {
           return value;
         }
       }
