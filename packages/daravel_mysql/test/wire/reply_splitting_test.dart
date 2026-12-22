@@ -383,6 +383,29 @@ void main() {
     expect(connection.connected, isFalse);
   });
 
+  // Cancelling closes a connection that still has rows to receive. A reply
+  // that arrived whole was read whole: nothing is left to skip.
+  for (final whole in [true, false]) {
+    test('a stream cancelled ${whole ? 'after' : 'before'} the last row came',
+        () async {
+      final row = _textRow([ascii.encode('1')]);
+      final reply = _reply(
+          [...small, for (var i = 0; i < 9; i++) row, if (whole) _eof()]);
+      server.reply = [reply];
+      final result = await connection.execute('SELECT', null, true);
+      server.reply = [
+        _reply([_ok(affected: 7)])
+      ];
+      final queued = connection.execute('SELECT 2').then<Object>(
+          (result) => result.affectedRows,
+          onError: (Object error) => error.runtimeType);
+      expect(await result.rowsStream.take(3).length, 3);
+      expect(await queued.timeout(_deadline),
+          whole ? BigInt.from(7) : MySQLClientException);
+      expect(connection.connected, whole);
+    });
+  }
+
   test('a paused stream stops reading from the server', () async {
     // 64 MiB in one result, far more than the system's buffers hold.
     final row = _textRow([Uint8List(1 << 16)..fillRange(0, 1 << 16, 0x61)]);
