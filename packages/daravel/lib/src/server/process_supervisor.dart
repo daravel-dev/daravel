@@ -831,12 +831,15 @@ final class ProcessSupervisor {
               last = 'answered $status';
             }
           }
-        } on Object catch (error) {
-          // Not listening, or not answering yet. An attempt that the end of
-          // the time cut short says less than the one before it.
-          if (last == null || left() > Duration.zero) {
-            last = '$error';
+        } on TimeoutException {
+          // An attempt that the end of the time cut short says less than the
+          // one before it. Its timer can fire a moment early.
+          if (last == null || left() > const Duration(milliseconds: 100)) {
+            last = 'no answer in time';
           }
+        } on Object catch (error) {
+          // Not listening yet.
+          last = '$error';
         }
         if (left() <= Duration.zero) {
           throw TimeoutException(

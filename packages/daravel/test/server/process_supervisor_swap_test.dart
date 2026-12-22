@@ -297,6 +297,24 @@ void main() {
     expect(manager.generation, 1);
   });
 
+  test('a rollback tells what the readiness answered, not that the last try '
+      'was cut short', () async {
+    final manager = await started(
+      readyTimeout: const Duration(milliseconds: 300),
+    );
+    // Each round: refused at first, then an answer that the end of the time
+    // cuts off.
+    for (var round = 0; round < 8; round++) {
+      ready[port + 2] = 401;
+      hits.clear();
+      final outcome = manager.swap();
+      await pumpUntil(() => (hits[port + 2] ?? 0) >= 1);
+      ready[port + 2] = -1;
+      final reason = (await outcome as SwapRolledBack).reason;
+      expect(reason, contains('last: answered 401'));
+    }
+  });
+
   test('a rollback lets a new process that listens finish its requests, '
       'and ends once it has', () async {
     final manager = await started(
