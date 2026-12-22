@@ -804,12 +804,7 @@ void main() {
       );
       // A fragment without `=` is left alone.
       expect(redactUrl('https://h/p#$secret'), 'https://h/p#$secret');
-      // Encoded nested URLs and pre-query matrix parameters are outside
-      // pair scanning.
-      expect(
-        redactUrl('https://h/p?next=https%3A%2F%2Fu%3Aopaque%40other'),
-        'https://h/p?next=https%3A%2F%2Fu%3Aopaque%40other',
-      );
+      // Pre-query matrix parameters are outside pair scanning.
       expect(redactUrl('https://h/p;page=2'), 'https://h/p;page=2');
       // Scheme-like text in a password is included in its masked span.
       expect(redactUrl('redis://se://$secret@h'), 'redis://se:***@h');

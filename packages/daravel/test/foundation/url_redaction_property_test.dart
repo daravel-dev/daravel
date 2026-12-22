@@ -231,6 +231,35 @@ void main() {
     expect(whole, greaterThan(1000), reason: 'tokens that must stay whole');
   });
 
+  test('P1 and P2 for a percent-encoded nested URL (#1035): 10 000 in a '
+      'query or a path, encoded once or twice', () {
+    final failures = <String>[];
+    for (var seed = 0; seed < 10000; seed++) {
+      final r = Random(seed);
+      final plain = r.nextBool();
+      final (nested, hidden, _) = token(r, 1 + r.nextInt(2), benignOnly: plain);
+      var value = Uri.encodeQueryComponent(nested);
+      if (r.nextBool()) {
+        value = Uri.encodeQueryComponent(value);
+      }
+      final text = r.nextBool()
+          ? 'https://a.example.com/login?page=2&next=$value&email=a@b.com'
+          : 'https://a.example.com/r/$value/x?email=a@b.com';
+      for (final (name, out) in [
+        ('redactUrlInText', redactUrlInText(text)),
+        ('redactUrl', redactUrl(text)),
+      ]) {
+        final expected = hidden.isEmpty
+            ? text
+            : text.replaceFirst(value, '***');
+        if (out != expected) {
+          failures.add('$name seed $seed: $nested: $text -> $out');
+        }
+      }
+    }
+    expect(failures.take(20), isEmpty, reason: '${failures.length} failures');
+  });
+
   test('P4: 20 000 arbitrary strings never throw', () {
     // Non-ASCII (one and two code units), lone and broken `%`, brackets,
     // `'`, `(` and `)` (which do not cut a token), and every character the
@@ -314,6 +343,14 @@ void main() {
       'pairs with a password each': (n) =>
           'x://h?${'token=x://u:p&w@h&' * (n ~/ 18)}',
       '@ and separators in turn': (n) => 'x://h?a=https://${'b@&' * (n ~/ 3)}c',
+      'encoded URLs in pairs': (n) =>
+          'x://h?${'a=x%3A%2F%2Fu%3Ap%40h&' * (n ~/ 24)}',
+      'encoded URLs without a secret, split by `;`': (n) =>
+          'x://h?${'a=x%3A%2F%2Fh;' * (n ~/ 16)}',
+      'encoded URLs in a path': (n) => 'x://h/${'x%3A%2F%2Fh/' * (n ~/ 14)}',
+      'one value encoded twice': (n) =>
+          'x://h?a=x%253A%252F%252Fh${'%253Fa%253Dx%25253A' * (n ~/ 19)}',
+      'broken escapes': (n) => 'x://h?a=%3A%2F%2F${'%%4' * (n ~/ 3)}',
     };
     for (final MapEntry(key: name, value: build) in shapes.entries) {
       final small = build(256 * kib);

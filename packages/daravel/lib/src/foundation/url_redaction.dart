@@ -465,12 +465,20 @@ const Set<String> _exactUrlKeyNames = {'sig', 'key', 'code', 'auth', 'pass'};
 ///   outside ASCII, so `t%00oken` and `tok%ZZen` read as `token` and
 ///   `café_token` as `caf_token`; a pair without a raw `=` is decoded
 ///   first (`token%3Dvalue`).
-///   No name makes it throw. An encoded `=` inside a name is dropped too
-///   (`passwo%3Drd=…`).
+///   No name makes it throw.
+///   An encoded `=` inside a name is dropped too (`passwo%3Drd=…`).
+/// - A nested URL is masked percent-encoded as well, in a value or in a
+///   path segment: one that decodes to a URL, or to a path
+///   (`%2Freset%3Ftoken%3D…`), in which something is masked is shown as
+///   `***` whole (`?next=https%3A%2F%2Fu%3Ap%40h` → `?next=***`), and stays
+///   as it is otherwise. It is decoded once, and once more for a value
+///   encoded twice.
 /// - Masking the result again changes nothing.
 /// - Known limits: a name encoded twice (`%2574oken`) is not recognised,
 ///   as a server does not read it as `token` either; a fragment without
-///   `=` is left alone. Percent-encoded nested URLs and matrix parameters
+///   `=` is left alone. A nested URL encoded three times is not read, nor
+///   is an encoded value that is no URL or path (`%7B%22token%22…`), nor a
+///   password cut by a raw `&` in an encoded URL. Matrix parameters
 ///   before the first query or fragment marker are outside pair scanning.
 ///   A name with a broken `%XX` is read with every broken `%` dropped
 ///   alone, then each with one character after it, then each with two,
@@ -483,32 +491,203 @@ String redactUrl(
   String url, {
   bool loneUserIsPassword = false,
   List<String> names = sensitiveKeyNames,
-}) => _settled(
-  url,
-  (url) => _redactWhole(
+}) {
+  final rules = (names: names, inText: false);
+  return _settled(
     url,
-    names,
-    loneUser: loneUserIsPassword ? .password : .keep,
-  ),
-);
+    (url) => _redactWhole(
+      url,
+      rules,
+      loneUser: loneUserIsPassword ? .password : .keep,
+    ),
+  );
+}
 
-/// One round of [redactUrl].
+/// What the caller of [redactUrl] or [redactUrlInText] asked to mask, and
+/// which of the two it called.
+typedef _Rules = ({List<String> names, bool inText});
+
+/// How many times a value is percent-decoded to find a nested URL.
+const _decodings = 2;
+
+/// [url], one URL from its start, masked as [redactUrl] says.
 String _redactWhole(
   String url,
-  List<String> names, {
+  _Rules rules, {
   required _LoneUser loneUser,
+  int decodings = _decodings,
 }) {
   final separator = url.indexOf('://');
   final start = separator > 0 && _isScheme(url, separator)
       ? separator + 3
       : (url.startsWith('//') ? 2 : 0);
-  final passwords = _urlSpans(url, start, _urlStarts(url), loneUser: loneUser);
-  return _replaceSpans(url, [
+  return _redactUrls(
+    url,
+    0,
+    start,
+    _urlStarts(url),
+    rules,
+    loneUser: loneUser,
+    decodings: decodings,
+  );
+}
+
+/// [text] with the URL whose authority starts at [start], those of [starts]
+/// after it, and the pairs after the first `?` or `#` from [from] masked;
+/// then what is still percent-encoded in it ([_redactEncoded]).
+String _redactUrls(
+  String text,
+  int from,
+  int start,
+  List<(int, int)> starts,
+  _Rules rules, {
+  required _LoneUser loneUser,
+  required int decodings,
+}) {
+  final passwords = _urlSpans(text, start, starts, loneUser: loneUser);
+  final masked = _replaceSpans(text, [
     ...passwords,
-    ..._pairSpans(url, 0, names),
-    if (_holdSeparator(url, passwords))
-      ..._pairSpans(url, 0, names, passwords: passwords),
+    ..._pairSpans(text, from, rules.names),
+    if (_holdSeparator(text, passwords))
+      ..._pairSpans(text, from, rules.names, passwords: passwords),
   ]);
+  // Every span lies after [start], so it is the same place in [masked].
+  return _redactEncoded(masked, start, rules, decodings);
+}
+
+/// [text], masked already, with each path segment and each value of a pair
+/// after [start] that hides a secret once decoded ([_hidesSecret]) shown as
+/// `***`. Such a value runs to the next `&` or `#`, as a sensitive one does.
+///
+/// It reads the masked text: `?next=pgsql://u:***@h/db` keeps its host when
+/// only the password in it was encoded.
+String _redactEncoded(String text, int start, _Rules rules, int decodings) {
+  if (decodings == 0 || !text.contains('%', start)) {
+    return text;
+  }
+  bool hides(int from, int to) =>
+      _hidesSecret(text.substring(from, to), rules, decodings);
+  final spans = <_Span>[];
+  // The path, segment by segment.
+  var i = start;
+  while (i < text.length && !_endsAuthority(text.codeUnitAt(i))) {
+    i++;
+  }
+  while (i < text.length && text.codeUnitAt(i) == 0x2f) {
+    final segment = ++i;
+    while (i < text.length && !_endsAuthority(text.codeUnitAt(i))) {
+      i++;
+    }
+    if (hides(segment, i)) {
+      spans.add((segment, i, '***'));
+    }
+  }
+  // The query and the fragment. A `;` or `?` may begin a pair or be part of
+  // a value, so what they separate is read alone, then together.
+  while (i < text.length) {
+    final first = ++i;
+    var piece = first;
+    var hidden = -1;
+    while (true) {
+      final c = i < text.length ? text.codeUnitAt(i) : 0x26;
+      final ends = c == 0x26 || c == 0x23;
+      if (ends || c == 0x3b || c == 0x3f) {
+        if (hidden < 0) {
+          hidden = _hiddenFrom(text, piece, i, hides);
+        }
+        if (ends) {
+          break;
+        }
+        piece = i + 1;
+      }
+      i++;
+    }
+    if (hidden < 0 && piece > first) {
+      hidden = _hiddenFrom(text, first, i, hides);
+    }
+    if (hidden >= 0) {
+      spans.add((hidden, i, '***'));
+    }
+  }
+  return _replaceSpans(text, spans);
+}
+
+/// Where the part of the pair `text[from, to)` that [hides] a secret starts:
+/// its value, or the whole pair when an `=` of the nested URL was left raw
+/// and what is before it looks like a name; or -1.
+int _hiddenFrom(
+  String text,
+  int from,
+  int to,
+  bool Function(int from, int to) hides,
+) {
+  final equals = _firstIn(text, 0x3d, from, to);
+  if (equals < 0) {
+    return hides(from, to) ? from : -1;
+  }
+  if (hides(equals + 1, to)) {
+    return equals + 1;
+  }
+  final encoded = _firstIn(text, 0x25, from, equals) >= 0;
+  return encoded && hides(from, to) ? from : -1;
+}
+
+/// Whether [value], percent-decoded up to [decodings] times, is a URL or
+/// holds one (or is a path: `/reset?token=…`) in which something is masked.
+/// Each decoding reads the value a fixed number of times.
+bool _hidesSecret(String value, _Rules rules, int decodings) {
+  var decoded = value;
+  for (var left = decodings - 1; left >= 0; left--) {
+    final next = _percentDecoded(decoded);
+    if (next == decoded) {
+      return false;
+    }
+    decoded = next;
+    final path = decoded.startsWith('/');
+    if (!path && !decoded.contains('://')) {
+      continue;
+    }
+    final masked = rules.inText && !path
+        ? _redactTextToken(decoded, rules, decodings: left)
+        : _redactWhole(
+            decoded,
+            rules,
+            loneUser: rules.inText ? .authority : .keep,
+            decodings: left,
+          );
+    if (masked != decoded) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/// [text] with each `%XX` as the character of that one byte, which keeps
+/// everything the redactor reads (ASCII); a broken one stays, so it never
+/// throws.
+String _percentDecoded(String text) {
+  var percent = text.indexOf('%');
+  if (percent < 0) {
+    return text;
+  }
+  final out = StringBuffer();
+  var copied = 0;
+  while (percent >= 0) {
+    if (_isBrokenEscape(text, percent)) {
+      percent = text.indexOf('%', percent + 1);
+      continue;
+    }
+    out
+      ..write(text.substring(copied, percent))
+      ..writeCharCode(
+        _hexValue(text.codeUnitAt(percent + 1)) << 4 |
+            _hexValue(text.codeUnitAt(percent + 2)),
+      );
+    copied = percent + 3;
+    percent = text.indexOf('%', copied);
+  }
+  out.write(text.substring(copied));
+  return out.toString();
 }
 
 /// Where the scheme that ends at [separator] starts: the first letter among
@@ -554,21 +733,7 @@ List<_Span> _urlSpans(
   List<(int, int)> starts, {
   _LoneUser loneUser = .keep,
 }) {
-  // The URLs: where each authority starts; each is read up to the scheme
-  // of the next one that does not start at its own authority.
-  final authorities = <int>[start];
-  final limits = <int>[];
-  for (final (schemeStart, authority) in starts) {
-    if (authority <= start) {
-      continue;
-    }
-    if (schemeStart == authorities.last) {
-      continue; // user info of the URL before
-    }
-    limits.add(schemeStart);
-    authorities.add(authority);
-  }
-  limits.add(text.length);
+  final (authorities, limits) = _urls(text, start, starts);
   final spans = <_Span>[];
   var inQuery = false;
   for (var i = 0; i < authorities.length; i++) {
@@ -595,6 +760,27 @@ List<_Span> _urlSpans(
     }
   }
   return spans;
+}
+
+/// The URLs of [text], the first with its authority at [start], the others
+/// of [starts] after it: where each authority starts, and where each URL
+/// ends, at the scheme of the next one that does not start at its own
+/// authority.
+(List<int>, List<int>) _urls(String text, int start, List<(int, int)> starts) {
+  final authorities = <int>[start];
+  final limits = <int>[];
+  for (final (schemeStart, authority) in starts) {
+    if (authority <= start) {
+      continue;
+    }
+    if (schemeStart == authorities.last) {
+      continue; // user info of the URL before
+    }
+    limits.add(schemeStart);
+    authorities.add(authority);
+  }
+  limits.add(text.length);
+  return (authorities, limits);
 }
 
 /// [text] with each of [spans] replaced. Spans that overlap or touch are
@@ -735,11 +921,15 @@ List<_Span> _pairSpans(
 /// URL, which ends where the next `scheme://` starts. Then the pairs of the
 /// token after its first `?` or `#` are masked as in [redactUrl]. Text
 /// before the first URL stays, and so does every URL without credentials.
+///
+/// Matrix parameters before a query and text without a scheme remain
+/// outside the redactor's contract.
+///
 /// Time linear in the text.
-/// Percent-encoded nested URLs, matrix parameters before a query, and text
-/// without a scheme remain outside the redactor's contract.
-String redactUrlInText(String text, {List<String> names = sensitiveKeyNames}) =>
-    _settled(text, (text) => _redactTokens(text, names));
+String redactUrlInText(String text, {List<String> names = sensitiveKeyNames}) {
+  final rules = (names: names, inText: true);
+  return _settled(text, (text) => _redactTokens(text, rules));
+}
 
 /// [text] masked by [redact] until that changes nothing, so that a line
 /// masked twice (in a message, then in the log) stays the same: a mask can
@@ -758,7 +948,7 @@ String _settled(String text, String Function(String text) redact) {
   return masked;
 }
 
-String _redactTokens(String text, List<String> names) {
+String _redactTokens(String text, _Rules rules) {
   final out = StringBuffer();
   var start = 0;
   for (var i = 0; i <= text.length; i++) {
@@ -766,7 +956,7 @@ String _redactTokens(String text, List<String> names) {
       continue;
     }
     final token = text.substring(start, i);
-    out.write(_redactTextToken(token, names));
+    out.write(_redactTextToken(token, rules));
     if (i < text.length) {
       out.writeCharCode(text.codeUnitAt(i));
     }
@@ -775,25 +965,26 @@ String _redactTokens(String text, List<String> names) {
   return out.toString();
 }
 
-String _redactTextToken(String token, List<String> names) {
+String _redactTextToken(
+  String token,
+  _Rules rules, {
+  int decodings = _decodings,
+}) {
   final starts = _urlStarts(token);
   if (starts.isEmpty) {
     return token;
   }
   // Text before the first URL stays; every span lies after it.
-  final first = starts.first.$1;
-  final passwords = _urlSpans(
+  final (scheme, authority) = starts.first;
+  return _redactUrls(
     token,
-    starts.first.$2,
+    scheme,
+    authority,
     starts,
+    rules,
     loneUser: .authority,
+    decodings: decodings,
   );
-  return _replaceSpans(token, [
-    ...passwords,
-    ..._pairSpans(token, first, names),
-    if (_holdSeparator(token, passwords))
-      ..._pairSpans(token, first, names, passwords: passwords),
-  ]);
 }
 
 bool _isLetter(int c) => (c | 0x20) >= 0x61 && (c | 0x20) <= 0x7a;
