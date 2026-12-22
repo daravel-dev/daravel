@@ -38,6 +38,12 @@ void main() {
           ...env,
         })
         .withLogLevel(LogLevel.emergency)
+        .withRateLimits(
+          (limiter) => limiter.define(
+            'by-ip',
+            (request) => Limit.perMinute(60).by(request.ip),
+          ),
+        )
         .withSession(csrfExcept: const ['*'])
         .withMiddleware((middleware) => middleware.use(global))
         .withMigrations(const [CreateFeaturesTable()])
@@ -106,6 +112,8 @@ void main() {
                 return 'on';
               });
             router.get('/private', (_) => 'private').middleware(['auth:web']);
+            router.get('/by-user', (_) => 'ok').middleware(['throttle:60,1']);
+            router.get('/by-ip', (_) => 'ok').middleware(['throttle:by-ip']);
             router.get('/poll', (_) => 'poll').middleware(const [
               'session.read',
             ]);
@@ -234,6 +242,17 @@ void main() {
     await outage();
     expect(await status('/me'), 503);
     expect(await status('/private'), 503);
+  });
+
+  test('a throttle without a key of its own asks for the user: a 503, for a '
+      'visitor without a cookie too; one with its own key does not', () async {
+    await outage();
+    expect(await status('/by-user'), 503);
+    expect(await status('/by-ip'), 200);
+
+    cookies = {};
+    expect(await status('/by-user'), 503);
+    expect(await status('/by-ip'), 200);
   });
 
   test('a read-only session, also with a remember cookie', () async {

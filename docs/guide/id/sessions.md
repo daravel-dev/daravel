@@ -184,7 +184,7 @@ handler yang sama (`CacheBasedSessionHandler`) melalui driver `apc`,
 `memcached`, `dynamodb`, dan `redis`.
 
 #### Saat penyimpanannya mati
-<!-- sha256:f3714920e1a2 -->
+<!-- sha256:b751e2d052af -->
 
 Selama penyimpanan driver `redis` atau `cache` tidak bisa dibaca, isi sebuah
 session tidak diketahui, dan session itu tidak dianggap kosong. Request yang
@@ -192,7 +192,8 @@ membaca atau mengubah session-nya (`Auth.check()`, middleware `auth`, token
 CSRF di sebuah form, setiap `POST` di belakang `csrf`) dijawab
 `503 Service Unavailable`. Halaman di grup `web` yang tidak pernah
 menyentuhnya tetap disajikan, dan sebuah peringatan dicatat di log. Middleware
-milik route ikut dihitung: `throttle` menanyakan siapa user-nya, agar yang
+milik route ikut dihitung: `throttle` tanpa key sendiri
+menanyakan siapa user-nya, agar yang
 dihitung adalah user dan bukan alamatnya, jadi dengan `AUTH_GUARD=web`
 halaman di belakangnya dijawab `503`, juga untuk tamu. Keduanya
 tidak menulis ke penyimpanan dan tidak mengirim cookie, jadi semua orang
@@ -390,7 +391,7 @@ bisa ditaruh di `api:` atau `then:`, di luar route web.
 ```
 
 ## Login
-<!-- sha256:99f2d87d4b9c -->
+<!-- sha256:126ea57cf528 -->
 
 `SessionGuard` adalah session guard Laravel. Guard ini menyimpan id user pada
 key `login_web_<sha1>` yang sama, sehingga user yang login di salah satu
@@ -436,6 +437,10 @@ final class LoginController {
 }
 ```
 <!-- /include -->
+
+Lakukan logout sebelum pekerjaan yang lambat di route itu. Bila request
+mencapai batas waktunya sebelum `logout()` dipanggil, client menerima `503`
+dan masih login, jadi harus mencoba lagi.
 
 `guard.login(user)` me-login-kan user yang sudah Anda pegang (misalnya
 setelah registrasi), dengan id session dan token baru yang sama.

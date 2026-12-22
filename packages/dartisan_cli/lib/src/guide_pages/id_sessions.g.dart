@@ -191,7 +191,8 @@ membaca atau mengubah session-nya (`Auth.check()`, middleware `auth`, token
 CSRF di sebuah form, setiap `POST` di belakang `csrf`) dijawab
 `503 Service Unavailable`. Halaman di grup `web` yang tidak pernah
 menyentuhnya tetap disajikan, dan sebuah peringatan dicatat di log. Middleware
-milik route ikut dihitung: `throttle` menanyakan siapa user-nya, agar yang
+milik route ikut dihitung: `throttle` tanpa key sendiri
+menanyakan siapa user-nya, agar yang
 dihitung adalah user dan bukan alamatnya, jadi dengan `AUTH_GUARD=web`
 halaman di belakangnya dijawab `503`, juga untuk tamu. Keduanya
 tidak menulis ke penyimpanan dan tidak mengirim cookie, jadi semua orang
@@ -429,6 +430,10 @@ final class LoginController {
 }
 ```
 <!-- /include -->
+
+Lakukan logout sebelum pekerjaan yang lambat di route itu. Bila request
+mencapai batas waktunya sebelum `logout()` dipanggil, client menerima `503`
+dan masih login, jadi harus mencoba lagi.
 
 `guard.login(user)` me-login-kan user yang sudah Anda pegang (misalnya
 setelah registrasi), dengan id session dan token baru yang sama.

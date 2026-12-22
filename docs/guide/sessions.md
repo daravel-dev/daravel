@@ -175,7 +175,8 @@ that reads or changes its session (`Auth.check()`, the `auth` middleware, a
 CSRF token in a form, every `POST` behind `csrf`) gets
 `503 Service Unavailable`. A page of the `web` group that never touches it
 is served, and a warning is logged. The middleware of the route count too:
-`throttle` asks who the user is, to count for the user and not the address,
+`throttle` without a key of its own asks who the user is, to count for the
+user and not the address,
 so with `AUTH_GUARD=web` a page behind it is a `503`, for a
 guest as well. Neither writes to the store or sets a
 cookie, so everyone is still logged in once the store is back.
@@ -404,6 +405,10 @@ final class LoginController {
 }
 ```
 <!-- /include -->
+
+Log out before any slow work in that route. When the request runs into its
+timeout before `logout()` is called, the client gets a `503` and is still
+logged in: it has to try again.
 
 `guard.login(user)` logs in a user you already hold (after a registration,
 say), with the same new session id and token.

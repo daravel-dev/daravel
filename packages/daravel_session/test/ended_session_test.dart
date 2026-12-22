@@ -262,6 +262,20 @@ void main() {
             expect(await body('/who', jar), 'guest', reason: work);
           }
         });
+
+        test('a logout called after the timeout of its request does not '
+            'happen (HTTP_CANCEL_ON_TIMEOUT=$mode)', () async {
+          await start({'HTTP_CANCEL_ON_TIMEOUT': mode});
+          final jar = _Jar();
+          await get('/login?id=1', jar);
+          final finish = await slow('/timed?gate=a&work=logout', jar);
+          await Future<void>.delayed(const Duration(milliseconds: 350));
+          final late = await finish();
+          await Future<void>.delayed(const Duration(milliseconds: 50));
+
+          expect(late.status, 503);
+          expect(await body('/who', jar), 'web 1');
+        });
       }
 
       for (final mode in ['observe', 'enforce']) {
@@ -817,6 +831,10 @@ Application _app(
               await request.session.regenerate();
             }
             await wait(request.query['gate']);
+            if (work == 'logout') {
+              await guard('web').logout();
+              await request.session.invalidate();
+            }
             if (work == 'regenerate') {
               await request.session.regenerate(destroy: true);
             }
