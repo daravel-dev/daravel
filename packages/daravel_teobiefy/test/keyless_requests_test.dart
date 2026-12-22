@@ -74,6 +74,7 @@ void main() {
             r.group(middleware: const ['teobiefy'], (r) {
               r.any('/sealed', work).name('sealed');
               r.any('/clear', work).name('clear');
+              r.post('/once', work).idempotent(store: 'process');
               // Nothing to seal, which only the answer shows.
               r.any('/empty', (request) {
                 work(request);
@@ -192,7 +193,8 @@ void main() {
   }
 
   /// The rows of a table: one outcome with a key, one without, one for a
-  /// cache that is down.
+  /// cache that is down. [absent] is for a client that sends no session id,
+  /// where that is another: it may not know the handshake.
   Map<String, String> row(
     String valid,
     String keyless, {
@@ -224,7 +226,7 @@ void main() {
         for (final method in writes) {
           expect(
             await outcomes(method, '/sealed'),
-            row('200 sealed ran', '409'),
+            row('200 sealed ran', '409', absent: '409 ran'),
             reason: method,
           );
         }
@@ -234,7 +236,7 @@ void main() {
         for (final body in [<String, Object?>{}, <Object?>[], 'text', 1]) {
           expect(
             await outcomes('POST', '/sealed', body: () async => body),
-            row('200 sealed ran', '409'),
+            row('200 sealed ran', '409', absent: '409 ran'),
             reason: '$body',
           );
         }
@@ -275,7 +277,7 @@ void main() {
         for (final method in writes) {
           expect(
             await outcomes(method, '/empty'),
-            row('204 ran', '409'),
+            row('204 ran', '409', absent: '204 ran'),
             reason: method,
           );
         }
@@ -320,7 +322,10 @@ void main() {
 
   test('without encryptResponse every route seals', () async {
     await boot(encryptResponse: null);
-    expect(await outcomes('DELETE', '/clear'), row('200 sealed ran', '409'));
+    expect(
+      await outcomes('DELETE', '/clear'),
+      row('200 sealed ran', '409', absent: '409 ran'),
+    );
   });
 
   test('the legacy key is the key of a client without a session id', () async {
@@ -338,7 +343,10 @@ void main() {
 
   test('a handler that says itself that the client has no key yet', () async {
     await boot();
-    expect(await outcomes('POST', '/flagged'), row('200 clear ran', '409'));
+    expect(
+      await outcomes('POST', '/flagged'),
+      row('200 clear ran', '409', absent: '200 clear ran'),
+    );
   });
 
   test('as global middleware', () async {
@@ -350,63 +358,71 @@ void main() {
     );
   });
 
-  group('encryptResponse, asked before a keyless write runs,', () {
-    test('is not asked twice for a client with a key', () async {
-      var asked = 0;
-      await boot(
-        encryptResponse: (_) {
-          asked++;
-          return true;
+  group(
+    'encryptResponse, asked before a write with an ended session runs,',
+    () {
+      test('is asked once for each request', () async {
+        var asked = 0;
+        await boot(
+          encryptResponse: (_) {
+            asked++;
+            return true;
+          },
+        );
+        await handshake();
+        expect(await outcome('POST', '/sealed', id: session), '200 sealed ran');
+        expect(asked, 1);
+        expect(await outcome('POST', '/sealed', id: 'a' * 64), '409');
+        expect(asked, 2);
+        expect(await outcome('POST', '/sealed'), '409 ran');
+        expect(asked, 3);
+      });
+
+      test('may need what only the handler sets: the answer decides, as '
+          'before', () async {
+        await boot(
+          encryptResponse: (request) => request.attributes['ran']! as bool,
+        );
+        expect(
+          await outcomes('POST', '/sealed'),
+          row('200 sealed ran', '409 ran'),
+        );
+      });
+
+      test('is asked again when it said no: the write runs, and the 409 comes '
+          'after it', () async {
+        await boot(
+          encryptResponse: (request) => request.attributes['ran'] == true,
+        );
+        expect(
+          await outcomes('POST', '/sealed'),
+          row('200 sealed ran', '409 ran'),
+        );
+      });
+
+      test('refuses when it says yes only for what the handler has not set '
+          'yet', () async {
+        await boot(
+          encryptResponse: (request) => request.attributes['ran'] != true,
+        );
+        expect(
+          await outcomes('POST', '/sealed'),
+          row('200 clear ran', '409', absent: '200 clear ran'),
+        );
+      });
+
+      test(
+        'does not matter once a middleware said there is no key yet',
+        () async {
+          await boot(global: const [_KeyExchange()]);
+          expect(
+            await outcomes('POST', '/before'),
+            row('200 clear ran', '200 clear ran'),
+          );
         },
       );
-      await handshake();
-      expect(await outcome('POST', '/sealed', id: session), '200 sealed ran');
-      expect(asked, 1);
-      expect(await outcome('POST', '/sealed'), '409');
-      expect(asked, 2);
-    });
-
-    test('may need what only the handler sets: the answer decides, as '
-        'before', () async {
-      await boot(
-        encryptResponse: (request) => request.attributes['ran']! as bool,
-      );
-      expect(
-        await outcomes('POST', '/sealed'),
-        row('200 sealed ran', '409 ran'),
-      );
-    });
-
-    test('is asked again when it said no: the write runs, and the 409 comes '
-        'after it', () async {
-      await boot(
-        encryptResponse: (request) => request.attributes['ran'] == true,
-      );
-      expect(
-        await outcomes('POST', '/sealed'),
-        row('200 sealed ran', '409 ran'),
-      );
-    });
-
-    test('refuses when it says yes only for what the handler has not set '
-        'yet', () async {
-      await boot(
-        encryptResponse: (request) => request.attributes['ran'] != true,
-      );
-      expect(await outcomes('POST', '/sealed'), row('200 clear ran', '409'));
-    });
-
-    test(
-      'does not matter once a middleware said there is no key yet',
-      () async {
-        await boot(global: const [_KeyExchange()]);
-        expect(
-          await outcomes('POST', '/before'),
-          row('200 clear ran', '200 clear ran'),
-        );
-      },
-    );
-  });
+    },
+  );
 
   test(
     'a client that shakes hands on the 409 has its work done once',
@@ -417,6 +433,25 @@ void main() {
       expect(await outcome('DELETE', '/sealed', id: session), '200 sealed ran');
     },
   );
+
+  test('a first write without a session id runs before its 409, and once with '
+      'idempotent()', () async {
+    await boot();
+    Future<Response> send(String? id) => app.handle(
+      Request.fake(
+        method: 'POST',
+        path: '/once',
+        headers: {'idempotency-key': 'key-1', TeobiefySessions.header: ?id},
+      ),
+    );
+    expect((await send(null)).status, 409);
+    expect(runs, 1);
+    await handshake();
+    final again = await send(session);
+    expect(again.status, 200);
+    expect(await again.bodyText(), contains('data_enc'));
+    expect(runs, 1);
+  });
 
   group('the static keys know no session', () {
     setUp(boot);

@@ -23,12 +23,12 @@ import 'zstd_encoder.dart';
 /// - Without a session (`X-Session-Id`) and without the legacy key, the
 ///   answer is `409` with `type: SESSION_KEY_REQUIRED`, never plain data;
 ///   a body that does not decrypt is `406 Invalid payload`.
-/// - That `409` comes before the handler of a request that may change
-///   something (any method but `GET`, `HEAD` and `OPTIONS`) on a route whose
-///   answers are encrypted, so a client that shakes hands and repeats it has
-///   its work done once. The answer is not known then: a route that never
-///   has `data` in it needs [encryptResponse] or `withoutMiddleware` to
-///   serve a client without a session.
+/// - For a session id the store does not know (expired, say) that `409`
+///   comes before the handler of a request that may change something (any
+///   method but `GET`, `HEAD` and `OPTIONS`) on a route whose answers are
+///   encrypted, so a client that shakes hands and repeats it has its work
+///   done once. A client that sends no id has its request run as long as it
+///   has no body, and gets the `409` when there is `data` to encrypt.
 /// - While the cache of the sessions cannot be read, a request with a
 ///   session is `503` before its handler runs: its keys are still good, so
 ///   the client keeps them and may send the request again.
@@ -48,15 +48,16 @@ final class TeobiefyMiddleware implements Middleware {
   /// Asked after the handler has answered, so `request.route` is known
   /// also where this is global middleware, and only for a request that is
   /// not a handshake ([Teobiefy.handshakeAttribute] stays in clear
-  /// whatever this says). For a request that may change something, from a
-  /// client without a key, it is asked before the handler too: true is the
-  /// `409` at once. Global middleware does not ask then, as the route is not
-  /// known yet, and an exception then is ignored. When it returns false the answer leaves as the
-  /// handler wrote it, `data` in clear, also to a client without a
-  /// session. Requests are decrypted and checked as on any other route
-  /// either way: the body is opened with the session's `rx` key, a replay
-  /// or a body that does not open is `406`, and a body from a client
-  /// without a key is `409`.
+  /// whatever this says). For a request that may change something, with a
+  /// session id the store does not know, it is asked before the handler too:
+  /// true is the `409` at once. Global middleware does not ask then, as the
+  /// route is not known yet, and an exception then is ignored.
+  ///
+  /// When it returns false the answer leaves as the handler wrote it, `data`
+  /// in clear, also to a client without a session. Requests are decrypted
+  /// and checked as on any other route either way: the body is opened with
+  /// the session's `rx` key, a replay or a body that does not open is `406`,
+  /// and a body from a client without a key is `409`.
   ///
   /// [Teobiefy.routeIs] matches the route name as Laravel's
   /// `$request->routeIs()` does. An allowlist of the routes that encrypt,
@@ -185,10 +186,12 @@ final class TeobiefyMiddleware implements Middleware {
     }
 
     if (!const {'GET', 'HEAD', 'OPTIONS'}.contains(request.method) &&
-        await keyFor((keys) => keys.tx) == null &&
+        sessionId != null &&
+        await session() == null &&
         _willSeal(request)) {
       // The client shakes hands on a 409 and sends the request again: after
-      // the handler it would do its work twice.
+      // the handler it would do its work twice. One that sends no id may
+      // not know the handshake, and an answer without data is all it needs.
       return Teobiefy.sessionKeyRequired();
     }
 

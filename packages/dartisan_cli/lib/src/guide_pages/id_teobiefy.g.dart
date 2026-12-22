@@ -129,11 +129,12 @@ aplikasi Laravel.
   itu ditolak sebelum handler berjalan, dan session id yang tidak dikenal
   store (kedaluwarsa, server lain) dijawab `409` meski legacy key aktif.
 - Request yang bisa mengubah sesuatu (semua method selain `GET`, `HEAD`, dan
-  `OPTIONS`) mendapat `409` itu sebelum handler-nya berjalan di route yang
-  jawabannya dienkripsi, dengan atau tanpa body: client mengulangnya setelah
-  handshake, dan pekerjaannya hanya dilakukan sekali. Lihat
-  [operasi tulis tanpa sesi](#operasi-tulis-tanpa-sesi) untuk route yang tidak
-  bisa dikenali dengan cara ini.
+  `OPTIONS`) dan membawa session id yang tidak dikenal store mendapat `409` itu
+  sebelum handler-nya berjalan di route yang jawabannya dienkripsi, dengan atau
+  tanpa body: client mengulangnya setelah handshake, dan pekerjaannya hanya
+  dilakukan sekali. Lihat
+  [operasi tulis dengan sesi kedaluwarsa](#operasi-tulis-dengan-sesi-kedaluwarsa)
+  untuk hal-hal yang tidak bisa dikenali dengan cara ini.
 - Selama store itu tidak bisa dihubungi (Redis mati), request yang membawa
   sesi, juga handshake, dijawab `503`. Sesinya masih berlaku: client
   menyimpan key-nya dan mencoba lagi nanti. Tidak ada handler yang berjalan.
@@ -229,22 +230,22 @@ menyebut tipe exception, bukan pesannya, yang bisa mengutip payload. Encoder
 menjadi milik aplikasi yang menerimanya: aplikasi lain, termasuk aplikasi di
 sebuah test, memakai encoder-nya sendiri.
 
-### Operasi tulis tanpa sesi
+### Operasi tulis dengan sesi kedaluwarsa
 
-`DELETE`, atau `POST` tanpa body ("kirim ulang email"), dari client yang
-sesinya sudah kedaluwarsa ditolak sebelum handler berjalan, berdasarkan apa
-yang sudah diketahui saat itu: route-nya memakai middleware `teobiefy`, dan
+`DELETE`, atau `POST` tanpa body ("kirim ulang email"), dengan `X-Session-Id`
+yang sudah kedaluwarsa ditolak sebelum handler berjalan, berdasarkan apa yang
+sudah diketahui saat itu: route-nya memakai middleware `teobiefy`, dan
 `encryptResponse`, bila ada, mengatakan bahwa jawabannya dienkripsi. Apa yang
 akan dijawab handler belum diketahui, jadi:
 
 - Route yang jawabannya tidak punya apa pun untuk dienkripsi (`204 No Content`,
   teks, JSON tanpa `data`) ikut ditolak, padahal jawabannya sebenarnya boleh
-  lewat. Client yang melakukan handshake saat menerima `409` tidak merasakan
-  bedanya. Untuk client yang tidak pernah handshake, buat `encryptResponse`
-  mengembalikan false untuk route itu, atau lepaskan middleware-nya dengan
-  `withoutMiddleware`. Begitu pula handshake yang tidak menerima body dan
-  memasang `Teobiefy.handshakeAttribute` di handler-nya atau di middleware
-  setelah `teobiefy`.
+  lewat. Client yang mengirim session id melakukan handshake saat menerima
+  `409`, jadi tidak merasakan bedanya. Agar langsung dilayani, buat
+  `encryptResponse` mengembalikan false untuk route itu, atau lepaskan
+  middleware-nya dengan `withoutMiddleware`. Begitu pula handshake yang tidak
+  menerima body dan memasang `Teobiefy.handshakeAttribute` di handler-nya atau
+  di middleware setelah `teobiefy`, bila client mengirim id lamanya ke sana.
 - Sebagai global middleware, `teobiefy` berjalan sebelum route diketahui. Di
   sana operasi tulis tanpa body tetap berjalan, dan `409`-nya datang
   sesudahnya. Pasang middleware ini di route-nya.
@@ -255,8 +256,14 @@ akan dijawab handler belum diketahui, jadi:
   tulisnya ditolak, meski setelah handler ia akan mengembalikan false. Lebih
   baik putuskan berdasarkan route.
 
-Dengan legacy key, client yang tidak mengirim `X-Session-Id` punya kunci,
-sehingga request-nya berjalan.
+Client yang tidak mengirim `X-Session-Id` mungkin tidak mengenal handshake sama
+sekali, jadi operasi tulisnya yang tanpa body tetap berjalan. Jawaban tanpa
+`data` sampai kepadanya; jawaban dengan `data` menjadi `409` setelah
+pekerjaannya selesai, kecuali legacy key mengenkripsinya. Bila client itu
+kemudian melakukan handshake dan mengulang request-nya, pekerjaannya dilakukan
+dua kali: lakukan handshake sebelum operasi tulis pertama, atau pasang
+[`.idempotent()`](routing.md#percobaan-ulang-yang-aman) di route-nya dan kirim
+`Idempotency-Key`.
 
 ### Jawaban yang terbuka
 
@@ -311,7 +318,7 @@ Bila middleware dibuat sendiri, `TeobiefyMiddleware(encryptResponse: ...)`
 menerima fungsi yang sama, juga sebagai global middleware
 (`middleware.use([...])`): route sudah diketahui setelah handler menjawab,
 tetapi belum sebelum handler berjalan
-([operasi tulis tanpa sesi](#operasi-tulis-tanpa-sesi)).
+([operasi tulis dengan sesi kedaluwarsa](#operasi-tulis-dengan-sesi-kedaluwarsa)).
 Dua instance dengan fungsi yang sama, atau keduanya tanpa fungsi, dihitung
 satu middleware pada sebuah route, dan
 `withoutMiddleware(const [TeobiefyMiddleware()])` mengecualikan alias
@@ -336,8 +343,9 @@ satu middleware pada sebuah route, dan
   handshake: `Teobiefy.handshakeAttribute` tetap berarti "client belum
   punya kunci", dan jawaban handshake tetap terbuka apa pun jawaban
   fungsinya. Jangan memasang attribute itu untuk membiarkan jawaban lain
-  terbuka. Untuk operasi tulis dari client tanpa kunci, fungsi ini juga
-  ditanya sebelum handler berjalan, dan true berarti langsung `409`.
+  terbuka. Untuk operasi tulis dengan session id yang tidak dikenal store,
+  fungsi ini juga ditanya sebelum handler berjalan, dan true berarti langsung
+  `409`.
 - Bila fungsinya melempar exception, exception handler yang menjawab,
   sama seperti exception dari handler: sebuah error, bukan data terbuka.
 
