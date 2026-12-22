@@ -26,6 +26,7 @@ void main() {
             'APP_ENV': 'testing',
             'APP_KEY': 'base64:AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=',
             'CACHE_STORE': 'database',
+            'CACHE_TABLE': 'late_exp_cache',
             ...env,
           })
           .withLogLevel(LogLevel.emergency)
@@ -46,15 +47,17 @@ void main() {
         ),
       )).status;
 
-      // Not the migrator: other tests share the database.
-      Future<void> drop() async {
-        await Schema.dropIfExists('cache');
-        await Schema.dropIfExists('cache_locks');
-      }
+      // A table of its own, with the columns of CreateCacheTable: other tests
+      // use `cache` in the same database at the same time.
+      Future<void> drop() => Schema.dropIfExists('late_exp_cache');
 
       await app.run(() async {
         await drop();
-        await const CreateCacheTable().up(await Schema.builder());
+        await Schema.create('late_exp_cache', (table) {
+          table.string('key').primary();
+          table.mediumText('value');
+          table.integer('expiration').index();
+        });
       });
       addTearDown(() => app.run(drop));
 
@@ -78,7 +81,7 @@ void main() {
       // Kept as long as the column can say, less a day.
       final ends = await app.run(
         () async => [
-          for (final row in await DB.table('cache').get())
+          for (final row in await DB.table('late_exp_cache').get())
             (row['expiration']! as num).toInt(),
         ],
       );
