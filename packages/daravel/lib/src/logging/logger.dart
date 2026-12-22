@@ -447,6 +447,11 @@ final class JsonHandler implements LogHandler {
 /// take a worker down. At most [maxPendingBytes] wait in memory when the
 /// disk is slower than the log rate. [close] waits up to [closeTimeout] for
 /// the lines already queued.
+///
+/// In the log of an application whose directory is gone (a deploy deleted
+/// the release a long-lived process was started from), the directory is not
+/// made again: the lines go where a link in it led to (a shared `storage/`),
+/// or to stderr.
 final class DailyFileHandler implements LogHandler {
   /// Writes to one file per day in [directory], keeping [days] of them.
   DailyFileHandler(
@@ -481,6 +486,27 @@ final class DailyFileHandler implements LogHandler {
   final Duration closeTimeout;
 
   late final LogLineQueue _queue;
+
+  /// The application's directory, when [directory] is in it.
+  String? _root;
+
+  /// [directory] without its links, as it was when a file was last opened.
+  String? _linked;
+
+  /// Where the files go now ([_place]), and when that was looked up.
+  String? _placed;
+  DateTime? _placedAt;
+  bool _toStderr = false;
+
+  late final void Function(String line) _stderr;
+
+  /// Makes this the log of the application in [root].
+  void _within(String root) {
+    _root = root;
+    // Now, not when it is needed: the queue's loop runs in the root zone.
+    _stderr = _lineWriter(null, error: true);
+  }
+
   RandomAccessFile? _file;
   String? _currentDate;
   DateTime? _retryAt;
@@ -511,7 +537,16 @@ final class DailyFileHandler implements LogHandler {
 
   /// Runs in the queue's loop only, one call at a time.
   Future<void> _writeTo(Uint8List bytes, Object? target) async {
-    final path = target! as String;
+    var path = target! as String;
+    if (_root != null) {
+      final place = await _place(opening: p.basename(path) != _name(_file));
+      if (place == null) {
+        await _closeFile();
+        _stderr(utf8.decode(bytes).trimRight());
+        return;
+      }
+      path = p.join(place, p.basename(path));
+    }
     var file = _file;
     if (file == null || path != _currentDate) {
       final retryAt = _retryAt;
@@ -521,8 +556,12 @@ final class DailyFileHandler implements LogHandler {
       // The previous day's file is flushed and closed before the next opens.
       await _closeFile();
       try {
-        await Directory(directory).create(recursive: true);
+        final directory = await Directory(p.dirname(path))
+            .create(recursive: true);
         file = await File(path).open(mode: FileMode.append);
+        if (_root != null) {
+          _linked = await directory.resolveSymbolicLinks();
+        }
       } catch (error) {
         _fail(path, error);
         rethrow;
@@ -543,6 +582,40 @@ final class DailyFileHandler implements LogHandler {
       await _closeFile();
       rethrow;
     }
+  }
+
+  static String? _name(RandomAccessFile? file) =>
+      file == null ? null : p.basename(file.path);
+
+  /// The directory to write to: [directory] while the application's own is
+  /// there, then where its links led, then none. Looked up when a file is to
+  /// be opened, and every [retryAfter]: a file that was deleted while it is
+  /// open takes lines nobody will read.
+  Future<String?> _place({required bool opening}) async {
+    final now = DateTime.now();
+    final at = _placedAt;
+    if (!(opening && !_toStderr) &&
+        at != null &&
+        now.difference(at).abs() < retryAfter) {
+      return _placed;
+    }
+    _placedAt = now;
+    final linked = _linked;
+    _placed = await Directory(_root!).exists()
+        ? directory
+        : linked != null && await Directory(linked).exists()
+        ? linked
+        : null;
+    if (_toStderr != (_placed == null)) {
+      _toStderr = _placed == null;
+      _stderr(
+        _toStderr
+            ? '[daravel] The directory $_root of this process is gone: its '
+                  'log lines go to stderr now, not to $directory.'
+            : '[daravel] Writing log files in $_placed again.',
+      );
+    }
+    return _placed;
   }
 
   void _fail(String path, Object error) {
@@ -571,7 +644,7 @@ final class DailyFileHandler implements LogHandler {
     if (days <= 0) {
       return;
     }
-    final dir = Directory(directory);
+    final dir = Directory(_placed ?? directory);
     if (!dir.existsSync()) {
       return;
     }
@@ -601,6 +674,9 @@ final class DailyFileHandler implements LogHandler {
     // under it, and the file goes with the process.
     if (_queue.isIdle) {
       await _closeFile();
+    }
+    if (_toStderr) {
+      await _flushStd();
     }
   }
 }
@@ -745,6 +821,11 @@ final class Logger {
     final directory = p.isAbsolute(config.path)
         ? config.path
         : p.join(basePath, config.path);
+    // Absolute: `.` still answers in a directory that was deleted.
+    final application =
+        p.isAbsolute(config.path) || !Directory(basePath).existsSync()
+        ? null
+        : p.absolute(basePath);
     List<LogHandler> handlersFor(String name, Set<String> seen) {
       if (!seen.add(name)) {
         throw ConfigException('Log stack [$name] references itself.');
@@ -752,7 +833,13 @@ final class Logger {
       return switch (name) {
         'console' => <LogHandler>[ConsoleHandler()],
         'json' => <LogHandler>[JsonHandler()],
-        'daily' => <LogHandler>[DailyFileHandler(directory, days: config.days)],
+        'daily' => <LogHandler>[
+          if (application == null)
+            DailyFileHandler(directory, days: config.days)
+          else
+            DailyFileHandler(directory, days: config.days)
+              .._within(application),
+        ],
         'null' => <LogHandler>[],
         'stack' => <LogHandler>[
           for (final child in config.stack) ...handlersFor(child, seen),
