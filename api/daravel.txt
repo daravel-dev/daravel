@@ -7596,6 +7596,7 @@ member ExceptionHandler.rethrowAttribute field static const String
 member ExceptionHandler.solution method <T extends Object> -> void
 member ExceptionHandler.solution(0) required List<Solution> Function(T, Request)
 member ExceptionHandler.sourceLocator field var SourceLocator
+member ExceptionHandler.unavailable method <T extends Object> -> void
 member ExcludeRule.implicit getter -> bool
 member ExcludeRule.name field final String
 member ExcludeRule.names field static const Set<String>

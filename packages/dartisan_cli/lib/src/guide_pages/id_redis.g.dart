@@ -336,8 +336,12 @@ tidak ikut mengompilasi CLI.
   dan aplikasi menjawab dari sumber aslinya. `Cache.remember`,
   `rememberForever`, dan `flexible` menghitung tanpa lock dan tidak menyimpan
   apa pun: satu per satu per isolate untuk sebuah key, jadi beban sumbernya
-  lebih besar dari biasanya. Penulisan Anda sendiri (`Cache.put`) melempar
-  exception.
+  lebih besar dari biasanya. Penulisan Anda sendiri (`Cache.put`), juga lock
+  dan job yang di-push, melempar exception. Request yang tidak menangkapnya
+  dijawab `503` dengan `Retry-After` dan `{"message": "Service
+  Unavailable"}`, dan log mendapat paling banyak satu baris per detik.
+  `exceptions.unavailable<SearchDown>()` di `withExceptions` melakukan hal
+  yang sama untuk error Anda sendiri.
   Bila sebuah miss menentukan sesuatu (apakah token ini sudah dicabut?),
   baca dengan `Cache.store().getStrict(key)` atau `manyStrict(keys)`, yang
   melempar exception; denylist JWT memakainya, dan guard-nya lalu menjawab

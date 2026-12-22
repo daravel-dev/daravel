@@ -1,17 +1,20 @@
 ### Added
 
+- `ExceptionHandler.unavailable<T>()` (`withExceptions((e) => e.unavailable<SearchDown>())`): an error of type `T` that nobody caught is answered with 503 and `Retry-After`, as a full database pool is, and logged once a second at most.
 - `RedisUnavailableException`, a `RedisCommandException` for the error replies `LOADING`, `READONLY`, `MASTERDOWN` and `CLUSTERDOWN`: the server answered, and cannot serve now. It implements `CacheUnreachableException`, so the cache takes it for the outage a lost connection is.
 
 ### Changed
 
+- A `CacheUnreachableException` that a request does not catch (`Cache.put`, a lock, a pushed job or a command of your own while Redis is down) is answered with 503, `Retry-After` and `{"message": "Service Unavailable"}`, also with `APP_DEBUG`, instead of 500, and logged once a second with the number of the others (`suppressed`) instead of per request. The 503 of a session or a JWT denylist that is down has `Retry-After` too. A renderer or a reporter of your own works as before.
 - Losing the store of a `redis` or `cache` session between its read and its save no longer fails every request with a 500 after its route ran. A request that changed its session gets 503 without a cookie, since the change is lost; one that did not gets its answer, with a warning in the log.
 - After a failover behind one address (a managed service's primary endpoint, a proxy), the Redis client leaves a server that answers `READONLY` or `MASTERDOWN` and sends the command once more over a new connection, at most one a second; before, only with Sentinel, and otherwise every write failed until the connection dropped.
 
 ### Upgrade notes
 
+- An alert that counts 500s no longer sees a Redis that is down: watch the 503s, or `health_check_up`.
 - While Redis loads its data set after a restart, is a replica or has its cluster down, a cache read (`Cache.get`, `many`) is a miss, and `remember` and `flexible` compute without storing; they threw a `RedisCommandException` before. A cache pointed at a replica by mistake therefore shows in `Cache.put`, locks and the `cache` health check, no longer in `remember`.
 - `CacheSessionHandler.write` and `destroy` throw a `ServiceUnavailableHttpException` with the error of the cache as its cause, where they threw that error; so do `session.regenerate(destroy: true)` and `invalidate()`. A `SessionHandler` of your own gets the rule above by throwing one from `write`; any other error of its `write` stays a 500.
-- New public names: `RedisUnavailableException`, `Session.lostChanges`, `ServiceUnavailableHttpException.guard` (runs a callback and answers its error with 503), `HealthChecker(coordinator:)`.
+- New public names: `RedisUnavailableException`, `ExceptionHandler.unavailable`, `Session.lostChanges`, `ServiceUnavailableHttpException.guard` (runs a callback and answers its error with 503), `HealthChecker(coordinator:)`.
 - MCP endpoints no longer take an error of the default guard for a guest: whatever the guard throws is the answer (503 for a denylist or a session that cannot be read, 500 for another error).
 - Teobiefy: `TeobiefySessions.find`, `establish` and `useNonce` throw a `ServiceUnavailableHttpException` when the cache fails, and so does `TeobiefyProfiles.decodeRequest` when the replay store does; a client that takes any answer but 409 for final should repeat a 503.
 - With `APP_MAINTENANCE_DRIVER=cache` on a `redis`, `tiered` or `file` store that cannot be read, the guide's rule now holds: a server keeps the state it read last, and one that starts during the outage answers 503 until it can read the store; before, both answered as up.

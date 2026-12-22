@@ -139,7 +139,8 @@ final class Application {
       container = Container(),
       router = Router(),
       middleware = MiddlewareRegistry(),
-      exceptions = ExceptionHandler();
+      // Named here: `http` does not know `cache`.
+      exceptions = ExceptionHandler()..unavailable<CacheUnreachableException>();
 
   /// Starts fluent configuration (`Application.configure(basePath: ...)`).
   static ApplicationBuilder configure({String? basePath}) =>
