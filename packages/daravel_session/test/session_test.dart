@@ -899,6 +899,10 @@ void main() {
           for (final (explicit, expected) in [
             (null, isHttps),
             ('', isHttps),
+            // What env() of Laravel reads as null.
+            ('null', isHttps),
+            ('NULL', isHttps),
+            ('(null)', isHttps),
             ('true', true),
             ('1', true),
             ('false', false),

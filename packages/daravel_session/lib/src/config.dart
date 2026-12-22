@@ -28,11 +28,12 @@ final class SessionConfig implements ConfigSection {
   /// `SESSION_SERIALIZATION` defaults to `json` from
   /// `COMPAT_LARAVEL_VERSION=13`: only the laravel/laravel 13 skeleton sets
   /// `'serialization' => 'json'`, the framework's own default stays `php`.
-  /// `SESSION_SECURE_COOKIE`, when it is not set or empty, is `true` for an
-  /// `https` `APP_URL` and `false` for any other.
+  /// `SESSION_SECURE_COOKIE`, when it is not set, empty or `null`, is `true`
+  /// for an `https` `APP_URL` and `false` for any other.
   factory SessionConfig.fromEnv(Env env) {
     final appName = env.string('APP_NAME', 'daravel');
     final sameSite = env.string('SESSION_SAME_SITE', 'lax');
+    final https = _isHttps(env.string('APP_URL', ''));
     return SessionConfig(
       driver: env.string('SESSION_DRIVER', 'database'),
       lifetime: Duration(minutes: env.integer('SESSION_LIFETIME', 120)),
@@ -50,10 +51,15 @@ final class SessionConfig implements ConfigSection {
         null || '' => null,
         final domain => domain,
       },
-      secure: env.boolean(
-        'SESSION_SECURE_COOKIE',
-        _isHttps(env.string('APP_URL', '')),
-      ),
+      secure: switch (env
+          .maybeString('SESSION_SECURE_COOKIE')
+          ?.trim()
+          .toLowerCase()) {
+        // Not set, as Laravel's env() reads them; Env.boolean takes null
+        // for false.
+        'null' || '(null)' => https,
+        _ => env.boolean('SESSION_SECURE_COOKIE', https),
+      },
       httpOnly: env.boolean('SESSION_HTTP_ONLY', true),
       sameSite: sameSite == 'null' || sameSite.isEmpty ? null : sameSite,
       encrypt: env.boolean('SESSION_ENCRYPT', false),

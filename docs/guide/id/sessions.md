@@ -86,7 +86,7 @@ route itu, yang menjawab `419`. Bebaskan route itu dengan
 itu, atau `webMiddleware:`.
 
 ## Pengaturan
-<!-- sha256:25dd71e80ee1 -->
+<!-- sha256:0d2ce3b5016b -->
 
 | Variabel | Default | Fungsi |
 | :-- | :-- | :-- |
@@ -102,7 +102,7 @@ itu, atau `webMiddleware:`.
 | `SESSION_PARTITIONED_COOKIE` | `false` | `Partitioned` (CHIPS) pada cookie session dan `XSRF-TOKEN`, untuk aplikasi yang disematkan di situs lain |
 | `SESSION_SERIALIZATION` | `php`, `json` dengan `COMPAT_LARAVEL_VERSION=13` | Format session baru, `session.serialization` dari Laravel |
 
-Tanpa `SESSION_SECURE_COOKIE`, cookie session, `XSRF-TOKEN`, dan remember-me
+Tanpa `SESSION_SECURE_COOKIE`, atau dengan `null`, cookie session, `XSRF-TOKEN`, dan remember-me
 bersifat Secure bila `APP_URL` diawali `https://` (sebelum 1.31 tidak). Browser membuang cookie
 Secure yang datang lewat `http` biasa, jadi situs yang dibuka lewat `http`
 padahal `APP_URL`-nya `https` memulai session baru di setiap request, dan

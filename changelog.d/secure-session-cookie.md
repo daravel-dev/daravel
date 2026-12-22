@@ -1,6 +1,6 @@
 ### Changed
 
-- `daravel_session`: without `SESSION_SECURE_COOKIE`, the session and `XSRF-TOKEN` cookies, and the remember-me cookie of the session guard, are `Secure` when `APP_URL` is `https`, in every `APP_ENV`; before, an application that never set it sent its session cookie over plain `http` too, with a warning in production. `dartisan install session` no longer writes `SESSION_SECURE_COOKIE=false`. An explicit `true` or `false` stays as it is, and `false` with an `https` `APP_URL` in production keeps the boot warning that fails `dartisan doctor --production` (#844).
+- `daravel_session`: without `SESSION_SECURE_COOKIE`, the session and `XSRF-TOKEN` cookies, and the remember-me cookie of the session guard, are `Secure` when `APP_URL` is `https`, in every `APP_ENV`; before, an application that never set it sent its session cookie over plain `http` too, with a warning in production. `dartisan install session` no longer writes `SESSION_SECURE_COOKIE=false`. `null` counts as not set, as in Laravel; it meant `false`. An explicit `true` or `false` stays as it is, and `false` with an `https` `APP_URL` in production keeps the boot warning that fails `dartisan doctor --production` (#844).
 
 ### Upgrade notes
 
