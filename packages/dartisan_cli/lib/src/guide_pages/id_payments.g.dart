@@ -100,9 +100,9 @@ Yang terjadi pada checkout yang tidak berakhir baik:
   memberikan sesi yang sudah dibuatnya, invoice yang sudah ada di Xendit dicari
   lewat order-nya, dan Midtrans mengganti token sebuah order selama metode
   pembayaran belum dipilih. Di route dengan
-  [`.idempotent()`](routing.md#percobaan-ulang-yang-aman), percobaan itu memerlukan
-  `Idempotency-Key` baru dari client: kegagalan tadi sudah menjadi jawaban untuk
-  key yang lama.
+  [`.idempotent()`](routing.md#percobaan-ulang-yang-aman), error yang sudah dijawab
+  aplikasi Anda tetap menjadi jawaban untuk `Idempotency-Key` itu: client
+  mengirim key baru untuk percobaan tersebut.
 - **Gateway menolak pembayaran** (4xx selain 408, 409, dan 425): tidak ada catatan
   yang tertinggal, kecuali percobaan sebelumnya untuk order itu tidak mendapat
   jawaban.

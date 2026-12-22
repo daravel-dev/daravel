@@ -216,6 +216,10 @@ void main() {
     await app.run(() => Http.withToken('secret').get('$url/end'));
     expect(got.single.headers['authorization'], ['Bearer secret']);
     expect(got.single.headers['user-agent'], ['Daravel']);
+    got.clear();
+    await app.run(() => Http.withToken('secret').get('$url/start'));
+    expect(got, hasLength(2));
+    expect(got.last.headers['authorization'], ['Bearer secret']);
   });
 
   test('a header of the caller\'s own goes to another origin, a body and the '
@@ -283,6 +287,30 @@ void main() {
     }
   });
 
+  test('nor does it send a POST again that was answered', () async {
+    final (base, got) = await redirecting({'/start': (303, 'shop://paid')});
+    await expectLater(
+      app.run(() => Http.retry(3, delay: Duration.zero).post('$base/start')),
+      throwsA(isA<ArgumentError>()),
+    );
+    expect(got, hasLength(1));
+  });
+
+  test('a header that cannot be sent does not keep the connection', () async {
+    final (base, got) = await redirecting({});
+    await app.run(() async {
+      App.make<HttpClientFactory>().maxConnectionsPerHost = 1;
+      await expectLater(
+        Http.withHeaders(const {'x-name': 'Jörg'}).get('$base/end'),
+        throwsFormatException,
+      );
+      final next = await Http.timeout(const Duration(seconds: 5))
+          .get('$base/end');
+      expect(next.status, 200);
+    });
+    expect(got, hasLength(1));
+  });
+
   test('a chain is one try and has one timeout', () async {
     final (base, got) = await redirecting({
       '/1': (302, '/2'),
@@ -305,7 +333,7 @@ void main() {
     var asked = 0;
     slow.listen((r) async {
       final next = ++asked;
-      await Future<void>.delayed(const Duration(milliseconds: 300));
+      await Future<void>.delayed(const Duration(milliseconds: 400));
       r.response
         ..statusCode = 302
         ..headers.set('location', '/$next');
@@ -321,6 +349,6 @@ void main() {
         isA<ConnectionException>().having((e) => e.isTimeout, 'timeout', true),
       ),
     );
-    expect(asked, 3, reason: 'each alone is within the timeout');
+    expect(asked, 2, reason: 'each alone is within the timeout');
   });
 }

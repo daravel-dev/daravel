@@ -438,8 +438,14 @@ final class HttpClientFactory {
         // itself, and nothing could stop that one.
         ..followRedirects = false;
       for (final MapEntry(:key, :value) in request.headers.entries) {
-        // Not added to what dart:io has set: two user agents would go out.
-        outgoing.headers.set(key, value);
+        if (_defaultHeaders.contains(key.toLowerCase())) {
+          // Not beside what dart:io has set: two user agents would go out.
+          outgoing.headers.set(key, value);
+          continue;
+        }
+        for (final item in value) {
+          outgoing.headers.add(key, item);
+        }
       }
       if (multipart != null) {
         // Streamed part by part: addStream waits for the socket, so a file
@@ -486,7 +492,10 @@ final class HttpClientFactory {
         try {
           next = await open(method, _redirectTarget(incoming, followed, last));
         } on Object catch (error) {
-          if (error is FormatException || error is ArgumentError) {
+          // Not after a POST: retry() takes a connection error for a request
+          // to send again, and the server has answered this one.
+          if (request.method != 'POST' &&
+              (error is FormatException || error is ArgumentError)) {
             // The server's fault, not that of the caller's URL. Without the
             // address, which may hold a token.
             throw const io.RedirectException(
@@ -599,6 +608,11 @@ final class HttpClientFactory {
         mayHaveBeenSent: outgoing != null,
         method: request.method,
       );
+    } on Object {
+      // Such as a header value that cannot be sent: the open connection
+      // would keep its place.
+      outgoing?.abort();
+      rethrow;
     }
   }
 
@@ -680,8 +694,13 @@ final class HttpClientFactory {
     'cookie2',
   };
 
-  /// What dart:io sets on every request before the caller's headers.
-  static const Set<String> _defaultHeaders = {'user-agent', 'accept-encoding'};
+  /// What dart:io sets on a request before the caller's headers, the login of
+  /// the URL as `authorization`.
+  static const Set<String> _defaultHeaders = {
+    'user-agent',
+    'accept-encoding',
+    'authorization',
+  };
 
   /// Gives [next], which follows a redirect of [sent], the headers of
   /// [sent] it has not set itself, those of [_originHeaders] only on the same

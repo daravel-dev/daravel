@@ -96,8 +96,9 @@ What becomes of a checkout that does not end well:
   Stripe gets the same `Idempotency-Key` and gives the session it has made, an
   invoice that Xendit has is found by the order, and Midtrans replaces the token
   of an order as long as no payment method was chosen. On a route with
-  [`.idempotent()`](routing.md#safe-retries) that try needs a new
-  `Idempotency-Key` from the client: the failure is the answer to the old one.
+  [`.idempotent()`](routing.md#safe-retries) an error your application answered
+  with stays the answer to that `Idempotency-Key`: the client sends a new one
+  with that try.
 - **The gateway refuses the payment** (a 4xx other than 408, 409 and 425): no
   record is left, unless an earlier attempt for the order had no answer.
 - **The customer asks again** after a checkout that went well: the same
