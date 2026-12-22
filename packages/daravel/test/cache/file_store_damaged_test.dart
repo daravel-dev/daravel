@@ -201,7 +201,8 @@ void main() {
       expect(over.allowed, isFalse, reason: part);
       expect(
         await limits.availableIn(key, 2, minute),
-        lessThanOrEqualTo(minute),
+        allOf(greaterThan(Duration.zero), lessThanOrEqualTo(minute)),
+        reason: part,
       );
     }
     expect(errors, isEmpty);
@@ -255,6 +256,21 @@ void main() {
       expect(await denylist.contains('b'), isTrue);
     }, disk);
   }, onPlatform: const {'windows': Skip('no flush after the rename there')});
+
+  // On every platform: Windows reports the directory as a file in use.
+  test('a directory in the place of an entry is replaced by put and removed '
+      'by forget, with nothing left', () async {
+    for (final end in [
+      () => store.put('a', 1),
+      () async => expect(await store.forget('a'), isTrue),
+    ]) {
+      File(p.join(fileOf('a').path, 'inside')).createSync(recursive: true);
+      await end();
+      expect(Directory(fileOf('a').path).existsSync(), isFalse);
+      expect(fileOf('a').parent.listSync().whereType<Directory>(), isEmpty);
+      await store.forget('a');
+    }
+  });
 
   // What is there and cannot be read: each makes it in place of the file.
   final unreadable = <String, void Function(File file)>{

@@ -1240,7 +1240,10 @@ final class FileStore
   static Future<void> _removeDirectory(String path) async {
     final type = await FileSystemEntity.type(path, followLinks: false);
     if (type == FileSystemEntityType.directory) {
-      await Directory(path).delete(recursive: true);
+      // Out of the way first: a recursive delete also takes a file, and
+      // another process may have put its entry there meanwhile.
+      final aside = await Directory(path).rename('$path.${_tempSuffix()}.old');
+      await aside.delete(recursive: true);
     }
   }
 
@@ -1562,7 +1565,8 @@ final class FileStore
   /// A damaged entry was there, so it is not a key never seen (a nonce that
   /// was used must not pass once more). When it ends is often lost with it;
   /// callers add a key with the same [ttl] each time, so one whose file is
-  /// older than [ttl] counts as expired.
+  /// older than [ttl] counts as expired; without a [ttl] it stays until a
+  /// [put] or a [forget].
   @override
   Future<bool> add(String key, Object? value, {Duration? ttl}) =>
       _exclusive(key, () async {

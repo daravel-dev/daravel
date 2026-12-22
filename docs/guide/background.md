@@ -186,8 +186,8 @@ one. It does not wait for the disk: a power failure can take back the last
 seconds of writes or leave damaged files. `get` and `remember` take such a
 file for a miss, and the next `put` replaces it. `getStrict` throws a
 `DamagedCacheEntryException`, and `add` answers `false`, since the key was
-there, until the file is older than the `ttl` it is given; a counter starts
-over. `FileStore.putDurably` waits for the disk (one or more `fsync`s), for
+there, until the file is older than the `ttl` it is given (without one,
+until a `put` or `forget`); a counter starts over. `FileStore.putDurably` waits for the disk (one or more `fsync`s), for
 the few entries that must not be lost.
 
 ## Events

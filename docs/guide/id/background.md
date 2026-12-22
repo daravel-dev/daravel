@@ -16,7 +16,7 @@ await Queue.dispatch(const PublishPost(1)).onQueue('posts');
 <!-- /include -->
 
 ## Cache
-<!-- sha256:96b5fd4899e7 -->
+<!-- sha256:6772a0b8fa10 -->
 
 Store: `process` (bawaan: dibagi semua isolate server melalui
 coordinator), `memory` (per isolate, LRU), `file`, dan `database` (tabel
@@ -207,7 +207,8 @@ menghilangkan penulisan beberapa detik terakhir atau meninggalkan file yang
 rusak. `get` dan `remember` menganggap file seperti itu tidak ada, dan `put`
 berikutnya menggantinya. `getStrict` melempar `DamagedCacheEntryException`,
 dan `add` menjawab `false`, karena key itu pernah ada, sampai umur file
-melewati `ttl` yang diberikan; penghitung mulai lagi dari awal.
+melewati `ttl` yang diberikan (tanpa `ttl`: sampai ada `put` atau
+`forget`); penghitung mulai lagi dari awal.
 `FileStore.putDurably` menunggu disk (satu `fsync` atau lebih), untuk
 sedikit entri yang tidak boleh hilang.
 

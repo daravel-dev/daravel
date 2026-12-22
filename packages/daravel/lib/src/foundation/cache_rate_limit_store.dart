@@ -65,11 +65,28 @@ final class CacheRateLimitStore implements AlgorithmRateLimitStore {
   /// the entry.
   static Future<Object?> _read(CacheStore store, String key) async {
     try {
-      return store is StrictReadCacheStore
-          ? await store.getStrict(key)
-          : await store.get(key);
+      return await _strict(store, key);
     } on DamagedCacheEntryException {
       return null;
+    }
+  }
+
+  static Future<Object?> _strict(CacheStore store, String key) =>
+      store is StrictReadCacheStore ? store.getStrict(key) : store.get(key);
+
+  /// The end of the window; a damaged one is lost, and the window starts
+  /// again, since `add` leaves its entry alone.
+  static Future<Object?> _windowEnd(
+    CacheStore store,
+    String key,
+    Duration decay,
+  ) async {
+    try {
+      return await _strict(store, key);
+    } on DamagedCacheEntryException {
+      final end = _nowMs + decay.inMilliseconds;
+      await store.put(key, end, ttl: decay);
+      return end;
     }
   }
 
@@ -174,7 +191,7 @@ final class CacheRateLimitStore implements AlgorithmRateLimitStore {
         await store.put(hitsKey, 1, ttl: decay);
       }
     }
-    final resetAtMs = _int(await _read(store, timerKey));
+    final resetAtMs = _int(await _windowEnd(store, timerKey, decay));
     final resetAt = DateTime.fromMillisecondsSinceEpoch(
       resetAtMs == 0 ? _nowMs + decay.inMilliseconds : resetAtMs,
       isUtc: true,
