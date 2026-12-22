@@ -82,7 +82,7 @@ atau Redis Cluster, yang hanya punya database 0. Dalam keadaan itu, kosongkan
 cache dari Daravel (`dartisan cache:clear`), bukan dari Laravel.
 
 ## Konfigurasi
-<!-- sha256:a248a1aa4758 -->
+<!-- sha256:97dbe4cdc60c -->
 
 | Variabel | Default | Kegunaan |
 | :-- | :-- | :-- |
@@ -105,7 +105,8 @@ cache dari Daravel (`dartisan cache:clear`), bukan dari Laravel.
 | `QUEUE_REDIS_ENGINE` | `list` | `stream` menyimpan job di stream dengan consumer group |
 | `QUEUE_REDIS_NAMESPACE` | `daravel` | Ruang key untuk queue, terpisah dari `queues:` dari Laravel |
 
-`/up/ready` mendapat pengecekan `redis` (`PING`). Kegagalannya mengeluarkan
+`/up/ready` mendapat pengecekan `redis` (`PING` di koneksi `default`, dan di
+koneksi yang menyimpan hal-hal berikut). Kegagalannya mengeluarkan
 sebuah instance dari rotasi hanya bila tidak ada request yang bisa
 diautentikasi tanpa Redis: session disimpan di sana (`SESSION_DRIVER=redis`,
 atau `cache` di store `redis` atau `tiered`), atau ada guard JWT dengan

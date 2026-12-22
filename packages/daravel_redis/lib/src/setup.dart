@@ -118,7 +118,8 @@ extension RedisApplicationBuilder on ApplicationBuilder {
       );
 }
 
-/// `PING` on the default connection.
+/// `PING` on the default connection, and on those that requests are
+/// authenticated through, which may be other servers.
 final class _RedisHealthCheck implements LeveledHealthCheck {
   const _RedisHealthCheck();
 
@@ -128,7 +129,17 @@ final class _RedisHealthCheck implements LeveledHealthCheck {
   @override
   Future<HealthResult> check() async {
     final watch = Stopwatch()..start();
-    await Redis.command(['PING']);
+    Iterable<RedisClient> authenticating;
+    try {
+      authenticating = _authenticating(Container.current);
+    } on Object {
+      // They cannot be told: [critical] throws too, and counts as true.
+      authenticating = const [];
+    }
+    await Future.wait([
+      for (final client in {Redis.connection(), ...authenticating})
+        client.command(['PING']),
+    ]);
     return HealthResult.ok({'ms': watch.elapsedMicroseconds / 1000});
   }
 
@@ -139,34 +150,45 @@ final class _RedisHealthCheck implements LeveledHealthCheck {
             .make<ConfigRepository>()
             .section<RedisConfig>()
             .healthCritical ??
-        _authenticatesRequests(container);
+        _authenticating(container).isNotEmpty;
   }
 }
 
-/// Whether a request cannot tell who sent it while Redis is gone: its
+/// The connections without which a request cannot tell who sent it: its
 /// session, or the JWT ids that were revoked, are there. A queue in Redis
 /// is no reason: only the requests that push a job fail.
-bool _authenticatesRequests(Container container) {
+Set<RedisClient> _authenticating(Container container) {
   final config = container.make<ConfigRepository>();
-  bool inRedis(CacheStore store) => store is RedisStore || store is TieredStore;
+  final clients = <RedisClient>{};
+  void add(CacheStore store) {
+    if (store is RedisStore) {
+      clients.add(store.client);
+    } else if (store is TieredStore) {
+      clients.add(store.shared.client);
+    }
+  }
+
   if (config.hasSection<SessionConfig>()) {
     final session = config.section<SessionConfig>();
-    if (session.driver == 'redis' ||
-        session.driver == 'cache' &&
-            inRedis(
-              container.make<CacheManager>().store(session.store).store,
-            )) {
-      return true;
+    if (session.driver == 'redis') {
+      clients.add(
+        container.make<RedisManager>().connection(
+          session.connection ?? 'default',
+        ),
+      );
+    } else if (session.driver == 'cache') {
+      add(container.make<CacheManager>().store(session.store).store);
     }
   }
   final auth = container.make<AuthManager>();
-  return auth.guardNames.map(auth.guard).any((guard) {
-    if (guard is! JwtGuard) {
-      return false;
+  for (final guard in auth.guardNames.map(auth.guard)) {
+    if (guard is JwtGuard) {
+      if (guard.denylist case final CacheJwtDenylist denylist) {
+        add(denylist.store);
+      }
     }
-    final denylist = guard.denylist;
-    return denylist is CacheJwtDenylist && inRedis(denylist.store);
-  });
+  }
+  return clients;
 }
 
 /// `HORIZON_STORE=redis`: on `HORIZON_STORE_CONNECTION` (the default
