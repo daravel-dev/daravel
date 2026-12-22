@@ -122,6 +122,31 @@ void main() {
     });
   });
 
+  test('alg is written exactly as registered', () async {
+    final payload = rsa.segment({'sub': '1'});
+    String withAlg(Object? alg) => signed(rsa.segment({'alg': alg}), payload);
+    expect((await codec.verify(withAlg('HS256'))).subject, '1');
+    for (final alg in ['hs256', 'Hs256', 'hS256', 'HS256 ', ' HS256', '']) {
+      await expectLater(
+        codec.verify(withAlg(alg)),
+        throwsA(
+          isA<JwtException>().having(
+            (e) => e.message,
+            'message',
+            'Unsupported algorithm [$alg].',
+          ),
+        ),
+      );
+    }
+    // The setting is not a token.
+    for (final value in ['HS256', 'hs256', 'EdDSA', 'eddsa', 'es256']) {
+      expect(
+        JwtAlgorithm.parse(value).header.toLowerCase(),
+        value.toLowerCase(),
+      );
+    }
+  });
+
   group('tokens of the issuers in use verify', () {
     test('tymon/jwt-auth', () async {
       final claims = await JwtCodec(

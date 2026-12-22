@@ -44,7 +44,8 @@ enum JwtAlgorithm {
   /// Value of the `alg` header.
   final String header;
 
-  /// The algorithm named [value] (`HS256`, `EdDSA`, `ES256`, `RS256`).
+  /// The algorithm a setting names (`HS256`, `EdDSA`, `ES256`, `RS256`), in
+  /// lower case too. The `alg` of a token must be [header] exactly.
   static JwtAlgorithm parse(String value) => values.firstWhere(
     (a) => a.header == value || a.name == value.toLowerCase(),
     orElse: () => throw ConfigException(
@@ -580,10 +581,12 @@ final class JwtCodec {
     if (alg is! String || alg == 'none') {
       throw const JwtException('Unsupported or missing alg header.');
     }
-    final JwtAlgorithm algorithm;
-    try {
-      algorithm = JwtAlgorithm.parse(alg);
-    } on ConfigException {
+    // As it is registered (RFC 7518 §3.1), in this case: only a setting is
+    // read leniently, by [JwtAlgorithm.parse].
+    final algorithm = JwtAlgorithm.values
+        .where((a) => a.header == alg)
+        .firstOrNull;
+    if (algorithm == null) {
       throw JwtException('Unsupported algorithm [$alg].');
     }
     final kid = switch (header['kid']) {
