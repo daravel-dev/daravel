@@ -166,7 +166,12 @@ void main() {
     );
     expect([
       for (final (path, file) in _testFiles())
-        if (file.readAsStringSync() case final text)
+        // Comment lines are left out, their numbers kept.
+        if ([
+              for (final line in file.readAsLinesSync())
+                line.trimLeft().startsWith('//') ? '' : line,
+            ].join('\n')
+            case final text)
           for (final match in runs.allMatches(text))
             '$path:${'\n'.allMatches(text.substring(0, match.end)).length + 1}',
     ], isEmpty);
