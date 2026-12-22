@@ -1,4 +1,7 @@
+import 'dart:convert';
 import 'dart:math';
+
+import 'package:crypto/crypto.dart';
 
 import '../query_executor.dart';
 import 'blueprint.dart';
@@ -44,6 +47,9 @@ final class PostgresValueChecks {
     final before = {for (final (from, to) in blueprint.renameColumns) to: from};
     final table = grammar.wrap(blueprint.table);
     final statements = <String>[];
+    final taken = blueprint.changedColumns.isEmpty
+        ? <String>{}
+        : await _names(blueprint.table);
     for (final column in blueprint.changedColumns) {
       final old = await _ours(
         blueprint.table,
@@ -56,7 +62,6 @@ final class PostgresValueChecks {
         // A renamed column keeps the check under its old name, by which no
         // later change would know it, nor this one when it is run again
         // after a later statement was refused.
-        final taken = await _names(blueprint.table);
         for (final name in [...old.keys]) {
           final next = automaticNames(
             blueprint.table,
@@ -87,13 +92,15 @@ final class PostgresValueChecks {
       if (wanted == null) {
         for (final MapEntry(key: name, value: values) in old.entries) {
           final check = _check(column.name, values);
-          // Not the automatic name, by which the next change would drop it.
-          final own = _quote('${blueprint.table}_${column.name}_values');
+          final own = ownNames(
+            blueprint.table,
+            column.name,
+          ).firstWhere(taken.add);
           notices.add(
             'PostgreSQL: change() of ${blueprint.table}.${column.name} dropped '
             'the constraint ${_quote(name)}, $check. To keep it, put it back '
             'in a new migration after this one, not in one that has run: '
-            'ALTER TABLE $table ADD CONSTRAINT $own $check;',
+            'ALTER TABLE $table ADD CONSTRAINT ${_quote(own)} $check;',
           );
         }
       }
@@ -154,6 +161,21 @@ final class PostgresValueChecks {
     for (var n = 0; n < 100; n++)
       _automaticName(table, column, n == 0 ? 'check' : 'check$n'),
   };
+
+  /// The names offered for a list that is put back: not an automatic one, by
+  /// which the next change would drop it again. One that PostgreSQL would cut
+  /// has a hash of the whole name, so that two columns with the same long
+  /// beginning do not get the same.
+  static Iterable<String> ownNames(String table, String column) sync* {
+    final hash = sha1.convert(utf8.encode('$table.$column')).toString();
+    for (var n = 0; ; n++) {
+      final label = n == 0 ? 'values' : 'values$n';
+      final name = '${table}_${column}_$label';
+      yield name.length <= 63
+          ? name
+          : _automaticName(table, column, '${hash.substring(0, 8)}_$label');
+    }
+  }
 
   static String _automaticName(String table, String column, String label) {
     // Names are ASCII here ([SchemaGrammar.wrap]): a character is a byte.

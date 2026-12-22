@@ -219,6 +219,93 @@ void main() {
     );
   });
 
+  /// What [change] of [table] writes to standard error.
+  Future<List<String>> told(
+    void Function(Blueprint) change, {
+    String table = 'enum_posts',
+  }) async {
+    final lines = <String>[];
+    await IOOverrides.runZoned(
+      () => schema.table(table, change),
+      stderr: () => _Stderr(lines),
+    );
+    return lines;
+  }
+
+  /// Runs the statement that a line of [told] ends in.
+  Future<void> putBack(String line) async =>
+      (await db.executor()).execute(line.split('has run: ').last);
+
+  test('two lists dropped from one column can both be put back', () async {
+    await posts();
+    await (await db.executor()).execute(
+      "ALTER TABLE enum_posts ADD CHECK (status IN ('draft', 'x'))",
+    );
+    final lines = await told((t) => t.string('status').change());
+    expect(lines, hasLength(2));
+    expect(await checks(), isEmpty);
+    await putBack(lines.first);
+    await putBack(lines.last);
+    expect(await checks(), hasLength(2));
+    await insert('draft');
+    await expectLater(insert('published'), refused);
+  });
+
+  test('a list can be put back beside a constraint that has the '
+      'name', () async {
+    await posts();
+    await (await db.executor()).execute(
+      'ALTER TABLE enum_posts ADD CONSTRAINT enum_posts_status_values '
+      "CHECK (status <> 'secret')",
+    );
+    await putBack((await told((t) => t.string('status').change())).single);
+    expect(await checks(), hasLength(2));
+  });
+
+  test('lists of columns whose names are cut to the same 63 bytes can be '
+      'put back, dropped in one change or in two', () async {
+    final table = 'enum_${'t' * 30}';
+    final columns = [
+      for (final n in [1, 2, 3]) 'status_${'c' * 40}_$n',
+    ];
+    await posts(table: table, column: columns.first);
+    await schema.table(table, (t) {
+      for (final column in columns.skip(1)) {
+        t.enumeration(column, ['draft', 'published']).nullable();
+      }
+    });
+    expect(await checks(table), hasLength(3));
+    final lines = [
+      ...await told(table: table, (t) {
+        t.string(columns[0]).change();
+        t.string(columns[1]).nullable().change();
+      }),
+      ...await told(
+        table: table,
+        (t) => t.string(columns[2]).nullable().change(),
+      ),
+    ];
+    expect(lines, hasLength(3));
+    expect(await checks(table), isEmpty);
+    for (final line in lines) {
+      await putBack(line);
+    }
+    final names = (await checks(table)).keys;
+    expect(names, hasLength(3));
+    for (final column in columns) {
+      expect(
+        names.toSet().intersection(
+          PostgresValueChecks.automaticNames(table, column),
+        ),
+        isEmpty,
+      );
+      await expectLater(
+        db.table(table).insert({columns.first: 'draft', column: 'other'}),
+        refused,
+      );
+    }
+  });
+
   test('a list dropped with a rename is told under the new names', () async {
     await posts();
     final told = <String>[];
