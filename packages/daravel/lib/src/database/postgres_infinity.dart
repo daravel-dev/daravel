@@ -110,9 +110,26 @@ bool isOutsideDateTime(String text) =>
 
 final RegExp _farDate = RegExp(r'^(\d{6,7})-\d\d-\d\d(?: |$)');
 
-/// [date] as PostgreSQL reads it in every date type.
-String timestampText(DateTime date) =>
-    _textOf(date.microsecondsSinceEpoch - _epoch, 8, _timestamptz);
+/// [date] as a parameter, in UTC: the ISO 8601 text that every date type of
+/// PostgreSQL reads and a text type keeps, `2024-07-01T17:30:00.000Z`, with
+/// `BC` for a year before 1 and no sign for one of six digits.
+///
+/// It is the text `package:postgres` writes, which puts quotes around it when
+/// it is not in a list.
+String dateParameter(DateTime date) {
+  final utc = date.isUtc && date.runtimeType == DateTime
+      ? date
+      : DateTime.fromMicrosecondsSinceEpoch(
+          date.microsecondsSinceEpoch,
+          isUtc: true,
+        );
+  final text = utc.toIso8601String();
+  if (utc.year < 1) {
+    final year = '${1 - utc.year}'.padLeft(4, '0');
+    return '$year${text.substring(text.indexOf('-', 1))} BC';
+  }
+  return text.startsWith('+') ? text.substring(1) : text;
+}
 
 /// Reads a date type; every value written is left to the package.
 abstract base class _Codec implements pg.Codec {
