@@ -8207,6 +8207,7 @@ member Http.breaker(coolDown:) optional Duration = const Duration(seconds: 30)
 member Http.breaker(failures:) optional int = 5
 member Http.breaker(maxConcurrent:) optional int?
 member Http.breaker(service:) optional String?
+member Http.breaker(share:) optional double = 0.5
 member Http.breaker(within:) optional Duration = const Duration(minutes: 1)
 member Http.delete static method -> Future<ClientResponse>
 member Http.delete(0) required String
@@ -10956,6 +10957,7 @@ member PendingRequest.breaker(coolDown:) optional Duration = const Duration(seco
 member PendingRequest.breaker(failures:) optional int = 5
 member PendingRequest.breaker(maxConcurrent:) optional int?
 member PendingRequest.breaker(service:) optional String?
+member PendingRequest.breaker(share:) optional double = 0.5
 member PendingRequest.breaker(within:) optional Duration = const Duration(minutes: 1)
 member PendingRequest.delete method -> Future<ClientResponse>
 member PendingRequest.delete(0) required String

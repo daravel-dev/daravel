@@ -97,8 +97,8 @@ void main() {
     }
     expect(await body(await get('/fallback')), 'later');
     expect(lines(), [
-      'warning: HTTP service [payments] is open: it failed 2 times within '
-          '60s (last: HTTP 500); not called for 30s',
+      'warning: HTTP service [payments] is open: 2 of the last 2 calls '
+          'failed (last: HTTP 500); not called for 30s',
     ]);
     expect(
       await metrics(),

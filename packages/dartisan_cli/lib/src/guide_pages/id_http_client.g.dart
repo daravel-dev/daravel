@@ -108,13 +108,21 @@ Future<Object?> chargeStatus(String id) async {
 ```
 <!-- /include -->
 
-- **Terbuka** setelah `failures` kegagalan (5) dalam rentang `within`
-  (1 menit): error koneksi, timeout, atau jawaban 5xx. 4xx tetap sebuah
-  jawaban, dan error dari kode Anda sendiri, disk, atau lampiran bukan
-  kesalahan layanan itu; timeout tetap dihitung meskipun penyebabnya disk
-  atau lampiran yang lambat. Panggilan yang berhasil di antaranya tidak
-  mengulang hitungan dari nol, jadi naikkan `failures` untuk layanan yang
-  Anda panggil berkali-kali per detik.
+- **Terbuka** bila paling sedikit `failures` panggilan (5) gagal dalam
+  rentang `within` (1 menit) dan jumlah itu paling sedikit `share` (0.5,
+  separuh) dari panggilan yang sudah selesai. Yang dihitung gagal adalah
+  error koneksi, timeout, atau jawaban 5xx. 4xx tetap sebuah jawaban, dan
+  error dari kode Anda sendiri, disk, atau lampiran bukan kesalahan layanan
+  itu; timeout tetap dihitung meskipun penyebabnya disk atau lampiran yang
+  lambat. Layanan yang sibuk dengan sedikit error tetap dipakai;
+  `share: 0` membukanya berdasarkan jumlah saja.
+- **Layanan yang mati** setelah satu menit yang sibuk tidak terus dipakai
+  karena keberhasilan lamanya: `share` juga terpenuhi bila terpenuhi pada
+  bagian terakhir rentang itu. Begitu semua panggilan gagal, breaker
+  terbuka paling lama setelah seperlima `within` (12 detik), atau pada
+  kegagalan ke-`failures` bila itu datang lebih lambat. Pada layanan yang
+  menggantung, kegagalan pertama baru muncul saat panggilan pertama kena
+  timeout, jadi buat `timeout` pendek.
 - **Selama terbuka**, panggilan langsung melempar `HttpBreakerException`
   dan tidak ada yang dikirim. `service` menyebut nama layanannya dan
   `retryAfter` menyatakan berapa lama lagi sampai layanan itu dicoba
@@ -148,8 +156,8 @@ diulang. `sink` termasuk bagian dari panggilannya: unduhan yang terputus
 adalah kegagalan. Untuk beberapa panggilan sekaligus (`Future.wait`),
 masing-masing dihitung.
 
-Setiap isolate menghitung sendiri: dengan 8 worker, hingga 8 × `failures`
-panggilan gagal sebelum semua worker berhenti memanggil, dan masing-masing
+Setiap isolate menghitung sendiri: dengan 8 worker, masing-masing harus
+melihat cukup kegagalan sendiri sebelum berhenti memanggil, dan masing-masing
 mengirim panggilannya sendiri setelah `coolDown`. `maxConcurrent` juga
 berlaku per isolate. Log berisi satu baris untuk setiap perubahan status dan
 tidak satu pun untuk request yang berakhir dengan `HttpBreakerException`

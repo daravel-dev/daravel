@@ -112,12 +112,14 @@ abstract final class Http {
   static PendingRequest breaker({
     String? service,
     int failures = 5,
+    double share = 0.5,
     Duration within = const Duration(minutes: 1),
     Duration coolDown = const Duration(seconds: 30),
     int? maxConcurrent,
   }) => request().breaker(
     service: service,
     failures: failures,
+    share: share,
     within: within,
     coolDown: coolDown,
     maxConcurrent: maxConcurrent,
@@ -954,12 +956,20 @@ final class PendingRequest {
   /// with one that hangs not every caller waits for its timeout.
   /// Daravel-only.
   ///
-  /// After [failures] failures [within] a sliding window (connection
-  /// errors, timeouts and 5xx; not 4xx), however many calls succeed in
-  /// between, calls throw [HttpBreakerException] at once. When [coolDown]
-  /// has passed one call goes through while the others still fail: an
-  /// answer below 500 lets every call through again, another failure starts
-  /// the cool-down again.
+  /// Calls throw [HttpBreakerException] at once when at least [failures]
+  /// tries have failed [within] a sliding window (connection errors,
+  /// timeouts and 5xx; not 4xx), and they are at least [share] of the tries
+  /// that finished: half of them, so that a busy service with a few errors
+  /// stays in use. With a [share] of 0 the number alone decides.
+  ///
+  /// Old successes do not hide that a service has died: the share is met
+  /// too when it is met over the latest part of the window, a fifth of it
+  /// or more. When every call fails, that is after at most a fifth of
+  /// [within] (12 s) and [failures] failures.
+  ///
+  /// When [coolDown] has passed one call goes through while the others
+  /// still fail: an answer below 500 lets every call through again, another
+  /// failure starts the cool-down again.
   ///
   /// Every try of [retry] counts. Once the breaker has opened no further
   /// try is made, and the call ends with the answer or the error of its
@@ -976,6 +986,7 @@ final class PendingRequest {
   PendingRequest breaker({
     String? service,
     int failures = 5,
+    double share = 0.5,
     Duration within = const Duration(minutes: 1),
     Duration coolDown = const Duration(seconds: 30),
     int? maxConcurrent,
@@ -985,6 +996,9 @@ final class PendingRequest {
     }
     if (failures < 1) {
       throw ArgumentError.value(failures, 'failures', 'must be 1 or more');
+    }
+    if (!(share >= 0 && share <= 1)) {
+      throw ArgumentError.value(share, 'share', 'must be from 0 to 1');
     }
     if (within <= Duration.zero) {
       throw ArgumentError.value(within, 'within', 'must be above zero');
@@ -1002,6 +1016,7 @@ final class PendingRequest {
     _breaker = (
       service: service,
       failures: failures,
+      share: share,
       within: within,
       coolDown: coolDown,
       maxConcurrent: maxConcurrent,

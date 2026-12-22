@@ -5,6 +5,7 @@ import 'client.dart';
 typedef BreakerSettings = ({
   String? service,
   int failures,
+  double share,
   Duration within,
   Duration coolDown,
   int? maxConcurrent,
@@ -35,8 +36,9 @@ final class HttpBreakers {
   /// Hears each refused call.
   void Function(HttpBreakerException refusal)? onRefused;
 
-  /// Only services with a call running or a failure to remember: with the
-  /// host as the service, users may choose the names (webhooks).
+  /// Services called within their window, or not closed. With the host as
+  /// the service users may choose the names (webhooks), so [_sweep] drops
+  /// the others.
   final Map<String, _Breaker> _all = {};
   int _sweepAt = _minSweep;
   static const int _minSweep = 1000;
@@ -83,7 +85,7 @@ final class HttpBreakers {
     breaker
       ..state = state
       ..changes += 1
-      ..failedAt.clear();
+      ..slots.clear();
     onChange?.call(
       breaker.service,
       state,
@@ -102,10 +104,10 @@ final class HttpBreakers {
     );
   }
 
-  /// Drops what nobody asks for any more: the failures out of their window,
+  /// Drops what nobody asks for any more: the counts out of their window,
   /// and a service that stayed failed for ten cool-downs without a call to
-  /// try it (one still called is not closed without that try). Twice as many services are let
-  /// in before the next sweep if most of them stay.
+  /// try it (one still called is not closed without that try). Twice as
+  /// many services are let in before the next sweep if most of them stay.
   void _sweep(DateTime now) {
     for (final breaker in _all.values.toList()) {
       if (breaker.state != BreakerState.closed &&
@@ -113,7 +115,7 @@ final class HttpBreakers {
           now.difference(breaker.openedAt) >= breaker.coolDown * 10) {
         _change(breaker, BreakerState.closed, 'not called since');
       }
-      breaker.forget(now, breaker.within);
+      breaker.forget(now);
       _dropIdle(breaker);
     }
     _sweepAt = _all.length * 2 < _minSweep ? _minSweep : _all.length * 2;
@@ -122,7 +124,7 @@ final class HttpBreakers {
   void _dropIdle(_Breaker breaker) {
     if (breaker.running == 0 &&
         breaker.state == BreakerState.closed &&
-        breaker.failedAt.isEmpty &&
+        breaker.slots.isEmpty &&
         identical(_all[breaker.service], breaker)) {
       _all.remove(breaker.service);
     }
@@ -145,10 +147,14 @@ final class _Breaker {
   /// While half open: whether the one call is running.
   bool probing = false;
 
-  /// While closed: when the last failures were, and the window they count
-  /// in.
-  final List<DateTime> failedAt = [];
-  Duration within = Duration.zero;
+  /// While closed: the tries that finished within the window, oldest slot
+  /// first; at most [slotCount], however many tries there are.
+  final List<_Slot> slots = [];
+  static const int slotCount = 10;
+
+  /// The length of a slot in microseconds, set by the first try counted:
+  /// slots of two lengths could not be compared.
+  int slotLength = 1;
 
   /// While open: since when, and for how long.
   DateTime openedAt = DateTime(0);
@@ -168,11 +174,64 @@ final class _Breaker {
     }
   }
 
-  /// Forgets the failures outside [window], and those of a time to come (a
+  int _slotAt(DateTime now) => now.microsecondsSinceEpoch ~/ slotLength;
+
+  /// Forgets the slots out of the window, and those of a time to come (a
   /// clock set back).
-  void forget(DateTime now, Duration window) => failedAt.removeWhere(
-    (at) => at.isAfter(now) || now.difference(at) >= window,
-  );
+  void forget(DateTime now) {
+    final current = _slotAt(now);
+    slots.removeWhere(
+      (slot) => slot.number > current || slot.number <= current - slotCount,
+    );
+  }
+
+  /// Counts a try that finished [now].
+  void count(DateTime now, BreakerSettings settings, {required bool failed}) {
+    forget(now);
+    if (slots.isEmpty) {
+      final length = settings.within.inMicroseconds ~/ slotCount;
+      slotLength = length < 1 ? 1 : length;
+    }
+    final number = _slotAt(now);
+    if (slots.isEmpty || slots.last.number != number) {
+      slots.add(_Slot(number));
+    }
+    slots.last
+      ..finished += 1
+      ..failed += failed ? 1 : 0;
+  }
+
+  /// The tries counted that say the service is down, or null: enough
+  /// failures, and a large enough share of the tries, over the last two
+  /// slots or any longer time up to the whole window.
+  ///
+  /// Not the whole window alone: the successes of a busy minute would keep
+  /// a service that died closed for half of the next, or all of it when
+  /// few calls still finish. Not one slot alone: a short burst at its start
+  /// would open a busy service.
+  ({int failed, int finished})? down(BreakerSettings settings) {
+    var failed = 0, finished = 0;
+    for (var i = slots.length - 1; i >= 0; i--) {
+      failed += slots[i].failed;
+      finished += slots[i].finished;
+      final older = i == 0 ? null : slots[i - 1].number;
+      if ((older == null || older < slots.last.number - 1) &&
+          failed >= settings.failures &&
+          failed >= settings.share * finished) {
+        return (failed: failed, finished: finished);
+      }
+    }
+    return null;
+  }
+}
+
+/// The tries that finished in one part of the window.
+final class _Slot {
+  _Slot(this.number);
+
+  final int number;
+  int finished = 0;
+  int failed = 0;
 }
 
 /// One try that was let through.
@@ -207,7 +266,6 @@ final class BreakerTry {
           'HTTP ${response.status}',
         _ => null,
       };
-      final now = Clock.now();
       if (breaker.state == BreakerState.halfOpen) {
         breaker.probing = false;
         if (failure != null) {
@@ -215,21 +273,16 @@ final class BreakerTry {
         } else if (response != null) {
           _breakers._change(breaker, BreakerState.closed, 'it answered');
         }
-      } else {
-        breaker.forget(now, _settings.within);
-        if (failure != null) {
-          breaker
-            ..within = _settings.within
-            ..failedAt.add(now);
-          final count = breaker.failedAt.length;
-          if (count >= _settings.failures) {
-            _breakers._open(
-              breaker,
-              _settings,
-              'it failed $count times within '
-              '${_text(_settings.within)} (last: $failure)',
-            );
-          }
+      } else if (failure != null || response != null) {
+        breaker.count(Clock.now(), _settings, failed: failure != null);
+        final down = failure == null ? null : breaker.down(_settings);
+        if (down != null) {
+          _breakers._open(
+            breaker,
+            _settings,
+            '${down.failed} of the last ${down.finished} calls failed '
+            '(last: $failure)',
+          );
         }
       }
     }

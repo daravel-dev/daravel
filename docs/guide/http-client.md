@@ -102,12 +102,19 @@ Future<Object?> chargeStatus(String id) async {
 ```
 <!-- /include -->
 
-- **Opens** after `failures` failures (5) within `within` (1 minute): a
-  connection error, a timeout or a 5xx answer. A 4xx is an answer, and an
-  error of your own code, a disk or an attachment is not the service's; a
-  timeout counts even when a slow disk or attachment caused it.
-  Calls that succeed in between do not reset the count, so raise `failures`
-  for a service you call many times a second.
+- **Opens** when at least `failures` calls (5) failed within `within`
+  (1 minute) and they are at least `share` (0.5, half) of the calls that
+  finished. A failure is a connection error, a timeout or a 5xx answer. A
+  4xx is an answer, and an error of your own code, a disk or an attachment
+  is not the service's; a timeout counts even when a slow disk or
+  attachment caused it. A busy service with a few errors stays in use;
+  `share: 0` opens on the number alone.
+- **A service that dies** after a busy minute is not kept in use by its
+  old successes: `share` is also met when it is met over the latest part of
+  the window. Once every call fails, the breaker opens after at most a
+  fifth of `within` (12 s), or at failure number `failures` if that comes
+  later. With a service that hangs the first failures come only when the
+  first calls time out, so keep `timeout` short.
 - **While open**, calls throw `HttpBreakerException` at once and nothing is
   sent. `service` names the service and `retryAfter` says how long until it
   is tried again.
@@ -135,8 +142,8 @@ call that is refused at the start is not retried. A `sink` counts as part
 of its call: a download that breaks off is a failure. For several calls at
 once (`Future.wait`), each one counts.
 
-Each isolate counts for itself: with 8 workers, up to 8 × `failures` calls
-fail before every worker has stopped calling, and each sends its own call
+Each isolate counts for itself: with 8 workers, each has to see enough
+failures of its own before it stops calling, and each sends its own call
 after the cool-down. `maxConcurrent` is per isolate too. The log has one
 line for each change of state, and none for a request that ended in
 `HttpBreakerException` (full services warn once a minute at most), and `/metrics` shows

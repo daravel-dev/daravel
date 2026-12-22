@@ -115,7 +115,7 @@ void main() {
       );
     });
 
-    test('although other calls succeed in between', () async {
+    test('although some calls succeed in between', () async {
       for (var i = 0; i < 3; i++) {
         await fail(1);
         answer = 200;
@@ -137,6 +137,134 @@ void main() {
       }
       answer = 200;
       expect((await payments().get(url)).ok, isTrue);
+    });
+  });
+
+  group('with other calls that succeed', () {
+    PendingRequest charge() => http.request().breaker(service: 'payments');
+
+    /// [seconds] of [perSecond] calls, every [failing]th answered 500.
+    Future<void> traffic({
+      required int seconds,
+      int perSecond = 500,
+      int? failing,
+    }) async {
+      for (var i = 1; i <= seconds * perSecond; i++) {
+        answer = failing != null && i % failing == 0 ? 500 : 200;
+        await charge().get(url);
+        if (i % 10 == 0) {
+          Clock.travel(Duration(microseconds: 10000000 ~/ perSecond));
+        }
+      }
+    }
+
+    /// Fails [perSecond] calls a second until one is refused, and returns
+    /// how long that took.
+    Future<Duration> die({int perSecond = 1}) async {
+      final since = Clock.now();
+      answer = const ConnectionException('slow', isTimeout: true);
+      while (Clock.now().difference(since) < const Duration(minutes: 5)) {
+        try {
+          await charge().get(url);
+        } on HttpBreakerException {
+          return Clock.now().difference(since);
+        } on ConnectionException {
+          Clock.travel(Duration(microseconds: 1000000 ~/ perSecond));
+        }
+      }
+      throw StateError('It never opened.');
+    }
+
+    test('a busy service with 1% errors stays closed', () async {
+      await traffic(seconds: 30, failing: 100); // None is refused.
+      expect(fake.recorded, hasLength(15000));
+    });
+
+    test('a dead one opens after five', () async {
+      expect(await die(), const Duration(seconds: 5));
+      fake.assertSentCount(5);
+    });
+
+    test('one that dies after a busy minute opens within 12 s', () async {
+      await traffic(seconds: 60);
+      // A few calls a second finish while the others hang.
+      expect(await die(), lessThanOrEqualTo(const Duration(seconds: 12)));
+    });
+
+    test('wherever in a time slot it dies', () async {
+      for (final offset in [0, 1, 2, 3, 4, 5]) {
+        http.restore();
+        fake = http.fake({
+          '*': (ClientRequest _) => switch (answer) {
+            final int status => Http.response('', status),
+            final Object error => throw error,
+          },
+        });
+        Clock.fake(DateTime.utc(2026, 12, 22, 12, 0, offset));
+        await traffic(seconds: 12, perSecond: 100);
+        expect(
+          await die(perSecond: 2),
+          lessThanOrEqualTo(const Duration(seconds: 12)),
+          reason: 'offset $offset',
+        );
+      }
+    });
+
+    test('a rare call that fails: open at the fifth', () async {
+      await traffic(seconds: 20);
+      answer = 500;
+      for (var i = 0; i < 5; i++) {
+        Clock.travel(const Duration(seconds: 10));
+        expect((await charge().get(url)).status, 500);
+      }
+      await expectLater(
+        charge().get(url),
+        refuses(const Duration(seconds: 30)),
+      );
+    });
+
+    test('a short burst of failures does not open it', () async {
+      // At the start of a slot, in its middle and at its end.
+      for (final at in [0, 3, 5]) {
+        Clock.fake(DateTime.utc(2026, 12, 22, 13, at));
+        await traffic(seconds: 12 + at);
+        answer = 500;
+        for (var i = 0; i < 100; i++) {
+          expect((await charge().get(url)).status, 500);
+        }
+      }
+    });
+
+    test('share decides how many may fail; 0 is the count alone', () async {
+      Future<int> sentUntilRefused(double share) async {
+        http.restore();
+        fake = http.fake({
+          '*': (ClientRequest _) => Http.response('', answer as int),
+        });
+        try {
+          for (var i = 1; i <= 100; i++) {
+            answer = i % 4 == 0 ? 500 : 200;
+            await http.request().breaker(share: share).get(url);
+          }
+        } on HttpBreakerException {
+          // Counted below.
+        }
+        return fake.recorded.length;
+      }
+
+      expect(await sentUntilRefused(0), 20);
+      expect(await sentUntilRefused(0.25), 20);
+      expect(await sentUntilRefused(0.26), 100);
+    });
+
+    test('4xx answers count as calls that worked', () async {
+      await fail(5, how: 404);
+      await fail(4);
+      expect((await payments().get(url)).status, 500); // The fifth of ten.
+      await expectLater(
+        payments().get(url),
+        refuses(const Duration(seconds: 30)),
+      );
     });
   });
 
@@ -320,24 +448,23 @@ void main() {
     });
 
     test('that nobody calls any more is not kept in memory', () async {
-      PendingRequest call(int failures) =>
-          http.request().breaker(failures: failures);
-      for (var i = 0; i < 500; i++) {
-        answer = 200;
-        await call(1).get('https://up$i.example.com/');
-        answer = 500;
-        await call(1).get('https://open$i.example.com/');
-        await call(2).get('https://failed$i.example.com/');
+      await fail(3);
+      final closed = <String>[];
+      http.breakers.onChange = (service, state, _) => closed.add(service);
+      for (var minute = 0; minute < 3; minute++) {
+        Clock.travel(const Duration(minutes: 1));
+        for (var i = 0; i < 1500; i++) {
+          answer = i.isEven ? 200 : 500;
+          await http.request().breaker().get('https://h$minute-$i.example/');
+        }
       }
-      expect(http.breakers.length, 1000);
-      Clock.travel(const Duration(minutes: 1));
-      await call(2).get('https://new.example.com/');
-      expect(http.breakers.length, 501); // The open ones wait for their try.
-      Clock.travel(const Duration(minutes: 4));
-      for (var i = 0; i < 500; i++) {
-        await call(2).get('https://other$i.example.com/');
+      expect(http.breakers.length, lessThanOrEqualTo(3000));
+      expect(closed, isEmpty); // Not without the call that tries it.
+      Clock.travel(const Duration(minutes: 5));
+      for (var i = 0; i < 3000; i++) {
+        await http.request().breaker().get('https://new$i.example/');
       }
-      expect(http.breakers.length, lessThanOrEqualTo(501));
+      expect(closed, ['payments']);
     });
 
     test('is forgotten by restore()', () async {
@@ -392,6 +519,9 @@ void main() {
     expect(() => request.breaker(within: .zero), throwsArgumentError);
     expect(() => request.breaker(coolDown: .zero), throwsArgumentError);
     expect(() => request.breaker(maxConcurrent: 0), throwsArgumentError);
+    expect(() => request.breaker(share: -0.1), throwsArgumentError);
+    expect(() => request.breaker(share: 1.1), throwsArgumentError);
+    expect(() => request.breaker(share: double.nan), throwsArgumentError);
   });
 
   group('over the network', () {
