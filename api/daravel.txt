@@ -4520,6 +4520,7 @@ member AcceptanceRule.parametersFor method -> Map<String, Object?>
 member AcceptanceRule.parametersFor(0) required ValidationContext
 member AcceptanceRule.passes method -> String?
 member AcceptanceRule.passes(0) required ValidationContext
+member AcceptanceRule.schemaHint getter -> Map<String, Object?>
 member AcceptanceRule.values field final List<String>
 member ActiveUrlRule.name getter -> String
 member ActiveUrlRule.passes method -> Future<String?>
@@ -7327,11 +7328,13 @@ member DigitsBetweenRule.name getter -> String
 member DigitsBetweenRule.parameters getter -> Map<String, Object?>
 member DigitsBetweenRule.passes method -> String?
 member DigitsBetweenRule.passes(0) required ValidationContext
+member DigitsBetweenRule.schemaHint getter -> Map<String, Object?>
 member DigitsRule.length field final int
 member DigitsRule.name getter -> String
 member DigitsRule.parameters getter -> Map<String, Object?>
 member DigitsRule.passes method -> String?
 member DigitsRule.passes(0) required ValidationContext
+member DigitsRule.schemaHint getter -> Map<String, Object?>
 member DimensionsRule.constraints field final Map<String, String?>
 member DimensionsRule.name getter -> String
 member DimensionsRule.passes method -> Future<String?>
@@ -11376,6 +11379,7 @@ member PresentRule.implicit getter -> bool
 member PresentRule.name getter -> String
 member PresentRule.passes method -> String?
 member PresentRule.passes(0) required ValidationContext
+member PresentRule.schemaHint getter -> Map<String, Object?>
 member PresignedPost.fields field final Map<String, String>
 member PresignedPost.toJson method -> Map<String, Object?>
 member PresignedPost.url field final String

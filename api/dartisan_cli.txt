@@ -5,6 +5,8 @@ ctor AccessorPlan.new(0) required List<String>
 ctor AccessorPlan.new(1) required List<String>
 ctor AdoptCommand.new generative
 ctor AdoptCommand.new(root:) optional String?
+ctor ApiBreakingCommand.new generative
+ctor ApiBreakingCommand.new(0) required Application Function()
 ctor AuditCheck.new const generative
 ctor AuditCheck.new(0) required String
 ctor AuditCheck.new(1) required String
@@ -397,6 +399,7 @@ lib dartisan_cli.dart AboutCommand
 lib dartisan_cli.dart AccessorPlan
 lib dartisan_cli.dart AdoptCommand
 lib dartisan_cli.dart Ansi
+lib dartisan_cli.dart ApiBreakingCommand
 lib dartisan_cli.dart AppFactory
 lib dartisan_cli.dart ApplicationShutdownScope
 lib dartisan_cli.dart AuditCheck
@@ -760,6 +763,9 @@ member Ansi.gray value
 member Ansi.green value
 member Ansi.red value
 member Ansi.yellow value
+member ApiBreakingCommand.description getter -> String
+member ApiBreakingCommand.name getter -> String
+member ApiBreakingCommand.run method -> Future<int>
 member ApplicationShutdownScope.shutdownScope getter -> ShutdownScope
 member AuditCheck.id field final String
 member AuditCheck.name field final String
@@ -2155,6 +2161,7 @@ type AboutCommand final class extends DaravelCommand
 type AccessorPlan final class
 type AdoptCommand final class extends Command<int>
 type Ansi enum
+type ApiBreakingCommand final class extends DaravelCommand
 type AppFactory typedef Application Function()
 type ApplicationShutdownScope extension on Application
 type AuditCheck final class

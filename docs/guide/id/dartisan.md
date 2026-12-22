@@ -188,7 +188,7 @@ Yang ia ketahui adalah catatan versinya sendiri: jalankan
 menemukan sisanya.
 
 ## Serve, test, dan build
-<!-- sha256:ec07719e925a -->
+<!-- sha256:c8901f0dec8f -->
 
 | Command | Fungsinya |
 | :-- | :-- |
@@ -198,6 +198,7 @@ menemukan sisanya.
 | `route:list` | Tabel route |
 | `route:explain <METHOD> <path> [--host] [--json]` | Mengapa sebuah request cocok dengan sebuah route, meleset (`404`, `405`) atau menjalankan middleware yang dijalankannya, tanpa server ([Routing](routing.md#menjelaskan-sebuah-request)) |
 | `openapi:generate [--output]` | OpenAPI 3.1 dari route dan metadata yang dideklarasikan |
+| `api:breaking --against=<ref\|file> [--allow] [--strict] [--json]` | Perubahan API yang merusak client yang dibuat untuk versi lama; exit 1 bila ada, 2 bila tidak bisa membandingkan ([Client Flutter](flutter-client.md#aplikasi-versi-lama)) |
 | `client:flutter [--output] [--package-name] [--prefix] [--state] [--watch]` | Paket client Dart/Flutter bertipe dari route, dengan rule validasi milik server ([Client Flutter](flutter-client.md)) |
 
 ## Database

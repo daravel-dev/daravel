@@ -187,6 +187,7 @@ mechanical, and `dart analyze` finds the rest.
 | `route:list` | The route table |
 | `route:explain <METHOD> <path> [--host] [--json]` | Why a request matches a route, misses (`404`, `405`) or runs the middleware it runs, without a server ([Routing](routing.md#explaining-a-request)) |
 | `openapi:generate [--output]` | OpenAPI 3.1 from the routes and their declared metadata |
+| `api:breaking --against=<ref\|file> [--allow] [--strict] [--json]` | The API changes that break clients built for an older version; exits 1 when there are any, 2 when it could not compare ([Flutter client](flutter-client.md#old-versions-of-the-app)) |
 | `client:flutter [--output] [--package-name] [--prefix] [--state] [--watch]` | A typed Dart/Flutter client package from the routes, with the server's validation rules ([Flutter client](flutter-client.md)) |
 
 ## Database
