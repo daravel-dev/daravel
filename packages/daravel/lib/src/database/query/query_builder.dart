@@ -1454,13 +1454,17 @@ final class QueryBuilder {
 
   /// [aggregate] over the rows that [rows] returns, as a subquery.
   static QueryAst _over(QueryAst rows, AggregateClause aggregate) {
-    final column = aggregate.column;
+    var column = aggregate.column;
     if (rows.columns.isEmpty && rows.unions.isEmpty) {
       // `*` would select the joined tables' columns too, and MySQL refuses
       // a subquery with two columns of one name. As in Laravel, an
       // aggregate of a column selects that one, and the count of a page
       // (here `count()` too) the columns of the query's own table.
-      if (column is String && column != '*') {
+      if (column is String && column.contains('->')) {
+        // The value of a JSON path has no name of its own to be read by.
+        rows.columns.add('$column as aggregate_value');
+        column = 'aggregate_value';
+      } else if (column is String && column != '*') {
         rows.columns.add(column);
       } else if (rows.joins.isNotEmpty && !rows.distinct) {
         // The alias may be in the table's name: `posts as p`.
@@ -1471,7 +1475,7 @@ final class QueryBuilder {
     return QueryAst('aggregate_table')
       ..fromSubQuery = rows
       ..distinct = rows.distinct && column != '*'
-      ..aggregate = aggregate;
+      ..aggregate = AggregateClause(aggregate.function, column);
   }
 
   /// The value of the aggregate [query]; [unlockOnPostgres], it or its

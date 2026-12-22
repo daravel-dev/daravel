@@ -2305,7 +2305,7 @@ Totalnya adalah jumlah baris yang dihasilkan query di semua halaman. Untuk
 untuk `distinct` atau union baris yang tersisa: semuanya dihitung sebagai
 `SELECT COUNT(*) FROM (<query-nya>)`. MySQL dan MariaDB menolak subquery
 seperti itu bila memilih dua kolom dengan nama yang sama (`posts.id` dan
-`users.id`, atau `*` pada join): pilih kolomnya satu per satu, dengan alias
+`users.id`, atau, dengan `distinct()` atau union, `*` pada join): pilih kolomnya satu per satu, dengan alias
 untuk salah satunya. SQL mentah yang mengubah jumlah
 baris tidak terdeteksi, jadi tulis `distinct()`, bukan
 `selectRaw('DISTINCT kind')`. Dengan `lockForUpdate()` atau `sharedLock()`,
@@ -2314,7 +2314,10 @@ setiap baris yang dihitung, seperti di Laravel.
 
 `count()` dan agregat lainnya membaca union, atau query dengan `having`,
 dengan cara yang sama: `sum('total')` menjumlahkan kolom `total` dari
-baris-barisnya, dan `limit`-nya berlaku. `distinct().count()` adalah jumlah
+baris-barisnya, dan `limit`-nya berlaku. SQL mentah (`sum(DB.raw('n * 2'))`)
+juga membaca baris-baris itu, dan pada join tanpa `select()` isinya hanya
+kolom dari tabel query itu sendiri: tulis `sum('item_id')`, atau pilih apa
+yang dijumlahkan. `distinct().count()` adalah jumlah
 baris yang berbeda. Laravel mengabaikan `distinct()` di sana dan di total
 `paginate()`. Setelah `groupBy()` saja, `count()` adalah hitungan grup
 pertama, seperti di Laravel; jumlah grupnya adalah
