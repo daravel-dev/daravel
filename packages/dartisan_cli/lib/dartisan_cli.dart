@@ -30,6 +30,7 @@ import 'src/adopt_command.dart';
 import 'src/env_commands.dart';
 import 'src/tinker_command.dart';
 import 'src/make_commands.dart';
+import 'src/migrate_locked.dart';
 import 'src/queue_commands.dart';
 import 'src/client_flutter.dart';
 import 'src/daragic_export.dart';
@@ -925,7 +926,8 @@ final class MigrateCommand extends DaravelCommand {
     }
     // The first migrate of a project ends with a closing line (ADR-036).
     final first = !await (await Schema.builder()).hasTable('migrations');
-    final migrated = await App.make<Migrator>().run();
+    final migrator = App.make<Migrator>();
+    final migrated = await migrateLocked(migrator, migrator.run);
     if (migrated.isEmpty) {
       stdout.writeln('Nothing to migrate.');
     } else {
@@ -1002,7 +1004,11 @@ final class MigrateRollbackCommand extends DaravelCommand {
     if (refuseInProduction(app, argResults!, name)) {
       return 1;
     }
-    final rolledBack = await App.make<Migrator>().rollback(steps: steps);
+    final migrator = App.make<Migrator>();
+    final rolledBack = await migrateLocked(
+      migrator,
+      () => migrator.rollback(steps: steps),
+    );
     if (rolledBack.isEmpty) {
       stdout.writeln('Nothing to rollback.');
     } else {
@@ -1032,7 +1038,8 @@ final class MigrateResetCommand extends DaravelCommand {
     if (refuseInProduction(app, argResults!, name)) {
       return 1;
     }
-    final rolledBack = await App.make<Migrator>().reset();
+    final migrator = App.make<Migrator>();
+    final rolledBack = await migrateLocked(migrator, migrator.reset);
     if (rolledBack.isEmpty) {
       stdout.writeln('Nothing to rollback.');
     } else {

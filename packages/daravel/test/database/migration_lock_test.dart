@@ -1,0 +1,330 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:daravel/daravel.dart';
+import 'package:path/path.dart' as p;
+import 'package:test/test.dart';
+
+/// Two releases that migrate at once: the second waits for the first and
+/// finds nothing pending. On a SQLite file here, and on PostgreSQL when
+/// `DARAVEL_TEST_PG` is set (`postgres_migration_lock_test.dart` has what is
+/// PostgreSQL's own; package:daravel_mysql tests its driver).
+void main() {
+  final pg = Platform.environment['DARAVEL_TEST_PG'];
+
+  for (final database in ['sqlite', if (pg != null && pg.isNotEmpty) 'pgsql']) {
+    group(database, () {
+      late Directory base;
+
+      /// A release of its own: its own manager, with its own connections.
+      DatabaseManager release([Map<String, Object?> options = const {}]) {
+        final ConnectionConfig connection;
+        if (database == 'sqlite') {
+          connection = ConnectionConfig(
+            driver: 'sqlite',
+            database: p.join(base.path, 'app.sqlite'),
+            options: options,
+          );
+        } else {
+          final uri = Uri.parse(pg!);
+          final user = uri.userInfo.split(':');
+          connection = ConnectionConfig(
+            driver: 'pgsql',
+            database: uri.path.substring(1),
+            host: uri.host,
+            port: uri.port,
+            username: user.first,
+            password: user.last,
+            // The migrations have one connection: the lock takes none of it.
+            options: {'pool': 1, ...options},
+          );
+        }
+        final db = DatabaseManager(
+          DatabaseConfig(
+            defaultConnection: database,
+            connections: {database: connection},
+          ),
+        );
+        addTearDown(db.closeAll);
+        return db;
+      }
+
+      setUp(() async {
+        base = Directory.systemTemp.createTempSync('daravel_migration_lock');
+        addTearDown(() => base.deleteSync(recursive: true));
+        await SchemaBuilder(await release().executor()).dropAllTables();
+      });
+
+      Future<List<String>> tables(DatabaseManager db) async =>
+          (await SchemaBuilder(await db.executor()).getTables())..sort();
+
+      test('two runs at once migrate once', () async {
+        final log = <String>[];
+        final migrations = [_Slow('a', log), _Slow('b', log)];
+        final ran = await Future.wait([
+          Migrator(release(), migrations).run(),
+          Migrator(release(), migrations).run(),
+        ]);
+        expect(
+          ran,
+          unorderedEquals([
+            ['a', 'b'],
+            <String>[],
+          ]),
+        );
+        expect(log, ['a up', 'b up']);
+      });
+
+      test('a run waits for a rollback, a reset and a fresh', () async {
+        for (final undo in <Future<List<String>> Function(Migrator migrator)>[
+          (migrator) => migrator.rollback(),
+          (migrator) => migrator.reset(),
+          (migrator) => migrator.fresh(),
+        ]) {
+          final log = <String>[];
+          final migrations = [_Slow('a', log)];
+          await Migrator(release(), migrations).fresh();
+          log.clear();
+          final undoing = undo(Migrator(release(), migrations));
+          await _until(() => log.isNotEmpty);
+          await Migrator(release(), migrations).run();
+          await undoing;
+          // Down and up again, or dropped and up again: one at a time, and
+          // the table is there at the end.
+          expect(log.where((line) => line == 'a up'), hasLength(1));
+          expect(await tables(release()), ['a', 'migrations']);
+        }
+      });
+
+      test(
+        'a migration without a transaction is behind the lock too',
+        () async {
+          final log = <String>[];
+          final migrations = [_Slow('a', log, withinTransaction: false)];
+          await Future.wait([
+            Migrator(release(), migrations).run(),
+            Migrator(release(), migrations).run(),
+          ]);
+          expect(log, ['a up']);
+        },
+      );
+
+      test('the lock is free again after a migration failed', () async {
+        final db = release();
+        await expectLater(
+          Migrator(db, [const _Broken()]).run(),
+          throwsA(isA<StateError>()),
+        );
+        final log = <String>[];
+        expect(await Migrator(db, [_Slow('a', log)]).run(), ['a']);
+      });
+
+      test(
+        'the wait is bounded by DB_MIGRATION_LOCK_TIMEOUT, and says so',
+        () async {
+          final gate = Completer<void>();
+          final log = <String>[];
+          final holding = Migrator(release(), [
+            _Slow('a', log, until: gate.future),
+          ]).run();
+          await _until(() => log.isNotEmpty);
+
+          for (final (option, atLeast) in [('0', 0), ('1', 900)]) {
+            final watch = Stopwatch()..start();
+            await expectLater(
+              Migrator(release({'migration_lock_timeout': option}), [
+                _Slow('a', log),
+              ]).run(),
+              throwsA(
+                isA<MigrationLockException>().having(
+                  (e) => e.message,
+                  'message',
+                  contains('DB_MIGRATION_LOCK_TIMEOUT'),
+                ),
+              ),
+            );
+            expect(watch.elapsedMilliseconds, greaterThanOrEqualTo(atLeast));
+            expect(watch.elapsedMilliseconds, lessThan(atLeast + 5000));
+          }
+          expect(log, ['a up'], reason: 'nothing of the refused runs ran');
+          gate.complete();
+          await holding;
+        },
+      );
+
+      test('off takes no lock', () async {
+        final gate = Completer<void>();
+        final db = release();
+        final held = Migrator(db, const []).locked(() => gate.future);
+        await Future<void>.delayed(const Duration(milliseconds: 300));
+        final off = release({'migration_lock_timeout': 'off'});
+        expect(await Migrator(off, [_Slow('a', [])]).run(), ['a']);
+        gate.complete();
+        await held;
+      });
+
+      test('locked holds one lock for several steps, and says once that it '
+          'waits', () async {
+        final log = <String>[];
+        final migrations = [_Slow('a', log)];
+        await Migrator(release(), migrations).run();
+        log.clear();
+        final first = Migrator(release(), migrations);
+        final refreshing = first.locked(() async {
+          await first.reset();
+          return first.run();
+        });
+        await _until(() => log.isNotEmpty);
+        var waits = 0;
+        final second = Migrator(release(), migrations);
+        final ran = await second.locked(second.run, onWait: () => waits++);
+        expect(ran, isEmpty);
+        expect(waits, 1);
+        expect(await refreshing, ['a']);
+        expect(log, ['a down', 'a up']);
+      });
+    });
+  }
+
+  test('a killed process leaves no lock behind', () async {
+    final base = Directory.systemTemp.createTempSync('daravel_migration_kill');
+    addTearDown(() => base.deleteSync(recursive: true));
+    final path = p.join(base.path, 'app.sqlite');
+    final process = await Process.start(Platform.resolvedExecutable, [
+      'run',
+      p.join('test', 'database', 'support', 'migration_lock_holder.dart'),
+      path,
+    ]);
+    addTearDown(process.kill);
+    unawaited(process.stderr.drain<void>());
+    await process.stdout
+        .transform(const SystemEncoding().decoder)
+        .firstWhere((text) => text.contains('held'));
+
+    DatabaseManager db(String wait) {
+      final manager = DatabaseManager(
+        DatabaseConfig(
+          defaultConnection: 'sqlite',
+          connections: {
+            'sqlite': ConnectionConfig(
+              driver: 'sqlite',
+              database: path,
+              options: {'migration_lock_timeout': wait},
+            ),
+          },
+        ),
+      );
+      addTearDown(manager.closeAll);
+      return manager;
+    }
+
+    await expectLater(
+      Migrator(db('0'), const []).run(),
+      throwsA(isA<MigrationLockException>()),
+    );
+    process.kill(ProcessSignal.sigkill);
+    await process.exitCode;
+    expect(await Migrator(db('5'), [_Slow('a', [])]).run(), ['a']);
+  });
+
+  test('an in-memory database has nobody to wait for', () async {
+    DatabaseManager memory() {
+      final db = DatabaseManager(
+        const DatabaseConfig(
+          defaultConnection: 'sqlite',
+          connections: {
+            'sqlite': ConnectionConfig(driver: 'sqlite', database: ':memory:'),
+          },
+        ),
+      );
+      addTearDown(db.closeAll);
+      return db;
+    }
+
+    final gate = Completer<void>();
+    final held = Migrator(memory(), const []).locked(() => gate.future);
+    expect(await Migrator(memory(), [_Slow('a', [])]).run(), ['a']);
+    gate.complete();
+    await held;
+  });
+
+  test('a setting that is no number is refused by name', () async {
+    final db = DatabaseManager(
+      const DatabaseConfig(
+        defaultConnection: 'sqlite',
+        connections: {
+          'sqlite': ConnectionConfig(
+            driver: 'sqlite',
+            database: ':memory:',
+            options: {'migration_lock_timeout': 'soon'},
+          ),
+        },
+      ),
+    );
+    addTearDown(db.closeAll);
+    await expectLater(
+      Migrator(db, const []).run(),
+      throwsA(
+        isA<ConfigException>().having(
+          (e) => e.message,
+          'message',
+          allOf(contains('DB_MIGRATION_LOCK_TIMEOUT'), contains('soon')),
+        ),
+      ),
+    );
+  });
+}
+
+Future<void> _until(bool Function() condition) async {
+  final deadline = DateTime.now().add(const Duration(seconds: 10));
+  while (!condition()) {
+    if (DateTime.now().isAfter(deadline)) {
+      fail('condition not met within 10s');
+    }
+    await Future<void>.delayed(const Duration(milliseconds: 5));
+  }
+}
+
+/// Creates and drops the table [name], slowly enough for a second run to
+/// come in between; [log] says what ran.
+final class _Slow extends Migration {
+  const _Slow(this.name, this.log, {this.withinTransaction = true, this.until});
+
+  @override
+  final String name;
+  final List<String> log;
+  final Future<void>? until;
+
+  @override
+  final bool withinTransaction;
+
+  Future<void> _work() =>
+      until ?? Future<void>.delayed(const Duration(milliseconds: 200));
+
+  @override
+  Future<void> up(SchemaBuilder schema) async {
+    log.add('$name up');
+    await _work();
+    await schema.create(name, (t) => t.id());
+  }
+
+  @override
+  Future<void> down(SchemaBuilder schema) async {
+    log.add('$name down');
+    await _work();
+    await schema.dropIfExists(name);
+  }
+}
+
+final class _Broken extends Migration {
+  const _Broken();
+
+  @override
+  String get name => 'broken';
+
+  @override
+  Future<void> up(SchemaBuilder schema) => throw StateError('broken');
+
+  @override
+  Future<void> down(SchemaBuilder schema) async {}
+}

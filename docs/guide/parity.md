@@ -455,6 +455,7 @@ Laravel 12.x on the left, Daravel 1.x on the right. Every Daravel symbol below i
 | `$table->timestamps() / softDeletes() / rememberToken()` | `table.timestamps() / softDeletes() / rememberToken()` |  |
 | `$table->integer('n')->virtualAs($expression) / storedAs($expression)` | `table.integer('n').virtualAs(expression) / storedAs(expression)` | PostgreSQL gets storedAs only, as in Laravel; MariaDB needs nullable() on a generated column. |
 | `return new class extends Migration { up / down }` | `final class CreateX extends Migration { up / down }` |  |
+| `php artisan migrate --isolated` | `dartisan migrate` | Always on, for migrate:rollback, migrate:reset and migrate:fresh too, and held in the database itself (PostgreSQL advisory lock, MySQL GET_LOCK, a lock file beside SQLite) instead of the cache. The second command waits up to DB_MIGRATION_LOCK_TIMEOUT seconds (60) for the first to finish, then finds nothing to migrate, or fails with exit code 1; Laravel's ends at once with exit code 0 (or the one given to --isolated) while the first still runs. |
 | `class DatabaseSeeder extends Seeder` | `final class DatabaseSeeder extends Seeder` |  |
 | `User::factory()->count(3)->create()` | `UserFactory().count(3).create()` |  |
 

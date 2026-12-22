@@ -866,6 +866,45 @@ Laravel dan aplikasi Daravel bisa berbagi satu catatan. Command: `migrate`,
 `bool get withinTransaction` dengan false (`$withinTransaction` dari
 Laravel).
 
+Hanya satu proses pada satu waktu yang memigrasi sebuah database. `migrate`,
+`migrate:rollback`, `migrate:reset`, dan `migrate:fresh` memegang lock
+database dari awal sampai akhir. Jadi bila dua rilis mulai bersamaan, atau
+setiap container menjalankan `migrate` saat start, yang kedua menunggu lalu
+mendapati tidak ada lagi yang perlu dimigrasi. Ia menunggu paling lama
+`DB_MIGRATION_LOCK_TIMEOUT` detik (60); setelah itu command gagal dengan exit
+code 1 tanpa mengubah apa pun. Beri nilai yang lebih lama dari migrasi
+terpanjang Anda, `0` untuk langsung gagal, atau `off` untuk tanpa lock. Di
+kode, lock ini ada di `Migrator`; `migrator.locked(...)` menahannya di antara
+beberapa langkah. Seeding (`--seed`) berjalan setelah lock dilepas.
+
+| Database | Lock-nya |
+| --- | --- |
+| PostgreSQL | Advisory lock (`pg_try_advisory_xact_lock`) dalam transaksi yang tetap terbuka dan diam, di koneksinya sendiri |
+| MySQL, MariaDB | `GET_LOCK` di koneksinya sendiri, satu nama per database |
+| SQLite | Lock eksklusif pada berkas kosong di sebelah database, `database.sqlite-migrate`, yang tetap ada di sana; database in-memory tidak memerlukannya |
+
+- Koneksi lock ini di luar `DB_POOL_SIZE`: migrasi tetap berjalan dengan pool
+  berisi satu koneksi, dan server harus menerima satu koneksi tambahan.
+- Proses yang di-kill tidak meninggalkan lock: lock berakhir bersama
+  koneksinya. Namun server mungkin masih menjalankan statement terakhir dari
+  proses itu; periksa dulu sebelum mengulang `CREATE INDEX` yang lama.
+- Bila koneksi lock putus di tengah migrasi, migrasi itu diselesaikan dan
+  command berhenti sebelum migrasi berikutnya.
+- PgBouncer dalam mode transaction aman, karena lock-nya milik transaksi,
+  bukan milik sesi; `idle_transaction_timeout`-nya, bila diisi, harus lebih
+  lama dari migrasi Anda, dan pool-nya perlu dua koneksi server. Dalam mode
+  statement tidak ada transaksi yang bisa berjalan, termasuk milik lock ini:
+  jalankan migrasi langsung ke PostgreSQL, tidak lewat PgBouncer.
+- `GET_LOCK` hanya dikenal oleh satu server: jalankan migrasi lewat satu node
+  cluster Galera. Cluster yang menolaknya (`pxc_strict_mode=ENFORCING`)
+  memerlukan `off`. Jalankan migrasi ke server primary, jangan ke read
+  replica: replica punya lock sendiri.
+
+`migrate --isolated` di Laravel bersifat opsional, hanya mencakup `migrate`,
+menyimpan lock-nya di cache (yang harus dipakai bersama oleh semua server)
+paling lama satu jam, dan command kedua langsung selesai dengan status sukses
+padahal yang pertama masih bekerja.
+
 Di SQLite, perubahan yang tidak bisa dilakukan `ALTER TABLE` (`change()`,
 kolom unique atau foreign key baru, ...) membangun ulang tabel: Daravel
 menyalin baris ke samping, menghapus tabel, membuatnya lagi, lalu

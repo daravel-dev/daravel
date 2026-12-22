@@ -1,3 +1,7 @@
+import 'dart:async';
+
+import '../../foundation/exceptions.dart';
+import '../advisory_lock.dart';
 import '../database_manager.dart';
 import '../query/query_builder.dart';
 import 'schema_builder.dart';
@@ -41,8 +45,19 @@ final class MigrationStatus {
   final int? batch;
 }
 
+/// Another process migrates the database and did not finish in time, or this
+/// one lost its lock: [Migrator.locked].
+final class MigrationLockException extends DaravelException {
+  /// Why the migrations stopped.
+  const MigrationLockException(super.message);
+}
+
 /// Runs migrations in batches (`migrate`, `migrate:rollback`,
 /// `migrate:status`, `migrate:reset`).
+///
+/// [run], [rollback], [reset] and [fresh] hold a lock of the database while
+/// they work ([locked]), so of two releases that migrate at once the second
+/// waits, and then finds nothing pending.
 final class Migrator {
   /// A migrator for [migrations] (`bootstrap/migrations.dart`).
   Migrator(this._db, List<Migration> migrations)
@@ -68,8 +83,114 @@ final class Migrator {
     });
   }
 
+  /// How long [locked] waits unless `DB_MIGRATION_LOCK_TIMEOUT` says.
+  static const Duration defaultLockWait = Duration(seconds: 60);
+
+  /// Zone key of the lock [locked] holds, for the calls inside it.
+  static const Symbol _lockKey = #daravel.migrationLock;
+
+  /// Runs [body] while this process alone migrates the database: a second
+  /// process waits until [body] ends. [run], [rollback], [reset] and [fresh]
+  /// do so by themselves; use it to keep the lock between several of them
+  /// (a refresh: `reset()`, then `run()`), which join the lock around them.
+  ///
+  /// The wait is bounded: `DB_MIGRATION_LOCK_TIMEOUT` seconds (60; the
+  /// connection's option `migration_lock_timeout`), after which a
+  /// [MigrationLockException] is thrown and nothing ran. `0` does not wait,
+  /// and `off` takes no lock. [onWait] is called once when it has to wait.
+  ///
+  /// The lock is the driver's ([AdvisoryLockingDriver]) and is held on a
+  /// connection outside the pool; with a driver that has none, [body] runs
+  /// without. It ends with that connection, so a killed process leaves none
+  /// behind, and one whose connection broke stops with a
+  /// [MigrationLockException] before its next migration.
+  Future<T> locked<T>(
+    Future<T> Function() body, {
+    void Function()? onWait,
+  }) async {
+    if (_heldLock() != null) {
+      return body();
+    }
+    final wait = _lockWait();
+    final driver = await _db.connection();
+    if (wait == null || driver is! AdvisoryLockingDriver) {
+      return body();
+    }
+    final lock = await driver.advisoryLock(
+      'migrate',
+      wait: wait,
+      onWait: onWait,
+    );
+    if (lock == null) {
+      throw MigrationLockException(
+        'Another process is migrating the database of connection '
+        '[${_db.config.defaultConnection}] and has not finished within '
+        '${wait.inSeconds} seconds; nothing was migrated here. Try again '
+        'once it has, or wait longer with DB_MIGRATION_LOCK_TIMEOUT '
+        '(seconds).',
+      );
+    }
+    try {
+      return await runZoned(
+        body,
+        zoneValues: <Object?, Object?>{
+          _lockKey: (_db, _db.config.defaultConnection, lock),
+        },
+      );
+    } finally {
+      await lock.release();
+    }
+  }
+
+  /// The lock a [locked] around this call holds on this database, if any.
+  AdvisoryLock? _heldLock() => switch (Zone.current[_lockKey]) {
+    (final DatabaseManager db, final String connection, final AdvisoryLock lock)
+        when identical(db, _db) && connection == _db.config.defaultConnection =>
+      lock,
+    _ => null,
+  };
+
+  /// Before each migration: a lock lost meanwhile (its connection was
+  /// closed) may already be another process's.
+  Future<void> _ensureLocked() async {
+    final lock = _heldLock();
+    if (lock != null && !await lock.isHeld()) {
+      throw const MigrationLockException(
+        'The connection that held the migration lock was lost, so another '
+        'process may be migrating by now. Stopped before the next '
+        'migration; the ones before it are recorded. Run it again.',
+      );
+    }
+  }
+
+  /// `DB_MIGRATION_LOCK_TIMEOUT` ([defaultLockWait] unless set), or null for
+  /// `off`.
+  Duration? _lockWait() {
+    final option = _db
+        .config
+        .connections[_db.config.defaultConnection]
+        ?.options['migration_lock_timeout'];
+    final text = '${option ?? ''}'.trim().toLowerCase();
+    if (text.isEmpty) {
+      return defaultLockWait;
+    }
+    if (text == 'off') {
+      return null;
+    }
+    final seconds = int.tryParse(text);
+    if (seconds == null || seconds < 0) {
+      throw ConfigException(
+        'DB_MIGRATION_LOCK_TIMEOUT must be a number of seconds, 0 to not '
+        'wait, or `off` for no lock; got [$option].',
+      );
+    }
+    return Duration(seconds: seconds);
+  }
+
   /// Runs all pending migrations in one new batch; returns their names.
-  Future<List<String>> run() async {
+  Future<List<String>> run() => locked(_run);
+
+  Future<List<String>> _run() async {
     await install();
     final ran = await _ranNames();
     final pending = migrations.where((m) => !ran.contains(m.name)).toList();
@@ -79,6 +200,7 @@ final class Migrator {
     final batch = await _lastBatch() + 1;
     final migrated = <String>[];
     for (final migration in pending) {
+      await _ensureLocked();
       await _inTransactionIf(migration.withinTransaction, () async {
         await migration.up(SchemaBuilder(await _db.executor()));
         await _ledger().insert({'migration': migration.name, 'batch': batch});
@@ -89,7 +211,10 @@ final class Migrator {
   }
 
   /// Rolls back the last [steps] batches; returns the migration names.
-  Future<List<String>> rollback({int steps = 1}) async {
+  Future<List<String>> rollback({int steps = 1}) =>
+      locked(() => _rollback(steps));
+
+  Future<List<String>> _rollback(int steps) async {
     await install();
     final rows = await _ledger()
         .select(['migration', 'batch'])
@@ -113,14 +238,16 @@ final class Migrator {
   }
 
   /// Drops every table and re-runs all migrations (`migrate:fresh`).
-  Future<List<String>> fresh() async {
+  Future<List<String>> fresh() => locked(() async {
     final schema = SchemaBuilder(await _db.executor());
     await schema.dropAllTables();
-    return run();
-  }
+    return _run();
+  });
 
   /// Rolls back every migration.
-  Future<List<String>> reset() async {
+  Future<List<String>> reset() => locked(_reset);
+
+  Future<List<String>> _reset() async {
     await install();
     final rows = await _ledger()
         .select(['migration'])
@@ -161,6 +288,7 @@ final class Migrator {
           'in withMigrations(); cannot roll it back.',
         );
       }
+      await _ensureLocked();
       await _inTransactionIf(migration.withinTransaction, () async {
         await migration.down(SchemaBuilder(await _db.executor()));
         await _ledger().where('migration', name).delete();

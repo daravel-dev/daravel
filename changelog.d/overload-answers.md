@@ -1,3 +1,7 @@
+### Added
+
+- Migrations hold a lock of the database: `migrate`, `migrate:rollback`, `migrate:reset` and `migrate:fresh` (`Migrator.run`, `rollback`, `reset` and `fresh`) of two releases that start at once run one after the other, and the second finds nothing pending. Both ran the same migrations before, and one failed on a table that already existed. PostgreSQL uses an advisory lock in an idle transaction, which is safe behind PgBouncer in transaction mode; MySQL and MariaDB use `GET_LOCK`; SQLite locks an empty file beside the database, `<database>-migrate`. The lock is on a connection outside the pool and ends with it. `DB_MIGRATION_LOCK_TIMEOUT` is how many seconds the second waits (60; `0` fails at once, `off` takes no lock); after it a `MigrationLockException` is thrown and the command exits with 1. `Migrator.locked` holds the lock between several steps, and a driver of your own gets one by implementing `AdvisoryLockingDriver`.
+
 ### Changed
 
 - A request that found no free database connection within `DB_CONNECT_TIMEOUT` (`PoolExhaustedException`) is answered as load shedding answers, `503` with `Retry-After`, `Cache-Control: no-store` and `{"message": "Service Unavailable"}`, instead of `500 {"message": "Server Error"}`, also with `APP_DEBUG=true` and when a package's `TransactionFailure` wraps it. The default log line is written once a second at most, with the number of the ones left out in between as `suppressed`. The exception is a `QueryException` as before: a `catch`, a renderer or a reporter for either type sees every one of them, and jobs and commands are not affected.
@@ -6,6 +10,9 @@
 - `Cache.remember` extends its lock while the callback runs, for up to 30 times its `lockTimeout`. A callback that took longer than the 10 seconds the lock was taken for was started a second time by the next caller in another isolate or process.
 
 ### Upgrade notes
+
+- A migration command opens one database connection more than `DB_POOL_SIZE` while it runs, and on SQLite it leaves an empty file `<database>-migrate` beside the database. It fails after `DB_MIGRATION_LOCK_TIMEOUT` seconds (60) while another process migrates: raise it when your migrations take longer. Set it to `off` where the server refuses `GET_LOCK` (Percona XtraDB Cluster with `pxc_strict_mode=ENFORCING`).
+- `AdvisoryLock`, `AdvisoryLockingDriver` and `MigrationLockException` are new public names of `package:daravel/daravel.dart` and `package:daravel/database.dart`: a file that imports one of them and another library with one of those names has to hide one of the two.
 
 - A caller of `Cache.flexible` in another isolate or process than the one computing can get a `LockTimeoutException` when the callback takes more than 10 seconds, as one of `Cache.remember` could already; one of `remember` now gets it also where it would have started the callback again. For a callback that slow, pass a longer one: `Cache.store().flexible(key, window, callback, lockTimeout: 60.seconds)`.
 

@@ -42,6 +42,7 @@ final class MySqlDriver
     implements
         PoolReportingDriver,
         SessionTerminatingDriver,
+        AdvisoryLockingDriver,
         RetryableErrors,
         QueryErrors,
         DataExceptionErrors,
@@ -1209,6 +1210,67 @@ final class MySqlDriver
     }
     _pool = pool;
     await _reportSessionOffset(pool);
+  }
+
+  /// `GET_LOCK` on a connection of its own. Its names are the server's, not
+  /// one database's, so the database is part of the name. The lock belongs
+  /// to the session: an implicit commit (every DDL statement has one) leaves
+  /// it, the end of the connection releases it, and [AdvisoryLock.isHeld]
+  /// asks for this session's id, so a proxy that answers from another
+  /// connection does not pass for the holder.
+  ///
+  /// It is one server's: the nodes of a Galera cluster or a group that
+  /// takes writes on several members do not see each other's.
+  @override
+  Future<AdvisoryLock?> advisoryLock(
+    String name, {
+    required Duration wait,
+    void Function()? onWait,
+  }) async {
+    final lockName =
+        "CONCAT('daravel:${AdvisoryLock.checkedName(name)}:', "
+        'LEFT(SHA1(DATABASE()), 32))';
+    final connection = await my.MySQLConnection.createConnection(
+      host: host,
+      port: port,
+      userName: username ?? 'root',
+      password: password ?? '',
+      databaseName: database,
+      secure: secure,
+      verifyServerCertificate: verifyServerCertificate,
+      securityContext: tlsContext(),
+      collation: collation,
+      socketTimeout: connectTimeout,
+      allowPublicKeyRetrieval: retrievesServerPublicKey,
+      serverPublicKey: serverPublicKey,
+    );
+    Future<bool> isOne(String expression) async {
+      final result = await connection.execute('SELECT $expression AS answer');
+      return '${result.rows.first.colByName('answer')}' == '1';
+    }
+
+    try {
+      await connection.connect(timeoutMs: connectTimeout.inMilliseconds);
+      // Silent between two checks: longer than a short setting of the server.
+      await connection.execute('SET SESSION wait_timeout = 28800');
+      final taken = await AdvisoryLock.poll(
+        () => isOne('GET_LOCK($lockName, 0)'),
+        wait: wait,
+        onWait: onWait,
+      );
+      if (!taken) {
+        await connection.close();
+        return null;
+      }
+    } catch (_) {
+      await connection.close();
+      rethrow;
+    }
+    return AdvisoryLock(
+      check: () => isOne('IS_USED_LOCK($lockName) = CONNECTION_ID()'),
+      // The end of the session releases it.
+      release: connection.close,
+    );
   }
 
   /// Warns when the session of the pool just opened is not at UTC although
