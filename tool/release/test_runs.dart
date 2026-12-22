@@ -484,7 +484,7 @@ Future<TestReport> runTests(
   // What fails because the run is being stopped is not a failure.
   List<String>? before;
   var silent = Duration.zero;
-  final started = DateTime.now();
+  var written = 0;
   final ended = await runLimited(
     [
       ...prefix,
@@ -499,8 +499,13 @@ Future<TestReport> runTests(
     limit: limit,
     environment: environment,
     hangs: () {
-      final last = report.existsSync() ? report.lastModifiedSync() : started;
-      silent = DateTime.now().difference(last);
+      // Counted in the seconds this is asked, not by the clock: a machine
+      // that slept, or a Ctrl-Z, is no hang.
+      final now = _length(report);
+      silent = now == written
+          ? silent + const Duration(seconds: 1)
+          : Duration.zero;
+      written = now;
       return silent >= hangsAfter;
     },
     onStop: () => before = lines(),
@@ -539,6 +544,21 @@ Future<TestReport> runTests(
     skipReason: read.skipReason,
   );
 });
+
+/// The length of [file], 0 when it is not there. Asked of the open file:
+/// for one another program writes, Windows keeps an old size and time in
+/// the directory.
+int _length(File file) {
+  if (!file.existsSync()) {
+    return 0;
+  }
+  final open = file.openSync();
+  try {
+    return open.lengthSync();
+  } finally {
+    open.closeSync();
+  }
+}
 
 /// The last line of [output] with text on it, for a one-line reason.
 String lastLine(String output) => const LineSplitter()

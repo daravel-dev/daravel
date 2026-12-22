@@ -29,7 +29,7 @@ import 'test_runs.dart';
 ///
 /// It ends with 0 when every round passed, 1 when a test failed, 2 when a
 /// round gave no result (the time limit, nothing ran, a program that did
-/// not start) and 64 for a wrong command line.
+/// not start) or the load ended early, and 64 for a wrong command line.
 Future<void> main(List<String> args) async {
   final signals = stopOnSignals();
   try {
@@ -147,6 +147,7 @@ Future<int> repeatCommand(
         'rounds': count.rounds,
         'clean': count.clean,
         'problem': ?count.problem,
+        if (lost > 0) 'load_lost': lost,
         'failures': [
           for (final MapEntry(key: name, value: failure) in count.ranked)
             {

@@ -742,6 +742,21 @@ jobs:
       2,
     );
 
+    tree = (commit: 'ghi', dirty: false);
+    final report = StringBuffer();
+    await gatesCommand(
+      const ['--report'],
+      root: temporary.path,
+      out: report,
+      available: moving,
+      revision: () async => tree,
+    );
+    check(
+      'and is told',
+      '$report'.contains('1 round(s) without a result: the tree changed'),
+      true,
+    );
+
     // What a Ctrl-C leaves: the line is there while the round runs.
     tree = (commit: 'mno', dirty: false);
     var meanwhile = '';
@@ -912,6 +927,7 @@ Future<void> main(List<String> args) async {
         Process.runSync('sh', ['-c', 'kill -0 $child']).exitCode == 0,
         false,
       );
+      final watch = Stopwatch()..start();
       check(
         'a run that was silent for long has failed',
         say(
@@ -925,6 +941,11 @@ Future<void> main(List<String> args) async {
           ),
         ),
         'fail: 1 of 3 tests failed',
+      );
+      check(
+        'and was stopped long before its limit',
+        watch.elapsed < const Duration(minutes: 1),
+        true,
       );
       check(
         'the load runs beside the body and ends with it',

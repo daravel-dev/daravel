@@ -540,7 +540,8 @@ int _passes(List<Evidence> rounds, Shard shard) => rounds
 /// every shard of the same number passed.
 ({int shards, int passes}) _progress(List<Evidence> rounds) {
   ({int shards, int passes})? best;
-  for (final count in {for (final round in rounds) round.shard.count}) {
+  // Of the same progress, the number of shards used last.
+  for (final count in {for (final r in rounds.reversed) r.shard.count}) {
     final passes = [
       for (var i = 1; i <= count; i++) _passes(rounds, Shard(i, count)),
     ].reduce((a, b) => a < b ? a : b);
