@@ -123,6 +123,39 @@ void main() {
         }),
       );
 
+      test(
+        'a request sent to the gateway by work cancelled meanwhile is '
+        'waited for, and cancelled work sends none',
+        () => app.run(() async {
+          final token = CancellationToken();
+          var sent = 0;
+          Payment.manager.register(
+            _EventGateway(
+              event(),
+              onCreate: () {
+                sent++;
+                token.cancel('timeout');
+                // As the Http client does before and while it waits.
+                CancellationToken.current?.throwIfCancelled();
+              },
+            ),
+          );
+          Future<PaymentCheckout> checkout(String orderId) => token.run(
+            () => Payment.manager.checkout(
+              PaymentRequest(orderId: orderId, amount: 100),
+              gateway: 'fixture',
+            ),
+          );
+          await checkout('sent');
+          expect(await Payment.manager.find('sent'), isNotNull);
+          await expectLater(
+            checkout('none'),
+            throwsA(isA<OperationCancelledException>()),
+          );
+          expect(sent, 1);
+        }),
+      );
+
       for (final bytes in [65535, 65536, 1 << 20]) {
         test(
           'log payload uses a byte budget of 65535 ($bytes)',
