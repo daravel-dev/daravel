@@ -910,6 +910,12 @@ final class _Generator {
       for (final field in fields)
         if (field.type.binary) field.key,
     };
+    // What a condition can lift, with all below it: only the server knows
+    // whether it holds, and the device must not ask for an ignored field.
+    final lifted = [
+      for (final MapEntry(:key, :value) in parsed.entries)
+        if (value.any(_lifts)) key,
+    ];
     final serverOnly = <String>[];
     final checks = StringBuffer();
     final validators = StringBuffer();
@@ -918,6 +924,9 @@ final class _Generator {
         serverOnly.add('`$path`');
         continue;
       }
+      final conditional = lifted.any(
+        (key) => path == key || path.startsWith('$key.'),
+      );
       final skipped = <String>[];
       final entries = <String>[];
       for (final rule in list) {
@@ -941,12 +950,9 @@ final class _Generator {
           );
         }
 
-        final check = _check(
-          rule,
-          path,
-          message,
-          file: fileKeys.contains(path),
-        );
+        final check = conditional
+            ? null
+            : _check(rule, path, message, file: fileKeys.contains(path));
         if (check == null) {
           skipped.add(rule.name);
         } else {
@@ -1068,6 +1074,17 @@ final class _Generator {
     _inputs.write(out);
     return fields;
   }
+
+  /// Whether [rule] can exclude its field or make it optional, depending on
+  /// the rest of the input.
+  static bool _lifts(Rule rule) => switch (rule) {
+    ExcludeRule() => true,
+    ConditionalRule(:final rules, :final otherwise) => [
+      ...rules,
+      ...otherwise,
+    ].any((rule) => rule is SometimesRule || _lifts(rule)),
+    _ => false,
+  };
 
   /// Whether [rules] without a type rule still only accept strings (or
   /// values sent as strings): `in:` with string values, patterns, digits.

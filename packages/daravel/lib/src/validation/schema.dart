@@ -25,6 +25,10 @@ import 'rules.dart';
 /// anyway (`required|nullable`), `min`/`max`/`between`/`size` map to
 /// the length, value or item bounds of the field's type, and `confirmed`
 /// adds the `<field>_confirmation` property.
+///
+/// A field that only some requests need (`required_if`, `exclude_if` before
+/// `required`, a rule in [Rules.when]) is optional here, and its
+/// `description` names the condition.
 Map<String, Object?> rulesToJsonSchema(Map<String, Object> rules) {
   final root = _Node();
   for (final MapEntry(key: path, value: parsed) in RuleParser.parseMap(
@@ -33,9 +37,13 @@ Map<String, Object?> rulesToJsonSchema(Map<String, Object> rules) {
     var node = root;
     for (final part in PathPattern.parse(path).parts) {
       final parent = node;
+      final path = [
+        if (parent.path.isNotEmpty) parent.path,
+        part ?? '*',
+      ].join('.');
       node = part == null
-          ? (parent.items ??= _Node(parent))
-          : parent.children.putIfAbsent(part, () => _Node(parent));
+          ? (parent.items ??= _Node(parent, path))
+          : parent.children.putIfAbsent(part, () => _Node(parent, path));
     }
     node.rules.addAll(parsed);
   }
@@ -45,42 +53,66 @@ Map<String, Object?> rulesToJsonSchema(Map<String, Object> rules) {
 const Set<String> _boundKeys = {'minimum', 'maximum', 'minLength', 'maxLength'};
 
 final class _Node {
-  _Node([this.parent]);
+  _Node([this.parent, this.path = '']);
 
   final _Node? parent;
+
+  /// The key as written, for the descriptions.
+  final String path;
   final Map<String, _Node> children = <String, _Node>{};
   final List<Rule> rules = <Rule>[];
   _Node? items;
 
-  /// Whether the validator refuses an input without this field.
-  bool get required =>
-      _requiredBelow ||
-      rules.any((r) => r.implicit && r.schemaHint['required'] == true) &&
-          !rules.any(_canBe<SometimesRule>);
+  /// Whether the validator refuses every input without this field. What it
+  /// refuses under a condition only is optional, and [_conditions] says when.
+  bool get required => _needed && !_ignored;
+
+  /// Whether the field is required when no rule excludes it.
+  late final bool _needed =
+      _neededBelow || rules.any(_requires) && !rules.any(_canBe<SometimesRule>);
 
   /// Whether a named field below this one is required. The validator looks
   /// for `address.city` whether `address` was sent, is null or has the rule
   /// `sometimes`; what `*` stands for it only looks for in the elements
-  /// there are ([PathPattern.expand]), and never below an excluded field.
-  late final bool _requiredBelow = children.values.any(
-    (child) => child.required && !child._excludable,
+  /// there are ([PathPattern.expand]).
+  late final bool _neededBelow = children.values.any(
+    (child) => child._needed && !child._excludedFirst,
   );
+
+  /// Whether some input excludes this field, or one it is below, before it
+  /// is found to be missing.
+  bool get _ignored => _excludedFirst || _excludedAbove != null;
+
+  /// The rules run in their order: in `required|exclude_if:a,1` the second
+  /// one comes too late.
+  late final bool _excludedFirst = rules
+      .takeWhile((rule) => !_requires(rule))
+      .any(_canBe<ExcludeRule>);
+
+  /// The outermost field above this one that can be excluded, and this one
+  /// with it.
+  late final _Node? _excludedAbove = switch (parent) {
+    null => null,
+    final parent =>
+      parent._excludedAbove ??
+          (parent.rules.any(_canBe<ExcludeRule>) ? parent : null),
+  };
 
   /// Whether null is refused although the rules say `nullable`, which only
   /// skips the rules that are not implicit.
   bool get _refusesNull =>
-      _requiredBelow ||
-      rules.any(
-        (rule) => switch (rule) {
-          RequiredRule() || FilledRule() => true,
-          AcceptanceRule(:final other) => other == null,
-          _ => false,
-        },
-      );
+      !_ignored &&
+      (_neededBelow ||
+          rules.any(
+            (rule) => switch (rule) {
+              RequiredRule() || FilledRule() => true,
+              AcceptanceRule(:final other) => other == null,
+              _ => false,
+            },
+          ));
 
-  /// Whether a rule can drop this field, or one it is below.
-  late final bool _excludable =
-      rules.any(_canBe<ExcludeRule>) || (parent?._excludable ?? false);
+  static bool _requires(Rule rule) =>
+      rule.implicit && rule.schemaHint['required'] == true;
 
   /// Whether [rule] is a [T], or one under some condition.
   static bool _canBe<T extends Rule>(Rule rule) => switch (rule) {
@@ -88,6 +120,92 @@ final class _Node {
       rules.any(_canBe<T>) || otherwise.any(_canBe<T>),
     _ => rule is T,
   };
+
+  /// When a field that the schema calls optional is required or ignored, in
+  /// sentences: a JSON Schema of single fields has no keyword for it.
+  List<String> get _conditions {
+    final ignored = rules.map(_ignoredWhen).nonNulls.toList();
+    final above = _excludedAbove;
+    return [
+      ...ignored,
+      if (required || ignored.contains('Ignored.'))
+        ...const <String>[]
+      else if (_needed)
+        ignored.isEmpty && above != null
+            ? 'Required, unless `${above.path}` is ignored.'
+            : 'Required otherwise.'
+      else if (rules.any((rule) => rule is SometimesRule))
+        ...const <String>[]
+      else if (rules.any(_requires))
+        'Required, unless a condition that only the server knows holds.'
+      else
+        ...rules.map(_requiredWhen).nonNulls,
+    ];
+  }
+
+  static const _server = 'under a condition that only the server knows';
+
+  static String? _ignoredWhen(Rule rule) => switch (rule) {
+    ExcludeRule(:final name, :final other?, :final values) => switch (name) {
+      'exclude_if' => 'Ignored when ${_is(other, values)}.',
+      'exclude_unless' => 'Ignored unless ${_is(other, values)}.',
+      'exclude_with' => 'Ignored when `$other` is sent.',
+      _ => 'Ignored when ${_or([other, ...values])} is empty.',
+    },
+    ExcludeRule() => 'Ignored.',
+    ConditionalRule() when _canBe<ExcludeRule>(rule) => 'Ignored $_server.',
+    _ => null,
+  };
+
+  static String? _requiredWhen(Rule rule) => switch (rule) {
+    RequiredIfRule(:final other, :final values) ||
+    DependentRule(
+      name: 'present_if',
+      :final other,
+      :final values,
+    ) => 'Required when ${_is(other, values)}.',
+    RequiredUnlessRule(:final other, :final values) ||
+    DependentRule(
+      name: 'present_unless',
+      :final other,
+      :final values,
+    ) => 'Required unless ${_is(other, values)}.',
+    RequiredWithRule(:final others) =>
+      'Required when ${_or(others)} is not empty.',
+    RequiredWithAllRule(:final others) =>
+      'Required when ${_and(others)} not empty.',
+    RequiredWithoutRule(:final others) =>
+      'Required when ${_or(others)} is empty.',
+    RequiredWithoutAllRule(:final others) =>
+      'Required when ${_and(others)} empty.',
+    PresenceWithRule(name: 'present_with', :final others) =>
+      'Required when ${_or(others)} is sent.',
+    PresenceWithRule(name: 'present_with_all', :final others) =>
+      'Required when ${_and(others)} sent.',
+    RequiredIfAcceptedRule(:final other) =>
+      'Required when `$other` is accepted.',
+    AcceptanceConditionRule(name: 'required_if_declined', :final other) =>
+      'Required when `$other` is declined.',
+    AcceptanceRule(:final name, :final other?, :final values) =>
+      'Must be ${name.split('_').first} when ${_is(other, values)}.',
+    ConditionalRule(:final rules, :final otherwise)
+        when [
+          ...rules,
+          ...otherwise,
+        ].any((rule) => _requires(rule) || _requiredWhen(rule) != null) =>
+      'Required $_server.',
+    _ => null,
+  };
+
+  static String _or(Iterable<String> names) =>
+      names.map((name) => '`$name`').join(' or ');
+
+  static String _and(List<String> names) =>
+      '${names.map((name) => '`$name`').join(' and ')} '
+      '${names.length == 1 ? 'is' : 'are'}';
+
+  static String _is(String other, List<String> values) =>
+      '`$other` is ${_or(values)}';
 
   bool get confirmed => rules.any((r) => r is ConfirmedRule);
 
@@ -151,6 +269,10 @@ final class _Node {
       } else if (type == null) {
         schema['nullable'] = true;
       }
+    }
+    final description = [?schema['description'], ..._conditions].join(' ');
+    if (description.isNotEmpty) {
+      schema['description'] = description;
     }
     return schema;
   }

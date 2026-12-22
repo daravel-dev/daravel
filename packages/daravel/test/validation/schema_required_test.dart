@@ -211,7 +211,12 @@ void main() {
     expect(schema, isNot(contains('required')));
     expect((schema['properties']! as Json)['a'], {
       'type': ['object', 'null'],
-      'properties': {'x': <String, Object?>{}},
+      'properties': {
+        'x': {
+          'description':
+              'Required, unless a condition that only the server knows holds.',
+        },
+      },
     });
   });
 
@@ -239,19 +244,239 @@ void main() {
     },
   );
 
-  test('what can be excluded requires nothing of its parent', () async {
-    final rules = {
-      'a': 'exclude_without:none|array',
-      'a.x': 'required',
-      'b.x': 'exclude_without:none|required',
-      'c': [
-        Rules.whenInput((_) => true, [Rules.exclude()]),
-        Rules.array(),
-      ],
-      'c.x': 'required',
-    };
-    expect(await Validator(const {}, rules).passes(), isTrue);
-    expect(rulesToJsonSchema(rules), isNot(contains('required')));
+  // A condition has no word in a JSON Schema of single fields: the schema
+  // allows what some request may do, and the description names the rest.
+  group('a condition: optional when the server accepts it once,', () {
+    for (final (name, rules, accepted, refused, description)
+        in <(String, Map<String, Object>, Json, Json?, String?)>[
+          (
+            'exclude_if',
+            {'x': 'exclude_if:kind,a,b|required|nullable'},
+            {'kind': 'a'},
+            {'kind': 'c'},
+            'Ignored when `kind` is `a` or `b`. Required otherwise.',
+          ),
+          (
+            'exclude_unless',
+            {'x': 'exclude_unless:kind,a|required'},
+            {'kind': 'c'},
+            {'kind': 'a'},
+            'Ignored unless `kind` is `a`. Required otherwise.',
+          ),
+          (
+            'exclude_with',
+            {'x': 'exclude_with:kind|required'},
+            {'kind': 'a'},
+            {},
+            'Ignored when `kind` is sent. Required otherwise.',
+          ),
+          (
+            'exclude_without',
+            {'x': 'exclude_without:kind,other|required'},
+            {'kind': 'a'},
+            {'kind': 'a', 'other': 'b'},
+            'Ignored when `kind` or `other` is empty. Required otherwise.',
+          ),
+          ('exclude', {'x': 'exclude|required'}, {}, null, 'Ignored.'),
+          (
+            'exclude after required: too late',
+            {'x': 'required|exclude_if:kind,a'},
+            {'kind': 'a', 'x': 1},
+            {'kind': 'a'},
+            'Ignored when `kind` is `a`.',
+          ),
+          (
+            'required_if',
+            {'x': 'required_if:kind,a|nullable'},
+            {'kind': 'c'},
+            {'kind': 'a'},
+            'Required when `kind` is `a`.',
+          ),
+          (
+            'required_unless',
+            {'x': 'required_unless:kind,a,b'},
+            {'kind': 'b'},
+            {'kind': 'c'},
+            'Required unless `kind` is `a` or `b`.',
+          ),
+          (
+            'required_with',
+            {'x': 'required_with:kind,other'},
+            {},
+            {'other': 'a'},
+            'Required when `kind` or `other` is not empty.',
+          ),
+          (
+            'required_with_all',
+            {'x': 'required_with_all:kind,other'},
+            {'other': 'a'},
+            {'kind': 'a', 'other': 'a'},
+            'Required when `kind` and `other` are not empty.',
+          ),
+          (
+            'required_without',
+            {'x': 'required_without:kind,other'},
+            {'kind': 'a', 'other': 'a'},
+            {'other': 'a'},
+            'Required when `kind` or `other` is empty.',
+          ),
+          (
+            'required_without_all',
+            {'x': 'required_without_all:kind,other'},
+            {'other': 'a'},
+            {},
+            'Required when `kind` and `other` are empty.',
+          ),
+          (
+            'required_if_accepted',
+            {'x': 'required_if_accepted:kind'},
+            {'kind': false},
+            {'kind': true},
+            'Required when `kind` is accepted.',
+          ),
+          (
+            'required_if_declined',
+            {'x': 'required_if_declined:kind'},
+            {'kind': true},
+            {'kind': false},
+            'Required when `kind` is declined.',
+          ),
+          (
+            'present_if',
+            {'x': 'present_if:kind,a'},
+            {'kind': 'c'},
+            {'kind': 'a'},
+            'Required when `kind` is `a`.',
+          ),
+          (
+            'present_unless',
+            {'x': 'present_unless:kind,a'},
+            {'kind': 'a'},
+            {'kind': 'c'},
+            'Required unless `kind` is `a`.',
+          ),
+          (
+            'present_with',
+            {'x': 'present_with:kind,other'},
+            {},
+            {'kind': null},
+            'Required when `kind` or `other` is sent.',
+          ),
+          (
+            'present_with_all',
+            {'x': 'present_with_all:kind,other'},
+            {'kind': 'a'},
+            {'kind': 'a', 'other': 'a'},
+            'Required when `kind` and `other` are sent.',
+          ),
+          (
+            'accepted_if',
+            {'x': 'accepted_if:kind,a'},
+            {'kind': 'c'},
+            {'kind': 'a'},
+            'Must be accepted when `kind` is `a`.',
+          ),
+          (
+            'required under a condition in code',
+            {
+              'x': [
+                Rules.whenInput((input) => input['kind'] == 'a', [
+                  Rules.required(),
+                ]),
+              ],
+            },
+            {'kind': 'c'},
+            {'kind': 'a'},
+            'Required under a condition that only the server knows.',
+          ),
+          (
+            'sometimes under a condition in code',
+            {
+              'x': [
+                Rules.required(),
+                Rules.whenInput((input) => input['kind'] == 'c', [
+                  Rules.sometimes(),
+                ]),
+              ],
+            },
+            {'kind': 'c'},
+            {'kind': 'a'},
+            'Required, unless a condition that only the server knows holds.',
+          ),
+          (
+            'excluded under a condition in code',
+            {
+              'x': [
+                Rules.whenInput((input) => input['kind'] == 'c', [
+                  Rules.exclude(),
+                ]),
+                Rules.required(),
+              ],
+            },
+            {'kind': 'c'},
+            {'kind': 'a'},
+            'Ignored under a condition that only the server knows. '
+                'Required otherwise.',
+          ),
+          (
+            'sometimes and required_if',
+            {'x': 'sometimes|required_if:kind,a'},
+            {'kind': 'a'},
+            null,
+            null,
+          ),
+        ]) {
+      test(name, () async {
+        final schema = rulesToJsonSchema(rules);
+        final x = (schema['properties']! as Json)['x']! as Json;
+        expect(await Validator(accepted, rules).passes(), isTrue);
+        if (refused != null) {
+          expect(await Validator(refused, rules).passes(), isFalse);
+        }
+        final required = schema['required'] as List<Object?>? ?? const [];
+        expect(required.contains('x'), accepted.containsKey('x'));
+        expect(x['description'], description);
+        if ('${rules['x']}'.contains('nullable')) {
+          expect(x['nullable'], isTrue);
+          final withNull = Validator({...accepted, 'x': null}, rules);
+          expect(await withNull.passes(), isTrue);
+        }
+      });
+    }
+
+    test('a field below an excluded one', () async {
+      final rules = {'a': 'exclude_if:kind,a|array', 'a.x': 'required'};
+      expect(
+        await Validator(const {
+          'kind': 'a',
+          'a': {'y': 1},
+        }, rules).passes(),
+        isTrue,
+      );
+      expect(await Validator(const {'kind': 'c'}, rules).passes(), isFalse);
+      expect(rulesToJsonSchema(rules), {
+        'type': 'object',
+        'properties': {
+          'a': {
+            'type': 'object',
+            'properties': {
+              'x': {'description': 'Required, unless `a` is ignored.'},
+            },
+            'description': 'Ignored when `kind` is `a`. Required otherwise.',
+          },
+        },
+      });
+    });
+
+    test('of a file: after its size', () {
+      final schema = rulesToJsonSchema({
+        'scan': 'required_if:kind,a|file|max:10',
+      });
+      expect(
+        ((schema['properties']! as Json)['scan']! as Json)['description'],
+        'File size: at most 10 KB. Required when `kind` is `a`.',
+      );
+    });
   });
 
   test('digits and digits_between give a pattern', () {
