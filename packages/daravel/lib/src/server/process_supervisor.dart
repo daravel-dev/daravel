@@ -137,7 +137,7 @@ final class ProcessSupervisor {
   final Map<String, String> environment;
 
   /// Crashes in a minute after which the supervisor stops with exit code 1.
-  /// Not while another child accepts connections: that one is left to serve,
+  /// Not while another child answers requests: that one is left to serve,
   /// and the one that crashed is started again after 32 seconds.
   final int maxCrashesPerMinute;
 
@@ -544,14 +544,14 @@ final class ProcessSupervisor {
 
   static const Duration _crashLoopDelay = Duration(seconds: 32);
 
-  /// The index of a child that accepts connections, not [except]; null when
+  /// The index of a child that answers requests, not [except]; null when
   /// there is none.
   Future<int?> _serving({required int except}) async {
     final bank = _generation % 2;
     for (final MapEntry(key: index, value: child)
         in _children.entries.toList()) {
       if (index != except &&
-          await _accepts(portOf(index, bank: bank)) &&
+          await _answers(portOf(index, bank: bank)) &&
           identical(_children[index], child)) {
         return index;
       }
@@ -793,6 +793,31 @@ final class ProcessSupervisor {
       },
     );
     return Swapped(generation, watch.elapsed);
+  }
+
+  /// Whether the child on [port] answers a request, with any status: its
+  /// store may be down. A connect alone says nothing of a child whose event
+  /// loop hangs, for which the system accepts. Without a [readinessPath],
+  /// that it accepts must do.
+  Future<bool> _answers(int port) async {
+    final path = readinessPath;
+    if (path == null) {
+      return _accepts(port);
+    }
+    final client = HttpClient()
+      ..connectionTimeout = const Duration(seconds: 1)
+      ..idleTimeout = Duration.zero;
+    try {
+      final request = await client
+          .get(options.host, port, path)
+          .timeout(const Duration(seconds: 2));
+      await request.close().timeout(const Duration(seconds: 5));
+      return true;
+    } on Object {
+      return false;
+    } finally {
+      client.close(force: true);
+    }
   }
 
   /// Whether something accepts a connection on [port].

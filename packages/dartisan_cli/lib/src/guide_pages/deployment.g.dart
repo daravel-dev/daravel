@@ -492,9 +492,11 @@ an absolute `basePath` of `Application.configure` is used as it is. When the
 directory a process should run in is gone, an error in the log says so and
 the process runs in the directory of its bundle.
 
-What sizes and places the server is read when it is started: `APP_PROCESSES`,
-`APP_ISOLATES`, `APP_HOST`, `APP_PORT`, `DB_POOL_SIZE` and `SERVER_EMBED_*`.
-Changing one of these takes a restart, not a swap.
+What places and sizes the server is read once, when it is started:
+`APP_PROCESSES`, `APP_HOST`, `APP_PORT`, `APP_ISOLATES`, `DB_POOL_SIZE`,
+`SERVER_EMBED_*` and `SERVER_READY_TIMEOUT`. Changing one of
+these takes a restart, not a swap. A release whose `.env` names stores that
+the processes do not share is rolled back, as such a server refuses to start.
 
 ### Several replicas
 

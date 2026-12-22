@@ -431,7 +431,7 @@ melakukan hal yang sama dengan replika; pakai satu proses per replika di
 sana ([Beberapa replika](#beberapa-replika)).
 
 ### Berganti ke rilis baru
-<!-- sha256:b4d7d300a666 -->
+<!-- sha256:bb7ce38136f0 -->
 
 Dengan `APP_PROCESSES` di atas 1, `SIGHUP` ke supervisor mengganti
 prosesnya dengan proses baru tanpa satu request pun ditolak:
@@ -527,9 +527,12 @@ absolut di `Application.configure` dipakai apa adanya. Bila direktori tempat
 sebuah proses seharusnya berjalan sudah tidak ada, log mencatatnya sebagai
 error dan proses itu berjalan di direktori bundle-nya.
 
-Ukuran dan tempat server dibaca saat server dijalankan: `APP_PROCESSES`,
-`APP_ISOLATES`, `APP_HOST`, `APP_PORT`, `DB_POOL_SIZE`, dan `SERVER_EMBED_*`.
-Mengubah salah satunya perlu restart, bukan swap.
+Tempat dan ukuran server dibaca satu kali, saat server dijalankan:
+`APP_PROCESSES`, `APP_HOST`, `APP_PORT`, `APP_ISOLATES`, `DB_POOL_SIZE`,
+`SERVER_EMBED_*`, dan `SERVER_READY_TIMEOUT`. Mengubah salah
+satunya perlu restart, bukan swap. Rilis yang `.env`-nya memakai penyimpanan
+yang tidak dibagi antarproses di-rollback, sama seperti server dengan
+pengaturan itu menolak start.
 
 ### Beberapa replika
 <!-- sha256:bd2e3097311d -->
