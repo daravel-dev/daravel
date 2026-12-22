@@ -136,9 +136,12 @@ klaim di `JWT_REQUIRED_CLAIMS` (dipisah koma, `exp` secara bawaan, seperti
 `required_claims` di tymon/jwt-auth; kosongkan agar tidak ada yang
 diwajibkan): token tanpa klaim itu ditolak seperti token tidak sah lainnya,
 sehingga token tanpa `exp` tidak lagi berlaku selamanya. `exp`, `nbf`, atau
-`iat` yang bukan NumericDate terbatas dalam rentang `DateTime` selalu
-ditolak, begitu juga token dengan header `crit`, karena Daravel tidak
-mengenal ekstensi kritis apa pun (RFC 7515 §4.1.11). Guard menulis `exp`, `iat`, `sub`,
+`iat` yang bukan NumericDate terbatas dalam rentang `DateTime`, termasuk
+`null`, selalu ditolak, begitu juga token dengan header `crit`, karena Daravel
+tidak mengenal ekstensi kritis apa pun (RFC 7515 §4.1.11). Token hanya dibaca
+persis seperti penulisan di RFC: base64url tanpa padding, `alg` dengan huruf
+besar-kecil sesuai nama terdaftarnya (`HS256`, bukan `hs256`), dan, bila
+`JWT_AUDIENCE` diisi, `aud` berupa teks atau daftar teks. Guard menulis `exp`, `iat`, `sub`,
 dan `jti` ke token buatannya sendiri, serta `nbf` dan `iss` bila keduanya
 diwajibkan; saat boot muncul peringatan untuk klaim wajib yang tidak ditulis
 guard.
@@ -152,7 +155,9 @@ menggusurnya. Store itu menyimpan `JWT_DENYLIST_MAX_ENTRIES` id (100.000):
 id yang kedaluwarsa dibuang lebih dulu, dan bila id yang masih berlaku
 harus dibuang, server mencatat peringatan satu kali. Tentukan ukurannya
 dari masa berlaku token dikali jumlah logout per detik, atau pakai
-`database` atau Redis.
+`database` atau Redis. Id token tanpa `exp`, yang hanya lolos bila
+`JWT_REQUIRED_CLAIMS` tidak memuat `exp`, disimpan selamanya (sepuluh tahun di
+store `database`), jadi id semacam itu terus bertambah.
 
 Di Linux, token EdDSA ditandatangani dan diverifikasi oleh `libcrypto` sistem
 (OpenSSL 3, `libcrypto.so.3`): token yang sama byte demi byte, sekitar dua
@@ -334,35 +339,44 @@ periksa `token_use` (`access`), `client_id` dan scope-nya di `validate:`.
 **User yang mana.** `sub` hanya unik di dalam issuer-nya: simpan keduanya
 bersama bila Anda menerima beberapa issuer. Bila ada tenant, kunci proyek
 menandatangani token semua tenant, jadi periksa juga tenant-nya
-(`firebase.tenant` di token Firebase). Di Microsoft Entra ID, pakai URL dan
+(`firebase.tenant` di token Firebase). Google menandatangani token service
+account dengan kunci dan issuer yang sama dengan Google Sign-In, untuk `aud`
+apa pun yang diminta pemilik akunnya: bila hanya orang yang boleh login,
+periksa di klaimnya bahwa `azp` adalah salah satu client id Anda sendiri, dan
+percayai `email` hanya bila `email_verified` bernilai true. Di Microsoft Entra ID, pakai URL dan
 issuer satu tenant, bukan milik `common`: issuer yang boleh ditandatangani
 tiap kunci di sana tertulis di key set, dan `JwksVerifier` tidak membacanya.
 Verifier juga tidak menanyakan token ke provider, jadi user yang
 dinonaktifkan setelah login tetap lolos sampai `exp`.
 
 **Kuncinya** diambil saat pertama dipakai dan disimpan selama sisa
-`Cache-Control: max-age`-nya (dikurangi `Age`), paling lama satu hari, atau
-selama satu menit (`refetchInterval`) bila ada `no-store` atau `no-cache`.
+`Cache-Control: max-age`-nya atau, bila tidak ada, sampai `Expires`-nya
+(dikurangi `Age`), paling lama satu hari, atau selama satu menit (`refetchInterval`) bila ada `no-store` atau `no-cache`.
 Token dengan `kid` yang tidak dikenal memicu pengambilan ulang, karena
 provider merotasi kunci, paling banyak sekali per menit siapa pun
 pengirimnya. Jadi kunci baru bisa ditolak sampai satu menit bila pengambilan
 baru saja terjadi, dan kunci yang diganti dengan `kid` yang sama baru
 diketahui setelah masa simpan key set habis. `flush()` langsung melupakan
-kuncinya, di isolate yang memanggilnya.
+kuncinya, di isolate yang memanggilnya. Gunanya untuk kunci yang diketahui
+sudah dicabut, bukan untuk dipanggil di alur request: setelah setiap
+panggilan, provider ditanyai lagi.
 
 Bila pengambilan gagal, kunci yang sudah ada tetap dipakai selama satu hari
 (`maxStale`) dan sebuah peringatan dicatat di log. Request yang mengalami
-kegagalan pertama menunggunya, paling lama 10 detik; percobaan berikutnya
-berjalan di latar belakang. Setelah satu hari itu, atau bila belum ada kunci,
-`verify` melempar `JwtKeysUnavailableException`. Ini sebuah `JwtException`,
+kegagalan pertama menunggunya, paling lama `fetchTimeout` (10 detik);
+percobaan berikutnya berjalan di latar belakang dan tidak menahan siapa pun.
+Setelah satu hari itu, bila belum ada kunci, atau untuk `kid` yang tidak ada
+di antara kunci yang dipegang, `verify` langsung melempar
+`JwtKeysUnavailableException`, sampai ada request setelah pengambilan yang
+berhasil. Ini sebuah `JwtException`,
 jadi kode yang menangkap `JwtException` menolak tokennya; tangkap yang ini
 lebih dulu untuk menjawab `503`. Guard JWT (`auth.jwt`) tidak pernah
 mengalaminya: guard itu memeriksa tokennya sendiri dengan kuncinya sendiri.
 
 Pengambilannya ketat, karena key set menentukan siapa yang dipercaya
 aplikasi: hanya https (`allowHttp: true` mengizinkan http, ke host mana pun:
-pakai untuk provider di mesin lokal), redirect tidak diikuti, paling lama 10
-detik, paling besar 512 KiB, dan paling banyak 100 kunci. Kunci atau URL di
+pakai untuk provider di mesin lokal), redirect tidak diikuti, paling lama
+`fetchTimeout`, paling besar 512 KiB, dan paling banyak 100 kunci. Kunci atau URL di
 header token itu sendiri (`jwk`, `jku`, `x5u`) diabaikan, dan token tanpa
 `kid` ditolak bila ada beberapa kunci yang mungkin dimaksud.
 

@@ -126,8 +126,11 @@ tokens. A token must also carry the claims in `JWT_REQUIRED_CLAIMS`
 set it empty to require none): one without them is refused like any
 invalid token, so a token without `exp` no longer lasts for ever. An
 `exp`, `nbf` or `iat` that is not a finite NumericDate within `DateTime`'s
-range is always refused, and so is a token with a `crit` header, since
-Daravel knows no critical extension (RFC 7515 §4.1.11). The guard
+range, `null` included, is always refused, and so is a token with a `crit`
+header, since Daravel knows no critical extension (RFC 7515 §4.1.11). A token
+is read as the RFCs spell it and no other way: base64url without padding, the
+`alg` in its registered case (`HS256`, not `hs256`) and, where `JWT_AUDIENCE`
+is set, an `aud` that is a text or a list of texts. The guard
 writes `exp`, `iat`, `sub` and `jti` into its own tokens, and `nbf` and
 `iss` when they are required; the boot warns about a required claim it
 does not write. `Auth.jwtGuard().invalidate()` revokes a token until it expires (plus
@@ -139,7 +142,9 @@ the token and keys the application caches cannot evict it. That store
 keeps `JWT_DENYLIST_MAX_ENTRIES` ids (100 000): expired ones go first,
 and if a live one must go, the server logs a warning once. Size it from
 the token lifetime times the logouts per second, or use `database` or
-Redis.
+Redis. The id of a token without `exp`, which passes only where
+`JWT_REQUIRED_CLAIMS` leaves `exp` out, is kept for good (ten years in the
+`database` store), so such ids add up.
 
 On Linux, EdDSA tokens are signed and verified by the system's `libcrypto`
 (OpenSSL 3, `libcrypto.so.3`): the same tokens, byte for byte, some twenty
@@ -312,32 +317,40 @@ what the provider documents, such as the `typ` header (`at+jwt`) in
 **Which user.** A `sub` is unique within its issuer: store the two together
 when you accept several. With tenants, the project's keys sign the tokens of
 all of them, so check the tenant as well (`firebase.tenant` in a Firebase
-token). In Microsoft Entra ID, give the URL and the issuer of one tenant and
+token). Google signs the tokens of service accounts with the keys and the
+issuer of Google Sign-In, for any `aud` the owner of the account asks for:
+where only people may sign in, check in the claims that `azp` is one of your
+own client ids, and trust an `email` only when `email_verified` is true. In
+Microsoft Entra ID, give the URL and the issuer of one tenant and
 not those of `common`: which issuer each key there may sign for is written in
 the key set, and `JwksVerifier` does not read it. Nor does it ask the
 provider about a token, so a user disabled after sign-in passes until `exp`.
 
 **The keys** are fetched on first use and kept for the rest of their
-`Cache-Control: max-age` (less `Age`), a day at most, or for a minute
-(`refetchInterval`) with `no-store` or `no-cache`. A token whose `kid` is
+`Cache-Control: max-age` or, without one, until their `Expires` (less `Age`),
+a day at most, or for a minute (`refetchInterval`) with `no-store` or
+`no-cache`. A token whose `kid` is
 unknown fetches them again, since providers rotate keys, at most once a
 minute whoever sent it. So a new key can be refused for up to a minute when a
 fetch has just happened, and a key replaced under the same `kid` is noticed
 only when the set's time is up. `flush()` forgets the keys at once, in the
-isolate that calls it.
+isolate that calls it. It is for a key known to be withdrawn, not for the path
+of a request: after every call the provider is asked again.
 
 When a fetch fails, the keys held go on verifying for a day (`maxStale`) and
-a warning is logged. The requests that meet the first failure wait for it, 10
-seconds at most; later tries run in the background. After the day, or with no
-keys yet, `verify` throws `JwtKeysUnavailableException`. It is a
+a warning is logged. The requests that meet the first failure wait for it,
+`fetchTimeout` (10 seconds) at most; later tries run in the background and
+hold up nobody. After the day, with no keys yet, or for a `kid` that is not
+among the keys held, `verify` then throws `JwtKeysUnavailableException` at
+once, until a request after a successful fetch. It is a
 `JwtException`, so code that catches that refuses the token; catch it first
 to answer `503`. The JWT guard (`auth.jwt`) never meets it: it verifies its
 own tokens with its own keys.
 
 The fetch is strict, because the key set decides whom the application
 believes: https only (`allowHttp: true` permits http, to any host: use it for
-a provider on the local machine), no redirect followed, 10 seconds, 512 KiB
-and 100 keys at most. A key or a URL in the token's own header (`jwk`, `jku`,
+a provider on the local machine), no redirect followed, `fetchTimeout`, 512
+KiB and 100 keys at most. A key or a URL in the token's own header (`jwk`, `jku`,
 `x5u`) is ignored, and a token without a `kid` is refused when several keys
 could be meant.
 
