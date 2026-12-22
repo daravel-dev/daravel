@@ -1098,12 +1098,13 @@ final class MySqlDriver
   @override
   bool get isConnected => _pool != null;
 
-  /// MySQL errors worth retrying a whole transaction for: deadlock (1213)
-  /// and lock wait timeout (1205).
+  /// MySQL errors worth retrying a whole transaction for: deadlock (1213),
+  /// lock wait timeout (1205) and MariaDB's row changed since the
+  /// transaction's snapshot (1020, `innodb_snapshot_isolation`).
   @override
   bool isRetryableError(Object error) =>
       error is MySQLServerException &&
-      (error.errorCode == 1213 || error.errorCode == 1205);
+      const {1213, 1205, 1020}.contains(error.errorCode);
 
   /// `ER_DUP_ENTRY` (1062), as Laravel matches "Integrity constraint
   /// violation: 1062".
