@@ -1,5 +1,5 @@
 <!-- source: releases.md -->
-<!-- sha256:925a482af796 -->
+<!-- sha256:53e91e1dcba6 -->
 # Rilis dan versioning
 
 Daravel `1.x` adalah lini rilis stabil. Paket-paketnya (didaftar
@@ -11,6 +11,7 @@ terverifikasi `framework.daravel.dev`.
 
 | Versi | Sorotan |
 | :-- | :-- |
+| `1.30.0` | Daravel 1.30.0. Jumlah isolate HTTP mengikuti prosesor secara default (paling banyak 8) dengan cache yang dipakai bersama, pergantian server multi-proses yang sedang berjalan ke rilis baru, tamu dikirim ke halaman login, halaman error debug, limit eager load per parent, token ES256, route:explain, schema:diff, dan doctor --live, role per tim, pembacaan workbook .xls dan gaya sel di ekspor .xlsx, data Pulse semua server di satu database, TRUSTED_PROXIES, dan perbaikan keamanan untuk JWT yang sudah dicabut saat Redis mati, error key EdDSA, gambar yang lama dikonversi, log debug Pusher, dan login MySQL tanpa TLS |
 | `1.30.0-rc.1` | Kandidat rilis 1.30.0. Jumlah isolate HTTP mengikuti prosesor secara default (paling banyak 8) dengan cache yang dipakai bersama, pergantian server multi-proses yang sedang berjalan ke rilis baru, tamu dikirim ke halaman login, halaman error debug, limit eager load per parent, token ES256, route:explain, schema:diff, dan doctor --live, role per tim, pembacaan workbook .xls dan gaya sel di ekspor .xlsx, data Pulse semua server di satu database, TRUSTED_PROXIES, dan perbaikan keamanan untuk error key EdDSA, gambar yang lama dikonversi, log debug Pusher, dan login MySQL tanpa TLS |
 | `1.29.2` | TrustProxiesMiddleware dengan trustAll mengambil klien dari hop terdekat ke peer; peer IPv4-mapped cocok dengan rentang IPv4 |
 | `1.29.1` | Timer provider yang melempar error setelah boot tidak lagi mengakhiri worker; paket yang di-pin ke versi eksak tetap di-pin oleh dartisan upgrade; catatan panduan tentang queue yang diambil embedded queue worker dan mcp:serve di Windows |

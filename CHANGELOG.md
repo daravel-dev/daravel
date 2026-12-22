@@ -13,6 +13,16 @@ upgrade note, and Laravel-facing formats change only to match Laravel more close
 
 ## Unreleased
 
+### Added
+
+### Changed
+
+**Upgrading can change what an application sees:**
+
+### Fixed
+
+## 1.30.0
+
 These are the changes since `1.30.0-rc.1`. The notes of 1.30.0 are these together with those of its release candidate, below (`1.30.0-rc.1`). To upgrade, name `^1.30.0` in `pubspec.yaml` for `daravel` and for every other Daravel package the application uses, or run `dartisan self-update` and then `dartisan upgrade` in the project. 1.30 requires Dart 3.14 or later, as 1.29 does.
 
 1.30 sizes a server by itself: without `APP_ISOLATES` it starts one HTTP isolate for each processor it may use (at most 8, and one with SQLite or with a store it knows to live in one isolate; state in your own static fields it cannot see), and those isolates share the default cache. A server of several processes (`APP_PROCESSES`) can swap to a new release on `SIGHUP`. A guest who opens a page behind `auth` is sent to the login page, as in Laravel; `APP_DEBUG=true` shows an error page with the source, when it is there to read; and a limit in an eager load applies to each parent. New: ES256 for JWTs, `dartisan route:explain`, `dartisan schema:diff` and `dartisan doctor --live`, roles per team in `daravel_permission`, `.xls` workbooks and cell styles in `daravel_excel`, Pulse data of every server in one database, file uploads and streamed downloads in the HTTP client, `TRUSTED_PROXIES`, and schedules that run every few seconds.
@@ -21,13 +31,26 @@ Since the release candidate: a revoked JWT is no longer accepted while Redis is 
 
 Before upgrading an application, read [Upgrading to 1.30](docs/guide/upgrading.md#upgrading-to-130). Its first part, "Before you deploy", lists what reaches a production server without a change to the code: the number of isolates and the shared cache (`APP_ISOLATES=1` with `CACHE_STORE=memory` keeps those two as in 1.29), the redirect of guests, `request.ip` behind a proxy, settings that now stop the boot, and a connection that ends the database sessions of a killed worker (behind ProxySQL, MaxScale, or PgBouncer in transaction or statement mode, set `DB_TERMINATE_ORPHANED_SESSIONS=false`). A MySQL login without TLS needs a setting of yours: see Security under `1.30.0-rc.1`.
 
+### Security
+
+- A revoked JWT was accepted while Redis was down (`CACHE_STORE=redis` or `tiered`): the denylist read a lost connection as "not revoked". The `file` store did the same with a file it could not read. The guard now answers 503 until the store can be read again; not 401, on which clients would throw good tokens away.
+
 ### Added
+
+- `StrictReadCacheStore` (`getStrict`, `manyStrict`), implemented by the Redis, `tiered` and `file` stores and by tagged ones, and `CacheRepository.getStrict` and `manyStrict`: reads that throw when the store cannot be read, where `get` and `many` take that for a miss. A store that does not implement it is read with `get`, so stores of other packages keep working. `ServiceUnavailableHttpException` takes the `cause`, which the log names and the response does not.
 
 ### Changed
 
 **Upgrading can change what an application sees:**
 
+- While the store of the JWT denylist cannot be read (Redis, the database or the coordinator is down or does not answer), a request with a valid JWT gets 503 where its user is asked for (behind `auth`, by `request.user()`, or by a `throttle` limit without a key of its own): with Redis or the `file` store it was served without the check, with the other stores it was a 500. Requests without a token, and routes that never ask for the user, go on.
+- A cache store of your own that wraps a Redis or `file` store must implement `StrictReadCacheStore` and pass `getStrict` and `manyStrict` on; read through its `get`, an outage still looks like a missing key, and a revoked JWT is admitted during it.
+- New public names: `StrictReadCacheStore`.
+
 ### Fixed
+
+- The `conventions` tool of `dartisan mcp:serve` and of mcp.daravel.dev, and the Daravel section `mcp:install` writes to `AGENTS.md`, taught `.validates(StorePostRequest.new)`, which does not compile (`RouteEntry.validates` takes a form request, not its constructor), and said that `dartisan lint` reports a policy or a listener left out of its registry, which it does not. Their code now comes from a test that is compiled and run with the framework, and they teach what agents got wrong most: `await` on queries and writes, typed columns and relations, form requests with typed input, and how to test. Run `dartisan mcp:install` again to refresh `AGENTS.md`.
+- The README of `daravel_test` taught `refreshDatabase(createApp)` with a plain `test(...)`. In a project made by `dartisan new` that migrates the database of `.env`, and what the test writes stays there. It is `refreshDatabase(() => createApp(env: testEnv()))` with `db.test(...)` now, in the testing guide and the parity table too: correct a test you copied from it.
 
 ## 1.30.0-rc.1
 
