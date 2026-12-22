@@ -78,6 +78,24 @@ missing or names no order a 422 or a 404, before any gateway is called.
 Xendit's invoices are what it now calls its legacy payment links, next to
 Payment Sessions; they remain fully supported.
 
+Call `Payment.checkout` after a transaction, not inside it: save the order in
+`DB.transaction`, and start the payment once that has returned, or in
+`DB.afterCommit`. A gateway takes no part in a rollback, so a payment started
+inside is there even when the order is not.
+
+- **The transaction is given up**, by a cancel (a request past its timeout with
+  `HTTP_CANCEL_ON_TIMEOUT=enforce`, a job past its own) or by its `timeout`
+  while the gateway is asked: the payment is recorded after the rollback, with a
+  warning in the log. The order and everything else the transaction wrote are
+  gone. A `paid` notification then still answers `applied`, marks the payment
+  paid and dispatches `PaymentPaid`, but your listener finds no order: check that
+  its update changed a row, and refund or repair when it did not.
+- **That record cannot be written** (the database is gone): an error in the log,
+  `Payment made at the gateway but not recorded`, has the gateway, the order id
+  and the gateway's reference. Notifications for it are answered 409.
+- **Your own code rolls the transaction back** after the checkout, by throwing:
+  the record goes with it, and notifications for the order are answered 409.
+
 ## Notifications
 
 Set each gateway's notification URL to `https://<your app>/payments/webhook/<gateway>`:
