@@ -1881,19 +1881,21 @@ dengan `REDIS_PREFIX` dan `CACHE_PREFIX` yang sama (`cache.prefix` Laravel,
 keduanya bisa membaca payload itu
 ([Redis](redis.md#bersama-laravel-di-redis-yang-sama)).
 
-Jangan berbagi tabel cache `database` dan prefix dengan Laravel untuk ini.
-Bila Laravel juga menyimpan maintenance mode-nya di sana
-(`APP_MAINTENANCE_DRIVER=cache`), setelah `php artisan down` Daravel ikut down
-sampai ada `up` di salah satu sisi, tetapi ia tidak bisa membaca teks
-`serialize()` Laravel di sana: `--secret`, `--except`, `--retry`, dan opsi
-lainnya tidak berlaku, jadi tidak ada yang bisa melewatinya, dan hanya route
-health yang menjawab. Log mencatat satu peringatan. Sebaliknya, `unserialize`
-Laravel gagal pada JSON yang ditulis Daravel, sehingga setelah `down` dari
-Daravel setiap request Laravel gagal. Pakai `CACHE_PREFIX` yang berbeda untuk
-masing-masing pada tabel bersama, atau sebutkan store lain di
-`APP_MAINTENANCE_STORE`: dengan begitu masing-masing punya maintenance mode
-sendiri. Dengan prefix saja, `cache:clear` di salah satu sisi tetap
+Pada store `database` yang berbagi tabel `cache` dan `CACHE_PREFIX` dengan
+Laravel, dengan `APP_MAINTENANCE_DRIVER=cache` di kedua sisi, hanya satu arah
+yang berfungsi. Daravel membaca apa yang ditulis `php artisan down`: ia ikut
+down dengan opsi yang sama, termasuk secret-nya (cookie bypass tetap milik
+masing-masing aplikasi), sampai ada `up` di salah satu sisi. Laravel tidak
+bisa membaca apa yang ditulis `dartisan down` di sana: setiap request Laravel
+lalu gagal, begitu juga `php artisan up`, sampai `dartisan up` dijalankan.
+Matikan keduanya dengan `php artisan down`, atau pisahkan keduanya: store lain
+di `APP_MAINTENANCE_STORE`, atau `CACHE_PREFIX` yang berbeda untuk
+masing-masing. Dengan prefix saja, `cache:clear` di salah satu sisi tetap
 mengosongkan seluruh tabel dan mengakhiri maintenance keduanya.
+
+Entri yang ada tetapi tidak bisa dibaca, misalnya karena rusak, berarti down
+tanpa opsi: tidak ada yang bisa melewatinya, hanya route health yang menjawab,
+dan log mencatat satu peringatan. `dartisan up` menghapusnya.
 
 ## Daftar periksa produksi
 

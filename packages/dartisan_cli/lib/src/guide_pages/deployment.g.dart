@@ -1769,19 +1769,21 @@ the same `REDIS_PREFIX` and `CACHE_PREFIX` (Laravel's `cache.prefix`,
 `REDIS_SERIALIZER=php` so both read the payload
 ([Redis](redis.md#with-laravel-on-the-same-redis)).
 
-Do not share a `database` cache table and prefix with Laravel for this.
-When Laravel keeps its maintenance mode there as well
-(`APP_MAINTENANCE_DRIVER=cache`), Daravel is down too after
-`php artisan down`, until `up` on either side, but it cannot read Laravel's
-`serialize()` text there: `--secret`, `--except`, `--retry` and the
-other options have no effect, so nobody gets past it, and only the
-health routes answer. The log has one warning. The other way round
-Laravel's `unserialize` fails on the JSON Daravel writes, so after a
-Daravel `down` every Laravel request fails. Keep a different
-`CACHE_PREFIX` for each on a shared table, or name another store in
-`APP_MAINTENANCE_STORE`: then each has a maintenance mode of its own.
-With a prefix alone, a `cache:clear` on either side still empties the
-whole table and ends the maintenance of both.
+On a `database` store that shares the `cache` table and the
+`CACHE_PREFIX` with Laravel, and with `APP_MAINTENANCE_DRIVER=cache` on
+both sides, only one direction works. Daravel reads what
+`php artisan down` wrote: it is down with the same options, the secret
+among them (each application has a bypass cookie of its own), until `up`
+on either side. Laravel cannot read what `dartisan down` writes there:
+every Laravel request then fails, `php artisan up` too, until
+`dartisan up`. Take both down with `php artisan down`, or keep them
+apart: another store in `APP_MAINTENANCE_STORE`, or a different
+`CACHE_PREFIX` for each. With a prefix alone, a `cache:clear` on either
+side still empties the whole table and ends the maintenance of both.
+
+An entry that is there and cannot be read, a damaged one, means down
+without options: nobody gets past it, only the health routes answer, and
+the log has one warning. `dartisan up` removes it.
 
 ## Production checklist
 

@@ -125,13 +125,13 @@ bertipe statis. Daravel mempertahankan tujuannya dan mengubah mekanismenya:
 | UI reflektif yang dikendalikan server (Livewire, Filament, Nova) | Bergantung pada hydration property secara reflektif | Flutter (web, mobile, desktop) atau SPA di atas API JSON |
 
 ## Yang belum dibagi
-<!-- sha256:e79e41595af1 -->
+<!-- sha256:84bb631d77e9 -->
 
 **Nilai cache.** Kedua framework bisa memakai satu tabel `cache`, tetapi Laravel
 menyimpan teks `serialize()` dan Daravel menyimpan JSON. Nilai tulisan pihak lain
 dibaca sebagai cache miss di sini (di bawah key denylist JWT atau `.idempotent()`,
-yang hanya ditulis Daravel, request-nya ditolak, dan di bawah key maintenance mode
-artinya [down](deployment.md#beberapa-server)), dan dengan key yang sama keduanya
+yang hanya ditulis Daravel, request-nya ditolak; entri maintenance mode
+[dibaca](deployment.md#beberapa-server)), dan dengan key yang sama keduanya
 akan saling menimpa. Lock job di queue (job unik, `WithoutOverlapping`, debounce)
 juga entri cache, dengan nama key Laravel (`laravel_unique_job:<job>:<id>` sesudah
 awalan), dan kedua aplikasi hanya melihat lock satu sama lain bila

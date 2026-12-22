@@ -871,14 +871,18 @@ final class CacheRepository {
   /// [getStrict], for who must not take a value that cannot be understood for
   /// none: a row of the `database` store that holds no value of ours is a
   /// [DamagedCacheEntryException] here. For [getStrict] it is a miss, since
-  /// Laravel can share the table.
+  /// Laravel can share the table. [foreign] is given the text of such a row
+  /// first: what it returns is the value, null none.
   @internal
-  Future<Object?> getIntact(String key) async {
+  Future<Object?> getIntact(
+    String key, {
+    Object? Function(String text)? foreign,
+  }) async {
     final store = this.store;
     if (store is! DatabaseStore) {
       return getStrict<Object>(key);
     }
-    final value = await store.getIntact(_key(key));
+    final value = await store.getIntact(_key(key), foreign: foreign);
     if (_counted(value)) {
       await _dispatchRead(key, value);
     }

@@ -5476,8 +5476,7 @@ final class _DeferredMaintenanceMode implements MaintenanceModeDriver {
     try {
       _logger().warning(
         'Maintenance mode: the application is down by an entry that cannot '
-        'be read (cache key ${CacheBasedMaintenanceMode.laravelKey}): a '
-        'damaged one, or one that Laravel wrote to a shared cache table. Its '
+        'be read (cache key ${CacheBasedMaintenanceMode.laravelKey}). Its '
         'options have no effect, the secret included. `dartisan up` removes '
         'it.',
       );
