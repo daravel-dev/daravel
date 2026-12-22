@@ -1,5 +1,7 @@
 import 'dart:async';
 
+import 'package:meta/meta.dart' show internal;
+
 import '../foundation/cancellation.dart';
 import '../foundation/past_deadline.dart';
 import '../foundation/slashes.dart';
@@ -9,6 +11,7 @@ import '../foundation/wait_marks.dart';
 import '../logging/logger.dart';
 import '../routing/route_entry.dart';
 import '../routing/route_explanation.dart';
+import '../routing/route_suggestions.dart';
 import '../routing/router.dart';
 import '../validation/form_request.dart';
 import 'body_limit_refusal.dart';
@@ -111,6 +114,14 @@ final class HttpKernel {
   /// 404 or 405 (`withUpstream`: the strangler fig proxy). The global
   /// middleware still applies; route middleware, of course, does not.
   Future<Response> Function(Request request)? unmatched;
+
+  /// Whether a 404 or 405 may name routes to the client: the
+  /// application's `APP_DEBUG`, but never in production, also not where
+  /// `APP_ALLOW_DEBUG_IN_PRODUCTION` lets it boot. Kept apart from
+  /// `ExceptionHandler.debug`, which an application can turn on by hand
+  /// anywhere.
+  @internal
+  bool namesRoutes = false;
 
   /// Sees the answer of every route (`withUpstream(shadowSampleRate:)`).
   void Function(Request request, Response response)? observeRoute;
@@ -253,16 +264,41 @@ final class HttpKernel {
               headers: Headers(<String, Object>{'allow': allowed.join(', ')}),
             );
           case RouteOutcome.methodNotAllowed:
-            throw MethodNotAllowedHttpException(
+            final error = MethodNotAllowedHttpException(
               allowed,
               'The ${request.methodText} method is not supported for '
               '${legacy ? 'this route' : 'route ${_label(request)}'}. '
               'Supported methods: ${allowed.join(', ')}.',
             );
+            if (namesRoutes) {
+              exceptions.routeMissed(
+                error,
+                () => methodNotAllowedSolutions(
+                  router,
+                  request.method,
+                  request.path,
+                  allowed,
+                  host: request.host,
+                ),
+              );
+            }
+            throw error;
           case _:
-            throw NotFoundHttpException(
+            final error = NotFoundHttpException(
               legacy ? '' : 'The route ${_label(request)} could not be found.',
             );
+            if (namesRoutes) {
+              exceptions.routeMissed(
+                error,
+                () => routeNotFoundSolutions(
+                  router,
+                  request.method,
+                  request.path,
+                  host: request.host,
+                ),
+              );
+            }
+            throw error;
         }
       }
       final route = match.value;

@@ -1639,7 +1639,7 @@ final class Application {
           container.make<AppMetrics>().recordTimeout(mode, waitingOn),
       onOverrun: (mode, overrun) =>
           container.make<AppMetrics>().recordOverrun(mode, overrun),
-    );
+    )..namesRoutes = appConfig.debug && !appConfig.isProduction;
     container.instance<HttpKernel>(kernel);
     final upstream = _builder._upstream;
     if (upstream != null && only == null) {

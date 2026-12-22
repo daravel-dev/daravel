@@ -123,7 +123,8 @@ outside a request.
 
 Unknown routes answer `404 {"message": "The route api/x could not be
 found."}`. A known path with the wrong verb answers `405` with an `Allow`
-header and Laravel's message.
+header and Laravel's message. With `APP_DEBUG=true` both also name
+[the routes you may have meant](responses.md#the-debug-error-page).
 
 ## Declared validation and responses
 

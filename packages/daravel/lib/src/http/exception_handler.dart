@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:meta/meta.dart' show internal;
+
 import '../database/query_executor.dart';
 import '../foundation/php.dart';
 import '../foundation/retry_after.dart';
@@ -82,6 +84,11 @@ final class _SolutionProvider<T extends Object> {
 /// any other client the JSON body gains `exception`, `error`, `trace`,
 /// `file`, `line`, `frames`, `request`, `queries`, `solutions` and `app`.
 /// Without it nothing of that is built, and no source is read.
+///
+/// An [HttpException] keeps its own response with [debug] too, but for the
+/// 404 and 405 of a request no route answers: they name the nearest routes,
+/// or the methods and routes of the path, on the page for a browser and as
+/// `solutions` in the JSON.
 final class ExceptionHandler {
   /// Request attribute that makes [handle] rethrow instead of rendering
   /// (`withoutExceptionHandling()` in tests).
@@ -106,6 +113,9 @@ final class ExceptionHandler {
   final List<_SolutionProvider<Object>> _solutions =
       <_SolutionProvider<Object>>[];
 
+  /// What helps with a request no route answered, by its exception.
+  final Expando<List<Solution> Function()> _routeMisses = Expando();
+
   /// Reads the source shown around each frame of the [debug] error page;
   /// a locator that finds nothing (a compiled executable) leaves the
   /// excerpts out.
@@ -128,6 +138,13 @@ final class ExceptionHandler {
   /// that throws is left out.
   void solution<T extends Object>(SolutionProvider<T> provider) =>
       _solutions.add(_SolutionProvider<T>(provider));
+
+  /// [error] is the kernel's answer to a request no route answers, and
+  /// [solutions] what helps: asked for only when nothing else renders
+  /// [error].
+  @internal
+  void routeMissed(HttpException error, List<Solution> Function() solutions) =>
+      _routeMisses[error] = solutions;
 
   /// Answers exceptions of type [T] that nobody caught with `503` and
   /// `Retry-After` instead of `500`: what the application needs (a search
@@ -256,6 +273,31 @@ final class ExceptionHandler {
       final headers = busy
           ? {..._busyHeaders(), ...error.headers}
           : error.headers;
+      final missed = debug ? _routeMisses[error] : null;
+      if (missed != null) {
+        final solutions = _solutionsFor(error, request, missed);
+        if (_wantsPage(request)) {
+          try {
+            // No stack trace: every frame would be the framework's.
+            final report = ErrorReport.build(
+              error,
+              StackTrace.empty,
+              request,
+              sources: const _NoSources(),
+              solutions: solutions,
+              queries: DebugQueryLog.current(),
+            );
+            return debugErrorPageResponse(
+              report,
+              status: error.status,
+              headers: headers,
+            );
+          } on Object {
+            // The page is a help: the JSON below says the same.
+          }
+        }
+        body['solutions'] = [for (final one in solutions) one.toJson()];
+      }
       // Laravel answers `AuthenticationException` with a plain
       // response()->json (Handler::unauthenticated); every other HTTP
       // exception goes through prepareJsonResponse.
@@ -276,7 +318,7 @@ final class ExceptionHandler {
     }
     // The page for a browser; for any other client JSON, which gets the
     // frames' places only, so nothing is read or gathered for it.
-    final page = request.acceptsHtml && !request.expectsJson;
+    final page = _wantsPage(request);
     ErrorReport? report;
     try {
       report = ErrorReport.build(
@@ -303,7 +345,14 @@ final class ExceptionHandler {
     return laravelErrorResponse(payload, status: status, headers: headers);
   }
 
-  List<Solution> _solutionsFor(Object error, Request request) {
+  static bool _wantsPage(Request request) =>
+      request.acceptsHtml && !request.expectsJson;
+
+  List<Solution> _solutionsFor(
+    Object error,
+    Request request, [
+    List<Solution> Function()? missed,
+  ]) {
     List<Solution> safely(List<Solution> Function() provide) {
       try {
         return provide();
@@ -317,6 +366,7 @@ final class ExceptionHandler {
       for (final provider in _solutions)
         ...safely(() => provider.tryProvide(error, request)),
       ...safely(() => ErrorReport.builtIn(error)),
+      if (missed != null) ...safely(missed),
     ];
   }
 }

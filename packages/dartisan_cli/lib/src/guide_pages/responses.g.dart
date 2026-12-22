@@ -834,12 +834,38 @@ first application frame) and `frames`, each a place (`file`, `line`,
 request, the queries and the solutions are the page's only, as with
 Laravel, since a JSON body often ends up in an API client's logs; nothing
 is read for it. HTTP errors (404, 403, 422, ...) keep
-their own responses. The page is at most 256 KiB: a larger report is cut
+their own responses, except for a request no route answers (below). The page is at most 256 KiB: a larger report is cut
 down. It is sent with `cache-control: no-store` and a Content-Security-Policy
 that runs only its own script (named by its hash) and allows no `<base>`,
 form posts or framing; a solution's `docs` link is a link only when it is
 `http:` or `https:`. A compiled executable (`dart compile exe`) usually has no sources to
 read, so its frames come without excerpts.
+
+A request no route answers is told what would have worked. A 404 names up
+to three of the nearest paths with their routes: a segment mistyped, one too
+few or too many at an end (a forgotten `/api`), another domain, or a
+constraint the path does not meet. A 405 names the methods and the routes
+that have them. A browser gets it on the error page, with the same status and
+`Allow` header; a JSON client gets it as `solutions` beside the `message` it
+always had:
+
+```json
+{
+    "message": "The route usres could not be found.",
+    "solutions": [
+        {
+            "title": "Did you mean /users?",
+            "description": "The nearest routes: GET|HEAD /users (users.index), POST /users (users.store).",
+            "command": "dartisan route:list"
+        }
+    ]
+}
+```
+
+A renderer you registered for the exception still comes first, and a 404
+that a handler throws (`abort(404)`, `findOrFail`) keeps its body. Without
+`APP_DEBUG` no route is searched for or named, and with
+`APP_ENV=production` never, also not with `APP_ALLOW_DEBUG_IN_PRODUCTION=true`.
 
 Solutions are fixes shown on the page: an exception can name its own
 (`implements ProvidesSolution`), a provider registered for a type adds
