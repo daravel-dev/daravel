@@ -151,9 +151,19 @@ void main() {
 
     test('a query is stopped on the server, and its connection serves the '
         'next request', () async {
+      Object? met;
       app = await start(
         routes: (router) {
-          router.get('/sleep', (_) => _sleep(10)).timeout(short);
+          router
+              .get('/sleep', (_) async {
+                try {
+                  return await _sleep(10);
+                } on Object catch (error) {
+                  met = error;
+                  rethrow;
+                }
+              })
+              .timeout(short);
           router
               .get(
                 '/sleep-in-transaction',
@@ -186,7 +196,11 @@ void main() {
       final before = await session();
       var ended = 0;
       for (final path in [
-'/sleep', '/sleep-in-transaction', '/sleep-together', '/sleep-long',]) {
+        '/sleep',
+        '/sleep-in-transaction',
+        '/sleep-together',
+        '/sleep-long',
+      ]) {
         final watch = Stopwatch()..start();
         expect(await status(path), 503);
         expect(
@@ -201,6 +215,8 @@ void main() {
         expect(await session(), before, reason: 'the connection was kept');
       }
       expect(await notes(), isEmpty);
+      // Not a QueryException, which a handler may catch and go on from.
+      expect(met, isA<OperationCancelledException>());
       expect(
         metrics().timeouts.value({'mode': 'enforce', 'waiting_on': 'query'}),
         4,
@@ -365,8 +381,9 @@ void main() {
       expect(committed, inExclusiveRange(5, rounds - 5), reason: 'both');
     }, timeout: const Timeout(Duration(minutes: 1)));
 
-    test('what follows the answer has no limit of the request: a stream and '
-        'an after-commit callback', () async {
+    test('what follows the answer has no limit of the request: a stream, '
+        'work left running and an after-commit callback', () async {
+      final left = Completer<void>();
       app = await start(
         routes: (router) {
           router
@@ -378,6 +395,12 @@ void main() {
                   yield 'sent';
                 }(), heartbeat: null),
               )
+              .timeout(short);
+          router
+              .get('/left', (_) {
+                left.complete(_sleep(0.6).then((_) => _note('left')));
+                return 'done';
+              })
               .timeout(short);
           router
               .get(
@@ -396,9 +419,11 @@ void main() {
       );
       final stream = await app.handle(Request.fake(path: '/stream'));
       expect(await stream.bodyText(), contains('sent'));
+      expect(await status('/left'), 200);
+      await left.future;
       expect(await status('/committed'), 503);
       await within(soon, () => overruns() == 1);
-      expect(await notes(), ['stream', 'committed', 'callback']);
+      expect(await notes(), ['stream', 'left', 'committed', 'callback']);
     });
 
     test("a job past its timeout has its query stopped, and fails as timed "

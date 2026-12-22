@@ -829,8 +829,7 @@ final class PostgresDriver
         ended?.call(connected: true);
         try {
           _connected(watch.elapsed, probe, poolWait);
-          // Given up while it waited: the connection goes straight back.
-          token?.throwIfCancelled();
+          // Work given up while it waited runs nothing: see [_PgExecutor].
           final result = await run(_PgExecutor(connection, queryTimeout));
           // As the pool's own `execute` does: a statement that leaves a
           // transaction open is an error, not something to drop quietly
