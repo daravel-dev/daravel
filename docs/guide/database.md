@@ -1697,11 +1697,12 @@ final nearest = await Document.query()
 `orderByVectorDistance` and `selectVectorDistance` are the parts of it. `Cast.vector`
 reads the column as a `List<double>`.
 
-On MariaDB, read a vector with `selectVector`. The client reads the column's bytes
-as text, so a plain `SELECT *` does not keep them:
+A plain `SELECT *` reads the column too. On MariaDB the row then holds the vector's
+bytes (little-endian float32), which `Cast.vector` reads; without the cast,
+`selectVector` gives the vector as text there (`[0.9,0.1,0]`):
 
 ```dart
-final document = await Document.query()
+final row = await DB.table('documents')
     .selectVector('embedding')
     .where('id', id)
     .first();
