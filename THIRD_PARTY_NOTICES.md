@@ -318,11 +318,11 @@ dealings in these Data Files or Software without prior written
 authorization of the copyright holder.
 ```
 
-## relic_native (daravel_relic_native)
+## relic_native (daravel_native)
 
-`packages/daravel_relic_native` contains no third-party code. It depends
+`packages/daravel_native` contains no third-party code. It depends
 on Serverpod's `relic_native` (BSD-3-Clause), whose build hook adds a
 prebuilt native library to an application built with `dart build cli`;
 that library statically links AWS-LC, zlib, zio, ztls, the Zig runtime and, on
 Windows, parts of mingw-w64. Their notices and licence texts are in
-[packages/daravel_relic_native/THIRD_PARTY_NOTICES.md](packages/daravel_relic_native/THIRD_PARTY_NOTICES.md).
+[packages/daravel_native/THIRD_PARTY_NOTICES.md](packages/daravel_native/THIRD_PARTY_NOTICES.md).

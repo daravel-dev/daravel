@@ -10,8 +10,8 @@ import 'server_engine.dart';
 
 /// An HTTP/1.1 server other than `dart:io`'s that a [ServerEngine] can
 /// serve through, chosen with `DARAVEL_ENGINE=<name>`
-/// ([ServeOptions.engine]). Experimental (#762): the relic engine of
-/// `package:daravel_relic_native` is the one there is, and this interface
+/// ([ServeOptions.engine]). Experimental (#762): the native engine of
+/// `package:daravel_native` is the one there is, and this interface
 /// may change in a minor release while it is.
 ///
 /// A transport reads requests off the wire and writes the responses the
@@ -22,7 +22,7 @@ import 'server_engine.dart';
 ///
 /// An application registers one under its name with
 /// `ApplicationBuilder.withHttpEngine`; a package's builder extension
-/// (`withRelicEngine()`) does that for it.
+/// (`withNativeEngine()`) does that for it.
 @experimental
 abstract interface class ServerTransport {
   /// Starts listening on [options] (`host`, `port`, `shared`,

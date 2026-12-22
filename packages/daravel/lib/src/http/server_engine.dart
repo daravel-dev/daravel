@@ -592,13 +592,14 @@ final class ServeOptions {
 
   /// The HTTP engine (`DARAVEL_ENGINE`): [ioEngine] (`dart:io`, the
   /// default), or the name an application registered a [ServerTransport]
-  /// under with `ApplicationBuilder.withHttpEngine`, such as `relic`,
-  /// which `withRelicEngine()` of `package:daravel_relic_native` registers
-  /// (experimental). `null` reads `DARAVEL_ENGINE` from the process
+  /// under with `ApplicationBuilder.withHttpEngine`, such as
+  /// `native`, which `withNativeEngine()` of `package:daravel_native`
+  /// registers (experimental). `null` reads `DARAVEL_ENGINE` from the process
   /// environment, so a server started with these options directly (the
   /// testing toolkit's socket transport) follows it too. A name no
-  /// transport was registered under, or a transport that cannot serve in
-  /// this process, logs a warning once and serves with `dart:io`.
+  /// transport was registered under is a [ConfigException] at the start; a
+  /// transport that cannot serve in this process logs a warning once, and
+  /// `dart:io` serves.
   final String? engine;
 }
 
@@ -1578,7 +1579,7 @@ final class ServerEngine {
   int? get port => _server?.port ?? _listener?.port;
 
   /// The engine serving: [ServeOptions.ioEngine] for `dart:io`, or the
-  /// name of the [ServerTransport] (`relic`); `null` before [start].
+  /// name of the [ServerTransport] (`native`); `null` before [start].
   String? get engineName => _listener != null
       ? _transportName
       : _server != null
@@ -1672,7 +1673,8 @@ final class ServerEngine {
     if (_server != null || _listener != null) {
       throw StateError('ServerEngine is already running.');
     }
-    if (_selectTransport() case (final name, final transport)?) {
+    if (app.selectHttpEngine(options.engine)
+        case (final name, final transport)?) {
       if (await _startTransport(name, transport)) {
         return;
       }

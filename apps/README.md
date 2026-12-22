@@ -15,12 +15,12 @@ Each application in this directory runs and is tested in CI, with the structure 
 | `daravel_mcp` |  |  | ✓ |  | ✓ |  |  |  |  |
 | `daravel_medialibrary` |  |  |  |  |  |  |  |  | `files_demo`, `storefront_demo`, `event_hub_demo` |
 | `daravel_mysql` |  | ✓ |  |  |  |  |  |  | `database_matrix_demo` |
+| `daravel_native` |  |  |  |  |  |  |  |  | `api_gateway_demo` |
 | `daravel_payments` |  |  |  |  |  |  |  |  | `payments_demo`, `storefront_demo`, `event_hub_demo` |
 | `daravel_permission` |  |  |  |  |  |  | ✓ |  | `event_hub_demo` |
 | `daravel_postgres` |  |  |  |  |  |  |  |  | `database_matrix_demo` |
 | `daravel_pulse` |  |  |  |  |  |  |  |  | `pulse_demo`, `ops_console` |
 | `daravel_redis` |  |  |  |  |  |  |  |  | `redis_demo`, `ops_console`, `api_gateway_demo` |
-| `daravel_relic_native` |  |  |  |  |  |  |  |  | `api_gateway_demo` |
 | `daravel_reverb` |  |  |  |  |  | ✓ |  |  | `ops_console` |
 | `daravel_reverb_client` |  |  |  |  |  |  |  |  | `reverb_client_demo` |
 | `daravel_s3` |  |  |  |  |  |  |  |  | `s3_demo`, `storefront_demo` |

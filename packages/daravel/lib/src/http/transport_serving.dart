@@ -6,32 +6,10 @@ part of 'server_engine.dart';
 /// that reads and writes the wire itself.
 ///
 /// What [ServerEngine._handle] learns has to be repeated here: the suites
-/// of packages/daravel/test/http that `daravel_relic_native` runs on its
+/// of packages/daravel/test/http that `daravel_native` runs on its
 /// engine tell when it was not. Not here yet: WebSockets, which a transport
 /// request asking for one is refused (`501`).
 extension _TransportServing on ServerEngine {
-  /// The transport [ServeOptions.engine] names and its name, or `null`
-  /// for `dart:io`; a name the application registered nothing under is
-  /// warned about, once.
-  (String, ServerTransport)? _selectTransport() {
-    final named = (options.engine ?? Platform.environment['DARAVEL_ENGINE'])
-        ?.trim();
-    if (named == null || named.isEmpty || named == ServeOptions.ioEngine) {
-      return null;
-    }
-    final transport =
-        app.httpEngine(named) ?? ServerTransport.forTests(named)?.call(app.env);
-    if (transport == null) {
-      _warnEngineOnce(
-        'DARAVEL_ENGINE=$named: the application registers no HTTP engine '
-        'of that name (the relic engine is package:daravel_relic_native, '
-        'registered with withRelicEngine()). Serving with dart:io.',
-      );
-      return null;
-    }
-    return (named, transport);
-  }
-
   /// Logs [message] at `warning`, once per isolate.
   void _warnEngineOnce(String message) {
     if (ServerEngine._engineWarnings.add(message)) {
@@ -181,7 +159,8 @@ extension _TransportServing on ServerEngine {
       target = exchange.target;
       headers = exchange.headers;
     } on HttpException catch (refusal) {
-      // The transport refuses it (relic: a chunked body it does not take).
+      // The transport refuses it (a chunked body the native engine does
+      // not take).
       _refuseMalformedExchange(exchange, RequestId.generate(), refusal);
       return;
     } on Object catch (error) {

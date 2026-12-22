@@ -1,4 +1,4 @@
-// Runs Daravel's HTTP tests on the relic engine (#762): the same files
+// Runs Daravel's HTTP tests on the native engine (#762): the same files
 // as on dart:io, through sockets, with this package's engine registered
 // for every application they build.
 // What differs is skipped by the tests themselves (`dartIoOnly`, in
@@ -17,8 +17,8 @@ library;
 import 'dart:io';
 
 import 'package:daravel/daravel.dart';
-import 'package:daravel_relic_native/src/preflight.dart';
-import 'package:daravel_relic_native/src/relic_transport.dart';
+import 'package:daravel_native/src/preflight.dart';
+import 'package:daravel_native/src/native_transport.dart';
 import 'package:test/test.dart';
 
 import '../../daravel/test/http/body_default_limit_socket_test.dart'
@@ -174,32 +174,32 @@ import '../../daravel/test/security/slash_trimming_test.dart'
 
 void main() {
   final env = Platform.environment;
-  if (env['DARAVEL_ENGINE'] != 'relic' ||
+  if (env['DARAVEL_ENGINE'] != 'native' ||
       env['DARAVEL_TEST_TRANSPORT'] != 'socket') {
     test(
-      "Daravel's HTTP tests on the relic engine",
+      "Daravel's HTTP tests on the native engine",
       () {},
       skip:
-          'Run with DARAVEL_ENGINE=relic DARAVEL_TEST_TRANSPORT=socket (CI '
+          'Run with DARAVEL_ENGINE=native DARAVEL_TEST_TRANSPORT=socket (CI '
           'does).',
     );
     return;
   }
-  if (relicUnavailableReason() case final reason?) {
-    test("Daravel's HTTP tests on the relic engine", () {}, skip: reason);
+  if (nativeUnavailableReason() case final reason?) {
+    test("Daravel's HTTP tests on the native engine", () {}, skip: reason);
     return;
   }
   // Every application these files build serves on the engine. Chunked
-  // request bodies are let through (HTTP_RELIC_CHUNKED_BODIES=true) so
-  // the files that send them test the engine; relic_engine_test.dart
+  // request bodies are let through (HTTP_NATIVE_CHUNKED_BODIES=true) so
+  // the files that send them test the engine; native_engine_test.dart
   // tests the default, which refuses them.
   ServerTransport.registerForTests(
-    RelicTransport.engineName,
-    (env) => RelicTransport(
+    NativeTransport.engineName,
+    (env) => NativeTransport(
       chunkedBodies: true,
       inlineBody: env.integer(
-        'HTTP_RELIC_INLINE_BODY',
-        RelicTransport.defaultInlineBody,
+        'HTTP_NATIVE_INLINE_BODY',
+        NativeTransport.defaultInlineBody,
       ),
     ),
   );

@@ -29,7 +29,7 @@ const List<String> daravelPackages = [
   'daravel_mysql',
   'daravel_sqlite',
   'daravel_postgres',
-  'daravel_relic_native',
+  'daravel_native',
   'daravel_permission',
   'daravel_activitylog',
   'daravel_excel',

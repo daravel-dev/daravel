@@ -4,14 +4,14 @@ import 'dart:io';
 import 'dart:isolate';
 
 import 'package:daravel/daravel.dart';
-import 'package:daravel_relic_native/daravel_relic_native.dart';
-import 'package:daravel_relic_native/src/preflight.dart';
+import 'package:daravel_native/daravel_native.dart';
+import 'package:daravel_native/src/preflight.dart';
 import 'package:test/test.dart';
 
 /// Top-level factory: sendable to worker isolates.
 Application _app() =>
     Application.configure(basePath: Directory.systemTemp.path)
-        .withRelicEngine()
+        .withNativeEngine()
         .withEnv(const {'APP_ENV': 'testing', 'DB_DATABASE': ':memory:'})
         .withLogLevel(LogLevel.critical)
         .withRouting(
@@ -28,9 +28,9 @@ Application _app() =>
 /// The isolates of `APP_ISOLATES` on relic_native (#762): one native
 /// server on the port, and what happens when one of them is lost.
 void main() {
-  final unavailable = relicUnavailableReason();
+  final unavailable = nativeUnavailableReason();
   if (unavailable != null) {
-    test('relic workers', () {}, skip: 'Not on this machine: $unavailable');
+    test('native workers', () {}, skip: 'Not on this machine: $unavailable');
     return;
   }
 
@@ -49,7 +49,7 @@ void main() {
         port: port,
         isolates: 2,
         handleSignals: false,
-        engine: 'relic',
+        engine: 'native',
         drainGrace: const Duration(milliseconds: 50),
         shutdownTimeout: const Duration(seconds: 10),
       ),
@@ -112,7 +112,7 @@ void main() {
     expect(supervisor.exitCode, 1);
     expect(
       log.records.map((record) => record.message),
-      contains(contains('ended without closing the relic engine')),
+      contains(contains('ended without closing the native engine')),
     );
   });
 }

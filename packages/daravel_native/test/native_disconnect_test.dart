@@ -4,16 +4,16 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:daravel/daravel.dart';
-import 'package:daravel_relic_native/daravel_relic_native.dart';
-import 'package:daravel_relic_native/src/preflight.dart';
+import 'package:daravel_native/daravel_native.dart';
+import 'package:daravel_native/src/preflight.dart';
 import 'package:test/test.dart';
 
-/// Clients that go away in the middle, many at once, on the relic engine
+/// Clients that go away in the middle, many at once, on the native engine
 /// (#762): in the head, in a body read before the route, in one the route
 /// streams, before the answer, and while the answer streams. Nothing of
 /// them stays behind, and the other clients are answered throughout.
 void main() {
-  final unavailable = relicUnavailableReason();
+  final unavailable = nativeUnavailableReason();
   if (unavailable != null) {
     test('disconnects', () {}, skip: 'Not on this machine: $unavailable');
     return;
@@ -23,7 +23,7 @@ void main() {
       'connection behind, and the others are answered', () async {
     var streaming = 0;
     final app = Application.configure(basePath: Directory.systemTemp.path)
-        .withRelicEngine()
+        .withNativeEngine()
         .withEnv(const {'APP_ENV': 'testing', 'DB_DATABASE': ':memory:'})
         .withLogLevel(LogLevel.critical)
         .withRouting(
@@ -70,7 +70,7 @@ void main() {
         host: '127.0.0.1',
         port: 0,
         handleSignals: false,
-        engine: 'relic',
+        engine: 'native',
       ),
       kernel: app.kernel,
       logger: Logger(handlers: [log]),
@@ -127,7 +127,12 @@ void main() {
     ];
 
     expect(await hello(), 'Hello');
-    final open = _openFiles();
+    final open = _openConnections(server.port!);
+    if (Platform.isLinux) {
+      final held = await Socket.connect('127.0.0.1', server.port!);
+      expect(_openConnections(server.port!), greaterThan(open));
+      held.destroy();
+    }
     for (var round = 0; round < 6; round++) {
       final leaving = [
         for (final raw in stages)
@@ -143,13 +148,19 @@ void main() {
 
     // relic_native reads on for a second after a refused request.
     final deadline = DateTime.now().add(const Duration(seconds: 15));
-    while ((server.inFlight != 0 || streaming != 0 || _openFiles() > open) &&
+    while ((server.inFlight != 0 ||
+            streaming != 0 ||
+            _openConnections(server.port!) > open) &&
         DateTime.now().isBefore(deadline)) {
       await Future<void>.delayed(const Duration(milliseconds: 20));
     }
     expect(server.inFlight, 0);
     expect(streaming, 0, reason: 'streamed answers still produced');
-    expect(_openFiles(), lessThanOrEqualTo(open), reason: 'connections open');
+    expect(
+      _openConnections(server.port!),
+      lessThanOrEqualTo(open),
+      reason: 'connections open',
+    );
     expect(await hello(), 'Hello');
     expect([
       for (final record in log.records)
@@ -159,9 +170,20 @@ void main() {
   });
 }
 
-/// The file descriptors this process has open; 0 where `/proc` is not, so
-/// that check holds on Linux only.
-int _openFiles() {
-  final directory = Directory('/proc/self/fd');
-  return directory.existsSync() ? directory.listSync().length : 0;
+/// The connections to or from [port] a descriptor of this process holds;
+/// 0 where `/proc` is not, so that check holds on Linux only. Of this port
+/// alone: the test files beside this one open sockets in the same process.
+int _openConnections(int port) {
+  final table = File('/proc/self/net/tcp');
+  if (!table.existsSync()) {
+    return 0;
+  }
+  final hex = ':${port.toRadixString(16).toUpperCase().padLeft(4, '0')}';
+  return table.readAsLinesSync().skip(1).where((line) {
+    final fields = line.trim().split(RegExp(r'\s+'));
+    // Not the listener (0A), nor one without a descriptor (inode 0).
+    return (fields[1].endsWith(hex) || fields[2].endsWith(hex)) &&
+        fields[3] != '0A' &&
+        fields[9] != '0';
+  }).length;
 }

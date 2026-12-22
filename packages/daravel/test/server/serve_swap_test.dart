@@ -25,7 +25,7 @@ void main() =>
 
 /// The test, of the server [script] runs with [environment] added;
 /// [banner] is a line it logs when it listens, for the engine
-/// `package:daravel_relic_native` runs this on (#762).
+/// `package:daravel_native` runs this on (#762).
 void swapUnderLoad(
   String script, {
   Map<String, String> environment = const {},

@@ -1,6 +1,6 @@
 import 'dart:ffi';
 
-import 'package:daravel_relic_native/src/preflight.dart';
+import 'package:daravel_native/src/preflight.dart';
 import 'package:test/test.dart';
 
 /// What is checked before relic_native's library is loaded (#762, gap 8):
@@ -17,7 +17,7 @@ void main() {
     String? cpu = x64Flags,
     Set<int> windows = const {windowsAvx, windowsArmCrypto},
     Map<String, int> macos = const {macosAvx: 1, macosAes: 1},
-  }) => relicUnavailableReason(
+  }) => nativeUnavailableReason(
     abi: abi,
     glibcVersion: () => glibc,
     cpuInfo: () => cpu,
@@ -35,7 +35,7 @@ void main() {
   test('a platform relic_native ships no library for', () {
     expect(
       reason(abi: Abi.linuxRiscv64),
-      'relic_native ships no library for linux_riscv64.',
+      'the native engine has no library for linux_riscv64.',
     );
     expect(reason(abi: Abi.androidArm64), contains('no library'));
   });
@@ -88,7 +88,7 @@ void main() {
     expect(reason(glibc: null), contains('not glibc (musl?)'));
     expect(
       reason(glibc: '2.27'),
-      'glibc 2.27 is older than 2.28, which relic_native needs.',
+      'glibc 2.27 is older than 2.28, which the native engine needs.',
     );
     expect(reason(glibc: '1.99'), contains('older than 2.28'));
   });
@@ -117,6 +117,6 @@ void main() {
   test('this machine', () {
     // The CI runners and the machines the tests run on can load it; a
     // reason here would skip every test of the engine.
-    expect(relicUnavailableReason(), isNull);
+    expect(nativeUnavailableReason(), isNull);
   }, testOn: 'linux || mac-os || windows');
 }

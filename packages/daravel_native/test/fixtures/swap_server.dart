@@ -3,7 +3,7 @@
 import 'dart:io';
 
 import 'package:daravel/daravel.dart';
-import 'package:daravel_relic_native/src/relic_transport.dart';
+import 'package:daravel_native/src/native_transport.dart';
 
 import '../../../daravel/test/server/fixtures/swap_server.dart' as swap;
 
@@ -12,8 +12,8 @@ import '../../../daravel/test/server/fixtures/swap_server.dart' as swap;
 /// the supervisor hands on to its processes.
 Application createApp() {
   ServerTransport.registerForTests(
-    RelicTransport.engineName,
-    RelicTransport.fromEnv,
+    NativeTransport.engineName,
+    NativeTransport.fromEnv,
   );
   return swap.createApp();
 }

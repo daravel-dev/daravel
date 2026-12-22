@@ -13,7 +13,7 @@ import 'support/engine.dart';
 /// characters. Each must be answered with 400 and must not take the server
 /// (or, under a supervisor, the worker isolate) down with it.
 /// The requests relic_native refuses before Daravel sees them (#762).
-const Set<String> refusedByRelic = {
+const Set<String> refusedByNative = {
   'a NUL byte in a header value',
   'a space in Host',
   'an unterminated IPv6 literal in Host',
@@ -113,7 +113,7 @@ void main() {
       // relic_native answers these with a 400 of its own, without
       // Daravel's body.
       if (reply.startsWith('HTTP/1.1 400') &&
-          (testEngine == 'io' || !refusedByRelic.contains(label))) {
+          (testEngine == 'io' || !refusedByNative.contains(label))) {
         expect(reply, contains('{"message":"Malformed request'));
         expect(reply, contains('connection: close'));
       }

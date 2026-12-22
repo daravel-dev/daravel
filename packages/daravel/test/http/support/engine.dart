@@ -2,7 +2,7 @@ import 'dart:io';
 
 /// The HTTP engine the socket tests run on: `DARAVEL_ENGINE`, which a
 /// `ServerEngine` started with `engine: null` follows. `package:
-/// daravel_relic_native` runs these files with `DARAVEL_ENGINE=relic`
+/// daravel_native` runs these files with `DARAVEL_ENGINE=native`
 /// (#762).
 final String testEngine = switch (Platform.environment['DARAVEL_ENGINE']) {
   null || '' => 'io',
@@ -11,6 +11,6 @@ final String testEngine = switch (Platform.environment['DARAVEL_ENGINE']) {
 
 /// The reason to skip a test that checks what only `dart:io` does, on
 /// another engine; `null` on `dart:io`. [why] names the difference, which
-/// the deployment guide lists ("Relic HTTP engine (experimental)").
+/// the deployment guide lists ("Native HTTP engine (experimental)").
 String? dartIoOnly(String why) =>
     testEngine == 'io' ? null : 'dart:io only ($testEngine engine): $why';

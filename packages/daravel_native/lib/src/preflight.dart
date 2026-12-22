@@ -50,7 +50,7 @@ const String macosAvx = 'hw.optional.avx1_0';
 /// See [macosAvx].
 const String macosAes = 'hw.optional.aes';
 
-/// Why the relic engine cannot run in this process, or `null` when
+/// Why the native engine cannot run in this process, or `null` when
 /// nothing seen before loading its library says so: a platform without a
 /// library, a C library other than glibc 2.28 or later, or a CPU without
 /// the instructions it was compiled for.
@@ -70,7 +70,7 @@ const String macosAes = 'hw.optional.aes';
 ///
 /// The arguments stand in for this process, for tests: [macosFeature]
 /// answers `null` for a name the system does not have.
-String? relicUnavailableReason({
+String? nativeUnavailableReason({
   Abi? abi,
   String? Function()? glibcVersion,
   String? Function()? cpuInfo,
@@ -79,13 +79,13 @@ String? relicUnavailableReason({
 }) {
   final current = abi ?? Abi.current();
   if (!supportedAbis.contains(current)) {
-    return 'relic_native ships no library for $current.';
+    return 'the native engine has no library for $current.';
   }
   if (current == Abi.windowsX64) {
     if ((windowsFeature ?? _windowsFeature)(windowsAvx)) {
       return null;
     }
-    return 'Windows reports no AVX, which the relic_native library is '
+    return 'Windows reports no AVX, which the native library is '
         'compiled for (it would stop the process with an illegal '
         'instruction). The AVX check needs Windows 10 2004 or later; older '
         'Windows falls back to dart:io.';
@@ -95,7 +95,7 @@ String? relicUnavailableReason({
       return null;
     }
     return 'this CPU lacks the ARMv8 crypto extension, which the '
-        'relic_native library is compiled for (it would stop the process '
+        'native library is compiled for (it would stop the process '
         'with an illegal instruction).';
   }
   if (current == Abi.macosX64) {
@@ -108,7 +108,7 @@ String? relicUnavailableReason({
       return null;
     }
     return 'this CPU lacks ${missing.join(' and ')} ($macosAvx, $macosAes; '
-        'an x64 process under Rosetta 2 may), which the relic_native '
+        'an x64 process under Rosetta 2 may), which the native '
         'library is compiled for (it would stop the process with an '
         'illegal instruction).';
   }
@@ -117,7 +117,8 @@ String? relicUnavailableReason({
   }
   final version = (glibcVersion ?? _glibcVersion)();
   if (version == null) {
-    return 'the C library is not glibc (musl?), and relic_native needs '
+    return 'the C library is not glibc (musl?), and the native engine '
+        'needs '
         'glibc ${minimumGlibc.$1}.${minimumGlibc.$2} or later.';
   }
   final parts = version.split('.');
@@ -126,7 +127,7 @@ String? relicUnavailableReason({
   if (major < minimumGlibc.$1 ||
       (major == minimumGlibc.$1 && minor < minimumGlibc.$2)) {
     return 'glibc $version is older than '
-        '${minimumGlibc.$1}.${minimumGlibc.$2}, which relic_native needs.';
+        '${minimumGlibc.$1}.${minimumGlibc.$2}, which the native engine needs.';
   }
   final info = (cpuInfo ?? _cpuInfo)();
   if (info == null) {
@@ -142,7 +143,7 @@ String? relicUnavailableReason({
   if (missing.isEmpty) {
     return null;
   }
-  return 'this CPU lacks ${missing.join(', ')}, which the relic_native '
+  return 'this CPU lacks ${missing.join(', ')}, which the native '
       'library is compiled for (it would stop the process with an illegal '
       'instruction).';
 }

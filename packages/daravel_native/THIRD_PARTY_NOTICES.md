@@ -1,4 +1,4 @@
-# Third-party notices: daravel_relic_native
+# Third-party notices: daravel_native
 
 This package contains none of relic_native's code: it is Dart that uses
 relic_native's public API. relic_native's build hook, which `dart build

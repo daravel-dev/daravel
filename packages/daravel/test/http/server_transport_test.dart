@@ -9,6 +9,19 @@ import 'dart:io';
 import 'package:daravel/daravel.dart';
 import 'package:test/test.dart';
 
+/// An application asked for an engine nothing registers, for
+/// `Application.serveWith`.
+Application _unknownEngine() =>
+    Application.configure(basePath: Directory.systemTemp.path)
+        .withEnv(const {
+          'APP_ENV': 'testing',
+          'DB_DATABASE': ':memory:',
+          'DARAVEL_ENGINE': 'relic',
+          'APP_PROCESSES_ALLOW_UNSHARED_STATE': 'true',
+        })
+        .withLogLevel(LogLevel.critical)
+        .create();
+
 /// `DARAVEL_ENGINE` and the [ServerTransport] seam (#762): which engine
 /// serves, the fallback to `dart:io`, and what the engine hands a
 /// transport for each request, by a fake transport the test feeds.
@@ -90,8 +103,8 @@ void main() {
   group('the engine DARAVEL_ENGINE selects', () {
     test('ServeOptions.fromEnv reads DARAVEL_ENGINE', () {
       expect(
-        ServeOptions.fromEnv(Env.fromMap({'DARAVEL_ENGINE': 'relic'})).engine,
-        'relic',
+        ServeOptions.fromEnv(Env.fromMap({'DARAVEL_ENGINE': 'native'})).engine,
+        'native',
       );
       expect(ServeOptions.fromEnv(Env.fromMap({})).engine, isNull);
     });
@@ -113,19 +126,62 @@ void main() {
       );
     });
 
-    test('a name nothing was registered under: dart:io, warned once', () async {
-      final (engine, _) = await serve(engine: 'unregistered-a');
-      expect(engine.engineName, ServeOptions.ioEngine);
-      expect(engine.port, isNonZero);
-      expect(warnings(), [
-        contains(
-          'DARAVEL_ENGINE=unregistered-a: the application registers no '
-          'HTTP engine of that name',
+    test('a name nothing was registered under fails the start, and the '
+        'error names the engines there are', () async {
+      Matcher refused(String message) => throwsA(
+        isA<ConfigException>().having(
+          (error) => error.message,
+          'message',
+          message,
         ),
-      ]);
-      final (again, _) = await serve(engine: 'unregistered-a');
-      expect(again.engineName, ServeOptions.ioEngine);
-      expect(warnings(), isEmpty, reason: 'once per isolate');
+      );
+      for (final name in ['relic', 'nativ', 'IO']) {
+        await expectLater(
+          serve(engine: name),
+          refused(
+            'DARAVEL_ENGINE "$name" is not an HTTP engine: use io (dart:io, '
+            'the default), fake or native (package:daravel_native, '
+            'registered with withNativeEngine()).',
+          ),
+        );
+      }
+      await expectLater(
+        serve(engine: 'native'),
+        refused(
+          'DARAVEL_ENGINE=native, but this application does not register the '
+          'native engine: run `dartisan install native` '
+          '(package:daravel_native and .withNativeEngine() on the '
+          'application builder), or use DARAVEL_ENGINE=io (dart:io, the '
+          'default).',
+        ),
+      );
+    });
+
+    test('serveWith refuses it before a worker isolate or a child process '
+        'is started', () async {
+      for (final sizing in [
+        (isolates: 1, processes: 1),
+        (isolates: 2, processes: 1),
+        (isolates: 1, processes: 2),
+      ]) {
+        await expectLater(
+          Application.serveWith(
+            _unknownEngine,
+            host: '127.0.0.1',
+            port: 0,
+            isolates: sizing.isolates,
+            processes: sizing.processes,
+          ),
+          throwsA(
+            isA<ConfigException>().having(
+              (error) => error.message,
+              'message',
+              startsWith('DARAVEL_ENGINE "relic" is not an HTTP engine: use '),
+            ),
+          ),
+          reason: '$sizing',
+        );
+      }
     });
 
     test('a transport that cannot serve here: dart:io, warned', () async {
@@ -170,9 +226,8 @@ void main() {
 
     test("an engine is the application's: another one in the isolate "
         'does not see it', () async {
-      final (engine, fake) = await serve(engine: 'fake-own');
-      expect(engine.engineName, ServeOptions.ioEngine);
-      expect(fake.bound, isFalse);
+      final unknown = throwsA(isA<ConfigException>());
+      await expectLater(serve(engine: 'fake-own'), unknown);
       // The one registered as fake-own by an application before it.
       final (first, own) = await serve(
         engine: 'fake-own',
@@ -180,8 +235,7 @@ void main() {
       );
       expect(first.engineName, 'fake-own');
       expect(own.bound, isTrue);
-      final (later, _) = await serve(engine: 'fake-own-b');
-      expect(later.engineName, ServeOptions.ioEngine);
+      await expectLater(serve(engine: 'fake-own-b'), unknown);
     });
 
     test('an engine registered for tests serves an application that '

@@ -13,26 +13,26 @@ import 'package:relic_native/relic_native.dart' as rn;
 
 import 'preflight.dart';
 
-/// The relic HTTP engine (`DARAVEL_ENGINE=relic`, experimental, #762): a
+/// The native HTTP engine (`DARAVEL_ENGINE=native`, experimental, #762): a
 /// [daravel.ServerTransport] on `relic_native`'s adapter, which accepts
 /// connections, parses HTTP/1.1 and writes responses in native code.
 ///
-/// An application registers it with `withRelicEngine()` on its builder.
-final class RelicTransport implements daravel.ServerTransport {
+/// An application registers it with `withNativeEngine()` on its builder.
+final class NativeTransport implements daravel.ServerTransport {
   /// The engine. [chunkedBodies] lets a request body in chunked transfer
   /// coding through (refused with `411` otherwise); [inlineBody] is the
   /// largest body read before the request is handed over;
   /// [maxConnections] caps the connections open at once (0: no cap).
   ///
-  /// For tests, [unavailable] stands in for [relicUnavailableReason], and
+  /// For tests, [unavailable] stands in for [nativeUnavailableReason], and
   /// [bindAdapter] for `NativeAdapter.bind`.
-  RelicTransport({
+  NativeTransport({
     this.chunkedBodies = false,
     this.inlineBody = defaultInlineBody,
     this.maxConnections = 0,
     @visibleForTesting String? Function()? unavailable,
     @visibleForTesting BindAdapter? bindAdapter,
-  }) : _unavailable = unavailable ?? relicUnavailableReason,
+  }) : _unavailable = unavailable ?? nativeUnavailableReason,
        _bindAdapter = bindAdapter ?? _bindNative {
     if (inlineBody < 0) {
       throw ArgumentError.value(inlineBody, 'inlineBody', 'is negative');
@@ -46,17 +46,17 @@ final class RelicTransport implements daravel.ServerTransport {
     }
   }
 
-  /// The engine as [env] configures it: `HTTP_RELIC_CHUNKED_BODIES`
-  /// (`false`), `HTTP_RELIC_INLINE_BODY` (bytes, 1 MiB) and
-  /// `HTTP_RELIC_MAX_CONNECTIONS` (0, no cap).
-  factory RelicTransport.fromEnv(daravel.Env env) => RelicTransport(
-    chunkedBodies: env.boolean('HTTP_RELIC_CHUNKED_BODIES'),
-    inlineBody: env.integer('HTTP_RELIC_INLINE_BODY', defaultInlineBody),
-    maxConnections: env.integer('HTTP_RELIC_MAX_CONNECTIONS', 0),
+  /// The engine as [env] configures it: `HTTP_NATIVE_CHUNKED_BODIES`
+  /// (`false`), `HTTP_NATIVE_INLINE_BODY` (bytes, 1 MiB) and
+  /// `HTTP_NATIVE_MAX_CONNECTIONS` (0, no cap).
+  factory NativeTransport.fromEnv(daravel.Env env) => NativeTransport(
+    chunkedBodies: env.boolean('HTTP_NATIVE_CHUNKED_BODIES'),
+    inlineBody: env.integer('HTTP_NATIVE_INLINE_BODY', defaultInlineBody),
+    maxConnections: env.integer('HTTP_NATIVE_MAX_CONNECTIONS', 0),
   );
 
   /// The name `DARAVEL_ENGINE` selects it by.
-  static const String engineName = 'relic';
+  static const String engineName = 'native';
 
   /// [inlineBody] by default: relic_native's own default.
   static const int defaultInlineBody = 1 << 20;
@@ -67,19 +67,19 @@ final class RelicTransport implements daravel.ServerTransport {
   static const int isolateSlots = 1024;
 
   /// Whether a request body in chunked transfer coding is taken
-  /// (`HTTP_RELIC_CHUNKED_BODIES`). Off by default: relic_native's
+  /// (`HTTP_NATIVE_CHUNKED_BODIES`). Off by default: relic_native's
   /// request framing differs from `dart:io`'s, and a front proxy may not
   /// frame such a body as it does. Turn it on only behind a proxy that
   /// re-frames request bodies, never with clients connecting directly.
   final bool chunkedBodies;
 
   /// The largest request body read before the request is handed over
-  /// (`HTTP_RELIC_INLINE_BODY`); a larger one, or a chunked one, streams.
+  /// (`HTTP_NATIVE_INLINE_BODY`); a larger one, or a chunked one, streams.
   /// Never more than `HTTP_MAX_BODY`. 0 streams every body.
   final int inlineBody;
 
   /// The most connections relic_native keeps open at once
-  /// (`HTTP_RELIC_MAX_CONNECTIONS`), 0 for no cap.
+  /// (`HTTP_NATIVE_MAX_CONNECTIONS`), 0 for no cap.
   final int maxConnections;
 
   final String? Function() _unavailable;
@@ -131,7 +131,7 @@ final class RelicTransport implements daravel.ServerTransport {
           // server, as dart:io's `shared` binding shares the socket. Port
           // 0 binds a port of its own each time.
           options.shared && options.port != 0
-              ? 'daravel_relic_native/$pid/${address.address}/${options.port}'
+              ? 'daravel_native/$pid/${address.address}/${options.port}'
               : null,
           rn.NativeOptions(
             reactorCapacity: isolateSlots,
@@ -151,7 +151,7 @@ final class RelicTransport implements daravel.ServerTransport {
     try {
       await quiet.run(
         () => server.mountAndStart((request) {
-          final exchange = _RelicExchange(request, chunkedBodies);
+          final exchange = _NativeExchange(request, chunkedBodies);
           caller.run(() => onExchange(exchange));
           return exchange._result.future;
         }),
@@ -160,8 +160,8 @@ final class RelicTransport implements daravel.ServerTransport {
       // No library to load: a target relic_native's hook gave none
       // (musl, 32-bit, another operating system).
       throw daravel.ServerTransportUnavailable(
-        'relic_native could not load its library (${error.message}). It '
-        'ships one for Linux with glibc, macOS and Windows, on x64 and '
+        'the native library could not be loaded (${error.message}). There '
+        'is one for Linux with glibc, macOS and Windows, on x64 and '
         'arm64; build the server with `dart build cli` there.',
       );
     } on StateError catch (error) {
@@ -169,14 +169,14 @@ final class RelicTransport implements daravel.ServerTransport {
         rethrow;
       }
       throw daravel.ServerTransportUnavailable(
-        'relic_native could not start: ${error.message}.',
+        'the native library could not start: ${error.message}.',
       );
     }
-    return _RelicListener(server, address);
+    return _NativeListener(server, address);
   }
 }
 
-/// `NativeAdapter.bind`, as [RelicTransport] calls it.
+/// `NativeAdapter.bind`, as [NativeTransport] calls it.
 typedef BindAdapter = Future<relic.Adapter> Function(
   InternetAddress address,
   int port,
@@ -184,8 +184,8 @@ typedef BindAdapter = Future<relic.Adapter> Function(
   rn.NativeOptions options,
 );
 
-final class _RelicListener implements daravel.ServerTransportListener {
-  _RelicListener(this._server, this.address);
+final class _NativeListener implements daravel.ServerTransportListener {
+  _NativeListener(this._server, this.address);
 
   final relic.RelicServer _server;
 
@@ -202,8 +202,8 @@ final class _RelicListener implements daravel.ServerTransportListener {
   Future<void> forceClose() => _server.close(force: true);
 }
 
-final class _RelicExchange implements daravel.ServerTransportExchange {
-  _RelicExchange(this._wire, this._chunkedBodies);
+final class _NativeExchange implements daravel.ServerTransportExchange {
+  _NativeExchange(this._wire, this._chunkedBodies);
 
   final relic.Request _wire;
   final bool _chunkedBodies;
@@ -232,7 +232,7 @@ final class _RelicExchange implements daravel.ServerTransportExchange {
     final headers = daravel.Headers();
     _wire.headers.forEach((name, value) => headers.add(name.lower, value));
     if (!_chunkedBodies && _chunkedOnce(headers.all('transfer-encoding'))) {
-      // A chunked body: refused unless HTTP_RELIC_CHUNKED_BODIES says a
+      // A chunked body: refused unless HTTP_NATIVE_CHUNKED_BODIES says a
       // proxy in front frames it again, since relic_native's framing of
       // such a body differs from dart:io's. Any other transfer coding is
       // the engine's to refuse (400).
@@ -293,7 +293,7 @@ final class _RelicExchange implements daravel.ServerTransportExchange {
     // connection after the response, as on dart:io. relic_native reads off
     // what the client still sends for up to a second before it closes, so
     // the client gets the response and not a reset. A body read whole (up
-    // to [RelicTransport.inlineBody], or by the application) keeps the
+    // to [NativeTransport.inlineBody], or by the application) keeps the
     // connection, as on dart:io.
     _result.complete(
       _toRelic(
