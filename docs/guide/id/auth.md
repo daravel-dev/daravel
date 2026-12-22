@@ -136,7 +136,7 @@ dinamai `passwordKey`, yang dikeluarkan Daravel sebagai tambahan:
 `passwordKey` tidak pernah menjadi kolom pencarian.
 
 ## JWT
-<!-- sha256:bd5e220fbdeb -->
+<!-- sha256:bf4985e41b1d -->
 
 `Auth.issueJwt(user)` menandatangani token HS256 dengan `JWT_SECRET` (atau
 `APP_KEY`), atau EdDSA atau ES256 dengan `JWT_PUBLIC_KEY` / `JWT_PRIVATE_KEY`.
@@ -198,6 +198,10 @@ yang menulis file itu, jadi token-nya dijawab `401`. File yang tidak bisa
 dibaca (karena izinnya) dijawab `503`, seperti di atas. Menghapus file itu,
 atau menjalankan `dartisan cache:clear`, berarti melupakan pencabutannya:
 lakukan hanya bila token-nya sudah kedaluwarsa.
+
+Panggil `invalidate()` sebelum pekerjaan yang lambat di route logout. Bila
+request mencapai batas waktunya sebelum pemanggilan itu, client menerima `503`
+dan token-nya masih berlaku, jadi harus mencoba lagi.
 
 Di Linux, token EdDSA ditandatangani dan diverifikasi oleh `libcrypto` sistem
 (OpenSSL 3, `libcrypto.so.3`): token yang sama byte demi byte, sekitar dua

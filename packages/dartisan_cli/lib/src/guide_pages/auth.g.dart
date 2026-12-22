@@ -184,6 +184,10 @@ token gets the `401`. A file that cannot be read (its permissions) is a
 `503`, as above. Deleting the file, or `dartisan cache:clear`, forgets the
 revocation: do it only when the token has expired.
 
+Call `invalidate()` before any slow work in the logout route. When the request
+runs into its timeout before that call, the client gets a `503` and the token
+is still valid: it has to try again.
+
 On Linux, EdDSA tokens are signed and verified by the system's `libcrypto`
 (OpenSSL 3, `libcrypto.so.3`): the same tokens, byte for byte, some twenty
 times as fast as the Dart implementation (about 0.05 ms to sign a token and

@@ -199,6 +199,10 @@ dibaca (karena izinnya) dijawab `503`, seperti di atas. Menghapus file itu,
 atau menjalankan `dartisan cache:clear`, berarti melupakan pencabutannya:
 lakukan hanya bila token-nya sudah kedaluwarsa.
 
+Panggil `invalidate()` sebelum pekerjaan yang lambat di route logout. Bila
+request mencapai batas waktunya sebelum pemanggilan itu, client menerima `503`
+dan token-nya masih berlaku, jadi harus mencoba lagi.
+
 Di Linux, token EdDSA ditandatangani dan diverifikasi oleh `libcrypto` sistem
 (OpenSSL 3, `libcrypto.so.3`): token yang sama byte demi byte, sekitar dua
 puluh kali lebih cepat daripada implementasi Dart (sekitar 0,05 ms untuk
