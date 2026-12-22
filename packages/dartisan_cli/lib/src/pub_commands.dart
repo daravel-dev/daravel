@@ -77,7 +77,8 @@ final RegExp _overrides = RegExp(
 );
 
 /// [pubspec] with [package] as a path dependency (a sibling of the local
-/// `daravel` checkout at [daravel]), unchanged when it is a dependency.
+/// `daravel` checkout at [daravel]), unchanged when it is a dependency from
+/// elsewhere.
 ///
 /// Where the project overrides its packages (`dartisan new --path`), it is
 /// overridden too, and so is what it [needs]: these packages name each other
@@ -90,18 +91,22 @@ String addPathDependency(
 }) {
   bool has(String text, String package) =>
       RegExp('^  $package:', multiLine: true).hasMatch(text);
-  // An override alone is no dependency.
-  if (has(pubspec.replaceAll(_overrides, ''), package)) {
-    return pubspec;
-  }
   final packages = p.posix.dirname(daravel.replaceAll(r'\', '/'));
   String entry(String package) =>
       '  $package:\n    path: ${p.posix.join(packages, package)}\n';
+  // An override alone is no dependency.
+  final dependencies = pubspec.replaceAll(_overrides, '');
+  final there = has(dependencies, package);
+  if (there && !dependencies.contains(entry(package))) {
+    return pubspec;
+  }
   final section = RegExp(
     r'^dependencies:[ \t]*\r?\n',
     multiLine: true,
   ).firstMatch(pubspec);
-  final added = section == null
+  final added = there
+      ? pubspec
+      : section == null
       ? '${pubspec.trimRight()}\n\ndependencies:\n${entry(package)}'
       : pubspec.replaceRange(section.end, section.end, entry(package));
   final overrides = _overrides.firstMatch(added);

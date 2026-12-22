@@ -1703,6 +1703,7 @@ top addPathDependency function -> String
 top addPathDependency(0) required String
 top addPathDependency(1) required String
 top addPathDependency(2) required String
+top addPathDependency(needs:) optional Iterable<String> = const []
 top addRedisService function -> String
 top addRedisService(0) required String
 top addRedisService(server:) optional String = 'valkey'

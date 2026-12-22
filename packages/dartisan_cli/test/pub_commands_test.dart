@@ -404,6 +404,33 @@ dependency_overrides:
         }
       });
 
+      test('a project that has the dependencies without their overrides is '
+          'repaired', () async {
+        // As pub:add wrote it before.
+        var text = read('pubspec.yaml');
+        for (final package in ['daravel_session', 'daravel_redis']) {
+          text = text.replaceFirst(
+            'dependencies:\n',
+            'dependencies:\n'
+                '  $package:\n'
+                '    path: ${daravelPath(text)!.replaceFirst(RegExp(r'daravel$'), package)}\n',
+          );
+        }
+        File(p.join(project.path, 'pubspec.yaml')).writeAsStringSync(text);
+        expect((await dartisan(['pub:add', 'redis', '--no-get'])).$1, 0);
+        await resolves('repaired');
+        expect(entries('daravel_redis'), 2);
+
+        // One the project takes from elsewhere is left alone.
+        final elsewhere = text.replaceFirst(
+          RegExp(r'path: \S+daravel_redis'),
+          'path: ../fork/daravel_redis',
+        );
+        File(p.join(project.path, 'pubspec.yaml')).writeAsStringSync(elsewhere);
+        await dartisan(['pub:add', 'redis', '--no-get']);
+        expect(read('pubspec.yaml'), elsewhere);
+      });
+
       test('redis:install and db:install too', () async {
         expect((await dartisan(['redis:install', '--no-get'])).$1, 0);
         await resolves('redis:install');
