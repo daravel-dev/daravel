@@ -273,7 +273,7 @@ membuat isolate sibuk dengan microtask, sehingga timer di sekitar loop itu
 (`timeout`, batas waktu) baru menyala setelah loop selesai.
 
 ### Percobaan, timeout, dan `retry_after`
-<!-- sha256:502c9b35675d -->
+<!-- sha256:591fcd891e61 -->
 
 - Queue database menjalankan setiap job paling sedikit sekali, seperti di
   Laravel, bukan tepat sekali: worker yang kehilangan koneksi setelah job
@@ -296,7 +296,8 @@ membuat isolate sibuk dengan microtask, sehingga timer di sekitar loop itu
   (`WithoutOverlapping`, `RateLimitedJob`) atau `ctx.release()`. Job yang
   direservasi lagi setelah percobaan terakhirnya gagal dengan
   `MaxAttemptsExceededException` tanpa dijalankan, seperti di Laravel, begitu
-  pula job yang direservasi setelah `retryUntil`-nya lewat; job yang
+  pula job yang direservasi setelah `retryUntil`-nya lewat
+  (`queue:retry` memulai lagi jangka waktu itu); job yang
   di-release sampai sebuah lock bebas membutuhkan `tries` (atau `retryUntil`)
   yang mencakup waktu tunggu itu. `int? get maxExceptions` menggagalkan job
   setelah exception sebanyak itu, berapa pun sisa percobaannya. Di antrean

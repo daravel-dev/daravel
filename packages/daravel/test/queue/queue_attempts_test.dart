@@ -362,6 +362,38 @@ void main() {
     });
   });
 
+  test('a failed job retried after its retryUntil gets a new window, as in '
+      'Laravel', () async {
+    await boot('memory');
+    freezeTime();
+    await app!.run(() async {
+      await Queue.push(const Deadline());
+      travel(const Duration(minutes: 2));
+      Future<void> work() =>
+          QueueWorker(Queue.manager)
+              .run(const WorkerOptions(stopWhenEmpty: true));
+      await work();
+      expect(log, isEmpty);
+
+      final failed = (await failedJobs()).single;
+      expect(await Queue.manager.retryFailed(failed.uuid), isNotNull);
+      await work();
+      expect(log, ['deadline:ran']);
+      expect(await failedJobs(), isEmpty);
+
+      // The new window is a window: it ends a minute after the retry.
+      log.clear();
+      await Queue.push(const Deadline());
+      travel(const Duration(minutes: 2));
+      await work();
+      expect((await Queue.manager.retryAllFailed()).retried, hasLength(1));
+      travel(const Duration(minutes: 2));
+      await work();
+      expect(log, isEmpty);
+      expect(await failedJobs(), hasLength(1));
+    });
+  });
+
   test('a job timeout not below retry_after is warned about once', () async {
     await boot('database', {'QUEUE_RETRY_AFTER': '60s'});
     await app!.run(() async {

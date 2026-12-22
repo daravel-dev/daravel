@@ -267,9 +267,9 @@ keep the isolate busy with microtasks, so a timer around that loop (a
 - `tries` counts every reservation, including a release by middleware
   (`WithoutOverlapping`, `RateLimitedJob`) or `ctx.release()`. A job reserved
   again after its last try fails with `MaxAttemptsExceededException` without
-  running, as in Laravel, and so does a job reserved after its `retryUntil`;
-  a job released until a lock frees up needs `tries` (or `retryUntil`) that
-  cover the wait. `int? get maxExceptions` fails a job after that many
+  running, as in Laravel, and so does a job reserved after its `retryUntil`
+  (`queue:retry` starts that window again); a job released until a lock frees
+  up needs `tries` (or `retryUntil`) that cover the wait. `int? get maxExceptions` fails a job after that many
   exceptions, however many tries are left. On the database queue `tries: 0`
   (unlimited) ends at 255 attempts, the most Laravel's `attempts` column
   (`TINYINT UNSIGNED`) holds: a job reserved that often fails with

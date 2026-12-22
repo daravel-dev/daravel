@@ -1449,14 +1449,34 @@ final class QueueManager {
 
   Future<void> _retry(FailedJob failed) => _push(failed, _retryPayload(failed));
 
-  /// The payload [failed] runs again with (its unique lock is not taken
-  /// again); throws when it cannot be read.
-  static JobPayload _retryPayload(FailedJob failed) =>
-      JobPayload.fromJson(<String, Object?>{
-        ...JobPayload.decode(failed.payload).toJson(),
-        'uniqueKey': null,
-        'uniqueOwner': null,
-      });
+  /// The payload [failed] runs again with: its unique lock is not taken
+  /// again, and its retry window ([Job.retryUntil]) starts again, as in
+  /// Laravel (`RetryCommand::refreshRetryUntil`), or a job retried after the
+  /// window would fail without running. Throws when it cannot be read.
+  JobPayload _retryPayload(FailedJob failed) {
+    final payload = JobPayload.decode(failed.payload);
+    return JobPayload.fromJson(<String, Object?>{
+      ...payload.toJson(),
+      'retryUntil': _newRetryUntil(payload),
+      'uniqueKey': null,
+      'uniqueOwner': null,
+    });
+  }
+
+  /// The end of a retry window of [payload]'s job that starts now; null when
+  /// the job has none. A job that cannot be built here keeps the end it had:
+  /// the worker reports what is wrong with it.
+  int? _newRetryUntil(JobPayload payload) {
+    final Duration? window;
+    try {
+      window = registry.make(payload.jobName, payload.data).retryUntil;
+    } on Object {
+      return payload.retryUntil;
+    }
+    return window == null
+        ? null
+        : Clock.now().millisecondsSinceEpoch ~/ 1000 + window.inSeconds;
+  }
 
   Future<void> _push(FailedJob failed, JobPayload payload) async {
     // A queue outside the database does not look at the token.
