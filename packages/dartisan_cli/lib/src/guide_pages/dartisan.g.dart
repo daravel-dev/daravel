@@ -467,7 +467,8 @@ the command exits with 1. A later release may give a forced drain a code of
 its own, shared with the server's. A command with `trapStopSignals` then
 ends its process, since abandoned work can hold a timer or a socket that
 would keep it alive. It does not when the scheduler runs it in its own
-process (`schedule.command`, `DartisanRunner.runNamed`): there it returns 1.
+process (`schedule.command`, `DartisanRunner.runNamed`), nor in an isolate
+your program started: there it returns 1.
 A second signal abandons the work at once. Set `SHUTDOWN_TIMEOUT` below the
 stop timeout of your service manager: Docker waits 10s by default,
 Kubernetes 30s and systemd 90s.

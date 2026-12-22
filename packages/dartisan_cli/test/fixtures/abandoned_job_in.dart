@@ -11,7 +11,12 @@ import 'package:dartisan_cli/dartisan_cli.dart';
 ///     abandoned_job_in <folder> <job> <command> [arguments]
 ///
 /// The handler of the job goes on for an hour, whatever its timeout. `hang`
-/// has one try and `again` two. `none` pushes no job.
+/// has one try and `again` two. `none` pushes no job. The schedule runs
+/// `queue:work --stop-when-empty` twice a minute, one after the other. `limit`
+/// is `again` under a schedule whose workers pass their `--memory`, and
+/// `throws` is `again` in an application whose shutdown fails. The jobs with
+/// two tries are pushed once, on a queue the applications of the process
+/// share.
 ///
 /// With `isolate` before the command, `DartisanRunner.execute` runs in an
 /// isolate of a program that goes on and ends with 7.
@@ -33,25 +38,37 @@ Future<void> main(List<String> args) async {
   exitCode = await _execute(folder, job, command);
 }
 
+final MemoryQueue _shared = MemoryQueue();
+
 Future<int> _execute(String folder, String job, List<String> command) {
   Application create() => Application.configure(basePath: folder)
       .withEnv({
         'APP_ENV': 'testing',
         'DB_DATABASE': ':memory:',
         'CACHE_STORE': 'array',
-        'QUEUE_CONNECTION': 'memory',
+        'QUEUE_CONNECTION': _once(job) ? 'shared' : 'memory',
       })
+      .withQueueDriver('shared', (_) => _shared)
       .withLogLevel(LogLevel.warning)
       .withJobs([
-        for (final name in const ['hang', 'again'])
+        for (final name in const ['hang', 'again', 'limit', 'throws'])
           JobDefinition(name, (_) => _Job(name)),
       ])
       .withProviders([_Pushes(job)])
-      .withSchedule(
-        (schedule) =>
-            schedule.command('queue:work', ['--stop-when-empty']).everyMinute(),
-      )
-      .withShutdown((_) async => stdout.writeln('closed'))
+      .withSchedule((schedule) {
+        for (var i = 0; i < 2; i++) {
+          schedule.command('queue:work', [
+            '--stop-when-empty',
+            if (job == 'limit') '--memory=1',
+          ]).everyMinute();
+        }
+      })
+      .withShutdown((_) async {
+        stdout.writeln('closed');
+        if (job == 'throws') {
+          throw StateError('no shutdown');
+        }
+      })
       .create();
   stdout.writeln('started');
   return DartisanRunner(
@@ -60,15 +77,20 @@ Future<int> _execute(String folder, String job, List<String> command) {
   ).execute(command);
 }
 
+/// Whether [job] has two tries.
+bool _once(String job) => !const ['hang', 'none'].contains(job);
+
 /// Pushes the job once an application has booted.
 final class _Pushes extends ServiceProvider {
   _Pushes(this.job);
 
   final String job;
+  static bool _pushed = false;
 
   @override
   Future<void> boot(Container container) async {
-    if (job != 'none') {
+    if (job != 'none' && !(_once(job) && _pushed)) {
+      _pushed = true;
       await Queue.dispatch(_Job(job));
     }
   }
@@ -81,7 +103,7 @@ final class _Job extends Job {
   final String jobName;
 
   @override
-  int get tries => jobName == 'again' ? 2 : 1;
+  int get tries => _once(jobName) ? 2 : 1;
 
   @override
   Duration get timeout => const Duration(milliseconds: 200);
