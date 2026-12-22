@@ -1340,6 +1340,7 @@ final class MySqlDriver
     List<Object?> bindings = const [],
   }) async {
     final pool = _session;
+    final token = CancellationToken.current;
     _inFlight++;
     try {
       final probe = PoolWaitProbe.current;
@@ -1374,6 +1375,14 @@ final class MySqlDriver
           final waited = watch.elapsed;
           probe?.waited = waited;
           _poolWait?.observe(waited.inMicroseconds / 1e6);
+          try {
+            // Given up while it waited: the connection goes straight back.
+            // As the caller's error, not the pool's, which would test it.
+            token?.throwIfCancelled();
+          } on OperationCancelledException catch (error, stack) {
+            result.completeError(error, stack);
+            return null;
+          }
           _lent++;
           final Future<T> done;
           if (metrics == null) {
@@ -1866,6 +1875,20 @@ final class _MySqlExecutor implements QueryExecutor, UnpreparedExecutor {
     await _run(sql, const [], checked: false);
   }
 
+  /// How long the next statement may take because of the work it belongs to;
+  /// null when that has no limit, or a longer one than [_queryTimeout].
+  /// Throws when the work was given up.
+  Duration? _limit() {
+    final token = CancellationToken.current;
+    if (token == null) {
+      return null;
+    }
+    token.throwIfCancelled();
+    final left = token.remaining;
+    final timeout = _queryTimeout;
+    return left == null || (timeout != null && left >= timeout) ? null : left;
+  }
+
   Future<my.IResultSet> _run(
     String sql,
     List<Object?> bindings, {
@@ -1887,6 +1910,18 @@ final class _MySqlExecutor implements QueryExecutor, UnpreparedExecutor {
       await _ensureSingle(sql);
     }
     final timeout = _queryTimeout;
+    if (_limit() != null) {
+      // Bounded from here also where the server bounds statements: its limit
+      // is the session's, and MySQL's covers SELECT only. The client sends
+      // KILL QUERY and hands the connection on when the statement has
+      // answered. Asked again at its turn: statements started together wait
+      // for each other.
+      return _connection.executeWithin(
+        sql,
+        mysqlBindings(bindings),
+        () => _limit() ?? timeout,
+      );
+    }
     if (!serverSide || timeout == null) {
       return _connection.execute(sql, mysqlBindings(bindings), false, timeout);
     }

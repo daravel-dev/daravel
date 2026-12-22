@@ -285,7 +285,7 @@ final class HttpKernel {
       // Around the route only: the global middleware, `terminate()` and the
       // deferred callbacks belong to the answer, which the client gets.
       final token = timeout != null && cancelOnTimeout == .enforce
-          ? request.cancellation
+          ? (request.cancellation..expireIn(timeout, _pastTimeout(timeout)))
           : null;
       Future<Response> run() => MiddlewarePipeline.run(
         _routeMiddleware(route, request.routeParams),
@@ -385,6 +385,10 @@ final class HttpKernel {
   /// a log should not.
   static String _routeText(Request request) =>
       '${request.methodText} ${request.route?.path ?? 'unmatched'}';
+
+  /// Why the work of a request is cancelled.
+  static String _pastTimeout(Duration timeout) =>
+      'the request ran past its timeout of ${_seconds(timeout)}';
 
   static String _seconds(Duration duration) =>
       '${(duration.inMicroseconds / 1e6).toStringAsFixed(1)}s';
@@ -681,9 +685,11 @@ final class HttpKernel {
 ///
 /// The answer never waits for the work, nor for a report: [onExpired] is
 /// told once every expired request has its answer, then the request's token
-/// is cancelled, and [onLate] is told when the work ends after all. Work
-/// that ended in time never sees its token cancelled: a stream its handler
-/// returned may run for hours.
+/// is cancelled, and [onLate] is told when the work ends after all. The
+/// token has the same deadline, so that a running query is stopped then,
+/// and not up to a second later; whichever notices first gives the answer.
+/// Work that ended in time never sees its token cancelled: a stream its
+/// handler returned may run for hours.
 final class _Deadlines {
   _Deadlines({required this.onExpired, required this.onLate});
 
@@ -706,14 +712,15 @@ final class _Deadlines {
     Request request,
     CancellationToken? token,
   ) {
-    if (timeout < _coarseFrom) {
+    final short = timeout < _coarseFrom;
+    if (short && token == null) {
       return work.timeout(
         timeout,
         onTimeout: () {
           final at = _clock.elapsedMicroseconds;
           void ended() => _late(request, at);
           work.then((_) => ended(), onError: (Object _) => ended());
-          _expired(request, timeout, token);
+          _report(request, timeout);
           throw _timedOut(timeout);
         },
       );
@@ -726,24 +733,37 @@ final class _Deadlines {
       Zone.current,
     );
     _pending.add(deadline);
-    _sweeper ??= Zone.root.run(() => Timer.periodic(_interval, _sweep));
+    if (short) {
+      deadline.timer = Timer(timeout, () => _expire([deadline]));
+    } else {
+      _sweeper ??= Zone.root.run(() => Timer.periodic(_interval, _sweep));
+    }
+    // A query stopped at the deadline says so before the sweep looks.
+    token?.onCancel(() => _expire([deadline]));
     work.then(
       (response) {
-        if (_pending.remove(deadline)) {
+        if (_finished(deadline)) {
           deadline.result.complete(response);
-        } else {
-          _late(deadline.request, deadline.at);
         }
       },
       onError: (Object error, StackTrace stackTrace) {
-        if (_pending.remove(deadline)) {
+        if (_finished(deadline)) {
           deadline.result.completeError(error, stackTrace);
-        } else {
-          _late(deadline.request, deadline.at);
         }
       },
     );
     return deadline.result.future;
+  }
+
+  /// The work of [deadline] ended: whether that was in time.
+  bool _finished(_Deadline deadline) {
+    if (_pending.remove(deadline)) {
+      deadline.timer?.cancel();
+      deadline.token?.disarm();
+      return true;
+    }
+    _late(deadline.request, deadline.at);
+    return false;
   }
 
   void _sweep(Timer timer) {
@@ -753,12 +773,21 @@ final class _Deadlines {
       return;
     }
     final now = _clock.elapsedMicroseconds;
-    final expired = [
+    _expire([
       for (final deadline in _pending)
         if (deadline.at <= now) deadline,
+    ]);
+  }
+
+  /// Answers the requests of [deadlines] that have no answer yet, all of
+  /// them before the first report, then cancels their work.
+  void _expire(List<_Deadline> deadlines) {
+    final expired = [
+      for (final deadline in deadlines)
+        if (_pending.remove(deadline)) deadline,
     ];
     for (final deadline in expired) {
-      _pending.remove(deadline);
+      deadline.timer?.cancel();
       deadline.result.completeError(
         _timedOut(deadline.timeout),
         StackTrace.current,
@@ -766,15 +795,17 @@ final class _Deadlines {
     }
     for (final deadline in expired) {
       // In the request's zone, which has its open waits and log context.
-      deadline.zone.run(
-        () => _expired(deadline.request, deadline.timeout, deadline.token),
-      );
+      deadline.zone.run(() {
+        _report(deadline.request, deadline.timeout);
+        // After the report, which reads what the work waits on.
+        deadline.token?.cancel(HttpKernel._pastTimeout(deadline.timeout));
+      });
     }
   }
 
   /// A report that throws must neither keep the others from theirs nor
   /// end the isolate from the sweep's timer.
-  void _expired(Request request, Duration timeout, CancellationToken? token) {
+  void _report(Request request, Duration timeout) {
     try {
       onExpired(request, timeout);
     } on Object catch (error, stackTrace) {
@@ -782,10 +813,6 @@ final class _Deadlines {
         '[daravel] Reporting a timeout failed: $error\n$stackTrace',
       );
     }
-    // After the report, which reads what the work waits on.
-    token?.cancel(
-      'the request ran past its timeout of ${HttpKernel._seconds(timeout)}',
-    );
   }
 
   void _late(Request request, int at) {
@@ -817,5 +844,8 @@ final class _Deadline {
 
   /// The request's zone; the sweep runs outside any request.
   final Zone zone;
+
+  /// For a timeout the sweep is too coarse for.
+  Timer? timer;
   final Completer<Response> result = Completer<Response>();
 }

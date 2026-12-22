@@ -8,6 +8,7 @@ import 'package:meta/meta.dart';
 
 import 'package:postgres/postgres.dart' as pg;
 
+import '../foundation/cancellation.dart';
 import '../foundation/clock.dart';
 import '../foundation/container.dart';
 import '../foundation/exceptions.dart';
@@ -577,7 +578,7 @@ final class PostgresDriver
         if (proceed != null && !proceed()) {
           return (ended: false, other: null);
         }
-        final executor = _PgExecutor(connection);
+        final executor = _PgExecutor(connection, queryTimeout);
         var sent = 0;
         // Each statement of the ending; nothing awaited before the first.
         Future<List<Map<String, Object?>>> run(
@@ -801,7 +802,8 @@ final class PostgresDriver
   }
 
   /// Asks for the connection itself when a listener or the handler limit
-  /// wants the wait; the pool's own `execute` hides it.
+  /// wants the wait, or a [CancellationToken] may end the work during it;
+  /// the pool's own `execute` hides it.
   Future<T> _measured<T>(
     String sql,
     List<Object?> bindings,
@@ -811,9 +813,10 @@ final class PostgresDriver
     final probe = PoolWaitProbe.current;
     final waits = ConnectionWaits.current;
     final poolWait = poolWaits;
-    if (probe == null && waits == null && poolWait == null) {
+    final token = CancellationToken.current;
+    if (probe == null && waits == null && poolWait == null && token == null) {
       return _acquiring(
-        () => run(_PgExecutor(pool)),
+        () => run(_PgExecutor(pool, queryTimeout)),
         sql: sql,
         bindings: bindings,
       );
@@ -826,7 +829,9 @@ final class PostgresDriver
         ended?.call(connected: true);
         try {
           _connected(watch.elapsed, probe, poolWait);
-          final result = await run(_PgExecutor(connection));
+          // Given up while it waited: the connection goes straight back.
+          token?.throwIfCancelled();
+          final result = await run(_PgExecutor(connection, queryTimeout));
           // As the pool's own `execute` does: a statement that leaves a
           // transaction open is an error, not something to drop quietly
           // (`withConnection` then closes the connection, rolling it back).
@@ -882,6 +887,7 @@ final class PostgresDriver
         ? null
         : (Stopwatch()..start());
     final ended = ConnectionWaits.current?.begin(pool, maxConnections);
+    final token = CancellationToken.current;
     _inFlight++;
     final outcome =
         await _acquiring(
@@ -889,9 +895,10 @@ final class PostgresDriver
             ended?.call(connected: true);
             try {
               _connected(watch?.elapsed ?? Duration.zero, probe, poolWait);
+              token?.throwIfCancelled();
               return _TxOutcome<T>.value(
                 await connection.runTx<T>(
-                  (session) => body(_PgExecutor(session)),
+                  (session) => body(_PgExecutor(session, queryTimeout)),
                 ),
               );
             } on pg.PgException {
@@ -935,9 +942,24 @@ final class _TxOutcome<T> {
 }
 
 final class _PgExecutor implements QueryExecutor, UnpreparedExecutor {
-  _PgExecutor(this._session);
+  _PgExecutor(this._session, this._queryTimeout);
 
   final pg.Session _session;
+  final Duration _queryTimeout;
+
+  /// The limit of the next statement when the work it belongs to has less
+  /// time left than [_queryTimeout]; null keeps that one. The package
+  /// cancels the statement on the server (CancelRequest) once it passes,
+  /// and gives the connection to the next one only when that is done.
+  Duration? get _limit {
+    final token = CancellationToken.current;
+    if (token == null) {
+      return null;
+    }
+    token.throwIfCancelled();
+    final left = token.remaining;
+    return left == null || left >= _queryTimeout ? null : left;
+  }
 
   @override
   SqlDialect get dialect => SqlDialect.postgres;
@@ -968,6 +990,7 @@ final class _PgExecutor implements QueryExecutor, UnpreparedExecutor {
     final result = await _session.execute(
       pg.Sql(sql),
       parameters: _normalize(bindings),
+      timeout: _limit,
     );
     final text = <String, int>{
       for (final column in result.schema.columns)
@@ -1057,6 +1080,7 @@ final class _PgExecutor implements QueryExecutor, UnpreparedExecutor {
       sql,
       queryMode: pg.QueryMode.simple,
       ignoreRows: true,
+      timeout: _limit,
     );
   }
 
@@ -1065,6 +1089,7 @@ final class _PgExecutor implements QueryExecutor, UnpreparedExecutor {
     final result = await _session.execute(
       pg.Sql(sql),
       parameters: _normalize(bindings),
+      timeout: _limit,
     );
     return result.affectedRows;
   }
@@ -1077,6 +1102,7 @@ final class _PgExecutor implements QueryExecutor, UnpreparedExecutor {
     final result = await _session.execute(
       pg.Sql(sql),
       parameters: _normalize(bindings),
+      timeout: _limit,
     );
     if (result.isEmpty || result.first.isEmpty) {
       return null;

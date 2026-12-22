@@ -969,6 +969,16 @@ class MySQLConnection {
   ]) =>
       _serialized(() => _execute(query, params, iterable, queryTimeout));
 
+  /// Daravel: [execute] with a time limit asked for when the command's turn
+  /// comes, after those queued before it. [limit] may throw instead: the
+  /// command is then not sent.
+  Future<IResultSet> executeWithin(
+    String query,
+    Object? params,
+    Duration? Function() limit,
+  ) =>
+      _serialized(() => _execute(query, params, false, limit()));
+
   /// Daravel: runs [query], a statement without parameters, only when
   /// [send] answers true, asked right before the command is written, with
   /// no `await` in between; false when it was not sent. The KILL of an

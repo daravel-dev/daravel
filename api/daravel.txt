@@ -5808,6 +5808,7 @@ member CancellationToken.isCancelled getter -> bool
 member CancellationToken.onCancel method -> CancellationListener
 member CancellationToken.onCancel(0) required void Function()
 member CancellationToken.reason getter -> Object?
+member CancellationToken.remaining getter -> Duration?
 member CancellationToken.run method <R> -> R
 member CancellationToken.run(0) required R Function()
 member CancellationToken.throwIfCancelled method -> void

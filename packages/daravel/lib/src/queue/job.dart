@@ -260,9 +260,13 @@ final class JobContext {
   set cancelled(bool value) {
     if (value) {
       abandoned = true;
-      cancellation.cancel('Job attempt $attempt of $id was given up');
+      cancellation.cancel(givenUp);
     }
   }
+
+  /// Why [cancellation] is cancelled at the job's timeout.
+  @internal
+  String get givenUp => 'Job attempt $attempt of $id was given up';
 
   /// Whether nobody waits for the handler any more, which may still run. A
   /// `sync` job cancelled with the work around it is not: that work waits

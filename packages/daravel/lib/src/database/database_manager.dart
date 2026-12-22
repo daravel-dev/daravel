@@ -833,7 +833,10 @@ final class DatabaseManager {
       final rollbacks = <FutureOr<void> Function()>[];
       final scope = _TransactionScope(tx, this, parent.connectionName, parent);
       try {
-        await tx.execute('SAVEPOINT $name');
+        // This and what ends it below: quick, and never cut half-way.
+        await CancellationToken.uncancellable(
+          () => tx.execute('SAVEPOINT $name'),
+        );
       } catch (error) {
         scope.close();
         // PostgreSQL leaves this level aborted on a statement error.
@@ -870,7 +873,9 @@ final class DatabaseManager {
         // The parent ended while the body ran: the savepoint went with it,
         // and so did the body's writes.
         parent.ensureOpen('RELEASE SAVEPOINT');
-        await tx.execute('RELEASE SAVEPOINT $name');
+        await CancellationToken.uncancellable(
+          () => tx.execute('RELEASE SAVEPOINT $name'),
+        );
         _notifyTransaction(
           DbTransactionCommitted(parent.connectionName, depth, watch.elapsed),
         );
@@ -896,7 +901,9 @@ final class DatabaseManager {
         // A parent that ended took the savepoint with it.
         if (!parent.isClosed) {
           try {
-            await tx.execute('ROLLBACK TO SAVEPOINT $name');
+            await CancellationToken.uncancellable(
+              () => tx.execute('ROLLBACK TO SAVEPOINT $name'),
+            );
           } on Object catch (rollbackError) {
             // The database ended the transaction itself (SQLite on
             // SQLITE_FULL), or the connection broke: the levels above are

@@ -244,6 +244,37 @@ void main() {
     expect(await notes(), ['before']);
   });
 
+  test('a query or a transaction that waited behind a transaction of '
+      'somebody else does not run when that has ended', () async {
+    app = await boot((router) {
+      router.get('/insert', (_) => attempt(() => _note('late'))).timeout(short);
+      router
+          .get(
+            '/begin',
+            (_) => attempt(() => DB.transaction(() => _note('late'))),
+          )
+          .timeout(short);
+    });
+    final begun = <Object>[];
+    await app.run(() async {
+      await DB.transaction(() async {
+        DB.listenTransactions(begun.add);
+        final answers = await Future.wait([
+          for (final path in ['/insert', '/begin'])
+            Zone.root.run(() => get(path)),
+        ]);
+        expect(answers.map((answer) => answer.status), [503, 503]);
+        expect(timeouts('query'), 1);
+        expect(timeouts('transaction'), 1);
+        begun.clear();
+      });
+    });
+    await waitFor(() => late_.length == 2);
+    expect(late_, everyElement(cancelled));
+    expect(begun, [isA<DbTransactionCommitted>()], reason: 'the other one');
+    expect(await notes(), isEmpty);
+  });
+
   test('a wait for a lock ends, and a held one is given back', () async {
     app = await boot((router) {
       router

@@ -30,8 +30,20 @@ final class CancellationToken {
   static CancellationToken? get current =>
       Zone.current[_key] as CancellationToken?;
 
+  static final Stopwatch _clock = Stopwatch()..start();
+
   bool _cancelled = false;
   Object? _reason;
+
+  /// When the work must have ended, in microseconds on [_clock], and what
+  /// [reason] is then.
+  int? _deadline;
+  Object? _deadlineReason;
+  bool _expired = false;
+
+  /// The token of the work around this one ([follow]).
+  CancellationToken? _outer;
+  CancellationListener? _following;
 
   /// Made for the first caller of [whenCancelled]: nothing for a token
   /// nobody waits on.
@@ -45,6 +57,59 @@ final class CancellationToken {
 
   /// Why the work was cancelled.
   Object? get reason => _reason;
+
+  /// Gives the work [after] from now: once that has passed, the next check
+  /// ([throwIfCancelled]) cancels the token because of [reason], and a
+  /// query is stopped at that moment ([remaining]). No timer: who made the
+  /// token still cancels it.
+  @internal
+  void expireIn(Duration after, Object reason) {
+    _deadline = _clock.elapsedMicroseconds + after.inMicroseconds;
+    _deadlineReason = reason;
+  }
+
+  /// Takes the time limit away: the work ended within it, and what it left
+  /// behind (a stream, a timer) has none.
+  @internal
+  void disarm() => _deadline = null;
+
+  /// Whether the time of [expireIn] ran out, by this token's own check.
+  @internal
+  bool get expired => _expired;
+
+  /// How long the work may still take, for a call that takes a time limit
+  /// of its own: the time left until the timeout of the job or, with
+  /// `HTTP_CANCEL_ON_TIMEOUT=enforce`, of the request. Null when nothing
+  /// limits it; never below zero.
+  Duration? get remaining {
+    final deadline = _deadline;
+    final outer = _outer?.remaining;
+    if (deadline == null) {
+      return outer;
+    }
+    final left = deadline - _clock.elapsedMicroseconds;
+    final own = left <= 0 ? Duration.zero : Duration(microseconds: left);
+    return outer != null && outer < own ? outer : own;
+  }
+
+  /// Is cancelled when [outer] is, and has no more time than it, until
+  /// [unfollow].
+  @internal
+  void follow(CancellationToken outer) {
+    _outer = outer;
+    if (outer.isCancelled) {
+      cancel(outer.reason); // Now, not in a microtask.
+    } else {
+      _following = outer.onCancel(() => cancel(outer.reason));
+    }
+  }
+
+  /// Ends [follow]: this work has ended.
+  @internal
+  void unfollow() {
+    _following?.remove();
+    _following = _outer = null;
+  }
 
   /// Marks the work as given up; later checks throw.
   void cancel([Object? reason]) {
@@ -102,10 +167,25 @@ final class CancellationToken {
   @visibleForTesting
   int get listenerCount => _listeners?.length ?? 0;
 
-  /// Throws [OperationCancelledException] once [cancel] was called.
+  /// Throws [OperationCancelledException] once [cancel] was called, or the
+  /// time the work was given has run out.
   void throwIfCancelled() {
+    if (!_cancelled) {
+      _checkTime();
+    }
     if (_cancelled) {
       throw OperationCancelledException(_reason);
+    }
+  }
+
+  void _checkTime() {
+    _outer?._checkTime();
+    final deadline = _deadline;
+    if (deadline != null &&
+        !_cancelled &&
+        _clock.elapsedMicroseconds >= deadline) {
+      _expired = true;
+      cancel(_deadlineReason);
     }
   }
 

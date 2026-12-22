@@ -509,11 +509,9 @@ final class JobProcessor {
     // and started attempt 2 beside attempt 1 in this very worker.
     (Object, StackTrace)? stray;
     var running = true;
-    void follow() => ctx.cancellation.cancel(caller?.reason);
-    if (caller != null && caller.isCancelled) {
-      follow(); // Before the handler, not in a microtask of its own.
+    if (caller != null) {
+      ctx.cancellation.follow(caller);
     }
-    final following = caller?.onCancel(follow);
     try {
       await ctx.cancellation.run(
         // Whether a failure is retried: not on `sync`, which runs the job
@@ -529,19 +527,30 @@ final class JobProcessor {
                 // Only this timer is the job's timeout: a TimeoutException
                 // of the handler's own (an HTTP client's) is an ordinary
                 // failure, retried with backoff, as it was not before.
-                await job
-                    .handle(ctx)
-                    .timeout(
-                      limit,
-                      onTimeout: () {
-                        ctx.cancelled = true;
-                        timedOut = true;
-                        throw TimeoutExceededException(
-                          payload.displayName,
-                          limit,
-                        );
-                      },
-                    );
+                ctx.cancellation.expireIn(limit, ctx.givenUp);
+                try {
+                  await job
+                      .handle(ctx)
+                      .timeout(
+                        limit,
+                        onTimeout: () {
+                          ctx.cancelled = true;
+                          timedOut = true;
+                          throw TimeoutExceededException(
+                            payload.displayName,
+                            limit,
+                          );
+                        },
+                      );
+                } on OperationCancelledException {
+                  if (!ctx.cancellation.expired) {
+                    rethrow;
+                  }
+                  // A query stopped at the same moment, heard of before the
+                  // timer: the same timeout, with a handler that has ended.
+                  timedOut = true;
+                  throw TimeoutExceededException(payload.displayName, limit);
+                }
               });
             },
             onUncaughtError: (e, s) {
@@ -564,7 +573,9 @@ final class JobProcessor {
       trace = s;
     } finally {
       running = false;
-      following?.remove();
+      ctx.cancellation
+        ..unfollow()
+        ..disarm();
       heartbeat?.cancel();
     }
     final strayError = stray;
@@ -631,7 +642,7 @@ final class JobProcessor {
         stackTrace: trace,
       ),
     );
-    if (timedOut && !exhausted) {
+    if (timedOut && ctx.abandoned && !exhausted) {
       // The handler's future was abandoned, not cancelled: it is still
       // running while the job is released for another attempt. The worker
       // that sees this stops after its bookkeeping, so the process is
