@@ -1185,18 +1185,17 @@ final class FileStore
         return true;
       });
 
-  /// In turn with the other writes that read first. A [forget] waits for
-  /// none of them: one that lands between the read and the write here is
-  /// undone.
+  /// Without the key's lock, whose file would stay for every key ever
+  /// replaced (one per session): it is a [put] after a look, and a [forget]
+  /// between the two is undone.
   @override
-  Future<bool> replace(String key, Object? value, {Duration? ttl}) =>
-      _exclusive(key, () async {
-        if (await _read(key) == null) {
-          return false;
-        }
-        await _write(key, value, ttl);
-        return true;
-      });
+  Future<bool> replace(String key, Object? value, {Duration? ttl}) async {
+    if (await _read(key) == null) {
+      return false;
+    }
+    await _write(key, value, ttl);
+    return true;
+  }
 
   /// Atomic across processes and the calls of this isolate: no increment is
   /// lost to one made at the same time.
