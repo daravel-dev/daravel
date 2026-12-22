@@ -238,7 +238,7 @@ atau permission dicek di server yang membuat perubahan. Setelah perintah
 yang gagal dengan cara ini, jalankan `dartisan permission:cache-reset`.
 
 ## Teams
-<!-- sha256:29c751443767 -->
+<!-- sha256:416741fe0562 -->
 
 Dengan `PERMISSION_TEAMS=true` (`permission.teams` di Spatie), role dan
 pemberiannya menjadi milik team, untuk aplikasi tempat seorang user menjadi
@@ -290,7 +290,11 @@ barisnya).
   lain; sebuah team boleh punya role sendiri dengan nama itu. Tabelnya
   tetap menjaga itu saat dua request membuat role yang sama bersamaan:
   `Role.create` yang kedua melempar `RoleAlreadyExists`, dan
-  `findOrCreate` mengembalikan role yang dibuat request lain itu.
+  `findOrCreate` mengembalikan role yang dibuat request lain itu. Satu
+  pengecualian: transaksi di MariaDB 11.6 ke atas
+  (`innodb_snapshot_isolation`) tidak bisa membaca role yang di-commit
+  setelah transaksi itu dimulai. Di sana `findOrCreate` melempar
+  `RoleAlreadyExists`, jadi panggil sebelum transaksi.
 - Bila team punya role sendiri dengan nama yang sama dengan role global,
   `findByName`, `findOrCreate`, dan nama yang diberikan ke `assignRole`
   mengambil role milik team; team lain mendapat role global. Spatie
