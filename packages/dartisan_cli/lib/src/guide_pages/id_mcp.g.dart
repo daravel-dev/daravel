@@ -159,8 +159,8 @@ notifikasi.
 
 `notifications/cancelled` membatalkan `context.cancellation`, yaitu
 `CancellationToken` Daravel: `isCancelled` menjadi true,
-`throwIfCancelled()` melempar exception, dan `DB.transaction` di-rollback
-alih-alih di-commit. Request yang dibatalkan tidak dijawab. Jika pembatalan
+`throwIfCancelled()` melempar exception, query baru tidak dijalankan, dan
+`DB.transaction` di-rollback alih-alih di-commit. Request yang dibatalkan tidak dijawab. Jika pembatalan
 sampai ke isolate lain dari isolate yang menjalankan tool, pembatalan itu
 lewat session store dan terlihat dalam `MCP_STREAM_POLL`.
 

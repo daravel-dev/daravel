@@ -211,7 +211,7 @@ membuat isolate sibuk dengan microtask, sehingga timer di sekitar loop itu
 (`timeout`, batas waktu) baru menyala setelah loop selesai.
 
 ### Percobaan, timeout, dan `retry_after`
-<!-- sha256:d6e15d2bba4e -->
+<!-- sha256:4d2333903e2e -->
 
 - Queue database menjalankan setiap job paling sedikit sekali, seperti di
   Laravel, bukan tepat sekali: worker yang kehilangan koneksi setelah job
@@ -246,6 +246,15 @@ membuat isolate sibuk dengan microtask, sehingga timer di sekitar loop itu
 - `timeout` bersifat kooperatif: ia menandai job dan membatalkan apa pun
   yang memeriksa `ctx.cancelled` atau token pembatalan, tetapi tidak
   menghentikan kerja sinkron yang berat CPU.
+- Pekerjaan yang dibatalkan tetap menuntaskan hal yang wajib tuntas:
+  `lock.release()`, callback `DB.afterRollback`, callback milik transaksi
+  yang sudah di-commit, dan pekerjaan yang ditunggu pihak lain (`compute`
+  milik `Cache.remember`, penyegaran latar belakang `Cache.flexible`).
+  Bungkus pembersihan milik Anda sendiri yang menjalankan query:
+  `await CancellationToken.uncancellable(() => row.delete())`.
+- Job di antrean `sync` yang di-dispatch oleh pekerjaan yang kemudian
+  dibatalkan ikut dibatalkan, lalu dicatat sebagai gagal. Bila di-dispatch
+  setelah pembatalan, job itu ditolak dengan `OperationCancelledException`.
 - Kode yang menunggu bisa berhenti begitu token dibatalkan, tanpa menunggu
   timeout-nya sendiri. `token.whenCancelled` adalah future yang selesai
   saat `cancel()` dipanggil, atau langsung bila token sudah dibatalkan.
@@ -258,8 +267,10 @@ membuat isolate sibuk dengan microtask, sehingga timer di sekitar loop itu
   yang melewati `timeout`-nya tetap berjalan. `ctx.cancelled`-nya di-set, dan
   handler itu berjalan dengan `ctx.cancellation` sebagai
   `CancellationToken.current`: `DB.transaction` yang masih dijalankannya
-  di-rollback dengan `OperationCancelledException` alih-alih di-commit, dan
-  `WithoutOverlapping` menahan lock-nya sampai `expiresAfter`. Worker yang
+  di-rollback dengan `OperationCancelledException` alih-alih di-commit.
+  Query, `Cache.lock`, atau dispatch berikutnya melempar exception itu dan
+  tidak melakukan apa pun. Query yang sudah terkirim tetap berjalan sampai
+  selesai. `WithoutOverlapping` menahan lock-nya sampai `expiresAfter`. Worker yang
   job-nya timeout lalu di-release berhenti dengan exit code 1 (`queue:work`
   mengakhiri prosesnya), sehingga process manager menjalankan worker baru.
 - Handler yang mengerjakan kerja sinkron panjang (membuat PDF, meng-encode

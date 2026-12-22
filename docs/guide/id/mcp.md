@@ -116,7 +116,7 @@ Exception lain dicatat ke log beserta stack trace-nya, dan model membaca
 `An internal error occurred.` (pesannya juga ikut jika `APP_DEBUG=true`).
 
 ### Progres, log, dan pembatalan
-<!-- sha256:9c536ce79685 -->
+<!-- sha256:76186d55bf23 -->
 
 <!-- include: packages/daravel_mcp/test/guide_examples_test.dart#mcp-progress -->
 ```dart
@@ -160,8 +160,8 @@ notifikasi.
 
 `notifications/cancelled` membatalkan `context.cancellation`, yaitu
 `CancellationToken` Daravel: `isCancelled` menjadi true,
-`throwIfCancelled()` melempar exception, dan `DB.transaction` di-rollback
-alih-alih di-commit. Request yang dibatalkan tidak dijawab. Jika pembatalan
+`throwIfCancelled()` melempar exception, query baru tidak dijalankan, dan
+`DB.transaction` di-rollback alih-alih di-commit. Request yang dibatalkan tidak dijawab. Jika pembatalan
 sampai ke isolate lain dari isolate yang menjalankan tool, pembatalan itu
 lewat session store dan terlihat dalam `MCP_STREAM_POLL`.
 

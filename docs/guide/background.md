@@ -224,13 +224,23 @@ keep the isolate busy with microtasks, so a timer around that loop (a
 - Dart cannot stop a running future, so a handler past its `timeout` keeps
   running. Its `ctx.cancelled` is set, and it runs with `ctx.cancellation` as
   `CancellationToken.current`: a `DB.transaction` it is still in rolls back
-  with `OperationCancelledException` instead of committing, and
+  with `OperationCancelledException` instead of committing. Its next query,
+  `Cache.lock` or dispatch throws that exception and does nothing. A query
+  already sent runs to its end.
   `WithoutOverlapping` keeps its lock until `expiresAfter`. A worker whose job
   timed out and was released stops with exit code 1 (`queue:work` ends the
   process), so the process manager starts a fresh one.
 - A `timeout` is cooperative: it marks the job and cancels what checks
   `ctx.cancelled` or the cancellation token, but it does not stop
   CPU-bound synchronous work.
+- Cancelled work still finishes what must be finished: `lock.release()`, the
+  callbacks of `DB.afterRollback`, those of a transaction that has committed,
+  and work others wait for (the `compute` of `Cache.remember`, the background
+  refresh of `Cache.flexible`). Wrap clean-up of your own that runs a query:
+  `await CancellationToken.uncancellable(() => row.delete())`.
+- A job of the `sync` queue dispatched by cancelled work is cancelled with
+  it, and is then recorded as failed; dispatched after the cancel, it is
+  refused with `OperationCancelledException`.
 - Code that waits can give up as soon as the token is cancelled rather
   than at its own timeout. `token.whenCancelled` is a future that
   completes on `cancel()`, or at once for a token that is already
