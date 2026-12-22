@@ -412,6 +412,11 @@ nama baru di bawah "Upgrading can change what an application sees"
   membungkus store `redis`, `tiered`, atau `file` harus mengimplementasikan
   `StrictReadCacheStore` dan meneruskan `getStrict` dan `manyStrict`
   ([Autentikasi](auth.md#jwt)).
+- Di MySQL dan MariaDB, `DB.transaction` yang callback-nya menangkap deadlock
+  lalu melanjutkan kini gagal dengan error itu, atau dijalankan ulang dengan
+  `attempts:`. Dulu ia selesai seperti biasa, padahal server sudah membatalkan
+  semua yang ditulis sebelum deadlock. Tangkap error-nya di luar
+  `DB.transaction`, bukan di dalamnya.
 - `Schema.getColumns` di PostgreSQL memberi tipe kolom time atau timestamp
   beserta presisinya: `timestamp(0) without time zone`. Kode yang
   membandingkan tipenya sebaiknya membandingkan awalnya.

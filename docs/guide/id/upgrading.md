@@ -422,7 +422,7 @@ nama baru di bawah "Upgrading can change what an application sees"
 ([Versioning](releases.md#versioning)).
 
 ## Yang juga perlu diketahui
-<!-- sha256:bf27f6557e89 -->
+<!-- sha256:e633fbf8f26b -->
 
 - Selama cache store yang menyimpan denylist JWT tidak bisa dibaca, request
   yang membawa JWT yang sah dijawab `503 Service Unavailable` di tempat
@@ -430,6 +430,11 @@ nama baru di bawah "Upgrading can change what an application sees"
   membungkus store `redis`, `tiered`, atau `file` harus mengimplementasikan
   `StrictReadCacheStore` dan meneruskan `getStrict` dan `manyStrict`
   ([Autentikasi](auth.md#jwt)).
+- Di MySQL dan MariaDB, `DB.transaction` yang callback-nya menangkap deadlock
+  lalu melanjutkan kini gagal dengan error itu, atau dijalankan ulang dengan
+  `attempts:`. Dulu ia selesai seperti biasa, padahal server sudah membatalkan
+  semua yang ditulis sebelum deadlock. Tangkap error-nya di luar
+  `DB.transaction`, bukan di dalamnya.
 - `Schema.getColumns` di PostgreSQL memberi tipe kolom time atau timestamp
   beserta presisinya: `timestamp(0) without time zone`. Kode yang
   membandingkan tipenya sebaiknya membandingkan awalnya.

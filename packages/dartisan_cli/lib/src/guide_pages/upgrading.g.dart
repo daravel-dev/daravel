@@ -381,6 +381,10 @@ name under "Upgrading can change what an application sees"
   `redis`, `tiered` or `file` store must implement `StrictReadCacheStore`
   and pass `getStrict` and `manyStrict` on
   ([Authentication](auth.md#jwt)).
+- On MySQL and MariaDB, a `DB.transaction` whose body catches a deadlock and
+  goes on now fails with that error, or runs again with `attempts:`. It
+  returned normally, although the server had undone what was written before
+  the deadlock. Catch the error around `DB.transaction`, not inside it.
 - `Schema.getColumns` on PostgreSQL gives the type of a time or timestamp
   column with its precision: `timestamp(0) without time zone`. Code that
   compares the type should compare its beginning.
