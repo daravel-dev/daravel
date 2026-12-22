@@ -871,7 +871,11 @@ final class DatabaseManager {
         // caller sees.
         final again = attempt < attempts && _isRetryable(driver, error);
         if (attemptScope case final scope?) {
-          retries.waiting = again;
+          // Only the body of the next attempt ends the wait: a cancel can come
+          // when that has its transaction, but before its body.
+          if (again) {
+            retries.waiting = true;
+          }
           scope
             ..retries = retries
             ..rolledBack();

@@ -205,6 +205,29 @@ void _tests(String? postgres) {
     });
   });
 
+  test('cancelled as the second attempt begins, before its body: the payment '
+      'of the first is recorded', () async {
+    final token = CancellationToken();
+    await app.run(() async {
+      var rolledBack = false;
+      final remove = DB.listenTransactions((event) {
+        if (event is DbTransactionRolledBack) {
+          rolledBack = true;
+        } else if (event is DbTransactionBeginning && rolledBack) {
+          token.cancel();
+        }
+      });
+      addTearDown(remove);
+      await expectLater(
+        token.run(() => order({1}, (_) => checkout())),
+        throwsA(isA<OperationCancelledException>()),
+      );
+      expect(gateway.asked, 1);
+      expect((await Payment.find('ORDER-1'))?.reference, 'pay-1');
+      expect(lines(), [startsWith('Payment recorded')]);
+    });
+  });
+
   test('the second attempt gets no transaction: the payment of the first is '
       'recorded', () async {
     await app.run(() async {

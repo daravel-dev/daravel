@@ -130,8 +130,9 @@ In a transaction the record is only as good as the transaction:
 - **Your own code rolls the transaction back** after the checkout, by throwing,
   which includes an error of a nested `DB.transaction` that it does not catch: the record goes with it, and notifications for the order are answered 409.
 - **The transaction is tried again** (`attempts:`): each attempt asks the gateway
-  for a payment of its own, and only the record of the last one stays. A warning
-  in the log names each of the others.
+  for a payment of its own, and only the record of the last one stays. For an
+  attempt that failed at its commit, a warning in the log names the payment; for
+  one whose body threw (a deadlock at a later query), nothing does.
 
 ## Notifications
 
