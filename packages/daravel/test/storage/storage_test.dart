@@ -214,6 +214,46 @@ void atomicStreamTests() {
     expect(await disk.get('up/file.bin'), 'ok');
   });
 
+  test('two writers of one file in the same microsecond do not share a '
+      'temporary file', () async {
+    final dir = Directory.systemTemp.createTempSync('daravel_put_names');
+    addTearDown(() => dir.deleteSync(recursive: true));
+    final disk = LocalDisk('local', dir.path);
+    // Another process writes the file while this stream is on its way. Had
+    // it started in the same microsecond, a temporary file named after the
+    // time alone would be its file too: written over, then renamed away.
+    Stream<List<int>> body() async* {
+      yield utf8.encode('mine, ');
+      for (final file in dir.listSync().whereType<File>()) {
+        if (RegExp(r'^a\.txt\.\d+\.tmp$').hasMatch(p.basename(file.path))) {
+          file
+            ..writeAsStringSync('theirs')
+            ..renameSync(p.join(dir.path, 'a.txt'));
+        }
+      }
+      yield utf8.encode('whole');
+    }
+
+    await disk.putStream('a.txt', body());
+    expect(await disk.get('a.txt'), 'mine, whole');
+
+    final names = <String>[];
+    await IOOverrides.runZoned(
+      () async {
+        await disk.put('b.txt', 'b');
+        await disk.putStream('b.txt', Stream.value(utf8.encode('b')));
+      },
+      createFile: (path) {
+        names.add(p.basename(path));
+        return Zone.root.run(() => File(path));
+      },
+    );
+    final temporary = names.where((name) => name.endsWith('.tmp')).toList();
+    expect(temporary, hasLength(2));
+    expect(temporary, everyElement(isNot(matches(r'^b\.txt\.\d+\.tmp$'))));
+    expect(await disk.files(), ['a.txt', 'b.txt']);
+  });
+
   group('a write that fails while its temporary file cannot be deleted yet, '
       'as on Windows', () {
     late Directory dir;
