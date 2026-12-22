@@ -476,6 +476,39 @@ void main() {
     expect(manager.exitCode, 1);
   });
 
+  test('another server on the port of a child that crashed does not hold the '
+      'server up in a crash loop', () async {
+    final log = MemoryHandler();
+    final manager = await started(
+      maxCrashesPerMinute: 2,
+      logger: Logger(handlers: [log]),
+    );
+    // Its replacement is still booting when the other child crashes.
+    silent.add(port);
+    children[0].exit(255);
+    await foreign(port);
+    await pumpUntil(() => children.length == 3, timeout: 10);
+    children[1].exit(255);
+    await pumpUntil(() => log.hasLogged(LogLevel.error, 'Crash loop'));
+    expect(log.hasLogged(LogLevel.error, 'serves on'), isFalse);
+    await manager.done.timeout(const Duration(seconds: 20));
+    expect(manager.exitCode, 1);
+  });
+
+  test('a child that is not ready, its store down, holds the server up in a '
+      'crash loop', () async {
+    final log = MemoryHandler();
+    final manager = await started(
+      maxCrashesPerMinute: 1,
+      logger: Logger(handlers: [log]),
+    );
+    ready[port] = 503;
+    children[1].exit(255);
+    await pumpUntil(() => log.hasLogged(LogLevel.error, 'process 0 serves on'));
+    expect(children[0].signals, isEmpty);
+    expect(manager.exitCode, 0);
+  });
+
   group('the directory of a child', () {
     late Directory root;
 

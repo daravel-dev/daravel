@@ -998,9 +998,10 @@ final class ProcessSupervisor {
   }
 
   /// Whether the child on [port] answers a request, with any status: its
-  /// store may be down. A connect alone says nothing of a child whose event
-  /// loop hangs, for which the system accepts. Without a [readinessPath],
-  /// that it accepts must do.
+  /// store may be down. With the generation's token, as in [_waitAnswering]:
+  /// once a child has crashed, another server can have its port. A connect
+  /// alone says nothing of a child whose event loop hangs, for which the
+  /// system accepts. Without a [readinessPath], that it accepts must do.
   Future<bool> _answers(int port) async {
     final path = readinessPath;
     if (path == null) {
@@ -1013,8 +1014,13 @@ final class ProcessSupervisor {
       final request = await client
           .get(options.host, port, path)
           .timeout(const Duration(seconds: 2));
-      await request.close().timeout(const Duration(seconds: 5));
-      return true;
+      final token = _token;
+      request.headers.set(_tokenHeader, token);
+      // The headers tell: the body, which may never end, is not read.
+      final response = await request.close().timeout(
+        const Duration(seconds: 5),
+      );
+      return response.headers.value(_tokenHeader) == token;
     } on Object {
       return false;
     } finally {
