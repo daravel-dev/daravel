@@ -926,9 +926,6 @@ final class Request {
               controller.addError(_bodyReadError(error), stackTrace),
           onDone: () {
             _abortRead = null;
-            if (total == 0) {
-              _bodyStreamedAway = false; // There was none.
-            }
             unawaited(controller.close());
           },
         );
@@ -1025,18 +1022,7 @@ final class Request {
   ///
   /// The call claims the body (see [hasUnreadBody]) even before the
   /// stream is listened to.
-  Stream<List<int>> bodyStream() {
-    if (_bodyBytes == null && _bodyStream != null && contentLength != 0) {
-      _bodyStreamedAway = true;
-    }
-    return _limitedBody();
-  }
-
-  /// Whether [bodyStream] gave a body away that nothing else has: [bytes] and
-  /// [body] are empty since, though the client sent one.
-  @internal
-  bool get bodyStreamedAway => _bodyStreamedAway;
-  bool _bodyStreamedAway = false;
+  Stream<List<int>> bodyStream() => _limitedBody();
 
   /// The body as a stream that never exceeds [maxBodyBytes] (multipart
   /// bodies are parsed as they arrive instead of being buffered).

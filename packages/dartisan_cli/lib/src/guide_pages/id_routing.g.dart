@@ -662,15 +662,7 @@ multipart ditampung utuh di memori, sampai batas body route tersebut: jangan
 menaikkan batas itu terlalu tinggi di route seperti ini, juga bila handler-nya
 membaca `request.bodyStream()`. File dalam form multipart dibaca seperti pada
 `request.file(...)`; pakai itu, karena `request.bodyStream()` sudah kosong
-setelahnya. Middleware yang membaca `request.bodyStream()` tidak menyisakan apa
-pun untuk dibandingkan: pengulangan lalu mendapat `409` dengan
-`Idempotency-Replayed: true` dan tanpa `Retry-After`, dan tidak berjalan, apa
-pun body-nya. Middleware seperti itu memberi tahu apa yang dibacanya, dan
-pengulangan dibandingkan dengan itu:
-
-```dart
-IdempotentMiddleware.compareBody(request, checksum);
-```
+setelahnya.
 
 Untuk aplikasi browser
 di origin lain, buka `Retry-After` dan `Idempotency-Replayed` di pengaturan
