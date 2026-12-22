@@ -102,10 +102,20 @@ final class ClientDisconnectedException extends HttpException {
 
 /// A 503: the application cannot serve the request now.
 final class ServiceUnavailableHttpException extends HttpException {
-  /// A 503 with a message.
+  /// A 503 with a message; [cause] is why, for the log.
   const ServiceUnavailableHttpException([
     String message = 'Service Unavailable',
+    this.cause,
   ]) : super(503, message);
+
+  /// The error behind it (a cache or a database that is gone), if one is
+  /// known. It is part of [toString], so the log names it; the response
+  /// carries [message] only.
+  final Object? cause;
+
+  @override
+  String toString() =>
+      cause == null ? super.toString() : '${super.toString()} ($cause)';
 }
 
 /// Standard reason phrases used when aborting without a custom message.

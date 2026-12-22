@@ -16,7 +16,8 @@ import 'tags.dart';
 /// Laravel's `serialize()` writes it; both are read. Locks are Laravel's
 /// `RedisLock`:
 /// `SET name owner NX PX` and a release that checks the owner. Reads fail
-/// open (a dropped connection is a miss); writes and locks throw.
+/// open (a dropped connection is a miss), except the strict ones
+/// ([getStrict], [manyStrict]); writes and locks throw.
 final class RedisStore
     implements
         TouchableCacheStore,
@@ -24,6 +25,7 @@ final class RedisStore
         RateCounterStore,
         TaggableCacheStore,
         LockRefreshingCacheStore,
+        StrictReadCacheStore,
         CachePrefixShaping {
   /// A cache store in Redis, sharing keys with Laravel's when the prefix
   /// matches.
@@ -127,23 +129,31 @@ final class RedisStore
   @override
   Future<Object?> get(String key) async {
     try {
-      return decode(await client.get(_key(key)));
+      return await getStrict(key);
     } on RedisConnectionException {
       return null;
     }
   }
 
   @override
+  Future<Object?> getStrict(String key) async =>
+      decode(await client.get(_key(key)));
+
+  @override
   Future<Map<String, Object?>> many(List<String> keys) async {
+    try {
+      return await manyStrict(keys);
+    } on RedisConnectionException {
+      return {for (final key in keys) key: null};
+    }
+  }
+
+  @override
+  Future<Map<String, Object?>> manyStrict(List<String> keys) async {
     if (keys.isEmpty) {
       return const {};
     }
-    List<Object?> values;
-    try {
-      values = (await client.command(['MGET', ...keys.map(_key)]))! as List;
-    } on RedisConnectionException {
-      values = List.filled(keys.length, null);
-    }
+    final values = (await client.command(['MGET', ...keys.map(_key)]))! as List;
     return {
       for (var i = 0; i < keys.length; i++)
         keys[i]: decode(values[i] as String?),
