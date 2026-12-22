@@ -363,28 +363,13 @@ void main() {
       );
       expect(shared.jsonMap['name'], 'Joe');
 
-      // Expired rows read as empty.
-      await app.run(
-        () => DB.table('sessions').where('id', laravelId).update({
-          'last_activity':
-              Clock.now().millisecondsSinceEpoch ~/ 1000 - 121 * 60,
-        }),
-      );
-      final expired = await client.get(
-        '/get',
-        headers: {
-          'cookie': 'my_app_session=${Uri.encodeComponent(laravelCookie)}',
-        },
-      );
-      expect(expired.jsonMap['name'], isNull);
-
-      // So does a row whose last_activity is no number.
       Future<Object?> nameWith(Object lastActivity) async {
-        await app.run(
+        final updated = await app.run(
           () => DB.table('sessions').where('id', laravelId).update({
             'last_activity': lastActivity,
           }),
         );
+        expect(updated, 1, reason: 'the row is there');
         final read = await client.get(
           '/get',
           headers: {
@@ -396,7 +381,11 @@ void main() {
 
       final now = Clock.now().millisecondsSinceEpoch ~/ 1000;
       expect(await nameWith('$now'), 'Joe');
+      // A row whose last_activity is no number reads as empty.
       expect(await nameWith('soon'), isNull);
+      // So does an expired one. Last: the request that reads it may be one of
+      // the 2 in 100 that sweep, and then the row is gone.
+      expect(await nameWith(now - 121 * 60), isNull);
     });
 
     test('an unchanged session in the same second is updated, not inserted '
