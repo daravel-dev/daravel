@@ -1220,6 +1220,7 @@ ctor ListeningQueryExecutor.new generative
 ctor ListeningQueryExecutor.new(0) required QueryExecutor
 ctor ListeningQueryExecutor.new(1) required String
 ctor ListeningQueryExecutor.new(2) required List<void Function(QueryExecuted)>
+ctor ListeningQueryExecutor.new(before:) optional Future<void> Function()?
 ctor LiveDoctor.new generative
 ctor LiveDoctor.new(channel:) required CoordinatorChannel?
 ctor LiveDoctor.new(errors:) optional RecentErrors?
@@ -3026,6 +3027,7 @@ lib daravel.dart DatabaseFeatureStore
 lib daravel.dart DatabaseHealthCheck
 lib daravel.dart DatabaseManager
 lib daravel.dart DatabaseNotification
+lib daravel.dart DatabaseObstacle
 lib daravel.dart DatabaseQueue
 lib daravel.dart DatabaseStore
 lib daravel.dart DateCast
@@ -3827,6 +3829,7 @@ lib database.dart DatabaseConfig
 lib database.dart DatabaseDriver
 lib database.dart DatabaseDriverFactory
 lib database.dart DatabaseManager
+lib database.dart DatabaseObstacle
 lib database.dart DateCast
 lib database.dart DatePartWhere
 lib database.dart DateTimeCast
@@ -6976,6 +6979,8 @@ member DatabaseManager.notify method -> Future<void>
 member DatabaseManager.notify(0) required String
 member DatabaseManager.notify(1) optional String = ''
 member DatabaseManager.notify(2) optional String?
+member DatabaseManager.obstruct method -> void Function()
+member DatabaseManager.obstruct(0) required Future<void> Function(String, {required bool holdsConnection})
 member DatabaseManager.openSessions method -> Map<String, List<String>>
 member DatabaseManager.openSqliteFiles method -> List<String>
 member DatabaseManager.poolUsage method -> Map<String, PoolUsage>
@@ -8299,6 +8304,9 @@ member Http.withToken(type:) optional String = 'Bearer'
 member HttpClientFactory.close method -> void
 member HttpClientFactory.connectTimeout field var Duration
 member HttpClientFactory.defaultMaxResponseBytes field static const int
+member HttpClientFactory.divert method -> void Function()
+member HttpClientFactory.divert(0) required String
+member HttpClientFactory.divert(1) required Uri
 member HttpClientFactory.fake method -> HttpFake
 member HttpClientFactory.fake(0) required Map<String, Object>
 member HttpClientFactory.maxConnectionsPerHost field var int?
@@ -16766,6 +16774,7 @@ type DatabaseFeatureStore final class implements FeatureStore
 type DatabaseHealthCheck final class implements HealthCheck
 type DatabaseManager final class
 type DatabaseNotification final class
+type DatabaseObstacle typedef Future<void> Function(String, {required bool holdsConnection})
 type DatabaseQueue final class implements AttemptReclaimableQueueDriver, BrowsableQueueDriver, ExtendingQueueDriver, OwnershipQueueDriver, WakeableQueueDriver
 type DatabaseStore final class implements LockFlushingCacheStore, LockRefreshingCacheStore, PrunableCacheStore, TouchableCacheStore, WindowCounterStore
 type DateCast final class extends Cast

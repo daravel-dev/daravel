@@ -39,6 +39,8 @@ const String pageIdTesting = r'''# Testing
   tidak ([Database](database.md#query)).
 - Fake: `Event.fake()`, `Queue.fake()`, `Storage.fake()`, dengan
   `assertDispatched`, `assertPushed`, ...
+- Gangguan: `Storm` membuat Redis, database, atau upstream gagal selama satu
+  test ([di bawah](#saat-ada-yang-gagal)).
 - Waktu: `freezeTime()`, `travel(duration)`, `travelTo(time)`; waktu domain
   membaca `Clock.now()`.
 - Command: `db.dartisan(commands, ['stock:report'])` menjalankan sebuah
@@ -352,6 +354,69 @@ header yang tidak bisa dikirim `HttpClient` (nilai non-ASCII, seperti pada
 fuzzing). Di bawah `refreshDatabase`, server berjalan di dalam transaksi
 milik test. Menjalankan suite dengan kedua cara di CI menangkap apa yang
 tidak terlihat oleh test di dalam proses.
+
+## Saat ada yang gagal
+
+Apa jawaban aplikasi saat Redis, database, atau penyedia pembayarannya mati,
+dan apakah aplikasi pulih tanpa di-restart? `Storm` membuat semuanya gagal di
+dalam test biasa, tanpa Docker, dan mengembalikannya saat test selesai:
+
+<!-- include: packages/daravel_redis/test/storm/guide_examples_test.dart#storm-redis -->
+```dart
+test('the shop goes on without its cache', () async {
+  final redis = await TestRedis.start();
+  final app = await bootTestApp(
+    createApp,
+    env: {'CACHE_STORE': 'redis', 'REDIS_URL': redis.url},
+  );
+  addTearDown(app.shutdown);
+  final client = TestClient(app);
+
+  final storm = await Storm.redisDown(redis);
+  (await client.get('/products')).assertOk();
+
+  await storm.end(); // Redis is back, and nobody restarted
+  (await client.get('/products')).assertOk();
+});
+```
+<!-- /include -->
+
+`TestRedis` adalah Redis kecil di dalam proses test, untuk cache beserta
+lock-nya, session, denylist JWT, dan `throttle`. Perintah lain (queue di
+Redis, `Cache.tags`) dijawab dengan error yang menyebut nama perintahnya:
+uji fitur itu di server sungguhan. `Storm.redisDown(redis, outage:
+RedisOutage.silent)` menerima koneksi tetapi tidak pernah menjawab, seperti
+server yang macet, dan `RedisOutage.dropped` langsung memutus koneksi. Pakai
+`REDIS_COMMAND_TIMEOUT` yang pendek untuk Redis yang diam.
+
+<!-- include: packages/daravel_redis/test/storm/guide_examples_test.dart#storm-others -->
+```dart
+final upstream = await Storm.hungUpstream(app, 'api.pay.test/*');
+(await client.post('/checkout')).assertStatus(503);
+expect(upstream.hits, 1);
+
+Storm.slowDatabase(app, 200.milliseconds);
+(await client.get('/orders')).assertOk();
+
+Storm.exhaustedPool(app);
+(await client.get('/orders')).assertStatus(503);
+```
+<!-- /include -->
+
+- `Storm.slowDatabase(app, delay)` menambahkan jeda pada setiap statement dan
+  pada awal setiap transaksi.
+- `Storm.exhaustedPool(app)` membuat tidak ada statement atau transaksi yang
+  mendapat koneksi, juga di SQLite dalam memori. Transaksi yang sudah dimulai
+  aplikasi tetap berjalan; transaksi milik `refreshDatabase` tidak dihitung.
+- `Storm.hungUpstream(app, pattern)` menerima request `Http` ke URL tersebut
+  dan tidak pernah menjawab, juga bila `Http.fake` punya jawaban untuknya,
+  sehingga yang terlihat adalah timeout yang dipasang kode Anda.
+
+`end()` mengakhiri gangguan sebelum test selesai; panggil sebelum
+`assertDatabaseHas`, yang juga akan menemui pool penuh. `hits` menghitung
+berapa kali aplikasi terkena gangguan itu, sehingga test yang tidak pernah
+mengenainya tidak lolos secara kebetulan; nilainya null untuk Redis yang
+menolak koneksi, karena di sana tidak ada yang menghitung.
 
 ## Di browser (Playwright)
 

@@ -1,5 +1,5 @@
 <!-- source: README.md -->
-<!-- sha256:12f1107798cd -->
+<!-- sha256:d3f10132d81c -->
 <img src="https://raw.githubusercontent.com/daravel-dev/daravel/main/docs/brand/png/daravel-icon-128.png" alt="Daravel" width="64" align="right">
 
 # daravel_test
@@ -35,6 +35,8 @@ void main() {
 - `refreshDatabase`, `assertDatabaseHas` / `Missing` / `Count`.
 - Time travel (`freezeTime`, `travel`, `travelTo`) di atas `Clock`
   Daravel.
+- `Storm`: jawaban aplikasi saat Redis, database, atau upstream gagal, dan
+  `TestRedis`, Redis kecil di dalam proses test.
 - `db.dartisan(commands, ['stock:report'])`: command `dartisan` yang
   dijalankan di aplikasi milik test, dengan `expectsQuestion`,
   `expectsOutput`, `expectsTable`, dan `assertExitCode` (`$this->artisan()`
