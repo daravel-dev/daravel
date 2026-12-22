@@ -437,7 +437,7 @@ melakukan hal yang sama dengan replika; pakai satu proses per replika di
 sana ([Beberapa replika](#beberapa-replika)).
 
 ### Berganti ke rilis baru
-<!-- sha256:fe89d0542bce -->
+<!-- sha256:cb491deeb54d -->
 
 Dengan `APP_PROCESSES` di atas 1, `SIGHUP` ke supervisor mengganti
 prosesnya dengan proses baru tanpa satu request pun ditolak:
@@ -479,9 +479,11 @@ menghentikannya, bukan melakukan swap.
 redirect membuat setiap swap di-rollback setelah timeout. Supervisor
 mengirim token-nya di `x-daravel-process-token`, dan route yang ditambahkan
 `withRouting` menjawab dengannya; route `/up/ready` buatan sendiri juga
-harus memantulkannya. Dengan `APP_HOST` yang bukan alamat loopback, token
-itu melintasi jaringan tanpa enkripsi: token hanya membedakan proses anak
-dari server lain, dan tidak memberi hak apa pun.
+harus memantulkannya. Tanpa token itu swap di-rollback, dan saat crash loop
+prosesnya tidak dihitung sebagai proses yang masih melayani. Dengan
+`APP_HOST` yang bukan alamat loopback, token itu melintasi jaringan tanpa
+enkripsi: token hanya membedakan proses anak dari server lain, dan tidak
+memberi hak apa pun.
 
 Selama drain kedua generasi berjalan: apa yang dijalankan
 `SERVER_EMBED_SCHEDULER` dan `SERVER_EMBED_QUEUE` (scheduler, worker
@@ -540,11 +542,11 @@ Tempat dan ukuran server dibaca satu kali, saat server dijalankan:
 `APP_PROCESSES`, `APP_HOST`, `APP_PORT`, `APP_ISOLATES`, `DB_POOL_SIZE`,
 `SERVER_EMBED_*`, `SERVER_MEMORY_*`, dan `SERVER_READY_TIMEOUT`. Mengubah salah
 satunya perlu restart, bukan swap. Rilis yang `.env`-nya memakai penyimpanan
-yang tidak dibagi antarproses di-rollback, sama seperti server dengan
-pengaturan itu menolak start.
+yang tidak dibagi antarproses, atau yang ditolak `APP_CLUSTERED=true`,
+di-rollback, sama seperti server dengan pengaturan itu menolak start.
 
 ### Beberapa replika
-<!-- sha256:bd2e3097311d -->
+<!-- sha256:e658ef7f7f21 -->
 
 Replika dari satu server di belakang load balancer (Kubernetes, ECS, Cloud
 Run, beberapa VM) sering masing-masing berjalan dengan `APP_PROCESSES=1`,
@@ -589,10 +591,11 @@ untuk membungkamnya. `APP_CLUSTERED=false` tidak memeriksa apa pun lagi
 keduanya; nilainya yang bukan boolean dibaca sebagai tidak diset untuk
 peringatan, dan ditolak di tempat server akan menolak. Pemeriksaan berjalan
 di tempat `Application.serveWith` melayani (`bin/server.dart`,
-`dartisan serve`, `reverb:start`), sekali per server: dengan
-`APP_PROCESSES` di atas 1, di proses induk setelah pemeriksaannya sendiri
-dan sebelum proses mana pun start, bukan di proses anak; selain itu,
-sebelum queue dan scheduler tertanam start. `queue:work`, `schedule:run`,
+`dartisan serve`, `reverb:start`): dengan `APP_PROCESSES` di atas 1, di
+proses induk setelah pemeriksaannya sendiri dan sebelum proses mana pun
+start, lalu sekali lagi di setiap proses, tanpa peringatannya, karena swap
+bisa menjalankan proses dengan `.env` lain; selain itu, sebelum queue dan
+scheduler tertanam start. `queue:work`, `schedule:run`,
 dan command lain tidak menjalankannya, jadi beri mereka environment yang
 sama dengan replika. `dartisan doctor` melaporkan apa yang ditolak
 `APP_CLUSTERED=true` sebagai error; peringatannya tidak ikut dilaporkan,
