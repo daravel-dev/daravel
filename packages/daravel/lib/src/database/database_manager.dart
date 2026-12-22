@@ -338,6 +338,10 @@ final class DatabaseManager {
   List<_DurationHandler> _durationHandlers = const <_DurationHandler>[];
   final _QueryTime _isolateQueryTime = _QueryTime();
 
+  /// The time of scopes that have ended, and hold nothing any more, while
+  /// their work runs on.
+  final Expando<_QueryTime> _lateQueryTimes = Expando<_QueryTime>();
+
   /// Calls [handler] once the queries of the current request, job or
   /// command have taken more than [threshold] in total (Laravel's
   /// `DB::whenQueryingForLongerThan`), once per scope. Register it once;
@@ -367,6 +371,9 @@ final class DatabaseManager {
     }
     if (scope == null) {
       return _isolateQueryTime;
+    }
+    if (scope.disposed) {
+      return _lateQueryTimes[scope] ??= _QueryTime();
     }
     final existing = scope.get<_QueryTime>();
     if (existing != null) {

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:daravel/daravel.dart';
 import 'package:test/test.dart';
 
@@ -160,5 +162,28 @@ void dateQueryAndGuardTests(DatabaseOpener open) {
       await shows().get();
       expect(db.totalQueryDuration, greaterThan(Duration.zero));
     });
+  });
+
+  // Of a request answered at its timeout, for one: a query that ran must
+  // not fail for being counted.
+  test('whenQueryingForLongerThan sees the queries of work that outlives '
+      'its scope', () async {
+    final fired = <String>[];
+    db.whenQueryingForLongerThan(
+      Duration.zero,
+      (event) => fired.add(event.sql),
+    );
+    final ended = Completer<void>();
+    final met = Completer<Object>();
+    await Container().runScoped<void>('request', (_) async {
+      unawaited(
+        ended.future
+            .then((_) async => [await shows().get(), await shows().get()])
+            .then<void>(met.complete, onError: met.complete),
+      );
+    });
+    ended.complete();
+    expect(await met.future, [hasLength(4), hasLength(4)]);
+    expect(fired, hasLength(1), reason: 'once for that scope');
   });
 }
