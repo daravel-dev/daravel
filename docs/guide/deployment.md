@@ -441,9 +441,10 @@ a terminal (`docker run -t`, Compose `tty: true`) has one too: there
 `403`, `404` or a redirect rolls every swap back after the timeout. The
 supervisor sends its token in `x-daravel-process-token`, and the route
 `withRouting` adds answers with it; a custom `/up/ready` route must echo
-it too. With an `APP_HOST` that is not a loopback address the token
-crosses the network in clear: it only tells a child from another server,
-and grants nothing.
+it too. Without it a swap is rolled back, and in a crash loop the process
+does not count as one that still serves. With an `APP_HOST` that is not a
+loopback address the token crosses the network in clear: it only tells a
+child from another server, and grants nothing.
 
 During the drain both generations run: what `SERVER_EMBED_SCHEDULER` and
 `SERVER_EMBED_QUEUE` start (the scheduler, queue workers) runs in the old
@@ -500,7 +501,8 @@ What places and sizes the server is read once, when it is started:
 `APP_PROCESSES`, `APP_HOST`, `APP_PORT`, `APP_ISOLATES`, `DB_POOL_SIZE`,
 `SERVER_EMBED_*`, `SERVER_MEMORY_*` and `SERVER_READY_TIMEOUT`. Changing one of
 these takes a restart, not a swap. A release whose `.env` names stores that
-the processes do not share is rolled back, as such a server refuses to start.
+the processes do not share, or that `APP_CLUSTERED=true` refuses, is rolled
+back, as such a server refuses to start.
 
 ### Several replicas
 
@@ -543,9 +545,10 @@ more (the `APP_PROCESSES` check still runs), and
 both; a value of it that is not a boolean is read as unset for the
 warning, and refused where the server would refuse. The check runs where
 `Application.serveWith` serves (`bin/server.dart`, `dartisan serve`,
-`reverb:start`), once per server: with `APP_PROCESSES` above 1, in the
-parent after its own check and before any process starts, not in the
-children; otherwise before the embedded queue and scheduler start.
+`reverb:start`): with `APP_PROCESSES` above 1, in the parent after its own
+check and before any process starts, and again in each process, without the
+warning, since a swap can start one with another `.env`; otherwise before
+the embedded queue and scheduler start.
 `queue:work`, `schedule:run` and the other commands do not run it, so give
 them the environment of the replicas. `dartisan doctor` reports what
 `APP_CLUSTERED=true` refuses as an error; it leaves out the warning, which
@@ -1702,7 +1705,8 @@ Visiting `/<secret>` sets a `daravel_maintenance` cookie (HMAC-signed,
 valid for 12 hours, as Laravel's) that lets you use the application while
 it is down. A `retry` or `refresh` that Laravel stored as text (`"15"`, or
 an HTTP date for `retry`) is sent too; any other text is not. Laravel's
-`redirect` and `template` are not applied.
+`redirect` and `template` are not applied. These answers are not logged as
+errors; a reporter of yours (`withExceptions`) hears of them.
 
 `down` and `up` boot the application, in the project's root even when run
 from a directory under it, to find where maintenance mode is kept; if a

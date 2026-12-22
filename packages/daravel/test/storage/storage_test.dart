@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -212,4 +213,210 @@ void atomicStreamTests() {
     await disk.putStream('up/file.bin', Stream.value(utf8.encode('ok')));
     expect(await disk.get('up/file.bin'), 'ok');
   });
+
+  group('a write that fails while its temporary file cannot be deleted yet, '
+      'as on Windows', () {
+    late Directory dir;
+    late LocalDisk disk;
+    setUp(() {
+      dir = Directory.systemTemp.createTempSync('daravel_put_held');
+      disk = LocalDisk('local', dir.path);
+    });
+    tearDown(() => dir.deleteSync(recursive: true));
+
+    List<String> left() => [
+      for (final file in dir.listSync(recursive: true).whereType<File>())
+        file.path,
+    ];
+
+    /// Runs [body] with temporary files whose first [refusals] deletes fail.
+    Future<List<_HeldFile>> held(
+      int refusals,
+      Future<void> Function() body,
+    ) async {
+      final files = <_HeldFile>[];
+      final outside = Zone.current;
+      await IOOverrides.runZoned(
+        body,
+        createFile: (path) {
+          final file = outside.run(() => File(path));
+          if (!path.endsWith('.tmp')) {
+            return file;
+          }
+          files.add(_HeldFile(file, refusals));
+          return files.last;
+        },
+      );
+      return files;
+    }
+
+    Stream<List<int>> failing() async* {
+      yield [1, 2, 3];
+      throw StateError('upload reset');
+    }
+
+    test('putStream: closed first, then deleted, and the first error comes '
+        'out', () async {
+      final files = await held(
+        2,
+        () => expectLater(
+          disk.putStream('up/file.bin', failing()),
+          throwsStateError,
+        ),
+      );
+      expect(files.single.deletedOpen, isFalse);
+      expect(files.single.refusals, 0);
+      expect(left(), isEmpty);
+    });
+
+    test('put: the same', () async {
+      // A directory in the way: the rename fails.
+      Directory(p.join(dir.path, 'taken')).createSync();
+      final files = await held(
+        2,
+        () => expectLater(
+          disk.put('taken', 'x'),
+          throwsA(
+            isA<FileSystemException>().having(
+              (e) => e.message,
+              'message',
+              isNot('held'),
+            ),
+          ),
+        ),
+      );
+      expect(files.single.refusals, 0);
+      expect(left(), isEmpty);
+    });
+
+    test('one that is never let go: the first error still', () async {
+      await held(1000, () async {
+        await expectLater(
+          disk.putStream('up/file.bin', failing()),
+          throwsStateError,
+        );
+        await expectLater(
+          disk.put('up/file.bin', Object()),
+          throwsA(isNot(isA<FileSystemException>())),
+        );
+      });
+      expect(await disk.exists('up/file.bin'), isFalse);
+    });
+
+    test('a write that fails ends the stream, without waiting for its '
+        'cancel', () async {
+      var cancelled = false;
+      // ignore: close_sinks (cancelled, which is what is tested)
+      final chunks = StreamController<List<int>>(
+        onCancel: () {
+          cancelled = true;
+          return Completer<void>().future;
+        },
+      )..add([1]);
+      _HeldFile.full = true;
+      addTearDown(() => _HeldFile.full = false);
+      await held(
+        0,
+        () => expectLater(
+          disk
+              .putStream('a.bin', chunks.stream)
+              .timeout(const Duration(seconds: 10)),
+          throwsA(
+            isA<FileSystemException>().having(
+              (e) => e.message,
+              'message',
+              'disk full',
+            ),
+          ),
+        ),
+      );
+      expect(cancelled, isTrue);
+      expect(left(), isEmpty);
+    });
+  });
+}
+
+/// A temporary file that another handle holds: it cannot be deleted while
+/// it is open, nor the first [refusals] times after that.
+final class _HeldFile implements File {
+  _HeldFile(this._file, this.refusals);
+
+  /// Whether nothing can be written.
+  static bool full = false;
+
+  final File _file;
+  int refusals;
+  bool _open = false;
+
+  /// Whether a delete came before the file was closed.
+  bool deletedOpen = false;
+
+  @override
+  String get path => _file.path;
+
+  @override
+  Future<bool> exists() => _file.exists();
+
+  @override
+  Future<File> rename(String newPath) => _file.rename(newPath);
+
+  @override
+  Future<File> writeAsBytes(
+    List<int> bytes, {
+    FileMode mode = FileMode.write,
+    bool flush = false,
+  }) => _file.writeAsBytes(bytes, mode: mode, flush: flush);
+
+  @override
+  IOSink openWrite({
+    FileMode mode = FileMode.write,
+    Encoding encoding = utf8,
+  }) => _file.openWrite(mode: mode, encoding: encoding);
+
+  @override
+  Future<RandomAccessFile> open({FileMode mode = FileMode.read}) async {
+    final handle = await _file.open(mode: mode);
+    _open = true;
+    return _HeldHandle(this, handle);
+  }
+
+  @override
+  Future<FileSystemEntity> delete({bool recursive = false}) async {
+    deletedOpen = deletedOpen || _open;
+    if (_open || refusals > 0) {
+      refusals--;
+      throw FileSystemException('held', path, const OSError('in use', 32));
+    }
+    return _file.delete();
+  }
+
+  @override
+  Object? noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+/// A handle that takes a moment to close.
+final class _HeldHandle implements RandomAccessFile {
+  _HeldHandle(this._of, this._handle);
+
+  final _HeldFile _of;
+  final RandomAccessFile _handle;
+
+  @override
+  Future<RandomAccessFile> writeFrom(
+    List<int> buffer, [
+    int start = 0,
+    int? end,
+  ]) async => _HeldFile.full
+      ? throw FileSystemException('disk full', _of.path)
+      : await _handle.writeFrom(buffer, start, end);
+
+  @override
+  Future<void> close() async {
+    await _handle.close();
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    _of._open = false;
+  }
+
+  @override
+  Object? noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }

@@ -1618,9 +1618,24 @@ final class MySqlDriver
   );
 
   /// Runs [sql] as text, several statements included (`DB.unprepared`).
+  ///
+  /// When it fails, its connection is closed, not lent again: the script may
+  /// have stopped inside a transaction of its own, before the `COMMIT`, or
+  /// after a `SET`. The server rolls a transaction back that is open when the
+  /// connection ends; a script it still runs then may go on to its `COMMIT`.
   @override
-  Future<void> unprepared(String sql) =>
-      _withConnection((c) => _executor(c).unprepared(sql), sql: sql);
+  Future<void> unprepared(String sql) => _withConnection((c) async {
+    try {
+      await _executor(c).unprepared(sql);
+    } catch (_) {
+      try {
+        await c.close().timeout(connectTimeout);
+      } catch (_) {
+        c.getSocket().destroy(); // Busy, or not answering.
+      }
+      rethrow;
+    }
+  }, sql: sql);
 
   @override
   Future<T> transaction<T>(Future<T> Function(QueryExecutor tx) body) =>

@@ -12,6 +12,7 @@ import '../foundation/container.dart';
 import '../foundation/exceptions.dart';
 import '../foundation/xxh128.dart';
 import '../http/rate_limiter.dart';
+import '../logging/logger.dart';
 import 'queue_manager.dart';
 
 /// A unit of background work (BLUEPRINT_V2 §7.9.1). Jobs are plain Dart
@@ -86,7 +87,9 @@ abstract class Job {
   /// it. Cannot be combined with [uniqueId].
   Duration? get debounceFor => null;
 
-  /// Runs at the latest this long after the first of a burst.
+  /// Lets a long burst through: the first dispatch this long after the
+  /// burst's first one does not wait [debounceFor]. It runs once a worker
+  /// takes it, unless the next dispatch replaces it before that.
   Duration? get debounceMaxWait => null;
 
   /// The id that groups debounced dispatches; empty for no debounce.
@@ -276,6 +279,11 @@ final class JobContext {
   @internal
   bool abandoned = false;
 
+  /// Set by [WithoutOverlapping] when its lock store failed before the job
+  /// ran. The outage is not the job's fault: the next try waits for it.
+  @internal
+  bool lockStoreFailed = false;
+
   Duration? _release;
   bool _delete = false;
   Object? _failure;
@@ -369,6 +377,7 @@ final class WithoutOverlapping implements JobMiddleware {
       } on Object {
         // The error of the acquire says what went wrong.
       }
+      ctx.lockStoreFailed = true;
       rethrow;
     }
     if (!acquired) {
@@ -386,8 +395,22 @@ final class WithoutOverlapping implements JobMiddleware {
       // [expiresAfter], as when Laravel kills the worker, so the retry does
       // not run next to it.
       if (!ctx.abandoned) {
-        await lock.release();
+        await _release(lock, job);
       }
+    }
+  }
+
+  /// Releases [lock] of [job], which has run: a store that fails now neither
+  /// makes it run again nor hides the error it ended with.
+  Future<void> _release(Lock lock, Job job) async {
+    try {
+      await lock.release().timeout(const Duration(seconds: 5));
+    } on Object catch (error) {
+      Container.current.make<Logger>().warning(
+        'The WithoutOverlapping lock of ${job.displayName} [$key] could not '
+        'be released; it ends by itself ${expiresAfter.inSeconds}s after it '
+        'was taken: $error',
+      );
     }
   }
 }

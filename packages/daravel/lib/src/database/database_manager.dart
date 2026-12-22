@@ -968,6 +968,20 @@ final class DatabaseManager {
     return zone;
   }
 
+  /// The zone around the transactions of the current one that have committed
+  /// or rolled back: for work begun in one that goes on after it (a timer).
+  /// One that is still ending counts as open.
+  @internal
+  static Zone get outsideEndedTransactions {
+    var zone = Zone.current;
+    var scope = zone[_scopeKey] as _TransactionScope?;
+    while (scope != null && !scope.isBaseline && scope.outcome != null) {
+      zone = scope.calledIn;
+      scope = zone[_scopeKey] as _TransactionScope?;
+    }
+    return zone;
+  }
+
   /// Runs [work] of the framework that an application need not, or cannot,
   /// await (a dispatch, one insert of the database cache), so that the
   /// transaction it runs in waits for it: a body that returns meanwhile
@@ -1197,6 +1211,33 @@ final class DatabaseManager {
     }
   }
 
+  /// Runs [committed] once every transaction around the current zone has
+  /// committed, whatever its connection, or [rolledBack] once one of them has
+  /// not: exactly one of the two, and neither may throw. Outside a
+  /// transaction, or directly inside [rollbackAfter], [committed] runs now.
+  @internal
+  static Future<void> afterOutcome({
+    required Future<void> Function() committed,
+    required Future<void> Function() rolledBack,
+  }) async {
+    final scope =
+        (Zone.current[_scopeKey] as _TransactionScope?)?.callbackScope;
+    if (scope == null || scope.isBaseline) {
+      return committed();
+    }
+    // In the zone of the caller of this transaction, which may be in another.
+    Future<void> next() =>
+        afterOutcome(committed: committed, rolledBack: rolledBack);
+    if (scope.outcome == _Outcome.rolledBack) {
+      scope.lateRollback(rolledBack);
+    } else if (scope.outcome == _Outcome.committed && scope.endedIn != null) {
+      await scope.endedIn!.run(next);
+    } else {
+      scope.commits.add(next);
+      scope.rollbacks.add(rolledBack);
+    }
+  }
+
   /// Also in cancelled work, whose transaction rolls back because of that.
   Future<void> _runRollbackCallbacks(
     List<FutureOr<void> Function()> callbacks,
@@ -1392,7 +1433,9 @@ final class DatabaseManager {
   ///
   /// A connection still opening is not waited for: it is closed as soon as
   /// it is open, and who asked for it gets a [StateError], also
-  /// one who asks only then. Any other opens as usual afterwards.
+  /// one who asks only then. Any other opens as usual afterwards, unless
+  /// they are refused ([refuseConnections]), as once the application has
+  /// shut down.
   Future<void> closeAll({Duration timeout = closeTimeout}) async {
     _closes++;
     final drivers = List<DatabaseDriver>.of(_connections.values);
@@ -1470,7 +1513,8 @@ final class DatabaseManager {
 
   /// Makes every later attempt to open a connection throw a [StateError]
   /// that says [reason] (`Application.bootForInspection`: tooling that
-  /// boots the application to read its registrations must not connect).
+  /// boots the application to read its registrations must not connect;
+  /// `Application.shutdown`: nothing would close them any more).
   /// Connections already open are not touched.
   void refuseConnections(String reason) => _refusal = reason;
 

@@ -1271,19 +1271,37 @@ final class RedisManager {
   /// The Redis settings.
   final RedisConfig config;
   final Map<String, RedisClient> _clients = {};
+  String? _refusal;
 
-  /// The client of the connection [name].
+  /// The client of the connection [name]. Throws a [StateError] once the
+  /// application has shut down: nothing would close it any more.
   RedisClient connection([String name = 'default']) =>
-      _clients[name] ??= RedisClient(config.connection(name));
+      _clients[name] ??= _client(name);
+
+  RedisClient _client(String name) {
+    if (_refusal case final refusal?) {
+      throw StateError('Redis connection [$name] refused: $refusal');
+    }
+    return RedisClient(config.connection(name));
+  }
+
+  /// Makes every later [connection] that has no client yet throw a
+  /// [StateError] that says [reason], as `DatabaseManager.refuseConnections`
+  /// does (`Application.shutdown`, once it has closed them). The clients
+  /// there are not touched.
+  void refuseConnections(String reason) => _refusal = reason;
 
   /// The clients opened so far, by connection name.
   Map<String, RedisClient> get clients => Map.unmodifiable(_clients);
 
-  /// Closes every connection.
+  /// Closes every connection. One asked for afterwards opens as usual,
+  /// unless the application has shut down.
   Future<void> close() async {
-    for (final client in _clients.values) {
+    // Taken out first: one asked for meanwhile is a new one, which stays.
+    final clients = [..._clients.values];
+    _clients.clear();
+    for (final client in clients) {
       await client.close();
     }
-    _clients.clear();
   }
 }

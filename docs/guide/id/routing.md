@@ -436,7 +436,7 @@ yang dihitung sebelum upgrade tidak dibaca lagi, dan setiap batas mulai dari
 awal satu kali.
 
 ## Percobaan ulang yang aman
-<!-- sha256:122e68a1760d -->
+<!-- sha256:316fa59bd0c5 -->
 
 Sebuah ponsel mengirim `POST /orders`, server menulis pesanannya, lalu
 jawabannya hilang di perjalanan pulang. Aplikasi tidak tahu bagian mana yang
@@ -469,6 +469,7 @@ Header-nya mengikuti draft IETF `draft-ietf-httpapi-idempotency-key-header`.
 | key yang sama setelah handler mulai berjalan dan jawabannya 5xx (exception, `503` dari handler sendiri, cache atau pool yang gagal di dalamnya, request yang dibatalkan karena timeout) | 5xx itu juga; handler tidak dijalankan lagi |
 | key yang sama setelah 4xx (termasuk error validasi atau otorisasi yang dirender sebagai redirect), atau setelah 5xx yang muncul sebelum handler (maintenance, `throttle`, validasi yang dideklarasikan) | dijalankan lagi |
 | key yang sama setelah handler menjawab di bawah 400, lalu sesuatu sesudahnya gagal (middleware, penyimpanan session, timeout route) | jawaban dari handler |
+| key yang sama setelah transaksi yang dibuka middleware di sekeliling route di-rollback | dijalankan lagi |
 | cache store tidak bisa dihubungi, atau terlalu lambat untuk menjaga key tetap terkunci | `503` dengan `Retry-After`; handler tidak dijalankan |
 
 **Siapa yang meminta.** Sebuah jawaban milik satu route, method, host, dan user,
@@ -536,7 +537,8 @@ Package session mencatat peringatan saat pertama kali handler route seperti
 itu melakukan login atau logout, atau memberi session id baru, di bawah sebuah
 key. Jawabannya tetap disimpan, karena checkout yang sekaligus login tidak
 boleh berjalan dua kali. Nilai lain yang ditaruh handler di session, termasuk
-flash, juga tidak ditaruh lagi oleh pengulangan.
+flash, juga tidak ditaruh lagi oleh pengulangan, termasuk bila session-nya
+gagal disimpan pada request pertama.
 
 **Satu key, satu kali jalan.** Handler yang sudah meng-commit pesanan lalu
 kehilangan cache menjawab `503`, begitu juga handler yang belum menulis apa
@@ -649,9 +651,16 @@ paling lama 30 kali `lockFor:` (default 15 menit) atau selama timeout
 request-nya, mana yang lebih lama. Handler yang setelah itu masih berjalan,
 karena yang ditunggunya tidak pernah menjawab, kehilangan key-nya, log
 mencatatnya, dan pengulangan berjalan di sampingnya: naikkan `lockFor:` untuk
-handler yang butuh waktu lebih lama. Buka transaksi di dalam handler, bukan di middleware yang
-membungkusnya: dengan store `database`, lock-nya akan ikut transaksi itu dan
-tidak terlihat oleh yang lain sampai commit.
+handler yang butuh waktu lebih lama.
+
+**Transaksi yang membungkus route.** Di dalam `DB.transaction` yang dibuka
+middleware, jawaban baru disimpan setelah transaksi itu commit, dan key-nya
+tetap terkunci sampai saat itu. Setelah rollback, commit yang gagal, atau
+request yang dibatalkan sebelum commit, tidak ada yang disimpan dan
+pengulangannya menjalankan handler lagi, termasuk apa pun yang dilakukannya di
+luar database. Dengan store `database`, buka transaksinya di dalam handler:
+kalau tidak, lock-nya ikut transaksi itu dan tidak terlihat oleh yang lain
+sampai commit.
 
 **Kapan ia dianggap request lain.** Yang dibandingkan adalah path, query,
 media type, dan body (untuk form dengan file: field-nya serta nama, tipe, dan
@@ -669,6 +678,19 @@ menaikkan batas itu terlalu tinggi di route seperti ini, juga bila handler-nya
 membaca `request.bodyStream()`. File dalam form multipart dibaca seperti pada
 `request.file(...)`; pakai itu, karena `request.bodyStream()` sudah kosong
 setelahnya.
+
+Middleware yang membaca `request.bodyStream()` tidak menyisakan apa pun untuk
+dibandingkan: pengulangan yang membawa body lalu mendapat `409` dengan
+`Idempotency-Replayed: true` dan tanpa `Retry-After`, dan tidak berjalan, baik
+body-nya sama maupun berbeda. ([Engine native](deployment.md#engine-http-native-eksperimental)
+menampung body sampai `HTTP_NATIVE_INLINE_BODY`, 1 MiB, di memori; body sekecil
+itu bisa dibaca lagi dan tetap dibandingkan.) Middleware seperti itu memberi
+tahu apa yang dibacanya, dan di kedua engine pengulangan dibandingkan dengan
+itu:
+
+```dart
+IdempotentMiddleware.compareBody(request, checksum);
+```
 
 Untuk aplikasi browser
 di origin lain, buka `Retry-After` dan `Idempotency-Replayed` di pengaturan

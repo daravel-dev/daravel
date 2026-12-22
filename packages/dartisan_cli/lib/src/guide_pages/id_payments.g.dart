@@ -72,7 +72,8 @@ void checkoutRoutes(Router router) {
 
 `amount` ditulis dalam satuan utama mata uangnya; setiap gateway
 mengonversinya sesuai API-nya (unit terkecil untuk Stripe, rupiah bulat
-untuk Midtrans). Pembayaran dicatat sebagai `pending`. Tamu mendapat
+untuk Midtrans). Pembayaran dicatat sebagai
+`pending` sebelum gateway ditanya, lalu dilengkapi dengan jawabannya. Tamu mendapat
 401, dan `order_id` yang tidak dikirim atau tidak menunjuk order apa pun
 mendapat 422 atau 404, sebelum gateway mana pun dipanggil.
 
@@ -89,6 +90,36 @@ Panggil `Payment.checkout` setelah transaksi, bukan di dalamnya: simpan order
 di `DB.transaction`, lalu mulai pembayaran setelah transaksi itu selesai, atau
 di `DB.manager.afterCommit`. Gateway tidak ikut dalam rollback, jadi pembayaran yang
 dimulai di dalam transaksi tetap ada walaupun ordernya tidak.
+
+Yang terjadi pada checkout yang tidak berakhir baik:
+
+- **Gateway tidak menjawab, atau prosesnya berakhir lebih dulu.** Catatannya
+  tetap ada, `pending` dengan `starting` bernilai true dan tanpa referensi, dan
+  notifikasi untuk order itu diterapkan padanya. Biarkan pelanggan mencoba lagi
+  dengan order yang sama: Stripe menerima `Idempotency-Key` yang sama dan
+  memberikan sesi yang sudah dibuatnya, invoice yang sudah ada di Xendit dicari
+  lewat order-nya, dan Midtrans mengganti token sebuah order selama metode
+  pembayaran belum dipilih.
+- **Gateway menolak pembayaran** (4xx selain 408, 409, dan 425): tidak ada catatan
+  yang tertinggal, kecuali percobaan sebelumnya untuk order itu tidak mendapat
+  jawaban.
+- **Pelanggan meminta lagi** setelah checkout yang berhasil: `redirect_url` yang
+  sama selama sehari, tanpa bertanya ke gateway, juga bila item, metode, atau
+  URL-nya sekarang berbeda. Klik kedua saat gateway masih ditanya menunggu
+  jawaban itu, paling lama 40 detik; di dalam transaksi,
+  `UniqueConstraintViolationException` langsung dilempar. Panggilan yang bertanya
+  lebih lama dari itu bisa didahului: hasilnya checkout dari panggilan yang lain,
+  atau `DaravelException` bila yang lain itu tidak punya checkout dengan jumlah
+  yang sama. Bila order sudah dibayar atau
+  berakhir, bila sehari itu sudah lewat, atau bila jumlahnya berbeda,
+  `UniqueConstraintViolationException` dilempar sebelum gateway ditanya: pakai id
+  order baru. Percobaan yang belum mendapat jawaban boleh diulang dengan jumlah
+  lain; bila halaman yang pertama ternyata sempat dibuat dan dibayar, hasilnya
+  `PaymentAmountMismatch`.
+- **Anda beralih ke gateway lain** setelah satu gateway tidak menjawab: masing-masing
+  punya catatan sendiri, dan `Payment.find` memberikan yang sudah mendapat jawaban.
+
+Di dalam transaksi, catatan itu hanya bertahan bila transaksinya bertahan:
 
 - **Transaksi dihentikan**, karena pembatalan (request yang melewati batas
   waktunya dengan `HTTP_CANCEL_ON_TIMEOUT=enforce`) atau karena `timeout`
@@ -237,6 +268,15 @@ Midtrans tidak mengenal order-nya, 200 dengan id transaksi 36 karakter dan
 `settlement`, dan 193 bila diikuti status fraud.
 Tambahkan `...paymentCommands` dari `package:daravel_payments/commands.dart`
 ke `bootstrap/commands.dart`.
+
+`dartisan payment:check --starting` memeriksa setiap pembayaran yang dimulai
+lebih dari 15 menit lalu dan belum mendapat jawaban gateway: jalankan setiap jam
+lewat cron atau schedule. Pembayaran yang dikenal gateway lewat id order-nya
+langsung diperbarui. Selebihnya tetap `pending` selama 25 jam, yaitu selama
+halamannya masih mungkin dibayar, lalu menjadi `failed` dengan event
+`PaymentFailed`, kecuali gateway lain punya pembayaran untuk order itu; bila ternyata tetap dibayar, notifikasinya menjadikannya
+`paid`. Stripe hanya bisa mencari sesi lewat id sesi itu sendiri, jadi di sana
+pembayaran tanpa jawaban hanya diperbarui oleh notifikasinya.
 
 ## Testing
 

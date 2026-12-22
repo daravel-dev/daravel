@@ -66,7 +66,8 @@ void checkoutRoutes(Router router) {
 
 `amount` is in the currency's main unit; each gateway converts it as its
 API expects (Stripe's minor units, Midtrans' whole rupiah). The payment is
-recorded as `pending`. A guest gets a 401, and an `order_id` that is
+recorded as `pending` before the gateway is asked, and completed with its
+answer. A guest gets a 401, and an `order_id` that is
 missing or names no order a 422 or a 404, before any gateway is called.
 
 | Gateway | Starts | The customer pays on |
@@ -82,6 +83,32 @@ Call `Payment.checkout` after a transaction, not inside it: save the order in
 `DB.transaction`, and start the payment once that has returned, or in
 `DB.manager.afterCommit`. A gateway takes no part in a rollback, so a payment started
 inside is there even when the order is not.
+
+What becomes of a checkout that does not end well:
+
+- **The gateway does not answer, or the process ends first.** The record stays,
+  `pending` with `starting` true and without a reference, and a notification for
+  the order applies to it. Let the customer try again with the same order:
+  Stripe gets the same `Idempotency-Key` and gives the session it has made, an
+  invoice that Xendit has is found by the order, and Midtrans replaces the token
+  of an order as long as no payment method was chosen.
+- **The gateway refuses the payment** (a 4xx other than 408, 409 and 425): no
+  record is left, unless an earlier attempt for the order had no answer.
+- **The customer asks again** after a checkout that went well: the same
+  `redirect_url` for a day, without asking the gateway, also when the items, the
+  methods or the URLs are others now. A second click while the gateway is being
+  asked waits for that answer, up to 40 seconds; inside a transaction it throws
+  `UniqueConstraintViolationException` at once. A call that asks for longer than
+  that can be overtaken: it gives the other call's checkout, or throws a
+  `DaravelException` when that has none of its amount. When the order is paid
+  or over, when that day has passed or when the amount is another one,
+  `UniqueConstraintViolationException` is thrown before the gateway is asked:
+  use a new order id then. An attempt without an answer takes another amount; if
+  the first page was made and is paid, that is a `PaymentAmountMismatch`.
+- **You ask another gateway** after one that did not answer: each has its own
+  record, and `Payment.find` gives the one with an answer.
+
+In a transaction the record is only as good as the transaction:
 
 - **The transaction is given up**, by a cancel (a request past its timeout with
   `HTTP_CANCEL_ON_TIMEOUT=enforce`) or by its `timeout` before the checkout has
@@ -224,6 +251,16 @@ know the order, 200 with a 36-character transaction id and `settlement`,
 and 193 when a fraud status follows. Add
 `...paymentCommands` from `package:daravel_payments/commands.dart` to
 `bootstrap/commands.dart`.
+
+`dartisan payment:check --starting` checks every payment that was started over
+15 minutes ago and has no answer of its gateway: run it every hour from cron or
+a schedule. One that the gateway knows by the order id is brought up to date.
+Any other stays `pending` for 25 hours, as long as its page could be paid, and is
+`failed` then, with a `PaymentFailed` event unless another gateway has a payment
+for the order; should it be paid after all, the
+notification makes it `paid`. Stripe finds a session only by its own id, so
+there a payment without an answer is brought up to date by its notification
+alone.
 
 ## Testing
 

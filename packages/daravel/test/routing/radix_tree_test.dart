@@ -88,4 +88,42 @@ void main() {
     expect(tree.lookup('/a')!.value, 1);
     expect(tree.lookup('/a', accept: (v, _) => v == 2)!.value, 2);
   });
+
+  // Joined once per route that asks, a path of 60,000 characters held the
+  // isolate for seconds with 1,000 such routes. The same string, not an
+  // equal one, shows it without a clock.
+  test('the rest of a path is built once for all the routes that ask', () {
+    final tree = RadixTree<int>()
+      ..insert('/tree/{a}/{rest*}', 1)
+      ..insert('/tree/{b}/{rest*}', 2)
+      ..insert('/tree/{c}/{d}/{other*}', 3)
+      ..insert('/tree/{e}/{f}/{other*}', 4);
+    for (final (path, rest, other) in [
+      ('/tree/x/one/two/three', 'one/two/three', 'two/three'),
+      ('/tree/x/a%20b//%2F/c%', 'a b///c%', '//c%'),
+      ('/tree/%78/one/%C3%A9', 'one/\u00e9', '\u00e9'),
+    ]) {
+      final seen = <int, Map<String, String>>{};
+      expect(
+        tree.lookup(
+          path,
+          accept: (value, params) {
+            seen[value] = params;
+            return false;
+          },
+        ),
+        isNull,
+      );
+      expect(seen.keys, unorderedEquals([1, 2, 3, 4]), reason: path);
+      expect(seen[1], {'a': 'x', 'rest': rest});
+      expect(seen[3], {
+        'c': 'x',
+        'd': rest.substring(0, rest.indexOf('/')),
+        'other': other,
+      });
+      expect(identical(seen[1]!['rest'], seen[2]!['rest']), isTrue);
+      expect(identical(seen[3]!['other'], seen[4]!['other']), isTrue);
+      expect(identical(seen[1]!['a'], seen[2]!['b']), isTrue);
+    }
+  });
 }

@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:args/command_runner.dart';
 import 'package:daravel/daravel.dart' show daravelVersion;
 import 'package:path/path.dart' as p;
+import 'package:yaml/yaml.dart' show loadYaml;
 
 import 'db_install.dart';
 import 'generator.dart';
@@ -69,25 +70,84 @@ String? daravelPath(String pubspec) => RegExp(
   multiLine: true,
 ).firstMatch(pubspec)?[1];
 
+/// The `dependency_overrides:` of a pubspec, up to the next section.
+final RegExp _overrides = RegExp(
+  r'^dependency_overrides:[ \t]*(?:#.*)?\r?\n(?:[ \t#].*(?:\r?\n)?|\r?\n)*',
+  multiLine: true,
+);
+
 /// [pubspec] with [package] as a path dependency (a sibling of the local
-/// `daravel` checkout at [daravel]), unchanged when it is a dependency.
-String addPathDependency(String pubspec, String package, String daravel) {
-  if (RegExp('^  $package:', multiLine: true).hasMatch(pubspec)) {
+/// `daravel` checkout at [daravel]), unchanged when it is a dependency from
+/// elsewhere.
+///
+/// Where the project overrides its packages (`dartisan new --path`), it is
+/// overridden too, and so is what it [needs]: these packages name each other
+/// by version, which pub would look for on pub.dev.
+String addPathDependency(
+  String pubspec,
+  String package,
+  String daravel, {
+  Iterable<String> needs = const [],
+}) {
+  bool has(String text, String package) =>
+      RegExp('^  $package:', multiLine: true).hasMatch(text);
+  final packages = p.posix.dirname(daravel.replaceAll(r'\', '/'));
+  String entry(String package) =>
+      '  $package:\n    path: ${p.posix.join(packages, package)}\n';
+  // An override alone is no dependency.
+  final dependencies = pubspec.replaceAll(_overrides, '');
+  final there = has(dependencies, package);
+  if (there && !dependencies.contains(entry(package))) {
     return pubspec;
   }
-  final path = p.posix.join(
-    p.posix.dirname(daravel.replaceAll(r'\', '/')),
-    package,
-  );
-  final entry = '  $package:\n    path: $path\n';
   final section = RegExp(
     r'^dependencies:[ \t]*\r?\n',
     multiLine: true,
   ).firstMatch(pubspec);
-  if (section == null) {
-    return '${pubspec.trimRight()}\n\ndependencies:\n$entry';
+  final added = there
+      ? pubspec
+      : section == null
+      ? '${pubspec.trimRight()}\n\ndependencies:\n${entry(package)}'
+      : pubspec.replaceRange(section.end, section.end, entry(package));
+  final overrides = _overrides.firstMatch(added);
+  if (overrides == null) {
+    return added;
   }
-  return pubspec.replaceRange(section.end, section.end, entry);
+  final start = added.indexOf('\n', overrides.start) + 1;
+  return added.replaceRange(
+    start,
+    start,
+    [
+      for (final other in {package, ...needs})
+        if (!has(overrides[0]!, other)) entry(other),
+    ].join(),
+  );
+}
+
+/// The packages of the local checkout that [package] depends on, also
+/// through another one. [daravel] is where the project at [root] takes
+/// `daravel` from ([daravelPath]).
+Set<String> checkoutNeeds(String root, String daravel, String package) {
+  final packages = p.dirname(p.join(root, daravel));
+  final needs = <String>{};
+  void visit(String package) {
+    final file = File(p.join(packages, package, 'pubspec.yaml'));
+    if (!file.existsSync()) {
+      return;
+    }
+    final pubspec = loadYaml(file.readAsStringSync());
+    if (pubspec case {'dependencies': final Map<Object?, Object?> others}) {
+      for (final other in others.keys.cast<String>()) {
+        if (File(p.join(packages, other, 'pubspec.yaml')).existsSync() &&
+            needs.add(other)) {
+          visit(other);
+        }
+      }
+    }
+  }
+
+  visit(package);
+  return needs;
 }
 
 /// [example] (`.env.example`) with a block for [manifest], once: its
@@ -747,7 +807,12 @@ final class PubAddCommand extends Command<int> {
     update(
       'pubspec.yaml',
       (text) => local != null
-          ? addPathDependency(text, manifest.package, local)
+          ? addPathDependency(
+              text,
+              manifest.package,
+              local,
+              needs: checkoutNeeds(root, local, manifest.package),
+            )
           : manifest.dev
           ? addDevDependency(text, manifest.package, constraint)
           : addDependency(text, manifest.package, constraint),

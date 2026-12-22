@@ -650,6 +650,9 @@ const Map<String, String> _knownFutureFields = {
       'a sub-minute tick of the scheduler (_Tick), one owner; completed '
       'with no error',
   'schedule/schedule.dart:_sleepers': 'completed with no error, by stop()',
+  'schedule/schedule.dart:_writes':
+      'the notes of one minute run, awaited by it alone; _write catches every '
+      'error: never fails',
   'server/broadcast.dart:_leaving':
       '_unregister catches every error: never fails',
   'server/coordinator.dart:completer': 'per call, completed by its reply',

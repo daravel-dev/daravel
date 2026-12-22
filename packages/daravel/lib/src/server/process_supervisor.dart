@@ -998,23 +998,27 @@ final class ProcessSupervisor {
   }
 
   /// Whether the child on [port] answers a request, with any status: its
-  /// store may be down. A connect alone says nothing of a child whose event
-  /// loop hangs, for which the system accepts. Without a [readinessPath],
-  /// that it accepts must do.
+  /// store may be down. With the generation's token, as in [_waitAnswering]:
+  /// once a child has crashed, another server can have its port. A connect
+  /// alone says nothing of a child whose event loop hangs, for which the
+  /// system accepts. Without a [readinessPath], that it accepts must do.
   Future<bool> _answers(int port) async {
     final path = readinessPath;
     if (path == null) {
       return _accepts(port);
     }
-    final client = HttpClient()
-      ..connectionTimeout = const Duration(seconds: 1)
-      ..idleTimeout = Duration.zero;
+    final client = _probe();
     try {
       final request = await client
           .get(options.host, port, path)
           .timeout(const Duration(seconds: 2));
-      await request.close().timeout(const Duration(seconds: 5));
-      return true;
+      final token = _token;
+      request.headers.set(_tokenHeader, token);
+      // The headers tell: the body, which may never end, is not read.
+      final response = await request.close().timeout(
+        const Duration(seconds: 5),
+      );
+      return response.headers.value(_tokenHeader) == token;
     } on Object {
       return false;
     } finally {
@@ -1051,9 +1055,7 @@ final class ProcessSupervisor {
     Duration left() => options.readyTimeout - watch.elapsed;
     final path = readinessPath;
     String? last;
-    final client = HttpClient()
-      ..connectionTimeout = const Duration(seconds: 1)
-      ..idleTimeout = Duration.zero;
+    final client = _probe();
     try {
       while (!failed.isCompleted) {
         try {
@@ -1117,6 +1119,14 @@ final class ProcessSupervisor {
       client.close(force: true);
     }
   }
+
+  /// The client that asks a child for its readiness: the child itself, never
+  /// through an `HTTP_PROXY` of the environment, which would answer for it and
+  /// get its token.
+  static HttpClient _probe() => HttpClient()
+    ..connectionTimeout = const Duration(seconds: 1)
+    ..idleTimeout = Duration.zero
+    ..findProxy = (_) => 'DIRECT';
 
   /// [wait], or the time [left] when that is shorter.
   static Duration _atMost(Duration wait, Duration left) =>

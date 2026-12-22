@@ -3158,7 +3158,10 @@ final class Application {
       // swap may have started this child from another one.
       final siblings = probe.env.integer('DARAVEL_PROCESS_COUNT', 1);
       if (siblings > 1) {
-        probe._ensureProcessesShareState(siblings);
+        probe
+          .._ensureProcessesShareState(siblings)
+          // The parent has said the warnings, once for all its children.
+          .._ensureClusterSharesState(warns: false);
       }
     } else {
       // A child of APP_PROCESSES leaves it to its parent, which checked.
@@ -3900,14 +3903,25 @@ final class Application {
   /// The settings among `CACHE_STORE`, `CACHE_LIMITER` and
   /// `QUEUE_UNIQUE_LOCK_STORE` that name a store in [local], as
   /// `NAME=store`. An unset `CACHE_LIMITER` is the `process` store. With
-  /// them the stores routes name in `idempotent(store:)`.
-  List<String> _unsharedStores(Set<String> local) {
+  /// them the stores routes name in `idempotent(store:)`. `array` is the
+  /// `memory` store. One of [ApplicationBuilder.withCacheStore] that took a
+  /// name of [stores] is left out when every server shares it.
+  List<String> _unsharedStores(Set<String> stores) {
+    final local = {...stores, CacheManager.arrayStore}
+      ..removeWhere(
+        (name) =>
+            _builder._cacheStores.containsKey(name) &&
+            _bootedStoreScope(name, locks: true) == StateScope.cluster,
+      );
     final cache = config.section<CacheConfig>();
     final queue = config.section<QueueConfig>();
     return <String>[
       if (local.contains(cache.defaultStore))
         'CACHE_STORE=${cache.defaultStore}',
-      if (cache.limiter == null || local.contains(cache.limiter))
+      // `process` is the coordinator's, whatever store has that name.
+      if (cache.limiter == null ||
+          cache.limiter == 'process' ||
+          local.contains(cache.limiter))
         'CACHE_LIMITER=${cache.limiter ?? 'process'}',
       if (local.contains(queue.uniqueLockStore))
         'QUEUE_UNIQUE_LOCK_STORE=${queue.uniqueLockStore}',
@@ -3923,10 +3937,12 @@ final class Application {
   /// replicas seldom share its directory); unset, a production server
   /// with such stores logs one warning; `false` checks nothing.
   /// `APP_PROCESSES_ALLOW_UNSHARED_STATE=true` accepts them either way.
-  /// Called once per server: in the parent of `APP_PROCESSES` after
-  /// [_ensureProcessesShareState], or in a server of one process; never
-  /// in a child of `APP_PROCESSES`.
-  void _ensureClusterSharesState() {
+  /// Called in the parent of `APP_PROCESSES` after
+  /// [_ensureProcessesShareState], or in a server of one process; and with
+  /// [warns] false, which only refuses, in each child of several processes: a
+  /// swap may have started it from a release whose `.env` its parent never
+  /// read.
+  void _ensureClusterSharesState({bool warns = true}) {
     final raw = env.maybeString('APP_CLUSTERED')?.trim() ?? '';
     final clustered = raw.isEmpty ? null : env.boolean('APP_CLUSTERED');
     if (clustered == false ||
@@ -3935,12 +3951,7 @@ final class Application {
     }
     // The scopes of the built-in stores: memory (array) is the isolate's,
     // process the process's, file the machine's (StateScope.process).
-    final unshared = _unsharedStores(const {
-      'array',
-      'memory',
-      'process',
-      'file',
-    });
+    final unshared = _unsharedStores(const {'memory', 'process', 'file'});
     if (unshared.isEmpty || _allowsUnsharedState(strict: clustered == true)) {
       return;
     }
@@ -3953,6 +3964,9 @@ final class Application {
         'APP_PROCESSES_ALLOW_UNSHARED_STATE=true to accept caches, rate '
         'limits and locks of their own in every instance.',
       );
+    }
+    if (!warns) {
+      return;
     }
     logger.warning(
       'APP_ENV=production with state that other instances would not see: '
@@ -4176,6 +4190,9 @@ final class Application {
   /// clients, the hooks that close one ([ShutdownPhase.close]), the
   /// database and the logger. The providers and the hooks of a phase go in
   /// reverse order, the last one added first.
+  ///
+  /// The database opens no connection afterwards: work that still runs and
+  /// asks for one gets a [StateError].
   ///
   /// Each of these runs also when one before it fails. The first failure is
   /// thrown once all have run, and any other is logged.
@@ -4417,10 +4434,16 @@ final class Application {
       _holdsWorkers = false;
       return Concurrency.releaseApplication(held: held);
     });
-    await step(
-      'the database connections',
-      () => container.resolved<DatabaseManager>()?.closeAll(),
-    );
+    await step('the database connections', () {
+      // Work that outlives the application (a job past its timeout) may
+      // still ask for one, also from a manager made only then: nothing
+      // would close it, and its socket would keep the process alive.
+      container.extend<DatabaseManager>(
+        (manager, _) =>
+            manager..refuseConnections('the application has shut down'),
+      );
+      return container.resolved<DatabaseManager>()?.closeAll();
+    });
     Container.removeRoot(container);
     // Last: it takes the failures of all the others.
     await step('the logger', () => _hasLogger ? logger.close() : null);

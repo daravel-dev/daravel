@@ -26,6 +26,45 @@ final class _Node<T extends Object> {
   final List<T> values = <T>[];
 }
 
+/// The path of one lookup. What a parameter captures is decoded, and the
+/// rest a wildcard captures joined, once per position and not once per
+/// route that asks: with many routes, a long path held the isolate for as
+/// long as all of them took.
+final class _RequestPath {
+  _RequestPath(this._path) : segments = RadixTree.splitPath(_path);
+
+  final String _path;
+
+  /// The segments as sent.
+  final List<String> segments;
+
+  /// Looked for once, and only when a parameter captures something.
+  late final bool _escaped = _path.contains('%');
+
+  List<String?>? _decoded;
+  List<String?>? _rests;
+
+  /// The segment at [index], decoded.
+  String decoded(int index) {
+    if (!_escaped) {
+      return segments[index];
+    }
+    final all = _decoded ??= List<String?>.filled(segments.length, null);
+    return all[index] ??= RadixTree._decode(segments[index]);
+  }
+
+  /// The segments from [index] on, decoded and joined by `/`.
+  String rest(int index) {
+    if (index == segments.length - 1) {
+      return decoded(index);
+    }
+    final all = _rests ??= List<String?>.filled(segments.length, null);
+    return all[index] ??= [
+      for (var i = index; i < segments.length; i++) decoded(i),
+    ].join('/');
+  }
+}
+
 /// Segment-based route tree with static > parameter > wildcard priority and
 /// backtracking (BLUEPRINT_V2 §7.3.1).
 ///
@@ -107,7 +146,7 @@ final class RadixTree<T extends Object> {
   RouteMatch<T>? lookupTrusted(String path, {MatchPredicate<T>? accept}) =>
       _match(
         _root,
-        splitPath(path),
+        _RequestPath(path),
         0,
         <String, String>{},
         accept ?? _acceptAll,
@@ -115,19 +154,19 @@ final class RadixTree<T extends Object> {
 
   RouteMatch<T>? _match(
     _Node<T> node,
-    List<String> segments,
+    _RequestPath path,
     int index,
     Map<String, String> params,
     MatchPredicate<T> accept,
   ) {
-    if (index == segments.length) {
+    if (index == path.segments.length) {
       return _select(node, params, accept);
     }
-    final segment = segments[index];
+    final segment = path.segments[index];
 
     final staticChild = node.statics[segment];
     if (staticChild != null) {
-      final found = _match(staticChild, segments, index + 1, params, accept);
+      final found = _match(staticChild, path, index + 1, params, accept);
       if (found != null) {
         return found;
       }
@@ -137,8 +176,8 @@ final class RadixTree<T extends Object> {
       for (final paramChild in node.params) {
         final name = paramChild.name!;
         final previous = params[name];
-        params[name] = _decode(segment);
-        final found = _match(paramChild, segments, index + 1, params, accept);
+        params[name] = path.decoded(index);
+        final found = _match(paramChild, path, index + 1, params, accept);
         if (found != null) {
           return found;
         }
@@ -153,7 +192,7 @@ final class RadixTree<T extends Object> {
     final wildcardChild = node.wildcard;
     if (wildcardChild != null) {
       final name = wildcardChild.name!;
-      params[name] = segments.sublist(index).map(_decode).join('/');
+      params[name] = path.rest(index);
       final found = _select(wildcardChild, params, accept);
       if (found != null) {
         return found;

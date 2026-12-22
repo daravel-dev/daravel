@@ -45,6 +45,9 @@ final class _Driver implements DatabaseDriver {
   /// While set, a connection waits for it to open.
   static Completer<void>? gate;
 
+  /// While set, a connection waits for it to close.
+  static Completer<void>? closing;
+
   @override
   Future<void> connect() async {
     await gate?.future;
@@ -53,6 +56,7 @@ final class _Driver implements DatabaseDriver {
 
   @override
   Future<void> close() async {
+    await closing?.future;
     _open = false;
     trace.add('driver closed');
   }
@@ -709,6 +713,76 @@ void main() {
     await manager.connection('fake');
     expect(manager.hasOpenConnections, isTrue);
     await app.shutdown();
+  });
+
+  group('after the shutdown a connection is refused, since nothing would '
+      'close it any more', () {
+    final refused = throwsA(
+      isA<StateError>().having(
+        (e) => e.message,
+        'message',
+        contains('the application has shut down'),
+      ),
+    );
+
+    test('for work that outlives the application', () async {
+      final app = build([database()]).create();
+      await app.boot();
+      final manager = app.container.make<DatabaseManager>();
+      final shutDown = Completer<void>();
+      final work = app.run(() async {
+        await shutDown.future;
+        return DB.table('orders').get();
+      });
+      final outcome = expectLater(work, refused);
+      await app.shutdown();
+      shutDown.complete();
+      await outcome;
+      expect(manager.hasOpenConnections, isFalse);
+    });
+
+    test('also when the database was not used before', () async {
+      final app = build(const []).create();
+      await app.boot();
+      expect(app.container.resolved<DatabaseManager>(), isNull);
+      await app.shutdown();
+      final manager = app.container.make<DatabaseManager>();
+      await expectLater(manager.connection('fake'), refused);
+      expect(manager.hasOpenConnections, isFalse);
+    });
+
+    test('and while its connections still close', () async {
+      _Driver.closing = Completer<void>();
+      addTearDown(() => _Driver.closing = null);
+      final app = build([database()]).create();
+      await app.boot();
+      final manager = app.container.make<DatabaseManager>();
+      final down = app.shutdown();
+      while (manager.hasOpenConnections) {
+        await Future<void>.delayed(Duration.zero);
+      }
+      await expectLater(manager.connection('fake'), refused);
+      _Driver.closing!.complete();
+      await down;
+    });
+
+    test('but not in the providers and hooks that end with it', () async {
+      final opened = <String>[];
+      Future<void> open(String where, Container c) async {
+        await c.make<DatabaseManager>().connection('fake');
+        opened.add(where);
+      }
+
+      final app =
+          build([_Provider('A', onShutdown: (c) => open('provider', c))])
+              .withShutdown((c) => open('flush', c))
+              .withShutdown((c) => open('close', c), phase: ShutdownPhase.close)
+              .create();
+      await app.boot();
+      await app.shutdown();
+      expect(opened, ['provider', 'flush', 'close']);
+      expect(trace, contains('driver closed'));
+    });
   });
 
   test('a release that fails with an error that cannot say what it is, '

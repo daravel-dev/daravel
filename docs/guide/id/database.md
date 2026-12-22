@@ -753,9 +753,12 @@ database.
   berdasarkan primary key. `--tables=users,posts` membatasi penyalinan.
 
 ### Statement timeout di MySQL dan MariaDB
-<!-- sha256:6e98bb8b332d -->
+<!-- sha256:dd59ab43c4ac -->
 
-`DB_QUERY_TIMEOUT` (30 detik) membatasi setiap statement. Di MySQL dan
+`DB_QUERY_TIMEOUT` (30 detik) membatasi setiap statement, kecuali skrip yang
+dijalankan dengan `DB.unprepared` di PostgreSQL: skrip itu hanya dihentikan
+oleh timeout milik job atau request yang menjalankannya, atau oleh
+`SET statement_timeout` di dalam skrip. Di MySQL dan
 MariaDB, server yang menegakkannya: setiap koneksi pool mengaturnya sekali,
 tanpa koneksi kedua ke server. Statement yang dihentikan timeout gagal
 dengan `StatementTimeoutException` (sebagai `previous` dari
@@ -1872,7 +1875,7 @@ berjalan di test, tetapi query jarak melempar error di sana. Di MySQL, `vector` 
 menambah kolom: index dan query jarak tidak didukung.
 
 ## Satu statement per panggilan, dan skrip
-<!-- sha256:f066ac38d88e -->
+<!-- sha256:e955219dbebe -->
 
 `DB.select`, `DB.statement`, dan `DB.insertGetId` menjalankan tepat satu
 statement, dengan atau tanpa binding, di setiap driver. SQL yang memuat
@@ -1895,6 +1898,16 @@ await DB.unprepared('''
 Di `DB.unprepared` tidak ada yang di-bind, jadi jangan pernah memasukkan
 input ke SQL-nya; `dartisan lint` menandai interpolasi di sana seperti di
 tempat lain.
+
+Transaksi yang dimulai skrip atau procedure (`CALL`) harus berakhir di
+panggilan yang sama; untuk transaksi yang mencakup beberapa panggilan, pakai
+`DB.transaction`. Di luar `DB.transaction`, PostgreSQL me-rollback transaksi
+yang dibiarkan terbuka, dan panggilannya gagal. MySQL dan MariaDB
+me-rollback-nya hanya bila skrip `DB.unprepared` gagal. Skrip yang selesai
+tanpa `COMMIT`, atau procedure yang selesai atau gagal sebelum `COMMIT`-nya,
+membiarkan transaksinya terbuka di koneksi pool, untuk query mana pun yang
+mendapat koneksi itu berikutnya. Di SQLite, yang
+punya satu koneksi, transaksinya tetap terbuka untuk query berikutnya.
 
 Placeholder di SQL mentah yang memakai binding (`?`, `:name`) dicari dengan
 pemindaian yang mengenal tanda kutip, tetapi tidak mengenal escape backslash

@@ -294,8 +294,10 @@ void main() {
         expect(store.lockKeys, {
           key,
           '$key:first_dispatched_at',
-          // Daravel's own: until when an older dispatch is delayed, and the
-          // owner once more for the workers of 1.28 to 1.30.
+          // Daravel's own: the order of the dispatches, until when an older
+          // one is delayed, and the owner once more for the workers of 1.28
+          // to 1.30.
+          '$key:dispatches',
           '$key:last_due_at',
           'debounced_job:sync-stock:7',
         });

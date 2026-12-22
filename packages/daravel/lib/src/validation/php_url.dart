@@ -50,7 +50,7 @@ String? phpUrlHost(String url) {
 
   if (colon > 0) {
     final scheme = url.substring(0, colon);
-    if (!_scheme.hasMatch(scheme)) {
+    if (_notInScheme.hasMatch(scheme)) {
       final query = url.indexOf(RegExp('[?#]'));
       if (colon + 1 < url.length && (query < 0 || colon < query)) {
         if (port() != true) {
@@ -126,7 +126,9 @@ String? phpUrlHost(String url) {
   return host.replaceAll(_control, '_');
 }
 
-final RegExp _scheme = RegExp(r'^[A-Za-z0-9+.-]+$');
+// Looked for instead of `^[...]+$`, on which the engine gives up when the
+// scheme has millions of characters.
+final RegExp _notInScheme = RegExp('[^A-Za-z0-9+.-]');
 
 // strtol: leading white space, a sign, then digits.
 final RegExp _strtol = RegExp(r'^[ \t\n\v\f\r]*([+-]?)(\d+)');

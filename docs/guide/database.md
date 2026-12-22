@@ -708,10 +708,13 @@ databases.
 
 ### Statement timeouts on MySQL and MariaDB
 
-`DB_QUERY_TIMEOUT` (30 s) bounds each statement. On MySQL and MariaDB the
-server enforces it: each pooled connection sets it once, with no second
-connection to the server. A statement the timeout stops fails with
-`StatementTimeoutException` (as the `previous` of the `QueryException`)
+`DB_QUERY_TIMEOUT` (30 s) bounds each statement, except a script run with
+`DB.unprepared` on PostgreSQL: only the timeout of the job or request that
+runs it, or a `SET statement_timeout` in the script, ends that one. On
+MySQL and MariaDB the server enforces it: each pooled connection sets it
+once, with no second connection to the server. A statement the timeout
+stops fails with `StatementTimeoutException` (as the `previous` of the
+`QueryException`)
 and is never retried. In `server` mode with a timeout of 1.5 s or more,
 the default among them, a wait for a row lock ends before that, with
 error 1205, which is retried (see below).
@@ -1774,6 +1777,15 @@ await DB.unprepared('''
 
 Nothing is bound in `DB.unprepared`, so never put input in its SQL;
 `dartisan lint` flags interpolation there as everywhere else.
+
+A transaction that a script or a procedure (`CALL`) starts must end in the
+same call; `DB.transaction` is the way to spread one over several. Outside
+`DB.transaction`, PostgreSQL rolls back one left open, and the call fails.
+MySQL and MariaDB roll it back only when a `DB.unprepared` script fails. A
+script that ends without its `COMMIT`, or a procedure that returns or fails
+before its own, leaves the transaction open on the pooled connection, for
+whichever query gets that connection next. On
+SQLite, which has one connection, it stays open for the queries that follow.
 
 The placeholders of raw SQL with bindings (`?`, `:name`) are found by a
 scan that knows quotes but not MySQL's backslash escape (`'it\'s'`) or

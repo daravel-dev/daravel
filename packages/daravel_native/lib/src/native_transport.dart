@@ -578,35 +578,48 @@ final class _Outgoing {
 
   void _listen() {
     _listened = true;
-    _subscription = _zone.run(
-      () => _source.listen(
-        (chunk) => _controller.add(
-          chunk is Uint8List ? chunk : Uint8List.fromList(chunk),
+    // Failed first: relic cancels on the error, which is no client gone.
+    // relic drops the connection.
+    void failed(Object error, StackTrace stackTrace) {
+      _end(error, stackTrace);
+      _controller.addError(error, stackTrace);
+    }
+
+    try {
+      _subscription = _zone.run(
+        () => _source.listen(
+          (chunk) => _controller.add(
+            chunk is Uint8List ? chunk : Uint8List.fromList(chunk),
+          ),
+          onError: failed,
+          onDone: () {
+            _subscription = null;
+            // Written before the close, whose done event cancels.
+            if (!_written.isCompleted) _written.complete();
+            unawaited(_controller.close());
+          },
+          cancelOnError: true,
         ),
-        onError: (Object error, StackTrace stackTrace) {
-          // Failed first: relic cancels on the error, which is no client
-          // gone. relic drops the connection.
-          _end(error, stackTrace);
-          _controller.addError(error, stackTrace);
-        },
-        onDone: () {
-          _subscription = null;
-          // Written before the close, whose done event cancels.
-          if (!_written.isCompleted) _written.complete();
-          unawaited(_controller.close());
-        },
-        cancelOnError: true,
-      ),
-    );
+      );
+    } on Object catch (error, stackTrace) {
+      // Thrown, not sent through the stream: a stream of one listener that
+      // something, such as a middleware that inspects answers, read before.
+      failed(error, stackTrace);
+    }
   }
 
-  /// relic did not read the body: its client went before the response.
+  /// relic did not read the body: its client went before the response, or a
+  /// stop gave the connection up.
   void unread() {
     if (!_listened) {
       // Let go of, so a source that holds a file or a connection ends.
-      unawaited(
-        _zone.run(() => _source.listen(null, onError: (Object _) {}).cancel()),
-      );
+      try {
+        _zone
+            .run(() => _source.listen(null, onError: (Object _) {}).cancel())
+            .ignore();
+      } on Object {
+        // Read already: nothing to let go of.
+      }
       // A client gone is not a failed write, as on dart:io.
       if (!_written.isCompleted) _written.complete();
     }

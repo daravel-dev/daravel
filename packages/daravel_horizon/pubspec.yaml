@@ -20,6 +20,7 @@ resolution: workspace
 dependencies:
   daravel: ^1.30.0
   dartisan_cli: ^1.30.0
+  meta: ^1.16.0
 
 dev_dependencies:
   args: ^2.6.0

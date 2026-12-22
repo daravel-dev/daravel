@@ -125,7 +125,7 @@ bertipe statis. Daravel mempertahankan tujuannya dan mengubah mekanismenya:
 | UI reflektif yang dikendalikan server (Livewire, Filament, Nova) | Bergantung pada hydration property secara reflektif | Flutter (web, mobile, desktop) atau SPA di atas API JSON |
 
 ## Yang belum dibagi
-<!-- sha256:e894f1c06f8c -->
+<!-- sha256:76fed367fc50 -->
 
 **Nilai cache.** Kedua framework bisa memakai satu tabel `cache`, tetapi Laravel
 menyimpan teks `serialize()` dan Daravel menyimpan JSON. Nilai tulisan pihak lain
@@ -156,7 +156,11 @@ atau yang lebih lama diselesaikan, termasuk yang ditunda, sebelum naik ke
 1.31; atau queue dikosongkan sebelum deploy. Bila tidak, instance lama dan
 baru tidak melihat lock satu sama lain: job unik bisa masuk queue dua kali,
 dan job yang di-debounce bisa berjalan dua kali atau tidak sama sekali. Dari
-1.28 sampai 1.30, upgrade dulu yang men-dispatch job, baru worker-nya.
+1.28 sampai 1.30, upgrade dulu yang men-dispatch job, baru worker-nya. Worker
+1.31.0 atau yang lebih lama menjalankan setiap dispatch dari satu burst
+debounced yang dibuat rilis setelahnya, bukan hanya yang terbaru, sampai
+worker itu ikut di-upgrade, dan burst yang di-dispatch oleh keduanya bisa
+berjalan satu kali untuk masing-masing.
 
 **Queue.** Kedua framework bisa memakai satu tabel `jobs`, tetapi
 masing-masing hanya menjalankan job miliknya sendiri: payload Laravel

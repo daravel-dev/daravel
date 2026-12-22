@@ -22,6 +22,13 @@ Miss? late(Duration elapsed, Duration bound, String what) => elapsed < bound
 /// too, and that is not seen here; on an idle machine it is next to nothing.
 /// Time in which this process itself was at work never excuses a miss. Where
 /// that is not known (on Windows), every miss counts at once.
+///
+/// What it cannot tell: a call that blocks the isolate without computing
+/// (`sleep`, `Process.runSync`, an FFI call that waits) reads as a hold of
+/// the machine, so one that blocks in some attempts only is excused; do not
+/// use it for work that may. And the hold is read too low for work that
+/// computes in this isolate, or beside a suite that does: such a miss mostly
+/// counts at once.
 Future<void> expectInTime(Future<Miss?> Function() attempt) async {
   const attempts = 5;
   for (var i = 1; ; i++) {

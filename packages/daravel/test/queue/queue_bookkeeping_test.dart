@@ -49,6 +49,23 @@ final class Alone extends Job {
   Future<void> handle(JobContext ctx) async => log.add('alone');
 }
 
+/// Runs alone, tried for an hour; one exception of its own fails it.
+final class Patient extends Job {
+  const Patient();
+  @override
+  String get jobName => 'patient';
+  @override
+  Duration? get retryUntil => const Duration(hours: 1);
+  @override
+  int? get maxExceptions => 1;
+  @override
+  List<JobMiddleware> get middleware => const [WithoutOverlapping('patient')];
+  @override
+  Map<String, Object?> toJson() => const {};
+  @override
+  Future<void> handle(JobContext ctx) async => log.add('patient');
+}
+
 final class Saved extends Job {
   const Saved(this.value);
   final int value;
@@ -70,6 +87,7 @@ final List<JobDefinition> definitions = [
     (j) => Plain(j['name']! as String, fail: j['fail']! as bool),
   ),
   JobDefinition('alone', (_) => const Alone()),
+  JobDefinition('patient', (_) => const Patient()),
   JobDefinition('saved', (j) => Saved(j['value']! as int)),
 ];
 
@@ -1151,11 +1169,68 @@ void main() {
           final worker = QueueWorker(Queue.manager);
           const options = WorkerOptions(stopWhenEmpty: true, tries: 2);
           await worker.run(options);
+          expect(log, isEmpty);
+          Clock.travel(const Duration(seconds: 5));
+          addTearDown(Clock.restore);
+          await worker.run(options);
           expect(log, ['alone']);
         });
       });
     }
   }, timeout: const Timeout(Duration(seconds: 15)));
+
+  group('a lock store that is down', () {
+    test('does not use up the tries of a WithoutOverlapping job: each waits, '
+        'and none counts as an exception of the job', () async {
+      await boot({'QUEUE_UNIQUE_LOCK_STORE': 'flaky'});
+      Clock.travelTo(DateTime.utc(2027, 1, 4, 7, 30));
+      addTearDown(Clock.restore);
+      await app!.run(() async {
+        var asked = 0;
+        flaky.beforeAcquire = () {
+          asked++;
+          throw const SocketException('Connection refused');
+        };
+        await Queue.push(const Patient());
+        Future<void> work() =>
+            QueueWorker(Queue.manager)
+                .run(const WorkerOptions(stopWhenEmpty: true));
+        // Forty minutes, a worker that looks every ten seconds.
+        for (var i = 0; i < 240; i++) {
+          await work();
+          Clock.travel(const Duration(seconds: 10));
+        }
+        expect(log, isEmpty);
+        expect(await Queue.manager.processor.failedJobs.all(), isEmpty);
+        // 5, 10, 20 and 40 seconds, then a minute each.
+        expect(asked, inInclusiveRange(35, 50));
+
+        flaky.beforeAcquire = null;
+        Clock.travel(const Duration(minutes: 1));
+        await work();
+        expect(log, ['patient']);
+        expect(await Queue.manager.processor.failedJobs.all(), isEmpty);
+      });
+    });
+
+    test('when a WithoutOverlapping job ends does not run it again', () async {
+      await boot({'QUEUE_UNIQUE_LOCK_STORE': 'flaky'});
+      await app!.run(() async {
+        final spy = Log.spy();
+        flaky.beforeRelease = () =>
+            throw const SocketException('Connection refused');
+        await Queue.push(const Patient());
+        await QueueWorker(Queue.manager)
+            .run(const WorkerOptions(stopWhenEmpty: true));
+        expect(log, ['patient']);
+        expect(await Queue.size(), 0);
+        expect(
+          spy.matching(LogLevel.warning).map((record) => record.message),
+          contains(contains('could not be released')),
+        );
+      });
+    });
+  });
 
   group('a push that fails', () {
     test('releases the unique lock', () async {
