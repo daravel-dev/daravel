@@ -731,6 +731,16 @@ Disk membaca dari awal untuk mencapai sebuah range, yang di S3 berarti mengunduh
 bagian sebelumnya. Jangan menyusun path `Response.file` dari input pengguna; disk
 memeriksa path-nya sendiri.
 
+Yang diperiksa adalah apakah path tetap berada di dalam disk, bukan di dalam
+satu foldernya: `tenants/1/$name` dengan nama `../2/invoice.pdf` adalah file
+milik tenant 2, dan disk lokal mengikuti symbolic link. Beri setiap tenant disk
+sendiri, dengan foldernya sebagai root, bukan folder di disk bersama:
+
+```dart
+final disk = LocalDisk('tenant', 'storage/app/tenants/${tenant.id}');
+return disk.response(name, request: request);
+```
+
 ### Konten yang dibuat untuk request
 
 File yang tidak pernah ada di disk, dibuat untuk request ini, diunduh tanpa

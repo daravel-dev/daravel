@@ -439,6 +439,46 @@ client used (behind a trusted proxy, the forwarded ones,
 either. `redirectIntended` follows only a path of this site (one `/`, not `//`)
 or a URL of its origin, and goes to the fallback otherwise.
 
+### After a password change
+
+A new password does not end the sessions the user has on other devices: they
+stay logged in, whoever holds them, until they log out or the session runs out.
+Daravel has no `AuthenticateSession` middleware or `logoutOtherDevices()` yet.
+End them in the route that changes the password. With
+`SESSION_DRIVER=database` each row names its user:
+
+<!-- include: packages/daravel_session/test/guide_examples_test.dart#session-password -->
+```dart
+// lib/app/http/controllers/password_controller.dart
+final class PasswordController {
+  Future<Object?> update(Request request) async {
+    final data = await request.validate({
+      'current_password': Rules.required().currentPassword(guard: 'web'),
+      'password': Rules.required().string().min(8).confirmed(),
+    });
+    final user = (await Auth.guard('web').user())! as User;
+    user
+      ..setAttr('password', await Hash.make(data.string('password')))
+      // "Remember me" cookies of every device.
+      ..setAttr('remember_token', Str.random(60));
+    await user.save();
+    // Every other device: SESSION_DRIVER=database.
+    await DB
+        .table('sessions')
+        .where('user_id', user.authIdentifier)
+        .where('id', '!=', request.session.id)
+        .delete();
+    return Response.back(request);
+  }
+}
+```
+<!-- /include -->
+
+A request that such a device has running at that moment does not bring its
+session back. The other drivers keep no list of a user's sessions. API tokens
+are apart: `Auth.tokenGuard().revokeAll(user)` deletes them, and a JWT is valid
+until it expires.
+
 ## Not covered
 
 The `cookie` session driver, `ViewErrorBag` (`back()->withErrors()`),

@@ -465,6 +465,46 @@ dipakai klien (di belakang proxy tepercaya, yang diteruskan,
 tidak disimpan. `redirectIntended` hanya mengikuti path situs ini (satu `/`,
 bukan `//`) atau URL dari origin-nya, dan ke fallback bila tidak.
 
+### Setelah password diganti
+
+Password baru tidak mengakhiri session user di perangkat lain: siapa pun yang
+memegangnya tetap login sampai ia logout atau session-nya habis. Daravel belum
+punya middleware `AuthenticateSession` maupun `logoutOtherDevices()`. Akhiri
+session itu di route yang mengganti password. Dengan
+`SESSION_DRIVER=database`, setiap baris menyebut user-nya:
+
+<!-- include: packages/daravel_session/test/guide_examples_test.dart#session-password -->
+```dart
+// lib/app/http/controllers/password_controller.dart
+final class PasswordController {
+  Future<Object?> update(Request request) async {
+    final data = await request.validate({
+      'current_password': Rules.required().currentPassword(guard: 'web'),
+      'password': Rules.required().string().min(8).confirmed(),
+    });
+    final user = (await Auth.guard('web').user())! as User;
+    user
+      ..setAttr('password', await Hash.make(data.string('password')))
+      // "Remember me" cookies of every device.
+      ..setAttr('remember_token', Str.random(60));
+    await user.save();
+    // Every other device: SESSION_DRIVER=database.
+    await DB
+        .table('sessions')
+        .where('user_id', user.authIdentifier)
+        .where('id', '!=', request.session.id)
+        .delete();
+    return Response.back(request);
+  }
+}
+```
+<!-- /include -->
+
+Request yang saat itu sedang berjalan di perangkat tersebut tidak menghidupkan
+session-nya lagi. Driver lain tidak menyimpan daftar session milik satu user.
+Token API terpisah: `Auth.tokenGuard().revokeAll(user)` menghapusnya, sedangkan
+JWT berlaku sampai masa berlakunya habis.
+
 ## Belum tercakup
 
 Driver session `cookie`, `ViewErrorBag` (`back()->withErrors()`), dan session

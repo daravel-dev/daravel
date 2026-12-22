@@ -72,11 +72,39 @@ final class LoginController {
 }
 // #endregion session-login
 
+// #region session-password
+// lib/app/http/controllers/password_controller.dart
+final class PasswordController {
+  Future<Object?> update(Request request) async {
+    final data = await request.validate({
+      'current_password': Rules.required().currentPassword(guard: 'web'),
+      'password': Rules.required().string().min(8).confirmed(),
+    });
+    final user = (await Auth.guard('web').user())! as User;
+    user
+      ..setAttr('password', await Hash.make(data.string('password')))
+      // "Remember me" cookies of every device.
+      ..setAttr('remember_token', Str.random(60));
+    await user.save();
+    // Every other device: SESSION_DRIVER=database.
+    await DB
+        .table('sessions')
+        .where('user_id', user.authIdentifier)
+        .where('id', '!=', request.session.id)
+        .delete();
+    return Response.back(request);
+  }
+}
+// #endregion session-password
+
 void webRoutes(Router router) {
   final login = LoginController();
 
   router.group((router) {
     router.post('/login', login.store);
+    router.post('/password', PasswordController().update).middleware([
+      Mw.auth(['web']),
+    ]);
     router.post('/logout', login.destroy).middleware([
       Mw.auth(['web']),
     ]);
@@ -101,11 +129,11 @@ void main() {
           'APP_ENV': 'testing',
           'APP_KEY': Encrypter.generateKey(),
           'DB_DATABASE': ':memory:',
-          'SESSION_DRIVER': 'array',
+          'SESSION_DRIVER': 'database',
         })
         .withLogLevel(LogLevel.critical)
         .withSession()
-        .withMigrations(const [CreateUsers()])
+        .withMigrations(const [CreateUsers(), CreateSessionsTable()])
         .withAuth(
           (auth) =>
               auth.session<User>('web', ModelUserProvider(User.definition)),
@@ -160,5 +188,39 @@ void main() {
     expect(after['id'], isNot(user['id']));
     expect(after['token'], isNot(user['token']));
     (await browser.get('/dashboard')).assertUnauthorized();
+  });
+
+  test('a changed password ends the sessions of the other devices', () async {
+    Future<TestClient> device() async {
+      final browser = TestClient(app).browser();
+      await browser.get('/session'); // the CSRF token
+      (await browser.post(
+        '/login',
+        form: {'email': 'ana@example.com', 'password': 'secret'},
+      )).assertRedirect('/dashboard');
+      return browser;
+    }
+
+    final (phone, laptop) = (await device(), await device());
+    (await laptop.post(
+      '/password',
+      form: {
+        'current_password': 'wrong',
+        'password': 'a new secret',
+        'password_confirmation': 'a new secret',
+      },
+    )).assertSessionHasErrors(['current_password']);
+    (await phone.get('/dashboard')).assertOk();
+
+    (await laptop.post(
+      '/password',
+      form: {
+        'current_password': 'secret',
+        'password': 'a new secret',
+        'password_confirmation': 'a new secret',
+      },
+    )).assertStatus(302);
+    (await laptop.get('/dashboard')).assertOk();
+    (await phone.get('/dashboard')).assertUnauthorized();
   });
 }

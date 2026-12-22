@@ -700,6 +700,16 @@ A disk reads from the start to reach a range, which on S3 means downloading what
 comes before it. Do not build the path of `Response.file` from user input; a
 disk checks its paths.
 
+It checks that a path stays on the disk, not in a folder of it:
+`tenants/1/$name` with `../2/invoice.pdf` as the name is a file of tenant 2, and
+a local disk follows symbolic links. Give each tenant a disk of its own, with
+its folder as the root, rather than a folder on a shared one:
+
+```dart
+final disk = LocalDisk('tenant', 'storage/app/tenants/${tenant.id}');
+return disk.response(name, request: request);
+```
+
 ### Content made for the request
 
 A file that never exists on disk, built for this request, is downloaded
