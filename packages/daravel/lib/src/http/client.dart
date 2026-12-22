@@ -438,6 +438,11 @@ final class HttpClientFactory {
         // itself, and nothing could stop that one.
         ..followRedirects = false;
       for (final MapEntry(:key, :value) in request.headers.entries) {
+        if (_defaultHeaders.contains(key.toLowerCase())) {
+          // Not beside what dart:io has set: two user agents would go out.
+          outgoing.headers.set(key, value);
+          continue;
+        }
         for (final item in value) {
           outgoing.headers.add(key, item);
         }
@@ -482,10 +487,26 @@ final class HttpClientFactory {
           token,
           keep: false,
         );
-        final target = _redirectTarget(incoming, followed, last);
         final method = last.method == 'POST' ? 'GET' : last.method; // A 303.
-        final next = outgoing = await open(method, target)
-          ..followRedirects = false;
+        final io.HttpClientRequest next;
+        try {
+          next = await open(method, _redirectTarget(incoming, followed, last));
+        } on Object catch (error) {
+          // Not after a POST: retry() takes a connection error for a request
+          // to send again, and the server has answered this one.
+          if (request.method != 'POST' &&
+              (error is FormatException || error is ArgumentError)) {
+            // The server's fault, not that of the caller's URL. Without the
+            // address, which may hold a token.
+            throw const io.RedirectException(
+              'Server response has a Location header that cannot be used for '
+              'a redirect',
+              [],
+            );
+          }
+          rethrow;
+        }
+        outgoing = next..followRedirects = false;
         _copyHeaders(last, next);
         last = next;
         incoming = await answerTo(next);
@@ -587,6 +608,11 @@ final class HttpClientFactory {
         mayHaveBeenSent: outgoing != null,
         method: request.method,
       );
+    } on Object {
+      // Such as a header value that cannot be sent: the open connection
+      // would keep its place.
+      outgoing?.abort();
+      rethrow;
     }
   }
 
@@ -668,9 +694,19 @@ final class HttpClientFactory {
     'cookie2',
   };
 
+  /// What dart:io sets on a request before the caller's headers, the login of
+  /// the URL as `authorization`.
+  static const Set<String> _defaultHeaders = {
+    'user-agent',
+    'accept-encoding',
+    'authorization',
+  };
+
   /// Gives [next], which follows a redirect of [sent], the headers of
   /// [sent] it has not set itself, those of [_originHeaders] only on the same
-  /// origin, as dart:io 3.14.2 does; it has no body.
+  /// origin, as dart:io 3.14.2 does; it has no body. Unlike there,
+  /// [_defaultHeaders] are those of [sent], where the caller may have chosen
+  /// others.
   static void _copyHeaders(
     io.HttpClientRequest sent,
     io.HttpClientRequest next,
@@ -680,7 +716,7 @@ final class HttpClientFactory {
         sent.uri.host == next.uri.host &&
         sent.uri.port == next.uri.port;
     sent.headers.forEach((name, values) {
-      if (next.headers[name] == null &&
+      if ((next.headers[name] == null || _defaultHeaders.contains(name)) &&
           (sameOrigin || !_originHeaders.contains(name.toLowerCase()))) {
         next.headers.set(name, values);
       }
@@ -1146,6 +1182,10 @@ final class PendingRequest {
   /// answer must come from that host and over that scheme. By default up to
   /// five are followed, to any host: those of a `GET` or `HEAD`, and the 303
   /// of a `POST`, with a `GET`.
+  ///
+  /// Another origin gets no `Authorization` and no `Cookie`, but every other
+  /// header, as in Laravel: use this for a request with a key in a header of
+  /// its own, such as `X-Api-Key`.
   PendingRequest withoutRedirecting() {
     _followRedirects = false;
     return this;
