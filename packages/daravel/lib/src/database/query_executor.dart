@@ -288,7 +288,16 @@ final class PoolWaitProbe {
 /// listeners are registered, so queries cost nothing extra otherwise.
 final class ListeningQueryExecutor implements ColumnSelect, UnpreparedExecutor {
   /// Reports the queries of [inner] on [connectionName] to [listeners].
-  ListeningQueryExecutor(this.inner, this.connectionName, this.listeners);
+  ListeningQueryExecutor(
+    this.inner,
+    this.connectionName,
+    this.listeners, {
+    this._before,
+  });
+
+  /// Run before each query, as part of its time
+  /// ([DatabaseManager.obstruct]).
+  final Future<void> Function()? _before;
 
   /// The wrapped executor.
   final QueryExecutor inner;
@@ -309,7 +318,10 @@ final class ListeningQueryExecutor implements ColumnSelect, UnpreparedExecutor {
   ) async {
     final watch = Stopwatch()..start();
     final probe = PoolWaitProbe();
-    final result = await probe.run(run);
+    final before = _before;
+    final result = await probe.run(
+      before == null ? run : () => before().then((_) => run()),
+    );
     final event = QueryExecuted(
       sql: sql,
       bindings: bindings,

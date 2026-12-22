@@ -32,6 +32,15 @@ typedef DatabaseDriverFactory = DatabaseDriver Function(
   ConnectionConfig connection,
 );
 
+/// What [DatabaseManager.obstruct] puts before the work of [connection]:
+/// waiting makes the database slow, throwing makes it fail.
+/// [holdsConnection] is true inside a transaction of the application, which
+/// has its connection of the pool already.
+typedef DatabaseObstacle = Future<void> Function(
+  String connection, {
+  required bool holdsConnection,
+});
+
 /// Opens and keeps the database connections, runs transactions
 /// (nested ones as savepoints) and after-commit callbacks, and hands out
 /// query builders. `DB` is its facade.
@@ -263,6 +272,27 @@ final class DatabaseManager {
     }
   }
 
+  List<DatabaseObstacle> _obstacles = const <DatabaseObstacle>[];
+
+  /// Runs [obstacle] before every statement and every transaction, on all
+  /// connections: for tests of how an application behaves on a slow or a
+  /// busy database (`Storm` of `daravel_test`). The time it takes counts as
+  /// the query's. The returned function removes it.
+  void Function() obstruct(DatabaseObstacle obstacle) {
+    _obstacles = [..._obstacles, obstacle];
+    return () => _obstacles = [
+      for (final other in _obstacles)
+        if (!identical(other, obstacle)) other,
+    ];
+  }
+
+  Future<void> _meetObstacles(String connectionName) async {
+    final holds = applicationTransactionLevel(connection: connectionName) > 0;
+    for (final obstacle in _obstacles) {
+      await obstacle(connectionName, holdsConnection: holds);
+    }
+  }
+
   /// Removes every query listener.
   void forgetListeners() =>
       _queryListeners = const <void Function(QueryExecuted event)>[];
@@ -354,6 +384,7 @@ final class DatabaseManager {
   bool get _observing =>
       _queryListeners.isNotEmpty ||
       _durationHandlers.isNotEmpty ||
+      _obstacles.isNotEmpty ||
       Zone.current[_captureKey] != null;
 
   /// The active transaction executor of the current zone, or the connection.
@@ -389,7 +420,14 @@ final class DatabaseManager {
   QueryExecutor _observed(QueryExecutor executor, String connectionName) =>
       !_observing || executor is ListeningQueryExecutor
       ? executor
-      : ListeningQueryExecutor(executor, connectionName, [_dispatch]);
+      : ListeningQueryExecutor(
+          executor,
+          connectionName,
+          [_dispatch],
+          before: _obstacles.isEmpty
+              ? null
+              : () => _meetObstacles(connectionName),
+        );
 
   /// Whether the current zone is inside a transaction on the default
   /// connection of this manager.
@@ -638,10 +676,13 @@ final class DatabaseManager {
     if (timeout != null && timeout <= Duration.zero) {
       throw ArgumentError.value(timeout, 'timeout', 'must be positive');
     }
+    final connectionName = connection ?? config.defaultConnection;
     if (_activeScope(connection) != null) {
+      if (_obstacles.isNotEmpty) {
+        await _meetObstacles(connectionName);
+      }
       return _savepoint(body, timeout);
     }
-    final connectionName = connection ?? config.defaultConnection;
     // A transaction on another connection this one runs inside.
     final enclosing = Zone.current[_scopeKey] as _TransactionScope?;
     final driver = await this.connection(connection);
@@ -654,7 +695,7 @@ final class DatabaseManager {
       final watch = Stopwatch();
       final watched = _transactionListeners.isNotEmpty;
       var begun = false;
-      Future<T> run() => driver.transaction<T>((tx) {
+      Future<T> begin() => driver.transaction<T>((tx) {
         if (watched) {
           begun = true;
           _notifyTransaction(
@@ -685,6 +726,9 @@ final class DatabaseManager {
           scope,
         ).whenComplete(scope.close);
       });
+      final run = _obstacles.isEmpty
+          ? begin
+          : () => _meetObstacles(connectionName).then((_) => begin());
       try {
         result = await (watched ? probe.run(run) : run());
       } catch (error) {
