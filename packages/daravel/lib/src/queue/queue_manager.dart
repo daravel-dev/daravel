@@ -1344,9 +1344,16 @@ final class QueueManager {
       return fake.pushed.length;
     }
     final db = database;
-    final deferToCommit =
-        (afterCommit ?? config.afterCommit) && db != null && db.inTransaction;
-    if (deferToCommit) {
+    if ((afterCommit ?? config.afterCommit) && db != null) {
+      if (!db.inTransaction) {
+        // The zone may outlive a commit or rollback. Let the database
+        // route the push before taking any unique lock.
+        Object? id;
+        await db.afterCommit(() async {
+          id = await _pushNow(job, targetQueue, targetConnection, delay);
+        });
+        return id;
+      }
       // Laravel's PendingDispatch::shouldDispatch and Queue::enqueueUsing:
       // the unique lock is taken now, at dispatch (the debounce owner only
       // at the push, after the commit: [_takeLocks]),
@@ -1358,7 +1365,10 @@ final class QueueManager {
       if (locks == null) {
         return null;
       }
-      db.afterRollback(locks.release);
+      // The transaction can roll back while lock acquisition is awaiting
+      // the store. In that case the rollback hook fires immediately.
+      Future<void>? releasing;
+      db.afterRollback(() => releasing = locks.release());
       await db.afterCommit(() async {
         try {
           await _pushHeld(job, targetQueue, targetConnection, locks);
@@ -1385,6 +1395,9 @@ final class QueueManager {
           Error.throwWithStackTrace(error, stackTrace);
         }
       });
+      if (releasing != null) {
+        await releasing;
+      }
       return null;
     }
     return _pushNow(job, targetQueue, targetConnection, delay);
