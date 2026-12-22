@@ -499,9 +499,12 @@ linter:
     - prefer_final_locals
     - unawaited_futures
 
-# Opt-in Daravel lints, read by `dartisan lint` and `expectLintClean()`:
-# rules as a `Rules` chain, model columns as their typed tokens
-# (`User.cols.email`), and computed column names as `SqlIdentifier`s.
+# Opt-in Daravel lints, read by `dartisan lint` and `expectLintClean()`
+# (test/architecture_test.dart): rules as a `Rules` chain, model columns as
+# their typed tokens (`User.cols.email`), and computed column names as
+# `SqlIdentifier`s. `dartisan lint --fix` rewrites the strings. The first
+# two are a choice of style: set them to false to write strings, as in
+# Laravel. The third keeps a client's input out of SQL: leave it on.
 daravel_lints:
   diagnostics:
     string_validation_rule: true

@@ -4,6 +4,7 @@
 - `model:sync` exits 1 when the table of a model it was to sync does not exist, also with `--check` and `--dry-run`; the other models are still written. It used to print "run migrate first" and exit 0.
 - `migrate` run by the global `dartisan` in a project that does not compile says how to go on when the code uses accessors that `model:sync` has yet to write, and Getting started gives the order for a new table.
 - The global `dartisan` runs the generators (`make:*` and `stub:publish`) in the project's `dartisan_cli` without compiling the application, as it runs `request:sync`: about 1 second instead of 14 for `make:event` in a new project on an idle core. They also work while the application does not compile. `dart run dartisan_cli:dartisan make:...` does the same without a global `dartisan`; `dart run bin/dartisan.dart make:...` still compiles the application, and so do `make:e2e` and the generators of packages (`make:export`).
+- Getting started says that a new project's `architecture_test` asks for typed columns and rules (`Post.cols.id`, a `Rules` chain) where the framework also takes strings, why, and which two lints to set to `false` to write strings; the comment in the project's `analysis_options.yaml` says the same.
 
 ### Upgrade notes
 

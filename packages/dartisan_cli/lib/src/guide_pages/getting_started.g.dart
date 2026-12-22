@@ -132,6 +132,15 @@ compiler checks it, the editor lists what fits after `Mw.`, `Post.cols.` or
 writes the new token, so every place still using the old one stops compiling
 instead of failing when it runs.
 
+For that reason we recommend the typed form for rules and columns, and a new
+project asks for it: its `analysis_options.yaml` turns on
+`string_validation_rule` and `string_column_name`, so `dartisan lint` and
+`test/architecture_test.dart` report a string such as
+`Post.where('views', '>=', 10)` or `Post.query().orderByDesc('id')`, though
+it works. `dartisan lint --fix` rewrites such strings. To write Laravel's
+strings instead, set the two rules to `false`; leave `prefer_sql_identifier`
+on, which is about safety, not style.
+
 <!-- strings-and-typed-table -->
 
 | Task | Strings | Typed |

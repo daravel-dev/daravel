@@ -135,6 +135,16 @@ sebuah kolom atau relasi diganti namanya, `model:sync` menulis token yang baru,
 sehingga setiap tempat yang masih memakai yang lama berhenti dikompilasi,
 bukannya gagal saat berjalan.
 
+Karena itu kami menyarankan bentuk bertipe untuk aturan validasi dan kolom,
+dan proyek baru memintanya: `analysis_options.yaml`-nya menyalakan
+`string_validation_rule` dan `string_column_name`, sehingga `dartisan lint`
+dan `test/architecture_test.dart` melaporkan string seperti
+`Post.where('views', '>=', 10)` atau `Post.query().orderByDesc('id')`,
+meskipun string itu berfungsi. `dartisan lint --fix` menulis ulang string
+semacam itu. Kalau Anda lebih suka string ala Laravel, ubah kedua aturan itu
+menjadi `false`; biarkan `prefer_sql_identifier` menyala, karena aturan itu
+soal keamanan, bukan gaya.
+
 <!-- strings-and-typed-table -->
 
 | Tugas | String | Bertipe |
