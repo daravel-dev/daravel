@@ -40,7 +40,7 @@ Key tidak pernah muncul di response atau log: konfigurasi hanya
 menampilkan apakah setiap gateway sudah dikonfigurasi.
 
 ## Menerima pembayaran
-<!-- sha256:2152ce96e600 -->
+<!-- sha256:0c5f6851b6f8 -->
 
 <!-- include: packages/daravel_payments/test/guide_examples_test.dart#payments-checkout -->
 ```dart
@@ -98,7 +98,10 @@ Yang terjadi pada checkout yang tidak berakhir baik:
   dengan order yang sama: Stripe menerima `Idempotency-Key` yang sama dan
   memberikan sesi yang sudah dibuatnya, invoice yang sudah ada di Xendit dicari
   lewat order-nya, dan Midtrans mengganti token sebuah order selama metode
-  pembayaran belum dipilih.
+  pembayaran belum dipilih. Di route dengan
+  [`.idempotent()`](routing.md#percobaan-ulang-yang-aman), percobaan itu memerlukan
+  `Idempotency-Key` baru dari client: kegagalan tadi sudah menjadi jawaban untuk
+  key yang lama.
 - **Gateway menolak pembayaran** (4xx selain 408, 409, dan 425): tidak ada catatan
   yang tertinggal, kecuali percobaan sebelumnya untuk order itu tidak mendapat
   jawaban.

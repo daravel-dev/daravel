@@ -11,7 +11,7 @@ const _key = 'SB-Mid-server-TEST';
 
 final class _Headers implements HttpHeaders {
   @override
-  void add(String name, Object value, {bool preserveHeaderCase = false}) {}
+  void set(String name, Object value, {bool preserveHeaderCase = false}) {}
   @override
   void forEach(void Function(String, List<String>) action) {}
   @override

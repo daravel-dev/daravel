@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -29,6 +30,7 @@ void main() {
     Map<String, String> env = const {},
     bool Function(Request request)? encryptResponse = _unset,
     List<Middleware> global = const [],
+    Future<void> Function()? hold,
   }) async {
     runs = 0;
     store = _Store();
@@ -75,6 +77,12 @@ void main() {
               r.any('/sealed', work).name('sealed');
               r.any('/clear', work).name('clear');
               r.post('/once', work).idempotent(store: 'process');
+              r
+                  .post('/held', (request) async {
+                    await hold?.call();
+                    return work(request);
+                  })
+                  .idempotent(store: 'own');
               // Nothing to seal, which only the answer shows.
               r.any('/empty', (request) {
                 work(request);
@@ -434,6 +442,92 @@ void main() {
     },
   );
 
+  test('the 409 for an expired session is not kept as the answer of an '
+      'idempotency key', () async {
+    await boot();
+    Future<Response> send(String id) => app.handle(
+      Request.fake(
+        method: 'POST',
+        path: '/once',
+        headers: {'idempotency-key': 'key-1', TeobiefySessions.header: id},
+      ),
+    );
+    for (var i = 0; i < 2; i++) {
+      final refused = await send('a' * 64);
+      expect(await refused.bodyText(), required);
+      expect(runs, 0);
+    }
+    await handshake();
+    final first = await send(session);
+    expect(first.status, 200);
+    expect(first.headers['idempotency-replayed'], isNull);
+    expect((await send(session)).headers['idempotency-replayed'], 'true');
+
+    // Expired again: the 409 first, then what the key was answered.
+    expect(await (await send('b' * 64)).bodyText(), required);
+    await handshake();
+    final again = await send(session);
+    expect(await again.bodyText(), contains('data_enc'));
+    expect(again.headers['idempotency-replayed'], 'true');
+    expect(runs, 1);
+  });
+
+  test('a client can tell the three 409 apart', () async {
+    final entered = Completer<void>();
+    final free = Completer<void>();
+    await boot(
+      hold: () {
+        entered.complete();
+        return free.future;
+      },
+    );
+    await handshake();
+    Future<Map<String, Object?>> send(String id) async {
+      final response = await app.handle(
+        Request.fake(
+          method: 'POST',
+          path: '/held',
+          headers: {'idempotency-key': 'key-1', TeobiefySessions.header: id},
+        ),
+      );
+      final body = jsonDecode(await response.bodyText()) as Map;
+      return {
+        'status': response.status,
+        'type': body['type'],
+        'retry-after': response.headers['retry-after'],
+        'replayed': response.headers['idempotency-replayed'],
+      };
+    }
+
+    final first = send(session);
+    await entered.future;
+    // Shake hands and send it again.
+    expect(await send('a' * 64), {
+      'status': 409,
+      'type': 'SESSION_KEY_REQUIRED',
+      'retry-after': null,
+      'replayed': null,
+    });
+    // Wait, and send it again.
+    expect(await send(session), {
+      'status': 409,
+      'type': null,
+      'retry-after': '1',
+      'replayed': null,
+    });
+    free.complete();
+    expect((await first)['status'], 200);
+    store.damage('idempotency:');
+    // Do not send it again.
+    expect(await send(session), {
+      'status': 409,
+      'type': null,
+      'retry-after': null,
+      'replayed': 'true',
+    });
+    expect(runs, 1);
+  });
+
   test('a first write without a session id runs before its 409, and once with '
       'idempotent()', () async {
     await boot();
@@ -504,9 +598,13 @@ final class _KeyExchange implements Middleware {
 }
 
 /// A cache that can be lost.
-final class _Store implements StrictReadCacheStore {
+final class _Store implements StrictReadCacheStore, LockRefreshingCacheStore {
   final MemoryStore _store = MemoryStore();
   bool down = false;
+  String? _damaged;
+
+  /// From now on nobody can read what the keys with [name] in them hold.
+  void damage(String name) => _damaged = name;
 
   T _ask<T>(T Function() call) => down ? throw const _Gone() : call();
 
@@ -517,7 +615,24 @@ final class _Store implements StrictReadCacheStore {
   Future<Object?> get(String key) async => down ? null : _store.get(key);
 
   @override
-  Future<Object?> getStrict(String key) async => _ask(() => _store.get(key));
+  Future<Object?> getStrict(String key) async => _ask(() async {
+    final value = await _store.get(key);
+    return value != null && _damaged != null && key.contains(_damaged!)
+        ? '{'
+        : value;
+  });
+
+  @override
+  Future<bool> acquireLock(String name, String owner, Duration ttl) =>
+      _store.acquireLock(name, owner, ttl);
+
+  @override
+  Future<bool> refreshLock(String name, String owner, Duration ttl) =>
+      _store.refreshLock(name, owner, ttl);
+
+  @override
+  Future<bool> releaseLock(String name, String owner) =>
+      _store.releaseLock(name, owner);
 
   @override
   Future<void> put(String key, Object? value, {Duration? ttl}) async =>

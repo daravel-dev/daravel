@@ -192,4 +192,135 @@ void main() {
       );
     });
   });
+
+  test('the user agent and the encodings are those the caller chose, also '
+      'after a redirect', () async {
+    final (base, got) = await redirecting({'/start': (302, '/end')});
+    await app.run(
+      () =>
+          Http.withHeaders(const {'accept-encoding': 'identity'})
+              .withUserAgent('shop/1.0')
+              .get('$base/start'),
+    );
+    expect(got, hasLength(2));
+    for (final request in got) {
+      expect(request.headers['user-agent'], ['shop/1.0']);
+      expect(request.headers['accept-encoding'], ['identity']);
+      expect(header(request, 'host'), Uri.parse(base).authority);
+    }
+
+    // As the user agent is not beside that of dart:io, a token is not beside
+    // the login of the URL.
+    got.clear();
+    final url = base.replaceFirst('//', '//ann:pw@');
+    await app.run(() => Http.withToken('secret').get('$url/end'));
+    expect(got.single.headers['authorization'], ['Bearer secret']);
+    expect(got.single.headers['user-agent'], ['Daravel']);
+  });
+
+  test('a header of the caller\'s own goes to another origin, a body and the '
+      'login do not', () async {
+    final (target, reached) = await redirecting({});
+    for (final status in [301, 302, 303, 307, 308]) {
+      final (base, _) = await redirecting({'/start': (status, '$target/x')});
+      for (final method in ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE']) {
+        reached.clear();
+        final response = await app.run(
+          () =>
+              Http.withToken('secret')
+                  .withHeaders({'x-api-key': 'k', 'cookie': 'a=b'})
+                  .send(method, '$base/start', body: 'text'),
+        );
+        final reason = '$method $status';
+        if (const {'GET', 'HEAD'}.contains(method) ||
+            method == 'POST' && status == 303) {
+          expect(response.status, 200, reason: reason);
+          final request = reached.single;
+          expect(request.method, method == 'HEAD' ? 'HEAD' : 'GET');
+          expect(header(request, 'x-api-key'), 'k', reason: reason);
+          expect(header(request, 'authorization'), isNull, reason: reason);
+          expect(header(request, 'cookie'), isNull, reason: reason);
+          expect(request.contentLength, lessThanOrEqualTo(0), reason: reason);
+        } else {
+          expect(response.status, status, reason: reason);
+          expect(reached, isEmpty, reason: reason);
+        }
+      }
+    }
+  });
+
+  test('an address that cannot be used is an error of the server, which '
+      'retry() and breaker() see', () async {
+    for (final location in [
+      'http://[bad',
+      'http://a b/',
+      'ftp://127.0.0.1/x?token=secret',
+      'file:///etc/hosts',
+      '//',
+    ]) {
+      final (base, got) = await redirecting({'/start': (302, location)});
+      Future<ClientResponse> send() => app.run(
+        () => Http.retry(
+          2,
+          delay: Duration.zero,
+        ).breaker(failures: 2, share: 0).get('$base/start'),
+      );
+      await expectLater(
+        send(),
+        throwsA(
+          isA<ConnectionException>()
+              .having(
+                (e) => e.message,
+                'message',
+                allOf(contains('redirect'), isNot(contains('secret'))),
+              )
+              .having((e) => e.mayHaveBeenSent, 'mayHaveBeenSent', isTrue),
+        ),
+        reason: location,
+      );
+      expect(got, hasLength(2), reason: location);
+      await expectLater(send(), throwsA(isA<HttpBreakerException>()));
+    }
+  });
+
+  test('a chain is one try and has one timeout', () async {
+    final (base, got) = await redirecting({
+      '/1': (302, '/2'),
+      '/2': (307, '/3'),
+      '/3': (308, '/loop'),
+      '/loop': (302, '/loop'),
+    });
+    Future<ClientResponse> send() => app.run(
+      () => Http.retry(
+        3,
+        delay: Duration.zero,
+      ).breaker(failures: 3, share: 0).get('$base/1'),
+    );
+    await expectLater(send(), throwsA(isA<ConnectionException>()));
+    expect(got.where((r) => r.uri.path == '/1'), hasLength(3));
+    await expectLater(send(), throwsA(isA<HttpBreakerException>()));
+
+    final slow = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => slow.close(force: true));
+    var asked = 0;
+    slow.listen((r) async {
+      final next = ++asked;
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+      r.response
+        ..statusCode = 302
+        ..headers.set('location', '/$next');
+      await r.response.close();
+    });
+    await expectLater(
+      app.run(
+        () =>
+            Http.timeout(const Duration(milliseconds: 700))
+                .get('http://127.0.0.1:${slow.port}/'),
+      ),
+      throwsA(
+        isA<ConnectionException>().having((e) => e.isTimeout, 'timeout', true),
+      ),
+    );
+    expect(asked, 3, reason: 'each alone is within the timeout');
+  });
 }
