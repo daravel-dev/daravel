@@ -8,4 +8,4 @@
 
 ### Fixed
 
-- `SESSION_DOMAIN=null` and `SESSION_HTTP_ONLY=null` mean "not set", as in Laravel, whose `.env.example` holds the first. The cookies were sent with `domain=null`, so that a browser dropped them and every request started a new session, and without `HttpOnly`. `(null)` and a blank value count as not set too.
+- `SESSION_DOMAIN=null` and `SESSION_HTTP_ONLY=null` mean "not set", as in Laravel, whose `.env.example` holds the first. The cookies were sent with `domain=null`, so that a browser dropped them and every request started a new session. `(null)` and a blank value count as not set too.
