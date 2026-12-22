@@ -454,11 +454,13 @@ final class PaymentManager {
   /// the gateway is asked does not, so that the payment is recorded.
   ///
   /// Call it after a transaction, not inside: a process that ends there
-  /// leaves no record. When one around it is given up by a cancel, or by its
-  /// own `timeout` before `checkout` returns, the payment is recorded once
-  /// that transaction has rolled back, and a warning names it: the rest of
-  /// the transaction, such as the order, is gone. A transaction that its
-  /// body rolls back takes the record with it.
+  /// leaves no record. When one around it is given up (by a cancel, by its
+  /// own `timeout`, by a rule of `DB.transaction`) or its commit fails, the
+  /// payment is recorded once that transaction has rolled back, and a
+  /// warning names it: the rest of the transaction, such as the order, is
+  /// gone. A transaction whose body throws, also the error of a nested one,
+  /// takes the record with it, and so does an attempt that another follows
+  /// (`attempts:`): that one starts a payment of its own.
   Future<PaymentCheckout> checkout(
     PaymentRequest request, {
     String? gateway,
@@ -493,7 +495,7 @@ final class PaymentManager {
         await _notStarted(request, target.name, attempt, error, again: again);
         rethrow;
       }
-      Future<void> save() => _save(request, checkout, target.name, attempt);
+      final save = _saver(request, checkout, target.name, attempt);
       try {
         final other = await _record(request, checkout, target.name, attempt);
         if (other != null) {
@@ -514,12 +516,19 @@ final class PaymentManager {
         );
       } finally {
         // The payment is there whatever becomes of a transaction around
-        // this. A cancel or a timeout rolls that back in the middle of its
-        // body: the row is then written once more, after the rollback.
+        // this. When that rolls back and its body did not ask for it (a
+        // cancel, a timeout, a failed COMMIT), the row is written
+        // once more, after the rollback.
         if (!DB.inTransaction) {
           DB.afterRollback(save); // None, or given up already.
-        } else if (caller != null) {
-          DB.afterRollback(() => caller.isCancelled ? save() : null);
+        } else {
+          final db = DB.manager;
+          final body = Zone.current;
+          // ignore: invalid_use_of_internal_member (asked for payments)
+          bool givenUp() => body.run(() => db.transactionGivenUp);
+          DB.afterRollback(
+            () => (caller?.isCancelled ?? false) || givenUp() ? save() : null,
+          );
         }
       }
       return checkout;
@@ -784,6 +793,23 @@ final class PaymentManager {
     });
   }
 
+  /// [_save], but not for an attempt of the transaction around this that
+  /// another one follows (`attempts:`): that one runs the checkout again. The
+  /// log then names the payment that nobody was given.
+  FutureOr<void> Function() _saver(
+    PaymentRequest request,
+    PaymentCheckout checkout,
+    String gateway,
+    _Attempt attempt,
+    // ignore: invalid_use_of_internal_member (asked for payments)
+  ) => DB.manager.unlessRetried(
+    () => _save(request, checkout, gateway, attempt),
+    dropped: () => Container.currentOrNull?.tryMake<Logger>()?.warning(
+      'Payment not used: the transaction that started it is tried again',
+      _context(request, checkout, gateway),
+    ),
+  );
+
   /// How long [_save] may take, the wait for a connection included.
   static const Duration _saveTimeout = Duration(seconds: 10);
 
@@ -802,7 +828,7 @@ final class PaymentManager {
       // row could still be lost, and a refused one would end it: wait. Not
       // for one around a transaction on another connection, which takes no
       // callback from here and lends no connection either.
-      Future<void> save() => _save(request, checkout, gateway, attempt);
+      final save = _saver(request, checkout, gateway, attempt);
       DB.afterRollback(save);
       return DB.manager.afterCommit(save);
     }

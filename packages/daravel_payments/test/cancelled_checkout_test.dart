@@ -1,3 +1,4 @@
+// ignore_for_file: invalid_use_of_internal_member (the limit of a callback)
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -25,6 +26,22 @@ Map<String, String> _mysql(String url) {
     'DB_USERNAME': user.first,
     'DB_PASSWORD': user.length > 1 ? user[1] : '',
   };
+}
+
+final class _Receipt extends Job {
+  const _Receipt();
+
+  @override
+  String get jobName => 'receipt';
+
+  @override
+  String get uniqueId => 'ORDER-1';
+
+  @override
+  Map<String, Object?> toJson() => const {};
+
+  @override
+  Future<void> handle(JobContext ctx) async {}
 }
 
 void main() {
@@ -145,6 +162,8 @@ void _tests(
           'LOG_CHANNEL': 'null',
           'PAYMENT_GATEWAY': 'xendit',
           'HTTP_CANCEL_ON_TIMEOUT': 'enforce',
+          'QUEUE_CONNECTION': 'memory',
+          'QUEUE_UNIQUE_LOCK_STORE': 'database',
           ...env(dir.path),
         })
         .withDatabaseDriver('mysql', MySqlDriver.fromConfig)
@@ -342,6 +361,135 @@ void _tests(
     await until(() => lines(.warning).isNotEmpty, 3);
     expect((await find())?.reference, 'inv-1');
     expect(await orders(), 0);
+  });
+
+  test('the transaction ran past its own timeout after the checkout: recorded '
+      'all the same', () async {
+    answer.complete();
+    await app.run(
+      () => expectLater(
+        DB.transaction(() async {
+          await checkout();
+          await goOn.future;
+        }, timeout: const Duration(milliseconds: 500)),
+        throwsA(isA<TransactionTimeoutException>()),
+      ),
+    );
+    expect(await ended.future, isNull);
+    await until(() => lines(.warning).isNotEmpty, 3);
+    expect((await find())?.reference, 'inv-1');
+  });
+
+  // The transaction of a callback is given up when it runs no query while
+  // other work waits for it: the gateway, or what follows the checkout, is
+  // slower than that.
+  for (final slow in ['gateway', 'work after the checkout']) {
+    for (final waiting in ['a query', 'a savepoint']) {
+      test('in a callback of a savepoint, with a slow $slow, while $waiting '
+          'waits: recorded', () async {
+        final limit = DatabaseManager.callbackWaitLimit;
+        DatabaseManager.callbackWaitLimit = const Duration(milliseconds: 300);
+        addTearDown(() => DatabaseManager.callbackWaitLimit = limit);
+        if (slow != 'gateway') {
+          answer.complete();
+        }
+        final began = Completer<void>();
+        await app.run(
+          () => DB.transaction(() async {
+            final inner = DB
+                .transaction<void>(() async {
+                  DB.afterRollback(
+                    () => DB.transaction(() async {
+                      began.complete();
+                      await checkout();
+                      await goOn.future;
+                    }),
+                  );
+                  throw const FormatException('out of stock');
+                })
+                .catchError(
+                  (Object _) {},
+                  test: (error) => error is FormatException,
+                );
+            if (waiting == 'a query') {
+              await began.future;
+              await order();
+            } else {
+              await DB.transaction(order);
+            }
+            await inner;
+          }),
+        );
+        if (slow == 'gateway') {
+          answer.complete();
+        }
+        await until(() => lines(.warning).isNotEmpty, 3);
+        expect((await find())?.reference, 'inv-1');
+        expect(await orders(), 1);
+        expect(lines(.error), isEmpty);
+        expect((await notifyPaid()).$1, 200);
+        expect((await find())?.status, PaymentStatus.paid);
+      });
+    }
+  }
+
+  final rules = <String, (void Function(), Matcher)>{
+    'a nested transaction left open': (
+      () => DB.transaction(() => goOn.future).ignore(),
+      isStateError,
+    ),
+    // There is no table for the locks.
+    'a unique lock that cannot be taken': (
+      () => unawaited(Queue.dispatch(const _Receipt())),
+      isA<QueryException>(),
+    ),
+  };
+  for (final MapEntry(key: rule, value: (breaks, error)) in rules.entries) {
+    test('the framework rolls back after the checkout, for $rule: '
+        'recorded', () async {
+      answer.complete();
+      await app.run(
+        () => expectLater(
+          DB.transaction(() async {
+            await checkout();
+            breaks();
+          }),
+          throwsA(error),
+        ),
+      );
+      await until(() => lines(.warning).isNotEmpty, 3);
+      expect((await find())?.reference, 'inv-1');
+    });
+  }
+
+  test('the commit fails: recorded', () async {
+    answer.complete();
+    await app.run(() async {
+      if ((await DB.manager.executor()).dialect == SqlDialect.mysql) {
+        markTestSkipped('MySQL checks no constraint at the commit');
+        return;
+      }
+      await DB.statement('DROP TABLE IF EXISTS shop_lines');
+      await DB.statement('DROP TABLE IF EXISTS shop_items');
+      await DB.statement('CREATE TABLE shop_items (id INTEGER PRIMARY KEY)');
+      await DB.statement(
+        'CREATE TABLE shop_lines (item INTEGER REFERENCES shop_items (id) '
+        'DEFERRABLE INITIALLY DEFERRED)',
+      );
+      await expectLater(
+        DB.transaction(() async {
+          await checkout();
+          await DB.table('shop_lines').insert({'item': 7});
+        }),
+        throwsA(anything),
+      );
+      expect(await ended.future, isNull);
+      expect(await DB.table('shop_lines').count(), 0);
+      await until(() => lines(.warning).isNotEmpty, 3);
+      expect((await find())?.reference, 'inv-1');
+      await DB.statement('DROP TABLE shop_lines');
+      await DB.statement('DROP TABLE shop_items');
+    });
   });
 
   test('the transaction ran past its timeout before the checkout: the '
