@@ -56,9 +56,13 @@ void main() {
       }
     });
     final waited = Stopwatch()..start();
-    while (!RegExp(
-      modes.contains('processes') ? 'processes listening' : 'listening on',
-    ).hasMatch('$output')) {
+    // The first worker listens before the supervisor's hook has run.
+    final started = modes.contains('supervised')
+        ? 'timer left in the main isolate'
+        : modes.contains('processes')
+        ? 'processes listening'
+        : 'listening on';
+    while (!'$output'.contains(started)) {
       if (ended || waited.elapsed > const Duration(seconds: 60)) {
         fail('it did not start:\n$output');
       }
