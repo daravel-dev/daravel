@@ -506,7 +506,7 @@ const Map<String, String> _knownFutureFields = {
   'cache/stores.dart:next': 'completed with no error',
   'concurrency/compute_pool.dart:completer': 'one worker spawn, one owner',
   'concurrency/compute_pool.dart:_stopped': 'completed with no error',
-  'database/database_manager.dart:_children': 'a chain that never fails',
+  'database/database_manager.dart:last': 'completed with no error',
   'database/orm/model.dart:future': 'per object, one owner',
   'database/sqlite_driver.dart:_transactionQueue': 'a chain that never fails',
   'database/sqlite_driver.dart:_activeDone': 'completed with no error',
