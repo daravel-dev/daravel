@@ -16,7 +16,7 @@ await Queue.dispatch(const PublishPost(1)).onQueue('posts');
 <!-- /include -->
 
 ## Cache
-<!-- sha256:b16745e70320 -->
+<!-- sha256:452bd47faa8c -->
 
 Store: `process` (bawaan: dibagi semua isolate server melalui
 coordinator), `memory` (per isolate, LRU), `file`, dan `database` (tabel
@@ -26,7 +26,17 @@ dan `lock` (atomic lock, gagal tertutup) mengikuti Laravel.
 Lock pada store `file` berlaku antar-proses yang berbagi direktorinya
 (berkas lock) dan antar-isolate di setiap proses (coordinator), diambil dan
 dilepas di keduanya sekaligus; biayanya beberapa milidetik per acquire dan
-release (sekitar 2,5 ms di Linux, 5,5 ms di Windows). `increment` pada store
+release (sekitar 2,5 ms di Linux, 5,5 ms di Windows).
+`add`, `increment`, `decrement`, dan `touch` pada store `file` berjalan
+sebagai satu langkah bagi semua pemanggil di mesin itu: isolate sebuah
+server, proses-prosesnya, queue worker, dan perintah `dartisan`. Pemanggil
+key yang sama bergiliran, key lain tidak ikut menunggu, dan pemanggil yang
+mati tidak meninggalkan lock. Satu giliran makan waktu kurang dari satu
+milidetik, dan penyerahannya ke isolate atau proses lain satu atau dua
+milidetik lagi, jadi key yang dihitung di setiap request lebih cepat di
+`process` atau Redis. `put`, `replace`, dan `forget` tidak menunggu giliran:
+`increment` atau `touch` pada saat yang sama bisa menimpanya dengan nilai
+yang sudah dibacanya. `increment` pada store
 `database` hanya menghitung bilangan bulat (digit, atau bilangan bulat yang
 tersimpan sebagai angka) dan selebihnya tidak menyentuh nilai lalu melempar
 galat, sedangkan Laravel menjawab `false`; store `memory` dan `file`
@@ -275,7 +285,7 @@ membuat isolate sibuk dengan microtask, sehingga timer di sekitar loop itu
 (`timeout`, batas waktu) baru menyala setelah loop selesai.
 
 ### Percobaan, timeout, dan `retry_after`
-<!-- sha256:27008c1b8aa1 -->
+<!-- sha256:bc71a2a3a447 -->
 
 - Queue database menjalankan setiap job paling sedikit sekali, seperti di
   Laravel, bukan tepat sekali: worker yang kehilangan koneksi setelah job
@@ -348,8 +358,11 @@ membuat isolate sibuk dengan microtask, sehingga timer di sekitar loop itu
   ditutup. `token.remaining` adalah sisa waktunya, untuk klien yang punya
   timeout sendiri. `WithoutOverlapping` menahan lock-nya sampai
   `expiresAfter`. Worker yang job-nya timeout lalu di-release berhenti dengan
-  exit code 1 (`queue:work` mengakhiri prosesnya), sehingga process manager
-  menjalankan worker baru.
+  exit code 1, sehingga process manager menjalankan worker baru. Worker yang
+  berakhir karena alasan lain (`--max-time`, sinyal stop) juga tidak menunggu
+  handler seperti itu: setelah aplikasinya ditutup, prosesnya berakhir,
+  beserta apa pun yang masih dikerjakan handler itu. Hal yang sama berlaku
+  untuk setiap command yang job-nya melewati timeout.
 - Handler yang mengerjakan kerja sinkron panjang (membuat PDF, meng-encode
   JSON besar) memblok isolate-nya: timeout-nya sendiri tidak bisa terpicu
   sampai handler selesai. Di `daravel_horizon`, master menilai worker yang
@@ -496,6 +509,15 @@ berhenti:
   itu, selama setahun bila job tidak menetapkan `uniqueFor`.
 - Di queue Redis, seperti di queue database, job yang payload-nya tidak bisa
   di-decode dihapus dan dicatat di `failed_jobs`.
+- Unique job yang selesai mengembalikan lock-nya bersama barisnya bila queue dan
+  lock ada di satu database, dan sebelum job-nya dihapus bila tidak, seperti di
+  Laravel. Worker yang dibunuh di antaranya meninggalkan job yang berjalan lagi,
+  bukan id yang terus dilewati. Bila lock store sedang tidak terjangkau, atau
+  tidak menjawab dalam lima detik, job-nya tetap dihapus: worker mencatat satu
+  peringatan berisi job dan key-nya, lalu mencoba melepasnya lagi selama satu
+  jam, selama worker itu masih mengambil job. Dispatch
+  yang dilewati karena lock-nya dipegang dicatat di level `notice`, sekali per id
+  dan per jam di setiap isolate, dan selebihnya di level `debug`.
 - `serve` menolak `QUEUE_UNIQUE_LOCK_STORE=memory` dengan beberapa isolate
   atau dengan queue worker embedded: setiap isolate akan menyimpan lock-nya
   sendiri.
@@ -522,7 +544,13 @@ Horizon):
   menghabiskan jatah percobaan.
 - `Duration? get debounceFor` hanya menjalankan dispatch terakhir dari satu burst
   dengan `debounceId` yang sama, selama itu setelahnya. `debounceMaxWait` meloloskan
-  burst yang panjang, dan job tidak bisa debounced sekaligus unique.
+  burst yang panjang, dan job tidak bisa debounced sekaligus unique. Dispatch yang
+  sudah digantikan oleh yang lebih baru tidak berjalan setelahnya, berapa pun
+  delay-nya sendiri, dan tidak dicoba lagi: cache store mengingat yang terbaru
+  sampai satu jam (atau sepuluh kali `debounceFor`, bila itu lebih lama) setelah
+  dispatch lama yang terakhir jatuh tempo. Bila store kehilangan catatan itu, atau
+  queue berhenti lebih lama dari itu, dispatch lama ikut berjalan: job yang
+  di-debounce harus aman dijalankan dua kali.
 
 ### Memangkas job gagal dan batch
 <!-- sha256:3a9d378141a4 -->

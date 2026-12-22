@@ -17,7 +17,7 @@ membaca file yang dilacak git. Bila pencarian tidak menemukan apa-apa,
 butir itu tidak berlaku untuk Anda, kecuali disebutkan lain.
 
 ## Sebelum deploy
-<!-- sha256:3caf0c192d79 -->
+<!-- sha256:cef9784cee3b -->
 
 1. Baca [Periksa policy Anda](#periksa-policy-anda). Upgrade tidak
    mengubahnya, dan hanya bagian inilah yang menyangkut siapa yang boleh
@@ -53,7 +53,8 @@ butir itu tidak berlaku untuk Anda, kecuali disebutkan lain.
    - `paginate()` menyebut total yang lain untuk query yang dikelompokkan
      (butir 8).
    - Di SQLite, migration yang membuat ulang trigger setelah mengubah tabelnya
-     bisa gagal (butir 9).
+     bisa gagal, begitu juga migration PostgreSQL yang mengganti sendiri
+     `CHECK` milik sebuah `enumeration` (butir 9).
    - JWT yang ditulis dalam bentuk tidak lazim ditolak (butir 12).
 
 Yang ditemukan alatnya, sehingga tidak perlu Anda cari sendiri:
@@ -389,7 +390,7 @@ Selama ini `dartisan install session` menulis persis baris itu di `.env`, dan
 baris itu masih berlaku. Di produksi dengan `https`, hapus baris tersebut.
 
 ### 7. Cara server start dan berhenti
-<!-- sha256:1d86dd101f12 -->
+<!-- sha256:92e53256b216 -->
 
 **Jumlah isolate.** Yang terdampak: server Linux tanpa `APP_ISOLATES`, atau
 dengan `auto`, yang memorinya kurang dari sekitar 2 GiB, atau yang berjalan di
@@ -403,7 +404,9 @@ server mencatat baris yang sama di log. Jalan kembalinya adalah sebuah angka:
 Server berhenti dengan exit code 1 pada proses kelima yang keluar tak terduga
 dalam satu menit, dihitung dari semua prosesnya; sebelumnya pada yang keenam.
 Dengan lima proses atau lebih, satu kegagalan yang mengakhiri semuanya sudah
-cukup. `ProcessSupervisor(maxCrashesPerMinute: N)` buatan Anda berhenti pada
+cukup. Selama masih ada proses lain yang melayani, server kini tetap
+berjalan, mencatat error di log, dan menjalankan lagi proses yang mati.
+`ProcessSupervisor(maxCrashesPerMinute: N)` buatan Anda berhenti pada
 crash ke-N, bukan N + 1. Jalankan server di bawah sesuatu yang menyalakannya
 lagi: systemd, atau container dengan restart policy.
 
@@ -463,17 +466,70 @@ git grep -nE 'groupBy\(|having(Raw)?\(|\.union(All)?\(' -- '*.dart'
 
 Tidak ada pengaturan yang mengembalikan total yang lama.
 
-### 9. SQLite: perubahan yang menulis ulang tabel
-<!-- sha256:8b176e8e22a3 -->
+### 9. Mengubah kolom di SQLite dan PostgreSQL
+<!-- sha256:503a19c3f9f5 -->
 
-Yang terdampak: migration untuk SQLite yang mengubah kolom, atau menambah atau
-menghapus kolom unique atau foreign key. Test yang memigrasi database SQLite
-dari kosong ikut menjalankan migration lama Anda, jadi jalankan `dart test`
-sebelum mencari.
+Yang terdampak: migration untuk PostgreSQL yang mengubah kolom `enumeration`
+atau kolom `string` dengan `CHECK` milik Anda, dan migration untuk SQLite yang
+mengubah kolom, atau menambah atau menghapus kolom unique atau foreign key.
+Test yang memigrasi database dari kosong ikut menjalankan migration lama Anda,
+jadi jalankan `dart test` sebelum mencari.
 
 ```bash
-git grep -nEi 'create trigger|Schema\.(create|table)\(|\.change\(\)|\.unique\(\)|storedAs|foreign|constrained|drop(Column|SoftDeletes|Timestamps)\(' -- '*.dart'
+git grep -nEi 'create trigger|Schema\.(create|table)\(|\.change\(\)|\.unique\(\)|storedAs|foreign|constrained|drop(Column|SoftDeletes|Timestamps)\(|_check\b|add check' -- '*.dart'
 ```
+
+#### PostgreSQL
+<!-- sha256:ccf852a4fea3 -->
+
+`enumeration(...).change()` kini memberlakukan daftar nilai yang baru, dan
+`change()` ke tipe lain menghapus daftarnya. Sampai 1.30 constraint
+`<tabel>_<kolom>_check` tetap seperti semula, dan nilai baru ditolak pada
+penulisan pertama. Constraint dengan nama lain, atau yang isinya
+lebih dari sebuah daftar nilai, tetap ada.
+
+- **Daftar milik Anda tanpa nama** pada kolom `string`
+  (`ADD CHECK (kind IN ('x', 'y'))`) tampak sama dengan milik Daravel, dan
+  setiap `change()` pada kolom itu ke tipe selain `enumeration` kini
+  menghapusnya. `migrate` lalu mencetak constraint itu beserta statement untuk
+  mengembalikannya. Untuk mempertahankan daftarnya, beri constraint itu nama
+  sendiri, bukan `<tabel>_<kolom>_check`, di sebuah migration **baru** yang
+  tanggalnya sebelum migration yang mengubah kolomnya:
+
+  ```sql
+  ALTER TABLE posts RENAME CONSTRAINT posts_kind_check TO posts_kind_known;
+  ```
+
+  Bila perubahan itu sudah dijalankan, beri migration baru itu tanggal tepat
+  sesudahnya. Di sana daftarnya bisa sudah hilang atau masih ada (1.30
+  mempertahankannya), jadi tulis keduanya:
+
+  ```sql
+  ALTER TABLE posts DROP CONSTRAINT IF EXISTS posts_kind_check,
+    ADD CONSTRAINT posts_kind_known CHECK (kind IN ('x', 'y'));
+  ```
+
+  Mengedit migration yang sudah dijalankan di production hanya membantu
+  database baru: production tetap memakai daftar tanpa nama, dan `change()`
+  berikutnya menghapusnya.
+- **Migration yang memperbaikinya sendiri setelah `change()`** bisa gagal saat
+  dijalankan di database baru. Setelah diubah ke `string`, constraint itu
+  sudah tidak ada: tulis `DROP CONSTRAINT IF EXISTS`. Setelah daftarnya
+  diubah, constraint itu sudah ada: tulis `DROP CONSTRAINT IF EXISTS` sebelum
+  `ADD CONSTRAINT` Anda, atau hapus keduanya.
+- **Daftar yang tidak memuat nilai milik sebuah baris** gagal dengan `23514`
+  dan tidak mengubah constraint-nya. Perbaiki dulu barisnya.
+- **Database yang dimigrasi oleh 1.30 atau sebelumnya** tetap memakai daftar
+  lama, sedangkan yang dimigrasi dari kosong memakai daftar baru. Query ini
+  menunjukkan apa yang berlaku:
+
+  ```sql
+  SELECT conrelid::regclass, conname, pg_get_constraintdef(oid)
+  FROM pg_constraint WHERE contype = 'c';
+  ```
+
+#### SQLite
+<!-- sha256:e4da2705b601 -->
 
 Baris di bawah sebuah `Schema.create` tidak berlaku untuk Anda: apa yang
 dibuat bersama tabelnya tidak perlu menulis ulang tabel. Di bawah

@@ -38,6 +38,7 @@ final class JobPayload {
     required this.pushedAt,
     this.retryUntil,
     this.uniqueKey,
+    this.uniqueOwner,
     this.debounceOwner,
     this.tags = const <String>[],
     this.context,
@@ -49,6 +50,7 @@ final class JobPayload {
     String? uuid,
     DateTime? now,
     String? uniqueKey,
+    String? uniqueOwner,
     String? debounceOwner,
   }) {
     final pushed = (now ?? Clock.now().toUtc()).millisecondsSinceEpoch ~/ 1000;
@@ -66,6 +68,7 @@ final class JobPayload {
       pushedAt: pushed,
       retryUntil: retryUntil == null ? null : pushed + retryUntil.inSeconds,
       uniqueKey: uniqueKey,
+      uniqueOwner: uniqueOwner,
       debounceOwner: debounceOwner,
       tags: List.unmodifiable(job.tags),
       // The dispatching request's Context travels with the job.
@@ -89,6 +92,7 @@ final class JobPayload {
     pushedAt: (json['pushedAt'] as num?)?.toInt() ?? 0,
     retryUntil: (json['retryUntil'] as num?)?.toInt(),
     uniqueKey: json['uniqueKey'] as String?,
+    uniqueOwner: json['uniqueOwner'] as String?,
     debounceOwner: json['debounceOwner'] as String?,
     tags: [
       for (final tag in (json['tags'] as List<Object?>?) ?? const <Object?>[])
@@ -154,6 +158,10 @@ final class JobPayload {
   /// Unique-job lock key to release after processing.
   final String? uniqueKey;
 
+  /// Who holds the lock of [uniqueKey]: this dispatch. Null in a payload of
+  /// 1.30 or earlier.
+  final String? uniqueOwner;
+
   /// The dispatch this payload belongs to; see [Job.debounceFor].
   final String? debounceOwner;
 
@@ -177,6 +185,7 @@ final class JobPayload {
     'retryUntil': retryUntil,
     'pushedAt': pushedAt,
     'uniqueKey': uniqueKey,
+    if (uniqueOwner != null) 'uniqueOwner': uniqueOwner,
     if (debounceOwner != null) 'debounceOwner': debounceOwner,
     'tags': tags,
     if (context != null) 'context': context,

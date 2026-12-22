@@ -136,7 +136,9 @@ a lock when that is the class name of the Laravel job. Laravel names the
 unique lock of a job class that defines `displayName()` by the XXH3-128
 hash of that name; set `Job.uniqueKeyHashesDisplayName` on the Daravel job
 to do the same. Code that reads these keys itself builds them with
-`QueueLockKeys`. These are the only names since 1.31. The releases before
+`QueueLockKeys`. Since 1.31 they are the only names of unique and overlap
+locks; a debounced job is also written under its old name, for workers of 1.28
+to 1.30 during a deploy. The releases before
 1.28 used names of their own, and 1.28 to 1.30 took both. So a rolling
 deploy from 1.27 or earlier goes through one of those first, and every job
 queued by 1.27 or earlier finishes, delayed ones included, before 1.31

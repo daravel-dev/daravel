@@ -7,6 +7,7 @@ import 'package:daravel/daravel.dart';
 import 'package:meta/meta.dart';
 
 import '../dartisan_cli.dart';
+import 'command_run.dart';
 
 List<Duration> _parseBackoff(String? raw) => raw == null || raw.trim().isEmpty
     ? const <Duration>[]
@@ -54,12 +55,9 @@ final class QueueWorkCommand extends DaravelCommand {
   Future<int> run() async {
     final code = await _work();
     if (code == 1) {
-      // A restart: a handler given up past its timeout may still hold a
-      // timer or a socket that would keep the VM alive, so the process
-      // manager would wait for it before starting a fresh worker. The
-      // application is shut down already; end the process here.
-      await stdout.flush();
-      exit(code);
+      // A restart: the process manager must not wait for what the jobs left
+      // running before it starts a fresh worker.
+      CommandRun.leaveBehind();
     }
     return code;
   }

@@ -1,6 +1,9 @@
+import 'dart:io';
+
 import '../../foundation/cancellation.dart';
 import '../query_executor.dart';
 import 'blueprint.dart';
+import 'postgres_value_checks.dart';
 import 'schema_grammars.dart';
 import 'sqlite_generated.dart';
 import 'sqlite_schema.dart';
@@ -77,9 +80,28 @@ final class SchemaBuilder {
           return;
         }
       }
-      for (final statement in grammar.compileAlter(blueprint)) {
+      final valueChecks =
+          g is PostgresSchemaGrammar && blueprint.changedColumns.isNotEmpty
+          ? PostgresValueChecks(_executor, g)
+          : null;
+      final checks = await valueChecks?.plan(blueprint);
+      final alter = g.compileAlter(blueprint);
+      // [SchemaGrammar.compileAlter] drops, renames, then does the rest.
+      final renamed =
+          blueprint.dropForeignKeys.length +
+          blueprint.dropIndexes.length +
+          blueprint.dropColumns.length +
+          blueprint.renameColumns.length;
+      for (final statement in [
+        ...alter.take(renamed),
+        ...?valueChecks?.renames,
+        ...alter.skip(renamed),
+        ...?checks,
+      ]) {
         await _executor.execute(statement);
       }
+      // Beside the lines of `migrate`, not in a log nobody has open.
+      valueChecks?.notices.forEach(stderr.writeln);
     });
   }
 

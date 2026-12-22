@@ -294,7 +294,7 @@ Beberapa API untuk sekarang hanya menerima string:
 ```bash
 dartisan db:show                      # tabel beserta jumlah kolom dan baris
 dartisan db:table users --limit=5     # kolom, lalu baris-baris pertama
-dartisan tinker "await User.query().where('active', true).count()"
+dartisan tinker "await User.query().where('email', 'test@example.com').count()"
 ```
 
 `tinker` mengevaluasi satu ekspresi Dart di dalam aplikasi yang sudah di-boot

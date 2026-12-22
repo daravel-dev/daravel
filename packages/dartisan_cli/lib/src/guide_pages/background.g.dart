@@ -27,7 +27,16 @@ A lock on the `file` store holds across the processes sharing its
 directory (a lock file) and across the isolates of each process (the
 coordinator), taken and released in both together; it costs a few
 milliseconds per acquire and release (about 2.5 ms on Linux, 5.5 ms on
-Windows). `increment` on the `database` store counts only a whole number
+Windows). `add`, `increment`, `decrement` and `touch` on the `file` store
+are one step for every caller on the machine: the isolates of a server, its
+processes, queue workers, a `dartisan` command. The callers of one key take
+turns, other keys do not wait, and one that dies leaves no lock behind. A
+turn costs less than a millisecond, handing it to another isolate or process
+one or two more, so a key that every request counts is faster on `process`
+or Redis. `put`, `replace` and `forget` do not wait for
+a turn: an `increment` or a `touch` at the same moment can write the value
+it had read over theirs.
+`increment` on the `database` store counts only a whole number
 (digits, or a whole number stored as one) and otherwise leaves the value
 alone and throws, where Laravel's answers `false`; the `memory` and `file`
 stores count anything else as 0, as Laravel's array and file stores do.
@@ -289,8 +298,12 @@ keep the isolate busy with microtasks, so a timer around that loop (a
   the connection of its `Http` request is closed.
   `token.remaining` is the time left, for a client with a timeout of its own.
   `WithoutOverlapping` keeps its lock until `expiresAfter`. A worker whose job
-  timed out and was released stops with exit code 1 (`queue:work` ends the
-  process), so the process manager starts a fresh one.
+  timed out and was released stops with exit code 1, so the process manager
+  starts a fresh one. A worker that ends for any other reason (`--max-time`,
+  a stop signal) does not wait for such a handler either: once its
+  application has shut down, the process ends, with whatever the handler
+  still did. The same goes for any command whose jobs ran past their
+  timeout.
 - A `timeout` is cooperative: it marks the job and cancels what checks
   `ctx.cancelled` or the cancellation token, but it does not stop
   CPU-bound synchronous work.
@@ -456,6 +469,15 @@ does not stop:
   the job sets no `uniqueFor`.
 - On the Redis queue, as on the database queue, a job whose payload does not
   decode is removed and recorded in `failed_jobs`.
+- A finished unique job gives its lock back together with its row when the
+  queue and the locks are in one database, and before it is removed otherwise,
+  as in Laravel. A worker killed in between leaves a job that runs again, not an
+  id that is skipped. When the lock store is down then, or does not answer
+  within five seconds, the job is removed all the same: the worker logs one
+  warning with the job and its key, and tries the release again for an hour, as
+  long as it takes jobs. A dispatch that is skipped
+  because the lock is held is logged at `notice` level, once per id and hour in
+  each isolate, and otherwise at `debug`.
 - `serve` refuses `QUEUE_UNIQUE_LOCK_STORE=memory` with several isolates or
   the embedded queue worker: each isolate would keep locks of its own.
 - `queue:work --memory=128` stops the worker with exit code 12 once the
@@ -480,7 +502,12 @@ on):
   tries.
 - `Duration? get debounceFor` runs only the last dispatch of a burst with the same
   `debounceId`, that long after it. `debounceMaxWait` lets a long burst through,
-  and a job cannot be both debounced and unique.
+  and a job cannot be both debounced and unique. A dispatch that a newer one
+  replaced does not run after it, whatever its own delay, nor is it tried again:
+  the cache store remembers the newest one until an hour (or ten times
+  `debounceFor`, when that is longer) after the last older one fell due. If the
+  store loses that, or a queue stands still for longer, the older ones run too:
+  a debounced job must be safe to run twice.
 
 ### Pruning failed jobs and batches
 

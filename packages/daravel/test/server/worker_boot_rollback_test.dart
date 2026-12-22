@@ -24,6 +24,13 @@ final String stuckFile = '$traceFile.stuck';
 /// While this file is there, a provider takes three seconds to shut down.
 final String slowFile = '$traceFile.slow';
 
+/// Blocks the worker for [time]: a timer of it can fire seconds late in the
+/// process of `dart test`. When an isolate cancels its only timer (each test
+/// of the suites beside this one does, with its timeout), Dart 3.14 can put
+/// the timer of another isolate behind a later one (dart-lang/sdk#65320).
+/// The supervisor then gave up on a worker that still waited here.
+void _hold(Duration time) => sleep(time);
+
 void _trace(String line) =>
     File(traceFile)
         .writeAsStringSync('$line\n', mode: FileMode.append, flush: true);
@@ -54,7 +61,7 @@ final class _SessionDriver implements SessionTerminatingDriver {
       throw StateError('the connection does not close');
     }
     // Slower than a message to the supervisor.
-    await Future<void>.delayed(const Duration(milliseconds: 200));
+    _hold(const Duration(milliseconds: 200));
     _open = false;
     _trace('session closed');
   }
@@ -84,7 +91,7 @@ final class _StartsTimer extends ServiceProvider {
   Future<void> shutdown(Container container) async {
     _timer?.cancel();
     if (File(slowFile).existsSync()) {
-      await Future<void>.delayed(const Duration(seconds: 3));
+      _hold(const Duration(seconds: 3));
     }
     _trace('timer stopped');
   }

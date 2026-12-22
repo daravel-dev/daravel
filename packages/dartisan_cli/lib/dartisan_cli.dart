@@ -20,6 +20,7 @@ import 'src/project_commands.dart';
 import 'src/upgrade_command.dart';
 import 'src/cache_commands.dart';
 import 'src/check_command.dart';
+import 'src/command_run.dart';
 import 'src/console/brand.dart';
 import 'src/console/console.dart';
 import 'src/console/nudges.dart';
@@ -358,7 +359,17 @@ final class DartisanRunner extends CommandRunner<int> with DartisanConsole {
   /// --processes` child that did not listen in time) is one line on stderr
   /// and exit 1 instead of a stack trace and the VM's 255;
   /// `DARAVEL_DEBUG=true` (or `--verbose`) keeps the trace.
-  Future<int> execute(List<String> args) async {
+  ///
+  /// It is what `bin/dartisan.dart` calls: when the command leaves work
+  /// behind that would keep the process alive (a job given up past its
+  /// timeout whose handler still runs), the process ends here with the exit
+  /// code, its output written and its application shut down. Called from
+  /// another command, or where an application runs already (a request, a
+  /// test's application), it returns.
+  Future<int> execute(List<String> args) =>
+      CommandRun.execute(() => _execute(args));
+
+  Future<int> _execute(List<String> args) async {
     try {
       return await run(args) ?? 0;
     } on UsageException catch (error) {
@@ -535,7 +546,14 @@ abstract class DaravelCommand extends Command<int> with ConsolePrompts {
         await unwatch?.call();
       } finally {
         if (owned) {
-          await app.shutdown();
+          try {
+            await app.shutdown();
+          } finally {
+            final jobs = app.container.resolved<QueueManager>()?.processor;
+            if (jobs != null && jobs.abandonedHandlers > 0) {
+              CommandRun.leaveBehind();
+            }
+          }
         }
       }
     }

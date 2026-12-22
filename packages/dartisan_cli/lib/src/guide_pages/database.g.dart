@@ -946,6 +946,24 @@ foreign keys and the columns of the indexes:
 When a rebuild fails, for example on a row the new table refuses, the
 table is as it was before. Virtual tables cannot be rebuilt.
 
+On PostgreSQL the values of an `enumeration` are a `CHECK` of the table.
+`enumeration(...).change()` replaces it, which fails with `23514` when a row
+has a value the new list leaves out, and `change()` to another type drops
+it. Daravel knows its constraint by the column (`VARCHAR(255)`), the
+automatic name (`<table>_<column>_check`) and the content, no more than a
+list of values. A constraint under another name stays, and has to be dropped
+or changed in the migration, and so does the check of a table or column that
+was renamed in an earlier change, which keeps the name it was made with. A
+list of your own on a `string` column that you added without a name
+(`ADD CHECK (kind IN ('x', 'y'))`) looks the same as Daravel's and is dropped
+by a `change()` of that column. To keep it, give it another name in a new
+migration dated before the change
+(`ALTER TABLE posts RENAME CONSTRAINT posts_kind_check TO posts_kind_known`),
+or add it again in a new one after a change that has run. Editing a migration
+that production has run helps new databases only. When a list goes and none
+takes its place, `migrate` prints the constraint and the statement that puts
+it back. More in [Upgrading](upgrading.md#postgresql).
+
 ### Generated columns
 
 `virtualAs` and `storedAs` make a column generated, as in Laravel: the

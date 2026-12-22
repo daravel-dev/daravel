@@ -47,7 +47,8 @@ not concern you, unless the item says otherwise.
      in another order (item 7).
    - `paginate()` tells another total for a grouped query (item 8).
    - On SQLite, a migration that creates a trigger again after changing its
-     table can fail (item 9).
+     table can fail, and so can one on PostgreSQL that replaces the `CHECK`
+     of an `enumeration` by hand (item 9).
    - A JWT written in an unusual form is refused (item 12).
 
 What the tools find, so that you need not search for it:
@@ -364,8 +365,9 @@ and the server logs the same line. The way back is a number:
 **A crash loop.** Affected: a server with `APP_PROCESSES` above 1. It stops
 with exit code 1 at the fifth unexpected exit within a minute, counted over
 all its processes, where it stopped at the sixth. With five processes or
-more, one failure that ends them all is enough. A
-`ProcessSupervisor(maxCrashesPerMinute: N)` of your own stops at crash N, not
+more, one failure that ends them all is enough. While another process still
+serves, the server now stays up, logs an error and starts the one that exits
+again. A `ProcessSupervisor(maxCrashesPerMinute: N)` of your own stops at crash N, not
 N + 1. Run the server under something that starts it again: systemd, or a
 container with a restart policy.
 
@@ -422,15 +424,64 @@ git grep -nE 'groupBy\(|having(Raw)?\(|\.union(All)?\(' -- '*.dart'
 
 No setting brings the old totals back.
 
-### 9. SQLite: a change that rebuilds the table
+### 9. Changing a column on SQLite and PostgreSQL
 
-Affected: migrations for SQLite that change a column, or add or drop a unique
-column or a foreign key. Tests that migrate an SQLite database from nothing
-run your old migrations too, so run `dart test` before you search.
+Affected: migrations for PostgreSQL that change an `enumeration` column, or a
+`string` column with a `CHECK` of your own, and migrations for SQLite that
+change a column, or add or drop a unique column or a foreign key. Tests that
+migrate a database from nothing run your old migrations too, so run
+`dart test` before you search.
 
 ```bash
-git grep -nEi 'create trigger|Schema\.(create|table)\(|\.change\(\)|\.unique\(\)|storedAs|foreign|constrained|drop(Column|SoftDeletes|Timestamps)\(' -- '*.dart'
+git grep -nEi 'create trigger|Schema\.(create|table)\(|\.change\(\)|\.unique\(\)|storedAs|foreign|constrained|drop(Column|SoftDeletes|Timestamps)\(|_check\b|add check' -- '*.dart'
 ```
+
+#### PostgreSQL
+
+`enumeration(...).change()` now puts the new list of values into force, and
+`change()` to another type drops the list. Up to 1.30 the constraint
+`<table>_<column>_check` stayed as it was, and a new value was refused at the
+first write. A constraint under another name, or that says more than a list
+of values, stays.
+
+- **A list of your own without a name** on a `string` column
+  (`ADD CHECK (kind IN ('x', 'y'))`) looks the same as Daravel's, and any
+  `change()` of that column to a type other than `enumeration` now drops it.
+  `migrate` then prints the constraint and the statement that puts it back.
+  To keep the list, give the constraint a name of its own, not
+  `<table>_<column>_check`, in a **new** migration, dated before the one that
+  changes the column:
+
+  ```sql
+  ALTER TABLE posts RENAME CONSTRAINT posts_kind_check TO posts_kind_known;
+  ```
+
+  When the change has already run, date the new migration right after it. The
+  list may be gone there or not (1.30 kept it), so write both:
+
+  ```sql
+  ALTER TABLE posts DROP CONSTRAINT IF EXISTS posts_kind_check,
+    ADD CONSTRAINT posts_kind_known CHECK (kind IN ('x', 'y'));
+  ```
+
+  Editing a migration that production has run helps new databases only:
+  production keeps the list without a name, and the next `change()` drops it.
+- **A migration that repairs this itself after `change()`** can fail when it
+  runs on a new database. After a change to `string` the constraint is gone:
+  write `DROP CONSTRAINT IF EXISTS`. After a change of the list it is there
+  already: write `DROP CONSTRAINT IF EXISTS` before your `ADD CONSTRAINT`, or
+  remove both.
+- **A list that leaves out a value some row has** fails with `23514` and
+  changes nothing about the constraint. Correct the rows first.
+- **A database that 1.30 or an earlier version migrated** keeps its old list,
+  and one migrated from nothing has the new one. This shows what is in force:
+
+  ```sql
+  SELECT conrelid::regclass, conname, pg_get_constraintdef(oid)
+  FROM pg_constraint WHERE contype = 'c';
+  ```
+
+#### SQLite
 
 A line under a `Schema.create` does not concern you: what is made with its
 table needs no rebuild. Under a `Schema.table`, `unique()` on a column, a
