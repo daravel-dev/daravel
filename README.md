@@ -50,12 +50,12 @@ It starts in about 14 ms, hot-reloads while you develop, runs side by side with 
 Laravel database, and scales across every CPU core on a single server before you add Redis,
 switching to `daravel_redis` when you scale horizontally across nodes.
 
-> This README describes `main`. 1.29.0 brought load shedding by default in production, graceful
-> shutdown that waits for the requests in flight, maintenance mode in a shared cache store, direct
-> uploads to S3 in the media library, Zstandard in `daravel_teobiefy` and more, listed in the
-> [roadmap](#roadmap). To upgrade from 1.28, name `^1.29.0` for `daravel` and for every other
-> Daravel package the application uses, and read [Upgrading to 1.29](docs/guide/upgrading.md#upgrading-to-129)
-> first.
+> This README describes `main`. 1.30.0 brought HTTP isolates sized to the processors by default,
+> with a cache they share, a swap of a running server of several processes to a new release, a
+> debug error page, ES256 tokens, `dartisan route:explain` and `schema:diff`, roles per team in
+> `daravel_permission` and more, listed in the [roadmap](#roadmap). To upgrade from 1.29, name
+> `^1.30.0` for `daravel` and for every other Daravel package the application uses, and read
+> [Upgrading to 1.30](docs/guide/upgrading.md#upgrading-to-130) first.
 
 > [!TIP]
 > **Give your coding agent the Daravel docs.** The guide is an MCP server at
@@ -742,6 +742,7 @@ created lib/app/http/resources/post_resource.dart
 | **1.x** | Localization, feature flags, SSE & WebSockets, `client:flutter`, `dartisan mcp:serve`, `adopt` & `route:diff`, SQLite WAL replication, Redis/Valkey, S3, sessions/CSRF, Scout (full-text search), Pulse, Log Viewer, Permissions, Activity Log, Media Library, Excel, Payments, LiveKit, Google, Teorion, Teobiefy; latest **<!-- release -->1.30.0-rc.1<!-- /release -->** | ✅ done |
 | **1.28** | Released in `1.28.0`: typed columns, relations and requests (`Model.cols`, `Model.rels`, `createWith`, `FormRequest<T>` and `request:sync`, `Mw.*`, `Routes.*` and `names:sync`), SIMD vector rerank in Scout, `daravel_mcp` (`laravel/mcp` servers over Streamable HTTP & stdio), `daravel_horizon` (isolate queue supervisor & dashboard), `daravel_reverb` & `daravel_reverb_client` (standalone Pusher server & Dart/Flutter Echo client), `daravel_lints_plugin` (live IDE analyzer plugin) | ✅ done |
 | **1.29** | Released in `1.29.0`: load shedding on by default in production and `HTTP_MAX_CONCURRENCY`, graceful shutdown that waits for the requests in flight, the registered `api` middleware group on every API route and the `web` group on every web route unless a web route already runs one of its middleware, maintenance mode in a shared cache store, W3C Trace Context, direct uploads to S3 and temporary URLs in the media library, the MySQL and MariaDB client vendored into `daravel_mysql`, Zstandard in `daravel_teobiefy`, EdDSA through the system's `libcrypto` on Linux, and JSON written straight to UTF-8 bytes (`paginateJson`, `streamJson`) | ✅ done |
+| **1.30** | Released in `1.30.0`: one HTTP isolate for each processor by default (at most 8; one with SQLite) and a cache they share, `SIGHUP` to swap a server of several processes to a new release, guests of an `auth` route sent to the login page, an error page with the source under `APP_DEBUG`, a limit in an eager load per parent, ES256 for JWTs, `TRUSTED_PROXIES`, schedules every few seconds, file uploads and streamed downloads in the HTTP client, `dartisan route:explain`, `schema:diff` and `doctor --live`, roles per team in `daravel_permission`, `.xls` workbooks and cell styles in `daravel_excel`, and Pulse data of every server in one database | ✅ done |
 | **DX & Tooling** | Zero-boilerplate `part` codegen (`*.daravel.dart`) for ultra-clean model/request files, primary constructors in stubs, `fix_data.yaml` auto-migrations, and sub-second cached `dartisan` & MCP launcher | planned |
 | **Runtime & Ecosystem** | Streaming outbound `Http` client v2 (streams, multipart & end-to-end `CancellationToken` for AI/LLM proxies), `daravel_otel` (OpenTelemetry `traceparent`), `daravel_socialite`, `daravel_telescope`, and pure micro-kernel driver split (a later `1.x` minor) | planned |
 

@@ -44,6 +44,9 @@ nomornya merujuk ke butir daftar periksa di bawah.
 - Server dengan beberapa isolate membuka satu koneksi tambahan ke database
   saat mengakhiri sesi worker yang dimatikan (butir 12).
 - Konversi gambar yang di-upload berhenti setelah dua menit (butir 13).
+- Selama Redis atau database yang menyimpan cache mati, request yang
+  membawa JWT dijawab `503`
+  ([Yang juga perlu diketahui](#yang-juga-perlu-diketahui)).
 
 ## Daftar periksa
 
@@ -391,7 +394,7 @@ antara nama di `package:daravel` ada `Solution`, `SourceLocator`,
 `LiveDoctor`, `RecentErrors`, `CacheEvent`, `CacheHit`, `CacheMissed`,
 `CacheStats`, `PoolUsage`, `MetricSeries`, `RouteOutcome`,
 `RouteCandidate`, `TransactionFailure`, `ServerSizing`, `Swapped`,
-`WorkerSessions`, dan `redactUrl`; di `package:daravel_excel` ada
+`WorkerSessions`, `StrictReadCacheStore`, dan `redactUrl`; di `package:daravel_excel` ada
 `CellStyle`, `BorderStyle`, `HorizontalAlignment`, `VerticalAlignment`, dan
 `XlsReader`; dan di `package:daravel_test` ada `dartisan` dan
 `CommandResult`. File yang memakai salah satu nama ini, dan mengimpor paket
@@ -403,6 +406,14 @@ nama baru di bawah "Upgrading can change what an application sees"
 
 ## Yang juga perlu diketahui
 
+- Selama cache store yang menyimpan denylist JWT tidak bisa dibaca, request
+  yang membawa JWT yang sah dijawab `503 Service Unavailable` di tempat
+  user-nya ditanyakan. Dengan `redis`, `tiered`, atau `file`, request itu
+  dulu dilayani tanpa memeriksa apakah token-nya sudah dicabut; dengan
+  `database` jawabannya `500`. Cache store buatan Anda yang membungkus salah
+  satu dari tiga yang pertama harus mengimplementasikan
+  `StrictReadCacheStore` dan meneruskan `getStrict` dan `manyStrict`
+  ([Autentikasi](auth.md#jwt)).
 - `Schema.getColumns` di PostgreSQL memberi tipe kolom time atau timestamp
   beserta presisinya: `timestamp(0) without time zone`. Kode yang
   membandingkan tipenya sebaiknya membandingkan awalnya.

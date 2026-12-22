@@ -38,6 +38,8 @@ those of the checklist below.
 - A server with several isolates opens one more connection to a database
   when it ends the sessions of a killed worker (item 12).
 - The conversions of an uploaded image stop after two minutes (item 13).
+- While Redis or the database that holds the cache is down, a request with
+  a JWT gets `503` ([Also worth knowing](#also-worth-knowing)).
 
 ## Checklist
 
@@ -357,8 +359,8 @@ These compile but behave differently:
 those of `package:daravel` are `Solution`, `SourceLocator`, `LiveDoctor`,
 `RecentErrors`, `CacheEvent`, `CacheHit`, `CacheMissed`, `CacheStats`,
 `PoolUsage`, `MetricSeries`, `RouteOutcome`, `RouteCandidate`,
-`TransactionFailure`, `ServerSizing`, `Swapped`, `WorkerSessions` and
-`redactUrl`; in `package:daravel_excel` `CellStyle`, `BorderStyle`,
+`TransactionFailure`, `ServerSizing`, `Swapped`, `WorkerSessions`,
+`StrictReadCacheStore` and `redactUrl`; in `package:daravel_excel` `CellStyle`, `BorderStyle`,
 `HorizontalAlignment`, `VerticalAlignment` and `XlsReader`; and in
 `package:daravel_test` `dartisan` and `CommandResult`. A file that uses one
 of these names, and imports both the package and another library that
@@ -369,6 +371,13 @@ name under "Upgrading can change what an application sees"
 
 ## Also worth knowing
 
+- While the cache store that holds the JWT denylist cannot be read, a
+  request with a valid JWT gets `503 Service Unavailable` where its user is
+  asked for. With `redis`, `tiered` or `file` it was served without asking
+  whether the token was revoked; with `database` it was a `500`. A cache
+  store of your own that wraps one of the first three must implement
+  `StrictReadCacheStore` and pass `getStrict` and `manyStrict` on
+  ([Authentication](auth.md#jwt)).
 - `Schema.getColumns` on PostgreSQL gives the type of a time or timestamp
   column with its precision: `timestamp(0) without time zone`. Code that
   compares the type should compare its beginning.

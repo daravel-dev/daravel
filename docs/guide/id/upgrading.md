@@ -17,7 +17,7 @@ Aplikasi yang masih di 1.28 mengerjakan [Upgrade ke 1.29](#upgrade-ke-129)
 di bawah lebih dulu.
 
 ## Sebelum deploy
-<!-- sha256:232957950462 -->
+<!-- sha256:6fe2ccdb8415 -->
 
 Perubahan perilaku default berikut sampai ke server produksi tanpa
 perubahan pada kode Anda. Periksa masing-masing sebelum deploy pertama;
@@ -43,6 +43,9 @@ nomornya merujuk ke butir daftar periksa di bawah.
 - Server dengan beberapa isolate membuka satu koneksi tambahan ke database
   saat mengakhiri sesi worker yang dimatikan (butir 12).
 - Konversi gambar yang di-upload berhenti setelah dua menit (butir 13).
+- Selama Redis atau database yang menyimpan cache mati, request yang
+  membawa JWT dijawab `503`
+  ([Yang juga perlu diketahui](#yang-juga-perlu-diketahui)).
 
 ## Daftar periksa
 <!-- sha256:0dad67f14b6b -->
@@ -401,14 +404,14 @@ Yang berikut tetap bisa di-compile tetapi perilakunya berbeda:
   kliennya.
 
 ### 17. Nama publik baru bisa bentrok dengan nama Anda
-<!-- sha256:7f2564a3185f -->
+<!-- sha256:875d26b3f5f4 -->
 
 1.30 menambah nama publik ke `package:daravel` dan paket-paket lain. Di
 antara nama di `package:daravel` ada `Solution`, `SourceLocator`,
 `LiveDoctor`, `RecentErrors`, `CacheEvent`, `CacheHit`, `CacheMissed`,
 `CacheStats`, `PoolUsage`, `MetricSeries`, `RouteOutcome`,
 `RouteCandidate`, `TransactionFailure`, `ServerSizing`, `Swapped`,
-`WorkerSessions`, dan `redactUrl`; di `package:daravel_excel` ada
+`WorkerSessions`, `StrictReadCacheStore`, dan `redactUrl`; di `package:daravel_excel` ada
 `CellStyle`, `BorderStyle`, `HorizontalAlignment`, `VerticalAlignment`, dan
 `XlsReader`; dan di `package:daravel_test` ada `dartisan` dan
 `CommandResult`. File yang memakai salah satu nama ini, dan mengimpor paket
@@ -419,8 +422,16 @@ nama baru di bawah "Upgrading can change what an application sees"
 ([Versioning](releases.md#versioning)).
 
 ## Yang juga perlu diketahui
-<!-- sha256:dea723e4c796 -->
+<!-- sha256:43e76626cdc7 -->
 
+- Selama cache store yang menyimpan denylist JWT tidak bisa dibaca, request
+  yang membawa JWT yang sah dijawab `503 Service Unavailable` di tempat
+  user-nya ditanyakan. Dengan `redis`, `tiered`, atau `file`, request itu
+  dulu dilayani tanpa memeriksa apakah token-nya sudah dicabut; dengan
+  `database` jawabannya `500`. Cache store buatan Anda yang membungkus salah
+  satu dari tiga yang pertama harus mengimplementasikan
+  `StrictReadCacheStore` dan meneruskan `getStrict` dan `manyStrict`
+  ([Autentikasi](auth.md#jwt)).
 - `Schema.getColumns` di PostgreSQL memberi tipe kolom time atau timestamp
   beserta presisinya: `timestamp(0) without time zone`. Kode yang
   membandingkan tipenya sebaiknya membandingkan awalnya.
