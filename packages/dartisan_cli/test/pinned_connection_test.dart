@@ -19,11 +19,15 @@ void main() {
     closed = Completer<void>();
     listener.listen((socket) {
       addTearDown(socket.destroy);
-      socket.listen((_) {
-        if (!greeted.isCompleted) {
-          greeted.complete();
-        }
-      }, onDone: closed.complete);
+      socket.listen(
+        (_) {
+          if (!greeted.isCompleted) {
+            greeted.complete();
+          }
+        },
+        onError: (Object _) {},
+        onDone: closed.complete,
+      );
     });
   });
 
