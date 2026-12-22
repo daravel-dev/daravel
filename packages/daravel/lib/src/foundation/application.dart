@@ -40,6 +40,7 @@ import '../translation/translator.dart';
 import '../storage/storage.dart';
 import '../events/events.dart';
 import '../http/client.dart';
+import '../http/client_breaker.dart';
 import '../http/exception_handler.dart';
 import '../http/error_report.dart';
 import '../http/handler_concurrency.dart';
@@ -1111,7 +1112,33 @@ final class Application {
           ..onHashAboveMemoryBound = _memoryBoundWarning(c),
       )
       ..singleton<Encrypter>((c) => _encrypter(c.make<Env>()))
-      ..singleton<HttpClientFactory>((_) => HttpClientFactory())
+      ..singleton<HttpClientFactory>((_) {
+        final http = HttpClientFactory();
+        // A line a minute at most: a full service refuses call after call,
+        // and http_client_breaker_refused_total counts them.
+        final full = ThrottledReporter(
+          (refusal, skipped) => logger.warning(
+            '${(refusal as HttpBreakerException).message}'
+            '${skipped == 0 ? '' : ' ($skipped more since the last warning)'}',
+          ),
+          interval: const Duration(minutes: 1),
+        );
+        http.breakers
+          ..onChange = (service, state, message) {
+            metrics.recordBreaker(service, state);
+            final context = {'service': service, 'state': state.label};
+            state == BreakerState.open
+                ? logger.warning(message, context)
+                : logger.info(message, context);
+          }
+          ..onRefused = (refusal) {
+            metrics.recordBreakerRefusal(refusal);
+            if (refusal.isFull) {
+              full(refusal);
+            }
+          };
+        return http;
+      })
       ..instance<RateLimiter>(rateLimiter)
       ..instance<AuthorizationGate>(gate)
       ..instance<AuthManager>(auth)
@@ -1338,6 +1365,8 @@ final class Application {
     if (_liveDoctor != null) {
       middleware.prepend(FunctionalMiddleware(_liveDoctorGate));
     }
+    // The change of the breaker is logged, not every call it refuses.
+    exceptions.dontReport<HttpBreakerException>();
     _builder._exceptionsConfig?.call(exceptions);
 
     for (final configure in _builder._bindings) {

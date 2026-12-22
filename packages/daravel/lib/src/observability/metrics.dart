@@ -10,6 +10,8 @@ import '../database/query_executor.dart';
 import '../foundation/config.dart';
 import '../foundation/env.dart';
 import '../foundation/exceptions.dart';
+import '../http/client.dart' show HttpBreakerException;
+import '../http/client_breaker.dart' show BreakerState;
 import '../http/middleware.dart';
 import '../http/request.dart';
 import '../http/response.dart';
@@ -1148,6 +1150,36 @@ final class AppMetrics {
         buckets: poolWaitBuckets,
       )
       .labelled({'connection': connection});
+
+  /// Shows that this isolate's `Http.breaker` of [service] is in [state].
+  @internal
+  void recordBreaker(String service, BreakerState state) {
+    final gauge = registry.gauge(
+      'http_client_breaker_state',
+      'Worker isolates whose Http.breaker of a service is open or '
+          'half_open (one call tries it again), by service and state. No '
+          'series before the first change.',
+    );
+    for (final shown in const [BreakerState.open, BreakerState.halfOpen]) {
+      gauge.set(shown == state ? 1 : 0, {
+        'service': service,
+        'state': shown.label,
+      });
+    }
+  }
+
+  /// Counts a call that `Http.breaker` refused.
+  @internal
+  void recordBreakerRefusal(HttpBreakerException refusal) => registry
+      .counter(
+        'http_client_breaker_refused_total',
+        'Outgoing calls that Http.breaker did not make, by service and '
+            'reason (open, full).',
+      )
+      .inc({
+        'service': refusal.service,
+        'reason': refusal.isFull ? 'full' : 'open',
+      });
 
   /// Shows the database pools and the cache stores on /metrics, read at
   /// render time from [pools] and [caches] (#689):
