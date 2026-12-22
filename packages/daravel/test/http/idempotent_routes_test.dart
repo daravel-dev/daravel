@@ -59,6 +59,9 @@ final class _BreakableStore
   int reads = 0;
   final Set<int> failingReads = {};
 
+  /// What a read (from 1) waits for before it answers.
+  final Map<int, Future<void>> slowReads = {};
+
   /// How many of the next records are refused: the handler has run by then.
   int failingAdds = 0;
 
@@ -74,9 +77,11 @@ final class _BreakableStore
   @override
   Future<Object?> getStrict(String key) async {
     _check(_Op.read);
-    if (failingReads.contains(++reads)) {
+    final read = ++reads;
+    if (failingReads.contains(read)) {
       throw const SocketException('connection reset');
     }
+    await slowReads[read];
     return _memory.get(key);
   }
 
@@ -446,6 +451,58 @@ void main() {
       expect(runs, 1);
     });
 
+    test('a second read slower than the lock keeps it, and the handler after '
+        'it is guarded too', () async {
+      await boot(
+        (r) => r
+            .post('/orders', create)
+            .idempotent(
+              store: 'breakable',
+              lockFor: const Duration(seconds: 2),
+            ),
+      );
+      gate = Completer();
+      store.slowReads[2] = Future.delayed(const Duration(milliseconds: 2500));
+      final first = send('/orders');
+      for (var i = 0; i < 10; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 500));
+        final repeat = await send('/orders').timeout(
+          const Duration(seconds: 1),
+          onTimeout: () => fail('repeat $i runs beside the first'),
+        );
+        expect(repeat.status, 409, reason: '$i');
+      }
+      gate!.complete();
+      expect((await first).status, 201);
+      expect(runs, 1);
+    });
+
+    test('a lock lost before the handler started: a 503, and it does not '
+        'run', () async {
+      await boot(
+        (r) => r
+            .post('/orders', create)
+            .idempotent(
+              store: 'breakable',
+              lockFor: const Duration(seconds: 2),
+            ),
+      );
+      final read = Completer<void>();
+      store.slowReads[2] = read.future;
+      final first = send('/orders');
+      await pumpEventQueue();
+      final name = store.locks.single;
+      await store.forceReleaseLock(name);
+      await store.acquireLock(name, 'other', const Duration(minutes: 1));
+      await Future<void>.delayed(const Duration(milliseconds: 800));
+      read.complete();
+      final refused = await first;
+      expect(refused.status, 503);
+      expect(refused.headers['retry-after'], isNotNull);
+      expect(runs, 0);
+      expect(await store.lockOwner(name), 'other');
+    });
+
     test('the shortest lock holds on the database store, which counts in '
         'whole seconds, wherever in a second it starts', () async {
       await boot(
@@ -730,6 +787,37 @@ void main() {
       expect((await send('/orders', body: body)).status, 201);
       expect(await json(await send('/orders', body: body)), {'order': 1});
       expect((await send('/orders', key: 'new', body: body)).status, 422);
+    });
+
+    test('whose handler deletes what it binds: a repeat gets the 404 of the '
+        'binding and does not run, as the guide says', () async {
+      final orders = {'7'};
+      await boot((r) {
+        Response destroy(Request request, String id) {
+          runs++;
+          orders.remove(id);
+          return Response.noContent();
+        }
+
+        r
+          ..bind('order', (id, _) => orders.contains(id) ? id : null)
+          ..delete(
+            '/bound/{order}',
+            (q) => destroy(q, q.binding<String>('order')),
+          ).idempotent()
+          ..delete(
+            '/plain/{id}',
+            (q) => destroy(q, q.param('id')),
+          ).idempotent();
+      });
+      Future<int> delete(String path) async =>
+          (await send(path, method: 'DELETE', body: null)).status;
+      expect(await delete('/bound/7'), 204);
+      expect(await delete('/bound/7'), 404);
+      expect(runs, 1);
+      expect(await delete('/plain/7'), 204);
+      expect(await delete('/plain/7'), 204);
+      expect(runs, 2);
     });
 
     test('route:explain and the route itself show it last', () async {

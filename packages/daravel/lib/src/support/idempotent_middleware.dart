@@ -142,6 +142,7 @@ final class IdempotentMiddleware implements Middleware {
     }
     // A name of its own: Redis keeps locks and values in one key space.
     final lock = cache.lock('idempotency:lock:$id', ttl: lockFor);
+    final held = Stopwatch()..start();
     if (!await reach(lock.acquire)) {
       throw const HttpException(
         409,
@@ -150,14 +151,38 @@ final class IdempotentMiddleware implements Middleware {
       );
     }
     var release = true;
-    Timer? heartbeat;
+    var running = false;
+    // From here on: the read below may take longer than the lock lasts.
+    final heartbeat = _keepAlive(lock, () {
+      if (running) {
+        logger?.warning(
+          'Idempotency: the lock of a running request expired; a repeat '
+          'of it can run beside it.',
+        );
+      }
+    });
     try {
       // The holder before this one may have finished since the first look.
       final finished = await reach(() => cache.getStrict<String>(record));
       if (finished != null) {
         return _replay(finished, fingerprint);
       }
-      heartbeat = _keepAlive(lock, logger);
+      // After a slow read the lock may be gone all the same (the isolate
+      // stood still, or the locks could not be reached). Nothing has run
+      // yet, so refuse. Not a 409: whether another request holds the key
+      // now is not known.
+      if (held.elapsed >= _beat && !await reach(lock.refresh)) {
+        logger?.warning(
+          'Idempotency: the cache store was so slow that the lock of a '
+          'request expired before it ran; it was refused.',
+        );
+        throw const HttpException(
+          503,
+          'Service Unavailable',
+          headers: {'retry-after': '1'},
+        );
+      }
+      running = true;
       final response = await next(request);
       if (_isFinal(response)) {
         // From here a second run would be a second order: until the record
@@ -171,7 +196,7 @@ final class IdempotentMiddleware implements Middleware {
       }
       return response;
     } finally {
-      heartbeat?.cancel();
+      heartbeat.cancel();
       if (release) {
         try {
           await lock.release();
@@ -281,18 +306,18 @@ final class IdempotentMiddleware implements Middleware {
 
   static String _hash(List<int> bytes) => '${sha256.convert(bytes)}';
 
-  /// Extends [lock] while the handler runs, three times per [lockFor]. An
-  /// error is tried again at the next beat; a lock that is gone (the
-  /// isolate stood still for longer than [lockFor]) cannot be taken back.
-  Timer _keepAlive(Lock lock, Logger? logger) =>
-      Timer.periodic(lockFor ~/ 3, (timer) async {
+  /// How often a held lock is extended: three times per [lockFor].
+  Duration get _beat => lockFor ~/ 3;
+
+  /// Extends [lock] at each [_beat] until it is cancelled. An error is tried
+  /// again at the next one; a lock that is gone (the isolate stood still for
+  /// longer than [lockFor]) cannot be taken back, and [onLost] is told.
+  Timer _keepAlive(Lock lock, void Function() onLost) =>
+      Timer.periodic(_beat, (timer) async {
         try {
           if (!await lock.refresh() && timer.isActive) {
             timer.cancel();
-            logger?.warning(
-              'Idempotency: the lock of a running request expired; a repeat '
-              'of it can run beside it.',
-            );
+            onLost();
           }
         } on Object {
           // The next beat.
