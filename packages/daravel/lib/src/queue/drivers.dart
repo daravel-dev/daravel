@@ -1382,8 +1382,8 @@ final class DatabaseQueue
   /// beyond the bound it may run again too. Both are the queue's
   /// at-least-once guarantee, as in Laravel: jobs must be idempotent.
   ///
-  /// Not in a transaction: there the error has ended all of it, every other
-  /// try would fail too, and who opened it runs it again.
+  /// Not in a transaction: a deadlock there has ended all of it, so every
+  /// other try would fail too. Who opened it runs it again.
   Future<void> _whileReserved(Future<void> Function() body) async {
     if (db.inTransactionOn(connection)) {
       return body();

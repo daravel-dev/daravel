@@ -236,7 +236,7 @@ final class CancellationToken {
   /// It is no transaction: a step that fails leaves those before it done.
   /// What can wait or read on its own stays outside. Open a transaction the
   /// steps need inside [steps]: one around this call rolls back at the
-  /// cancel, and the steps after that fail.
+  /// cancel, and takes what the steps write to it, while they go on.
   static R unbroken<R>(R Function() steps) {
     current?.throwIfCancelled();
     return uncancellable(steps);

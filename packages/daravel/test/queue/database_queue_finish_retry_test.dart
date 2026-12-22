@@ -13,6 +13,7 @@ final class _FlakySqlite implements DatabaseDriver, RetryableErrors {
   static int failDeletes = 0;
   static bool retryable = true;
   static int deleteAttempts = 0;
+  static int records = 0;
 
   @override
   bool isRetryableError(Object error) =>
@@ -90,7 +91,12 @@ final class _FlakyTransaction implements QueryExecutor {
   Future<Object?> insertGetId(
     String sql, [
     List<Object?> bindings = const <Object?>[],
-  ]) => _inner.insertGetId(sql, bindings);
+  ]) {
+    if (sql.startsWith('INSERT INTO "failed_jobs"')) {
+      _FlakySqlite.records++;
+    }
+    return _inner.insertGetId(sql, bindings);
+  }
 }
 
 /// Counts its runs.
@@ -142,7 +148,7 @@ void main() {
     Once.runs = Broken.runs = 0;
     _FlakySqlite.failDeletes = 0;
     _FlakySqlite.retryable = true;
-    _FlakySqlite.deleteAttempts = 0;
+    _FlakySqlite.deleteAttempts = _FlakySqlite.records = 0;
     dir = await Directory.systemTemp.createTemp('queue_finish_');
     app = Application.configure(basePath: dir.path)
         .withEnv({
@@ -212,6 +218,7 @@ void main() {
     _FlakySqlite.failDeletes = 2;
     expect(await runOne(), isTrue);
     expect(_FlakySqlite.deleteAttempts, 3);
+    expect(_FlakySqlite.records, 3, reason: 'not the removal alone');
     expect(await failed(), hasLength(1));
     expect(await app.run(() => Queue.connection().size('default')), 0);
     expect(Broken.runs, 1);
@@ -225,7 +232,7 @@ void main() {
     expect(await runOne(), isFalse);
     // Not half of retry_after (45 s by default), with a connection held.
     expect(watch.elapsed, lessThan(const Duration(seconds: 10)));
-    expect(_FlakySqlite.deleteAttempts, 5);
+    expect(_FlakySqlite.deleteAttempts, 3);
     expect(await failed(), isEmpty);
     expect(await app.run(() => Queue.connection().size('default')), 1);
   });

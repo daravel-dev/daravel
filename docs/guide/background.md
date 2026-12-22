@@ -300,8 +300,9 @@ keep the isolate busy with microtasks, so a timer around that loop (a
   `syncRoles`, a dispatch and the other changes of Daravel that take several
   steps run this way.
   It holds for a transaction opened inside it. One opened around it rolls
-  back at the cancel, whatever runs in it, and the later steps fail with it:
-  write `unbroken(() => DB.transaction(...))`, not the other way round.
+  back at the cancel, whatever runs in it: the steps go on, and what they
+  write to that transaction fails or is gone, so the payment is captured
+  without its row. Write `unbroken(() => DB.transaction(...))`, not the other way round.
 - A job of the `sync` queue dispatched by cancelled work is cancelled with
   it, and is then recorded as failed; dispatched after the cancel, it is
   refused with `OperationCancelledException`.

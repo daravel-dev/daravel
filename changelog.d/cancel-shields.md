@@ -1,7 +1,7 @@
 ### Added
 
 - `CancellationToken.uncancellable(body)` runs clean-up that cancelled work must still do, such as deleting a row it half made (#845).
-- `CancellationToken.unbroken(steps)` runs steps that belong together, such as capturing a payment and recording it: a cancel between two of them does not stop the rest, and work already cancelled does none. A transaction opened around it still rolls back at the cancel, and the steps after that fail: open the transaction inside (#845).
+- `CancellationToken.unbroken(steps)` runs steps that belong together, such as capturing a payment and recording it: a cancel between two of them does not stop the rest, and work already cancelled does none. A transaction opened around it still rolls back at the cancel, and what the steps write to it is gone: open the transaction inside (#845).
 
 ### Changed
 

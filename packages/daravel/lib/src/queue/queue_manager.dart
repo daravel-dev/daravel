@@ -887,7 +887,7 @@ final class JobProcessor {
   }
 
   /// How often [_recordThenFinish] tries its transaction.
-  static const int _failAttempts = 5;
+  static const int _failAttempts = 3;
 
   /// Records [queued] in `failed_jobs`, then removes it from the queue:
   /// in one transaction when both tables are on the same connection, so
@@ -913,7 +913,7 @@ final class JobProcessor {
   ///
   /// A deadlock ends the whole transaction (PostgreSQL refuses its other
   /// statements, MySQL and MariaDB have rolled it back), so it is run again
-  /// as a whole, [_failAttempts] times, and not the removal alone. After the
+  /// as a whole, [_failAttempts] times in all, and not the removal alone. After the
   /// last one the error is thrown: nothing is recorded, and the job stays
   /// reserved until `retry_after` and is failed again then.
   Future<({Object id})?> _recordThenFinish(
