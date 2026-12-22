@@ -1,4 +1,4 @@
-<!-- source: auth.md sha256:0d9b6ac53adb -->
+<!-- source: auth.md sha256:1c7461e2e3ef -->
 # Autentikasi dan otorisasi
 
 Guard didaftarkan di `bootstrap/app.dart`:
@@ -150,8 +150,10 @@ dari masa berlaku token dikali jumlah logout per detik, atau pakai
 Selama store itu tidak bisa dibaca (Redis atau database mati), request yang
 membawa token dijawab `503 Service Unavailable`: tidak diketahui apakah token
 itu sudah dicabut, jadi token tidak diterima, dan jawabannya bukan `401`,
-yang membuat client membuang token yang masih sah. Request tanpa token dan
-route tanpa guard tetap berjalan.
+yang membuat client membuang token yang masih sah. Itu berlaku di tempat
+user-nya ditanyakan: oleh `auth`, `request.user()`, feature flag, atau sesi
+MCP. Request tanpa token dan route yang tidak pernah menanyakannya tetap
+berjalan.
 
 Di Linux, token EdDSA ditandatangani dan diverifikasi oleh `libcrypto` sistem
 (OpenSSL 3, `libcrypto.so.3`): token yang sama byte demi byte, sekitar dua
