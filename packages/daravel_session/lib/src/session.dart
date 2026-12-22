@@ -179,7 +179,7 @@ final class Session implements SessionStore {
     }
     final text = payload == null ? null : await _decrypt(payload);
     final data = text == null ? null : _parse(text);
-    if (text == null || data != null && data.containsKey(_movedTo)) {
+    if (text == null || _movedId(data) != null) {
       _id = generateId();
     } else {
       _before = _stored = _id;
@@ -244,8 +244,17 @@ final class Session implements SessionStore {
     return encrypter == null ? text : await encrypter!.encrypt(text);
   }
 
-  /// The key of the entry that says under which new id a session goes on.
-  static const String _movedTo = '_moved_to';
+  /// The key of the entry that says under which new id a session goes on. It
+  /// is in the store of servers of other versions too: it cannot change.
+  static const String _movedTo = '__daravel_moved_to';
+
+  /// The new id, when [data] is such an entry: that key alone, with an id. A
+  /// session always holds more (its token), whatever names it uses.
+  static String? _movedId(Map<String, Object?>? data) =>
+      switch (data?[_movedTo]) {
+        final String id when data!.length == 1 && isValidId(id) => id,
+        _ => null,
+      };
 
   /// Where that entry is, for the session [id] was before: an id as any
   /// other to the store, and none a visitor can use ([start]).
@@ -263,8 +272,8 @@ final class Session implements SessionStore {
       final forward = await handler.read(_forwarding(id));
       final next = forward == null
           ? null
-          : _parse(await _decrypt(forward))?[_movedTo];
-      if (next is! String) {
+          : _movedId(_parse(await _decrypt(forward)));
+      if (next == null) {
         break;
       }
       id = next;
@@ -377,7 +386,7 @@ final class Session implements SessionStore {
   Future<bool> _destroy(String id) async {
     final handler = this.handler;
     if (handler is ReplacingSessionHandler) {
-      return handler.destroy(id);
+      return handler.remove(id);
     }
     final held = await handler.read(id) != null;
     await handler.destroy(id);

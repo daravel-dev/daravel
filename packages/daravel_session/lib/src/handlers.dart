@@ -49,9 +49,8 @@ abstract interface class ReplacingSessionHandler implements SessionHandler {
   /// stored, when it does not.
   Future<bool> replace(String id, String payload, {Request? request});
 
-  /// Deletes session [id]; whether the store held it.
-  @override
-  Future<bool> destroy(String id);
+  /// Deletes session [id] as [destroy] does; whether the store held it.
+  Future<bool> remove(String id);
 }
 
 /// A [SessionHandler] whose [SessionHandler.gc] does a bounded part of the
@@ -156,7 +155,12 @@ final class FileSessionHandler
   /// Deletes the session's file; one that is gone already, or being deleted
   /// by a sweep elsewhere, is done (as Laravel's `Filesystem::delete`).
   @override
-  Future<bool> destroy(String id) async {
+  Future<void> destroy(String id) async {
+    await remove(id);
+  }
+
+  @override
+  Future<bool> remove(String id) async {
     final file = _file(id);
     try {
       await file.delete();
@@ -287,13 +291,24 @@ final class DatabaseSessionHandler implements ReplacingSessionHandler {
     return utf8.decode(base64.decode('$payload'));
   }
 
-  /// Inserts the row, or updates the one with this id, in one statement.
+  /// Inserts the row, or updates the one with this id, and never another
+  /// row: MySQL's `ON DUPLICATE KEY UPDATE` answers to every unique index of
+  /// the table (one an application added on `user_id`, say), so there it is
+  /// an INSERT, and an UPDATE by the id when that is refused. A new session
+  /// that such an index refuses is not stored.
   @override
   Future<void> write(String id, String payload, {Request? request}) async {
-    await _query.upsert(
-      {'id': id, ...await _values(id, payload, request)},
-      ['id'],
-    );
+    final values = await _values(id, payload, request);
+    final row = {'id': id, ...values};
+    try {
+      if (App.make<DatabaseManager>().dialectOf(connection).isMySqlFamily) {
+        await _query.insert(row);
+      } else {
+        await _query.upsert(row, ['id']);
+      }
+    } on UniqueConstraintViolationException {
+      await _query.where('id', id).update(values);
+    }
   }
 
   /// One UPDATE, so a row deleted before it stays deleted. MySQL and MariaDB
@@ -328,7 +343,12 @@ final class DatabaseSessionHandler implements ReplacingSessionHandler {
   }
 
   @override
-  Future<bool> destroy(String id) async =>
+  Future<void> destroy(String id) async {
+    await remove(id);
+  }
+
+  @override
+  Future<bool> remove(String id) async =>
       await _query.where('id', id).delete() > 0;
 
   @override
@@ -430,7 +450,12 @@ final class CacheSessionHandler implements ReplacingSessionHandler {
       );
 
   @override
-  Future<bool> destroy(String id) =>
+  Future<void> destroy(String id) async {
+    await remove(id);
+  }
+
+  @override
+  Future<bool> remove(String id) =>
       ServiceUnavailableHttpException.guard(() => cache.forget(id));
 
   /// Nothing to do: the store expires sessions (Laravel returns 0).
@@ -481,7 +506,12 @@ final class ArraySessionHandler implements ReplacingSessionHandler {
   }
 
   @override
-  Future<bool> destroy(String id) async => _sessions.remove(id) != null;
+  Future<void> destroy(String id) async {
+    await remove(id);
+  }
+
+  @override
+  Future<bool> remove(String id) async => _sessions.remove(id) != null;
 
   @override
   Future<void> gc(Duration lifetime) async {

@@ -16,4 +16,4 @@
 - `guard.logout()` changes `session.id`, as `session.invalidate()` always did: what you keep under that id elsewhere (a guest's cart, say) must move with it.
 - `Session(id: x)` takes another id at `start()` when the store holds no session `x`; read `session.id` after it.
 - A session whose lifetime runs out in Redis or the cache while its last request runs is over; that request brought it back before.
-- `DatabaseSessionHandler.write` is one `INSERT ... ON CONFLICT` (`ON DUPLICATE KEY`) statement, so `sessions.id` must be the primary key or unique, as in Laravel's migration and in `CreateSessionsTable`.
+- `DatabaseSessionHandler.write` inserts without looking first and updates the row with the same `id` when there is one, so `sessions.id` must be the primary key or unique, as in Laravel's migration and in `CreateSessionsTable`.
