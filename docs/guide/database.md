@@ -1380,10 +1380,10 @@ cannot, so three rules keep it safe:
 - The callbacks of a nested transaction (`DB.afterRollback`, and
   `afterCommit` in a `refreshDatabase` test) run before the next nested
   transaction of the same level starts. So do not wait in a callback for
-  that one: each waits for the other, until the `timeout:` of the
-  transaction around both or for ever. Do such work after both have
-  returned. A query of the level does not wait for callbacks, only for
-  nested transactions called before it. `await` a transaction that a
+  that one, or for a query called after it: each waits for the other, until
+  the `timeout:` of the transaction around both or for ever. Do such work
+  after both have returned. Other queries of the level do not wait for
+  callbacks, only for transactions the callbacks have open. `await` a transaction that a
   callback starts, and do not wait in it for work of the transaction around
   it: once it has run no query for ten seconds while work outside the
   callback waits for it, it rolls back with a `StateError`.

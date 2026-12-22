@@ -43,8 +43,8 @@ void savepointCallbackWaits(
   Future<void> pause([int milliseconds = 20]) =>
       Future<void>.delayed(Duration(milliseconds: milliseconds));
 
-  /// Shorter than the ten seconds a callback may hold up a savepoint: what
-  /// ends in this time did not wait for them.
+  /// Shorter than the ten seconds an idle transaction of a callback may hold
+  /// up other work: what ends in this time did not wait for them.
   Future<T> limited<T>(Future<T> Function() body) =>
       body().timeout(const Duration(seconds: 6));
 
