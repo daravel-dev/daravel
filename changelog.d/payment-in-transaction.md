@@ -1,0 +1,3 @@
+### Fixed
+
+- `Payment.checkout` inside a `DB.transaction` that was given up, by a cancel (a request past its timeout with `HTTP_CANCEL_ON_TIMEOUT=enforce`) or by the transaction's `timeout` before the checkout had returned, left a payment at the gateway without a record, so its notifications were answered 409 and never applied. The payment is recorded after the rollback now, and a warning names it; if that fails too, an error in the log has the gateway, the order id and the gateway's reference. Start a payment after the transaction that saves its order: see [Payments](docs/guide/payments.md#taking-a-payment).
