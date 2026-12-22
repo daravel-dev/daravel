@@ -1,6 +1,6 @@
 ### Changed
 
-- `alpha`, `alpha_num` and `alpha_dash` check a value of any length. `date` and the rules that compare dates refuse a text of more than 1,048,576 characters, and `active_url` a host of more than 253, the most DNS can hold.
+- `alpha`, `alpha_num` and `alpha_dash` check a value of any length. `date` and the rules that compare dates refuse a text of more than 1,048,576 characters.
 
 ### Fixed
 

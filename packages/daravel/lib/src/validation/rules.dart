@@ -1249,20 +1249,34 @@ abstract class _PatternRule extends Rule {
   }
 }
 
-/// A rule for a value made of certain characters only. It looks for one
-/// that is not: the engine keeps a stack for `[...]+` that grows with the
-/// value, and gives up from about 4 200 000 characters (see [RegexRule]).
+/// A rule for a value made of certain characters only, whose [pattern] is
+/// `^[...]+$`. The engine keeps a stack for it that grows with the text,
+/// and gives up from about 4 200 000 characters (see [RegexRule]), so a
+/// long value is matched in slices.
 abstract class _CharactersRule extends _PatternRule {
   const _CharactersRule();
 
-  /// One character that [pattern] does not allow.
-  RegExp get _other;
+  static const int _slice = 1 << 16;
+
   @override
   String? passes(ValidationContext c) {
     final value = c.value;
-    return value is String && value.isNotEmpty && !_other.hasMatch(value)
-        ? null
-        : name;
+    if (value is! String || value.length <= _slice) {
+      return super.passes(c);
+    }
+    for (var start = 0; start < value.length;) {
+      var end = min(start + _slice, value.length);
+      // Not between the two halves of a surrogate pair.
+      if (end < value.length &&
+          (value.codeUnitAt(end - 1) & 0xFC00) == 0xD800) {
+        end--;
+      }
+      if (!pattern.hasMatch(value.substring(start, end))) {
+        return name;
+      }
+      start = end;
+    }
+    return null;
   }
 }
 
@@ -1395,7 +1409,7 @@ final class ActiveUrlRule extends Rule {
     }
     final host = phpUrlHost(value);
     if (host == null ||
-        host.length > _longestName ||
+        host.length > maxHostLength ||
         !_dnsName.hasMatch(host) ||
         isIpLiteral(host)) {
       return name;
@@ -1406,9 +1420,6 @@ final class ActiveUrlRule extends Rule {
     }
     return await _resolver(context).hasAddress(ascii) ? null : name;
   }
-
-  /// The most characters of a name DNS can hold.
-  static const int _longestName = 253;
 
   // Labels of letters, digits, '-' and '_', none empty.
   static final RegExp _dnsName = RegExp(
@@ -1538,9 +1549,6 @@ final class AlphaRule extends _CharactersRule {
   String get name => 'alpha';
   @override
   RegExp get pattern => _alpha;
-  static final RegExp _refused = RegExp(r'[^\p{L}\p{M}]', unicode: true);
-  @override
-  RegExp get _other => _refused;
 }
 
 /// `alpha_num`: see [Rules.alphaNum].
@@ -1555,9 +1563,6 @@ final class AlphaNumRule extends _CharactersRule {
   String get name => 'alpha_num';
   @override
   RegExp get pattern => _alphaNum;
-  static final RegExp _refused = RegExp(r'[^\p{L}\p{M}\p{N}]', unicode: true);
-  @override
-  RegExp get _other => _refused;
 }
 
 /// `alpha_dash`: see [Rules.alphaDash].
@@ -1572,9 +1577,6 @@ final class AlphaDashRule extends _CharactersRule {
   String get name => 'alpha_dash';
   @override
   RegExp get pattern => _alphaDash;
-  static final RegExp _refused = RegExp(r'[^\p{L}\p{M}\p{N}_-]', unicode: true);
-  @override
-  RegExp get _other => _refused;
 }
 
 /// `ascii`: see [Rules.ascii].
@@ -2506,12 +2508,14 @@ bool? _hasAffix(Object? value, List<String> affixes, {required bool start}) {
 /// Parses ISO-8601 dates/datetimes and `yyyy-MM-dd`.
 DateTime? parseDate(Object? value) => switch (value) {
   DateTime() => value,
-  // No date is as long as this: [DateTime.tryParse] reads with a pattern,
-  // which gives up on millions of digits (see [RegexRule]).
-  String() when value.length > 1 << 20 => null,
-  String() => DateTime.tryParse(value.trim()),
+  String() => _parseDateText(value.trim()),
   _ => null,
 };
+
+/// No date is longer than this: [DateTime.tryParse] reads with a pattern,
+/// on which the engine gives up for millions of digits (see [RegexRule]).
+DateTime? _parseDateText(String text) =>
+    text.length > 1 << 20 ? null : DateTime.tryParse(text);
 
 /// `date`: see [Rules.date].
 final class DateRule extends Rule {

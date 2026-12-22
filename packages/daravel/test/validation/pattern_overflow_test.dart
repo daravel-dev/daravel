@@ -25,6 +25,12 @@ void main() {
     test('$rule checks a value of any length', () async {
       expect(await errors(rule, letters), isEmpty);
       expect(await errors(rule, '$letters!'), contains('v'));
+      // A letter of two code units at each place of the first slices.
+      final wide = '\u{1D49C}' * 100000;
+      expect(await errors(rule, wide), isEmpty);
+      expect(await errors(rule, 'a$wide'), isEmpty);
+      expect(await errors(rule, '${wide}a\uD835'), contains('v'));
+      expect(await errors(rule, '${'a' * 65535}\uD835a'), contains('v'));
     });
   }
 
