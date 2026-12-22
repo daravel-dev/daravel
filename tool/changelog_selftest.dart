@@ -1193,6 +1193,29 @@ Future<void> _newNameChecks(
     ),
     ['(b.dart, A)'],
   );
+  check(
+    'new names: a setter goes by its name, and is new only without a getter',
+    newPublicNames(
+      'lib a.dart level\n',
+      'lib a.dart debugMode=\nlib a.dart level\nlib a.dart level=\n',
+    ),
+    ['(a.dart, debugMode)'],
+  );
+  for (final fence in ['```', '~~~~']) {
+    check(
+      'named: a `#` line in a code block ($fence) ends neither the notes nor '
+      'the section',
+      namesInUpgradeNotes(
+        '## Unreleased\n\n### Changed\n\n$upgradeLabel\n\n- `Before`:\n\n'
+        '  ${fence}sh\n# a comment\n## 1.0.0\n### Fixed\n  $fence\n\n'
+        '- `After` is new.\n\n### Fixed\n\n- `Fixed`.\n\n'
+        '## 1.0.0\n\n$upgradeLabel\n\n- `Older` is new.\n',
+        const [],
+        releasedVersion: '1.0.0',
+      ).toList(),
+      ['Before', 'After'],
+    );
+  }
   const older = '$upgradeLabel\n\n- `Older` is new.\n';
   check(
     'named: in backticks, in an upgrade note, above the last release',
