@@ -199,12 +199,18 @@ same holds for a session deleted from the store, or one whose lifetime ran out
 in Redis while the request ran. A `regenerate()` in that request does not keep
 the user either; a login in it does.
 
+Two requests that both give the session a new id (a form sent twice) keep the
+user in both. For that, a session that changes its id while somebody is logged
+in leaves an entry at the place of the old one that points to the new one; no
+visitor can use it as a session, and in the `sessions` table it is a row
+without a `user_id`.
+
 The id in the cookie counts only while the store knows it. For any other the
 visitor gets a session with a new id.
 
 Every driver of the framework does this in one step (`SET ... XX` in Redis, an
-`UPDATE` in the database), except the `file` cache store, where a few
-microseconds are left between the look and the write. A `SessionHandler` of
+`UPDATE` in the database), except the `file` driver and the `file` cache store:
+there a moment is left between the look and the write. A `SessionHandler` of
 your own does it by implementing `ReplacingSessionHandler`; for one that does
 not, the session is read again before it is written.
 

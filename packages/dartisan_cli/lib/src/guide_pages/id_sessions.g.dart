@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/sessions.md`.
 const String pageIdSessions =
-    r'''<!-- source: sessions.md sha256:1f3415d17bed -->
+    r'''<!-- source: sessions.md sha256:c57ffc414c6d -->
 # Session, cookie, dan CSRF
 
 `daravel_session` memberi route web sebuah session seperti di Laravel: id
@@ -217,14 +217,20 @@ store, atau yang masa berlakunya habis di Redis selagi request berjalan.
 `regenerate()` di request itu juga tidak mempertahankan user-nya; login di
 request itu tetap berlaku.
 
+Dua request yang sama-sama memberi session id baru (form yang terkirim dua
+kali) tetap mempertahankan user di keduanya. Untuk itu, session yang berganti
+id selagi ada user yang login meninggalkan entri di tempat id lama yang
+menunjuk ke id baru; entri itu tidak bisa dipakai pengunjung sebagai session,
+dan di tabel `sessions` ia berupa baris tanpa `user_id`.
+
 Id di cookie hanya berlaku selama store mengenalnya. Untuk id lain, pengunjung
 mendapat session dengan id baru.
 
 Semua driver milik framework melakukannya dalam satu langkah (`SET ... XX` di
-Redis, `UPDATE` di database), kecuali cache store `file`, yang menyisakan
-beberapa mikrodetik antara pemeriksaan dan penulisan. `SessionHandler` buatan
-Anda melakukannya dengan mengimplementasikan `ReplacingSessionHandler`; tanpa
-itu, session dibaca lagi sebelum ditulis.
+Redis, `UPDATE` di database), kecuali driver `file` dan cache store `file`:
+di sana tersisa jeda singkat antara pemeriksaan dan penulisan.
+`SessionHandler` buatan Anda melakukannya dengan mengimplementasikan
+`ReplacingSessionHandler`; tanpa itu, session dibaca lagi sebelum ditulis.
 
 ## Cookie
 

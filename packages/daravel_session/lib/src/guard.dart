@@ -175,7 +175,6 @@ final class SessionGuard<T extends Authenticatable> extends RequestGuard<T>
     final session = _session;
     final current = await user();
     session.forget(sessionKey);
-    await session.migrate(destroy: true);
     if (AuthScope.request()?.cookie(recallerName) != null) {
       session.queuedCookies[recallerName] = (null, null);
     }
@@ -183,6 +182,9 @@ final class SessionGuard<T extends Authenticatable> extends RequestGuard<T>
     if (current != null && token != null && token.isNotEmpty) {
       await _cycleRememberToken(current);
     }
+    // After the remember token: a request that finds the session gone would
+    // log in again with the old one.
+    await session.migrate(destroy: true);
     forgetUser();
   }
 
