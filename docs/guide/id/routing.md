@@ -532,7 +532,7 @@ tanggal, atau boolean yang diberi nilai berbentuk lain juga menjadi 404, begitu
 pula primary key uuid.
 
 ## Menjelaskan sebuah request
-<!-- sha256:12f2793ccc03 -->
+<!-- sha256:e33e02102b4e -->
 
 `route:explain` menjawab mengapa satu request sampai ke sebuah route,
 meleset darinya, atau menjalankan middleware yang dijalankannya, tanpa
@@ -571,7 +571,10 @@ perintah ini menjelaskan method, constraint, atau domain yang membuatnya
 tidak cocok. Respons `OPTIONS` otomatis, route fallback (hanya `GET` dan
 `HEAD`), dan penerusan oleh `withUpstream` juga ditampilkan. Exit code
 bernilai 0 jika route cocok, sekalipun binding akan gagal. Semua hasil
-lainnya, termasuk fallback, menghasilkan exit code 1.
+lainnya, termasuk fallback, menghasilkan exit code 1. Bila aplikasi gagal
+boot, atau gagal saat menjelaskan request, exit code-nya 2 dan tidak ada
+laporan yang ditulis: file yang ditulis `--output` pada run sebelumnya tetap
+seperti semula.
 
 `--host` mengesampingkan host dari URL absolut, yang diutamakan atas
 `APP_URL`. Path yang diawali `//` tetap memakai kedua garis miring.

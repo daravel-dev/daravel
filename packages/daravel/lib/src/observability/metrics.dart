@@ -794,6 +794,13 @@ final class AppMetrics {
           'match its declared length, a source that failed), by worker '
           'isolate.',
     );
+    uncompressed = registry.counter(
+      'http_responses_uncompressed_total',
+      'Large responses CompressResponseMiddleware left uncompressed because '
+          'no worker isolate was free, by reason (wait: none came free '
+          'within HTTP_COMPRESS_OFFLOAD_WAIT, queue_full: '
+          'Concurrency.maxQueue refused it).',
+    );
     uncaughtErrors = registry.counter(
       'http_server_uncaught_errors_total',
       'Errors nothing in the server caught, each logged at error level, '
@@ -966,6 +973,14 @@ final class AppMetrics {
 
   /// Responses that could not be written whole.
   late final Counter writeFailures;
+
+  /// Large responses left uncompressed because no worker was free.
+  late final Counter uncompressed;
+
+  /// Counts one response left uncompressed for [reason] (`wait`,
+  /// `queue_full`).
+  void recordUncompressed(String reason) =>
+      uncompressed.inc({'reason': reason});
 
   /// Errors nothing in the server caught.
   late final Counter uncaughtErrors;

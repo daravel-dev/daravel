@@ -57,6 +57,7 @@ import '../http/middleware.dart';
 import '../http/middleware/trust_proxies.dart';
 import '../http/multipart.dart';
 import '../http/middleware/cache_headers.dart';
+import '../http/middleware/compression_metrics.dart';
 import '../http/rate_limiter.dart';
 import '../http/request.dart';
 import '../http/response.dart';
@@ -1216,6 +1217,9 @@ final class Application {
       )
       ..instance<SlowClients>(
         SlowClients(onSlowClient: metrics.recordSlowClient),
+      )
+      ..instance<CompressionMetrics>(
+        CompressionMetrics(metrics.recordUncompressed),
       )
       ..singleton<StorageManager>(
         (c) => StorageManager(

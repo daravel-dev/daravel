@@ -178,6 +178,82 @@ void main() {
     expect(gzip.decode(gzipped), large);
   });
 
+  test('/metrics counts the bodies left uncompressed, by reason', () async {
+    final large = utf8.decode(body(1 << 20));
+    final app = Application.configure(basePath: Directory.systemTemp.path)
+        .withEnv(const {
+          'APP_ENV': 'testing',
+          'DB_DATABASE': ':memory:',
+          'METRICS_ENABLED': 'true',
+        })
+        .withRouting(
+          web: (router) {
+            router.get('/wait', (_) => Response.text(large)).middleware(const [
+              CompressResponseMiddleware(offloadWait: Duration.zero),
+            ]);
+            router.get('/queue', (_) => Response.text(large)).middleware(const [
+              CompressResponseMiddleware(),
+            ]);
+            router.get('/tagged', (_) => Response.text(large)).middleware(
+              const [CompressResponseMiddleware(), 'cache.headers:etag'],
+            );
+          },
+        )
+        .create();
+    await app.boot();
+    addTearDown(app.shutdown);
+    Future<Response> get(
+      String path, {
+      String method = 'GET',
+      String? ifNoneMatch,
+    }) => app.handle(
+      Request.fake(
+        method: method,
+        path: path,
+        headers: {'accept-encoding': 'gzip', 'if-none-match': ?ifNoneMatch},
+      ),
+    );
+    Future<List<String>> counted() async => [
+      for (final line in const LineSplitter().convert(
+        await (await get('/metrics')).bodyText(),
+      ))
+        if (line.startsWith('http_responses_uncompressed_total')) line,
+    ];
+
+    final release = await holdTheWorker();
+    expect(await counted(), isEmpty);
+    await get('/wait');
+    await get('/wait');
+    Concurrency.maxQueue = 0;
+    await get('/queue');
+    final expected = [
+      'http_responses_uncompressed_total{reason="queue_full"} 1',
+      'http_responses_uncompressed_total{reason="wait"} 2',
+    ];
+    expect(await counted(), expected);
+
+    // No body is sent to a HEAD, nor with a 304.
+    final head = await get('/queue', method: 'HEAD');
+    expect(head.headers.first('content-encoding'), isNull);
+    expect(await counted(), expected);
+    // The tag of the body sent as it is, strong, is revalidated all the
+    // same: the 304 says W/"x", which names "x" too (RFC 9111 §4.3.4).
+    final tagged = await get('/tagged');
+    final strong = tagged.headers.first('etag')!;
+    expect(strong, startsWith('"'));
+    final notModified = await get('/tagged', ifNoneMatch: strong);
+    expect(notModified.status, 304);
+    expect(notModified.headers.first('etag'), 'W/$strong');
+    expect(notModified.headers.first('vary'), 'Accept-Encoding');
+    expected[0] = 'http_responses_uncompressed_total{reason="queue_full"} 2';
+    expect(await counted(), expected);
+    await release();
+
+    final compressed = await get('/queue');
+    expect(compressed.headers.first('content-encoding'), 'gzip');
+    expect(await counted(), expected);
+  });
+
   test('an uncompressed answer keeps its strong ETag and length, and varies '
       'by Accept-Encoding', () async {
     final release = await holdTheWorker();

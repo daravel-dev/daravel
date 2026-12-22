@@ -4537,6 +4537,8 @@ member AppMetrics.recordShed method -> void
 member AppMetrics.recordSlowClient method -> void
 member AppMetrics.recordSlowClient(0) required String
 member AppMetrics.recordUncaughtError method -> void
+member AppMetrics.recordUncompressed method -> void
+member AppMetrics.recordUncompressed(0) required String
 member AppMetrics.recordWaiting method -> void
 member AppMetrics.recordWaiting(0) required int
 member AppMetrics.recordWriteFailure method -> void
@@ -4555,6 +4557,7 @@ member AppMetrics.startPublishing method -> Timer?
 member AppMetrics.startPublishing(every:) optional Duration = const Duration(seconds: 1)
 member AppMetrics.startPublishing(heartbeat:) optional int = 15
 member AppMetrics.uncaughtErrors field late final Counter
+member AppMetrics.uncompressed field late final Counter
 member AppMetrics.waiting field late final Gauge
 member AppMetrics.writeFailures field late final Counter
 member Application.basePath field final String

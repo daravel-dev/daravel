@@ -14,6 +14,7 @@ import '../headers.dart';
 import '../middleware.dart';
 import '../request.dart';
 import '../response.dart';
+import 'compression_metrics.dart';
 import 'vary.dart';
 
 /// Laravel's `cache.headers` middleware (`SetCacheHeaders`):
@@ -235,8 +236,9 @@ final class CacheHeadersMiddleware implements Middleware {
 /// repeats itself); a smaller one here, where handing it over would cost
 /// more than it saves. When the workers stay busy for [offloadWait], or
 /// their queue is full (`Concurrency.maxQueue`), the body is sent
-/// uncompressed. When the pool fails otherwise (shut down, a worker lost),
-/// it is compressed here.
+/// uncompressed, and counted in `http_responses_uncompressed_total`. When
+/// the pool fails otherwise (shut down, a worker lost), it is compressed
+/// here.
 ///
 /// Behind a proxy that compresses (Caddy, nginx), leave this out.
 final class CompressResponseMiddleware implements Middleware {
@@ -304,7 +306,7 @@ final class CompressResponseMiddleware implements Middleware {
         !compressible(response.headers.first('content-type'))) {
       return response;
     }
-    final gzipped = await _gzip(bytes);
+    final gzipped = await _gzip(bytes, request);
     // Also when no worker was free: the next answer to the same request may
     // be compressed.
     final varied = response.withHeader(
@@ -355,7 +357,7 @@ final class CompressResponseMiddleware implements Middleware {
   }
 
   /// [bytes] compressed, or null when no worker was free to do it.
-  Future<List<int>?> _gzip(List<int> bytes) async {
+  Future<List<int>?> _gzip(List<int> bytes, Request request) async {
     final above = offloadAbove;
     if (above == null || bytes.length < above) {
       return GZipCodec(level: level).encode(bytes);
@@ -372,13 +374,22 @@ final class CompressResponseMiddleware implements Middleware {
       // cancellation stopped, on the event loop every other request waits
       // for.
       rethrow;
-    } on ComputePoolSaturatedError {
+    } on ComputePoolSaturatedError catch (error) {
       // The pool dropped the task: it holds the body no longer and never
       // runs it. Not compressed here, however small: bodies that waited
       // together give up together, and one after the other on the event
       // loop, 10 of 1 MiB kept every other request waiting for 310 ms and
       // 50 for 1.4 s (level 6, AOT), against 3 ms when sent as they are. A
       // size limit would not bound that: it is their number that counts.
+      //
+      // A HEAD on the wire is answered without the body: nothing to count.
+      if (request.originalMethod != 'HEAD') {
+        Container.currentOrNull?.tryMake<CompressionMetrics>()?.onUncompressed(
+          error.queueFull
+              ? CompressionMetrics.queueFull
+              : CompressionMetrics.wait,
+        );
+      }
       return null;
     } on Object {
       // The pool was shut down, or lost the worker: the task is pure, so it
