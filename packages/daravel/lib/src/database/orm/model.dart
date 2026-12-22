@@ -389,9 +389,17 @@ abstract base class Model implements JsonSerializable, Responsable {
 
   // Columns written by a save whose observer then threw: the row holds
   // the value or, when a transaction rolled back, the one before. The next
-  // save writes them whatever they are, to the row of the key from before:
-  // when the key is one of them and the write stands, it finds none.
+  // save writes them whatever they are.
   Set<String> _unsure = const {};
+
+  // The keys the row may have after such a save changed it: the one from
+  // before and the new one. [_findRow] asks the database which. Null when
+  // the key is known.
+  Set<Object?>? _unsureKeys;
+
+  // The key the last save that changed it wrote, which tells such a change
+  // from one an observer only marked saved with [syncOriginal].
+  Object? _savedKey;
   // The same for [relations]: [_writableRelations] copies a shared map.
   Map<String, Object?> _relations = <String, Object?>{};
   bool _relationsShared = false;
@@ -491,6 +499,7 @@ abstract base class Model implements JsonSerializable, Responsable {
     _attributesShared = true;
     _written = null;
     _unsure = const {};
+    _unsureKeys = null;
     exists = true;
     _db = db;
     if (pivotColumns != null) {
@@ -895,6 +904,7 @@ abstract base class Model implements JsonSerializable, Responsable {
     }
     _written = null;
     _unsure = const {};
+    _unsureKeys = null;
   }
 
   /// Makes [row], whose lists and maps are the model's own, the original.
@@ -930,9 +940,68 @@ abstract base class Model implements JsonSerializable, Responsable {
   /// after a delete (pivot rows, files, logs) should name the row by it.
   ///
   /// After a save that changed the key and whose observer threw it is the
-  /// key from before, as in Laravel. Unless a transaction rolled the write
-  /// back, no row has that one: read the model again by its new key.
+  /// key from before, as in Laravel, though the row has the new one unless
+  /// a transaction rolled the write back. The next of the methods above
+  /// looks which key has a row, before its observers run, and this is that
+  /// key from then on.
   Object? get keyForSaveQuery => _row[modelDefinition.primaryKey] ?? key;
+
+  /// Finds the row of a model whose save changed the key and then threw
+  /// ([_unsureKeys]), so [keyForSaveQuery] names it; false when it is gone.
+  /// Called only for such a model: any other write starts without waiting.
+  ///
+  /// Asked with a query of its own, not told from the rows a write changed:
+  /// MySQL does not count a row that held the values already, and a write
+  /// by the wrong key would reach another row that has taken it.
+  Future<bool> _findRow() async {
+    final keys = _unsureKeys!;
+    final primaryKey = modelDefinition.primaryKey;
+    final found = await _query().builder
+        .select([primaryKey])
+        .whereIn(primaryKey, [...keys])
+        .limit(2)
+        .get();
+    if (found.isEmpty) {
+      return false;
+    }
+    if (found.length > 1) {
+      throw StateError(
+        'The last save() of this $table model changed its $primaryKey and '
+        'then threw, and there is a row for each of ${keys.join(' and ')}: '
+        'read the model again by its key.',
+      );
+    }
+    final key = found.single[primaryKey];
+    if (_written case final row?) {
+      _written = {...row, primaryKey: key};
+    } else {
+      _original = {..._original, primaryKey: key};
+    }
+    _settle([primaryKey]);
+    _unsureKeys = null;
+    return true;
+  }
+
+  /// [_findRow] for a write that must reach the row.
+  Future<void> _requireRow() async {
+    final keys = [..._unsureKeys!];
+    if (!await _findRow()) {
+      throw ModelNotFoundException(modelDefinition.morphClass, keys);
+    }
+  }
+
+  /// Runs [restore], which puts the model's saved state back to the one
+  /// before a write whose observer threw, and keeps the key of the row now
+  /// when that is another one.
+  void _doubtKey(void Function() restore) {
+    final primaryKey = modelDefinition.primaryKey;
+    final now = _row[primaryKey];
+    restore();
+    final before = _row[primaryKey];
+    if (before != null && now != before && now == _savedKey) {
+      _unsureKeys = {...?_unsureKeys, before, now};
+    }
+  }
 
   /// Inserts or updates the model. Returns `false` when an observer cancels.
   ///
@@ -952,7 +1021,16 @@ abstract base class Model implements JsonSerializable, Responsable {
   /// wrote. Then, unlike in Laravel, only what was written becomes the
   /// original: a value one of them set stays dirty, for the next save. A
   /// save inside an observer writes what the row does not hold yet.
+  ///
+  /// The save after one that changed the key and whose observer threw
+  /// first asks the database which key the row has: the new one, or the
+  /// one from before when a transaction rolled the write back. It throws a
+  /// [ModelNotFoundException] when neither has a row, and a [StateError]
+  /// when both do. So do [increment] and a soft delete.
   Future<bool> save() async {
+    if (exists && _unsureKeys != null) {
+      await _requireRow();
+    }
     if (!await _fire(ModelEvent.saving)) {
       return false;
     }
@@ -974,6 +1052,9 @@ abstract base class Model implements JsonSerializable, Responsable {
             .whereKey(keyForSaveQuery)
             .builder
             .update(_forDriver(changes));
+        if (changes[modelDefinition.primaryKey] case final key?) {
+          _savedKey = key;
+        }
         _changes = changes;
         return _afterWrite(changes, ModelEvent.updated);
       }
@@ -1057,7 +1138,7 @@ abstract base class Model implements JsonSerializable, Responsable {
       await _fire(event);
       return await _finishSave(wrote: true);
     } on Object {
-      _written = before;
+      _doubtKey(() => _written = before);
       _unsure = {..._unsure, ...written.keys};
       rethrow;
     }
@@ -1177,6 +1258,9 @@ abstract base class Model implements JsonSerializable, Responsable {
     if (!exists) {
       return false;
     }
+    if (_unsureKeys != null) {
+      modelDefinition.softDeletes ? await _requireRow() : await _findRow();
+    }
     if (!await _fire(ModelEvent.deleting)) {
       return false;
     }
@@ -1210,6 +1294,9 @@ abstract base class Model implements JsonSerializable, Responsable {
     if (!exists) {
       return false;
     }
+    if (_unsureKeys != null) {
+      await _findRow();
+    }
     if (!await _fire(ModelEvent.forceDeleting)) {
       return false;
     }
@@ -1223,6 +1310,9 @@ abstract base class Model implements JsonSerializable, Responsable {
   Future<bool> restore() async {
     if (!modelDefinition.softDeletes) {
       throw StateError('Model [$table] does not use soft deletes.');
+    }
+    if (exists && _unsureKeys != null) {
+      await _requireRow();
     }
     if (!await _fire(ModelEvent.restoring)) {
       return false;
@@ -1243,6 +1333,9 @@ abstract base class Model implements JsonSerializable, Responsable {
   /// ([ModelDefinition.generated]) come back as the database computed
   /// them.
   Future<Model> refresh() async {
+    if (_unsureKeys != null) {
+      await _requireRow();
+    }
     final key = keyForSaveQuery;
     final fresh = await _query().withTrashed().whereKey(key).first();
     if (fresh == null) {
@@ -1257,8 +1350,9 @@ abstract base class Model implements JsonSerializable, Responsable {
 
   /// A fresh copy from the database (or `null` when gone) of the row the
   /// model was read or last saved as.
-  Future<Model?> fresh() =>
-      _query().withTrashed().whereKey(keyForSaveQuery).first();
+  Future<Model?> fresh() async => _unsureKeys == null || await _findRow()
+      ? await _query().withTrashed().whereKey(keyForSaveQuery).first()
+      : null;
 
   /// Updates the `updated_at` timestamp.
   Future<bool> touch() async {
@@ -1382,6 +1476,9 @@ abstract base class Model implements JsonSerializable, Responsable {
     // The row as it was read or last saved, as Laravel's
     // getKeyForSaveQuery: neither [extra], an observer nor an unsaved
     // change of the key moves the write to another row.
+    if (_unsureKeys != null) {
+      await _requireRow();
+    }
     final key = keyForSaveQuery;
     // Both maps are replaced, never changed in place, so these references
     // are the state to go back to; the attributes are copied.
@@ -1391,8 +1488,10 @@ abstract base class Model implements JsonSerializable, Responsable {
     final before = Map<String, Object?>.of(_attributes);
     final recentlyCreated = wasRecentlyCreated;
     void restoreSaved() {
-      _original = originalBefore;
-      _written = writtenBefore;
+      _doubtKey(() {
+        _original = originalBefore;
+        _written = writtenBefore;
+      });
       _changes = changesBefore;
       exists = true;
       wasRecentlyCreated = recentlyCreated;

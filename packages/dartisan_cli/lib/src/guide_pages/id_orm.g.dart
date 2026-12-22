@@ -842,9 +842,13 @@ konformansi. Perbedaan berikut disengaja:
     itu menemukan baris yang key-nya baru diubah;
   - setelah save yang observer-nya melempar error, save berikutnya menulis
     kolom yang sama lagi, juga nilai yang dikembalikan ke nilai sebelumnya.
-    Tidak demikian bila save itu mengubah key: seperti di Laravel, save
-    berikutnya mencari key sebelumnya, jadi baca ulang model dengan key
-    barunya;
+    Bila save itu mengubah key, `save()`, `increment()`, `delete()`,
+    `refresh()`, atau `fresh()` berikutnya menanyakan ke database key mana
+    yang dimiliki baris itu, yang baru atau, sesudah rollback, yang
+    sebelumnya; Laravel memakai key sebelumnya dan tidak mengubah baris apa
+    pun. Bila tidak ada baris untuk keduanya, `save()`, `increment()`, dan
+    soft delete melempar `ModelNotFoundException`, dan bila keduanya punya
+    baris, semuanya melempar `StateError`;
   - `Cast.decimal` melihat perubahan di dekat nol (`0.0` ke `1e-16`), dan
     angka tanpa cast dibandingkan dengan semua digitnya, sedangkan teks PHP
     hanya menyimpan 14.

@@ -1,0 +1,3 @@
+### Fixed
+
+- Models: after a `save()` that changed the key and whose `updated` or `saved` observer threw, the next `save()`, `increment()`, `delete()`, `forceDelete()`, `refresh()` or `fresh()` finds the row. It asks the database, with one more query, which key the row has: the new one, or the one from before when a transaction rolled the write back. They went by the key from before, as Laravel does, so the save changed no row and the model took its values as saved. When neither key has a row, `save()`, `increment()` and a soft delete throw a `ModelNotFoundException`; when both have one, all of them throw a `StateError` rather than write to a row that may be another's (#1042).

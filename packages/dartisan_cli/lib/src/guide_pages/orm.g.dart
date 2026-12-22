@@ -802,9 +802,13 @@ conformance test. These differences are deliberate:
     value put back to the one before the save is written, and it finds the
     row of a save that changed the key;
   - after a save whose observer threw, the next one writes the same columns
-    again, also a value put back to the one before. Not when it changed the
-    key: as in Laravel, the next one looks for the key from before, so read
-    the model again by its new key;
+    again, also a value put back to the one before. When that save changed
+    the key, the next `save()`, `increment()`, `delete()`, `refresh()` or
+    `fresh()` asks the database which key the row has, the new one or,
+    after a rollback, the one from before; Laravel takes the one from
+    before, and changes no row. With no row for either, `save()`,
+    `increment()` and a soft delete throw a `ModelNotFoundException`, and
+    with a row for each all of them throw a `StateError`;
   - `Cast.decimal` sees a change near zero (`0.0` to `1e-16`), and numbers
     without a cast compare by all their digits, where PHP's text keeps 14.
 - **`increment()` and `decrement()`** name in `getChanges()` only the

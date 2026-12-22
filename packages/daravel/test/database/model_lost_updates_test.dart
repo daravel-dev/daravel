@@ -62,6 +62,8 @@ final class DocObserver extends ModelObserver<Doc> {
   @override
   FutureOr<bool?> updated(Doc model) => _run('updated', model);
   @override
+  FutureOr<bool?> deleting(Doc model) => _run('deleting', model);
+  @override
   FutureOr<bool?> deleted(Doc model) => _run('deleted', model);
 }
 
@@ -773,6 +775,188 @@ void modelLostUpdateTests(DatabaseOpener open) {
     writes.clear();
     await doc.save();
     expect(writes, isEmpty);
+  });
+
+  group('a save that changed the key, and whose observer threw,', () {
+    /// Row 1 saved as row 77 with title b, by a save that threw.
+    Future<Doc> moved({bool rollBack = false}) async {
+      final doc = await make({'title': 'a'});
+      DocObserver.on['updated'] = (m) => throw StateError('updated');
+      doc.forceFill({'id': 77, 'title': 'b'});
+      await expectLater(
+        rollBack ? db.transaction(() => doc.save()) : doc.save(),
+        throwsStateError,
+      );
+      DocObserver.on.clear();
+      expect(await db.table(_table).pluck('title'), [rollBack ? 'a' : 'b']);
+      return doc;
+    }
+
+    for (final rollBack in [false, true]) {
+      final state = rollBack ? 'rolled back' : 'written';
+      final old = rollBack ? 1 : 77;
+
+      test('$state: the next save writes the row', () async {
+        final doc = await moved(rollBack: rollBack);
+        doc.setAttr('title', 'c');
+        expect(await doc.save(), isTrue);
+        final rows = await db.table(_table).get();
+        expect(rows.map((row) => (row['id'], row['title'])), [(77, 'c')]);
+        expect(doc.isDirty(), isFalse);
+        expect(doc.keyForSaveQuery, 77);
+        writes.clear();
+        await doc.save();
+        expect(writes, isEmpty);
+      });
+
+      test('$state: the key put back is written', () async {
+        final doc = await moved(rollBack: rollBack);
+        doc.forceFill({'id': 1, 'title': 'c'});
+        await doc.save();
+        final rows = await db.table(_table).get();
+        expect(rows.map((row) => (row['id'], row['title'])), [(1, 'c')]);
+        expect(doc.isDirty(), isFalse);
+      });
+
+      test('$state: a third key', () async {
+        final doc = await moved(rollBack: rollBack);
+        doc.setAttr('id', 88);
+        await doc.save();
+        final rows = await db.table(_table).get();
+        expect(rows.map((row) => (row['id'], row['title'])), [(88, 'b')]);
+      });
+
+      test('$state: a second save that throws, then a third', () async {
+        final doc = await moved(rollBack: rollBack);
+        DocObserver.on['updated'] = (m) => throw StateError('updated');
+        doc.setAttr('id', 88);
+        await expectLater(doc.save(), throwsStateError);
+        DocObserver.on.clear();
+        doc.setAttr('title', 'c');
+        await doc.save();
+        final rows = await db.table(_table).get();
+        expect(rows.map((row) => (row['id'], row['title'])), [(88, 'c')]);
+      });
+
+      test('$state: delete() removes the row, and its observers see its '
+          'key', () async {
+        final doc = await moved(rollBack: rollBack);
+        final keys = <Object?>[];
+        DocObserver.on['deleting'] = (m) => keys.add(m.keyForSaveQuery);
+        DocObserver.on['deleted'] = (m) => keys.add(m.keyForSaveQuery);
+        expect(await doc.delete(), isTrue);
+        expect(await db.table(_table).count(), 0);
+        expect(doc.exists, isFalse);
+        expect(keys, [old, old]);
+      });
+
+      test('$state: forceDelete() removes the row', () async {
+        final doc = await moved(rollBack: rollBack);
+        expect(await doc.forceDelete(), isTrue);
+        expect(await db.table(_table).count(), 0);
+      });
+
+      test('$state: refresh() reads the row', () async {
+        final doc = await moved(rollBack: rollBack);
+        await doc.refresh();
+        expect(doc.key, old);
+        expect(doc['title'], rollBack ? 'a' : 'b');
+        expect(doc.isDirty(), isFalse);
+      });
+
+      test('$state: fresh() finds the row, and leaves the model', () async {
+        final doc = await moved(rollBack: rollBack);
+        expect((await doc.fresh())!.key, old);
+        expect(doc.key, 77);
+        expect(doc.isDirty('title'), isTrue);
+      });
+
+      test('$state: increment() raises the row', () async {
+        final doc = await moved(rollBack: rollBack);
+        await doc.increment('hits');
+        expect(await db.table(_table).pluck('hits'), [1]);
+        await doc.save();
+        final rows = await db.table(_table).get();
+        expect(rows.map((row) => (row['id'], row['title'], row['hits'])), [
+          (77, 'b', 1),
+        ]);
+      });
+    }
+
+    test('and whose row is gone: nothing is taken for saved', () async {
+      final doc = await moved();
+      await db.table(_table).delete();
+      doc.setAttr('title', 'c');
+      await expectLater(doc.save(), throwsA(isA<ModelNotFoundException>()));
+      await expectLater(
+        doc.increment('hits'),
+        throwsA(isA<ModelNotFoundException>()),
+      );
+      expect(doc.isDirty('title'), isTrue);
+      expect(doc.isDirty('hits'), isFalse);
+      await expectLater(doc.refresh(), throwsA(isA<ModelNotFoundException>()));
+      expect(await doc.fresh(), isNull);
+      expect(await doc.delete(), isTrue);
+      expect(doc.exists, isFalse);
+    });
+
+    test('and both keys have a row: no guess', () async {
+      final doc = await moved();
+      await db.table(_table).insert({'id': 1, 'title': 'other'});
+      doc.setAttr('title', 'c');
+      for (final use in [
+        doc.save,
+        doc.delete,
+        doc.forceDelete,
+        doc.refresh,
+        doc.fresh,
+        () => doc.increment('hits'),
+      ]) {
+        await expectLater(use(), throwsStateError);
+      }
+      expect(await db.table(_table).orderBy('id').pluck('title'), [
+        'other',
+        'b',
+      ]);
+      expect(doc.isDirty('title'), isTrue);
+    });
+
+    test('in an observer of another save that then throws', () async {
+      final doc = await make({'title': 'a'});
+      DocObserver.on['updated'] = (m) async {
+        if (m.key != 77) {
+          m.setAttr('id', 77);
+          await m.save();
+          throw StateError('updated');
+        }
+      };
+      doc.setAttr('title', 'b');
+      await expectLater(doc.save(), throwsStateError);
+      DocObserver.on.clear();
+      doc.setAttr('title', 'c');
+      await doc.save();
+      final rows = await db.table(_table).get();
+      expect(rows.map((row) => (row['id'], row['title'])), [(77, 'c')]);
+    });
+
+    test('in an observer of an increment that then throws', () async {
+      final doc = await make({'hits': 1});
+      DocObserver.on['updated'] = (m) async {
+        if (m.key != 77) {
+          m.setAttr('id', 77);
+          await m.save();
+          throw StateError('updated');
+        }
+      };
+      await expectLater(doc.increment('hits'), throwsStateError);
+      DocObserver.on.clear();
+      doc.setAttr('title', 'c');
+      await doc.save();
+      final rows = await db.table(_table).get();
+      expect(rows.map((row) => (row['id'], row['title'], row['hits'])), [
+        (77, 'c', 2),
+      ]);
+    });
   });
 
   test('an increment whose observer throws, then the value put back', () async {
