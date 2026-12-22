@@ -392,32 +392,68 @@ final class Post extends Model {
         },
       );
 
-      test('one table that is missing is said', () async {
-        await migrate(['users']);
-        model('User', 'users');
-        await checkJson(['--fix', '--force']);
-        final (code, steps) = await checkJson();
-        expect(dart.modelSyncCode, 1);
-        expect(code, 0);
-        expect(steps['model:sync']!['status'], 'passed');
-        expect(
-          steps['model:sync']!['note'],
-          'not compared, no table (run dartisan migrate): Post',
-        );
-      });
+      const postHasNoTable = {
+        'file': 'lib/app/models/post.dart',
+        'line': null,
+        'message':
+            'Post: table [posts] does not exist; run dartisan migrate, or '
+            'check `table:`',
+        'fix': null,
+      };
 
-      test('a stale model fails, beside one without a table', () async {
+      test('one model without a table fails, beside one that has its '
+          'table', () async {
         await migrate(['users']);
         model('User', 'users');
         final (code, steps) = await checkJson();
         expect(code, 1);
-        expect(
-          findings(steps['model:sync']).single['file'],
-          endsWith('user.dart'),
+        expect(steps['model:sync']!['status'], 'failed');
+        expect(findings(steps['model:sync']), [
+          {
+            'file': 'lib/app/models/user.dart',
+            'line': null,
+            'message': 'User is out of date with the database schema',
+            'fix': 'dartisan model:sync',
+          },
+          postHasNoTable,
+        ]);
+
+        // --fix writes the one it can and leaves the other a failure.
+        final (fixed, after) = await checkJson(['--fix', '--force']);
+        expect(dart.modelSyncCode, 1);
+        expect(fixed, 1);
+        expect(findings(after['model:sync']), [postHasNoTable]);
+      });
+
+      test('a table counts when its model has no accessors region', () async {
+        await migrate(['users']);
+        model('User', 'users');
+        write(
+          'lib/app/models/user.dart',
+          file('lib/app/models/user.dart')
+              .readAsStringSync()
+              .replaceAll(RegExp('  // </?dartisan:accessors>\n'), ''),
         );
+        final (code, steps) = await checkJson();
+        expect(code, 1);
+        expect(findings(steps['model:sync']), [postHasNoTable]);
+      });
+
+      test('a model without the region needs no table', () async {
+        await migrate(['posts']);
+        model('ViewRow', 'view_rows');
+        write(
+          'lib/app/models/viewrow.dart',
+          file('lib/app/models/viewrow.dart')
+              .readAsStringSync()
+              .replaceAll(RegExp('  // </?dartisan:accessors>\n'), ''),
+        );
+        final (code, steps) = await checkJson(['--fix', '--force']);
+        expect(code, 0);
+        expect(steps['model:sync']!['status'], 'passed');
         expect(
           steps['model:sync']!['note'],
-          'not compared, no table (run dartisan migrate): Post',
+          'not compared, no table (run dartisan migrate): ViewRow',
         );
       });
 

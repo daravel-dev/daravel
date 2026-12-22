@@ -69,11 +69,11 @@ Langkah yang tidak berlaku dilewati, beserta alasannya: proyek tanpa form
 request, database yang belum punya tabel untuk model (jalankan
 `dartisan migrate` dulu), atau kode yang tidak bisa dikompilasi, yang
 dilaporkan `analyze` dan akan menghentikan `names:sync` serta test. Langkah
-yang dilewati tidak menggagalkan pemeriksaan. Bila hanya sebagian model yang
-belum punya tabel, `model:sync` membandingkan sisanya dan menyebut model-model
-itu; `dartisan model:sync --check` yang dijalankan sendiri keluar dengan kode
-1 untuk model tersebut. `names:sync` membandingkan dengan route di environment mesin ini, jadi jalankan pemeriksaan dengan
-`APP_ENV` yang sama di mana pun.
+yang dilewati tidak menggagalkan pemeriksaan. Begitu satu model sudah punya
+tabel, model yang belum punya membuat `model:sync` gagal, dan tabelnya
+disebut: jalankan `dartisan migrate`, atau periksa `table:` di model itu.
+`names:sync` membandingkan dengan route di environment mesin ini, jadi
+jalankan pemeriksaan dengan `APP_ENV` yang sama di mana pun.
 
 `--fix` menjalankan perbaikan yang aman untuk langkah yang gagal, lalu
 memeriksanya lagi: ketiga command sync, `lint --fix`, dan `dart format`. File
@@ -117,8 +117,7 @@ command yang memperbaiki temuan itu.
 `dartisan` global menjalankan pemeriksaan ini tanpa mengompilasi aplikasi,
 sehingga kode yang tidak bisa dikompilasi menjadi temuan dengan file dan
 barisnya. File CI proyek baru menjalankan `dart run bin/dartisan.dart check`
-setelah `cp .env.example .env`, `migrate`, dan `model:sync --check`, yang gagal
-bila tabel sebuah model tidak dibuat oleh migration mana pun.
+setelah `cp .env.example .env` dan `migrate`.
 
 ### Paket
 

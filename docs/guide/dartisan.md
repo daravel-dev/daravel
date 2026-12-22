@@ -65,11 +65,11 @@ A step that does not apply is skipped, with the reason: a project without
 form requests, a database without the tables of the models (run
 `dartisan migrate` first), or code that does not compile, which
 `analyze` reports and which would stop `names:sync` and the tests. A
-skipped step does not fail the check. When only some models have no table,
-`model:sync` compares the others and names those; `dartisan model:sync
---check` on its own exits 1 for them. `names:sync` compares with the routes
-of this machine's environment, so run the check with the same `APP_ENV`
-everywhere.
+skipped step does not fail the check. As soon as one model has its table, a
+model without one fails `model:sync`, with its table named: run
+`dartisan migrate`, or check the `table:` of the model. `names:sync` compares
+with the routes of this machine's environment, so run the check with the same
+`APP_ENV` everywhere.
 
 `--fix` runs the safe fixer of a step that failed and checks it again: the
 three sync commands, `lint --fix` and `dart format`. It never changes a file
@@ -111,8 +111,7 @@ there is more to say (why it was skipped, for one) and `"fixed": true` when
 The global `dartisan` runs the check without compiling the application, so
 code that does not compile is a finding with its file and line. The CI file
 of a new project runs `dart run bin/dartisan.dart check` after
-`cp .env.example .env`, `migrate` and `model:sync --check`, which fails for a
-model whose table the migrations do not create.
+`cp .env.example .env` and `migrate`.
 
 ### Packages
 

@@ -1646,9 +1646,6 @@ jobs:
       # names:sync the names with the routes of that environment.
       - run: cp .env.example .env
       - run: dart run bin/dartisan.dart migrate
-      # A model whose table the migrations do not create fails here;
-      # `dartisan check` only mentions it.
-      - run: dart run bin/dartisan.dart model:sync --check
       # Generated code, lints, format, analysis and tests: what
       # `dartisan check` runs on your machine.
       - run: dart run bin/dartisan.dart check
