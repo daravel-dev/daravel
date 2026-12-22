@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:path/path.dart' as p;
@@ -8,7 +9,6 @@ import 'package:path/path.dart' as p;
 import '../foundation/config.dart';
 import '../foundation/env.dart';
 import '../foundation/exceptions.dart';
-import '../support/str.dart';
 import 'temporary_urls.dart';
 
 /// Raised for paths escaping the disk root or missing files.
@@ -215,8 +215,17 @@ final class LocalDisk implements Disk {
   /// The file a write to [file] goes through. Random, not the time: two
   /// writers of one file, in this or another process, may start in the same
   /// microsecond, and would write over and rename each other's.
-  static File _temporary(File file) =>
-      File('${file.path}.${Str.random(16)}.tmp');
+  static File _temporary(File file) {
+    const alphabet = 'abcdefghijklmnopqrstuvwxyz0123456789';
+    final random = Random.secure();
+    final name = String.fromCharCodes(
+      List<int>.generate(
+        16,
+        (_) => alphabet.codeUnitAt(random.nextInt(alphabet.length)),
+      ),
+    );
+    return File('${file.path}.$name.tmp');
+  }
 
   /// Deletes [temp] after a failure. Never throws: the caller rethrows that
   /// failure. Windows refuses for a moment while another handle, such as a

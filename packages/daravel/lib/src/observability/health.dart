@@ -1,10 +1,10 @@
 import 'dart:async';
+import 'dart:math';
 
 import '../cache/cache.dart';
 import '../cache/stores.dart';
 import '../database/database_manager.dart';
 import '../server/coordinator.dart';
-import '../support/str.dart';
 
 /// Outcome of one [HealthCheck].
 final class HealthResult {
@@ -123,7 +123,12 @@ final class CacheHealthCheck implements LeveledHealthCheck {
     // Random, not the time: servers that share the store and are asked at
     // the same moment (a balancer checks them all at once) had one key, and
     // the first to delete it failed the others.
-    final key = 'daravel:health:${Str.random(20)}';
+    final random = Random.secure();
+    final id = [
+      for (var i = 0; i < 16; i++)
+        random.nextInt(256).toRadixString(16).padLeft(2, '0'),
+    ].join();
+    final key = 'daravel:health:$id';
     await repository.put(key, 1, ttl: const Duration(seconds: 10));
     final value = await repository.get<int>(key);
     await repository.forget(key);
