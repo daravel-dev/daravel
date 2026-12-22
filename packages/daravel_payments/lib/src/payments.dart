@@ -326,21 +326,25 @@ final class PaymentManager {
     final target = this.gateway(gateway);
     final checkout = await target.create(request);
     final now = Clock.now().toUtc();
-    await DB.table(transactionsTable).insert({
-      'order_id': request.orderId,
-      'gateway': target.name,
-      'gateway_reference': checkout.reference,
-      'amount': request.amount,
-      'currency': request.currency.toUpperCase(),
-      'status': PaymentStatus.pending.name,
-      'payer_email': request.customer?.email,
-      'payer_name': request.customer?.name,
-      'metadata': request.metadata.isEmpty
-          ? null
-          : jsonEncode(request.metadata),
-      'created_at': now,
-      'updated_at': now,
-    });
+    // Also in cancelled work: the payment is there, and its webhook would
+    // find no order.
+    await CancellationToken.uncancellable(
+      () => DB.table(transactionsTable).insert({
+        'order_id': request.orderId,
+        'gateway': target.name,
+        'gateway_reference': checkout.reference,
+        'amount': request.amount,
+        'currency': request.currency.toUpperCase(),
+        'status': PaymentStatus.pending.name,
+        'payer_email': request.customer?.email,
+        'payer_name': request.customer?.name,
+        'metadata': request.metadata.isEmpty
+            ? null
+            : jsonEncode(request.metadata),
+        'created_at': now,
+        'updated_at': now,
+      }),
+    );
     return checkout;
   }
 

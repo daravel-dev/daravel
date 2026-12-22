@@ -522,11 +522,15 @@ final class FileAdder {
           await media.save();
         }
       }
+      // The last moment to undo it; what follows is done to its end.
+      CancellationToken.current?.throwIfCancelled();
     } on Object {
       await sniffed?.cancel();
       // No row without its file, no file without its row.
       try {
-        await target.deleteDirectory(media.directory);
+        await CancellationToken.uncancellable(
+          () => target.deleteDirectory(media.directory),
+        );
       } on Object {
         // The disk failed again: the row still goes, and the error that
         // stopped the write is the one thrown.
@@ -536,7 +540,9 @@ final class FileAdder {
       );
       rethrow;
     }
-    return _stored(media, mediaCollection);
+    return CancellationToken.uncancellable(
+      () => _stored(media, mediaCollection),
+    );
   }
 
   /// The row of a new media in [collection], not saved yet.
@@ -687,9 +693,12 @@ final class FileAdder {
         media.setAttr('size', size);
         await media.save();
       }
+      CancellationToken.current?.throwIfCancelled(); // As in [_store].
     } on Object {
       try {
-        await target.deleteDirectory(media.directory);
+        await CancellationToken.uncancellable(
+          () => target.deleteDirectory(media.directory),
+        );
       } on Object {
         // The error that stopped the copy is the one thrown.
       }
@@ -699,12 +708,14 @@ final class FileAdder {
       rethrow;
     }
     try {
-      await target.delete(claim.path);
+      await CancellationToken.uncancellable(() => target.delete(claim.path));
     } on Object {
       // Added: the row's UUID refuses the token from now on, and the
       // lifecycle rule removes the staged file.
     }
-    return _stored(media, mediaCollection);
+    return CancellationToken.uncancellable(
+      () => _stored(media, mediaCollection),
+    );
   }
 
   void _guardAccepted(

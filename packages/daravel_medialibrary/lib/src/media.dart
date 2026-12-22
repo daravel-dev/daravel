@@ -343,7 +343,8 @@ final class _MediaObserver extends ModelObserver<Media> {
 
   @override
   Future<bool?> deleted(Media media) async {
-    await media.removeFiles();
+    // Also in cancelled work: nothing else knows of the files any more.
+    await CancellationToken.uncancellable(media.removeFiles);
     return null;
   }
 }
