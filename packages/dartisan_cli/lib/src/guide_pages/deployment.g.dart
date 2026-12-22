@@ -504,7 +504,8 @@ What places and sizes the server is read once, when it is started:
 `APP_PROCESSES`, `APP_HOST`, `APP_PORT`, `APP_ISOLATES`, `DB_POOL_SIZE`,
 `SERVER_EMBED_*`, `SERVER_MEMORY_*` and `SERVER_READY_TIMEOUT`. Changing one of
 these takes a restart, not a swap. A release whose `.env` names stores that
-the processes do not share is rolled back, as such a server refuses to start.
+the processes do not share, or that `APP_CLUSTERED=true` refuses, is rolled
+back, as such a server refuses to start.
 
 ### Several replicas
 
@@ -547,9 +548,10 @@ more (the `APP_PROCESSES` check still runs), and
 both; a value of it that is not a boolean is read as unset for the
 warning, and refused where the server would refuse. The check runs where
 `Application.serveWith` serves (`bin/server.dart`, `dartisan serve`,
-`reverb:start`), once per server: with `APP_PROCESSES` above 1, in the
-parent after its own check and before any process starts, not in the
-children; otherwise before the embedded queue and scheduler start.
+`reverb:start`): with `APP_PROCESSES` above 1, in the parent after its own
+check and before any process starts, and again in each process, without the
+warning, since a swap can start one with another `.env`; otherwise before
+the embedded queue and scheduler start.
 `queue:work`, `schedule:run` and the other commands do not run it, so give
 them the environment of the replicas. `dartisan doctor` reports what
 `APP_CLUSTERED=true` refuses as an error; it leaves out the warning, which

@@ -3158,7 +3158,10 @@ final class Application {
       // swap may have started this child from another one.
       final siblings = probe.env.integer('DARAVEL_PROCESS_COUNT', 1);
       if (siblings > 1) {
-        probe._ensureProcessesShareState(siblings);
+        probe
+          .._ensureProcessesShareState(siblings)
+          // The parent has said the warnings, once for all its children.
+          .._ensureClusterSharesState(warns: false);
       }
     } else {
       // A child of APP_PROCESSES leaves it to its parent, which checked.
@@ -3923,10 +3926,12 @@ final class Application {
   /// replicas seldom share its directory); unset, a production server
   /// with such stores logs one warning; `false` checks nothing.
   /// `APP_PROCESSES_ALLOW_UNSHARED_STATE=true` accepts them either way.
-  /// Called once per server: in the parent of `APP_PROCESSES` after
-  /// [_ensureProcessesShareState], or in a server of one process; never
-  /// in a child of `APP_PROCESSES`.
-  void _ensureClusterSharesState() {
+  /// Called in the parent of `APP_PROCESSES` after
+  /// [_ensureProcessesShareState], or in a server of one process; and with
+  /// [warns] false, which only refuses, in each child of several processes: a
+  /// swap may have started it from a release whose `.env` its parent never
+  /// read.
+  void _ensureClusterSharesState({bool warns = true}) {
     final raw = env.maybeString('APP_CLUSTERED')?.trim() ?? '';
     final clustered = raw.isEmpty ? null : env.boolean('APP_CLUSTERED');
     if (clustered == false ||
@@ -3953,6 +3958,9 @@ final class Application {
         'APP_PROCESSES_ALLOW_UNSHARED_STATE=true to accept caches, rate '
         'limits and locks of their own in every instance.',
       );
+    }
+    if (!warns) {
+      return;
     }
     logger.warning(
       'APP_ENV=production with state that other instances would not see: '

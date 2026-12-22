@@ -529,8 +529,8 @@ Tempat dan ukuran server dibaca satu kali, saat server dijalankan:
 `APP_PROCESSES`, `APP_HOST`, `APP_PORT`, `APP_ISOLATES`, `DB_POOL_SIZE`,
 `SERVER_EMBED_*`, `SERVER_MEMORY_*`, dan `SERVER_READY_TIMEOUT`. Mengubah salah
 satunya perlu restart, bukan swap. Rilis yang `.env`-nya memakai penyimpanan
-yang tidak dibagi antarproses di-rollback, sama seperti server dengan
-pengaturan itu menolak start.
+yang tidak dibagi antarproses, atau yang ditolak `APP_CLUSTERED=true`,
+di-rollback, sama seperti server dengan pengaturan itu menolak start.
 
 ### Beberapa replika
 
@@ -577,10 +577,11 @@ untuk membungkamnya. `APP_CLUSTERED=false` tidak memeriksa apa pun lagi
 keduanya; nilainya yang bukan boolean dibaca sebagai tidak diset untuk
 peringatan, dan ditolak di tempat server akan menolak. Pemeriksaan berjalan
 di tempat `Application.serveWith` melayani (`bin/server.dart`,
-`dartisan serve`, `reverb:start`), sekali per server: dengan
-`APP_PROCESSES` di atas 1, di proses induk setelah pemeriksaannya sendiri
-dan sebelum proses mana pun start, bukan di proses anak; selain itu,
-sebelum queue dan scheduler tertanam start. `queue:work`, `schedule:run`,
+`dartisan serve`, `reverb:start`): dengan `APP_PROCESSES` di atas 1, di
+proses induk setelah pemeriksaannya sendiri dan sebelum proses mana pun
+start, lalu sekali lagi di setiap proses, tanpa peringatannya, karena swap
+bisa menjalankan proses dengan `.env` lain; selain itu, sebelum queue dan
+scheduler tertanam start. `queue:work`, `schedule:run`,
 dan command lain tidak menjalankannya, jadi beri mereka environment yang
 sama dengan replika. `dartisan doctor` melaporkan apa yang ditolak
 `APP_CLUSTERED=true` sebagai error; peringatannya tidak ikut dilaporkan,

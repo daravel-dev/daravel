@@ -251,7 +251,7 @@ void main() {
       expect(outcome.warnings, isEmpty);
     });
 
-    test('a child of APP_PROCESSES leaves the check to its parent', () async {
+    test('a child without siblings leaves the check to its parent', () async {
       final outcome = await _serve({
         'APP_CLUSTERED': 'true',
         'DARAVEL_PROCESS_INDEX': '0',
@@ -277,6 +277,32 @@ void main() {
     test('and refuses stores the processes do not share', () async {
       final outcome = await _serve({...child, ..._unshared});
       expect('${outcome.refused}', contains('APP_PROCESSES=2'));
+    });
+
+    test('and refuses stores the replicas do not share, as a cold start '
+        'does', () async {
+      final outcome = await _serve({
+        ...child,
+        ..._shared,
+        'APP_CLUSTERED': 'true',
+        'CACHE_LIMITER': 'file',
+      });
+      expect(
+        '${outcome.refused}',
+        allOf(contains('APP_CLUSTERED=true'), contains('CACHE_LIMITER=file')),
+      );
+    });
+
+    test('and leaves the warning of a production server to its parent, '
+        'which says it once', () async {
+      final outcome = await _serve({
+        ...child,
+        ..._shared,
+        'APP_ENV': 'production',
+        'CACHE_LIMITER': 'file',
+      });
+      expect(outcome.refused, isNull);
+      expect(outcome.warnings, isEmpty);
     });
 
     test('and serves with them when that is accepted', () async {
