@@ -155,7 +155,7 @@ implementation signs and verifies.
 
 A new project logs in with personal access tokens. To use JWT instead,
 register that guard and make it the default one, so that `Mw.auth()` and
-`Auth.user()` ask it:
+`Auth.user()` ask it (`shouldUse` wins over `AUTH_GUARD` in `.env`):
 
 <!-- include: packages/daravel/test/docs/security_examples_test.dart#auth-jwt-guard -->
 ```dart

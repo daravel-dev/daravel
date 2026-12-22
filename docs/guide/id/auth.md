@@ -161,11 +161,11 @@ menyertakannya), di sistem lain, atau dengan `DARAVEL_NATIVE_CRYPT=false`,
 implementasi Dart yang menandatangani dan memverifikasi.
 
 ### Register, login, dan logout dengan JWT
-<!-- sha256:5a1506a6ffbd -->
+<!-- sha256:1302729b76cf -->
 
 Proyek baru login dengan personal access token. Untuk memakai JWT sebagai
 gantinya, daftarkan guard-nya dan jadikan guard default, sehingga `Mw.auth()`
-dan `Auth.user()` memakainya:
+dan `Auth.user()` memakainya (`shouldUse` mengalahkan `AUTH_GUARD` di `.env`):
 
 <!-- include: packages/daravel/test/docs/security_examples_test.dart#auth-jwt-guard -->
 ```dart
