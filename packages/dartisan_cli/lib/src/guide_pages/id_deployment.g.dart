@@ -416,6 +416,88 @@ proses berisi dua isolate di mesin delapan core. Platform container
 melakukan hal yang sama dengan replika; pakai satu proses per replika di
 sana ([Beberapa replika](#beberapa-replika)).
 
+### Berganti ke rilis baru
+
+Dengan `APP_PROCESSES` di atas 1, `SIGHUP` ke supervisor mengganti
+prosesnya dengan proses baru tanpa satu request pun ditolak:
+
+1. Supervisor menjalankan generasi baru dari apa yang sekarang ada di
+   path tempat ia dijalankan (arahkan symlink `current` ke rilis baru
+   lebih dulu), di bank port yang lain: `APP_PORT + N` sampai
+   `APP_PORT + 2N - 1`, lalu kembali ke bank pertama pada swap
+   berikutnya. Blok `upstream` yang dicetak mencantumkan kedua bank.
+2. Supervisor menunggu sampai setiap proses baru menjawab `/up/ready`
+   dengan `200` (health path dari `withRouting`, ditambah `/ready`; port
+   yang menerima koneksi bila tidak ada), dalam
+   `ServeOptions.readyTimeout` (30 detik).
+3. Lalu generasi lama dihentikan seperti oleh `SIGTERM`: `/up/ready`
+   menjawab `503`, proses berhenti menerima koneksi, dan request yang
+   sedang berjalan selesai dalam `SHUTDOWN_TIMEOUT`. Sejak itu proses
+   yang mati dijalankan ulang dari rilis baru, dan hitungan crash mulai
+   dari nol.
+
+Bila proses baru mati, atau tidak siap tepat waktu, generasi baru
+dimatikan dan generasi lama tetap melayani: log mencatat
+`Swap rolled back: <alasan>`, beserta jawaban terakhir dari readiness-nya.
+Port bank lain yang sudah dipakai (aplikasi lain di `APP_PORT + N`)
+menolak swap sebelum apa pun dijalankan, dan proses baru baru dianggap
+siap bila menjawab dengan token generasinya, sehingga server lain di
+port-nya tidak pernah dikira proses itu. `SIGHUP` selama swap berjalan
+ditolak dengan peringatan, tidak diantrekan. Dijalankan di terminal,
+`SIGHUP` adalah hangup terminal (sesi ssh ditutup) dan menghentikan
+server seperti `SIGTERM`; swap ditujukan untuk server yang berjalan tanpa
+terminal (systemd, container, `nohup`). Container yang diberi terminal
+(`docker run -t`, Compose `tty: true`) juga memilikinya: di sana `SIGHUP`
+menghentikannya, bukan melakukan swap.
+
+`/up/ready` harus menjawab supervisor tanpa autentikasi dari `127.0.0.1`
+(`APP_HOST`): di balik middleware autentikasi, `401`, `403`, `404`, atau
+redirect membuat setiap swap di-rollback setelah timeout. Supervisor
+mengirim token-nya di `x-daravel-process-token`, dan route yang ditambahkan
+`withRouting` menjawab dengannya; route `/up/ready` buatan sendiri juga
+harus memantulkannya. Dengan `APP_HOST` yang bukan alamat loopback, token
+itu melintasi jaringan tanpa enkripsi: token hanya membedakan proses anak
+dari server lain, dan tidak memberi hak apa pun.
+
+Selama drain kedua generasi berjalan: apa yang dijalankan
+`SERVER_EMBED_SCHEDULER` dan `SERVER_EMBED_QUEUE` (scheduler, worker
+queue) berjalan di proses lama dan baru sampai `SHUTDOWN_TIMEOUT`. Beri
+task terjadwal yang harus berjalan sekali `onOneServer()` atau
+`withoutOverlapping()`, di cache store bersama.
+
+Proxy harus mengirim request hanya ke proses yang sudah siap: Caddy dengan
+`health_uri /up/ready` (dan `lb_try_duration`), HAProxy dengan
+`option httpchk GET /up/ready`. nginx tanpa health check aktif mengirim
+request ke proses baru begitu proses itu listen, sebelum siap, jadi di
+sana kesiapannya hanya menentukan apakah swap dilanjutkan. Blok yang
+dicetak memberi setiap server `max_fails=0`: tanpa itu koneksi yang
+ditolak ke bank yang menganggur menandainya mati selama `fail_timeout`
+(10 detik), dan nginx tidak akan mengirim request ke generasi baru selama
+itu.
+
+```
+reverse_proxy 127.0.0.1:8000 127.0.0.1:8001 127.0.0.1:8002 127.0.0.1:8003 {
+    health_uri /up/ready
+    health_interval 1s
+    lb_try_duration 5s
+}
+```
+
+Isi `SHUTDOWN_DRAIN_DELAY` dengan interval pemeriksaan proxy (`1s` di
+sini): proses lama lalu tetap membuka port-nya selama itu, dengan
+`/up/ready` menjawab `503`, sebelum menutupnya. Tanpanya, request yang
+dikirim proxy tepat saat port ditutup akan di-reset: nginx dan Caddy
+mencoba ulang `GET`, bukan `POST`. Delay itu diambil dari waktu yang
+dimiliki request yang sedang berjalan dalam `SHUTDOWN_TIMEOUT`, jadi
+paling lama setengahnya (yang lebih panjang dipotong, dengan peringatan
+saat start).
+
+Swap menjalankan executable yang sama dengan argumen yang sama, jadi
+cocok untuk binary AOT di balik symlink (`/srv/app/current/server`): build
+rilis baru di samping yang lama, pindahkan symlink, kirim `SIGHUP`
+(`systemctl reload` dengan `ExecReload=/bin/kill -HUP $MAINPID`). Tidak
+tersedia di Windows.
+
 ### Beberapa replika
 
 Replika dari satu server di belakang load balancer (Kubernetes, ECS, Cloud

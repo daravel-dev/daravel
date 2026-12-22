@@ -492,7 +492,11 @@ const Map<String, (int, String)> _knownLongLived = {
     'the coordinator and its lag probe (_probeLag), created at boot; the '
         "channels' timeout sweep runs detached",
   ),
-  'server/process_supervisor.dart': (5, 'the process supervisor'),
+  'server/process_supervisor.dart': (
+    6,
+    'the process supervisor: children output, SIGINT, SIGTERM, SIGHUP '
+        '(a swap), the parent watch',
+  ),
   'server/supervisor.dart': (7, 'the isolate supervisor'),
   'support/facades.dart': (1, 'DB.listen, a call'),
   'validation/dns.dart': (
@@ -576,6 +580,8 @@ const Map<String, String> _knownFutureFields = {
       '_unregister catches every error: never fails',
   'server/coordinator.dart:completer': 'per call, completed by its reply',
   'server/process_supervisor.dart:_done': 'completed with no error',
+  'server/process_supervisor.dart:_incomingFailed':
+      'completed with a reason, never an error; one swap at a time',
   'server/supervisor.dart:_done': 'completed with no error',
   'server/supervisor.dart:_ready': 'per worker spawn, one owner',
   'server/supervisor.dart:exited': 'rolling restart: completed with no error',

@@ -844,6 +844,7 @@ final class Supervisor {
       maxHeaders: spawn.options.maxHeaders,
       accessLog: spawn.options.accessLog,
       drainGrace: spawn.options.drainGrace,
+      drainDelay: spawn.options.drainDelay,
     );
     control.listen((Object? message) {
       if (message == 'drain') {

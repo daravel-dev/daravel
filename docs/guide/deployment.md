@@ -392,6 +392,84 @@ endpoints: four processes of two isolates on an eight-core machine.
 Container platforms do the same with replicas; use one process per
 replica there ([Several replicas](#several-replicas)).
 
+### Swapping to a new release
+
+With `APP_PROCESSES` above 1, `SIGHUP` to the supervisor swaps its
+processes for new ones without a refused request:
+
+1. It starts a new generation from what is now at the path it was started
+   from (point a `current` symlink at the new release first), on the
+   other bank of ports: `APP_PORT + N` to `APP_PORT + 2N - 1`, then back
+   to the first bank at the next swap. The printed `upstream` block lists
+   both banks.
+2. It waits until each new process answers `/up/ready` with `200`
+   (the health path of `withRouting`, with `/ready`; a port that accepts
+   connections when there is none), within `ServeOptions.readyTimeout`
+   (30 s).
+3. Then it stops the old generation as `SIGTERM` does: `/up/ready` answers
+   `503`, it stops accepting, and requests in progress finish within
+   `SHUTDOWN_TIMEOUT`. From here, a process that exits is restarted from
+   the new release, and the crash count starts again.
+
+When a new process exits, or is not ready in time, the new generation is
+killed and the old one serves on: `Swap rolled back: <reason>` is logged,
+with what the readiness last answered. A port of the other bank already in
+use (another application on `APP_PORT + N`) refuses the swap before
+anything starts, and a new process counts as ready only when it answers
+with its generation's token, so another server on its port is never
+taken for it. A `SIGHUP` during a swap is refused with a warning, not
+queued. Run in a terminal, `SIGHUP` is the terminal's hangup (an ssh
+session closed) and stops the server as `SIGTERM` does; the swap is for a
+server run without one (systemd, a container, `nohup`). A container given
+a terminal (`docker run -t`, Compose `tty: true`) has one too: there
+`SIGHUP` stops it instead of swapping.
+
+`/up/ready` must answer the supervisor without authentication from
+`127.0.0.1` (`APP_HOST`): behind an authentication middleware, a `401`,
+`403`, `404` or a redirect rolls every swap back after the timeout. The
+supervisor sends its token in `x-daravel-process-token`, and the route
+`withRouting` adds answers with it; a custom `/up/ready` route must echo
+it too. With an `APP_HOST` that is not a loopback address the token
+crosses the network in clear: it only tells a child from another server,
+and grants nothing.
+
+During the drain both generations run: what `SERVER_EMBED_SCHEDULER` and
+`SERVER_EMBED_QUEUE` start (the scheduler, queue workers) runs in the old
+and the new processes for up to `SHUTDOWN_TIMEOUT`. Give scheduled tasks
+that must run once `onOneServer()` or `withoutOverlapping()`, on a shared
+cache store.
+
+The proxy must send requests only to processes that are ready: Caddy's
+`health_uri /up/ready` (with `lb_try_duration`), HAProxy's
+`option httpchk GET /up/ready`. nginx without active health checks sends
+requests to a new process as soon as it listens, before it is ready, so
+there its readiness only decides whether the swap goes on. The printed
+block gives each server `max_fails=0`: otherwise a refused connection to
+the idle bank marks it down for `fail_timeout` (10 s), and nginx would not
+send a new generation requests for that long.
+
+```
+reverse_proxy 127.0.0.1:8000 127.0.0.1:8001 127.0.0.1:8002 127.0.0.1:8003 {
+    health_uri /up/ready
+    health_interval 1s
+    lb_try_duration 5s
+}
+```
+
+Set `SHUTDOWN_DRAIN_DELAY` to the proxy's check interval (`1s` here): an
+old process then keeps its port open that long, `/up/ready` answering
+`503`, before it closes it. Without it, a request the proxy sends in the
+moment the port closes is reset: nginx and Caddy retry a `GET`, not a
+`POST`. The delay comes out of the time the requests in flight have
+within `SHUTDOWN_TIMEOUT`, so it takes at most half of it (a longer one is
+cut, with a warning at the start).
+
+The swap starts the same executable with the same arguments, so it suits
+an AOT binary behind a symlink (`/srv/app/current/server`): build the new
+release next to the old one, move the symlink, send `SIGHUP`
+(`systemctl reload` with `ExecReload=/bin/kill -HUP $MAINPID`). Not on
+Windows.
+
 ### Several replicas
 
 Replicas of one server behind a load balancer (Kubernetes, ECS, Cloud Run,
