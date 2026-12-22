@@ -225,8 +225,9 @@ keep the isolate busy with microtasks, so a timer around that loop (a
   running. Its `ctx.cancelled` is set, and it runs with `ctx.cancellation` as
   `CancellationToken.current`: a `DB.transaction` it is still in rolls back
   with `OperationCancelledException` instead of committing. Its next query,
-  `Cache.lock` or dispatch throws that exception and does nothing. A query
-  already sent runs to its end.
+  `Cache.lock` or dispatch throws that exception and does nothing. The query
+  it is in is stopped on PostgreSQL, MySQL and MariaDB.
+  `token.remaining` is the time left, for a client with a timeout of its own.
   `WithoutOverlapping` keeps its lock until `expiresAfter`. A worker whose job
   timed out and was released stops with exit code 1 (`queue:work` ends the
   process), so the process manager starts a fresh one.

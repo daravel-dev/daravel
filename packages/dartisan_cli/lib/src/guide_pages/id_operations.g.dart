@@ -425,11 +425,17 @@ bahwa request-nya gagal:
 | Saat timeout, pekerjaan sedang berada di | Yang terjadi |
 | :-- | :-- |
 | `DB.transaction`, tanpa query yang berjalan | langsung di-rollback; apa pun yang masih dicoba di dalamnya melempar `OperationCancelledException` |
-| sebuah query | query berjalan sampai selesai, lalu transaksinya di-rollback; tanpa transaksi, yang ditulis query itu tetap ada |
+| sebuah query | PostgreSQL, MySQL, dan MariaDB menghentikannya, transaksinya di-rollback, dan koneksinya kembali ke pool. SQLite menjalankan statement sekaligus, jadi tidak ada yang sedang berjalan saat timeout |
+| menunggu koneksi dari pool | tidak ada yang dijalankan pada koneksi yang didapat kemudian |
 | `Cache.lock(...).block` | berhenti menunggu, dan lock tidak diambil |
 | job dari antrean `sync` | job dibatalkan dan gagal, tanpa percobaan ulang |
 | callback after-commit | callback berjalan sampai selesai: transaksinya sudah di-commit |
 | selain itu | terus berjalan sampai query, lock, atau dispatch berikutnya, yang melempar exception |
+
+Query dihentikan dengan cancel request PostgreSQL, atau dengan `KILL QUERY`
+lewat koneksi kedua di MySQL dan MariaDB, sehingga kedua server itu perlu
+ruang untuk satu koneksi tambahan saat itu. Bila gagal, pool menutup koneksi
+query tersebut.
 
 Warning kedua kemudian hanya muncul untuk pekerjaan yang masih berjalan satu
 detik atau lebih. Exception yang mengakhiri handler yang dibatalkan tidak

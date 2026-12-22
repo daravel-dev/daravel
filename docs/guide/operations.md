@@ -393,11 +393,16 @@ connection back and does not write after the client was told it failed:
 | At the timeout the work is in | What happens to it |
 | :-- | :-- |
 | `DB.transaction`, no query running | it rolls back at once; what its body still tries throws `OperationCancelledException` |
-| a query | the query runs to its end, then the transaction rolls back; without one, the query's own write stays |
+| a query | PostgreSQL, MySQL and MariaDB stop it, its transaction rolls back, and the connection goes back to the pool. SQLite runs a statement in one go, so none is running at the timeout |
+| a wait for a connection of the pool | nothing runs on the connection it gets later |
 | `Cache.lock(...).block` | the wait ends, and the lock is not taken |
 | a job of the `sync` queue | the job is cancelled and fails, without a retry |
 | an after-commit callback | the callbacks run to their end: the transaction has committed |
 | anything else | it runs on until its next query, lock or dispatch, which throws |
+
+A query is stopped with PostgreSQL's cancel request, or with `KILL QUERY` over
+a second connection on MySQL and MariaDB, so those servers need room for one
+more connection then. When that fails, the pool closes the query's connection.
 
 The second warning then comes only for work that ran on for a second or more.
 The exception that ends a cancelled handler is not reported as an error, and
