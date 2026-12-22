@@ -142,7 +142,7 @@ sebelum pindah ke versi minor baru.
 | `cache:clear [--locks]`, `cache:prune-expired [store]`, `storage:link`, `static:hash`, `coordinator:stats [--url] [--token] [--json]` | Cache (lock tetap ada kecuali dengan `--locks`; entri kedaluwarsa dari store `database` dan `file`, lihat [Cache](background.md#cache)), link storage publik, versi file statis ([Respons](responses.md#file-statis)), coordinator server yang sedang berjalan beserta saran ([Operasional](operations.md#yang-dipantau)) |
 
 ## Generator
-<!-- sha256:d84753dc3da5 -->
+<!-- sha256:09354334ca64 -->
 
 `make:model [-m -f -s -c -p -r --api --all --path]`, `make:migration`,
 `make:seeder`, `make:factory`, `make:controller [--api --resource --model]`,
@@ -152,6 +152,14 @@ sebelum pindah ke versi minor baru.
 `make:provider`, `make:command`, dan
 `make:test`. Masing-masing menulis file dari template dan menambahkannya ke
 registry yang sesuai di `bootstrap/`.
+
+`dartisan` global menjalankannya, juga `stub:publish`, di `dartisan_cli`
+milik proyek tanpa mengompilasi aplikasi Anda. Karena itu generator selesai
+dalam sekitar satu detik (run pertama mengompilasi CLI-nya) dan tetap bisa
+dipakai saat aplikasi sedang tidak bisa dikompilasi. Tanpa `dartisan` global,
+`dart run dartisan_cli:dartisan make:policy ...` melakukan hal yang sama;
+`dart run bin/dartisan.dart make:policy ...` mengompilasi aplikasi setiap
+kali.
 
 Model bisa disimpan di dalam folder. `make:model Billing/Invoice` menulis
 `lib/app/models/billing/invoice.dart`, seperti Laravel menulis

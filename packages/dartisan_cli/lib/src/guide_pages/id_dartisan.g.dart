@@ -148,6 +148,14 @@ sebelum pindah ke versi minor baru.
 `make:test`. Masing-masing menulis file dari template dan menambahkannya ke
 registry yang sesuai di `bootstrap/`.
 
+`dartisan` global menjalankannya, juga `stub:publish`, di `dartisan_cli`
+milik proyek tanpa mengompilasi aplikasi Anda. Karena itu generator selesai
+dalam sekitar satu detik (run pertama mengompilasi CLI-nya) dan tetap bisa
+dipakai saat aplikasi sedang tidak bisa dikompilasi. Tanpa `dartisan` global,
+`dart run dartisan_cli:dartisan make:policy ...` melakukan hal yang sama;
+`dart run bin/dartisan.dart make:policy ...` mengompilasi aplikasi setiap
+kali.
+
 Model bisa disimpan di dalam folder. `make:model Billing/Invoice` menulis
 `lib/app/models/billing/invoice.dart`, seperti Laravel menulis
 `app/Models/Billing/Invoice.php`, dan `make:model Payment

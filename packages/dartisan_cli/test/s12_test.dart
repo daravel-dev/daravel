@@ -1139,7 +1139,7 @@ final class Score extends Model {
         ['migrate', '--seed'],
         ['migrate', '--help'],
         ['serve', '--watch'],
-        ['make:model', 'Post'],
+        ['make:e2e', 'login'],
       ]) {
         expect(
           GlobalDartisanRunner.delegates(args, inProject: true),
@@ -1164,8 +1164,13 @@ final class Score extends Model {
       );
     });
 
-    test('request:sync runs from the project package, not its CLI', () {
+    test('request:sync and the generators run from the project package, '
+        'not its CLI', () {
       for (final args in [
+        ['make:model', 'Post', '-m'],
+        ['make:migration', 'create_posts_table'],
+        ['make:policy', '--help'],
+        ['help', 'make:test'],
         ['request:sync'],
         ['request:sync', 'StoreNoteRequest', '--check'],
         ['help', 'request:sync'],

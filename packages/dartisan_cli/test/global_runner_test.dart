@@ -57,6 +57,34 @@ void main() {
     expect((await dartisan(['route:list'])).$2, isEmpty);
   });
 
+  /// `dartisan [args]` as the project's own `dartisan_cli` runs it.
+  Future<int> inPackage(List<String> args) => IOOverrides.runZoned(
+    () => GlobalDartisanRunner().execute(
+      args,
+      environment: const {GlobalDartisanRunner.inProjectPackage: '1'},
+    ),
+    getCurrentDirectory: () => root,
+  );
+
+  test('the generators write without compiling the application', () async {
+    projectCli('class Order {}\nvoid main() => print(Order().total);\n');
+    expect(await inPackage(['make:model', 'Order', '-m']), 0);
+    expect(await inPackage(['make:policy', 'Order', '--model=Order']), 0);
+    expect(await inPackage(['make:command', 'PruneOrders']), 0);
+    String read(String path) =>
+        File(p.join(root.path, path)).readAsStringSync();
+    expect(read('lib/app/models/order.dart'), contains('class Order '));
+    expect(read('bootstrap/migrations.dart'), contains('CreateOrdersTable()'));
+    expect(
+      read('bootstrap/policies.dart'),
+      contains('gate.policy<Order>(const OrderPolicy())'),
+    );
+    expect(read('bootstrap/commands.dart'), contains('PruneOrders'));
+    // As bin/dartisan.dart answers: 1 for nothing written, 64 for usage.
+    expect(await inPackage(['make:policy', 'Order', '--model=Order']), 1);
+    expect(await inPackage(['make:observer', 'Order']), 64);
+  });
+
   test('a migrate that ran and failed gets no such advice', () async {
     projectCli("import 'dart:io';\nvoid main() => exitCode = 1;\n");
     expect(await dartisan(['migrate']), (1, ''));
