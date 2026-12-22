@@ -762,8 +762,9 @@ final class DatabaseManager {
   /// did outside the database, such as a unique lock taken at dispatch
   /// (Laravel's `addCallbackForRollback`). A savepoint that is released
   /// passes its callbacks to the level around it, so that level's rollback
-  /// still runs them; a commit drops them. Outside a transaction (or
-  /// directly inside a test baseline, which is not the application's) it
+  /// still runs them; a commit drops them. Those of a savepoint end before
+  /// the next savepoint of the level around it starts. Outside a transaction
+  /// (or directly inside a test baseline, which is not the application's) it
   /// does nothing. A callback that throws is logged and the others still
   /// run; the error that caused the rollback is the one the caller sees.
   void afterRollback(FutureOr<void> Function() callback) {
