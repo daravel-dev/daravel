@@ -623,6 +623,18 @@ far on such a route, also when its handler reads `request.bodyStream()`. The
 files of a multipart form are read as for `request.file(...)`; use that,
 since `request.bodyStream()` is empty after it.
 
+A middleware that reads `request.bodyStream()` leaves nothing to compare: a
+repeat with a body then gets a `409` with `Idempotency-Replayed: true` and
+without `Retry-After`, and does not run, be its body the same or another. (The
+[native engine](deployment.md#native-http-engine-experimental) holds a body of
+up to `HTTP_NATIVE_INLINE_BODY`, 1 MiB, in memory; one that small can be read
+again and is compared.) Such a middleware says what it read, and repeats are
+compared by that on both engines:
+
+```dart
+IdempotentMiddleware.compareBody(request, checksum);
+```
+
 For a browser app
 on another origin, expose `Retry-After` and `Idempotency-Replayed` in your
 CORS settings (`exposedHeaders`), or the client cannot see them: it takes the

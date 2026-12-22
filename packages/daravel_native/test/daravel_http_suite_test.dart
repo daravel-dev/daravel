@@ -188,6 +188,8 @@ import '../../daravel/test/http/idempotent_hung_test.dart'
     as http_idempotent_hung;
 import '../../daravel/test/http/idempotent_routes_test.dart'
     as http_idempotent_routes;
+import '../../daravel/test/http/idempotent_streamed_body_test.dart'
+    as http_idempotent_streamed_body;
 import '../../daravel/test/http/json_depth_test.dart' as http_json_depth;
 import '../../daravel/test/foundation/boot_rollback_test.dart'
     as foundation_boot_rollback;
@@ -423,6 +425,10 @@ void main() {
   group('http/debug_route_miss_test.dart', http_debug_route_miss.main);
   group('http/idempotent_hung_test.dart', http_idempotent_hung.main);
   group('http/idempotent_routes_test.dart', http_idempotent_routes.main);
+  group(
+    'http/idempotent_streamed_body_test.dart',
+    http_idempotent_streamed_body.main,
+  );
   group('http/json_depth_test.dart', http_json_depth.main);
   group('foundation/boot_rollback_test.dart', foundation_boot_rollback.main);
   group(

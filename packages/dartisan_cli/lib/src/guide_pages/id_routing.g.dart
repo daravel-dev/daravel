@@ -673,6 +673,19 @@ membaca `request.bodyStream()`. File dalam form multipart dibaca seperti pada
 `request.file(...)`; pakai itu, karena `request.bodyStream()` sudah kosong
 setelahnya.
 
+Middleware yang membaca `request.bodyStream()` tidak menyisakan apa pun untuk
+dibandingkan: pengulangan yang membawa body lalu mendapat `409` dengan
+`Idempotency-Replayed: true` dan tanpa `Retry-After`, dan tidak berjalan, baik
+body-nya sama maupun berbeda. ([Engine native](deployment.md#engine-http-native-eksperimental)
+menampung body sampai `HTTP_NATIVE_INLINE_BODY`, 1 MiB, di memori; body sekecil
+itu bisa dibaca lagi dan tetap dibandingkan.) Middleware seperti itu memberi
+tahu apa yang dibacanya, dan di kedua engine pengulangan dibandingkan dengan
+itu:
+
+```dart
+IdempotentMiddleware.compareBody(request, checksum);
+```
+
 Untuk aplikasi browser
 di origin lain, buka `Retry-After` dan `Idempotency-Replayed` di pengaturan
 CORS Anda (`exposedHeaders`). Tanpa itu client tidak bisa melihatnya: ia
