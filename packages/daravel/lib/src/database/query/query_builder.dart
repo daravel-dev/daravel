@@ -1452,6 +1452,8 @@ final class QueryBuilder {
 
   static final RegExp _asAlias = RegExp(r'\s+as\s+', caseSensitive: false);
 
+  static final RegExp _bareName = RegExp(r'^[A-Za-z_][A-Za-z0-9_]*$');
+
   /// [aggregate] over the rows that [rows] returns, as a subquery.
   static QueryAst _over(QueryAst rows, AggregateClause aggregate) {
     var column = aggregate.column;
@@ -1464,7 +1466,10 @@ final class QueryBuilder {
         // The value of a JSON path has no name of its own to be read by.
         rows.columns.add('$column as aggregate_value');
         column = 'aggregate_value';
-      } else if (column is String && column != '*') {
+      } else if ((column is String && column != '*') ||
+          (column is RawExpression && _bareName.hasMatch(column.sql))) {
+        // Raw SQL other than a name has none to be read by: it reads the
+        // columns below. Laravel selects it as well, and fails.
         rows.columns.add(column);
       } else if (rows.joins.isNotEmpty && !rows.distinct) {
         // The alias may be in the table's name: `posts as p`.

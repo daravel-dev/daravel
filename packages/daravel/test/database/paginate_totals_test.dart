@@ -397,6 +397,14 @@ void paginationTotalTests(DatabaseOpener open) {
       expect(await query.sum('item_id'), 8);
       expect(await query.max('item_id'), 4);
       expect(await query.count('item_id'), 4);
+      expect(await query.sum(DB.raw('item_id')), 8);
+      // Any other SQL reads the columns of the query's own table.
+      expect(await query.sum(DB.raw('n * 2')), 28);
+      // A column of both tables is ambiguous, as it is by its name.
+      await expectLater(
+        query.sum(DB.raw('id')),
+        throwsA(isA<QueryException>()),
+      );
     });
 
     test('with HAVING may read a JSON path that the query does not '

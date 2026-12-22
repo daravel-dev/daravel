@@ -2359,7 +2359,7 @@ time atau timestamp tanpa presisi menyimpan 6 digit), dan untuk kolom
 `time(p)`, yang tidak ditulis cast tanggal mana pun.
 
 ## Paginasi
-<!-- sha256:d69c48ae1b38 -->
+<!-- sha256:661f24422d50 -->
 
 `paginate()`, `simplePaginate()`, dan `cursorPaginate()` membaca halaman
 (atau cursor) dan path absolut dari request saat ini, seperti Laravel, dan
@@ -2396,10 +2396,11 @@ setiap baris yang dihitung, seperti di Laravel.
 `count()` dan agregat lainnya membaca union, atau query dengan `having`,
 dengan cara yang sama: `sum('total')` menjumlahkan kolom `total` dari
 baris-barisnya, dan `limit`-nya berlaku. SQL mentah (`sum(DB.raw('n * 2'))`)
-juga membaca baris-baris itu, dan pada join tanpa `select()` isinya hanya
-kolom dari tabel query itu sendiri: tulis `sum('item_id')`, atau pilih apa
-yang dijumlahkan. `distinct().count()` adalah jumlah
-baris yang berbeda. Laravel mengabaikan `distinct()` di sana dan di total
+juga membaca baris-baris itu. Pada join tanpa `select()`, nama kolom,
+`sum('item_id')` atau `sum(DB.raw('item_id'))`, boleh berasal dari tabel mana
+pun, asalkan hanya ada di satu tabel; SQL mentah lainnya hanya menemukan kolom
+dari tabel query itu sendiri, jadi pilih apa yang dijumlahkan.
+`distinct().count()` adalah jumlah baris yang berbeda. Laravel mengabaikan `distinct()` di sana dan di total
 `paginate()`. Setelah `groupBy()` saja, `count()` adalah hitungan grup
 pertama, seperti di Laravel; jumlah grupnya adalah
 `(await query.get()).length`, atau total sebuah halaman.
