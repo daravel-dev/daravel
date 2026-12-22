@@ -65,6 +65,9 @@ final class RouteExplainCommand extends DaravelCommand {
     }
     final asJson = r['json'] as bool;
     final file = r['output'] as String?;
+    if (file != null && file.isEmpty) {
+      usageException('--output needs the path of a file.');
+    }
     final report = StringBuffer();
     Future<int> explain() => withApp((app) {
       final option = r['host'] as String?;

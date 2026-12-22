@@ -196,6 +196,18 @@ void main() {
   });
 
   group('--output', () {
+    test('without a path is a usage error, before the application '
+        'boots', () async {
+      final (code, out, err) = await explain([
+        'GET',
+        '/posts/12',
+        '--output=',
+      ], createApp: () => throw StateError('built the application'));
+      expect(code, 64);
+      expect(out, isEmpty);
+      expect(err, contains('--output needs the path of a file'));
+    });
+
     late Directory dir;
     late String file;
     setUp(() {
