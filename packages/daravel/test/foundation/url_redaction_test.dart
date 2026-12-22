@@ -592,6 +592,39 @@ void main() {
       }
     });
 
+    test('only a whole scheme of the web reads `&name=value@host` as a '
+        'pair', () {
+      for (final scheme in ['git+https', 'my-http', 'amqp.ws', 's1wss']) {
+        final text = 'https://a/?next=$scheme://pa&x=$secret@cache';
+        expect(
+          redactUrlInText(text),
+          'https://a/?next=$scheme://***@cache',
+          reason: text,
+        );
+      }
+      // What stands before the first letter is not part of the scheme.
+      for (final scheme in ['https', 'HTTP', 'ws', 'wss', '1https']) {
+        final text = 'https://a/?next=$scheme://b&email=a@b.com';
+        expect(redactUrlInText(text), text);
+      }
+    });
+
+    test('a `?` or `#` in a password begins no query for the URLs after '
+        'it', () {
+      for (final c in ['?', '#']) {
+        expect(
+          redactUrlInText('pgsql://u:p${c}q@h1/db,https://pa&x=$secret@h2'),
+          'pgsql://u:***@h1/db,https://***@h2',
+        );
+        // One after the password does.
+        final nested = 'h1/db${c}next=https://b&email=a@b.com';
+        expect(
+          redactUrlInText('pgsql://u:p${c}q@$nested'),
+          'pgsql://u:***@$nested',
+        );
+      }
+    });
+
     test('a lone user before a port, with another `@` after it (#1000)', () {
       for (final separator in ['|owner=', ',owner=', '\u00a0', ';']) {
         final rest = 'S3cret@cache:6379${separator}ops@example.org';

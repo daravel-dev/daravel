@@ -263,12 +263,10 @@ int _nestedUserEnd(String url, int start, int last, int end) {
 }
 
 /// Whether the scheme before the authority at [start] is of the web, whose
-/// URLs are what a redirect parameter holds.
+/// URLs are what a redirect parameter holds. It is read whole, as
+/// [_urlStarts] does: `git+https` is another scheme.
 bool _isWebScheme(String url, int start) {
-  var from = start - 3;
-  while (from > 0 && _isLetter(url.codeUnitAt(from - 1))) {
-    from--;
-  }
+  final from = _schemeStart(url, start - 3);
   return const {
     'http',
     'https',
@@ -502,6 +500,19 @@ String redactUrl(
   ]);
 }
 
+/// Where the scheme that ends at [separator] starts: the first letter among
+/// the scheme characters before it, or [separator] when there is none.
+int _schemeStart(String text, int separator) {
+  var start = separator;
+  while (start > 0 && _isSchemeCharacter(text.codeUnitAt(start - 1))) {
+    start--;
+  }
+  while (start < separator && !_isLetter(text.codeUnitAt(start))) {
+    start++;
+  }
+  return start;
+}
+
 /// Each `scheme://` in [text]: where its scheme starts (the scheme
 /// characters before `://`, from the first letter among them, so
 /// `x=1pgsql://` starts at `pgsql`) and where its authority starts.
@@ -509,15 +520,7 @@ List<(int, int)> _urlStarts(String text) {
   final starts = <(int, int)>[];
   var separator = text.indexOf('://');
   while (separator >= 0) {
-    var schemeStart = separator;
-    while (schemeStart > 0 &&
-        _isSchemeCharacter(text.codeUnitAt(schemeStart - 1))) {
-      schemeStart--;
-    }
-    while (schemeStart < separator &&
-        !_isLetter(text.codeUnitAt(schemeStart))) {
-      schemeStart++;
-    }
+    final schemeStart = _schemeStart(text, separator);
     if (schemeStart < separator) {
       starts.add((schemeStart, separator + 3));
     }
@@ -532,8 +535,8 @@ List<(int, int)> _urlStarts(String text) {
 /// starts (`redis://se://PASS@h`) is that URL's user info, not a URL of
 /// its own: the URL is read on past it. [_LoneUser.password] applies to
 /// the URL at [start] only. [_LoneUser.authority] applies to every URL of
-/// free-form text, as [_LoneUser.nested] after its first `?` or `#`. One
-/// pass over [text].
+/// free-form text, as [_LoneUser.nested] after its first `?` or `#` that is
+/// in no password (`pgsql://u:p?q@h`). Time linear in [text].
 List<_Span> _urlSpans(
   String text,
   int start,
@@ -542,7 +545,6 @@ List<_Span> _urlSpans(
 }) {
   // The URLs: where each authority starts; each is read up to the scheme
   // of the next one that does not start at its own authority.
-  final query = loneUser == .authority ? _queryStart(text, start) : -1;
   final authorities = <int>[start];
   final limits = <int>[];
   for (final (schemeStart, authority) in starts) {
@@ -557,7 +559,9 @@ List<_Span> _urlSpans(
   }
   limits.add(text.length);
   final spans = <_Span>[];
+  var inQuery = false;
   for (var i = 0; i < authorities.length; i++) {
+    final own = spans.length;
     _passwordSpans(
       text,
       authorities[i],
@@ -565,10 +569,19 @@ List<_Span> _urlSpans(
       spans,
       loneUser: switch (loneUser) {
         .password when i > 0 => .keep,
-        .authority when query >= 0 && authorities[i] > query => .nested,
+        .authority when inQuery => .nested,
         _ => loneUser,
       },
     );
+    if (loneUser == .authority && !inQuery) {
+      // What this URL has outside its passwords, whose spans are in order.
+      var from = authorities[i];
+      for (final (start, end, _) in spans.skip(own)) {
+        inQuery = inQuery || _queryStart(text, from, start) >= 0;
+        from = end;
+      }
+      inQuery = inQuery || _queryStart(text, from, limits[i]) >= 0;
+    }
   }
   return spans;
 }
@@ -603,9 +616,9 @@ String _replaceSpans(String text, List<_Span> spans) {
   return out.toString();
 }
 
-/// Where the first `?` or `#` of [text] from [from] is, or -1.
-int _queryStart(String text, int from) {
-  for (var i = from; i < text.length; i++) {
+/// Where the first `?` or `#` of `text[from, to)` is, or -1.
+int _queryStart(String text, int from, int to) {
+  for (var i = from; i < to; i++) {
     final c = text.codeUnitAt(i);
     if (c == 0x3f || c == 0x23) {
       return i;
