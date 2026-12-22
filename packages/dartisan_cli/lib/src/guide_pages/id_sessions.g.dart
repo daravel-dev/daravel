@@ -557,7 +557,9 @@ pengunjung dikirim ke halaman login seperti guest (`401` untuk JSON).
   berjalan tetap mendapat jawaban, atau `401`, dan tidak bisa menghidupkan
   session lama. Request yang dimulai sebelum jawaban dari penggantian itu tiba
   dianggap dari guest, sama seperti saat login: bila jawabannya tiba paling
-  akhir, browser ini ikut logout.
+  akhir, browser ini ikut logout. Begitu juga bila request yang sudah berjalan
+  memberi session itu id baru sendiri (`session.regenerate()`, login dengan guard
+  lain) dan jawabannya tiba paling akhir.
 - Route yang hanya menyimpan password baru juga bisa, asalkan yang disimpan
   adalah user dari `guard.user()`, dan itu penyimpanan terakhir user tersebut.
   Request perangkat ini tepat pada saat itu bisa mengakhiri session.
