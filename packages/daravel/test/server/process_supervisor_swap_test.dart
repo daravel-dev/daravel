@@ -56,6 +56,10 @@ void main() {
   /// Ports whose children answer their readiness and never end the body.
   final endless = <int>{};
 
+  /// Ports whose children refuse their readiness before its route answers, as
+  /// a middleware for all requests does: with 403 and without their token.
+  final guarded = <int>{};
+
   /// Ports whose children do not listen.
   final silent = <int>{};
 
@@ -76,6 +80,7 @@ void main() {
     hits.clear();
     silent.clear();
     endless.clear();
+    guarded.clear();
     holdFirstGeneration = null;
     held = 0;
     stubborn = false;
@@ -116,6 +121,11 @@ void main() {
         return;
       }
       hits[at] = (hits[at] ?? 0) + 1;
+      if (guarded.contains(at)) {
+        request.response.statusCode = 403;
+        unawaited(request.response.close());
+        return;
+      }
       final status = ready[at] ?? 200;
       if (status < 0) {
         return;
@@ -509,6 +519,27 @@ void main() {
     expect(manager.exitCode, 0);
   });
 
+  test('a child whose readiness answers without its token holds the server up '
+      'in a crash loop of the other one', () async {
+    final log = MemoryHandler();
+    final manager = await started(
+      maxCrashesPerMinute: 2,
+      logger: Logger(handlers: [log]),
+    );
+    guarded.addAll([port, port + 1]);
+    children[1].exit(255);
+    await pumpUntil(() => children.length == 3, timeout: 5);
+    children[2].exit(255);
+    await pumpUntil(() => log.hasLogged(LogLevel.error, 'Crash loop'));
+    expect(
+      log.hasLogged(LogLevel.error, 'process 0 serves on'),
+      isTrue,
+      reason: 'exit code ${manager.exitCode}',
+    );
+    expect(children[0].signals, isEmpty);
+    expect(manager.exitCode, 0);
+  });
+
   test(
     'a crash loop asks the child that serves itself, not HTTP_PROXY',
     () async {
@@ -653,6 +684,35 @@ void main() {
       manager.logger.info('after');
       await daily.flush();
       expect(logged(logs('two')), contains('after'));
+      expect(Directory(p.join(root.path, 'one')).existsSync(), isFalse);
+    });
+
+    test('and makes their directory in a release that has none yet, once the '
+        'one before is gone', () async {
+      final one = release('one');
+      final two = release('two');
+      final logs = p.join(root.path, 'two', 'storage', 'logs');
+      final logger = Logger.fromConfig(
+        const LoggingConfig(channel: 'daily', path: 'storage/logs'),
+        basePath: p.join(root.path, 'one'),
+        // LOG_LEVEL=error: no line of the swap makes the directory before.
+        minimumLevel: LogLevel.error,
+      );
+      final daily = logger.handlers.whereType<DailyFileHandler>().single;
+      final manager = await startedIn(
+        p.join(root.path, 'one'),
+        executable: one,
+        nextExecutable: () => two,
+        logger: logger,
+      );
+      addTearDown(daily.close);
+      expect(await manager.swap(), isA<Swapped>());
+      await daily.flush();
+      expect(Directory(logs).existsSync(), isFalse);
+      Directory(p.join(root.path, 'one')).deleteSync(recursive: true);
+      manager.logger.error('after');
+      await daily.flush();
+      expect(logged(logs), contains('after'));
       expect(Directory(p.join(root.path, 'one')).existsSync(), isFalse);
     });
 

@@ -12,9 +12,10 @@ import 'package:path/path.dart' as p;
 /// when [replacing] and the file is not there, or is deleted meanwhile.
 ///
 /// The content is written beside the file and renamed over it. The new file
-/// gets the owner, the group and the mode of the old one, as far as the system
-/// allows it: a Laravel application that shares the directory may run as
-/// another user.
+/// gets the owner, the group and the mode of the old one. Where the system
+/// does not allow that, the old file is written in place, and a reader can
+/// meet it empty: a Laravel application that shares the directory may run as
+/// another user, whom a file of this one would shut out of the session.
 Future<bool> replaceFile(
   File file,
   String payload, {
@@ -29,16 +30,29 @@ Future<bool> replaceFile(
   try {
     temporary.createSync();
     // Before the content: the old file may be closed to others.
-    _keepOwnerAndMode(from: file, to: temporary);
-    await temporary.writeAsString(payload, flush: true);
-    await whileBusy(() {
-      // Nothing of this isolate comes between the look and the rename.
-      if (!replacing || file.existsSync()) {
+    if (debugKeepOwnerAndMode(file, temporary)) {
+      await temporary.writeAsString(payload, flush: true);
+      final done = await whileBusy<bool?>(() {
+        // Nothing of this isolate comes between the looks and the rename.
+        if (replacing && !file.existsSync()) {
+          return false;
+        }
+        // Again: another user may have made the file meanwhile.
+        if (!debugKeepOwnerAndMode(file, temporary)) {
+          return null;
+        }
         debugRename(temporary, file.path);
-        renamed = true;
+        return renamed = true;
+      });
+      if (done != null) {
+        return done;
       }
-    });
-    return renamed;
+    }
+  } on PathAccessException {
+    if (temporary.existsSync()) {
+      rethrow;
+    }
+    // The directory takes no new file; the old one may still be written.
   } finally {
     if (!renamed) {
       try {
@@ -48,6 +62,26 @@ Future<bool> replaceFile(
       }
     }
   }
+  return _writeInPlace(file, payload, replacing: replacing);
+}
+
+Future<bool> _writeInPlace(
+  File file,
+  String payload, {
+  required bool replacing,
+}) async {
+  if (replacing && !file.existsSync()) {
+    return false;
+  }
+  // Nothing of this isolate comes between the look and the open.
+  final open = file.openSync(mode: FileMode.writeOnly);
+  try {
+    await open.writeString(payload);
+    await open.flush();
+  } finally {
+    await open.close();
+  }
+  return true;
 }
 
 /// Whether [name], last changed at [modified], is a file that [replaceFile]
@@ -106,35 +140,43 @@ void Function(File temporary, String path) debugRename = renameNow;
 @visibleForTesting
 void renameNow(File temporary, String path) => temporary.renameSync(path);
 
-void _keepOwnerAndMode({required File from, required File to}) {
+/// Gives a new file the owner, the group and the mode of the old one, if there
+/// is one. False when the system does not allow it, or does not say who owns
+/// them. Replaced in tests by one that cannot.
+@visibleForTesting
+bool Function(File old, File created) debugKeepOwnerAndMode = keepOwnerAndMode;
+
+/// What [debugKeepOwnerAndMode] is outside tests.
+@visibleForTesting
+bool keepOwnerAndMode(File old, File created) {
   if (Platform.isWindows) {
-    return;
+    return true;
   }
-  final old = from.statSync();
-  if (old.type != FileSystemEntityType.file) {
-    return; // A new session.
+  final before = old.statSync();
+  if (before.type != FileSystemEntityType.file) {
+    return true; // A new session.
   }
-  final now = to.statSync();
-  final path = to.path.toNativeUtf8();
+  final owner = _ownerOf(old);
+  if (owner == null) {
+    return false;
+  }
+  final path = created.path.toNativeUtf8();
   try {
-    final owner = _ownerOf(from);
-    if (owner != null && owner != _ownerOf(to)) {
-      // Only root gives a file away; its owner may choose among the groups it
-      // is in.
-      if (_chown(path, owner.user, owner.group) != 0) {
-        _chown(path, _unchanged, owner.group);
-      }
+    // Only root gives a file away; its owner may choose among the groups it is
+    // in. Before the mode, which this can change.
+    if (owner != _ownerOf(created) &&
+        _chown(path, owner.user, owner.group) != 0) {
+      return false;
     }
-    if ((old.mode ^ now.mode) & _permissions != 0) {
-      _chmod(path, old.mode & _permissions);
-    }
+    final mode = before.mode & _permissions;
+    return created.statSync().mode & _permissions == mode ||
+        _chmod(path, mode) == 0;
   } finally {
     malloc.free(path);
   }
 }
 
 const int _permissions = 0xfff;
-const int _unchanged = 0xffffffff;
 
 /// The user and the group [file] belongs to; null when the system does not
 /// say.
