@@ -73,6 +73,24 @@ abstract interface class TouchableCacheStore implements CacheStore {
   Future<bool> touch(String key, Duration ttl);
 }
 
+/// A store that can say that it could not be read. `get` and `many` of a
+/// store may take an error for a miss, so that a page is computed rather
+/// than refused while the cache is gone (daravel_redis's stores); a caller
+/// for whom a miss decides something (a revoked token) must not. A store
+/// whose `get` and `many` throw such an error
+/// need not implement this: it is read as it is.
+///
+/// A store that wraps another passes these on to the store it wraps, or a
+/// strict read through it is no stricter than [CacheStore.get].
+abstract interface class StrictReadCacheStore implements CacheStore {
+  /// [get], throwing when the store could not be read: null only when it
+  /// holds no value for [key].
+  Future<Object?> getStrict(String key);
+
+  /// [many], throwing when the store could not be read.
+  Future<Map<String, Object?>> manyStrict(List<String> keys);
+}
+
 /// A store whose locks live apart from its values, so `flush()` keeps them
 /// (Laravel's `ArrayStore` and `DatabaseStore` flush keep their locks):
 /// [flushLocks] releases every lock, whoever holds it.

@@ -37,7 +37,7 @@ abstract interface class TaggedCacheStore implements CacheStore {
 /// random id (`tag:<name>:key`), keys live under the SHA-1 of the ids, and a
 /// flush gives the tags new ids, so what they tagged is no longer reached
 /// (and expires, or leaves the memory store's LRU).
-final class TagSetCacheStore implements TaggedCacheStore {
+final class TagSetCacheStore implements TaggedCacheStore, StrictReadCacheStore {
   /// The values of [store] tagged with every one of [names].
   TagSetCacheStore(this.store, this.names, {this.prefix = ''});
 
@@ -73,8 +73,11 @@ final class TagSetCacheStore implements TaggedCacheStore {
   @override
   Future<String> itemKey(String key) async {
     final ids = [for (final name in names) await _tagId(name)];
-    return '$prefix${sha1.convert(utf8.encode(ids.join('|')))}:$key';
+    return _item(ids, key);
   }
+
+  String _item(List<String> ids, String key) =>
+      '$prefix${sha1.convert(utf8.encode(ids.join('|')))}:$key';
 
   @override
   Future<Object?> get(String key) async => store.get(await itemKey(key));
@@ -83,6 +86,35 @@ final class TagSetCacheStore implements TaggedCacheStore {
   Future<Map<String, Object?>> many(List<String> keys) async {
     final items = [for (final key in keys) await itemKey(key)];
     final found = await store.many(items);
+    return {for (var i = 0; i < keys.length; i++) keys[i]: found[items[i]]};
+  }
+
+  static Future<Object?> _strict(CacheStore store, String key) =>
+      store is StrictReadCacheStore ? store.getStrict(key) : store.get(key);
+
+  /// [itemKey] with the tags' ids read strictly: an id that could not be
+  /// read is an error, not a tag without one.
+  Future<String> _strictItemKey(String key) async {
+    final ids = <String>[];
+    for (final name in names) {
+      final id = await _strict(store, _tagKey(name));
+      ids.add(id is String && id.isNotEmpty ? id : await _resetTag(name));
+    }
+    return _item(ids, key);
+  }
+
+  /// As strict as [store] can be, for the tags' ids too.
+  @override
+  Future<Object?> getStrict(String key) async =>
+      _strict(store, await _strictItemKey(key));
+
+  @override
+  Future<Map<String, Object?>> manyStrict(List<String> keys) async {
+    final store = this.store;
+    final items = [for (final key in keys) await _strictItemKey(key)];
+    final found = store is StrictReadCacheStore
+        ? await store.manyStrict(items)
+        : await store.many(items);
     return {for (var i = 0; i < keys.length; i++) keys[i]: found[items[i]]};
   }
 

@@ -319,6 +319,10 @@ tidak ikut mengompilasi CLI.
 
 - **Pembacaan cache fail-open:** saat Redis mati, pembacaan dianggap miss
   dan aplikasi menjawab dari sumber aslinya. Penulisan melempar exception.
+  Kecuali denylist JWT: di sana miss berarti "tidak dicabut", jadi guard-nya
+  menjawab `503` ([Autentikasi](auth.md#jwt)). Store buatan sendiri yang
+  membungkus store Redis mengimplementasikan `StrictReadCacheStore` untuk
+  meneruskan pembacaan ketat.
 - **Lock fail-closed** dan dimiliki pemiliknya, seperti `RedisLock` dari
   Laravel. Ini lock satu instance, bukan Redlock: failover dengan replikasi
   asinkron bisa menghilangkannya. Untuk pekerjaan yang tidak boleh berjalan
