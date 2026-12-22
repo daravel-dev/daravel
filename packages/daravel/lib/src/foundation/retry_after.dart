@@ -1,3 +1,5 @@
+import 'dart:math';
+
 /// The `Retry-After` of a request the server refused because it is busy: 1
 /// to 3 seconds. A constant would bring every client refused in one second
 /// back in the same later second, as the next spike.
@@ -14,7 +16,9 @@ abstract final class RetryAfterSpread {
     <String, String>{'Retry-After': '3'},
   ];
 
-  static int _turn = 0;
+  /// Begins anywhere: the isolates of a server are refused work in the same
+  /// moment, and would all give the same value in step.
+  static int _turn = Random().nextInt(3);
 
   /// The next value: in turn, so that any three refusals of an isolate in a
   /// row are spread evenly.
