@@ -2,3 +2,5 @@
 storage/
 build/
 .env
+# Release guides, written by tool/ci/docs_mcp_versions.sh.
+versions/

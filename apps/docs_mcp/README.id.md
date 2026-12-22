@@ -135,7 +135,7 @@ melebihi 16 MiB, atau jumlah berkas melebihi 2.048.
   (channel `json` dari framework).
 
 ## Docker
-<!-- sha256:d07c5bb344fc -->
+<!-- sha256:4a54a132b99b -->
 
 Aplikasi ini bagian dari pub workspace Daravel, jadi image dibangun dari
 root repositori. Image berisi server dan `dartisan` yang dikompilasi AOT
@@ -167,6 +167,18 @@ diverifikasi atau jika ada perubahan pada `docs/guide` di branch main yang
 sudah lebih dari satu jam belum tersedia di server. Untuk menguji
 pemeriksaan ini secara luring, jalankan `dart tool/docs_mcp_fresh_selftest.dart`
 dari root repositori.
+
+Workflow **Docs MCP image** membuat image ini untuk `linux/amd64` dan
+`linux/arm64` setiap kali push ke main mengubah isinya. Workflow ini juga
+bisa dijalankan secara manual, misalnya setelah rilis stabil agar
+panduannya ikut tersedia. `tool/ci/docs_mcp_versions.sh` menambahkan
+panduan dari tiga versi minor stabil terbaru. Workflow menjalankan image
+tersebut dan membandingkan setiap halaman yang disajikan dengan sumbernya
+(`tool/docs_mcp_image_check.dart`). Setelah semuanya cocok, barulah image
+dikirim ke `ghcr.io/daravel-dev/docs-mcp` dengan tag SHA lengkap commit dan
+`latest`, disertai atestasi asal-usul build. Untuk menguji kedua program
+itu, jalankan `dart tool/docs_mcp_image_selftest.dart` dari root
+repositori.
 
 Jalankan dengan `--network host`: server mendengarkan di `127.0.0.1:8080`
 milik host, di samping cloudflared, dan melihatnya di `127.0.0.1`, proxy
