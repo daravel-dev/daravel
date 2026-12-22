@@ -621,11 +621,15 @@ body is read before the handler runs. Any body but a multipart form is held
 in memory whole, up to the body limit of the route: do not raise that limit
 far on such a route, also when its handler reads `request.bodyStream()`. The
 files of a multipart form are read as for `request.file(...)`; use that,
-since `request.bodyStream()` is empty after it. A middleware that reads
-`request.bodyStream()` leaves nothing to compare: a repeat then gets a `409`
-with `Idempotency-Replayed: true` and without `Retry-After`, and does not run,
-whatever its body is. Such a middleware says what it read, and repeats are
-compared by that:
+since `request.bodyStream()` is empty after it.
+
+A middleware that reads `request.bodyStream()` leaves nothing to compare: a
+repeat with a body then gets a `409` with `Idempotency-Replayed: true` and
+without `Retry-After`, and does not run, be its body the same or another. (The
+[native engine](deployment.md#native-http-engine-experimental) holds a body of
+up to `HTTP_NATIVE_INLINE_BODY`, 1 MiB, in memory; one that small can be read
+again and is compared.) Such a middleware says what it read, and repeats are
+compared by that on both engines:
 
 ```dart
 IdempotentMiddleware.compareBody(request, checksum);

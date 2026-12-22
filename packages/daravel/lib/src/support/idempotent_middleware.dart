@@ -402,8 +402,10 @@ final class IdempotentMiddleware implements Middleware {
     } else if (opened != null) {
       body = {
         'opened': await _parts(opened),
-        // The handler has them, whether [compareBody] was given them or not.
-        'files': await _parts(await request.uploadedFiles()),
+        // The handler has them, whether [compareBody] was given them or not;
+        // not those of a body that a middleware streamed away.
+        if (!request.bodyStreamedAway)
+          'files': await _parts(await request.uploadedFiles()),
       };
     } else if (multipartBoundary(type) != null) {
       body = await _parts(await request.body()) ?? '';

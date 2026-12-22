@@ -19,7 +19,13 @@ void main() {
     runs = 0;
     log = MemoryHandler();
     final app = Application.configure(basePath: Directory.systemTemp.path)
-        .withEnv(const {'APP_ENV': 'testing', 'DB_DATABASE': ':memory:'})
+        .withEnv(const {
+          'APP_ENV': 'testing',
+          'DB_DATABASE': ':memory:',
+          // The native engine keeps a small body in memory otherwise, where
+          // it can be read again and is compared.
+          'HTTP_NATIVE_INLINE_BODY': '0',
+        })
         .withRouting(
           apiPrefix: '',
           api: (router) {
@@ -94,10 +100,8 @@ void main() {
     }
   }
 
-  for (final type in [
-    'application/octet-stream',
-    'multipart/form-data; boundary=x',
-  ]) {
+  const types = ['application/octet-stream', 'multipart/form-data; boundary=x'];
+  for (final type in types) {
     test('another body under the key is not answered as the first, and does '
         'not run ($type)', () async {
       expect((await post('/streamed', [1], type: type)).status, 200);
@@ -107,6 +111,16 @@ void main() {
       expect(other.retry, isFalse, reason: 'coming back changes nothing');
       expect(runs, 1);
       expect(log.hasLogged(LogLevel.warning, 'compareBody'), isTrue);
+    });
+  }
+
+  for (final type in types) {
+    test('a middleware that says what to compare gets both ($type)', () async {
+      expect((await post('/compared', [1], type: type)).status, 200);
+      final repeat = await post('/compared', [1], type: type);
+      expect((repeat.status, repeat.replayed), (200, true));
+      expect((await post('/compared', [2], type: type)).status, 422);
+      expect(runs, 1);
     });
   }
 
@@ -129,14 +143,6 @@ void main() {
     final repeat = await post('/streamed', const []);
     expect((repeat.status, repeat.replayed), (200, true));
     expect((await post('/streamed', [1])).status, 422);
-    expect(runs, 1);
-  });
-
-  test('a middleware that says what to compare gets both', () async {
-    await post('/compared', [1]);
-    final repeat = await post('/compared', [1]);
-    expect((repeat.status, repeat.replayed), (200, true));
-    expect((await post('/compared', [2])).status, 422);
     expect(runs, 1);
   });
 }
