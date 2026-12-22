@@ -80,7 +80,8 @@ final class CancellationToken {
   /// How long the work may still take, for a call that takes a time limit
   /// of its own: the time left until the timeout of the job or, with
   /// `HTTP_CANCEL_ON_TIMEOUT=enforce`, of the request. Null when nothing
-  /// limits it; never below zero.
+  /// limits it; never below zero. In whole milliseconds, rounded up, as
+  /// timers count: one for this long does not fire before the time is up.
   Duration? get remaining {
     final deadline = _deadline;
     final outer = _outer?.remaining;
@@ -88,7 +89,9 @@ final class CancellationToken {
       return outer;
     }
     final left = deadline - _clock.elapsedMicroseconds;
-    final own = left <= 0 ? Duration.zero : Duration(microseconds: left);
+    final own = left <= 0
+        ? Duration.zero
+        : Duration(milliseconds: (left / 1000).ceil());
     return outer != null && outer < own ? outer : own;
   }
 

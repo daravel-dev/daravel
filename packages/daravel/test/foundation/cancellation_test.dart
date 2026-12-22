@@ -218,6 +218,20 @@ void main() {
       expect(token.expired, isTrue);
     });
 
+    test('has passed when a timer for what remains fires', () async {
+      // Timers count whole milliseconds: one of 1.9 ms fires after 1.
+      for (var i = 0; i < 200; i++) {
+        final token = CancellationToken()
+          ..expireIn(Duration(microseconds: 1005 + i * 5), 'too late');
+        await Future<void>.delayed(token.remaining!);
+        expect(
+          token.throwIfCancelled,
+          throwsA(isA<OperationCancelledException>()),
+          reason: 'round $i',
+        );
+      }
+    });
+
     test('is gone once disarmed', () {
       final token = CancellationToken()
         ..expireIn(Duration.zero, 'too late')
