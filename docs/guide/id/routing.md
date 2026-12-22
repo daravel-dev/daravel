@@ -162,7 +162,7 @@ mendokumentasikan keduanya:
   (`x-daravel-action` di OpenAPI).
 
 ### Referensi API langsung
-<!-- sha256:dcf3605936cd -->
+<!-- sha256:3490dd0b7433 -->
 
 Secara lokal (`APP_ENV=local`), `GET /docs/api` menyajikan referensi
 interaktif untuk setiap route (Scalar, seperti Laravel Scramble atau `/docs`
@@ -177,7 +177,9 @@ butuh akses internet; JSON-nya tidak.
 `rulesToJsonSchema(rules)` adalah konversi yang dipakai untuk schema
 request: key bertitik menjadi bersarang, `*` menjadi item array, `nullable`
 menambahkan `null`, dan `min`/`max`/`between`/`size` dipetakan ke batas
-yang sesuai dengan tipenya.
+yang sesuai dengan tipenya. Bila `address.city` wajib, `address` juga wajib:
+tanpanya, server menjawab 422. Di bawah `*` hanya elemen yang dikirim yang
+diperiksa, jadi `items.*.id` tidak membuat `items` wajib.
 
 ## Membaca input
 <!-- sha256:9244074d2954 -->

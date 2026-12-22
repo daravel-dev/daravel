@@ -1,4 +1,5 @@
 import 'input_path.dart';
+import 'object_rules.dart';
 import 'rule.dart';
 import 'rule_parser.dart';
 import 'rules.dart';
@@ -17,10 +18,12 @@ import 'rules.dart';
 /// ```
 ///
 /// Dotted keys become nested objects and `*` becomes array `items`.
-/// `required` (without `sometimes`) lists the field as required, `nullable`
-/// adds `"null"` to its type, `min`/`max`/`between`/`size` map to the length,
-/// value or item bounds of the field's type, and `confirmed` adds the
-/// `<field>_confirmation` property.
+/// `required`, `present`, `accepted` and `declined` (without `sometimes`)
+/// list the field as required, and so does a required field below it:
+/// without `address`, the server refuses the missing `address.city`.
+/// `nullable` adds `"null"` to its type, `min`/`max`/`between`/`size` map to
+/// the length, value or item bounds of the field's type, and `confirmed`
+/// adds the `<field>_confirmation` property.
 Map<String, Object?> rulesToJsonSchema(Map<String, Object> rules) {
   final root = _Node();
   for (final MapEntry(key: path, value: parsed) in RuleParser.parseMap(
@@ -44,9 +47,26 @@ final class _Node {
   final List<Rule> rules = <Rule>[];
   _Node? items;
 
+  /// Whether the validator refuses an input without this field.
   bool get required =>
-      rules.any((r) => r is RequiredRule) &&
-      !rules.any((r) => r is SometimesRule);
+      _requiredBelow ||
+      rules.any((r) => r.implicit && r.schemaHint['required'] == true) &&
+          !rules.any((r) => r is SometimesRule);
+
+  /// Whether a named field below this one is required. The validator looks
+  /// for `address.city` whether `address` was sent, is null or has the rule
+  /// `sometimes`; what `*` stands for it only looks for in the elements
+  /// there are ([PathPattern.expand]), and never below an excluded field.
+  late final bool _requiredBelow =
+      !rules.any(_excludes) &&
+      children.values.any((c) => c.required && !c.rules.any(_excludes));
+
+  static bool _excludes(Rule rule) => switch (rule) {
+    ExcludeRule() => true,
+    ConditionalRule(:final rules, :final otherwise) =>
+      rules.any(_excludes) || otherwise.any(_excludes),
+    _ => false,
+  };
 
   bool get confirmed => rules.any((r) => r is ConfirmedRule);
 
@@ -101,7 +121,7 @@ final class _Node {
       schema['type'] = ['array', 'object'];
     }
     _applyBounds(schema);
-    if (rules.any((r) => r is NullableRule)) {
+    if (!_requiredBelow && rules.any((r) => r is NullableRule)) {
       final type = schema['type'];
       if (type is List<Object?>) {
         schema['type'] = [...type, 'null'];

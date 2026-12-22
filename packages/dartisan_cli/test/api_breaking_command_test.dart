@@ -147,6 +147,12 @@ void main() {
     git(['tag', tag]);
   }
 
+  Application create(void Function(Router) routes, [String? base]) =>
+      Application.configure(basePath: base ?? project)
+          .withEnv({'APP_ENV': 'testing', 'LOG_LEVEL': 'emergency'})
+          .withRouting(api: routes, health: null)
+          .create();
+
   /// `api:breaking` with [args] in an application with [routes].
   Future<({int? code, List<String> out, String err})> run(
     List<String> args, {
@@ -155,13 +161,9 @@ void main() {
   }) async {
     final (out, err) = (Capture(), Capture());
     final code = await IOOverrides.runZoned(
-      () => DartisanRunner(
-        () =>
-            Application.configure(basePath: base ?? project)
-                .withEnv({'APP_ENV': 'testing', 'LOG_LEVEL': 'emergency'})
-                .withRouting(api: routes, health: null)
-                .create(),
-      ).run(['api:breaking', ...args]),
+      () =>
+          DartisanRunner(() => create(routes, base))
+              .run(['api:breaking', ...args]),
       stdout: () => out,
       stderr: () => err,
     );
@@ -175,13 +177,7 @@ void main() {
   /// The document of [routes], as `openapi:generate` writes it.
   Future<void> generate(void Function(Router) routes) async {
     await IOOverrides.runZoned(
-      () => DartisanRunner(
-        () =>
-            Application.configure(basePath: project)
-                .withEnv({'APP_ENV': 'testing', 'LOG_LEVEL': 'emergency'})
-                .withRouting(api: routes, health: null)
-                .create(),
-      ).run(['openapi:generate']),
+      () => DartisanRunner(() => create(routes)).run(['openapi:generate']),
       stdout: Capture.new,
     );
   }
@@ -354,6 +350,115 @@ ${removed.replaceFirst('UserController@show', 'Old@show')}
     test('--against is required', () {
       expect(() => run([]), throwsA(isA<UsageException>()));
     });
+  });
+
+  // The finding and the answer of the server, for one request of an old
+  // client: rules, document and comparison have to agree.
+  group('a request of an old client:', () {
+    const orders = {'name': 'required|string'};
+    for (final (name, method, was, added, Json sent, finding) in [
+      (
+        'a required field below a new parent',
+        'POST',
+        orders,
+        {'address.city': 'required|string'},
+        {'name': 'a'},
+        'request body: field "address" new and required',
+      ),
+      (
+        'the same in the query',
+        'GET',
+        {'page': 'integer'},
+        {'filter.q': 'required|string'},
+        {'page': '1'},
+        'query parameter "filter": new and required',
+      ),
+      (
+        'below a parent that could be left out',
+        'POST',
+        {...orders, 'address': 'sometimes|array'},
+        {'address.city': 'required|string'},
+        {'name': 'a'},
+        'request body: field "address" now required',
+      ),
+      (
+        'below a parent that could be null',
+        'POST',
+        {...orders, 'address': 'present|nullable|map'},
+        {'address.city': 'required|string'},
+        {'name': 'a', 'address': null},
+        'request body: field "address" no longer nullable',
+      ),
+      (
+        'a field that has to be present',
+        'POST',
+        orders,
+        {'note': 'present|nullable'},
+        {'name': 'a'},
+        'request body: field "note" new and required',
+      ),
+      (
+        'digits',
+        'POST',
+        orders,
+        {'name': 'required|string|digits:4'},
+        {'name': 'a'},
+        r'request body: field "name" pattern ^\d{4}$ added',
+      ),
+      (
+        'a required field of elements it does not send',
+        'POST',
+        orders,
+        {'items.*.id': 'required|integer'},
+        {'name': 'a'},
+        null,
+      ),
+      (
+        'an optional field below a new parent',
+        'POST',
+        orders,
+        {'address.city': 'string'},
+        {'name': 'a'},
+        null,
+      ),
+    ]) {
+      test(name, () async {
+        void Function(Router) routes(Map<String, Object> rules) =>
+            (r) => r
+                .match([method], '/x', (_) => const <String, Object?>{})
+                .rules(rules);
+        Future<int> status(Map<String, Object> rules) async {
+          final app = create(routes(rules));
+          await app.boot();
+          addTearDown(app.shutdown);
+          final get = method == 'GET';
+          return (await app.handle(
+            Request.fake(
+              method: method,
+              path: '/api/x',
+              query: get ? sent.cast() : null,
+              json: get ? null : sent,
+            ),
+          )).status;
+        }
+
+        final now = {...was, ...added};
+        expect(await status(was), lessThan(300));
+        expect(await status(now), finding == null ? lessThan(300) : 422);
+
+        await generate(routes(was));
+        final result = await run([
+          '--against=openapi.json',
+        ], routes: routes(now));
+        if (finding == null) {
+          expect(result.out.first, startsWith('0 breaking, 0 warning, 0 un'));
+          expect(result.code, 0);
+        } else {
+          expect(result.out, contains('BREAKING $method /api/x: $finding'));
+          expect(result.code, 1);
+        }
+      });
+    }
   });
 
   group('against a git ref', () {
