@@ -437,7 +437,7 @@ the routes it may reach; the route it reaches then checks its own `bodyLimit`
 against what was read.
 
 Put `Mw.auth(['web'])` (`auth:web`) after the `web` group on protected
-routes. From `COMPAT_LARAVEL_VERSION=12` the login also stores
+routes. The login also stores
 `password_hash_web`, which [`auth.session`](#after-a-password-change) compares.
 
 A guest that `auth` refuses goes to the login page when the request does not
@@ -539,6 +539,8 @@ visitor goes to the login page as a guest does (a `401` for JSON).
 - A session from before you turned it on has no such value: it gets one, and
   goes on. One that has an older value ends, so a user who changed the password
   since their last login logs in once more.
+- When the users cannot be read right after a route saved the new password, nobody
+  knows whether it was stored: this device then has to log in again.
 - Every request with a logged-in session reads its user, also for a page that
   does not ask for them. While the users cannot be read, it gets a `503` and
   stays logged in.
@@ -547,9 +549,11 @@ visitor goes to the login page as a guest does (a `401` for JSON).
 - Name `auth.session` on a route only when it is not in the `web` group: web
   routes that name a middleware of the group are not mounted in it.
 
-A Laravel application on the same sessions reads the same value. Laravel 11, and
-12 before 12.45, keep the hash itself: set `COMPAT_LARAVEL_VERSION=11` for them,
-or one application logs out the users of the other. Turn
+A Laravel application on the same sessions reads the same value. Laravel 8 to 11,
+and 12 before 12.45, keep the hash itself: set `COMPAT_LARAVEL_VERSION` to the
+version, and to 11 for that 12, or one application logs out the users of the
+other. The setting says how the hash is written; it is compared in every version,
+as is that of a remember cookie. Turn
 `$middleware->authenticateSessions()` on there too, or a session that has ended
 here goes on there.
 

@@ -24,6 +24,29 @@ butir itu tidak berlaku untuk Anda, kecuali disebutkan lain.
 Bagian ini untuk aplikasi yang berjalan di Daravel 1.31.x. Yang masih di
 1.30 mengerjakan bagian lain halaman ini lebih dulu.
 
+### Bersama Laravel 8 sampai 11: password lama tidak berlaku lagi
+
+Berlaku untuk Anda hanya bila `COMPAT_LARAVEL_VERSION` bernilai 8, 9, 10, atau
+11 (`git grep -n COMPAT_LARAVEL_VERSION`; `dartisan adopt` menulisnya ke `.env`,
+yang tidak dilacak git). Mulai 12, nilai bawaannya, keduanya sudah berlaku.
+Sekarang pengaturan itu menentukan bentuk hash password yang ditulis, bukan
+apakah hash itu dibandingkan:
+
+- Remember cookie yang dibuat dengan password lama tidak me-login siapa pun. User
+  yang mencentang "remember me" di dua perangkat lalu mengganti password di salah
+  satunya mendapat halaman login di perangkat lain begitu session-nya habis,
+  sama seperti di Laravel 12. Di Laravel 11 cookie itu tetap berlaku di setiap
+  route tanpa `AuthenticateSession`.
+- Login menyimpan `password_hash_<guard>` di session. Isinya hash password itu
+  sendiri, bentuk yang ditulis dan dibandingkan oleh `AuthenticateSession` di
+  Laravel 8 sampai 11, jadi aplikasi Laravel yang memakai session yang sama
+  menganggapnya miliknya sendiri. Bila aplikasi itu menjalankan middleware
+  tersebut dan password sudah berganti sejak login, session kini berakhir pada
+  request pertamanya; sebelumnya hash baru ditulis ke session dan user tetap
+  login.
+
+Tidak ada pengaturan untuk kembali ke perilaku lama.
+
 ### Password baru bisa me-logout perangkat lain milik user
 
 Berlaku untuk Anda bila user login dengan session:
@@ -52,12 +75,12 @@ Project baru mendapatkannya dari `dartisan install session`. Sejak itu:
 - Hapus `auth.session` dari route web yang menyebutnya sendiri: group `web`
   sudah memuatnya.
 - Aplikasi Laravel yang berbagi session juga memerlukan
-  `$middleware->authenticateSessions()`. Bila itu Laravel 11, atau 12 sebelum
-  12.45, atur `COMPAT_LARAVEL_VERSION=11` di sini.
+  `$middleware->authenticateSessions()`. Atur `COMPAT_LARAVEL_VERSION` di sini ke
+  versinya, dan ke 11 bila itu 12 sebelum 12.45.
 
 Jalan kembalinya: hapus lagi argumen itu.
 
-Tiga hal ini berlaku juga tanpa argumen tersebut:
+Tiga hal ini berlaku juga tanpa argumen tersebut, di semua versi:
 
 - `withSession()` mendaftarkan alias middleware `auth.session`. Bila Anda punya
   alias dengan nama itu (`git grep -n "auth\.session'"`), daftarkan setelah

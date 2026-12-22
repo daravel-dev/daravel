@@ -398,7 +398,7 @@ bisa ditaruh di `api:` atau `then:`, di luar route web.
 ```
 
 ## Login
-<!-- sha256:b688e2487a36 -->
+<!-- sha256:f450cef25be2 -->
 
 `SessionGuard` adalah session guard Laravel. Guard ini menyimpan id user pada
 key `login_web_<sha1>` yang sama, sehingga user yang login di salah satu
@@ -472,7 +472,7 @@ mungkin dituju; route yang akhirnya dituju lalu memeriksa `bodyLimit`-nya
 sendiri terhadap apa yang sudah dibaca.
 
 Pasang `Mw.auth(['web'])` (`auth:web`) setelah grup `web` pada route yang
-dilindungi. Mulai `COMPAT_LARAVEL_VERSION=12`, login juga menyimpan
+dilindungi. Login juga menyimpan
 `password_hash_web` yang dibandingkan oleh
 [`auth.session`](#setelah-password-diganti).
 
@@ -515,7 +515,7 @@ tidak disimpan. `redirectIntended` hanya mengikuti path situs ini (satu `/`,
 bukan `//`) atau URL dari origin-nya, dan ke fallback bila tidak.
 
 ### Setelah password diganti
-<!-- sha256:9ccf8ced68c2 -->
+<!-- sha256:81a1d932ce98 -->
 
 `auth.session` (`AuthenticateSessionMiddleware`) adalah `AuthenticateSession`
 milik Laravel: begitu password seorang user berganti, session-nya di perangkat
@@ -577,6 +577,9 @@ pengunjung dikirim ke halaman login seperti guest (`401` untuk JSON).
 - Session dari sebelum fitur ini dinyalakan belum punya nilai itu: nilainya
   ditambahkan dan session berlanjut. Session dengan nilai lama berakhir, jadi
   user yang mengganti password sejak login terakhirnya perlu login sekali lagi.
+- Bila data user tidak bisa dibaca tepat setelah route menyimpan password baru,
+  tidak ada yang tahu apakah password itu tersimpan: perangkat ini perlu login
+  lagi.
 - Setiap request dengan session yang login membaca user-nya, juga untuk halaman
   yang tidak menanyakannya. Selama data user tidak bisa dibaca, jawabannya `503`
   dan user tetap login.
@@ -586,9 +589,11 @@ pengunjung dikirim ke halaman login seperti guest (`401` untuk JSON).
   route web yang menyebut middleware dari grup itu tidak dipasang di dalamnya.
 
 Aplikasi Laravel yang memakai session yang sama membaca nilai yang sama.
-Laravel 11, dan 12 sebelum 12.45, menyimpan hash-nya langsung: pakai
-`COMPAT_LARAVEL_VERSION=11` untuk versi itu, kalau tidak, aplikasi yang satu
-me-logout user dari aplikasi yang lain. Nyalakan juga
+Laravel 8 sampai 11, dan 12 sebelum 12.45, menyimpan hash-nya langsung: atur
+`COMPAT_LARAVEL_VERSION` ke versinya, dan ke 11 untuk 12 tersebut, kalau tidak,
+aplikasi yang satu me-logout user dari aplikasi yang lain. Pengaturan itu
+menentukan bentuk hash yang ditulis; hash-nya dibandingkan di semua versi, begitu
+juga hash di remember cookie. Nyalakan juga
 `$middleware->authenticateSessions()` di sana, sebab tanpa itu session yang sudah
 berakhir di sini masih berlaku di sana.
 

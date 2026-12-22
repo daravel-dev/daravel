@@ -339,15 +339,12 @@ void main() {
         there.cookies.remove(_cookie);
         final fits = there.copy();
         expect(await body('/who-plain', fits), 'web 1');
-        expect(await body('/who', fits), 'web 1', reason: compat);
+        expect(await body('/who', fits.copy()), 'web 1', reason: compat);
         await get(changes.last, await login());
-        // As in Laravel 11, which compares in AuthenticateSession only.
+        // Logged in by it there, with the password of before.
+        expect((await get('/who', fits)).status, 401, reason: compat);
         final late = there.copy();
-        expect(
-          await body('/who-plain', late),
-          compat == '11' ? 'web 1' : 'guest',
-        );
-        await get('/who', late);
+        expect(await body('/who-plain', late), 'guest', reason: compat);
         expect(await body('/who', late), 'guest', reason: compat);
       }
     });
@@ -399,6 +396,17 @@ void main() {
             reason: '$compat $change',
           );
         }
+      }
+    });
+
+    test('a login and a new password in one request', () async {
+      for (final compat in ['11', '13']) {
+        await boot({'COMPAT_LARAVEL_VERSION': compat});
+        final here = _Jar();
+        expect(await body('/login-then-password', here), 'saved');
+        expect(await body('/who', here), 'web 1', reason: compat);
+        here.cookies.remove(_cookie);
+        expect(await body('/who', here), 'web 1', reason: compat);
       }
     });
 
@@ -681,7 +689,6 @@ Application _app(
       'APP_DEBUG': 'true',
       'APP_KEY': _key,
       'DB_DATABASE': ':memory:',
-      'SESSION_LOTTERY': '0,100',
       ...env,
     })
     .withLogLevel(LogLevel.emergency)
@@ -767,6 +774,13 @@ Application _app(
             await guard().logoutOtherDevices(request.query['password']!);
             final user = (await guard().user())!
               ..setAttr('password', await Hash.make('new'));
+            await user.save();
+            return 'saved';
+          })
+          ..get('/login-then-password', (_) async {
+            final user = (await _User.definition.query().find(1))!;
+            await guard().login(user, remember: true);
+            user.setAttr('password', await Hash.make('new'));
             await user.save();
             return 'saved';
           })

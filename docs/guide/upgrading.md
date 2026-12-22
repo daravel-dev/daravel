@@ -18,6 +18,26 @@ not concern you, unless the item says otherwise.
 This part is for an application that runs on Daravel 1.31.x. One still on
 1.30 does the rest of this page first.
 
+### Beside Laravel 8 to 11: an old password counts no more
+
+Concerns you only when `COMPAT_LARAVEL_VERSION` is 8, 9, 10 or 11
+(`git grep -n COMPAT_LARAVEL_VERSION`; `dartisan adopt` writes it to `.env`,
+which git does not track). From 12 on, the default, both held already. The
+setting now says how a password hash is written, not whether it is compared:
+
+- A remember cookie made with an old password logs nobody in. Who ticked
+  "remember me" on two devices and changes the password on one gets the login
+  page on the other once its session is over, as with Laravel 12. In Laravel 11
+  the cookie kept working on every route without `AuthenticateSession`.
+- A login puts `password_hash_<guard>` into the session. It is the bare password
+  hash, the form in which `AuthenticateSession` of Laravel 8 to 11 writes and
+  compares it, so a Laravel application on the same sessions takes it for its
+  own. If it runs that middleware and the password has changed since the login,
+  it now ends the session at its first request; before, it wrote the new hash
+  into it and let the user on.
+
+There is no setting to go back.
+
 ### A new password can log the user's other devices out
 
 Concerns you when users log in with a session:
@@ -43,12 +63,12 @@ A new project has this from `dartisan install session`. From then on:
 - Take `auth.session` off web routes that name it themselves: the `web` group
   has it.
 - A Laravel application that shares the sessions needs
-  `$middleware->authenticateSessions()` too. When it is Laravel 11, or 12 before
-  12.45, set `COMPAT_LARAVEL_VERSION=11` here.
+  `$middleware->authenticateSessions()` too. Set `COMPAT_LARAVEL_VERSION` here to
+  its version, and to 11 when it is 12 before 12.45.
 
 The way back is to take the argument out again.
 
-These three reach you without it:
+These three reach you without it, with every version:
 
 - `withSession()` registers the middleware alias `auth.session`. If you have an
   alias with that name (`git grep -n "auth\.session'"`), register it after
