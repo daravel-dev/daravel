@@ -1633,18 +1633,11 @@ final class QueueManager {
         uniqueId,
         job,
         delay,
+        take,
       );
       if (take.rolledBack) {
         if (locks != null) {
-          // Through the database manager, which runs it in a zone whose
-          // queries still work (a lock store in the database), at once or
-          // when the transaction around the failed one has ended. A push
-          // that waits for the lock waits for that too.
-          final released = Completer<void>();
-          database!.afterRollback(
-            () => locks.release().whenComplete(released.complete),
-          );
-          await released.future;
+          await _releaseAfterRollback(locks);
         }
         return null;
       }
@@ -1656,6 +1649,19 @@ final class QueueManager {
       }
       take.settled.complete();
     }
+  }
+
+  /// Gives back [locks] of a push whose transaction has rolled back: through
+  /// the database manager, which runs it in a zone whose queries still work
+  /// (a lock store in the database), at once or when the transaction around
+  /// the failed one has ended. A push that waits for the lock waits for that
+  /// too.
+  Future<void> _releaseAfterRollback(_DispatchLocks locks) {
+    final released = Completer<void>();
+    database!.afterRollback(
+      () => locks.release().whenComplete(released.complete),
+    );
+    return released.future;
   }
 
   /// The unique locks being taken for transactions, by lock key.
@@ -1694,15 +1700,17 @@ final class QueueManager {
     token?.throwIfCancelled();
   }
 
-  /// Takes both keys of the unique lock, or neither. Not cancelled: between
-  /// the two that would leave one behind for `uniqueFor`.
+  /// Takes both keys of the unique lock, or neither: one left behind would
+  /// skip the dispatches of this id until it expires. So a cancel does not
+  /// stop it between the two.
   Future<_DispatchLocks?> _acquireUnique(
     CacheRepository store,
     String uniqueKey,
     String uniqueId,
     Job job,
-    Duration? delay,
-  ) => CancellationToken.uncancellable(() async {
+    Duration? delay, [
+    _LockTake? take,
+  ]) => CancellationToken.uncancellable(() async {
     Lock? legacyUnique;
     // Laravel's `uniqueFor` 0 is a lock that never expires; 365 days
     // here, so a lock left behind recovers (a deliberate difference,
@@ -1726,15 +1734,26 @@ final class QueueManager {
       }
     }
     final unique = store.lock(uniqueKey, ttl: ttl);
-    if (!await unique.acquire()) {
+    final locks = _DispatchLocks(uniqueKey, unique, delay, job, logger)
+      ..legacyUnique = legacyUnique;
+    final bool acquired;
+    try {
+      acquired = await unique.acquire();
+    } catch (_) {
+      // Both: the store may have the second key, and only its answer is lost.
+      take != null && !database!.inTransaction
+          ? await _releaseAfterRollback(locks)
+          : await locks.release();
+      rethrow;
+    }
+    if (!acquired) {
       await legacyUnique?.release();
       logger?.debug(
         'Unique job ${job.displayName} [$uniqueId] already pending; skipped.',
       );
       return null;
     }
-    return _DispatchLocks(uniqueKey, unique, delay, job, logger)
-      ..legacyUnique = legacyUnique;
+    return locks;
   });
 
   /// Pushes [job] holding [locks], taking its debounce owner first; a
@@ -2397,18 +2416,21 @@ final class _DispatchLocks {
       return;
     }
     _released = true;
-    try {
-      await unique?.release();
-      await legacyUnique?.release();
-      if (undoDebounce case final undo?) {
-        await CancellationToken.uncancellable(undo);
+    // Each by itself: one that fails must not keep the others.
+    for (final undo in [
+      unique?.release,
+      legacyUnique?.release,
+      undoDebounce,
+    ].nonNulls) {
+      try {
+        await CancellationToken.uncancellable<Future<void>>(undo);
+      } on Object catch (error, stackTrace) {
+        logger?.error(
+          'Could not undo the locks of a failed push of ${job.displayName}',
+          error: error,
+          stackTrace: stackTrace,
+        );
       }
-    } on Object catch (error, stackTrace) {
-      logger?.error(
-        'Could not undo the locks of a failed push of ${job.displayName}',
-        error: error,
-        stackTrace: stackTrace,
-      );
     }
   }
 }

@@ -370,10 +370,20 @@ final class WithoutOverlapping implements JobMiddleware {
     for (final lock in locks) {
       // Past the first, a cancel must not keep the loop from giving back or
       // using what it holds.
-      if (!await CancellationToken.uncancellable(lock.acquire)) {
-        for (final taken in held.reversed) {
-          await taken.release();
+      final bool acquired;
+      try {
+        acquired = await CancellationToken.uncancellable(lock.acquire);
+      } catch (_) {
+        // Also this one: the store may have it, and only its answer is lost.
+        try {
+          await _giveBack([...held, lock]);
+        } on Object {
+          // The error of the acquire says what went wrong.
         }
+        rethrow;
+      }
+      if (!acquired) {
+        await _giveBack(held);
         if (dontRelease) {
           ctx.delete();
         } else {
@@ -390,10 +400,24 @@ final class WithoutOverlapping implements JobMiddleware {
       // [expiresAfter], as when Laravel kills the worker, so the retry does
       // not run next to it.
       if (!ctx.abandoned) {
-        for (final lock in held.reversed) {
-          await lock.release();
-        }
+        await _giveBack(held);
       }
+    }
+  }
+
+  /// Releases every one of [locks], then throws the first error met: one
+  /// that fails must not keep the others until [expiresAfter].
+  static Future<void> _giveBack(List<Lock> locks) async {
+    (Object, StackTrace)? first;
+    for (final lock in locks.reversed) {
+      try {
+        await lock.release();
+      } on Object catch (error, stackTrace) {
+        first ??= (error, stackTrace);
+      }
+    }
+    if (first case (final error, final stackTrace)) {
+      Error.throwWithStackTrace(error, stackTrace);
     }
   }
 }
