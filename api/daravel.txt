@@ -6083,6 +6083,8 @@ member ConfirmedRule.passes method -> String?
 member ConfirmedRule.passes(0) required ValidationContext
 member ConnectionConfig.database field final String
 member ConnectionConfig.driver field final String
+member ConnectionConfig.driverOfUrl static method -> String?
+member ConnectionConfig.driverOfUrl(0) required String
 member ConnectionConfig.host field final String?
 member ConnectionConfig.options field final Map<String, Object?>
 member ConnectionConfig.password field final String?
@@ -6728,6 +6730,15 @@ member DatabaseConfig.poolSizeOption(0) required Object?
 member DatabaseConfig.poolSizeOption(connection:) required String
 member DatabaseConfig.pooledDrivers field static const Set<String>
 member DatabaseConfig.postgresDrivers field static const Set<String>
+member DatabaseConfig.publicKeyRetrievalOption static method -> bool?
+member DatabaseConfig.publicKeyRetrievalOption(0) required Object?
+member DatabaseConfig.publicKeyRetrievalOption(connection:) required String
+member DatabaseConfig.serverPublicKeyOption static method -> String?
+member DatabaseConfig.serverPublicKeyOption(0) required Object?
+member DatabaseConfig.serverPublicKeyOption(connection:) required String
+member DatabaseConfig.serverPublicKeyPem static method -> String
+member DatabaseConfig.serverPublicKeyPem(0) required String
+member DatabaseConfig.serverPublicKeyPem(connection:) required String
 member DatabaseConfig.sharesSqliteFile method -> bool
 member DatabaseConfig.sharesSqliteFile(0) required int
 member DatabaseConfig.statementCacheSizeOption static method -> int?

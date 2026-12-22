@@ -1,3 +1,6 @@
+import 'dart:convert' show utf8;
+import 'dart:io' show File, FileSystemException;
+
 import 'package:path/path.dart' as p;
 
 import '../foundation/config.dart';
@@ -6,6 +9,7 @@ import '../foundation/env.dart';
 import '../foundation/exceptions.dart';
 import '../foundation/url_redaction.dart' as redact_url;
 import 'postgres_driver.dart';
+import 'rsa_public_key.dart';
 
 /// A single named connection (`config/database.php` parity).
 final class ConnectionConfig {
@@ -30,6 +34,15 @@ final class ConnectionConfig {
   /// password (`DB_PASSWORD`), and `app:@` sets an empty one. A malformed
   /// URL throws a [FormatException] that quotes it only through
   /// [redactUrl].
+  ///
+  /// A URL that turns a PostgreSQL connection into MySQL or MariaDB, or
+  /// back, throws a [ConfigException]: this connection's TLS and key
+  /// settings were read for its own driver (PostgreSQL's `sslmode` default
+  /// is `disable`, and the MySQL server key pin is MySQL's), so the URL is
+  /// applied to the connection of the driver it names, as
+  /// [DatabaseConfig.fromEnv] does with `DB_URL`. MySQL and MariaDB share
+  /// their settings, and a SQLite connection holds none of a server's, so
+  /// those merge as Laravel does.
   ConnectionConfig withUrl(String url, {String basePath = '.', int? pool}) {
     if (url.startsWith('sqlite:') || url.startsWith('sqlite3:')) {
       final file = ConnectionConfig.fromUrl(
@@ -43,12 +56,17 @@ final class ConnectionConfig {
       );
     }
     final uri = _parse(url);
-    final driver = switch (uri.scheme) {
-      'postgres' || 'postgresql' => 'pgsql',
-      'mysql2' => 'mysql',
-      '' => this.driver,
-      final scheme => scheme,
-    };
+    final driver = driverOfUrl(url) ?? this.driver;
+    final from = _serverFamily(this.driver);
+    final to = _serverFamily(driver);
+    if (from != null && to != null && from != to) {
+      throw ConfigException(
+        'DB_URL names the $driver driver for a ${this.driver} connection, '
+        'whose TLS and key settings are ${this.driver}\'s: apply it to the '
+        '$driver connection (as DatabaseConfig.fromEnv does), so the '
+        'settings of $driver come with it.',
+      );
+    }
     final user = uri.userInfo.isEmpty ? null : uri.userInfo.split(':');
     final database = uri.path.length > 1 ? uri.path.substring(1) : null;
     return ConnectionConfig(
@@ -73,9 +91,98 @@ final class ConnectionConfig {
           // number, to be refused rather than read as none (`pool=null`).
           key: key == 'pool' && DatabaseConfig.pooledDrivers.contains(driver)
               ? int.tryParse(value) ?? value
+              // The security settings as written, never blank: `null` or an
+              // empty value must not turn the env's setting back to its
+              // default (a key path `00123` is a file name; retrieval is
+              // read by publicKeyRetrievalOption, which refuses `0x1`).
+              : _securityOptions.contains(key) &&
+                    // A client certificate is PostgreSQL's only: MySQL
+                    // and MariaDB do not read one, so there it is
+                    // ignored as fromUrl ignores it.
+                    ((key != 'sslcert' && key != 'sslkey') ||
+                        _serverFamily(driver) == 'pgsql')
+              ? _urlSecurityOption(key, value)
               : _native(value),
       },
     );
+  }
+
+  /// The settings family of a server [driver]: `pgsql`, or `mysql` for
+  /// MySQL and MariaDB; null for SQLite and other drivers.
+  static String? _serverFamily(String driver) => switch (driver) {
+    _ when DatabaseConfig.postgresDrivers.contains(driver) => 'pgsql',
+    'mysql' || 'mariadb' => 'mysql',
+    _ => null,
+  };
+
+  /// The options of `DB_URL` that decide what is trusted: TLS, its CA,
+  /// the client certificate and its key, and the MySQL server key and its
+  /// retrieval.
+  static const Set<String> _securityOptions = {
+    'sslmode',
+    'sslrootcert',
+    'sslcert',
+    'sslkey',
+    'server_public_key',
+    'public_key_retrieval',
+  };
+
+  /// The `sslmode` names a driver reads (any case, `_` for `-`): libpq's
+  /// and MySQL's `--ssl-mode`. A URL's mode must be one of them: the MySQL
+  /// driver reads another `DB_SSLMODE` as `require` with a warning, which
+  /// from a URL would turn the env's `verify-full` into unchecked TLS.
+  static const Set<String> _sslModes = {
+    'disable',
+    'disabled',
+    'allow',
+    'prefer',
+    'preferred',
+    'require',
+    'required',
+    'verify-ca',
+    'verify-full',
+    'verifyfull',
+    'verify-identity',
+  };
+
+  /// A security option [key] of `DB_URL` ([_securityOptions]), as
+  /// written; a blank one is a [ConfigException], since it would read as
+  /// unset and turn the env's setting (`DB_SSLMODE=verify-full`, a pinned
+  /// key, retrieval off) back to its default. The URL is not quoted: it
+  /// may hold a password.
+  static String _urlSecurityOption(String key, String value) {
+    if (value.trim().isEmpty) {
+      throw ConfigException(
+        '$key in DB_URL is empty: give a value, or leave it out to keep '
+        'the setting of the environment.',
+      );
+    }
+    if (key == 'sslmode' &&
+        !_sslModes.contains(value.trim().toLowerCase().replaceAll('_', '-'))) {
+      // The mode is quoted: it is not secret, and it names the mistake.
+      throw ConfigException(
+        'sslmode "$value" in DB_URL is not an SSL mode: use disable, '
+        'require, verify-ca or verify-full (MySQL also reads disabled, '
+        'preferred, required and verify-identity), or leave it out to keep '
+        'the setting of the environment.',
+      );
+    }
+    return value;
+  }
+
+  /// The driver [url]'s scheme names, as [withUrl] reads it (`postgres`
+  /// and `postgresql` → `pgsql`, `mysql2` → `mysql`, `sqlite3` →
+  /// `sqlite`); null when it names none or cannot be read.
+  static String? driverOfUrl(String url) {
+    if (url.startsWith('sqlite:') || url.startsWith('sqlite3:')) {
+      return 'sqlite';
+    }
+    return switch (Uri.tryParse(url)?.scheme) {
+      null || '' => null,
+      'postgres' || 'postgresql' => 'pgsql',
+      'mysql2' => 'mysql',
+      final scheme => scheme,
+    };
   }
 
   /// A query value as PHP's `parseStringsToNativeTypes` reads it.
@@ -168,12 +275,24 @@ final class ConnectionConfig {
         'pool': query.containsKey('pool')
             ? int.tryParse(query['pool']!) ?? query['pool']
             : 10,
-        'sslmode': query['sslmode'] ?? 'disable',
+        'sslmode': switch (query['sslmode']) {
+          null => 'disable',
+          final mode => _urlSecurityOption('sslmode', mode),
+        },
         // The CA, and a client certificate with its key (PEM paths).
-        'sslrootcert': ?query['sslrootcert'],
+        'sslrootcert': ?switch (query['sslrootcert']) {
+          null => null,
+          final path => _urlSecurityOption('sslrootcert', path),
+        },
         if (driver == 'pgsql') ...{
-          'sslcert': ?query['sslcert'],
-          'sslkey': ?query['sslkey'],
+          'sslcert': ?switch (query['sslcert']) {
+            null => null,
+            final path => _urlSecurityOption('sslcert', path),
+          },
+          'sslkey': ?switch (query['sslkey']) {
+            null => null,
+            final path => _urlSecurityOption('sslkey', path),
+          },
         },
         if (driver != 'pgsql') ...{
           'charset': query['charset'] ?? 'utf8mb4',
@@ -184,6 +303,14 @@ final class ConnectionConfig {
             final text => int.tryParse(text) ?? text,
           },
           'init_commands': ?query['init_commands'],
+          'server_public_key': ?switch (query['server_public_key']) {
+            null => null,
+            final path => _urlSecurityOption('server_public_key', path),
+          },
+          'public_key_retrieval': ?switch (query['public_key_retrieval']) {
+            null => null,
+            final value => _urlSecurityOption('public_key_retrieval', value),
+          },
         },
       },
     );
@@ -272,6 +399,14 @@ final class DatabaseConfig implements ConfigSection {
           connection.options['statement_cache_size'],
           connection: db.defaultConnection,
         );
+        serverPublicKeyOption(
+          connection.options['server_public_key'],
+          connection: db.defaultConnection,
+        );
+        publicKeyRetrievalOption(
+          connection.options['public_key_retrieval'],
+          connection: db.defaultConnection,
+        );
       } on ConfigException catch (error) {
         return [ConfigIssue(ConfigIssueLevel.error, error.message)];
       }
@@ -343,6 +478,112 @@ final class DatabaseConfig implements ConfigSection {
       );
     }
     return size;
+  }
+
+  /// The `server_public_key` option of a MySQL connection
+  /// (`DB_MYSQL_SERVER_PUBLIC_KEY`, or `server_public_key` in `DB_URL`):
+  /// the path of a PEM file with the server's RSA public key, as PDO's
+  /// `MYSQL_ATTR_SERVER_PUBLIC_KEY` and the `mysql` client's
+  /// `--server-public-key-path`. Gives the key's PEM block alone, from its
+  /// `BEGIN` line to its `END` line (the first block, without the text
+  /// around it); null when it is not set (null, empty or blank).
+  ///
+  /// A file that cannot be read, or that holds no RSA public key in PEM
+  /// (`BEGIN PUBLIC KEY`, as the server's `public_key.pem`, or
+  /// `BEGIN RSA PUBLIC KEY`) that the MySQL client can encrypt with (an
+  /// odd modulus of 1024 to 16384 bits, an odd exponent from 3, strict
+  /// DER), is a [ConfigException] naming [connection]
+  /// and the file: [check] reports it at boot for the default connection,
+  /// and the driver throws it when it is made for any other.
+  static String? serverPublicKeyOption(
+    Object? path, {
+    required String connection,
+  }) {
+    final file = path?.toString().trim() ?? '';
+    if (file.isEmpty) {
+      return null;
+    }
+    const setting = 'DB_MYSQL_SERVER_PUBLIC_KEY';
+    String notAKey(String problem) =>
+        '$setting (server_public_key of connection [$connection]) "$file" '
+        'is not an RSA public key in PEM ($problem); give the server\'s '
+        'public_key.pem (SHOW STATUS LIKE \'Caching_sha2_password_rsa_'
+        'public_key\').';
+    final List<int> bytes;
+    try {
+      bytes = File(file).readAsBytesSync();
+    } on FileSystemException catch (error) {
+      throw ConfigException(
+        '$setting (server_public_key of connection [$connection]) "$file" '
+        'cannot be read: ${error.osError?.message ?? error.message}.',
+      );
+    }
+    final String pem;
+    try {
+      pem = utf8.decode(bytes);
+    } on FormatException {
+      // Binary, a DER file or an encrypted one: not UTF-8 text.
+      throw ConfigException(notAKey('the file is not text'));
+    }
+    final key = rsaPublicKey(pem);
+    if (key.block case final block?) {
+      return block;
+    }
+    throw ConfigException(notAKey(key.problem!));
+  }
+
+  /// The PEM block of the RSA public key in [pem] with the rules of
+  /// [serverPublicKeyOption] (the key itself rather than a file): for a
+  /// driver given its key directly, so that both ways agree. A [pem] that
+  /// holds none is a [ConfigException] naming [connection].
+  static String serverPublicKeyPem(String pem, {required String connection}) {
+    final key = rsaPublicKey(pem);
+    if (key.block case final block?) {
+      return block;
+    }
+    throw ConfigException(
+      'The server public key of connection [$connection] is not an RSA '
+      "public key in PEM (${key.problem}); give the server's "
+      "public_key.pem (SHOW STATUS LIKE 'Caching_sha2_password_rsa_"
+      "public_key').",
+    );
+  }
+
+  /// The `public_key_retrieval` option of a MySQL connection
+  /// (`DB_MYSQL_PUBLIC_KEY_RETRIEVAL`, or `public_key_retrieval` in
+  /// `DB_URL`): whether, without TLS, the client may ask the server for
+  /// its RSA public key, as the `mysql` client's `--get-server-public-key`.
+  /// `true`/`false`, `1`/`0`, `yes`/`no` or `on`/`off` (any case); null
+  /// when it is not set (null, empty or blank), so the driver's default
+  /// applies. Anything else is a [ConfigException] naming [connection] and
+  /// the value, reported as [serverPublicKeyOption]'s.
+  static bool? publicKeyRetrievalOption(
+    Object? value, {
+    required String connection,
+  }) {
+    switch (value) {
+      case null:
+        return null;
+      case final bool flag:
+        return flag;
+      case 1:
+        return true;
+      case 0:
+        return false;
+      case final String text:
+        switch (text.trim().toLowerCase()) {
+          case '':
+            return null;
+          case 'true' || '1' || 'yes' || 'on':
+            return true;
+          case 'false' || '0' || 'no' || 'off':
+            return false;
+        }
+    }
+    throw ConfigException(
+      'DB_MYSQL_PUBLIC_KEY_RETRIEVAL (public_key_retrieval of connection '
+      '[$connection]) must be true or false, got "$value".',
+    );
   }
 
   /// The [defaultConnection] and every named connection.
@@ -432,6 +673,13 @@ final class DatabaseConfig implements ConfigSection {
             // Laravel's PDO::MYSQL_ATTR_INIT_COMMAND: statements, separated
             // by `;`, run on every new connection.
             'init_commands': env.maybeString('DB_INIT_COMMANDS'),
+            // Without TLS: the server's RSA public key (a PEM file) for
+            // caching_sha2_password, as PDO's MYSQL_ATTR_SERVER_PUBLIC_KEY,
+            // and whether the key may be asked of the server instead.
+            'server_public_key': env.maybeString('DB_MYSQL_SERVER_PUBLIC_KEY'),
+            'public_key_retrieval': env.maybeString(
+              'DB_MYSQL_PUBLIC_KEY_RETRIEVAL',
+            ),
           },
         ),
     };
@@ -443,11 +691,22 @@ final class DatabaseConfig implements ConfigSection {
           ? connections
           : {
               for (final MapEntry(:key, :value) in connections.entries)
-                key: value.withUrl(
-                  url,
-                  basePath: basePath,
-                  pool: env.integer('DB_POOL_SIZE', 10),
-                ),
+                // A connection the URL turns into another driver starts
+                // from that driver's own: its settings (the MySQL key
+                // pin, its CA, PostgreSQL's search path) come with it, and
+                // another driver's do not.
+                key:
+                    (switch (ConnectionConfig.driverOfUrl(url)) {
+                      final driver?
+                          when driver != value.driver &&
+                              connections.containsKey(driver) =>
+                        connections[driver]!,
+                      _ => value,
+                    }).withUrl(
+                      url,
+                      basePath: basePath,
+                      pool: env.integer('DB_POOL_SIZE', 10),
+                    ),
             },
     );
   }
