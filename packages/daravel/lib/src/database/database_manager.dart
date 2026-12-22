@@ -210,6 +210,8 @@ final class DatabaseManager {
     if (pending != null) {
       return pending.value;
     }
+    // Read now, not when it begins to open: closeAll may be called before.
+    final closes = _closes;
     // In a microtask, so that it is registered below before it can finish:
     // a factory that throws (a secret not there yet) ended it at once, its
     // `finally` removed nothing, and the failure stayed cached for good.
@@ -219,7 +221,6 @@ final class DatabaseManager {
     final shared = SharedResult<DatabaseDriver>(
       () => runDetachedAsync(
         () => Future<DatabaseDriver>.microtask(() async {
-          final closes = _closes;
           try {
             final driver = _createDriver(connectionName);
             await driver.connect();
@@ -1366,8 +1367,8 @@ final class DatabaseManager {
   /// error is rethrown once all were tried; a timeout is only logged.
   ///
   /// A connection still opening is not waited for: it is closed as soon as
-  /// it is open, and who asked for it gets a [StateError]. One asked for
-  /// after this call opens as usual.
+  /// it is open, and who asked for it gets a [StateError], also
+  /// one who asks only then. Any other opens as usual afterwards.
   Future<void> closeAll({Duration timeout = closeTimeout}) async {
     _closes++;
     final drivers = List<DatabaseDriver>.of(_connections.values);

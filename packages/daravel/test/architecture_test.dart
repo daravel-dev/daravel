@@ -485,6 +485,10 @@ const Map<String, (int, String)> _knownLongLived = {
         'request, in the zone that runs it; cancelled when it ends or the '
         'application shuts down',
   ),
+  'foundation/start_stop.dart': (
+    1,
+    'the signals while a server starts, before it serves; cancelled then',
+  ),
   'http/buffered_web_socket.dart': (
     3,
     'per WebSocket connection: the application\'s listen, the server\'s '
@@ -539,7 +543,7 @@ const Map<String, (int, String)> _knownLongLived = {
   'server/coordinator.dart': (
     2,
     'the coordinator and its lag probe (_probeLag), created at boot; the '
-        "channels' timeout sweep runs detached",
+        "channels' timeout sweep is a timer of the root zone",
   ),
   'server/memory_watch.dart': (
     1,

@@ -1963,6 +1963,9 @@ final class QueueWorker {
   bool _stop = false;
   bool _paused = false;
 
+  /// While [run] runs: outside it a [stop] ends nothing.
+  bool _running = false;
+
   /// The jobs this worker has processed.
   int processed = 0;
 
@@ -2083,6 +2086,7 @@ final class QueueWorker {
     }
     // The restart signal at start; read again until a read succeeds.
     var (markKnown, restartMark) = await _restartSignal();
+    _running = true;
     try {
       while (!_stop) {
         final ran = await runNextJob(driver, options);
@@ -2122,6 +2126,7 @@ final class QueueWorker {
         }
       }
     } finally {
+      _running = false;
       _queues = null;
       if (driver is WakeableQueueDriver) {
         try {
@@ -2157,6 +2162,10 @@ final class QueueWorker {
   /// [errorBackoff]): less when the driver wakes the worker on a push
   /// ([WakeableQueueDriver]) or [stop] is called.
   Future<void> _waitForWork(QueueDriver driver, WorkerOptions options) async {
+    if (_stop) {
+      // Meanwhile, when there was no wait to wake.
+      return;
+    }
     final idle = _idle = Completer<void>();
     try {
       if (_errors > 0) {
@@ -2248,6 +2257,10 @@ final class QueueWorker {
       try {
         if (await _isPaused(queue, options)) {
           continue;
+        }
+        if (_running && _stop) {
+          // Stopped meanwhile: a long job would be cut off with the process.
+          return false;
         }
         final job = await driver.pop(queue);
         _recovered();

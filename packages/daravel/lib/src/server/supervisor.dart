@@ -380,7 +380,17 @@ final class Supervisor {
   late final ReceivePort _inbox;
   late final SendPort _coordinatorPort;
   bool _stopping = false;
+
+  /// Until every worker is ready, or one has failed.
+  bool _starting = true;
   int _exitCode = 0;
+
+  /// Whether a signal stopped it before every worker was ready, and none had
+  /// failed: [start] throws for a worker that did not get ready any more,
+  /// though nothing is wrong.
+  @internal
+  bool get stoppedWhileStarting => _stoppedWhileStarting;
+  bool _stoppedWhileStarting = false;
 
   /// Restarts the whole process: the isolates share one heap and one limit.
   late final MemoryWatch _memory = MemoryWatch(
@@ -451,6 +461,7 @@ final class Supervisor {
       readiness.add(
         _spawn(worker).catchError((Object error, StackTrace stackTrace) {
           failures.add((error, stackTrace));
+          _starting = false;
         }),
       );
     }
@@ -471,6 +482,7 @@ final class Supervisor {
     if (_stopping) {
       return;
     }
+    _starting = false;
     logger.info(
       'Daravel supervisor: ${options.isolates} workers listening on '
       'http://${options.host}:${ports.isEmpty ? options.port : ports.first}',
@@ -864,6 +876,8 @@ final class Supervisor {
       if (stopped ||
           _stopping ||
           isolate == null ||
+          // Failed to start, and closes what it had opened.
+          worker.releasing != null ||
           _ready.containsKey(worker.index)) {
         outcomes.add(outcome(WorkerRestartStatus.skipped));
         continue;
@@ -1245,6 +1259,7 @@ final class Supervisor {
   void _onSignal(String name) {
     _stoppedBySignal = true;
     logger.info('Received $name, draining ${_workers.length} workers...');
+    _stoppedWhileStarting = _starting && !_stopping;
     unawaited(stop());
   }
 
@@ -1337,7 +1352,8 @@ final class Supervisor {
     control.listen((Object? message) {
       switch (message) {
         case 'drain':
-          unawaited(app.shutdown());
+          // serve() below ends with it, and reports its failure.
+          app.shutdown().ignore();
         case 'unready' || 'ready':
           app.markMemoryHigh(message == 'unready');
       }

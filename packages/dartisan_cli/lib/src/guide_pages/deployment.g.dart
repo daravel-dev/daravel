@@ -393,7 +393,9 @@ runs N server processes on consecutive ports, `APP_PORT` to
 (Caddy: `reverse_proxy` with the same addresses). A process that exits
 unexpectedly is started again as a worker isolate is, after 1, 2, 4 and
 8 seconds, and the fifth such exit within a minute, counted over all
-processes, stops the server with exit code 1. Each process keeps its
+processes, stops the server with exit code 1. One that is started again
+and does not listen within `SERVER_READY_TIMEOUT` is killed, which is one
+more such exit. Each process keeps its
 own `process` cache store, rate limits and locks, so the server refuses to
 start until `CACHE_STORE`, `CACHE_LIMITER` and `QUEUE_UNIQUE_LOCK_STORE`
 point at `database` or Redis (`APP_PROCESSES_ALLOW_UNSHARED_STATE=true`
@@ -421,9 +423,11 @@ processes for new ones without a refused request:
    `SHUTDOWN_TIMEOUT`. From here, a process that exits is restarted from
    the new release, and the crash count starts again.
 
-When a new process exits, or is not ready in time, the new generation is
-killed and the old one serves on: `Swap rolled back: <reason>` is logged,
-with what the readiness last answered. A port of the other bank already in
+When a new process exits, or is not ready in time, the old generation
+serves on, and the new one is stopped as `SIGTERM` does: a process of it
+that was ready may have requests in progress, which finish. Then
+`Swap rolled back: <reason>` is logged, with what the readiness last
+answered. A port of the other bank already in
 use (another application on `APP_PORT + N`) refuses the swap before
 anything starts, and a new process counts as ready only when it answers
 with its generation's token, so another server on its port is never
@@ -924,6 +928,12 @@ request or job (under a supervisor, `Application.restart` replaces only
 the HTTP worker that asked): keep the
 platform's stop timeout above it (see
 [Operations](operations.md#graceful-shutdown)).
+
+A `SIGTERM` that comes while the server still boots lets the provider
+that is booting finish, then releases the ones before it as a stop does,
+and the process ends with exit code 0. A boot that hangs is given
+`SHUTDOWN_TIMEOUT` as well; then the process exits, with a warning. A
+second signal ends it at once.
 
 A connection that is still in the kernel's accept queue when step 2
 begins is refused: point the load balancer's health check at `/up/ready`

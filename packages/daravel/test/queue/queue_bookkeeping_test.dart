@@ -78,6 +78,9 @@ final class FlakyStore implements CacheStore {
   CacheStore inner = MemoryStore();
   bool failing = false;
   int reads = 0;
+
+  /// While a read of a key is under way.
+  Future<void> Function(String key)? onGet;
   Future<void> Function()? beforeAcquire;
 
   /// Between the lock taken in the store and the answer the caller gets.
@@ -96,6 +99,7 @@ final class FlakyStore implements CacheStore {
   @override
   Future<Object?> get(String key) async {
     _check();
+    await onGet?.call(key);
     return inner.get(key);
   }
 
@@ -383,6 +387,44 @@ void main() {
       expect(log, ['plain:a', 'plain:b']);
       expect(flaky.reads, greaterThan(2));
       spy.assertLogged(LogLevel.error, 'queue:restart signal');
+    });
+  });
+
+  test('a worker told to stop while it reads the pause flag takes no '
+      'further job (#1038)', () async {
+    await boot({'QUEUE_SIGNAL_STORE': 'flaky'});
+    await app!.run(() async {
+      await Queue.push(const Plain('left'));
+      final worker = QueueWorker(Queue.manager);
+      flaky.onGet = (key) async {
+        if (key.contains('paused')) {
+          worker.stop();
+        }
+      };
+      expect(await worker.run(const WorkerOptions()), 0);
+      expect(worker.processed, 0);
+      expect(await Queue.size(), 1);
+      // A single job is not a run: it is taken after a stop too.
+      flaky.onGet = null;
+      final driver = Queue.connection();
+      expect(await worker.runNextJob(driver, const WorkerOptions()), isTrue);
+    });
+  });
+
+  test('a worker told to stop while it reads the restart signal does not '
+      'wait for work first (#1038)', () async {
+    await boot({'QUEUE_SIGNAL_STORE': 'flaky'});
+    await app!.run(() async {
+      final worker = QueueWorker(Queue.manager);
+      var reads = 0;
+      flaky.onGet = (key) async {
+        // The first is the one at the start of the run.
+        if (key.contains('restart') && ++reads == 2) {
+          worker.stop();
+        }
+      };
+      final run = worker.run(const WorkerOptions(sleep: Duration(minutes: 1)));
+      expect(await run.timeout(const Duration(seconds: 5)), 0);
     });
   });
 

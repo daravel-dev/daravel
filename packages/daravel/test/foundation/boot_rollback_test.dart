@@ -1,6 +1,7 @@
 // What a boot started is released when a later step of it fails, in the
 // reverse order, and a shutdown goes on past what fails in it (#995).
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:daravel/daravel.dart';
@@ -508,6 +509,78 @@ void main() {
       expect(Container.rootOrNull, isNot(same(app.container)));
     });
 
+    test('during the boot is no failed start: it waits for a slow hook, and '
+        'throws what the release could not do', () async {
+      final booting = Completer<void>();
+      final gate = Completer<void>();
+      final app =
+          build([
+              _Provider(
+                'A',
+                onBoot: (_) {
+                  booting.complete();
+                  return gate.future;
+                },
+              ),
+            ]).withShutdown((_) async {
+              // Longer than a failed start waits for one step.
+              await Future<void>.delayed(const Duration(milliseconds: 900));
+              trace.add('hook');
+              throw StateError('the hook fails');
+            }).create()
+            ..failedStartTimeout = const Duration(milliseconds: 50);
+      final boot = expectLater(
+        app.boot(),
+        failsAs('The application was shut down before it had booted.'),
+      );
+      await booting.future;
+      final shutdown = expectLater(app.shutdown(), failsAs('the hook fails'));
+      gate.complete();
+      await Future.wait([boot, shutdown]);
+      expect(trace, containsAllInOrder(['A shut down', 'hook', 'log closed']));
+    });
+
+    test('from a callback that a provider registered in its boot waits, while '
+        'a later one boots', () async {
+      final signals = StreamController<void>();
+      final booting = Completer<void>();
+      final gate = Completer<void>();
+      final stopped = Completer<void>();
+      final app = build([
+        _Provider(
+          'A',
+          onBoot: (c) {
+            // As a listener of ProcessSignal.sigterm, which then calls exit.
+            signals.stream.listen((_) async {
+              await c.make<Application>().shutdown();
+              trace.add('exit');
+              stopped.complete();
+            });
+          },
+        ),
+        _Provider(
+          'B',
+          onBoot: (_) {
+            booting.complete();
+            return gate.future;
+          },
+        ),
+      ]).create();
+      final boot = expectLater(
+        app.boot(),
+        failsAs('The application was shut down before it had booted.'),
+      );
+      await booting.future;
+      signals.add(null);
+      await pumpEventQueue();
+      expect(trace, isEmpty);
+      gate.complete();
+      await Future.wait([boot, stopped.future]);
+      expect(trace.last, 'exit');
+      expect(trace, containsAllInOrder(['B shut down', 'A shut down', 'exit']));
+      await signals.close();
+    });
+
     test('from a boot step ends the boot after it', () async {
       final app = build([
         _Provider('A', onBoot: (c) => c.make<Application>().shutdown()),
@@ -529,6 +602,71 @@ void main() {
         failsAs('The application was shut down before it had booted.'),
       );
       expect(trace, isEmpty);
+    });
+  });
+
+  group('shutdown() while the application serves', () {
+    late Application app;
+    late Future<void> serving;
+    late int port;
+
+    Future<void> serve({bool fails = false}) async {
+      app = build([_Provider('A')])
+          .withShutdown((_) async {
+            await Future<void>.delayed(const Duration(milliseconds: 100));
+            trace.add('hook');
+            if (fails) {
+              throw StateError('the hook fails');
+            }
+          })
+          .withRouting(
+            apiPrefix: '',
+            api: (router) => router.get('/stop', (_) async {
+              await App.make<Application>().shutdown();
+              trace.add('request goes on');
+              return 'ok';
+            }),
+          )
+          .create();
+      final listening = Completer<int>();
+      serving = app.serve(
+        options: const ServeOptions(
+          host: '127.0.0.1',
+          port: 0,
+          handleSignals: false,
+          drainGrace: Duration.zero,
+        ),
+        onStarted: (engine) => listening.complete(engine.port),
+      );
+      port = await listening.future;
+    }
+
+    test('waits for the release, so that an exit after it loses '
+        'nothing', () async {
+      await serve();
+      await app.shutdown();
+      expect(trace, ['A shut down', 'log shut down', 'hook', 'log closed']);
+      await serving;
+    });
+
+    test('throws what the release could not do, as serve() does', () async {
+      await serve(fails: true);
+      final served = expectLater(serving, failsAs('the hook fails'));
+      await expectLater(app.shutdown(), failsAs('the hook fails'));
+      await served;
+    });
+
+    test('from a request returns before it, since the release waits for the '
+        'request', () async {
+      await serve();
+      final client = HttpClient();
+      final request = await client.get('127.0.0.1', port, '/stop');
+      final response = await request.close();
+      expect(await response.transform(utf8.decoder).join(), 'ok');
+      client.close();
+      await serving;
+      expect(trace.first, 'request goes on');
+      expect(trace, contains('hook'));
     });
   });
 
@@ -554,6 +692,23 @@ void main() {
     expect('${await opening}', contains('closed while it was opening'));
     expect(trace, contains('driver closed'));
     expect(app.container.make<DatabaseManager>().hasOpenConnections, isFalse);
+  });
+
+  test('a connection asked for right before closeAll is closed too', () async {
+    final app = build(const []).create();
+    await app.boot();
+    final manager = app.container.make<DatabaseManager>();
+    // In one turn: the connection has not begun to open.
+    final opening = manager
+        .connection('fake')
+        .then<Object?>((driver) => driver, onError: (Object e) => e);
+    await manager.closeAll();
+    expect('${await opening}', contains('closed while it was opening'));
+    expect(manager.hasOpenConnections, isFalse);
+    // One asked for afterwards opens as usual.
+    await manager.connection('fake');
+    expect(manager.hasOpenConnections, isTrue);
+    await app.shutdown();
   });
 
   test('a release that fails with an error that cannot say what it is, '

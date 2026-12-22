@@ -413,8 +413,9 @@ menjalankan ulang proses yang mati, dan menghentikan semuanya bersama saat
 depannya (Caddy: `reverse_proxy` dengan alamat yang sama). Proses yang
 berhenti tanpa diminta dijalankan lagi seperti worker isolate, setelah 1, 2,
 4, dan 8 detik, dan henti seperti itu yang kelima dalam satu menit, dihitung
-dari semua proses, menghentikan server dengan exit code 1. Setiap proses
-punya penyimpanan cache `process`, rate limit, dan lock sendiri, sehingga
+dari semua proses, menghentikan server dengan exit code 1. Proses yang
+dijalankan lagi tetapi tidak listen dalam `SERVER_READY_TIMEOUT` dimatikan,
+dan itu juga dihitung sebagai henti seperti itu. Setiap proses punya penyimpanan cache `process`, rate limit, dan lock sendiri, sehingga
 server menolak start sampai `CACHE_STORE`, `CACHE_LIMITER`, dan
 `QUEUE_UNIQUE_LOCK_STORE` menunjuk ke `database` atau Redis
 (`APP_PROCESSES_ALLOW_UNSHARED_STATE=true` menerima state per proses).
@@ -444,9 +445,11 @@ prosesnya dengan proses baru tanpa satu request pun ditolak:
    yang mati dijalankan ulang dari rilis baru, dan hitungan crash mulai
    dari nol.
 
-Bila proses baru mati, atau tidak siap tepat waktu, generasi baru
-dimatikan dan generasi lama tetap melayani: log mencatat
-`Swap rolled back: <alasan>`, beserta jawaban terakhir dari readiness-nya.
+Bila proses baru mati, atau tidak siap tepat waktu, generasi lama tetap
+melayani dan generasi baru dihentikan seperti oleh `SIGTERM`: prosesnya yang
+sudah siap mungkin sedang melayani request, dan request itu diselesaikan.
+Setelah itu log mencatat `Swap rolled back: <alasan>`, beserta jawaban
+terakhir dari readiness-nya.
 Port bank lain yang sudah dipakai (aplikasi lain di `APP_PORT + N`)
 menolak swap sebelum apa pun dijalankan, dan proses baru baru dianggap
 siap bila menjawab dengan token generasinya, sehingga server lain di
@@ -984,6 +987,12 @@ berjalan dijawab dan embedded worker berhenti, keduanya dalam
 request atau job yang lambat (di bawah supervisor, `Application.restart`
 hanya mengganti worker HTTP yang memintanya): jaga stop timeout platform tetap di atasnya (lihat
 [Operasional](operations.md#graceful-shutdown)).
+
+`SIGTERM` yang datang saat server masih boot membiarkan provider yang
+sedang boot selesai dulu, lalu melepas provider sebelumnya seperti pada
+penghentian biasa, dan proses berakhir dengan exit code 0. Boot yang
+menggantung juga diberi waktu `SHUTDOWN_TIMEOUT`; setelah itu proses keluar
+dengan sebuah peringatan. Sinyal kedua langsung mengakhiri proses.
 
 Koneksi yang masih berada di antrean accept kernel saat langkah 2 dimulai
 ditolak. Karena itu arahkan health check load balancer ke `/up/ready` dan

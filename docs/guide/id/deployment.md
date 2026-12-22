@@ -410,7 +410,7 @@ Agar tetap dalam batas itu:
   berjalan.
 
 ### Beberapa proses
-<!-- sha256:828add041f40 -->
+<!-- sha256:a0f39ea9f316 -->
 
 Isolate berbagi satu heap, sehingga endpoint yang banyak melakukan alokasi
 per request (seribu baris lebar yang di-decode dan di-encode menjadi JSON)
@@ -423,8 +423,9 @@ menjalankan ulang proses yang mati, dan menghentikan semuanya bersama saat
 depannya (Caddy: `reverse_proxy` dengan alamat yang sama). Proses yang
 berhenti tanpa diminta dijalankan lagi seperti worker isolate, setelah 1, 2,
 4, dan 8 detik, dan henti seperti itu yang kelima dalam satu menit, dihitung
-dari semua proses, menghentikan server dengan exit code 1. Setiap proses
-punya penyimpanan cache `process`, rate limit, dan lock sendiri, sehingga
+dari semua proses, menghentikan server dengan exit code 1. Proses yang
+dijalankan lagi tetapi tidak listen dalam `SERVER_READY_TIMEOUT` dimatikan,
+dan itu juga dihitung sebagai henti seperti itu. Setiap proses punya penyimpanan cache `process`, rate limit, dan lock sendiri, sehingga
 server menolak start sampai `CACHE_STORE`, `CACHE_LIMITER`, dan
 `QUEUE_UNIQUE_LOCK_STORE` menunjuk ke `database` atau Redis
 (`APP_PROCESSES_ALLOW_UNSHARED_STATE=true` menerima state per proses).
@@ -434,7 +435,7 @@ melakukan hal yang sama dengan replika; pakai satu proses per replika di
 sana ([Beberapa replika](#beberapa-replika)).
 
 ### Berganti ke rilis baru
-<!-- sha256:e31959c9cc57 -->
+<!-- sha256:f413af32fde5 -->
 
 Dengan `APP_PROCESSES` di atas 1, `SIGHUP` ke supervisor mengganti
 prosesnya dengan proses baru tanpa satu request pun ditolak:
@@ -455,9 +456,11 @@ prosesnya dengan proses baru tanpa satu request pun ditolak:
    yang mati dijalankan ulang dari rilis baru, dan hitungan crash mulai
    dari nol.
 
-Bila proses baru mati, atau tidak siap tepat waktu, generasi baru
-dimatikan dan generasi lama tetap melayani: log mencatat
-`Swap rolled back: <alasan>`, beserta jawaban terakhir dari readiness-nya.
+Bila proses baru mati, atau tidak siap tepat waktu, generasi lama tetap
+melayani dan generasi baru dihentikan seperti oleh `SIGTERM`: prosesnya yang
+sudah siap mungkin sedang melayani request, dan request itu diselesaikan.
+Setelah itu log mencatat `Swap rolled back: <alasan>`, beserta jawaban
+terakhir dari readiness-nya.
 Port bank lain yang sudah dipakai (aplikasi lain di `APP_PORT + N`)
 menolak swap sebelum apa pun dijalankan, dan proses baru baru dianggap
 siap bila menjawab dengan token generasinya, sehingga server lain di
@@ -976,7 +979,7 @@ server butuh lebih banyak isolate atau instance, bukan batas yang lebih
 tinggi.
 
 ## Shutdown yang rapi dan deploy bergilir
-<!-- sha256:03a4698b9433 -->
+<!-- sha256:6836da52ff94 -->
 
 Saat menerima `SIGTERM` (atau `Application.restart`, `reverb:restart`),
 server menguras koneksinya dengan urutan berikut:
@@ -1000,6 +1003,12 @@ berjalan dijawab dan embedded worker berhenti, keduanya dalam
 request atau job yang lambat (di bawah supervisor, `Application.restart`
 hanya mengganti worker HTTP yang memintanya): jaga stop timeout platform tetap di atasnya (lihat
 [Operasional](operations.md#graceful-shutdown)).
+
+`SIGTERM` yang datang saat server masih boot membiarkan provider yang
+sedang boot selesai dulu, lalu melepas provider sebelumnya seperti pada
+penghentian biasa, dan proses berakhir dengan exit code 0. Boot yang
+menggantung juga diberi waktu `SHUTDOWN_TIMEOUT`; setelah itu proses keluar
+dengan sebuah peringatan. Sinyal kedua langsung mengakhiri proses.
 
 Koneksi yang masih berada di antrean accept kernel saat langkah 2 dimulai
 ditolak. Karena itu arahkan health check load balancer ke `/up/ready` dan
