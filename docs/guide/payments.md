@@ -92,14 +92,18 @@ What becomes of a checkout that does not end well:
   Stripe gets the same `Idempotency-Key` and gives the session it has made, an
   invoice that Xendit has is found by the order, and Midtrans replaces the token
   of an order as long as no payment method was chosen.
-- **The gateway refuses the payment** (a 4xx): no record is left, unless an
-  earlier attempt for the order had no answer.
+- **The gateway refuses the payment** (a 4xx other than 408, 409 and 425): no
+  record is left, unless an earlier attempt for the order had no answer.
 - **The customer asks again** after a checkout that went well: the same
-  `redirect_url` for a day, without asking the gateway. When the order is paid
+  `redirect_url` for a day, without asking the gateway, also when the items, the
+  methods or the URLs are others now. A second click while the gateway is being
+  asked waits for that answer, up to 40 seconds. When the order is paid
   or over, when that day has passed or when the amount is another one,
   `UniqueConstraintViolationException` is thrown before the gateway is asked:
   use a new order id then. An attempt without an answer takes another amount; if
   the first page was made and is paid, that is a `PaymentAmountMismatch`.
+- **You ask another gateway** after one that did not answer: each has its own
+  record, and `Payment.find` gives the one with an answer.
 
 In a transaction the record is only as good as the transaction:
 
@@ -249,7 +253,8 @@ and 193 when a fraud status follows. Add
 15 minutes ago and has no answer of its gateway: run it every hour from cron or
 a schedule. One that the gateway knows by the order id is brought up to date.
 Any other stays `pending` for 25 hours, as long as its page could be paid, and is
-`failed` then, with a `PaymentFailed` event; should it be paid after all, the
+`failed` then, with a `PaymentFailed` event unless another gateway has a payment
+for the order; should it be paid after all, the
 notification makes it `paid`. Stripe finds a session only by its own id, so
 there a payment without an answer is brought up to date by its notification
 alone.

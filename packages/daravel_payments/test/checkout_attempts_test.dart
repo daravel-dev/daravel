@@ -216,15 +216,158 @@ void _tests(Map<String, String> env) {
     expect(third.toJson(), second.toJson());
   });
 
-  test('two at once make one record and use one key', () async {
-    answer = (_, _) async {
-      await Future<void>.delayed(const Duration(milliseconds: 100));
-      return session(1);
+  Map<String, Object?> invoice(int n, {num amount = 50000}) => {
+    'id': 'inv-$n',
+    'external_id': 'ORDER-1',
+    'invoice_url': 'https://checkout.xendit.co/web/inv-$n',
+    'status': 'PENDING',
+    'amount': amount,
+    'currency': 'IDR',
+  };
+
+  for (final name in ['stripe', 'xendit']) {
+    test('$name: two at once ask the gateway once', () async {
+      answer = (n, _) async {
+        await Future<void>.delayed(const Duration(milliseconds: 300));
+        return name == 'stripe' ? session(n) : (200, invoice(n));
+      };
+      final both = await Future.wait([
+        checkout(gateway: name),
+        checkout(gateway: name),
+      ]);
+      expect({for (final one in both) one.reference}, hasLength(1));
+      expect(asked, hasLength(1));
+      expect((await find())!.reference, both.first.reference);
+    });
+  }
+
+  test('one at the same time with another amount is refused', () async {
+    final asking = Completer<void>();
+    final free = Completer<void>();
+    answer = (n, _) async {
+      asking.complete();
+      await free.future;
+      return session(n);
     };
-    final both = await Future.wait([checkout(), checkout()]);
-    expect({for (final one in both) one.reference}, {'cs_1'});
-    expect({for (final one in asked) one.key}, hasLength(1));
-    expect((await find())!.reference, 'cs_1');
+    final first = checkout();
+    await asking.future;
+    final second = expectLater(
+      checkout(amount: 60000),
+      throwsA(isA<UniqueConstraintViolationException>()),
+    );
+    await Future<void>.delayed(const Duration(milliseconds: 300));
+    free.complete();
+    expect((await first).reference, 'cs_1');
+    await second;
+    expect(asked, hasLength(1));
+  });
+
+  for (final amount in [50000, 60000]) {
+    test('an answer that comes after another call took over does not hand '
+        'out its page (then $amount)', () async {
+      Clock.fake(DateTime.utc(2026, 12, 23, 8));
+      final asking = Completer<void>();
+      final free = Completer<void>();
+      answer = (n, _) async {
+        if (n == 1) {
+          asking.complete();
+          await free.future;
+        }
+        return (200, invoice(n, amount: amount));
+      };
+      final first = checkout(gateway: 'xendit').then<Object>(
+        (made) => made.reference,
+        onError: (Object error) => error,
+      );
+      await asking.future;
+      Clock.travel(const Duration(seconds: 41));
+      // Xendit does not list the one it is still making.
+      final late = answer;
+      answer = (n, request) =>
+          request.method == 'GET' ? (200, <Object?>[]) : late(n, request);
+      final second = await checkout(gateway: 'xendit', amount: amount);
+      free.complete();
+      expect(second.reference, 'inv-3');
+      expect(
+        await first,
+        amount == 50000
+            ? 'inv-3'
+            : isA<DaravelException>().having(
+                (error) => error.message,
+                'message',
+                contains('inv-1'),
+              ),
+      );
+      expect((await find())!.reference, 'inv-3');
+    });
+  }
+
+  test('a notification that says nothing of the payment leaves the record '
+      'without a reference', () async {
+    answer = (_, _) => null;
+    await expectLater(checkout(), throwsA(anything));
+    for (final (status, amount) in [(null, 50000), (PaymentStatus.paid, 1)]) {
+      await app.run(
+        () => Payment.manager.apply(
+          PaymentEvent(
+            gateway: 'stripe',
+            eventId: 'evt_$amount',
+            orderId: 'ORDER-1',
+            status: status,
+            amount: amount,
+            currency: 'IDR',
+            reference: 'pi_1',
+          ),
+        ),
+      );
+      expect((await find())!.starting, isTrue);
+    }
+  });
+
+  test('tried again in a transaction that is given up: the record of the '
+      'first try gets the answer', () async {
+    answer = (_, _) => null;
+    await expectLater(checkout(), throwsA(anything));
+    answer = (n, _) async {
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+      return session(n);
+    };
+    await expectLater(
+      app.run(
+        () => DB.transaction(
+          () => Payment.checkout(
+            const PaymentRequest(orderId: 'ORDER-1', amount: 50000),
+          ),
+          timeout: const Duration(milliseconds: 150),
+        ),
+      ),
+      throwsA(isA<TransactionTimeoutException>()),
+    );
+    final watch = Stopwatch()..start();
+    while ((await find())!.reference == null &&
+        watch.elapsed < const Duration(seconds: 5)) {
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+    }
+    expect((await find())!.reference, 'cs_2');
+  });
+
+  test('another gateway was asked after one gave no answer: its payment is '
+      'found, and the order does not fail', () async {
+    Clock.fake(DateTime.utc(2026, 12, 23, 8));
+    answer = (n, request) => request.key == null ? (200, invoice(n)) : null;
+    await expectLater(checkout(), throwsA(anything));
+    await checkout(gateway: 'xendit');
+    expect((await find())!.gateway, 'xendit');
+    Clock.travel(const Duration(hours: 26));
+    await app.run(
+      () => Payment.manager.reconcile('ORDER-1', gateway: 'stripe'),
+    );
+    final stripe = await app.run(
+      () => Payment.manager.find('ORDER-1', gateway: 'stripe'),
+    );
+    expect(stripe!.status, PaymentStatus.failed);
+    expect(events, isEmpty);
+    expect((await find())!.gateway, 'xendit');
   });
 
   test('other fields, or another amount: another key', () async {
@@ -289,15 +432,8 @@ void _tests(Map<String, String> env) {
 
   test('Xendit: an invoice it made and could not tell of is found, not '
       'made again', () async {
-    final invoice = {
-      'id': 'inv-1',
-      'external_id': 'ORDER-1',
-      'invoice_url': 'https://checkout.xendit.co/web/inv-1',
-      'status': 'PENDING',
-      'amount': 50000,
-      'currency': 'IDR',
-    };
-    answer = (_, request) => request.method == 'POST' ? null : (200, [invoice]);
+    answer = (_, request) =>
+        request.method == 'POST' ? null : (200, [invoice(1)]);
     await expectLater(checkout(gateway: 'xendit'), throwsA(anything));
     expect((await checkout(gateway: 'xendit')).reference, 'inv-1');
     expect([for (final one in asked) one.method], ['POST', 'GET']);

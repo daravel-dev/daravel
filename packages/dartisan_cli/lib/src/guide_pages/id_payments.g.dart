@@ -100,15 +100,20 @@ Yang terjadi pada checkout yang tidak berakhir baik:
   memberikan sesi yang sudah dibuatnya, invoice yang sudah ada di Xendit dicari
   lewat order-nya, dan Midtrans mengganti token sebuah order selama metode
   pembayaran belum dipilih.
-- **Gateway menolak pembayaran** (4xx): tidak ada catatan yang tertinggal, kecuali
-  percobaan sebelumnya untuk order itu tidak mendapat jawaban.
+- **Gateway menolak pembayaran** (4xx selain 408, 409, dan 425): tidak ada catatan
+  yang tertinggal, kecuali percobaan sebelumnya untuk order itu tidak mendapat
+  jawaban.
 - **Pelanggan meminta lagi** setelah checkout yang berhasil: `redirect_url` yang
-  sama selama sehari, tanpa bertanya ke gateway. Bila order sudah dibayar atau
+  sama selama sehari, tanpa bertanya ke gateway, juga bila item, metode, atau
+  URL-nya sekarang berbeda. Klik kedua saat gateway masih ditanya menunggu
+  jawaban itu, paling lama 40 detik. Bila order sudah dibayar atau
   berakhir, bila sehari itu sudah lewat, atau bila jumlahnya berbeda,
   `UniqueConstraintViolationException` dilempar sebelum gateway ditanya: pakai id
   order baru. Percobaan yang belum mendapat jawaban boleh diulang dengan jumlah
   lain; bila halaman yang pertama ternyata sempat dibuat dan dibayar, hasilnya
   `PaymentAmountMismatch`.
+- **Anda beralih ke gateway lain** setelah satu gateway tidak menjawab: masing-masing
+  punya catatan sendiri, dan `Payment.find` memberikan yang sudah mendapat jawaban.
 
 Di dalam transaksi, catatan itu hanya bertahan bila transaksinya bertahan:
 
@@ -265,7 +270,7 @@ lebih dari 15 menit lalu dan belum mendapat jawaban gateway: jalankan setiap jam
 lewat cron atau schedule. Pembayaran yang dikenal gateway lewat id order-nya
 langsung diperbarui. Selebihnya tetap `pending` selama 25 jam, yaitu selama
 halamannya masih mungkin dibayar, lalu menjadi `failed` dengan event
-`PaymentFailed`; bila ternyata tetap dibayar, notifikasinya menjadikannya
+`PaymentFailed`, kecuali gateway lain punya pembayaran untuk order itu; bila ternyata tetap dibayar, notifikasinya menjadikannya
 `paid`. Stripe hanya bisa mencari sesi lewat id sesi itu sendiri, jadi di sana
 pembayaran tanpa jawaban hanya diperbarui oleh notifikasinya.
 

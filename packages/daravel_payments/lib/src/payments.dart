@@ -161,6 +161,10 @@ final class PaymentRecord {
   /// and its answer is not recorded: it may have the payment or not.
   final bool starting;
 
+  /// Never answered, as far as is known: [starting], or given up since.
+  bool get _noAnswer =>
+      starting || status == PaymentStatus.failed && reference == null;
+
   /// The payment as JSON.
   Map<String, Object?> toJson() => {
     'order_id': orderId,
@@ -177,7 +181,13 @@ final class PaymentRecord {
 /// One attempt to start a payment, kept in the row's `metadata` beside the
 /// application's own: an existing table needs no new column for it.
 final class _Attempt {
-  _Attempt(this.key, this.at, {this.checkout});
+  _Attempt(this.key, this.at, {required this.turn, this.until, this.checkout});
+
+  /// A first attempt, or one the gateway must not take for an earlier one.
+  factory _Attempt.fresh() {
+    final now = Clock.now().toUtc();
+    return _Attempt(Str.uuid(), now, turn: Str.uuid(), until: now.add(ask));
+  }
 
   /// The attempt of [row], when it has one.
   static _Attempt? of(Map<String, Object?> row) {
@@ -190,6 +200,8 @@ final class _Attempt {
     return _Attempt(
       json['key']! as String,
       DateTime.parse(json['at']! as String),
+      turn: json['turn'] as String?,
+      until: DateTime.tryParse('${json['until']}'),
       checkout: reference is String && url is String
           ? PaymentCheckout(
               gateway: row['gateway']! as String,
@@ -208,16 +220,37 @@ final class _Attempt {
   /// and Stripe knows an `Idempotency-Key` for as long.
   static const Duration life = Duration(hours: 24);
 
+  /// How long one call may ask the gateway before another takes its turn:
+  /// longer than a request of `Http` takes (30 seconds).
+  static const Duration ask = Duration(seconds: 40);
+
   /// The reference made here, before the gateway has given its own.
   final String key;
 
   /// When [key] was made.
   final DateTime at;
 
+  /// Which call of `checkout` asks the gateway: one at a time, since two
+  /// answers can be two payments.
+  final String? turn;
+
+  /// Until when that call may be asking; null once it has ended.
+  final DateTime? until;
+
   /// What the gateway answered.
   final PaymentCheckout? checkout;
 
   bool get isOver => Clock.now().difference(at) >= life;
+
+  /// How long the call that asks may still take.
+  Duration get left => until?.difference(Clock.now()) ?? Duration.zero;
+
+  /// The same key, asked again by another call.
+  _Attempt next() =>
+      _Attempt(key, at, turn: Str.uuid(), until: Clock.now().toUtc().add(ask));
+
+  /// Without an answer, and nobody asking.
+  _Attempt ended() => _Attempt(key, at, turn: turn);
 
   String metadata(Map<String, Object?> own, [PaymentCheckout? checkout]) =>
       jsonEncode({
@@ -225,6 +258,8 @@ final class _Attempt {
         field: {
           'key': key,
           'at': at.toIso8601String(),
+          'turn': ?turn,
+          if (checkout == null) 'until': ?until?.toIso8601String(),
           'url': ?checkout?.redirectUrl,
           'token': ?checkout?.token,
         },
@@ -316,6 +351,15 @@ enum PaymentOutcome {
   amountMismatch,
 }
 
+/// Another call has started the payment of the order meanwhile.
+final class _Superseded extends DaravelException {
+  _Superseded(String orderId, String reference)
+    : super(
+        'Order $orderId has another payment on record; the one just made '
+        '($reference) is not used.',
+      );
+}
+
 /// Gateways, the transactions table and the webhook logic.
 final class PaymentManager {
   /// A manager of [config]'s gateways, or of the gateways given.
@@ -391,12 +435,15 @@ final class PaymentManager {
   /// touched.
   ///
   /// The same order again, with the same amount: when the first call has its
-  /// answer, the same checkout for a day; when it has none (the gateway did
-  /// not answer, the process ended), the gateway is asked again in a way
-  /// that makes no second payment where it can tell. An order that is paid,
-  /// has ended, or has a payment of another amount throws
-  /// [UniqueConstraintViolationException] before the gateway is asked. When
-  /// the gateway refuses the payment (a 4xx) no record is left.
+  /// answer, the same checkout for a day (without [PaymentCheckout.raw]),
+  /// also when the items, methods or URLs are others, since two pages can be
+  /// paid twice; while it still asks, this one waits for its answer, up to
+  /// 40 seconds; when it has none (the gateway did not answer, the process
+  /// ended), the gateway is asked again in a way that makes no second
+  /// payment where it can tell. An order that is paid, has ended, or has a
+  /// payment of another amount throws [UniqueConstraintViolationException]
+  /// before the gateway is asked. When the gateway refuses the payment (a
+  /// 4xx) no record is left.
   ///
   /// A [CancellationToken] cancelled before stops it; one cancelled while
   /// the gateway is asked does not, so that the payment is recorded.
@@ -443,7 +490,12 @@ final class PaymentManager {
       }
       Future<void> save() => _save(request, checkout, target.name, attempt);
       try {
-        await _record(request, checkout, target.name, attempt);
+        final other = await _record(request, checkout, target.name, attempt);
+        if (other != null) {
+          return other;
+        }
+      } on _Superseded {
+        rethrow;
       } on Object catch (error, stackTrace) {
         if (inTransaction) {
           rethrow;
@@ -484,59 +536,105 @@ final class PaymentManager {
     'reference': checkout.reference,
   };
 
-  /// Records that [gateway] is about to be asked. When the order has a row,
-  /// answers the attempt it holds ([_Attempt.checkout] when that has an
-  /// answer), or makes a new one where the old can not be gone on with.
+  /// Records that [gateway] is about to be asked, by this call alone. When
+  /// the order has a row, answers the attempt it holds
+  /// ([_Attempt.checkout] when that has an answer), waits while another call
+  /// asks, or goes on with the attempt when that one has ended.
   Future<(_Attempt, {bool again})> _start(
     PaymentRequest request,
     String gateway,
   ) async {
-    final now = Clock.now().toUtc();
-    _Attempt attempt() => _Attempt(Str.uuid(), now);
-    try {
-      final first = attempt();
-      // A savepoint in a transaction, which goes on when the row is there.
-      await DB.transaction(() => _insert(request, null, gateway, first));
-      return (first, again: false);
-    } on UniqueConstraintViolationException catch (error, stackTrace) {
-      Never refuse() => Error.throwWithStackTrace(error, stackTrace);
-      return DB.transaction(() async {
-        final row = await _row(
+    String? asking;
+    final waited = Stopwatch();
+    var wait = Duration.zero;
+    while (true) {
+      final UniqueConstraintViolationException taken;
+      final StackTrace stackTrace;
+      try {
+        final first = _Attempt.fresh();
+        // A savepoint in a transaction, which goes on when the row is there.
+        await DB.transaction(() => _insert(request, null, gateway, first));
+        return (first, again: false);
+      } on UniqueConstraintViolationException catch (error, trace) {
+        taken = error;
+        stackTrace = trace;
+      }
+      final (row, attempt) = await DB.transaction(
+        () => _takeOver(
+          request,
           gateway,
-          request.orderId,
-        ).lockForUpdate().first();
-        final held = row == null ? null : _Attempt.of(row);
-        if (row == null || held == null) {
-          refuse();
+          // By this clock also when the other's is ahead.
+          waitedFor: waited.elapsed >= wait ? asking : null,
+        ),
+      );
+      if (attempt != null) {
+        return (attempt, again: true);
+      }
+      if (row != null) {
+        final held = _Attempt.of(row);
+        if (held == null || held.checkout != null || !_unanswered(row)) {
+          Error.throwWithStackTrace(taken, stackTrace);
         }
-        final payment = PaymentRecord.fromRow(row);
-        final same =
-            payment.currency == request.currency.toUpperCase() &&
-            toMinorUnits(payment.amount, payment.currency) ==
-                toMinorUnits(request.amount, payment.currency);
-        if (held.checkout != null) {
-          return same && payment.status == PaymentStatus.pending && !held.isOver
-              ? (held, again: true)
-              : refuse();
+        if (held.turn != asking) {
+          asking = held.turn;
+          wait = held.left < _Attempt.ask ? held.left : _Attempt.ask;
+          waited
+            ..reset()
+            ..start();
         }
-        // Without an answer it can be tried again: also when payment:check
-        // has given it up, but not once a notification ended it.
-        if (payment.status != PaymentStatus.pending &&
-            (payment.status != PaymentStatus.failed ||
-                payment.reference != null)) {
-          refuse();
-        }
-        final next = same && !held.isOver ? held : attempt();
-        await DB.table(transactionsTable).where('id', payment.id).update({
-          'amount': request.amount,
-          'currency': request.currency.toUpperCase(),
-          'status': PaymentStatus.pending.name,
-          'metadata': next.metadata(request.metadata),
-          'updated_at': now,
-        });
-        return (next, again: true);
-      });
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+      }
+      // No row: the gateway refused the payment, and this one starts anew.
+      CancellationToken.current?.throwIfCancelled();
     }
+  }
+
+  static bool _sameAmount(PaymentRecord payment, PaymentRequest request) =>
+      payment.currency == request.currency.toUpperCase() &&
+      toMinorUnits(payment.amount, payment.currency) ==
+          toMinorUnits(request.amount, payment.currency);
+
+  /// Whether the payment of [row] can be tried again when it has no answer:
+  /// also when payment:check has given it up, but not once a notification
+  /// ended it.
+  static bool _unanswered(Map<String, Object?> row) {
+    final payment = PaymentRecord.fromRow(row);
+    return payment.status == PaymentStatus.pending ||
+        payment.status == PaymentStatus.failed && payment.reference == null;
+  }
+
+  /// The row of the order, and the attempt this call goes on with: null when
+  /// it can not, or not yet. The turn of [waitedFor] has run out.
+  Future<(Map<String, Object?>?, _Attempt?)> _takeOver(
+    PaymentRequest request,
+    String gateway, {
+    String? waitedFor,
+  }) async {
+    final row = await _row(gateway, request.orderId).lockForUpdate().first();
+    final held = row == null ? null : _Attempt.of(row);
+    if (row == null || held == null) {
+      return (row, null);
+    }
+    final payment = PaymentRecord.fromRow(row);
+    final same = _sameAmount(payment, request);
+    if (held.checkout != null) {
+      final usable =
+          same && payment.status == PaymentStatus.pending && !held.isOver;
+      return (row, usable ? held : null);
+    }
+    if (!_unanswered(row) ||
+        held.left > Duration.zero && held.turn != waitedFor) {
+      return (row, null);
+    }
+    final next = same && !held.isOver ? held.next() : _Attempt.fresh();
+    await DB.table(transactionsTable).where('id', payment.id).update({
+      'amount': request.amount,
+      'currency': request.currency.toUpperCase(),
+      'status': PaymentStatus.pending.name,
+      'metadata': next.metadata(request.metadata),
+      'updated_at': Clock.now().toUtc(),
+    });
+    return (row, next);
   }
 
   /// After [create] threw [error]. A gateway that refused a first attempt
@@ -558,9 +656,7 @@ final class PaymentManager {
             status >= 400 &&
             status < 500 &&
             !const {408, 409, 425}.contains(status);
-    if (!refused && (status == null || status < 500)) {
-      return;
-    }
+    final answered = refused || status != null && status >= 500;
     try {
       await DB.transaction(() async {
         final row = await _row(
@@ -568,7 +664,7 @@ final class PaymentManager {
           request.orderId,
         ).lockForUpdate().first();
         if (row == null ||
-            _Attempt.of(row)?.key != attempt.key ||
+            _Attempt.of(row)?.turn != attempt.turn ||
             !PaymentRecord.fromRow(row).starting) {
           return;
         }
@@ -576,7 +672,8 @@ final class PaymentManager {
         if (refused && !again) {
           await own.delete();
         } else {
-          final next = _Attempt(Str.uuid(), Clock.now().toUtc());
+          // Whoever waits for this call goes on.
+          final next = (answered ? _Attempt.fresh() : attempt).ended();
           await own.update({'metadata': next.metadata(request.metadata)});
         }
       });
@@ -591,26 +688,40 @@ final class PaymentManager {
 
   /// Writes the gateway's answer into the row of [attempt], or a new row when
   /// that is gone. The status stays: a notification can have come first.
-  Future<void> _record(
+  /// When another call has taken over meanwhile, answers its checkout, or
+  /// throws when that has none or another amount: the page of this one must
+  /// not be paid beside it.
+  Future<PaymentCheckout?> _record(
     PaymentRequest request,
     PaymentCheckout checkout,
     String gateway,
-    _Attempt attempt,
-  ) => DB.transaction(() async {
+    _Attempt attempt, {
+    bool rolledBack = false,
+  }) => DB.transaction(() async {
     final row = await _row(gateway, request.orderId).lockForUpdate().first();
     if (row == null) {
-      return _insert(request, checkout, gateway, attempt);
+      await _insert(request, checkout, gateway, attempt);
+      return null;
     }
-    if (_Attempt.of(row)?.key != attempt.key) {
-      throw StateError(
-        'Order ${request.orderId} has another payment on record.',
-      );
+    final held = _Attempt.of(row);
+    final payment = PaymentRecord.fromRow(row);
+    final same = _sameAmount(payment, request);
+    // After a rollback the row is as this call found it.
+    final free =
+        rolledBack && payment.starting && same && held!.left <= Duration.zero;
+    if (held?.turn != attempt.turn && !free) {
+      if (held?.checkout case final other?
+          when same && payment.status == PaymentStatus.pending) {
+        return other;
+      }
+      throw _Superseded(request.orderId, checkout.reference);
     }
     await DB.table(transactionsTable).where('id', row['id']).update({
       'gateway_reference': checkout.reference,
       'metadata': attempt.metadata(request.metadata, checkout),
       'updated_at': Clock.now().toUtc(),
     });
+    return null;
   });
 
   Future<void> _insert(
@@ -665,7 +776,14 @@ final class PaymentManager {
       () => limit.cancel('no answer in ${_saveTimeout.inSeconds}s'),
     );
     try {
-      await limit.run(() => _insert(request, checkout, gateway, attempt));
+      await limit.run(() async {
+        try {
+          await _insert(request, checkout, gateway, attempt);
+        } on UniqueConstraintViolationException {
+          // From an earlier attempt.
+          await _record(request, checkout, gateway, attempt, rolledBack: true);
+        }
+      });
       logger?.warning(
         'Payment recorded for a transaction that was given up: what else it '
         'wrote is gone',
@@ -683,14 +801,19 @@ final class PaymentManager {
     }
   }
 
-  /// The payment of [orderId], if recorded.
+  /// The payment of [orderId], if recorded: at [gateway], or else the one
+  /// that has an answer, when one gateway gave none and another was asked.
   Future<PaymentRecord?> find(String orderId, {String? gateway}) async {
     var query = DB.table(transactionsTable).where('order_id', orderId);
     if (gateway != null) {
       query = query.where('gateway', gateway);
     }
-    final row = await query.first();
-    return row == null ? null : PaymentRecord.fromRow(row);
+    final payments = [
+      for (final row in await query.orderBy('id').get())
+        PaymentRecord.fromRow(row),
+    ];
+    return payments.where((payment) => !payment._noAnswer).firstOrNull ??
+        payments.firstOrNull;
   }
 
   /// Verifies a webhook for [gateway] and applies it. Order and event ids
@@ -763,7 +886,10 @@ final class PaymentManager {
             _Attempt.life + const Duration(hours: 1)) {
       return PaymentOutcome.unchanged;
     }
-    return apply(
+    final elsewhere = await find(record.orderId);
+    return _apply(
+      // Another gateway has the payment: the order did not fail.
+      announce: elsewhere == null || elsewhere._noAnswer,
       PaymentEvent(
         gateway: record.gateway,
         eventId: 'start:${attempt.key}:failed',
@@ -809,7 +935,10 @@ final class PaymentManager {
   /// Unicode characters throw [ArgumentError] before database access.
   /// Log payloads larger than 65,535 UTF-8 bytes store a size marker;
   /// [PaymentEvent.raw] remains intact.
-  Future<PaymentOutcome> apply(PaymentEvent event) {
+  Future<PaymentOutcome> apply(PaymentEvent event) => _apply(event);
+
+  /// [apply]; without [announce] no event is dispatched.
+  Future<PaymentOutcome> _apply(PaymentEvent event, {bool announce = true}) {
     if (!_identifiersFit(event)) {
       throw ArgumentError(
         'Payment identifiers must not exceed 255 characters.',
@@ -862,13 +991,6 @@ final class PaymentManager {
         return PaymentOutcome.unknownOrder;
       }
       final payment = PaymentRecord.fromRow(row);
-      if (payment.starting && event.reference != null) {
-        // What the checkout's answer would have told.
-        await DB.table(transactionsTable).where('id', payment.id).update({
-          'gateway_reference': event.reference,
-          'updated_at': now,
-        });
-      }
       final next = event.status;
       if (next == null) {
         return PaymentOutcome.ignored;
@@ -882,6 +1004,13 @@ final class PaymentManager {
                   toMinorUnits(payment.amount, payment.currency))) {
         await Event.dispatchAfterCommit(PaymentAmountMismatch(payment, event));
         return PaymentOutcome.amountMismatch;
+      }
+      if (payment.starting && event.reference != null) {
+        // What the checkout's answer would have told.
+        await DB.table(transactionsTable).where('id', payment.id).update({
+          'gateway_reference': event.reference,
+          'updated_at': now,
+        });
       }
       if (payment.status == next) {
         return PaymentOutcome.unchanged;
@@ -912,6 +1041,9 @@ final class PaymentManager {
         paidAt: paidAt,
         metadata: payment.metadata,
       );
+      if (!announce) {
+        return PaymentOutcome.applied;
+      }
       await switch (next) {
         PaymentStatus.paid => Event.dispatchAfterCommit(
           PaymentPaid(updated, event),
