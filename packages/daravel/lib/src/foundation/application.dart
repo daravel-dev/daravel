@@ -1538,6 +1538,7 @@ final class Application {
     container.make<AppMetrics>().watchResources(
       pools: () => container.resolved<DatabaseManager>()?.poolUsage() ?? {},
       caches: () => container.resolved<CacheManager>()?.statistics ?? {},
+      health: () => _healthChecker.last,
     );
 
     _checkMaintenanceStore(appConfig);
@@ -2247,7 +2248,8 @@ final class Application {
   late final HealthChecker _healthChecker = HealthChecker(<HealthCheck>[
     if (_builder._defaultHealthChecks) ...[
       DatabaseHealthCheck(() => container.make<DatabaseManager>()),
-      CacheHealthCheck(() => container.make<CacheManager>()),
+      // By its store: Redis gone is not a reason to take out every server.
+      CacheHealthCheck(() => container.make<CacheManager>(), critical: null),
     ],
     ..._builder._healthChecks,
   ]);

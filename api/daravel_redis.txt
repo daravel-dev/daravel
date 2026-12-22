@@ -30,6 +30,7 @@ ctor RedisConfig.fromEnv factory
 ctor RedisConfig.fromEnv(0) required Env
 ctor RedisConfig.new const generative
 ctor RedisConfig.new(connections:) optional Map<String, RedisConnectionConfig> = const {'default' : RedisConnectionConfig(), 'cache' : RedisConnectionConfig(database: 1)}
+ctor RedisConfig.new(healthCritical:) optional bool?
 ctor RedisConfig.new(lockConnection:) optional String = 'default'
 ctor RedisConfig.new(prefix:) optional String = 'daravel-database-'
 ctor RedisConfig.new(queueEngine:) optional RedisQueueEngine = RedisQueueEngine.list
@@ -358,6 +359,7 @@ member RedisConfig.check(1) required ConfigRepository
 member RedisConfig.connection method -> RedisConnectionConfig
 member RedisConfig.connection(0) optional String = 'default'
 member RedisConfig.connections field final Map<String, RedisConnectionConfig>
+member RedisConfig.healthCritical field final bool?
 member RedisConfig.key getter -> String
 member RedisConfig.lockConnection field final String
 member RedisConfig.prefix field final String

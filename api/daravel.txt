@@ -284,6 +284,7 @@ ctor CacheHeadersMiddleware.new const generative
 ctor CacheHeadersMiddleware.new(0) required Map<String, String?>
 ctor CacheHealthCheck.new const generative
 ctor CacheHealthCheck.new(0) required CacheManager Function()
+ctor CacheHealthCheck.new(critical:) optional bool? = true
 ctor CacheHealthCheck.new(store:) optional String?
 ctor CacheHit.new const generative
 ctor CacheHit.new(0) required String?
@@ -332,6 +333,7 @@ ctor CallbackAction.new(0) required FutureOr<void> Function()
 ctor CallbackHealthCheck.new const generative
 ctor CallbackHealthCheck.new(0) required String
 ctor CallbackHealthCheck.new(1) required FutureOr<HealthResult> Function()
+ctor CallbackHealthCheck.new(critical:) optional bool = true
 ctor CanRule.new const generative
 ctor CanRule.new(0) required String
 ctor CanRule.new(1) optional List<Object?> = const []
@@ -1185,6 +1187,7 @@ ctor LengthAwarePaginator.new(path:) optional String = '/'
 ctor LengthAwarePaginator.new(perPage:) required int
 ctor LengthAwarePaginator.new(query:) optional Map<String, String> = const <String, String>{}
 ctor LengthAwarePaginator.new(total:) required int
+ctor LeveledHealthCheck.new generative
 ctor Limit.new const generative
 ctor Limit.new(algorithm:) optional RateLimitAlgorithm = RateLimitAlgorithm.fixedWindow
 ctor Limit.new(decay:) required Duration
@@ -3207,6 +3210,7 @@ lib daravel.dart LabelledHistogram
 lib daravel.dart Lang
 lib daravel.dart LegacyKey
 lib daravel.dart LengthAwarePaginator
+lib daravel.dart LeveledHealthCheck
 lib daravel.dart Lifetime
 lib daravel.dart Limit
 lib daravel.dart LimitResolver
@@ -5609,6 +5613,7 @@ member CacheHeadersMiddleware.options field final Map<String, String?>
 member CacheHeadersMiddleware.parseOptions static method -> Map<String, String?>
 member CacheHeadersMiddleware.parseOptions(0) required String
 member CacheHealthCheck.check method -> Future<HealthResult>
+member CacheHealthCheck.critical getter -> bool
 member CacheHealthCheck.name getter -> String
 member CacheHealthCheck.store field final String?
 member CacheHit.value field final Object
@@ -5787,6 +5792,7 @@ member CallQueuedListener.toJson method -> Map<String, Object?>
 member CallQueuedListener.tries getter -> int
 member CallbackAction.callback field final FutureOr<void> Function()
 member CallbackHealthCheck.check method -> Future<HealthResult>
+member CallbackHealthCheck.critical field final bool
 member CallbackHealthCheck.name field final String
 member CanRule.ability field final String
 member CanRule.arguments field final List<Object?>
@@ -8140,6 +8146,7 @@ member HealthChecker.abandonAfter field final Duration
 member HealthChecker.checks field final List<HealthCheck>
 member HealthChecker.defaultAbandonAfter static method -> Duration
 member HealthChecker.defaultAbandonAfter(0) required Duration
+member HealthChecker.last getter -> Map<String, ({bool critical, bool ok})>
 member HealthChecker.run method -> Future<({Map<String, Object?> body, bool healthy})>
 member HealthChecker.timeout field final Duration
 member HealthResult.error field final String?
@@ -8810,6 +8817,7 @@ member LengthAwarePaginator.total field final int
 member LengthAwarePaginator.url method -> String
 member LengthAwarePaginator.url(0) required int
 member LengthAwarePaginator.withQueryString method -> LengthAwarePaginator<T>
+member LeveledHealthCheck.critical abstract getter -> bool
 member Lifetime.scoped value
 member Lifetime.singleton value
 member Lifetime.transient value
@@ -16586,7 +16594,7 @@ type CacheBasedMaintenanceMode final class implements MaintenanceModeDriver
 type CacheConfig final class implements ConfigSection
 type CacheEvent sealed class
 type CacheHeadersMiddleware final class implements Middleware
-type CacheHealthCheck final class implements HealthCheck
+type CacheHealthCheck final class implements LeveledHealthCheck
 type CacheHit final class extends CacheEvent
 type CacheJwtDenylist final class implements JwtDenylist
 type CacheManager final class
@@ -16599,7 +16607,7 @@ type CacheStore abstract interface class
 type CacheUnreachableException abstract interface class implements Exception
 type CallQueuedListener final class extends Job
 type CallbackAction final class extends ScheduledAction
-type CallbackHealthCheck final class implements HealthCheck
+type CallbackHealthCheck final class implements LeveledHealthCheck
 type CanRule final class extends Rule
 type CancellationListener final class
 type CancellationToken final class
@@ -16913,6 +16921,7 @@ type LabelledHistogram final class
 type Lang abstract final class
 type LegacyKey abstract final class
 type LengthAwarePaginator <T> final class implements JsonSerializable, Responsable
+type LeveledHealthCheck abstract interface class implements HealthCheck
 type Lifetime enum
 type Limit final class
 type LimitResolver typedef FutureOr<Object?> Function(Request)

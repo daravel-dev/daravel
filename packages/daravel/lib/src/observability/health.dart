@@ -2,6 +2,7 @@ import 'dart:async';
 
 import '../cache/cache.dart';
 import '../database/database_manager.dart';
+import '../server/coordinator.dart';
 
 /// Outcome of one [HealthCheck].
 final class HealthResult {
@@ -33,13 +34,33 @@ abstract interface class HealthCheck {
   Future<HealthResult> check();
 }
 
+/// A [HealthCheck] that says whether the application can serve without
+/// what it checks. A check that does not implement this is critical.
+///
+/// A failing critical check fails `/up/ready`, so the load balancer sends
+/// this instance nothing. That helps when another instance is better off. A
+/// service all of them share fails for all of them at once: make its check
+/// not critical when requests can be answered without it, and it is
+/// reported (in the body, on /metrics, in the log) while the instances
+/// stay in rotation.
+abstract interface class LeveledHealthCheck implements HealthCheck {
+  /// Whether a failure makes the instance not ready; asked at each run. A
+  /// check that is not critical still does until it passed once in this
+  /// isolate: a server that never reached the service may be set up wrong,
+  /// and a deployment waits for it.
+  bool get critical;
+}
+
 /// Closure-based check (`HealthCheck.of('queue', () async => ...)`).
-final class CallbackHealthCheck implements HealthCheck {
+final class CallbackHealthCheck implements LeveledHealthCheck {
   /// A check named [name] running a callback.
-  const CallbackHealthCheck(this.name, this._check);
+  const CallbackHealthCheck(this.name, this._check, {this.critical = true});
 
   @override
   final String name;
+
+  @override
+  final bool critical;
 
   final FutureOr<HealthResult> Function() _check;
 
@@ -68,11 +89,25 @@ final class DatabaseHealthCheck implements HealthCheck {
 }
 
 /// Writes, reads and deletes a probe key.
-final class CacheHealthCheck implements HealthCheck {
-  /// Checks that [store] can write and read a value.
-  const CacheHealthCheck(this._cache, {this.store});
+final class CacheHealthCheck implements LeveledHealthCheck {
+  /// Checks that [store] can write and read a value. [critical] null goes
+  /// by the store: one that every server shares and that reads as a miss
+  /// while it is gone (Redis: [StateScope.cluster] and
+  /// [StrictReadCacheStore]) is not, any other is.
+  const CacheHealthCheck(this._cache, {this.store, this._critical = true});
 
   final CacheManager Function() _cache;
+  final bool? _critical;
+
+  @override
+  bool get critical {
+    if (_critical case final critical?) {
+      return critical;
+    }
+    final checked = _cache().store(store).store;
+    return checked.scope != StateScope.cluster ||
+        checked is! StrictReadCacheStore;
+  }
 
   /// The store checked; the default one when null.
   final String? store;
@@ -132,17 +167,62 @@ final class HealthChecker {
   final Map<HealthCheck, Stopwatch> _overdue =
       Map<HealthCheck, Stopwatch>.identity();
 
-  /// `{status: ok|failing, checks: {name: {ok, ms, error?}}}`.
+  /// The checks that passed once in this isolate.
+  final Set<HealthCheck> _passed = Set<HealthCheck>.identity();
+
+  /// What each check answered in the last [run], by name; empty before the
+  /// first.
+  Map<String, ({bool ok, bool critical})> get last => _last;
+  Map<String, ({bool ok, bool critical})> _last = const {};
+
+  /// `{status: ok|degraded|failing, checks: {name: {ok, critical?, ms,
+  /// error?}}}`: `degraded` when only checks that are not critical
+  /// ([LeveledHealthCheck]) fail, which is healthy; they, and only they,
+  /// carry `critical: false`.
   Future<({bool healthy, Map<String, Object?> body})> run() async {
     final results = await Future.wait(checks.map(_run));
-    final healthy = results.every((r) => r.$2['ok'] == true);
+    var passed = true;
+    var healthy = true;
+    final last = <String, ({bool ok, bool critical})>{};
+    for (final (i, (name, entry)) in results.indexed) {
+      final check = checks[i];
+      final ok = entry['ok'] == true;
+      final critical = _isCritical(check);
+      if (ok) {
+        _passed.add(check);
+      } else {
+        passed = false;
+        healthy = healthy && !critical && _passed.contains(check);
+      }
+      if (!critical) {
+        entry['critical'] = false;
+      }
+      last[name] = (ok: ok, critical: critical);
+    }
+    _last = last;
     return (
       healthy: healthy,
       body: <String, Object?>{
-        'status': healthy ? 'ok' : 'failing',
+        'status': switch ((passed, healthy)) {
+          (true, _) => 'ok',
+          (_, true) => 'degraded',
+          _ => 'failing',
+        },
         'checks': <String, Object?>{for (final r in results) r.$1: r.$2},
       },
     );
+  }
+
+  /// A level that cannot be told (it throws) is critical.
+  static bool _isCritical(HealthCheck check) {
+    if (check is! LeveledHealthCheck) {
+      return true;
+    }
+    try {
+      return check.critical;
+    } on Object {
+      return true;
+    }
   }
 
   Future<(String, Map<String, Object?>)> _run(HealthCheck check) async {

@@ -517,6 +517,7 @@ setiap worker digabungkan.
 | `http_handler_limit{worker}` | batas yang diterapkan tiap worker. Dengan `HTTP_MAX_CONCURRENCY=auto` nilainya 65536 (atau batas atas yang Anda berikan) selama tidak ada yang ditahan, dan lebih rendah selama handler mengantre untuk koneksi pool yang sibuk: mendekati ukuran pool itu, ditambah handler yang menunggu hal lain. Nilai yang bertahan rendah berarti database sudah di batasnya, atau pool terlalu kecil |
 | `http_requests_total{status}` | porsi `5xx` |
 | `process_resident_memory_bytes` | pertumbuhan terus-menerus selama berjam-jam atau berhari-hari |
+| `health_check_up{check,critical,worker}` | `0`: sebuah pengecekan `/up/ready` gagal saat terakhir dijalankan. Dengan `critical="false"` (Redis sebagai cache) readiness tetap `200`, jadi di sinilah kegagalannya terlihat |
 | `db_pool_waiting{connection,worker}`, `db_pool_wait_seconds{connection}` | angka yang terus di atas nol, atau p99 tunggu yang naik: query menunggu salah satu dari `DB_POOL_SIZE` koneksi worker. Bersama `db_pool_connections{state="in_use"}` yang mendekati ukuran pool, pool terlalu kecil untuk bebannya atau database terlalu lambat; baca [Koneksi database](#koneksi-database) sebelum menaikkannya |
 | `db_pool_connections{connection,state,worker}` | `in_use` dibandingkan `DB_POOL_SIZE`; `idle` (hanya MySQL dan MariaDB: pool PostgreSQL tidak memberi tahu berapa koneksi yang dibukanya) yang tetap tinggi di setiap worker: pool lebih besar dari yang dibutuhkan |
 | `cache_operations_total{store,result}` | porsi miss (`rate(...{result="miss"}[5m]) / rate(...{result=~"hit\|miss"}[5m])`) yang naik: key kedaluwarsa terlalu cepat atau di-flush, dan pekerjaan di baliknya berjalan lagi |
@@ -632,7 +633,8 @@ perlu dilakukan, satu pengecekan per baris, seperti `doctor`. Hasil
 keluarnya 1 bila ada pengecekan yang gagal. Setiap jawaban mencakup:
 
 - memori: RSS proses, dibandingkan dengan batas memorinya (cgroup v2);
-- readiness: setiap pengecekan `/up/ready`, termasuk error-nya. Untuk setiap
+- readiness: setiap pengecekan `/up/ready`, termasuk error-nya (peringatan,
+  bukan error, untuk pengecekan yang tidak kritis). Untuk setiap
   error di jawaban ini, server mengambil baris pertama, menyensor URL
   dan DSN, lalu membatasi hasilnya hingga 300 karakter termasuk elipsis;
 - koneksi database default: sebuah `SELECT 1`, waktu tunggunya untuk
