@@ -1895,13 +1895,20 @@ final class _MySqlExecutor implements QueryExecutor, UnpreparedExecutor {
     }
     final timeout = _queryTimeout;
     if (!serverSide || timeout == null) {
-      return _connection.execute(sql, mysqlBindings(bindings), false, timeout);
+      return _connection.execute(
+        sql,
+        mysqlBindings(bindings),
+        false,
+        timeout,
+        true,
+      );
     }
     var running = _connection.execute(
       sql,
       mysqlBindings(bindings),
       false,
       null,
+      true,
     );
     if (!inTransaction) {
       final limit = timeout + MySqlDriver.backstopGrace;
@@ -1980,8 +1987,10 @@ final class _MySqlExecutor implements QueryExecutor, UnpreparedExecutor {
   }
 
   /// How the text of [column] is read, or `null` to keep it as it comes
-  /// (strings, decimals, JSON, bytes). Both protocols deliver these types as
-  /// text: `mysql_dart` formats binary-protocol numbers and dates too.
+  /// (strings, decimals, JSON, bytes). Both protocols deliver dates and times
+  /// as text; [_run] asks for numbers as numbers, and those that do not come
+  /// so (TINYINT(1), an integer that may not fit an `int`, a FLOAT or DOUBLE
+  /// of the text protocol) are read here.
   static _Reader? _reader(my.ResultSetColumn column) =>
       switch (column.type.intVal) {
         // TINYINT(1) is a boolean to mysql_dart; Laravel reads 0/1.

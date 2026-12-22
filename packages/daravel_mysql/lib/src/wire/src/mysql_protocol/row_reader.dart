@@ -14,6 +14,9 @@ import 'column_utils.dart';
 /// `buffer[start..end)`: a string, or a view of the bytes where [binary] is
 /// true for the column, or null. Bytes after the last value are ignored.
 ///
+/// Where [integers] is true for the column, a value of an optional `-` and
+/// up to 18 digits is an `int`; any other stays text.
+///
 /// Throws a [MySQLProtocolException] when a value ends after the row.
 List<dynamic> readTextRow(
   Uint8List buffer,
@@ -21,6 +24,7 @@ List<dynamic> readTextRow(
   int end,
   List<bool> binary, {
   int? count,
+  List<bool>? integers,
 }) {
   final columns = count ?? binary.length;
   final values = List<dynamic>.filled(columns, null, growable: false);
@@ -45,9 +49,13 @@ List<dynamic> readTextRow(
       _throwBeyondRow();
     }
     final to = at + length;
-    values[i] = binary[i]
-        ? Uint8List.sublistView(buffer, at, to)
-        : _text(buffer, at, to);
+    if (binary[i]) {
+      values[i] = Uint8List.sublistView(buffer, at, to);
+    } else if (integers != null && integers[i]) {
+      values[i] = _integer(buffer, at, to) ?? _text(buffer, at, to);
+    } else {
+      values[i] = _text(buffer, at, to);
+    }
     at = to;
   }
   return values;
@@ -59,6 +67,10 @@ List<dynamic> readTextRow(
 /// blob type whether it holds text ([columnShouldBeTextual], asked here for
 /// the columns it leaves out). Bytes after the last value are ignored.
 ///
+/// With [numbers], an integer of a column [columnIsInteger] is true for is
+/// an `int`, unless it is an unsigned one above 2^63 - 1, and a FLOAT or
+/// DOUBLE a `double`; any other value is as without it.
+///
 /// Throws a [MySQLProtocolException] when the row does not start with 0 or
 /// a value ends after it.
 List<dynamic> readBinaryRow(
@@ -66,8 +78,9 @@ List<dynamic> readBinaryRow(
   int start,
   int end,
   List<MySQLColumnDefinitionPacket> columns,
-  List<bool>? textual,
-) {
+  List<bool>? textual, {
+  bool numbers = false,
+}) {
   if (buffer[start] != 0) {
     throw const MySQLProtocolException(
       'Cannot decode MySQLBinaryResultSetRowPacket: packet type is not 0x00',
@@ -97,6 +110,18 @@ List<dynamic> readBinaryRow(
     final column = columns[i];
     final type = column.type.intVal;
     if (!_isLengthEncoded(type)) {
+      if (numbers) {
+        final size = _numberSize(type);
+        if (size > 0 && size <= end - at) {
+          final number = _number(
+              row ??= ByteData.sublistView(buffer, 0, end), at, column, type);
+          if (number != null) {
+            values[i] = number;
+            at += size;
+            continue;
+          }
+        }
+      }
       final read = parseBinaryColumnData(
         type,
         row ??= ByteData.sublistView(buffer, 0, end),
@@ -178,6 +203,84 @@ Never _throwTruncated() => throw const MySQLProtocolException(
 Never _throwBeyondRow() => throw const MySQLProtocolException(
       'Length-encoded field exceeds packet bounds',
     );
+
+/// The integer `buffer[start..end)` spells, or null when it is not an
+/// optional `-` and 1 to 18 digits, which always fit an `int`.
+int? _integer(Uint8List buffer, int start, int end) {
+  final negative = end > start && buffer[start] == 0x2d;
+  var i = negative ? start + 1 : start;
+  if (i == end || end - i > 18) {
+    return null;
+  }
+  var value = 0;
+  for (; i < end; i++) {
+    final digit = buffer[i] - 0x30;
+    if (digit < 0 || digit > 9) {
+      return null;
+    }
+    value = value * 10 + digit;
+  }
+  return negative ? -value : value;
+}
+
+/// The bytes a number of [type] takes in the binary protocol, 0 for any
+/// other type.
+@pragma('vm:prefer-inline')
+int _numberSize(int type) {
+  switch (type) {
+    case mysqlColumnTypeLongLong:
+    case mysqlColumnTypeDouble:
+      return 8;
+    case mysqlColumnTypeLong:
+    case mysqlColumnTypeInt24:
+    case mysqlColumnTypeFloat:
+      return 4;
+    case mysqlColumnTypeShort:
+    case mysqlColumnTypeYear:
+      return 2;
+    case mysqlColumnTypeTiny:
+      return 1;
+    default:
+      return 0;
+  }
+}
+
+/// The number at [at] of [row], or null when it is to stay text.
+num? _number(
+  ByteData row,
+  int at,
+  MySQLColumnDefinitionPacket column,
+  int type,
+) {
+  final unsigned = column.flags & _unsignedFlag != 0;
+  switch (type) {
+    case mysqlColumnTypeLongLong:
+      final value = row.getInt64(at, Endian.little);
+      return unsigned && value < 0 ? null : value;
+    case mysqlColumnTypeLong:
+    case mysqlColumnTypeInt24:
+      return unsigned
+          ? row.getUint32(at, Endian.little)
+          : row.getInt32(at, Endian.little);
+    case mysqlColumnTypeShort:
+      return unsigned
+          ? row.getUint16(at, Endian.little)
+          : row.getInt16(at, Endian.little);
+    case mysqlColumnTypeYear:
+      return row.getUint16(at, Endian.little);
+    case mysqlColumnTypeTiny:
+      if (column.columnLength == 1) {
+        return null;
+      }
+      return unsigned ? row.getUint8(at) : row.getInt8(at);
+    case mysqlColumnTypeDouble:
+      return row.getFloat64(at, Endian.little);
+    case mysqlColumnTypeFloat:
+      return row.getFloat32(at, Endian.little);
+    default:
+      return null;
+  }
+}
 
 const _utf8 = Utf8Decoder(allowMalformed: true);
 

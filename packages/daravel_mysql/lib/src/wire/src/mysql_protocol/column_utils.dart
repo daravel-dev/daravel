@@ -59,6 +59,23 @@ bool columnShouldBeTextual(MySQLColumnDefinitionPacket colDef) {
       !columnShouldBeBinary(colDef);
 }
 
+/// Whether the values of a column are integers: the integer types and YEAR,
+/// but not TINYINT(1), which is a boolean to some readers.
+bool columnIsInteger(MySQLColumnDefinitionPacket colDef) {
+  switch (colDef.type.intVal) {
+    case mysqlColumnTypeTiny:
+      return colDef.columnLength != 1;
+    case mysqlColumnTypeShort:
+    case mysqlColumnTypeLong:
+    case mysqlColumnTypeInt24:
+    case mysqlColumnTypeLongLong:
+    case mysqlColumnTypeYear:
+      return true;
+    default:
+      return false;
+  }
+}
+
 /// Parses a DATE, DATETIME or TIMESTAMP value as the server sends it
 /// (`2024-03-10`, `2024-03-10 12:34:56`, `2024-03-10 12:34:56.123456`; the
 /// fraction has 1 to 6 digits), reading each field once.

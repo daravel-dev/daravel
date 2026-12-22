@@ -978,13 +978,19 @@ class MySQLConnection {
   /// travel via the MySQL binary protocol without manual `prepare()` calls.
   ///
   /// Set [iterable] to true to stream rows instead of buffering them all.
+  ///
+  /// Daravel: with [numbers], the buffered rows hold an `int` or a `double`
+  /// where the column's type is one, instead of the text of the number
+  /// (see [readTextRow] and [readBinaryRow] for the values that stay text).
   Future<IResultSet> execute(
     String query, [
     Object? params,
     bool iterable = false,
     Duration? queryTimeout,
+    bool numbers = false,
   ]) =>
-      _serialized(() => _execute(query, params, iterable, queryTimeout));
+      _serialized(() =>
+          _execute(query, params, iterable, queryTimeout, numbers: numbers));
 
   /// Daravel: runs [query], a statement without parameters, only when
   /// [send] answers true, asked right before the command is written, with
@@ -1006,6 +1012,7 @@ class MySQLConnection {
     bool iterable,
     Duration? queryTimeout, {
     bool Function()? send,
+    bool numbers = false,
   }) async {
     if (!_connected) {
       throw MySQLClientException("Can not execute query: connection closed");
@@ -1036,7 +1043,7 @@ class MySQLConnection {
         );
       }
       final futureResult =
-          _executePreparedStmt(stmt, plan.positionalParams, iterable);
+          _executePreparedStmt(stmt, plan.positionalParams, iterable, numbers);
       return _applyQueryTimeout(futureResult, queryTimeout);
     }
 
@@ -1083,6 +1090,7 @@ class MySQLConnection {
     int colsCount = 0;
     List<MySQLColumnDefinitionPacket> colDefs = [];
     List<bool>? binaryColumns;
+    List<bool>? integerColumns;
     List<MySQLResultSetRowPacket> resultSetRows = [];
 
     // support for iterable result set
@@ -1132,7 +1140,8 @@ class MySQLConnection {
         // (0xfe, as an EOF): read where they lie.
         if (state == 3 && !iterable && buffer[start] < 0xfe) {
           resultSetRows.add(MySQLResultSetRowPacket(
-            values: readTextRow(buffer, start, end, binaryColumns!),
+            values: readTextRow(buffer, start, end, binaryColumns!,
+                integers: integerColumns),
           ));
           return;
         }
@@ -1354,6 +1363,13 @@ class MySQLConnection {
                 (i) => columnShouldBeBinary(colDefs[i]),
                 growable: false,
               );
+              if (numbers) {
+                integerColumns = List<bool>.generate(
+                  colDefs.length,
+                  (i) => columnIsInteger(colDefs[i]),
+                  growable: false,
+                );
+              }
               state = 2;
             }
           } else if (payload is MySQLResultSetRowPacket) {
@@ -2019,8 +2035,9 @@ class MySQLConnection {
   Future<IResultSet> _executePreparedStmt(
     PreparedStmt stmt,
     List<dynamic> params,
-    bool iterable,
-  ) async {
+    bool iterable, [
+    bool numbers = false,
+  ]) async {
     if (!_connected) {
       throw MySQLClientException(
           "Can not execute prepared stmt: connection closed");
@@ -2135,7 +2152,8 @@ class MySQLConnection {
         // The rows, read where they lie.
         if (state == 3 && !iterable && buffer[start] == 0) {
           resultSetRows.add(MySQLBinaryResultSetRowPacket(
-            values: readBinaryRow(buffer, start, end, colDefs, textualColumns!),
+            values: readBinaryRow(buffer, start, end, colDefs, textualColumns!,
+                numbers: numbers),
           ));
           return;
         }
