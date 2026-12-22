@@ -93,19 +93,30 @@ Tiga hal ini berlaku juga tanpa argumen tersebut, di semua versi:
   lagi mengirim remember cookie. Sebelumnya cookie itu me-login user kembali.
 
 ### Nama session guard tidak boleh memuat titik
-<!-- sha256:1e5eae6c6a46 -->
+<!-- sha256:c421d6755ce7 -->
 
 Berlaku untuk Anda hanya bila `withAuth` mendaftarkan session guard dengan titik
 di namanya, seperti `my.app`:
-`git grep -nE "\.session(<.*>)?\(|SessionGuard\("` menemukannya. Session membaca
+`git grep -nE "\.session(<.*>)?\(|SessionGuard(<.*>)?\("` menemukannya. Session membaca
 titik itu sebagai path dan menyimpan user guard tersebut di tempat yang berbeda
 dari user guard lain. Kini boot berhenti dengan `ConfigException` yang menyebut
 nama guard itu.
 
-Beri nama tanpa titik, serentak di semua tempat: di `withAuth`, `AUTH_GUARD`,
-middleware `auth:`, `Auth.guard(...)`, dan aplikasi Laravel yang berbagi session.
+Beri nama tanpa titik, serentak di semua tempat. `git grep -nF "my.app"`
+menemukan tempatnya; periksa juga `.env`, yang tidak dilacak git:
+
+- `withAuth`, `AUTH_GUARD`, `ACTIVITY_LOGGER_AUTH_GUARD`.
+- Middleware yang menerima nama guard: `auth:`, `role:`, `permission:`,
+  `role_or_permission:`.
+- `Auth.guard(...)`, `auth.shouldUse(...)`, dan setiap argumen `guard:`, juga di
+  dalam test.
+- Aplikasi Laravel yang berbagi session. Dengan spatie/laravel-permission, kolom
+  `guard_name` di sana juga memuat nama itu. `PERMISSION_GUARD` di sini mengikuti
+  isi kolom tersebut, bukan nama di `withAuth`.
+
 User guard itu perlu login sekali lagi, termasuk yang memakai "remember me",
-karena keduanya disimpan dengan nama guard.
+karena keduanya disimpan dengan nama guard. Jalan kembali ke 1.31 adalah nama
+lama: session dan cookie yang tersimpan dengan nama itu lalu berlaku lagi.
 
 ## Sebelum deploy
 <!-- sha256:cef9784cee3b -->

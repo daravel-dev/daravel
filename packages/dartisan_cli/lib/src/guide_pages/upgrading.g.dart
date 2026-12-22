@@ -85,15 +85,26 @@ These three reach you without it, with every version:
 ### A session guard's name cannot hold a dot
 
 Concerns you only when `withAuth` registers a session guard with a dot in its
-name, such as `my.app`: `git grep -nE "\.session(<.*>)?\(|SessionGuard\("` finds
+name, such as `my.app`: `git grep -nE "\.session(<.*>)?\(|SessionGuard(<.*>)?\("` finds
 them. The session takes the dot for a path and kept the user of such a guard in
 another place than those of the others. The boot now stops with a
 `ConfigException` that names the guard.
 
-Give it a name without a dot, everywhere at once: in `withAuth`, `AUTH_GUARD`,
-the `auth:` middleware, `Auth.guard(...)`, and a Laravel application that shares
-the sessions. The users of that guard log in once more, also those with "remember
-me", since both are kept under its name.
+Give it a name without a dot, everywhere at once. `git grep -nF "my.app"` finds
+the places; look into `.env` too, which git does not track:
+
+- `withAuth`, `AUTH_GUARD`, `ACTIVITY_LOGGER_AUTH_GUARD`.
+- The middleware that take a guard: `auth:`, `role:`, `permission:`,
+  `role_or_permission:`.
+- `Auth.guard(...)`, `auth.shouldUse(...)` and every `guard:` argument, also in
+  tests.
+- A Laravel application that shares the sessions. With spatie/laravel-permission
+  its `guard_name` columns hold the name as well. `PERMISSION_GUARD` here follows
+  those rows, not the name in `withAuth`.
+
+The users of that guard log in once more, also those with "remember me", since
+both are kept under its name. The way back to 1.31 is the old name: what was kept
+under it, sessions and cookies, then counts again.
 
 ## Before you deploy
 

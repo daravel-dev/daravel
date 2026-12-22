@@ -4,4 +4,4 @@
 
 ### Upgrade notes
 
-- Breaking: `daravel_session`: an application that registers a session guard with a dot in its name, such as `my.app`, no longer boots. Rename the guard in `withAuth`, `AUTH_GUARD`, the `auth:` middleware, `Auth.guard(...)` and a Laravel application on the same sessions. Its users log in once more, also with "remember me". Other guards are not concerned.
+- Breaking: `daravel_session`: an application that registers a session guard with a dot in its name, such as `my.app`, no longer boots. Rename the guard wherever its name stands, also in `.env` and in a Laravel application on the same sessions: the upgrade guide lists the places. Its users log in once more, also with "remember me". Other guards are not concerned.
