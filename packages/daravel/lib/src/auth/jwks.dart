@@ -151,15 +151,18 @@ final class JsonWebKeySet {
 /// **When a fetch fails**, the keys already held go on verifying for
 /// [maxStale] past their time, whatever `must-revalidate` says, and a
 /// warning is logged. The requests that need the first such fetch wait for
-/// it, 10 seconds at most; the next ones, one per [refetchInterval], run
-/// beside the requests. With no key held, [verify] throws
-/// [JwtKeysUnavailableException] and the next fetch is 5 seconds later at
-/// most. A set without a key to verify with is an answer, not a failure:
-/// the provider withdrew its keys, and theirs are refused from then on;
-/// that is logged, and asked again after 5 seconds.
+/// it, [fetchTimeout] at most; from then on, until one succeeds, fetches run
+/// beside the requests, one per [refetchInterval]. With no key held,
+/// [verify] throws [JwtKeysUnavailableException], at once after the first
+/// failure, and a request that comes 5 seconds or more after a failure
+/// starts the next fetch, whose keys are there for the requests after it.
+/// A set without a key to verify with is an answer, not a failure: the
+/// provider withdrew its keys, and theirs are refused from then on; that is
+/// logged, and asked again after 5 seconds.
 ///
 /// **The fetch** is strict, since the key set decides whom the application
-/// believes: https, no redirect followed, 10 seconds and 512 KiB at most.
+/// believes: https, no redirect followed, [fetchTimeout] (10 seconds) and
+/// 512 KiB at most.
 /// Only the keys of the set are used: a key or URL a token names in its own
 /// header (`jwk`, `jku`, `x5c`, `x5u`) is ignored. So is what a provider
 /// adds to a key beyond RFC 7517, such as the `issuer` in Microsoft Entra
@@ -518,20 +521,24 @@ final class JwksVerifier {
   /// Fetches the set when none is held, its time is up or it has no key
   /// [kid], as far as the limits allow. Never fails.
   Future<void> _prepare(_HeldKeys held, String? kid) async {
-    if (_current(held) == null) {
-      await _refresh(held);
-    } else if (_elapsed() >= held.freshUntil) {
-      final refresh = _refresh(held);
-      if (held.failing) {
-        // The last fetch failed, perhaps after a long wait: do not make
-        // every request wait for the next one too.
-        unawaited(refresh);
-      } else {
-        await refresh;
-      }
+    if (_current(held) == null || _elapsed() >= held.freshUntil) {
+      await _refreshUnlessDown(held);
     }
     if (_pick(held, kid).isEmpty) {
-      await _refresh(held);
+      await _refreshUnlessDown(held);
+    }
+  }
+
+  /// [_refresh], which is waited for only when the last fetch succeeded:
+  /// while the provider is down, each request would wait up to
+  /// [fetchTimeout] for the next failure.
+  Future<void> _refreshUnlessDown(_HeldKeys held) async {
+    final down = held.failing;
+    final refresh = _refresh(held);
+    if (down) {
+      unawaited(refresh);
+    } else {
+      await refresh;
     }
   }
 
