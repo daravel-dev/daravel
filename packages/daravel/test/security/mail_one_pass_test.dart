@@ -10,6 +10,7 @@ import 'package:daravel/src/foundation/regexp_chars.dart';
 import 'package:daravel/src/mail/one_pass.dart';
 import 'package:test/test.dart';
 
+import '../support/growth.dart';
 import 'layout_golden.dart';
 import 'mail_golden.dart';
 
@@ -334,69 +335,45 @@ void main() {
     });
   });
 
-  // Three sizes, n, 8n and 64n: the step 8n to 64n is judged, about 8
-  // linear and 64 quadratic; the limit of 32 sits between.
   group('linear in the length', () {
-    double ms(void Function() run) {
-      run();
-      var best = double.infinity;
-      for (var i = 0; i < 3; i++) {
-        final watch = Stopwatch()..start();
-        run();
-        final time = watch.elapsedMicroseconds / 1000;
-        if (time < best) {
-          best = time;
-        }
-      }
-      return best;
-    }
-
     const theme = MailTheme(appName: 'App');
-    for (final (label, run, base) in <(String, void Function(int), int)>[
-      ('markdownToText, < without >', (n) => markdownToText('<' * n), 50000),
-      ('markdownToText, [ without ]', (n) => markdownToText('[' * n), 50000),
+    for (final (label, run) in <(String, void Function(int))>[
+      ('markdownToText, < without >', (n) => markdownToText('<' * n)),
+      ('markdownToText, [ without ]', (n) => markdownToText('[' * n)),
       (
         'markdownToText, <a  without >',
         (n) => markdownToText('<a ' * (n ~/ 3)),
-        50000,
       ),
       (
         'markdownToText, <a href=" without >',
         (n) => markdownToText('<a href="' * (n ~/ 9)),
-        50000,
       ),
       (
         'markdownToText, [x]( without )',
         (n) => markdownToText('[x](' * (n ~/ 4)),
-        50000,
       ),
       (
         'markdownToText, buttons without a closing tag',
         (n) => markdownToText('<x-mail::button url="u">' * (n ~/ 24)),
-        50000,
       ),
       (
         'MailTheme.render, panels without a closing tag',
         (n) => theme.render('<x-mail::panel>' * (n ~/ 15)),
-        8000,
       ),
       // Button attributes: a run of word characters without `="`.
       (
         'MailTheme.render, a button with a long attribute run',
         (n) => theme.render('<x-mail::button ${'a' * n}>x</x-mail::button>'),
-        8000,
       ),
       // An HTML block passes through markdown as it is, so its tags reach
       // the inline styles without a `>`.
       (
         'MailTheme.render, <p  then <a  without >',
         (n) => theme.render('<p ${'<a ' * (n ~/ 3)}'),
-        8000,
       ),
       (
         'MailTheme.render, <p  repeated without >',
         (n) => theme.render('<p ${'<p ' * (n ~/ 3)}'),
-        8000,
       ),
       (
         'MailTheme.layout, a footer of <a  without style=',
@@ -404,7 +381,6 @@ void main() {
           appName: 'App',
           footer: '<p ${'<a ' * (n ~/ 3)}',
         ).layout('b'),
-        8000,
       ),
       (
         'MailTheme.layout, a footer of <a style=" without >',
@@ -412,7 +388,6 @@ void main() {
           appName: 'App',
           footer: '<p ${'<a style="' * (n ~/ 10)}',
         ).layout('b'),
-        8000,
       ),
       (
         'MailAddress.parse, a run of spaces',
@@ -423,20 +398,16 @@ void main() {
             // Not an address; the time is what counts.
           }
         },
-        50000,
       ),
     ]) {
-      test(label, () {
-        final small = ms(() => run(base));
-        final middle = ms(() => run(base * 8));
-        final large = ms(() => run(base * 64));
-        final shown =
-            '$base: ${small.toStringAsFixed(2)} ms, ${base * 8}: '
-            '${middle.toStringAsFixed(2)} ms, ${base * 64}: '
-            '${large.toStringAsFixed(2)} ms';
-        expect(large / middle, lessThan(32), reason: shown);
-        expect(large, lessThan(10000), reason: shown);
-      });
+      test(
+        label,
+        () => expectLinear(
+          2000,
+          (n) =>
+              () => run(n),
+        ),
+      );
     }
   });
 }

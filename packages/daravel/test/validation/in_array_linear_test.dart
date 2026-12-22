@@ -3,6 +3,8 @@ import 'dart:math';
 import 'package:daravel/daravel.dart';
 import 'package:test/test.dart';
 
+import '../support/growth.dart';
+
 /// `in_array` gathers the other values once per validation run (in
 /// `ValidationContext.memo`) instead of walking the whole input for every
 /// item, which took time quadratic in its size: 8 000 numbers against 8 000
@@ -76,23 +78,6 @@ void main() {
     }
   });
 
-  // Growth, not a wall-clock bound: 8 000 items against 8 000 over 500
-  // against 500, each the fastest of three. Linear is about 16, the walk
-  // per item about 256; the work allocates in proportion to the items, so
-  // 16 times the size under 100 rather than 4 times under 10.
-  Future<int> fastest(
-    Map<String, Object?> data,
-    Map<String, Object> rules,
-  ) async {
-    var best = 1 << 62;
-    for (var i = 0; i < 3; i++) {
-      final watch = Stopwatch()..start();
-      await Validator(data, rules).run();
-      best = min(best, watch.elapsedMicroseconds);
-    }
-    return best;
-  }
-
   for (final (name, data, rules) in [
     (
       'scalars',
@@ -115,16 +100,12 @@ void main() {
       <String, Object>{'items.*.id': 'in_array:others.*.id'},
     ),
   ]) {
-    test('linear in the input size: $name', () async {
-      await fastest(data(100), rules);
-      final small = await fastest(data(500), rules);
-      final large = await fastest(data(8000), rules);
-      expect(
-        // Under 5 ms the ratio is timer noise: linear either way.
-        large < 5000 || large / max(small, 1) < 100,
-        isTrue,
-        reason: '500: $small µs, 8 000: $large µs',
-      );
-    });
+    test(
+      'linear in the input size: $name',
+      () => expectLinear(250, (n) {
+        final input = data(n);
+        return () => Validator(input, rules).run();
+      }),
+    );
   }
 }

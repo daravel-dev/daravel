@@ -530,12 +530,17 @@ void main() {
         for (var i = 0; i < 16; i++)
           c.callBulk('slowbulk', 'x', {
             'n': i,
-          }, timeout: const Duration(seconds: 10)),
+          }, timeout: const Duration(seconds: 30)),
     ];
     await until(() => coordinator.deferred > 0, 'bulk calls put off');
     var slowServedThen = -1;
     ordered.onServed = () => slowServedThen = slow.served;
-    await channels.first.call('ordered', 'x', {'n': 1});
+    // The order is what counts, not the time: the bulk calls keep this
+    // isolate busy for half a second at least, and a loaded machine makes
+    // that longer than a call waits by default.
+    await channels.first.call('ordered', 'x', {
+      'n': 1,
+    }, timeout: const Duration(seconds: 30));
     await Future.wait(bulk);
     expect(
       slowServedThen,

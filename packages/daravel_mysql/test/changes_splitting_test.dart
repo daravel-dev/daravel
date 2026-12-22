@@ -1,6 +1,8 @@
 import 'package:daravel_mysql/daravel_mysql.dart';
 import 'package:test/test.dart';
 
+import '../../daravel/test/support/growth.dart';
+
 /// DB-1: which statements make a connection check its SQL texts again
 /// (`MySqlDriver.changesSplitting`), and that the scan stays linear: the
 /// regular expression it replaced backtracked exponentially on repeated
@@ -146,18 +148,18 @@ void main() {
     }
   });
 
-  test('10 000 comments are scanned in linear time', () {
+  test('many comments are scanned in linear time', () async {
     for (final unit in ['/**/', '/* a */ ', '-- x\n', '#\n']) {
       for (final tail in ['select 1', 'set x = 1']) {
-        final sql = '${unit * 10000}$tail';
-        final watch = Stopwatch()..start();
-        final result = MySqlDriver.changesSplitting(sql);
-        expect(
-          watch.elapsed,
-          lessThan(const Duration(milliseconds: 200)),
-          reason: '"$unit" + $tail',
-        );
-        expect(result, tail.startsWith('set'), reason: '"$unit" + $tail');
+        await expectLinear(500, (n) {
+          final sql = '${unit * n}$tail';
+          expect(
+            MySqlDriver.changesSplitting(sql),
+            tail.startsWith('set'),
+            reason: '"$unit" + $tail',
+          );
+          return () => MySqlDriver.changesSplitting(sql);
+        });
       }
     }
   });
