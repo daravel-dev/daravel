@@ -2,7 +2,7 @@
 // Do not edit; run `dart run tool/docs/generate.dart`.
 
 /// `docs/guide/upgrading.md`.
-const String pageUpgrading = r'''# Upgrading to 1.31
+const String pageUpgrading = r"""# Upgrading to 1.31
 
 This page is for an application that runs on Daravel 1.30.x and moves to
 1.31. It says what you have to do, the changes that reach the most
@@ -81,6 +81,52 @@ These three reach you without it, with every version:
   its user in. To end them all, take the old key out of that list.
 - A login with "remember me" that a logout of the same browser overtakes sends no
   remember cookie any more. The cookie logged the user in again.
+
+### PostgreSQL: dates in arrays and in text columns
+
+Concerns you when the application binds a `DateTime` to a `text` or `varchar`
+column, or a list of them to a `timestamp[]`, `text[]` or `varchar[]`. The
+upgrade notes in the changelog say how to list the columns and what each of
+them holds. Correct the old rows while the application is stopped for the
+upgrade, every kind of column in one transaction and in this order:
+
+```sql
+BEGIN;
+UPDATE shifts SET
+  starts = ARRAY(
+    SELECT d AT TIME ZONE 'Europe/Berlin' AT TIME ZONE 'UTC'
+    FROM unnest(starts) WITH ORDINALITY AS u(d, n) ORDER BY n),
+  updated_at = now() AT TIME ZONE 'UTC'
+WHERE array_ndims(starts) = 1
+  AND (updated_at IS NULL OR updated_at < '2027-01-10 07:00');
+UPDATE shifts SET notes = ARRAY(
+  SELECT CASE
+    WHEN d ~ '^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3,6}[+-]\d\d:\d\d$'
+    THEN to_char(d::timestamptz AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS')
+      || substring(d FROM '\.\d+') || 'Z'
+    ELSE d END
+  FROM unnest(notes) WITH ORDINALITY AS u(d, n) ORDER BY n)
+WHERE array_ndims(notes) = 1
+  AND notes::text ~ 'T\d\d:\d\d:\d\d\.\d{3,6}[+-]\d\d:\d\d';
+UPDATE shifts SET note = btrim(note::text, '''')
+WHERE note::text ~
+  '^''\d{4,6}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3,6}Z( BC)?''$';
+COMMIT;
+```
+
+- `starts` is a `timestamp[]` of a process that did not run in UTC: put its own
+  zone in place of `Europe/Berlin`. Leave this statement out for a process in
+  UTC, and leave out the rows whose list was in UTC already.
+- It must change a row once: a second run would shift it again. The time of the
+  stop, in UTC as `updated_at` is, and the new `updated_at` see to that. For the
+  same reason it comes first, and corrects all `timestamp[]` columns of a table
+  in the one `UPDATE`: a trigger of yours that sets `updated_at` would otherwise
+  hide the rows from it.
+- `notes` is a `text[]` or `varchar[]`, `note` a text column. These two find only
+  a date as the old version wrote it, and may run again.
+- A `date[]` keeps the day it has. A date that your own SQL put into JSON or into
+  a longer text (`jsonb_build_object('at', ?::text)`) keeps its quotes: correct it
+  at its place.
 
 ## Before you deploy
 
@@ -1985,4 +2031,4 @@ tasks. `daravel_medialibrary` needs `image` 4.13.1 or later.
 
 Everything else, the security fixes included, is in the
 [changelog on GitHub](https://github.com/daravel-dev/daravel/blob/main/CHANGELOG.md).
-''';
+""";
