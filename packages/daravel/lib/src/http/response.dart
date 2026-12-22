@@ -16,6 +16,7 @@ import 'headers.dart';
 import 'json_utf8_writer.dart';
 import 'realtime.dart';
 import 'request.dart';
+import 'server_transport.dart';
 
 part 'json_stream.dart';
 
@@ -821,6 +822,70 @@ final class Response {
     }
     out.contentLength = declared;
     return const <int>[];
+  }
+
+  /// This response as a `ServerTransport` writes it, by the rules of
+  /// [writeTo]: no body and no length for a status without one, the
+  /// length of the bytes, of the stream when known, or the one declared
+  /// for no content. A [head] answer keeps the length and lets go of a
+  /// streamed body, which is not sent. [close] ends the connection after
+  /// it.
+  @internal
+  ServerTransportResponse toTransport({
+    required bool head,
+    required bool close,
+  }) {
+    final wireHeaders = Headers();
+    for (final MapEntry(key: name, value: values) in headers.entries) {
+      if (name == 'content-length') {
+        continue;
+      }
+      for (final value in values) {
+        wireHeaders.add(name, value);
+      }
+    }
+    final body = this.body;
+    if (!_statusHasBody) {
+      if (body case StreamBody(:final stream)) {
+        _letGo(stream);
+      }
+      return ServerTransportResponse(
+        status: status,
+        headers: wireHeaders,
+        hasBody: false,
+        close: close,
+      );
+    }
+    return switch (body) {
+      EmptyBody() => ServerTransportResponse(
+        status: status,
+        headers: wireHeaders,
+        bytes: const <int>[],
+        contentLength: _declaredLength,
+        close: close,
+      ),
+      BytesBody(:final bytes) => ServerTransportResponse(
+        status: status,
+        headers: wireHeaders,
+        bytes: bytes,
+        contentLength: bytes.length,
+        close: close,
+      ),
+      StreamBody(:final stream, :final contentLength) =>
+        ServerTransportResponse(
+          status: status,
+          headers: wireHeaders,
+          stream: head ? _letGoEmpty(stream) : stream,
+          contentLength: contentLength,
+          close: close,
+        ),
+    };
+  }
+
+  /// Lets go of [stream] ([_letGo]) and gives an empty one in its place.
+  static Stream<List<int>> _letGoEmpty(Stream<List<int>> stream) {
+    _letGo(stream);
+    return const Stream<List<int>>.empty();
   }
 
   /// The length declared for no content ([contentLengthOverride]); a

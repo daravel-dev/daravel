@@ -6,6 +6,8 @@ import 'dart:math';
 import 'package:daravel/daravel.dart';
 import 'package:test/test.dart';
 
+import 'support/engine.dart';
+
 /// A database pool as a driver serves one: its connections go to whoever
 /// asks first, and every wait is reported to [ConnectionWaits].
 final class _Pool {
@@ -1164,6 +1166,10 @@ void main() {
 
   test('bounds that cannot hold are refused by whatever takes them, also '
       'without assertions, as in a compiled server', () async {
+    if (dartIoOnly('runs a file of packages/daravel') case final why?) {
+      markTestSkipped(why);
+      return;
+    }
     final run = await Process.run(Platform.resolvedExecutable, [
       'test/http/support/unchecked_bounds.dart',
     ]);

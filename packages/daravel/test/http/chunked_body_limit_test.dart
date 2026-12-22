@@ -10,6 +10,7 @@ import 'package:test/test.dart';
 import '../support/compiled_program.dart';
 import '../support/in_time.dart';
 import '../support/temp_directory.dart';
+import 'support/engine.dart';
 
 /// A body that goes over its limit while it is read (sent `chunked`, so no
 /// `Content-Length` refuses it first) is answered with the same `413` as a
@@ -316,6 +317,13 @@ void main() {
 
   test('a client that keeps sending after the 413 is cut off, and the '
       'server goes on serving without growing', () async {
+    if (dartIoOnly(
+          'the server is a program of its own, which registers no other engine',
+        )
+        case final why?) {
+      markTestSkipped(why);
+      return;
+    }
     // A server of its own (support/body_limit_server.dart), whose memory
     // only this test moves: the test process's own counts every test file
     // the runner runs beside this one.

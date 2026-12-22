@@ -1,0 +1,3 @@
+lib daravel_native.dart NativeEngineApplicationBuilder
+member NativeEngineApplicationBuilder.withNativeEngine method -> ApplicationBuilder
+type NativeEngineApplicationBuilder extension on ApplicationBuilder

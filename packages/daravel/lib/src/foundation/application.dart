@@ -67,6 +67,7 @@ import '../http/rate_limiter.dart';
 import '../http/request.dart';
 import '../http/response.dart';
 import '../http/server_engine.dart';
+import '../http/server_transport.dart';
 import '../http/static_files.dart';
 import '../notifications/notification_manager.dart';
 import '../mail/mail_config.dart';
@@ -245,6 +246,46 @@ final class Application {
 
   /// The running server engine, if any.
   ServerEngine? get engine => _engine;
+
+  /// The HTTP engine registered as [name] with
+  /// [ApplicationBuilder.withHttpEngine], made from [env], or `null`.
+  @experimental
+  ServerTransport? httpEngine(String name) =>
+      _builder._httpEngines[name]?.call(env);
+
+  /// The transport [ServeOptions.engine] names ([engine], or the
+  /// `DARAVEL_ENGINE` of the process when null) and its name; `null` for
+  /// `dart:io`. A name this application registers nothing under is a
+  /// [ConfigException] that lists the ones it can serve with: a setting
+  /// that was mistyped, or a package whose registration is missing, does
+  /// not serve with another engine than the one asked for. The server asks
+  /// before it starts, and `dartisan doctor`.
+  @experimental
+  (String, ServerTransport)? selectHttpEngine(String? engine) {
+    final named = (engine ?? Platform.environment['DARAVEL_ENGINE'])?.trim();
+    if (named == null || named.isEmpty || named == ServeOptions.ioEngine) {
+      return null;
+    }
+    final transport =
+        httpEngine(named) ?? ServerTransport.forTests(named)?.call(env);
+    if (transport != null) {
+      return (named, transport);
+    }
+    if (named == 'native') {
+      throw const ConfigException(
+        'DARAVEL_ENGINE=native, but this application does not register the '
+        'native engine: run `dartisan install native` (package:daravel_native '
+        'and .withNativeEngine() on the application builder), or use '
+        'DARAVEL_ENGINE=io (dart:io, the default).',
+      );
+    }
+    final others = _builder._httpEngines.keys.where((name) => name != 'native');
+    throw ConfigException(
+      'DARAVEL_ENGINE "$named" is not an HTTP engine: use '
+      '${['io (dart:io, the default)', ...others].join(', ')} or native '
+      '(package:daravel_native, registered with withNativeEngine()).',
+    );
+  }
 
   /// The prefixes the broadcasting HTTP API is served under (`''` for the
   /// application's own routes): load shedding never refuses a broadcast
@@ -4056,6 +4097,9 @@ final class Application {
   }
 
   void _ensureServeable(ServeOptions resolved) {
+    // Before a worker or a child process is started: each would refuse an
+    // unknown DARAVEL_ENGINE only after its boot.
+    selectHttpEngine(resolved.engine);
     _ensureQueueServeable(resolved);
     final db = config.section<DatabaseConfig>();
     final connection = db.connections[db.defaultConnection];
@@ -4446,6 +4490,7 @@ final class ApplicationBuilder {
   final List<Migration> _migrations = <Migration>[];
   final Map<String, DatabaseDriverFactory> _databaseDrivers = {};
   final Map<String, CacheStore Function(Container c)> _cacheStores = {};
+  final Map<String, ServerTransport Function(Env env)> _httpEngines = {};
   final List<
     ({
       String setting,
@@ -4917,6 +4962,21 @@ final class ApplicationBuilder {
   /// Registers the [migrations] (`bootstrap/migrations.dart`).
   ApplicationBuilder withMigrations(List<Migration> migrations) {
     _migrations.addAll(migrations);
+    return this;
+  }
+
+  /// Registers the HTTP engine [name] (`DARAVEL_ENGINE=[name]`,
+  /// experimental, #762): [factory] makes the [ServerTransport] a server
+  /// of this application serves through, from its environment. A
+  /// package's extension does it for you, as package:daravel_native's
+  /// `withNativeEngine()`. `io` is `dart:io`'s, and not a name to register.
+  @experimental
+  ApplicationBuilder withHttpEngine(
+    String name,
+    ServerTransport Function(Env env) factory,
+  ) {
+    ServerTransport.checkName(name);
+    _httpEngines[name] = factory;
     return this;
   }
 
