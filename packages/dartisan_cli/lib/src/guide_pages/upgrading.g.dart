@@ -2,25 +2,645 @@
 // Do not edit; run `dart run tool/docs/generate.dart`.
 
 /// `docs/guide/upgrading.md`.
-const String pageUpgrading = r'''# Upgrading to 1.30
+const String pageUpgrading = r'''# Upgrading to 1.31
 
-This page is for an application that runs on Daravel 1.29.x and moves to
-1.30. It lists the changes most likely to stop such an application or to
-change what it does, the most severe first, with what to do about each. It
-is not the complete list: that is the
-[changelog](https://github.com/daravel-dev/daravel/blob/main/CHANGELOG.md).
-`dartisan upgrade` moves the packages ([dartisan](dartisan.md#upgrading)).
-Read items 1 to 5 before you deploy: the first three change what a server
-answers without a change to your code, and with some settings of the next
-two a server no longer starts. 1.30 requires Dart 3.14 or later, as 1.29
-does. An application still on 1.28 does [Upgrading to 1.29](#upgrading-to-129)
-below first.
+This page is for an application that runs on Daravel 1.30.x and moves to
+1.31. It says what you have to do, the changes that reach the most
+applications first. Each item says how to find out whether it concerns
+you, what changes, and the way back. It is not the complete list: that is
+the [changelog](https://github.com/daravel-dev/daravel/blob/main/CHANGELOG.md).
+1.31 requires Dart 3.14 or later, as 1.30 does. An application still on
+1.29 does [Upgrading to 1.30](#upgrading-to-130) below first.
+
+The searches are `git grep`, which works the same in every shell and looks
+at the files git tracks. A search that finds nothing means the item does
+not concern you, unless the item says otherwise.
 
 ## Before you deploy
 
+1. Read [Check your policies](#check-your-policies). The upgrade does not
+   change them, and it is the one point here about who may see your data.
+2. If Redis holds your cache, sessions or queue, or if an alert counts
+   `500` answers, read [When Redis is down](#when-redis-is-down).
+3. Upgrade, and let the tools find what they can:
+
+   ```bash
+   dartisan self-update     # a dartisan of 1.30 does not know what 1.31 removed
+   dartisan upgrade         # moves the packages, names the files that use it
+   dart fix --apply
+   dart analyze
+   dart test
+   ```
+
+4. Go through the checklist. These items reach a production server without
+   a change to your code:
+   - `migrate` takes a lock on a database connection of its own (item 1).
+   - A model gives out copies of its lists, maps and bytes, and a value that
+     only looks different is no longer a change (item 2).
+   - A transaction that returns before a nested one has ended rolls back
+     (item 3).
+   - A queued job that runs past its timeout is stopped at its next query,
+     lock, dispatch or HTTP call (item 4).
+   - In a rolling deploy, what dispatches unique jobs goes first (item 5).
+   - The session cookie is `Secure` when `APP_URL` is `https` (item 6).
+   - A small machine can start fewer HTTP isolates, and shutdown hooks run
+     in another order (item 7).
+   - `paginate()` tells another total for a grouped query (item 8).
+   - On SQLite, a migration that creates a trigger again after changing its
+     table can fail (item 9).
+   - A JWT written in an unusual form is refused (item 12).
+
+What the tools find, so that you need not search for it:
+
+| Command | Finds |
+| :-- | :-- |
+| `dart fix --apply` | repairs `AuthManager(onWarning:)` and `mcpRefusedCommands` (item 14) |
+| `dartisan upgrade` | names each Dart file with something 1.31 removed (item 14), and an old Flutter client (item 11) |
+| `dart analyze` | the rest of item 14, the name clashes of item 15, a `shutdown` of your own in a provider (item 7); once generated again, the fields a Flutter client must pass (item 11) and the timestamps that became a `DateTime` (item 10) |
+| `dartisan lint` | a nested transaction that is not awaited (item 3) |
+| `dartisan model:sync --check` | the models whose timestamps change their type (item 10) |
+| `dartisan migrate` | says before it changes anything that a pooler or a SQLite lock file is in the way (item 1), and names the trigger, index or view that stops a change (item 9) |
+| `dartisan doctor` | the number of isolates and its reason (item 7); with `--production` a session cookie that is not `Secure` on `https` (item 6) |
+
+No tool finds the others: items 2, 4, 5, 8, 12 and 13 need their searches.
+
+The way back to 1.30 is the old `pubspec.yaml` and `pubspec.lock` from git,
+then `dart pub get`. Do not write `^1.30.0` for it, which allows 1.31 too.
+1.31 brings no migration of its own. If you use unique jobs, read item 5
+before you go back.
+
+## Check your policies
+
+Affected: an application with a policy that `dartisan make:policy --model`
+wrote before 1.31, also through `make:model --policy` or `--all`. That
+policy let everybody, guests included, `viewAny` and `view`, and let every
+signed-in user `create`. Only `update` and `delete` were refused until you
+wrote a rule. From 1.31 on the command writes a policy that refuses all
+five, as Laravel's does, but **the policies you have stay as they are**.
+
+Find them, and read each answer:
+
+```bash
+git grep -nE -A1 '(viewAny|view|create)\(Authenticatable\?' -- '*.dart'
+```
+
+`=> true` and `=> user != null` are what the command wrote. Keep them where
+you mean them (a public catalogue), and write your rule elsewhere, such as
+`=> user is User && user.isEditor`. Three more things to know:
+
+- A policy only counts where something asks it: `Mw.can(...)` or
+  `can:update,post` on a route, `Gate.allows`, `Gate.authorize`. A route
+  that asks nobody is open to whoever reaches it, whatever the policy says.
+- A stub you published (`stub:publish`) is still used: change
+  `policy.model` there too, or the next policy is open again.
+- The `UserPolicy` of a new project lets everybody `view` a user, also in
+  1.31. No route of the new project asks it; one you added may.
+
+## When Redis is down
+
+Affected: an application with `daravel_redis`, and every alert, dashboard
+or client that counts `500` answers. While Redis cannot be reached, or
+answers that it cannot serve (it is loading its data, is a replica, or its
+cluster is down), an application answers like this:
+
+| What the request does | 1.30 | 1.31 |
+| :-- | :-- | :-- |
+| reads with `Cache.get` | served, as a miss | the same |
+| `Cache.remember`, `rememberForever`, `flexible` | `500` | served; the value is computed again each time, once at a time per isolate |
+| `Cache.put`, a lock, a pushed job, and does not catch the error | `500` | `503` with `Retry-After` |
+| reads or changes a session kept in Redis | answered as for a guest; a route of the `web` group then failed with a `500` when the session was saved, or replaced the stored one | `503`, and everybody is still signed in afterwards |
+| a page of the `web` group that never touches its session | `500` | served |
+| carries a JWT whose denylist is in Redis | `503` | the same |
+| arrives while the site is `down`, kept with `APP_MAINTENANCE_DRIVER=cache` | served, as if the site were up | the maintenance page; a server that starts during the outage answers `503` on every route, also when the site is up |
+| `/up/ready`, Redis only a cache or a queue | `503` on every instance | `200` with `"status": "degraded"`, once Redis was reached since the start |
+| `/up/ready`, sessions or a JWT denylist in Redis | `503` | the same |
+
+A full database pool (`PoolExhaustedException`) is a `503` with
+`Retry-After` too, where it was a `500`, with or without Redis. The
+dashboards, `daravel_mcp` and `daravel_teobiefy` answer `503` where they
+answered `403`, `404`, `406`, `409` or `500` during an outage.
+
+What to do:
+
+- **Alerts on `500`** no longer see a Redis that is down or a full pool.
+  Count `503` as well, in `http_requests_total{status}` or at the proxy.
+- **Alerts on `/up/ready`** no longer see a Redis that is only a cache or a
+  queue. Watch the new metric `health_check_up{check="redis"}`, which is `0`
+  then, or the log line `Readiness check [redis] failed`. The same goes for
+  `check="cache"` where you use `CacheHealthCheck` with such a store.
+- **Alerts on the number of log lines** see fewer: such an error is logged
+  once a second at most, with the number of the others as `suppressed`.
+- **Your database** gets the load of `Cache.remember` while Redis is down.
+- **Clients** should repeat a `503` after its `Retry-After`, 1 to 3 seconds.
+  That is safe for a request that only reads. One that writes may have
+  written before Redis failed (an order is saved, then its job cannot be
+  pushed), so repeat it only on a route with `.idempotent()`. A client of
+  `daravel_teobiefy` seals the body anew for each try.
+- A **session handler or cache store of your own** gives the same answers
+  only when it throws what the framework expects: a
+  `ServiceUnavailableHttpException` from the handler's `read` and `write`, a
+  `CacheUnreachableException` from the store.
+
+The way back, where you need it:
+
+- `REDIS_HEALTH_CRITICAL=true` fails `/up/ready` while Redis is down, as 1.30
+  did.
+- `request.session.isUnavailable` tells a page that its session cannot be
+  read, so that it can show what a guest sees instead of the `503`.
+- Renderers bring the `500` back for the errors of the cache and the pool.
+  Put them into the `withExceptions` that `bootstrap/app.dart` has; a second
+  one would replace it:
+
+```dart
+.withExceptions((e) {
+  Response failed(Object error, Request request) =>
+      Response.json({'message': 'Server Error'}, status: 500);
+  e.render<PoolExhaustedException>(failed);
+  e.render<CacheUnreachableException>(failed);
+})
+```
+
+## Checklist
+
+### 1. `migrate` holds a lock of the database
+
+Affected: every application that migrates. `migrate`, `migrate:rollback`,
+`migrate:reset` and `migrate:fresh` now hold a lock from beginning to end,
+so that two releases that start at once do not run the same migration
+twice. The second one waits up to 60 seconds, then fails with exit code 1
+and has changed nothing. In most applications nothing else shows. Find out
+by running `dartisan migrate` once where you deploy, also when there is
+nothing to migrate. What to look at:
+
+- **One more connection.** The lock has a connection of its own, on top of
+  `DB_POOL_SIZE`. A database user limited to a single connection cannot
+  migrate.
+- **PgBouncer** has to give two server connections to each release that
+  migrates, and one to each that waits. With `default_pool_size=1` `migrate`
+  fails with a `MigrationLockException` that says so.
+- **SQLite** gets an empty file beside the database,
+  `database.sqlite-migrate`, which stays there. The user that migrates must
+  be able to write it. The `.gitignore` of `dartisan new` covers it
+  (`*.sqlite-*`); add a line when your file has another extension.
+- **Long migrations.** Set `DB_MIGRATION_LOCK_TIMEOUT` to more seconds than
+  your longest migration takes, when several releases can start at once.
+- **A cluster that refuses `GET_LOCK`** (Percona XtraDB Cluster in
+  `ENFORCING` mode) needs the way back.
+
+The way back: `DB_MIGRATION_LOCK_TIMEOUT=off` migrates without a lock, as
+1.30 did ([Database](database.md#migrations)). A default connection that you
+add in code (`withDatabaseConnection`) does not read the variable: give it
+`options: {'migration_lock_timeout': 'off'}`, or the number of seconds.
+
+### 2. Models: what counts as a change
+
+Affected: code that asks a model what changed, and code that edits a list,
+a map or bytes in place. The state of a model now follows Laravel's.
+
+```bash
+git grep -nE '(getChanges|wasChanged|getDirty|isDirty|isClean|replicate|(in|de)crement)\(|\.original\b' -- '*.dart'
+git grep -nE 'Cast\.(json|custom|vector)|attributes: *\{|ModelObserver<|table\.(jsonb?|binary)\(' -- '*.dart'
+```
+
+The first search finds the code that asks. The second finds the observers,
+and the attributes that can hold a list, a map or bytes: look at what your
+code does with those.
+
+- **A list, map or bytes read from a model is a copy.** An edit in place is
+  lost unless you set it back:
+
+  ```dart
+  post.setAttr('tags', [...post.getAttr<List<Object?>>('tags'), 'new']);
+  ```
+
+  Write the type you read it by elsewhere, such as `List<String>` for a
+  `text[]` of PostgreSQL. Each read copies the whole value, so read a large
+  one once, before a loop.
+- **In `created`, `updated` and `saved` observers** `isDirty()` is true for
+  what the save wrote, where it was false. In `saved` it tells whether this
+  save wrote anything; `wasChanged()` there can speak of the save before.
+- **After an insert** `getChanges()` is empty and `wasChanged()` is false.
+  Read `attributes`, and ask `wasRecentlyCreated`. An insert after a
+  `delete()` stamps `created_at` again.
+- **After a `save()` that wrote nothing** `getChanges()` still holds the
+  changes of the save before. Ask `isDirty()` before you save.
+- **A value in another form is no change**: `'5'` for `5`, `1` for `true` on
+  a boolean, the same moment as text and as a `DateTime`. `save()` then
+  writes nothing and does not touch `updated_at`.
+- **`created_at` or `updated_at` set to `null`** is stored as `NULL` on
+  insert. Leave it unset to have it filled in.
+- **`replicate()`** copies the loaded relations as well, and `deleted_at` on
+  a model without soft deletes: `replicate(except: ['deleted_at'])`.
+- **An `updating` observer that puts every change back** leaves nothing to
+  write: `updated_at` stays and `updated` does not fire. Call `touch()`.
+- **In `original`, `getDirty()` and `getChanges()`** a map is a
+  `Map<String, dynamic>` and a list of maps a `List<Object?>`. A cast to a
+  narrower type throws; read the value with `getAttr`.
+- **`increment()` or `decrement()` on an unsaved model without a key** throws
+  a `StateError`. Save it first.
+- **A value set before `increment()` or `decrement()` of the same column**,
+  and not saved, is written by the next `save()`, over the counter in the
+  row. Drop the assignment, or `refresh()` first, when you only mean the
+  increment.
+
+There is no setting that brings the old behaviour back. The differences
+from Laravel that remain are in [Models](orm.md).
+
+### 3. A nested transaction must be awaited
+
+Affected: code that starts a
+`DB.transaction` inside another one and does not wait for it.
+
+```bash
+dartisan lint
+git grep -nE 'eagerError: true|\.ignore\(\)|unawaited\(' -- '*.dart'
+```
+
+`dartisan lint` reports a query or `DB.transaction` that is a statement of
+its own (`unawaited_in_db_transaction`). A method of yours that opens the
+nested transaction is found by `dart analyze` with the rule
+`unawaited_futures`, which a project of `dartisan new` has on. Neither finds
+a future kept in a variable. When the outer body returned first, 1.30
+committed the writes of the nested one and dropped its queued jobs. 1.31
+rolls everything back and throws a `StateError` that names the open
+savepoint. Await every nested call. There is no way back: the old outcome was
+half a transaction.
+
+### 4. A queued job past its timeout is stopped
+
+Affected: an application whose jobs sometimes run longer than their
+`timeout` (one minute when a job does not set it).
+
+```sql
+SELECT COUNT(*) FROM failed_jobs WHERE exception LIKE '%has timed out%';
+```
+
+A job that timed out and succeeded at a later try is not in that table;
+search the log for the same words. In 1.30 such a job lost its transaction,
+but a query outside one still wrote, beside the next attempt. Now its next
+query, `Cache.lock`, `Http` request or dispatch throws an
+`OperationCancelledException`. The query it is in is stopped, and so is its
+`Http` request, which the other side may have received already.
+
+- Give a job that needs longer a longer `timeout`.
+- Wrap clean-up that must still run after the timeout:
+  `await CancellationToken.uncancellable(() => row.delete());`
+- On MySQL and MariaDB the query is stopped over a second connection
+  (`KILL QUERY`): leave the server room for one more.
+- An MCP tool call that the client cancelled is stopped in the same way.
+
+There is no setting that lets such a job write on. For web requests nothing
+changes unless you ask for it (`HTTP_CANCEL_ON_TIMEOUT=enforce`), but one
+that runs past its timeout now leaves two warnings in the log.
+
+### 5. Unique jobs in a rolling deploy
+
+Affected: an application that deploys while the old version still runs, and
+has unique or debounced jobs or uses `WithoutOverlapping`.
+
+```bash
+git grep -nE 'uniqueId|debounceId|debounceFor|WithoutOverlapping|QueueLockKeys' -- '*.dart'
+```
+
+1.28 to 1.30 took each lock under two names, the one of 1.27 and Laravel's.
+1.31 takes Laravel's only.
+
+- **From 1.28, 1.29 or 1.30**: upgrade what dispatches jobs (web servers,
+  the scheduler) before the workers. Otherwise an old instance can skip a
+  dispatch of a unique job for up to an hour.
+- **From 1.27 or earlier**: deploy a release from 1.28 to 1.30 first and let
+  every job of the old version finish, delayed and retried ones too; or stop
+  the old dispatchers and workers and drain the queue before the deploy.
+  Otherwise a unique job can run twice.
+- **After going back to 1.30** the same hour applies: dispatch what must not
+  be missed once more after it, or free the lock first, in the store of
+  `QUEUE_UNIQUE_LOCK_STORE`:
+  `Cache.store('database').lock('unique:<jobName>:<uniqueId>').forceRelease()`.
+
+### 6. The session cookie is `Secure` on `https`
+
+Affected: an application with `daravel_session` that does not set
+`SESSION_SECURE_COOKIE` and whose `APP_URL` starts with `https://`. Look at
+the environment of the server, not only at `.env`:
+
+```bash
+grep -E '^(APP_URL|SESSION_SECURE_COOKIE)=' .env
+```
+
+The session, `XSRF-TOKEN` and remember-me cookies are now `Secure`, so a
+browser drops them on a page it opened over plain `http`: every request
+then starts a new session and forms answer `419`. A site behind a proxy
+that ends TLS is not affected, because the browser is on `https` there.
+Serve the site over `https`, or correct `APP_URL`. The way back is
+`SESSION_SECURE_COOKIE=false`.
+
+`dartisan install session` wrote exactly that line to `.env` until now, and
+it still counts. In production on `https`, remove it.
+
+### 7. How a server starts and stops
+
+**The number of isolates.** Affected: a Linux server without `APP_ISOLATES`,
+or with `auto`, that has less than about 2 GiB of memory, or runs in a
+container on a cgroup v1 host. `auto` now counts the memory of the machine
+too: a virtual machine with 8 processors and 1 GiB starts three isolates,
+where it started seven. `dartisan doctor` prints the number and the reason,
+and the server logs the same line. The way back is a number:
+`APP_ISOLATES=8`.
+
+**A crash loop.** Affected: a server with `APP_PROCESSES` above 1. It stops
+with exit code 1 at the fifth unexpected exit within a minute, counted over
+all its processes, where it stopped at the sixth. With five processes or
+more, one failure that ends them all is enough. A
+`ProcessSupervisor(maxCrashesPerMinute: N)` of your own stops at crash N, not
+N + 1. Run the server under something that starts it again: systemd, or a
+container with a restart policy.
+
+**What runs at a stop.** Affected: code with a `withShutdown` hook, or a
+service provider with a method named `shutdown`.
+
+```bash
+git grep -nE 'withShutdown|implements ServiceProvider|\bshutdown\(|ProcessSupervisor\(' -- '*.dart'
+```
+
+- Hooks run in the reverse order of their registration, and before the
+  framework closes its mail, HTTP and broadcasting clients. Give a hook that
+  closes a client which others use `phase: ShutdownPhase.close`.
+- Hooks also run when the boot fails, so a hook must cope with what was
+  never made: `(c) async => c.resolved<SearchClient>()?.close()`.
+- `ServiceProvider` has a method `shutdown(Container)`, which the framework
+  calls. A method of yours with that name and another signature no longer
+  compiles: rename it. A class that says `implements ServiceProvider` has to
+  add the method, or say `extends`.
+- An application is released once. After `shutdown()`, or after a `serve()`
+  that failed, build a new one instead of using it again.
+- `await app.shutdown()` while the application serves waits until everything
+  is released. A loop that a provider's `shutdown()` waits for must not await
+  it: each would wait for the other.
+- After a signal the process ends, also when a timer or a hook of yours is
+  still running: hooks, providers and what `main` does after the server have
+  `SHUTDOWN_TIMEOUT` and two seconds together (32 by default). Raise it when
+  yours need longer.
+
+There is no setting for the old order. The new one is in
+[Architecture](architecture.md).
+
+### 8. The total of a grouped query
+
+Affected: code that calls `paginate()`, `count()`, `sum()`, `avg()`, `min()`
+or `max()` on a query with `groupBy`, `having` or a union.
+
+```bash
+git grep -nE 'groupBy\(|having(Raw)?\(|\.union(All)?\(' -- '*.dart'
+```
+
+- **`paginate()`** tells the number of rows the query returns, as Laravel
+  does. For a grouped query it told the size of the first group, so `total`,
+  `last_page` and `links` change and missing pages appear. Remove a total
+  that you corrected yourself.
+- **`count()`, `sum()` and the others with `having` or a union** read the
+  rows of the query, with the columns it selects, its `limit` included.
+  `sum('orders.amount')` fails there: select what is summed,
+  `selectRaw('user_id, SUM(amount) AS amount')`, and then `sum('amount')`.
+  With `groupBy` alone they still give the value of the first group.
+- **MySQL and MariaDB** refuse to count such a query when it selects two
+  columns of one name, such as `posts.id` and `users.id` (error 1060). Give
+  one of them an alias.
+
+No setting brings the old totals back.
+
+### 9. SQLite: a change that rebuilds the table
+
+Affected: migrations for SQLite that change a column, or add or drop a unique
+column or a foreign key. Tests that migrate an SQLite database from nothing
+run your old migrations too, so run `dart test` before you search.
+
+```bash
+git grep -nEi 'create trigger|\.change\(\)|dropColumn\(|dropForeign\(' -- '*.dart'
+```
+
+The search does not find a unique column or a foreign key that is added: look
+for those in your `Schema.table` calls. SQLite cannot make such a change in
+place, so Daravel writes the table again. 1.31 keeps what this used to lose:
+triggers, `CHECK`s and the `WHERE` of an index.
+
+- **A migration that creates a trigger again** after such a change fails with
+  "trigger already exists". Remove that statement, or put
+  `DROP TRIGGER IF EXISTS` before it.
+- **Dropping a column that a trigger, a view, or the `WHERE` or expression of
+  an index reads** fails and names the object. Drop that object before the
+  change and create it again after it. A column of a composite primary key
+  cannot be dropped.
+- **A table that 1.30 or an earlier version rebuilt** has lost those parts,
+  and the upgrade does not bring them back. Compare `sqlite_master` with your
+  migrations. A database migrated from nothing has them again, so a test that
+  inserts a value outside an `enumeration` can fail now.
+
+There is no way back in a setting.
+
+### 10. Tests, CI and scripts
+
+- **Tests that count queries.** The first page of `paginate()` runs no
+  `COUNT(*)` when it is not full, and runs its `SELECT` first when it is.
+  The JSON is the same. Correct the number or the order in a test that
+  checks it, and in a fake database driver that answers in order:
+
+  ```bash
+  git grep -nE 'withQueryCount|captureQueries|DB\.listen' -- '*.dart'
+  ```
+
+- **`model:sync`** exits with 1 when the table of a model does not exist,
+  also with `--check`. It exited with 0 and had compared nothing. A CI job
+  that runs it has to `migrate` first. On SQLite, MySQL and MariaDB it also
+  writes `DateTime?` where it wrote `String?` for a `created_at`,
+  `updated_at` or `deleted_at` without a cast, and `--check` reports such a
+  model until you run `model:sync` and correct the code that used the text.
+- **`route:explain`** exits with 2 when the application does not boot; 1
+  now only means that no route answers.
+- **`daragic:export`** is gone. `route:list --json`, or the tools of
+  `dartisan mcp:serve`, answer the same questions. `dartisan upgrade` finds
+  it in Dart files only, so look in the others too:
+  `git grep -n 'daragic:export'`.
+- **Commands of your own named `check` or `api:breaking`** clash with new
+  ones: `dartisan` stops with `Duplicate command`. Rename yours in
+  `bootstrap/commands.dart`.
+- **Log lines `Database connection [...] opened.`** need
+  `DB_LOG_CONNECTIONS=true`.
+
+### 11. A Flutter client that is generated again
+
+Affected: an application with a client from `dartisan client:flutter`.
+Nothing changes until you generate it again. Then:
+
+- `Page` is gone; write `ApiPage`.
+- A field that the server already required is now required in the client
+  too: a parent whose child is required, and fields with `present`,
+  `accepted` or `declined`. Code that left one out got a `422`, and now does
+  not compile until it passes it. A field that a rule frees some requests
+  from (`exclude_if`, `Rules.when`) has become optional, and nullable.
+- The package needs `http` 1.5.0 or later. The command keeps your
+  `pubspec.yaml` and says when to raise it.
+- A class of yours that overrides `DaravelClient.send` or `download` has to
+  accept `idempotencyKey` and `retry`.
+
+A committed `openapi.json` changes in the same way with the next
+`openapi:generate`, and so do the input schemas of MCP tools; no request is
+answered differently. `dartisan api:breaking --against=<ref>` lists the
+differences. The way back is to keep the client you have.
+
+### 12. JWTs from another issuer
+
+Affected: an application whose JWTs are not all signed by Daravel,
+tymon/jwt-auth or firebase/php-jwt, one that issues tokens with
+`'exp': null`, and one that has its own `JwtDenylist`.
+
+```bash
+git grep -nE "JwtCodec|JwtDenylist|'(exp|nbf|iat)': null" -- '*.dart'
+```
+
+The search does not see an issuer that you accept through `JWT_SECRET` or
+`JWT_PUBLIC_KEY` alone: ask who else signs with that key. Take one token of
+each issuer and verify it with 1.31. Now refused, where they were accepted:
+
+- base64 with `=`, `+` or `/` in place of base64url without padding;
+- an `alg` in another case (`hs256`);
+- `exp`, `nbf` or `iat` that is `null`;
+- a `crit` header, or a `b64` header other than `true`;
+- with an `audience`, an `aud` list that holds something other than text.
+
+There is no setting that accepts them: have the issuer write standard
+tokens. For one of your own without an end, sign it with `JwtCodec.sign` and
+leave `exp` out. A `JwtDenylist` of your own gets `9999-12-31T23:59:59Z` as
+`expiresAt` for a token without `exp`, so its column must hold that date.
+
+### 13. `daravel_permission`: a team must be saved
+
+Affected: an application with roles per team that passes a team model.
+
+```bash
+git grep -nE 'team:|setPermissionsTeamId\(' -- '*.dart'
+```
+
+A team that was not saved, so without a key, throws an `ArgumentError` in
+`Role.create`, `Role.findByName` and `Role.findById`, in checks such as
+`hasRole(..., team:)`, and in `setPermissionsTeamId`. It counted as no team
+before. Save the team first. Where you mean no team, pass `null`, and
+`global: true` to `Role.create`. There is no way back in a setting.
+
+`Role.create` and `Role.findOrCreate` throw the database's
+`UniqueConstraintViolationException`, no longer `RoleAlreadyExists`, when a
+unique index refuses the row and no role of that name is there.
+
+### 14. Code that no longer compiles
+
+`dart analyze` finds these; `dart fix --apply` repairs the two marked with
+an asterisk.
+
+| Removed | Use |
+| :-- | :-- |
+| `AuthManager(onWarning:)` * | nothing; it was not called since 1.28 |
+| `mcpRefusedCommands` * | `mcpNeverOffered` |
+| `mcpProductionRefused` | `mcpProductionOnlyInTerminal`, which names more commands |
+| `AuthState.token` | the guard (`Auth.tokenGuard(name).currentAccessToken()`, `Auth.jwtGuard(name).claims()`), or `setToken(name, token)` and `tokenOf(name)` |
+| `DistinctRule.distinctKeyDepth` | nothing |
+| `QueueLockKeys.legacy...`, `uniqueKeysOf`, `JobProcessor.legacyDebounceKey` | `QueueLockKeys.unique`, `overlap`, `debounce` |
+| `DaragicExportCommand`, `buildDam`, `damLock`, `damSections`, `damUnsupported`, `damVersion` | the tools of `dartisan mcp:serve` |
+
+A `switch` over `JwtAlgorithm` or `JwtKey` that names every case needs one
+more, for `rs256` and `RsaJwtKey`.
+
+### 15. New public names can clash with yours
+
+A file that uses one of the names below, and imports both the package and
+another library that declares it, no longer compiles (`ambiguous_import`):
+hide the package's name in that file, or rename yours.
+
+- `package:daravel`: `AdvisoryLock`, `AdvisoryLockingDriver`,
+  `CacheTypeException`, `CacheUnreachableException`, `CancelOnTimeout`,
+  `DamagedCacheEntryException`, `DatabaseObstacle`, `HttpBreakerException`,
+  `IdempotentMiddleware`, `JsonWebKeySet`, `JwksVerifier`,
+  `JwtKeysUnavailableException`, `LeveledHealthCheck`, `MemoryThresholds`,
+  `MigrationLockException`, `RsaJwtKey`, `ShutdownPhase` and `secretUrlPaths`
+- `package:daravel_redis`: `RedisUnavailableException`
+- `package:daravel_test`: `RedisOutage`, `Storm` and `TestRedis`
+- `package:dartisan_cli`: `ApiBreakingCommand` and `CheckCommand`
+
+## Also worth knowing
+
+- `Retry-After` of a refused request (load shedding, a full hashing or
+  conversion queue) is 1, 2 or 3 seconds, where it was always 1.
+- `CompressResponseMiddleware` sends a body of 1 MiB or more uncompressed
+  when no worker isolate is free within 2 seconds
+  (`HTTP_COMPRESS_OFFLOAD_WAIT`), where it waited without end.
+- `Cache.flexible` computes a missing value once, as `Cache.remember` does,
+  and callers in other isolates wait for it. When the callback takes more
+  than 10 seconds they get a `LockTimeoutException`: pass a longer
+  `lockTimeout:` to `Cache.store().flexible(...)`.
+- Callers that waited together for one `Cache.remember` or `flexible` get a
+  copy each, where the store keeps JSON (`redis`, `file`, `database`,
+  `tiered`). They shared one object, and a change to it.
+- With `APP_DEBUG=true` a `404` or `405` that no route answers has a
+  `solutions` key in its JSON, and a browser gets the error page.
+- `HASH_QUEUE_TIMEOUT` covers the start of a hashing isolate too. A value of
+  a few milliseconds can refuse the first logins of a process.
+- `SIGTERM` while a server still boots lets the provider that is booting
+  finish and releases what had booted, up to `SHUTDOWN_TIMEOUT`. The exit code
+  is 0, where it was the signal's (143).
+- With `APP_DEBUG=true` or `APP_ENV=testing`, attributes that mass assignment
+  drops are named in a warning, once for each model and attribute.
+- URLs in logs show less: an encoded URL that holds a secret is `***` whole,
+  and a Slack, Discord or Telegram webhook ends after the known part of its
+  path.
+- A server that stays above 80% of the memory limit of its container logs
+  one warning (`SERVER_MEMORY_WARN_PERCENT`, `0` for none).
+- A worker that needs more than 30 seconds to boot can have them:
+  `SERVER_READY_TIMEOUT`. A process of `APP_PROCESSES` that is started again
+  after a crash has that time too, and is killed after it.
+- `DB.transaction` waits for the lock of a unique job that its body pushed
+  without `await`, and rolls back when the lock store does not answer within
+  10 seconds.
+
+## What is new
+
+- `router.post('/orders', orders.store).idempotent()`: a request sent again
+  with the same `Idempotency-Key` gets the first answer, and the handler does
+  not run twice. The generated Flutter client sends the key and repeats by
+  itself. Laravel's core has no such option.
+- `JwksVerifier.firebase(projectId)` and `.google(clientId)` check the ID
+  tokens of Firebase and Google, and `JwksVerifier` those of Auth0, Okta or
+  Keycloak, as `CachedKeySet` of firebase/php-jwt does.
+- `migrate` needs no `--isolated`: it always takes the lock, in the database
+  instead of the cache, and a second release waits for the first.
+- `HTTP_CANCEL_ON_TIMEOUT=enforce` stops the work of a request that ran past
+  its timeout: its transaction rolls back and its query ends.
+- `Http.breaker(service: 'payments')` stops calling a service that keeps
+  failing, and `Http.withoutRedirecting()` is Laravel's.
+- `Storm` and `TestRedis` in `daravel_test` play an outage in a normal test:
+  Redis gone, a slow database, a full pool, an API that never answers.
+- `dartisan check` runs format, analysis, lints, generated code and tests in
+  one command, as you would chain Pint, Larastan and `artisan test`.
+- `dartisan api:breaking --against=v1` names the API changes that break a
+  mobile app built for an older version.
+- `SERVER_MEMORY_RESTART_PERCENT=90` restarts a server in good order before
+  the container's memory limit kills it, as `queue:work --memory` does for a
+  worker.
+- `ServiceProvider.shutdown()` stops what `boot()` started.
+
+## Upgrading to 1.30
+
+This part is for an application that runs on Daravel 1.29.x, whether it
+stops at 1.30 or goes on to 1.31. It lists the changes of 1.30 most likely
+to stop such an application or to change what it does, the most severe
+first, with what to do about each; the item numbers in it are its own.
+Read its items 1 to 5 before you deploy: the first three change what a
+server answers without a change to your code, and with some settings of the
+next two a server no longer starts. An application still on 1.28 does
+[Upgrading to 1.29](#upgrading-to-129) below first.
+
+### Before you deploy 1.30
+
 These changes of default behaviour reach a production server without a
 change to your code. Check each before the first deploy; the numbers are
-those of the checklist below.
+those of the items below.
 
 - A server without `APP_ISOLATES` starts one HTTP isolate for each
   processor it may use, where it started one, and a cache without
@@ -42,8 +662,8 @@ those of the checklist below.
 - A server with several isolates opens one more connection to a database
   when it ends the sessions of a killed worker (item 12).
 - The conversions of an uploaded image stop after two minutes (item 13).
-
-## Checklist
+- While Redis or the database that holds the cache is down, a request with
+  a JWT gets `503` ([Also worth knowing](#also-worth-knowing-for-130)).
 
 ### 1. `APP_ISOLATES` and `CACHE_STORE` have new defaults
 
@@ -361,8 +981,8 @@ These compile but behave differently:
 those of `package:daravel` are `Solution`, `SourceLocator`, `LiveDoctor`,
 `RecentErrors`, `CacheEvent`, `CacheHit`, `CacheMissed`, `CacheStats`,
 `PoolUsage`, `MetricSeries`, `RouteOutcome`, `RouteCandidate`,
-`TransactionFailure`, `ServerSizing`, `Swapped`, `WorkerSessions` and
-`redactUrl`; in `package:daravel_excel` `CellStyle`, `BorderStyle`,
+`TransactionFailure`, `ServerSizing`, `Swapped`, `WorkerSessions`,
+`StrictReadCacheStore` and `redactUrl`; in `package:daravel_excel` `CellStyle`, `BorderStyle`,
 `HorizontalAlignment`, `VerticalAlignment` and `XlsReader`; and in
 `package:daravel_test` `dartisan` and `CommandResult`. A file that uses one
 of these names, and imports both the package and another library that
@@ -371,8 +991,18 @@ package's name in that file or rename yours. The changelog lists every new
 name under "Upgrading can change what an application sees"
 ([Versioning](releases.md#versioning)).
 
-## Also worth knowing
+### Also worth knowing for 1.30
 
+- While the cache store that holds the JWT denylist cannot be read, a
+  request with a valid JWT gets `503 Service Unavailable` where its user is
+  asked for, with every store. A cache store of your own that wraps a
+  `redis`, `tiered` or `file` store must implement `StrictReadCacheStore`
+  and pass `getStrict` and `manyStrict` on
+  ([Authentication](auth.md#jwt)).
+- On MySQL and MariaDB, a `DB.transaction` whose body catches a deadlock and
+  goes on now fails with that error, or runs again with `attempts:`. It
+  returned normally, although the server had undone what was written before
+  the deadlock. Catch the error around `DB.transaction`, not inside it.
 - `Schema.getColumns` on PostgreSQL gives the type of a time or timestamp
   column with its precision: `timestamp(0) without time zone`. Code that
   compares the type should compare its beginning.
@@ -402,7 +1032,7 @@ name under "Upgrading can change what an application sees"
 ## Upgrading to 1.29
 
 This part is for an application that runs on Daravel 1.28.x, whether it
-stops at 1.29 or goes on to 1.30. It lists the changes of 1.29 most likely
+stops at 1.29 or goes on to a later release. It lists the changes of 1.29 most likely
 to stop such an application or to change what it does, the most severe
 first, with what to do about each; the item numbers in it are its own.
 Read its items 1 and 2 before you deploy, because a server that does not
