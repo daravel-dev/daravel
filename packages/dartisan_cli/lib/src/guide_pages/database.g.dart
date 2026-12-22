@@ -268,10 +268,11 @@ written.
 
 PostgreSQL's `infinity` and `-infinity`, in a `date`, `timestamp` or
 `timestamptz`, are not dates a `DateTime` can hold. A row gives them as text,
-`'infinity'`, as PDO does, also inside an array beside its `DateTime`s. A date
-cast throws a `FormatException` for them, as Carbon does in Laravel, and so
-does `toJson` of that model. For a column that holds them, leave the cast out,
-or say what they mean to the application:
+`'infinity'`, as PDO does, also inside an array beside its `DateTime`s. The
+same holds for a date past September 275760, where `DateTime` ends
+(`'5874897-01-01'`). A date cast throws a `FormatException` for them, as Carbon
+does in Laravel, and so does `toJson` of that model. For a column that holds
+them, leave the cast out, or say what they mean to the application:
 
 ```dart
 // Never ends: null.
@@ -280,6 +281,11 @@ or say what they mean to the application:
   set: Cast.dateTime.set,
 ),
 ```
+
+A `daterange`, `tsrange` or `tstzrange` with such a bound is the text of the
+whole range (`'[2024-01-01,infinity)'`), which can be written back as it is. Any
+other, also an open one (`[2024-01-01,)`), is a `DateRange` or `DateTimeRange`
+of `package:postgres`.
 
 ## Drivers and connections
 

@@ -1310,13 +1310,12 @@ final class _PgExecutor implements QueryExecutor, UnpreparedExecutor {
             date,
             PostgresDriver.dateText(date, value),
           );
-        // An infinite date, or a network type.
+        // A network type. A date that is no DateTime is a text already
+        // ([postgresTypes]).
         case final pg.UndecodedBytes raw:
-          map[key] = !raw.isBinary
-              ? raw.asString
-              : value == _date || value == _timestamp || value == _timestamptz
-              ? infinityText(raw.bytes)
-              : networkText(raw.bytes, value);
+          map[key] = raw.isBinary
+              ? networkText(raw.bytes, value)
+              : raw.asString;
       }
     }
   }

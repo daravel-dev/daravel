@@ -280,10 +280,11 @@ ditulis.
 `infinity` dan `-infinity` PostgreSQL, di kolom `date`, `timestamp`, atau
 `timestamptz`, bukan tanggal yang bisa disimpan `DateTime`. Baris hasil query
 memberikannya sebagai teks, `'infinity'`, seperti PDO, juga di dalam array di
-samping `DateTime` lainnya. Cast tanggal melempar `FormatException` untuk nilai
-itu, seperti Carbon di Laravel, dan begitu juga `toJson` model tersebut. Untuk
-kolom yang berisi nilai itu, jangan pakai cast tanggal, atau tentukan artinya
-bagi aplikasi:
+samping `DateTime` lainnya. Hal yang sama berlaku untuk tanggal setelah
+September 275760, batas akhir `DateTime` (`'5874897-01-01'`). Cast tanggal
+melempar `FormatException` untuk nilai itu, seperti Carbon di Laravel, dan
+begitu juga `toJson` model tersebut. Untuk kolom yang berisi nilai itu, jangan
+pakai cast tanggal, atau tentukan artinya bagi aplikasi:
 
 ```dart
 // Tidak pernah berakhir: null.
@@ -292,6 +293,11 @@ bagi aplikasi:
   set: Cast.dateTime.set,
 ),
 ```
+
+`daterange`, `tsrange`, atau `tstzrange` dengan batas seperti itu dibaca sebagai
+teks seluruh range (`'[2024-01-01,infinity)'`), yang bisa ditulis kembali apa
+adanya. Range lainnya, juga yang terbuka (`[2024-01-01,)`), adalah `DateRange`
+atau `DateTimeRange` dari `package:postgres`.
 
 ## Driver dan koneksi
 

@@ -36,6 +36,19 @@ void main() {
       () {
         expect(() => cast.get('infinity'), saysSo);
         expect(() => cast.get('-infinity'), saysSo);
+        // Past the last DateTime, in September 275760.
+        for (final far in ['5874897-01-01', '294276-01-01 00:00:00+00']) {
+          expect(
+            () => cast.get(far),
+            throwsA(
+              isA<FormatException>().having(
+                (e) => e.message,
+                'message',
+                contains("cannot hold PostgreSQL's $far"),
+              ),
+            ),
+          );
+        }
         expect(cast.get(null), isNull);
         expect(cast.get('no date'), isNull, reason: 'as before');
         expect(cast.get('2024-01-02'), isA<DateTime>());
