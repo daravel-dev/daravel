@@ -1898,14 +1898,31 @@ keluar dengan kode 1 bila store gagal, seperti command Laravel.
 
 Aplikasi Laravel melihat state yang sama bila keduanya memakai satu Redis
 dengan `REDIS_PREFIX` dan `CACHE_PREFIX` yang sama (`cache.prefix` Laravel,
-`laravel-cache-` untuk `APP_NAME` Laravel), dan `REDIS_SERIALIZER=php`
-agar keduanya bisa membaca payload itu
-([Redis](redis.md#bersama-laravel-di-redis-yang-sama)). Jangan berbagi
-tabel cache `database` dan prefix dengan Laravel untuk ini: Daravel
-membaca teks `serialize()` Laravel di sana sebagai miss, dan `unserialize`
-Laravel gagal pada JSON yang ditulis Daravel, sehingga setelah `down` dari
-Daravel setiap request Laravel gagal. Pakai `CACHE_PREFIX` yang berbeda
-untuk masing-masing pada tabel bersama.
+`laravel-cache-` untuk `APP_NAME` Laravel), dan `REDIS_SERIALIZER=php` agar
+keduanya bisa membaca payload itu
+([Redis](redis.md#bersama-laravel-di-redis-yang-sama)).
+
+Pada store `database` yang berbagi tabel `cache` dan `CACHE_PREFIX` dengan
+Laravel, dengan `APP_MAINTENANCE_DRIVER=cache` di kedua sisi, hanya satu arah
+yang berfungsi. Daravel membaca apa yang ditulis `php artisan down`: ia ikut
+down dengan opsi yang sama, sampai ada `up` di salah satu sisi. Secret-nya
+satu untuk keduanya, cookie bypass-nya milik masing-masing aplikasi. Path yang
+dikecualikan middleware Laravel dari maintenance mode (misalnya `api/*`)
+termasuk dalam yang ditulisnya, jadi path itu tetap terbuka di Daravel juga.
+
+Laravel tidak bisa membaca apa yang ditulis `dartisan down` di sana. Sampai
+`dartisan up` dijalankan, semua yang menanyakan ke Laravel apakah ia sedang
+down akan gagal: request, queue worker, dan tugas terjadwalnya, juga
+`php artisan down` dan `php artisan up`. Jadi matikan keduanya dengan
+`php artisan down`, atau pisahkan keduanya: store lain di
+`APP_MAINTENANCE_STORE`, atau `CACHE_PREFIX` yang berbeda untuk masing-masing.
+Dengan prefix saja, `cache:clear` di salah satu sisi tetap mengosongkan
+seluruh tabel dan mengakhiri maintenance keduanya.
+
+Entri yang ada tetapi tidak bisa dibaca, misalnya karena rusak, berarti down
+tanpa opsi: tidak ada yang bisa melewatinya, hanya route health yang menjawab,
+dan setiap isolate server mencatat satu peringatan di log. `dartisan up`
+menghapusnya.
 
 ## Daftar periksa produksi
 

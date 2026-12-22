@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import '../foundation/maintenance_mode.dart';
+import '../foundation/php_serialize.dart';
 import 'cache.dart';
 
 /// Maintenance mode in a cache store that several machines share
@@ -13,12 +14,13 @@ import 'cache.dart';
 /// application whose `cache.prefix` is the same, on a store both can read
 /// (Redis with `REDIS_SERIALIZER=php`), sees one maintenance state.
 ///
-/// The store is read strictly ([CacheRepository.getStrict]): one that
+/// The store is read strictly ([CacheRepository.getIntact]): one that
 /// cannot be read is an error, on which the middleware keeps the state it
 /// has. Read as a missing payload it would say "up", and an outage would
-/// open a site that is down. A damaged payload
-/// ([DamagedCacheEntryException]) means down, as one that is no map does:
-/// only `dartisan down` writes one, and `dartisan up` removes it.
+/// open a site that is down. The payload Laravel wrote to a shared `cache`
+/// table (its `serialize()` text) is read too, under this key only. One
+/// that is there and cannot be read means down, without options, as one
+/// that is no map does: only `down` writes one.
 final class CacheBasedMaintenanceMode implements MaintenanceModeDriver {
   /// Maintenance mode under [key] in [store].
   CacheBasedMaintenanceMode(this.store, {this.key = laravelKey});
@@ -37,9 +39,22 @@ final class CacheBasedMaintenanceMode implements MaintenanceModeDriver {
 
   Future<Object?> _payload() async {
     try {
-      return await store.getStrict<Object>(key);
+      return await store.getIntact(key, foreign: _laravel);
     } on DamagedCacheEntryException {
       return '';
+    }
+  }
+
+  /// The payload in the text of a row of Laravel's `DatabaseStore`, which is
+  /// base64 when the `serialize()` text holds a NUL; null when it is none.
+  static Map<String, Object?>? _laravel(String text) {
+    try {
+      final value = phpUnserialize(
+        text.contains(RegExp('[:;]')) ? text : utf8.decode(base64.decode(text)),
+      );
+      return value is Map<String, Object?> ? value : null;
+    } on FormatException {
+      return null;
     }
   }
 

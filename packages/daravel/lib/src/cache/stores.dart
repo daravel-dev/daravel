@@ -2139,12 +2139,19 @@ final class DatabaseStore
 
   /// See [CacheRepository.getIntact].
   @internal
-  Future<Object?> getIntact(String key) async => switch (await _row(key)) {
-    null => null,
-    final row =>
-      _decode(row['value']) ??
-          (throw DamagedCacheEntryException('in the table [$table]')),
-  };
+  Future<Object?> getIntact(
+    String key, {
+    Object? Function(String text)? foreign,
+  }) async {
+    final row = await _row(key);
+    if (row == null) {
+      return null;
+    }
+    final raw = row['value'];
+    return _decode(raw) ??
+        (raw is String ? foreign?.call(raw) : null) ??
+        (throw DamagedCacheEntryException('in the table [$table]'));
+  }
 
   @override
   Future<Map<String, Object?>> many(List<String> keys) async {
