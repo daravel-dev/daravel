@@ -12,7 +12,10 @@ void main() {
   late Directory dir;
   final apps = <Application>[];
 
-  Future<Application> worker(CoordinatorChannel channel) async {
+  Future<Application> worker(
+    CoordinatorChannel channel, {
+    Map<String, String> env = const {},
+  }) async {
     final app =
         Application.configure(basePath: dir.path)
             .withEnv({
@@ -21,8 +24,9 @@ void main() {
               // Not the all-zero placeholder, which HS256 refuses.
               'APP_KEY': 'base64:AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=',
               'JWT_TTL': '5',
+              ...env,
             })
-            .withMigrations(const [CreateUsers()])
+            .withMigrations(const [CreateUsers(), CreateCacheTable()])
             .withAuth(
               (auth) => auth.jwt<TestUser>(
                 'jwt',
@@ -104,6 +108,55 @@ void main() {
     },
   );
 
+  for (final store in ['process', 'database', 'file']) {
+    test(
+      'a revoked token without exp stays refused ($store)',
+      tags: 'security',
+      () async {
+        final app = await worker(
+          LocalCoordinatorChannel(createStandardCoordinator()),
+          env: {'JWT_REQUIRED_CLAIMS': '', 'CACHE_STORE': store},
+        );
+        await app.run(() => App.make<Migrator>().run());
+        final start = DateTime.now().toUtc();
+        Clock.fake(start);
+        addTearDown(Clock.restore);
+        final (token, other) = await app.run(() async {
+          final user = await TestUser.definition.query().create({
+            'name': 'Di',
+            'email': 'di@x.io',
+            'password': 'x',
+          });
+          final codec = Auth.jwtGuard().codec;
+          Future<String> lasting(String jti) =>
+              codec.sign({'sub': user.authIdentifier.toString(), 'jti': jti});
+          return (await lasting('revoked'), await lasting('kept'));
+        });
+        expect(await accepted(app, token), isTrue);
+        await app.run(() => Auth.jwtGuard().invalidate(token));
+        // Its id was kept for 365 days, and the token verified again.
+        for (final days in [0, 364, 366, 3000]) {
+          Clock.travelTo(start.add(Duration(days: days)));
+          expect(await accepted(app, token), isFalse, reason: 'day $days');
+          expect(await accepted(app, other), isTrue, reason: 'day $days');
+        }
+      },
+    );
+  }
+
+  test('a denylist is told an end that a MySQL TIMESTAMP holds for a token '
+      'without exp', () async {
+    final list = _Told();
+    final guard = JwtGuard<TestUser>(
+      name: 'jwt',
+      provider: ModelUserProvider<TestUser>(TestUser.definition),
+      codec: JwtCodec.hs256('0123456789abcdef0123456789abcdef'),
+      denylist: list,
+    );
+    await guard.invalidate(await guard.codec.sign({'sub': '1', 'jti': 'a'}));
+    expect(list.told, {'a': DateTime.utc(2038, 1, 18)});
+  });
+
   test(
     'application keys filling the process cache do not evict a revoked '
     'token (#169)',
@@ -165,4 +218,15 @@ void main() {
       2,
     );
   });
+}
+
+final class _Told implements JwtDenylist {
+  final Map<String, DateTime> told = {};
+
+  @override
+  Future<void> add(String jti, DateTime expiresAt) async =>
+      told[jti] = expiresAt;
+
+  @override
+  Future<bool> contains(String jti) async => told.containsKey(jti);
 }
