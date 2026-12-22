@@ -6,7 +6,7 @@
 
 - The CI file of a new project (`dartisan new`) copies `.env.example`, migrates and runs `dartisan check` in place of `dart format`, `dart analyze` and `dart test`, so it also checks the lints and the generated code.
 
-- `dartisan lint --fix` also leaves uncommitted work alone in a repository inside the project (a submodule, a clone): it asked the outer repository only, which says nothing of those files.
+- `dartisan lint --fix` also leaves uncommitted work alone in a repository inside the project (a submodule, a clone) and behind a symbolic link: git said nothing of those files, which counted as nothing to lose. A file behind a link out of the project needs `--force`.
 
 ### Upgrade notes
 

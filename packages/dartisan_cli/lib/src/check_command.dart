@@ -292,15 +292,9 @@ final class CheckCommand extends Command<int> {
     if (found.isEmpty) {
       return null;
     }
-    // git names a file from the root of the repository, which may be above
-    // the project.
-    final named = [
-      for (final file in asked)
-        if (found.any((f) => f.$1 == file || f.$1.endsWith('/$file'))) file,
-    ];
     return 'not fixed: git checkout could not bring back what is uncommitted '
         'in these files; commit or stash them, or pass --fix --force: '
-        '${(named.isEmpty ? [for (final f in found) f.$1] : named).join(', ')}';
+        '${[for (final (file, _) in found) file].join(', ')}';
   }
 
   /// A step that cannot run has failed: nothing was checked.

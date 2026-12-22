@@ -67,8 +67,9 @@ form requests, a database without the tables of the models (run
 `analyze` reports and which would stop `names:sync` and the tests. A
 skipped step does not fail the check. As soon as one model has its table, a
 model without one fails `model:sync`, with its table named: run
-`dartisan migrate`, or check the `table:` of the model. `names:sync` compares
-with the routes of this machine's environment, so run the check with the same
+`dartisan migrate`, or check the `table:` of the model. (A model without the
+`<dartisan:accessors>` region, or on a `connection:` of its own, is named and
+does not fail.) `names:sync` compares with the routes of this machine's environment, so run the check with the same
 `APP_ENV` everywhere.
 
 `--fix` runs the safe fixer of a step that failed and checks it again: the

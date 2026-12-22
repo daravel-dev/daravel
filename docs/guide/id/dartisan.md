@@ -38,7 +38,7 @@ sebuah command.
 | `--version` (`-V`) | Versi CLI atau, di dalam proyek, versi framework-nya |
 
 ### Memeriksa perubahan
-<!-- sha256:1fc04f9ab18e -->
+<!-- sha256:e7659ba686d7 -->
 
 `dartisan check` menjalankan semua yang harus dilewati sebuah perubahan,
 dengan urutan ini, dan keluar dengan kode 0 hanya bila setiap langkah lolos:
@@ -72,6 +72,8 @@ dilaporkan `analyze` dan akan menghentikan `names:sync` serta test. Langkah
 yang dilewati tidak menggagalkan pemeriksaan. Begitu satu model sudah punya
 tabel, model yang belum punya membuat `model:sync` gagal, dan tabelnya
 disebut: jalankan `dartisan migrate`, atau periksa `table:` di model itu.
+(Model tanpa region `<dartisan:accessors>`, atau dengan `connection:` sendiri,
+hanya disebut dan tidak menggagalkan.)
 `names:sync` membandingkan dengan route di environment mesin ini, jadi
 jalankan pemeriksaan dengan `APP_ENV` yang sama di mana pun.
 

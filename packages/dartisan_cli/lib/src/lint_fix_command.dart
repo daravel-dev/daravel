@@ -219,30 +219,66 @@ List<String> removeStaleLintFixFiles(String root, {bool dryRun = false}) {
 /// The project files among [paths] that `git checkout` could not bring
 /// back: changed (modified, staged or untracked), or ignored by git
 /// (`.gitignore`). `--fix` leaves them alone without `--force`. Each comes
-/// with why (`uncommitted` or `ignored by git`). `null` when [root] is not
-/// in a git work tree, or git is missing.
+/// with why (`uncommitted`, `ignored by git` or `a link out of the
+/// project`). `null` when [root] is not in a git work tree, or git is
+/// missing.
 Future<List<(String, String)>?> uncommittedFiles(
   String root,
   List<String> paths,
 ) async {
-  final byRepository = <String, List<String>>{};
-  for (final path in paths) {
-    final nested = _nestedRepository(root, path);
-    (byRepository[nested] ??= []).add(
-      nested.isEmpty ? path : p.posix.relative(path, from: nested),
-    );
-  }
   final found = <(String, String)>[];
+  // By repository: the path in [paths] of each file, by the one git knows.
+  final byRepository = <String, Map<String, String>>{};
+  for (final path in paths) {
+    final real = _realPath(root, path);
+    if (real == null) {
+      found.add((path, 'a link out of the project'));
+      continue;
+    }
+    final nested = _nestedRepository(root, real);
+    (byRepository[nested] ??= {})[nested.isEmpty
+            ? real
+            : p.posix.relative(real, from: nested)] =
+        path;
+  }
   for (final MapEntry(key: nested, value: inside) in byRepository.entries) {
-    final dirty = await _uncommittedIn(p.join(root, nested), inside);
+    final dirty = await _uncommittedIn(
+      p.join(root, nested),
+      inside.keys.toList(),
+    );
     if (dirty == null) {
       return null;
     }
-    found.addAll([
-      for (final (path, why) in dirty) (p.posix.join(nested, path), why),
-    ]);
+    for (final (path, why) in dirty) {
+      // git names a file from the root of the repository, which may be
+      // above the project: the longest path that fits is the one asked for.
+      var asked = '';
+      for (final file in inside.keys) {
+        if (file.length > asked.length &&
+            (path == file || path.endsWith('/$file'))) {
+          asked = file;
+        }
+      }
+      found.add((inside[asked] ?? path, why));
+    }
   }
   return found;
+}
+
+/// [path] below [root] without the symbolic links on the way, since git says
+/// nothing of a file behind one; null when it leads out of [root].
+String? _realPath(String root, String path) {
+  final String real;
+  final String base;
+  try {
+    real = File(p.join(root, path)).resolveSymbolicLinksSync();
+    base = Directory(root).resolveSymbolicLinksSync();
+  } on FileSystemException {
+    return path;
+  }
+  return p.isWithin(base, real)
+      ? p.relative(real, from: base).replaceAll(r'\', '/')
+      : null;
 }
 
 /// The folder of [path] below [root] that is a git repository of its own (a

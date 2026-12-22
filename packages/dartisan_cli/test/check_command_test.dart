@@ -496,7 +496,8 @@ final class Post extends Model {
           'run',
           code: code,
           output:
-              'Post: table [posts] does not exist; run migrate first.\n$end\n',
+              'Post: table [posts] does not exist; run migrate first.\n'
+              'No models synced.\n$end\n',
         );
         final (result, steps) = await checkJson();
         expect(result, 1);
@@ -723,6 +724,43 @@ final class StoreRequest extends FormRequest<StoreRequestInput> {
       );
       expect(dart.calls, isNot(contains(equals(['format', '.']))));
     });
+
+    test('names the file itself, not one whose path is the end of '
+        'its', () async {
+      write('lib/a.dart', '');
+      write('packages/x/lib/a.dart', '');
+      commit();
+      write('packages/x/lib/a.dart', '// Mine.\n');
+      dart.on(
+        'format',
+        code: 1,
+        output: 'Changed lib/a.dart\nChanged packages/x/lib/a.dart\n',
+      );
+      final (_, steps) = await checkJson(['--fix']);
+      expect(steps['format']!['note'], endsWith(': packages/x/lib/a.dart'));
+    });
+
+    test('a file behind a link: asked where it is, refused when that is '
+        'outside the project', () async {
+      final elsewhere = Directory.systemTemp.createTempSync('dartisan_link');
+      addTearDown(() => elsewhere.deleteSync(recursive: true));
+      File(p.join(elsewhere.path, 'c.dart')).writeAsStringSync('');
+      write('lib/a.dart', '');
+      write('shared/b.dart', '');
+      Link(p.join(root.path, 'lib', 'shared')).createSync('../shared');
+      Link(p.join(root.path, 'lib', 'far')).createSync(elsewhere.path);
+      commit();
+      Future<Object?> note(String path) async {
+        dart.on('format', code: 1, output: 'Changed $path\n');
+        final (_, steps) = await checkJson(['--fix']);
+        return steps['format']!['note'];
+      }
+
+      expect(await note('lib/shared/b.dart'), isNull);
+      write('shared/b.dart', '// Mine.\n');
+      expect(await note('lib/shared/b.dart'), endsWith(': lib/shared/b.dart'));
+      expect(await note('lib/far/c.dart'), endsWith(': lib/far/c.dart'));
+    }, testOn: '!windows');
 
     test('a file with a space in its name counts', () async {
       write('lib/app/http/requests/my request.dart', stale);

@@ -72,6 +72,8 @@ dilaporkan `analyze` dan akan menghentikan `names:sync` serta test. Langkah
 yang dilewati tidak menggagalkan pemeriksaan. Begitu satu model sudah punya
 tabel, model yang belum punya membuat `model:sync` gagal, dan tabelnya
 disebut: jalankan `dartisan migrate`, atau periksa `table:` di model itu.
+(Model tanpa region `<dartisan:accessors>`, atau dengan `connection:` sendiri,
+hanya disebut dan tidak menggagalkan.)
 `names:sync` membandingkan dengan route di environment mesin ini, jadi
 jalankan pemeriksaan dengan `APP_ENV` yang sama di mana pun.
 
