@@ -31,9 +31,10 @@ Map<String, Object?> rulesToJsonSchema(Map<String, Object> rules) {
   ).entries) {
     var node = root;
     for (final part in PathPattern.parse(path).parts) {
+      final parent = node;
       node = part == null
-          ? (node.items ??= _Node())
-          : node.children.putIfAbsent(part, _Node.new);
+          ? (parent.items ??= _Node(parent))
+          : parent.children.putIfAbsent(part, () => _Node(parent));
     }
     node.rules.addAll(parsed);
   }
@@ -43,6 +44,9 @@ Map<String, Object?> rulesToJsonSchema(Map<String, Object> rules) {
 const Set<String> _boundKeys = {'minimum', 'maximum', 'minLength', 'maxLength'};
 
 final class _Node {
+  _Node([this.parent]);
+
+  final _Node? parent;
   final Map<String, _Node> children = <String, _Node>{};
   final List<Rule> rules = <Rule>[];
   _Node? items;
@@ -51,21 +55,25 @@ final class _Node {
   bool get required =>
       _requiredBelow ||
       rules.any((r) => r.implicit && r.schemaHint['required'] == true) &&
-          !rules.any((r) => r is SometimesRule);
+          !rules.any(_canBe<SometimesRule>);
 
   /// Whether a named field below this one is required. The validator looks
   /// for `address.city` whether `address` was sent, is null or has the rule
   /// `sometimes`; what `*` stands for it only looks for in the elements
   /// there are ([PathPattern.expand]), and never below an excluded field.
-  late final bool _requiredBelow =
-      !rules.any(_excludes) &&
-      children.values.any((c) => c.required && !c.rules.any(_excludes));
+  late final bool _requiredBelow = children.values.any(
+    (child) => child.required && !child._excludable,
+  );
 
-  static bool _excludes(Rule rule) => switch (rule) {
-    ExcludeRule() => true,
+  /// Whether a rule can drop this field, or one it is below.
+  late final bool _excludable =
+      rules.any(_canBe<ExcludeRule>) || (parent?._excludable ?? false);
+
+  /// Whether [rule] is a [T], or one under some condition.
+  static bool _canBe<T extends Rule>(Rule rule) => switch (rule) {
     ConditionalRule(:final rules, :final otherwise) =>
-      rules.any(_excludes) || otherwise.any(_excludes),
-    _ => false,
+      rules.any(_canBe<T>) || otherwise.any(_canBe<T>),
+    _ => rule is T,
   };
 
   bool get confirmed => rules.any((r) => r is ConfirmedRule);

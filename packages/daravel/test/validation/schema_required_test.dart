@@ -169,6 +169,48 @@ void main() {
     }
   });
 
+  test('sometimes in a condition: the field and its parent optional', () async {
+    final rules = {
+      'a': 'nullable|array',
+      'a.x': [
+        Rules.required(),
+        Rules.when(true, [Rules.sometimes()]),
+      ],
+    };
+    expect(await Validator(const {}, rules).passes(), isTrue);
+    expect(await Validator(const {'a': null}, rules).passes(), isTrue);
+    final schema = rulesToJsonSchema(rules);
+    expect(schema, isNot(contains('required')));
+    expect((schema['properties']! as Json)['a'], {
+      'type': ['object', 'null'],
+      'properties': {'x': <String, Object?>{}},
+    });
+  });
+
+  test(
+    'nothing is required because of a field below an excluded one',
+    () async {
+      final rules = {
+        'a': 'exclude_if:skip,1',
+        'a.b.c': 'required',
+        'items.*': 'exclude_if:skip,1',
+        'items.*.a.b': 'required',
+      };
+      final input = {
+        'skip': 1,
+        'a': <String, Object?>{},
+        'items': [<String, Object?>{}],
+      };
+      expect(await Validator(input, rules).passes(), isTrue);
+      final properties = rulesToJsonSchema(rules)['properties']! as Json;
+      expect(properties['a'], isNot(contains('required')));
+      expect(
+        (properties['items']! as Json)['items'],
+        isNot(contains('required')),
+      );
+    },
+  );
+
   test('what can be excluded requires nothing of its parent', () async {
     final rules = {
       'a': 'exclude_without:none|array',
