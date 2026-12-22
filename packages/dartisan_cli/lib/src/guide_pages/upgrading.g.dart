@@ -148,6 +148,10 @@ What to do:
   only when it throws what the framework expects: a
   `ServiceUnavailableHttpException` from the handler's `read` and `write`, a
   `CacheUnreachableException` from the store.
+- **Code that catches the cache's error** around `session.invalidate()`,
+  `session.regenerate(destroy: true)`, a `CacheSessionHandler` or
+  `TeobiefySessions` gets a `ServiceUnavailableHttpException` now, with that
+  error as its `cause`.
 
 The way back, where you need it:
 
@@ -366,9 +370,9 @@ and the server logs the same line. The way back is a number:
 with exit code 1 at the fifth unexpected exit within a minute, counted over
 all its processes, where it stopped at the sixth. With five processes or
 more, one failure that ends them all is enough. While another process still
-serves, the server now stays up, logs an error and starts the one that exits
-again. A `ProcessSupervisor(maxCrashesPerMinute: N)` of your own stops at crash N, not
-N + 1. Run the server under something that starts it again: systemd, or a
+serves, the server stays up as in 1.30, logs an error and starts the one that
+exits again. A `ProcessSupervisor(maxCrashesPerMinute: N)` of your own counts
+to N, not N + 1. Run the server under something that starts it again: systemd, or a
 container with a restart policy.
 
 **What runs at a stop.** Affected: code with a `withShutdown` hook, or a
@@ -641,7 +645,10 @@ hide the package's name in that file, or rename yours.
   `DamagedCacheEntryException`, `DatabaseObstacle`, `HttpBreakerException`,
   `IdempotentMiddleware`, `JsonWebKeySet`, `JwksVerifier`,
   `JwtKeysUnavailableException`, `LeveledHealthCheck`, `MemoryThresholds`,
-  `MigrationLockException`, `RsaJwtKey`, `ShutdownPhase` and `secretUrlPaths`
+  `MigrationLockException`, `RsaJwtKey`, `ServerTransport`,
+  `ServerTransportExchange`, `ServerTransportInfo`, `ServerTransportListener`,
+  `ServerTransportResponse`, `ServerTransportUnavailable`, `ShutdownPhase` and
+  `secretUrlPaths`
 - `package:daravel_redis`: `RedisUnavailableException`
 - `package:daravel_test`: `RedisOutage`, `Storm` and `TestRedis`
 - `package:dartisan_cli`: `ApiBreakingCommand` and `CheckCommand`
@@ -717,6 +724,9 @@ hide the package's name in that file, or rename yours.
   the container's memory limit kills it, as `queue:work --memory` does for a
   worker.
 - `ServiceProvider.shutdown()` stops what `boot()` started.
+- `dartisan install native` adds `daravel_native`, a second HTTP engine that
+  is experimental: `dart:io` serves until you set `DARAVEL_ENGINE=native`. Read
+  [its limits](deployment.md#native-http-engine-experimental) first.
 
 ## Upgrading to 1.30
 
