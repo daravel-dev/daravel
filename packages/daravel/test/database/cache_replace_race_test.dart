@@ -132,6 +132,15 @@ void cacheReplaceRaceTests(DatabaseManager Function(AfterUpdate after) open) {
     expect(await store.get('k'), replaced ? 'A' : 'B');
   });
 
+  test('nor is the same value that it adds for another time', () async {
+    after.next = () => store.put('k', 'A', ttl: minute * 2);
+    final replaced = await store.replace('k', 'A', ttl: minute);
+    expect(replaced, db.dialectOf().isMySqlFamily);
+    // The end of the entry is that of the write that counts.
+    Clock.travel(const Duration(seconds: 90));
+    expect(await store.get('k'), replaced ? isNull : 'A');
+  });
+
   test('the value found when looking again is locked until it is '
       'replaced', () async {
     if (!db.dialectOf().isMySqlFamily) {
@@ -223,6 +232,7 @@ void cacheReplaceRaceTests(DatabaseManager Function(AfterUpdate after) open) {
         "SHOW VARIABLES LIKE 'innodb_snapshot_isolation'",
       );
       if (setting.isNotEmpty && setting.single.values.last == 'ON') {
+        markTestSkipped('this server refuses the write (error 1020)');
         return;
       }
     }
