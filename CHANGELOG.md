@@ -13,7 +13,7 @@ match Laravel more closely.
 
 ## Unreleased
 
-A patch: fixes for logout with JWT and for the shared cache of `daravel_permission`. A JWT request gets 503 while the store of the denylist cannot be read, and a changed role reaches every server after the cache was cleared too. One public name is new, `StrictReadCacheStore`, for cache stores of your own that wrap a Redis store; read "Upgrading can change what an application sees" below.
+A patch: fixes for logout, with JWT and with sessions, and for the shared cache of `daravel_permission`. A session that ended while a request ran stays ended. A JWT request gets 503 while the store of the denylist cannot be read, and so do feature flags and MCP requests with such a token. A changed role reaches every server after the cache was cleared too. It has a few new public names, for stores and session handlers of your own; read "Upgrading can change what an application sees" below.
 
 ### Added
 
