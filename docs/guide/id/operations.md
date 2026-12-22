@@ -389,6 +389,79 @@ koneksi tidak lagi dihitung, kecuali terhadap batas atasnya. `0` mematikannya
 Penolakan yang terus-menerus (`http_requests_shed_total`) berarti server
 butuh lebih banyak isolate atau instance, bukan batas yang lebih tinggi.
 
+## Mendekati batas memori
+<!-- sha256:f02afd8e6fd3 -->
+
+Pada batas memori container-nya (`docker run --memory`, limit Kubernetes,
+`MemoryMax=` systemd) kernel mematikan proses: semua isolate beserta semua
+request yang sedang berjalan. Server membaca memorinya setiap lima detik
+dan, setelah lima pembacaan berturut-turut sejak 80% dari batas itu,
+mencatat satu peringatan berisi angkanya. Server juga bisa memulai ulang
+dirinya sebelum dimatikan, dan itu Anda yang mengaktifkannya:
+
+| Variabel | Default | Yang terjadi |
+| :-- | :-- | :-- |
+| `SERVER_MEMORY_WARN_PERCENT` | `80` | Satu peringatan di log; berikutnya baru muncul setelah memori sempat turun lima poin di bawahnya. `0` mematikannya |
+| `SERVER_MEMORY_RESTART_PERCENT` | `0` (mati) | Server melakukan drain seperti saat `SIGTERM` ([Graceful shutdown](#graceful-shutdown)) lalu keluar dengan kode 12, seperti `queue:work --memory`. `90` adalah nilai yang baik |
+| `SERVER_MEMORY_FAIL_READINESS` | `false` | Sejak peringatan, `/up/ready` menjawab `503` (`/up` tetap `200`); membutuhkan kedua setting di atas |
+
+Yang dihitung adalah yang tidak bisa diambil kembali oleh kernel: memori
+cgroup tanpa page cache-nya. Server yang banyak membaca atau menulis file
+mengisi cache sampai ke batas, dan itu tidak merugikan apa pun. Angkanya
+lebih kecil daripada working set yang ditampilkan `kubectl top`, yang ikut
+menghitung cache yang baru dipakai. Dart membiarkan sampah memori sampai
+heap-nya cukup besar dan tidak mengetahui batas itu, jadi angka di sebuah
+peringatan bisa memuat sampah. Sebelum restart, dan sebelum readiness gagal,
+server membersihkannya, paling sering sekali semenit, lalu membaca lagi. Itu
+menghentikan isolate sesaat (sekitar 200 ms untuk heap 500 MiB, lebih lama
+untuk heap yang lebih besar, dan setelah itu load shedding bisa menolak
+request yang sempat menunggu), jadi tidak dilakukan untuk peringatan saja.
+
+**Aktifkan restart bila ada yang menjalankan server kembali**: Kubernetes,
+`restart: unless-stopped` atau `on-failure`, `Restart=on-failure` pada
+systemd. Tanpa itu, server yang berhenti karena memorinya akan tetap mati;
+karena itulah default-nya mati. Dengan satu instance, selama satu kali boot
+tidak ada server, sama seperti setelah dimatikan kernel, tetapi request yang
+sedang berjalan tetap dijawab. Tidak ada restart, dan readiness pun tidak
+gagal:
+
+- dalam lima menit pertama setelah start: batas yang terlalu kecil untuk
+  aplikasi akan membuatnya restart terus-menerus;
+- selama server sendiri memegang kurang dari separuh memori itu: restart
+  tidak membebaskan yang dipegang program lain di container.
+
+Masing-masing dicatat sekali sebagai `no restart`, beserta alasannya. Server
+yang naik dari ambang ke batas dalam waktu kurang dari sekitar 25 detik,
+yaitu waktu lima pembacaan, tetap dimatikan kernel: sisakan ruang di antara
+keduanya.
+
+**Gagalkan readiness hanya bila ada instance lain** di belakang load
+balancer yang memeriksa `/up/ready`. Pada satu-satunya instance, peringatan
+berubah menjadi gangguan layanan, dan bila semua instance terisi dengan laju
+yang sama, semuanya keluar sekaligus. Ini jarang diperlukan: drain itu
+sendiri sudah menjawab `503`, dan `SHUTDOWN_DRAIN_DELAY` memberi load
+balancer waktu untuk melihatnya. Instance yang bertahan di atas batas
+peringatan sekitar satu menit dengan readiness gagal akan restart, juga di
+bawah batas restart, karena tanpa request memorinya belum tentu bergerak
+lagi. Ia kembali menjawab `200` saat memorinya turun.
+
+Dengan `APP_PROCESSES`, batas itu milik semua proses bersama-sama.
+Supervisor-nya yang memantau, dan alih-alih mengakhiri server ia melakukan
+drain pada proses yang memegang memori terbanyak lalu menjalankannya lagi,
+sementara yang lain tetap melayani; proses berikutnya baru menyusul setelah
+proses itu menerima koneksi lagi dan memori masih terlalu tinggi.
+`SERVER_MEMORY_FAIL_READINESS` tidak berpengaruh di sana. Dengan
+`APP_ISOLATES`, semua isolate berbagi satu heap, jadi seluruh proses yang
+restart.
+
+Tanpa batas sendiri (virtual machine, macOS, Windows) tidak ada yang dibaca:
+program lain juga memakai memori mesin itu. Pada server yang dijalankan
+systemd, isi `MemoryMax=` agar batasnya ada. Yang memantau adalah
+`serveWith` (`bin/server.dart`, `dartisan serve`); aplikasi yang memanggil
+`serve()` sendiri tidak. Restart menyembunyikan kebocoran memori, bukan
+memperbaikinya: perhatikan `process_resident_memory_bytes` selama beberapa
+hari.
+
 ## Di belakang reverse proxy
 <!-- sha256:a9a20f203c41 -->
 

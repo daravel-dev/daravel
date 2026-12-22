@@ -89,6 +89,7 @@ import '../broadcasting/pusher_observer.dart';
 import '../broadcasting/pusher_server.dart';
 import '../server/broadcast.dart';
 import '../server/coordinator.dart';
+import '../server/memory_watch.dart';
 import '../server/process_supervisor.dart';
 import '../server/supervisor.dart';
 import '../validation/auth_rules.dart';
@@ -2246,6 +2247,19 @@ final class Application {
         headers: headers,
       );
     }
+    if (_memoryHigh) {
+      // At once, over a cached result: the checks themselves may pass.
+      return Response.json(
+        const <String, Object?>{
+          'status': 'failing',
+          'checks': {
+            'memory': {'ok': false},
+          },
+        },
+        status: 503,
+        headers: headers,
+      );
+    }
     final result = await _readiness();
     final debug = config.section<AppConfig>().debug;
     return Response.json(
@@ -2699,6 +2713,10 @@ final class Application {
   /// all of these checks. The checks run once, in the process that calls
   /// this (the parent of [processes], not its children); [serve] on its
   /// own does not check.
+  ///
+  /// Returns the exit code for `exitCode`: 0 after a stop, 1 after a crash
+  /// loop, and [MemoryThresholds.exitCode] when the server stopped near its
+  /// memory limit (`SERVER_MEMORY_RESTART_PERCENT`) to be started again.
   static Future<int> serveWith(
     ApplicationFactory factory, {
     String? host,
@@ -3116,8 +3134,24 @@ final class Application {
       }
       if (options.isolates <= 1) {
         probeShutDown = Future<void>.value();
-        await probe.serve(options: options);
-        return 0;
+        var code = 0;
+        final memory = MemoryWatch(
+          thresholds: options.memory,
+          logger: probe.logger,
+          restart: () async {
+            code = MemoryThresholds.exitCode;
+            await probe._engine?.stop();
+          },
+          setReady: (ready) => probe.markMemoryHigh(!ready),
+        );
+        // Not while it drains for another reason: that has its own code.
+        probe.drainSignal.onDrain(memory.stop);
+        try {
+          await probe.serve(options: options, onStarted: (_) => memory.start());
+        } finally {
+          memory.stop();
+        }
+        return code;
       }
       final logger = probe.logger;
       final hooks = probe._builder._supervisorHooks;
@@ -3916,6 +3950,14 @@ final class Application {
     _draining = true;
     drainSignal.signal();
   }
+
+  bool _memoryHigh = false;
+
+  /// Makes `/up/ready` fail while the memory of the server is near its limit
+  /// ([MemoryThresholds.failReadiness]); `/up` still passes: the server is
+  /// alive, and answers what it gets.
+  @internal
+  void markMemoryHigh(bool high) => _memoryHigh = high;
 
   /// Completes when this application starts draining (long-lived responses
   /// such as server-sent events end on it).
