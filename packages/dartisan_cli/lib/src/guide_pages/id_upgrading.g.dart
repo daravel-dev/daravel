@@ -24,8 +24,8 @@ butir itu tidak berlaku untuk Anda, kecuali disebutkan lain.
    mengubahnya, dan hanya bagian inilah yang menyangkut siapa yang boleh
    melihat data Anda.
 2. Bila Redis menyimpan cache, session, atau antrean Anda, atau bila ada
-   alert yang menghitung jawaban `500`, baca
-   [Saat Redis mati](#saat-redis-mati).
+   alert yang menghitung jawaban `500`, baca [Saat Redis
+   mati](#saat-redis-mati).
 3. Lakukan upgrade, lalu biarkan alatnya mencari apa yang bisa ditemukan:
 
    ```bash
@@ -118,7 +118,7 @@ replica, atau cluster-nya mati), aplikasi menjawab seperti ini:
 | Yang dilakukan request | 1.30 | 1.31 |
 | :-- | :-- | :-- |
 | membaca dengan `Cache.get` | dilayani, sebagai miss | sama |
-| `Cache.remember`, `rememberForever`, `flexible` | `500` | dilayani; nilainya dihitung ulang setiap kali, satu per satu di tiap isolate |
+| `Cache.remember`, `rememberForever`, `flexible` | `500` | dilayani; nilainya dihitung ulang setiap kali, satu perhitungan pada satu waktu di tiap isolate |
 | `Cache.put`, lock, job yang di-push, dan error-nya tidak ditangkap | `500` | `503` dengan `Retry-After` |
 | membaca atau mengubah session yang disimpan di Redis | dijawab seperti untuk tamu; route di grup `web` lalu gagal dengan `500` saat session disimpan, atau mengganti session yang tersimpan | `503`, dan semua orang tetap login sesudahnya |
 | halaman di grup `web` yang tidak pernah menyentuh session-nya | `500` | dilayani |
@@ -138,8 +138,9 @@ Yang perlu dikerjakan:
   habis. Hitung juga `503`, di `http_requests_total{status}` atau di proxy.
 - **Alert pada `/up/ready`** tidak lagi melihat Redis yang hanya dipakai
   untuk cache atau antrean. Pantau metrik baru
-  `health_check_up{check="redis"}`, yang saat itu bernilai `0`, atau baris log
-  `Readiness check [redis] failed`.
+  `health_check_up{check="redis"}`, yang saat itu bernilai `0`, atau baris
+  log `Readiness check [redis] failed`. Begitu juga `check="cache"` bila Anda
+  memakai `CacheHealthCheck` dengan store seperti itu.
 - **Alert pada jumlah baris log** melihat lebih sedikit: error seperti ini
   dicatat paling banyak sekali per detik, dengan jumlah sisanya di
   `suppressed`.
@@ -147,7 +148,9 @@ Yang perlu dikerjakan:
 - **Klien** sebaiknya mengulang `503` setelah `Retry-After`-nya, 1 sampai 3
   detik. Itu aman untuk request yang hanya membaca. Request yang menulis
   mungkin sudah menulis sebelum Redis gagal (pesanan tersimpan, lalu job-nya
-  tidak bisa di-push), jadi ulangi hanya di route dengan `.idempotent()`.
+  tidak bisa di-push), jadi ulangi hanya di route dengan
+  `.idempotent()`. Klien `daravel_teobiefy` menyegel ulang body-nya di setiap
+  percobaan.
 - **Session handler atau cache store buatan Anda** memberi jawaban yang sama
   hanya bila melempar apa yang diharapkan framework:
   `ServiceUnavailableHttpException` dari `read` dan `write` milik handler,
@@ -216,8 +219,8 @@ mengedit list, map, atau byte di tempat. Status sebuah model sekarang
 mengikuti Laravel.
 
 ```bash
-git grep -nE '(getChanges|wasChanged|getDirty|isDirty|isClean|replicate)\(|\.original\b' -- '*.dart'
-git grep -nE 'Cast\.(json|custom|vector)|ModelObserver<|table\.(jsonb?|binary)\(' -- '*.dart'
+git grep -nE '(getChanges|wasChanged|getDirty|isDirty|isClean|replicate|(in|de)crement)\(|\.original\b' -- '*.dart'
+git grep -nE 'Cast\.(json|custom|vector)|attributes: *\{|ModelObserver<|table\.(jsonb?|binary)\(' -- '*.dart'
 ```
 
 Pencarian pertama menemukan kode yang bertanya. Yang kedua menemukan
@@ -231,8 +234,10 @@ dilakukan kode Anda dengannya.
   post.setAttr('tags', [...post.getAttr<List<Object?>>('tags'), 'new']);
   ```
 
-  Setiap pembacaan menyalin seluruh nilainya, jadi baca nilai yang besar
-  sekali saja, sebelum perulangan.
+  Tulis tipe yang Anda pakai saat membacanya di tempat lain, misalnya
+  `List<String>` untuk `text[]` di PostgreSQL. Setiap pembacaan menyalin
+  seluruh nilainya, jadi baca nilai yang besar sekali saja, sebelum
+  perulangan.
 - **Di observer `created`, `updated`, dan `saved`**, `isDirty()` bernilai true
   untuk apa yang ditulis save itu, yang dulu false. Di `saved` nilainya
   menunjukkan apakah save ini menulis sesuatu; `wasChanged()` di sana bisa
@@ -255,20 +260,20 @@ dilakukan kode Anda dengannya.
 - **Di `original`, `getDirty()`, dan `getChanges()`** sebuah map bertipe
   `Map<String, dynamic>` dan list berisi map bertipe `List<Object?>`. Cast ke
   tipe yang lebih sempit melempar error; baca nilainya dengan `getAttr`.
-- **`increment()` pada model yang belum pernah disimpan** melempar
-  `StateError`.
-- **Nilai yang diisi sebelum `increment()` pada kolom yang sama**, dan belum
-  disimpan, ditulis oleh `save()` berikutnya dan menimpa penghitung di baris
-  itu. Hapus pengisiannya, atau panggil `refresh()` lebih dulu, bila maksud
-  Anda hanya menaikkan nilainya.
+- **`increment()` atau `decrement()` pada model tanpa key yang belum
+  disimpan** melempar `StateError`. Simpan dulu modelnya.
+- **Nilai yang diisi sebelum `increment()` atau `decrement()` pada kolom yang
+  sama**, dan belum disimpan, ditulis oleh `save()` berikutnya dan menimpa
+  penghitung di baris itu. Hapus pengisiannya, atau panggil `refresh()` lebih
+  dulu, bila maksud Anda hanya menaikkan nilainya.
 
 Tidak ada pengaturan yang mengembalikan perilaku lama. Perbedaan dengan
 Laravel yang masih ada dijelaskan di [Model](orm.md).
 
-### 3. Transaksi
+### 3. Transaksi di dalam transaksi harus di-await
 
-**Transaksi di dalam transaksi harus di-await.** Yang terdampak: kode yang
-memulai `DB.transaction` di dalam transaksi lain dan tidak menunggunya.
+Yang terdampak: kode yang memulai `DB.transaction` di dalam transaksi lain
+dan tidak menunggunya.
 
 ```bash
 dartisan lint
@@ -279,25 +284,12 @@ git grep -nE 'eagerError: true|\.ignore\(\)|unawaited\(' -- '*.dart'
 sebagai statement (`unawaited_in_db_transaction`). Method Anda yang membuka
 transaksi di dalamnya ditemukan oleh `dart analyze` dengan aturan
 `unawaited_futures`, yang sudah aktif di proyek dari `dartisan new`. Keduanya
-tidak menemukan future yang disimpan di variabel. Bila
-body transaksi luar selesai lebih dulu, 1.30 meng-commit tulisan transaksi di
-dalamnya dan membuang job antreannya. 1.31 me-rollback semuanya dan melempar
+tidak menemukan future yang disimpan di variabel. Bila body transaksi luar
+selesai lebih dulu, 1.30 meng-commit tulisan transaksi di dalamnya dan
+membuang job antreannya. 1.31 me-rollback semuanya dan melempar
 `StateError` yang menyebut savepoint yang masih terbuka. Await setiap
 panggilan di dalamnya. Tidak ada jalan kembali: hasil yang lama adalah
 transaksi setengah jadi.
-
-**Deadlock mengakhirinya.** Yang terdampak: kode di MySQL atau MariaDB yang
-menangkap error database di dalam body `DB.transaction` lalu melanjutkan.
-
-```bash
-git grep -nE 'on (Query|Database)\w*Exception|attempts:' -- '*.dart'
-```
-
-Saat deadlock (error 1213, dan 1020 di MariaDB 11.6 atau lebih baru), server
-sudah membatalkan seluruh transaksi. Dulu `DB.transaction` tetap selesai
-secara normal, dan apa yang ditulis body sesudahnya tersimpan. Sekarang ia
-gagal dengan error itu, atau berjalan lagi dengan `attempts:`. Tangkap
-error-nya di luar `DB.transaction`, bukan di dalamnya.
 
 ### 4. Job antrean yang melewati timeout dihentikan
 
@@ -345,8 +337,9 @@ dan nama Laravel. 1.31 hanya memakai nama Laravel.
   web, scheduler), baru worker-nya. Bila tidak, instance lama bisa melewatkan
   dispatch sebuah unique job sampai satu jam.
 - **Dari 1.27 atau sebelumnya**: deploy dulu rilis dari 1.28 sampai 1.30 dan
-  biarkan setiap job dari versi lama selesai, atau kosongkan antreannya. Bila
-  tidak, sebuah unique job bisa berjalan dua kali.
+  biarkan setiap job dari versi lama selesai, termasuk yang tertunda dan yang
+  diulang; atau hentikan dispatcher dan worker lama lalu kosongkan antreannya
+  sebelum deploy. Bila tidak, sebuah unique job bisa berjalan dua kali.
 - **Setelah kembali ke 1.30** berlaku satu jam yang sama: dispatch sekali lagi
   apa yang tidak boleh terlewat setelah satu jam itu, atau lepaskan lock-nya
   lebih dulu, di store dari `QUEUE_UNIQUE_LOCK_STORE`:
@@ -456,9 +449,11 @@ sebelum mencari.
 git grep -nEi 'create trigger|\.change\(\)|dropColumn\(|dropForeign\(' -- '*.dart'
 ```
 
-SQLite tidak bisa melakukan perubahan seperti itu di tempat, jadi Daravel
-menulis ulang tabelnya. 1.31 mempertahankan apa yang dulu hilang: trigger,
-`CHECK`, dan `WHERE` milik index.
+Pencarian itu tidak menemukan kolom unique atau foreign key yang ditambahkan:
+cari di pemanggilan `Schema.table` Anda. SQLite tidak bisa melakukan
+perubahan seperti itu di tempat, jadi Daravel menulis ulang tabelnya. 1.31
+mempertahankan apa yang dulu hilang: trigger, `CHECK`, dan `WHERE` milik
+index.
 
 - **Migration yang membuat ulang trigger** setelah perubahan seperti itu gagal
   dengan "trigger already exists". Hapus statement itu, atau tulis
@@ -537,10 +532,10 @@ Daravel, tymon/jwt-auth, atau firebase/php-jwt, yang menerbitkan token dengan
 git grep -nE "JwtCodec|JwtDenylist|'(exp|nbf|iat)': null" -- '*.dart'
 ```
 
-Pencarian ini tidak melihat penerbit yang Anda terima hanya lewat `JWT_SECRET`
-atau `JWT_PUBLIC_KEY`: tanyakan siapa lagi yang menandatangani dengan kunci
-itu. Ambil satu token dari setiap penerbit dan verifikasi dengan 1.31. Yang kini
-ditolak, padahal dulu diterima:
+Pencarian ini tidak melihat penerbit yang Anda terima hanya lewat
+`JWT_SECRET` atau `JWT_PUBLIC_KEY`: tanyakan siapa lagi yang menandatangani
+dengan kunci itu. Ambil satu token dari setiap penerbit dan verifikasi dengan
+1.31. Yang kini ditolak, padahal dulu diterima:
 
 - base64 dengan `=`, `+`, atau `/`, bukan base64url tanpa padding;
 - `alg` dengan huruf besar-kecil yang berbeda (`hs256`);
@@ -642,7 +637,11 @@ ganti nama milik Anda.
 - Server yang terus berada di atas 80% batas memori container-nya mencatat
   satu peringatan (`SERVER_MEMORY_WARN_PERCENT`, `0` untuk mematikannya).
 - Worker yang memerlukan lebih dari 30 detik untuk boot kini bisa
-  mendapatkannya: `SERVER_READY_TIMEOUT`.
+  mendapatkannya: `SERVER_READY_TIMEOUT`. Proses dari `APP_PROCESSES` yang
+  dijalankan lagi setelah crash juga mendapat waktu itu, dan dimatikan bila
+  melewatinya.
+- `DB.transaction` menunggu lock dari unique job yang di-push body-nya tanpa
+  `await`, dan di-rollback bila store lock-nya tidak menjawab dalam 10 detik.
 
 ## Yang baru
 
@@ -1076,6 +1075,11 @@ nama baru di bawah "Upgrading can change what an application sees"
   membungkus store `redis`, `tiered`, atau `file` harus mengimplementasikan
   `StrictReadCacheStore` dan meneruskan `getStrict` dan `manyStrict`
   ([Autentikasi](auth.md#jwt)).
+- Di MySQL dan MariaDB, `DB.transaction` yang callback-nya menangkap deadlock
+  lalu melanjutkan kini gagal dengan error itu, atau dijalankan ulang dengan
+  `attempts:`. Dulu ia selesai seperti biasa, padahal server sudah membatalkan
+  semua yang ditulis sebelum deadlock. Tangkap error-nya di luar
+  `DB.transaction`, bukan di dalamnya.
 - `Schema.getColumns` di PostgreSQL memberi tipe kolom time atau timestamp
   beserta presisinya: `timestamp(0) without time zone`. Kode yang
   membandingkan tipenya sebaiknya membandingkan awalnya.

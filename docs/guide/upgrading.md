@@ -122,14 +122,16 @@ What to do:
   Count `503` as well, in `http_requests_total{status}` or at the proxy.
 - **Alerts on `/up/ready`** no longer see a Redis that is only a cache or a
   queue. Watch the new metric `health_check_up{check="redis"}`, which is `0`
-  then, or the log line `Readiness check [redis] failed`.
+  then, or the log line `Readiness check [redis] failed`. The same goes for
+  `check="cache"` where you use `CacheHealthCheck` with such a store.
 - **Alerts on the number of log lines** see fewer: such an error is logged
   once a second at most, with the number of the others as `suppressed`.
 - **Your database** gets the load of `Cache.remember` while Redis is down.
 - **Clients** should repeat a `503` after its `Retry-After`, 1 to 3 seconds.
   That is safe for a request that only reads. One that writes may have
   written before Redis failed (an order is saved, then its job cannot be
-  pushed), so repeat it only on a route with `.idempotent()`.
+  pushed), so repeat it only on a route with `.idempotent()`. A client of
+  `daravel_teobiefy` seals the body anew for each try.
 - A **session handler or cache store of your own** gives the same answers
   only when it throws what the framework expects: a
   `ServiceUnavailableHttpException` from the handler's `read` and `write`, a
@@ -192,8 +194,8 @@ Affected: code that asks a model what changed, and code that edits a list,
 a map or bytes in place. The state of a model now follows Laravel's.
 
 ```bash
-git grep -nE '(getChanges|wasChanged|getDirty|isDirty|isClean|replicate)\(|\.original\b' -- '*.dart'
-git grep -nE 'Cast\.(json|custom|vector)|ModelObserver<|table\.(jsonb?|binary)\(' -- '*.dart'
+git grep -nE '(getChanges|wasChanged|getDirty|isDirty|isClean|replicate|(in|de)crement)\(|\.original\b' -- '*.dart'
+git grep -nE 'Cast\.(json|custom|vector)|attributes: *\{|ModelObserver<|table\.(jsonb?|binary)\(' -- '*.dart'
 ```
 
 The first search finds the code that asks. The second finds the observers,
@@ -207,7 +209,9 @@ code does with those.
   post.setAttr('tags', [...post.getAttr<List<Object?>>('tags'), 'new']);
   ```
 
-  Each read copies the whole value, so read a large one once, before a loop.
+  Write the type you read it by elsewhere, such as `List<String>` for a
+  `text[]` of PostgreSQL. Each read copies the whole value, so read a large
+  one once, before a loop.
 - **In `created`, `updated` and `saved` observers** `isDirty()` is true for
   what the save wrote, where it was false. In `saved` it tells whether this
   save wrote anything; `wasChanged()` there can speak of the save before.
@@ -228,17 +232,19 @@ code does with those.
 - **In `original`, `getDirty()` and `getChanges()`** a map is a
   `Map<String, dynamic>` and a list of maps a `List<Object?>`. A cast to a
   narrower type throws; read the value with `getAttr`.
-- **`increment()` on a model that was never saved** throws a `StateError`.
-- **A value set before `increment()` of the same column**, and not saved, is
-  written by the next `save()`, over the counter in the row. Drop the
-  assignment, or `refresh()` first, when you only mean the increment.
+- **`increment()` or `decrement()` on an unsaved model without a key** throws
+  a `StateError`. Save it first.
+- **A value set before `increment()` or `decrement()` of the same column**,
+  and not saved, is written by the next `save()`, over the counter in the
+  row. Drop the assignment, or `refresh()` first, when you only mean the
+  increment.
 
 There is no setting that brings the old behaviour back. The differences
 from Laravel that remain are in [Models](orm.md).
 
-### 3. Transactions
+### 3. A nested transaction must be awaited
 
-**A nested one must be awaited.** Affected: code that starts a
+Affected: code that starts a
 `DB.transaction` inside another one and does not wait for it.
 
 ```bash
@@ -249,25 +255,12 @@ git grep -nE 'eagerError: true|\.ignore\(\)|unawaited\(' -- '*.dart'
 `dartisan lint` reports a query or `DB.transaction` that is a statement of
 its own (`unawaited_in_db_transaction`). A method of yours that opens the
 nested transaction is found by `dart analyze` with the rule
-`unawaited_futures`, which a project of `dartisan new` has on. Neither finds a
-future kept in a variable. When the
-outer body returned first, 1.30 committed the writes of the nested one and
-dropped its queued jobs. 1.31 rolls everything back and throws a
-`StateError` that names the open savepoint. Await every nested call. There
-is no way back: the old outcome was half a transaction.
-
-**A deadlock ends it.** Affected: code on MySQL or MariaDB that catches a
-database error inside the body of a `DB.transaction` and goes on.
-
-```bash
-git grep -nE 'on (Query|Database)\w*Exception|attempts:' -- '*.dart'
-```
-
-At a deadlock (error 1213, and 1020 on MariaDB 11.6 and newer) the server has
-already undone the whole transaction. `DB.transaction` returned normally
-then, and what the body wrote afterwards stayed. Now it fails with that
-error, or runs again with `attempts:`. Catch the error around
-`DB.transaction`, not inside it.
+`unawaited_futures`, which a project of `dartisan new` has on. Neither finds
+a future kept in a variable. When the outer body returned first, 1.30
+committed the writes of the nested one and dropped its queued jobs. 1.31
+rolls everything back and throws a `StateError` that names the open
+savepoint. Await every nested call. There is no way back: the old outcome was
+half a transaction.
 
 ### 4. A queued job past its timeout is stopped
 
@@ -312,8 +305,9 @@ git grep -nE 'uniqueId|debounceId|debounceFor|WithoutOverlapping|QueueLockKeys' 
   the scheduler) before the workers. Otherwise an old instance can skip a
   dispatch of a unique job for up to an hour.
 - **From 1.27 or earlier**: deploy a release from 1.28 to 1.30 first and let
-  every job of the old version finish, or drain the queue. Otherwise a
-  unique job can run twice.
+  every job of the old version finish, delayed and retried ones too; or stop
+  the old dispatchers and workers and drain the queue before the deploy.
+  Otherwise a unique job can run twice.
 - **After going back to 1.30** the same hour applies: dispatch what must not
   be missed once more after it, or free the lock first, in the store of
   `QUEUE_UNIQUE_LOCK_STORE`:
@@ -420,9 +414,10 @@ run your old migrations too, so run `dart test` before you search.
 git grep -nEi 'create trigger|\.change\(\)|dropColumn\(|dropForeign\(' -- '*.dart'
 ```
 
-SQLite cannot make such a change in place, so Daravel writes the table again.
-1.31 keeps what this used to lose: triggers, `CHECK`s and the `WHERE` of an
-index.
+The search does not find a unique column or a foreign key that is added: look
+for those in your `Schema.table` calls. SQLite cannot make such a change in
+place, so Daravel writes the table again. 1.31 keeps what this used to lose:
+triggers, `CHECK`s and the `WHERE` of an index.
 
 - **A migration that creates a trigger again** after such a change fails with
   "trigger already exists". Remove that statement, or put
@@ -594,7 +589,11 @@ hide the package's name in that file, or rename yours.
 - A server that stays above 80% of the memory limit of its container logs
   one warning (`SERVER_MEMORY_WARN_PERCENT`, `0` for none).
 - A worker that needs more than 30 seconds to boot can have them:
-  `SERVER_READY_TIMEOUT`.
+  `SERVER_READY_TIMEOUT`. A process of `APP_PROCESSES` that is started again
+  after a crash has that time too, and is killed after it.
+- `DB.transaction` waits for the lock of a unique job that its body pushed
+  without `await`, and rolls back when the lock store does not answer within
+  10 seconds.
 
 ## What is new
 
@@ -996,6 +995,10 @@ name under "Upgrading can change what an application sees"
   `redis`, `tiered` or `file` store must implement `StrictReadCacheStore`
   and pass `getStrict` and `manyStrict` on
   ([Authentication](auth.md#jwt)).
+- On MySQL and MariaDB, a `DB.transaction` whose body catches a deadlock and
+  goes on now fails with that error, or runs again with `attempts:`. It
+  returned normally, although the server had undone what was written before
+  the deadlock. Catch the error around `DB.transaction`, not inside it.
 - `Schema.getColumns` on PostgreSQL gives the type of a time or timestamp
   column with its precision: `timestamp(0) without time zone`. Code that
   compares the type should compare its beginning.
