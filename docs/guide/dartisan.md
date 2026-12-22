@@ -98,6 +98,7 @@ before moving to a new minor version.
 | `test [--conformance] [--security] [--coverage]` | Runs the tests |
 | `build [--with-cli] [--include <path>] [--docker [--distroless]] [--no-sqlite] [--target-os] [--target-arch]` | Native bundle in `build/server/bundle`; `--include` copies run-time files (`public`, SQL, ...) into it, see [Deployment](deployment.md#2-native-bundle-compilation); optional `Dockerfile` (`--distroless`: no shell, non-root, see [Deployment](deployment.md#docker)); `--no-sqlite` leaves the SQLite library out (PostgreSQL/MySQL apps); `--target-os=linux` (and `--target-arch=x64` or `arm64`) builds for another machine, see [Deployment](deployment.md#build-on-one-os-run-on-another) |
 | `route:list` | The route table |
+| `route:explain <METHOD> <path> [--host] [--json]` | Why a request matches a route, misses (`404`, `405`) or runs the middleware it runs, without a server ([Routing](routing.md#explaining-a-request)) |
 | `openapi:generate [--output]` | OpenAPI 3.1 from the routes and their declared metadata |
 | `client:flutter [--output] [--package-name] [--prefix] [--state] [--watch]` | A typed Dart/Flutter client package from the routes, with the server's validation rules ([Flutter client](flutter-client.md)) |
 
@@ -183,11 +184,11 @@ It is read-only unless started with `--allow-write`. Even then,
 `run_command` offers a fixed list, read the way dartisan itself reads the
 command line (global flags, `--` and aliases included):
 
-- always: `about`, `doctor`, `list`, `help`, `route:list`, `route:diff`,
-  `model:show`, `db:show`, `db:table`, `migrate:status`, `schedule:list`,
-  `queue:failed`, `security:audit`, every `make:*`, `model:sync`,
-  `request:sync`, `names:sync`, `openapi:generate`, `stub:publish`, `lint`,
-  and `migrate` (without `--seed` when `APP_ENV=production`);
+- always: `about`, `doctor`, `list`, `help`, `route:list`,
+  `route:explain`, `route:diff`, `model:show`, `db:show`, `db:table`,
+  `migrate:status`, `schedule:list`, `queue:failed`, `security:audit`,
+  every `make:*`, `model:sync`, `request:sync`, `names:sync`,
+  `openapi:generate`, `stub:publish`, `lint`, and `migrate` (without `--seed` when `APP_ENV=production`);
 - outside production: `test` (the tests use the database their setup
   picks), `migrate:fresh`, `migrate:reset`, `migrate:rollback`, `db:seed`,
   `cache:clear`, `storage:link`, `queue:retry`, `queue:forget`.

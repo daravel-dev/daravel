@@ -481,6 +481,15 @@ the `…Hidden` counterparts complete it. Each request starts empty. Values
 must be JSON-encodable, like job data, and hidden values are stored in the
 job payload (the `jobs` table), so keep real secrets out of it.
 
+Requests, queued jobs, scheduled tasks and commands each have a context of
+their own. Code outside them (at boot, a task of `runDetached`, a timer
+started at boot) shares one context for the isolate: it is never emptied,
+its visible entries go into every log record made outside them, and it
+travels with every job dispatched from there. Add to it only what
+describes the whole process, and `forget` a key you added for one piece of
+work: a loop that adds a new key each time grows it for the life of the
+isolate.
+
 ## Scheduling
 
 `routes/console.dart` declares the schedule:

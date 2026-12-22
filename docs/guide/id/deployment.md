@@ -932,7 +932,7 @@ TRUSTED_HEADERS=for,proto
 Tanpa itu, header `X-Forwarded-*` diabaikan.
 
 ### Di belakang load balancer
-<!-- sha256:1f27b60311de -->
+<!-- sha256:c4b83c47c08e -->
 
 Load balancer atau proxy terhubung ke aplikasi atas namanya sendiri, jadi
 alamat, skema, dan host request adalah miliknya, kecuali aplikasi
@@ -977,16 +977,18 @@ sehingga klien bisa memilih `request.host`, `request.port`, dan `fullUrl`:
   pemrosesan X-Forwarded-For-nya `append`
   (`routing.http.xff_header_processing.mode`, default): `preserve`
   meneruskan header milik klien tanpa diubah, sehingga klien yang memilih
-  `request.ip`, dan `remove` menyisakan alamat ALB sendiri. Biarkan client
-  port preservation (`routing.http.xff_client_port.enabled`) mati,
-  default-nya: bila menyala, hop-nya berbentuk `alamat:port`.
+  `request.ip`, dan `remove` menyisakan alamat ALB sendiri. Client port
+  preservation (`routing.http.xff_client_port.enabled`) boleh menyala:
+  hop-nya lalu berbentuk `alamat:port`, dan portnya dibuang (lihat di
+  bawah).
 - **CloudFront di depan ALB** sampai ke aplikasi lewat ALB, yang
   menambahkan alamat CloudFront ke `X-Forwarded-For` serta mengisi
   `-Proto` dan `-Port` untuk koneksi dari CloudFront: pakai juga
   `TRUSTED_HEADERS=aws-elb` di sini. Skemanya adalah skema dari CloudFront
   ke ALB: dengan origin protocol policy HTTPS saja selalu `https`, jadi
   buat juga viewer protocol policy mengalihkan HTTP ke HTTPS (atau HTTPS
-  saja); "Match viewer" memberi skema penonton. Percayai subnet ALB seperti di atas.
+  saja); "Match viewer" memberi skema penonton. Percayai subnet ALB
+  seperti di atas.
   Percayai juga rentang CloudFront yang dipublikasikan hanya bila
   `request.ip` harus alamat penonton, bukan alamat CloudFront. Teruskan
   header `Host` ke origin, atau `request.host` menjadi nama ALB.
@@ -1008,15 +1010,32 @@ sehingga klien bisa memilih `request.host`, `request.port`, dan `fullUrl`:
   adalah alamat paling kanan di sana, alamat yang dilihat peer itu.
   Pakai hanya bila tidak ada yang bisa menjangkau aplikasi selain proxy,
   karena peer mana pun bisa mengisi skema dan host.
+- Setiap hop `X-Forwarded-For` dibaca seperti Symfony membacanya:
+  `203.0.113.7:50001` adalah `203.0.113.7` (gateway seperti Azure
+  Application Gateway menambahkan port klien, yang tanpa ini memberi
+  setiap koneksi `request.ip` dan batas laju sendiri),
+  `[2001:db8::7]:443` adalah `2001:db8::7`, dan hop yang bukan alamat
+  dibuang. Hop seperti itu (`unknown`, `_hidden`) menyembunyikan hop di
+  kirinya: klien adalah alamat tak tepercaya paling kanan di sebelah
+  kanannya (`unknown, 198.51.100.7` menghasilkan `198.51.100.7`), dan
+  hanya bila tidak ada, hop tepercaya pertama sesudahnya, atau peer.
+  `request.ips` berisi hop yang terbaca, tanpa portnya.
 - Peer IPv4 di socket dual-stack (`::ffff:10.0.0.1`) cocok dengan rentang
-  IPv4.
+  IPv4, dan rentang yang ditulis `::ffff:10.0.0.0/104` (IPv4-mapped, /96
+  atau lebih panjang) adalah rentang IPv4. Rentang IPv6 lain (`::/0`,
+  `::ffff:0:0/95`) tidak memuat alamat IPv4, mapped atau tidak. IpUtils
+  Symfony juga mencocokkan alamat mapped dengan rentang IPv6 dan tidak
+  pernah mencocokkan peer IPv4 dengan rentang mapped; Daravel membaca
+  alamat mapped sebagai host IPv4-nya, agar `::/0` tidak memercayai setiap
+  klien IPv4 di socket dual-stack.
 
 Dengan proxy dipercaya, `request.url` dan `request.fullUrl` adalah URL yang
 diminta klien: skema, host, dan port dari proxy, dan `fullUrl` dengan
 query string dalam urutan yang dikirim (Laravel mengurutkannya menurut key;
 Daravel mempertahankan urutannya). Escape karakter yang tidak memerlukannya
-di-decode, seperti `Uri` Dart membaca request (`%7e` menjadi `~`). `request.fullUrlWithQuery({'page': 2})` dan
-`fullUrlWithoutQuery('page')` mengubah query, di-encode seperti
+di-decode, seperti `Uri` Dart membaca request (`%7e` menjadi `~`).
+`request.fullUrlWithQuery({'page': 2})` dan `fullUrlWithoutQuery('page')`
+mengubah query, di-encode seperti
 `http_build_query` di PHP.
 
 Biarkan proxy itu menyangga respons (nginx `proxy_buffering on`, nilai
@@ -1212,7 +1231,7 @@ setiap beberapa menit. Untuk queue yang terus sibuk, jalankan `queue:work`
 di VM (bagian berikut).
 
 ## VPS dengan systemd dan Caddy
-<!-- sha256:bdbbe4142caf -->
+<!-- sha256:85a9c3e3b0e9 -->
 
 Build bundle di mesin dengan OS dan arsitektur CPU yang sama dengan server
 (atau di CI), dengan `bin/dartisan` disertakan:
@@ -1335,8 +1354,9 @@ api.example.com {
 
 Pertahankan `APP_HOST=127.0.0.1` (default) agar server hanya bisa dijangkau
 melalui Caddy, dan percayai Caddy untuk header yang diisinya dengan
-`TRUSTED_PROXIES=127.0.0.1` dan `TRUSTED_HEADERS=for,proto,host`. Untuk memindahkan aplikasi Laravel endpoint demi endpoint
-di belakang Caddy yang sama, lihat [Migrasi dari Laravel](migrating-from-laravel.md).
+`TRUSTED_PROXIES=127.0.0.1` dan `TRUSTED_HEADERS=for,proto,host`. Untuk
+memindahkan aplikasi Laravel endpoint demi endpoint di belakang Caddy yang
+sama, lihat [Migrasi dari Laravel](migrating-from-laravel.md).
 
 ## Backup
 <!-- sha256:019e50286f95 -->
@@ -1441,7 +1461,7 @@ Daravel setiap request Laravel gagal. Pakai `CACHE_PREFIX` yang berbeda
 untuk masing-masing pada tabel bersama.
 
 ## Daftar periksa produksi
-<!-- sha256:68a3dea4a7d0 -->
+<!-- sha256:03c30a38ecdf -->
 
 - `APP_ENV=production`, `APP_DEBUG=false` (boot gagal bila tidak, kecuali
   diizinkan secara eksplisit), dan `APP_KEY` 32 byte dari secret manager
@@ -1456,8 +1476,15 @@ untuk masing-masing pada tabel bersama.
   worker menjalankan pengecekan readiness paling banyak satu kali pada saat
   yang sama dan menjawab probe
   dalam satu detik berikutnya dari hasil itu, sehingga probe yang sering
-  hanya memakan satu kali pengecekan per detik, bukan satu per probe. Tanpa
-  `APP_DEBUG`, body `/up/ready` tidak memuat apa yang dikatakan pengecekan
+  hanya memakan satu kali pengecekan per detik, bukan satu per probe.
+  Pengecekan yang melewati timeout 2 detiknya gagal, tetapi tetap berjalan
+  (`SELECT 1` memegang koneksi pool-nya sampai timeout database itu
+  sendiri), dan tidak dimulai lagi sampai selesai, atau paling lama 30 kali
+  timeout dan sedikitnya satu menit (`HealthChecker.abandonAfter`):
+  database yang berhenti menjawab memegang satu koneksi di setiap worker,
+  bukan satu lagi per probe, dan pengecekan yang tidak pernah selesai
+  dimulai lagi setelah itu alih-alih membuat readiness gagal sampai server
+  di-restart. Tanpa `APP_DEBUG`, body `/up/ready` tidak memuat apa yang dikatakan pengecekan
   yang gagal (host, connection string): itu masuk ke log.
 - Jalankan `queue:work` dan `schedule:work` sebagai proses terpisah.
 - Beberapa replika: `APP_CLUSTERED=true`, dengan `CACHE_STORE`,

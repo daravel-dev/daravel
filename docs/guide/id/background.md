@@ -508,7 +508,7 @@ hanya bisa diterima sekali, jadi pesan yang dikirim ke banyak port tetap berupa
 `String`.
 
 ## Context
-<!-- sha256:9a30c6a4e5d3 -->
+<!-- sha256:8108a2466bea -->
 
 `Context` dari Laravel 11 menyimpan data tentang request, job, atau command
 yang sedang berjalan. Entri yang terlihat ditambahkan ke setiap record log,
@@ -529,6 +529,16 @@ padanan `…Hidden`-nya melengkapinya. Setiap request dimulai kosong. Nilainya
 harus bisa di-encode ke JSON, seperti data job, dan nilai tersembunyi
 disimpan di payload job (tabel `jobs`), jadi jangan taruh secret sungguhan
 di sana.
+
+Request, job yang di-queue, tugas terjadwal, dan command masing-masing
+punya context sendiri. Kode di luarnya (saat boot, tugas `runDetached`,
+timer yang dimulai saat boot) berbagi satu context untuk isolate itu:
+context ini tidak pernah dikosongkan, entri yang terlihat masuk ke setiap
+catatan log yang dibuat di luarnya, dan ikut terbawa oleh setiap job yang
+di-dispatch dari sana. Tambahkan ke dalamnya hanya hal yang menggambarkan
+seluruh proses, dan `forget` key yang Anda tambahkan untuk satu pekerjaan:
+loop yang menambahkan key baru setiap kali membuatnya terus membesar
+selama isolate hidup.
 
 ## Penjadwalan
 <!-- sha256:d266dab924c3 -->
