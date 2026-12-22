@@ -1249,8 +1249,8 @@ final class _PgExecutor implements QueryExecutor, UnpreparedExecutor {
       },
   ];
 
-  /// Whether [list] holds dates and nothing but dates, texts and nulls, yet
-  /// not only plain [DateTime]s: `[date, 'infinity']`, as an array column is
+  /// Whether [list] holds dates and nothing but dates and nulls, yet not only
+  /// plain [DateTime]s: `[date, 'infinity']`, as an array column is
   /// read, or the [DatabaseDateTime]s of rows. `package:postgres` takes only
   /// a list of one class for an array of dates.
   static bool _mixesDates(List<Object?> list) {
@@ -1266,7 +1266,7 @@ final class _PgExecutor implements QueryExecutor, UnpreparedExecutor {
         case DateTime():
           dates = true;
           others |= item is DatabaseDateTime;
-        case String():
+        case final String text when isOutsideDateTime(text):
           others = true;
         default:
           return false;

@@ -49,6 +49,10 @@ void main() {
             ),
           );
         }
+        // Years a DateTime holds: read, or no date, as before.
+        for (final held in ['100000-01-01', '275759-12-31 00:00:00']) {
+          expect(() => cast.get(held), returnsNormally);
+        }
         expect(cast.get(null), isNull);
         expect(cast.get('no date'), isNull, reason: 'as before');
         expect(cast.get('2024-01-02'), isA<DateTime>());

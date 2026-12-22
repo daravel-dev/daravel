@@ -97,6 +97,19 @@ String _textOf(int value, int length, int oid) {
   return text.toString();
 }
 
+/// Whether [text] is a date of [postgresTypes] that no [DateTime] can hold:
+/// `infinity`, `-infinity`, or one from the year 275760 on. The part of that
+/// year which a [DateTime] holds is never read as text.
+bool isOutsideDateTime(String text) =>
+    text == 'infinity' ||
+    text == '-infinity' ||
+    switch (_farDate.firstMatch(text)?.group(1)) {
+      final year? => int.parse(year) >= 275760,
+      null => false,
+    };
+
+final RegExp _farDate = RegExp(r'^(\d{6,7})-\d\d-\d\d(?: |$)');
+
 /// [date] as PostgreSQL reads it in every date type.
 String timestampText(DateTime date) =>
     _textOf(date.microsecondsSinceEpoch - _epoch, 8, _timestamptz);

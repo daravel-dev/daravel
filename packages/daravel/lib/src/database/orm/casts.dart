@@ -6,6 +6,7 @@ import 'package:postgres/postgres.dart' as pg;
 import 'package:timezone/timezone.dart' as tz;
 
 import '../../foundation/clock.dart';
+import '../postgres_infinity.dart';
 import '../query_executor.dart';
 
 /// Attribute casting (Laravel `$casts`). [get] converts a raw database
@@ -276,18 +277,13 @@ DateTime? castDateTime(Object? raw) {
 /// null would read a date that never comes, or lies before all others, as no
 /// date.
 void _refuseOutside(Object? raw) {
-  if (raw is String &&
-      (raw == 'infinity' || raw == '-infinity' || _farDate.hasMatch(raw))) {
+  if (raw is String && isOutsideDateTime(raw)) {
     throw FormatException(
       "A DateTime cannot hold PostgreSQL's $raw. Read the column without a "
       'date cast, as text, or with a Cast.custom.',
     );
   }
 }
-
-/// As PostgreSQL prints a date of a year with six digits or more. Those a
-/// [DateTime] holds never come as text.
-final RegExp _farDate = RegExp(r'^\d{6,}-\d\d-\d\d(?: |$)');
 
 /// `Y-m-d`, or `Y-m-d H:i:s` (or with `T` for the space) with a fraction of
 /// one to nine digits and a `Z`, both optional: the forms databases and

@@ -245,12 +245,15 @@ void main() {
       });
 
       test('with anything else is refused as before', () async {
-        await expectLater(
-          db.select('SELECT ?::text[] AS value', [
-            [DateTime.utc(2024), 1],
-          ]),
-          throwsA(anything),
-        );
+        for (final other in [1, 'draft', '2024-01-02']) {
+          await expectLater(
+            db.select('SELECT ?::text[] AS value', [
+              [DateTime.utc(2024), other],
+            ]),
+            throwsA(anything),
+            reason: '$other',
+          );
+        }
         expect(await read('1'), 1);
       });
     });
