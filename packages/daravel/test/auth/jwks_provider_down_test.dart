@@ -86,4 +86,39 @@ void main() {
     }
     expect(fetches, 1);
   });
+
+  test('an unknown kid is not refused while the refetch fails', () async {
+    final v = verifier();
+    await v.verify(lasting);
+    final k2 = tokenOf(header: {'alg': 'RS256', 'kid': 'k2'});
+    // The set was just read: the provider has no such key.
+    await expectLater(v.verify(k2), refused('No key matches the token.'));
+
+    // The key may have been published since, and cannot be asked for: the
+    // request that finds out, those within the interval, and the next try.
+    answer = down;
+    elapsed += const Duration(minutes: 1);
+    for (final wait in const [0, 1, 60]) {
+      elapsed += Duration(seconds: wait);
+      await expectLater(v.verify(k2), unavailable, reason: '+$wait s');
+      await pumpEventQueue();
+    }
+    expect(fetches, 3);
+    // Tokens of the key held pass, and a forged one is known to be forged.
+    expect((await v.verify(lasting)).subject, 'user-1');
+    await expectLater(
+      v.verify(tokenOf(sign: (_) => List.filled(256, 1))),
+      refused('Invalid signature.'),
+    );
+
+    // The provider is back, first without the key, then with it.
+    answer = null;
+    elapsed += const Duration(minutes: 1);
+    await expectLater(v.verify(k2), refused());
+    await pumpEventQueue();
+    await expectLater(v.verify(k2), refused('No key matches the token.'));
+    served = [rsaJwk(), rsaJwk(kid: 'k2')];
+    elapsed += const Duration(minutes: 1);
+    expect((await v.verify(k2)).subject, 'user-1');
+  });
 }

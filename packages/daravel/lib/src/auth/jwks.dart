@@ -156,6 +156,8 @@ final class JsonWebKeySet {
 /// [verify] throws [JwtKeysUnavailableException], at once after the first
 /// failure, and a request that comes 5 seconds or more after a failure
 /// starts the next fetch, whose keys are there for the requests after it.
+/// So it does for a token whose `kid` is not among the keys held, as that
+/// key may have been published since.
 /// A set without a key to verify with is an answer, not a failure: the
 /// provider withdrew its keys, and theirs are refused from then on; that is
 /// logged, and asked again after 5 seconds.
@@ -509,12 +511,15 @@ final class JwksVerifier {
       if (!identical(held, _held)) {
         continue; // flushed meanwhile
       }
-      if (_current(held) == null) {
+      final keys = _pick(held, kid);
+      // Without the key, and without knowing whether it was published since
+      // the set was read, nothing is known about the token.
+      if (_current(held) == null || (keys.isEmpty && held.failing)) {
         throw JwtKeysUnavailableException(
           'The signing keys of ${uri.origin} could not be loaded.',
         );
       }
-      return _pick(held, kid);
+      return keys;
     }
   }
 
