@@ -949,7 +949,8 @@ final class PostgresDriver
 
   /// [date] as PostgreSQL's text output for the type [oid] (what PDO gives
   /// Laravel): `2024-01-01`, `2024-01-01 10:00:00.5`, `...+00` for a
-  /// `timestamptz`, which the driver reads in UTC.
+  /// `timestamptz`, which the driver reads in UTC; `0044-03-15 BC` before the
+  /// year 1.
   @visibleForTesting
   static String dateText(DateTime date, int oid) {
     final utc = date.toUtc();
@@ -957,19 +958,22 @@ final class PostgresDriver
     final isDate = oid == _PgExecutor._date;
     final isZoned = oid == _PgExecutor._timestamptz;
     final micros = utc.millisecond * 1000 + utc.microsecond;
-    if (year < 0 || year > 9999) {
-      // A year of five or six digits, or a negative one, as `padLeft` gives it.
+    if (year < 1 || year > 9999) {
+      // A year of five or six digits, or one before the year 1: PostgreSQL has
+      // no year 0, which is 1 BC.
+      final era = year < 1 ? ' BC' : '';
       String two(int value) => value.toString().padLeft(2, '0');
       final day =
-          '${year.toString().padLeft(4, '0')}-${two(utc.month)}-${two(utc.day)}';
+          '${(year < 1 ? 1 - year : year).toString().padLeft(4, '0')}-'
+          '${two(utc.month)}-${two(utc.day)}';
       if (isDate) {
-        return day;
+        return '$day$era';
       }
       final fraction = micros == 0
           ? ''
           : '.${micros.toString().padLeft(6, '0').replaceFirst(RegExp(r'0+$'), '')}';
       return '$day ${two(utc.hour)}:${two(utc.minute)}:${two(utc.second)}'
-          '$fraction${isZoned ? '+00' : ''}';
+          '$fraction${isZoned ? '+00' : ''}$era';
     }
     // The usual four-digit year: digits written into a template, as
     // [jsonDate] does.
@@ -1241,38 +1245,53 @@ final class _PgExecutor implements QueryExecutor, UnpreparedExecutor {
         // from a column; typed, it goes out as a bytea everywhere. A plain
         // List<int> stays an array, for int[] columns and `= ANY(?)`.
         Uint8List() => pg.TypedValue(pg.Type.byteArray, value),
-        List<Object?>() when _mixesDates(value) => [
-          for (final item in value)
-            item is DateTime ? timestampText(item) : item,
-        ],
+        List<Object?>() => _utcDates(value) ?? value,
         _ => value,
       },
   ];
 
-  /// Whether [list] holds dates and nothing but dates and nulls, yet not only
-  /// plain [DateTime]s: `[date, 'infinity']`, as an array column is
-  /// read, or the [DatabaseDateTime]s of rows. `package:postgres` takes only
-  /// a list of one class for an array of dates.
-  static bool _mixesDates(List<Object?> list) {
+  /// A list of dates as an array of what each would be alone, in UTC; null
+  /// when [list] is another one, or goes out like that by itself.
+  ///
+  /// `package:postgres` writes a local [DateTime] in a list with its wall
+  /// clock and offset, and a `timestamp` or `date` ignores the offset. It
+  /// refuses a list of another class, such as the [DatabaseDateTime]s of rows,
+  /// and one of several, such as `[date, 'infinity']` read from an array.
+  static List<Object?>? _utcDates(List<Object?> list) {
     if (list is List<String?> || list is List<num?>) {
-      return false;
+      return null;
     }
     var dates = false;
-    var others = false;
+    var plain = true;
+    var texts = false;
     for (final item in list) {
       switch (item) {
         case null:
           break;
         case DateTime():
           dates = true;
-          others |= item is DatabaseDateTime;
+          plain &= item.isUtc && item.runtimeType == DateTime;
         case final String text when isOutsideDateTime(text):
-          others = true;
+          texts = true;
         default:
-          return false;
+          return null;
       }
     }
-    return dates && others;
+    if (!dates || plain && !texts) {
+      return null;
+    }
+    return [
+      for (final item in list)
+        if (item is! DateTime)
+          item
+        else if (texts)
+          timestampText(item)
+        else
+          DateTime.fromMicrosecondsSinceEpoch(
+            item.microsecondsSinceEpoch,
+            isUtc: true,
+          ),
+    ];
   }
 
   @override

@@ -2254,7 +2254,7 @@ body itu di-rollback, sama seperti
 [transaksi bersarang lain yang dibiarkan terbuka](#query).
 
 ## Tanggal dalam query
-<!-- sha256:fbff084e48cc -->
+<!-- sha256:837316869397 -->
 
 `whereDate`, `whereYear`, `whereMonth`, dan `whereDay` membandingkan bagian
 dari kolom tanggal. Shortcut dari Laravel 11 membandingkan dengan waktu saat
@@ -2273,11 +2273,14 @@ Masing-masing punya bentuk `orWhere…`, di `DB.table(...)` dan di query
 model.
 
 `DateTime` yang di-bind ke query (di `where`, `insert`, `update`, atau SQL
-mentah) dikirim dalam UTC. Di SQLite dan MySQL nilainya ditulis seperti
-`Grammar::getDateFormat()` dari Laravel menulisnya, `Y-m-d H:i:s` tanpa
-pecahan detik, sama dengan yang disimpan oleh cast model dan timestamp:
-SQLite membandingkan tanggal sebagai teks, sehingga satu format menjaga
-`where('ends_at', '>=', now)` tetap benar. Daravel 1.26 dan sebelumnya
+mentah) dikirim dalam UTC, begitu juga setiap `DateTime` di dalam list untuk
+array PostgreSQL. Di kolom `date` yang tersimpan adalah harinya dalam UTC: di
+mesin sebelah timur UTC, `DateTime(2024, 1, 2)` menjadi 1 Januari, jadi tulis
+sebuah hari sebagai `DateTime.utc(2024, 1, 2)`. Di SQLite dan MySQL sebuah
+`DateTime` ditulis seperti `Grammar::getDateFormat()` dari Laravel menulisnya,
+`Y-m-d H:i:s` tanpa pecahan detik, sama dengan yang disimpan oleh cast model
+dan timestamp: SQLite membandingkan tanggal sebagai teks, sehingga satu format
+menjaga `where('ends_at', '>=', now)` tetap benar. Daravel 1.26 dan sebelumnya
 mem-bind ISO 8601 di SQLite (`2026-11-05T17:40:36.052371Z`), yang terurut
 setelah nilai mana pun di hari yang sama. Nilai seperti itu tetap terbaca
 sebagai tanggal; agar perbandingannya benar, tulis ulang sekali per kolom:
