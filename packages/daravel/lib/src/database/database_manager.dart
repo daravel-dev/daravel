@@ -1671,10 +1671,16 @@ final class _TransactionScope {
   // may never resume).
   List<FutureOr<void> Function()>? _abandoned;
 
-  /// Whether [finish] has callbacks to run.
+  /// Whether this savepoint has callbacks to run, those after a commit (in a
+  /// test baseline) included: one may wait for work of the body that registers
+  /// another, which then belongs in their queue ([endedIn], from [finish]).
   bool get hasCallbacks =>
       _abandoned != null ||
-      (outcome == _Outcome.rolledBack && rollbacks.isNotEmpty);
+      switch (outcome) {
+        _Outcome.rolledBack => rollbacks.isNotEmpty,
+        _Outcome.committed => commits.isNotEmpty,
+        _ => false,
+      };
 
   // Called once the driver has returned, or the statement that ended the
   // savepoint (in its turn, see [runChild]), in the zone whose executor is
