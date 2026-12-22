@@ -1286,7 +1286,12 @@ final class ModelQuery<T extends Model> {
     final autoload = _autoload || Model.automaticallyEagerLoad;
     final models = ModelCollection<T>([for (final row in rows) _hydrate(row)]);
     for (final model in models) {
-      await model.fireEvent(ModelEvent.retrieved);
+      // Nothing to wait for when nobody observes it; a model may override
+      // fireEvent, so it is called all the same.
+      final fired = model.fireEvent(ModelEvent.retrieved);
+      if (!identical(fired, Model.eventAllowed)) {
+        await fired;
+      }
     }
     if (_with.isNotEmpty && models.isNotEmpty) {
       await loadRelationsOn(models, _with, autoload: autoload);

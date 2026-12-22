@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import '../../foundation/clock.dart';
 
 import 'package:collection/collection.dart';
+import 'package:meta/meta.dart';
 
 import '../../foundation/container.dart';
 import '../../http/http_exceptions.dart';
@@ -1327,10 +1328,22 @@ abstract base class Model implements JsonSerializable, Responsable {
   // Events
   // ---------------------------------------------------------------------------
 
-  Future<bool> _fire(ModelEvent event) async {
-    if (!_eventsEnabled) {
-      return true;
+  Future<bool> _fire(ModelEvent event) {
+    // Every model read from the database comes here: without an observer
+    // no future is made for it (#750).
+    if (modelDefinition.observers.isEmpty || !_eventsEnabled) {
+      return eventAllowed;
     }
+    return _notify(event);
+  }
+
+  /// What firing an event that nobody observes returns.
+  @internal
+  static final Future<bool> eventAllowed = Zone.root.run(
+    () => Future<bool>.value(true),
+  );
+
+  Future<bool> _notify(ModelEvent event) async {
     for (final observer in modelDefinition.observers) {
       final result = await observer.handle(event, this);
       if (result == false) {
