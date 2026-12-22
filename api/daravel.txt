@@ -8283,6 +8283,7 @@ member Http.withHeaders(0) required Map<String, String>
 member Http.withToken static method -> PendingRequest
 member Http.withToken(0) required String
 member Http.withToken(type:) optional String = 'Bearer'
+member Http.withoutRedirecting static method -> PendingRequest
 member HttpClientFactory.close method -> void
 member HttpClientFactory.connectTimeout field var Duration
 member HttpClientFactory.defaultMaxResponseBytes field static const int
@@ -11018,6 +11019,7 @@ member PendingRequest.withToken(0) required String
 member PendingRequest.withToken(type:) optional String = 'Bearer'
 member PendingRequest.withUserAgent method -> PendingRequest
 member PendingRequest.withUserAgent(0) required String
+member PendingRequest.withoutRedirecting method -> PendingRequest
 member PersonalAccessToken.abilities field final List<String>
 member PersonalAccessToken.abilitiesOf static method -> List<String>
 member PersonalAccessToken.abilitiesOf(0) required Object?

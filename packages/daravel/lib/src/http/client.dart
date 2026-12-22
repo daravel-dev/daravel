@@ -81,6 +81,10 @@ abstract final class Http {
   /// A request that fails after [timeout].
   static PendingRequest timeout(Duration timeout) => request().timeout(timeout);
 
+  /// A request that answers a redirect with the redirect itself (see
+  /// [PendingRequest.withoutRedirecting]).
+  static PendingRequest withoutRedirecting() => request().withoutRedirecting();
+
   /// A request retried on connection errors and failed responses (see
   /// [PendingRequest.retry]).
   static PendingRequest retry(
@@ -307,6 +311,7 @@ final class HttpClientFactory {
     Duration timeout,
     int? maxBytes, [
     _Sink? sink,
+    bool followRedirects = true,
   ]) async {
     final fake = _fake;
     final multipart = request._multipart;
@@ -351,6 +356,7 @@ final class HttpClientFactory {
         );
         rethrow;
       }
+      outgoing.followRedirects = followRedirects;
       for (final MapEntry(:key, :value) in request.headers.entries) {
         for (final item in value) {
           outgoing.headers.add(key, item);
@@ -869,6 +875,17 @@ final class PendingRequest {
     return this;
   }
 
+  /// Returns a redirect (301, 302, 303, 307, 308) as the response instead of
+  /// following it, as Laravel's `withoutRedirecting()`: for a URL whose
+  /// answer must come from that host and over that scheme. By default a
+  /// `GET` or `HEAD` follows up to five, to any host.
+  PendingRequest withoutRedirecting() {
+    _followRedirects = false;
+    return this;
+  }
+
+  bool _followRedirects = true;
+
   /// Refuses a response body over [bytes] with [ResponseTooLargeException],
   /// closing the connection (`null` for no limit). The default is the
   /// factory's `maxResponseBytes`, 32 MiB.
@@ -1012,6 +1029,7 @@ final class PendingRequest {
           _timeout,
           _maxResponseBytesSet ? _maxResponseBytes : _factory.maxResponseBytes,
           _sink,
+          _followRedirects,
         );
       } on ConnectionException catch (e, s) {
         error = e;

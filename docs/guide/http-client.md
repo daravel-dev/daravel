@@ -29,7 +29,8 @@ Future<Object?> createCharge(String apiKey) async {
   connection is closed), `maxResponseSize(bytes)` (32 MiB by default,
   `HttpClientFactory.maxResponseBytes`; a larger body throws
   `ResponseTooLargeException` and closes the connection, `null` for no
-  limit).
+  limit), `withoutRedirecting()` (a redirect is returned as the response;
+  by default `get` and `head` follow up to five, to any host).
 - `retry(times, delay:, when:)` tries up to `times` times when the connection
   fails or the response is 4xx/5xx, or when `when(response, error)` says so,
   and returns the last response. Laravel's `retry` throws a

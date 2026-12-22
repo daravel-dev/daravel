@@ -33,7 +33,9 @@ Future<Object?> createCharge(String apiKey) async {
   lewat, koneksi ditutup), `maxResponseSize(bytes)` (default 32 MiB,
   `HttpClientFactory.maxResponseBytes`; body yang lebih besar melempar
   `ResponseTooLargeException` dan menutup koneksi, `null` untuk tanpa
-  batas).
+  batas), `withoutRedirecting()` (redirect dikembalikan sebagai respons;
+  secara default `get` dan `head` mengikuti sampai lima redirect, ke host
+  mana pun).
 - `retry(times, delay:, when:)` mencoba hingga `times` kali bila koneksi
   gagal atau respons 4xx/5xx, atau bila `when(response, error)`
   menghendakinya, lalu mengembalikan respons terakhir. `retry` di Laravel
