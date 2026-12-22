@@ -1,5 +1,5 @@
 import 'dart:convert';
-import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:daravel/daravel.dart';
 
@@ -56,7 +56,9 @@ final class ReverbConfig implements ConfigSection {
     hostname: env.maybeString('REVERB_HOST'),
     isolates: env.integer(
       'REVERB_SERVER_ISOLATES',
-      Platform.numberOfProcessors,
+      // Two at least: alone, an isolate that crashes or restarts leaves
+      // nobody to serve, and no supervisor to replace it.
+      math.max(2, usableProcessors),
     ),
     auth: _auth(env.string('REVERB_SERVER_AUTH', 'app')),
     apps: parseApps(env.string('REVERB_APPS', '')),
@@ -112,6 +114,25 @@ final class ReverbConfig implements ConfigSection {
     ];
   }
 
+  /// `rate_limiting.enabled` as the environment's booleans are read: `true`,
+  /// `1`, `"true"`, `"yes"`, `"on"` turn it on; `false`, `0`, `"false"`,
+  /// `"no"`, `"off"`, `"null"`, `""` and none leave it off. Anything else
+  /// is refused: `"enabled": "true"` used to leave it off without a word.
+  static bool _enabled(Object? value, String where) => switch (value) {
+    null || false || 0 => false,
+    true || 1 => true,
+    final String text => switch (text.trim().toLowerCase()) {
+      'true' || '1' || 'yes' || 'on' => true,
+      'false' || '0' || 'no' || 'off' || 'null' || '' => false,
+      _ => throw ConfigException(
+        '$where: "rate_limiting.enabled" is true or false, not "$text".',
+      ),
+    },
+    final other => throw ConfigException(
+      '$where: "rate_limiting.enabled" is true or false, not $other.',
+    ),
+  };
+
   /// The application of one entry ([where] names it in errors): of
   /// `REVERB_APPS`, or a `reverb_apps` row with JSON columns decoded.
   static BroadcastApp appFromMap(Map<String, Object?> entry, String where) {
@@ -120,14 +141,39 @@ final class ReverbConfig implements ConfigSection {
       final int n => '$n',
       _ => throw ConfigException('$where needs "$name".'),
     };
-    int number(String name, int fallback) => switch (entry[name]) {
-      null => fallback,
-      final int n => n,
-      final String s when int.tryParse(s) != null => int.parse(s),
-      final other => throw ConfigException(
-        '$where: "$name" is a number, not $other.',
-      ),
-    };
+    // A whole number, or its text ("60"); [least], when given, refuses
+    // what never worked: a size or a timeout below 1 refused every message
+    // or pinged without a pause, and a rate limit or window below 1 never
+    // let a message through or never applied.
+    int whole(
+      Map<String, Object?> from,
+      String name,
+      String shown,
+      int fallback, {
+      int? least,
+    }) {
+      final value = switch (from[name]) {
+        null => fallback,
+        final int n => n,
+        // What PHP's json_encode writes for a float (60.0).
+        final double d when d.isFinite && d == d.truncateToDouble() =>
+          d.toInt(),
+        final String s when int.tryParse(s.trim()) != null => int.parse(
+          s.trim(),
+        ),
+        final other => throw ConfigException(
+          '$where: "$shown" is a whole number, not $other.',
+        ),
+      };
+      if (least != null && value < least) {
+        throw ConfigException('$where: "$shown" must be at least $least.');
+      }
+      return value;
+    }
+
+    int number(String name, int fallback, {int? least}) =>
+        whole(entry, name, name, fallback, least: least);
+
     final origins = switch (entry['allowed_origins']) {
       null => const ['*'],
       final List<Object?> list => [for (final o in list) '$o'],
@@ -138,9 +184,11 @@ final class ReverbConfig implements ConfigSection {
     };
     final limit = entry['rate_limiting'];
     final BroadcastRateLimit? rateLimiting;
-    if (limit is Map<String, Object?> && limit['enabled'] == true) {
+    if (limit is Map<String, Object?> && _enabled(limit['enabled'], where)) {
+      // `decay_seconds: 0` made the limit never apply, and a string was
+      // quietly the default.
       int attempt(String name, int fallback) =>
-          limit[name] is int ? limit[name]! as int : fallback;
+          whole(limit, name, 'rate_limiting.$name', fallback, least: 1);
       rateLimiting = BroadcastRateLimit(
         maxAttempts: attempt('max_attempts', 60),
         decay: Duration(seconds: attempt('decay_seconds', 60)),
@@ -158,15 +206,18 @@ final class ReverbConfig implements ConfigSection {
       } on FormatException {
         throw ConfigException('$where: "encryption_master_key" is not base64.');
       }
+      // Its length is a warning of [appIssues]: nothing reads the key of
+      // an application yet, so a key of another length used to work.
     }
     return BroadcastApp(
       id: text('app_id'),
       key: text('key'),
       secret: text('secret'),
       allowedOrigins: origins,
+      // 0, or less, is no quota.
       maxConnections: number('max_connections', 0),
-      maxMessageSize: number('max_message_size', 10000),
-      activityTimeout: number('activity_timeout', 30),
+      maxMessageSize: number('max_message_size', 10000, least: 1),
+      activityTimeout: number('activity_timeout', 30, least: 1),
       encryptionMasterKey: masterKey,
       rateLimiting: rateLimiting,
     );
@@ -307,14 +358,23 @@ final class ReverbConfig implements ConfigSection {
   }
 
   /// What is wrong with [app] ([where] names it): a secret under 32 bytes
-  /// (a warning: Laravel's `reverb:install` makes 20 characters), origin
-  /// patterns that are not host names.
+  /// (a warning: Laravel's `reverb:install` makes 20 characters), an
+  /// `encryption_master_key` that is not 32 bytes (a warning, as
+  /// `REVERB_ENCRYPTION_MASTER_KEY_BASE64` requires 32), origin patterns
+  /// that are not host names.
   static Iterable<ConfigIssue> appIssues(BroadcastApp app, String where) => [
     if (utf8.encode(app.secret).length < 32)
       ConfigIssue(
         ConfigIssueLevel.warning,
         '$where: its secret is shorter than 32 bytes; anyone who guesses '
         'it can sign broadcasts.',
+      ),
+    if (app.encryptionMasterKey case final key? when key.length != 32)
+      ConfigIssue(
+        ConfigIssueLevel.warning,
+        '$where: its encryption_master_key is ${key.length} bytes, not 32 '
+        '(openssl rand -base64 32), as REVERB_ENCRYPTION_MASTER_KEY_BASE64 '
+        'requires.',
       ),
     for (final origin in app.allowedOrigins)
       if (!_origin.hasMatch(origin))
@@ -330,11 +390,8 @@ final class ReverbConfig implements ConfigSection {
   );
 }
 
-/// [url] without its user info (`http://***@host`), for `toMap`.
-String? _masked(String? url) {
-  final uri = url == null ? null : Uri.tryParse(url);
-  if (uri == null || uri.userInfo.isEmpty) {
-    return url;
-  }
-  return uri.replace(userInfo: '***').toString();
-}
+/// [url] with its password and sensitive query values masked
+/// (`http://user:***@host`; `redactUrl`, which needs no valid URL),
+/// for `toMap`.
+String? _masked(String? url) =>
+    url == null ? null : redactUrl(url, loneUserIsPassword: true);

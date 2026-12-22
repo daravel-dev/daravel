@@ -1,4 +1,5 @@
-<!-- source: migrating-from-laravel.md sha256:80d163fbd75e -->
+<!-- source: migrating-from-laravel.md -->
+<!-- sha256:82eb4a201c5d -->
 # Migrasi dari Laravel, route demi route
 
 Anda tidak harus menulis ulang aplikasi Laravel sekaligus. Karena Daravel
@@ -18,6 +19,7 @@ Laravel bisa dimatikan. Pola ini juga berlaku ke arah sebaliknya.
 ```
 
 ## Sebelum memulai
+<!-- sha256:1a313172aabc -->
 
 - **Server database yang sama.** Daravel berjalan di MySQL, MariaDB,
   PostgreSQL, dan SQLite, jadi bisa memakai database aplikasi Laravel apa
@@ -31,6 +33,7 @@ Laravel bisa dimatikan. Pola ini juga berlaku ke arah sebaliknya.
   `COMPAT_LARAVEL_VERSION` (lihat akhir halaman ini).
 
 ## 1. Bagikan secret dan database
+<!-- sha256:fd6f2076e7e6 -->
 
 `dartisan adopt` mengerjakan langkah ini untuk Anda. Command ini membaca proyek
 Laravel (dan tidak pernah mengubahnya), menyalin `APP_KEY`, cipher,
@@ -64,6 +67,7 @@ jadi token yang diterbitkan Laravel bisa dipakai login di Daravel, begitu
 juga sebaliknya.
 
 ## 2. Tentukan satu pemilik skema
+<!-- sha256:b935f587598e -->
 
 Kedua framework mencatat migrasi di tabel `migrations` yang sama. Biarkan
 satu sisi memiliki skema selama keduanya berjalan:
@@ -84,6 +88,7 @@ satu sisi memiliki skema selama keduanya berjalan:
   dan berhenti menjalankan `php artisan migrate`.
 
 ## 3. Pindahkan satu endpoint
+<!-- sha256:ddd5f07111eb -->
 
 Mulailah dengan endpoint yang hanya membaca. Pertahankan URI, nama route,
 dan bentuk responsnya:
@@ -120,8 +125,10 @@ Di test Daravel, matcher dari `package:daravel_test/conformance.dart`
 memeriksa bentuk Laravel secara langsung.
 
 ## 4. Arahkan di proxy
+<!-- sha256:641abe056437 -->
 
 ### Caddy
+<!-- sha256:d4d08f30e4a7 -->
 
 ```caddyfile
 api.example.com {
@@ -141,6 +148,7 @@ api.example.com {
 ```
 
 ### nginx
+<!-- sha256:4330a5294a73 -->
 
 ```nginx
 upstream daravel { server 127.0.0.1:8000; keepalive 32; }
@@ -173,10 +181,13 @@ server {
 ```
 
 Percayai proxy di Daravel agar IP client (rate limit, log) dan scheme
-diambil dari `X-Forwarded-*`:
+diambil dari `X-Forwarded-*`, untuk header yang diisinya: nginx di atas
+mengisi `X-Forwarded-For` dan `-Proto` serta meneruskan `-Host` dan `-Port`
+milik klien (Caddy mengisi `-Host` juga: `for,proto,host`):
 
-```dart
-TrustProxiesMiddleware(proxies: ['127.0.0.1/32'])
+```bash
+TRUSTED_PROXIES=127.0.0.1
+TRUSTED_HEADERS=for,proto
 ```
 
 Arahkan berdasarkan segmen path yang persis, bukan string prefix:
@@ -187,6 +198,7 @@ port-nya masing-masing.
 Mengembalikan sebuah endpoint cukup dengan mengubah satu baris di proxy,
 karena kedua aplikasi tetap bekerja dengan data yang sama.
 ### Atau Daravel di depan
+<!-- sha256:5ee9f188ed13 -->
 
 Tanpa proxy sendiri, Daravel bisa berdiri di depan Laravel: request yang
 punya route di Daravel dijawab Daravel; selebihnya, apa pun method-nya,
@@ -214,6 +226,7 @@ menerima koneksi, dan body respons yang berhenti mengalir selama `timeout`
 mengakhiri respons. WebSocket tidak diteruskan.
 
 ### Bandingkan route yang sudah pindah dengan Laravel
+<!-- sha256:d78649e8ef40 -->
 
 Dengan Daravel di depan, route yang sudah pindah tetap bisa diperiksa terhadap
 Laravel di bawah trafik nyata. Daravel menjawab klien, lalu memutar ulang sampel
@@ -278,6 +291,7 @@ bersama bisa menghabiskan flash message. Masukkan path seperti itu ke
 `shadowExcept`, dan mulai dari rate kecil.
 
 ### Progres
+<!-- sha256:643101449942 -->
 
 `dartisan route:diff` membandingkan route Laravel dengan route Daravel:
 mana yang sudah dijawab Daravel, mana yang masih diteruskan ke Laravel, dan
@@ -292,6 +306,7 @@ dart run bin/dartisan.dart route:diff --laravel=/var/www/shop --by-prefix
 ```
 
 ## 5. Pekerjaan latar belakang
+<!-- sha256:73fab1e355a6 -->
 
 - **Queue.** Kedua sisi bisa memakai tabel `jobs`, tetapi masing-masing
   hanya menjalankan job miliknya. Worker Daravel melewati job Laravel tanpa
@@ -305,6 +320,7 @@ dart run bin/dartisan.dart route:diff --laravel=/var/www/shop --by-prefix
   menyimpan JSON. Pisahkan prefix-nya (langkah 1).
 
 ## 6. Selesai
+<!-- sha256:e11c639b6b75 -->
 
 Ketika proxy tidak lagi mengirim apa pun ke Laravel, jadikan Daravel
 pemilik skema (langkah 2: beri migrasinya nama yang tercatat di Laravel,
@@ -313,6 +329,7 @@ hapus blok `handle` / `location` untuk Laravel. Lihat
 [Deployment](deployment.md) untuk menjalankan Daravel sendirian.
 
 ## Aplikasi Laravel 8 dan 9
+<!-- sha256:57a0d1b89af1 -->
 
 Semua yang di atas berlaku; empat hal berbeda untuk aplikasi yang tidak
 pernah di-upgrade ke Laravel 10 atau lebih baru, dipelajari dari port nyata
@@ -355,6 +372,7 @@ sebuah aplikasi Laravel 8.83 di MariaDB:
   endpoint baru sebaiknya memakai protokol X25519-nya.
 
 ## Migrasi berbantuan AI (MCP)
+<!-- sha256:397218ef9d3a -->
 
 Daravel tidak punya transpiler Laravel-ke-Dart, dan tidak ada rencana
 membuatnya: agen coding yang membaca kedua aplikasi apa adanya mem-port
@@ -385,6 +403,7 @@ membangkitkan model dan form request dengan `run_command`, menulis handler,
 lalu menjalankan `test`. Anda me-review diff satu endpoint.
 
 `dartisan daragic:export`, yang menulis struktur aplikasi sebagai berkas
-untuk sebuah generator, sudah deprecated dan akan dihapus di 2.0; tool
+untuk sebuah generator, sudah deprecated dan akan dihapus di rilis minor
+1.x mendatang; tool
 `routes`, `schema`, dan `models` menjawab pertanyaan yang sama secara
 langsung.

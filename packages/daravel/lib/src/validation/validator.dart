@@ -180,12 +180,11 @@ final class Validator {
   }
 
   /// The attributes of the input that [pattern] matches, each as the path
-  /// its dotted form is read as: every lookup of an attribute, its error
-  /// key and its place in [validated] follow that reading.
-  List<InputPath> _attributes(PathPattern pattern) => [
-    for (final found in pattern.expand(_input))
-      InputPath.legacyReparse(found.dotted),
-  ];
+  /// it was found at: a key that holds a dot or an asterisk is one key, as
+  /// Laravel's `Validator::parseData` makes it with placeholders, for every
+  /// lookup of the attribute and its place in [validated]. Its error key
+  /// is the keys joined with dots, as Laravel writes them back.
+  List<InputPath> _attributes(PathPattern pattern) => pattern.expand(_input);
 
   /// [data] without the excluded attributes, as Laravel's `removeAttribute`:
   /// a later rule sees them as missing. [data] itself stays as given.
@@ -276,7 +275,7 @@ final class Validator {
     }
     _plan(path, pattern, own, plan, depth + 1);
     for (final MapEntry(:key, value: rules) in nested.entries) {
-      final below = PathPattern.legacyOfConcrete(path).append(key);
+      final below = PathPattern.exact(path).append(key);
       _nestedPatterns.add(below);
       for (final concrete in _attributes(below)) {
         _plan(concrete, pattern.append(key), rules, plan, depth + 1);
@@ -389,7 +388,7 @@ final class Validator {
     final display = context.ownDisplayName;
     final override =
         messages['$attribute.${rule.name}'] ??
-        messages['$pattern.${rule.name}'] ??
+        (context.matchesRuleKey ? messages['$pattern.${rule.name}'] : null) ??
         messages[rule.name] ??
         messages[key];
     final overrides = <String, String>{key: ?override};

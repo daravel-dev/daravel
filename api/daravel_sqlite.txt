@@ -1,0 +1,4 @@
+lib daravel_sqlite.dart SqliteApplication
+lib daravel_sqlite.dart SqliteDriver (from daravel)
+member SqliteApplication.withSqlite method -> ApplicationBuilder
+type SqliteApplication extension on ApplicationBuilder

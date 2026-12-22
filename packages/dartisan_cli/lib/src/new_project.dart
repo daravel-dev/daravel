@@ -530,16 +530,26 @@ APP_DEBUG=true
 APP_URL=http://127.0.0.1:8000
 APP_HOST=127.0.0.1
 APP_PORT=8000
-APP_ISOLATES=1
+# HTTP isolates. Unset is auto: one per usable processor, held to 1 with
+# SQLite or a store kept in each isolate (CACHE_STORE=memory); a number
+# fixes it (APP_ISOLATES=1 for one)
+# APP_ISOLATES=auto
 # Server processes on consecutive ports behind a reverse proxy
 # APP_PROCESSES=1
 # Several replicas behind a load balancer: true refuses to start while
 # CACHE_STORE, CACHE_LIMITER or QUEUE_UNIQUE_LOCK_STORE is not shared;
 # unset, production warns; false checks nothing
 # APP_CLUSTERED=
-# Load shedding: 503 + Retry-After while a worker's event loop is this late
-HTTP_MAX_QUEUE_DELAY=200ms
+# Load shedding: 503 + Retry-After while a worker's event loop is late, or
+# its queries keep waiting for a pooled database connection, by more than
+# this (500ms in production when unset; 0 or off for none)
+# HTTP_MAX_QUEUE_DELAY=500ms
 # HTTP_MAX_IN_FLIGHT=0
+# Handlers one worker runs at once; the requests beyond it wait their turn.
+# auto, the default: each worker sets a limit while its handlers queue for
+# the connections of a busy database, and none otherwise. A number fixes it;
+# 0 or off for no limit
+# HTTP_MAX_CONCURRENCY=auto
 # Request body limit in bytes (50 MiB; 0 for none), and the lower limits of
 # JSON and form bodies (1 MiB each; 0 for none of their own).
 # BodyLimitsMiddleware replaces the JSON and form limits with its own, never
@@ -568,12 +578,20 @@ DB_DATABASE=database/database.sqlite
 # (0 for none).
 # DB_CONNECT_TIMEOUT=10
 # DB_QUERY_TIMEOUT=30
+# MySQL and MariaDB: prepared statements each pooled connection keeps (32).
+# More saves preparing a hot path's statements again, but the server holds
+# them all, and every connection of every process and instance shares its
+# max_prepared_stmt_count (16382 by default): past it the server refuses new
+# prepares. Keep connections x this well below it (128 fits 127 connections).
+# DB_STATEMENT_CACHE_SIZE=128
 
 LOG_CHANNEL=stack
 LOG_STACK=console
 LOG_LEVEL=debug
 
-CACHE_STORE=memory
+# process: values shared by the isolates of this server;
+# memory keeps them in each isolate; database or redis for several servers
+CACHE_STORE=process
 QUEUE_CONNECTION=sync
 FILESYSTEM_DISK=local
 HASH_DRIVER=bcrypt
@@ -1529,8 +1547,15 @@ services:
     build: .
     ports:
       - "8080:8080"
+    # Stopped, the server answers the requests in flight for up to
+    # SHUTDOWN_TIMEOUT; Compose kills it after stop_grace_period (10 s
+    # unless set). Keep the grace period above the timeout, two seconds
+    # more with APP_ISOLATES above 1; embedded workers stop within the
+    # same timeout.
+    stop_grace_period: 35s
     environment:
       APP_KEY: "${APP_KEY:?set APP_KEY (dartisan key:generate)}"
+      SHUTDOWN_TIMEOUT: 30s
       DB_CONNECTION: pgsql
       DB_HOST: db
       DB_PORT: "5432"

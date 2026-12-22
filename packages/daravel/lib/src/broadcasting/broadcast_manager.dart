@@ -56,11 +56,22 @@ abstract mixin class ShouldBroadcast {
 
   /// Not to the browser tab that made the current request: Laravel's
   /// `broadcast($event)->toOthers()`, using Echo's `X-Socket-ID` header.
+  ///
+  /// A header that is no socket id (`123.456`), such as the `undefined` a
+  /// page sends before Echo is connected, is dropped, and the event goes to
+  /// every connection, as `/broadcasting/auth` refuses such an id: a Pusher
+  /// server refuses it, which failed the broadcast.
   ShouldBroadcast toOthers() {
-    broadcastSocket = AuthScope.request()?.header('x-socket-id');
+    final header = AuthScope.request()?.header('x-socket-id');
+    broadcastSocket = header != null && _socketId.hasMatch(header)
+        ? header
+        : null;
     return this;
   }
 }
+
+/// A socket id as Pusher writes them.
+final RegExp _socketId = RegExp(r'^\d+\.\d+$');
 
 /// Sends broadcast events where `BROADCAST_CONNECTION` says: this server
 /// ([PusherServer]), another Reverb or Pusher Channels (their HTTP API),
@@ -354,7 +365,8 @@ final class BroadcastManager {
           .post(url.toString(), body: body);
       if (!response.successful) {
         throw StateError(
-          'Broadcasting to $host failed: ${response.status} ${response.body}',
+          'Broadcasting to $host failed: ${response.status} '
+          '${_summary(response.body)}',
         );
       }
     }
@@ -385,7 +397,7 @@ final class BroadcastAuthorization {
     // reaches the channel patterns: no client subscribes with one, and the
     // patterns' matching time grows with the name's length. 403, as
     // Laravel answers every refusal on this route.
-    if (!RegExp(r'^\d+\.\d+$').hasMatch(socketId) ||
+    if (!_socketId.hasMatch(socketId) ||
         !PusherServer.isValidChannelName(channel)) {
       throw const HttpException(403, '');
     }
@@ -616,3 +628,10 @@ final class BroadcastShed {
   /// `overloaded` or `timeout`.
   final String reason;
 }
+
+/// [body] cut to 120 characters, as Laravel's `RequestException` cuts a
+/// failed response (`$truncateAt = 120`, Guzzle's `bodySummary`): the
+/// rest of an error page or an echo of the request stays out of the
+/// message and the log.
+String _summary(String body) =>
+    body.length <= 120 ? body : '${body.substring(0, 120)} (truncated...)';

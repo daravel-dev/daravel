@@ -1,0 +1,195 @@
+ctor CreateReverbAppsTable.new const generative
+ctor DatabaseAppProvider.new generative
+ctor DatabaseAppProvider.new(0) required DatabaseManager
+ctor DatabaseAppProvider.new(connection:) optional String?
+ctor DatabaseAppProvider.new(maxEntries:) optional int = 1024
+ctor DatabaseAppProvider.new(onRefused:) optional void Function(String)?
+ctor DatabaseAppProvider.new(settings:) optional BroadcastApp?
+ctor DatabaseAppProvider.new(table:) optional String = 'reverb_apps'
+ctor DatabaseAppProvider.new(ttl:) optional Duration = const Duration(seconds: 60)
+ctor MetricsUnreachable.new const generative
+ctor MetricsUnreachable.new(0) required String
+ctor ReverbApps.new generative
+ctor ReverbConfig.fromEnv factory
+ctor ReverbConfig.fromEnv(0) required Env
+ctor ReverbConfig.new const generative
+ctor ReverbConfig.new(apps:) optional List<BroadcastApp> = const []
+ctor ReverbConfig.new(appsCacheTtl:) optional Duration = const Duration(seconds: 60)
+ctor ReverbConfig.new(auth:) optional ReverbAuth = ReverbAuth.app
+ctor ReverbConfig.new(host:) optional String = '0.0.0.0'
+ctor ReverbConfig.new(hostname:) optional String?
+ctor ReverbConfig.new(isolates:) optional int = 1
+ctor ReverbConfig.new(metricsUrl:) optional String?
+ctor ReverbConfig.new(path:) optional String = ''
+ctor ReverbConfig.new(port:) optional int = 8080
+ctor ReverbConfig.new(source:) optional ReverbAppsSource = ReverbAppsSource.config
+ctor ReverbDashboard.new generative
+ctor ReverbReport.new const generative
+ctor ReverbReport.new(channels:) required Map<String, Map<String, int>>
+ctor ReverbReport.new(connections:) required Map<String, Map<String, int>>
+ctor ReverbReport.new(fanout:) optional Map<String, ({int count, double p50, double p95})> = const {}
+ctor ReverbReport.new(messages:) required Map<String, Map<String, int>>
+ctor ReverbReport.new(rateLimited:) optional Map<String, int> = const {}
+ctor ReverbReport.new(rejected:) required Map<String, int>
+ctor ReverbReport.new(slowClients:) optional int = 0
+ctor ReverbReport.parse factory
+ctor ReverbReport.parse(0) required String
+ctor ReverbRestartCommand.new generative
+ctor ReverbRestartCommand.new(0) required Application Function()
+ctor ReverbRestartWatcher.new generative
+ctor ReverbRestartWatcher.new(0) required Application
+ctor ReverbRestartWatcher.new(1) required CacheStore
+ctor ReverbRestartWatcher.new(onRestart:) optional Future<void> Function()?
+ctor ReverbRestartWatcher.new(poll:) optional Duration = const Duration(seconds: 1)
+ctor ReverbRestartWatcher.new(random:) optional Random?
+ctor ReverbRestartWatcher.new(spread:) optional Duration = const Duration(seconds: 2)
+ctor ReverbStartCommand.new generative
+ctor ReverbStartCommand.new(0) required Application Function()
+ctor ReverbStatsCommand.new generative
+ctor ReverbStatsCommand.new(0) required Application Function()
+lib commands.dart ReverbRestartCommand
+lib commands.dart ReverbStartCommand
+lib commands.dart ReverbStatsCommand
+lib commands.dart reverbCommands
+lib daravel_reverb.dart CreateReverbAppsTable
+lib daravel_reverb.dart DatabaseAppProvider
+lib daravel_reverb.dart MetricsUnreachable
+lib daravel_reverb.dart ReverbApplicationBuilder
+lib daravel_reverb.dart ReverbApps
+lib daravel_reverb.dart ReverbAppsFactory
+lib daravel_reverb.dart ReverbAppsSource
+lib daravel_reverb.dart ReverbAuth
+lib daravel_reverb.dart ReverbConfig
+lib daravel_reverb.dart ReverbDashboard
+lib daravel_reverb.dart ReverbReport
+lib daravel_reverb.dart ReverbRestartWatcher
+lib daravel_reverb.dart requestReverbRestart
+lib daravel_reverb.dart reverbPage
+lib daravel_reverb.dart reverbRestartKey
+lib daravel_reverb.dart reverbServer
+lib daravel_reverb.dart reverbTabs
+member CreateReverbAppsTable.down method -> Future<void>
+member CreateReverbAppsTable.down(0) required SchemaBuilder
+member CreateReverbAppsTable.name getter -> String
+member CreateReverbAppsTable.up method -> Future<void>
+member CreateReverbAppsTable.up(0) required SchemaBuilder
+member DatabaseAppProvider.byId method -> FutureOr<BroadcastApp?>
+member DatabaseAppProvider.byId(0) required String
+member DatabaseAppProvider.byKey method -> FutureOr<BroadcastApp?>
+member DatabaseAppProvider.byKey(0) required String
+member DatabaseAppProvider.cached getter -> int
+member DatabaseAppProvider.connection field final String?
+member DatabaseAppProvider.database field final DatabaseManager
+member DatabaseAppProvider.forget method -> void
+member DatabaseAppProvider.maxEntries field final int
+member DatabaseAppProvider.onRefused field final void Function(String)?
+member DatabaseAppProvider.settings field final BroadcastApp?
+member DatabaseAppProvider.table field final String
+member DatabaseAppProvider.ttl field final Duration
+member MetricsUnreachable.reason field final String
+member MetricsUnreachable.toString method -> String
+member ReverbApplicationBuilder.withReverb method -> ApplicationBuilder
+member ReverbApplicationBuilder.withReverb(apps:) optional BroadcastAppProvider Function(Container) = ReverbApps.fromSource
+member ReverbApplicationBuilder.withReverb(dashboard:) optional String = '/reverb'
+member ReverbApplicationBuilder.withReverb(middleware:) optional List<Object>?
+member ReverbApps.database static method -> BroadcastAppProvider Function(Container)
+member ReverbApps.database(connection:) optional String?
+member ReverbApps.fromEnv static method -> BroadcastAppProvider
+member ReverbApps.fromEnv(0) required Container
+member ReverbApps.fromSource static method -> BroadcastAppProvider
+member ReverbApps.fromSource(0) required Container
+member ReverbAppsSource.config value
+member ReverbAppsSource.database value
+member ReverbAuth.app value
+member ReverbAuth.local value
+member ReverbConfig.appFromMap static method -> BroadcastApp
+member ReverbConfig.appFromMap(0) required Map<String, Object?>
+member ReverbConfig.appFromMap(1) required String
+member ReverbConfig.appIssues static method -> Iterable<ConfigIssue>
+member ReverbConfig.appIssues(0) required BroadcastApp
+member ReverbConfig.appIssues(1) required String
+member ReverbConfig.apps field final List<BroadcastApp>
+member ReverbConfig.appsCacheTtl field final Duration
+member ReverbConfig.auth field final ReverbAuth
+member ReverbConfig.check static method -> Iterable<ConfigIssue>
+member ReverbConfig.check(0) required Env
+member ReverbConfig.check(1) required ConfigRepository
+member ReverbConfig.host field final String
+member ReverbConfig.hostname field final String?
+member ReverbConfig.isolates field final int
+member ReverbConfig.key getter -> String
+member ReverbConfig.metricsUrl field final String?
+member ReverbConfig.parseApps static method -> List<BroadcastApp>
+member ReverbConfig.parseApps(0) required String
+member ReverbConfig.path field final String
+member ReverbConfig.port field final int
+member ReverbConfig.source field final ReverbAppsSource
+member ReverbConfig.toMap method -> Map<String, Object?>
+member ReverbDashboard.apps static method -> Future<Map<String, Object?>>
+member ReverbDashboard.auth static method -> void
+member ReverbDashboard.auth(0) required FutureOr<bool> Function(Request)?
+member ReverbDashboard.metricsTimeout field static const Duration
+member ReverbDashboard.report static method -> Future<ReverbReport>
+member ReverbDashboard.routes static method -> void
+member ReverbDashboard.routes(0) required Router
+member ReverbDashboard.routes(middleware:) optional List<Object> = const []
+member ReverbDashboard.routes(path:) required String
+member ReverbReport.apps getter -> List<String>
+member ReverbReport.channels field final Map<String, Map<String, int>>
+member ReverbReport.connections field final Map<String, Map<String, int>>
+member ReverbReport.connectionsOf method -> int
+member ReverbReport.connectionsOf(0) required String
+member ReverbReport.fanout field final Map<String, ({int count, double p50, double p95})>
+member ReverbReport.messages field final Map<String, Map<String, int>>
+member ReverbReport.rateLimited field final Map<String, int>
+member ReverbReport.rejected field final Map<String, int>
+member ReverbReport.slowClients field final int
+member ReverbReport.table method -> String
+member ReverbReport.toJson method -> Map<String, Object?>
+member ReverbReport.workers getter -> Map<String, int>
+member ReverbRestartCommand.description getter -> String
+member ReverbRestartCommand.name getter -> String
+member ReverbRestartCommand.run method -> Future<int>
+member ReverbRestartWatcher.app field final Application
+member ReverbRestartWatcher.onRestart field final Future<void> Function()?
+member ReverbRestartWatcher.poll field final Duration
+member ReverbRestartWatcher.signals field final CacheStore
+member ReverbRestartWatcher.spread field final Duration
+member ReverbRestartWatcher.start method -> void
+member ReverbRestartWatcher.stop method -> void
+member ReverbRestartWatcher.watching getter -> bool
+member ReverbStartCommand.description getter -> String
+member ReverbStartCommand.name getter -> String
+member ReverbStartCommand.run method -> Future<int>
+member ReverbStatsCommand.description getter -> String
+member ReverbStatsCommand.name getter -> String
+member ReverbStatsCommand.run method -> Future<int>
+top requestReverbRestart function -> Future<bool>
+top requestReverbRestart(0) required Application
+top reverbCommands const List<Command<int> Function(Application Function())>
+top reverbPage function -> HtmlDocument
+top reverbPage(base:) required String
+top reverbPage(nonce:) required String
+top reverbPage(tab:) optional String = 'overview'
+top reverbRestartKey const String
+top reverbServer function -> Application Function()
+top reverbServer(0) required Application Function()
+top reverbServer(auth:) optional bool = false
+top reverbServer(debug:) optional bool = false
+top reverbServer(path:) optional String = ''
+top reverbTabs const List<String>
+type CreateReverbAppsTable final class extends Migration
+type DatabaseAppProvider final class implements BroadcastAppProvider
+type MetricsUnreachable final class implements Exception
+type ReverbApplicationBuilder extension on ApplicationBuilder
+type ReverbApps abstract final class
+type ReverbAppsFactory typedef BroadcastAppProvider Function(Container)
+type ReverbAppsSource enum
+type ReverbAuth enum
+type ReverbConfig final class implements ConfigSection
+type ReverbDashboard abstract final class
+type ReverbReport final class
+type ReverbRestartCommand final class extends DaravelCommand
+type ReverbRestartWatcher final class
+type ReverbStartCommand final class extends DaravelCommand
+type ReverbStatsCommand final class extends DaravelCommand

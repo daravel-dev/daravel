@@ -1,6 +1,7 @@
 import 'package:analyzer/dart/analysis/utilities.dart';
 import 'package:analyzer/dart/ast/ast.dart';
 import 'package:daravel/daravel.dart';
+import 'package:path/path.dart' as p;
 
 import 'generator.dart';
 import 'region_format.dart';
@@ -20,6 +21,9 @@ final class ModelSource {
     this.relations = const <ModelRelation>[],
     this.fillable = const <String>[],
     this.guarded = const <String>['*'],
+    this.dateFormat,
+    this.generated,
+    this.generatedFromStatic = false,
   });
 
   /// Parses `final class X extends Model`, `table: '...'`, the casts map
@@ -58,6 +62,13 @@ final class ModelSource {
       ],
       fillable: _stringList(source, 'fillable') ?? const <String>[],
       guarded: _stringList(source, 'guarded') ?? const <String>['*'],
+      dateFormat: RegExp(r"dateFormat:\s*'([^']*)'")
+          .firstMatch(source)
+          ?.group(1),
+      generated: _stringList(source, 'generated'),
+      generatedFromStatic: RegExp(
+        r'\bgenerated:\s*(?:\w+\.)?generatedColumns\b',
+      ).hasMatch(source),
     );
   }
 
@@ -98,6 +109,16 @@ final class ModelSource {
 
   /// Its `guarded:` list (`['*']` when not declared).
   final List<String> guarded;
+
+  /// Its `dateFormat:` (null when not declared).
+  final String? dateFormat;
+
+  /// Its `generated:` list when it is written out, null otherwise.
+  final List<String>? generated;
+
+  /// Whether it passes `generated: generatedColumns`, the list `model:sync`
+  /// writes.
+  final bool generatedFromStatic;
 
   /// Whether [column] may be mass assigned, as `ModelDefinition.isFillable`
   /// decides (`test/model_sync_fillable_test.dart` keeps the two equal).
@@ -148,6 +169,7 @@ const Set<String> reservedAccessors = <String>{
   'database',
   'modelDefinition',
   'wasRecentlyCreated',
+  'keyForSaveQuery',
   'hashCode',
   'runtimeType',
   'authIdentifier',
@@ -159,6 +181,7 @@ const Set<String> reservedAccessors = <String>{
   // name does not compile.
   'cols',
   'rels',
+  'generatedColumns',
   'class',
   'default',
   'new',
@@ -367,27 +390,58 @@ _Stored _declaredStored(String name) {
 }
 
 /// What the PostgreSQL driver returns for a column of [dataType]
-/// (`information_schema.columns.data_type`); `Object` for the types without
-/// a plain Dart value (`time`, `interval`, arrays, enums).
-String _postgresType(String dataType) => switch (dataType) {
-  'boolean' => 'bool',
-  'smallint' || 'integer' || 'bigint' => 'int',
-  'real' || 'double precision' => 'double',
-  'numeric' => 'String',
-  'date' ||
-  'timestamp without time zone' ||
-  'timestamp with time zone' => 'DateTime',
-  'character varying' ||
-  'character' ||
-  'text' ||
-  'uuid' ||
-  'inet' ||
-  'cidr' ||
-  'macaddr' => 'String',
-  'macaddr8' => 'String',
-  'bytea' => 'List<int>',
-  _ => 'Object',
-};
+/// (`information_schema.columns.data_type`, or `format_type` with a
+/// precision for a time or timestamp column: `timestamp(3) without time
+/// zone`); `Object` for the types without a plain Dart value (`time`,
+/// `interval`, arrays, enums).
+String _postgresType(String dataType) =>
+    switch (dataType.replaceFirst(_timePrecision, '')) {
+      'boolean' => 'bool',
+      'smallint' || 'integer' || 'bigint' => 'int',
+      'real' || 'double precision' => 'double',
+      'numeric' => 'String',
+      'date' ||
+      'timestamp without time zone' ||
+      'timestamp with time zone' => 'DateTime',
+      'character varying' ||
+      'character' ||
+      'text' ||
+      'uuid' ||
+      'inet' ||
+      'cidr' ||
+      'macaddr' => 'String',
+      'macaddr8' => 'String',
+      'bytea' => 'List<int>',
+      _ => 'Object',
+    };
+
+/// The precision of a PostgreSQL `time(p)` or `timestamp(p)` type.
+final RegExp _timePrecision = RegExp(r'(?<=^time(?:stamp)?)\(\d\)');
+
+/// The digits of a second a MySQL, MariaDB or PostgreSQL column of [type]
+/// keeps, and whether it is a time of day: `datetime(3)`, `time(3)`,
+/// `timestamp(6) with time zone`, and on PostgreSQL a time or timestamp
+/// without a precision, which keeps 6. Null for none or another type.
+({int digits, bool time})? _fraction(String type, SqlDialect dialect) {
+  final text = type.trim().toLowerCase();
+  final match = RegExp(
+    r'^(datetime|timestamp|time)(?:\((\d)\))?(?: with(?:out)? time zone)?$',
+  ).firstMatch(text);
+  if (match == null) {
+    return null;
+  }
+  final digits = match.group(2) != null
+      ? int.parse(match.group(2)!)
+      : dialect == SqlDialect.postgres && match.group(1) != 'datetime'
+      ? 6
+      : 0;
+  return digits == 0 ? null : (digits: digits, time: match.group(1) == 'time');
+}
+
+/// The model's `dateFormat` keeps a fraction of a second: a `v` or `u`
+/// that no backslash escapes.
+bool _keepsFraction(String? format) =>
+    format != null && RegExp(r'(?<!\\)[vu]').hasMatch(format);
 
 /// The members of `Object`, which a record field may not be named after.
 const Set<String> _objectMembers = <String>{
@@ -537,8 +591,26 @@ AccessorPlan planAccessors(
     ),
   ];
   final warnings = <String>[];
+  final generated = generatedPlan(model, columns);
+  lines.addAll(generated.lines);
+  warnings.addAll(generated.warnings);
   const readOnly = {'created_at', 'updated_at', 'deleted_at'};
   for (final (:column, :getter, :field) in names) {
+    switch (_fraction(column.type, dialect)) {
+      case (digits: _, time: true):
+        warnings.add(
+          'Column [${column.name}] keeps fractions of a second '
+          '(${column.type}): no date cast writes a time, so give it the '
+          "fraction as text ('10:00:00.123').",
+        );
+      case (:final digits, time: false) when !_keepsFraction(model.dateFormat):
+        warnings.add(
+          'Column [${column.name}] keeps fractions of a second '
+          '(${column.type}), which the model writes in whole seconds: give '
+          "it ModelDefinition(dateFormat: 'Y-m-d H:i:s.${digits > 3 ? 'u' : 'v'}').",
+        );
+      case _:
+    }
     if (getter == null) {
       final camel = Naming.camel(column.name);
       warnings.add(
@@ -609,6 +681,58 @@ AccessorPlan planAccessors(
   lines.addAll(relations.lines);
   warnings.addAll(relations.warnings);
   return AccessorPlan(lines, warnings);
+}
+
+/// The `static const List<String> generatedColumns` line of [model], the
+/// generated columns of [columns] for `ModelDefinition(generated:)` (#904),
+/// and a warning when its definition passes another list or none. Written
+/// when the table has generated columns, and when the definition passes it
+/// (then empty), so the model compiles.
+AccessorPlan generatedPlan(ModelSource model, List<ColumnInfo> columns) {
+  final generated = [
+    for (final column in columns)
+      if (column.generation != null) column.name,
+  ];
+  final lines = <String>[
+    if (generated.isNotEmpty || model.generatedFromStatic) ...[
+      '  /// The generated columns of `${model.table}`, which '
+          '`ModelDefinition.generated` takes.',
+      '  static const List<String> generatedColumns = '
+          '[${generated.map(dartString).join(', ')}];',
+    ],
+  ];
+  final warnings = <String>[];
+  final pass = '`generated: ${model.className}.generatedColumns`';
+  final declared = model.generated;
+  if (!model.generatedFromStatic) {
+    if (declared == null) {
+      if (generated.isNotEmpty) {
+        warnings.add(
+          generated.length == 1
+              ? 'Column [${generated.single}] is generated: pass $pass to '
+                    'the ModelDefinition of ${model.className}, so saves '
+                    'leave it out.'
+              : 'Columns [${generated.join(', ')}] are generated: pass $pass '
+                    'to the ModelDefinition of ${model.className}, so saves '
+                    'leave them out.',
+        );
+      }
+    } else if (!_sameNames(declared, generated)) {
+      warnings.add(
+        'ModelDefinition(generated:) of ${model.className} lists '
+        '[${declared.join(', ')}], but the generated columns of '
+        '${model.table} are [${generated.join(', ')}]: pass $pass.',
+      );
+    }
+  }
+  return AccessorPlan(lines, warnings);
+}
+
+/// Whether [a] and [b] name the same columns, in any order and letter case.
+bool _sameNames(List<String> a, List<String> b) {
+  final left = {for (final name in a) name.toLowerCase()};
+  final right = {for (final name in b) name.toLowerCase()};
+  return left.length == right.length && left.containsAll(right);
 }
 
 /// The loaders `Model` has; a relation loader of the same name would
@@ -1224,11 +1348,18 @@ foreignIdTypes(
 /// name through. Each import added is one line in the import block, at
 /// its sorted place when the block is sorted (`dart:`, `package:`, then
 /// relative, each alphabetically), otherwise after the last import; no
-/// import is removed or moved. `added` names the files imported.
+/// import is removed or moved. `added` names the imports added.
+///
+/// The files of [idTypes], and [from], the file [source] is, are paths
+/// from `lib/app/models`: `assessment.dart`, a subfolder's
+/// `billing/invoice.dart`, a module's `../billing/models/invoice.dart`
+/// (#480). An import is relative to [from], and an import of the file
+/// from `package:` counts too.
 ({String source, List<String> added}) addModelImports(
   String source,
   Map<String, String> idTypes, {
   String? barrel,
+  String from = 'model.dart',
 }) {
   final unit = parseString(content: source, throwIfDiagnostics: false).unit;
   final imports = unit.directives.whereType<ImportDirective>().toList();
@@ -1242,14 +1373,25 @@ foreignIdTypes(
       ),
     },
   );
-  bool modelUri(String uri, String file) =>
-      uri == file ||
-      uri == './$file' ||
-      (uri.startsWith('package:') && uri.endsWith('/app/models/$file'));
+  // Every path from lib/ (`app/models/user.dart`).
+  String fromLib(String fromModels) =>
+      p.posix.normalize(p.posix.join('app/models', fromModels));
+  final directory = p.posix.dirname(fromLib(from));
+  String? imported(String uri) {
+    if (uri.startsWith('package:')) {
+      final slash = uri.indexOf('/');
+      return slash < 0 ? null : uri.substring(slash + 1);
+    }
+    return uri.contains(':')
+        ? null
+        : p.posix.normalize(p.posix.join(directory, uri));
+  }
+
+  bool modelUri(String uri, String file) => imported(uri) == fromLib(file);
   bool exported(String file) =>
       barrel != null &&
       RegExp(
-        "^export\\s+'${RegExp.escape(file)}'\\s*;",
+        "^export\\s+'${RegExp.escape(p.posix.normalize(file))}'\\s*;",
         multiLine: true,
       ).hasMatch(barrel);
   bool sees(String file, String idType) => imports.any((import) {
@@ -1262,7 +1404,7 @@ foreignIdTypes(
   });
   final missing = [
     for (final MapEntry(key: file, value: idType) in idTypes.entries)
-      if (!sees(file, idType)) file,
+      if (!sees(file, idType)) p.posix.relative(fromLib(file), from: directory),
   ]..sort();
   if (missing.isEmpty) {
     return (source: source, added: const []);

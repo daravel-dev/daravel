@@ -42,6 +42,113 @@ final class _Captured implements Stdout {
 }
 
 void main() {
+  group('serve --max-queue-delay', () {
+    test('refuses a value that is not a duration, 0 or off', () async {
+      final runner = CommandRunner<int>('dartisan', 'test')
+        ..addCommand(
+          ServeCommand(
+            () => fail('a refused option must not create the application'),
+          ),
+        );
+      await expectLater(
+        runner.run(['serve', '--max-queue-delay=fast']),
+        throwsA(
+          isA<UsageException>().having(
+            (e) => e.message,
+            'message',
+            '--max-queue-delay must be a duration like 200ms or 1s, or 0 or '
+                'off.',
+          ),
+        ),
+      );
+    });
+  });
+
+  group('serve --max-concurrency', () {
+    test('lets auto and its bounds through to the application', () async {
+      for (final value in ['auto', 'auto:8-64', 'off', '16']) {
+        final runner = CommandRunner<int>('dartisan', 'test')
+          ..addCommand(ServeCommand(() => throw StateError('reached')));
+        await expectLater(
+          runner.run(['serve', '--max-concurrency=$value']),
+          throwsA(
+            isA<StateError>().having((e) => e.message, 'message', 'reached'),
+          ),
+          reason: value,
+        );
+      }
+    });
+
+    test('serves with it', () async {
+      for (final (value, limit) in [('auto:2-7', 7), ('off', null), ('5', 5)]) {
+        Application? app;
+        final runner = CommandRunner<int>('dartisan', 'test')
+          ..addCommand(
+            ServeCommand(
+              () => app =
+                  Application.configure(basePath: Directory.systemTemp.path)
+                      .withEnv(const {
+                        'APP_ENV': 'testing',
+                        'DB_DATABASE': ':memory:',
+                        'HTTP_MAX_CONCURRENCY': '3',
+                      })
+                      .withLogLevel(LogLevel.critical)
+                      .create(),
+            ),
+          );
+        final served = runner.run([
+          'serve',
+          '--host=127.0.0.1',
+          '--port=0',
+          '--max-concurrency=$value',
+        ]);
+        final deadline = DateTime.now().add(const Duration(seconds: 30));
+        while (app?.engine?.port == null) {
+          if (DateTime.now().isAfter(deadline)) {
+            fail('the server did not start');
+          }
+          await Future<void>.delayed(const Duration(milliseconds: 10));
+        }
+        expect(app!.engine!.handlerLimit, limit, reason: value);
+        await app!.shutdown();
+        expect(await served, 0);
+      }
+    });
+
+    test('--watch hands it to the server it starts', () {
+      final source = File('lib/dartisan_cli.dart').readAsStringSync();
+      expect(
+        source,
+        contains(
+          "if (concurrency != null) 'HTTP_MAX_CONCURRENCY': '\$concurrency',",
+        ),
+      );
+    });
+
+    test('refuses a value that is not a positive integer, 0 or auto', () async {
+      for (final value in ['many', '-1', '1.5', 'auto:9-8', 'auto:0-4']) {
+        final runner = CommandRunner<int>('dartisan', 'test')
+          ..addCommand(
+            ServeCommand(
+              () => fail('a refused option must not create the application'),
+            ),
+          );
+        await expectLater(
+          runner.run(['serve', '--max-concurrency=$value']),
+          throwsA(
+            isA<UsageException>().having(
+              (e) => e.message,
+              'message',
+              '--max-concurrency must be a positive integer, or 0, or auto '
+                  '(auto:MIN-MAX).',
+            ),
+          ),
+          reason: value,
+        );
+      }
+    });
+  });
+
   group('serve --processes', () {
     test('a child is not given the host and port of its supervisor', () {
       expect(

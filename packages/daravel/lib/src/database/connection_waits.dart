@@ -1,0 +1,41 @@
+import 'dart:async';
+
+/// Who wants to know that work in this zone waits for a connection of a
+/// pool: the handler limit of `HTTP_MAX_CONCURRENCY=auto`, which counts
+/// the handlers of its worker that wait for one right now.
+///
+/// A pooled database driver reports every connection it asks its pool for:
+///
+/// ```dart
+/// final ended = ConnectionWaits.current?.begin(pool, maxConnections);
+/// try {
+///   return await pool.withConnection((connection) {
+///     ended?.call(connected: true);
+///     return body(connection);
+///   });
+/// } finally {
+///   // Only the first call counts: this one is for a pool that gave none.
+///   ended?.call(connected: false);
+/// }
+/// ```
+///
+/// A driver that reports nothing works as before, and
+/// `HTTP_MAX_CONCURRENCY=auto` does not see its pool.
+abstract interface class ConnectionWaits {
+  static final Object _key = Object();
+
+  /// The one of this zone, if any: work that no request handler does
+  /// (a queue worker, a command, a WebSocket session) has none.
+  static ConnectionWaits? get current => Zone.current[_key] as ConnectionWaits?;
+
+  /// Runs [body] with [waits] as [current].
+  static R run<R>(ConnectionWaits waits, R Function() body) =>
+      runZoned(body, zoneValues: {_key: waits});
+
+  /// A query or a transaction asks [pool] for one of its [connections].
+  /// Any object that is the same for the same pool will do: it only tells
+  /// one pool from another. The function returned ends the wait, and says
+  /// whether it ended with a connection (`connected`); only its first call
+  /// counts.
+  void Function({required bool connected}) begin(Object pool, int connections);
+}

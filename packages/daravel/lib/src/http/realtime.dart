@@ -1,8 +1,12 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
+import 'package:meta/meta.dart';
+
+import '../foundation/clock.dart';
 import '../foundation/container.dart';
 import '../foundation/drain.dart';
 import 'request.dart';
@@ -73,6 +77,633 @@ final class SseEvent {
   }
 }
 
+/// The latest state of a live view, for its server-sent event streams
+/// (#457): a leaderboard, a dashboard, a game session.
+///
+/// Publish the whole state as often as it is computed; each subscriber
+/// gets, at once, the last frame of each event name, then only the events
+/// whose frame changed:
+///
+/// ```dart
+/// final session = SseStateChannel(
+///   throttle: {'leaderboard': const Duration(seconds: 10)},
+/// );
+///
+/// // Every tick, the whole state:
+/// session.publish([
+///   SseEvent(leaderboardHtml, event: 'leaderboard'),
+///   SseEvent({'phase': phase}, event: 'state'),
+/// ]);
+///
+/// router.get('/sessions/42/events', (request) =>
+///     Response.sse(session.subscribe(), endStreamWith: null));
+/// ```
+///
+/// An event is a change when its frame differs from the last one sent
+/// under its name, or, with [changeKey], when that key does. The key is
+/// compared with `==`, so it must be a value compared by value: a string,
+/// a number or a record of them, not a map or a list (which `==` compares
+/// by identity, so every event would be a change; an assert refuses them).
+/// Each frame is encoded once, for every subscriber: the bytes
+/// `Response.sse` writes are one unmodifiable buffer shared by every
+/// stream. An event named in [throttle] goes out at most once per
+/// its period while anyone subscribes: a change within the period waits
+/// for its end, and only the latest one is sent. Time is read from
+/// [Clock.now]. When the last subscriber leaves, what waits is kept as the
+/// state and the throttle starts afresh.
+///
+/// A publish from inside a subscriber's listener goes out once the
+/// current one has reached every subscriber, so all of them see the
+/// changes in the same order. Past 1,000 publishes in a row (a
+/// listener that always publishes again), the rest go out in a later
+/// event-loop turn, so other work can run. A publish of a name that
+/// waits joins what waits from there on into one batch, the latest change
+/// of each name: subscribers may skip states in between but never see one
+/// that was not, and at most a batch per name waits, however long a
+/// listener goes on.
+///
+/// What subscribers and [snapshot] get is the data as it was published:
+/// a string or a number as it is, anything else as its JSON, decoded and
+/// unmodifiable.
+///
+/// A subscriber that stops reading (its subscription paused, as
+/// `Response.sse` with `maxBufferedBytes: null` does for a client that
+/// falls behind) is held one frame per event name, the latest: when it
+/// reads on it gets the state, not every change it missed.
+///
+/// A channel lives in one isolate. With several isolates, publish the state
+/// through `Broadcast` and keep one channel per isolate fed from one
+/// subscription (the guide's "State channels").
+final class SseStateChannel {
+  /// A channel that sends the events named in [throttle] at most once per
+  /// their period, and compares events by [changeKey] if given, by their
+  /// frame otherwise.
+  SseStateChannel({
+    Map<String, Duration> throttle = const <String, Duration>{},
+    this._changeKey,
+  }) : _throttle = Map<String, Duration>.of(throttle);
+
+  final Map<String, Duration> _throttle;
+  final Object? Function(SseEvent event)? _changeKey;
+
+  /// The last frame sent per event name, in the order the names first
+  /// came: what a new subscriber gets first.
+  final Map<String, _EncodedSseEvent> _sent = <String, _EncodedSseEvent>{};
+  final Map<String, Object?> _sentKeys = <String, Object?>{};
+  final Map<String, DateTime> _sentAt = <String, DateTime>{};
+
+  /// A throttled change, encoded when it was published, with its key.
+  final Map<String, (_EncodedSseEvent, Object?)> _waiting =
+      <String, (_EncodedSseEvent, Object?)>{};
+  final Map<String, Timer> _timers = <String, Timer>{};
+  final Set<_StateSubscriber> _subscribers = <_StateSubscriber>{};
+
+  /// [close] was called: a publish from outside throws, one from a
+  /// listener is dropped.
+  bool _closing = false;
+
+  /// The streams have ended.
+  bool _closed = false;
+  Completer<void>? _closeDone;
+
+  /// Work published while a fan-out runs (from a listener) or a cut drain
+  /// waits, done in order once it ends.
+  final Queue<_Queued> _queue = Queue<_Queued>();
+
+  /// The queued batch that holds the change waiting for each name (see
+  /// [_coalesce]).
+  final Map<String, _Queued> _queuedBy = <String, _Queued>{};
+
+  /// Numbers the batches queued, in order.
+  int _queuedCount = 0;
+  bool _running = false;
+
+  /// A drain cut at [_drainLimit] goes on in a later event-loop turn.
+  bool _scheduled = false;
+
+  /// The most publishes done in one go before the rest wait for a later
+  /// event-loop turn.
+  static const int _drainLimit = 1000;
+
+  /// How many streams from [subscribe] are being listened to.
+  int get subscribers => _subscribers.length;
+
+  /// How much work waits behind the fan-out running or a cut drain.
+  @visibleForTesting
+  int get queued => _queue.length;
+
+  /// The state a new subscriber gets first: the last event sent under each
+  /// name.
+  List<SseEvent> get snapshot => List<SseEvent>.unmodifiable(_sent.values);
+
+  /// Takes [events] as the current state: each one that changed goes to
+  /// every subscriber, now or, if its name is throttled, at the end of its
+  /// period. Events have a name (`SseEvent.comment` is refused); a name
+  /// given twice keeps the last. The whole batch is checked and encoded
+  /// here, even when it goes out after the publish running: one that
+  /// throws, to this caller, changes nothing. A batch that waits and is
+  /// joined with others (see the class) is applied as one: a `changeKey`
+  /// whose `==` throws then fails every change joined with it.
+  void publish(Iterable<SseEvent> events) {
+    if (_closing) {
+      if (_running && !_closed) {
+        return; // a listener's, while the channel closes: dropped
+      }
+      throw StateError('The state channel is closed.');
+    }
+    final batch = <String, SseEvent>{};
+    for (final event in events) {
+      if (_closing) {
+        return; // closed while [events] was read: nothing more to change
+      }
+      final name = event.event;
+      if (name == null) {
+        throw ArgumentError.value(
+          event,
+          'events',
+          'A state event needs a name, not a comment',
+        );
+      }
+      batch[name] = event;
+    }
+    final changes = <_Change>[];
+    for (final MapEntry(key: name, value: event) in batch.entries) {
+      if (_closing) {
+        return; // closed by the Iterable, or by a changeKey
+      }
+      // Encoded now, once: data changed after publish does not count, and
+      // an event that cannot be encoded throws here, not in a timer or in
+      // the drain of another publish.
+      changes.add(_prepare(name, event));
+    }
+    if (_scheduled) {
+      // Queued behind a drain that a changeKey's publish started and that
+      // was cut (one already running had every event encoded): what was
+      // left unencoded as unchanged may be a change by the time it runs.
+      // Encoded now, so the data is taken as it is now, and an event that
+      // cannot be encoded throws to this caller, with nothing queued.
+      for (var i = 0; i < changes.length; i++) {
+        changes[i] = changes[i].encoded();
+      }
+    }
+    _run(_Queued.batch(this, changes));
+  }
+
+  bool _isSent(String name, Object? key) =>
+      _sent.containsKey(name) && _sentKeys[name] == key;
+
+  /// Does [work] now, or after the fan-out running (when a listener
+  /// publishes) or a drain cut at [_drainLimit], in the order it came. An
+  /// error of [work] is thrown to this caller when [work] runs now; one of
+  /// another caller's work goes to the zone, and the rest still runs.
+  void _run(_Queued work) {
+    if (_running || _scheduled) {
+      _coalesce(work);
+      return;
+    }
+    _queue.add(work);
+    _drain(work);
+  }
+
+  /// Queues [work], keeping what waits to at most one batch per name:
+  /// subscribers get the state, not every step to it, so a listener that
+  /// publishes again on each event holds at most a batch per name waiting,
+  /// however long it goes on.
+  ///
+  /// A batch that shares a name with one waiting is not split, which would
+  /// show states that never were: the first batch it shares a name with,
+  /// every batch after that one and [work] become one batch at the end of
+  /// the queue, the latest change of each name in it. Subscribers then
+  /// skip the states in between, but see none out of order: the batches
+  /// before that one have no name in common with the ones after, and go
+  /// first as they did. The batches waiting share no name, so there are
+  /// never more than names. A throttled change waiting to be sent among
+  /// them goes before the batch (throttled names keep their own time).
+  void _coalesce(_Queued work) {
+    work.number = _queuedCount++;
+    _Queued? first;
+    for (final change in work.changes) {
+      final waiting = _queuedBy[change.name];
+      if (waiting != null && (first == null || waiting.number < first.number)) {
+        first = waiting;
+      }
+    }
+    if (first == null) {
+      _queue.add(work);
+      for (final change in work.changes) {
+        _queuedBy[change.name] = work;
+      }
+      return;
+    }
+    final after = <_Queued>[];
+    while (true) {
+      final last = _queue.removeLast();
+      after.add(last);
+      if (identical(last, first)) {
+        break;
+      }
+    }
+    final changes = <String, _Change>{};
+    for (final queued in after.reversed) {
+      if (queued.isBatch) {
+        for (final change in queued.changes) {
+          changes[change.name] = change;
+        }
+      } else {
+        _queue.add(queued); // a throttled change, sent as it was
+      }
+    }
+    for (final change in work.changes) {
+      changes[change.name] = change;
+    }
+    final merged = _Queued.batch(this, changes.values.toList())
+      ..number = work.number;
+    _queue.add(merged);
+    for (final name in changes.keys) {
+      _queuedBy[name] = merged;
+    }
+  }
+
+  void _drain([_Queued? own]) {
+    _running = true;
+    (Object, StackTrace)? failed;
+    try {
+      for (var done = 0; _queue.isNotEmpty && !_closed; done++) {
+        // Closing, the drain is not cut: no work is queued any more.
+        if (done == _drainLimit && !_closing) {
+          _scheduled = true;
+          Timer.run(() {
+            _scheduled = false;
+            if (!_running) {
+              _drain();
+            }
+          });
+          break;
+        }
+        final next = _queue.removeFirst();
+        for (final change in next.changes) {
+          // Running: a change published from now on waits after it.
+          if (identical(_queuedBy[change.name], next)) {
+            _queuedBy.remove(change.name);
+          }
+        }
+        try {
+          next.run();
+        } on Object catch (error, stackTrace) {
+          if (identical(next, own)) {
+            failed = (error, stackTrace);
+          } else {
+            Zone.current.handleUncaughtError(error, stackTrace);
+          }
+        }
+      }
+    } finally {
+      _running = false;
+      if (_closing && !_closed) {
+        _endStreams();
+      }
+    }
+    if (failed case (final error, final stackTrace)) {
+      Error.throwWithStackTrace(error, stackTrace);
+    }
+  }
+
+  void _apply(List<_Change> changes) {
+    // First what can throw (a key's ==, a frame encoded late), for every
+    // event: a batch that throws records none of them, so the snapshot
+    // never holds what subscribers were not sent. Its names are distinct,
+    // so no event here changes what another one is compared with.
+    final frames = [
+      for (final change in changes)
+        _isSent(change.name, change.key) ? null : change.frame(),
+    ];
+    final changed = <_EncodedSseEvent>[];
+    for (final (i, change) in changes.indexed) {
+      final _Change(:name, :key) = change;
+      final frame = frames[i];
+      if (frame == null) {
+        // Back to what subscribers have: a waiting change is void.
+        _waiting.remove(name);
+        _timers.remove(name)?.cancel();
+        continue;
+      }
+      final period = _throttle[name];
+      // Set only while someone subscribes: nothing is throttled otherwise.
+      final last = _sentAt[name];
+      if (period != null && last != null) {
+        var elapsed = Clock.now().difference(last);
+        if (elapsed.isNegative) {
+          // The clock went back: wait one period at most.
+          elapsed = Duration.zero;
+        }
+        if (elapsed < period) {
+          _waiting[name] = (frame, key);
+          _timers[name] ??= Timer(
+            period - elapsed,
+            () => _run(_Queued(() => _sendWaiting(name))),
+          );
+          continue;
+        }
+      }
+      changed.add(_record(name, frame, key));
+    }
+    _fanOut(changed);
+  }
+
+  /// The events of this channel: the last frame of each name at once, then
+  /// each change. Cancelling it (the client went away) leaves the channel.
+  Stream<SseEvent> subscribe() {
+    late final _StateSubscriber subscriber;
+    final controller = StreamController<SseEvent>(
+      // Synchronous: publish hands every frame on without a task per
+      // subscriber, and the snapshot comes before any later change.
+      sync: true,
+      onListen: () {
+        if (_closed) {
+          unawaited(subscriber.controller.close());
+          return;
+        }
+        _subscribers.add(subscriber);
+        _sent.values.forEach(subscriber.controller.add);
+      },
+      onResume: () => subscriber.resume(),
+      onCancel: () => _leave(subscriber),
+    );
+    subscriber = _StateSubscriber(controller);
+    return controller.stream;
+  }
+
+  /// Ends every subscriber's stream and stops the throttle; [publish]
+  /// throws once it is called.
+  ///
+  /// A publish that returned before is not lost: what waits behind the
+  /// fan-out running or a drain cut at 1,000 publishes goes out first, in
+  /// order, as the latest of each name (at most a batch per name waits). A
+  /// throttled change whose period has ended and that waits to be sent
+  /// goes out with them; one still within its period is dropped, and so is
+  /// a listener's publish while they go out. Called from a listener, it lets
+  /// the fan-out under way reach every subscriber, then does the same once
+  /// the listener returns.
+  Future<void> close() {
+    if (_closeDone case final done?) {
+      return done.future;
+    }
+    final done = _closeDone = Completer<void>();
+    _closing = true;
+    _stopTimers();
+    if (!_running) {
+      _drain();
+    }
+    return done.future;
+  }
+
+  void _stopTimers() {
+    for (final timer in _timers.values) {
+      timer.cancel();
+    }
+    _timers.clear();
+  }
+
+  void _endStreams() {
+    _closed = true;
+    _stopTimers();
+    _queue.clear();
+    _queuedBy.clear();
+    final subscribers = [..._subscribers];
+    _subscribers.clear();
+    // Completed with no error, never with one: every caller of [close]
+    // awaits it, each in its own zone, where an error of another zone
+    // would never arrive. A stream that fails to close is reported here.
+    final done = _closeDone!;
+    Future.wait([
+      for (final s in subscribers) (s..handOnHeld()).controller.close(),
+    ]).then(
+      (_) => done.complete(),
+      onError: (Object error, StackTrace stack) {
+        done.complete();
+        Zone.current.handleUncaughtError(error, stack);
+      },
+    );
+  }
+
+  /// [event] encoded, with its key.
+  _Change _prepare(String name, SseEvent event) {
+    final changeKey = _changeKey;
+    if (changeKey == null) {
+      final encoded = _Change.encode(name, event);
+      return _Change(name, encoded.$1, event, encoded);
+    }
+    final key = changeKey(event);
+    assert(
+      key is! Map && key is! Iterable,
+      'changeKey returned a ${key.runtimeType}, which == compares by '
+      'identity: return a string, a number or a record.',
+    );
+    // Unchanged with nothing queued before it: applied at once, it goes
+    // nowhere, so it is not encoded.
+    if (!_running && !_scheduled && _isSent(name, key)) {
+      return _Change(name, key, event, null);
+    }
+    return _Change(name, key, event, _Change.encode(name, event));
+  }
+
+  /// Makes [frame] the state of [name] and returns it, for [_fanOut].
+  _EncodedSseEvent _record(String name, _EncodedSseEvent frame, Object? key) {
+    _waiting.remove(name);
+    _timers.remove(name)?.cancel();
+    _sent[name] = frame;
+    _sentKeys[name] = key;
+    if (_subscribers.isNotEmpty && _throttle.containsKey(name)) {
+      _sentAt[name] = Clock.now();
+    }
+    return frame;
+  }
+
+  void _fanOut(List<_EncodedSseEvent> frames) {
+    if (frames.isEmpty || _subscribers.isEmpty) {
+      return;
+    }
+    // A copy, once: a subscriber cut off as a slow client leaves during
+    // the loop.
+    final subscribers = [..._subscribers];
+    // Set when this is the fan-out of a publish that close delivers.
+    for (final frame in frames) {
+      for (final subscriber in subscribers) {
+        if (_closed) {
+          return; // a listener closed the channel
+        }
+        subscriber.add(frame);
+      }
+    }
+  }
+
+  void _sendWaiting(String name) {
+    _timers.remove(name);
+    final waiting = _waiting.remove(name);
+    if (waiting != null && !_closed) {
+      final (frame, key) = waiting;
+      _fanOut([_record(name, frame, key)]);
+    }
+  }
+
+  void _leave(_StateSubscriber subscriber) {
+    if (!_subscribers.remove(subscriber) || _subscribers.isNotEmpty) {
+      return;
+    }
+    // Nobody listens: what waited is the state, and the throttle restarts.
+    for (final timer in _timers.values) {
+      timer.cancel();
+    }
+    _timers.clear();
+    _sentAt.clear();
+    for (final MapEntry(key: name, value: (frame, key))
+        in _waiting.entries.toList()) {
+      _record(name, frame, key);
+    }
+  }
+}
+
+/// Work of a [SseStateChannel] waiting in its queue: a batch of changes
+/// to apply, or a throttled change to send.
+final class _Queued {
+  _Queued(this.run) : changes = const <_Change>[], isBatch = false;
+
+  /// [changes] applied by [channel].
+  _Queued.batch(SseStateChannel channel, this.changes)
+    : run = (() => channel._apply(changes)),
+      isBatch = true;
+
+  final void Function() run;
+  final List<_Change> changes;
+
+  /// A batch of changes, not a throttled change to send.
+  final bool isBatch;
+
+  /// Its place in the order work was queued.
+  int number = 0;
+}
+
+/// An event of a publish, encoded: its frame is made only when it is a
+/// change.
+final class _Change {
+  _Change(this.name, this.key, this._event, this._encoded);
+
+  final String name;
+  final Object? key;
+  final SseEvent _event;
+
+  /// The frame's text and the data's JSON (null for a string or a
+  /// number), or null for an event left unencoded as unchanged.
+  final (String, String?)? _encoded;
+
+  /// [event]'s frame as `SseEvent.encode` writes it, and its data's JSON
+  /// (one line), from which the data subscribers get is decoded.
+  static (String, String?) encode(String name, SseEvent event) {
+    final data = event.data;
+    if (data is String || data is num) {
+      return (event.encode(), null);
+    }
+    final json = Response.encodeJson(data);
+    final frame = SseEvent(json, event: name, id: event.id, retry: event.retry);
+    return (frame.encode(), json);
+  }
+
+  /// This change with its frame encoded.
+  _Change encoded() => _encoded == null
+      ? _Change(name, key, _event, encode(name, _event))
+      : this;
+
+  _EncodedSseEvent frame() {
+    // Unencoded and changed only when a changeKey or a toJson published
+    // while this batch was prepared, and ran to its end: this batch then
+    // runs before publish returns.
+    final (text, json) = _encoded ?? encode(name, _event);
+    return _EncodedSseEvent(
+      json == null ? _event.data : _frozen(jsonDecode(json)),
+      event: name,
+      id: _event.id,
+      retry: _event.retry,
+      bytes: utf8.encode(text).asUnmodifiableView(),
+    );
+  }
+
+  static Object? _frozen(Object? value) => switch (value) {
+    final Map<String, Object?> map => Map<String, Object?>.unmodifiable({
+      for (final MapEntry(:key, :value) in map.entries) key: _frozen(value),
+    }),
+    final List<Object?> list => List<Object?>.unmodifiable([
+      for (final item in list) _frozen(item),
+    ]),
+    _ => value,
+  };
+}
+
+/// A stream of a [SseStateChannel]: while its listener has paused it, the
+/// latest frame of each event name waits here instead of every frame in
+/// the controller.
+final class _StateSubscriber {
+  _StateSubscriber(this.controller);
+
+  final StreamController<SseEvent> controller;
+  final Map<String, _EncodedSseEvent> _held = <String, _EncodedSseEvent>{};
+
+  void add(_EncodedSseEvent frame) {
+    if (controller.isClosed) {
+      return; // left during a fan-out
+    }
+    // While something is held, a new frame joins it: sent before what is
+    // held, it would be overtaken by an older frame of its name.
+    if (!controller.isPaused && _held.isEmpty) {
+      controller.add(frame);
+      return;
+    }
+    final name = frame.event!;
+    // Removed first: the names come back in the order they last changed.
+    _held
+      ..remove(name)
+      ..[name] = frame;
+  }
+
+  /// Hands on what was held once the listener reads on: in a microtask,
+  /// since inside `onResume` the controller would queue every frame
+  /// rather than see the listener pause again.
+  void resume() => scheduleMicrotask(_flush);
+
+  void _flush() {
+    while (_held.isNotEmpty && !controller.isPaused && !controller.isClosed) {
+      final name = _held.keys.first;
+      controller.add(_held.remove(name)!);
+    }
+  }
+
+  /// Hands on all that is held, paused or not, before the stream ends: a
+  /// paused listener gets it, then the end, when it reads on.
+  void handOnHeld() {
+    if (controller.isClosed) {
+      return;
+    }
+    // A copy: each frame goes to the listener as it is added.
+    final frames = [..._held.values];
+    _held.clear();
+    frames.forEach(controller.add);
+  }
+}
+
+/// An event of a [SseStateChannel] with its frame encoded once, which
+/// `sseStream` writes as it is: [bytes] are unmodifiable and shared by
+/// every stream.
+final class _EncodedSseEvent extends SseEvent {
+  _EncodedSseEvent(
+    super.data, {
+    required String super.event,
+    super.id,
+    super.retry,
+    required this.bytes,
+  });
+
+  final List<int> bytes;
+}
+
 /// Counts realtime clients the server disconnected for reading too slowly
 /// (`realtime_slow_clients_total`, by transport): WebSockets with more than
 /// their route's `maxBufferedBytes` waiting to be sent, and server-sent
@@ -127,6 +758,9 @@ Stream<List<int>> sseStream(
   var closed = false;
   // Bytes handed to the controller that the response has not taken yet.
   var queued = 0;
+  // A heartbeat skipped while the response was paused, and nothing written
+  // since.
+  var missedBeat = false;
   void Function()? stopDraining;
 
   void stopListening() {
@@ -136,11 +770,12 @@ Stream<List<int>> sseStream(
     stopDraining = null;
   }
 
-  void write(String frame) {
-    final bytes = utf8.encode(frame);
+  void writeBytes(List<int> bytes) {
     queued += bytes.length;
     controller.add(bytes);
   }
+
+  void write(String frame) => writeBytes(utf8.encode(frame));
 
   void slowClient() {
     stopListening();
@@ -161,7 +796,13 @@ Stream<List<int>> sseStream(
     if (closed) {
       return;
     }
-    write(event.encode());
+    missedBeat = false;
+    if (event is _EncodedSseEvent) {
+      // A state channel's frame, encoded once for every subscriber.
+      writeBytes(event.bytes);
+    } else {
+      write(event.encode());
+    }
     final limit = maxBufferedBytes;
     if (limit != null && queued > limit) {
       slowClient();
@@ -188,7 +829,14 @@ Stream<List<int>> sseStream(
     final every = heartbeat;
     if (every != null && !closed) {
       timer = Timer(every, () {
-        send(const SseEvent.comment('keep-alive'));
+        // Not while a response without a byte limit is paused: nothing
+        // would count the heartbeats piling up behind it. It goes out when
+        // the response reads on, unless something else did.
+        if (maxBufferedBytes != null || !controller.isPaused) {
+          send(const SseEvent.comment('keep-alive'));
+        } else {
+          missedBeat = true;
+        }
         beat();
       });
     }
@@ -228,7 +876,15 @@ Stream<List<int>> sseStream(
       });
     },
     onPause: maxBufferedBytes == null ? () => subscription?.pause() : null,
-    onResume: maxBufferedBytes == null ? () => subscription?.resume() : null,
+    onResume: maxBufferedBytes == null
+        ? () {
+            subscription?.resume();
+            if (missedBeat) {
+              send(const SseEvent.comment('keep-alive'));
+              beat();
+            }
+          }
+        : null,
     onCancel: () async {
       // The client disconnected.
       stopListening();

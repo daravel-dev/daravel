@@ -1,0 +1,406 @@
+ctor CellStyle.new const generative
+ctor CellStyle.new(bold:) optional bool?
+ctor CellStyle.new(border:) optional BorderStyle?
+ctor CellStyle.new(borderColor:) optional String?
+ctor CellStyle.new(fill:) optional String?
+ctor CellStyle.new(fontColor:) optional String?
+ctor CellStyle.new(fontName:) optional String?
+ctor CellStyle.new(fontSize:) optional double?
+ctor CellStyle.new(horizontal:) optional HorizontalAlignment?
+ctor CellStyle.new(italic:) optional bool?
+ctor CellStyle.new(numberFormat:) optional String?
+ctor CellStyle.new(underline:) optional bool?
+ctor CellStyle.new(vertical:) optional VerticalAlignment?
+ctor CellStyle.new(wrapText:) optional bool?
+ctor CsvSettings.new const generative
+ctor CsvSettings.new(delimiter:) optional String?
+ctor CsvSettings.new(enclosure:) optional String = '"'
+ctor CsvSettings.new(escapeFormulas:) optional bool = false
+ctor CsvSettings.new(inputEncoding:) optional String = 'UTF-8'
+ctor CsvSettings.new(lineEnding:) optional String = '\n'
+ctor CsvSettings.new(useBom:) optional bool = false
+ctor Excel.new generative
+ctor ExcelDate.new generative
+ctor ExcelRow.new const generative
+ctor ExcelRow.new(0) required int
+ctor ExcelRow.new(1) required Map<String, Object?>
+ctor ExcelValidationException.new generative
+ctor ExcelValidationException.new(0) required List<Failure>
+ctor Failure.new const generative
+ctor Failure.new(0) required int
+ctor Failure.new(1) required String
+ctor Failure.new(2) required List<String>
+ctor Failure.new(3) optional Map<String, Object?> = const {}
+ctor FromCollection.new generative
+ctor FromGenerator.new generative
+ctor FromQuery.new generative
+ctor MakeExportCommand.new generative
+ctor MakeExportCommand.new(0) required Application Function()
+ctor MakeImportCommand.new generative
+ctor MakeImportCommand.new(0) required Application Function()
+ctor NumberFormat.new generative
+ctor OnEachRow.new generative
+ctor RandomAccessSource.bytes factory
+ctor RandomAccessSource.bytes(0) required List<int>
+ctor SheetInfo.new const generative
+ctor SheetInfo.new(0) required String
+ctor SheetInfo.new(1) required String
+ctor SheetRow.new const generative
+ctor SheetRow.new(0) required int
+ctor SheetRow.new(1) required List<Object?>
+ctor SkipsEmptyRows.new generative
+ctor SkipsOnFailure.new generative
+ctor ToCollection.new generative
+ctor ToModel.new generative
+ctor UnsupportedSpreadsheetFormatException.new const generative
+ctor UnsupportedSpreadsheetFormatException.new(0) required String
+ctor UnsupportedSpreadsheetFormatException.new(advice:) optional String = resaveAdvice
+ctor UnsupportedSpreadsheetFormatException.new(fileName:) optional String?
+ctor WithBatchInserts.new generative
+ctor WithChunkReading.new generative
+ctor WithColumnFormatting.new generative
+ctor WithColumnWidths.new generative
+ctor WithCustomChunkSize.new generative
+ctor WithCustomCsvSettings.new generative
+ctor WithCustomValidationAttributes.new generative
+ctor WithCustomValidationMessages.new generative
+ctor WithHeadingRow.new generative
+ctor WithHeadings.new generative
+ctor WithLimit.new generative
+ctor WithMapping.new generative
+ctor WithMergeCells.new generative
+ctor WithMultipleSheetImports.new generative
+ctor WithMultipleSheets.new generative
+ctor WithSheetSelection.new generative
+ctor WithStartRow.new generative
+ctor WithStyles.new generative
+ctor WithTitle.new generative
+ctor WithValidation.new generative
+ctor XlsFormatException.new const generative
+ctor XlsFormatException.new(0) required String
+ctor XlsxWriter.new generative
+ctor ZipFormatException.new const generative
+ctor ZipFormatException.new(0) required String
+lib commands.dart MakeExportCommand
+lib commands.dart MakeImportCommand
+lib commands.dart excelCommands
+lib daravel_excel.dart BorderStyle
+lib daravel_excel.dart CellStyle
+lib daravel_excel.dart CsvSettings
+lib daravel_excel.dart Excel
+lib daravel_excel.dart ExcelDate
+lib daravel_excel.dart ExcelRow
+lib daravel_excel.dart ExcelType
+lib daravel_excel.dart ExcelValidationException
+lib daravel_excel.dart Failure
+lib daravel_excel.dart FromCollection
+lib daravel_excel.dart FromGenerator
+lib daravel_excel.dart FromQuery
+lib daravel_excel.dart HorizontalAlignment
+lib daravel_excel.dart NumberFormat
+lib daravel_excel.dart OnEachRow
+lib daravel_excel.dart RandomAccessSource
+lib daravel_excel.dart SheetInfo
+lib daravel_excel.dart SheetRow
+lib daravel_excel.dart SkipsEmptyRows
+lib daravel_excel.dart SkipsFailures
+lib daravel_excel.dart SkipsOnFailure
+lib daravel_excel.dart ToCollection
+lib daravel_excel.dart ToModel
+lib daravel_excel.dart UnsupportedSpreadsheetFormatException
+lib daravel_excel.dart VerticalAlignment
+lib daravel_excel.dart WithBatchInserts
+lib daravel_excel.dart WithChunkReading
+lib daravel_excel.dart WithColumnFormatting
+lib daravel_excel.dart WithColumnWidths
+lib daravel_excel.dart WithCustomChunkSize
+lib daravel_excel.dart WithCustomCsvSettings
+lib daravel_excel.dart WithCustomValidationAttributes
+lib daravel_excel.dart WithCustomValidationMessages
+lib daravel_excel.dart WithHeadingRow
+lib daravel_excel.dart WithHeadings
+lib daravel_excel.dart WithLimit
+lib daravel_excel.dart WithMapping
+lib daravel_excel.dart WithMergeCells
+lib daravel_excel.dart WithMultipleSheetImports
+lib daravel_excel.dart WithMultipleSheets
+lib daravel_excel.dart WithSheetSelection
+lib daravel_excel.dart WithStartRow
+lib daravel_excel.dart WithStyles
+lib daravel_excel.dart WithTitle
+lib daravel_excel.dart WithValidation
+lib daravel_excel.dart XlsFormatException
+lib daravel_excel.dart XlsReader
+lib daravel_excel.dart XlsxReader
+lib daravel_excel.dart XlsxWriter
+lib daravel_excel.dart ZipFormatException
+lib daravel_excel.dart columnIndex
+lib daravel_excel.dart columnLetter
+lib daravel_excel.dart escapeCsvFormula
+lib daravel_excel.dart maxColumns
+member BorderStyle.dashed value
+member BorderStyle.dotted value
+member BorderStyle.medium value
+member BorderStyle.thick value
+member BorderStyle.thin value
+member CellStyle.bold field final bool?
+member CellStyle.border field final BorderStyle?
+member CellStyle.borderColor field final String?
+member CellStyle.fill field final String?
+member CellStyle.fontColor field final String?
+member CellStyle.fontName field final String?
+member CellStyle.fontSize field final double?
+member CellStyle.horizontal field final HorizontalAlignment?
+member CellStyle.italic field final bool?
+member CellStyle.merge method -> CellStyle
+member CellStyle.merge(0) required CellStyle
+member CellStyle.numberFormat field final String?
+member CellStyle.underline field final bool?
+member CellStyle.vertical field final VerticalAlignment?
+member CellStyle.wrapText field final bool?
+member CsvSettings.delimiter field final String?
+member CsvSettings.enclosure field final String
+member CsvSettings.escapeFormulas field final bool
+member CsvSettings.inputEncoding field final String
+member CsvSettings.lineEnding field final String
+member CsvSettings.tsv field static const CsvSettings
+member CsvSettings.useBom field final bool
+member Excel.download static method -> Response
+member Excel.download(0) required Object
+member Excel.download(1) required String
+member Excel.download(headers:) optional Map<String, String> = const {}
+member Excel.download(type:) optional ExcelType?
+member Excel.import static method -> Future<void>
+member Excel.import(0) required Object
+member Excel.import(1) required Object
+member Excel.import(disk:) optional String?
+member Excel.import(transaction:) optional bool = true
+member Excel.import(type:) optional ExcelType?
+member Excel.raw static method -> Future<Uint8List>
+member Excel.raw(0) required Object
+member Excel.raw(1) required ExcelType
+member Excel.store static method -> Future<void>
+member Excel.store(0) required Object
+member Excel.store(1) required String
+member Excel.store(disk:) optional String?
+member Excel.store(type:) optional ExcelType?
+member Excel.stream static method -> Stream<List<int>>
+member Excel.stream(0) required Object
+member Excel.stream(1) required ExcelType
+member Excel.toArray static method -> Future<List<List<Map<String, Object?>>>>
+member Excel.toArray(0) required Object
+member Excel.toArray(disk:) optional String?
+member Excel.toArray(headingRow:) optional bool = false
+member Excel.toArray(type:) optional ExcelType?
+member ExcelDate.fromDateTime static method -> double
+member ExcelDate.fromDateTime(0) required DateTime
+member ExcelDate.fromDateTime(date1904:) optional bool = false
+member ExcelDate.toDateTime static method -> DateTime
+member ExcelDate.toDateTime(0) required num
+member ExcelDate.toDateTime(date1904:) optional bool = false
+member ExcelRow.[] operator -> Object?
+member ExcelRow.[](0) required String
+member ExcelRow.index field final int
+member ExcelRow.values field final Map<String, Object?>
+member ExcelType.contentType field final String
+member ExcelType.csv value
+member ExcelType.fromFileName static method -> ExcelType?
+member ExcelType.fromFileName(0) required String
+member ExcelType.label field final String
+member ExcelType.tsv value
+member ExcelType.xls value
+member ExcelType.xlsx value
+member ExcelValidationException.failures field final List<Failure>
+member Failure.attribute field final String
+member Failure.errors field final List<String>
+member Failure.row field final int
+member Failure.toJson method -> Map<String, Object?>
+member Failure.toList method -> List<String>
+member Failure.values field final Map<String, Object?>
+member FromCollection.collection abstract method -> FutureOr<Iterable<Object?>>
+member FromGenerator.generator abstract method -> Stream<Object?>
+member FromQuery.query abstract method -> Object
+member HorizontalAlignment.center value
+member HorizontalAlignment.general value
+member HorizontalAlignment.justify value
+member HorizontalAlignment.left value
+member HorizontalAlignment.right value
+member MakeExportCommand.description getter -> String
+member MakeExportCommand.folder getter -> String
+member MakeExportCommand.name getter -> String
+member MakeExportCommand.run method -> Future<int>
+member MakeExportCommand.source method -> String
+member MakeExportCommand.source(0) required String
+member MakeExportCommand.source(1) required String
+member MakeExportCommand.source(2) required String?
+member MakeImportCommand.description getter -> String
+member MakeImportCommand.folder getter -> String
+member MakeImportCommand.name getter -> String
+member MakeImportCommand.run method -> Future<int>
+member MakeImportCommand.source method -> String
+member MakeImportCommand.source(0) required String
+member MakeImportCommand.source(1) required String
+member MakeImportCommand.source(2) required String?
+member NumberFormat.currencyEur field static const String
+member NumberFormat.currencyIdr field static const String
+member NumberFormat.currencyUsd field static const String
+member NumberFormat.dateDatetime field static const String
+member NumberFormat.dateDdmmyyyy field static const String
+member NumberFormat.dateTime3 field static const String
+member NumberFormat.dateYyyymmdd field static const String
+member NumberFormat.general field static const String
+member NumberFormat.number field static const String
+member NumberFormat.number00 field static const String
+member NumberFormat.numberCommaSeparated1 field static const String
+member NumberFormat.numberCommaSeparated2 field static const String
+member NumberFormat.percentage field static const String
+member NumberFormat.percentage00 field static const String
+member NumberFormat.text field static const String
+member OnEachRow.onRow abstract method -> FutureOr<void>
+member OnEachRow.onRow(0) required ExcelRow
+member RandomAccessSource.close abstract method -> Future<void>
+member RandomAccessSource.file static method -> Future<RandomAccessSource>
+member RandomAccessSource.file(0) required String
+member RandomAccessSource.length abstract method -> Future<int>
+member RandomAccessSource.read abstract method -> Future<Uint8List>
+member RandomAccessSource.read(0) required int
+member RandomAccessSource.read(1) required int
+member SheetInfo.name field final String
+member SheetRow.cells field final List<Object?>
+member SheetRow.number field final int
+member SkipsFailures.failures method -> List<Failure>
+member SkipsFailures.onFailure method -> void
+member SkipsFailures.onFailure(0) required List<Failure>
+member SkipsOnFailure.onFailure abstract method -> void
+member SkipsOnFailure.onFailure(0) required List<Failure>
+member ToCollection.collection abstract method -> FutureOr<void>
+member ToCollection.collection(0) required List<Map<String, Object?>>
+member ToModel.model abstract method -> FutureOr<Model?>
+member ToModel.model(0) required Map<String, Object?>
+member UnsupportedSpreadsheetFormatException.advice field final String
+member UnsupportedSpreadsheetFormatException.fileName field final String?
+member UnsupportedSpreadsheetFormatException.format field final String
+member UnsupportedSpreadsheetFormatException.message getter -> String
+member UnsupportedSpreadsheetFormatException.readableFormats field static const String
+member UnsupportedSpreadsheetFormatException.resaveAdvice field static const String
+member UnsupportedSpreadsheetFormatException.toString method -> String
+member VerticalAlignment.bottom value
+member VerticalAlignment.center value
+member VerticalAlignment.top value
+member WithBatchInserts.batchSize abstract getter -> int
+member WithChunkReading.chunkSize abstract getter -> int
+member WithColumnFormatting.columnFormats abstract method -> Map<String, String>
+member WithColumnWidths.columnWidths abstract method -> Map<String, double>
+member WithCustomChunkSize.chunkSize abstract getter -> int
+member WithCustomCsvSettings.getCsvSettings abstract method -> CsvSettings
+member WithCustomValidationAttributes.customValidationAttributes abstract method -> Map<String, String>
+member WithCustomValidationMessages.customValidationMessages abstract method -> Map<String, String>
+member WithHeadingRow.headingRow method -> int
+member WithHeadings.headings abstract method -> List<Object?>
+member WithLimit.limit abstract method -> int
+member WithMapping.map abstract method -> FutureOr<List<Object?>>
+member WithMapping.map(0) required Object?
+member WithMergeCells.mergeCells abstract method -> List<String>
+member WithMultipleSheetImports.sheets abstract method -> Map<Object, Object>
+member WithMultipleSheets.sheets abstract method -> List<Object>
+member WithSheetSelection.sheet abstract getter -> Object
+member WithStartRow.startRow abstract method -> int
+member WithStyles.styles abstract method -> Map<Object, CellStyle>
+member WithTitle.title abstract method -> String
+member WithValidation.rules abstract method -> Map<String, Object>
+member XlsFormatException.message field final String
+member XlsFormatException.toString method -> String
+member XlsReader.biff5Format field static const String
+member XlsReader.close method -> Future<void>
+member XlsReader.date1904 field final bool
+member XlsReader.maxCells field static const int
+member XlsReader.maxSharedStrings field static const int
+member XlsReader.maxSheets field static const int
+member XlsReader.maxStreamBytes field static const int
+member XlsReader.open static method -> Future<XlsReader>
+member XlsReader.open(0) required RandomAccessSource
+member XlsReader.open(fileName:) optional String?
+member XlsReader.rows method -> Stream<SheetRow>
+member XlsReader.rows(0) required SheetInfo
+member XlsReader.sheets field final List<SheetInfo>
+member XlsxReader.close method -> Future<void>
+member XlsxReader.date1904 field final bool
+member XlsxReader.maxPartBytes field static const int
+member XlsxReader.open static method -> Future<XlsxReader>
+member XlsxReader.open(0) required RandomAccessSource
+member XlsxReader.rows method -> Stream<SheetRow>
+member XlsxReader.rows(0) required SheetInfo
+member XlsxReader.sheets field final List<SheetInfo>
+member XlsxWriter.addRow method -> void
+member XlsxWriter.addRow(0) required List<Object?>
+member XlsxWriter.endSheet method -> void
+member XlsxWriter.finish method -> void
+member XlsxWriter.startSheet method -> void
+member XlsxWriter.startSheet(0) required String
+member XlsxWriter.startSheet(formats:) optional Map<int, String> = const {}
+member XlsxWriter.startSheet(merges:) optional List<String> = const []
+member XlsxWriter.startSheet(styles:) optional Map<Object, CellStyle> = const {}
+member XlsxWriter.startSheet(widths:) optional Map<int, double> = const {}
+member XlsxWriter.take method -> List<List<int>>
+member ZipFormatException.message field final String
+member ZipFormatException.toString method -> String
+top columnIndex function -> int
+top columnIndex(0) required String
+top columnLetter function -> String
+top columnLetter(0) required int
+top escapeCsvFormula function -> String
+top escapeCsvFormula(0) required String
+top excelCommands const List<Command<int> Function(Application Function())>
+top maxColumns const int
+type BorderStyle enum
+type CellStyle final class
+type CsvSettings final class
+type Excel abstract final class
+type ExcelDate abstract final class
+type ExcelRow final class
+type ExcelType enum
+type ExcelValidationException final class extends ValidationException
+type Failure final class
+type FromCollection abstract interface class
+type FromGenerator abstract interface class
+type FromQuery abstract interface class
+type HorizontalAlignment enum
+type MakeExportCommand final class extends Command<int>
+type MakeImportCommand final class extends Command<int>
+type NumberFormat abstract final class
+type OnEachRow abstract interface class
+type RandomAccessSource abstract interface class
+type SheetInfo final class
+type SheetRow final class
+type SkipsEmptyRows abstract mixin class
+type SkipsFailures mixin implements SkipsOnFailure
+type SkipsOnFailure abstract interface class
+type ToCollection abstract interface class
+type ToModel abstract interface class
+type UnsupportedSpreadsheetFormatException final class implements Exception
+type VerticalAlignment enum
+type WithBatchInserts abstract interface class
+type WithChunkReading abstract interface class
+type WithColumnFormatting abstract interface class
+type WithColumnWidths abstract interface class
+type WithCustomChunkSize abstract interface class
+type WithCustomCsvSettings abstract interface class
+type WithCustomValidationAttributes abstract interface class
+type WithCustomValidationMessages abstract interface class
+type WithHeadingRow abstract mixin class
+type WithHeadings abstract interface class
+type WithLimit abstract interface class
+type WithMapping abstract interface class
+type WithMergeCells abstract interface class
+type WithMultipleSheetImports abstract interface class
+type WithMultipleSheets abstract interface class
+type WithSheetSelection abstract interface class
+type WithStartRow abstract interface class
+type WithStyles abstract interface class
+type WithTitle abstract interface class
+type WithValidation abstract interface class
+type XlsFormatException final class implements Exception
+type XlsReader final class
+type XlsxReader final class
+type XlsxWriter final class
+type ZipFormatException final class implements Exception

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -5,11 +6,17 @@ import 'package:args/command_runner.dart';
 import 'package:daravel/daravel.dart';
 import 'package:daravel_lints/daravel_lints.dart';
 import 'package:daravel_mysql/daravel_mysql.dart' show MySqlDriver;
+import 'package:meta/meta.dart' show visibleForTesting;
 import 'package:path/path.dart' as p;
 
 import '../dartisan_cli.dart';
+import 'address_in_use.dart';
+import 'bundle_include.dart';
+import 'live_report.dart';
 import 'names_sync.dart';
+import 'pinned_socket.dart';
 import 'region_format.dart';
+import 'runner_environment.dart' show mcpBuildLockVariable;
 
 /// Sets `KEY=value` in a `.env` file body (replacing or appending).
 String setEnvValue(String content, String key, String value) {
@@ -83,7 +90,7 @@ final class KeyGenerateCommand extends Command<int> {
 }
 
 /// Oldest Dart SDK Daravel supports (keep in sync with every pubspec).
-const (int, int) minimumDartSdk = (3, 13);
+const (int, int) minimumDartSdk = (3, 14);
 
 /// One `doctor` finding.
 ///
@@ -102,6 +109,21 @@ enum CheckStatus {
 
   /// Must be fixed.
   error,
+}
+
+/// What `serve` reads from [env], or why it refuses it (an [EnvException]
+/// or an [ArgumentError] from [ServeOptions.fromEnv]).
+/// [isolates] is the number a server runs when it differs from [env]'s
+/// (`APP_ISOLATES=auto` held to 1 after boot).
+(ServeOptions?, String?) _serveOptionsOf(Env env, {int? isolates}) {
+  try {
+    return (ServeOptions.fromEnv(env, isolates: isolates), null);
+  } on EnvException catch (error) {
+    return (null, error.message);
+  } on ArgumentError catch (error) {
+    // Its toString names the variable and the value refused.
+    return (null, '$error');
+  }
 }
 
 /// One check of `dartisan doctor`.
@@ -158,6 +180,91 @@ DoctorCheck? packageConfigCheck(String root, {required bool windows}) {
       '.dart_tool/package_config.json has Linux paths: `dart pub get` ran in '
           'WSL or a container. Run it again on Windows, or run dartisan '
           'where the packages were resolved.',
+    );
+  }
+  return null;
+}
+
+/// The `daravel` server of [root]`/.mcp.json`, which a team commits and
+/// every machine of it starts: a warning when it starts in a way that
+/// fails, or is too slow for an MCP client, on some of them. `null` when
+/// there is no such server, or it starts as `mcp:install` writes it.
+DoctorCheck? mcpConfigCheck(String root) {
+  final file = File(p.join(root, '.mcp.json'));
+  if (!file.existsSync()) {
+    return null;
+  }
+  final Object? json;
+  try {
+    json = jsonDecode(file.readAsStringSync());
+  } on FormatException catch (error) {
+    return DoctorCheck(
+      CheckStatus.warning,
+      '.mcp.json is not JSON',
+      '${error.message}: MCP clients cannot start the daravel server from '
+          'it.',
+    );
+  }
+  final entry = switch (json) {
+    {'mcpServers': {'daravel': final Map<Object?, Object?> entry}} => entry,
+    _ => null,
+  };
+  final command = entry?['command'];
+  if (command is! String) {
+    return null;
+  }
+  final args = [
+    if (entry?['args'] case final List<Object?> list)
+      for (final arg in list) '$arg',
+  ];
+  final name = p.posix
+      .basename(command.replaceAll(r'\', '/'))
+      .toLowerCase()
+      .replaceFirst(RegExp(r'\.exe$'), '');
+  // The entry mcp:install writes: `dart <launcher>`.
+  final launcher = [
+    mcpServerEntry['command'],
+    ...mcpServerEntry['args']! as List<Object?>,
+  ].join(' ');
+  final fix =
+      'Run `dartisan mcp:install --force` to register '
+      '`$launcher`, which starts a compiled server in about a '
+      'second on Windows, Linux and macOS alike.';
+  if (const {
+    'powershell',
+    'pwsh',
+    'cmd',
+    'bash',
+    'sh',
+    'zsh',
+    'fish',
+  }.contains(name)) {
+    return DoctorCheck(
+      CheckStatus.warning,
+      'The MCP server "daravel" starts with `$command`, a shell of one '
+          'operating system',
+      'A machine without it cannot start the server from the committed '
+          '.mcp.json. $fix',
+    );
+  }
+  if (name == 'dart' && args.firstOrNull == 'run') {
+    return DoctorCheck(
+      CheckStatus.warning,
+      'The MCP server "daravel" starts with `dart run`',
+      '`dart run` compiles the whole CLI on every start: minutes on '
+          'Windows, past an MCP client\'s connect timeout. $fix',
+    );
+  }
+  final script = args.firstOrNull;
+  if (name == 'dart' &&
+      script != null &&
+      script.endsWith('.dart') &&
+      !File(p.join(root, script)).existsSync()) {
+    return DoctorCheck(
+      CheckStatus.warning,
+      'The MCP server "daravel" starts $script, which the project does not '
+          'have',
+      'Run `dartisan mcp:install` to write it.',
     );
   }
   return null;
@@ -286,6 +393,35 @@ final class DoctorCommand extends DaravelCommand {
             'Run `dart pub get` here when .dart_tool/package_config.json '
             'was resolved on another system (Windows host vs WSL or a '
             'container). In a project only, not in a build bundle.',
+      )
+      ..addFlag(
+        'live',
+        negatable: false,
+        help:
+            'Ask the server running on this machine to diagnose itself '
+            '(DOCTOR_LIVE_TOKEN must be set for it): memory, readiness, the '
+            'database pool, queues, each isolate and its recent errors.',
+      )
+      ..addOption(
+        'url',
+        help:
+            'With --live: the server, on this machine (default: '
+            'http://127.0.0.1:APP_PORT; every process of APP_PROCESSES).',
+      )
+      ..addOption(
+        'token',
+        help: 'With --live: the token (default: DOCTOR_LIVE_TOKEN).',
+      )
+      ..addOption(
+        'queues',
+        help:
+            'With --live: queues to size besides the default one, comma '
+            'separated.',
+      )
+      ..addFlag(
+        'json',
+        negatable: false,
+        help: 'With --live: print what the server answered, as JSON.',
       );
   }
 
@@ -304,6 +440,9 @@ final class DoctorCommand extends DaravelCommand {
 
   @override
   Future<int> run() async {
+    if (argResults!['live'] as bool) {
+      return _live();
+    }
     final strict = argResults!['production'] as bool;
     final checks = await diagnose(
       production: strict,
@@ -443,6 +582,13 @@ final class DoctorCommand extends DaravelCommand {
       if (tooling != null) {
         checks.add(tooling);
       }
+      // Tooling of the machines that work on the project, not of the
+      // server: --production does not look at it.
+      if (!production) {
+        if (mcpConfigCheck(paths.root) case final mcp?) {
+          checks.add(mcp);
+        }
+      }
     }
     if (root != null) {
       final env = File(p.join(root, '.env'));
@@ -519,11 +665,24 @@ final class DoctorCommand extends DaravelCommand {
         ),
       );
     }
-    try {
-      await app.boot();
-    } catch (error) {
-      checks.add(DoctorCheck(CheckStatus.error, 'Application boot', '$error'));
-      return checks;
+    // An application that is already booted (a test's, see withApp) is
+    // checked as it is and left running.
+    final owned = !app.booted;
+    if (owned) {
+      // The pool of DB_POOL_SIZE=auto is the one the server sizes.
+      app.sizeForServing(vmArguments: vmOptions(dartVmOptions));
+      try {
+        await app.boot();
+        // As serve does: APP_ISOLATES=auto chose several isolates, and the
+        // booted application shows a store of one isolate the environment
+        // did not. Held to 1, without a second boot.
+        app.holdForIsolateState();
+      } catch (error) {
+        checks.add(
+          DoctorCheck(CheckStatus.error, 'Application boot', '$error'),
+        );
+        return checks;
+      }
     }
     try {
       await app.run(() async {
@@ -532,9 +691,336 @@ final class DoctorCommand extends DaravelCommand {
         );
       });
     } finally {
-      await app.shutdown();
+      if (owned) {
+        await app.shutdown();
+      }
     }
     return checks;
+  }
+
+  /// `doctor --live` (#448): asks each process of the server running here
+  /// for `/_daravel/doctor` and prints its checks. 1 when a check fails or
+  /// a process cannot be asked.
+  Future<int> _live() async {
+    final results = argResults!;
+    // Booted for its environment and settings only, as the server reads
+    // them (.env included).
+    final app = createApp();
+    final Env env;
+    final String? configured;
+    try {
+      await app.boot();
+      env = app.env;
+      configured = app.config.section<LiveDoctorConfig>().token;
+    } on Object catch (error) {
+      stderr.writeln('The application does not boot: $error');
+      return 1;
+    } finally {
+      await app.shutdown();
+    }
+    // Trimmed, as the server trims DOCTOR_LIVE_TOKEN.
+    final token = ((results['token'] as String?) ?? configured)?.trim();
+    if (token != null && token.isNotEmpty && !_headerSafe(token)) {
+      // Never shown: it is the server's secret.
+      stderr.writeln(
+        'The token holds a character an HTTP header cannot carry (a line '
+        'break, another control character or a non-ASCII one), so it is not '
+        "the server's DOCTOR_LIVE_TOKEN: check the value given.",
+      );
+      return 1;
+    }
+    if (token == null || token.isEmpty) {
+      stderr.writeln(
+        'DOCTOR_LIVE_TOKEN is not set, so the server serves no live '
+        'diagnosis. Set it (32 characters or more, for example `openssl '
+        'rand -hex 32`) in the environment the server starts with, restart '
+        'it, and run this where the same .env is read (or pass --token).',
+      );
+      return 1;
+    }
+    final List<Uri> targets;
+    // Pin the checked localhost addresses. Literal HTTPS targets also
+    // need the connection factory so a stalled handshake can be closed.
+    List<InternetAddress>? pinned;
+    final given = results['url'] as String?;
+    if (given != null) {
+      final uri = Uri.tryParse(given);
+      if (uri == null || !uri.hasScheme || !_loopbackUri(uri)) {
+        usageException(
+          '--url must be an http:// or https:// URL on this machine (localhost, '
+          '127.0.0.1 or [::1]): the server answers the live diagnosis '
+          'nowhere else, and the token is not sent elsewhere.',
+        );
+      }
+      if (uri.host.toLowerCase() == 'localhost') {
+        pinned = await _localhostLoopback();
+        if (pinned == null) {
+          stderr.writeln(
+            'localhost does not resolve to loopback addresses only here, so '
+            'the token could leave this machine: use --url with 127.0.0.1 or '
+            '[::1].',
+          );
+          return 1;
+        }
+      } else if (uri.isScheme('https')) {
+        pinned = [InternetAddress(uri.host)];
+      }
+      targets = [
+        uri.path.isEmpty || uri.path == '/'
+            ? uri.replace(path: LiveDoctorConfig.path)
+            : uri,
+      ];
+    } else {
+      final (options, refused) = _serveOptionsOf(env);
+      if (options == null) {
+        stderr.writeln('The server settings cannot be read: $refused');
+        return 1;
+      }
+      final processes = env.integer('APP_PROCESSES', 1);
+      targets = [
+        for (var index = 0; index < (processes < 1 ? 1 : processes); index++)
+          Uri(
+            scheme: 'http',
+            host: '127.0.0.1',
+            port: options.port + index,
+            path: LiveDoctorConfig.path,
+          ),
+      ];
+    }
+    final queues = results['queues'] as String?;
+    final json = results['json'] as bool;
+    final client = HttpClient()
+      ..connectionTimeout = _connectTimeout
+      ..findProxy = (_) => 'DIRECT';
+    if (pinned case final addresses?) {
+      client.connectionFactory = (uri, _, _) =>
+          _pinnedConnection(uri, addresses);
+    }
+    var failed = 0;
+    var incomplete = false;
+    final answers = <String, Object?>{};
+    try {
+      for (final base in targets) {
+        final target = queues == null || queues.trim().isEmpty
+            ? base
+            : base.replace(
+                queryParameters: {...base.queryParameters, 'queues': queues},
+              );
+        // Without user info or query: either may hold a secret.
+        final shown = Uri(
+          scheme: target.scheme,
+          host: target.host,
+          port: target.port,
+          path: target.path,
+        ).toString();
+        final Map<String, Object?> body;
+        try {
+          final request = await client.getUrl(target).timeout(_connectTimeout);
+          // A redirect is never followed: the token would go along.
+          request
+            ..followRedirects = false
+            ..headers.set('authorization', 'Bearer $token');
+          final response = await request.close().timeout(
+            const Duration(seconds: 15),
+          );
+          final text = await response
+              .transform(utf8.decoder)
+              .join()
+              .timeout(const Duration(seconds: 15));
+          if (response.statusCode != 200) {
+            stderr.writeln(
+              '$shown answered ${response.statusCode}: ${switch (response.statusCode) {
+                401 => 'the token is not the server\'s DOCTOR_LIVE_TOKEN',
+                >= 300 && < 400 => 'a redirect (to ${redactUrlInText(response.headers.value('location') ?? 'nowhere')}), not followed: ask the server itself with --url',
+                404 => 'the live diagnosis is off there (DOCTOR_LIVE_TOKEN unset when it started), or it is not a Daravel server',
+                _ => 'not a live diagnosis',
+              }}.',
+            );
+            failed++;
+            continue;
+          }
+          body = (jsonDecode(text) as Map).cast<String, Object?>();
+        } on Object catch (error) {
+          // The kind of failure only: an exception's text may quote a
+          // header, the token's included.
+          stderr.writeln('Cannot ask $shown: ${_askFailure(error)}');
+          failed++;
+          continue;
+        }
+        // Evaluated whatever the output: --json exits 1 on a failed check
+        // too.
+        final report = LiveReport(body);
+        final checks = report.checks();
+        failed += checks.where((c) => c.status == .error).length;
+        incomplete = incomplete || !report.complete;
+        if (json) {
+          answers[shown] = body;
+          continue;
+        }
+        stdout.writeln(targets.length > 1 ? '$shown\n' : '');
+        for (final check in checks) {
+          stdout.writeln(
+            '${check.symbol} ${check.title}'
+            '${check.detail == null ? '' : '\n         ${check.detail}'}',
+          );
+        }
+      }
+    } finally {
+      client.close(force: true);
+    }
+    if (json) {
+      stdout.writeln(
+        const JsonEncoder.withIndent('  ').convert(
+          targets.length == 1 && answers.length == 1
+              ? answers.values.single
+              : answers,
+        ),
+      );
+    } else {
+      stdout.writeln(
+        failed > 0
+            ? '\n$failed check(s) need attention.'
+            : incomplete
+            ? '\nNo check failed, but the answer is incomplete: not every '
+                  'isolate reported (see above).'
+            : '\nAll checks passed.',
+      );
+    }
+    return failed == 0 ? 0 : 1;
+  }
+
+  /// Whether [token] can go in a header as it is: printable ASCII only.
+  static bool _headerSafe(String token) =>
+      token.codeUnits.every((c) => c >= 0x20 && c < 0x7F);
+
+  /// How `--url` resolves `localhost`, for tests.
+  @visibleForTesting
+  static Future<List<InternetAddress>> Function(String host) lookup =
+      InternetAddress.lookup;
+
+  /// The addresses `localhost` resolves to here, or null unless there is
+  /// one and every one is a loopback address.
+  static Future<List<InternetAddress>?> _localhostLoopback() async {
+    try {
+      final addresses = await lookup('localhost');
+      return addresses.isNotEmpty && addresses.every((a) => a.isLoopback)
+          ? addresses
+          : null;
+    } on SocketException {
+      return null;
+    }
+  }
+
+  static const _connectTimeout = Duration(seconds: 5);
+
+  /// A connection to [uri]'s port at the first of [addresses] that takes
+  /// it, with TLS over it for https (the certificate checked against
+  /// [uri]'s host): `localhost` is not looked up again, so the token goes
+  /// only to an address that was checked.
+  static Future<ConnectionTask<Socket>> _pinnedConnection(
+    Uri uri,
+    List<InternetAddress> addresses,
+  ) async {
+    var cancelled = false;
+    void Function()? cancelTcp;
+    RawSocket? handshaking;
+
+    void cancel() {
+      if (cancelled) {
+        return;
+      }
+      cancelled = true;
+      cancelTcp?.call();
+      handshaking?.close().ignore();
+    }
+
+    Future<T> connect<T>(
+      Future<ConnectionTask<T>> Function(InternetAddress, int) open,
+    ) async {
+      SocketException? failure;
+      for (final address in addresses) {
+        if (cancelled) {
+          break;
+        }
+        try {
+          final task = await open(address, uri.port);
+          cancelTcp = task.cancel;
+          if (cancelled) {
+            task.cancel();
+          }
+          return await task.socket;
+        } on SocketException catch (error) {
+          failure = error;
+        } finally {
+          cancelTcp = null;
+        }
+      }
+      throw failure ?? const SocketException('Connection cancelled');
+    }
+
+    Future<Socket> start() async {
+      if (!uri.isScheme('https')) {
+        final socket = await connect(Socket.startConnect);
+        if (cancelled) {
+          socket.destroy();
+          throw const SocketException('Connection cancelled');
+        }
+        return socket;
+      }
+
+      // SecureSocket.secure detaches the transport. Keep the raw socket
+      // reachable until TLS finishes so cancellation can close it.
+      final raw = await connect(RawSocket.startConnect);
+      handshaking = raw;
+      try {
+        if (cancelled) {
+          throw const SocketException('Connection cancelled');
+        }
+        final secure = await RawSecureSocket.secure(raw, host: uri.host);
+        if (cancelled) {
+          secure.close().ignore();
+          throw const SocketException('Connection cancelled');
+        }
+        return PinnedSecureSocket(secure);
+      } on Object {
+        raw.close().ignore();
+        rethrow;
+      } finally {
+        handshaking = null;
+      }
+    }
+
+    // One deadline covers all TCP attempts and the TLS handshake.
+    final socket = start().timeout(
+      _connectTimeout,
+      onTimeout: () {
+        cancel();
+        throw TimeoutException('Connection timed out', _connectTimeout);
+      },
+    );
+    return ConnectionTask.fromSocket(socket, cancel);
+  }
+
+  /// What went wrong asking a server, without the exception's text.
+  static String _askFailure(Object error) => switch (error) {
+    TimeoutException() => 'no answer in time',
+    SocketException(:final osError?) => 'cannot connect (${osError.message})',
+    SocketException() => 'cannot connect',
+    HandshakeException() => 'the TLS handshake failed',
+    FormatException() || TypeError() => 'the answer is not a live diagnosis',
+    HttpException() => 'the HTTP exchange failed',
+    _ => 'it failed (${error.runtimeType})',
+  };
+
+  static bool _loopbackUri(Uri uri) {
+    if (uri.scheme != 'http' && uri.scheme != 'https') {
+      return false;
+    }
+    final host = uri.host.toLowerCase();
+    if (host == 'localhost') {
+      return true;
+    }
+    return InternetAddress.tryParse(host)?.isLoopback ?? false;
   }
 
   /// Whether [a] and [b] are one directory, links resolved.
@@ -629,11 +1115,52 @@ final class DoctorCommand extends DaravelCommand {
         ),
       );
     }
-    final serve = ServeOptions.fromEnv(env);
+    // `serve` would refuse to start: an error, and the checks that need
+    // what it reads are left out.
+    final (serve, refused) = _serveOptionsOf(
+      env,
+      isolates: app.serverSizing?.isolates,
+    );
+    if (refused != null) {
+      checks.add(
+        DoctorCheck(
+          CheckStatus.error,
+          'The server settings are refused',
+          refused,
+        ),
+      );
+    }
+    // APP_PROCESSES that serve cannot read: an error in every environment,
+    // and the checks that count processes are left out.
+    int? processes;
+    try {
+      processes = env.integer('APP_PROCESSES', 1);
+    } on EnvException catch (error) {
+      checks.add(
+        DoctorCheck(
+          CheckStatus.error,
+          'The process settings are refused',
+          error.message,
+        ),
+      );
+    }
     final connection = db.connections[db.defaultConnection];
-    // The pool the driver really opens: DB_POOL_SIZE, or `pool=` in DB_URL.
-    final pool =
-        connection?.options['pool'] as int? ?? env.integer('DB_POOL_SIZE', 10);
+    // The pool the driver really opens: DB_POOL_SIZE, `pool=` in DB_URL,
+    // or the connection's own; the driver's 10 without one. Another
+    // driver's pool is its own.
+    var pool = 10;
+    if (DatabaseConfig.pooledDrivers.contains(connection?.driver)) {
+      try {
+        pool =
+            DatabaseConfig.poolSizeOption(
+              connection?.options['pool'],
+              connection: db.defaultConnection,
+            ) ??
+            10;
+      } on ConfigException {
+        // The boot refused it, and said so.
+      }
+    }
     final appZone = env.string('APP_TIMEZONE', 'UTC');
     if (appZone.toUpperCase() != 'UTC' &&
         env.string('SCHEDULE_TIMEZONE', '').isEmpty &&
@@ -676,24 +1203,28 @@ final class DoctorCommand extends DaravelCommand {
         ),
       );
     }
-    if (driver == 'pgsql' || driver == 'mysql' || driver == 'mariadb') {
+    if (serve != null &&
+        processes != null &&
+        DatabaseConfig.pooledDrivers.contains(driver)) {
       // Every isolate opens a pool of its own: the HTTP workers, the
       // embedded queue worker and scheduler, in each of APP_PROCESSES
       // processes. Leave room for separate workers, migrations and other
       // clients (a Laravel app on the same database).
-      final processes = env.integer('APP_PROCESSES', 1);
-      final embedded =
-          (serve.embedQueue ? 1 : 0) + (serve.embedScheduler ? 1 : 0);
-      final total = pool * (serve.isolates + embedded) * processes;
+      // 1 or less is one process, as the server and the planner count it.
+      final counted = processes < 1 ? 1 : processes;
+      final embedded = serve.embeddedIsolates;
+      // APP_ISOLATES=0 serves in the process: one isolate.
+      final serving = serve.isolates < 1 ? 1 : serve.isolates;
+      final total = pool * (serving + embedded) * counted;
       final formula = [
         '$pool × ',
         if (embedded > 0) '(',
-        '${serve.isolates} isolates',
+        '$serving isolates',
         if (embedded > 0) ' + $embedded embedded)',
-        if (processes > 1) ' × $processes processes',
+        if (counted > 1) ' × $counted processes',
         ' = $total',
       ].join();
-      final isPostgres = driver == 'pgsql';
+      final isPostgres = DatabaseConfig.postgresDrivers.contains(driver);
       int? limit;
       if (reachable) {
         try {
@@ -743,7 +1274,7 @@ final class DoctorCommand extends DaravelCommand {
     if (idleTransactionTimeoutCheck(connection) case final check?) {
       checks.add(check);
     }
-    if (db.sharesSqliteFile(serve.isolates)) {
+    if (serve != null && db.sharesSqliteFile(serve.isolates)) {
       checks.add(
         DoctorCheck(
           CheckStatus.notice,
@@ -755,8 +1286,52 @@ final class DoctorCommand extends DaravelCommand {
         ),
       );
     }
-    final cores = Platform.numberOfProcessors;
-    if (serve.isolates == 1 && cores > 1) {
+    // What auto chose and why: the line the server logs when it starts.
+    if (app.describeServerSizing() case final sized?) {
+      checks.add(
+        DoctorCheck(CheckStatus.notice, 'What a server starts with', sized),
+      );
+    }
+    if (serve != null) {
+      for (final kept in app.isolateLocalState(serve.isolates)) {
+        checks.add(
+          DoctorCheck(
+            CheckStatus.notice,
+            '${kept.setting} kept in each of ${serve.isolates} isolates',
+            kept.advice,
+          ),
+        );
+      }
+      // What serve refuses when it starts, in the process that starts the
+      // others with APP_PROCESSES.
+      if (app.queueRefusal(serve) case final refused?) {
+        checks.add(
+          DoctorCheck(
+            CheckStatus.error,
+            'The queue settings are refused',
+            refused,
+          ),
+        );
+      }
+    }
+    // What serve warns of once with APP_PROCESSES.
+    if (processes != null) {
+      for (final kept in app.processLocalState(processes)) {
+        checks.add(
+          DoctorCheck(
+            CheckStatus.warning,
+            '${kept.setting} differs between the $processes processes',
+            kept.advice,
+          ),
+        );
+      }
+    }
+    final cores = usableProcessors;
+    // What auto chose is said in its line, with why.
+    if (serve != null &&
+        serve.isolates == 1 &&
+        cores > 1 &&
+        app.serverSizing?.isolates == null) {
       checks.add(
         DoctorCheck(
           CheckStatus.notice,
@@ -770,15 +1345,17 @@ final class DoctorCommand extends DaravelCommand {
         ),
       );
     }
-    final budget = isolateBudgetAdvice(
-      isolates: serve.isolates,
-      hashing: app.config.section<HashConfig>().effectiveConcurrencyFor(
-        vmOptions(dartVmOptions),
-      ),
-      concurrency: Concurrency.maxWorkers,
-      embedded: serve.embeddedIsolates,
-      vmArguments: vmOptions(dartVmOptions),
-    );
+    final budget = serve == null
+        ? null
+        : isolateBudgetAdvice(
+            isolates: serve.isolates,
+            hashing: app.config.section<HashConfig>().effectiveConcurrencyFor(
+              vmOptions(dartVmOptions),
+            ),
+            concurrency: Concurrency.maxWorkers,
+            embedded: serve.embeddedIsolates,
+            vmArguments: vmOptions(dartVmOptions),
+          );
     if (budget != null) {
       checks.add(
         DoctorCheck(
@@ -791,8 +1368,30 @@ final class DoctorCommand extends DaravelCommand {
       );
     }
     checks.addAll(_clusterChecks(app));
-    if (production) {
-      checks.addAll(_topologyChecks(app, serve.isolates, cores));
+    // What a server logs as warnings when it starts (#735); a notice here,
+    // so that `--production` does not fail on advice.
+    for (final kept in app.localDisksAcrossInstances()) {
+      checks.add(
+        DoctorCheck(
+          CheckStatus.notice,
+          '${kept.setting} keeps its files on this machine',
+          kept.advice,
+        ),
+      );
+    }
+    if (production && processes != null) {
+      try {
+        checks.addAll(_topologyChecks(app, serve?.isolates, processes, cores));
+      } on EnvException catch (error) {
+        // Its opt-out cannot be read: serve refuses it.
+        checks.add(
+          DoctorCheck(
+            CheckStatus.error,
+            'The process settings are refused',
+            error.message,
+          ),
+        );
+      }
     }
     final logLevel = LogLevel.parse(env.string('LOG_LEVEL', 'debug'));
     if (logLevel.index < LogLevel.warning.index) {
@@ -808,6 +1407,7 @@ final class DoctorCommand extends DaravelCommand {
     }
     if (connection?.driver == 'sqlite' &&
         connection?.database == ':memory:' &&
+        serve != null &&
         serve.isolates > 1) {
       checks.add(
         const DoctorCheck(
@@ -818,22 +1418,42 @@ final class DoctorCommand extends DaravelCommand {
       );
     }
 
-    try {
-      final socket = await ServerSocket.bind(serve.host, serve.port);
-      await socket.close();
-      checks.add(
-        DoctorCheck(CheckStatus.ok, 'Port ${serve.host}:${serve.port} is free'),
-      );
-    } on SocketException catch (e) {
-      checks.add(
-        DoctorCheck(
-          CheckStatus.warning,
-          'Port ${serve.host}:${serve.port} is in use',
-          e.message,
-        ),
-      );
+    if (serve != null) {
+      try {
+        final socket = await ServerSocket.bind(serve.host, serve.port);
+        await socket.close();
+        checks.add(
+          DoctorCheck(
+            CheckStatus.ok,
+            'Port ${serve.host}:${serve.port} is free',
+          ),
+        );
+      } on SocketException catch (e) {
+        final reason = e.osError?.message ?? e.message;
+        checks.add(
+          addressInUse(e)
+              // A notice, never a failure of `doctor --production`: on a
+              // redeploy the server being replaced holds the port until
+              // the restart the gate allows, and doctor cannot tell that
+              // listener from another program's.
+              ? DoctorCheck(
+                  CheckStatus.notice,
+                  'Port ${serve.host}:${serve.port} is in use',
+                  'Expected while the server being replaced still runs; '
+                      'otherwise another program holds it ($reason).',
+                )
+              // Any other refusal (an address this machine does not have,
+              // a port it may not bind) refuses `serve` the same way.
+              : DoctorCheck(
+                  CheckStatus.warning,
+                  'Port ${serve.host}:${serve.port} cannot be bound',
+                  '$reason. `serve` cannot listen there either: check '
+                      'APP_HOST and APP_PORT.',
+                ),
+        );
+      }
+      checks.add(bodyLimitsCheck(app, serve));
     }
-    checks.add(bodyLimitsCheck(app, serve));
 
     if (root != null) {
       final storage = Directory(p.join(root, 'storage'));
@@ -870,6 +1490,7 @@ final class DoctorCommand extends DaravelCommand {
         ),
       );
     }
+    checks.addAll(await waitingJobsChecks(app, reachable: reachable));
     return checks;
   }
 
@@ -957,11 +1578,18 @@ final class DoctorCommand extends DaravelCommand {
   /// processes, and the VM option for allocation-heavy endpoints. The
   /// advice is a notice; stores that `serve` refuses under
   /// `APP_PROCESSES > 1` (ADR-027) are an error, as they are there.
-  List<DoctorCheck> _topologyChecks(Application app, int isolates, int cores) {
+  ///
+  /// [isolates] is null when `serve` refuses its settings: only the store
+  /// check, which does not need it, runs then.
+  List<DoctorCheck> _topologyChecks(
+    Application app,
+    int? isolates,
+    int processes,
+    int cores,
+  ) {
     final env = app.env;
-    final processes = env.integer('APP_PROCESSES', 1);
     final checks = <DoctorCheck>[];
-    if (processes <= 1 && isolates >= 4) {
+    if (isolates != null && processes <= 1 && isolates >= 4) {
       final suggested = cores ~/ 2 < 1 ? 1 : cores ~/ 2;
       checks.add(
         DoctorCheck(
@@ -991,7 +1619,7 @@ final class DoctorCommand extends DaravelCommand {
         );
       }
     }
-    if (isolates > 1 || processes > 1) {
+    if (isolates != null && (isolates > 1 || processes > 1)) {
       checks.add(
         const DoctorCheck(
           CheckStatus.notice,
@@ -1020,6 +1648,32 @@ final class DoctorCommand extends DaravelCommand {
       return const [];
     }
     final checks = <DoctorCheck>[];
+    // Since 1.29 load shedding also counts the time queries wait for a
+    // pooled database connection: a threshold chosen for the event loop
+    // alone (200ms was the .env.example value before) refuses requests in
+    // short bursts.
+    final rawDelay = app.env.maybeString('HTTP_MAX_QUEUE_DELAY')?.trim();
+    if (rawDelay != null && rawDelay.isNotEmpty) {
+      Duration? delay;
+      try {
+        delay = ServeOptions.parseMaxQueueDelay(rawDelay);
+      } on Exception {
+        // Refused at serve (an EnvException; a number too large for a
+        // duration, a FormatException); not a note.
+      }
+      if (delay != null && delay < ServeOptions.defaultMaxQueueDelay) {
+        checks.add(
+          DoctorCheck(
+            CheckStatus.notice,
+            'HTTP_MAX_QUEUE_DELAY=$rawDelay is below the 500ms default',
+            'Since 1.29 it also counts the time queries wait for a pooled '
+                'database connection, so a short burst can answer 503 '
+                '(200ms was the .env.example value before 1.29). Remove it '
+                'for the default, or keep it if you measured it.',
+          ),
+        );
+      }
+    }
     final key = app.env.maybeString('APP_KEY') ?? '';
     if (key.isEmpty) {
       checks.add(
@@ -1095,13 +1749,15 @@ final class DoctorCommand extends DaravelCommand {
           CheckStatus.notice,
           'APP_URL is https; the server itself speaks plain HTTP',
           'TLS ends at a proxy in front of it. Requests see https and the '
-              'public host only from a proxy TrustProxiesMiddleware trusts '
+              'public host only from a proxy TRUSTED_PROXIES trusts '
               '(X-Forwarded-Proto and -Host from anyone else are ignored).',
         ),
       );
     }
-    final serve = ServeOptions.fromEnv(app.env);
-    if (serve.maxBodyBytes == null) {
+    // Settings serve refuses are reported with the other app checks.
+    // Only the limits are read here: the number of isolates does not count.
+    final (serve, _) = _serveOptionsOf(app.env);
+    if (serve != null && serve.maxBodyBytes == null) {
       checks.add(
         const DoctorCheck(
           CheckStatus.warning,
@@ -1132,9 +1788,11 @@ final class DoctorCommand extends DaravelCommand {
       );
     }
     final headerLimitsOff = [
-      if (serve.maxHeaderBytes == null) 'HTTP_MAX_HEADER_BYTES',
-      if (serve.maxHeaderLineBytes == null) 'HTTP_MAX_HEADER_LINE_BYTES',
-      if (serve.maxHeaders == null) 'HTTP_MAX_HEADERS',
+      if (serve != null && serve.maxHeaderBytes == null)
+        'HTTP_MAX_HEADER_BYTES',
+      if (serve != null && serve.maxHeaderLineBytes == null)
+        'HTTP_MAX_HEADER_LINE_BYTES',
+      if (serve != null && serve.maxHeaders == null) 'HTTP_MAX_HEADERS',
     ];
     if (headerLimitsOff.isNotEmpty) {
       checks.add(
@@ -1259,11 +1917,14 @@ final class TestCommand extends Command<int> {
   ];
 
   /// The environment of the `dart test` process: [environment] without
-  /// [mcpRunCommandVariable].
+  /// [mcpRunCommandVariable] and [mcpBuildLockVariable], as from a
+  /// terminal.
   static Map<String, String> testEnvironment(Map<String, String> environment) =>
       {
         for (final MapEntry(:key, :value) in environment.entries)
-          if (key.toUpperCase() != mcpRunCommandVariable) key: value,
+          if (key.toUpperCase() != mcpRunCommandVariable &&
+              key.toUpperCase() != mcpBuildLockVariable)
+            key: value,
       };
 
   @override
@@ -1302,8 +1963,18 @@ final class TestCommand extends Command<int> {
 /// the prebuilt for the target (`dart compile exe` is no alternative: it
 /// refuses packages with build hooks).
 final class BuildCommand extends Command<int> {
-  /// The `dartisan build` command.
-  BuildCommand() {
+  /// The `dartisan build` command; the native build runs `dart build cli`.
+  BuildCommand() : this._(null);
+
+  /// A test seam: [build] stands in for the native build. It receives the
+  /// arguments `dart` would get (`build cli ...`) and the project root, and
+  /// returns the exit code; the rest of the command runs as usual.
+  @visibleForTesting
+  BuildCommand.withCompiler(
+    Future<int> Function(List<String> args, String root) build,
+  ) : this._(build);
+
+  BuildCommand._(this._build) {
     argParser
       ..addOption(
         'output',
@@ -1354,8 +2025,21 @@ final class BuildCommand extends Command<int> {
         help:
             'Overwrite an existing Dockerfile; build --no-sqlite even when '
             'DB_CONNECTION is sqlite.',
+      )
+      ..addMultiOption(
+        'include',
+        valueHelp: 'path',
+        help:
+            'Copy a file or directory the server reads at run time (public, '
+            'database, ...) into the bundle at the same relative path. '
+            'Repeatable. Refused: absolute and drive paths, paths outside '
+            'the project (also through a symbolic link), bin/ and lib/, '
+            '.env files, the build output. Inside a directory .env files, '
+            'symbolic links and named pipes are not copied.',
       );
   }
+
+  final Future<int> Function(List<String> args, String root)? _build;
 
   @override
   String get name => 'build';
@@ -1408,6 +2092,21 @@ final class BuildCommand extends Command<int> {
     final targetOs = r['target-os'] as String?;
     final targetArch = r['target-arch'] as String?;
     final withSqlite = r['sqlite'] as bool;
+    final includes = r['include'] as List<String>;
+    final includeOutputs = [
+      output,
+      if (r['with-cli'] as bool) p.join(p.dirname(output), 'dartisan'),
+    ];
+    // Checked before the build: a wrong path should not cost a compile.
+    final includeErrors = bundleIncludeErrors(
+      paths.root,
+      includes,
+      outputs: includeOutputs,
+    );
+    if (includeErrors.isNotEmpty) {
+      includeErrors.forEach(stderr.writeln);
+      return 1;
+    }
     if (!withSqlite) {
       final connection =
           projectEnvValue(paths.root, 'DB_CONNECTION') ?? 'sqlite';
@@ -1435,7 +2134,7 @@ final class BuildCommand extends Command<int> {
           targetArch: targetArch,
         );
         stdout.writeln('dart ${args.join(' ')}');
-        final code = await _runBuild(args, paths.root);
+        final code = await (_build ?? _runBuild)(args, paths.root);
         if (code != 0) {
           return code;
         }
@@ -1458,10 +2157,37 @@ final class BuildCommand extends Command<int> {
       );
     }
     final bundle = Directory(p.join(paths.root, output, 'bundle'));
-    final size = bundle
-        .listSync(recursive: true)
-        .whereType<File>()
-        .fold<int>(0, (sum, f) => sum + f.lengthSync());
+    if (includes.isNotEmpty) {
+      // Checked again against the built bundle, then copied.
+      final copy = copyBundleIncludes(
+        paths.root,
+        bundle.path,
+        includes,
+        outputs: includeOutputs,
+      );
+      for (final (why, label) in const [
+        (
+          IncludeSkip.link,
+          'symbolic links; include their target, or create them on the '
+              'server (storage:link)',
+        ),
+        (IncludeSkip.special, 'not regular files: pipes, sockets, devices'),
+      ]) {
+        if (copy.skipped[why] case final entries?) {
+          stdout.writeln('Not copied ($label): $entries.');
+        }
+      }
+      if (copy.errors.isNotEmpty) {
+        copy.errors.forEach(stderr.writeln);
+        return 1;
+      }
+      stdout.writeln('Included ${includes.join(', ')} (${copy.files} files).');
+    }
+    final hint = bundleIncludeHint(paths.root, includes);
+    if (hint != null) {
+      stdout.writeln(hint);
+    }
+    final size = _directorySize(bundle.path);
     stdout.writeln(
       'Built ${p.join(output, 'bundle')} '
       '(${(size / 1024 / 1024).toStringAsFixed(1)} MB; '
@@ -1502,6 +2228,25 @@ final class BuildCommand extends Command<int> {
     }
     return code;
   }
+}
+
+/// The bytes of the files under [path], walked one directory listing at a
+/// time: an included tree may be large. Links are not followed.
+int _directorySize(String path) {
+  var size = 0;
+  final pending = [path];
+  while (pending.isNotEmpty) {
+    for (final entry in Directory(
+      pending.removeLast(),
+    ).listSync(followLinks: false)) {
+      if (entry is Directory) {
+        pending.add(entry.path);
+      } else if (entry is File) {
+        size += entry.lengthSync();
+      }
+    }
+  }
+  return size;
 }
 
 /// Operating systems `dartisan build --target-os` accepts.
@@ -1681,6 +2426,253 @@ void removeBundledSqlite(String bundle) {
     }
   }
 }
+
+/// The queues the worker embedded in `serve` consumes: those of the
+/// workers of `SERVER_EMBED_QUEUE_WORKERS` when it names any (#493), else
+/// `SERVER_EMBED_QUEUES` (comma separated), else the default queue, as
+/// `embedded_workers.dart` reads them; empty without `SERVER_EMBED_QUEUE`,
+/// and when `serve` refuses its settings (it does not start, so nothing is
+/// embedded; doctor reports the refusal itself).
+@visibleForTesting
+List<String> embeddedQueueNames(Env env, QueueConfig queue) =>
+    (_serveOptionsOf(env).$1?.embedQueue ?? false)
+    ? _embedQueueList(env, queue)
+    : const [];
+
+/// The queues of the workers of `SERVER_EMBED_QUEUE_WORKERS`, else
+/// `SERVER_EMBED_QUEUES`, else the default queue, whether or not the queue
+/// worker is embedded: what `serve --embed-queue` would take.
+List<String> _embedQueueList(Env env, QueueConfig queue) {
+  final groups = _serveOptionsOf(env).$1?.embedQueueWorkers ?? const [];
+  if (groups.isNotEmpty) {
+    return {for (final group in groups) ...group.queues}.toList();
+  }
+  return [
+    for (final name
+        in (env.maybeString('SERVER_EMBED_QUEUES') ?? queue.defaultQueue).split(
+          ',',
+        ))
+      if (name.trim().isNotEmpty) name.trim(),
+  ];
+}
+
+/// [duration] for a title: `90 seconds`, `1 minute`, `5 minutes`.
+String _spanOf(Duration duration) {
+  final seconds = duration.inSeconds;
+  if (seconds % 60 != 0 || seconds == 0) {
+    return seconds == 1 ? '1 second' : '$seconds seconds';
+  }
+  final minutes = duration.inMinutes;
+  return minutes == 1 ? '1 minute' : '$minutes minutes';
+}
+
+/// Notices about jobs of the database queue that nobody takes (#453): per
+/// queue, the jobs available for longer than [waiting] and not reserved,
+/// with the likely cause.
+///
+/// A job dispatched to a queue no worker listens on is stored and then
+/// never runs, and nothing else says so. The embedded worker listens on the
+/// default queue only unless `SERVER_EMBED_QUEUES` lists more, which is the
+/// usual cause; a separate `queue:work --queue=...` that keeps up leaves no
+/// such jobs, so it gives no notice. They are notices, not warnings:
+/// `doctor --production` must not fail on a backlog, since the deploy or
+/// restart it gates is what drains it.
+///
+/// Empty for other drivers. With [reachable] false (doctor could not reach
+/// the database) or a jobs table that cannot be read, one notice says the
+/// check was skipped.
+@visibleForTesting
+Future<List<DoctorCheck>> waitingJobsChecks(
+  Application app, {
+  Duration waiting = const Duration(minutes: 5),
+  bool reachable = true,
+}) async {
+  final queue = app.config.section<QueueConfig>();
+  if (queue.defaultConnection != 'database') {
+    return const [];
+  }
+  DoctorCheck skipped(String why) =>
+      DoctorCheck(CheckStatus.notice, 'Waiting jobs (check skipped)', why);
+  if (!reachable) {
+    return [skipped('The database is unreachable.')];
+  }
+  final cutoff = Clock.now().millisecondsSinceEpoch ~/ 1000 - waiting.inSeconds;
+  // Only `queue` is indexed, so this reads the whole table: nothing for an
+  // ordinary backlog, seconds for one of millions of rows.
+  QueryBuilder waitingOn() => DB
+      .table(queue.table)
+      .whereNull('reserved_at')
+      .where('available_at', '<=', cutoff);
+  final List<Map<String, Object?>> rows;
+  try {
+    rows = await waitingOn()
+        .select(['queue'])
+        .selectRaw('COUNT(*) AS waiting')
+        .groupBy(['queue'])
+        .orderBy('queue')
+        .get();
+  } catch (error) {
+    return [
+      skipped(
+        'The table [${queue.table}] could not be read: '
+        '${'$error'.split('\n').first}',
+      ),
+    ];
+  }
+  final manager = app.container.make<QueueManager>();
+  bool Function(String)? known;
+  try {
+    known = app.container.make<JobRegistry>().has;
+  } catch (_) {
+    // No registry: only the shape of a payload decides.
+  }
+  // Per queue, the oldest waiting jobs (at most [_payloadSample]) by whose
+  // payloads they are: this application's, another runtime's (Laravel),
+  // which only its own workers take, or ones that cannot be decoded, which
+  // no worker runs. And whether `queue:pause` paused the queue.
+  final waitingRows = <_WaitingQueue>[];
+  for (final row in rows) {
+    if (row case {'queue': final String name, 'waiting': final Object count}) {
+      var (checked, ours, foreign, broken) = (0, 0, 0, 0);
+      try {
+        final sample = await waitingOn()
+            .select(['payload'])
+            .where('queue', name)
+            .orderBy('available_at')
+            .orderBy('id')
+            .limit(_payloadSample)
+            .get();
+        for (final job in sample) {
+          checked++;
+          final payload = job['payload'];
+          Object? decoded;
+          if (payload is String) {
+            try {
+              decoded = jsonDecode(payload);
+            } on FormatException {
+              // Counted below as not decoded.
+            }
+          }
+          if (decoded is! Map<String, Object?>) {
+            broken++;
+          } else if (DatabaseQueue.isForeignPayload(
+            payload as String,
+            isKnownJob: known,
+          )) {
+            foreign++;
+          } else {
+            ours++;
+          }
+        }
+      } catch (_) {
+        // The payloads cannot be read: the queue is taken as this
+        // application's (checked stays 0).
+      }
+      var paused = false;
+      try {
+        paused = await manager.isPaused(name);
+      } catch (_) {
+        // The signal store cannot be read: workers then work the queue.
+      }
+      waitingRows.add((
+        name: name,
+        count: count,
+        checked: checked,
+        ours: ours > 0 || checked == 0,
+        foreign: foreign,
+        broken: broken,
+        paused: paused,
+      ));
+    }
+  }
+  final serve = _serveOptionsOf(app.env).$1;
+  final embedOn = serve?.embedQueue ?? false;
+  final listed = _embedQueueList(app.env, queue);
+  final embedded = embedOn ? listed : const <String>[];
+  // One SERVER_EMBED_QUEUES value for every queue it misses, so a single
+  // change settles them all.
+  final unlisted = [
+    for (final row in waitingRows)
+      if (row.ours && !row.paused && !listed.contains(row.name)) row.name,
+  ];
+  final groups = serve?.embedQueueWorkers ?? const <EmbeddedQueueWorkers>[];
+  // With SERVER_EMBED_QUEUE_WORKERS, a worker of its own for the queues it
+  // misses.
+  final suggested = groups.isEmpty
+      ? '`SERVER_EMBED_QUEUES=${[...listed, ...unlisted].join(',')}`'
+      : '`${EmbeddedQueueWorkers.variable}='
+            '${[...groups, unlisted.join(',')].join(';')}`';
+  // Workers registered with `withEmbeddedWorker` (Horizon among them) take
+  // the queues of their own configuration, which doctor does not read.
+  final others = serve?.embedWorkers ?? const <String>[];
+  return [
+    for (final (:name, :count, :checked, :ours, :foreign, :broken, :paused)
+        in waitingRows)
+      DoctorCheck(
+        CheckStatus.notice,
+        '$count job(s) on queue [$name] waiting over ${_spanOf(waiting)}',
+        [
+          if (!ours && foreign > 0)
+            'They were pushed by another runtime (Laravel?), whose own '
+                'workers take them: those workers are behind or not running.'
+          else if (!ours)
+            'Their payloads cannot be decoded ($broken of $checked checked), '
+                'so no worker runs them: remove them, or fix the payload.'
+          else if (paused)
+            // queue:continue reads up to the first colon as the connection.
+            'Queue [$name] is paused: workers skip it until '
+                '`dartisan queue:continue '
+                '${name.contains(':') ? '${queue.defaultConnection}:' : ''}'
+                '$name`.'
+          else if (embedded.contains(name))
+            'The embedded worker consumes [$name] but is behind or not '
+                'running: check the server log, or add a '
+                '`dartisan queue:work --queue=$name` process.'
+          else if (embedOn)
+            '${groups.isEmpty ? 'The embedded worker consumes' : 'The embedded workers consume'} '
+                '${embedded.isEmpty ? 'no queue' : '${embedded.join(',')} only'}'
+                ': set $suggested, or run `dartisan queue:work --queue=$name`.'
+          else
+            'Doctor sees no worker for [$name] (it cannot see '
+                '`serve --embed-queue` or a separate `queue:work`). If none '
+                'runs, start `dartisan queue:work --queue=$name`, or `serve` '
+                'with SERVER_EMBED_QUEUE=true'
+                '${listed.contains(name) ? '' : ' and $suggested'}.',
+          if (others.isNotEmpty && ours && !paused && !embedded.contains(name))
+            'SERVER_EMBED_WORKERS=${others.join(',')} runs beside serve as '
+                'well: if one of them should take [$name], check that its '
+                'queues list it.',
+          // Beside this application's jobs: the others the sample found.
+          if (ours && foreign > 0)
+            'Of the $checked oldest checked, $foreign '
+                '${foreign == 1 ? 'was' : 'were'} pushed by another runtime '
+                '(Laravel?), whose own workers take '
+                '${foreign == 1 ? 'it' : 'them'}.',
+          if (broken > 0 && (ours || foreign > 0))
+            'Of the $checked oldest checked, $broken cannot be decoded, so no '
+                'worker runs ${broken == 1 ? 'it' : 'them'}.',
+        ].join(' '),
+      ),
+  ];
+}
+
+/// How many of the oldest waiting jobs of a queue `waitingJobsChecks`
+/// reads the payload of.
+const int _payloadSample = 50;
+
+/// A queue with jobs waiting, as `waitingJobsChecks` reports it: of the
+/// [checked] oldest, [foreign] were pushed by another runtime and [broken]
+/// cannot be decoded; [ours] when one is this application's or none could
+/// be read.
+typedef _WaitingQueue = ({
+  String name,
+  Object count,
+  int checked,
+  bool ours,
+  int foreign,
+  int broken,
+  bool paused,
+});
 
 /// [directory], normalized, when it is a `dartisan build` bundle; otherwise
 /// `null`.
@@ -1963,8 +2955,11 @@ regions.''';
       final dryRun = args['dry-run'] as bool;
       final emptied = resetModelRegions(
         Directory(paths.models),
-        only: args.rest.isEmpty ? null : Naming.snake(args.rest.first),
+        only: args.rest.isEmpty
+            ? null
+            : Naming.snake(Naming.baseName(args.rest.first)),
         dryRun: dryRun,
+        files: paths.modelFiles(),
       );
       for (final line in emptied) {
         stdout.writeln('${dryRun ? 'Would empty' : 'Emptied'} $line.');
@@ -2009,12 +3004,35 @@ regions.''';
   Future<int> _sync(Application app) async {
     final paths = ProjectPaths.locate(app.basePath);
     // `model:sync Attempt AttemptItem`: these models only.
-    final only = {for (final name in argResults!.rest) Naming.snake(name)};
-    final dir = Directory(paths.models);
-    if (!dir.existsSync()) {
-      stdout.writeln('No models found in lib/app/models.');
+    final only = {
+      for (final name in argResults!.rest) Naming.snake(Naming.baseName(name)),
+    };
+    // Every models folder under lib/app: lib/app/models, its subfolders,
+    // a module's lib/app/billing/models (#480).
+    final modelFiles = paths.modelFiles();
+    if (modelFiles.isEmpty) {
+      stdout.writeln('No models found in the models folders under lib/app.');
       return 0;
     }
+    // One class in two model files (two modules with an Invoice): the
+    // registry and the barrel do not compile, and a foreign key typed by
+    // that model would not say which (#480).
+    final duplicates = duplicateModelClasses(modelFiles);
+    if (duplicates.isNotEmpty) {
+      for (final MapEntry(key: className, value: files) in duplicates.entries) {
+        stderr.writeln(
+          'The model $className is declared by ${files.length} files: '
+          '${files.map((f) => p.relative(f.path, from: paths.root).replaceAll(r'\', '/')).join(', ')}. '
+          'The model registry and the models barrel import both, so the '
+          'project does not compile: rename one of them.',
+        );
+      }
+      return 1;
+    }
+    // A model file as a path from lib/app/models (`user.dart`,
+    // `../billing/models/invoice.dart`): how model files import each other.
+    String fromModels(File file) =>
+        p.relative(file.path, from: paths.models).replaceAll(r'\', '/');
     final dryRun = argResults!['dry-run'] as bool;
     final check = argResults!['check'] as bool;
     final typedIds = argResults!['typed-ids'] as bool;
@@ -2032,14 +3050,7 @@ regions.''';
             bool typed,
           })
         >[];
-    final files =
-        dir
-            .listSync()
-            .whereType<File>()
-            .where((f) => f.path.endsWith('.dart'))
-            .toList()
-          ..sort((a, b) => a.path.compareTo(b.path));
-    for (final file in files) {
+    for (final file in modelFiles) {
       final source = file.readAsStringSync();
       final model = ModelSource.parse(source);
       if (model == null) {
@@ -2074,7 +3085,7 @@ regions.''';
         table: model.table,
         primaryKey: model.primaryKey,
         idType: representation == null ? null : idTypeName(model.className),
-        file: p.basename(file.path),
+        file: fromModels(file),
       ));
     }
     // Foreign keys are typed, and their notes printed, only in a project
@@ -2110,7 +3121,7 @@ regions.''';
         try {
           foreign = foreignIdTypes(
             model,
-            p.basename(file.path),
+            fromModels(file),
             await Schema.getForeignKeys(model.table),
             byTable,
           );
@@ -2138,6 +3149,7 @@ regions.''';
           updated,
           foreign.files,
           barrel: barrel,
+          from: fromModels(file),
         );
         updated = imported.source;
         for (final added in imported.added) {
@@ -2182,7 +3194,7 @@ regions.''';
     if (unmodelled > 0) {
       stdout.writeln(
         '$unmodelled foreign key(s) reference a table without a model in '
-        'lib/app/models: left untyped.',
+        'the models folders: left untyped.',
       );
     }
     if (withPaths > 0 && !File(paths.modelsBarrel).existsSync()) {
@@ -2664,7 +3676,8 @@ final class UpCommand extends Command<int> {
 }
 
 /// Runs [body] on the maintenance driver of the application [createApp]
-/// builds in the project's root (booted, then shut down), or on the down
+/// builds in the project's root (booted, then shut down; one it returns
+/// already booted is used and left running, as `withApp` does), or on the down
 /// file of [root] without one. Returns null, after printing why to
 /// stderr, when the driver's store lives in this process's memory or
 /// [body] fails, as Laravel's `down` and `up` print `Failed to ...` and
@@ -2711,8 +3724,11 @@ Future<T?> _withApp<T>(
   String action,
   Future<T> Function(MaintenanceModeDriver mode) body,
 ) async {
+  final owned = !app.booted;
   try {
-    await app.boot();
+    if (owned) {
+      await app.boot();
+    }
     return await app.run<T?>(() async {
       final mode = app.maintenanceMode;
       if (mode is CacheBasedMaintenanceMode &&
@@ -2735,7 +3751,9 @@ Future<T?> _withApp<T>(
       }
     });
   } finally {
-    await app.shutdown();
+    if (owned) {
+      await app.shutdown();
+    }
   }
 }
 

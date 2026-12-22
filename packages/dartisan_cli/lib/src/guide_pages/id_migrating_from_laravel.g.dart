@@ -3,8 +3,7 @@
 
 /// `docs/guide/id/migrating-from-laravel.md`.
 const String pageIdMigratingFromLaravel =
-    r'''<!-- source: migrating-from-laravel.md sha256:80d163fbd75e -->
-# Migrasi dari Laravel, route demi route
+    r'''# Migrasi dari Laravel, route demi route
 
 Anda tidak harus menulis ulang aplikasi Laravel sekaligus. Karena Daravel
 membaca dan menulis format Laravel (lihat [Koeksistensi dengan
@@ -178,10 +177,13 @@ server {
 ```
 
 Percayai proxy di Daravel agar IP client (rate limit, log) dan scheme
-diambil dari `X-Forwarded-*`:
+diambil dari `X-Forwarded-*`, untuk header yang diisinya: nginx di atas
+mengisi `X-Forwarded-For` dan `-Proto` serta meneruskan `-Host` dan `-Port`
+milik klien (Caddy mengisi `-Host` juga: `for,proto,host`):
 
-```dart
-TrustProxiesMiddleware(proxies: ['127.0.0.1/32'])
+```bash
+TRUSTED_PROXIES=127.0.0.1
+TRUSTED_HEADERS=for,proto
 ```
 
 Arahkan berdasarkan segmen path yang persis, bukan string prefix:
@@ -390,7 +392,8 @@ membangkitkan model dan form request dengan `run_command`, menulis handler,
 lalu menjalankan `test`. Anda me-review diff satu endpoint.
 
 `dartisan daragic:export`, yang menulis struktur aplikasi sebagai berkas
-untuk sebuah generator, sudah deprecated dan akan dihapus di 2.0; tool
+untuk sebuah generator, sudah deprecated dan akan dihapus di rilis minor
+1.x mendatang; tool
 `routes`, `schema`, dan `models` menjawab pertanyaan yang sama secara
 langsung.
 ''';

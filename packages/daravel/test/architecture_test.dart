@@ -46,10 +46,21 @@ const Map<String, Set<String>> allowedDependencies = {
     'validation',
     'database',
     'storage',
+    // gzip of a large body on a worker isolate (#165). Concurrency reads
+    // the scope's Request back: a cycle on purpose, as `auth` hashing.
+    'concurrency',
   },
   // Password hashing runs on a bounded compute pool (#163).
   'auth': {'foundation', 'http', 'database', 'concurrency'},
-  'server': {'foundation', 'http', 'cache', 'logging', 'observability'},
+  // The supervisor ends a killed worker's database sessions (#207).
+  'server': {
+    'foundation',
+    'http',
+    'cache',
+    'logging',
+    'observability',
+    'database',
+  },
   'cache': {'foundation', 'database', 'server'},
   'events': {'foundation', 'queue'},
   'queue': {
@@ -425,9 +436,12 @@ const Map<String, (int, String)> _knownLongLived = {
     'LISTEN for its caller: the detached relay loop, or a worker loop',
   ),
   'foundation/application.dart': (
-    2,
+    4,
     'coordinator.listen() at boot; a streamed body read by '
-        'Application.handle, in its request zone until the body ends',
+        'Application.handle, in its request zone until the body ends; '
+        'the DatabaseManager query listener of serve(), removed when the '
+        'engine stops; the APP_DEBUG query log listener, a function added '
+        'when the DatabaseManager is made (no stream, no zone kept)',
   ),
   'foundation/embedded_workers.dart': (4, 'embedded workers, at boot'),
   'http/buffered_web_socket.dart': (
@@ -441,9 +455,13 @@ const Map<String, (int, String)> _knownLongLived = {
     'per WebSocket connection: the TCP socket read, and what the '
         'WebSocket reads and writes through the guard',
   ),
-  'http/client.dart': (1, 'per response body'),
+  'http/client.dart': (2, 'per response body, read or written to a sink'),
   'http/graceful_server_socket.dart': (1, 'the server socket, at start'),
   'http/multipart.dart': (2, 'per request body'),
+  'http/request_framing.dart': (
+    1,
+    'per connection: dart:io reads it through the framing check',
+  ),
   'http/realtime.dart': (
     2,
     'per SSE response: its events and its keep-alive (beat), which end '
@@ -464,6 +482,11 @@ const Map<String, (int, String)> _knownLongLived = {
     'the engine at start (lag sampler, sockets), and per connection',
   ),
   'mail/smtp.dart': (1, 'per SMTP connection, closed after the send'),
+  'observability/live_doctor.dart': (
+    2,
+    'the event loop lag sampler and the report publisher of doctor --live, '
+        'started once the server listens (Application.startLiveDoctor)',
+  ),
   'observability/metrics.dart': (1, 'the metrics publisher, at boot'),
   'queue/drivers.dart': (1, 'LISTEN of the worker loop that waits'),
   'queue/queue_manager.dart': (
@@ -477,8 +500,15 @@ const Map<String, (int, String)> _knownLongLived = {
     'the coordinator and its lag probe (_probeLag), created at boot; the '
         "channels' timeout sweep runs detached",
   ),
-  'server/process_supervisor.dart': (5, 'the process supervisor'),
-  'server/supervisor.dart': (7, 'the isolate supervisor'),
+  'server/process_supervisor.dart': (
+    6,
+    'the process supervisor: children output, SIGINT, SIGTERM, SIGHUP '
+        '(a swap), the parent watch',
+  ),
+  'server/supervisor.dart': (
+    8,
+    'the isolate supervisor; a worker\'s session reports until it drains',
+  ),
   'support/facades.dart': (1, 'DB.listen, a call'),
   'validation/dns.dart': (
     1,
@@ -502,10 +532,20 @@ const Map<String, String> _knownFutureFields = {
   'concurrency/compute_pool.dart:_stopped': 'completed with no error',
   'database/database_manager.dart:_children': 'a chain that never fails',
   'database/orm/model.dart:future': 'per object, one owner',
+  'database/orphaned_session_ender.dart:_running':
+      'endings under way: each tracked future catches its error, never fails',
   'database/sqlite_driver.dart:_transactionQueue': 'a chain that never fails',
   'database/sqlite_driver.dart:_activeDone': 'completed with no error',
   'foundation/application.dart:_booting': 'boot, in one zone',
+  'foundation/embedded_workers.dart:_stopped':
+      'the first stop, completing without an error for later callers',
+  'foundation/embedded_workers.dart:_spawning':
+      'isolates being spawned: futures settled in the spawning zone, which '
+      'never fail, so stop() in another zone hears of them; each removed '
+      'when its spawn ends',
   'foundation/drain.dart:_completer': 'completed with no error',
+  'foundation/cancellation.dart:_whenCancelled':
+      'completed with no error, never with one',
   'foundation/embedded_workers.dart:inbox': 'per worker, one owner',
   'foundation/embedded_workers.dart:done': 'per worker, one owner',
   'foundation/embedded_workers.dart:_stopping': 'per worker, one owner',
@@ -526,7 +566,15 @@ const Map<String, String> _knownFutureFields = {
   'http/middleware/maintenance_mode.dart:_reading':
       'shared read of the maintenance state, detached; never fails',
   'http/multipart.dart:_changed': 'per request body, one zone',
+  'http/realtime.dart:_closeDone': 'completed with no error, never with one',
+  'http/request_framing.dart:_pending':
+      'per write, made in the zone of its writer, which alone awaits it',
   'http/server_engine.dart:_done': 'completed with no error',
+  'http/server_engine.dart:_closed': 'completed with no error',
+  'http/server_engine.dart:_idle':
+      'completed with no error; awaited by the drain of stop() only',
+  'http/server_engine.dart:_grace':
+      'completed with no error; awaited by the drain of stop() only',
   'http/server_engine.dart:_arrival': 'completed with no error',
   'logging/logger.dart:_idle': 'completed with no error',
   'mail/smtp.dart:_waiting': 'per connection, one owner',
@@ -537,12 +585,23 @@ const Map<String, String> _knownFutureFields = {
   'queue/queue_manager.dart:_idle': 'completed with no error',
   'schedule/schedule.dart:_ticks': 'the scheduler, one owner',
   'schedule/schedule.dart:_running': 'the scheduler, one owner',
-  'schedule/schedule.dart:_wake': 'completed with no error',
+  'schedule/schedule.dart:done':
+      'a sub-minute tick of the scheduler (_Tick), one owner; completed '
+      'with no error',
+  'schedule/schedule.dart:_sleepers': 'completed with no error, by stop()',
   'server/broadcast.dart:_leaving':
       '_unregister catches every error: never fails',
   'server/coordinator.dart:completer': 'per call, completed by its reply',
   'server/process_supervisor.dart:_done': 'completed with no error',
+  'server/process_supervisor.dart:_incomingFailed':
+      'completed with a reason, never an error; one swap at a time',
   'server/supervisor.dart:_done': 'completed with no error',
+  'server/supervisor.dart:_cleanups':
+      'session endings: catchError logs every error, never fails',
+  'server/supervisor.dart:_terminations':
+      'settled futures (errors handled), waited for by done',
+  'server/supervisor.dart:_endings':
+      'per connection name, the queue\'s tail: errors are caught, never fails',
   'server/supervisor.dart:_ready': 'per worker spawn, one owner',
   'server/supervisor.dart:exited': 'rolling restart: completed with no error',
   'server/supervisor.dart:replaced':

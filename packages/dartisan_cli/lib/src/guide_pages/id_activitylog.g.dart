@@ -2,9 +2,7 @@
 // Do not edit; run `dart run tool/docs/generate.dart`.
 
 /// `docs/guide/id/activitylog.md`.
-const String pageIdActivitylog =
-    r'''<!-- source: activitylog.md sha256:3b909722b4ea -->
-# Activity log
+const String pageIdActivitylog = r'''# Activity log
 
 `daravel_activitylog` mencatat siapa mengubah apa pada model Anda, juga
 aktivitas lain yang Anda catat sendiri, di tabel `activity_log` dari

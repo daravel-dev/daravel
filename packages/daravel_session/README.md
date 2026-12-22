@@ -33,8 +33,10 @@ Application createApp() =>
 `withSession()` registers the `encrypt_cookies`, `session` and `csrf`
 middleware and the `web` group that runs them in Laravel's order
 (`EncryptCookies`, `StartSession`, `VerifyCsrfToken`). `withRouting(web:)`
-routes run the group, as Laravel's `routes/web.php` does; other routes name
-it: `router.group(routes, middleware: ['web'])`.
+routes run the group, as Laravel's `routes/web.php` does, unless they name
+it or one of its entries themselves (then each runs what it names, as
+before 1.29); other routes name it: `router.group(routes, middleware:
+['web'])`.
 
 ```dart
 final session = request.session;   // or Session.current
@@ -56,4 +58,6 @@ await session.invalidate();        // logout
 
 Guide: [Sessions, cookies and CSRF](https://daravel.dev/sessions.html).
 Not covered: the `cookie` driver, `ViewErrorBag`, session blocking and
-remember-me cookies.
+remember-me cookies. A polling route can take a read-only session instead
+of blocking: `.middleware(['session.read'])` loads the session and writes
+nothing back.

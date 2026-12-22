@@ -88,7 +88,9 @@ outside a request.
   `photos.index` and so on, exactly like Laravel.
 - `router.url('posts.show', params: {'post': 1})` builds URLs from names;
   signed URLs are available for the `signed` middleware.
-- `dart run bin/dartisan.dart route:list` prints the table.
+- `dart run bin/dartisan.dart route:list` prints the table, and
+  `route:explain GET /posts/42` why one request matches, misses or runs its
+  middleware ([Explaining a request](#explaining-a-request)).
 - `dart run bin/dartisan.dart names:sync` writes `lib/app/names.dart`: a URL
   builder per named route (`Routes.postsShow(post: 1)`, a missing parameter
   does not compile) and `RouteNames`, `Abilities`, `RateLimiters`, `Guards`,
@@ -207,9 +209,15 @@ group → route, sorted by the middleware priority list.
 `withRouting(web:)` routes run the `web` middleware group, as Laravel's
 `routes/web.php` does, when the application registers one by the time the
 routes are mounted (`withSession()` of `daravel_session` registers it, see
-[Sessions](sessions.md)); without one, they run no group.
-`webMiddleware:` names what they run instead: `const []` for nothing,
-`['web', 'auth']` for a list of your own.
+[Sessions](sessions.md)); without one, they run no group. When
+`webMiddleware:` is not given and a web route runs a middleware of the
+group itself (it names the group or one of its middleware and does not
+leave that out with `withoutMiddleware`; for a group without middleware,
+it names the group), the application picks per route group what runs, as
+before 1.29: no web route is mounted in the group, and boot logs a notice
+(see [Upgrading to 1.29](upgrading.md#upgrading-to-129)).
+`webMiddleware:` names what they run instead, and nothing is decided
+then: `const []` for nothing, `['web', 'auth']` for a list of your own.
 
 `withRouting(api:)` routes run the `api` middleware group the same way, as
 Laravel's `routes/api.php` does (`Route::middleware('api')`), when the
@@ -235,9 +243,14 @@ the same object does), and parameters are compared trimmed, so
 of one class are two middleware unless they hand out the same instance
 (Laravel keeps one).
 
-Since the `web` group is the outermost middleware of web routes, a
-middleware a group writes before it (`middleware: ['x', 'web']`) runs after
-it, where Laravel runs it too; `webMiddleware: ['x', 'web']` puts it first.
+Where the web routes are mounted in the `web` group, it is their outermost
+middleware: with `webMiddleware: ['web']`, a middleware a group writes
+before it (`middleware: ['x', 'web']`) runs after it, where Laravel runs it
+too, unless a middleware priority orders them otherwise;
+`webMiddleware: ['x', 'web']` puts it first, unless a priority orders
+them otherwise there too. Left to decide, such a
+route names the group, so none is mounted and `x` runs first, as on 1.28,
+unless a middleware priority orders them otherwise.
 The `api` group of api routes is outermost the same way, and
 `apiMiddleware: ['x', 'api']` puts `x` first.
 
@@ -439,8 +452,8 @@ previous key. `SIGNED_URL_DECODED_KEY=true` signs new URLs in that older
 form, for as long as a server on 1.28 or earlier must accept them (during
 a rolling deploy, or to keep a rollback possible); Laravel does not accept
 them. Accepting the decoded form is what keeps URLs signed by 1.28 and
-earlier working; as a change in what verifies, it would only be removed in
-a major version.
+earlier working; as a change in what verifies, it would be removed only in
+a minor release, with a breaking upgrade note, never in a patch.
 
 ## Route model binding
 
@@ -473,6 +486,61 @@ a decimal column takes a plain decimal. Anything else is a 404, on every
 database. Laravel answers those with a 500 on PostgreSQL, and on MySQL it
 binds the row the value coerces to (`abc` as 0). A uuid, date or boolean
 column given a value of another shape is a 404 too, and so is a uuid primary key.
+
+## Explaining a request
+
+`route:explain` answers why one request reaches a route, misses it or runs
+the middleware it runs, without starting the server:
+
+```bash
+dart run bin/dartisan.dart route:explain GET /posts/42
+dart run bin/dartisan.dart route:explain POST /webhooks/stripe --json
+dart run bin/dartisan.dart route:explain GET /dashboard --host=admin.example.com
+dart run bin/dartisan.dart route:explain GET https://acme.example.com/exams/7
+```
+
+For a match, the command shows the route's name, methods, URI, action and
+domain. Each parameter includes its source and the constraint checked at
+lookup (`where` or `Router.pattern`). A path capture takes precedence over
+a host capture with the same name. Defaults apply after lookup, so they
+have no evaluated constraint.
+
+The binding list shows the model, column, scope and whether the lookup
+includes soft deleted models. If scope depends on a custom `Router.bind`
+resolver returning a model, JSON reports `scoped: null`. An invalid integer
+or typed primary key ends the list. The route's `missing()` handler then
+answers if present, otherwise the response is a 404.
+
+Middleware appears in the configured order, with its origin (global, group,
+route or bindings) and group name such as `web`. Layers after a refused
+binding are marked `unreachable`. The command also identifies duplicate
+entries and those excluded by `withoutMiddleware`.
+
+For a miss, the command shows the 405 and allowed methods or the 404. It
+lists routes of the same path shape and explains which method, constraint
+or domain ruled each out. It also reports automatic `OPTIONS` responses,
+the fallback route (`GET` and `HEAD` only) and forwarding by `withUpstream`.
+The exit code is 0 for a route match, even if binding would fail. All other
+outcomes, including fallback, exit with 1.
+
+`--host` overrides the host of an absolute URL, which takes precedence
+over `APP_URL`. A path beginning with `//` keeps both slashes. Query strings
+are ignored. With `--json`, stdout contains the result of
+`RouteExplanation.toJson()` plus `request.hostFrom`. Boot and shutdown
+messages go to stderr. Output written by the application's own detached
+tasks (`runDetached`) during boot is not redirected and can reach stdout.
+When a tool reads the report, give `--output=<path>`: the file holds the
+report alone, as JSON with `--json` or as text without it. The command is also available through `run_command`
+in `mcp:serve`.
+
+The CLI boots the application fully, as for `route:list`. Service providers
+may query the database. The command calls
+`HttpKernel.explain(method, path, host:)`, which uses the router's lookup
+and the kernel's middleware order. It skips framework binding queries and
+does not invoke middleware, binding resolvers or route handlers. It does
+call application-supplied `IdType.parse` functions, which may run queries.
+Pass the method and host as they would be after global middleware handles
+a form's `_method` or a trusted proxy's forwarded host.
 
 ## Laravel equivalents
 

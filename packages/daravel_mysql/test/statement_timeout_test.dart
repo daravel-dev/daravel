@@ -7,7 +7,6 @@ import 'dart:io';
 
 import 'package:daravel/daravel.dart';
 import 'package:daravel_mysql/daravel_mysql.dart';
-import 'package:mysql_dart/exception.dart';
 import 'package:test/test.dart';
 
 void main() {
@@ -140,10 +139,15 @@ void main() {
           .toLowerCase()
           .contains('mariadb');
 
-  // A SELECT the server stops and reports: SLEEP alone may return 1 when
-  // interrupted (MySQL), so it runs per row.
+  // A SELECT that computes for some seconds (150^4 rows to count; it ends by
+  // itself if nothing stops it) and that the server stops and reports, with
+  // 3024 or 1969. Not SLEEP: on MariaDB
+  // 11.8 the thread that ends statements and the sleeping one can wait for
+  // each other's lock for 2 s, so the timeout came at 3 s instead of 1 (#808).
   const slow =
-      'SELECT SLEEP(1) FROM (SELECT 1 a UNION SELECT 2 UNION SELECT 3) x';
+      'WITH RECURSIVE d (n) AS '
+      '(SELECT 1 UNION ALL SELECT n + 1 FROM d WHERE n < 150) '
+      'SELECT COUNT(*) AS c FROM d a, d b, d c, d e';
 
   group('integration', () {
     test('a slow SELECT is stopped by the server within the timeout, and the '
@@ -200,10 +204,23 @@ void main() {
       await db.connect();
       addTearDown(db.close);
       expect(db.serverSideTimeouts, isFalse);
+      final before = (await db.select('SELECT CONNECTION_ID() AS id')).first;
+      final watch = Stopwatch()..start();
       await expectLater(
         db.select(slow),
-        throwsA(isNot(isA<StatementTimeoutException>())),
+        throwsA(
+          isA<MySQLClientException>().having(
+            (e) => e.message,
+            'message',
+            startsWith('Query timed out after'),
+          ),
+        ),
       );
+      // The client ends the statement with KILL QUERY: the same connection
+      // is free again soon, well before the statement would end by itself.
+      expect(watch.elapsed, lessThan(const Duration(seconds: 2)));
+      final after = (await db.select('SELECT CONNECTION_ID() AS id')).first;
+      expect(after['id'], before['id']);
     });
 
     test('a server that refuses the variable falls back to the client, '

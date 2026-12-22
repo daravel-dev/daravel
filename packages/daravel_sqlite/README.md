@@ -27,12 +27,13 @@ DB_DATABASE=database/database.sqlite   # or :memory: for tests
 
 ## Why a package for a driver Daravel already has
 
-Through Daravel 1.x, the SQLite driver is built into `package:daravel`.
+For now, the SQLite driver is built into `package:daravel`.
 This package re-exports it, so adding it changes nothing at runtime.
 `package:daravel_mysql` already works this way for MySQL and MariaDB.
 
-In Daravel 2.0 the core no longer depends on any database client, and the
-driver lives only here. Projects that depend on `daravel_sqlite` and call
+In a later Daravel 1.x minor release the core no longer depends on any
+database client, and the driver lives only here; that release says so in
+its upgrade notes. Projects that depend on `daravel_sqlite` and call
 `.withSqlite()` keep working without changes. They also no longer
 build or ship the clients of databases they do not use.
 

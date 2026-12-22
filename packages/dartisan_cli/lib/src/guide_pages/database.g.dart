@@ -14,7 +14,7 @@ Application.configure(basePath: '.')
     .withDatabaseDriver('mariadb', MySqlDriver.fromConfig)
 ```
 
-SQLite and PostgreSQL are built in through Daravel 1.x. See [Drivers and
+SQLite and PostgreSQL are built in for now. See [Drivers and
 connections](#drivers-and-connections) for the driver packages and for
 using several databases at once.
 
@@ -25,6 +25,10 @@ unless `DB_TIMEZONE` is set (until 1.28.0 it was the server's): see
 columns, for a Laravel application on the same database and for an upgrade.
 MySQL 8.4 and MariaDB 11 run in CI on every commit.
 Every query is built by a grammar with bound values; identifiers are quoted.
+The driver speaks the wire protocol through mysql_dart 4.0.1, which
+`daravel_mysql` carries in its own code since 1.29.0 instead of depending
+on `package:mysql_dart`: see [Query errors](#query-errors) for the
+exception classes this changes.
 
 Laravel sets `sql_mode` on each MySQL connection from the connection's
 `'strict'` key (`true` in its default `config/database.php`). Daravel
@@ -34,8 +38,31 @@ as Laravel does with `'strict' => false` (an `INSERT` without a value for
 a `NOT NULL` column then stores `''` or `0` instead of failing), and
 `DB_SQL_MODES` sets an explicit list. Match the Laravel application that
 shares the database. `DB_ISOLATION_LEVEL` sets the transaction isolation
-level, and `MySqlDriver(initCommands: [...], onConnectionOpen: ...)` runs
-anything else on each new connection.
+level.
+
+Any other statement a session needs, what Laravel puts in
+`'options' => [PDO::MYSQL_ATTR_INIT_COMMAND => ...]`, goes in
+`DB_INIT_COMMANDS`: statements separated by `;`, run in order on every
+connection the pool opens, after the session time zone, the lock wait,
+the isolation level and `sql_mode`:
+
+```dotenv
+DB_INIT_COMMANDS="SET SESSION group_concat_max_len = 1000000; SET SESSION sql_safe_updates = 1"
+```
+
+A connection added with `withDatabaseConnection` takes them in its
+options as a list, `options: {'init_commands': ['SET ...', 'SET ...']}`,
+where a statement may hold a `;`; `DB_URL` takes them URL-encoded, as
+`?init_commands=`. A `time_zone` or `innodb_lock_wait_timeout` they set
+wins over the driver's (see [Session time zone](#session-time-zone) and
+[Statement timeouts](#statement-timeouts-on-mysql-and-mariadb)). In the
+default `server` mode the statement timeout of `DB_QUERY_TIMEOUT`
+(`max_execution_time` on MySQL, `max_statement_time` on MariaDB) is set
+after them and replaces theirs: set it with `DB_QUERY_TIMEOUT`. In code,
+`MySqlDriver(initCommands: [...], onConnectionOpen: ...)` does the same,
+`onConnectionOpen` last. The connection `onConnectionOpen` gets is the
+client's own `MySQLConnection`, which is not exported: leave the
+callback's parameter without a type (`(connection) async { ... }`).
 
 The settings Daravel puts on a connection (`sql_mode`, isolation level,
 statement and lock timeouts, `search_path`) are set once when the pool
@@ -44,7 +71,7 @@ application runs itself stays on that pooled connection, and the pool does
 not reset a connection when it comes back: the next request that borrows
 it gets the value. Scope it to a transaction instead (`SET LOCAL` on
 PostgreSQL inside `DB.transaction`), or, on MySQL, set it on every
-connection with `initCommands` or `onConnectionOpen`.
+connection with `DB_INIT_COMMANDS` or `onConnectionOpen`.
 
 ### Session time zone
 
@@ -243,11 +270,12 @@ written.
 
 Each database client is a package. MySQL and MariaDB already work this way.
 For SQLite (`daravel_sqlite`) and PostgreSQL (`daravel_postgres`), the
-packages re-export the drivers that are still built into 1.x, so adding one
-changes nothing today. In 2.0, `package:daravel` stops depending on any
-database client, and the drivers live only in these packages. A project
-that already depends on its driver package then upgrades without changes,
-and no longer builds or ships the clients it does not use.
+packages re-export the drivers that are still built in, so adding one
+changes nothing today. In a later 1.x minor release, `package:daravel`
+stops depending on any database client, and the drivers live only in these
+packages; that release says so in its upgrade notes. A project that already
+depends on its driver package then upgrades without changes, and no longer
+builds or ships the clients it does not use.
 
 `dartisan db:install` adds a driver package, registers it and documents its
 settings:
@@ -260,7 +288,7 @@ dart run bin/dartisan.dart db:install pgsql     # or sqlite, mysql, mariadb
 | :-- | :-- |
 | `pubspec.yaml` | `daravel_postgres: ^<version>` (then `dart pub get`; `--no-get` skips it) |
 | `bootstrap/app.dart` | the import and `.withPostgres()` (`.withSqlite()`, or the MySQL `withDatabaseDriver` lines) after `Application.configure(...)` |
-| `.env.example` | a commented block with the driver's `DB_*` keys; for PostgreSQL also `DB_POOL_SIZE=10` and `HTTP_MAX_IN_FLIGHT=40` ([load shedding](deployment.md#load-shedding) sized to the pool) |
+| `.env.example` | a commented block with the driver's `DB_*` keys; for PostgreSQL also a note that `DB_POOL_SIZE` unset is sized for the isolates when `APP_ISOLATES` is `auto` or unset, and 10 for each with a number ([Operations](operations.md#database-connections)) |
 
 Running it again changes nothing.
 
@@ -344,9 +372,13 @@ MySQL/MariaDB, with libpq's names:
 | `verify-full`, `verify-ca` (MySQL: `VERIFY_IDENTITY`, `VERIFY_CA`) | TLS, certificate and host name checked (`verify-ca` too, with a warning at boot) | TLS, certificate and host name checked |
 | unset | no TLS | no TLS; with a CA, as `verify-full` |
 | `prefer`, `allow` | no TLS, with a warning at boot | as `require` |
-| another value | refused, naming the six modes (`required` used to mean no TLS): at boot for the default connection, at first use for another | starting with `verify`: as `verify-full`; otherwise as `require`; both with a warning at boot |
+| another value | refused, naming the six modes (`required` used to mean no TLS): at boot for the default connection, at first use for another | in `DB_SSLMODE`, starting with `verify`: as `verify-full`; otherwise as `require`; both with a warning at boot. In `DB_URL`: refused |
 
 The mode is read in any case, with `-` or `_` (`REQUIRE`, `verify_full`).
+Only `DB_SSLMODE` falls back with a warning on MySQL: an `sslmode` in
+`DB_URL` that is not one of `disable`, `disabled`, `allow`, `prefer`,
+`preferred`, `require`, `required`, `verify-ca`, `verify-full`,
+`verifyfull` or `verify-identity` is refused at boot, for every driver.
 
 `require` encrypts the traffic but does not stop an active attacker: anyone
 between the application and the server can present a certificate of their
@@ -378,6 +410,68 @@ DB_SSLROOTCERT=/etc/ssl/db-ca.pem
 A server in Docker or on the same host often uses the certificate MySQL or
 MariaDB generates on first start, which no CA signed: `require` connects to
 it, `verify-full` refuses it before the password is sent.
+
+#### MySQL without TLS: the server's public key
+
+Without TLS, MySQL 8's default `caching_sha2_password` sends the password
+encrypted to the server's RSA public key whenever the account's password
+is not in the server's cache yet: the first login after a restart, after
+`FLUSH PRIVILEGES` or after a password change. By default the driver asks
+the server for that key, as the `mysql` client's
+`--get-server-public-key` does. An active attacker on the network can hand
+over a key of their own and read the password. On a network you do not
+trust, use TLS, or pin the key:
+
+```dotenv
+DB_CONNECTION=mysql
+DB_SSLMODE=disable
+# The server's public_key.pem (in its data directory, or
+# SHOW STATUS LIKE 'Caching_sha2_password_rsa_public_key').
+DB_MYSQL_SERVER_PUBLIC_KEY=/etc/mysql/server-public-key.pem
+```
+
+| Setting | `DB_URL` | Meaning |
+| :-- | :-- | :-- |
+| `DB_MYSQL_SERVER_PUBLIC_KEY` | `?server_public_key=` | a PEM file with the server's RSA public key (`BEGIN PUBLIC KEY` or `BEGIN RSA PUBLIC KEY`), as PDO's `MYSQL_ATTR_SERVER_PUBLIC_KEY` and the `mysql` client's `--server-public-key-path`. The key is then never asked of the server |
+| `DB_MYSQL_PUBLIC_KEY_RETRIEVAL` | `?public_key_retrieval=` | `false` never asks the server for its key; `true` allows it. Unset: allowed unless a key is pinned, as before |
+
+Only the first key block of the file is used, without the text around
+it. A file that cannot be read or holds no RSA public key the client can
+encrypt with (an odd modulus of 1024 to 16384 bits, an odd exponent from
+3, strict DER), and a retrieval value that is not a boolean, are reported
+at boot for the default connection (`dartisan doctor` too), and when
+another connection is first used. The key covers `caching_sha2_password`
+only: the driver does not implement `sha256_password`, and refuses a
+switch to it or to `mysql_clear_password`. A pinned key does not stop a
+server, or someone posing as one, from switching the login to
+`mysql_native_password`, which sends a hash of the password that can be
+attacked offline: TLS with `verify-full` is the full protection. Over TLS the password goes through TLS and the
+key is not used. With retrieval off and no key, a login that needs the full
+password fails with `Auth plugin caching_sha2_password requires TLS, a
+pinned serverPublicKey, or allowPublicKeyRetrieval: true`. MariaDB does
+not use `caching_sha2_password`, so both settings change nothing there.
+
+A `DB_URL` that names MySQL makes every `DB_*` connection a MySQL one,
+the default `sqlite` too when `DB_CONNECTION` is not set: each then starts
+from the MySQL connection's settings, the key, the retrieval and
+`MYSQL_ATTR_SSL_CA` included (and a PostgreSQL URL from PostgreSQL's,
+whose CA is `DB_SSLROOTCERT` only). In `DB_URL`, `sslmode`, `sslrootcert`,
+`sslcert`, `sslkey`, `server_public_key` and `public_key_retrieval` are
+taken as written (`00123` and `null` are file names or values, not
+numbers or none), and an empty one is refused rather than read as unset;
+`sslmode` must be a mode (`disable`, `allow`, `prefer`, `require`,
+`verify-ca`, `verify-full`, `verifyfull`, or MySQL's `disabled`,
+`preferred`, `required`, `verify-identity`), so `?sslmode=null` or a typo
+is refused instead of weakening `DB_SSLMODE=verify-full`, where the env
+value would only warn; `sslcert` and `sslkey`, a client certificate, are
+PostgreSQL's: MySQL and MariaDB read none, so there they are ignored; `public_key_retrieval` is read as
+`DB_MYSQL_PUBLIC_KEY_RETRIEVAL` is (`null` or `0x1` is refused).
+`ConnectionConfig.withUrl` called directly refuses a URL that turns a
+PostgreSQL connection into MySQL or back, since its TLS and key settings
+are its own driver's: apply the URL to the connection of the driver it
+names, as `DB_URL` is. A key given to `MySqlDriver(serverPublicKey: ...)` directly
+meets the same rules, its key block alone is kept, and the client itself
+refuses a modulus under 1024 bits.
 
 ### Several databases at once
 
@@ -424,6 +518,134 @@ connection inside `DB.transaction(...)` do not join it, so they commit even
 when it rolls back. `DB.transaction(..., connection: 'legacy')` starts a
 transaction of its own on that connection.
 
+### Comparing the migrations with a database
+
+`dartisan schema:diff` runs the application's migrations in an empty
+scratch database and compares the result with a live one, table by table
+and column by column. It reports:
+
+- tables and columns that the migrations create and the database lacks,
+  or the other way around;
+- per column, differences in type, nullability, default (an expression
+  against a literal included), generation and auto increment. The SQL
+  keywords of a default (`CURRENT_TIMESTAMP`, `NULL`) match in any case;
+  a literal string is compared as the database stores it, so `'true'`
+  and `'TRUE'` differ.
+
+It exits 0 when the database matches, 1 on any difference, and 2 when it
+could not run (an application that does not boot, a connection that
+fails, a migration that throws, a refused scratch database, a temporary
+database it could not drop, a PostgreSQL role that sees only some
+columns of a table it compares, since `information_schema` lists only
+the columns granted: grant it `SELECT` on the whole table), so a CI step
+can gate a cutover to a database that Laravel built:
+
+```bash
+dart run bin/dartisan.dart schema:diff --connection=mysql://app:secret@db.internal:3306/laravel
+dart run bin/dartisan.dart schema:diff --tables=users --tables=orders
+```
+
+```
++-------+---------------+--------------------------+------------+-------------------------------+
+| Table | Column        | Difference               | Migrations | Database                      |
++-------+---------------+--------------------------+------------+-------------------------------+
+| users | ts_created_at | default                  | NULL       | unix_timestamp() (expression) |
+| users | legacy_flag   | column not in migrations |            | tinyint(1)                    |
++-------+---------------+--------------------------+------------+-------------------------------+
+2 difference(s).
+```
+
+- **`--connection`** is the database compared, by connection name or URL.
+  It defaults to the default connection. The command only reads it. A
+  SQLite file is opened read-only, so SQLite never writes to the database
+  file (a read-only connection neither rolls back a journal nor
+  checkpoints the write-ahead log; on a database in WAL mode it may make
+  or update the `-wal` and `-shm` files through which its readers
+  coordinate). SQLite's online backup copies its pages within one read
+  transaction, a consistent snapshot under SQLite's own locks, the
+  write-ahead log and a linked file included, into a temporary directory
+  that only its owner reads. A page copy needs none of the application's
+  collations or functions. The
+  command reads the snapshot and removes it at the end, also on Ctrl-C or
+  `SIGTERM`; when it cannot be removed, the command exits 2 and names the
+  directory. A database that stays locked by a writer for more than 5
+  seconds, or that a read-only connection cannot read (a journal left by
+  a crashed process), exits 2, as does a snapshot that fails (a full
+  disk). A file that does not exist is refused (exit 2), not made. The application boots first, as for every `dartisan`
+  command, so what its providers do at boot (a query on the default
+  connection) has happened before the command starts; the promise covers
+  what `schema:diff` does.
+- **`--scratch`** is where the migrations run, by connection name or URL.
+  It must have no table: the command refuses one that has any, or that is
+  the database compared (by host and name, and then by what the servers
+  say they are, so that two host names of one server do not pass), or
+  that is SQLite in memory (`:memory:`, where
+  each connection has a database of its own). A SQLite scratch database
+  is a new file the command makes, and removes at the end: a path where
+  something exists (a file, a link, a `-wal`, `-journal` or `-shm` file)
+  is refused, and the file is created only where nothing is, so that it
+  cannot be the database compared under another name. Its directory is
+  resolved before the file is made, and the command uses and removes
+  that file by the path it resolved to, also when a link on the way to
+  it changes during the run; a file it cannot remove is named, and the
+  command exits 2. On MySQL and
+  MariaDB the database a connection is in is compared to its name as the
+  server compares names (`lower_case_table_names`). It runs the
+  migrations there and drops every table again afterwards, also when a
+  migration throws. On PostgreSQL, MySQL and MariaDB, the connection is
+  checked to be in its own database (`current_database()`, `DATABASE()`)
+  before the check that it is empty, before the migrations and before it
+  is emptied; one that is in another database (an `init_commands`
+  `USE`) is refused. What the servers say they are is read on both
+  sides, level by level, each with the database's name: on PostgreSQL
+  `system_identifier` (from `pg_control_system()`) and the server's start
+  time; on MySQL `@@server_uuid` and `@@hostname` with `@@port` (the
+  server's port, not the connection's; MariaDB has no `@@server_uuid`).
+  Agreeing at any level both sides read means the same database. A level
+  a server refuses for want of a right or a name is skipped; when the two
+  sides share no level, the command refuses too (exit 2) and names what
+  it could not read.
+- **The migrations run in an application of their own**, booted with the
+  scratch database as its only connection. A migration that writes
+  through `DB`, pushes a job on the `database` queue or fires an event
+  whose listener writes, writes into the scratch database, never into the
+  database compared. A migration that names another connection
+  (`DB.connection('mysql')`) fails, and the command exits 2.
+- **Without `--scratch`**, the migrations run in a temporary database on
+  the compared database's server: `<database>_schema_diff_<suffix>`,
+  dropped at the end, also on Ctrl-C or `SIGTERM` (the command then
+  exits 130 or 143). For SQLite it is a temporary file. Its connection
+  has the options of the compared database's connection, except
+  `init_commands`, whose `USE` would lead it back there, and on
+  PostgreSQL a `search_path` of `public`, where its tables are. That needs the
+  right to create a database. Without it, pass an empty one with
+  `--scratch`. On PostgreSQL the sessions still open on it are ended
+  first, so the drop does not wait for them. A temporary database that
+  could not be dropped (a user with the right to create but not to drop)
+  is named, and the command exits 2, whatever the comparison found.
+- **The scratch database must be the same kind as the one compared.**
+  Both are PostgreSQL, both MySQL, or both MariaDB: column types differ
+  between them on their own. A scratch database of another driver is
+  refused before any connection. MySQL and MariaDB are told apart by what
+  the server reports (`VERSION()`), not by the URL: a `mysql://` and a
+  `mariadb://` URL to one MariaDB are the same kind.
+- **`APP_ENV=production` needs `--force`**, as `migrate:fresh` and
+  `db:transfer` do, since the command creates and drops a database. Pass
+  it for a CI check against a production-like server.
+- **`--tables`** limits the comparison, repeated per table. The
+  `migrations` ledger is never compared.
+- **On SQLite, types compare without case**: a table Laravel built says
+  `varchar`, the same one built by Daravel `VARCHAR`. So do the keywords
+  of a default (`current_timestamp` and `CURRENT_TIMESTAMP`); a quoted
+  string keeps its case. A default is compared as its value and whether
+  it is an expression, not as the text shown.
+
+The type is compared as `Schema.getColumns` reports it. On PostgreSQL
+that is `information_schema`'s `data_type`, without a length:
+`varchar(100)` and `varchar(255)` both read `character varying`. Indexes
+and foreign keys are not compared. With `APP_ENV=production`, `mcp:serve`
+does not open the command (it creates a database); run it in a terminal.
+
 ### Copying data between databases
 
 `dartisan db:transfer` copies an application's data to another database,
@@ -453,14 +675,21 @@ databases.
   the commit.
 - **Values.** `0`/`1` become booleans on PostgreSQL, JSON documents from
   PostgreSQL become text, and dates become Laravel's `Y-m-d H:i:s` on SQLite
-  and MySQL.
+  and MySQL, so a fraction of a second is not copied there.
 - **Generated columns.** The target computes its own generated columns,
   and the copy writes nothing into them; when the source's column of that
   name is a plain one, a note says it was not copied. A generated column
   of the source is read like any other, so its values reach a plain column
   of the target.
-- **Ids.** Rows keep their primary keys. PostgreSQL sequences continue after
-  the highest copied id, so the next insert does not collide.
+- **Ids.** Rows keep their primary keys. PostgreSQL sequences (of
+  `serial` and identity columns) continue after the highest copied id, so
+  the next insert does not collide; on an empty table at the sequence's
+  own start (`START WITH 1000`), and a descending sequence below the
+  lowest id. Ids before the sequence's range (an explicit id below its
+  `MINVALUE`) leave it at its start too. The sequences move with
+  `ALTER SEQUENCE ... RESTART`, which a failed transfer rolls back with
+  the rows. Copied ids that reach the end of a sequence (its `MAXVALUE`)
+  leave it no next id: the transfer stops and changes nothing.
 - **Safety.** A target table that already has rows stops the transfer
   unless `--truncate` replaces them. With `APP_ENV=production` it needs
   `--force`. Rows are read in chunks of `--chunk` (500), paged by
@@ -508,6 +737,64 @@ that sets its own `innodb_lock_wait_timeout` wins (after a fallback to
 such as `SET SESSION innodb_lock_wait_timeout = 7`). Set the mode in the
 connection options (`statement_timeout_mode`) or with
 `MySqlDriver(statementTimeoutMode:)`.
+
+### Prepared statements on MySQL and MariaDB
+
+A query with bindings runs as a server-side prepared statement, and each
+pooled connection keeps the statements it prepared, so the next query with
+the same SQL text runs without being prepared again. It keeps up to
+`DB_STATEMENT_CACHE_SIZE` of them (32 by default; `statement_cache_size`
+in a connection's options, or `?statement_cache_size=` in `DB_URL`).
+Past that many, the least recently used one is closed, and its SQL is
+prepared again when it comes back. The value must be a whole number of at
+least 1: anything else stops the boot for the default connection, and
+fails another connection when it is first used.
+
+A hot path that uses more distinct statements than that on one connection
+prepares them again and again, one round trip each. A larger cache saves
+those prepares, but the server holds every statement a connection keeps,
+and its `max_prepared_stmt_count` (16,382 by default on MySQL and MariaDB)
+counts the statements of every connection of every process and instance.
+The connections that can be open at once (see
+[Operations](operations.md#database-connections)) times
+`DB_STATEMENT_CACHE_SIZE` must stay below it: 80 connections × 256 =
+20,480 is already over 16,382, and the server then refuses new prepares
+with error 1461. The default stays at 32, so upgrading changes nothing.
+New projects have `# DB_STATEMENT_CACHE_SIZE=128` in `.env.example`, which
+stays under the default limit up to 127 connections.
+
+Two safeguards:
+
+- **A warning at start.** A pool's first connection reads
+  `max_prepared_stmt_count` once. When `DB_POOL_SIZE` ×
+  `DB_STATEMENT_CACHE_SIZE` of that pool alone is more than a quarter of
+  it, the driver warns once (through `onWarning`, standard error by
+  default) with the numbers. Nothing is said when the variable cannot be
+  read.
+- **A retry at the limit.** When the server refuses a prepare with error
+  1461, the connection closes the least recently used half of the
+  statements it keeps and prepares once more. A second refusal reaches the
+  query as a `QueryException`.
+
+To see what prepares cost, read the server's counters twice under
+traffic, a minute apart:
+
+```sql
+SHOW GLOBAL STATUS WHERE Variable_name IN
+  ('Com_stmt_prepare', 'Com_stmt_execute', 'Prepared_stmt_count');
+```
+
+The `Com_stmt_prepare` delta over the `Com_stmt_execute` delta is the
+share of executions that needed a fresh prepare, and `Prepared_stmt_count`
+is what the server holds now, against `max_prepared_stmt_count`. With
+`/metrics` on, each pool counts the same per connection name:
+`db_statement_prepares_total` (every prepare it sent),
+`db_statement_cache_misses_total` (queries whose statement was not kept)
+and `db_statement_cache_evictions_total` (statements closed to make room),
+with a `connection` label (`{connection="mysql"}`). A steady rate of
+misses while `Prepared_stmt_count` stays well below the limit says a
+larger cache would help. `MySqlDriver(statementCacheSize:, metrics:)` sets
+both when you build the driver yourself.
 
 ## Migrations
 
@@ -562,12 +849,119 @@ the child rows first, or write that test with `test` and
 `migrateFresh()` (Laravel's `DatabaseMigrations`), which wraps no
 transaction.
 
+### Generated columns
+
+`virtualAs` and `storedAs` make a column generated, as in Laravel: the
+database computes it from an expression, and refuses a value for it.
+
+```dart
+await schema.table('conversations', (table) {
+  table
+      .tinyInteger('active_flag')
+      .nullable()
+      .virtualAs("CASE WHEN status IN ('open', 'pending') THEN 1 END");
+  table.unique(['tenant_id', 'contact_id', 'active_flag']);
+});
+```
+
+| Database | `virtualAs` | `storedAs` |
+| --- | --- | --- |
+| MySQL, MariaDB | `GENERATED ALWAYS AS (...) VIRTUAL` | `GENERATED ALWAYS AS (...) STORED` |
+| PostgreSQL | Refused with an `UnsupportedError`, as Laravel has no virtual column there (PostgreSQL has them from version 18 only) | `GENERATED ALWAYS AS (...) STORED` |
+| SQLite | `GENERATED ALWAYS AS (...) VIRTUAL` | `GENERATED ALWAYS AS (...) STORED` |
+
+- The expression is SQL written into the statement as it is. Write it in
+  SQL that every database the migration runs on reads (MySQL's
+  `char_length` is `length` on SQLite), and never build it from input.
+- A generated column takes no default: `defaultTo`, `defaultRaw` and
+  `useCurrent` with it give an `ArgumentError`. So does an
+  auto-increment key: `id().storedAs(...)`.
+- MariaDB refuses `NULL` and `NOT NULL` on a generated column. On MySQL
+  and MariaDB a nullable one gets no null clause, as Laravel writes it.
+  One that is not nullable is `NOT NULL` on MySQL, and Daravel refuses it
+  on MariaDB with an `UnsupportedError`: give it `nullable()`.
+- In `Schema.table`, SQLite adds a virtual column with `ALTER TABLE` and
+  rebuilds the table for a stored one, which `ALTER TABLE` cannot add to
+  a table with rows. With `change()`, MySQL and MariaDB write `MODIFY`,
+  SQLite rebuilds the table and computes the column again, and PostgreSQL
+  refuses it with an `UnsupportedError`: drop the column and add it
+  again.
+- `ModelDefinition(generated: [...])` names a model's generated columns:
+  saves leave them out of the insert and the update, and mass assignment
+  ignores them, so `create(other.toMap())` works. The model still reads
+  them. `dartisan model:sync` writes the list of the table into the model
+  as `generatedColumns`, and warns until the definition passes
+  `generated: User.generatedColumns`. It also gives a generated column a
+  getter only and leaves it out of `createWith` and `fillWith`. See
+  [Generated columns](orm.md#generated-columns). Without the list, a map
+  that carries a generated column writes it, and the database refuses the
+  write (MariaDB without a strict `sql_mode` ignores it with a warning).
+- `dartisan db:table` names a generated column in its `Key` column
+  (`virtual generated` or `stored generated`).
+
+### Expression defaults
+
+`defaultTo(value)` writes a value as a SQL literal. `defaultRaw(expression)`,
+Laravel's `->default(DB::raw(...))`, writes SQL as given: never build it from
+input. An expression is rarely spelled the same on every database, so
+`defaultRaw` takes one per database as well. `sqlite:`, `postgres:`,
+`mysql:` (MySQL, and MariaDB unless `mariadb:` is given) and `mariadb:`
+replace the first argument on theirs:
+
+```dart
+table.integer('ts_created_at').nullable().defaultRaw(
+  'unix_timestamp()',
+  sqlite: "CAST(strftime('%s', 'now') AS INTEGER)",
+  postgres: 'extract(epoch from now())::integer',
+);
+```
+
+This is how a migration reproduces a default that a Laravel-owned table
+already has. Here it is `DEFAULT unix_timestamp()` on MariaDB, and it
+still builds the SQLite database of the tests. Without the default,
+the database Daravel builds fills the column with `NULL` where the
+Laravel-owned one fills in the time, and a row Daravel inserts differs.
+
+SQLite and MySQL (from 8.0.13) take an expression default only in
+parentheses, so Daravel adds them on those two when the expression needs
+them. That gives `DEFAULT (unix_timestamp())` on MySQL and `DEFAULT
+(CAST(...))` on SQLite. A literal (`0`, `'draft'`, `NULL`) and an
+expression already in parentheses are written as given. So, on SQLite, is
+a bare word such as `CURRENT_DATE`, and a double-quoted string (`"abc"`)
+that an older schema reads back. On MySQL the bare words written as given
+are `NULL`, `TRUE`, `FALSE` and the current time, with a precision and `ON
+UPDATE` (`CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6)`, `NOW()`,
+`LOCALTIME`). `CURRENT_DATE` and `CURRENT_TIME` get parentheses there, as
+MySQL requires. PostgreSQL and MariaDB get every expression as given. A SQLite table that
+is rebuilt for a change keeps an expression default in parentheses too.
+`PRAGMA table_info` reports the default without them, and before this
+release the rebuilt table failed to create.
+
+To check that the migrations match a live database, run `dartisan
+schema:diff` ([Comparing the migrations with a
+database](#comparing-the-migrations-with-a-database)). It compares what
+`Schema.getColumns` reports (below). `defaultValue` is the default as each
+database writes it back, for example `unix_timestamp()` on MariaDB,
+`extract(epoch from now())::integer` on PostgreSQL, and the expression
+without its outer parentheses on SQLite. `defaultIsExpression` tells such
+an expression from a literal default.
+
 ### Reading the schema
 
 `Schema.hasTable`, `Schema.hasColumn` and `Schema.getColumns` (and
 `hasColumns` on a `SchemaBuilder`) read a table as the database reports
 it. `getColumns` gives one `ColumnInfo` per column: `name`, `type`,
-`nullable`, `defaultValue`, `autoIncrement`, `primary` and `generation`.
+`nullable`, `defaultValue`, `defaultIsExpression`, `autoIncrement`,
+`primary` and `generation`.
+
+`defaultIsExpression` is true for a default the database evaluates for each
+row (`unix_timestamp()`, `CURRENT_TIMESTAMP`, `nextval(...)`), as
+`defaultRaw` writes one. It is false for a literal (`'draft'`, `0`,
+`NULL`), as `defaultTo` writes one, and for no default. MySQL marks an
+expression `DEFAULT_GENERATED` in `information_schema.columns`. MariaDB,
+PostgreSQL and SQLite quote a literal string, where an expression stays
+bare. A `mysql` connection to a MariaDB server reads it as MariaDB's.
+
 `generation` is the `generation` key of Laravel's `Schema::getColumns()`.
 For a generated column it is a `ColumnGeneration` with its `type`
 (`ColumnGenerationType.virtual` or `ColumnGenerationType.stored`) and its
@@ -593,10 +987,11 @@ rows are copied without it. A column renamed in the same change is renamed
 in the expressions too, as `ALTER TABLE ... RENAME COLUMN` does. Dropping
 a column that an expression uses fails, as `ALTER TABLE ... DROP COLUMN`
 does: drop the generated column in the same change, or first. A generated
-column changed with `change()` becomes a plain column and keeps the values
-it had. A generated column whose expression Daravel cannot read from the
-`CREATE TABLE` statement is left out of the rebuilt table, as every
-generated column was before 1.29.0.
+column changed with `change()` and no `virtualAs` or `storedAs` becomes a
+plain column and keeps the values it had. When Daravel cannot read the
+expression of a generated column from the `CREATE TABLE` statement, the
+rebuild throws a `StateError` before it writes anything, since the rebuilt
+table would lose the column.
 
 ## Models
 
@@ -828,12 +1223,33 @@ after-commit callbacks (`App.make<DatabaseManager>().afterCommit(...)`, used
 by queued jobs and `Event.dispatchAfterCommit`) run only when the outer
 transaction commits.
 
+`DB.transactionLevel()` says how many levels are open (Laravel's
+`DB::transactionLevel()`: 0 outside, 1 in a transaction, one more per
+savepoint). As in Laravel, it counts the transaction `refreshDatabase` runs
+each test in, and so does `DB.inTransaction`.
+`DB.applicationTransactionLevel()` and `DB.inApplicationTransaction` leave
+that transaction out: 0 and false in a test body, as in production. Code
+that must own its transaction, and not become a savepoint of a caller's
+(where `attempts:` does not retry), can guard on them and be tested both
+ways:
+
+```dart
+if (DB.inApplicationTransaction) {
+  throw StateError('reserve must not run inside a transaction');
+}
+```
+
 Dart can run several things at once inside one transaction, which PHP
 cannot, so two rules keep it safe:
 
 - Nested transactions started together (`Future.wait([DB.transaction(...),
   DB.transaction(...)])`) run one after the other, because savepoints on a
-  connection form a stack. One failing rolls back only its own work.
+  connection form a stack. A failed callback normally rolls back only
+  its own work. If the rollback to its savepoint fails, or PostgreSQL
+  refuses to create the savepoint, the enclosing level also fails.
+  Even if you catch the error and return normally, that level attempts
+  rollback, runs its rollback callbacks, skips `afterCommit` and throws
+  a `StateError`.
 - A query that runs after its transaction has finished (a missing `await`)
   throws a `StateError` instead of running outside the transaction.
   `await` every query inside `DB.transaction`; `dartisan lint`
@@ -850,6 +1266,26 @@ level that timed out, so they never write into the transaction around it or
 outside one). A query already waiting inside the database (on a row lock,
 say) ends only when the database lets it go, so pair this with the
 database's own lock timeout.
+
+Query builders are mutable, as Laravel's are: each `where…` or `orderBy…`
+call on `DB.table(...)`, `Model.query()` or `Model.where(...)` changes the
+builder and returns that same builder, so a call whose result is discarded
+still applies. To branch one base query into two, call `clone()` on a
+`DB.table(...)` builder first. A model query has no `clone()`; start each
+branch from its own `Model.query()`.
+
+<!-- include: packages/daravel/test/docs/database_examples_test.dart#mutable-builder -->
+```dart
+final query = DB.table('posts').where('user_id', 1);
+query.whereNotIn('title', ['Hello']); // result unused, still applies
+final drafts = await query.pluck('title'); // ['Ana draft']
+
+// clone() branches one base query without changing it.
+final base = DB.table('posts').where('user_id', 1).orderBy('id');
+final hello = await base.clone().where('title', 'Hello').pluck('title');
+final all = await base.pluck('title'); // ['Hello', 'Ana draft']
+```
+<!-- /include -->
 
 ### Nested conditions
 
@@ -1050,6 +1486,44 @@ as an invalid column is. An update keeps the other keys and the JSON type of the
 value, also on a `NULL` column. A nested path needs its parent on PostgreSQL and
 MySQL, as in Laravel; SQLite creates it.
 
+A whole column takes a `Map` as JSON on every driver, in `insert`, `update`,
+`upsert` and bindings, so the same line stores the same thing on SQLite in
+tests and on MySQL in production:
+
+```dart
+await DB.table('widgets').insert({'name': 'a', 'meta': {'k': 1}});
+```
+
+A `List` is a JSON array on SQLite, MySQL and MariaDB. PostgreSQL has array
+columns, so a `List` there is an array: give a JSON column `jsonEncode(list)`
+or a model with `Cast.json`. Bytes go in as a `Uint8List` on every driver.
+Laravel's builder binds neither (PDO takes no arrays), so Laravel code passes
+`json_encode(...)` or uses a cast; both store the same here.
+
+## Binary columns
+
+A binary column holds bytes and reads as a `Uint8List`, as Laravel's PDO returns
+it: `binary()` (`BLOB`, `BYTEA`), and on MySQL and MariaDB also `BINARY(n)` and
+`VARBINARY(n)`, such as a UUID kept in 16 bytes. Bind bytes as a `Uint8List`: it
+is a `BLOB` or `BYTEA` on every driver. On PostgreSQL that holds anywhere in a
+query, also where no column tells the server the type, as in `length(?)`.
+
+```dart
+final id = Uint8List.fromList(uuidBytes);
+await DB.table('devices').insert({'uuid': id});
+final row = await DB.table('devices').where('uuid', id).first();
+final bytes = row!['uuid']! as Uint8List;
+```
+
+Expressions in MySQL's binary character set read as bytes too
+(`UUID_TO_BIN()`, `UNHEX()`, `CAST(... AS BINARY)`); select text instead with
+`BIN_TO_UUID(uuid)`, `HEX(uuid)` or `CAST(col AS CHAR)`.
+
+Only a `Uint8List` is bytes. A plain `List<int>` is a list: on MySQL and MariaDB
+it is sent as JSON text, as other lists are. On PostgreSQL it is an array, as an
+`int[]` column or `= ANY(?)` needs; bound to a `bytea` column, it is stored as
+the text `{1,2,200}`. Copy bytes from a list with `Uint8List.fromList` first.
+
 ## Tables without a sequence
 
 Older schemas often have no auto-increment, and Laravel code writes `MAX(id) + 1`.
@@ -1190,6 +1664,31 @@ line of the driver's error, so binding values (a password hash, an email)
 stay out of logs; the database's own words may still name a conflicting
 value (MySQL's `Duplicate entry`, PostgreSQL's detail).
 
+On MySQL and MariaDB, the `previous` of an error the server sent is a
+`MySQLServerException`, with the server's number in `errorCode`; errors
+the wire client raises itself are `MySQLClientException`s
+(`MySQLProtocolException` for a reply it cannot read). These classes are
+exported by `package:daravel_mysql`. Until 1.28 they were the classes of
+`package:mysql_dart`. Since 1.29.0 the client is part of `daravel_mysql`,
+so a check written against mysql_dart's class, with
+`import 'package:mysql_dart/exception.dart'`, no longer matches: import
+the class from `package:daravel_mysql/daravel_mysql.dart` instead.
+
+<!-- include: packages/daravel_mysql/test/guide_examples_test.dart#mysql-error-code -->
+```dart
+try {
+  await DB.table('orders').insert(row);
+} on QueryException catch (e) {
+  if (e.previous case MySQLServerException(errorCode: 1452)) {
+    throw ValidationException.withMessages({
+      'customer_id': 'The selected customer id is invalid.',
+    });
+  }
+  rethrow;
+}
+```
+<!-- /include -->
+
 ## Retrying transactions
 
 ```dart
@@ -1199,7 +1698,8 @@ await DB.transaction(() async {
 ```
 
 Deadlocks and serialization failures (and SQLite's busy and locked
-errors) run the whole callback again. Between
+errors) run the whole callback again. When an exception implements
+`TransactionFailure`, Daravel checks its `cause` for these errors. Between
 attempts it waits a random 2 to 250 ms, holding no connection, so isolates that
 collided do not collide again. A frozen test clock retries at once.
 
@@ -1219,12 +1719,101 @@ so). Set it above the longest pause your own code makes inside a transaction,
 since the server cuts a legitimate one that idles longer.
 
 A supervisor that kills isolates itself can end their sessions at once
-instead: `DB.manager.openSessions()` lists the server's ids of the open
-connections (backend pids, connection ids), which the worker reports
-beforehand, and a driver implementing `SessionTerminatingDriver` (PostgreSQL,
-MySQL and MariaDB) ends one with `terminateSession(id)`
-(`pg_terminate_backend`, `KILL CONNECTION`) from a connection of its own.
-`daravel_horizon` does both.
+instead: `DB.manager.openSessions()` lists the sessions of the open
+connections, which the worker reports beforehand, and a driver implementing
+`SessionTerminatingDriver` (PostgreSQL, MySQL and MariaDB) ends one with
+`terminateSession(id)` (`pg_terminate_backend`, `KILL CONNECTION`) from a
+connection of its own. `daravel_horizon` does both.
+
+An id is ended only while it still names the session reported, since the
+server gives a number again once its session is gone:
+
+- PostgreSQL: each connection adds a tag to its `application_name`
+  (`daravel #1f2e3d4c5b6a`, after `applicationName`), kept for the life of
+  the connection (a session reset sets it again), and an id holds the
+  backend pid, the backend's start and that name, as read back right after
+  the tag was set: a connection whose backend is read back under another
+  name (a transaction pooler handed the read to another backend) is not
+  listed, and never ended. One statement ends the
+  backend only when all three still match. A backend that started then but
+  carries another name now serves another client, as behind a pooler such
+  as PgBouncer: nothing of that connection is ended, then or later, and the
+  supervisor logs one warning saying so. That statement also reads the name
+  the backend carries now, so no second statement can hold the warning
+  back.
+- MySQL and MariaDB: an id holds the connection id, the server's identity
+  (`@@server_uuid`, MariaDB's `@@server_uid`), the connection's tag and
+  the user as the process list shows it (a user named
+  `service@tenant` is compared whole). Each connection sends its tag as the
+  connection attribute `daravel_tag`. The checks and `KILL CONNECTION` run
+  on one connection, held from the first check to the `KILL`, and the
+  server's identity is read on it right before the `KILL`: a connection of
+  that user holds the id, it carries the tag, and the server is the same.
+  The tag can be checked only where the server shows connection attributes
+  to the account (`performance_schema`, on by default in MySQL, off in
+  MariaDB): elsewhere the id is `-` in place of the tag, and such a
+  session is never killed, since after a restart the same id, user and
+  server can name another client's connection; the driver warns that it
+  left the session because its ownership could not be proven. On MariaDB,
+  turn `performance_schema` on (and let the account read it) for killed
+  workers' sessions to be ended. The `KILL` is sent as text, with no
+  prepare, and `proceed` is asked once more as it is written; each check
+  and the `KILL` waits at most the statement timeout (`DB_QUERY_TIMEOUT`)
+  and 5 seconds more, after which the connection is closed rather than
+  interrupted from another one.
+
+So does the server's supervisor (`APP_ISOLATES` above 1). Each HTTP worker
+reports its sessions about once a second. When the supervisor kills a
+worker (it was not ready within the ready timeout, or its drain in a rolling
+restart or at the stop ran past `SHUTDOWN_TIMEOUT`) or a worker crashes, the
+main isolate asks the server to end those sessions from a connection of its
+own, opened then from the application's configuration: one connection per
+database, the sessions ended one after another, also across workers killed
+at once, so plan one connection more than the workers use. A connection
+that does not answer within 5 seconds leaves the other sessions of its
+database, and the next ending of that connection waits up to 10 seconds
+more for it: an answer then, a reassignment included, is still taken
+into account; past that nothing more is ended on that connection, with a
+warning. The supervisor's `done` (and its stop) completes once they are
+over; an ending still running then is told to end nothing, and waited for
+5 seconds more. A MySQL or MariaDB ending asks for that right as its
+`KILL` is written; a PostgreSQL one is asked before its statement goes to
+the client, which may send it a moment later, after `done`. That statement checks the
+killed worker's own backend as it reads it (its pid, its start and its
+tag must all match), so a backend started since is not ended; only a pid
+reused in the instant between that read and the signal, a race
+PostgreSQL itself leaves open, could be.
+When serving ends, nothing more is ended, and the connections are
+closed once the endings under way are done (10 seconds at most). A worker
+reports once more when it stops, after its connections closed, so what
+closed at its drain is not ended; a PostgreSQL `LISTEN` connection is
+reported until its subscription is cancelled. A connection opened less than
+a report before the kill is not known, and a SQLite file's lock is released
+only by a restart of the process (the supervisor logs a warning naming the
+connection), so `DB_IDLE_TRANSACTION_TIMEOUT` stays useful as a safety
+net. A `Supervisor` you build yourself does this when
+given `terminateSession`; pass its `proceed` on, so that an ending still
+running when the supervisor stops ends nothing:
+
+```dart
+Supervisor(
+  factory,
+  options,
+  terminateSession: (connection, id, proceed) =>
+      db.terminateSession(connection, id, proceed: proceed),
+);
+```
+
+Without it, it logs a warning.
+
+`DB_TERMINATE_ORPHANED_SESSIONS=false` turns this off (`true` by default).
+Set it when a pooler stands between the application and the database and
+may hand a server session to another client between two statements:
+ProxySQL, MaxScale, or PgBouncer in transaction or statement mode. A
+session id names a server session, not the application's client, so behind
+such a pooler a killed worker's id can name a session that serves another
+client by then. PgBouncer in session mode keeps a server session for one
+client and is safe.
 
 ## Listening to queries
 
@@ -1233,7 +1822,8 @@ the builder, the ORM, raw SQL and migrations, with its SQL, bindings,
 duration and connection. `query.poolWait` is the time it waited for a
 connection, apart from `query.time`: a high value means the pool is too small,
 not that the database is slow. It is zero inside a transaction, which holds its
-connection, and on SQLite. For example, to log slow queries:
+connection, and on SQLite; `query.poolWaitMeasured` is true only when a pooled
+driver measured it. For example, to log slow queries:
 
 ```dart
 DB.listen((query) {
@@ -1327,6 +1917,69 @@ UPDATE attempts SET submitted_at = strftime('%Y-%m-%d %H:%M:%S', submitted_at)
 WHERE submitted_at LIKE '____-__-__T%';
 ```
 
+### Fractions of a second
+
+Date columns keep whole seconds unless asked, as in Laravel. `precision:`
+on `dateTime`, `timestamp` and `time`, and on `timestamps`, keeps up to six
+digits of a second. `softDeletes` takes it after the column name,
+`softDeletes('deleted_at', 3)`, since Dart has no named parameter after an
+optional positional one.
+
+```dart
+await schema.create('jobs', (table) {
+  table.id();
+  table.timestamp('next_run_at', precision: 3).nullable();
+  table.timestamps(precision: 3);
+});
+```
+
+| Database | `precision: 3` | With `useCurrent()` |
+| --- | --- | --- |
+| PostgreSQL | `TIMESTAMP(3) WITHOUT TIME ZONE`, `TIME(3) WITHOUT TIME ZONE` | `DEFAULT CURRENT_TIMESTAMP` |
+| MySQL, MariaDB | `DATETIME(3)`, `TIMESTAMP(3)`, `TIME(3)` | `DEFAULT CURRENT_TIMESTAMP(3)`: the default must have the column's precision |
+| SQLite | Ignored: `DATETIME` and `TIME` hold the text written | `DEFAULT CURRENT_TIMESTAMP` |
+
+The default stays `precision: 0`: `TIMESTAMP(0) WITHOUT TIME ZONE` on
+PostgreSQL, `TIMESTAMP` on MySQL. `precision: null` leaves the database's
+own default, 6 digits on PostgreSQL and 0 on MySQL. A precision outside 0
+to 6 is an `ArgumentError`.
+
+A model writes its dates in whole seconds. `dateFormat` (Laravel's
+`$dateFormat`), a PHP `date()` format, changes that:
+
+```dart
+static final ModelDefinition<Job> definition = ModelDefinition<Job>(
+  table: 'jobs',
+  factory: Job.new,
+  dateFormat: 'Y-m-d H:i:s.v', // .u for microseconds
+  casts: {'next_run_at': Cast.dateTime},
+);
+```
+
+- It applies to the attributes cast with `Cast.dateTime`,
+  `Cast.dateTimeFormat` and `Cast.dateTimeIn` (on the wall clock of the
+  zone), and to the timestamps the model and its queries write: saving,
+  `touch`, `increment`, a query's `update` and soft deletes. The pivot
+  timestamps of `belongsToMany` stay in whole seconds.
+- A timestamp the model does not cast is written in the format and stays
+  a `DateTime` on the model, as without `dateFormat`.
+- Reads take any fraction already.
+- Without `dateFormat` nothing changes, so a Laravel app that shares the
+  database keeps reading the format it writes.
+- The drivers bind a `DateTime` in whole seconds on MySQL, MariaDB and
+  SQLite, as above, and whole on PostgreSQL. To write a fraction through
+  the query builder on the first three, bind the text:
+  `formatPhpDate(value, 'Y-m-d H:i:s.v')`.
+
+`Schema.getColumns` reports the precision in `type`: `datetime(3)` on
+MySQL and MariaDB. On PostgreSQL, a time or timestamp column's `type` is
+`format_type` as Laravel reads it, `timestamp(3) without time zone`, where
+it was `timestamp without time zone` before 1.30.0; other types keep
+`data_type`. `dartisan db:table` shows it, and `dartisan model:sync` warns
+about a column that keeps a fraction while the model's `dateFormat` writes
+none (on PostgreSQL a time or timestamp without a precision keeps 6
+digits), and about a `time(p)` column, which no date cast writes.
+
 ## Pagination
 
 `paginate()`, `simplePaginate()` and `cursorPaginate()` read the page (or
@@ -1336,6 +1989,31 @@ with Laravel's sliding window and `page` numbers, `current_page_url` for
 simple pagination, and cursors encoded like Laravel's `Cursor::encode()` so
 a cursor issued by either framework works in the other. Use
 `withQueryString()` or `appends({...})` to keep extra query parameters.
+
+For a read endpoint that serves raw columns, return
+`DB.table('users').orderBy('id').paginateJson(columns: ['id', 'name'])`.
+This returns a JSON response with the same data and links as a matching
+`select(...).paginate()`. It replaces the selection on a copy of the query
+and keeps the filters. Choose the allowed columns in application code.
+Never pass the request's field list through directly. Use model pagination
+when the response depends on hidden attributes, casts or a custom `toJson()`.
+
+Supply at least one plain column name. Table qualifiers are allowed.
+Wildcards, aliases, expressions and unions are rejected. SQLite can encode
+the selected values without building a map for each row. Transactions,
+duplicate result labels and other drivers use the usual row maps, with the
+same bytes: a test under `refreshDatabase` runs inside a transaction, so it
+reads through the maps.
+
+The keys follow `COMPAT_LARAVEL_VERSION`
+([Laravel coexistence](laravel-coexistence.md#older-laravel-versions)), as
+each Laravel major writes them; a resource's `meta` follows with them:
+
+| Key | Paginator | Written from |
+| :-- | :-- | :-- |
+| `page` in each of `links` | `paginate()` | Laravel 12 (12.23.0) |
+| `current_page_url` | `simplePaginate()` | Laravel 12 (12.15.0) |
+| `next_cursor`, `prev_cursor` | `cursorPaginate()` | Laravel 9 (9.1.0) |
 
 A `?page=` is read from the query string by the rule Laravel's paginator
 applies to its input: a whole number written in digits, without a leading

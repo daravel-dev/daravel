@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:args/command_runner.dart';
@@ -37,7 +38,7 @@ void main() {
       expect(result.updated, ['daravel', 'daravel_mysql', 'daravel_test']);
       expect(result.local, ['daravel_lints']);
       expect(result.pubspec, contains('  daravel: ^1.9.0\n'));
-      expect(result.pubspec, contains('    version: ^1.9.0\n'));
+      expect(result.pubspec, contains('    version: "^1.9.0"\n'));
       expect(result.pubspec, contains('  daravel_test: ^1.9.0\n'));
       expect(result.pubspec, contains('  http: ^1.2.0\n'));
       expect(result.pubspec, contains('  test: ^1.25.0\n'));
@@ -52,11 +53,262 @@ void main() {
       );
     });
 
+    test('reads the YAML: quoted keys, maps over lines, aliases, comments', () {
+      const pubspec =
+          'name: app\n'
+          'x-session: &session\n'
+          '  path: ../session\n'
+          'x-pin: &pin 1.28.0\n'
+          'dependencies:\n'
+          "  'daravel': 1.28.1 # pinned for the demo\n"
+          '  daravel_mysql: {"version": "1.28.0"}\n'
+          '  daravel_redis: { "path": ../redis, version: 1.28.0 }\n'
+          '  daravel_pulse: {version: 1.28.0,\n'
+          '    path: ../pulse}\n'
+          '  daravel_excel: {hosted: https://pub.dev,\n'
+          '    version: 1.28.0}\n'
+          '  daravel_session: *session\n'
+          '  daravel_test: *pin\n'
+          '  daravel_scout: {version: 1.28.0} # local: {path: ../scout}\n'
+          '  daravel_s3: ">=1.28.0\n'
+          '    <2.0.0"\n';
+      final result = rewriteConstraints(pubspec, '1.29.0');
+      expect(result.updated, [
+        'daravel',
+        'daravel_mysql',
+        'daravel_excel',
+        'daravel_scout',
+        'daravel_s3',
+      ]);
+      expect(result.local, [
+        'daravel_redis',
+        'daravel_pulse',
+        'daravel_session',
+        'daravel_test',
+      ]);
+      // The anchor of an alias is not changed through it.
+      expect(result.pubspec, contains('x-pin: &pin 1.28.0\n'));
+      expect(
+        result.pubspec,
+        contains("  'daravel': 1.29.0 # pinned for the demo\n"),
+      );
+      expect(
+        result.pubspec,
+        contains('  daravel_mysql: {"version": "1.29.0"}\n'),
+      );
+      expect(
+        result.pubspec,
+        contains('  daravel_redis: { "path": ../redis, version: 1.28.0 }\n'),
+      );
+      expect(result.pubspec, contains('  daravel_pulse: {version: 1.28.0,\n'));
+      expect(result.pubspec, contains('    version: 1.29.0}\n'));
+      expect(result.pubspec, contains('  daravel_session: *session\n'));
+      expect(
+        result.pubspec,
+        contains('x-session: &session\n  path: ../session\n'),
+      );
+      expect(
+        result.pubspec,
+        contains(
+          '  daravel_scout: {version: 1.29.0} # local: {path: ../scout}\n',
+        ),
+      );
+      expect(result.pubspec, endsWith('  daravel_s3: "^1.29.0"\n'));
+    });
+
+    test('keeps the kind of constraint: an exact pin stays exact (#829)', () {
+      const pubspec =
+          'name: app\n'
+          'dependencies:\n'
+          '  daravel: 1.28.1\n'
+          '  daravel_mysql: ^1.28.0\n'
+          '  daravel_redis: "1.28.0"\n'
+          "  daravel_pulse: '^1.28.0'\n"
+          '  daravel_excel: {version: 1.28.0}\n'
+          '  daravel_scout: ">=1.28.0 <2.0.0"\n'
+          '  daravel_s3: any\n'
+          '  daravel_lints: ">=1.28.2 <=1.28.2"\n'
+          '  daravel_session: "1.28.2"#pin\n'
+          '  daravel_horizon: ^9223372036854775807.0.0\n'
+          'dev_dependencies:\n'
+          '  daravel_test: 1.29.0-rc.3\n';
+      final result = rewriteConstraints(pubspec, '1.29.0');
+      expect(
+        result.pubspec,
+        'name: app\n'
+        'dependencies:\n'
+        '  daravel: 1.29.0\n'
+        '  daravel_mysql: ^1.29.0\n'
+        '  daravel_redis: "1.29.0"\n'
+        "  daravel_pulse: '^1.29.0'\n"
+        '  daravel_excel: {version: 1.29.0}\n'
+        '  daravel_scout: "^1.29.0"\n'
+        '  daravel_s3: ^1.29.0\n'
+        '  daravel_lints: "1.29.0"\n'
+        '  daravel_session: "1.29.0"#pin\n'
+        '  daravel_horizon: ^1.29.0\n'
+        'dev_dependencies:\n'
+        '  daravel_test: 1.29.0\n',
+      );
+      expect(result.updated, [
+        'daravel',
+        'daravel_mysql',
+        'daravel_redis',
+        'daravel_pulse',
+        'daravel_excel',
+        'daravel_scout',
+        'daravel_s3',
+        'daravel_lints',
+        'daravel_session',
+        'daravel_horizon',
+        'daravel_test',
+      ]);
+    });
+
+    test('keeps the line endings of the file', () {
+      const pubspec =
+          'name: app\r\ndependencies:\r\n  daravel: ^1.28.1\r\n'
+          '  http: ^1.2.0\r\n';
+      final result = rewriteConstraints(pubspec, '1.29.0');
+      expect(
+        result.pubspec,
+        'name: app\r\ndependencies:\r\n  daravel: ^1.29.0\r\n'
+        '  http: ^1.2.0\r\n',
+      );
+    });
+
+    test('leaves a pubspec it cannot read as it is', () {
+      const broken = 'dependencies:\n  daravel: [\n';
+      final result = rewriteConstraints(broken, '1.29.0');
+      expect(result.pubspec, broken);
+      expect(result.updated, isEmpty);
+    });
+
+    test('leaves what it cannot change safely: shared nodes, block scalars, '
+        'no constraint', () {
+      const pubspec =
+          'name: app\n'
+          'dependency_overrides: &deps\n'
+          '  daravel_scout: 1.28.0\n'
+          'dependencies:\n'
+          '  daravel: &pin 1.28.0\n'
+          '  daravel_mysql: *pin\n'
+          '  daravel_redis:\n'
+          '    version:\n'
+          '  daravel_pulse: >- # pinned for compatibility\n'
+          '    1.28.0\n'
+          '  daravel_excel:\n'
+          '  daravel_s3: ~\n'
+          '  daravel_test: 1.28.0\n'
+          'dev_dependencies: *deps\n';
+      final result = rewriteConstraints(pubspec, '1.29.0');
+      expect(result.updated, ['daravel_test']);
+      // The shared dev_dependencies are named too, though left as they are.
+      expect(result.local, [
+        'daravel',
+        'daravel_mysql',
+        'daravel_pulse',
+        'daravel_scout',
+      ]);
+      expect(
+        result.pubspec,
+        pubspec.replaceFirst(
+          '  daravel_test: 1.28.0',
+          '  daravel_test: 1.29.0',
+        ),
+      );
+    });
+
+    test('keeps a byte order mark', () {
+      const pubspec = '\uFEFFname: app\ndependencies:\n  daravel: ^1.28.1\n';
+      final result = rewriteConstraints(pubspec, '1.29.0');
+      expect(
+        result.pubspec,
+        '\uFEFFname: app\ndependencies:\n  daravel: ^1.29.0\n',
+      );
+    });
+
     test('leaves a pubspec without Daravel packages as it is', () {
       const plain = 'name: x\ndependencies:\n  http: ^1.2.0\n';
       final result = rewriteConstraints(plain, '1.9.0');
       expect(result.updated, isEmpty);
       expect(result.pubspec, plain);
+    });
+
+    test('knows every package the workspace publishes', () {
+      // The packages released together are the published members of the
+      // workspace: an application pinning one the list misses keeps its
+      // old constraint, and `pub upgrade` cannot resolve the new core.
+      final root = p.normalize(p.join(Directory.current.path, '..', '..'));
+      final published = <String>{};
+      for (final entry in Directory(p.join(root, 'packages')).listSync()) {
+        final pubspec = File(p.join(entry.path, 'pubspec.yaml'));
+        if (entry is! Directory || !pubspec.existsSync()) {
+          continue;
+        }
+        final text = pubspec.readAsStringSync();
+        if (RegExp(r'^publish_to:\s*none', multiLine: true).hasMatch(text)) {
+          continue;
+        }
+        published.add(
+          RegExp(r'^name:\s*(\S+)', multiLine: true).firstMatch(text)![1]!,
+        );
+      }
+      expect(published, hasLength(greaterThan(20)));
+      expect(daravelPackages.toSet(), published);
+      expect(daravelPackages, hasLength(published.length));
+    });
+
+    test('sets every released package, also the newer ones', () {
+      const pubspec =
+          'name: app\ndependencies:\n'
+          '  daravel: ^1.28.1\n'
+          '  daravel_session: 1.29.0-rc.3\n'
+          '  daravel_horizon: ^1.28.0\n'
+          '  daravel_reverb_client: ^1.28.0\n';
+      final result = rewriteConstraints(pubspec, '1.29.0');
+      expect(result.updated, [
+        'daravel',
+        'daravel_session',
+        'daravel_horizon',
+        'daravel_reverb_client',
+      ]);
+      expect(result.pubspec, contains('  daravel_session: 1.29.0\n'));
+      expect(result.pubspec, contains('  daravel_reverb_client: ^1.29.0\n'));
+    });
+
+    test('leaves inline path and git maps alone, sets an inline version', () {
+      const pubspec =
+          'name: app\ndependencies:\n'
+          '  daravel: ^1.28.1\n'
+          '  daravel_session: {path: ../session}\n'
+          '  daravel_horizon: { git: https://example.com/h.git }\n'
+          '  daravel_mcp: {version: 1.28.0, hosted: https://pub.dev}\n'
+          '  daravel_reverb: # the next lines say where from\n'
+          '    path: ../reverb\n';
+      final result = rewriteConstraints(pubspec, '1.29.0');
+      expect(result.updated, ['daravel', 'daravel_mcp']);
+      expect(result.local, [
+        'daravel_session',
+        'daravel_horizon',
+        'daravel_reverb',
+      ]);
+      expect(
+        result.pubspec,
+        contains('  daravel_session: {path: ../session}\n'),
+      );
+      expect(
+        result.pubspec,
+        contains('  daravel_horizon: { git: https://example.com/h.git }\n'),
+      );
+      expect(
+        result.pubspec,
+        contains('  daravel_mcp: {version: 1.29.0, hosted: https://pub.dev}\n'),
+      );
+      expect(
+        result.pubspec,
+        contains('  daravel_reverb: # the next lines say where from\n'),
+      );
     });
   });
 
@@ -79,6 +331,8 @@ packages:
     version: "1.8.1"
 ''';
     expect(lockedVersion(lock), '1.8.1');
+    // A lockfile written on Windows.
+    expect(lockedVersion(lock.replaceAll('\n', '\r\n')), '1.8.1');
     expect(lockedVersion('packages:\n'), isNull);
   });
 
@@ -95,6 +349,15 @@ packages:
     // Requests in flight at once, and the most seen.
     var inFlight = 0;
     var peak = 0;
+    // What `pub upgrade` resolves daravel to, written to pubspec.lock.
+    String? resolved;
+    // pubspec.lock is not UTF-8 after `pub upgrade`.
+    var badLock = false;
+    var activateExit = 0;
+    // `dart pub upgrade` cannot start.
+    var pubUpgradeThrows = false;
+    // What the command printed.
+    late StringBuffer out;
 
     Future<int> run(
       List<String> args, {
@@ -106,6 +369,22 @@ packages:
             latest: () async => '1.9.0',
             dart: (args, {workingDirectory}) async {
               calls.add((args, workingDirectory));
+              if (args.join(' ') == 'pub upgrade' && pubUpgradeThrows) {
+                throw const ProcessException('dart', ['pub', 'upgrade']);
+              }
+              if (args.join(' ') == 'pub upgrade' && badLock) {
+                File(p.join(project.path, 'pubspec.lock'))
+                    .writeAsBytesSync([0xff, 0xfe]);
+              }
+              if (args.join(' ').startsWith('pub global activate')) {
+                return activateExit;
+              }
+              if (args.join(' ') == 'pub upgrade' && resolved != null) {
+                File(p.join(project.path, 'pubspec.lock')).writeAsStringSync(
+                  'packages:\n  daravel:\n    source: hosted\n'
+                  '    version: "$resolved"\n',
+                );
+              }
               return args.join(' ') == 'pub upgrade' ? pubUpgradeExit : 0;
             },
             published: (package, version) async {
@@ -131,6 +410,7 @@ packages:
       return IOOverrides.runZoned(
         () async => await runner.run(args) ?? 0,
         getCurrentDirectory: () => project,
+        stdout: () => _Capture(out),
       );
     }
 
@@ -143,6 +423,11 @@ packages:
       hang = false;
       inFlight = 0;
       peak = 0;
+      resolved = null;
+      badLock = false;
+      activateExit = 0;
+      pubUpgradeThrows = false;
+      out = StringBuffer();
       project = Directory.systemTemp.createTempSync('upgrade_test');
       File(p.join(project.path, 'pubspec.yaml')).writeAsStringSync(_pubspec);
       File(p.join(project.path, 'pubspec.lock')).writeAsStringSync(
@@ -180,6 +465,83 @@ packages:
       },
     );
 
+    test('says which packages stay pinned, each name once (#829)', () async {
+      File(p.join(project.path, 'pubspec.yaml')).writeAsStringSync(
+        'name: app\n'
+        'dependencies:\n'
+        '  daravel: 1.7.0\n'
+        '  daravel_mysql: ^1.7.0\n'
+        'dev_dependencies:\n'
+        '  daravel: 1.7.0\n'
+        '  daravel_mysql: 1.7.0\n'
+        '  daravel_test: ^1.7.0\n',
+      );
+      expect(await run(['upgrade', '--no-get', '--no-global']), 0);
+      expect(
+        File(p.join(project.path, 'pubspec.yaml')).readAsStringSync(),
+        'name: app\n'
+        'dependencies:\n'
+        '  daravel: 1.9.0\n'
+        '  daravel_mysql: ^1.9.0\n'
+        'dev_dependencies:\n'
+        '  daravel: 1.9.0\n'
+        '  daravel_mysql: 1.9.0\n'
+        '  daravel_test: ^1.9.0\n',
+      );
+      final lines = out.toString().split('\n');
+      expect(
+        lines,
+        contains('pubspec.yaml: daravel_mysql, daravel_test → ^1.9.0'),
+      );
+      expect(
+        lines,
+        contains(
+          'pubspec.yaml: daravel, daravel_mysql → 1.9.0 '
+          '(pinned exactly, as before)',
+        ),
+      );
+    });
+
+    test(
+      'a pinned daravel: nothing changes when the target is missing',
+      () async {
+        File(p.join(project.path, 'pubspec.yaml'))
+            .writeAsStringSync('name: app\ndependencies:\n  daravel: 1.7.0\n');
+        onPubDev = {};
+        final err = StringBuffer();
+        final code = await IOOverrides.runZoned(
+          () => run(['upgrade', '--no-global']),
+          stderr: () => _Capture(err),
+        );
+        expect(code, 1);
+        expect(
+          err.toString(),
+          contains('Not on pub.dev at 1.9.0 yet: daravel.'),
+        );
+        expect(
+          File(p.join(project.path, 'pubspec.yaml')).readAsStringSync(),
+          'name: app\ndependencies:\n  daravel: 1.7.0\n',
+        );
+      },
+    );
+
+    test('the dart pub upgrade daravel hint names the constraints', () async {
+      onPubDev = {};
+      final err = StringBuffer();
+      final code = await IOOverrides.runZoned(
+        () => run(['upgrade', '--no-global']),
+        stderr: () => _Capture(err),
+      );
+      expect(code, 1);
+      expect(
+        err.toString(),
+        contains(
+          '`dart pub upgrade daravel` takes what is there now, within the '
+          "project's constraints.",
+        ),
+      );
+    });
+
     test('--to, --no-get and --no-global', () async {
       expect(
         await run(['upgrade', '--to=1.8.1', '--no-get', '--no-global']),
@@ -197,6 +559,58 @@ packages:
         File(p.join(project.path, 'pubspec.yaml')).readAsStringSync();
     String lock() =>
         File(p.join(project.path, 'pubspec.lock')).readAsStringSync();
+
+    group('--to takes the versions pub takes (#830)', () {
+      // Build metadata, a release candidate as Daravel names them, both,
+      // and a hyphen inside a pre-release identifier.
+      for (final version in [
+        '1.29.0+build',
+        '1.29.0-rc.3',
+        '1.29.0-rc.3+build.1',
+        '1.29.0-beta-1',
+      ]) {
+        test('$version is a version', () async {
+          expect(
+            await run(['upgrade', '--to=$version', '--no-get', '--no-global']),
+            0,
+          );
+          expect(pubspec(), contains('  daravel: ^$version\n'));
+          expect(asked, contains('daravel@$version'));
+        });
+      }
+
+      // `_` is not allowed in an identifier, and none may be empty.
+      for (final version in [
+        '1.29.0-rc_1',
+        '1.29.0-rc..1',
+        '1.29.0-rc.',
+        '1.29.0-.rc',
+        '1.29.0+build_1',
+      ]) {
+        test('$version is not a version', () async {
+          final err = StringBuffer();
+          final code = await IOOverrides.runZoned(
+            () => run(['upgrade', '--check', '--to=$version']),
+            stderr: () => _Capture(err),
+          );
+          expect(code, 64);
+          expect(err.toString(), contains('"$version" is not a version'));
+        });
+      }
+
+      test('a version that is not one reaches neither pub.dev nor the '
+          'pubspec', () async {
+        final err = StringBuffer();
+        final code = await IOOverrides.runZoned(
+          () => run(['upgrade', '--to=1.29.0-rc_1']),
+          stderr: () => _Capture(err),
+        );
+        expect(code, 64);
+        expect(asked, isEmpty);
+        expect(calls, isEmpty);
+        expect(pubspec(), _pubspec);
+      });
+    });
 
     test('asks pub.dev for every package it moves, and the CLI', () async {
       expect(await run(['upgrade']), 0);
@@ -234,6 +648,30 @@ packages:
       expect(calls.map((c) => c.$1.join(' ')), ['pub upgrade']);
     });
 
+    test('a pub upgrade that cannot start puts pubspec.yaml back', () async {
+      pubUpgradeThrows = true;
+      final lockFile = File(p.join(project.path, 'pubspec.lock'));
+      final lockBytes = [0xEF, 0xBB, 0xBF, ...lockFile.readAsBytesSync()];
+      lockFile.writeAsBytesSync(lockBytes);
+      await expectLater(run(['upgrade']), throwsA(isA<ProcessException>()));
+      expect(pubspec(), _pubspec);
+      // Byte for byte, a byte order mark included.
+      expect(lockFile.readAsBytesSync(), lockBytes);
+    });
+
+    test('keeps the byte order mark of pubspec.yaml', () async {
+      final file = File(p.join(project.path, 'pubspec.yaml'));
+      file.writeAsBytesSync([0xEF, 0xBB, 0xBF, ...utf8.encode(_pubspec)]);
+      expect(await run(['upgrade']), 0);
+      final bytes = file.readAsBytesSync();
+      expect(bytes.take(3), [0xEF, 0xBB, 0xBF]);
+      expect(
+        utf8.decode(bytes.skip(3).toList()),
+        contains('  daravel: ^1.9.0'),
+      );
+      expect(utf8.decode(bytes.skip(3).toList()), isNot(startsWith('\uFEFF')));
+    });
+
     test('--no-global does not ask for dartisan_cli', () async {
       onPubDev = {'daravel@1.9.0', 'daravel_mysql@1.9.0', 'daravel_test@1.9.0'};
       expect(await run(['upgrade', '--no-global']), 0);
@@ -256,6 +694,44 @@ packages:
       expect(calls, isEmpty);
     });
 
+    test('the notes compare the version left with the one pub '
+        'resolved', () async {
+      File(p.join(project.path, 'test', 'version_test.dart'))
+        ..createSync(recursive: true)
+        ..writeAsStringSync("expect(daravelVersion, '1.9.0');\n");
+      File(p.join(project.path, 'pubspec.lock')).writeAsStringSync(
+        'packages:\n  daravel:\n    source: hosted\n    version: "1.9.0"\n',
+      );
+      // Already on 1.9.0: nothing is left, so no test pins it.
+      resolved = '1.9.0';
+      expect(await run(['upgrade', '--no-global']), 0);
+      expect(out.toString(), isNot(contains('names 1.9.0')));
+      // ^1.9.0 resolves to 1.9.2: 1.9.0 is left after all.
+      out = StringBuffer();
+      resolved = '1.9.2';
+      expect(await run(['upgrade', '--no-global']), 0);
+      expect(out.toString(), contains('names 1.9.0 beside daravelVersion'));
+    });
+
+    test('the notes come also when the lockfile cannot be read after, or '
+        'the global CLI fails', () async {
+      File(p.join(project.path, 'test', 'version_test.dart'))
+        ..createSync(recursive: true)
+        ..writeAsStringSync("expect(daravelVersion, '1.7.0');\n");
+      badLock = true;
+      expect(await run(['upgrade', '--no-global']), 0);
+      expect(out.toString(), contains('names 1.7.0 beside daravelVersion'));
+      out = StringBuffer();
+      badLock = false;
+      resolved = '1.9.0';
+      activateExit = 3;
+      File(p.join(project.path, 'pubspec.lock')).writeAsStringSync(
+        'packages:\n  daravel:\n    source: hosted\n    version: "1.7.0"\n',
+      );
+      expect(await run(['upgrade']), 3);
+      expect(out.toString(), contains('names 1.7.0 beside daravelVersion'));
+    });
+
     test('every Daravel package is asked for, at most 8 at once', () async {
       File(p.join(project.path, 'pubspec.yaml')).writeAsStringSync(
         'name: shop\n'
@@ -276,6 +752,219 @@ packages:
     });
   });
 
+  group('upgradeNotes', () {
+    late Directory project;
+    setUp(() => project = Directory.systemTemp.createTempSync('upgrade_notes'));
+    tearDown(() => project.deleteSync(recursive: true));
+
+    void write(String path, String text) => File(p.join(project.path, path))
+      ..createSync(recursive: true)
+      ..writeAsStringSync(text);
+
+    test('a queue delay below 500ms in an .env file, from 1.29 on', () {
+      write('.env.example', 'APP_ENV=production\nHTTP_MAX_QUEUE_DELAY=200ms\n');
+      write('.env', 'HTTP_MAX_QUEUE_DELAY="500ms"\n');
+      write('.env.staging', ' HTTP_MAX_QUEUE_DELAY = 300ms\n');
+      write('.env.encrypted', 'HTTP_MAX_QUEUE_DELAY=200ms\n');
+      write(
+        '.env.local',
+        '# HTTP_MAX_QUEUE_DELAY=200ms\nHTTP_MAX_QUEUE_DELAY=off\n',
+      );
+      final notes = upgradeNotes(project.path, from: '1.28.1', to: '1.29.0');
+      expect(notes, hasLength(2));
+      expect(notes[0], startsWith('.env.example: HTTP_MAX_QUEUE_DELAY=200ms'));
+      expect(notes[1], startsWith('.env.staging: HTTP_MAX_QUEUE_DELAY=300ms'));
+      expect(upgradeNotes(project.path, from: '1.27.0', to: '1.28.1'), isEmpty);
+    });
+
+    test('a version too large for an int still gets the notes', () {
+      write('.env', 'HTTP_MAX_QUEUE_DELAY=200ms\n');
+      expect(
+        upgradeNotes(
+          project.path,
+          from: '1.28.1',
+          to: '99999999999999999999.0.0',
+        ),
+        contains(startsWith('.env: HTTP_MAX_QUEUE_DELAY=200ms ')),
+      );
+    });
+
+    test('an .env file is read as dotenv reads it: the last value '
+        'counts', () {
+      write('.env', 'export HTTP_MAX_QUEUE_DELAY="200ms"\n');
+      write('.env.a', 'HTTP_MAX_QUEUE_DELAY=300ms # tuned\n');
+      write('.env.b', 'HTTP_MAX_QUEUE_DELAY=100ms\nHTTP_MAX_QUEUE_DELAY=off\n');
+      write(
+        '.env.c',
+        'HTTP_MAX_QUEUE_DELAY=100ms\nHTTP_MAX_QUEUE_DELAY=400ms\n',
+      );
+      // Not an .env file of the application.
+      write('.envrc', 'HTTP_MAX_QUEUE_DELAY=100ms\n');
+      expect(upgradeNotes(project.path, from: '1.28.1', to: '1.29.0'), [
+        startsWith('.env: HTTP_MAX_QUEUE_DELAY=200ms '),
+        startsWith('.env.a: HTTP_MAX_QUEUE_DELAY=300ms '),
+        startsWith('.env.c: HTTP_MAX_QUEUE_DELAY=400ms '),
+      ]);
+    });
+
+    test('the environment of the process counts as the application reads '
+        'it: before an .env file, over what .env defines', () {
+      write('.env', 'DELAY=600ms\nOWN=\${UNSET}\n');
+      write('.env.production', 'HTTP_MAX_QUEUE_DELAY=\${DELAY}\n');
+      write('.env.staging', 'HTTP_MAX_QUEUE_DELAY=\${FROM_SHELL}\n');
+      expect(
+        upgradeNotes(
+          project.path,
+          from: '1.28.1',
+          to: '1.29.0',
+          environment: const {'DELAY': '200ms', 'FROM_SHELL': '300ms'},
+        ),
+        [
+          startsWith('.env.production: HTTP_MAX_QUEUE_DELAY=200ms '),
+          startsWith('.env.staging: HTTP_MAX_QUEUE_DELAY=300ms '),
+        ],
+      );
+      write('.env', 'HTTP_MAX_QUEUE_DELAY=\${FROM_SHELL}\n');
+      expect(
+        upgradeNotes(
+          project.path,
+          from: '1.28.1',
+          to: '1.29.0',
+          environment: const {'FROM_SHELL': '100ms'},
+        ),
+        contains(startsWith('.env: HTTP_MAX_QUEUE_DELAY=100ms ')),
+      );
+      // What .env defines from the process, read by another file.
+      write('.env', 'DELAY=\${FROM_SHELL}\n');
+      expect(
+        upgradeNotes(
+          project.path,
+          from: '1.28.1',
+          to: '1.29.0',
+          environment: const {'FROM_SHELL': '100ms'},
+        ),
+        contains(startsWith('.env.production: HTTP_MAX_QUEUE_DELAY=100ms ')),
+      );
+    });
+
+    test('an .env.* file reads what .env defines, as the application '
+        'does', () {
+      write('.env', 'DELAY=200ms\n');
+      write(
+        '.env.production',
+        r'HTTP_MAX_QUEUE_DELAY=${DELAY}'
+            '\n',
+      );
+      expect(upgradeNotes(project.path, from: '1.28.1', to: '1.29.0'), [
+        startsWith('.env.production: HTTP_MAX_QUEUE_DELAY=200ms '),
+      ]);
+    });
+
+    test('a test directory it cannot list leaves the others read', () {
+      write('test/a_test.dart', "expect(daravelVersion, '1.28.1');\n");
+      write('test/locked/b_test.dart', "expect(daravelVersion, '1.28.1');\n");
+      final locked = p.join(project.path, 'test', 'locked');
+      final mode = Process.runSync('chmod', ['000', locked]);
+      addTearDown(() => Process.runSync('chmod', ['755', locked]));
+      if (mode.exitCode != 0 ||
+          Directory(locked).statSync().modeString() != '---------' ||
+          _canList(locked)) {
+        markTestSkipped('this user can list any directory');
+        return;
+      }
+      expect(upgradeNotes(project.path, from: '1.28.1', to: '1.29.0'), [
+        startsWith('${p.join('test', 'a_test.dart')}: names 1.28.1'),
+      ]);
+    }, testOn: '!windows');
+
+    test('a file it cannot read or parse is skipped, the rest still '
+        'counts', () {
+      write('.env', 'HTTP_MAX_QUEUE_DELAY=200ms\n');
+      write('.env.big', 'HTTP_MAX_QUEUE_DELAY=99999999999999999999999ms\n');
+      File(p.join(project.path, '.env.bytes')).writeAsBytesSync([
+        ...'HTTP_MAX_QUEUE_DELAY=1'.codeUnits,
+        0xff,
+        0xfe,
+        ...'ms\n'.codeUnits,
+      ]);
+      write('test/a_test.dart', "expect(daravelVersion, '1.28.1');\n");
+      File(p.join(project.path, 'test', 'bytes_test.dart'))
+          .writeAsBytesSync([0xff, 0xfe, 0x27]);
+      expect(upgradeNotes(project.path, from: '1.28.1', to: '1.29.0'), [
+        startsWith('.env: HTTP_MAX_QUEUE_DELAY=200ms '),
+        startsWith('${p.join('test', 'a_test.dart')}: names 1.28.1'),
+      ]);
+    });
+
+    test('links out of the project are not followed', () {
+      final outside = Directory.systemTemp.createTempSync('upgrade_outside');
+      addTearDown(() => outside.deleteSync(recursive: true));
+      File(p.join(outside.path, 'pin_test.dart'))
+          .writeAsStringSync("expect(daravelVersion, '1.28.1');\n");
+      Directory(p.join(project.path, 'test')).createSync();
+      try {
+        Link(p.join(project.path, 'test', 'shared')).createSync(outside.path);
+      } on FileSystemException {
+        // Windows without the privilege to create links.
+        markTestSkipped('links cannot be created here');
+        return;
+      }
+      expect(upgradeNotes(project.path, from: '1.28.1', to: '1.29.0'), isEmpty);
+      // A test/ that is itself a link is not read either.
+      Directory(p.join(project.path, 'test')).deleteSync(recursive: true);
+      Link(p.join(project.path, 'test')).createSync(outside.path);
+      expect(upgradeNotes(project.path, from: '1.28.1', to: '1.29.0'), isEmpty);
+      // A deploy may link .env to a shared copy: that one is read.
+      File(p.join(outside.path, 'shared.env'))
+          .writeAsStringSync('HTTP_MAX_QUEUE_DELAY=200ms\n');
+      Link(p.join(project.path, '.env'))
+          .createSync(p.join(outside.path, 'shared.env'));
+      expect(upgradeNotes(project.path, from: '1.28.1', to: '1.29.0'), [
+        startsWith('.env: HTTP_MAX_QUEUE_DELAY=200ms '),
+      ]);
+    });
+
+    test('a named pipe among the tests is not read', () async {
+      write(
+        'test/feature/version_test.dart',
+        "expect(daravelVersion, '1.28.1');\n",
+      );
+      final fifo = p.join(project.path, 'test', 'pipe_test.dart');
+      final made = await Process.run('mkfifo', [fifo]);
+      if (made.exitCode != 0) {
+        markTestSkipped('mkfifo is not available: ${made.stderr}');
+        return;
+      }
+      expect(upgradeNotes(project.path, from: '1.28.1', to: '1.29.0'), [
+        startsWith(
+          '${p.join('test', 'feature', 'version_test.dart')}: names 1.28.1',
+        ),
+      ]);
+    }, testOn: '!windows');
+
+    test('a test that pins the version it leaves', () {
+      write(
+        'test/feature/version_test.dart',
+        "expect(daravelVersion, '1.28.1');\n",
+      );
+      write('test/other_test.dart', "const x = '1.28.1'; // not the version\n");
+      // The version it checks is not the one left.
+      write(
+        'test/feature/later_test.dart',
+        "expect(daravelVersion, isNot('1.27.0'));\n",
+      );
+      write('lib/a.dart', "expect(daravelVersion, '1.28.1');\n");
+      expect(upgradeNotes(project.path, from: '1.28.1', to: '1.29.0'), [
+        startsWith(
+          '${p.join('test', 'feature', 'version_test.dart')}: names 1.28.1',
+        ),
+      ]);
+      expect(upgradeNotes(project.path, from: null, to: '1.29.0'), isEmpty);
+      // Nothing is left when the version does not change.
+      expect(upgradeNotes(project.path, from: '1.28.1', to: '1.28.1'), isEmpty);
+    });
+  });
+
   test('upgrade and self-update are not delegated to the project CLI', () {
     bool delegates(List<String> args) =>
         GlobalDartisanRunner.delegates(args, inProject: true);
@@ -286,4 +975,26 @@ packages:
     expect(delegates(['migrate']), isTrue);
     expect(delegates([]), isTrue);
   });
+}
+
+/// A stdout that keeps what is written in [_buffer].
+final class _Capture implements Stdout {
+  _Capture(this._buffer);
+  final StringBuffer _buffer;
+  @override
+  void write(Object? object) => _buffer.write(object);
+  @override
+  void writeln([Object? object = '']) => _buffer.writeln(object);
+  @override
+  dynamic noSuchMethod(Invocation invocation) => null;
+}
+
+/// Whether this user can list [path] (root can list any directory).
+bool _canList(String path) {
+  try {
+    Directory(path).listSync();
+    return true;
+  } on FileSystemException {
+    return false;
+  }
 }

@@ -2,8 +2,7 @@
 // Do not edit; run `dart run tool/docs/generate.dart`.
 
 /// `docs/guide/id/routing.md`.
-const String pageIdRouting = r'''<!-- source: routing.md sha256:efb801daf754 -->
-# Routing
+const String pageIdRouting = r'''# Routing
 
 Route didaftarkan di `routes/api.dart` (di-mount di bawah `/api`) dan
 `routes/web.dart`. Handler menerima `Request` dan mengembalikan sebuah nilai:
@@ -95,7 +94,10 @@ dalam rantai pemanggilannya (sebuah helper, sebuah observer), seperti
 - `router.url('posts.show', params: {'post': 1})` membangun URL dari nama
   route; URL bertanda tangan (signed URL) tersedia untuk middleware
   `signed`.
-- `dart run bin/dartisan.dart route:list` mencetak tabelnya.
+- `dart run bin/dartisan.dart route:list` mencetak tabelnya, dan
+  `route:explain GET /posts/42` mengapa satu request cocok, meleset, atau
+  menjalankan middleware-nya
+  ([Menjelaskan sebuah request](#menjelaskan-sebuah-request)).
 - `dart run bin/dartisan.dart names:sync` menulis `lib/app/names.dart`: satu
   pembangun URL per route bernama (`Routes.postsShow(post: 1)`; parameter
   yang terlewat tidak bisa dikompilasi) serta `RouteNames`, `Abilities`,
@@ -223,8 +225,16 @@ Route `withRouting(web:)` menjalankan middleware group `web`, seperti
 `routes/web.php` di Laravel, bila aplikasi sudah mendaftarkannya saat route
 dipasang (`withSession()` dari `daravel_session` mendaftarkannya, lihat
 [Session](sessions.md)); tanpa group itu, route web tidak menjalankan group
-apa pun. `webMiddleware:` menyebut apa yang dijalankan sebagai gantinya:
-`const []` untuk tidak ada, `['web', 'auth']` untuk daftar Anda sendiri.
+apa pun. Bila `webMiddleware:` tidak diberikan dan sebuah route web
+menjalankan sendiri middleware dari group itu (route menyebut group itu
+atau salah satu middleware-nya dan tidak mengecualikannya dengan
+`withoutMiddleware`; untuk group tanpa middleware, route menyebut group
+itu), aplikasi memilih per group route apa yang dijalankan, seperti
+sebelum 1.29: tidak ada route web yang dipasang di group itu, dan boot
+mencatat notice (lihat [Upgrade ke 1.29](upgrading.md#upgrade-ke-129)). `webMiddleware:`
+menyebut apa yang dijalankan sebagai gantinya, dan tidak ada yang
+diputuskan dalam hal itu: `const []` untuk tidak ada, `['web', 'auth']`
+untuk daftar Anda sendiri.
 
 Route `withRouting(api:)` menjalankan middleware group `api` dengan cara
 yang sama, seperti `routes/api.php` di Laravel
@@ -254,10 +264,15 @@ setelah di-trim, sehingga `'throttle:60, 1'` sama dengan `'throttle:60,1'`
 middleware kecuali keduanya memberikan instance yang sama (Laravel
 menyisakan satu).
 
-Karena group `web` adalah middleware terluar route web, middleware yang
-ditulis sebuah group sebelumnya (`middleware: ['x', 'web']`) berjalan
-sesudahnya, sama seperti di Laravel; `webMiddleware: ['x', 'web']`
-menaruhnya di depan. Group `api` juga menjadi middleware terluar route api
+Bila route web dipasang di group `web`, group itu menjadi middleware
+terluarnya: dengan `webMiddleware: ['web']`, middleware yang ditulis sebuah
+group sebelumnya (`middleware: ['x', 'web']`) berjalan sesudahnya, sama
+seperti di Laravel, kecuali prioritas middleware mengurutkannya lain;
+`webMiddleware: ['x', 'web']` menaruhnya di depan, kecuali di situ pun
+prioritas mengurutkannya lain. Bila
+dibiarkan memutuskan sendiri, route seperti itu menyebut group tersebut,
+sehingga tidak ada yang dipasang dan `x` berjalan lebih dulu, seperti di
+1.28, kecuali prioritas middleware mengurutkannya lain. Group `api` juga menjadi middleware terluar route api
 dengan cara yang sama, dan `apiMiddleware: ['x', 'api']` menaruh `x` di
 depan.
 
@@ -472,7 +487,8 @@ bentuk lama itu, selama server dengan 1.28 atau sebelumnya masih harus
 menerimanya (saat rolling deploy, atau agar rollback tetap mungkin); Laravel
 tidak menerimanya. Penerimaan bentuk hasil decode inilah yang membuat URL
 yang ditandatangani 1.28 dan sebelumnya tetap lolos; karena mengubah apa yang
-lolos, penerimaan itu hanya akan dihapus di versi mayor.
+lolos, penerimaan itu hanya akan dihapus di rilis minor, dengan catatan
+upgrade breaking, tidak pernah di rilis patch.
 
 ## Route model binding
 
@@ -506,6 +522,67 @@ menemukan 7), dan kolom desimal menerima desimal polos. Nilai lain menjadi
 MySQL mengikat baris hasil koersi nilai itu (`abc` menjadi 0). Kolom uuid,
 tanggal, atau boolean yang diberi nilai berbentuk lain juga menjadi 404, begitu
 pula primary key uuid.
+
+## Menjelaskan sebuah request
+
+`route:explain` menjawab mengapa satu request sampai ke sebuah route,
+meleset darinya, atau menjalankan middleware yang dijalankannya, tanpa
+menyalakan server:
+
+```bash
+dart run bin/dartisan.dart route:explain GET /posts/42
+dart run bin/dartisan.dart route:explain POST /webhooks/stripe --json
+dart run bin/dartisan.dart route:explain GET /dashboard --host=admin.example.com
+dart run bin/dartisan.dart route:explain GET https://acme.example.com/exams/7
+```
+
+Untuk request yang cocok, perintah ini menampilkan nama, method, URI,
+action, dan domain route. Setiap parameter dilengkapi asalnya dan
+constraint yang diperiksa saat lookup (`where` atau `Router.pattern`).
+Jika nama parameter pada path dan host sama, nilai dari path diutamakan.
+Nilai default diberikan setelah lookup sehingga constraint tidak diperiksa
+untuk nilai tersebut.
+
+Daftar binding menampilkan model, kolom, scope, dan apakah pencarian
+mencakup model yang di-soft delete. Jika scope bergantung pada apakah
+resolver khusus `Router.bind` mengembalikan model, JSON menampilkan
+`scoped: null`. Daftar berhenti pada primary key integer atau bertipe
+khusus yang tidak valid. Handler `missing()` milik route akan menjawab
+jika ada. Jika tidak, responsnya 404.
+
+Middleware ditampilkan sesuai urutan konfigurasi, beserta asalnya
+(global, grup, route, atau binding) dan nama grup seperti `web`.
+Middleware setelah binding yang ditolak ditandai `unreachable`. Perintah
+ini juga menunjukkan entri duplikat dan entri yang dikecualikan oleh
+`withoutMiddleware`.
+
+Untuk request yang meleset, perintah ini menampilkan 405 beserta method
+yang diizinkan atau 404. Untuk setiap route dengan bentuk path yang sama,
+perintah ini menjelaskan method, constraint, atau domain yang membuatnya
+tidak cocok. Respons `OPTIONS` otomatis, route fallback (hanya `GET` dan
+`HEAD`), dan penerusan oleh `withUpstream` juga ditampilkan. Exit code
+bernilai 0 jika route cocok, sekalipun binding akan gagal. Semua hasil
+lainnya, termasuk fallback, menghasilkan exit code 1.
+
+`--host` mengesampingkan host dari URL absolut, yang diutamakan atas
+`APP_URL`. Path yang diawali `//` tetap memakai kedua garis miring.
+Query string diabaikan. Dengan `--json`, stdout berisi hasil
+`RouteExplanation.toJson()` ditambah `request.hostFrom`. Pesan saat boot
+dan shutdown masuk ke stderr. Output dari detached task milik aplikasi
+(`runDetached`) selama boot tidak dialihkan dan bisa masuk ke stdout. Jika
+laporan dibaca oleh sebuah tool, gunakan `--output=<path>`: file tersebut
+hanya berisi laporan, berupa JSON dengan `--json` atau teks tanpanya. Perintah ini juga tersedia lewat
+`run_command` di `mcp:serve`.
+
+CLI melakukan boot aplikasi secara penuh seperti pada `route:list`.
+Service provider dapat menjalankan query database. Perintah ini memanggil
+`HttpKernel.explain(method, path, host:)` yang memakai lookup router dan
+urutan middleware kernel. Metode ini melewati query binding milik
+framework dan tidak memanggil middleware, resolver binding, atau handler
+route. Fungsi `IdType.parse` yang disediakan aplikasi tetap dipanggil dan
+dapat menjalankan query. Berikan method dan host seperti setelah
+middleware global menangani field `_method` pada form atau host yang
+diteruskan proxy tepercaya.
 
 ## Padanan Laravel
 

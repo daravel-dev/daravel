@@ -1,5 +1,10 @@
 import 'dart:async';
 
+import 'package:meta/meta.dart';
+
+import '../foundation/container.dart';
+import '../routing/router.dart';
+import 'middleware/trust_proxies.dart';
 import 'request.dart';
 import 'response.dart';
 
@@ -102,6 +107,35 @@ final class MiddlewareRegistry {
   /// Global middleware in execution order.
   List<Middleware> get global => List.unmodifiable(_global);
 
+  /// The proxies [trustProxies] set (`['*']` for every peer), or null to
+  /// read `TRUSTED_PROXIES`.
+  List<String>? get trustedProxies => _trustedProxies;
+  List<String>? _trustedProxies;
+
+  /// The headers [trustProxies] set, or null to read `TRUSTED_HEADERS`.
+  Set<ForwardedHeader>? get trustedHeaders => _trustedHeaders;
+  Set<ForwardedHeader>? _trustedHeaders;
+
+  /// Trusts the proxies [at] for the forwarded [headers], as Laravel's
+  /// `$middleware->trustProxies(at:, headers:)`: `'*'` for every peer, or
+  /// addresses and CIDR ranges (a list, or a comma-separated string). The
+  /// application mounts a [TrustProxiesMiddleware] first in the global
+  /// stack (after metrics), unless it mounts one itself in the global
+  /// stack: one in a group or on a route runs as well. What is not given
+  /// here comes from `TRUSTED_PROXIES` and `TRUSTED_HEADERS`; an empty
+  /// [at] trusts no proxy, whatever `TRUSTED_PROXIES` says. A bad address
+  /// throws a [FormatException] here.
+  void trustProxies({Object? at, Set<ForwardedHeader>? headers}) {
+    if (at != null) {
+      _trustedProxies = List.unmodifiable(
+        TrustProxiesMiddleware.parseProxies(at),
+      );
+    }
+    if (headers != null) {
+      _trustedHeaders = Set.unmodifiable(headers);
+    }
+  }
+
   List<Middleware>? _ordered;
 
   /// [global] sorted by priority; computed once, not per request.
@@ -143,6 +177,34 @@ final class MiddlewareRegistry {
     _global.removeWhere((m) => m is T);
     _ordered = null;
   }
+
+  /// Where a guest is sent, as [redirectGuestsTo] set it.
+  String? Function(Request request)? _guestRedirect;
+
+  /// Sends a guest that the `auth` middleware refuses to [target] when the
+  /// request does not expect JSON (Laravel's `redirectGuestsTo`): a path or
+  /// URL, or a `String? Function(Request request)` that picks one (`null`
+  /// keeps the `401`). Without it, a guest goes to the route named `login`
+  /// when there is one, as in Laravel, and gets the `401` otherwise. A
+  /// request that expects JSON always gets the `401`.
+  void redirectGuestsTo(Object target) {
+    _guestRedirect = switch (target) {
+      final String path => (_) => path,
+      final String? Function(Request) resolve => resolve,
+      _ => throw ArgumentError.value(
+        target,
+        'target',
+        'A path, or a String? Function(Request request)',
+      ),
+    };
+  }
+
+  /// Where [redirectGuestsTo] sends the guest of [request], or `null` when
+  /// it was not called or its function gives none.
+  String? guestRedirect(Request request) => _guestRedirect?.call(request);
+
+  /// Whether [redirectGuestsTo] was called.
+  bool get redirectsGuests => _guestRedirect != null;
 
   /// Registers an alias resolving to a fixed instance (`'auth'`).
   void alias(String name, Middleware middleware) =>
@@ -228,13 +290,26 @@ final class MiddlewareRegistry {
   }
 
   /// Stable-sorts [middleware] so prioritised types come first.
-  List<Middleware> applyPriority(List<Middleware> middleware) {
-    if (_priority.isEmpty) {
+  List<Middleware> applyPriority(List<Middleware> middleware) =>
+      applyPriorityOrder(_priority, middleware);
+
+  /// The order [priority] set last; a later call sets another list, so
+  /// this one stays as it is.
+  @internal
+  List<Type> get priorityOrder => _priority;
+
+  /// [applyPriority] with [order], a [priorityOrder] taken earlier.
+  @internal
+  List<Middleware> applyPriorityOrder(
+    List<Type> order,
+    List<Middleware> middleware,
+  ) {
+    if (order.isEmpty) {
       return middleware;
     }
     int rank(Middleware m) {
-      final index = _priority.indexOf(m.runtimeType);
-      return index == -1 ? _priority.length : index;
+      final index = order.indexOf(m.runtimeType);
+      return index == -1 ? order.length : index;
     }
 
     final indexed = middleware.indexed.toList()
@@ -266,3 +341,33 @@ final class RequestIdMiddleware implements Middleware {
     return response.withHeader('x-request-id', request.id);
   }
 }
+
+/// Where a guest is sent (Laravel's `redirect()->guest()` target), or
+/// `null` to answer `401`: never for a request that expects JSON; else
+/// [redirectTo] (an `AuthenticationException`'s own), the target of
+/// [MiddlewareRegistry.redirectGuestsTo], or the route named `login`.
+String? guestRedirectFor(Request request, {String? redirectTo}) {
+  if (request.expectsJson) {
+    return null;
+  }
+  if (redirectTo != null) {
+    return redirectTo;
+  }
+  // Once per request: the `auth` middleware asks, then the renderer.
+  final known = request.attributes[_guestRedirectAttribute];
+  if (known is (String?,)) {
+    return known.$1;
+  }
+  final container = Container.currentOrNull;
+  final registry = container?.tryMake<MiddlewareRegistry>();
+  final router = container?.tryMake<Router>();
+  final target = registry != null && registry.redirectsGuests
+      ? registry.guestRedirect(request)
+      : router != null && router.has('login')
+      ? router.url('login')
+      : null;
+  request.attributes[_guestRedirectAttribute] = (target,);
+  return target;
+}
+
+const String _guestRedirectAttribute = 'daravel.guest_redirect';

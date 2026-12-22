@@ -8,6 +8,7 @@ import '../database/query/query_builder.dart';
 import '../database/schema/migration.dart';
 import '../database/schema/schema_builder.dart';
 import '../foundation/clock.dart';
+import '../server/coordinator_ops.dart';
 
 /// Where a [PusherServer] keeps who is on which channel, the members of
 /// presence channels and the last event of cache channels: the
@@ -145,25 +146,26 @@ final class DatabaseChannelState implements ChannelState {
 
   @override
   Future<Object?> call(String op, Map<String, Object?> args) async {
-    switch (op) {
-      case 'join':
-        return _join(
-          args['channel']! as String,
-          args['socket']! as String,
-          args['user_id'] as String?,
-          args['user_info'],
-        );
-      case 'leave':
-        return _leave(args['channel']! as String, args['socket']! as String);
-      case 'channel':
-        final rows = await _members(args['channel']! as String);
+    final call = ChannelsOp.decode(op, args);
+    switch (call) {
+      case JoinChannel(
+        :final channel,
+        :final socket,
+        :final userId,
+        :final userInfo,
+        :final maxMembers,
+      ):
+        return _join(channel, socket, userId, userInfo, maxMembers ?? 0);
+      case LeaveChannel(:final channel, :final socket):
+        return _leave(channel, socket);
+      case DescribeChannel(:final channel):
+        final rows = await _members(channel);
         return {
           'occupied': rows.isNotEmpty,
           'subscription_count': rows.length,
           'user_count': _users(rows).length,
         };
-      case 'channels':
-        final prefix = args['prefix'] as String? ?? '';
+      case ListChannels(:final prefix):
         final rows = await _table('broadcast_members')
             .whereIn('server', await _liveServers())
             .select(['channel'])
@@ -176,35 +178,89 @@ final class DatabaseChannelState implements ChannelState {
           }
         }
         return counts;
-      case 'users':
-        return _users(await _members(args['channel']! as String)).keys.toList();
-      case 'connections':
+      case ListUsers(:final channel):
+        return _users(await _members(channel)).keys.toList();
+      case CountConnections():
         final rows = await _table('broadcast_members')
             .whereIn('server', await _liveServers())
             .select(['socket'])
             .get();
         return {for (final row in rows) row['socket']}.length;
-      case 'cache_set':
+      case CacheFrame(:final channel, :final frame):
         await _table('broadcast_cache').upsert(
           <String, Object?>{
-            'channel': args['channel'],
-            'frame': args['frame'],
+            'channel': channel,
+            'frame': frame,
             'expires_at': _now + cacheTtl.inSeconds,
           },
           const ['channel'],
         );
         return null;
-      case 'cache_get':
+      case CachedFrame(:final channel):
         final row = await _table('broadcast_cache')
-            .where('channel', args['channel'])
+            .where('channel', channel)
             .where('expires_at', '>', _now)
             .first();
         return row?['frame'];
+      // The connection quota is the coordinator's alone: the Pusher server
+      // asks it there, whatever holds the channels.
+      case OpenConnection() || CloseConnection() || null:
+        throw StateError('Unknown channels operation [$op].');
     }
-    throw StateError('Unknown channels operation [$op].');
   }
 
   Future<Map<String, Object?>> _join(
+    String channel,
+    String socket,
+    String? userId,
+    Object? userInfo,
+    int maxMembers,
+  ) async {
+    if (userId != null && maxMembers > 0) {
+      // A new user past the limit is refused, nothing written. The count
+      // and the write hold the channel's lock, so joins at once, on any
+      // server, cannot both take the last place.
+      return db.transaction(
+        () async {
+          await _lockChannel(channel);
+          final users = _users(await _members(channel));
+          if (!users.containsKey(userId) && users.length >= maxMembers) {
+            return {'full': true, 'added': false, 'members': null};
+          }
+          return _write(channel, socket, userId, userInfo);
+        },
+        connection: connection,
+        // Joins at once on MySQL and MariaDB are expected to deadlock on
+        // the gap locks of an empty channel: the server rolls one back,
+        // and the attempts run it again (each deadlock lets one through).
+        attempts: 12,
+      );
+    }
+    return _write(channel, socket, userId, userInfo);
+  }
+
+  /// Makes the joins of [channel] wait for each other until the
+  /// transaction ends: an advisory lock on PostgreSQL, the write lock
+  /// SQLite's transactions take, a lock on the channel's rows (and the
+  /// gap where new ones go) elsewhere.
+  Future<void> _lockChannel(String channel) async {
+    switch (db.dialectOf(connection)) {
+      case .postgres:
+        await db.select('SELECT pg_advisory_xact_lock(hashtext(?))', [
+          'daravel_presence:$channel',
+        ], connection);
+      case .sqlite:
+        break;
+      default:
+        await _table('broadcast_members')
+            .where('channel', channel)
+            .select(['id'])
+            .lockForUpdate()
+            .get();
+    }
+  }
+
+  Future<Map<String, Object?>> _write(
     String channel,
     String socket,
     String? userId,
@@ -382,12 +438,23 @@ final class DatabaseBroadcastRelay implements BroadcastRelay {
         notification,
         connection: connection,
       );
-      wakeups = stream?.listen((_) {
-        final wake = _wake;
-        if (wake != null && !wake.isCompleted) {
-          wake.complete();
-        }
-      });
+      wakeups = stream?.listen(
+        (_) {
+          final wake = _wake;
+          if (wake != null && !wake.isCompleted) {
+            wake.complete();
+          }
+        },
+        // The LISTEN connection could not be opened, or LISTEN failed:
+        // reported, and the loop reads at the pace of [poll] again, as a
+        // server without notifications does.
+        onError: (Object error) {
+          onError?.call(error);
+          final failed = wakeups;
+          wakeups = null;
+          unawaited(failed?.cancel());
+        },
+      );
     } catch (error) {
       onError?.call(error);
     } finally {

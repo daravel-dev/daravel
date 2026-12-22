@@ -2,9 +2,7 @@
 // Do not edit; run `dart run tool/docs/generate.dart`.
 
 /// `docs/guide/id/performance.md`.
-const String pageIdPerformance =
-    r'''<!-- source: performance.md sha256:49595becac6c -->
-# Performa
+const String pageIdPerformance = r'''# Performa
 
 Daravel tidak membuat klaim performa tanpa angka yang bisa direproduksi.
 Harness di `bench/` mem-build server secara AOT lalu mengukurnya:

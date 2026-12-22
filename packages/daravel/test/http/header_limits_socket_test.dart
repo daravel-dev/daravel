@@ -6,7 +6,8 @@ import 'dart:typed_data';
 import 'package:daravel/daravel.dart';
 import 'package:test/test.dart';
 
-import '../http/support/engine.dart';
+import 'support/engine.dart';
+import 'support/websocket_counts.dart';
 
 /// Request header limits (`HTTP_MAX_HEADER_BYTES`,
 /// `HTTP_MAX_HEADER_LINE_BYTES`, `HTTP_MAX_HEADERS`): above any of them
@@ -15,6 +16,9 @@ import '../http/support/engine.dart';
 /// `dart:io` hands the engine the method, the target and each header's
 /// name (lower case) and value.
 void main() {
+  // First, so it runs last: after every tear-down of the tests.
+  tearDown(expectWebSocketCountsReleased);
+
   late bool reached;
 
   Future<ServerEngine> serve(ServeOptions options) async {
@@ -205,6 +209,20 @@ void main() {
       () => ServeOptions.fromEnv(Env.fromMap(const {'HTTP_MAX_HEADERS': '-1'})),
       throwsArgumentError,
     );
+  });
+
+  test('fromEnv: handleSignals, for a listener that leaves signals to its '
+      'command (#807)', () {
+    final env = Env.fromMap(const {'HTTP_MAX_HEADERS': '7'});
+    expect(ServeOptions.fromEnv(env).handleSignals, isTrue);
+    final options = ServeOptions.fromEnv(
+      env,
+      host: '127.0.0.1',
+      port: 0,
+      handleSignals: false,
+    );
+    expect(options.handleSignals, isFalse);
+    expect(options.maxHeaders, 7);
   });
 
   test('a WebSocket handshake above the limit is refused before the '

@@ -1,0 +1,274 @@
+ctor Livekit.new generative
+ctor LivekitClaims.new const generative
+ctor LivekitClaims.new(0) required Map<String, Object?>
+ctor LivekitConfig.fromEnv factory
+ctor LivekitConfig.fromEnv(0) required Env
+ctor LivekitConfig.new const generative
+ctor LivekitConfig.new(apiKey:) optional String = ''
+ctor LivekitConfig.new(apiSecret:) optional String = ''
+ctor LivekitConfig.new(url:) optional String = 'http://127.0.0.1:7880'
+ctor LivekitException.new const generative
+ctor LivekitException.new(0) required String
+ctor LivekitException.new(code:) optional String?
+ctor LivekitException.new(status:) required int
+ctor LivekitParticipant.new generative
+ctor LivekitParticipant.new(0) required Map<String, Object?>
+ctor LivekitRoom.new generative
+ctor LivekitRoom.new(0) required Map<String, Object?>
+ctor LivekitToken.new const generative
+ctor LivekitToken.new(apiKey:) required String
+ctor LivekitToken.new(apiSecret:) required String
+ctor LivekitToken.new(attributes:) optional Map<String, String>?
+ctor LivekitToken.new(identity:) optional String?
+ctor LivekitToken.new(metadata:) optional String?
+ctor LivekitToken.new(name:) optional String?
+ctor LivekitToken.new(sha256:) optional String?
+ctor LivekitToken.new(ttl:) optional Duration = const Duration(hours: 4)
+ctor LivekitToken.new(video:) optional VideoGrant?
+ctor LivekitWebhookEvent.new generative
+ctor LivekitWebhookEvent.new(0) required Map<String, Object?>
+ctor LivekitWebhookException.new const generative
+ctor LivekitWebhookException.new(0) required String
+ctor LivekitWebhookReceiver.new const generative
+ctor LivekitWebhookReceiver.new(apiKey:) required String
+ctor LivekitWebhookReceiver.new(apiSecret:) required String
+ctor LivekitWebhookReceiver.new(maxAge:) optional Duration? = const Duration(minutes: 5)
+ctor ParticipantPermission.new const generative
+ctor ParticipantPermission.new(canPublish:) optional bool?
+ctor ParticipantPermission.new(canPublishData:) optional bool?
+ctor ParticipantPermission.new(canPublishSources:) optional List<String>?
+ctor ParticipantPermission.new(canSubscribe:) optional bool?
+ctor ParticipantPermission.new(canUpdateMetadata:) optional bool?
+ctor ParticipantPermission.new(hidden:) optional bool?
+ctor RoomServiceClient.new generative
+ctor RoomServiceClient.new(0) required String
+ctor RoomServiceClient.new(apiKey:) required String
+ctor RoomServiceClient.new(apiSecret:) required String
+ctor RoomServiceClient.new(http:) optional HttpClientFactory?
+ctor RoomServiceClient.new(retries:) optional int = 2
+ctor RoomServiceClient.new(retryDelay:) optional Duration = const Duration(milliseconds: 200)
+ctor RoomServiceClient.new(timeout:) optional Duration = const Duration(seconds: 10)
+ctor VideoGrant.fromJson factory
+ctor VideoGrant.fromJson(0) required Map<String, Object?>
+ctor VideoGrant.new const generative
+ctor VideoGrant.new(canPublish:) optional bool?
+ctor VideoGrant.new(canPublishData:) optional bool?
+ctor VideoGrant.new(canPublishSources:) optional List<String>?
+ctor VideoGrant.new(canSubscribe:) optional bool?
+ctor VideoGrant.new(canSubscribeMetrics:) optional bool?
+ctor VideoGrant.new(canUpdateOwnMetadata:) optional bool?
+ctor VideoGrant.new(destinationRoom:) optional String?
+ctor VideoGrant.new(hidden:) optional bool?
+ctor VideoGrant.new(ingressAdmin:) optional bool?
+ctor VideoGrant.new(recorder:) optional bool?
+ctor VideoGrant.new(room:) optional String?
+ctor VideoGrant.new(roomAdmin:) optional bool?
+ctor VideoGrant.new(roomCreate:) optional bool?
+ctor VideoGrant.new(roomJoin:) optional bool?
+ctor VideoGrant.new(roomList:) optional bool?
+ctor VideoGrant.new(roomRecord:) optional bool?
+lib daravel_livekit.dart DataPacketKind
+lib daravel_livekit.dart Livekit
+lib daravel_livekit.dart LivekitApplicationBuilder
+lib daravel_livekit.dart LivekitClaims
+lib daravel_livekit.dart LivekitConfig
+lib daravel_livekit.dart LivekitException
+lib daravel_livekit.dart LivekitParticipant
+lib daravel_livekit.dart LivekitRoom
+lib daravel_livekit.dart LivekitToken
+lib daravel_livekit.dart LivekitWebhookEvent
+lib daravel_livekit.dart LivekitWebhookException
+lib daravel_livekit.dart LivekitWebhookReceiver
+lib daravel_livekit.dart ParticipantPermission
+lib daravel_livekit.dart RoomServiceClient
+lib daravel_livekit.dart VideoGrant
+member DataPacketKind.lossy value
+member DataPacketKind.reliable value
+member Livekit.config static getter -> LivekitConfig
+member Livekit.rooms static getter -> RoomServiceClient
+member Livekit.token static method -> LivekitToken
+member Livekit.token(attributes:) optional Map<String, String>?
+member Livekit.token(identity:) optional String?
+member Livekit.token(metadata:) optional String?
+member Livekit.token(name:) optional String?
+member Livekit.token(ttl:) optional Duration = const Duration(hours: 4)
+member Livekit.token(video:) optional VideoGrant?
+member Livekit.webhook static method -> Future<LivekitWebhookEvent>
+member Livekit.webhook(0) required Request
+member Livekit.webhook(maxAge:) optional Duration? = const Duration(minutes: 5)
+member LivekitApplicationBuilder.withLivekit method -> ApplicationBuilder
+member LivekitClaims.attributes getter -> Map<String, String>
+member LivekitClaims.claims field final Map<String, Object?>
+member LivekitClaims.expiresAt getter -> DateTime?
+member LivekitClaims.identity getter -> String?
+member LivekitClaims.issuer getter -> String?
+member LivekitClaims.metadata getter -> String?
+member LivekitClaims.name getter -> String?
+member LivekitClaims.sha256 getter -> String?
+member LivekitClaims.video getter -> VideoGrant?
+member LivekitConfig.apiKey field final String
+member LivekitConfig.apiSecret field final String
+member LivekitConfig.check static method -> Iterable<ConfigIssue>
+member LivekitConfig.check(0) required Env
+member LivekitConfig.check(1) required ConfigRepository
+member LivekitConfig.key getter -> String
+member LivekitConfig.toMap method -> Map<String, Object?>
+member LivekitConfig.url field final String
+member LivekitException.code field final String?
+member LivekitException.status field final int
+member LivekitParticipant.attributes getter -> Map<String, String>
+member LivekitParticipant.identity getter -> String
+member LivekitParticipant.isPublisher getter -> bool
+member LivekitParticipant.joinedAt getter -> DateTime?
+member LivekitParticipant.json field final Map<String, Object?>
+member LivekitParticipant.metadata getter -> String
+member LivekitParticipant.name getter -> String
+member LivekitParticipant.sid getter -> String
+member LivekitParticipant.state getter -> String
+member LivekitParticipant.toString method -> String
+member LivekitParticipant.tracks getter -> List<Map<String, Object?>>
+member LivekitRoom.activeRecording getter -> bool
+member LivekitRoom.createdAt getter -> DateTime?
+member LivekitRoom.departureTimeout getter -> Duration
+member LivekitRoom.emptyTimeout getter -> Duration
+member LivekitRoom.json field final Map<String, Object?>
+member LivekitRoom.maxParticipants getter -> int
+member LivekitRoom.metadata getter -> String
+member LivekitRoom.name getter -> String
+member LivekitRoom.numParticipants getter -> int
+member LivekitRoom.numPublishers getter -> int
+member LivekitRoom.sid getter -> String
+member LivekitRoom.toString method -> String
+member LivekitToken.apiKey field final String
+member LivekitToken.apiSecret field final String
+member LivekitToken.attributes field final Map<String, String>?
+member LivekitToken.claims getter -> Map<String, Object?>
+member LivekitToken.identity field final String?
+member LivekitToken.metadata field final String?
+member LivekitToken.name field final String?
+member LivekitToken.requireKey static method -> void
+member LivekitToken.requireKey(0) required String
+member LivekitToken.requireSecret static method -> void
+member LivekitToken.requireSecret(0) required String
+member LivekitToken.sha256 field final String?
+member LivekitToken.toJwt method -> Future<String>
+member LivekitToken.ttl field final Duration
+member LivekitToken.verify static method -> Future<LivekitClaims>
+member LivekitToken.verify(0) required String
+member LivekitToken.verify(apiKey:) required String
+member LivekitToken.verify(apiSecret:) required String
+member LivekitToken.video field final VideoGrant?
+member LivekitToken.withGrant method -> LivekitToken
+member LivekitToken.withGrant(0) required VideoGrant
+member LivekitWebhookEvent.createdAt getter -> DateTime?
+member LivekitWebhookEvent.egressInfo getter -> Map<String, Object?>?
+member LivekitWebhookEvent.event getter -> String
+member LivekitWebhookEvent.id getter -> String
+member LivekitWebhookEvent.ingressInfo getter -> Map<String, Object?>?
+member LivekitWebhookEvent.json field final Map<String, Object?>
+member LivekitWebhookEvent.participant getter -> LivekitParticipant?
+member LivekitWebhookEvent.room getter -> LivekitRoom?
+member LivekitWebhookEvent.toString method -> String
+member LivekitWebhookEvent.track getter -> Map<String, Object?>?
+member LivekitWebhookReceiver.acceptance static method -> Duration
+member LivekitWebhookReceiver.acceptance(0) required Duration
+member LivekitWebhookReceiver.apiKey field final String
+member LivekitWebhookReceiver.apiSecret field final String
+member LivekitWebhookReceiver.fromRequest method -> Future<LivekitWebhookEvent>
+member LivekitWebhookReceiver.fromRequest(0) required Request
+member LivekitWebhookReceiver.maxAge field final Duration?
+member LivekitWebhookReceiver.receive method -> Future<LivekitWebhookEvent>
+member LivekitWebhookReceiver.receive(0) required List<int>
+member LivekitWebhookReceiver.receive(1) required String?
+member LivekitWebhookReceiver.skew field static const Duration
+member ParticipantPermission.canPublish field final bool?
+member ParticipantPermission.canPublishData field final bool?
+member ParticipantPermission.canPublishSources field final List<String>?
+member ParticipantPermission.canSubscribe field final bool?
+member ParticipantPermission.canUpdateMetadata field final bool?
+member ParticipantPermission.hidden field final bool?
+member ParticipantPermission.toJson method -> Map<String, Object?>
+member RoomServiceClient.apiKey field final String
+member RoomServiceClient.apiSecret field final String
+member RoomServiceClient.backoff method -> Duration
+member RoomServiceClient.backoff(0) required int
+member RoomServiceClient.createRoom method -> Future<LivekitRoom>
+member RoomServiceClient.createRoom(0) required String
+member RoomServiceClient.createRoom(departureTimeout:) optional Duration?
+member RoomServiceClient.createRoom(emptyTimeout:) optional Duration?
+member RoomServiceClient.createRoom(maxParticipants:) optional int?
+member RoomServiceClient.createRoom(metadata:) optional String?
+member RoomServiceClient.createRoom(nodeId:) optional String?
+member RoomServiceClient.deleteRoom method -> Future<void>
+member RoomServiceClient.deleteRoom(0) required String
+member RoomServiceClient.getParticipant method -> Future<LivekitParticipant>
+member RoomServiceClient.getParticipant(0) required String
+member RoomServiceClient.getParticipant(1) required String
+member RoomServiceClient.httpUrl static method -> String
+member RoomServiceClient.httpUrl(0) required String
+member RoomServiceClient.listParticipants method -> Future<List<LivekitParticipant>>
+member RoomServiceClient.listParticipants(0) required String
+member RoomServiceClient.listRooms method -> Future<List<LivekitRoom>>
+member RoomServiceClient.listRooms(0) optional List<String> = const []
+member RoomServiceClient.mutePublishedTrack method -> Future<void>
+member RoomServiceClient.mutePublishedTrack(0) required String
+member RoomServiceClient.mutePublishedTrack(1) required String
+member RoomServiceClient.mutePublishedTrack(2) required String
+member RoomServiceClient.mutePublishedTrack(muted:) required bool
+member RoomServiceClient.removeParticipant method -> Future<void>
+member RoomServiceClient.removeParticipant(0) required String
+member RoomServiceClient.removeParticipant(1) required String
+member RoomServiceClient.retries field final int
+member RoomServiceClient.retryDelay field final Duration
+member RoomServiceClient.sendData method -> Future<void>
+member RoomServiceClient.sendData(0) required String
+member RoomServiceClient.sendData(1) required List<int>
+member RoomServiceClient.sendData(destinationIdentities:) optional List<String> = const []
+member RoomServiceClient.sendData(kind:) optional DataPacketKind = DataPacketKind.reliable
+member RoomServiceClient.sendData(topic:) optional String?
+member RoomServiceClient.timeout field final Duration
+member RoomServiceClient.updateParticipant method -> Future<LivekitParticipant>
+member RoomServiceClient.updateParticipant(0) required String
+member RoomServiceClient.updateParticipant(1) required String
+member RoomServiceClient.updateParticipant(attributes:) optional Map<String, String>?
+member RoomServiceClient.updateParticipant(metadata:) optional String?
+member RoomServiceClient.updateParticipant(name:) optional String?
+member RoomServiceClient.updateParticipant(permission:) optional ParticipantPermission?
+member RoomServiceClient.updateRoomMetadata method -> Future<LivekitRoom>
+member RoomServiceClient.updateRoomMetadata(0) required String
+member RoomServiceClient.updateRoomMetadata(1) required String
+member RoomServiceClient.url field final String
+member VideoGrant.canPublish field final bool?
+member VideoGrant.canPublishData field final bool?
+member VideoGrant.canPublishSources field final List<String>?
+member VideoGrant.canSubscribe field final bool?
+member VideoGrant.canSubscribeMetrics field final bool?
+member VideoGrant.canUpdateOwnMetadata field final bool?
+member VideoGrant.destinationRoom field final String?
+member VideoGrant.hidden field final bool?
+member VideoGrant.ingressAdmin field final bool?
+member VideoGrant.merge method -> VideoGrant
+member VideoGrant.merge(0) required VideoGrant
+member VideoGrant.recorder field final bool?
+member VideoGrant.room field final String?
+member VideoGrant.roomAdmin field final bool?
+member VideoGrant.roomCreate field final bool?
+member VideoGrant.roomJoin field final bool?
+member VideoGrant.roomList field final bool?
+member VideoGrant.roomRecord field final bool?
+member VideoGrant.toJson method -> Map<String, Object?>
+type DataPacketKind enum
+type Livekit abstract final class
+type LivekitApplicationBuilder extension on ApplicationBuilder
+type LivekitClaims final class
+type LivekitConfig final class implements ConfigSection
+type LivekitException final class extends DaravelException
+type LivekitParticipant final class
+type LivekitRoom final class
+type LivekitToken final class
+type LivekitWebhookEvent final class
+type LivekitWebhookException final class extends HttpException
+type LivekitWebhookReceiver final class
+type ParticipantPermission final class
+type RoomServiceClient final class
+type VideoGrant final class

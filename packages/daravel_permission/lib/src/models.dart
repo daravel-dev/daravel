@@ -1,4 +1,5 @@
 import 'package:daravel/daravel.dart';
+import 'package:meta/meta.dart';
 
 import 'exceptions.dart';
 import 'registrar.dart';
@@ -25,45 +26,170 @@ final class Role extends Model {
   /// The guard it belongs to.
   String get guardName => getAttr('guard_name');
 
+  /// The team it belongs to, with `PERMISSION_TEAMS` on; null for a global
+  /// role, which can be given in every team.
+  Object? get teamId {
+    final registrar = PermissionRegistrar.current;
+    return registrar.teams ? getAttr<Object?>(registrar.teamsKey) : null;
+  }
+
   /// A query on roles.
   static ModelQuery<Role> query() => definition.query();
 
+  /// Runs between [create]'s check that the name is free and its insert,
+  /// in tests: another request creating the role there must not leave two.
+  @visibleForTesting
+  static Future<void> Function()? debugBeforeInsert;
+
   /// Creates a role; throws [RoleAlreadyExists] when [guard] has one by
   /// that name.
-  static Future<Role> create(String name, {String? guard}) async {
-    final guardName = guard ?? PermissionRegistrar.current.config.guard;
-    if (await _find(name, guardName) != null) {
+  ///
+  /// With `PERMISSION_TEAMS` on, the role belongs to [team], or to the
+  /// current team ([PermissionRegistrar.getPermissionsTeamId]) when none is
+  /// given, and the name must not be taken by a role of that team nor by a
+  /// global one, as in Spatie. With [global] (or without a current team)
+  /// it belongs to no team, and the name must not be taken by another
+  /// global role: a team may keep a role of its own by that name, which
+  /// wins over the global one in that team ([findByName]).
+  static Future<Role> create(
+    String name, {
+    String? guard,
+    Object? team,
+    bool global = false,
+  }) async {
+    if (global && team != null) {
+      throw ArgumentError('A global role belongs to no team; got team $team.');
+    }
+    final registrar = PermissionRegistrar.current;
+    final guardName = guard ?? registrar.config.guard;
+    final owner = global
+        ? null
+        : PermissionRegistrar.teamKey(team) ?? registrar.getPermissionsTeamId();
+    if (await _find(name, guardName, owner: _Owner(owner)) != null) {
       throw RoleAlreadyExists(name, guardName);
     }
-    final role = await query().create({'name': name, 'guard_name': guardName});
-    await PermissionRegistrar.current.forgetCachedPermissions();
+    await debugBeforeInsert?.call();
+    final role = query().make({'name': name, 'guard_name': guardName});
+    if (registrar.teams) {
+      // The team column is named by the configuration, not fillable.
+      role.forceFill({registrar.teamsKey: owner});
+    }
+    try {
+      // In a savepoint inside a transaction: PostgreSQL ends a transaction
+      // at an error, and findOrCreate reads again after this one.
+      await DB.transaction(role.save);
+    } on UniqueConstraintViolationException {
+      // Made by another request since the check above, which the unique
+      // indexes of the names stop (a partial or generated one for global roles, made by the migrations).
+      throw RoleAlreadyExists(name, guardName);
+    }
+    await registrar.forgetCachedPermissions();
     return role;
   }
 
-  static Future<Role?> _find(String name, String guard) =>
-      query().where('name', name).where('guard_name', guard).first();
+  /// The role [name] of [guard] seen from [owner] (the current team when
+  /// null): with `PERMISSION_TEAMS` on, the team's own role first, then a
+  /// global one, so that a lookup never depends on the order the database
+  /// returns rows in. A null team sees the global roles only.
+  static Future<Role?> _find(String name, String guard, {_Owner? owner}) async {
+    ModelQuery<Role> named() =>
+        query().where('name', name).where('guard_name', guard);
+    final registrar = _registrar();
+    if (registrar == null || !registrar.teams) {
+      return named().first();
+    }
+    final key = registrar.teamsKey;
+    final team = owner != null ? owner.team : registrar.getPermissionsTeamId();
+    if (team != null) {
+      final own = await named().where(key, team).orderBy('id').first();
+      if (own != null) {
+        return own;
+      }
+    }
+    return named().whereNull(key).orderBy('id').first();
+  }
 
-  /// Throws [RoleDoesNotExist] when there is none.
-  static Future<Role> findByName(String name, {String? guard}) async {
+  /// The registrar, when there is one: a lookup with a guard needs none
+  /// (no `withPermissions()`), and without one teams are off.
+  static PermissionRegistrar? _registrar() =>
+      Container.currentOrNull?.tryMake<PermissionRegistrar>();
+
+  /// With `PERMISSION_TEAMS` on, only the roles of the current team and
+  /// the global ones, as Spatie's `findByParam`; only the global ones
+  /// without a current team.
+  static ModelQuery<Role> _visible(ModelQuery<Role> query, {Object? team}) {
+    final registrar = _registrar();
+    if (registrar == null || !registrar.teams) {
+      return query;
+    }
+    final key = registrar.teamsKey;
+    final seen =
+        PermissionRegistrar.teamKey(team) ?? registrar.getPermissionsTeamId();
+    return seen == null
+        ? query.whereNull(key)
+        : query.whereNested((q) => q.whereNull(key).orWhere(key, seen));
+  }
+
+  /// The role [name] of [guard] (the configured guard when null); throws
+  /// [RoleDoesNotExist] when there is none.
+  ///
+  /// With `PERMISSION_TEAMS` on, the current team's own role, or else a
+  /// global one of that name. Spatie takes whichever of the two the
+  /// database returns first; Daravel always takes the team's. [team]
+  /// looks from that team instead of the current one.
+  static Future<Role> findByName(
+    String name, {
+    String? guard,
+    Object? team,
+  }) async {
     final guardName = guard ?? PermissionRegistrar.current.config.guard;
-    return await _find(name, guardName) ??
+    return await _find(
+          name,
+          guardName,
+          owner: team == null
+              ? null
+              : _Owner(PermissionRegistrar.teamKey(team)),
+        ) ??
         _missing(guardName, RoleDoesNotExist.named(name, guardName));
   }
 
-  /// The role with [id]; throws [RoleDoesNotExist] without one.
-  static Future<Role> findById(int id, {String? guard}) async {
+  /// The role with [id]; throws [RoleDoesNotExist] without one. With
+  /// `PERMISSION_TEAMS` on, only a global role or one of the current team,
+  /// or of [team] when given.
+  static Future<Role> findById(int id, {String? guard, Object? team}) async {
     final guardName = guard ?? PermissionRegistrar.current.config.guard;
-    return await query()
-            .where('id', id)
-            .where('guard_name', guardName)
-            .first() ??
+    return await _visible(
+          query().where('id', id).where('guard_name', guardName),
+          team: team,
+        ).first() ??
         _missing(guardName, RoleDoesNotExist.withId(id, guardName));
   }
 
-  /// The role [name], created when missing.
+  /// The role [name], created when missing: with `PERMISSION_TEAMS` on,
+  /// looked up from, and made in, the team current when it is called.
   static Future<Role> findOrCreate(String name, {String? guard}) async {
-    final guardName = guard ?? PermissionRegistrar.current.config.guard;
-    return await _find(name, guardName) ?? create(name, guard: guardName);
+    final registrar = PermissionRegistrar.current;
+    final guardName = guard ?? registrar.config.guard;
+    final team = registrar.teams ? registrar.getPermissionsTeamId() : null;
+    final found = await _find(name, guardName, owner: _Owner(team));
+    if (found != null) {
+      return found;
+    }
+    try {
+      return await create(
+        name,
+        guard: guardName,
+        team: team,
+        global: registrar.teams && team == null,
+      );
+    } on RoleAlreadyExists {
+      // Another request made it since the read above: that one.
+      final made = await _find(name, guardName, owner: _Owner(team));
+      if (made != null) {
+        return made;
+      }
+      rethrow;
+    }
   }
 
   /// The permission names this role grants.
@@ -128,12 +254,16 @@ final class Role extends Model {
 
   @override
   Future<bool> delete() async {
-    final deleted = await super.delete();
+    // The row delete() removes, whatever key the model holds now.
+    final key = keyForSaveQuery;
+    if (!await super.delete()) {
+      return false;
+    }
     // Without foreign keys (SQLite off), clear the pivots as cascades would.
-    await DB.table('role_has_permissions').where('role_id', id).delete();
-    await DB.table('model_has_roles').where('role_id', id).delete();
+    await DB.table('role_has_permissions').where('role_id', key).delete();
+    await DB.table('model_has_roles').where('role_id', key).delete();
     await PermissionRegistrar.current.forgetCachedPermissions();
-    return deleted;
+    return true;
   }
 }
 
@@ -162,6 +292,16 @@ final class Permission extends Model {
 
   /// A query on permissions.
   static ModelQuery<Permission> query() => definition.query();
+
+  /// Sets the current team, with `PERMISSION_TEAMS` on
+  /// ([PermissionRegistrar.setPermissionsTeamId], Laravel's
+  /// `setPermissionsTeamId`).
+  static void setTeamId(Object? id) =>
+      PermissionRegistrar.current.setPermissionsTeamId(id);
+
+  /// The current team ([PermissionRegistrar.getPermissionsTeamId]).
+  static Object? get teamId =>
+      PermissionRegistrar.current.getPermissionsTeamId();
 
   /// Creates a permission; throws [PermissionAlreadyExists] when [guard] has
   /// one by that name.
@@ -215,11 +355,18 @@ final class Permission extends Model {
 
   @override
   Future<bool> delete() async {
-    final deleted = await super.delete();
-    await DB.table('role_has_permissions').where('permission_id', id).delete();
-    await DB.table('model_has_permissions').where('permission_id', id).delete();
+    // The row delete() removes, whatever key the model holds now.
+    final key = keyForSaveQuery;
+    if (!await super.delete()) {
+      return false;
+    }
+    await DB.table('role_has_permissions').where('permission_id', key).delete();
+    await DB
+        .table('model_has_permissions')
+        .where('permission_id', key)
+        .delete();
     await PermissionRegistrar.current.forgetCachedPermissions();
-    return deleted;
+    return true;
   }
 }
 
@@ -236,4 +383,12 @@ Never _missing(String guard, Object error) {
   }
   registrar.startGuardCheck(guard);
   throw error;
+}
+
+/// The team a role lookup is made for, null for the global roles only, as
+/// opposed to no owner given: the current team.
+final class _Owner {
+  const _Owner(this.team);
+
+  final Object? team;
 }

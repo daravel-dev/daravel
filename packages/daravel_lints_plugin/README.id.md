@@ -1,4 +1,5 @@
-<!-- source: README.md sha256:9ec97f39a149 -->
+<!-- source: README.md -->
+<!-- sha256:461fb22db17b -->
 <img src="https://raw.githubusercontent.com/daravel-dev/daravel/main/docs/brand/png/daravel-icon-128.png" alt="Daravel" width="64" align="right">
 
 # daravel_lints_plugin
@@ -32,7 +33,8 @@ plugins:
 ```
 
 `string_column_name` hanya membaca model yang dirujuk sebuah berkas, dari
-`lib/app/models` paket berkas itu. Model dibaca sebagaimana dipegang
+folder `models` di bawah `lib/app` paket berkas itu (`lib/app/models`,
+subfoldernya, `lib/app/billing/models` milik modul). Model dibaca sebagaimana dipegang
 editor, termasuk perubahan yang belum disimpan, dan hanya dibaca ulang
 bila berubah. Model yang tidak diimpor berkas itu tidak ter-resolve,
 sehingga editor tidak melaporkannya; `dartisan lint` tetap

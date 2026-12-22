@@ -2,9 +2,7 @@
 // Do not edit; run `dart run tool/docs/generate.dart`.
 
 /// `docs/guide/id/sessions.md`.
-const String pageIdSessions =
-    r'''<!-- source: sessions.md sha256:8f851aa0bca8 -->
-# Session, cookie, dan CSRF
+const String pageIdSessions = r'''# Session, cookie, dan CSRF
 
 `daravel_session` memberi route web sebuah session seperti di Laravel: id
 session dibawa dalam cookie terenkripsi, atributnya disimpan di file atau di
@@ -43,7 +41,8 @@ menjalankannya dalam urutan Laravel:
 | `csrf` | `VerifyCsrfTokenMiddleware` | `VerifyCsrfToken` |
 
 Route `withRouting(web:)` menjalankan grup ini, seperti `routes/web.php`
-Laravel menjalankan grup `web`-nya: session, pemeriksaan CSRF pada setiap
+Laravel menjalankan grup `web`-nya, kecuali route itu menyebut grup ini atau
+middleware-nya sendiri (lihat di bawah): session, pemeriksaan CSRF pada setiap
 method kecuali `GET`, `HEAD`, dan `OPTIONS`, serta cookie terenkripsi. Route
 lain (`api:`, `then:`) menyebutnya di tempat yang membutuhkan session:
 `router.group(routes, middleware: ['web'])`. Route API dengan bearer token
@@ -52,23 +51,32 @@ atau JWT tidak membutuhkannya, dan tidak menanggung biayanya.
 grup ini, dan `webMiddleware: ['web', 'auth']` menjalankan daftar Anda
 sendiri di sana sebagai gantinya.
 
-Sejak 1.29 sebuah route menjalankan setiap middleware sekali, jadi route web
-yang masih menyebut grup ini (`middleware: ['web']`, atau `encrypt_cookies`,
-`session`, dan `csrf` satu per satu) menjalankan masing-masing dari ketiganya
-sekali, di tempat ia pertama muncul. Sebelum 1.29, route web menjalankannya
-hanya di tempat route itu menyebutnya. Grup ini datang lebih dulu:
-middleware yang ditulis sebelum `'web'` di sebuah group route web kini
-berjalan sesudah session dan pemeriksaan CSRF
-([Routing](routing.md#middleware)).
+Route web yang menyebut sendiri grup ini atau salah satu entrinya
+(`middleware: ['web']`, atau `['encrypt_cookies', 'session', 'csrf']`) tidak
+dipasang di dalamnya: seperti sebelum 1.29, setiap route menjalankan apa
+yang disebutnya, dan boot mencatat notice ([Upgrade ke 1.29](upgrading.md#upgrade-ke-129)
+menjelaskan apa yang dihitung menyebutnya). `csrf` membutuhkan session:
+bila disebut tanpa `session` sebelumnya, route itu menjawab `500`. Dengan
+`webMiddleware: ['web']` route itu dipasang, dan sejak 1.29 sebuah route
+menjalankan setiap middleware sekali, di tempat ia pertama muncul: grup ini
+datang lebih dulu, jadi middleware yang ditulis sebelum `'web'` di sebuah
+group route web berjalan sesudah session dan pemeriksaan CSRF (kecuali
+prioritas middleware mengurutkannya lain).
 
-Route WebSocket (`router.ws`) di bawah `web:` juga menjalankan grup ini:
+Route WebSocket (`router.ws`) di bawah `web:` juga menjalankan grup ini bila
+route web dipasang di dalamnya:
 session dibaca dan disimpan sebelum upgrade, respons `101` tidak men-set
 cookie, dan apa yang dimasukkan handler socket ke session tidak disimpan.
 Route WebSocket untuk client tanpa session sebaiknya ditaruh di `then:`,
 atau melepas grup ini dengan `.withoutMiddleware(['web'])`.
 
-Sebuah request memiliki satu session, seperti di Laravel:
-`StartSessionMiddleware` milik route web sendiri (disebut langsung atau
+Dengan `webMiddleware: ['web']`, sebuah request memiliki satu session,
+seperti di Laravel (bila dibiarkan memutuskan sendiri, route web yang
+menyebut `session` membuat route web tidak dipasang di grup ini, begitu
+juga route yang menulis `const StartSessionMiddleware()` yang
+didaftarkannya; route dengan `StartSessionMiddleware(...)` lain miliknya
+sendiri tidak): `StartSessionMiddleware` milik route
+web sendiri (disebut langsung atau
 lewat alias lain) di dalam milik grup memakai session yang sudah dimulai
 grup dan hanya memanggil lapisan berikutnya, sehingga opsinya sendiri,
 seperti `lottery` GC-nya, tidak berlaku. `EncryptCookiesMiddleware` milik
@@ -149,7 +157,15 @@ Redis yang sama. Set prefix secara eksplisit: default yang diturunkan dari
 `SESSION_DRIVER=cache` menyimpan session di penyimpanan cache apa pun:
 `SESSION_STORE` menyebut namanya, dan tanpa variabel itu dipakai penyimpanan
 default (`CACHE_STORE`). Key-nya adalah prefix penyimpanan itu dan id
-session, dan entry-nya kedaluwarsa bersama session. Laravel menyediakan
+session, dan entry-nya kedaluwarsa bersama session. Di penyimpanan
+`process` driver ini membaca melewati salinan dekat
+`CACHE_PROCESS_L1_TTL`: logout di satu isolate langsung terlihat di isolate
+lain. Sesi yang disimpan di setiap isolate (`SESSION_DRIVER=array`, atau
+driver `cache` di penyimpanan `memory`) menahan `APP_ISOLATES` yang tidak
+diisi pada satu isolate, dan server dengan beberapa isolate memberi
+warning; dengan `APP_PROCESSES` di atas 1 server juga memberi warning untuk
+driver `cache` di penyimpanan `process`, yang disimpan tiap proses
+([Operasional](operations.md#app_isolatesauto)). Laravel menyediakan
 handler yang sama (`CacheBasedSessionHandler`) melalui driver `apc`,
 `memcached`, `dynamodb`, dan `redis`.
 
@@ -195,6 +211,53 @@ tingkat, sehingga input request (511 tingkat JSON secara default) masih
 bisa Anda bungkus dengan 512 tingkat buatan Anda. PHP sendiri membaca 4096
 tingkat secara default (`unserialize_max_depth`): session yang ditulis
 aplikasi Laravel dengan 1025 sampai 4096 tingkat tidak dibaca di sini.
+
+### Session read-only untuk route polling
+
+Setiap request menulis kembali session-nya setelah respons, dan yang
+terakhir selesai yang menang. Route yang melakukan polling (htmx, fallback
+SSE, hitung mundur) bisa membatalkan apa yang baru dilakukan sebuah form:
+poll yang memuat session sebelum logout menyimpannya lagi dengan id lama dan
+memasang cookie itu, sehingga browser login kembali. Beri route seperti itu
+session read-only dengan `session.read`:
+
+```dart
+router.get('/status', (request) => {
+  'seen': request.session.get<int>('seen'),
+}).middleware(['session.read']);
+```
+
+Middleware ini memuat session dan guard seperti `session`, dan tidak menulis
+apa pun: tidak ada penyimpanan, penuaan flash, cookie session, `XSRF-TOKEN`
+atau cookie antrean, URL sebelumnya, maupun garbage collection. Route di
+dalam grup `web` cukup menyebut `session.read` (middleware session milik
+grup melihatnya dan hanya membaca); route di luar grup menyebut
+`session.read` sebagai ganti `session`. Route di bawah middleware session
+yang berjalan sebelum routing (middleware global) juga menyebut
+`session.read`. Alias ini mewakili `ReadOnlySessionMiddleware`, jadi
+`.withoutMiddleware(['session.read'])` mengeluarkannya dari grup route
+polling dan membiarkan session milik grup `web`; sebaliknya,
+`.withoutMiddleware(['web'])` atau `.withoutMiddleware(['session'])`
+membiarkan `session.read` tetap ada, dan route tetap punya session read-only
+(sebut `encrypt_cookies` bersamanya, seperti route di luar grup). Cookie
+remember mengenali user untuk request itu tanpa memasukkannya ke session.
+Perubahan pada session read-only hanya berlaku di request itu: dalam mode
+debug (`APP_DEBUG=true`) perubahan melempar `StateError`, agar route tidak
+ditandai read-only karena keliru, dan selain itu perubahan pertama dicatat
+sebagai peringatan. `request.session.isReadOnly` memberi tahu session mana
+yang dimiliki request.
+
+Poll tidak menjaga session tetap hidup: ia tidak memperbarui aktivitas
+terakhir session maupun masa berlaku cookie, jadi user yang hanya melakukan
+polling akan logout `SESSION_LIFETIME` menit setelah request biasa
+terakhirnya. Logout tidak berfungsi di route read-only: di sana
+`guard.logout()` tidak mengeluarkan user, jadi route logout tidak boleh
+menyebut `session.read`. `guard.login(user)` dan `guard.logout()` di sana
+adalah perubahan seperti yang lain: ditolak dalam mode debug, dan selain itu
+hanya berlaku untuk request itu, tanpa mengubah session, cookie remember,
+maupun remember token user di database. Validasi yang gagal di sana menjawab
+`422`, bukan kembali dengan error yang di-flash, karena tidak ada yang
+di-flash.
 
 ## Cookie
 
@@ -297,10 +360,49 @@ dilindungi. Mulai `COMPAT_LARAVEL_VERSION=12`, login juga menyimpan
 `password_hash_web` yang dibandingkan oleh `AuthenticateSession` dari
 Laravel.
 
+Guest yang ditolak `auth` dikirim ke halaman login bila request tidak
+mengharapkan JSON, sama seperti Laravel: ke route bernama `login`, atau ke
+tempat yang disebut `withMiddleware((m) => m.redirectGuestsTo('/login'))`
+(sebuah path, atau fungsi dari request yang memberikannya; `null` mempertahankan
+401). Request htmx mendapat 401 dengan header `HX-Redirect`, sehingga seluruh
+halaman pindah ke sana alih-alih form login ditukar ke dalam sebuah fragmen, dan
+request yang mengharapkan JSON tetap mendapat 401. Session menyimpan URL untuk
+kembali (`session.intendedUrl`, `url.intended` milik Laravel): halaman yang
+diminta beserta query string-nya, halaman tempat htmx berada, atau untuk POST
+halaman asalnya (URL situs lain tidak pernah disimpan). Setelah login,
+`request.redirectIntended()` menuju ke sana:
+
+```dart
+Application.configure(basePath: '.')
+    .withMiddleware((middleware) => middleware.redirectGuestsTo('/login'))
+    // ...
+
+router.post('/login', (request) async {
+  final ok = await guard.attempt({
+    'email': await request.input<String>('email'),
+    'password': await request.input<String>('password'),
+  });
+  if (ok) {
+    return request.redirectIntended(fallback: '/dashboard');
+  }
+  return Response.back(request);
+});
+```
+
+Route API yang dipanggil tanpa `Accept: application/json` (skrip, `curl`) juga
+di-redirect: kirim header itu, atau pertahankan 401 untuk API dengan
+`redirectGuestsTo((r) => r.path.startsWith('/api') ? null : '/login')`. URL dari
+origin lain tidak pernah disimpan: skema, host, dan port harus sama dengan yang
+dipakai klien (di belakang proxy tepercaya, yang diteruskan,
+`request.isSameOrigin(url)`), sehingga halaman `http` dari situs `https` juga
+tidak disimpan. `redirectIntended` hanya mengikuti path situs ini (satu `/`,
+bukan `//`) atau URL dari origin-nya, dan ke fallback bila tidak.
+
 ## Belum tercakup
 
 Driver session `cookie`, `ViewErrorBag` (`back()->withErrors()`), dan session
-blocking (`Route::block`). Tabel
+blocking (`Route::block`; route polling bisa memakai
+[session read-only](#session-read-only-untuk-route-polling) sebagai gantinya). Tabel
 `sessions` dan format cookie Laravel adalah kontraknya; selebihnya adalah
 API Daravel sendiri.
 
@@ -310,6 +412,7 @@ Bagian lain dari Laravel yang ikut didukung, beserta API yang bisa dicari di pub
 
 | Laravel | Daravel | API | Catatan |
 | :-- | :-- | :-- | :-- |
-| `Route::middleware('web')` | `withRouting(web: routes), or .group(routes, middleware: ['web'])` | `SessionApplicationBuilder` | withSession() mendaftarkan encrypt_cookies, session, dan csrf, serta grup web yang menjalankannya dengan urutan Laravel; route withRouting(web:) menjalankannya, seperti routes/web.php. |
+| `Route::middleware('web')` | `withRouting(web: routes), or .group(routes, middleware: ['web'])` | `SessionApplicationBuilder` | withSession() mendaftarkan encrypt_cookies, session, dan csrf, serta grup web yang menjalankannya dengan urutan Laravel; route withRouting(web:) menjalankannya, seperti routes/web.php, kecuali route itu sendiri menyebut grup ini atau middleware-nya. |
 | `SESSION_DRIVER=file\|database` | `SESSION_DRIVER=file\|database (array for tests)` | `SessionManager.extend` | Tabel sessions dan format file milik Laravel; extend() menambah driver. |
+| `redirect()->guest()`, `redirect()->intended()`, `$middleware->redirectGuestsTo()` | `request.redirectIntended(fallback: '/dashboard')`, `middleware.redirectGuestsTo('/login')` | `RequestSession.redirectIntended` | Browser yang ditolak auth dikirim ke redirectGuestsTo atau route bernama login, URL-nya disimpan sebagai url.intended; JSON tetap 401, htmx mendapat HX-Redirect. |
 ''';

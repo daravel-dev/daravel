@@ -16,6 +16,29 @@ final class _FailsToBoot extends ServiceProvider {
   }
 }
 
+/// A provider whose boot throws after a second.
+final class _FailsLate extends ServiceProvider {
+  @override
+  Future<void> boot(Container container) async {
+    // For the test: the worker runs its boot now.
+    File(failingLateBooting).writeAsStringSync('booting');
+    await Future<void>.delayed(const Duration(seconds: 1));
+    throw StateError('the database went away');
+  }
+}
+
+/// Written by [_FailsLate] as its boot begins (one path per process).
+final String failingLateBooting =
+    '${Directory.systemTemp.path}/daravel_fails_late_$pid';
+
+/// Top-level factory: fails a second into its boot.
+Application failingLateApp() =>
+    Application.configure(basePath: Directory.systemTemp.path)
+        .withEnv({'APP_ENV': 'testing', 'DB_DATABASE': ':memory:'})
+        .withLogLevel(LogLevel.critical)
+        .withProviders([_FailsLate()])
+        .create();
+
 /// Top-level factory: sendable to worker isolates.
 Application failingApp() =>
     Application.configure(basePath: Directory.systemTemp.path)
@@ -159,6 +182,52 @@ Future<void> expectNothingListens(int port) async {
 /// second crash (which used to schedule a second respawn for the same
 /// index). stop() afterwards has nothing to wait for.
 void main() {
+  test(
+    'a worker that fails while the supervisor stops ends the stop',
+    () async {
+      final supervisor = Supervisor(
+        failingLateApp,
+        ServeOptions(
+          host: '127.0.0.1',
+          port: await freePort(),
+          isolates: 1,
+          handleSignals: false,
+          shutdownTimeout: const Duration(seconds: 10),
+          readyTimeout: const Duration(seconds: 30),
+        ),
+        logger: Logger(minimumLevel: LogLevel.critical),
+      );
+      final booting = File(failingLateBooting);
+      if (booting.existsSync()) {
+        booting.deleteSync();
+      }
+      addTearDown(() {
+        if (booting.existsSync()) {
+          booting.deleteSync();
+        }
+      });
+      Object? failure;
+      final starting = supervisor.start().then<void>(
+        (_) {},
+        onError: (Object error) => failure = error,
+      );
+      // Booting: the failure comes a second later, after the stop.
+      final deadline = DateTime.now().add(const Duration(seconds: 30));
+      while (!booting.existsSync()) {
+        if (DateTime.now().isAfter(deadline)) {
+          fail('the worker did not boot');
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+      final watch = Stopwatch()..start();
+      await supervisor.stop();
+      expect(watch.elapsed, lessThan(const Duration(seconds: 5)));
+      await starting;
+      expect(failure, isNotNull);
+    },
+    timeout: const Timeout(Duration(minutes: 2)),
+  );
+
   test('a worker that fails to boot is reported once and forgotten', () async {
     final supervisor = Supervisor(
       failingApp,

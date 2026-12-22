@@ -22,14 +22,18 @@ import '../cache/stores.dart';
 import '../database/database_config.dart';
 import '../concurrency/concurrency.dart';
 import '../database/database_manager.dart';
+import '../database/orphaned_session_ender.dart';
 import '../database/query_executor.dart';
 import '../database/orm/model.dart';
 import '../database/orm/model_definition.dart';
 import '../database/orm/model_registry.dart';
 import '../database/schema/migration.dart';
 import '../database/seeding/seeder.dart';
+import '../observability/diagnosis_line.dart';
 import '../observability/health.dart';
+import '../observability/live_doctor.dart';
 import '../observability/metrics.dart';
+import '../support/cache_facade.dart';
 import '../support/brand.dart';
 import '../support/request_id.dart';
 import '../translation/translator.dart';
@@ -37,6 +41,8 @@ import '../storage/storage.dart';
 import '../events/events.dart';
 import '../http/client.dart';
 import '../http/exception_handler.dart';
+import '../http/error_report.dart';
+import '../http/handler_concurrency.dart';
 import '../http/headers.dart';
 import '../http/middleware/body_limits.dart';
 import '../http/proxy/shadow_parity.dart';
@@ -48,6 +54,7 @@ import '../http/kernel.dart';
 import '../http/realtime.dart';
 import '../features/feature.dart';
 import '../http/middleware.dart';
+import '../http/middleware/trust_proxies.dart';
 import '../http/multipart.dart';
 import '../http/middleware/cache_headers.dart';
 import '../http/rate_limiter.dart';
@@ -68,6 +75,7 @@ import '../queue/drivers.dart';
 import '../queue/job.dart';
 import '../queue/queue_manager.dart';
 import '../routing/openapi.dart';
+import '../routing/route_entry.dart';
 import '../routing/router.dart';
 import '../routing/url_signer.dart';
 import '../schedule/schedule.dart';
@@ -92,12 +100,16 @@ import 'locale.dart';
 import 'env.dart';
 import 'ids.dart';
 import 'exceptions.dart';
+import 'processors.dart';
+import 'serve_guard.dart';
+import 'server_sizing.dart';
 import 'service_provider.dart';
 import 'url_redaction.dart';
 
 part 'cache_jwt_denylist.dart';
 part 'cache_rate_limit_store.dart';
 part 'embedded_workers.dart';
+part 'isolate_state.dart';
 
 final class _RoutingConfig {
   const _RoutingConfig({
@@ -195,6 +207,7 @@ final class Application {
   }
 
   Timer? _metricsTimer;
+  LiveDoctor? _liveDoctor;
 
   /// Whether [boot] has completed.
   bool get booted => _booted;
@@ -215,6 +228,13 @@ final class Application {
   ServerTransport? httpEngine(String name) =>
       _builder._httpEngines[name]?.call(env);
 
+  /// The prefixes the broadcasting HTTP API is served under (`''` for the
+  /// application's own routes): load shedding never refuses a broadcast
+  /// another server publishes through `<prefix>/apps/{id}/events`.
+  @internal
+  Iterable<String> get broadcastPublishPrefixes => _broadcastPublishPrefixes;
+  final Set<String> _broadcastPublishPrefixes = {};
+
   /// Adds environment overrides to an application that has not started
   /// booting, for a host that receives a built [Application] rather than
   /// its builder (a worker isolate, a test harness, `serveWith`).
@@ -222,6 +242,8 @@ final class Application {
   /// The highest precedence, as [ApplicationBuilder.withEnv]: an override
   /// wins over the process environment and the `.env` file, and since it is
   /// applied last it also wins over a `withEnv` value of the same name.
+  /// Only what the parent of a child of `APP_PROCESSES` hands it wins over
+  /// an override.
   /// Throws a [StateError] once [boot] was called.
   void overrideEnv(Map<String, String> overrides) {
     if (_booting != null) {
@@ -234,6 +256,455 @@ final class Application {
   }
 
   Map<String, String> _envOverrides = const <String, String>{};
+
+  /// Sizes `APP_ISOLATES=auto` and `DB_POOL_SIZE=auto` as a server does
+  /// when it boots ([planServerSizing] with `server: true`): the pool is
+  /// sized for the isolates, also when `DB_POOL_SIZE` is unset and
+  /// `APP_ISOLATES=auto` (unless the default connection is SQLite). Without it, as for a console command, the pool
+  /// of `DB_POOL_SIZE=auto` is 10. [serveWith] calls it, and so can a
+  /// command that reports on the server (`dartisan doctor`). Throws a
+  /// [StateError] once [boot] was called.
+  ///
+  /// [vmArguments] are the VM flags of the server it sizes for, when that
+  /// is another process than this one (`dartisan doctor` passes those of
+  /// `DART_VM_OPTIONS`), as [isolateRunBudget] reads them.
+  void sizeForServing({List<String>? vmArguments}) {
+    if (_booting != null) {
+      throw StateError(
+        'sizeForServing() must be called before boot(): the environment is '
+        'read once, when the application boots.',
+      );
+    }
+    _sizesServer = true;
+    _sizingVmArguments = vmArguments;
+  }
+
+  bool _sizesServer = false;
+  List<String>? _sizingVmArguments;
+
+  /// Holds the number `APP_ISOLATES=auto` (or an unset one) chose to 1,
+  /// once booted, for what the environment did not show before boot, and
+  /// returns the settings that hold it: those of [isolateScopedSettings]
+  /// (a store of [ApplicationBuilder.withCacheStore] or of a provider
+  /// whose scope is the isolate, a setting of a package's
+  /// [ApplicationBuilder.withIsolateState]), and `DB_CONNECTION` when the
+  /// default connection is SQLite only in the configuration
+  /// ([ApplicationBuilder.withDatabaseConnection] or
+  /// [ApplicationBuilder.withConfig]); empty when it chose one isolate,
+  /// when `APP_ISOLATES` is a number, when there are none, and when called
+  /// again. [serverSizing] is then the held plan
+  /// ([ServerSizing.heldAfterBoot]): the server runs one isolate, while
+  /// what was sized at boot (the pool, hashing, the `APP_ISOLATES` of
+  /// [env]) stays sized for the number chosen, which its line says.
+  /// [serveWith] and `dartisan doctor` call it, so the application boots
+  /// once. Throws a [StateError] before [boot].
+  List<String> holdForIsolateState() {
+    if (_booting == null) {
+      throw StateError(
+        'holdForIsolateState() must be called after boot(): the stores '
+        'are known once the application is booted.',
+      );
+    }
+    final sizing = _serverSizing;
+    if (sizing == null ||
+        (sizing.isolates ?? 0) <= 1 ||
+        sizing.sizedFor != null) {
+      return const [];
+    }
+    final db = config.section<DatabaseConfig>();
+    final sqlite =
+        !sizing.sqlite &&
+        db.connections[db.defaultConnection]?.driver == 'sqlite';
+    final missed = [
+      if (sqlite) 'DB_CONNECTION=${db.defaultConnection}',
+      ...isolateScopedSettings(),
+    ];
+    if (missed.isNotEmpty) {
+      _serverSizing = sizing.heldAfterBoot(missed, sqlite: sqlite);
+    }
+    return missed;
+  }
+
+  /// The settings whose store, queue or state is kept in each isolate, as
+  /// the booted application shows them: those of [isolateLocalState]
+  /// (`CACHE_STORE`, `CACHE_LIMITER`, `PENNANT_STORE=array` and the
+  /// settings of [ApplicationBuilder.withIsolateState]), and
+  /// `QUEUE_CONNECTION` and `QUEUE_UNIQUE_LOCK_STORE` (the values or the
+  /// locks of the store it names: unique jobs, the scheduler's overlap
+  /// locks and the queue's signals), as the [StateScope] of what they
+  /// name says (`CACHE_STORE=memory`, or a store of
+  /// [ApplicationBuilder.withCacheStore] whose scope is the isolate). Each
+  /// is held to one isolate by `APP_ISOLATES=auto`: the environment shows
+  /// the built-in stores before boot, and [holdForIsolateState] the
+  /// others. A store or connection that cannot be built is not named.
+  List<String> isolateScopedSettings() {
+    final queue = config.section<QueueConfig>();
+    bool isolate(StateScope? Function() scope) {
+      try {
+        return scope() == StateScope.isolate;
+      } on Object {
+        return false;
+      }
+    }
+
+    return [
+      for (final kept in isolateLocalState(2)) kept.setting,
+      if (isolate(() {
+        final driver = container.make<QueueManager>().connection(
+          queue.defaultConnection,
+        );
+        return driver is SyncQueue ? null : driver.scope;
+      }))
+        'QUEUE_CONNECTION=${queue.defaultConnection}',
+      if (_bootedStoreIsIsolateLocal(queue.uniqueLockStore, locks: true))
+        'QUEUE_UNIQUE_LOCK_STORE=${queue.uniqueLockStore}',
+    ];
+  }
+
+  /// Whether the cache store [name] (the default store when null) keeps
+  /// its values in each isolate, or with [locks] its values or its locks
+  /// (the lock store of [CacheManager.extend]), as the booted application
+  /// builds it. One that cannot be built is not.
+  bool _bootedStoreIsIsolateLocal(String? name, {bool locks = false}) =>
+      _bootedStoreScope(name, locks: locks) == StateScope.isolate;
+
+  /// Where the cache store [name] (the default store when null) keeps its
+  /// values, or with [locks] the narrower of its values and its locks, as
+  /// the booted application builds it; null when it cannot be built.
+  StateScope? _bootedStoreScope(String? name, {bool locks = false}) {
+    try {
+      final repository = container.make<CacheManager>().store(name);
+      final values = repository.store.scope;
+      if (!locks) {
+        return values;
+      }
+      final held = (repository.lockStore ?? repository.store).scope;
+      return held.index < values.index ? held : values;
+    } on Object {
+      return null;
+    }
+  }
+
+  /// The settings of [ApplicationBuilder.withIsolateState], asked with
+  /// [env] before boot ([booted] false) or of the booted application, of
+  /// either scope, and those the core tells of the session and MCP
+  /// settings no check answers for. A check that throws names itself,
+  /// kept in each isolate: the server is held rather than split what the
+  /// check would have named.
+  List<IsolateScopedSetting> _packageIsolateState(
+    Env env, {
+    required bool booted,
+  }) {
+    final query = IsolateStateQuery._(
+      env,
+      booted ? this : null,
+      booted
+          ? (store, locks) => _bootedStoreScope(store, locks: locks)
+          : (store, _) {
+              try {
+                return _builtInStoreScope(
+                  store ?? CacheConfig.fromEnv(env).defaultStore,
+                );
+              } on Object {
+                return null;
+              }
+            },
+    );
+    final registered = _builder._isolateStateChecks;
+    final answered = {for (final check in registered) ...check.settings};
+    final checks = [
+      ...registered,
+      for (final core in _coreIsolateChecks)
+        if (!core.settings.any(answered.contains)) core,
+    ];
+    return [
+      for (final (index, registered) in checks.indexed)
+        ...() {
+          try {
+            return registered.check(query).toList();
+          } on Object catch (error) {
+            final name = registered.settings.isEmpty
+                ? '#${index + 1}'
+                : 'for ${registered.settings.join(', ')}';
+            return <IsolateScopedSetting>[
+              (
+                setting: 'withIsolateState check $name (threw $error)',
+                advice:
+                    'The withIsolateState check $name threw $error, so '
+                    'what it would name is taken as kept in each isolate: '
+                    'fix the check, or the package that registers it.',
+                scope: StateScope.isolate,
+              ),
+            ];
+          }
+        }(),
+    ];
+  }
+
+  /// Whether [name] is the built-in `memory` store (`array` too, unless a
+  /// store has that name), which keeps its state in each isolate, rather
+  /// than a store of [ApplicationBuilder.withCacheStore] of that name.
+  bool _builtInIsolateStore(String name) =>
+      _builtInStoreScope(name) == StateScope.isolate;
+
+  /// Where the built-in store [name] keeps its values, before boot: the
+  /// isolate for `memory` (and `array`, unless a store has that name), the
+  /// process for `process`; null for a store of
+  /// [ApplicationBuilder.withCacheStore] of that name, and any other.
+  StateScope? _builtInStoreScope(String name) {
+    final stores = _builder._cacheStores.keys;
+    final resolved =
+        name == CacheManager.arrayStore &&
+            !stores.contains(CacheManager.arrayStore)
+        ? 'memory'
+        : name;
+    if (stores.contains(resolved)) {
+      return null;
+    }
+    return switch (resolved) {
+      'memory' => StateScope.isolate,
+      'process' => StateScope.process,
+      _ => null,
+    };
+  }
+
+  /// The store of features `PENNANT_STORE` names in [env]: `array` (kept
+  /// in each isolate, the default with `APP_ENV=testing`) or `database`.
+  static String _pennantStore(Env env) => env.string(
+    'PENNANT_STORE',
+    env.string('APP_ENV', 'production') == 'testing' ? 'array' : 'database',
+  );
+
+  /// The settings of [read] whose built-in store, queue or state is kept
+  /// in each isolate (`memory`, `array`, `PENNANT_STORE=array`), and those
+  /// the checks of [ApplicationBuilder.withIsolateState] name from the
+  /// environment, before boot: a name that
+  /// [ApplicationBuilder.withCacheStore] or
+  /// [ApplicationBuilder.withQueueDriver] registers is not the built-in
+  /// one, and [isolateScopedSettings] sees it once booted. A value that
+  /// cannot be read names nothing; the configuration refuses it after
+  /// this.
+  List<String> _isolateScopedInEnv(Env read) {
+    final CacheConfig cache;
+    final QueueConfig queue;
+    final String pennant;
+    try {
+      cache = CacheConfig.fromEnv(read);
+      queue = QueueConfig.fromEnv(read);
+      pennant = _pennantStore(read);
+    } on Object {
+      return const [];
+    }
+    final limiter = cache.limiter;
+    return [
+      if (_builtInIsolateStore(cache.defaultStore))
+        'CACHE_STORE=${cache.defaultStore}',
+      // `process` is the coordinator's, whatever store has that name.
+      if (limiter != null && _builtInIsolateStore(limiter))
+        'CACHE_LIMITER=$limiter',
+      if (queue.defaultConnection == 'memory' &&
+          !_builder._queueDrivers.containsKey('memory'))
+        'QUEUE_CONNECTION=memory',
+      if (_builtInIsolateStore(queue.uniqueLockStore))
+        'QUEUE_UNIQUE_LOCK_STORE=${queue.uniqueLockStore}',
+      if (pennant == 'array') 'PENNANT_STORE=array',
+      for (final kept in _packageIsolateState(read, booted: false))
+        if (kept.scope == StateScope.isolate) kept.setting,
+    ];
+  }
+
+  /// Whether `HTTP_MAX_CONCURRENCY` reads [value]: bounds as the parent
+  /// checks them.
+  static bool _concurrencyReads(String value) {
+    if (int.tryParse(value) != null) {
+      return true;
+    }
+    try {
+      HandlerConcurrency.parse(value).checkBounds('HTTP_MAX_CONCURRENCY');
+      return true;
+    } on Object {
+      return false;
+    }
+  }
+
+  /// What the parent of this child of `APP_PROCESSES` handed it.
+  Map<String, String> _handed = const <String, String>{};
+
+  /// The environment of this process, where a child of `APP_PROCESSES`
+  /// finds what its parent handed it; a test replaces it.
+  @visibleForTesting
+  static Map<String, String> Function() processEnvironment = () =>
+      Platform.environment;
+
+  /// What a parent of `APP_PROCESSES` hands its children, as it writes
+  /// it: what it sized, and what it was given on the command line
+  /// (`APP_ISOLATES=0` serves in the process, as 1 does; embedded workers
+  /// by the names [ApplicationBuilder.withEmbeddedWorker] takes, which an
+  /// application that runs none need not register: the queue workers of
+  /// Horizon).
+  static final Map<String, RegExp> _handedFormats = {
+    'APP_ISOLATES': RegExp(r'^[0-9]{1,18}$'),
+    'DB_POOL_SIZE': RegExp(r'^[1-9][0-9]{0,17}$'),
+    'SERVER_EMBED_QUEUE': RegExp(r'^(true|false)$'),
+    'SERVER_EMBED_SCHEDULER': RegExp(r'^(true|false)$'),
+    'SERVER_EMBED_WORKERS': RegExp(
+      r'^([a-z0-9][a-z0-9_-]*(,[a-z0-9][a-z0-9_-]*)*)?$',
+    ),
+    // Queue names, `,`, `;` and `*N`, as EmbeddedQueueWorkers writes them.
+    EmbeddedQueueWorkers.variable: RegExp(r'^[^\x00-\x1f\x7f]{0,4096}$'),
+    'HTTP_MAX_IN_FLIGHT': RegExp(r'^[0-9]{1,18}$'),
+    'HTTP_MAX_QUEUE_DELAY': RegExp(r'^[0-9]{1,18}ms$'),
+    'HTTP_MAX_CONCURRENCY': RegExp(
+      r'^(off|[0-9]{1,18}|auto(:[0-9]{1,18}-[0-9]{1,18})?)$',
+    ),
+  };
+
+  /// The line a server logs when it starts ([ServerSizing.describe]), with
+  /// the pool the default connection really opens: one that
+  /// [ApplicationBuilder.withDatabaseConnection] sets wins over
+  /// `DB_POOL_SIZE`. Null when nothing was sized.
+  String? describeServerSizing() {
+    final sizing = _serverSizing;
+    if (sizing == null) {
+      return null;
+    }
+    final db = config.section<DatabaseConfig>();
+    final connection = db.connections[db.defaultConnection];
+    int? pool;
+    if (connection != null &&
+        DatabaseConfig.pooledDrivers.contains(connection.driver)) {
+      try {
+        pool =
+            DatabaseConfig.poolSizeOption(
+              connection.options['pool'],
+              connection: db.defaultConnection,
+            ) ??
+            10;
+      } on ConfigException {
+        pool = null;
+      }
+    }
+    return sizing.describe(defaultPool: pool);
+  }
+
+  /// The environment a parent of `APP_PROCESSES` hands its children, as
+  /// JSON (`DARAVEL_PROCESS_OVERRIDES`).
+  /// [children] as JSON for `DARAVEL_PROCESS_OVERRIDES`, once it reads
+  /// as a child reads it: refused here rather than by every child, which
+  /// the supervisor would start again and again.
+  String _handedToChildren(Map<String, String> children) {
+    final json = jsonEncode(children);
+    try {
+      _handedByParent(json);
+    } on ConfigException catch (error) {
+      throw ConfigException(
+        'The processes of APP_PROCESSES cannot be started with these '
+        'options: ${error.message}',
+      );
+    }
+    return json;
+  }
+
+  Map<String, String> _handedByParent(String? json) {
+    if (json == null || json.isEmpty) {
+      return const <String, String>{};
+    }
+    Object? decoded;
+    try {
+      decoded = jsonDecode(json);
+    } on FormatException {
+      decoded = null;
+    }
+    // Its values are not repeated: only these keys are read, but a wrong
+    // value could be anything.
+    if (decoded is! Map<String, Object?> ||
+        !decoded.values.every((value) => value is String)) {
+      throw const ConfigException(
+        'DARAVEL_PROCESS_OVERRIDES must be a JSON object of strings, as the '
+        'parent of APP_PROCESSES writes it.',
+      );
+    }
+    final unknown = decoded.keys.where(
+      (key) => !_handedFormats.containsKey(key),
+    );
+    if (unknown.isNotEmpty) {
+      throw ConfigException(
+        'DARAVEL_PROCESS_OVERRIDES names ${unknown.join(', ')}, which the '
+        'parent of APP_PROCESSES does not hand its children.',
+      );
+    }
+    final handed = decoded.cast<String, String>();
+    for (final MapEntry(:key, :value) in handed.entries) {
+      if (!_handedFormats[key]!.hasMatch(value) ||
+          (key == 'HTTP_MAX_CONCURRENCY' && !_concurrencyReads(value))) {
+        throw ConfigException(
+          'DARAVEL_PROCESS_OVERRIDES has a value of $key that the parent of '
+          'APP_PROCESSES does not write.',
+        );
+      }
+    }
+    return handed;
+  }
+
+  /// What `APP_ISOLATES=auto` and `DB_POOL_SIZE=auto` stood for at boot;
+  /// null when neither was `auto`, and before [boot]. Its
+  /// [ServerSizing.environment] is in [env] in their place.
+  ServerSizing? get serverSizing => _serverSizing;
+  ServerSizing? _serverSizing;
+
+  /// [planServerSizing] for [env], before the configuration is built,
+  /// from the environment alone: the processes, the embedded isolates and
+  /// `HASH_CONCURRENCY` read from it, the driver of the default connection
+  /// and a pool in `DB_URL` as `DB_*` configure them. What
+  /// [ApplicationBuilder.withConfig], [ApplicationBuilder.withDatabaseConnection]
+  /// or a provider make of them is not seen: a server with `auto` runs as
+  /// one with the numbers it logs in its environment. A value that cannot
+  /// be read counts as 1; the configuration refuses it after this.
+  ServerSizing? _planSizing(Env env) {
+    bool auto(String? value) =>
+        value?.trim().toLowerCase().startsWith('auto') ?? false;
+    final isolates = env.maybeString('APP_ISOLATES');
+    final pool = env.maybeString('DB_POOL_SIZE');
+    // A server reads an unset APP_ISOLATES as auto.
+    final unset = isolates?.trim().isEmpty ?? true;
+    final autoIsolates = auto(isolates) || (unset && _sizesServer);
+    if (!autoIsolates && !auto(pool)) {
+      return null;
+    }
+    // Neither reads a number from `auto`.
+    final read = env.overriddenBy(const {
+      'APP_ISOLATES': '1',
+      'DB_POOL_SIZE': '10',
+    });
+    final db = DatabaseConfig.fromEnv(read, basePath: basePath);
+    final hash = HashConfig.fromEnv(read);
+    final url = read.maybeString('DB_URL') ?? '';
+    int number(String key) =>
+        int.tryParse(read.maybeString(key)?.trim() ?? '') ?? 1;
+    return planServerSizing(
+      isolates: isolates,
+      pool: pool,
+      server: _sizesServer,
+      // A child of APP_PROCESSES runs with APP_PROCESSES=1: its share is
+      // its parent's.
+      processes: read.has('DARAVEL_PROCESS_INDEX')
+          ? number('DARAVEL_PROCESS_COUNT')
+          : number('APP_PROCESSES'),
+      embedded: hash.embeddedIsolates,
+      hashing: hash.concurrency ?? 1,
+      processors: usableProcessors,
+      memory: usableMemory,
+      budget: isolateRunBudget(_sizingVmArguments),
+      sqlite: db.connections[db.defaultConnection]?.driver == 'sqlite',
+      urlPool:
+          url.isNotEmpty &&
+          (Uri.tryParse(url)?.queryParameters.containsKey('pool') ?? false),
+      // Only a number of isolates to choose is held: with a number set,
+      // the checks of withIsolateState are not asked before boot.
+      isolateState: autoIsolates ? _isolateScopedInEnv(read) : const [],
+    );
+  }
+
   ({String path, bool auth, bool debug})? _broadcastingOnly;
   bool _restartRequested = false;
 
@@ -304,7 +775,14 @@ final class Application {
   /// Boots the application exactly once (safe to call concurrently). Boot
   /// runs with this container as [Container.current], so facades work in
   /// providers, bindings and routing callbacks.
-  Future<void> boot() => _booting ??= container.runBound<Future<void>>(_boot);
+  Future<void> boot() => _booting ??= _bootBound();
+
+  Future<void> _bootBound() => container.runBound<Future<void>>(_boot);
+
+  /// [boot], in [guard]'s zone when this call is the one that starts it:
+  /// what providers start at boot is then guarded once serving.
+  Future<void> _bootGuarded(ServeGuard guard) =>
+      _booting ??= guard.run(_bootBound);
 
   bool _inspecting = false;
 
@@ -333,11 +811,23 @@ final class Application {
   }
 
   Future<void> _boot() async {
-    env = await Env.load(
+    final loaded = await Env.load(
       basePath: basePath,
       overrides: <String, String>{..._builder._envOverrides, ..._envOverrides},
       decrypt: (contents, key) => EnvironmentEncrypter(key).decrypt(contents),
     );
+    // A child of APP_PROCESSES: what its parent sized and was given on the
+    // command line wins, also over withEnv (which wins over the
+    // environment the parent gives it).
+    // Read from the environment of the process, not from .env or withEnv.
+    final process = processEnvironment();
+    final handed = _handed = process.containsKey('DARAVEL_PROCESS_INDEX')
+        ? _handedByParent(process['DARAVEL_PROCESS_OVERRIDES'])
+        : const <String, String>{};
+    final sized = loaded.overriddenBy(handed);
+    // Before anything reads them: every reader sees numbers.
+    final sizing = _serverSizing = _planSizing(sized);
+    env = sizing == null ? sized : sized.overriddenBy(sizing.environment);
     final loggingConfig = LoggingConfig.fromEnv(env);
     logger = Logger.fromConfig(
       loggingConfig,
@@ -374,7 +864,8 @@ final class Application {
       ..register(StorageConfig.fromEnv(env))
       ..register(MailConfig.fromEnv(env))
       ..register(BroadcastConfig.fromEnv(env))
-      ..register(MetricsConfig.fromEnv(env));
+      ..register(MetricsConfig.fromEnv(env))
+      ..register(LiveDoctorConfig.fromEnv(env));
     for (final register in _builder._configFactories) {
       register(env, config);
     }
@@ -440,6 +931,21 @@ final class Application {
       MetricsRegistry(maxSeries: config.section<MetricsConfig>().maxSeries),
       channel: channel,
     );
+    // dartisan doctor --live (#448): only when DOCTOR_LIVE_TOKEN is set.
+    if (config.section<LiveDoctorConfig>().enabled) {
+      final doctor = _liveDoctor = LiveDoctor(channel: channel);
+      logger.addHandler(doctor.errors);
+    }
+    // The pools' waits cost a measure of each query on PostgreSQL: taken
+    // only while /metrics shows them, from the first connection on.
+    if (config.section<MetricsConfig>().enabled) {
+      container.instance<PoolWaitMetrics>(
+        PoolWaitMetrics((connection) {
+          final series = AppMetrics.poolWait(metrics.registry, connection);
+          return (waited) => series.observe(waited.inMicroseconds / 1e6);
+        }),
+      );
+    }
     events
       ..listen<JobProcessed>((_) => metrics.jobs.inc({'status': 'processed'}))
       ..listen<JobExceptionOccurred>(
@@ -515,38 +1021,44 @@ final class Application {
       ..instance<ExceptionHandler>(exceptions)
       ..singleton<DatabaseManager>((c) {
         final dispatcher = c.make<EventDispatcher>();
-        return DatabaseManager(
-          c.make<ConfigRepository>().section<DatabaseConfig>(),
-          logger: c.make<Logger>(),
-          drivers: _builder._databaseDrivers,
-        )..listenTransactions((event) {
-          // `database` may not import `events`, so this is where they meet.
-          final Future<void> sent = switch (event) {
-            DbTransactionBeginning() => dispatcher.dispatch(
-              TransactionBeginning(
-                event.connectionName,
-                depth: event.depth,
-                poolWait: event.poolWait,
-              ),
-            ),
-            DbTransactionCommitted() => dispatcher.dispatch(
-              TransactionCommitted(
-                event.connectionName,
-                depth: event.depth,
-                elapsed: event.elapsed,
-              ),
-            ),
-            DbTransactionRolledBack() => dispatcher.dispatch(
-              TransactionRolledBack(
-                event.connectionName,
-                depth: event.depth,
-                elapsed: event.elapsed,
-                error: event.error,
-              ),
-            ),
-          };
-          unawaited(sent);
-        });
+        final manager =
+            DatabaseManager(
+              c.make<ConfigRepository>().section<DatabaseConfig>(),
+              logger: c.make<Logger>(),
+              drivers: _builder._databaseDrivers,
+            )..listenTransactions((event) {
+              // `database` may not import `events`, so this is where they meet.
+              final Future<void> sent = switch (event) {
+                DbTransactionBeginning() => dispatcher.dispatch(
+                  TransactionBeginning(
+                    event.connectionName,
+                    depth: event.depth,
+                    poolWait: event.poolWait,
+                  ),
+                ),
+                DbTransactionCommitted() => dispatcher.dispatch(
+                  TransactionCommitted(
+                    event.connectionName,
+                    depth: event.depth,
+                    elapsed: event.elapsed,
+                  ),
+                ),
+                DbTransactionRolledBack() => dispatcher.dispatch(
+                  TransactionRolledBack(
+                    event.connectionName,
+                    depth: event.depth,
+                    elapsed: event.elapsed,
+                    error: event.error,
+                  ),
+                ),
+              };
+              unawaited(sent);
+            });
+        if (config.section<AppConfig>().debug) {
+          // The queries of each request, for the APP_DEBUG error page.
+          manager.listen(DebugQueryLog.record);
+        }
+        return manager;
       })
       ..singleton<Migrator>(
         (c) => Migrator(c.make<DatabaseManager>(), _builder._migrations),
@@ -733,6 +1245,7 @@ final class Application {
                 database: () => c.make<DatabaseManager>(),
                 channel: channel,
               )
+              ..events = EventDispatcherCacheSink(events)
               ..onRefreshError = (key, error, stack) => logger.error(
                 'Cache: the background refresh of [$key] failed; the stale value '
                 'is served until it succeeds.',
@@ -798,12 +1311,38 @@ final class Application {
         },
       ),
     );
+    // Trusted proxies (TRUSTED_PROXIES, or middleware.trustProxies) come
+    // before maintenance mode and the application's own middleware, as in
+    // Laravel; one the application mounts itself is not doubled, and one a
+    // service provider mounts while booting, after this, is the only one
+    // that applies (the automatic one steps aside at the first request).
+    final trustProxies = TrustProxiesMiddleware.fromConfig(
+      env,
+      at: middleware.trustedProxies,
+      headers: middleware.trustedHeaders,
+    );
+    if (trustProxies != null &&
+        !middleware.global.any((m) => m is TrustProxiesMiddleware)) {
+      middleware.prepend(
+        TrustProxiesMiddleware.automatic(
+          trustProxies,
+          () => middleware.orderedGlobal,
+        ),
+      );
+    }
     final metricsConfig = config.section<MetricsConfig>();
     if (metricsConfig.enabled) {
       middleware.prepend(MetricsMiddleware(metrics));
       if (!_inspecting) {
         _metricsTimer = metrics.startPublishing();
       }
+    }
+    // dartisan doctor --live: ahead of routing and of every other
+    // middleware (maintenance mode included). No route: a request it does
+    // not answer goes on as one for a path nothing serves, whatever its
+    // method, so no 405 or Allow tells the endpoint is there.
+    if (_liveDoctor != null) {
+      middleware.prepend(FunctionalMiddleware(_liveDoctorGate));
     }
     _builder._exceptionsConfig?.call(exceptions);
 
@@ -877,6 +1416,9 @@ final class Application {
     }
     _registerRoutes();
     _registerStatic(appConfig);
+    // Decided as the routes compile, and again by a compile after one that
+    // failed.
+    router.beforeCompile = _mountWebRoutes;
     router.compile(middleware);
     final only = _broadcastingOnly;
     final Router served;
@@ -914,10 +1456,8 @@ final class Application {
       try {
         upstreamUri = Uri.parse(url);
       } on FormatException {
-        // Uri.parse's message quotes the URL, credentials included.
-        throw ConfigException(
-          'Malformed upstream URL: "${redactUrlPassword(url)}".',
-        );
+        // Configuration errors display the redacted URL.
+        throw ConfigException('Malformed upstream URL: "${redactUrl(url)}".');
       }
       final proxy = UpstreamProxy(
         upstreamUri,
@@ -999,11 +1539,26 @@ final class Application {
       }
     }
 
+    // Read at render time, from the managers this isolate has made: a
+    // manager not made yet has nothing to show and is not made for it.
+    container.make<AppMetrics>().watchResources(
+      pools: () => container.resolved<DatabaseManager>()?.poolUsage() ?? {},
+      caches: () => container.resolved<CacheManager>()?.statistics ?? {},
+    );
+
     _checkMaintenanceStore(appConfig);
     config.freeze();
-    Container.setRoot(container);
+    Container.pushRoot(container);
     _booted = true;
+    if (!_holdsWorkers) {
+      _holdsWorkers = true;
+      Concurrency.holdForApplication();
+    }
   }
+
+  /// Whether this application holds the isolate's compute workers
+  /// (`Concurrency.holdForApplication`), from its boot to its shutdown.
+  bool _holdsWorkers = false;
 
   MaintenanceModeDriver? _maintenanceMode;
 
@@ -1124,8 +1679,12 @@ final class Application {
     return manager;
   }
 
-  /// A scheduler over the registered [Schedule] (`schedule:run/work`).
-  Scheduler scheduler({ScheduleCommandRunner? commandRunner}) => Scheduler(
+  /// A scheduler over the registered [Schedule] (`schedule:run/work`);
+  /// [onResult] receives each result as it is known.
+  Scheduler scheduler({
+    ScheduleCommandRunner? commandRunner,
+    void Function(TaskRunResult result)? onResult,
+  }) => Scheduler(
     container.make<Schedule>(),
     environment: config.section<AppConfig>().env,
     events: container.make<EventDispatcher>(),
@@ -1136,6 +1695,8 @@ final class Application {
     commandRunner: commandRunner,
     logger: logger,
     container: container,
+    signalStore: container.make<CacheManager>().store(),
+    onResult: onResult,
   );
 
   static Future<Authenticatable?> _currentUser(AuthManager auth) async {
@@ -1276,11 +1837,135 @@ final class Application {
     }
     final web = routing.web;
     if (web != null) {
-      router.group(web, middleware: groupOf('web', routing.webMiddleware));
+      final given = routing.webMiddleware;
+      if (given != null) {
+        router.group(web, middleware: given);
+      } else {
+        // Decided once every route is registered (_mountWebRoutes): a
+        // then: callback may still change a web route, or register the
+        // group.
+        final first = router.routes.length;
+        final fallback = router.fallbackRoute;
+        router.group(web);
+        final last = router.fallbackRoute;
+        _webRoutes = (
+          routes: router.routes.skip(first).toList(),
+          fallback: identical(last, fallback) ? null : last,
+        );
+      }
     }
     for (final extra in routing.then) {
       extra(router);
     }
+  }
+
+  /// The routes `withRouting(web:)` registered when [_mountWebRoutes]
+  /// decides whether they run the `web` group; `null` otherwise.
+  ({List<RouteEntry> routes, RouteEntry? fallback})? _webRoutes;
+
+  /// Mounts the web routes in the `web` middleware group, unless one of
+  /// them runs a middleware of the group itself: names `'web'`, a group
+  /// that holds it, an alias entry of it with the same parameters, or the
+  /// same instance (or one equal to it), and does not leave it out with
+  /// withoutMiddleware; a route without methods, which never runs, does
+  /// not count. The route compiler decides what is the same middleware
+  /// (RouteEntry.entryRunningGroup), so this is what the group would run
+  /// twice. Such an application chooses per route group what runs, as it
+  /// had to before 1.29, and the group around every route would give
+  /// cookies, a session and the CSRF check to routes it keeps without
+  /// them (JSON APIs, responses a CDN caches): its routes then run what
+  /// they name, and boot says so once. Runs right before the routes
+  /// compile.
+  void _mountWebRoutes(MiddlewareRegistry registry) {
+    final pending = _webRoutes;
+    if (pending == null) {
+      return;
+    }
+    if (!registry.groups.contains('web')) {
+      _webRoutes = null;
+      return;
+    }
+    final fallback = pending.fallback;
+    final mounted = <RouteEntry>[
+      ...pending.routes,
+      // Only while it is still the fallback: then: may have replaced it.
+      if (fallback != null && identical(router.fallbackRoute, fallback))
+        fallback,
+    ];
+    final web = Set<RouteEntry>.identity()..addAll(mounted);
+    final order = router.compileOrder;
+    // Every middleware factory runs here, once, in the order the routes
+    // compile: a route they change is refused, and the compile keeps what
+    // they made.
+    final (
+      named: decided,
+      :route,
+    ) = RouteEntry.whileDeciding<({Object? named, RouteEntry? route})>(
+      router,
+      order,
+      () {
+        ({Object? named, RouteEntry? route}) first = (named: null, route: null);
+        // Web routes without methods, which never run and do not count,
+        // wait for the decision: resolved once a route names the group,
+        // or by the compile when the routes are mounted.
+        final waiting = <RouteEntry>[];
+        for (final route in order) {
+          // Once one names the group, none is mounted: the others are
+          // resolved as they are.
+          if (!web.contains(route) || first.named != null) {
+            route.resolveForCompile(registry);
+            continue;
+          }
+          if (route.methods.isEmpty) {
+            waiting.add(route);
+            continue;
+          }
+          if (route.entryRunningGroup(registry, 'web') case final entry?) {
+            first = (named: entry, route: route);
+            for (final skipped in waiting) {
+              skipped.resolveForCompile(registry);
+            }
+          }
+        }
+        return first;
+      },
+    );
+    // Made: a compile that fails after it does not make it again.
+    _webRoutes = null;
+    if ((decided, route) case (final entry?, final route?)) {
+      // A group by its whole name; an alias without its parameters.
+      final named = entry is String
+          ? (registry.groups.contains(entry) ? entry : _aliasName(entry))
+          : entry.runtimeType.toString();
+      logger.notice(
+        "The web routes name the 'web' middleware group or its "
+        "middleware themselves (${route.methods.first} ${route.path} "
+        "names '$named'), so withRouting(web:) does not mount them in the "
+        'group, as before Daravel 1.29: each runs what it names. Pass '
+        'webMiddleware: const [] to keep this without this notice, or '
+        "webMiddleware: const ['web'] to mount every web route in the "
+        'group.',
+      );
+      return;
+    }
+    for (final route in mounted) {
+      route.mountIn(const <Object>['web']);
+    }
+    // Web routes without methods were left for now: resolved mounted, last,
+    // and under the same guard, so their factories cannot change a route
+    // already resolved either.
+    RouteEntry.whileDeciding(router, order, () {
+      for (final route in mounted) {
+        if (route.methods.isEmpty) {
+          route.resolveForCompile(registry);
+        }
+      }
+    });
+  }
+
+  static String _aliasName(String entry) {
+    final separator = entry.indexOf(':');
+    return separator == -1 ? entry : entry.substring(0, separator);
   }
 
   /// The broadcast channels `withBroadcasting(channels:)` registers, for
@@ -1318,6 +2003,7 @@ final class Application {
       _ => broadcasting.maxMessageSize,
     };
     final server = container.make<BroadcastManager>().server!;
+    _broadcastPublishPrefixes.add(prefix);
     final channels = ChannelRegistry();
     setup.channels?.call(channels);
     final authorization = BroadcastAuthorization(
@@ -1471,17 +2157,31 @@ final class Application {
 
   /// Readiness: runs the health checks (database, cache and any added via
   /// [ApplicationBuilder.withHealthChecks]).
+  ///
+  /// A child of `APP_PROCESSES` asked with its generation's token
+  /// (`x-daravel-process-token`, by the supervisor) answers with it, so
+  /// that a swap does not take another server on its port for it.
   Future<Object?> _ready(Request request) async {
+    final token = Platform.environment['DARAVEL_PROCESS_TOKEN'];
+    final headers = <String, String>{
+      if (token != null &&
+          token.isNotEmpty &&
+          request.header('x-daravel-process-token') == token)
+        'x-daravel-process-token': token,
+    };
     if (_draining) {
-      return Response.json(const <String, Object?>{
-        'status': 'draining',
-      }, status: 503);
+      return Response.json(
+        const <String, Object?>{'status': 'draining'},
+        status: 503,
+        headers: headers,
+      );
     }
     final result = await _readiness();
     final debug = config.section<AppConfig>().debug;
     return Response.json(
       debug ? result.body : _publicReadiness(result.body),
       status: result.healthy ? 200 : 503,
+      headers: headers,
     );
   }
 
@@ -1532,7 +2232,11 @@ final class Application {
             final check = value! as Map<String, Object?>;
             if (check['ok'] != true) {
               logger.warning('Readiness check [$key] failed', <String, Object?>{
-                'error': check['error'],
+                // A check's error often quotes its DSN or URL.
+                'error': switch (check['error']) {
+                  final String text => redactUrlInText(text),
+                  final other => other,
+                },
               });
             }
           }
@@ -1541,14 +2245,218 @@ final class Application {
         .whenComplete(() => _readinessRun = null);
   }
 
-  /// The configured readiness checks.
-  HealthChecker get healthChecker => HealthChecker(<HealthCheck>[
+  /// The configured readiness checks, one checker for the application's
+  /// life: it remembers a check that timed out and still runs, and does
+  /// not start it again until it ends (#165).
+  HealthChecker get healthChecker => _healthChecker;
+
+  late final HealthChecker _healthChecker = HealthChecker(<HealthCheck>[
     if (_builder._defaultHealthChecks) ...[
       DatabaseHealthCheck(() => container.make<DatabaseManager>()),
       CacheHealthCheck(() => container.make<CacheManager>()),
     ],
     ..._builder._healthChecks,
   ]);
+
+  /// Starts the measurements of `dartisan doctor --live` (event loop lag,
+  /// and publishing this isolate's report) when `DOCTOR_LIVE_TOKEN` is set;
+  /// the server calls it once it listens.
+  @internal
+  void startLiveDoctor() => _liveDoctor?.start();
+
+  /// `GET /_daravel/doctor` (`dartisan doctor --live`, #448): the state of
+  /// this server process for a request from this machine with the token
+  /// ([liveDoctorAccess]); 401 for one from this machine without it.
+  /// Anything else goes on to [next], as for a path nothing serves.
+  Future<Response> _liveDoctorGate(Request request, Next next) async {
+    if (request.path != LiveDoctorConfig.path) {
+      return next(request);
+    }
+    switch (liveDoctorAccess(
+      request,
+      config.section<LiveDoctorConfig>().token!,
+    )) {
+      case LiveDoctorAccess.hidden:
+        return next(request);
+      case LiveDoctorAccess.unauthenticated:
+        return Response.json(const <String, Object?>{
+          'message': 'Unauthenticated.',
+        }, status: 401);
+      case LiveDoctorAccess.granted:
+        return request.method == 'GET' || request.method == 'HEAD'
+            ? _liveDiagnosis(request)
+            : next(request);
+    }
+  }
+
+  /// The maximum of `?queues=` names sized.
+  static const int _liveQueueLimit = 20;
+
+  Future<Response> _liveDiagnosis(Request request) async {
+    final doctor = _liveDoctor!;
+    const limit = Duration(seconds: 5);
+    // Awaited here rather than through catchError: the work's own type
+    // may not admit what [failed] gives (`render()` is a Future<String>,
+    // its failure null), and catchError would throw on that.
+    Future<T> bounded<T>(
+      Future<T> work,
+      T Function(Object error) failed,
+    ) async {
+      try {
+        return await work.timeout(limit);
+      } on Object catch (error) {
+        return failed(error);
+      }
+    }
+
+    String failure(Object error) =>
+        error is TimeoutException ? 'timed out' : diagnosisLine(error);
+    final queueNames = (request.uri.queryParameters['queues'] ?? '')
+        .split(',')
+        .map((name) => name.trim())
+        .where((name) => name.isNotEmpty)
+        .take(_liveQueueLimit)
+        .toSet();
+    final (workers, readiness, database, queues, metricsText) = await (
+      bounded<LiveReports>(
+        doctor.reports(),
+        (error) => (workers: <String, Object?>{}, collected: false),
+      ),
+      bounded<Map<String, Object?>>(
+        _readiness().then((result) => _redactedReadiness(result.body)),
+        (error) => <String, Object?>{'error': failure(error)},
+      ),
+      bounded(
+        _livePool(),
+        (error) => <String, Object?>{'error': failure(error)},
+      ),
+      bounded(
+        _liveQueues(queueNames),
+        (error) => <String, Object?>{'error': failure(error)},
+      ),
+      bounded<String?>(container.make<AppMetrics>().render(), (error) => null),
+    ).wait;
+    final appConfig = config.section<AppConfig>();
+    final configured = env.maybeString('APP_ISOLATES');
+    // The HTTP isolates of this process, each of which reports: a number,
+    // or what `auto` chose (handed to the isolates as a number).
+    final expected = int.tryParse(configured ?? '1') ?? _serverSizing?.isolates;
+    final remote = container.make<CoordinatorChannel>();
+    final metricsEnabled = config.section<MetricsConfig>().enabled;
+    return Response.json(
+      <String, Object?>{
+        'doctor': 1,
+        'answered_by': doctor.name,
+        'environment': appConfig.env,
+        'draining': _draining,
+        'process': <String, Object?>{
+          'pid': pid,
+          'rss_bytes': ProcessInfo.currentRss,
+          'max_rss_bytes': ProcessInfo.maxRss,
+          'memory_limit_bytes': ?usableMemory,
+          'processors': usableProcessors,
+        },
+        'isolates': <String, Object?>{
+          'configured': configured ?? '1',
+          'expected': ?expected,
+          // False when the coordinator did not answer: only the isolate
+          // that answers is in workers.
+          'collected': workers.collected,
+          'workers': workers.workers,
+        },
+        'readiness': readiness,
+        'database': database,
+        'queues': queues,
+        'metrics_enabled': metricsEnabled,
+        // `process` when the numbers are every isolate's; `worker` when
+        // they are only the answering isolate's: with METRICS_ENABLED
+        // off the other isolates never publish theirs.
+        'metrics_scope': metricsEnabled || !remote.isRemote
+            ? 'process'
+            : 'worker',
+        'metrics': metricsText,
+      },
+      headers: const <String, String>{'cache-control': 'no-store'},
+    );
+  }
+
+  /// [body] of the readiness checks with each error as [diagnosisLine]
+  /// gives it: its first line, the address or DSN it quotes redacted.
+  static Map<String, Object?> _redactedReadiness(
+    Map<String, Object?> body,
+  ) => <String, Object?>{
+    ...body,
+    'checks': <String, Object?>{
+      for (final MapEntry(:key, :value)
+          in ((body['checks'] as Map<String, Object?>?) ?? const {}).entries)
+        key: switch (value) {
+          {'error': final String error} => <String, Object?>{
+            ...value as Map<String, Object?>,
+            'error': diagnosisLine(error),
+          },
+          _ => value,
+        },
+    },
+  };
+
+  /// The default database connection: its pool, the time a `SELECT 1`
+  /// waited for a pooled connection and the time it took.
+  Future<Map<String, Object?>> _livePool() async {
+    final db = config.section<DatabaseConfig>();
+    final name = db.defaultConnection;
+    final connection = db.connections[name];
+    final probe = PoolWaitProbe();
+    final clock = Stopwatch()..start();
+    Object? error;
+    try {
+      await probe.run(
+        () => container.make<DatabaseManager>().select(
+          'SELECT 1',
+          const <Object?>[],
+          name,
+        ),
+      );
+    } on Object catch (caught) {
+      error = caught;
+    }
+    clock.stop();
+    int? pool;
+    try {
+      pool = DatabaseConfig.poolSizeOption(
+        connection?.options['pool'],
+        connection: name,
+      );
+    } on ConfigException {
+      pool = null;
+    }
+    return <String, Object?>{
+      'connection': name,
+      'driver': ?connection?.driver,
+      'pool_size': ?pool,
+      'select_ms': clock.elapsedMicroseconds / 1000,
+      if (probe.measured) 'pool_wait_ms': probe.waited.inMicroseconds / 1000,
+      if (error != null) 'error': diagnosisLine(error),
+    };
+  }
+
+  /// The size of the default queue and of [names] on the default queue
+  /// connection.
+  Future<Map<String, Object?>> _liveQueues(Set<String> names) async {
+    final queue = config.section<QueueConfig>();
+    final driver = container.make<QueueManager>().connection();
+    final sizes = <String, Object?>{};
+    for (final name in {queue.defaultQueue, ...names}) {
+      try {
+        sizes[name] = await driver.size(name);
+      } on Object catch (error) {
+        sizes[name] = <String, Object?>{'error': diagnosisLine(error)};
+      }
+    }
+    return <String, Object?>{
+      'connection': queue.defaultConnection,
+      'sizes': sizes,
+    };
+  }
 
   Future<Object?> _metrics(Request request) async {
     final token = config.section<MetricsConfig>().token;
@@ -1702,6 +2610,12 @@ final class Application {
   /// child serves on the host and the port of its own that the supervisor
   /// gives it, whatever [host] and [port] it passes here.
   ///
+  /// [maxConcurrency] (`serve --max-concurrency`, `HTTP_MAX_CONCURRENCY`) is
+  /// [ServeOptions.maxConcurrency]; a negative number is an [ArgumentError],
+  /// thrown before [factory] is called. [concurrency] is the same limit with
+  /// the choice to let each worker set it ([HandlerConcurrency.auto]); both
+  /// at once are an [ArgumentError] too, and so are bounds that cannot hold.
+  ///
   /// Before it serves, it checks that `CACHE_STORE`, `CACHE_LIMITER` and
   /// `QUEUE_UNIQUE_LOCK_STORE` are shared where several instances serve:
   /// with [processes] above 1, a `memory` or `process` store is a
@@ -1724,11 +2638,32 @@ final class Application {
     List<String>? embedWorkers,
     int? maxInFlight,
     Duration? maxQueueDelay,
+    int? maxConcurrency,
+    HandlerConcurrency? concurrency,
     ScheduleCommandRunner? commandRunner,
     int? processes,
     List<String> childArguments = const <String>[],
   }) async {
-    final probe = factory();
+    // Before anything starts: the processes of APP_PROCESSES are handed the
+    // argument as HTTP_MAX_CONCURRENCY, and each would refuse it only after
+    // its boot, at every restart.
+    if (maxConcurrency != null && maxConcurrency < 0) {
+      throw ArgumentError.value(
+        maxConcurrency,
+        'maxConcurrency',
+        'must be a positive integer, or 0 for no limit',
+      );
+    }
+    if (maxConcurrency != null && concurrency != null) {
+      throw ArgumentError.value(
+        concurrency,
+        'concurrency',
+        'cannot be given together with maxConcurrency',
+      );
+    }
+    concurrency?.checkBounds('concurrency');
+    final guard = ServeGuard();
+    final probe = guard.create(factory);
     // Command-line flags: the config checks at boot see the embedded
     // workers too, not only the environment's, and the default of
     // HASH_CONCURRENCY counts the isolates the server runs (the Supervisor
@@ -1736,6 +2671,8 @@ final class Application {
     // processes).
     final flags = {
       if (isolates != null) 'APP_ISOLATES': '$isolates',
+      // APP_ISOLATES=auto shares the processors between them.
+      if (processes != null) 'APP_PROCESSES': '$processes',
       if (embedQueue != null) 'SERVER_EMBED_QUEUE': '$embedQueue',
       if (embedScheduler != null) 'SERVER_EMBED_SCHEDULER': '$embedScheduler',
       // An empty list (`reverb:start`) runs none, whatever the environment
@@ -1745,44 +2682,123 @@ final class Application {
     if (flags.isNotEmpty) {
       probe.overrideEnv(flags);
     }
-    await probe.boot();
+    probe.sizeForServing();
+    await probe._bootGuarded(guard);
+    // APP_ISOLATES=auto chose several isolates, and the booted application
+    // shows a store or queue of one isolate the environment did not (one
+    // of withCacheStore or a provider): one isolate, without a second boot
+    // (its providers would run twice). What was sized at boot stays, and
+    // the line says so.
+    if (probe.holdForIsolateState().isNotEmpty) {
+      isolates = 1;
+    }
     probe.ensureAppKey();
+    // The numbers APP_ISOLATES=auto and DB_POOL_SIZE=auto stand for: every
+    // isolate and process of the server is handed them, rather than
+    // sizing them again (a worker would not know that its parent's pool
+    // was sized).
+    // A child of APP_PROCESSES runs what its parent handed it, over its
+    // own arguments: its pool was sized for them.
+    if (probe._handed.containsKey('APP_ISOLATES')) {
+      isolates = null;
+      embedQueue = null;
+      embedScheduler = null;
+      embedWorkers = null;
+    }
+    final sized = probe.serverSizing;
+    // And a pool, sized or set, as one number: every isolate and process
+    // runs with the pool of this one, as with a number set for all.
+    final pool = int.tryParse(probe.env.maybeString('DB_POOL_SIZE') ?? '');
+    final handed = <String, String>{
+      ...?sized?.environment,
+      if (pool != null && pool >= 1) 'DB_POOL_SIZE': '$pool',
+    };
+    if (probe.describeServerSizing() case final line?) {
+      probe.logger.info(line);
+    }
     // ADR-027: several processes on consecutive ports behind a proxy. A
     // child (DARAVEL_PROCESS_INDEX set) serves normally, whatever
     // [processes] says.
     final processCount = processes ?? probe.env.integer('APP_PROCESSES', 1);
     final child = probe.env.has('DARAVEL_PROCESS_INDEX');
     if (processCount > 1 && !child) {
-      final options = ServeOptions.fromEnv(probe.env, host: host, port: port);
+      final options = ServeOptions.fromEnv(
+        probe.env,
+        host: host,
+        port: port,
+        // Held to 1 after boot: the environment keeps the number it booted
+        // with.
+        isolates: isolates,
+        // As the children get them: an option wins over the environment
+        // here too, also over a value there that cannot be read.
+        maxConcurrency: maxConcurrency,
+        concurrency: concurrency,
+      );
+      // What this process sized and runs, also for a child started again
+      // after .env changed: its pool was sized for these isolates.
+      final children = <String, String>{
+        ...handed,
+        // 1 or less serves in the process.
+        'APP_ISOLATES': '${options.isolates < 1 ? 1 : options.isolates}',
+        'SERVER_EMBED_QUEUE': '${options.embedQueue}',
+        'SERVER_EMBED_SCHEDULER': '${options.embedScheduler}',
+        'SERVER_EMBED_WORKERS': options.embedWorkers.join(','),
+        EmbeddedQueueWorkers.variable: options.embedQueueWorkers.join(';'),
+        if (maxInFlight != null) 'HTTP_MAX_IN_FLIGHT': '$maxInFlight',
+        if (maxQueueDelay != null)
+          'HTTP_MAX_QUEUE_DELAY': '${maxQueueDelay.inMilliseconds}ms',
+        if (maxConcurrency != null) 'HTTP_MAX_CONCURRENCY': '$maxConcurrency',
+        if (concurrency != null) 'HTTP_MAX_CONCURRENCY': '$concurrency',
+      };
       probe
         .._ensureProcessesShareState(processCount)
         // Replicas of this supervisor, too: the file store, which its
         // processes share, is not shared with them.
-        .._ensureClusterSharesState();
+        .._ensureClusterSharesState()
+        // What each child would refuse when it starts (a queue or its locks
+        // of one isolate, with the isolates and embedded worker handed to
+        // it), refused here once, rather than children that exit and are
+        // started again until the supervisor gives up.
+        .._ensureServeable(options)
+        .._warnOfLocalDisks();
+      // Said once, here, rather than by every child.
+      for (final kept in probe.processLocalState(processCount)) {
+        probe.logger.warning(kept.advice);
+      }
       final logger = probe.logger;
+      final health = probe.healthPath;
       await probe.shutdown();
+      // A swap (SIGHUP) starts what is at the path this process was
+      // started from now: a symlink moved to a new release starts that
+      // release. Found on the PATH instead, the same executable again.
+      final nextExecutable = ProcessSupervisor.launcherPath(
+        launchedAs: Platform.executable,
+        resolved: Platform.resolvedExecutable,
+        logger: logger,
+      );
       return await ProcessSupervisor(
         executable: Platform.resolvedExecutable,
         arguments: selfArguments(childArguments),
         options: options,
         processes: processCount,
         logger: logger,
+        readinessPath: health == null
+            ? null
+            : '${health == '/' ? '' : health}/ready',
+        nextExecutable: () => nextExecutable,
         environment: <String, String>{
-          if (isolates != null) 'APP_ISOLATES': '$isolates',
-          if (embedQueue != null) 'SERVER_EMBED_QUEUE': '$embedQueue',
-          if (embedScheduler != null)
-            'SERVER_EMBED_SCHEDULER': '$embedScheduler',
-          if (embedWorkers != null)
-            'SERVER_EMBED_WORKERS': embedWorkers.join(','),
-          if (maxInFlight != null) 'HTTP_MAX_IN_FLIGHT': '$maxInFlight',
-          if (maxQueueDelay != null)
-            'HTTP_MAX_QUEUE_DELAY': '${maxQueueDelay.inMilliseconds}ms',
+          ...children,
+          // Read by the child over its withEnv, which wins over the
+          // environment given here; checked here as the child reads it.
+          'DARAVEL_PROCESS_OVERRIDES': probe._handedToChildren(children),
         },
       ).run();
     }
     if (!child) {
       // A child of APP_PROCESSES leaves it to its parent, which checked.
-      probe._ensureClusterSharesState();
+      probe
+        .._ensureClusterSharesState()
+        .._warnOfLocalDisks();
     }
     final options = ServeOptions.fromEnv(
       probe.env,
@@ -1797,6 +2813,8 @@ final class Application {
       embedWorkers: embedWorkers,
       maxInFlight: maxInFlight,
       maxQueueDelay: maxQueueDelay,
+      maxConcurrency: maxConcurrency,
+      concurrency: concurrency,
     );
     probe._ensureServeable(options);
     probe._ensureEmbeddedWorkers(options.embedWorkers);
@@ -1812,10 +2830,16 @@ final class Application {
         '"Concurrency").',
       );
     }
-    final sizing = isolateSizingAdvice(
-      production: probe.config.section<AppConfig>().isProduction,
-      isolates: options.isolates,
-    );
+    for (final kept in probe.isolateLocalState(options.isolates)) {
+      probe.logger.warning(kept.advice);
+    }
+    // What auto chose is said in its line, with why.
+    final sizing = sized?.isolates != null
+        ? null
+        : isolateSizingAdvice(
+            production: probe.config.section<AppConfig>().isProduction,
+            isolates: options.isolates,
+          );
     if (sizing != null) {
       probe.logger.notice(sizing);
     }
@@ -1836,6 +2860,13 @@ final class Application {
       if (options.embedQueue) EmbeddedRole.queue,
       if (options.embedScheduler) EmbeddedRole.scheduler,
     ];
+    if (options.embedQueueWorkers.isNotEmpty && !options.embedQueue) {
+      probe.logger.warning(
+        '${EmbeddedQueueWorkers.variable} is set, but the embedded queue '
+        'worker is off: set SERVER_EMBED_QUEUE=true or serve --embed-queue '
+        'to run its workers.',
+      );
+    }
     // One coordinator for the whole process: the server's isolates and the
     // embedded workers share its process cache, rate limits and locks.
     final Coordinator? coordinator;
@@ -1861,56 +2892,152 @@ final class Application {
         ),
       );
     }
-    final embedded = roles.isEmpty && options.embedWorkers.isEmpty
-        ? null
-        : EmbeddedWorkers(
-            factory,
-            roles: roles,
-            custom: options.embedWorkers,
-            logger: probe.logger,
-            commandRunner: commandRunner,
-            coordinator: coordinator?.listen(),
-          );
-    await embedded?.start();
-    // A child of APP_PROCESSES: drain and stop when the parent goes away.
+    // The embedded workers stop when the server starts draining (a stop
+    // signal, a stop the application asks for, the parent of an
+    // APP_PROCESSES child going away, a supervisor's crash loop), in the
+    // same SHUTDOWN_TIMEOUT as the requests in flight, so a process
+    // manager's grace period above the timeout is enough. Once asked, the
+    // same stop is awaited again when serving has ended.
+    EmbeddedWorkers? embedded;
+    Future<void>? embeddedStopped;
+    // Never fails: it is awaited again from other zones, where a failure
+    // would not arrive. A failure is logged where the stop runs.
+    Future<void> stopEmbedded() => embeddedStopped ??=
+        (embedded?.stop(timeout: options.shutdownTimeout) ?? Future.value())
+            .then<void>(
+              (_) {},
+              onError: (Object error, StackTrace stackTrace) =>
+                  probe.logger.error(
+                    'Stopping the embedded workers failed',
+                    error: error,
+                    stackTrace: stackTrace,
+                  ),
+            );
     Supervisor? supervisor;
-    final stopWatchingParent = watchSupervisorParent(
-      Platform.environment,
-      () async {
-        probe.logger.warning('Parent process is gone; stopping.');
-        await (supervisor?.stop() ?? probe._engine?.stop() ?? Future.value())
-            .timeout(options.shutdownTimeout, onTimeout: () {});
-        exit(0);
-      },
-    );
+    // Ends the database sessions of a worker the supervisor kills (#207):
+    // a manager of this isolate's own, opened when first needed. Off with
+    // DB_TERMINATE_ORPHANED_SESSIONS=false (a pooler in between).
+    final sessionEnder =
+        probe.config.hasSection<DatabaseConfig>() &&
+            probe.env.boolean('DB_TERMINATE_ORPHANED_SESSIONS', true)
+        ? OrphanedSessionEnder(
+            () => DatabaseManager(
+              probe.config.section<DatabaseConfig>(),
+              logger: probe.logger,
+              drivers: probe._builder._databaseDrivers,
+            ),
+          )
+        : null;
+    Future<void> Function()? stopWatchingParent;
+    // The probe is shut down once, whichever way serving ends; serve()
+    // closes it itself.
+    Future<void>? probeShutDown;
+    Future<void> shutDownProbe() => probeShutDown ??= probe.shutdown();
+    // Set at once when the parent of an APP_PROCESSES child is gone: the
+    // start goes no further.
+    var parentGone = false;
+    // Completes when serveWith has released everything, for the
+    // parent-gone path to exit only then.
+    final released = Completer<void>();
     try {
+      if (roles.isNotEmpty || options.embedWorkers.isNotEmpty) {
+        final workers = embedded = EmbeddedWorkers(
+          factory,
+          roles: roles,
+          custom: options.embedWorkers,
+          queueWorkers: options.embedQueue
+              ? options.embedQueueWorkers
+              : const <EmbeddedQueueWorkers>[],
+          logger: probe.logger,
+          commandRunner: commandRunner,
+          coordinator: coordinator?.listen(),
+          // As the HTTP workers get them: what the server runs, also
+          // when `serve` flags rather than the environment said it.
+          environment: {
+            ...handed,
+            'APP_ISOLATES': '${options.isolates}',
+            'SERVER_EMBED_QUEUE': '${options.embedQueue}',
+            'SERVER_EMBED_SCHEDULER': '${options.embedScheduler}',
+            'SERVER_EMBED_WORKERS': options.embedWorkers.join(','),
+            EmbeddedQueueWorkers.variable: options.embedQueueWorkers.join(';'),
+          },
+        );
+        if (options.isolates <= 1) {
+          // The server's stop, not a drain marked on its own
+          // (Application.markDraining changes readiness only).
+          probe._onServerStopping = () => unawaited(stopEmbedded());
+        }
+        await workers.start();
+      }
+      // A child of APP_PROCESSES: drain and stop when the parent goes away.
+      stopWatchingParent = watchSupervisorParent(
+        Platform.environment,
+        () async {
+          parentGone = true;
+          probe.logger.warning('Parent process is gone; stopping.');
+          // One SHUTDOWN_TIMEOUT for all of it: the server and the workers,
+          // then what serveWith releases; exit at its end in any case, so
+          // an orphan never lingers.
+          final clock = Stopwatch()..start();
+          Duration left() {
+            final rest = options.shutdownTimeout - clock.elapsed;
+            return rest.isNegative ? Duration.zero : rest;
+          }
+
+          await Future.wait<void>([
+            supervisor?.stop() ?? probe._engine?.stop() ?? Future<void>.value(),
+            stopEmbedded(),
+          ]).timeout(left(), onTimeout: () => const <void>[]);
+          await released.future.timeout(left(), onTimeout: () {});
+          exit(0);
+        },
+      );
+      if (parentGone) {
+        return 0;
+      }
       if (options.isolates <= 1) {
+        probeShutDown = Future<void>.value();
         await probe.serve(options: options);
         return 0;
       }
       final logger = probe.logger;
       final hooks = probe._builder._supervisorHooks;
       if (hooks.isEmpty) {
-        await probe.shutdown();
+        await shutDownProbe();
+      }
+      if (parentGone) {
+        return 0;
       }
       final started = supervisor = Supervisor(
         factory,
         options,
         logger: logger,
         coordinator: coordinator,
+        environment: handed,
+        // The embedded workers still use it until they have stopped:
+        // closed below.
+        ownsCoordinator: false,
+        onStopping: embedded == null ? null : () => unawaited(stopEmbedded()),
+        terminateSession: sessionEnder?.terminate,
       );
       if (hooks.isEmpty) {
         return await started.run();
       }
       try {
         await started.start();
+        if (started.stopping) {
+          // Stopped while it started (the parent went away): no hook.
+          await shutDownProbe();
+          await started.done;
+          return started.exitCode;
+        }
       } on Object {
         // The workers are gone already (start() stops them); the hooks'
         // application would otherwise stay booted, and a timer it holds
         // would keep the process running after the failure (#442). A
         // failing shutdown is logged: the start failure is what is thrown.
         try {
-          await probe.shutdown();
+          await shutDownProbe();
         } on Object catch (error, stackTrace) {
           logger.error(
             'Shutdown after the failed supervisor start failed',
@@ -1928,7 +3055,7 @@ final class Application {
       );
       if (stops.isEmpty) {
         // No hook kept anything running: no pool held for nothing.
-        await probe.shutdown();
+        await shutDownProbe();
         await started.done;
         return started.exitCode;
       }
@@ -1956,17 +3083,67 @@ final class Application {
           );
         }
       }
-      await probe.shutdown();
+      await shutDownProbe();
       return started.exitCode;
     } finally {
       // Serving has ended: the lifeline is not needed any more, and its
-      // stdin would keep this process running after the stop.
-      await stopWatchingParent();
-      await embedded?.stop(timeout: options.shutdownTimeout);
-      // With one isolate the embedded workers listened on the application's
-      // own coordinator; its port would keep the main isolate alive after
-      // the server stopped. (The supervisor closes its own coordinator.)
+      // stdin would keep this process running after the stop. Each step
+      // runs even when the one before it fails.
+      try {
+        await stopWatchingParent?.call();
+      } on Object catch (error, stackTrace) {
+        probe.logger.error(
+          'Stopping the parent process watch failed',
+          error: error,
+          stackTrace: stackTrace,
+        );
+      }
+      probe._onServerStopping = null;
+      // A supervisor still serving (a hook's cleanup failed above) stops
+      // before the coordinator it uses closes.
+      try {
+        await supervisor?.stop();
+      } on Object catch (error, stackTrace) {
+        probe.logger.error(
+          'Stopping the supervisor failed',
+          error: error,
+          stackTrace: stackTrace,
+        );
+      }
+      try {
+        await sessionEnder?.close();
+      } on Object catch (error, stackTrace) {
+        probe.logger.error(
+          'Closing the connections that end killed workers\' sessions '
+          'failed',
+          error: error,
+          stackTrace: stackTrace,
+        );
+      }
+      try {
+        await stopEmbedded();
+      } on Object catch (error, stackTrace) {
+        probe.logger.error(
+          'Stopping the embedded workers failed',
+          error: error,
+          stackTrace: stackTrace,
+        );
+      }
+      // A start that failed left the probe booted.
+      try {
+        await shutDownProbe();
+      } on Object catch (error, stackTrace) {
+        probe.logger.error(
+          'Shutting down the application failed',
+          error: error,
+          stackTrace: stackTrace,
+        );
+      }
+      // The embedded workers listened on it (the application's own with
+      // one isolate, whose port would keep the main isolate alive after the
+      // server stopped; the supervisor's, which leaves it open for them).
       coordinator?.close();
+      released.complete();
     }
   }
 
@@ -2018,7 +3195,8 @@ final class Application {
     ServeOptions? options,
     void Function(ServerEngine engine)? onStarted,
   }) async {
-    await boot();
+    final guard = ServeGuard()..app = this;
+    await _bootGuarded(guard);
     ensureAppKey();
     final resolved = options ?? ServeOptions.fromEnv(env);
     _ensureServeable(resolved);
@@ -2029,15 +3207,75 @@ final class Application {
       kernel: kernel,
       logger: logger,
       onShed: metrics.recordShed,
+      onHandlerLimit: metrics.recordHandlerLimit,
+      onWaiting: metrics.recordWaiting,
       onWriteFailure: metrics.recordWriteFailure,
       onUncaughtError: metrics.recordUncaughtError,
     );
     _engine = engine;
-    await engine.start();
-    onStarted?.call(engine);
-    await engine.done;
+    final stopWatchingPools = resolved.maxQueueDelay == null
+        ? null
+        : _reportPoolWaits(engine);
+    try {
+      await engine.start();
+      // Not when a stop came while the port was being bound: nothing
+      // listens, and a worker must not report itself ready.
+      if (engine.port != null && onStarted != null) {
+        guard.zone.run(() => onStarted(engine));
+      }
+      await engine.done;
+    } on Object {
+      // A start that fails (the port is taken) closes what boot opened, as
+      // a stop does; the failure is what is thrown. One that fails once
+      // bound (onStarted threw) stops the listener first.
+      stopWatchingPools?.call();
+      try {
+        await engine.stop(force: true);
+      } on Object catch (error, stackTrace) {
+        logger.error(
+          'Stopping the server after a failed serve failed',
+          error: error,
+          stackTrace: stackTrace,
+        );
+      }
+      _engine = null;
+      try {
+        await _closeResources();
+      } on Object catch (error, stackTrace) {
+        logger.error(
+          'Closing the application after a failed serve failed',
+          error: error,
+          stackTrace: stackTrace,
+        );
+      }
+      rethrow;
+    }
+    stopWatchingPools?.call();
     _engine = null;
     await _closeResources();
+  }
+
+  /// Hands [engine] the wait for a pooled connection of every query and
+  /// every transaction whose driver measured one, for the queue-delay limit
+  /// ([ServerEngine.recordPoolWait]). A query inside a transaction, a
+  /// savepoint and a driver without a pool (SQLite) measure none: their
+  /// zero says nothing about the pool. Returns what stops it.
+  void Function() _reportPoolWaits(ServerEngine engine) {
+    final db = container.make<DatabaseManager>();
+    final stopQueries = db.listen((event) {
+      if (event.poolWaitMeasured) {
+        engine.recordPoolWait(event.poolWait);
+      }
+    });
+    final stopTransactions = db.listenTransactions((event) {
+      if (event is DbTransactionBeginning && event.poolWaitMeasured) {
+        engine.recordPoolWait(event.poolWait);
+      }
+    });
+    return () {
+      stopQueries();
+      stopTransactions();
+    };
   }
 
   /// Throws a [ConfigException] when this booted application runs with
@@ -2085,6 +3323,139 @@ final class Application {
         'APP_PROCESSES_ALLOW_UNSHARED_STATE=true to accept per-process '
         'caches, rate limits and locks.',
       );
+    }
+  }
+
+  /// What a server with [isolates] HTTP isolates is told of a cache store
+  /// it counts on that keeps its state in each isolate, as the store's
+  /// [StateScope] says (the `memory` and `array` stores, or one of
+  /// [ApplicationBuilder.withCacheStore] that is): `CACHE_STORE`, whose
+  /// entries, or locks, then differ from isolate to isolate, and a
+  /// `CACHE_LIMITER` that is set (unset, the coordinator counts for every
+  /// isolate), `PENNANT_STORE=array` (the default with `APP_ENV=testing`),
+  /// whose features differ from isolate to isolate, and the settings of
+  /// the checks of [ApplicationBuilder.withIsolateState] (sessions kept in
+  /// memory). Advice, not a refusal: the server logs it as a warning when
+  /// it starts and `dartisan doctor` notes it, for a number of isolates as
+  /// for `APP_ISOLATES=auto`. Empty for one isolate. A
+  /// `QUEUE_UNIQUE_LOCK_STORE` of one isolate is refused when the server
+  /// starts, so it is not here.
+  List<IsolateScopedSetting> isolateLocalState(int isolates) {
+    if (isolates <= 1) {
+      return const [];
+    }
+    final cache = config.section<CacheConfig>();
+    final manager = container.make<CacheManager>();
+    // Each store once, as its scope says; one that cannot be built is the
+    // configuration's to refuse, and says nothing here.
+    final built = <String, CacheRepository?>{};
+    // `array` is the memory store unless a store has that name.
+    String resolved(String name) =>
+        name == CacheManager.arrayStore &&
+            !manager.storeNames.contains(CacheManager.arrayStore)
+        ? 'memory'
+        : name;
+    CacheRepository? repository(String name) =>
+        built.putIfAbsent(resolved(name), () {
+          try {
+            return manager.store(name);
+          } on Object {
+            return null;
+          }
+        });
+    StateScope? scope(String name, {bool locks = false}) {
+      final found = repository(name);
+      return (locks ? found?.lockStore ?? found?.store : found?.store)?.scope;
+    }
+
+    final store = cache.defaultStore;
+    final entries = scope(store) == StateScope.isolate;
+    final locks = scope(store, locks: true) == StateScope.isolate;
+    final limiter = cache.limiter;
+    return [
+      if (entries || locks)
+        (
+          setting: 'CACHE_STORE=$store',
+          advice:
+              'With $isolates HTTP isolates, CACHE_STORE=$store '
+              '${entries ? 'is' : 'locks are'} kept in each: '
+              '${[if (entries) 'a value cached in one is not seen by another', if (locks) 'two of them can hold the same Cache.lock()'].join(', and ')}. Use CACHE_STORE=process on one machine, or '
+              'database or redis for several.',
+          scope: StateScope.isolate,
+        ),
+      // `process` is the coordinator's, whatever store has that name.
+      if (limiter != null &&
+          limiter != 'process' &&
+          scope(limiter) == StateScope.isolate)
+        (
+          setting: 'CACHE_LIMITER=$limiter',
+          advice:
+              'With $isolates HTTP isolates, CACHE_LIMITER=$limiter counts '
+              'rate limits in each, so a client can get up to $isolates '
+              'times its limit. Leave CACHE_LIMITER unset (the coordinator '
+              'counts for every isolate) or set it to process.',
+          scope: StateScope.isolate,
+        ),
+      if (_bootedFeaturesAreIsolateLocal())
+        (
+          setting: 'PENNANT_STORE=array',
+          advice:
+              'With $isolates HTTP isolates, PENNANT_STORE=array keeps '
+              'features in each: one activated for a user in one isolate '
+              'can be inactive in another, and a random one changes '
+              'between requests. Use PENNANT_STORE=database.',
+          scope: StateScope.isolate,
+        ),
+      for (final kept in _packageIsolateState(env, booted: true))
+        if (kept.scope == StateScope.isolate)
+          (
+            setting: kept.setting,
+            advice: 'With $isolates HTTP isolates, ${kept.advice}',
+            scope: StateScope.isolate,
+          ),
+    ];
+  }
+
+  /// What a server of [processes] processes (`APP_PROCESSES`) is told of
+  /// state a package keeps in each isolate or each process, which then
+  /// differs from process to process: `PENNANT_STORE=array` and the
+  /// settings of the checks of [ApplicationBuilder.withIsolateState]
+  /// (sessions in the `array` driver or the `process` store, MCP sessions
+  /// in the `process` store). Advice, not a refusal: the server logs it
+  /// once, in the process that starts the others, and `dartisan doctor`
+  /// warns of it. The cache settings the server refuses with several
+  /// processes (`CACHE_STORE`, `CACHE_LIMITER`,
+  /// `QUEUE_UNIQUE_LOCK_STORE`) are not here. Empty for one process.
+  List<IsolateScopedSetting> processLocalState(int processes) {
+    if (processes <= 1) {
+      return const [];
+    }
+    return [
+      if (_bootedFeaturesAreIsolateLocal())
+        (
+          setting: 'PENNANT_STORE=array',
+          advice:
+              'With $processes processes, PENNANT_STORE=array keeps '
+              'features in each: one activated for a user in one process '
+              'can be inactive in another. Use PENNANT_STORE=database.',
+          scope: StateScope.isolate,
+        ),
+      for (final kept in _packageIsolateState(env, booted: true))
+        (
+          setting: kept.setting,
+          advice: 'With $processes processes, ${kept.advice}',
+          scope: kept.scope,
+        ),
+    ];
+  }
+
+  /// Whether the features of the booted application are kept in each
+  /// isolate (`PENNANT_STORE=array`).
+  bool _bootedFeaturesAreIsolateLocal() {
+    try {
+      return container.make<FeatureManager>().store is ArrayFeatureStore;
+    } on Object {
+      return false;
     }
   }
 
@@ -2150,6 +3521,87 @@ final class Application {
     );
   }
 
+  /// The disks of [ApplicationBuilder.withSharedDisk] that keep their files
+  /// on one machine (a `LocalDisk`, or the `MemoryDisk` of
+  /// `Storage.fake()`) where several instances may serve (#735), as
+  /// `SETTING=disk` with what to do. With `APP_CLUSTERED=true` in every
+  /// environment; unset, in production, as the warning of the stores; with
+  /// `APP_CLUSTERED=false`, a value that is not a boolean (which serving
+  /// refuses) or `APP_PROCESSES_ALLOW_UNSHARED_STATE=true`, never. A disk
+  /// named in `FILESYSTEM_SHARED_DISKS` (a volume every instance mounts),
+  /// one not defined and one this cannot place (object storage, a disk of
+  /// your own) are left out. `APP_PROCESSES` alone counts for nothing: its
+  /// processes share the machine, and its disks. Advice, not a refusal: a
+  /// server logs each as a warning when it starts, and `dartisan doctor`
+  /// notes it.
+  List<({String setting, String advice})> localDisksAcrossInstances() {
+    final raw = env.maybeString('APP_CLUSTERED')?.trim() ?? '';
+    final bool? clustered;
+    try {
+      clustered = raw.isEmpty ? null : env.boolean('APP_CLUSTERED');
+    } on EnvException {
+      return const [];
+    }
+    if (clustered == false ||
+        (clustered == null && !config.section<AppConfig>().isProduction) ||
+        _allowsUnsharedState(strict: false)) {
+      return const [];
+    }
+    final storage = container.make<StorageManager>();
+    final shared = config.section<StorageConfig>().sharedDisks;
+    final named = <String>{};
+    final kept = <({String setting, String advice})>[];
+    for (final use in _builder._sharedDisks) {
+      // Advice only: a setting or a disk that cannot be read or built is
+      // for its own check, or its first use, to report, not for this to
+      // stop a server over.
+      final String name;
+      try {
+        name = use.disk(config);
+      } on Object {
+        continue;
+      }
+      if (shared.contains(name) || !named.add('${use.setting}=$name')) {
+        continue;
+      }
+      final Disk disk;
+      try {
+        disk = storage.disk(name);
+      } on Object {
+        continue;
+      }
+      if (disk is! LocalDisk && disk is! MemoryDisk) {
+        continue;
+      }
+      final setting = '${use.setting}=$name';
+      kept.add((
+        setting: setting,
+        advice: clustered == true
+            ? 'APP_CLUSTERED=true with $setting, a disk on this machine: '
+                  '${use.holds} written by one instance are not on the others '
+                  '(a link another instance serves answers 404, and the files '
+                  'go with the instance). Use a disk every instance shares '
+                  '(s3), or name it in FILESYSTEM_SHARED_DISKS if its '
+                  'directory is a volume they all mount.'
+            : 'APP_ENV=production with $setting, a disk on this machine: if '
+                  'this app runs as several replicas, ${use.holds} written by '
+                  'one are not on the others. Use a disk they share (s3) and '
+                  'set APP_CLUSTERED=true, name it in FILESYSTEM_SHARED_DISKS '
+                  'if they all mount its directory, or set '
+                  'APP_CLUSTERED=false if it is a single instance.',
+      ));
+    }
+    return kept;
+  }
+
+  /// Logs [localDisksAcrossInstances] as warnings: once per server, where
+  /// [_ensureClusterSharesState] runs.
+  void _warnOfLocalDisks() {
+    for (final kept in localDisksAcrossInstances()) {
+      logger.warning(kept.advice);
+    }
+  }
+
   /// `APP_PROCESSES_ALLOW_UNSHARED_STATE`. Not [strict], a value that is
   /// not a boolean reads as unset: only the warning reads it then, where
   /// 1.28 read nothing, so it must not stop a server that started there.
@@ -2190,6 +3642,24 @@ final class Application {
         '${known.isEmpty ? 'none' : known.join(', ')}. Packages register '
         'theirs with ApplicationBuilder.withEmbeddedWorker.',
       );
+    }
+  }
+
+  /// Why `serveWith` would refuse the queue settings with [options] once
+  /// booted (a queue, or the values or locks of `QUEUE_UNIQUE_LOCK_STORE`,
+  /// kept in one isolate, with several isolates or the embedded queue
+  /// worker), or null. With `APP_PROCESSES` the process that starts the
+  /// others refuses it before it starts them. For `dartisan doctor`.
+  String? queueRefusal(ServeOptions options) {
+    try {
+      _ensureQueueServeable(options);
+      return null;
+    } on ConfigException catch (refused) {
+      return refused.message;
+    } on Object {
+      // A queue or store that cannot be built: the boot or the server says
+      // so, not this.
+      return null;
     }
   }
 
@@ -2239,8 +3709,12 @@ final class Application {
         'of their own). Use the database or redis queue.',
       );
     }
+    // Its values (the queue's signals) and its locks (unique jobs, the
+    // scheduler's overlap locks), which a lock store of
+    // CacheManager.extend can keep apart.
     final locks = container.make<CacheManager>().store(queue.uniqueLockStore);
-    if (locks.scope == StateScope.isolate) {
+    if (locks.scope == StateScope.isolate ||
+        (locks.lockStore ?? locks.store).scope == StateScope.isolate) {
       throw ConfigException(
         'QUEUE_UNIQUE_LOCK_STORE=${queue.uniqueLockStore} keeps unique-job '
         'and debounce locks in one isolate, so with $where a unique job can '
@@ -2261,6 +3735,18 @@ final class Application {
     }
   }
 
+  /// Called once a server serving this application starts to stop, after
+  /// [markDraining] (serveWith stops the embedded workers there).
+  void Function()? _onServerStopping;
+
+  /// Tells this application its server has started to stop: marks it
+  /// draining, then calls what serveWith registered. For the server.
+  @internal
+  void serverStopping() {
+    markDraining();
+    _onServerStopping?.call();
+  }
+
   /// Marks the application as draining; `/up` answers `503` from now on.
   void markDraining() {
     _draining = true;
@@ -2274,6 +3760,7 @@ final class Application {
   Future<void> _closeResources() async {
     _metricsTimer?.cancel();
     _metricsTimer = null;
+    _liveDoctor?.stop();
     // A worker's last bulk calls (its final reports, records, metrics)
     // reach the coordinator before it says it exited (K1b), bounded; first,
     // while the channel's timeout sweep (a detached task) still runs.
@@ -2293,14 +3780,14 @@ final class Application {
       await hook(container);
     }
     await container.resolved<HashManager>()?.close();
-    await Concurrency.shutdown();
+    final held = _holdsWorkers;
+    _holdsWorkers = false;
+    await Concurrency.releaseApplication(held: held);
     final db = container.resolved<DatabaseManager>();
     if (db != null) {
       await db.closeAll();
     }
-    if (Container.rootOrNull == container) {
-      Container.setRoot(null);
-    }
+    Container.removeRoot(container);
     if (_hasLogger) {
       await logger.close();
     }
@@ -2350,6 +3837,14 @@ final class ApplicationBuilder {
   final Map<String, DatabaseDriverFactory> _databaseDrivers = {};
   final Map<String, CacheStore Function(Container c)> _cacheStores = {};
   final Map<String, ServerTransport Function(Env env)> _httpEngines = {};
+  final List<
+    ({
+      String setting,
+      String Function(ConfigRepository config) disk,
+      String holds,
+    })
+  >
+  _sharedDisks = [];
   final Map<String, QueueDriver Function(Container c)> _queueDrivers = {};
   final Map<
     String,
@@ -2522,6 +4017,8 @@ final class ApplicationBuilder {
   final List<void Function(Env env, ConfigRepository config)> _configFactories =
       [];
   final List<ConfigCheck> _configChecks = <ConfigCheck>[];
+  final List<_RegisteredIsolateCheck> _isolateStateChecks =
+      <_RegisteredIsolateCheck>[];
   final List<SupervisorHook> _supervisorHooks = <SupervisorHook>[];
   LogLevel? _logLevel;
 
@@ -2541,6 +4038,26 @@ final class ApplicationBuilder {
   /// logged: the server keeps serving.
   ApplicationBuilder withSupervisorHook(SupervisorHook hook) {
     _supervisorHooks.add(hook);
+    return this;
+  }
+
+  /// Registers [check], which names the settings of a package whose state
+  /// is kept in each isolate (sessions in memory, a store of its own) or
+  /// in each process: a server whose `APP_ISOLATES` is `auto` or unset is
+  /// held to one isolate for those of the isolate, as for
+  /// `CACHE_STORE=memory`; one of a number of isolates warns of them when
+  /// it starts, one of several processes of both (`dartisan doctor` notes
+  /// them). See [IsolateStateQuery] for when it is asked.
+  ///
+  /// [settings] are the environment settings [check] answers for. The core
+  /// tells of `SESSION_DRIVER`, `SESSION_STORE` and `MCP_SESSION_STORE`
+  /// from the environment itself while no check answers for them, so that
+  /// an older session or MCP package, which registers none, is held too.
+  ApplicationBuilder withIsolateState(
+    IsolateStateCheck check, {
+    Iterable<String> settings = const [],
+  }) {
+    _isolateStateChecks.add((check: check, settings: settings.toSet()));
     return this;
   }
 
@@ -2565,7 +4082,9 @@ final class ApplicationBuilder {
   /// mounted at boot (in [withMiddleware], or in a service provider's
   /// `register` or `boot`; `withSession()` of `daravel_session` does:
   /// cookie encryption, the session and CSRF verification on unsafe
-  /// methods), and nothing otherwise. `const []`
+  /// methods), and nothing otherwise. When one of the web routes names
+  /// the group or one of its middleware itself, none is mounted in it: each
+  /// runs what it names, as before 1.29, and boot logs a notice. `const []`
   /// runs none; a list runs what it names instead (aliases, groups,
   /// instances). A route that names the group or one of its middleware
   /// again runs each middleware once (see [RouteEntry.middleware]); leave
@@ -2814,6 +4333,32 @@ final class ApplicationBuilder {
     CacheStore Function(Container c) factory,
   ) {
     _cacheStores[name] = factory;
+    return this;
+  }
+
+  /// Declares that the disk [setting] names (as [disk] reads it from the
+  /// configuration) [holds] files that every instance of a clustered
+  /// application must see: media files, exports a link serves later,
+  /// uploads. A server warns, and `dartisan doctor` notes, when that disk
+  /// keeps its files on one machine
+  /// ([Application.localDisksAcrossInstances], #735). The default disk is
+  /// not counted on its own, since every project starts with
+  /// `FILESYSTEM_DISK=local`; an application that keeps such files there
+  /// declares it:
+  ///
+  /// ```dart
+  /// .withSharedDisk(
+  ///   'FILESYSTEM_DISK',
+  ///   (config) => config.section<StorageConfig>().defaultDisk,
+  ///   holds: 'uploads',
+  /// )
+  /// ```
+  ApplicationBuilder withSharedDisk(
+    String setting,
+    String Function(ConfigRepository config) disk, {
+    required String holds,
+  }) {
+    _sharedDisks.add((setting: setting, disk: disk, holds: holds));
     return this;
   }
 

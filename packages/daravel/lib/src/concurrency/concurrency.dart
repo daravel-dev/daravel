@@ -1,9 +1,13 @@
 import 'dart:async';
-import 'dart:io' show Platform, stderr;
+import 'dart:io' show stderr;
 import 'dart:math' as math;
 import 'dart:typed_data';
 
+import 'package:meta/meta.dart' show internal;
+
+import '../foundation/cancellation.dart';
 import '../foundation/container.dart';
+import '../foundation/processors.dart';
 import '../http/request.dart';
 import '../logging/logger.dart';
 import 'compute_pool.dart';
@@ -49,7 +53,7 @@ final class ConcurrencyFake {
 /// ]);
 /// ```
 abstract final class Concurrency {
-  /// Workers per isolate. With `serve --isolates=N` each has its own pool.
+  /// Workers per isolate: [usableProcessors], at most 4. With `serve --isolates=N` each has its own pool.
   static int get maxWorkers => _maxWorkers;
 
   /// Sets the most isolates `Concurrency.run` uses at once.
@@ -60,7 +64,7 @@ abstract final class Concurrency {
     _maxWorkers = value;
   }
 
-  static int _maxWorkers = math.min(Platform.numberOfProcessors, 4);
+  static int _maxWorkers = math.min(usableProcessors, 4);
 
   /// The most tasks waiting for a busy worker, across every caller of this
   /// isolate; `null` (the default) sets no limit. Past it a task fails at
@@ -92,7 +96,10 @@ abstract final class Concurrency {
   /// stack trace. A task past [timeout] fails with a `TimeoutException`; the
   /// timeout starts when the task is handed to the pool, so it includes the
   /// wait for a worker other callers keep busy. Without [concurrency] a call
-  /// hands the pool at most [maxWorkers] tasks at a time.
+  /// hands the pool at most [maxWorkers] tasks at a time. Under a
+  /// `CancellationToken` that is cancelled, a task no worker has taken yet
+  /// fails with `OperationCancelledException` and never starts; a running
+  /// one is left to finish.
   static Future<List<T>> run<T>(
     List<FutureOr<T> Function()> tasks, {
     int? concurrency,
@@ -100,7 +107,7 @@ abstract final class Concurrency {
   }) => _runAll(
     tasks,
     concurrency,
-    (task) => _pool.run<T>(task, timeout: timeout),
+    (task, token) => _pool.run<T>(task, timeout: timeout, token: token),
   );
 
   /// [run] for tasks whose result is binary: a PDF, a CSV, an image, a
@@ -123,21 +130,30 @@ abstract final class Concurrency {
   }) => _runAll(
     tasks,
     concurrency,
-    (task) => _pool.runBytes(task, timeout: timeout),
+    (task, token) => _pool.runBytes(task, timeout: timeout, token: token),
   );
 
   static Future<List<T>> _runAll<T>(
     List<FutureOr<T> Function()> tasks,
     int? concurrency,
-    Future<T> Function(FutureOr<T> Function() task) runOne,
+    Future<T> Function(FutureOr<T> Function() task, CancellationToken? token)
+    runOne,
   ) async {
     if (concurrency != null && concurrency < 1) {
       throw RangeError.range(concurrency, 1, null, 'concurrency');
     }
+    // The caller's token: a task not started when it is cancelled never
+    // starts, here as on the workers.
+    final token = CancellationToken.current;
     final fake = _fake;
     if (fake != null) {
       fake.ran += tasks.length;
-      return [for (final task in tasks) await task()];
+      final results = <T>[];
+      for (final task in tasks) {
+        token?.throwIfCancelled();
+        results.add(await task());
+      }
+      return results;
     }
     final results = List<Object?>.filled(tasks.length, null);
     final failures = <int, (Object, StackTrace)>{};
@@ -147,7 +163,7 @@ abstract final class Concurrency {
       while (next < tasks.length) {
         final index = next++;
         try {
-          results[index] = await runOne(tasks[index]);
+          results[index] = await runOne(tasks[index], token);
         } catch (error, stackTrace) {
           failures[index] = (error, stackTrace);
         }
@@ -236,7 +252,33 @@ abstract final class Concurrency {
     return runZoned(() async => body(fake), zoneValues: {_zoneKey: fake});
   }
 
-  /// Stops the workers. `Application.shutdown` calls it; the next `run`
-  /// starts again.
+  /// Stops the workers, whoever still uses them: the tasks they run fail.
+  /// The next `run` starts again. An application's shutdown stops them only
+  /// once no other booted application of the isolate uses them
+  /// ([releaseApplication]).
   static Future<void> shutdown() => _pool.shutdown();
+
+  /// The booted applications of this isolate, which share the workers.
+  static int _applications = 0;
+
+  /// An application that booted: the workers stay up until it, and every
+  /// other application that booted, shut down ([releaseApplication]).
+  @internal
+  static void holdForApplication() => _applications++;
+
+  /// An application that shuts down: the workers stop when no booted
+  /// application is left, so one shutting down (a scheduled command's,
+  /// ending beside a task of another one) never fails the tasks the others
+  /// run. [held] says whether this application booted
+  /// ([holdForApplication]); one that never did stops them only when no
+  /// other holds them.
+  @internal
+  static Future<void> releaseApplication({required bool held}) async {
+    if (held && _applications > 0) {
+      _applications--;
+    }
+    if (_applications == 0) {
+      await _pool.shutdown();
+    }
+  }
 }

@@ -4,9 +4,31 @@ import 'dart:io';
 
 import 'raw_exchange.dart';
 
+/// The [lines] a server process wrote; with [repeats], each log line once.
+///
+/// On Windows a line can arrive twice although it was written once, when
+/// several isolates write at the same time: Dart 3.14 starts a child with an
+/// overlapped pipe as its stdout, a write to it can then be reported as 0
+/// bytes, and the VM writes the same bytes again. Dart 3.15 no longer starts
+/// a child that way (dart-lang/sdk 533ccd88b17e). With [repeats] a record the
+/// framework logged twice looks the same, so it is only for a server of
+/// several isolates on Windows under Dart 3.14: everywhere else such a record
+/// still counts twice.
+List<String> linesWritten(List<String> lines, {required bool repeats}) {
+  if (!repeats) {
+    return lines;
+  }
+  final seen = <String>{};
+  return [
+    for (final line in lines)
+      // Records carry their time; equal ones are taken for one.
+      if (!line.startsWith('{') || seen.add(line)) line,
+  ];
+}
+
 /// A server of test/http/support running as a process of its own.
 final class ServerProcess {
-  ServerProcess._(this._process, this._scratch, this.port) {
+  ServerProcess._(this._process, this._scratch, this.port, this.arguments) {
     unawaited(_process.exitCode.then((code) => endedWith = code));
     _process.stderr.transform(utf8.decoder).listen(errorOutput.write);
   }
@@ -16,6 +38,9 @@ final class ServerProcess {
 
   /// The port its server listens on.
   final int port;
+
+  /// What it was started with, the port given as first argument left out.
+  final List<String> arguments;
 
   /// What it wrote to its error output.
   final StringBuffer errorOutput = StringBuffer();
@@ -85,9 +110,9 @@ final class ServerProcess {
             }
             throw StateError('The server ended before it listened.');
           }().timeout(const Duration(seconds: 120));
-          started = ServerProcess._(process, scratch, port);
+          started = ServerProcess._(process, scratch, port, arguments);
         } else {
-          started = ServerProcess._(process, scratch, given);
+          started = ServerProcess._(process, scratch, given, arguments);
         }
       } on Object {
         process.kill();

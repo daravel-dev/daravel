@@ -1,4 +1,5 @@
-<!-- source: README.md sha256:63b7802ce274 -->
+<!-- source: README.md -->
+<!-- sha256:f5382b5668f8 -->
 <img src="https://raw.githubusercontent.com/daravel-dev/daravel/main/docs/brand/png/daravel-icon-128.png" alt="Daravel" width="64" align="right">
 
 # daravel_relic_native
@@ -56,6 +57,7 @@ setelan `HTTP_RELIC_*` ada di panduan:
 <https://github.com/daravel-dev/daravel/blob/main/docs/guide/id/deployment.md#engine-http-relic-eksperimental>.
 
 ## Lisensi
+<!-- sha256:dccb30120f23 -->
 
 daravel_relic_native berlisensi MIT, seperti bagian Daravel lainnya.
 Package ini dibangun di atas relic_native (BSD-3-Clause), bagian dari

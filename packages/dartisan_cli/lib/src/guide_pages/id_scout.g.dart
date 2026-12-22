@@ -2,8 +2,7 @@
 // Do not edit; run `dart run tool/docs/generate.dart`.
 
 /// `docs/guide/id/scout.md`.
-const String pageIdScout = r'''<!-- source: scout.md sha256:f418377b13d4 -->
-# Pencarian (daravel_scout)
+const String pageIdScout = r'''# Pencarian (daravel_scout)
 
 `daravel_scout` adalah engine `database` dari Laravel Scout: pencarian berjalan di
 tabel model itu sendiri, tanpa indeks yang harus disinkronkan. Di PostgreSQL dengan

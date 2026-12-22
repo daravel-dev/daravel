@@ -1,11 +1,14 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
+import 'dart:isolate';
 import 'dart:math' as math;
 
 import 'package:daravel/daravel.dart';
 
 import 'config.dart';
 import 'recorder.dart';
+import 'storage.dart';
 import 'ui.dart';
 
 /// `withPulse()` on the application builder.
@@ -19,9 +22,38 @@ extension PulseApplicationBuilder on ApplicationBuilder {
   /// runs before that decision: without it, the `web` group when the
   /// application registers it (the session and its user), else none.
   /// Middleware the application does not register is a ConfigException.
+  ///
+  /// With `PULSE_STORAGE_DRIVER=database` the data goes to the tables of
+  /// [CreatePulseTables] (list it in the migrations): every isolate of
+  /// every server writes what it recorded every `PULSE_PUBLISH_SECONDS`,
+  /// and once more when the application stops, for at most five seconds.
+  /// A [PulseStorage] the application binds (`withBindings`) is used in
+  /// place of the database one.
   ApplicationBuilder withPulse({String? path, List<Object>? middleware}) =>
       withConfig<PulseConfig>(PulseConfig.fromEnv)
-          .withProviders([_PulseProvider(path, middleware)]);
+          .withProviders([_PulseProvider(path, middleware)])
+          .withShutdown((container) async {
+            final storage = container.resolved<PulseStorage>();
+            final recorder = container.resolved<PulseRecorder>();
+            if (storage != null && recorder != null) {
+              // This write is the last: no timer write, no dashboard write
+              // from now on, since the connections are closing.
+              Pulse._writer(recorder).close(within: Pulse._shutdownWrite);
+              await Pulse._write(
+                container,
+                recorder,
+                storage,
+                last: true,
+              ).timeout(
+                Pulse._shutdownWrite,
+                onTimeout: () => container.tryMake<Logger>()?.warning(
+                  'Pulse stopped waiting for its storage after '
+                  '${Pulse._shutdownWrite.inSeconds} seconds: what this '
+                  'isolate recorded since its last write is lost.',
+                ),
+              );
+            }
+          });
 }
 
 final class _PulseProvider extends ServiceProvider {
@@ -33,8 +65,37 @@ final class _PulseProvider extends ServiceProvider {
   void boot(Container container) {
     final config = container.make<ConfigRepository>().section<PulseConfig>();
     final base = _trim(path ?? config.path);
-    final recorder = PulseRecorder();
+    final own = container.bound<PulseStorage>();
+    final database = config.enabled && (config.storage == 'database' || own);
+    // In a shared store, each isolate is named after its server too.
+    final recorder = PulseRecorder(
+      worker: database
+          ? '${Platform.localHostname}/'
+                '${Isolate.current.debugName ?? Isolate.current.hashCode}'
+          : null,
+    );
     container.instance<PulseRecorder>(recorder);
+    if (database && !own) {
+      final db = container.make<DatabaseManager>();
+      if (db.dialectOf(config.storageConnection) == .sqlite &&
+          !config.storageAllowSqlite) {
+        throw ConfigException(
+          'PULSE_STORAGE_DRIVER=database needs a database server '
+          '(PostgreSQL, MySQL or MariaDB) on '
+          '${config.storageConnection ?? 'the default connection'}: SQLite '
+          'blocks the isolate while it waits for its write lock, and every '
+          'server shares one store only through a server. Set '
+          'PULSE_STORAGE_ALLOW_SQLITE=true to use SQLite anyway (one '
+          'server, tests).',
+        );
+      }
+      container.instance<PulseStorage>(
+        DatabasePulseStorage(
+          container.make<DatabaseManager>(),
+          connection: config.storageConnection,
+        ),
+      );
+    }
     if (config.enabled) {
       Pulse._record(container, recorder, config, base);
     }
@@ -85,6 +146,10 @@ abstract final class Pulse {
       }
     });
     container.make<DatabaseManager>().listen((QueryExecuted query) {
+      if (DatabasePulseStorage.writing) {
+        // Pulse's own storage: not the application's queries.
+        return;
+      }
       if (query.time >= config.slowQueryThreshold) {
         recorder.recordQuery(query.sql, query.connectionName, query.time);
       }
@@ -94,6 +159,10 @@ abstract final class Pulse {
       QueryTally.current?.add(query.sql, query.time);
     });
     container.make<DatabaseManager>().listenTransactions((event) {
+      if (DatabasePulseStorage.writing) {
+        // Pulse's own write: its wait is not the application's.
+        return;
+      }
       if (event is DbTransactionBeginning &&
           event.depth == 1 &&
           event.poolWait >= config.poolWaitThreshold) {
@@ -116,7 +185,17 @@ abstract final class Pulse {
         ),
       );
     final channel = container.make<CoordinatorChannel>();
-    if (channel.isRemote) {
+    if (container.tryMake<PulseStorage>() case final storage?) {
+      // Each isolate writes what it recorded a few seconds after recording
+      // something; one timer at a time, none when idle. The timer is not
+      // the request's: it outlives it.
+      final writer = _writer(recorder)
+        ..publishEvery = config.publishEvery
+        ..arm = () {
+          _write(container, recorder, storage).ignore();
+        };
+      recorder.onRecord = writer.schedule;
+    } else if (channel.isRemote) {
       // Under a supervisor each worker sends its report a few seconds
       // after recording something; one timer at a time, none when idle.
       final reports = WorkerReports(channel, worker: recorder.worker);
@@ -128,6 +207,79 @@ abstract final class Pulse {
         });
       };
     }
+  }
+
+  /// How long the application's stop waits for the last write.
+  static const Duration _shutdownWrite = Duration(seconds: 5);
+
+  /// How far the clocks of two servers may be apart for the dashboard.
+  static const Duration _skew = Duration(minutes: 1);
+
+  static final Expando<_Writer> _writers = Expando<_Writer>('pulse writes');
+
+  static _Writer _writer(PulseRecorder recorder) =>
+      _writers[recorder] ??= _Writer();
+
+  /// How long the dashboard waits for this isolate's write before it
+  /// reads without it.
+  static const Duration _dashboardWrite = Duration(seconds: 2);
+
+  /// How long the dashboard waits for the storage's read before it shows
+  /// this isolate alone (a pool of one connection, held by a write).
+  static const Duration _dashboardRead = Duration(seconds: 5);
+
+  /// Writes what [recorder] recorded since its last write to [storage],
+  /// one write of a recorder at a time: a write asked for while one runs
+  /// waits for it, and those asked for meanwhile are one. What a write
+  /// could not store is given back, and the publish timer set for it.
+  ///
+  /// The write runs in the root zone, whoever asks for it: not inside a
+  /// transaction of the request that asked (the dashboard's, say), where
+  /// the storage would leave it out.
+  static Future<void> _write(
+    Container container,
+    PulseRecorder recorder,
+    PulseStorage storage, {
+    bool last = false,
+  }) {
+    final writer = _writer(recorder);
+    if (writer.closed && !last) {
+      // The application stopped: its connections are closed.
+      return Future<void>.value();
+    }
+    return writer.run(
+      () => Zone.root.run(() async {
+        final changes = recorder.takeChanges();
+        try {
+          if (!await storage.store(changes)) {
+            recorder.giveBack(changes);
+            writer.schedule();
+          }
+          writer.failing = false;
+        } on Object catch (error) {
+          recorder.giveBack(changes);
+          writer.schedule();
+          // Once until a write succeeds again, not every few seconds.
+          if (!writer.failing) {
+            writer.failing = true;
+            container.tryMake<Logger>()?.warning(_failure(error));
+          }
+        }
+      }),
+    );
+  }
+
+  static final RegExp _missingTable = RegExp(
+    "no such table|doesn't exist|does not exist|undefined table",
+    caseSensitive: false,
+  );
+
+  static String _failure(Object error) {
+    final text = '$error';
+    return text.contains('daravel_pulse_') && _missingTable.hasMatch(text)
+        ? "Pulse's tables are missing: list CreatePulseTables in the "
+              'migrations and run them (dartisan migrate). $text'
+        : 'Pulse could not write to its storage: $text';
   }
 
   /// Registers the page and its API under [path], each request authorized
@@ -210,10 +362,35 @@ abstract final class Pulse {
         PulseSnapshot.windows[request.query['period']] ??
         PulseSnapshot.windows['1h']!;
     final now = Clock.now();
+    final all = await reports(container, window: window);
+    var end = now;
+    if (container.tryMake<PulseStorage>() != null) {
+      // A server whose clock is a little ahead wrote minutes that are
+      // still ahead of this one's: they count.
+      for (final report in all) {
+        final at = report['reported_at'] as int?;
+        if (at != null &&
+            at > end.millisecondsSinceEpoch &&
+            at <= now.add(_skew).millisecondsSinceEpoch) {
+          end = DateTime.fromMillisecondsSinceEpoch(at, isUtc: true);
+        }
+      }
+    }
+    // From a shared store: the workers and memory of the servers that are
+    // running, not of every one that wrote in the window.
     final snapshot = PulseSnapshot.build(
-      await reports(container),
+      all,
       window: window,
-      now: now,
+      now: end,
+      liveSince: container.tryMake<PulseStorage>() == null
+          ? null
+          : now
+                .subtract(
+                  _config.publishEvery * 3 > const Duration(minutes: 2)
+                      ? _config.publishEvery * 3
+                      : const Duration(minutes: 2),
+                )
+                .subtract(_skew),
     );
     snapshot['queues'] = await _queues(container);
     // daravel_horizon's dashboard, when the application has one: the
@@ -235,9 +412,39 @@ abstract final class Pulse {
   }
 
   /// The reports of every isolate: this one's, fresh, and under a
-  /// supervisor the latest the others sent to the coordinator.
-  static Future<List<Map<String, Object?>>> reports(Container container) async {
+  /// supervisor the latest the others sent to the coordinator. With a
+  /// [PulseStorage], those of every server that wrote in the [window]
+  /// (a day when null), this isolate's written first.
+  static Future<List<Map<String, Object?>>> reports(
+    Container container, {
+    Duration? window,
+  }) async {
     final recorder = container.make<PulseRecorder>();
+    if (container.tryMake<PulseStorage>() case final storage?) {
+      // A write that hangs does not hold the dashboard: it reads what is
+      // stored.
+      await _write(
+        container,
+        recorder,
+        storage,
+      ).timeout(_dashboardWrite, onTimeout: () {});
+      return _guarded(
+        container,
+        () => storage,
+        (store) => store.reports(
+          from: Clock.now()
+              .subtract(window ?? PulseRecorder.retention)
+              .subtract(_skew),
+        ),
+        (error) {
+          // The dashboard still answers, with this isolate alone.
+          container.tryMake<Logger>()?.warning(
+            _failure(error).replaceFirst('write to', 'read'),
+          );
+          return [recorder.report()];
+        },
+      );
+    }
     final own = recorder.report();
     final channel = container.make<CoordinatorChannel>();
     if (!channel.isRemote) {
@@ -305,23 +512,23 @@ abstract final class Pulse {
         {
           'connection': connection,
           'queue': name,
-          'size': await _size(queue, connection, name),
+          'size': await _size(container, queue, connection, name),
         },
     ];
   }
 
   static Future<int?> _size(
+    Container container,
     QueueManager queue,
     String connection,
     String name,
-  ) async {
-    try {
-      return await queue.connection(connection).size(name);
-    } on Object {
-      // A missing jobs table or an unreachable Redis: shown as unknown.
-      return null;
-    }
-  }
+  ) => _guarded<QueueDriver, int?>(
+    container,
+    () => queue.connection(connection),
+    (driver) => driver.size(name),
+    // A missing jobs table or an unreachable Redis: shown as unknown.
+    (_) => null,
+  );
 
   /// `failed_jobs` rows of the window, newest first: they come from every
   /// worker process, not only from this server's isolates.
@@ -329,12 +536,13 @@ abstract final class Pulse {
     Container container,
     DateTime now,
     Duration window,
-  ) async {
-    try {
+  ) => _guarded(
+    container,
+    () => container.make<QueueManager>().processor.failedJobs,
+    (store) async {
       final from = now.subtract(window);
       final failed = [
-        for (final job
-            in await container.make<QueueManager>().processor.failedJobs.all())
+        for (final job in await store.all())
           if (job.failedAt.isAfter(from)) job,
       ]..sort((a, b) => b.failedAt.compareTo(a.failedAt));
       return {
@@ -349,8 +557,80 @@ abstract final class Pulse {
             },
         ],
       };
-    } on Object {
-      return {'count': null, 'recent': const <Object?>[]};
+    },
+    (_) => {'count': null, 'recent': const <Object?>[]},
+  );
+
+  /// The transaction this read would join. A connection name belongs to
+  /// its manager, which can differ from the application's even when both
+  /// connections have the same name.
+  static (DatabaseManager, String)? _transactionFor(
+    Container container,
+    Object source,
+  ) {
+    switch (source) {
+      case DatabasePulseStorage(:final db, :final connection) ||
+          DatabaseQueue(:final db, :final connection) ||
+          DatabaseFailedJobProvider(:final db, :final connection):
+        return db.inTransactionOn(connection)
+            ? (db, connection ?? db.config.defaultConnection)
+            : null;
+      case NonDatabaseQueueDriver() || MemoryFailedJobProvider():
+        return null;
+      default:
+        // An application wrapper could use any configured connection.
+        // Only the innermost transaction is visible to its queries.
+        final db = container.tryMake<DatabaseManager>();
+        if (db != null) {
+          for (final name in db.config.connections.keys) {
+            if (db.inTransactionOn(name)) {
+              return (db, name);
+            }
+          }
+        }
+        return null;
+    }
+  }
+
+  /// Resolve once so the driver we inspect is the one we read. A read
+  /// that joins a transaction must finish its savepoint before returning,
+  /// even past the dashboard deadline. Otherwise its queries can outlive
+  /// the transaction. A failed read can use [fallback] only if the
+  /// transaction survived.
+  static Future<T> _guarded<S extends Object, T>(
+    Container container,
+    S Function() resolve,
+    Future<T> Function(S source) read,
+    T Function(Object error) fallback,
+  ) async {
+    final S source;
+    try {
+      source = resolve();
+    } on Object catch (error) {
+      return fallback(error);
+    }
+    final transaction = _transactionFor(container, source);
+    if (transaction == null) {
+      try {
+        return await read(source).timeout(_dashboardRead);
+      } on Object catch (error) {
+        return fallback(error);
+      }
+    }
+    final (db, name) = transaction;
+    try {
+      return await db.transaction(() => read(source), connection: name);
+    } on Object catch (error, stack) {
+      // Includes a SAVEPOINT refused by an already aborted PostgreSQL
+      // transaction and a lost savepoint after a MySQL deadlock. No probe
+      // query reaches the application's listeners.
+      if (!db.transactionUsableOn(name)) {
+        Error.throwWithStackTrace(
+          PulseTransactionEndedException([name], error),
+          stack,
+        );
+      }
+      return fallback(error);
     }
   }
 
@@ -492,4 +772,106 @@ final class PulseMiddleware implements Middleware {
       );
     }
   }
+}
+
+/// The writes of one recorder, one at a time.
+final class _Writer {
+  Future<void>? _running;
+  Future<void>? _queued;
+
+  /// The publish timer, while one is set.
+  Timer? _timer;
+
+  /// What the publish timer runs: a write; none without a storage.
+  void Function()? arm;
+
+  /// How long after a recording the publish timer writes.
+  Duration publishEvery = const Duration(seconds: 5);
+
+  /// Whether the application stopped: nothing more is written but the
+  /// last write, which may start until [_lastBy] runs out.
+  bool closed = false;
+
+  Stopwatch? _sinceClose;
+  Duration _lastBy = Duration.zero;
+
+  /// The stop: no more timer, and the last write may start [within] from
+  /// now; a write still queued then never starts (the connections are
+  /// closed).
+  void close({required Duration within}) {
+    closed = true;
+    _sinceClose = Stopwatch()..start();
+    _lastBy = within;
+    _timer?.cancel();
+    _timer = null;
+  }
+
+  /// Sets the publish timer, unless one is set or the application
+  /// stopped. Not the caller's zone: the timer outlives a request.
+  void schedule() {
+    final write = arm;
+    if (closed || write == null) {
+      return;
+    }
+    _timer ??= Zone.root.run(
+      () => Timer(publishEvery, () {
+        _timer = null;
+        write();
+      }),
+    );
+  }
+
+  /// Whether the last write failed (its warning is logged).
+  bool failing = false;
+
+  /// Whether a write may start now: before the stop, or the last one
+  /// within its time.
+  bool get _mayStart {
+    final since = _sinceClose;
+    return since == null || since.elapsed < _lastBy;
+  }
+
+  /// Runs [write] now, or after the running one; while one waits, a
+  /// further call joins it. After the stop, a write (only the last is
+  /// asked for then) starts only within the time [close] gave.
+  Future<void> run(Future<void> Function() write) {
+    if (_queued case final queued?) {
+      return queued;
+    }
+    if (_running case final running?) {
+      return _queued = running.then((_) {
+        _queued = null;
+        return _start(write);
+      });
+    }
+    return _start(write);
+  }
+
+  Future<void> _start(Future<void> Function() write) {
+    if (!_mayStart) {
+      return Future<void>.value();
+    }
+    return _running = write().whenComplete(() => _running = null);
+  }
+}
+
+/// A dashboard read found the application's transaction unusable, for
+/// example when PostgreSQL refused its savepoint or a MySQL deadlock
+/// rolled back the transaction. Transaction retries depend on [cause].
+final class PulseTransactionEndedException implements TransactionFailure {
+  /// The dashboard read failed with [cause] on [connections].
+  PulseTransactionEndedException(List<String> connections, this.cause)
+    : connections = List.unmodifiable(connections);
+
+  /// The connections whose application transaction is unusable.
+  final List<String> connections;
+
+  /// The error of the read, or of the savepoint it ran in.
+  @override
+  final Object cause;
+
+  @override
+  String toString() =>
+      'PulseTransactionEndedException: the transaction on '
+      '${connections.join(', ')} ended under a Pulse dashboard read: $cause';
 }

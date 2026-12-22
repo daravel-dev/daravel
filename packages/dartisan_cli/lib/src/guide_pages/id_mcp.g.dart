@@ -2,8 +2,7 @@
 // Do not edit; run `dart run tool/docs/generate.dart`.
 
 /// `docs/guide/id/mcp.md`.
-const String pageIdMcp = r'''<!-- source: mcp.md sha256:a1f1b221ea94 -->
-# Server MCP (daravel_mcp)
+const String pageIdMcp = r'''# Server MCP (daravel_mcp)
 
 [Model Context Protocol](https://modelcontextprotocol.io) memungkinkan
 client AI (Claude, ChatGPT, Cursor, atau agent buatan Anda sendiri)
@@ -285,7 +284,14 @@ user yang diautentikasinya adalah user yang dilihat handler.
 - **Stateful** (default): `initialize` menjawab dengan `Mcp-Session-Id`
   (256 bit acak). Session disimpan di cache store `MCP_SESSION_STORE`
   (`process`, dipakai bersama oleh setiap isolate `serve --isolates=N`;
-  `database` atau `redis` antar-server) selama `MCP_SESSION_TTL` sejak
+  `database` atau `redis` antar-server; `memory` menahan `APP_ISOLATES`
+  yang tidak diisi pada satu isolate, dan server dengan beberapa isolate
+  memberi warning, begitu pula untuk `sessionStore` milik endpoint yang
+  disimpan di setiap isolate; dengan `APP_PROCESSES` di atas 1 server
+  memberi warning untuk `process`, yang session-nya disimpan tiap proses;
+  dibaca melewati salinan dekat `CACHE_PROCESS_L1_TTL`,
+  sehingga session yang diakhiri di satu isolate langsung hilang di isolate
+  lain) selama `MCP_SESSION_TTL` sejak
   request terakhirnya. Session terikat ke user yang memulainya: request user
   lain dengan session itu menjadi 403. Request tanpa header itu menjadi
   400, dengan session yang sudah kedaluwarsa menjadi 404 (client memulai

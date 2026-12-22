@@ -1,9 +1,11 @@
 import 'dart:async';
 
+import 'package:args/command_runner.dart';
 import 'package:daravel/daravel.dart';
 import 'package:test/test.dart' as t;
 
 import '../daravel_test.dart';
+import 'command.dart' as command show dartisan;
 
 /// One application per test file with migrations run once and every test
 /// wrapped in a transaction that is rolled back (Laravel `RefreshDatabase`).
@@ -47,6 +49,19 @@ final class DatabaseTestHarness {
 
   /// A client for [app].
   TestClient get client => TestClient(app);
+
+  /// Runs a `dartisan` command in [app], inside the test's transaction
+  /// (see the top-level `dartisan`):
+  ///
+  /// ```dart
+  /// (await db.dartisan(commands, ['data:purge']))
+  ///     .assertExitCode(1)
+  ///     .expectsErrorOutputToContain('--force');
+  /// ```
+  PendingCommand dartisan(
+    List<Command<int> Function(Application Function() createApp)> commands,
+    List<String> args,
+  ) => command.dartisan(app, commands, args);
 
   Future<void> _setUpAll() async {
     final app = _create();
@@ -211,7 +226,9 @@ Future<void> assertModelMissing(Model model) async {
   if (modelOrTable is Model) {
     return (
       modelOrTable.table,
-      {modelOrTable.modelDefinition.primaryKey: modelOrTable.key},
+      // The row the model was read or last saved as, which its own
+      // writes and deletes go by.
+      {modelOrTable.modelDefinition.primaryKey: modelOrTable.keyForSaveQuery},
     );
   }
   return (modelOrTable as String, data);

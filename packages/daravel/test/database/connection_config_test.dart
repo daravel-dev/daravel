@@ -161,6 +161,164 @@ void main() {
     expect(plain.connections['pgsql']!.host, 'h');
   });
 
+  group('DB_STATEMENT_CACHE_SIZE (#781)', () {
+    DatabaseConfig config(Map<String, String> env) =>
+        DatabaseConfig.fromEnv(Env.fromMap(env), basePath: '/srv');
+
+    test('reaches the mysql and mariadb connections; unset stays null', () {
+      final set = config(const {'DB_STATEMENT_CACHE_SIZE': '128'});
+      for (final name in ['mysql', 'mariadb']) {
+        expect(
+          set.connections[name]!.options['statement_cache_size'],
+          '128',
+          reason: name,
+        );
+      }
+      expect(
+        set.connections['pgsql']!.options.containsKey('statement_cache_size'),
+        isFalse,
+      );
+      expect(
+        config(const {}).connections['mysql']!.options['statement_cache_size'],
+        isNull,
+        reason: "the driver's default applies",
+      );
+      expect(
+        ConnectionConfig.fromUrl('mysql://u@h/db?statement_cache_size=64')
+            .options['statement_cache_size'],
+        64,
+      );
+      expect(
+        config(const {'DB_URL': 'mysql://u@h/db?statement_cache_size=64'})
+            .connections['mysql']!
+            .options['statement_cache_size'],
+        64,
+      );
+    });
+
+    test('statementCacheSizeOption: a whole number of at least 1', () {
+      int? of(Object? value) =>
+          DatabaseConfig.statementCacheSizeOption(value, connection: 'mysql');
+      expect(of(null), isNull);
+      expect(of(''), isNull);
+      expect(of('  '), isNull);
+      expect(of(1), 1);
+      expect(of(128), 128);
+      expect(of(' 256 '), 256);
+      for (final bad in <Object>[0, -1, '0', '-5', 'abc', '1.5', 2.5, true]) {
+        expect(
+          () => of(bad),
+          throwsA(
+            isA<ConfigException>().having(
+              (e) => e.message,
+              'message',
+              allOf(
+                contains('DB_STATEMENT_CACHE_SIZE'),
+                contains('[mysql]'),
+                contains('"$bad"'),
+                contains('at least 1'),
+              ),
+            ),
+          ),
+          reason: '$bad',
+        );
+      }
+    });
+
+    test('the boot check refuses 0 or less on a MySQL or MariaDB default '
+        'connection', () {
+      Iterable<ConfigIssue> check(Map<String, String> env) {
+        final repository = ConfigRepository()
+          ..register<DatabaseConfig>(config(env));
+        return DatabaseConfig.check(Env.fromMap(env), repository);
+      }
+
+      for (final driver in ['mysql', 'mariadb']) {
+        for (final bad in ['0', '-1', 'many']) {
+          expect(
+            check({'DB_CONNECTION': driver, 'DB_STATEMENT_CACHE_SIZE': bad})
+                .single,
+            isA<ConfigIssue>()
+                .having((i) => i.level, 'level', ConfigIssueLevel.error)
+                .having(
+                  (i) => i.message,
+                  'message',
+                  contains('DB_STATEMENT_CACHE_SIZE'),
+                ),
+            reason: '$driver $bad',
+          );
+        }
+        expect(
+          check({'DB_CONNECTION': driver, 'DB_STATEMENT_CACHE_SIZE': '128'}),
+          isEmpty,
+        );
+        expect(check({'DB_CONNECTION': driver}), isEmpty);
+      }
+      expect(
+        check({'DB_CONNECTION': 'pgsql', 'DB_STATEMENT_CACHE_SIZE': '0'}),
+        isEmpty,
+        reason: 'only MySQL and MariaDB read it',
+      );
+    });
+  });
+
+  group('DB_INIT_COMMANDS (#709)', () {
+    DatabaseConfig config(Map<String, String> env) =>
+        DatabaseConfig.fromEnv(Env.fromMap(env), basePath: '/srv');
+    const commands =
+        'SET SESSION group_concat_max_len = 1000000; '
+        'SET SESSION sql_safe_updates = 1';
+
+    test('reaches the mysql and mariadb connections as init_commands; unset '
+        'stays null', () {
+      final set = config(const {'DB_INIT_COMMANDS': commands});
+      for (final name in ['mysql', 'mariadb']) {
+        expect(
+          set.connections[name]!.options['init_commands'],
+          commands,
+          reason: name,
+        );
+      }
+      expect(
+        set.connections['pgsql']!.options.containsKey('init_commands'),
+        isFalse,
+        reason: 'only MySQL and MariaDB read it',
+      );
+      expect(
+        config(const {}).connections['mysql']!.options['init_commands'],
+        isNull,
+      );
+    });
+
+    test('init_commands in DB_URL reaches the connection', () {
+      const url =
+          'mysql://u@h/db?init_commands='
+          'SET%20SESSION%20group_concat_max_len%20%3D%201000000%3B'
+          'SET+SESSION+sql_safe_updates+%3D+1';
+      const decoded =
+          'SET SESSION group_concat_max_len = 1000000;'
+          'SET SESSION sql_safe_updates = 1';
+      expect(ConnectionConfig.fromUrl(url).options['init_commands'], decoded);
+      expect(
+        ConnectionConfig.fromUrl('mysql://u@h/db').options,
+        isNot(contains('init_commands')),
+      );
+      expect(
+        config(const {'DB_URL': url})
+            .connections['mysql']!
+            .options['init_commands'],
+        decoded,
+      );
+      // DB_URL's query adds to what DB_INIT_COMMANDS gave, and wins.
+      expect(
+        config(const {'DB_URL': url, 'DB_INIT_COMMANDS': 'SET @a = 1'})
+            .connections['mariadb']!
+            .options['init_commands'],
+        decoded,
+      );
+    });
+  });
+
   test('sharesSqliteFile: a SQLite file under several isolates only', () {
     DatabaseConfig config(Map<String, String> env) =>
         DatabaseConfig.fromEnv(Env.fromMap(env), basePath: '/srv');

@@ -1,11 +1,13 @@
+import 'dart:async';
+
 import 'package:daravel/daravel.dart';
 import 'package:daravel_mysql/daravel_mysql.dart';
-import 'package:mysql_dart/exception.dart';
 import 'package:test/test.dart';
 
 void main() {
   shutdownTests();
   timeoutOptionTests();
+  statementCacheTests();
   test("sql_mode as Laravel 12's MySqlConnector sets it", () {
     const strict =
         'ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,'
@@ -275,6 +277,94 @@ void main() {
     );
   });
 
+  group('init_commands (#709)', () {
+    MySqlDriver of(Map<String, Object?> options) => MySqlDriver.fromConfig(
+      'mysql',
+      ConnectionConfig(driver: 'mysql', database: 'x', options: options),
+    );
+
+    test('a list is taken statement by statement, a string is split on ;', () {
+      expect(
+        of(const {
+          'init_commands': [
+            "SET SESSION optimizer_switch = 'index_merge=off'",
+            " SET @note = 'a;b' ",
+            '',
+            null,
+          ],
+        }).initCommands,
+        [
+          "SET SESSION optimizer_switch = 'index_merge=off'",
+          "SET @note = 'a;b'",
+        ],
+        reason: 'a statement of a list may hold a ;',
+      );
+      expect(
+        of(const {
+          'init_commands':
+              'SET SESSION group_concat_max_len = 1000000; '
+              ';SET SESSION sql_safe_updates = 1;',
+        }).initCommands,
+        [
+          'SET SESSION group_concat_max_len = 1000000',
+          'SET SESSION sql_safe_updates = 1',
+        ],
+      );
+      expect(of(const {}).initCommands, isEmpty);
+      expect(of(const {'init_commands': null}).initCommands, isEmpty);
+      expect(of(const {'init_commands': '  '}).initCommands, isEmpty);
+    });
+
+    test('they run on every new connection, after the session settings', () {
+      final driver = of(const {
+        'isolation_level': 'READ COMMITTED',
+        'strict': 'false',
+        'init_commands': 'SET SESSION sql_safe_updates = 1',
+      });
+      // _configure runs sessionStatements on each connection the pool opens.
+      for (final version in [null, '8.4.3', '11.4.2-MariaDB']) {
+        expect(driver.sessionStatements(version), [
+          'SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED',
+          "SET SESSION sql_mode='NO_ENGINE_SUBSTITUTION'",
+          'SET SESSION sql_safe_updates = 1',
+        ], reason: '$version');
+      }
+    });
+
+    test('DB_INIT_COMMANDS and init_commands in DB_URL reach the driver', () {
+      MySqlDriver fromEnv(Map<String, String> env, String name) =>
+          MySqlDriver.fromConfig(
+            name,
+            DatabaseConfig.fromEnv(
+              Env.fromMap(env),
+              basePath: '/srv',
+            ).connections[name]!,
+          );
+      for (final name in ['mysql', 'mariadb']) {
+        expect(
+          fromEnv(const {
+            'DB_INIT_COMMANDS':
+                'SET SESSION group_concat_max_len = 1000000;'
+                'SET SESSION sql_safe_updates = 1',
+          }, name).initCommands,
+          [
+            'SET SESSION group_concat_max_len = 1000000',
+            'SET SESSION sql_safe_updates = 1',
+          ],
+          reason: name,
+        );
+        expect(
+          fromEnv(const {
+            'DB_URL': 'mysql://u@h/db?init_commands=SET+SESSION+sql_safe_updates+%3D+1',
+          }, name).initCommands,
+          ['SET SESSION sql_safe_updates = 1'],
+          reason: name,
+        );
+        expect(fromEnv(const {}, name).initCommands, isEmpty, reason: name);
+      }
+    });
+  });
+
   test('deadlocks and lock wait timeouts are retryable', () {
     final driver = MySqlDriver(host: 'x', database: 'y');
     expect(
@@ -402,4 +492,135 @@ void shutdownTests() {
       expect(driver.isConnected, isFalse);
     },
   );
+}
+
+void statementCacheTests() {
+  group('statement_cache_size (#781)', () {
+    MySqlDriver of(Map<String, Object?> options) => MySqlDriver.fromConfig(
+      'mysql',
+      ConnectionConfig(driver: 'mysql', database: 'd', options: options),
+    );
+
+    test('32 by default, as before; DB_STATEMENT_CACHE_SIZE or the option '
+        'replaces it', () {
+      expect(MySqlDriver.defaultStatementCacheSize, 32);
+      expect(of(const {}).statementCacheSize, 32);
+      expect(of(const {'statement_cache_size': null}).statementCacheSize, 32);
+      expect(of(const {'statement_cache_size': '128'}).statementCacheSize, 128);
+      expect(of(const {'statement_cache_size': 1}).statementCacheSize, 1);
+      expect(MySqlDriver(host: 'h', database: 'd').statementCacheSize, 32);
+    });
+
+    test('0, a negative number or text is a configuration error naming the '
+        'connection', () {
+      for (final bad in <Object>[0, -3, '0', 'lots']) {
+        expect(
+          () => of({'statement_cache_size': bad}),
+          throwsA(
+            isA<ConfigException>().having(
+              (e) => e.message,
+              'message',
+              allOf(contains('[mysql]'), contains('DB_STATEMENT_CACHE_SIZE')),
+            ),
+          ),
+          reason: '$bad',
+        );
+      }
+      expect(
+        () => MySqlDriver(host: 'h', database: 'd', statementCacheSize: 0),
+        throwsArgumentError,
+      );
+    });
+
+    test('fromConfig counts in the application\'s metrics registry', () {
+      final metrics = AppMetrics(MetricsRegistry());
+      final container = Container()..instance<AppMetrics>(metrics);
+      expect(
+        container.runBound(() => of(const {})).metrics,
+        same(metrics.registry),
+      );
+      expect(of(const {}).metrics, isNull, reason: 'no application');
+    });
+
+    test('the warning: more than a quarter of max_prepared_stmt_count, with '
+        'the numbers', () {
+      expect(
+        MySqlDriver.statementLimitWarning(
+          'mysql',
+          poolSize: 10,
+          cacheSize: 32,
+          maxPreparedStatements: 16382,
+        ),
+        isNull,
+        reason: 'the defaults: 320 of 16382',
+      );
+      expect(
+        MySqlDriver.statementLimitWarning(
+          'mysql',
+          poolSize: 10,
+          cacheSize: 10,
+          maxPreparedStatements: 400,
+        ),
+        isNull,
+        reason: 'exactly a quarter',
+      );
+      final message = MySqlDriver.statementLimitWarning(
+        'reports',
+        poolSize: 20,
+        cacheSize: 256,
+        maxPreparedStatements: 16382,
+      );
+      expect(
+        message,
+        allOf([
+          contains('[reports]'),
+          contains('5120'),
+          contains('20 connections'),
+          contains('256'),
+          contains('16382'),
+          contains('every process'),
+          contains('1461'),
+          contains('DB_STATEMENT_CACHE_SIZE'),
+        ]),
+      );
+      expect(
+        MySqlDriver.statementLimitWarning(
+          'mysql',
+          poolSize: 1,
+          cacheSize: 1,
+          maxPreparedStatements: 0,
+        ),
+        contains('max_prepared_stmt_count (0)'),
+      );
+    });
+
+    test('warnOfStatementLimit says nothing when the read fails or is not a '
+        'number, and never throws', () async {
+      final said = <String>[];
+      Future<void> warn(Future<Object?> Function() ask) =>
+          MySqlDriver.warnOfStatementLimit(
+            'mysql',
+            poolSize: 10,
+            cacheSize: 500,
+            ask: ask,
+            onWarning: said.add,
+          );
+      await warn(() async => throw const MySQLServerException('denied', 1227));
+      await warn(() async => null);
+      await warn(() async => 'many');
+      await warn(() => Completer<Object?>().future.timeout(Duration.zero));
+      expect(said, isEmpty);
+      await warn(() async => '16382');
+      await warn(() async => 16382);
+      expect(said, hasLength(2));
+      expect(said.first, contains('5000'));
+      await MySqlDriver.warnOfStatementLimit(
+        'mysql',
+        poolSize: 10,
+        cacheSize: 500,
+        ask: () async => 16382,
+        onWarning: (_) => throw StateError('no log'),
+      );
+    });
+  });
 }

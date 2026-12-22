@@ -72,12 +72,13 @@ const DriverPackage _postgres = DriverPackage(
     'DB_USERNAME=app',
     'DB_PASSWORD=',
     'DB_SSLMODE=disable',
-    'DB_POOL_SIZE=10',
-    // A worker waiting on PostgreSQL does not lag, so HTTP_MAX_QUEUE_DELAY
-    // alone never sheds; the in-flight limit is the one that keeps
-    // latency bounded under overload (bench scenario 12).
-    'Load shedding: about 4 x DB_POOL_SIZE requests at once per worker',
-    'HTTP_MAX_IN_FLIGHT=40',
+    // Not a number: copied, DB_POOL_SIZE=10 turned off the pool sizing of
+    // APP_ISOLATES=auto, also an unset one (and HTTP_MAX_QUEUE_DELAY, on in
+    // production by default since 1.29.0, sheds load without an in-flight
+    // limit). A comment within the comment, so uncommenting the block
+    // leaves it one.
+    '# DB_POOL_SIZE unset: sized for the isolates when APP_ISOLATES is auto '
+        'or unset, 10 connections for each with a number',
   ],
 );
 

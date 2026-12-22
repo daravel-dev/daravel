@@ -734,6 +734,50 @@ void main() {
         convertImageSync(webpWith(1, 'EXIF', fewer), toWidth100),
         isNotEmpty,
       );
+      // 150 000 of them, 9.6 MB counted so, kept with each of two frames.
+      final half = sharedTiff(1, 1200000, tags: const [282]);
+      expect(
+        () => convertImageSync(webpWith(2, 'EXIF', half), toWidth100),
+        refused('metadata'),
+      );
+      expect(
+        convertImageSync(webpWith(1, 'EXIF', half), toWidth100),
+        isNotEmpty,
+      );
+    });
+
+    test("a TIFF's EXIF directory counts its rational values as 64 bytes "
+        'against 16 MiB', () {
+      // A 1 x 1 page whose EXIF directory holds [count] RATIONAL values.
+      Uint8List withRationals(int count) {
+        // The page's directory has 10 entries: the data starts at 134,
+        // the EXIF directory at 136, its values at 154.
+        final exif = ByteData(18 + 8 * count)
+          ..setUint16(0, 1, Endian.little)
+          ..setUint16(2, 282, Endian.little)
+          ..setUint16(4, 5, Endian.little)
+          ..setUint32(6, count, Endian.little)
+          ..setUint32(10, 154, Endian.little);
+        for (var i = 0; i < count; i++) {
+          exif
+            ..setUint32(18 + 8 * i, 1, Endian.little)
+            ..setUint32(22 + 8 * i, 1, Endian.little);
+        }
+        final tiff = tiffPage(
+          {256: 1, 257: 1, 258: 8, 259: 1, 262: 1, 278: 1, 279: 1, 0x8769: 136},
+          [0, 0, ...exif.buffer.asUint8List()],
+          countsTag: 0x9999,
+        );
+        expect(ByteData.sublistView(tiff).getUint16(8, Endian.little), 10);
+        return tiff;
+      }
+
+      // 300 000 rationals: 2.4 MB, counted as 19.2 MB.
+      expect(
+        () => convertImageSync(withRationals(300000), toWidth100),
+        refused('metadata'),
+      );
+      expect(convertImageSync(withRationals(200000), toWidth100), isNotEmpty);
     });
 
     test('an ICC profile kept for every frame of a WebP counts against '

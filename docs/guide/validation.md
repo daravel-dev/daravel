@@ -77,7 +77,9 @@ A message shows the first name it finds for its field:
 
 For a field of a wildcard rule, both read the entry under the key of the
 item (`items.0.price`) and, without one, the entry under the rule key
-(`items.*.price`). A name that is empty or `'0'` counts as not given, as in
+(`items.*.price`), unless the key of the item holds a dot: Laravel matches
+the `*` of a rule key against no dot, so `items.*.price` does not name
+`items.a.b.price`. A name that is empty or `'0'` counts as not given, as in
 Laravel. The other field a rule names (`:other` of `same`, `:values` of
 `required_with`, `:date` of `after`) is shown the same way. See
 [Localization](localization.md) for registering lines.
@@ -111,7 +113,12 @@ message can name a field differently from the server's.
 - `confirmed` looks for `{field}_confirmation`.
 - `bail` stops at the first failure of a field.
 - Nested data uses dot paths and `*` wildcards. A `*` also matches an
-  empty key, reported as an empty segment (`.role` for `{"": {"role": …}}`).
+  empty key, reported as an empty segment (`.role` for `{"": {"role": …}}`),
+  and a key that holds a dot or an asterisk as one key, reported with its
+  dots as they are (`items.a.b.role` for `{"items": {"a.b": {"role": …}}}`);
+  `validated()` keeps it as sent. A custom message of the rule key
+  (`items.*.role.in`) does not apply to a key that holds a dot, as in
+  Laravel; one of the field (`items.a.b.role.in`) does.
 - `validated()` keeps each level as it was sent: a JSON object stays a map
   with its keys (also when they are numbers), a list stays a list. Under an
   `array` rule, `list()` reads a map keyed `"0"`, `"1"`, ... in order as a
@@ -124,6 +131,15 @@ message can name a field differently from the server's.
   numeric, or another field of the same type. Numbers compare as exact decimals.
 - **Numbers:** `decimal:2` and `decimal:0,4`, `multiple_of:5`, `min_digits:3`,
   `max_digits:5`.
+- **Bytes (Daravel):** `max_bytes:65535` (`Rules.string().maxBytes(65535)`)
+  limits a string's length once UTF-8 encoded, for a column limited in bytes:
+  a MySQL or MariaDB `TEXT` holds 65,535 bytes, and under `utf8mb4` a
+  character takes 1 to 4. `max` counts characters, so `max:65535` lets
+  through text the column refuses (*Data too long*, a `500` under strict
+  mode) and `max:16383` refuses long ASCII text it would store. Other types
+  pass: their own rules apply. The message names the limit as `:max`
+  (*must not be greater than 65535 bytes*). Laravel has no such rule; an
+  application there writes a custom one.
 - **Conditions:** `required_with_all`, `required_without_all`,
   `required_if_accepted`, `present_if`, `prohibited_if`, `prohibited_unless`,
   `prohibits`.
@@ -137,7 +153,13 @@ message can name a field differently from the server's.
   items of either. `distinct` decides as Laravel 13 does: on `items.*.tags.*`
   it compares the tags of all items, and `1`, `1.0`, `'1.0'` and `true` are
   one value unless you write `distinct:strict`; `distinct:ignore_case` ignores
-  case. `in_array:others.*` compares strictly (`1` is not `'1'`).
+  case. `in_array:others.*` compares strictly (`1` is not `'1'`) with every
+  value under the pattern, where a `*` takes any text, dots included. A data
+  key that holds a dot is one key there, as in Laravel: `in_array:a.b` reads
+  the key `b` of `a`, never a key `a.b`, which only a `*` reaches
+  (`in_array:a*`), and `{"a.b": 1, "a": {"b": 2}}` gives both values to
+  `in_array:*`. As in Laravel, a rule key or a parameter has no way to
+  escape a dot.
 - **Dates:** `after`, `after_or_equal`, `before`, `before_or_equal` and
   `date_equals` compare the value with a date (`after:2026-01-01`), a relative
   date (`after_or_equal:today`) or another field (`after:start_date`), tried in
@@ -342,8 +364,12 @@ extension type const StoreNoteRequestInput(ValidatedData _data)
 input (`input.stars` is an `int?`, converted from `'4'`).
 `dart run bin/dartisan.dart request:sync` rewrites the `<dartisan:input>`
 region after you add, rename or retype a field; `request:sync --check`
-writes nothing and exits 1 when a region is out of date, for CI. An input
-type you declare yourself, without the region, is left as it is.
+writes nothing and exits 1 when a region is out of date, for CI. Each
+`static const x = Field<T>('key')` of the request class gets a getter,
+however `dart format` wraps it. A `Field` it cannot write a getter for (no
+type argument, a key that is not one string literal) is named with the
+reason, and both `request:sync` and `--check` exit 1 until it is fixed. An
+input type you declare yourself, without the region, is left as it is.
 
 `request:sync` only reads and writes sources, so the global `dartisan`
 runs it in the project's own `dartisan_cli` (`dart run
@@ -423,6 +449,18 @@ router.post('/avatar', (request) async {
 - Types are detected from the content (PDF, images, Office and OpenDocument
   files, archives, text), never from the file name: a text file named
   `photo.png` is not an image.
+- An OLE2 compound file, the container of the binary Office formats, is
+  typed by the streams at the root of its directory, as libmagic types
+  it: a `Workbook` or `Book` stream makes it `application/vnd.ms-excel`
+  (`xls`, so `mimes:xls` takes a legacy Excel workbook as in Laravel),
+  `WordDocument` `application/msword` (`doc`), `PowerPoint Document`
+  `application/vnd.ms-powerpoint` (`ppt`), and an `EncryptedPackage` (a
+  password-protected `.xlsx` or `.docx`) `application/encrypted`. Any
+  other OLE2 file, or one whose directory cannot be read, is
+  `application/x-ole-storage`, which no extension matches. A stream of an
+  embedded object does not count: a Word document holding a workbook is
+  `doc`. The directory is read from the file when it lies past the first
+  64 KiB, 128 sectors at most.
 - Text is told from binary as PHP's `finfo` (libmagic) tells it, from the
   first 64 KiB: UTF-8 (with a character cut at 64 KiB), UTF-16 with a byte
   order mark, and 8-bit text such as Windows-1252, in which Excel on

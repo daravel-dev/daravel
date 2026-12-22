@@ -9,6 +9,14 @@ publisher `framework.daravel.dev`.
 
 | Version | Highlights |
 | :-- | :-- |
+| `1.30.0-rc.1` | Release candidate of 1.30.0. HTTP isolates sized to the processors by default (at most 8) with a cache they share, a swap of a running multi-process server to a new release, guests sent to the login page, a debug error page, eager-load limits per parent, ES256 tokens, route:explain, schema:diff and doctor --live, roles per team, reading .xls workbooks and cell styles in .xlsx exports, Pulse data of every server in one database, TRUSTED_PROXIES, and security fixes for EdDSA key errors, images that take long to convert, the Pusher debug log and MySQL logins without TLS |
+| `1.29.2` | TrustProxiesMiddleware with trustAll takes the client from the hop nearest the peer; IPv4-mapped peers match IPv4 ranges |
+| `1.29.1` | A provider's timer that throws after boot no longer ends the worker; dartisan upgrade keeps an exact pin exact; guide notes on the embedded queue worker's queues and on mcp:serve on Windows |
+| `1.29.0` | Daravel 1.29.0. Load shedding on by default in production, a stop that waits for the requests in flight and stops embedded workers within one SHUTDOWN_TIMEOUT, a handler limit per worker while the database pool is busy, the api and web middleware groups on the routes of their file, maintenance mode in a shared cache store, W3C Trace Context, direct S3 uploads in the media library, and EdDSA through libcrypto on Linux |
+| `1.29.0-rc.4` | Fourth release candidate of 1.29.0. Web routes that run a middleware of the web group choose per route group again, embedded workers stop within one SHUTDOWN_TIMEOUT, a stop signal during start leaves nothing serving, dartisan upgrade sets every Daravel package and says what an upgrade needs checked |
+| `1.29.0-rc.3` | Third release candidate of 1.29.0. Each worker sets its own handler limit while its handlers queue for a busy database pool (HTTP_MAX_CONCURRENCY is auto unless it is set), /metrics shows that limit and the requests in line, paginateJson returns a page of columns as JSON |
+| `1.29.0-rc.2` | Second release candidate of 1.29.0. Graceful shutdown waits for the requests in flight, the header limits are applied with more than one isolate, HTTP_MAX_CONCURRENCY bounds the requests one worker handles at once |
+| `1.29.0-rc.1` | Release candidate of 1.29.0. Load shedding on by default in production, the web and api middleware groups on every route of their file, maintenance mode in a shared cache store, W3C Trace Context, direct uploads to S3 and temporary URLs in the media library, the MySQL and MariaDB client vendored into daravel_mysql, Zstandard-compressed daravel_teobiefy responses, EdDSA tokens signed and verified by the system's libcrypto on Linux, and a security fix for HS256 JWT secrets of zero bytes |
 | `1.28.2` | Security fix: the media library refuses a file whose name and content disagree as a page or XML, such as an image named .html |
 | `1.28.1` | A partly failed start of several isolates stops the workers that did start; dartisan new writes a project that passes its own CI format step and keeps the CI's SQLite library; client:flutter validates file fields as files |
 | `1.28.0` | Typed columns, relations, form requests and middleware tokens, every validation rule of Laravel 13, Dart 3.14 or later, the new packages daravel_horizon, daravel_reverb, daravel_reverb_client, daravel_mcp and daravel_lints_plugin, and security fixes for database TLS, multi-statement SQL, JWTs without exp, image conversions, rate limit keys and the MCP run_command allow list in production |
@@ -76,8 +84,15 @@ page.
 
 ## Versioning
 
-- The Dart API follows SemVer: `1.x` releases add features and fix bugs
-  without breaking existing code; breaking changes wait for `2.0`.
+- Daravel stays on `1.x`; no `2.0` is planned. A patch release (`1.29.1`)
+  only fixes bugs and never breaks existing code. A breaking change to the
+  Dart API ships only in a minor release (`1.30.0`), never in a patch, and
+  comes with a `Breaking:` note under "Upgrading can change what an
+  application sees" in that release's changelog entry, a `dart fix`
+  (`fix_data.yaml`) when the change is mechanical, and a deprecation for at
+  least one minor release first when keeping the old API is cheap. An
+  application that takes minor releases only after reading their notes can
+  depend on `>=1.29.0 <1.30.0` instead of `^1.29.0`.
 - The Laravel-facing formats (error and pagination JSON, Sanctum tokens,
   bcrypt hashes, `Crypt` payloads, shared tables) are locked by the
   conformance suite. They change only to match Laravel more closely, and the

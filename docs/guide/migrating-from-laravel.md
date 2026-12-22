@@ -169,10 +169,13 @@ server {
 ```
 
 Trust the proxy in Daravel so client IPs (rate limits, logs) and the scheme
-come from `X-Forwarded-*`:
+come from `X-Forwarded-*`, for the headers it sets: nginx above sets
+`X-Forwarded-For` and `-Proto` and passes the client's `-Host` and `-Port`
+through (Caddy sets `-Host` too: `for,proto,host`):
 
-```dart
-TrustProxiesMiddleware(proxies: ['127.0.0.1/32'])
+```bash
+TRUSTED_PROXIES=127.0.0.1
+TRUSTED_HEADERS=for,proto
 ```
 
 Route by exact path segments, not by prefix strings: `/api/orders*` would
@@ -377,5 +380,6 @@ the form request with `run_command`, writes the handler, and runs `test`.
 You review a diff of one endpoint.
 
 `dartisan daragic:export`, which wrote the application's structure as a
-file for a generator, is deprecated and will be removed in 2.0; the `routes`,
-`schema` and `models` tools answer the same questions live.
+file for a generator, is deprecated and will be removed in a later 1.x minor
+release; the `routes`, `schema` and `models` tools answer the same questions
+live.

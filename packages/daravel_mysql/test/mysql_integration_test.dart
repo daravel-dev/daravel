@@ -8,6 +8,29 @@ import 'package:daravel/daravel.dart';
 import 'package:daravel_mysql/daravel_mysql.dart';
 import 'package:test/test.dart';
 
+/// Counts the waits it is told of, as the handler limit does.
+final class _Waits implements ConnectionWaits {
+  final List<int> asked = [];
+  final Set<Object> pools = Set.identity();
+  int open = 0;
+  int given = 0;
+
+  @override
+  void Function({required bool connected}) begin(Object pool, int connections) {
+    pools.add(pool);
+    asked.add(connections);
+    open++;
+    var waits = true;
+    return ({required connected}) {
+      if (waits) {
+        waits = false;
+        open--;
+        given += connected ? 1 : 0;
+      }
+    };
+  }
+}
+
 /// Runs only when `DARAVEL_TEST_MYSQL` is set, e.g.
 /// `DARAVEL_TEST_MYSQL=mysql://daravel:secret@127.0.0.1:3306/daravel_test`.
 /// CI runs it against MySQL 8.4 and MariaDB 11.
@@ -390,6 +413,55 @@ void main() {
       expect(await DB.table('my_items').count(), 0);
     });
   });
+
+  test(
+    'DB_INIT_COMMANDS runs on every connection the pool opens (#709)',
+    () async {
+      final app = Application.configure(basePath: Directory.systemTemp.path)
+          .withEnv({
+            'APP_ENV': 'testing',
+            'DB_CONNECTION': 'mysql',
+            'DB_HOST': connection.host!,
+            'DB_PORT': '${connection.port}',
+            'DB_DATABASE': connection.database,
+            'DB_USERNAME': connection.username ?? '',
+            'DB_PASSWORD': connection.password ?? '',
+            'DB_POOL_SIZE': '2',
+            'DB_INIT_COMMANDS':
+                'SET SESSION group_concat_max_len = 1000000; '
+                'SET SESSION sql_safe_updates = 1',
+          })
+          .withDatabaseDriver('mysql', MySqlDriver.fromConfig)
+          .create();
+      await app.boot();
+      addTearDown(app.shutdown);
+      const sql =
+          'SELECT CONNECTION_ID() AS id, '
+          '@@SESSION.group_concat_max_len AS max_len, '
+          '@@SESSION.sql_safe_updates AS safe';
+      await app.run(() async {
+        final db = DB.manager;
+        // One connection held by a transaction, so the query beside it needs
+        // a second one from the pool.
+        final holding = Completer<Map<String, Object?>>();
+        final release = Completer<void>();
+        final held = db.transaction(() async {
+          holding.complete((await db.select(sql)).single);
+          await release.future;
+        });
+        final first = await holding.future;
+        final second = (await db.select(sql)).single;
+        release.complete();
+        await held;
+        expect('${second['id']}', isNot('${first['id']}'));
+        for (final row in [first, second]) {
+          expect('${row['max_len']}', '1000000');
+          expect('${row['safe']}', '1');
+        }
+      });
+    },
+  );
+
   test('a duplicate is a UniqueConstraintViolationException', () async {
     await db.table('my_items').insert({'name': 'dup'});
     await expectLater(
@@ -401,6 +473,16 @@ void main() {
               (e) => '${e.previous.runtimeType}',
               'driver error',
               contains('MySQLServerException'),
+            )
+            // The class package:daravel_mysql exports (#758).
+            .having(
+              (e) => e.previous,
+              'previous',
+              isA<MySQLServerException>().having(
+                (e) => e.errorCode,
+                'errorCode',
+                1062,
+              ),
             ),
       ),
     );
@@ -683,6 +765,80 @@ void main() {
     expect(await pooled.select('SELECT 3 AS three'), [
       {'three': 3},
     ]);
+  });
+
+  test('a query and a transaction say that they wait for a connection, '
+      'until they have it or give up', () async {
+    final pooled = DatabaseManager(
+      DatabaseConfig(
+        defaultConnection: 'mysql',
+        connections: {
+          'mysql': ConnectionConfig(
+            driver: 'mysql',
+            database: uri.path.replaceFirst('/', ''),
+            host: uri.host,
+            port: uri.port,
+            username: user.first,
+            password: user[1],
+            options: const {'pool': 1, 'connect_timeout': 2},
+          ),
+        },
+      ),
+      drivers: const {'mysql': MySqlDriver.fromConfig},
+    );
+    addTearDown(pooled.closeAll);
+    await pooled.select('SELECT 1 AS one');
+    final holding = Completer<void>();
+    final release = Completer<void>();
+    final held = pooled.transaction(() async {
+      holding.complete();
+      await release.future;
+    });
+    await holding.future;
+    final waits = _Waits();
+    final (query, transaction, inTransaction) = ConnectionWaits.run(
+      waits,
+      () => (
+        pooled.select('SELECT 1 AS one'),
+        pooled.transaction(() async => waits.open),
+        pooled.transaction(() async {
+          await pooled.select('SELECT 2 AS two');
+          return waits.asked.length;
+        }),
+      ),
+    );
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+    expect(waits.asked, [1, 1, 1], reason: 'the size of the pool, each time');
+    expect(waits.open, 3);
+    release.complete();
+    await held;
+    await query;
+    expect(await transaction, 1, reason: 'the third still waited');
+    expect(await inTransaction, 3, reason: 'inside, nothing is asked for');
+    expect(waits.open, 0);
+    expect(waits.given, 3);
+    expect(waits.pools, hasLength(1), reason: 'one pool, asked three times');
+
+    // A pool that gives none in time: the wait is over all the same.
+    final again = Completer<void>();
+    final keep = Completer<void>();
+    final kept = pooled.transaction(() async {
+      again.complete();
+      await keep.future;
+    });
+    await again.future;
+    final tooLate = ConnectionWaits.run(
+      waits,
+      () => [pooled.select('SELECT 1 AS one'), pooled.transaction(() async {})],
+    );
+    for (final late in tooLate) {
+      await expectLater(late, throwsA(isA<PoolExhaustedException>()));
+    }
+    expect(waits.asked, hasLength(5));
+    expect(waits.open, 0);
+    expect(waits.given, 3, reason: 'no connection came of these');
+    keep.complete();
+    await kept;
   });
 
   test('typed text conditions match literally (ESCAPE)', () async {

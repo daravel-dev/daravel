@@ -1,10 +1,11 @@
 # Third-party notices
 
-Daravel is an independent implementation in Dart. Its code is its own; it
-matches Laravel and some Laravel packages in data formats and behaviour so
-applications on both can share a database, a disk and clients. Where text
-or closely followed logic comes from another project, that project's
-license applies to it and is reproduced here.
+Daravel is an independent implementation in Dart. Its code is its own,
+except the MySQL wire-protocol client vendored into `daravel_mysql`
+(below); it matches Laravel and some Laravel packages in data formats and
+behaviour so applications on both can share a database, a disk and
+clients. Where code, text or closely followed logic comes from another
+project, that project's license applies to it and is reproduced here.
 
 ## laravel/framework
 
@@ -77,6 +78,74 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
+```
+
+## insinfo/mysql.dart (mysql_dart) and zim32/mysql.dart
+
+`packages/daravel_mysql/lib/src/wire/` is the MySQL and MariaDB
+wire-protocol client of mysql_dart 4.0.1, vendored with its tests
+(`packages/daravel_mysql/test/wire/`). mysql_dart is a fork of
+zim32/mysql.dart, whose BSD license covers the original work. Each file
+names its origin, and `packages/daravel_mysql/lib/src/wire/VENDORED.md`
+lists the local changes. The package carries the same notice in
+`packages/daravel_mysql/THIRD_PARTY_NOTICES.md`.
+
+Sources: <https://github.com/insinfo/mysql.dart>,
+<https://github.com/zim32/mysql.dart>
+
+```text
+MIT License
+
+Copyright (c) 2022-2025 Isaque Neves
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+--------------------------------------------------------------------------------
+
+Original upstream work (https://github.com/zim32/mysql.dart):
+
+Copyright 2022, Georgiy Uvarov. All rights reserved.
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are
+met:
+
+    * Redistributions of source code must retain the above copyright
+      notice, this list of conditions and the following disclaimer.
+    * Redistributions in binary form must reproduce the above
+      copyright notice, this list of conditions and the following
+      disclaimer in the documentation and/or other materials provided
+      with the distribution.
+    * Neither the name of Google Inc. nor the names of its
+      contributors may be used to endorse or promote products derived
+      from this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+"AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
 ## laravel/go and laravel/rust
