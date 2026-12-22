@@ -1407,7 +1407,6 @@ abstract base class Model implements JsonSerializable, Responsable {
   /// [Cast.dateTimeFormat] attribute is written in its format, in UTC.
   @override
   Map<String, Object?> toJson() {
-    final result = <String, Object?>{};
     // What `makeVisible` named joins the `visible` list of a model that has
     // one. Without such a list every attribute is visible, and the names
     // must not become a list of their own (`HidesAttributes::makeVisible`).
@@ -1424,9 +1423,20 @@ abstract base class Model implements JsonSerializable, Responsable {
     bool show(String key) =>
         (visible.isEmpty || visible.contains(key)) && !hidden.contains(key);
 
-    for (final MapEntry(:key, value: raw) in _attributes.entries) {
-      if (show(key)) {
-        result[key] = _serializeAttribute(key, raw);
+    // When every attribute shows, a copy of them in one block, in which only
+    // the values JSON writes differently are written over (#750). A shared
+    // map does not change while an accessor or a cast runs.
+    final attributes = _attributes;
+    final copied = _attributesShared && visible.isEmpty && hidden.isEmpty;
+    final result = copied
+        ? Map<String, Object?>.of(attributes)
+        : <String, Object?>{};
+    for (final MapEntry(:key, value: raw) in attributes.entries) {
+      if (copied || show(key)) {
+        final value = _serializeAttribute(key, raw);
+        if (!copied || !identical(value, raw)) {
+          result[key] = value;
+        }
       }
     }
     if (modelDefinition.appends.isNotEmpty || _appendsExtra.isNotEmpty) {
