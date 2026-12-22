@@ -137,6 +137,40 @@ List<dynamic> readBinaryRow(
   return values;
 }
 
+/// The next [count] length-encoded strings of [buffer] from [offset], and
+/// the offset after them.
+///
+/// Throws a [MySQLProtocolException] for NULL and when one ends after the
+/// buffer.
+(List<String>, int) readTexts(Uint8List buffer, int offset, int count) {
+  final end = buffer.length;
+  var at = offset;
+  final texts = List<String>.filled(count, '');
+  for (var i = 0; i < count; i++) {
+    if (at >= end) {
+      _throwTruncated();
+    }
+    var length = buffer[at];
+    if (length < 0xfb) {
+      at++;
+    } else if (length == 0xfb) {
+      throw const MySQLProtocolException(
+        'Invalid 0xfb NULL marker in a length-encoded string',
+      );
+    } else {
+      final header = readLengthHeader(buffer, at, end);
+      at += header.$1;
+      length = header.$2;
+    }
+    if (length > end - at) {
+      _throwBeyondRow();
+    }
+    texts[i] = _text(buffer, at, at + length);
+    at += length;
+  }
+  return (texts, at);
+}
+
 Never _throwTruncated() => throw const MySQLProtocolException(
       'Truncated packet while reading length-encoded field',
     );

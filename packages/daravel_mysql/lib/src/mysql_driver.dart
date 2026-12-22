@@ -1347,6 +1347,34 @@ final class MySqlDriver
       final watch = Stopwatch()..start();
       var acquired = false;
       var abandoned = false;
+      final work = Future<Object?>.sync(
+        () => pool.withConnection<Object?>((connection) async {
+          if (abandoned) {
+            return null;
+          }
+          acquired = true;
+          ended?.call(connected: true);
+          final waited = watch.elapsed;
+          probe?.waited = waited;
+          _poolWait?.observe(waited.inMicroseconds / 1e6);
+          _lent++;
+          try {
+            return await body(connection);
+          } finally {
+            try {
+              if (metrics != null) {
+                _countStatements(connection);
+              }
+            } finally {
+              _lent--;
+            }
+          }
+        }),
+      );
+      if (acquired) {
+        // An idle connection, taken at once: there is no wait to bound.
+        return await work as T;
+      }
       final result = Completer<T>();
       final timer = Timer(connectTimeout, () {
         if (acquired || result.isCompleted) {
@@ -1364,27 +1392,6 @@ final class MySqlDriver
           StackTrace.current,
         );
       });
-      final work = Future<Object?>.sync(
-        () => pool.withConnection<Object?>((connection) {
-          if (abandoned) {
-            return null;
-          }
-          acquired = true;
-          ended?.call(connected: true);
-          final waited = watch.elapsed;
-          probe?.waited = waited;
-          _poolWait?.observe(waited.inMicroseconds / 1e6);
-          _lent++;
-          final Future<T> done;
-          if (metrics == null) {
-            done = Future<T>.sync(() => body(connection));
-          } else {
-            done = Future<T>.sync(() => body(connection))
-                .whenComplete(() => _countStatements(connection));
-          }
-          return done.whenComplete(() => _lent--);
-        }),
-      );
       unawaited(
         work.then(
           (value) {

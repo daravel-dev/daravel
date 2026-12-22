@@ -6,16 +6,11 @@
 // in packages/daravel_mysql/lib/src/wire/VENDORED.md.
 // @dart=3.6
 
-import 'dart:convert';
 import 'dart:typed_data';
 import '../../../exception.dart';
 import '../../../mysql_protocol.dart';
 import '../../../mysql_protocol_extension.dart';
-
-(String, int) _readMetadataString(Uint8List buffer, int offset) {
-  final bytes = buffer.getLengthEncodedBytes(offset);
-  return (utf8.decode(bytes.$1, allowMalformed: true), bytes.$2);
-}
+import '../row_reader.dart';
 
 /// Representa um pacote de definição de coluna (Column Definition Packet)
 /// no protocolo MySQL.
@@ -94,31 +89,11 @@ class MySQLColumnDefinitionPacket extends MySQLPacketPayload {
   /// Ao final, retorna uma instância de [MySQLColumnDefinitionPacket].
   factory MySQLColumnDefinitionPacket.decode(Uint8List buffer) {
     final byteData = ByteData.sublistView(buffer);
-    int offset = 0;
 
-    // 1) Lê catalog (length-encoded string)
-    final catalogLE = _readMetadataString(buffer, offset);
-    offset += catalogLE.$2;
-
-    // 2) Lê schema (length-encoded string)
-    final schemaLE = _readMetadataString(buffer, offset);
-    offset += schemaLE.$2;
-
-    // 3) Lê table (length-encoded string)
-    final tableLE = _readMetadataString(buffer, offset);
-    offset += tableLE.$2;
-
-    // 4) Lê org_table (length-encoded string)
-    final orgTableLE = _readMetadataString(buffer, offset);
-    offset += orgTableLE.$2;
-
-    // 5) Lê name (length-encoded string)
-    final nameLE = _readMetadataString(buffer, offset);
-    offset += nameLE.$2;
-
-    // 6) Lê org_name (length-encoded string)
-    final orgNameLE = _readMetadataString(buffer, offset);
-    offset += orgNameLE.$2;
+    // 1-6) catalog, schema, table, org_table, name, org_name
+    // (length-encoded strings)
+    final texts = readTexts(buffer, 0, 6);
+    var offset = texts.$2;
 
     // 7) Lê lengthOfFixedLengthFields (geralmente 0x0c)
     final lengthOfFixedLengthFields = buffer.getVariableEncIntAt(offset);
@@ -163,12 +138,12 @@ class MySQLColumnDefinitionPacket extends MySQLPacketPayload {
 
     // Retorna a instância
     return MySQLColumnDefinitionPacket(
-      catalog: catalogLE.$1,
-      schema: schemaLE.$1,
-      table: tableLE.$1,
-      orgTable: orgTableLE.$1,
-      name: nameLE.$1,
-      orgName: orgNameLE.$1,
+      catalog: texts.$1[0],
+      schema: texts.$1[1],
+      table: texts.$1[2],
+      orgTable: texts.$1[3],
+      name: texts.$1[4],
+      orgName: texts.$1[5],
       charset: charset,
       columnLength: columnLength,
       type: MySQLColumnType.create(colType),

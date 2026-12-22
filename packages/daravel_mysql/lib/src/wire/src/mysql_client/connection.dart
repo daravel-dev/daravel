@@ -94,7 +94,8 @@ class MySQLConnection {
   /// connection wait for their turn instead of failing with "connection is
   /// busy with another command". The turn ends when the server finished
   /// replying (for an iterable result set, when its last row arrived).
-  Future<void> _commandTail = Future<void>.value();
+  /// Null while no command runs: the next one starts at once.
+  Future<void>? _commandTail;
 
   /// Completes when the running [transactional] commits or rolls back;
   /// `null` when there is none. Commands from outside the transaction wait
@@ -1023,8 +1024,10 @@ class MySQLConnection {
     }
 
     if (plan.usePrepared) {
-      final stmt = await _getOrCreateAutoPreparedStmt(
-          plan.query, iterable, plan.positionalParams);
+      final key =
+          _autoPreparedStmtKey(plan.query, iterable, plan.positionalParams);
+      final stmt = _cachedAutoPreparedStmt(key) ??
+          await _createAutoPreparedStmt(key, plan.query, iterable);
       // As in PreparedStmt.execute: extra parameters were silently ignored,
       // missing ones sent a malformed packet.
       if (stmt.numOfParams != plan.positionalParams.length) {
@@ -1429,7 +1432,9 @@ class MySQLConnection {
     final turn = Completer<void>();
     _commandTail = turn.future;
     try {
-      await previous;
+      if (previous != null) {
+        await previous;
+      }
       return await command();
     } finally {
       _releaseTurnWhenIdle(turn);
@@ -1441,10 +1446,17 @@ class MySQLConnection {
       // An iterable result set is still streaming its rows.
       _waitForState(_MySQLConnectionState.connectionEstablished)
           .then((_) {}, onError: (_) {})
-          .whenComplete(turn.complete);
+          .whenComplete(() => _releaseTurn(turn));
     } else {
-      turn.complete();
+      _releaseTurn(turn);
     }
+  }
+
+  void _releaseTurn(Completer<void> turn) {
+    if (identical(_commandTail, turn.future)) {
+      _commandTail = null;
+    }
+    turn.complete();
   }
 
   Future<T> _runTransaction<T>(
@@ -1653,21 +1665,28 @@ class MySQLConnection {
   /// and converts later values to it. `select ? as v` prepared for an int
   /// returned 0 for 'a', and an insert prepared while a column was temporal
   /// rejected utf8mb4 text once the column became varchar (error 3988).
-  Future<PreparedStmt> _getOrCreateAutoPreparedStmt(
+  String _autoPreparedStmtKey(
     String query,
     bool iterable,
     List<dynamic> params,
-  ) async {
-    final key =
-        '${_buildAutoPreparedCacheKey(query, iterable)}::${_paramTypesKey(params)}';
+  ) =>
+      '${_buildAutoPreparedCacheKey(query, iterable)}::${_paramTypesKey(params)}';
+
+  PreparedStmt? _cachedAutoPreparedStmt(String key) {
     final cached = _autoPreparedStmtCache.remove(key);
 
     if (cached != null) {
       _autoPreparedCacheHits++;
       _autoPreparedStmtCache[key] = cached;
-      return cached;
     }
+    return cached;
+  }
 
+  Future<PreparedStmt> _createAutoPreparedStmt(
+    String key,
+    String query,
+    bool iterable,
+  ) async {
     _autoPreparedCacheMisses++;
     final stmt = await _prepareMakingRoom(query, iterable);
     _autoPreparedStmtCache[key] = stmt;
@@ -1717,7 +1736,7 @@ class MySQLConnection {
     _deferredStmtCloseIds.addLast(stmtId);
   }
 
-  Future<void> _flushDeferredStmtCloses() async {
+  void _flushDeferredStmtCloses() {
     while (_deferredStmtCloseIds.isNotEmpty) {
       final stmtId = _deferredStmtCloseIds.removeFirst();
       final packet = MySQLPacket(
@@ -1732,10 +1751,13 @@ class MySQLConnection {
   Future<IResultSet> _applyQueryTimeout(
     Future<IResultSet> future,
     Duration? queryTimeout,
+  ) =>
+      queryTimeout == null ? future : _boundedBy(future, queryTimeout);
+
+  Future<IResultSet> _boundedBy(
+    Future<IResultSet> future,
+    Duration queryTimeout,
   ) async {
-    if (queryTimeout == null) {
-      return future;
-    }
     try {
       return await future.timeout(queryTimeout);
     } on TimeoutException {
@@ -1843,7 +1865,7 @@ class MySQLConnection {
           .timeout(Duration(milliseconds: _timeoutMs));
     }
 
-    await _flushDeferredStmtCloses();
+    _flushDeferredStmtCloses();
 
     _state = _MySQLConnectionState.waitingCommandResponse;
 
@@ -2016,7 +2038,7 @@ class MySQLConnection {
           .timeout(Duration(milliseconds: _timeoutMs));
     }
 
-    await _flushDeferredStmtCloses();
+    _flushDeferredStmtCloses();
 
     // Everything that can fail on the client side happens before the
     // connection is marked busy (an unsupported parameter used to leave it
@@ -2411,7 +2433,7 @@ class MySQLConnection {
           .timeout(Duration(milliseconds: _timeoutMs));
     }
 
-    await _flushDeferredStmtCloses();
+    _flushDeferredStmtCloses();
 
     final payload = MySQLPacketCommStmtClose(
       stmtID: stmt._preparedPacket.stmtID,
