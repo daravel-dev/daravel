@@ -1787,15 +1787,6 @@ final class _MySqlExecutor implements QueryExecutor, UnpreparedExecutor {
     return (word: sql.substring(start, end).toLowerCase(), end: end);
   }
 
-  /// Forgets the texts checked on this connection when [sql] may change
-  /// how the server splits text ([changesSplitting]); [always] for a
-  /// script.
-  void _forgetChecked(String sql, {bool always = false}) {
-    if (always || changesSplitting(sql)) {
-      _single[_connection]?.clear();
-    }
-  }
-
   /// Refuses [sql] holding several statements, as a server-side prepare
   /// does: `mysql_dart` sends a statement without bindings as text, and
   /// the client announces multi-statement support, so `SELECT 1; DROP
@@ -1863,7 +1854,6 @@ final class _MySqlExecutor implements QueryExecutor, UnpreparedExecutor {
   /// this connection are forgotten.
   @override
   Future<void> unprepared(String sql) async {
-    _forgetChecked(sql, always: true);
     await _run(sql, const [], checked: false);
   }
 
@@ -1881,20 +1871,36 @@ final class _MySqlExecutor implements QueryExecutor, UnpreparedExecutor {
         'MySQL refused SQL holding a NUL character.',
       );
     }
-    // Before it runs: a SET that fails half-way may still have changed
-    // the session.
-    _forgetChecked(sql);
     final seen = _single[_connection] ??= _SingleStatements();
-    if (!checked || bindings.isNotEmpty || seen.touch(sql)) {
+    final changes = !checked || changesSplitting(sql);
+    // What was checked holds for this statement only when none that waits
+    // for its turn can change that: else it is looked up in its own turn.
+    if (!changes &&
+        (bindings.isNotEmpty || (seen.waiting == 0 && seen.touch(sql)))) {
       return _send(sql, bindings);
     }
     // In one turn: a statement called after this one (the ROLLBACK of a
     // transaction past its timeout, the SAVEPOINT of the next nested one)
     // must not run between the check and the statement.
-    return _connection.inOneTurn(() async {
-      await _ensureSingle(sql);
-      return _send(sql, bindings);
-    });
+    seen.waiting++;
+    try {
+      return await _connection.inOneTurn(() async {
+        if (checked && bindings.isEmpty) {
+          await _ensureSingle(sql);
+        }
+        try {
+          return await _send(sql, bindings);
+        } finally {
+          // Also when it failed: a SET that fails half-way may still have
+          // changed the session.
+          if (changes) {
+            seen.clear();
+          }
+        }
+      });
+    } finally {
+      seen.waiting--;
+    }
   }
 
   Future<my.IResultSet> _send(String sql, List<Object?> bindings) async {
@@ -2118,6 +2124,10 @@ final class StatementTimeoutException implements Exception {
 /// used last ([_MySqlExecutor._ensureSingle]).
 final class _SingleStatements {
   final LinkedHashSet<String> _texts = LinkedHashSet<String>();
+
+  /// The statements in their turn or waiting for it that may change what
+  /// the texts are worth: a `SET`, or a text not checked yet.
+  int waiting = 0;
 
   /// Whether [sql] was checked; it becomes the most recently used.
   bool touch(String sql) {

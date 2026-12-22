@@ -1410,17 +1410,23 @@ class MySQLConnection {
       identical(Zone.current[_transactionZoneKey], _transactionGate);
 
   /// Daravel: runs [commands], which use this connection one after the other,
-  /// in one turn: nothing that another call sends comes between them.
-  Future<T> inOneTurn<T>(Future<T> Function() commands) =>
-      _serialized(() async {
-        final turn = _sharedTurn = Object();
-        try {
-          return await runZoned(commands,
-              zoneValues: {_sharedTurnZoneKey: turn});
-        } finally {
-          _sharedTurn = null;
-        }
-      });
+  /// in one turn: nothing that another call sends comes between them. Inside
+  /// such a turn they are part of it.
+  Future<T> inOneTurn<T>(Future<T> Function() commands) => _hasSharedTurn
+      ? commands()
+      : _serialized(() async {
+          final turn = _sharedTurn = Object();
+          try {
+            return await runZoned(commands,
+                zoneValues: {_sharedTurnZoneKey: turn});
+          } finally {
+            _sharedTurn = null;
+          }
+        });
+
+  bool get _hasSharedTurn =>
+      _sharedTurn != null &&
+      identical(Zone.current[_sharedTurnZoneKey], _sharedTurn);
 
   /// Runs [command] in its turn (see [_commandTail]). Outside the running
   /// transaction, waits for it first.
@@ -1430,10 +1436,7 @@ class MySQLConnection {
   Future<T> _serialized<T>(Future<T> Function() command,
       {bool always = false}) async {
     if (!_queueConcurrentCalls) return _inTransactionOf(command, always);
-    if (_sharedTurn case final turn?
-        when identical(Zone.current[_sharedTurnZoneKey], turn)) {
-      return _inTransactionOf(command, always);
-    }
+    if (_hasSharedTurn) return _inTransactionOf(command, always);
     // No await before the command is queued when there is no transaction:
     // the call order is the execution order.
     while (_transactionGate != null && !_inOwnTransaction) {

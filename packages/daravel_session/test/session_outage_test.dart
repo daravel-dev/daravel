@@ -16,7 +16,10 @@ void main() {
   late Map<String, String> cookies;
   FutureOr<void> Function()? during;
 
-  Future<Application> boot(Map<String, String> env) async {
+  Future<Application> boot(
+    Map<String, String> env, {
+    List<Middleware> global = const [],
+  }) async {
     final base = Directory.systemTemp.createTempSync('daravel_session_outage');
     addTearDown(() => base.deleteSync(recursive: true));
     final guard = _User.definition;
@@ -36,6 +39,7 @@ void main() {
         })
         .withLogLevel(LogLevel.emergency)
         .withSession(csrfExcept: const ['*'])
+        .withMiddleware((middleware) => middleware.use(global))
         .withMigrations(const [CreateFeaturesTable()])
         .withAuth(
           (auth) => auth
@@ -67,6 +71,24 @@ void main() {
               ..get('/page', (_) async {
                 await during?.call();
                 return 'page';
+              })
+              ..get('/change/{how}', (request) async {
+                final session = request.session;
+                switch (request.routeParams['how']) {
+                  case 'forget':
+                    session.forget('cart');
+                  case 'pull':
+                    session.pull<Object>('cart');
+                  case 'flush':
+                    session.flush();
+                  case 'token':
+                    session.regenerateToken();
+                  case 'regenerate':
+                    await session.regenerate();
+                  case 'destroy':
+                    await session.regenerate(destroy: true);
+                }
+                return 'changed';
               })
               ..get('/put', (request) async {
                 request.session.put('cart', 1);
@@ -227,6 +249,52 @@ void main() {
     expect(await me(), contains('1'));
   });
 
+  for (final how in [
+    'forget',
+    'pull',
+    'flush',
+    'token',
+    'regenerate',
+    'destroy',
+  ]) {
+    test('a change that leaves nothing behind is lost too: $how', () async {
+      await outage();
+      expect(await status('/put'), 503);
+      shared.down = false;
+      expect(await status('/put'), 200);
+      final before = {...shared.held};
+
+      shared.failRead = 1;
+      expect(await status('/change/$how'), 503);
+      expect(shared.held, before);
+      expect(await status('/change/$how'), 200);
+    });
+  }
+
+  group('a global middleware asked for the user before the session', () {
+    Future<void> login() async {
+      app = await boot(const {}, global: [const _AsksEarly()]);
+      expect(await status('/login'), 200);
+    }
+
+    test('the user of the session is known to the route', () async {
+      await login();
+      expect(await me(), contains('1'));
+      expect(await status('/private'), 200);
+      expect(await status('/beta', method: 'POST'), 200);
+      expect((await flags()).single, contains('1'));
+    });
+
+    test('an outage is still told', () async {
+      await login();
+      shared.down = true;
+      expect(await status('/beta', method: 'POST'), 503);
+      expect(await flags(), isEmpty);
+      expect(await status('/me'), 503);
+      expect(await status('/page'), 200);
+    });
+  });
+
   test('a visitor without a session is a guest, store or not', () async {
     app = await boot(const {});
     shared.down = true;
@@ -274,10 +342,15 @@ void main() {
     expect(await status('/login'), 500, reason: 'nowhere to store it');
     expect(cookies['my_app_session'], before);
 
+    // The login did succeed: its session is stored and sent, also with the
+    // 503 of the other guard. The one that could not be read stays.
     during = () => shared.down = false;
     expect(await status('/late'), 503);
-
+    expect(cookies['my_app_session'], isNot(before));
+    expect(await me(), contains('1'));
     cookies['my_app_session'] = before;
+    expect(await me(), contains('1'));
+
     shared.failRead = 1;
     expect(await status('/login'), 200);
     expect(cookies['my_app_session'], isNot(before));
@@ -416,6 +489,18 @@ final class _Shared implements StrictReadCacheStore, ReplacingCacheStore {
 
   @override
   Object? noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+/// Asks for the user before the route's session has started, as one that
+/// logs who called does.
+final class _AsksEarly implements Middleware {
+  const _AsksEarly();
+
+  @override
+  Future<Response> handle(Request request, Next next) async {
+    await Auth.id();
+    return next(request);
+  }
 }
 
 final class _User extends Model with AuthenticatableModel {

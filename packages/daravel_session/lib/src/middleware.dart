@@ -100,6 +100,10 @@ final class StartSessionMiddleware implements RunsBeforeBindings {
     }
     request.attributes[RequestSession.sessionAttribute] = session;
     Container.current.currentScope?.put<Session>(session);
+    // A guard asked before there was a session (by a global middleware)
+    // knew of no user. It is asked again; a user it has stays.
+    final auth = AuthScope.state();
+    auth.resolved.removeWhere((guard) => auth.users[guard] == null);
     if (_readsOnly(request)) {
       session.makeReadOnly(onWrite: (change) => _onWrite(request, change));
       return next(request);
@@ -117,7 +121,8 @@ final class StartSessionMiddleware implements RunsBeforeBindings {
     }
     await _collectGarbage(manager, config);
 
-    if (request.method == 'GET' &&
+    if (!session.isLeftAlone &&
+        request.method == 'GET' &&
         request.route != null &&
         !_isAjax(request) &&
         request.header('purpose') != 'prefetch') {

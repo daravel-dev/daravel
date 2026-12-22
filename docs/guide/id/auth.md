@@ -132,7 +132,7 @@ dinamai `passwordKey`, yang dikeluarkan Daravel sebagai tambahan:
 `passwordKey` tidak pernah menjadi kolom pencarian.
 
 ## JWT
-<!-- sha256:717373d0ea5c -->
+<!-- sha256:8aec47cf03b3 -->
 
 `Auth.issueJwt(user)` menandatangani token HS256 dengan `JWT_SECRET` (atau
 `APP_KEY`), atau EdDSA atau ES256 dengan `JWT_PUBLIC_KEY` / `JWT_PRIVATE_KEY`.
@@ -167,6 +167,10 @@ user. Tidak diketahui
 apakah token itu sudah dicabut, jadi token tidak diterima, dan jawabannya
 bukan `401`, yang membuat client membuang token yang masih sah. Request tanpa
 token dan route yang tidak pernah menanyakan user tetap berjalan.
+
+Panggil `invalidate()` sebelum pekerjaan yang lambat di route logout. Bila
+request mencapai batas waktunya sebelum pemanggilan itu, client menerima `503`
+dan token-nya masih berlaku, jadi harus mencoba lagi.
 
 Di Linux, token EdDSA ditandatangani dan diverifikasi oleh `libcrypto` sistem
 (OpenSSL 3, `libcrypto.so.3`): token yang sama byte demi byte, sekitar dua

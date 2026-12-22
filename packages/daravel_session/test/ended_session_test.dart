@@ -511,6 +511,57 @@ void main() {
     });
   });
 
+  test('a MySQL driver that names no errors keeps sessions', () async {
+    final dir = Directory.systemTemp.createTempSync('daravel_driver');
+    addTearDown(() => dir.deleteSync(recursive: true));
+    final app = Application.configure(basePath: dir.path)
+        .withEnv({'APP_ENV': 'testing', 'DB_DATABASE': '${dir.path}/a.sqlite'})
+        .withConfig<DatabaseConfig>(
+          (env) =>
+              DatabaseConfig.fromEnv(env, basePath: dir.path).withConnections({
+                'own': ConnectionConfig(
+                  driver: 'plain_mysql',
+                  database: '${dir.path}/a.sqlite',
+                ),
+              }),
+        )
+        .withDatabaseDriver(
+          'plain_mysql',
+          (name, config) => _PlainMySql(SqliteDriver.fromConfig(name, config)),
+        )
+        .withMigrations(const [CreateSessionsTable()])
+        .withLogLevel(LogLevel.emergency)
+        .create();
+    await app.boot();
+    addTearDown(app.shutdown);
+    await app.run(() async {
+      await App.make<Migrator>().run();
+      final handler = DatabaseSessionHandler(
+        connection: 'own',
+        lifetime: const Duration(hours: 1),
+      );
+      await handler.write('a', 'one');
+      await handler.write('a', 'two');
+      expect(await handler.read('a'), 'two');
+
+      await DB.statement('CREATE UNIQUE INDEX one_ip ON sessions (user_agent)');
+      final request = Request.fake(headers: {'user-agent': 'one'});
+      await handler.write('b', 'three', request: request);
+      await expectLater(
+        handler.write('c', 'four', request: request),
+        throwsA(
+          isA<QueryException>().having(
+            (error) => error.sql.toLowerCase(),
+            'sql',
+            startsWith('insert'),
+          ),
+        ),
+        reason: 'no row to update: the first error',
+      );
+      expect(await handler.read('b'), 'three');
+    });
+  });
+
   test('a session saved twice by the route is one session', () async {
     final handler = ArraySessionHandler(lifetime: const Duration(minutes: 1));
     final session = Session(name: 's', handler: handler);
@@ -526,6 +577,49 @@ void main() {
     expect(session.isGone, isTrue);
     expect(handler.payloads, isEmpty);
   });
+}
+
+/// A driver of an application that says it speaks MySQL, and nothing about
+/// its errors ([QueryErrors]).
+final class _PlainMySql implements DatabaseDriver {
+  _PlainMySql(this._inner);
+
+  final DatabaseDriver _inner;
+
+  @override
+  SqlDialect get dialect => SqlDialect.mysql;
+
+  @override
+  String get name => 'plain_mysql';
+
+  @override
+  bool get isConnected => _inner.isConnected;
+
+  @override
+  Future<void> connect() => _inner.connect();
+
+  @override
+  Future<void> close() => _inner.close();
+
+  @override
+  Future<List<Map<String, Object?>>> select(
+    String sql, [
+    List<Object?> bindings = const [],
+  ]) => _inner.select(sql, bindings);
+
+  @override
+  Future<int> execute(String sql, [List<Object?> bindings = const []]) =>
+      _inner.execute(sql, bindings);
+
+  @override
+  Future<Object?> insertGetId(
+    String sql, [
+    List<Object?> bindings = const [],
+  ]) => _inner.insertGetId(sql, bindings);
+
+  @override
+  Future<T> transaction<T>(Future<T> Function(QueryExecutor tx) body) =>
+      _inner.transaction(body);
 }
 
 String text(Response response) =>
