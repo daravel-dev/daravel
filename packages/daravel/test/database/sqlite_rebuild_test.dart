@@ -414,6 +414,16 @@ void main() {
       );
     });
 
+    test('a column named as the rebuild names the saved rowid keeps its '
+        'values', () async {
+      await run([
+        'CREATE TABLE t (id INTEGER PRIMARY KEY, __daravel_rowid TEXT)',
+        "INSERT INTO t VALUES (1, 'hello')",
+      ]);
+      await rebuild('t');
+      expect(await values('SELECT __daravel_rowid FROM t'), ['hello']);
+    });
+
     test('quoted and odd names', () async {
       await run([
         'CREATE TABLE "a ""b"" (c), d" (id INTEGER PRIMARY KEY)',
@@ -600,6 +610,53 @@ void main() {
         expect(await schema.hasColumn('t', 'a'), isFalse);
       },
     );
+
+    for (final (where, broken) in [
+      (
+        'of the table',
+        'CREATE TRIGGER t_broken AFTER INSERT ON t BEGIN '
+            'INSERT INTO nowhere VALUES (1); END',
+      ),
+      (
+        'that is temporary',
+        'CREATE TEMP TRIGGER t_broken AFTER INSERT ON main.t BEGIN '
+            'INSERT INTO nowhere VALUES (1); END',
+      ),
+      (
+        'that does not name the table',
+        'CREATE TRIGGER other_broken AFTER INSERT ON other BEGIN '
+            'INSERT INTO nowhere VALUES (1); END',
+      ),
+    ]) {
+      test('a broken trigger $where does not hide one the change '
+          'breaks', () async {
+        await run([
+          'DROP VIEW v2',
+          'DROP VIEW v',
+          'DROP TRIGGER t_upd',
+          if (where == 'that does not name the table')
+            'DROP TRIGGER t_ins'
+          else
+            'DROP TRIGGER other_ins',
+          broken,
+        ]);
+        await expectRefused(
+          't',
+          dropA,
+          stateError(
+            contains(
+              where == 'that does not name the table'
+                  ? 'the trigger [other_ins]: '
+                  : 'the trigger [t_ins]: ',
+            ),
+          ),
+        );
+        // The probe took no trigger away.
+        final before = await objects();
+        await schema.table('t', (t) => t.string('b').nullable().change());
+        expect(await objects(), before);
+      });
+    }
 
     test('one that was broken before does not fail the rebuild', () async {
       await run([

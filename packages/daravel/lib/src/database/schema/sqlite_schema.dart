@@ -415,7 +415,14 @@ final class SqliteTableRebuilder {
           if (sources[column.name.toLowerCase()] case final source?)
             (from: _quote(source), to: _quote(column.name)),
     ];
-    const savedRowid = '"__daravel_rowid"';
+    // Two columns of one name would take each other's values.
+    var savedName = '__daravel_rowid';
+    while (existing.any(
+      (c) => sqliteSameName(c['name'] as String, savedName),
+    )) {
+      savedName += '_';
+    }
+    final savedRowid = _quote(savedName);
     await _executor.execute(
       'CREATE TABLE $backup AS SELECT '
       '${[rowid == null ? 'NULL AS $savedRowid' : '$rowid AS $savedRowid', for (final c in copied) '${c.from} AS ${c.from}'].join(', ')} '
@@ -650,35 +657,52 @@ final class SqliteTableRebuilder {
   /// The views and triggers that name [table] and do not work, with the
   /// error. SQLite reads them only when they are used, so each is compiled
   /// (`EXPLAIN` runs nothing): a view with a `SELECT`, a trigger with the
-  /// statement that fires it.
+  /// statement that fires it. That compiles every trigger of its table, so
+  /// when it fails each is tried without the others: one that was broken
+  /// before must not hide one the change breaks.
   Future<Map<String, String>> _brokenObjects(String table) async {
     final result = <String, String>{};
-    Future<void> compile(String object, String sql) async {
+    Future<String?> compile(String sql) async {
       try {
         await _executor.select('EXPLAIN $sql');
+        return null;
       } on QueryException catch (error) {
-        result[object] = '${error.previous}'.split('\n').first.trim();
+        return '${error.previous}'.split('\n').first.trim();
       } on OperationCancelledException {
         // Says nothing about the object.
         rethrow;
       } on Exception catch (error) {
-        result[object] = '$error'.split('\n').first.trim();
+        return '$error'.split('\n').first.trim();
       }
     }
 
-    final fired = <(String, String), List<String>>{};
-    for (final master in const ['sqlite_master', 'sqlite_temp_master']) {
+    // By table: every trigger, and by event those that name [table].
+    final triggers = <String, Set<String>>{};
+    final fired = <(String, String), List<({String object, String quoted})>>{};
+    for (final (schema, master) in const [
+      ('main', 'sqlite_master'),
+      ('temp', 'sqlite_temp_master'),
+    ]) {
       for (final row in await _executor.select(
         'SELECT type, name, tbl_name, sql FROM $master '
         "WHERE type IN ('view', 'trigger') ORDER BY rowid",
       )) {
         final sql = '${row['sql']}';
         final name = row['name'] as String;
+        final target = row['tbl_name'] as String;
+        final quoted = '$schema.${_quote(name)}';
+        final object =
+            '${schema == 'temp' ? 'temporary ' : ''}${row['type']} [$name]';
+        if (row['type'] == 'trigger') {
+          (triggers[target.toLowerCase()] ??= {}).add(quoted);
+        }
         if (!sql.toLowerCase().contains(table.toLowerCase())) {
           continue;
         }
         if (row['type'] == 'view') {
-          await compile('view [$name]', 'SELECT * FROM ${_quote(name)}');
+          if (await compile('SELECT * FROM $quoted') case final error?) {
+            result[object] = error;
+          }
           continue;
         }
         // The first of the three words is the event: the name before it
@@ -691,31 +715,39 @@ final class SqliteTableRebuilder {
               const {'INSERT', 'UPDATE', 'DELETE'}.contains,
               orElse: () => 'INSERT',
             );
-        (fired[(row['tbl_name'] as String, event)] ??= []).add(name);
+        (fired[(target, event)] ??= []).add((object: object, quoted: quoted));
       }
     }
-    for (final MapEntry(key: (target, event), value: names) in fired.entries) {
+    for (final MapEntry(key: (target, event), value: named) in fired.entries) {
       final into = _quote(target);
-      final object =
-          'trigger${names.length == 1 ? '' : 's'} '
-          '${names.map((n) => '[$n]').join(', ')}';
-      if (event == 'UPDATE') {
-        final columns = [
+      final columns = [
+        if (event == 'UPDATE')
           for (final row in await sqliteTableColumns(_executor, into))
             if (row['hidden'] == null || row['hidden'] == 0)
               _quote(row['name'] as String),
-        ];
-        await compile(
-          object,
+      ];
+      final sql = switch (event) {
+        'UPDATE' =>
           'UPDATE $into SET ${columns.map((c) => '$c = $c').join(', ')}',
-        );
-      } else {
-        await compile(
-          object,
-          event == 'DELETE'
-              ? 'DELETE FROM $into'
-              : 'INSERT INTO $into DEFAULT VALUES',
-        );
+        'DELETE' => 'DELETE FROM $into',
+        _ => 'INSERT INTO $into DEFAULT VALUES',
+      };
+      if (await compile(sql) == null) {
+        continue;
+      }
+      for (final trigger in named) {
+        await _executor.execute('SAVEPOINT daravel_probe');
+        for (final other in triggers[target.toLowerCase()]!) {
+          if (other != trigger.quoted) {
+            await _executor.execute('DROP TRIGGER $other');
+          }
+        }
+        final error = await compile(sql);
+        await _executor.execute('ROLLBACK TO SAVEPOINT daravel_probe');
+        await _executor.execute('RELEASE SAVEPOINT daravel_probe');
+        if (error != null) {
+          result[trigger.object] = error;
+        }
       }
     }
     return result;
