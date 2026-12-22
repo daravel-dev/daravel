@@ -1210,6 +1210,10 @@ an application sees" ([Versioning](releases.md#versioning)).
   dan SQLite; di MySQL dan MariaDB baris disisipkan dan, kalau sudah ada,
   diperbarui berdasarkan `id`. Jadi `sessions.id` harus primary key atau unik,
   seperti di migration Laravel.
+- Di Linux yang tidak mengenal perintah lock `F_OFD_SETLK` (beberapa
+  sandbox, misalnya gVisor lama), store cache `file` dan server 1.29 atau
+  yang lebih lama di direktori yang sama tidak saling melihat lock-nya:
+  hentikan server lama sebelum menjalankan yang baru.
 - `guard.logout()` mengganti `session.id`: apa pun yang Anda simpan di tempat
   lain dengan id itu harus ikut dipindahkan. `Session(id: x)` mendapat id
   lain saat `start()` bila store tidak punya sesi `x`: baca `session.id`

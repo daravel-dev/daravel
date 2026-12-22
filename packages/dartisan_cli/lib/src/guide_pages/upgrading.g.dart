@@ -1124,6 +1124,10 @@ application sees" ([Versioning](releases.md#versioning)).
   SQLite; on MySQL and MariaDB it inserts and, when the row exists, updates it
   by `id`. So `sessions.id` must be the primary key or unique, as in Laravel's
   migration.
+- On a Linux that does not know the lock command `F_OFD_SETLK` (some
+  sandboxes, such as an old gVisor), the `file` cache store and a server of
+  1.29 or earlier on the same directory do not see each other's locks: stop
+  the old server before you start the new one.
 - `guard.logout()` changes `session.id`: what you keep under that id
   elsewhere must move with it. `Session(id: x)` takes another id at `start()`
   when the store holds no session `x`: read `session.id` after it.

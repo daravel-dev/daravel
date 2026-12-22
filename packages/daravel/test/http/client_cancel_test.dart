@@ -203,6 +203,84 @@ void main() {
     });
   });
 
+  for (final (what, send) in [
+    ('a GET', () => Http.get(_url)),
+    // More than dart:io holds back until the request is closed.
+    ('a large body', () => Http.post(_url, body: 'x' * 65536)),
+  ]) {
+    test('sends nothing of $what when the time is up just as the connection '
+        'opens', () async {
+      final token = CancellationToken()
+        ..expireIn(const Duration(minutes: 1), 'x');
+      final uncaught = <Object>[];
+      app.container.instance<HttpClientFactory>(
+        HttpClientFactory(
+          clientFactory: () =>
+              HttpClient()
+                ..connectionFactory = (uri, _, _) async {
+                  final task = await Socket.startConnect(uri.host, uri.port);
+                  return ConnectionTask.fromSocket(
+                    // Past before a timer fires.
+                    task.socket.whenComplete(
+                      () => token.expireIn(Duration.zero, 'x'),
+                    ),
+                    task.cancel,
+                  );
+                },
+        ),
+      );
+      final outcome = Completer<Object?>();
+      runZonedGuarded(
+        () => unawaited(
+          app
+              .run(() => token.run(send))
+              .then<void>(outcome.complete, onError: outcome.complete),
+        ),
+        (error, _) => uncaught.add(error),
+      );
+      expect(
+        await outcome.future.timeout(soon),
+        isA<OperationCancelledException>(),
+      );
+      await waitFor(() => closed.isNotEmpty && closed.single);
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      expect(received, [0]);
+      expect(uncaught, isEmpty);
+    });
+  }
+
+  test('left running by work that ended, it stops at the time of that work, '
+      'says so and is not tried again', () async {
+    await app.run(() async {
+      final token = CancellationToken()
+        ..expireIn(const Duration(milliseconds: 300), 'x');
+      final left = token.run(
+        () => Http.breaker(service: 'left', failures: 1).retry(3).get(_url),
+      );
+      final ended = expectLater(
+        left,
+        throwsA(
+          isA<OperationCancelledException>().having(
+            (e) => e.message,
+            'message',
+            contains('the time of the work that sent it was up'),
+          ),
+        ),
+      );
+      await waitFor(() => received.any((n) => n > 0));
+      token.disarm(); // The work has ended in time.
+      await ended.timeout(soon);
+      await waitFor(() => closed.single);
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      expect(sockets, hasLength(1));
+      expect(token.listenerCount, 0);
+      // It tells nothing about the service.
+      answer = 'HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nok';
+      final next = await Http.breaker(service: 'left', failures: 1).get(_url);
+      expect(next.body, 'ok');
+    });
+  });
+
   test('stops when the time of its work is up, before anybody cancels '
       'it', () async {
     await app.run(() async {

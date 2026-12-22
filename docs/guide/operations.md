@@ -404,6 +404,10 @@ connection back and does not write after the client was told it failed:
 | an after-commit callback | the callbacks run to their end: the transaction has committed |
 | anything else | it runs on until its next query, lock or dispatch, which throws |
 
+A call that a payment gateway or a queue driver of your own has begun is not
+ended by the cancel, so give its client a timeout. The gateways of
+`daravel_payments` have the one of the `Http` client (30 s).
+
 A query is stopped with PostgreSQL's cancel request, or with `KILL QUERY` over
 a second connection on MySQL and MariaDB, so those servers need room for one
 more connection then. Behind a load balancer that second connection may reach
