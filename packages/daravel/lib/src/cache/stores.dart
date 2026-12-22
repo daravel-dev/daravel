@@ -2410,11 +2410,13 @@ final class DatabaseStore
     );
     final value = grammar.wrap('value');
     final now = grammar.wrap('$table.value');
+    final least = grammar.excludedValue('value');
     switch (executor.dialect) {
       case SqlDialect.postgres:
         final rows = await executor.select(
           '${insert.sql}, $value = '
-          'GREATEST(CAST($now AS BIGINT) + 1, $floor) RETURNING $value',
+          'GREATEST(CAST($now AS BIGINT) + 1, CAST($least AS BIGINT)) '
+          'RETURNING $value',
           insert.bindings,
         );
         return int.parse('${rows.single['value']}');
@@ -2422,7 +2424,8 @@ final class DatabaseStore
         // The one value MySQL answers a write with. None: it was inserted.
         final raised = await executor.insertGetId(
           '${insert.sql}, $value = '
-          'LAST_INSERT_ID(GREATEST(CAST($now AS SIGNED) + 1, $floor))',
+          'LAST_INSERT_ID(GREATEST(CAST($now AS SIGNED) + 1, '
+          'CAST($least AS SIGNED)))',
           insert.bindings,
         );
         return raised as int? ?? floor;
@@ -2430,7 +2433,8 @@ final class DatabaseStore
         Future<int> raised() async {
           final executor = await db.executor(connection);
           await executor.execute(
-            '${insert.sql}, $value = MAX(CAST($now AS INTEGER) + 1, $floor)',
+            '${insert.sql}, $value = '
+            'MAX(CAST($now AS INTEGER) + 1, CAST($least AS INTEGER))',
             insert.bindings,
           );
           final row = await db

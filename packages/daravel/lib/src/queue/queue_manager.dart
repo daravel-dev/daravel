@@ -1971,8 +1971,9 @@ final class QueueManager {
             ? await pushed()
             : await CancellationToken.uncancellable(pushed);
         final db = database;
-        if (driver is DatabaseQueue && db != null) {
-          // The row is there once the transaction around it commits.
+        if (db != null && (driver is DatabaseQueue || keys.isInTransaction)) {
+          // The row is there once the transaction around it commits, and a
+          // statement that fails in one would end it.
           await db.afterCommit(() => _own(keys, locks));
         } else {
           await _own(keys, locks);
@@ -2000,6 +2001,11 @@ final class QueueManager {
         try {
           await debounce.own(locks.owner!, locks.replaced, locks.wait!);
         } on Object catch (error) {
+          if (debounce.isInTransaction) {
+            // One that [DatabaseManager.afterCommit] does not know. The
+            // database may have rolled it back, so its body must hear of it.
+            rethrow;
+          }
           logger?.warning(
             'The debounced job ${debounce.job.displayName} is queued, but the '
             'store could not note that it replaces the ones before it: they '
@@ -2663,6 +2669,14 @@ final class _Debounce {
 
   static int get _now => Clock.now().millisecondsSinceEpoch;
 
+  /// Whether what is written now is part of an open transaction.
+  bool get isInTransaction => switch (store.store) {
+    DatabaseStore(:final db, :final connection) => db.inTransactionOn(
+      connection,
+    ),
+    _ => false,
+  };
+
   /// Whether a newer dispatch took over from [owner]. Not when there is no
   /// owner at all: the store may have lost it, and a lost update is worse
   /// than an extra run.
@@ -2789,13 +2803,19 @@ final class _Debounce {
       }
       // Of dispatches that come here at once, an older one must not write
       // over a newer one: the newer one would run beside the newest.
-      if (await store.putOver(key, current, owner, ttl: ttl)) {
-        await store.put(_oldKey, owner, ttl: ttl);
-        break;
+      final written = await store.putOver(key, current, owner, ttl: ttl);
+      if (!written && current == null && attempt > 1) {
+        // Nobody was faster: there is an entry that this framework cannot
+        // read, such as the owner of a Laravel application.
+        await store.put(key, owner, ttl: ttl);
+      } else if (!written) {
+        if (attempt >= 100) {
+          throw StateError('[$key] kept changing.');
+        }
+        continue;
       }
-      if (attempt >= 100) {
-        throw StateError('[$key] kept changing.');
-      }
+      await store.put(_oldKey, owner, ttl: ttl);
+      break;
     }
     final due = await store.get<int>(_dueKey);
     if (due != null) {

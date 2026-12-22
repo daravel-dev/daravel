@@ -180,6 +180,58 @@ void debounceLockTests(
     expect(_ran, [3]);
   });
 
+  test('an owner that this framework cannot read, such as one of Laravel, is '
+      'replaced', () async {
+    final key = JobProcessor.debounceKey(const Sync(0, 'a'));
+    final prefix = app.config.section<CacheConfig>().prefix;
+    await app.run(
+      () => DB.table('cache').insert({
+        'key': '$prefix$key',
+        'value': 's:5:"owner";',
+        'expiration': DatabaseStore.foreverExpiration,
+      }),
+    );
+    await push(1, 'a');
+    final keys = await app.run(
+      () async => Queue.manager.processor.debounceStore!()!,
+    );
+    expect(await keys.get<String>(key), isNotNull);
+    await push(2, 'a');
+    await work();
+    expect(_ran, [2]);
+  });
+
+  test('on a queue outside the database the newest is noted once the '
+      'transaction has committed, not inside', () async {
+    final key = JobProcessor.debounceKey(const Sync(0, 'a'));
+    Future<String?> owner() =>
+        Queue.manager.processor.debounceStore!()!.get<String>(key);
+    Future<void> dispatch(int number, {bool fail = false}) => app.run(
+      () => DB.transaction(() async {
+        final before = await owner();
+        await Queue.manager.push(
+          Sync(number, 'a'),
+          connection: 'memory',
+          afterCommit: false,
+        );
+        // An error of that statement would end the transaction, and nobody
+        // would hear of it.
+        expect(await owner(), before);
+        if (fail) {
+          throw const FormatException('rolled back');
+        }
+      }),
+    );
+    await dispatch(1);
+    final first = await app.run(owner);
+    expect(first, isNotNull);
+    await dispatch(2);
+    final second = await app.run(owner);
+    expect(second, isNot(first));
+    await expectLater(dispatch(3, fail: true), throwsFormatException);
+    expect(await app.run(owner), second);
+  });
+
   if (!atOnce) {
     return;
   }
