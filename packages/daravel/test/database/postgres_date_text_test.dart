@@ -6,21 +6,24 @@ import 'package:test/test.dart';
 const _date = 1082, _timestamp = 1114, _timestamptz = 1184;
 
 /// The text as it was made before the digits were written into a template
-/// (#750): what [PostgresDriver.dateText] must give for every date.
+/// (#750): what [PostgresDriver.dateText] must give for every date. Before the
+/// year 1 it is the text of PostgreSQL, which has no year 0 but 1 BC.
 String _reference(DateTime date, int oid) {
   String two(int value) => value.toString().padLeft(2, '0');
   final utc = date.toUtc();
+  final era = utc.year < 1 ? ' BC' : '';
+  final year = utc.year < 1 ? 1 - utc.year : utc.year;
   final day =
-      '${utc.year.toString().padLeft(4, '0')}-${two(utc.month)}-${two(utc.day)}';
+      '${year.toString().padLeft(4, '0')}-${two(utc.month)}-${two(utc.day)}';
   if (oid == _date) {
-    return day;
+    return '$day$era';
   }
   final micros = utc.millisecond * 1000 + utc.microsecond;
   final fraction = micros == 0
       ? ''
       : '.${micros.toString().padLeft(6, '0').replaceFirst(RegExp(r'0+$'), '')}';
   return '$day ${two(utc.hour)}:${two(utc.minute)}:${two(utc.second)}'
-      '$fraction${oid == _timestamptz ? '+00' : ''}';
+      '$fraction${oid == _timestamptz ? '+00' : ''}$era';
 }
 
 /// Dates around every edge of the text, then [count] random ones.

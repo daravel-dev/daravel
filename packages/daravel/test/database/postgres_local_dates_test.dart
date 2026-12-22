@@ -117,5 +117,29 @@ void main() {
         null,
       ]);
     });
+
+    test('a date before the year 1 has the text of the server, which finds '
+        'it again', () async {
+      for (final date in [
+        '0044-03-15 BC',
+        '0001-01-01 BC',
+        '4714-11-24 BC',
+        '0001-01-01',
+      ]) {
+        for (final type in ['date', 'timestamp', 'timestamptz']) {
+          final row = (await db.select(
+            "SELECT '$date'::$type AS d, '$date'::$type::text AS text",
+          )).single;
+          final text = (row['d']! as DatabaseDateTime).text;
+          expect(text, row['text']);
+          expect(
+            (await db.select("SELECT ?::$type = '$date'::$type AS same", [
+              text,
+            ])).single['same'],
+            isTrue,
+          );
+        }
+      }
+    });
   }, skip: url == null || url.isEmpty ? 'DARAVEL_TEST_PG not set' : false);
 }

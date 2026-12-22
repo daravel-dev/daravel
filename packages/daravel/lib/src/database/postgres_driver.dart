@@ -949,7 +949,8 @@ final class PostgresDriver
 
   /// [date] as PostgreSQL's text output for the type [oid] (what PDO gives
   /// Laravel): `2024-01-01`, `2024-01-01 10:00:00.5`, `...+00` for a
-  /// `timestamptz`, which the driver reads in UTC.
+  /// `timestamptz`, which the driver reads in UTC; `0044-03-15 BC` before the
+  /// year 1.
   @visibleForTesting
   static String dateText(DateTime date, int oid) {
     final utc = date.toUtc();
@@ -957,19 +958,22 @@ final class PostgresDriver
     final isDate = oid == _PgExecutor._date;
     final isZoned = oid == _PgExecutor._timestamptz;
     final micros = utc.millisecond * 1000 + utc.microsecond;
-    if (year < 0 || year > 9999) {
-      // A year of five or six digits, or a negative one, as `padLeft` gives it.
+    if (year < 1 || year > 9999) {
+      // A year of five or six digits, or one before the year 1: PostgreSQL has
+      // no year 0, which is 1 BC.
+      final era = year < 1 ? ' BC' : '';
       String two(int value) => value.toString().padLeft(2, '0');
       final day =
-          '${year.toString().padLeft(4, '0')}-${two(utc.month)}-${two(utc.day)}';
+          '${(year < 1 ? 1 - year : year).toString().padLeft(4, '0')}-'
+          '${two(utc.month)}-${two(utc.day)}';
       if (isDate) {
-        return day;
+        return '$day$era';
       }
       final fraction = micros == 0
           ? ''
           : '.${micros.toString().padLeft(6, '0').replaceFirst(RegExp(r'0+$'), '')}';
       return '$day ${two(utc.hour)}:${two(utc.minute)}:${two(utc.second)}'
-          '$fraction${isZoned ? '+00' : ''}';
+          '$fraction${isZoned ? '+00' : ''}$era';
     }
     // The usual four-digit year: digits written into a template, as
     // [jsonDate] does.

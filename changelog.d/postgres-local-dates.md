@@ -4,4 +4,5 @@
 
 ### Fixed
 
+- PostgreSQL: the text of a date before the year 1 (`DatabaseDateTime.text`, and the JSON of a column without a cast) is the server's, `0044-03-15 BC`. It was `0-43-03-15`, which the server does not read.
 - PostgreSQL: each date of a list bound to an array is stored as it would be alone. `WHERE starts_at = ANY(?)` with a list of local `DateTime`s now finds the rows; it compared with the wall clock. A list of `Clock.nowIn(...)` can be bound too; it failed with "Could not infer array type".
