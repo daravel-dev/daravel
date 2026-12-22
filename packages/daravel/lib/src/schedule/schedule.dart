@@ -1040,8 +1040,9 @@ final class Scheduler {
         try {
           await store.getStrict<int>(interruptKey);
         } on DamagedCacheEntryException {
-          // The count is lost, and `add` leaves its file alone.
-          await store.forever(interruptKey, 0);
+          // The count is lost. The next interrupt counts from zero again;
+          // a zero written here could hide one that has just been counted.
+          return 0;
         }
       }
     } on Object catch (error, stackTrace) {

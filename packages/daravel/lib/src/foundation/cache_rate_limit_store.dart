@@ -291,7 +291,7 @@ final class CacheRateLimitStore implements AlgorithmRateLimitStore {
     if (await attempts(key, decay) < maxAttempts) {
       return Duration.zero;
     }
-    final resetAtMs = _int(await _read(store, '$prefix$key:timer'));
+    final resetAtMs = _int(await _windowEnd(store, '$prefix$key:timer', decay));
     return resetAtMs == 0
         ? Duration.zero
         : _until(DateTime.fromMillisecondsSinceEpoch(resetAtMs, isUtc: true));

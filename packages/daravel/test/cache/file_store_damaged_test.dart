@@ -205,6 +205,12 @@ void main() {
         reason: part,
       );
     }
+    // Asked before any attempt finds the damage.
+    fileOf('rate_limiter:a:timer').writeAsStringSync('');
+    expect(
+      await limits.availableIn('a', 2, minute),
+      greaterThan(Duration.zero),
+    );
     expect(errors, isEmpty);
   });
 

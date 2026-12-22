@@ -73,9 +73,9 @@ final class CacheJwtDenylist implements JwtDenylist {
             : await store.get(key);
         return revoked != null;
       } on DamagedCacheEntryException {
-        // Under tags it may be the id of a tag, which says nothing about
-        // this token.
-        if (store is TaggedCacheStore) {
+        // A store around it (tags) may keep entries of its own there, which
+        // say nothing about this token.
+        if (store is! FileStore) {
           rethrow;
         }
         return true;
