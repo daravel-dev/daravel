@@ -8,6 +8,7 @@ import 'dart:io' as io show HttpException;
 import 'dart:isolate';
 
 import 'package:daravel/daravel.dart';
+import 'package:daravel/src/server/exit_backstop.dart';
 import 'package:daravel/src/server/memory_watch.dart';
 import 'package:daravel_native/daravel_native.dart';
 import 'package:daravel_native/src/preflight.dart';
@@ -233,6 +234,8 @@ void main() {
       final memory = FakeMemory(every: const Duration(milliseconds: 50))
         ..install();
       addTearDown(() => MemoryProbe.current = const MemoryProbe());
+      // The server stops for its memory in the process of the tests.
+      ExitBackstop.enabled = false;
       final port = await freePort();
       final code = Application.serveWith(
         _watched,

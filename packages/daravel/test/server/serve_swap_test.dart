@@ -24,7 +24,7 @@ import '../support/temp_directory.dart';
 void main() =>
     swapUnderLoad(p.join('test', 'server', 'fixtures', 'swap_server.dart'));
 
-/// The test, of the server [script] runs with [environment] added;
+/// The tests, of the server [script] runs with [environment] added;
 /// [banner] is a line it logs when it listens, for the engine
 /// `package:daravel_native` runs this on (#762). [compiled] is false for a
 /// script whose packages have a build hook: a kernel file has no native
@@ -205,10 +205,9 @@ void swapUnderLoad(
       final directory = await Directory.systemTemp.createTemp('daravel_swap_');
       File(p.join(directory.path, 'version')).writeAsStringSync('1');
       final port = await freePorts();
-      final program = await compileProgram(
-        p.join('test', 'server', 'fixtures', 'swap_server.dart'),
-        directory,
-      );
+      final program = compiled
+          ? await compileProgram(script, directory)
+          : script;
       // Process.start gives a pipe, which nobody takes for a terminal.
       final server = await Process.start(
         '/bin/sh',
@@ -219,7 +218,7 @@ void swapUnderLoad(
           program,
           '$port',
         ],
-        environment: {'SERVED_DIRECTORY': directory.path},
+        environment: {'SERVED_DIRECTORY': directory.path, ...environment},
       );
       final output = StringBuffer();
       for (final stream in [server.stdout, server.stderr]) {
