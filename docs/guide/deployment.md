@@ -921,6 +921,12 @@ the HTTP worker that asked): keep the
 platform's stop timeout above it (see
 [Operations](operations.md#graceful-shutdown)).
 
+A `SIGTERM` that comes while the server still boots lets the provider
+that is booting finish, then releases the ones before it as a stop does,
+and the process ends with exit code 0. A boot that hangs is given
+`SHUTDOWN_TIMEOUT` as well; then the process exits, with a warning. A
+second signal ends it at once.
+
 A connection that is still in the kernel's accept queue when step 2
 begins is refused: point the load balancer's health check at `/up/ready`
 and give it time to take the server out of rotation before the signal

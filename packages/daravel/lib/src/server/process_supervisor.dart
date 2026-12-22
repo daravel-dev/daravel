@@ -191,7 +191,14 @@ final class ProcessSupervisor {
   final Set<Timer> _restarts = <Timer>{};
   final Completer<void> _done = Completer<void>();
   bool _stopping = false;
+  bool _started = false;
   int _exitCode = 0;
+
+  /// Whether a signal stopped it before every process was ready: [start]
+  /// throws then, though nothing failed.
+  @internal
+  bool get stoppedWhileStarting => _stoppedWhileStarting;
+  bool _stoppedWhileStarting = false;
 
   /// Spawns whose `Process.start` has not returned yet: [done] waits for
   /// them too, since [stop] cannot signal a child it does not know of.
@@ -241,6 +248,7 @@ final class ProcessSupervisor {
       await _spawn(i);
     }
     await Future.wait([for (var i = 0; i < processes; i++) _waitReady(i)]);
+    _started = true;
     logger.info(
       'Daravel: $processes processes listening on ${options.host}:'
       '${ports.first}-${ports.last}. Proxy upstream:\n${upstreamBlock()}',
@@ -788,6 +796,7 @@ final class ProcessSupervisor {
 
   void _onSignal(String name) {
     logger.info('Received $name, stopping ${_children.length} processes...');
+    _stoppedWhileStarting = !_started && !_stopping;
     unawaited(stop());
   }
 }

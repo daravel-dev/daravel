@@ -508,6 +508,37 @@ void main() {
       expect(Container.rootOrNull, isNot(same(app.container)));
     });
 
+    test('during the boot is no failed start: it waits for a slow hook, and '
+        'throws what the release could not do', () async {
+      final booting = Completer<void>();
+      final gate = Completer<void>();
+      final app =
+          build([
+              _Provider(
+                'A',
+                onBoot: (_) {
+                  booting.complete();
+                  return gate.future;
+                },
+              ),
+            ]).withShutdown((_) async {
+              // Longer than a failed start waits for one step.
+              await Future<void>.delayed(const Duration(milliseconds: 900));
+              trace.add('hook');
+              throw StateError('the hook fails');
+            }).create()
+            ..failedStartTimeout = const Duration(milliseconds: 50);
+      final boot = expectLater(
+        app.boot(),
+        failsAs('The application was shut down before it had booted.'),
+      );
+      await booting.future;
+      final shutdown = expectLater(app.shutdown(), failsAs('the hook fails'));
+      gate.complete();
+      await Future.wait([boot, shutdown]);
+      expect(trace, containsAllInOrder(['A shut down', 'hook', 'log closed']));
+    });
+
     test('from a boot step ends the boot after it', () async {
       final app = build([
         _Provider('A', onBoot: (c) => c.make<Application>().shutdown()),

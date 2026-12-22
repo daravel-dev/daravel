@@ -985,6 +985,12 @@ request atau job yang lambat (di bawah supervisor, `Application.restart`
 hanya mengganti worker HTTP yang memintanya): jaga stop timeout platform tetap di atasnya (lihat
 [Operasional](operations.md#graceful-shutdown)).
 
+`SIGTERM` yang datang saat server masih boot membiarkan provider yang
+sedang boot selesai dulu, lalu melepas provider sebelumnya seperti pada
+penghentian biasa, dan proses berakhir dengan exit code 0. Boot yang
+menggantung juga diberi waktu `SHUTDOWN_TIMEOUT`; setelah itu proses keluar
+dengan sebuah peringatan. Sinyal kedua langsung mengakhiri proses.
+
 Koneksi yang masih berada di antrean accept kernel saat langkah 2 dimulai
 ditolak. Karena itu arahkan health check load balancer ke `/up/ready` dan
 beri waktu untuk mengeluarkan server dari rotasi sebelum sinyal dikirim

@@ -104,12 +104,19 @@ import 'serve_guard.dart';
 import 'server_sizing.dart';
 import 'service_provider.dart';
 import 'shared_result.dart';
+import 'start_stop.dart';
 import 'url_redaction.dart';
 
 part 'cache_jwt_denylist.dart';
 part 'cache_rate_limit_store.dart';
 part 'embedded_workers.dart';
 part 'isolate_state.dart';
+
+/// Ends the boot of an application that was shut down meanwhile.
+final class _StoppedBeforeBooted extends StateError {
+  _StoppedBeforeBooted()
+    : super('The application was shut down before it had booted.');
+}
 
 final class _RoutingConfig {
   const _RoutingConfig({
@@ -784,6 +791,12 @@ final class Application {
     () => container.runBound<Future<void>>(() async {
       try {
         await _boot();
+      } on _StoppedBeforeBooted catch (error) {
+        // Not a failure: a shutdown like any other, which waits for what
+        // still writes. Who asked for it gets its result ([shutdown]).
+        onStartFailed?.call(error);
+        await _release();
+        rethrow;
       } on Object catch (error) {
         onStartFailed?.call(error);
         await _releaseFailedStart();
@@ -803,9 +816,50 @@ final class Application {
 
   void _checkNotStopped() {
     if (_stopRequested) {
-      throw StateError('The application was shut down before it had booted.');
+      throw _StoppedBeforeBooted();
     }
   }
+
+  /// What stops this application while it starts, on its own or under
+  /// [serveWith] ([StartStop]).
+  StartStop _startStop() => StartStop(
+    stop: (why) {
+      if (_hasLogger) {
+        logger.info('$why, stopping...');
+      }
+      // Booted and not serving yet: the start sees that it was asked, and
+      // releases in its own order.
+      if (!_booted || _engine != null) {
+        shutdown().ignore();
+      }
+    },
+    within: () {
+      final unset = const ServeOptions().shutdownTimeout;
+      if (!_hasLogger) {
+        // The boot has not read the environment yet.
+        return unset;
+      }
+      try {
+        return env.duration('SHUTDOWN_TIMEOUT', unset);
+      } on Object {
+        // Refused by the server once it has booted.
+        return unset;
+      }
+    },
+    onOverdue: (within) async {
+      if (_hasLogger) {
+        logger.warning(
+          'The start did not end within the ${within.inMilliseconds / 1000}s '
+          'of SHUTDOWN_TIMEOUT after it was asked to stop; the process exits '
+          'without releasing the rest.',
+        );
+        await logger.close().timeout(
+          const Duration(seconds: 1),
+          onTimeout: () {},
+        );
+      }
+    },
+  );
 
   /// Called with the error of a start that failed (the boot, or [serve]
   /// before it served), before what the start opened is released: a worker
@@ -2746,12 +2800,31 @@ final class Application {
       probe.overrideEnv(flags);
     }
     probe.sizeForServing();
-    // Releases what it started when it fails.
-    await probe._bootGuarded(guard);
+    // Before the boot, which may take a while: what had booted is released
+    // when the process is asked to stop meanwhile (#1037).
+    final starting = probe._startStop()
+      ..watchSignals()
+      ..watchParent(Platform.environment);
+    try {
+      // Releases what it started when it fails.
+      await probe._bootGuarded(guard);
+    } on _StoppedBeforeBooted {
+      try {
+        // A failure of the release is thrown, as after serving.
+        await probe.shutdown();
+      } finally {
+        await starting.close();
+      }
+      return 0;
+    } on Object {
+      await starting.close();
+      rethrow;
+    }
     try {
       return await _serveBooted(
         factory,
         probe,
+        starting,
         host: host,
         port: port,
         isolates: isolates,
@@ -2771,14 +2844,17 @@ final class Application {
       // what the boot opened is closed. The refusal is what is thrown.
       await probe._releaseFailedStart();
       rethrow;
+    } finally {
+      await starting.close();
     }
   }
 
   /// [serveWith] once [probe], the application of the main isolate, has
-  /// booted.
+  /// booted; [starting] hears a stop until something serves.
   static Future<int> _serveBooted(
     ApplicationFactory factory,
-    Application probe, {
+    Application probe,
+    StartStop starting, {
     required String? host,
     required int? port,
     required int? isolates,
@@ -2793,6 +2869,11 @@ final class Application {
     required int? processes,
     required List<String> childArguments,
   }) async {
+    if (starting.asked) {
+      // The stop came in the last step of the boot.
+      await probe.shutdown();
+      return 0;
+    }
     // APP_ISOLATES=auto chose several isolates, and the booted application
     // shows a store or queue of one isolate the environment did not (one
     // of withCacheStore or a provider): one isolate, without a second boot
@@ -2877,6 +2958,9 @@ final class Application {
       final logger = probe.logger;
       final health = probe.healthPath;
       await probe.shutdown();
+      if (starting.asked) {
+        return 0;
+      }
       // A swap (SIGHUP) starts what is at the path this process was
       // started from now: a symlink moved to a new release starts that
       // release. Found on the PATH instead, the same executable again.
@@ -2885,7 +2969,7 @@ final class Application {
         resolved: Platform.resolvedExecutable,
         logger: logger,
       );
-      return await ProcessSupervisor(
+      final supervisor = ProcessSupervisor(
         executable: Platform.resolvedExecutable,
         arguments: selfArguments(childArguments),
         options: options,
@@ -2901,7 +2985,18 @@ final class Application {
           // environment given here; checked here as the child reads it.
           'DARAVEL_PROCESS_OVERRIDES': probe._handedToChildren(children),
         },
-      ).run();
+      );
+      // It watches the signals from the moment it runs.
+      final running = supervisor.run();
+      starting.handOver();
+      try {
+        return await running;
+      } on StateError {
+        if (supervisor.stoppedWhileStarting) {
+          return 0;
+        }
+        rethrow;
+      }
     }
     if (!child) {
       // A child of APP_PROCESSES leaves it to its parent, which checked.
@@ -3037,14 +3132,10 @@ final class Application {
             ),
           )
         : null;
-    Future<void> Function()? stopWatchingParent;
     // The probe is shut down once, whichever way serving ends; serve()
     // closes it itself.
     Future<void>? probeShutDown;
     Future<void> shutDownProbe() => probeShutDown ??= probe.shutdown();
-    // Set at once when the parent of an APP_PROCESSES child is gone: the
-    // start goes no further.
-    var parentGone = false;
     // A start that failed: the release is bounded then.
     var failed = false;
     // Completes when serveWith has released everything, for the
@@ -3080,35 +3171,34 @@ final class Application {
         }
         await workers.start();
       }
-      // A child of APP_PROCESSES: drain and stop when the parent goes away.
-      stopWatchingParent = watchSupervisorParent(
-        Platform.environment,
-        () async {
-          parentGone = true;
-          probe.logger.warning('Parent process is gone; stopping.');
-          // One SHUTDOWN_TIMEOUT for all of it: the server and the workers,
-          // then what serveWith releases; exit at its end in any case, so
-          // an orphan never lingers.
-          final clock = Stopwatch()..start();
-          Duration left() {
-            final rest = options.shutdownTimeout - clock.elapsed;
-            return rest.isNegative ? Duration.zero : rest;
-          }
-
-          await Future.wait<void>([
-            supervisor?.stop() ?? probe._engine?.stop() ?? Future<void>.value(),
-            stopEmbedded(),
-          ]).timeout(left(), onTimeout: () => const <void>[]);
-          await released.future.timeout(left(), onTimeout: () {});
-          exit(0);
-        },
-      );
-      if (parentGone) {
+      if (starting.asked) {
         return 0;
       }
+      // A child of APP_PROCESSES: drain and stop when the parent goes away.
+      starting.onParentGone = () async {
+        probe.logger.warning('Parent process is gone; stopping.');
+        // One SHUTDOWN_TIMEOUT for all of it: the server and the workers,
+        // then what serveWith releases; exit at its end in any case, so
+        // an orphan never lingers.
+        final clock = Stopwatch()..start();
+        Duration left() {
+          final rest = options.shutdownTimeout - clock.elapsed;
+          return rest.isNegative ? Duration.zero : rest;
+        }
+
+        await Future.wait<void>([
+          supervisor?.stop() ?? probe._engine?.stop() ?? Future<void>.value(),
+          stopEmbedded(),
+        ]).timeout(left(), onTimeout: () => const <void>[]);
+        await released.future.timeout(left(), onTimeout: () {});
+        exit(0);
+      };
       if (options.isolates <= 1) {
         probeShutDown = Future<void>.value();
-        await probe.serve(options: options);
+        await probe.serve(
+          options: options,
+          onStarted: (_) => starting.handOver(),
+        );
         return 0;
       }
       final logger = probe.logger;
@@ -3116,7 +3206,7 @@ final class Application {
       if (hooks.isEmpty) {
         await shutDownProbe();
       }
-      if (parentGone) {
+      if (starting.asked) {
         return 0;
       }
       final started = supervisor = Supervisor(
@@ -3131,11 +3221,26 @@ final class Application {
         onStopping: embedded == null ? null : () => unawaited(stopEmbedded()),
         terminateSession: sessionEnder?.terminate,
       );
+      Future<void> startWorkers() async {
+        // It watches the signals from the moment it starts.
+        final ready = started.start();
+        starting.handOver();
+        try {
+          await ready;
+        } on Object {
+          if (!started.stoppedWhileStarting) {
+            rethrow;
+          }
+        }
+      }
+
       if (hooks.isEmpty) {
-        return await started.run();
+        await startWorkers();
+        await started.done;
+        return started.exitCode;
       }
       try {
-        await started.start();
+        await startWorkers();
         if (started.stopping) {
           // Stopped while it started (the parent went away): no hook.
           await shutDownProbe();
@@ -3195,7 +3300,7 @@ final class Application {
       // stdin would keep this process running after the stop. Each step
       // runs even when the one before it fails.
       try {
-        await stopWatchingParent?.call();
+        await starting.close();
       } on Object catch (error, stackTrace) {
         probe.logger.error(
           'Stopping the parent process watch failed',
@@ -3311,11 +3416,35 @@ final class Application {
       );
     }
     final guard = ServeGuard()..app = this;
-    await _bootGuarded(guard);
-    if (_releasing != null) {
-      // Shut down right after the boot: there is nothing left to serve.
-      return _closeResources();
+    // As [serveWith], which boots before it calls this.
+    final starting = _booted || _supervised || options?.handleSignals == false
+        ? null
+        : (_startStop()..watchSignals());
+    try {
+      await _bootGuarded(guard);
+      if (_releasing != null || (starting?.asked ?? false)) {
+        // Shut down right after the boot: there is nothing left to serve.
+        return await _closeResources();
+      }
+      await _serveOnce(guard, options, (engine) {
+        starting?.handOver();
+        onStarted?.call(engine);
+      });
+    } on _StoppedBeforeBooted {
+      if (starting == null || !starting.asked) {
+        rethrow;
+      }
+      await shutdown();
+    } finally {
+      await starting?.close();
     }
+  }
+
+  Future<void> _serveOnce(
+    ServeGuard guard,
+    ServeOptions? options,
+    void Function(ServerEngine engine) onStarted,
+  ) async {
     ServerEngine? engine;
     void Function()? stopWatchingPools;
     try {
@@ -3340,7 +3469,7 @@ final class Application {
       await serving.start();
       // Not when a stop came while the port was being bound: nothing
       // listens, and a worker must not report itself ready.
-      if (serving.port != null && onStarted != null) {
+      if (serving.port != null) {
         guard.zone.run(() => onStarted(serving));
       }
       await serving.done;
@@ -3877,7 +4006,9 @@ final class Application {
             // Nowhere left to report it.
           }
         }
-        return;
+        // What this call ended, it gets the result of; a boot that failed
+        // has logged what its release could not do.
+        return _closeResources();
       }
     }
     final engine = _engine;

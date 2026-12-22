@@ -357,7 +357,17 @@ final class Supervisor {
   late final ReceivePort _inbox;
   late final SendPort _coordinatorPort;
   bool _stopping = false;
+
+  /// Until every worker is ready, or one has failed.
+  bool _starting = true;
   int _exitCode = 0;
+
+  /// Whether a signal stopped it before every worker was ready, and none had
+  /// failed: [start] throws for a worker that did not get ready any more,
+  /// though nothing is wrong.
+  @internal
+  bool get stoppedWhileStarting => _stoppedWhileStarting;
+  bool _stoppedWhileStarting = false;
 
   /// The session endings still running ([_endSessions]): [done] waits for
   /// them, so that what ends them (serveWith's database manager) is not
@@ -407,6 +417,7 @@ final class Supervisor {
       readiness.add(
         _spawn(worker).catchError((Object error, StackTrace stackTrace) {
           failures.add((error, stackTrace));
+          _starting = false;
         }),
       );
     }
@@ -427,6 +438,7 @@ final class Supervisor {
     if (_stopping) {
       return;
     }
+    _starting = false;
     logger.info(
       'Daravel supervisor: ${options.isolates} workers listening on '
       'http://${options.host}:${ports.isEmpty ? options.port : ports.first}',
@@ -1187,6 +1199,7 @@ final class Supervisor {
 
   void _onSignal(String name) {
     logger.info('Received $name, draining ${_workers.length} workers...');
+    _stoppedWhileStarting = _starting && !_stopping;
     unawaited(stop());
   }
 

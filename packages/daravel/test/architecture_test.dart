@@ -454,6 +454,10 @@ const Map<String, (int, String)> _knownLongLived = {
         'when the DatabaseManager is made (no stream, no zone kept)',
   ),
   'foundation/embedded_workers.dart': (4, 'embedded workers, at boot'),
+  'foundation/start_stop.dart': (
+    1,
+    'the signals while a server starts, before it serves; cancelled then',
+  ),
   'http/buffered_web_socket.dart': (
     3,
     'per WebSocket connection: the application\'s listen, the server\'s '
