@@ -160,6 +160,94 @@ menandatangani token dan 0,1 ms untuk memverifikasinya, bukan 2 ms). Jika librar
 menyertakannya), di sistem lain, atau dengan `DARAVEL_NATIVE_CRYPT=false`,
 implementasi Dart yang menandatangani dan memverifikasi.
 
+### Register, login, dan logout dengan JWT
+
+Proyek baru login dengan personal access token. Untuk memakai JWT sebagai
+gantinya, daftarkan guard-nya dan jadikan guard default, sehingga `Mw.auth()`
+dan `Auth.user()` memakainya:
+
+<!-- include: packages/daravel/test/docs/security_examples_test.dart#auth-jwt-guard -->
+```dart
+.withAuth((auth) {
+  auth
+    ..jwt<User>('jwt', ModelUserProvider(User.definition))
+    ..shouldUse('jwt'); // the guard of Mw.auth() and Auth.user()
+})
+```
+<!-- /include -->
+
+<!-- include: packages/daravel/test/docs/security_examples_test.dart#auth-jwt-controller -->
+```dart
+// lib/app/http/controllers/auth_controller.dart
+final class AuthController {
+  Future<Object?> register(Request request) async {
+    final data = await request.validate({
+      'name': Rules.required().string().max(255),
+      'email': Rules.required().email().unique('users'),
+      'password': Rules.required().string().min(8).confirmed(),
+    });
+    final user = await User.create({
+      'name': data.string('name'),
+      'email': data.string('email'),
+      'password': await Hash.make(data.string('password')),
+    });
+    return Response.created(await _token(user));
+  }
+
+  Future<Object?> login(Request request) async {
+    final data = await request.validate({
+      'email': Rules.required().email(),
+      'password': Rules.required().string(),
+    });
+    final user = await Auth.retrieveByCredentials<User>({
+      'email': data.string('email'),
+      'password': data.string('password'),
+    });
+    if (user == null) {
+      throw ValidationException.withMessages({
+        'email': ['These credentials do not match our records.'],
+      });
+    }
+    return _token(user);
+  }
+
+  Future<Object?> logout(Request request) async {
+    await Auth.jwtGuard().invalidate(); // the token of this request
+    return Response.noContent();
+  }
+
+  Future<Map<String, Object?>> _token(User user) async => {
+    'token': await Auth.issueJwt(user),
+    'token_type': 'Bearer',
+  };
+}
+```
+<!-- /include -->
+
+<!-- include: packages/daravel/test/docs/security_examples_test.dart#auth-jwt-routes -->
+```dart
+// routes/api.dart
+void apiRoutes(Router router) {
+  final auth = AuthController();
+
+  router.post('/auth/register', auth.register).middleware([
+    Mw.throttle('register'),
+  ]);
+  router.post('/auth/login', auth.login).middleware([Mw.throttle('login')]);
+  router.post('/auth/logout', auth.logout).middleware([Mw.auth()]);
+}
+```
+<!-- /include -->
+
+Di proyek dari `dartisan new`, controller dan route-nya sudah ada: ganti
+`Auth.issueToken(user, 'api')` dengan `Auth.issueJwt(user)` dan pakai
+hasilnya langsung sebagai token (berupa string, tanpa `.plainTextToken`),
+lalu ganti `Auth.tokenGuard().revokeCurrent()` dengan
+`Auth.jwtGuard().invalidate()`. Setelah itu satu test dari template tidak
+berlaku lagi: hapus `tokens are Sanctum tokens` di
+`test/conformance/api_contract_test.dart`, karena JWT bukan token Sanctum.
+`test/feature/auth_test.dart` tetap seperti adanya.
+
 ### ES256
 
 `JWT_ALGO=ES256` menandatangani dengan ECDSA P-256 dan SHA-256, seperti
@@ -352,8 +440,17 @@ final class PostPolicy extends Policy<Post> {
   const PostPolicy();
 
   @override
+  bool create(Authenticatable? user) => user is User && user.isEditor;
+
+  @override
   bool update(Authenticatable? user, Post post) =>
       user is User && user.id == post.userId;
+
+  @override
+  AuthResponse delete(Authenticatable? user, Post post) =>
+      user is User && user.isEditor
+      ? const AuthResponse.allow()
+      : const AuthResponse.deny('Only an editor deletes a post.');
 }
 ```
 <!-- /include -->
@@ -374,7 +471,28 @@ void registerPolicies(AuthorizationGate gate) {
 `Gate.allows`, `Gate.denies`, `Gate.authorize` (403 dengan `This action is
 unauthorized.`), dan middleware `Mw.can('update', ['post'])`
 (`can:update,post`) bekerja seperti di Laravel. Method policy default-nya
-`false`.
+`false`, dan method yang ditulis `make:policy --model` menjawab `false`
+sampai Anda mengubahnya.
+
+`viewAny` dan `create` hanya menerima user, method lain menerima user dan
+model; user bernilai `null` untuk tamu. Method policy, juga callback
+`gate.define`, menjawab `true`, `false`, atau `AuthResponse` dengan sebuah
+pesan, atau `Future` dari salah satunya; jawaban lain, termasuk `null`,
+berarti menolak. Tulis tipe yang Anda kembalikan (`bool`, `Future<bool>`,
+`AuthResponse`), seperti di atas. Ability tanpa model, seperti `create`,
+ditanyakan dengan class-nya:
+
+<!-- include: packages/daravel/test/docs/security_examples_test.dart#auth-gate-calls -->
+```dart
+final bool may = await Gate.allows('create', [Post]);
+final AuthResponse answer = await Gate.inspect('delete', [post]);
+await Gate.authorize('create', [Post]); // or a 403
+```
+<!-- /include -->
+
+`allows` dan `denies` mengembalikan `Future<bool>`, jadi pakai `await`;
+`authorize` dan `inspect` mengembalikan `Future<AuthResponse>`. `Mw.can`
+hanya meneruskan parameter route, jadi periksa `create` di handler.
 
 ## Padanan Laravel
 

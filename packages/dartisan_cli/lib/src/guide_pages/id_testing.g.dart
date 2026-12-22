@@ -126,6 +126,26 @@ Nilai `DB_*` lain yang dibaca koneksi server (`DB_PORT`, `DB_USERNAME`,
 `DB_PASSWORD`) diambil dari `.env`, `.env.testing` atau environment proses
 kecuali `env` memberikannya.
 
+### Fake
+
+Laravel memanggil assertion pada facade (`Queue::assertPushed`). Di sini
+`Queue.fake()` mengembalikan fake-nya, dan assertion adalah method dari objek
+yang dikembalikan itu; tidak ada `Queue.assertPushed`:
+
+<!-- include: packages/daravel/test/docs/guide_examples_test.dart#queue-fake -->
+```dart
+final jobs = Queue.fake();
+await Queue.dispatch(const PublishPost(1)).onQueue('posts');
+jobs.assertPushed<PublishPost>((job) => job.postId == 1);
+```
+<!-- /include -->
+
+`Event.fake()`, `Mail.fake()`, dan `Notification.fake()` bekerja dengan cara
+yang sama. Semuanya berlaku untuk aplikasi pada scope saat ini, jadi panggil
+di dalam `app.run(...)` atau `db.test`. Untuk request dari `TestClient`:
+`final jobs = await app.run(() async => Queue.fake());`, lalu request-nya,
+lalu `jobs.assertPushed<PublishPost>()`.
+
 ## Path JSON
 
 `assertJsonPath`, `assertJsonPathExists`, `assertJsonMissingPath`,

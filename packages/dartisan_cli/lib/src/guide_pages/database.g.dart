@@ -1364,6 +1364,42 @@ final same = await Post.query()
 ```
 <!-- /include -->
 
+### Selling the last one once
+
+Two buyers who read `stock` at the same moment both see 1, so a check in
+Dart before the update sells the product twice. Put the condition into the
+`UPDATE`: the database checks and subtracts in one step, one buyer after the
+other.
+
+<!-- include: packages/daravel/test/docs/database_examples_test.dart#conditional-decrement -->
+```dart
+Future<Order> placeOrder(User user, Product product, int quantity) =>
+    DB.transaction(() async {
+      final changed = await Product.query()
+          .where(Product.cols.id.eq(product.id))
+          .where(Product.cols.stock.gte(quantity))
+          .decrement(Product.cols.stock, quantity);
+      abortIf(changed == 0, 409, 'Not enough in stock.');
+
+      return Order.create({
+        'user_id': user.id,
+        'total': product.price * quantity,
+      });
+    });
+```
+<!-- /include -->
+
+`increment` and `decrement` on a query return the number of rows they
+changed, as in Laravel: here 1 when the stock was enough, and 0 when it was
+not (or the product is gone). `abortIf` throws, so the transaction rolls
+back and no order is written. Three more things to know:
+
+- Validate that `quantity` is at least 1 (`Rules.required().integer().min(1)`):
+  a negative one passes the condition and adds stock.
+- `product.decrement('stock')` on a model has no such condition.
+- `product.stock` still holds the value read before; `await
+  product.refresh()` reads the new one.
+
 ## Matching a pattern
 
 `whereLike(column, pattern)` keeps the rows whose column matches a `LIKE`
