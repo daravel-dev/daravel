@@ -251,7 +251,9 @@ read as one, and any other text, or a negative key, throws an
 `ArgumentError` rather than reach the database, which could cut `'7-west'`
 to `7` (and MySQL writes `-1` as `0`). The same holds for a team
 given as `team:` to a check, a lookup or `Role.create`, and `--team` of
-the commands takes decimal digits only (not `0x7` or `+7`).
+the commands takes decimal digits only (not `0x7` or `+7`). A team model
+that was not saved has no key and throws an `ArgumentError` too; only
+`null` means no team, or in `Role.create` and the lookups the current one.
 
 Teams keyed by UUIDs (or any other text) are not supported yet: the team
 columns are `unsignedBigInteger`, and changing the migration's column type

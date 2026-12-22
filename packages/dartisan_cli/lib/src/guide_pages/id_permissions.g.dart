@@ -264,7 +264,10 @@ negatif, melempar `ArgumentError` alih-alih sampai ke database, yang bisa
 memotong `'7-west'` menjadi `7` (dan MySQL menulis `-1` sebagai `0`).
 Hal yang sama berlaku untuk team yang diberikan sebagai `team:` ke
 pengecekan, pencarian, atau `Role.create`, dan `--team` pada perintah
-hanya menerima angka desimal (bukan `0x7` atau `+7`).
+hanya menerima angka desimal (bukan `0x7` atau `+7`). Model team yang
+belum disimpan tidak punya key dan juga melempar `ArgumentError`; hanya
+`null` yang berarti tanpa team, atau team saat ini di `Role.create` dan
+pencarian.
 
 Team dengan key UUID (atau teks lain) belum didukung: kolom team bertipe
 `unsignedBigInteger`, dan mengganti tipe kolom di migration saja tidak

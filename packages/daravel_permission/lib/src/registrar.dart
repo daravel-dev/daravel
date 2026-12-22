@@ -119,13 +119,20 @@ final class PermissionRegistrar {
 
   /// [key] as a team key: null, a whole number of 0 or more, or a text of
   /// decimal digits read as one, or a team [Model], whose key is taken;
-  /// anything else throws [ArgumentError]. Every team a check, lookup or
+  /// anything else throws [ArgumentError], as does a model without a key (it
+  /// was not saved): read as null it would mean no team, so a role made for
+  /// it would be global. Every team a check, lookup or
   /// new role is given goes through it, as [setPermissionsTeamId]'s does.
   /// A negative key is refused: the team columns are unsigned, and MySQL's
   /// `INSERT IGNORE` writes -1 as 0, strict mode or not.
   static int? teamKey(Object? key) => switch (key) {
     null => null,
     final int id when id >= 0 => id,
+    final Model team when team.key == null => throw ArgumentError.value(
+      team.runtimeType,
+      'team',
+      'Save the ${team.runtimeType} before giving it as a team: it has no key',
+    ),
     final Model team => teamKey(team.key),
     final String text when RegExp(r'^[0-9]{1,18}$').hasMatch(text) => int.parse(
       text,
