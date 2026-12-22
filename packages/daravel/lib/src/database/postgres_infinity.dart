@@ -22,9 +22,8 @@ final pg.TypeRegistry postgresTypes = pg.TypeRegistry(
 /// Reads an array of the date type [_element] whose elements may be
 /// `infinity` or `-infinity`, each given as that text beside the [DateTime]s.
 ///
-/// `package:postgres` 3.7 reads such an element as a wrong date, or throws
-/// and closes the connection; 3.8 leaves the whole array undecoded. An array
-/// without one, and every value written, is left to the package.
+/// `package:postgres` leaves the whole array undecoded for such an element.
+/// An array without one, and every value written, is left to the package.
 final class _DateArrayCodec implements pg.Codec {
   const _DateArrayCodec(this._element);
 

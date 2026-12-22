@@ -1233,9 +1233,8 @@ final class _PgExecutor implements QueryExecutor, UnpreparedExecutor {
       switch (value) {
         DateTime() => value.toUtc(),
         Enum() => value.name,
-        // package:postgres sends an untyped Infinity as the SQL literal
-        // `'infinity'`, quotes included, which PostgreSQL rejects; a typed
-        // float8 goes out in binary, where Infinity and NaN are plain values.
+        // A typed float8 goes out in binary, where Infinity and NaN are plain
+        // values; untyped, package:postgres sends them as text.
         double() when !value.isFinite => pg.TypedValue(pg.Type.double, value),
         // Only a Uint8List means bytes. Untyped, package:postgres sends it as
         // `\x...` text, which is a bytea only where the server infers one
