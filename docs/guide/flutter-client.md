@@ -354,8 +354,9 @@ do not hold. No finding is no proof for these:
 - **Conditions.** A field that only some requests need (`required_if`,
   `required_with`, `exclude_unless:kind,company|required`, `Rules.when`) is
   optional in the document. Its description names the condition, and a
-  description is not compared: such a field that is new is no finding, although
-  the server refuses old clients that meet the condition.
+  description is not compared, except that of a file (`UNKNOWN`): such a field
+  that is new is no finding, although the server refuses old clients that meet
+  the condition.
 - **WebSocket routes.** They are not in the document, so one that is removed
   or changed is no finding.
 - **Validation in the handler.** `request.validate(...)` is not in the

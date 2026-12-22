@@ -356,7 +356,7 @@ mengambil tag-nya dulu:
 ```
 
 ### Yang tidak terlihat
-<!-- sha256:b7ed7a4d1b96 -->
+<!-- sha256:a2054fec354e -->
 
 Command ini membandingkan dua dokumen OpenAPI, jadi ia diam soal hal yang
 tidak ada di dalamnya. Untuk hal-hal berikut, tidak ada temuan bukan berarti
@@ -378,8 +378,9 @@ aman:
 - **Syarat.** Field yang hanya dibutuhkan sebagian request (`required_if`,
   `required_with`, `exclude_unless:kind,company|required`, `Rules.when`)
   bersifat opsional di dokumen. Description-nya menyebutkan syaratnya, tetapi
-  description tidak dibandingkan: field baru seperti itu tidak menjadi temuan,
-  meskipun server menolak client lama yang memenuhi syaratnya.
+  description tidak dibandingkan, kecuali milik file (`UNKNOWN`): field baru
+  seperti itu tidak menjadi temuan, meskipun server menolak client lama yang
+  memenuhi syaratnya.
 - **Route WebSocket.** Route ini tidak ada di dokumen, jadi yang dihapus atau
   berubah tidak menjadi temuan.
 - **Validasi di dalam handler.** `request.validate(...)` tidak ada di
