@@ -214,7 +214,7 @@ tingkat secara default (`unserialize_max_depth`): session yang ditulis
 aplikasi Laravel dengan 1025 sampai 4096 tingkat tidak dibaca di sini.
 
 ### Session yang berakhir selagi request berjalan
-<!-- sha256:900c6cd2be21 -->
+<!-- sha256:c0b4348820ae -->
 
 Logout (`guard.logout()`, `session.invalidate()`) dan login mengakhiri session
 dengan id lamanya. Request yang lebih lambat dan sudah memuat session itu tidak
@@ -225,14 +225,20 @@ store, atau yang masa berlakunya habis di Redis selagi request berjalan.
 `regenerate()` di request itu juga tidak mempertahankan user-nya; login di
 request itu tetap berlaku.
 
+Dua request yang sama-sama memberi session id baru (form yang terkirim dua
+kali) tetap mempertahankan user di keduanya. Untuk itu, session yang berganti
+id selagi ada user yang login meninggalkan entri di tempat id lama yang
+menunjuk ke id baru; entri itu tidak bisa dipakai pengunjung sebagai session,
+dan di tabel `sessions` ia berupa baris tanpa `user_id`.
+
 Id di cookie hanya berlaku selama store mengenalnya. Untuk id lain, pengunjung
 mendapat session dengan id baru.
 
 Semua driver milik framework melakukannya dalam satu langkah (`SET ... XX` di
-Redis, `UPDATE` di database), kecuali cache store `file`, yang menyisakan
-beberapa mikrodetik antara pemeriksaan dan penulisan. `SessionHandler` buatan
-Anda melakukannya dengan mengimplementasikan `ReplacingSessionHandler`; tanpa
-itu, session dibaca lagi sebelum ditulis.
+Redis, `UPDATE` di database), kecuali driver `file` dan cache store `file`:
+di sana tersisa jeda singkat antara pemeriksaan dan penulisan.
+`SessionHandler` buatan Anda melakukannya dengan mengimplementasikan
+`ReplacingSessionHandler`; tanpa itu, session dibaca lagi sebelum ditulis.
 
 ### Session read-only untuk route polling
 <!-- sha256:8317f47b7e8b -->

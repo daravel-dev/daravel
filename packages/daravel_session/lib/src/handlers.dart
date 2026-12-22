@@ -4,6 +4,8 @@ import 'dart:io';
 import 'package:daravel/daravel.dart';
 import 'package:path/path.dart' as p;
 
+import 'session.dart';
+
 /// Where sessions are kept (PHP's `SessionHandlerInterface`, as Laravel's
 /// handlers implement it). [read] returns the serialized payload, or
 /// `null` for a missing or expired session.
@@ -278,7 +280,10 @@ final class DatabaseSessionHandler implements ReplacingSessionHandler {
   /// Inserts the row, or updates the one with this id, in one statement.
   @override
   Future<void> write(String id, String payload, {Request? request}) async {
-    await _query.upsert({'id': id, ...await _values(payload, request)}, ['id']);
+    await _query.upsert(
+      {'id': id, ...await _values(id, payload, request)},
+      ['id'],
+    );
   }
 
   /// One UPDATE, so a row deleted before it stays deleted. MySQL and MariaDB
@@ -287,15 +292,21 @@ final class DatabaseSessionHandler implements ReplacingSessionHandler {
   @override
   Future<bool> replace(String id, String payload, {Request? request}) async {
     final row = _query.where('id', id);
-    return await row.update(await _values(payload, request)) > 0 ||
+    return await row.update(await _values(id, payload, request)) > 0 ||
         await _query.where('id', id).exists();
   }
 
-  Future<Map<String, Object?>> _values(String payload, Request? request) async {
+  Future<Map<String, Object?>> _values(
+    String id,
+    String payload,
+    Request? request,
+  ) async {
+    final session = Session.current;
     return {
       'payload': base64.encode(utf8.encode(payload)),
       'last_activity': _now,
-      'user_id': await _userId(),
+      // What a session leaves at its old id is nobody's session.
+      'user_id': session == null || session.id == id ? await _userId() : null,
       if (request != null) ...{
         'ip_address': request.ip,
         'user_agent': _cut(request.header('user-agent'), 500),

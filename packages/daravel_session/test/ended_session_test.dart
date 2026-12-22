@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:crypto/crypto.dart';
 import 'package:daravel/daravel.dart';
 import 'package:daravel_session/daravel_session.dart';
 import 'package:test/test.dart';
@@ -142,6 +143,75 @@ void main() {
         expect(await body('/who', own), 'admin 2');
       });
 
+      test('two new ids at once: either response keeps the user', () async {
+        for (final (path, who) in [
+          ('/regenerate?', 'web 1'),
+          ('/regenerate-keep?', 'web 1'),
+          ('/login-admin?id=2&', 'web 1 admin 2'),
+          ('/logout-admin?', 'web 1'),
+        ]) {
+          final jar = _Jar();
+          await get('/login?id=1', jar);
+          if (path.startsWith('/logout')) {
+            await get('/login-admin?id=2', jar);
+          }
+          await get('/put?key=n&value=1', jar);
+          final (first, second) = (jar.copy(), jar.copy());
+          final finish = await slow('${path}gate=a', second);
+          await get(path, first);
+          await finish();
+          for (final each in [first, second]) {
+            expect(await body('/who-all', each), who, reason: path);
+            expect(await body('/value?key=n', each), '1', reason: path);
+          }
+        }
+      });
+
+      test('nor do they once the first of them has logged out', () async {
+        for (final path in ['/regenerate?', '/login-admin?id=2&']) {
+          final jar = _Jar();
+          await get('/login?id=1', jar);
+          final (first, second) = (jar.copy(), jar.copy());
+          final finish = await slow('${path}gate=a', second);
+          await get('/regenerate', first);
+          await get('/regenerate', first);
+          await get('/logout', first);
+          await finish();
+          expect(await body('/who-all', second), isNot(contains('web')));
+        }
+      });
+
+      test('the place of the id before is no session', () async {
+        final jar = _Jar();
+        await get('/login?id=1', jar);
+        final old = jar.session!;
+        await get('/regenerate', jar);
+        for (final id in [old, '${sha1.convert(utf8.encode('moved:$old'))}']) {
+          final other = _Jar()..cookies[_cookie] = id;
+          expect(await body('/all', other), '_token');
+          expect(other.session, isNot(id));
+        }
+        expect(await body('/who', jar), 'web 1');
+      });
+
+      if (driver == 'database') {
+        test('nor when its rows are deleted after it changed its id', () async {
+          final jar = _Jar();
+          await get('/login?id=1', jar);
+          final finish = await slow('/regenerate-at-once?gate=a', jar);
+          await app.run(() async {
+            final rows = await DB.table('sessions').get();
+            expect(
+              rows.map((row) => row['user_id']),
+              unorderedEquals([1, null]),
+            );
+            await DB.table('sessions').where('user_id', 1).delete();
+          });
+          await finish();
+          expect(await body('/who', jar), 'guest');
+        });
+      }
+
       test('a slower request does not undo a login', () async {
         final jar = _Jar();
         await get('/put?key=n&value=1', jar);
@@ -223,6 +293,20 @@ void main() {
         }
       });
 
+      test('nor does it while a logout replaces its token', () async {
+        final jar = _Jar();
+        await get('/login?id=1&remember=1', jar);
+        final other = jar.copy();
+        gates['token'] = Completer<void>();
+        entered['token'] = Completer<void>();
+        final logout = get('/logout', jar);
+        await entered['token']!.future;
+        await get('/who', other);
+        gates['token']!.complete();
+        await logout;
+        expect(await body('/who', other), 'guest');
+      });
+
       test('an id the store does not know is not taken', () async {
         final jar = _Jar()..cookies[_cookie] = 'A' * Session.idLength;
         await get('/put?key=n&value=1', jar);
@@ -292,6 +376,7 @@ Application _app(
     .withEnv({
       'APP_ENV': 'testing',
       'APP_NAME': 'My App',
+      'AUTH_GUARD': 'web',
       'APP_KEY': 'base64:AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=',
       'DB_DATABASE': ':memory:',
       'SESSION_LOTTERY': '0,100',
@@ -307,7 +392,7 @@ Application _app(
     .withProviders([_Plain()])
     .withAuth(
       (auth) => auth
-        ..session<_User>('web', ModelUserProvider<_User>(_User.definition))
+        ..session<_User>('web', _Users(wait))
         ..session<_User>('admin', ModelUserProvider<_User>(_User.definition)),
     )
     .withRouting(
@@ -353,6 +438,24 @@ Application _app(
             await wait(request.query['gate']);
             await request.session.regenerate(destroy: true);
             return 'new id';
+          })
+          ..get('/regenerate-at-once', (Request request) async {
+            await request.session.regenerate(destroy: true);
+            await wait(request.query['gate']);
+            return 'new id';
+          })
+          ..get('/logout-admin', (Request request) async {
+            await wait(request.query['gate']);
+            await guard('admin').logout();
+            return 'out';
+          })
+          ..get('/all', (Request request) => request.session.all.keys.join(' '))
+          ..get('/who-all', (_) async {
+            final ids = [
+              for (final name in ['web', 'admin'])
+                if (await Auth.guard(name).id() case final id?) '$name $id',
+            ];
+            return ids.isEmpty ? 'guest' : ids.join(' ');
           })
           ..get('/regenerate-keep', (Request request) async {
             await wait(request.query['gate']);
@@ -415,6 +518,30 @@ final class _PlainHandler implements SessionHandler {
 
   @override
   Future<void> gc(Duration lifetime) => _inner.gc(lifetime);
+}
+
+/// Waits before a new remember token is stored.
+final class _Users implements UserProvider<_User> {
+  _Users(this._wait);
+
+  final Future<void> Function(String? gate) _wait;
+  final _users = ModelUserProvider<_User>(_User.definition);
+
+  @override
+  Future<void> updateRememberToken(_User user, String token) async {
+    await _wait('token');
+    await _users.updateRememberToken(user, token);
+  }
+
+  @override
+  Future<_User?> retrieveById(Object id) => _users.retrieveById(id);
+
+  @override
+  Future<_User?> retrieveByToken(Object id, String token) =>
+      _users.retrieveByToken(id, token);
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
 final class _User extends Model with AuthenticatableModel {
