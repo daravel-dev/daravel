@@ -100,9 +100,9 @@ is reached that way while `APP_URL` says `https` starts a new session on
 every request, and its forms answer `419`: serve it over `https` only, or
 set `SESSION_SECURE_COOKIE=false`. What counts is the scheme the browser
 uses: behind a proxy that terminates TLS the browser is on `https`, and the
-cookie works. `dartisan install session` writes
-`SESSION_SECURE_COOKIE=false` for development on `http://localhost`; remove
-the line, or set it to `true`, where the site runs on `https`.
+cookie works. Before 1.31 `dartisan install session` wrote
+`SESSION_SECURE_COOKIE=false` to `.env`: remove that line where the site
+runs on `https`.
 
 Both formats are always read, and a stored session is written back in the
 format it has, so Daravel never logs anyone out of a Laravel application

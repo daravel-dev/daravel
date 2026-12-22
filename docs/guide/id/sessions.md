@@ -86,7 +86,7 @@ route itu, yang menjawab `419`. Bebaskan route itu dengan
 itu, atau `webMiddleware:`.
 
 ## Pengaturan
-<!-- sha256:413eda3dac31 -->
+<!-- sha256:b15f7bc366aa -->
 
 | Variabel | Default | Fungsi |
 | :-- | :-- | :-- |
@@ -109,9 +109,9 @@ padahal `APP_URL`-nya `https` memulai session baru di setiap request, dan
 form-nya dijawab `419`: layani situs itu lewat `https` saja, atau isi
 `SESSION_SECURE_COOKIE=false`. Yang menentukan adalah skema yang dipakai
 browser: di belakang proxy yang mengakhiri TLS, browser tetap memakai `https`,
-dan cookie-nya berfungsi. `dartisan install session` menulis
-`SESSION_SECURE_COOKIE=false` untuk pengembangan di `http://localhost`; hapus
-baris itu, atau isi `true`, di tempat situsnya berjalan dengan `https`.
+dan cookie-nya berfungsi. Sebelum 1.31, `dartisan install session` menulis
+`SESSION_SECURE_COOKIE=false` ke `.env`: hapus baris itu di tempat situsnya
+berjalan dengan `https`.
 
 Kedua format selalu dibaca, dan session yang tersimpan ditulis kembali dalam
 format aslinya, sehingga Daravel tidak pernah me-logout pengguna dari aplikasi
