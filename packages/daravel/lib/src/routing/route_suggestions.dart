@@ -1,5 +1,5 @@
 import '../http/error_report.dart' show Solution;
-import '../support/nearest_name.dart';
+import '../foundation/nearest_name.dart';
 import 'domain_pattern.dart';
 import 'radix_tree.dart';
 import 'route_entry.dart';

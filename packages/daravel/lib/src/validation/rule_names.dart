@@ -1,4 +1,4 @@
-import '../support/nearest_name.dart';
+import '../foundation/nearest_name.dart';
 
 /// The names of the string rules, for the suggestion in the error of an
 /// unknown one. `rule_names_lint_test.dart` keeps them equal to the ones
