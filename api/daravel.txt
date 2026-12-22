@@ -4448,6 +4448,7 @@ member AdvisoryLock.poll(0) required Future<bool> Function()
 member AdvisoryLock.poll(onWait:) optional void Function()?
 member AdvisoryLock.poll(wait:) required Duration
 member AdvisoryLock.release method -> Future<void>
+member AdvisoryLock.silenceLimit static getter -> Duration
 member AdvisoryLockingDriver.advisoryLock abstract method -> Future<AdvisoryLock?>
 member AdvisoryLockingDriver.advisoryLock(0) required String
 member AdvisoryLockingDriver.advisoryLock(onWait:) optional void Function()?

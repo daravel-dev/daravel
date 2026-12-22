@@ -783,12 +783,14 @@ final class PostgresDriver
       final taken = await AdvisoryLock.poll(
         () async {
           await run('BEGIN ISOLATION LEVEL READ COMMITTED READ ONLY');
-          // The server's limits on a transaction that is idle or long (17
-          // has the second), for this one: it is both by design.
+          // The server's limits on a transaction that is long (since 17) or
+          // idle, for this one: it is both by design. The second is not off
+          // but longer than the keep-alive, for a host that vanished.
           await run(
-            "SELECT set_config(name, '0', true) FROM pg_settings WHERE name "
-            "IN ('idle_in_transaction_session_timeout', "
-            "'transaction_timeout')",
+            "SELECT set_config(name, CASE name WHEN 'transaction_timeout' "
+            "THEN '0' ELSE '${AdvisoryLock.silenceLimit.inMilliseconds}' END, "
+            "true) FROM pg_settings WHERE name IN ('transaction_timeout', "
+            "'idle_in_transaction_session_timeout')",
           );
           if (searchPath.isNotEmpty) {
             // Undone by the ROLLBACK that ends the transaction.

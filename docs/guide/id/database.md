@@ -844,7 +844,7 @@ batas menandakan cache yang lebih besar akan membantu.
 membuat driver sendiri.
 
 ## Migrasi
-<!-- sha256:6c57fdf6053b -->
+<!-- sha256:e1123e5f1e79 -->
 
 <!-- include: packages/daravel/test/docs/guide_examples_test.dart#migration -->
 ```dart
@@ -904,6 +904,11 @@ beberapa langkah. Seeding (`--seed`) berjalan setelah lock dilepas.
 - Proses yang di-kill tidak meninggalkan lock: lock berakhir bersama
   koneksinya. Namun server mungkin masih menjalankan statement terakhir dari
   proses itu; periksa dulu sebelum mengulang `CREATE INDEX` yang lama.
+- Host yang tiba-tiba hilang (listrik atau jaringan mati) tidak menutup
+  koneksinya. PostgreSQL, MySQL, dan MariaDB mengakhiri lock setelah lima
+  menit tidak mendengar apa pun; proses yang masih hidup memberi kabar setiap
+  30 detik. Migrasi yang menghitung selama lima menit tanpa meng-await apa
+  pun juga dianggap diam: command lalu berhenti sebelum migrasi berikutnya.
 - Bila koneksi lock putus di tengah migrasi, migrasi itu diselesaikan dan
   command berhenti sebelum migrasi berikutnya.
 - PgBouncer dalam mode transaction aman, karena lock-nya milik transaksi,

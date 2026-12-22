@@ -173,6 +173,38 @@ void main() {
     },
   );
 
+  PostgresDriver through(_Proxy proxy) {
+    final uri = Uri.parse(url);
+    final user = uri.userInfo.split(':');
+    return PostgresDriver(
+      host: '127.0.0.1',
+      port: proxy.port,
+      database: uri.path.substring(1),
+      username: user.first,
+      password: user.last,
+      queryTimeout: const Duration(seconds: 1),
+    );
+  }
+
+  test('a host that vanished loses the lock, a silent run does not', () async {
+    AdvisoryLock.debugKeepAlive = const Duration(milliseconds: 200);
+    addTearDown(() => AdvisoryLock.debugKeepAlive = null);
+    final proxy = await _Proxy.start(Uri.parse(url).host, Uri.parse(url).port);
+    final lock = (await through(proxy)
+        .advisoryLock('migrate', wait: Duration.zero))!;
+    // Twice as long as the server waits: the keep-alive holds it.
+    await Future<void>.delayed(AdvisoryLock.silenceLimit * 2);
+    expect(await lock.isHeld(), isTrue);
+    await expectLater(
+      Migrator(connect(url, wait: '0'), const []).run(),
+      throwsA(isA<MigrationLockException>()),
+    );
+    // The connection stays open, and nothing comes through it any more.
+    proxy.silent = true;
+    expect(await Migrator(connect(url, wait: '6'), const []).run(), isEmpty);
+    await lock.release();
+  });
+
   test('a lost lock stops the run before the next migration', () async {
     final admin = connect(url);
     final ran = <String>[];
@@ -280,4 +312,49 @@ final class _Do extends Migration {
 
   @override
   Future<void> down(SchemaBuilder schema) async {}
+}
+
+/// A TCP proxy to a server, which can go silent as a network does when a host
+/// vanishes: its connections stay open, and nothing passes.
+final class _Proxy {
+  _Proxy._(this._server);
+
+  static Future<_Proxy> start(String host, int port) async {
+    final proxy = _Proxy._(
+      await ServerSocket.bind(InternetAddress.loopbackIPv4, 0),
+    );
+    addTearDown(proxy._server.close);
+    proxy._server.listen((client) async {
+      final upstream = await Socket.connect(host, port);
+      addTearDown(upstream.destroy);
+      proxy
+        .._forward(client, upstream, onDone: proxy._left.complete)
+        .._forward(upstream, client);
+    });
+    return proxy;
+  }
+
+  final ServerSocket _server;
+  final Completer<void> _left = Completer<void>();
+
+  bool silent = false;
+
+  int get port => _server.port;
+
+  /// The client closed its connection.
+  Future<void> get left => _left.future;
+
+  void _forward(Socket from, Socket to, {void Function()? onDone}) =>
+      from.listen(
+        (bytes) {
+          if (!silent) {
+            to.add(bytes);
+          }
+        },
+        onError: (_) {},
+        onDone: () {
+          to.destroy();
+          onDone?.call();
+        },
+      );
 }

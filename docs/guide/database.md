@@ -850,6 +850,11 @@ several steps. Seeding (`--seed`) runs after the lock is released.
 - A process that is killed leaves no lock behind: the lock ends with its
   connection. The server may still be running the last statement of the killed
   process, though; look before you start a long `CREATE INDEX` again.
+- A host that vanishes (power, network) closes no connection. PostgreSQL,
+  MySQL and MariaDB end the lock after five minutes in which they heard
+  nothing; a live process answers for itself every 30 seconds. A migration
+  that computes for five minutes without awaiting anything is silent too:
+  the command then stops before the next migration.
 - When the lock's connection breaks during a migration, that migration
   finishes and the command stops before the next one.
 - PgBouncer in transaction mode is safe, because the lock belongs to a

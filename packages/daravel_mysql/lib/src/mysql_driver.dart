@@ -1262,8 +1262,11 @@ final class MySqlDriver
 
     try {
       await connection.connect(timeoutMs: connectTimeout.inMilliseconds);
-      // Silent between two checks: longer than a short setting of the server.
-      await connection.execute('SET SESSION wait_timeout = 28800');
+      // Silent between two checks: longer than a short setting of the server,
+      // and shorter than its default of 8 hours, for a host that vanished.
+      await connection.execute(
+        'SET SESSION wait_timeout = ${AdvisoryLock.silenceLimit.inSeconds}',
+      );
       final taken = await AdvisoryLock.poll(
         () => isOne('GET_LOCK($lockName, 0)'),
         wait: wait,

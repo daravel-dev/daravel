@@ -50,6 +50,14 @@ void main() {
     }
   }
 
+  MySqlDriver through(_Proxy proxy) => MySqlDriver(
+    host: '127.0.0.1',
+    port: proxy.port,
+    database: uri.path.substring(1),
+    username: user.first,
+    password: user.length > 1 ? Uri.decodeComponent(user[1]) : null,
+  );
+
   setUp(clean);
   tearDown(clean);
 
@@ -101,43 +109,37 @@ void main() {
   test(
     'a release while the keep-alive is under way ends the session',
     () async {
-      final server = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
-      addTearDown(server.close);
-      var silent = false;
-      final ended = Completer<void>();
-      server.listen((client) async {
-        final upstream = await Socket.connect(uri.host, uri.port);
-        client.listen(
-          upstream.add,
-          onError: (_) {},
-          onDone: () {
-            upstream.destroy();
-            ended.complete();
-          },
-        );
-        upstream.listen((bytes) {
-          if (!silent) {
-            client.add(bytes);
-          }
-        }, onError: (_) {});
-      });
-      final driver = MySqlDriver(
-        host: '127.0.0.1',
-        port: server.port,
-        database: uri.path.substring(1),
-        username: user.first,
-        password: user.length > 1 ? Uri.decodeComponent(user[1]) : null,
-      );
+      final proxy = await _Proxy.start(uri.host, uri.hasPort ? uri.port : 3306);
+      final driver = through(proxy);
       final lock = (await driver.advisoryLock('migrate', wait: Duration.zero))!;
       // What the keep-alive asks, still without its answer.
-      silent = true;
+      proxy.silent = true;
       unawaited(lock.isHeld());
       await Future<void>.delayed(const Duration(milliseconds: 100));
       await lock.release();
-      await ended.future.timeout(const Duration(seconds: 5));
+      await proxy.left.timeout(const Duration(seconds: 5));
       expect(await Migrator(release(wait: '2'), const []).run(), isEmpty);
     },
   );
+
+  test('a host that vanished loses the lock, a silent run does not', () async {
+    AdvisoryLock.debugKeepAlive = const Duration(milliseconds: 200);
+    addTearDown(() => AdvisoryLock.debugKeepAlive = null);
+    final proxy = await _Proxy.start(uri.host, uri.hasPort ? uri.port : 3306);
+    final lock = (await through(proxy)
+        .advisoryLock('migrate', wait: Duration.zero))!;
+    // Twice as long as the server waits: the keep-alive holds it.
+    await Future<void>.delayed(AdvisoryLock.silenceLimit * 2);
+    expect(await lock.isHeld(), isTrue);
+    await expectLater(
+      Migrator(release(wait: '0'), const []).run(),
+      throwsA(isA<MigrationLockException>()),
+    );
+    // The connection stays open, and nothing comes through it any more.
+    proxy.silent = true;
+    expect(await Migrator(release(wait: '6'), const []).run(), isEmpty);
+    await lock.release();
+  });
 
   test('a lost lock stops the run before the next migration', () async {
     final admin = release();
@@ -182,4 +184,49 @@ final class _Table extends Migration {
 
   @override
   Future<void> down(SchemaBuilder schema) => schema.dropIfExists(name);
+}
+
+/// A TCP proxy to a server, which can go silent as a network does when a host
+/// vanishes: its connections stay open, and nothing passes.
+final class _Proxy {
+  _Proxy._(this._server);
+
+  static Future<_Proxy> start(String host, int port) async {
+    final proxy = _Proxy._(
+      await ServerSocket.bind(InternetAddress.loopbackIPv4, 0),
+    );
+    addTearDown(proxy._server.close);
+    proxy._server.listen((client) async {
+      final upstream = await Socket.connect(host, port);
+      addTearDown(upstream.destroy);
+      proxy
+        .._forward(client, upstream, onDone: proxy._left.complete)
+        .._forward(upstream, client);
+    });
+    return proxy;
+  }
+
+  final ServerSocket _server;
+  final Completer<void> _left = Completer<void>();
+
+  bool silent = false;
+
+  int get port => _server.port;
+
+  /// The client closed its connection.
+  Future<void> get left => _left.future;
+
+  void _forward(Socket from, Socket to, {void Function()? onDone}) =>
+      from.listen(
+        (bytes) {
+          if (!silent) {
+            to.add(bytes);
+          }
+        },
+        onError: (_) {},
+        onDone: () {
+          to.destroy();
+          onDone?.call();
+        },
+      );
 }

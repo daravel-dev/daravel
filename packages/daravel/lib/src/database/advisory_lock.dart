@@ -1,5 +1,7 @@
 import 'dart:async';
 
+import 'package:meta/meta.dart';
+
 import 'query_executor.dart';
 
 /// A driver that holds a named lock of the database, outside its pool
@@ -35,7 +37,7 @@ final class AdvisoryLock {
     Duration? keepAlive = const Duration(seconds: 30),
   }) {
     if (keepAlive != null) {
-      _timer = Timer.periodic(keepAlive, (_) async {
+      _timer = Timer.periodic(debugKeepAlive ?? keepAlive, (_) async {
         try {
           await _check();
         } on Object {
@@ -44,6 +46,22 @@ final class AdvisoryLock {
       });
     }
   }
+
+  /// Replaces the interval of the keep-alive, and [silenceLimit] with it,
+  /// in tests.
+  @visibleForTesting
+  static Duration? debugKeepAlive;
+
+  /// How long a server is to keep the lock of a session it hears nothing
+  /// from: a driver sets it as the server's idle limit of that session. A
+  /// host that vanished (power, network) closes no connection, and the
+  /// server would keep its lock for hours otherwise.
+  ///
+  /// Ten times the default keep-alive, five minutes: a migration that keeps
+  /// its isolate busy that long without awaiting anything loses the lock
+  /// too, so it is not shorter.
+  static Duration get silenceLimit =>
+      (debugKeepAlive ?? const Duration(seconds: 30)) * 10;
 
   final Future<bool> Function() _check;
   final Future<void> Function() _release;
