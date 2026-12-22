@@ -150,6 +150,44 @@ void main() {
         expect(events, ['open', 'ended', 'sibling']);
       });
 
+      test('nobody waits for a transaction it does not wait for', () async {
+        await limited(
+          () => outer(() async {
+            final gate = Completer<void>();
+            late Future<void> left;
+            await first(() {
+              left = db.transaction(() async {
+                await gate.future;
+                await add('left behind');
+              });
+            });
+            gate.complete();
+            await left;
+            expect(await items(), ['left behind']);
+          }),
+        );
+      });
+
+      test(
+        'a query it does not wait for is no part of the next savepoint',
+        () async {
+          await limited(
+            () => outer(() async {
+              await Future.wait([
+                first(() => unawaited(add('left behind'))),
+                db
+                    .transaction<void>(() async {
+                      await add('sibling');
+                      throw const _Undo();
+                    })
+                    .onError<_Undo>((_, _) {}),
+              ]);
+              expect(await items(), ['left behind']);
+            }),
+          );
+        },
+      );
+
       test('work it leaves behind waits for later savepoints as any other '
           'query', () async {
         final late = Completer<void>();
@@ -198,30 +236,37 @@ void main() {
         );
         expect(seen, ['begun inside', 'sibling']);
       });
-
-      test('in a deeper level', () async {
-        late List<Object?> seen;
-        await limited(
-          () => outer(() async {
-            await db.transaction(() async {
-              final a = first(() async {
-                await add('query');
-                await db.transaction(() => add('transaction'));
-              });
-              final b = db.transaction(() async {
-                await a;
-                await add('sibling');
-              });
-              await Future.wait([a, b]);
-            });
-            seen = await items();
-          }),
-        );
-        expect(seen, unorderedEquals(['query', 'transaction', 'sibling']));
-      });
     });
   }
 
+  test('afterRollback: the same in a deeper level', () async {
+    late List<Object?> seen;
+    await limited(
+      () => db.transaction(() async {
+        await db.transaction(() async {
+          final a = db
+              .transaction<void>(() async {
+                db.afterRollback(() async {
+                  await add('query');
+                  await db.transaction(() => add('transaction'));
+                });
+                throw const _Undo();
+              })
+              .onError<_Undo>((_, _) {});
+          final b = db.transaction(() async {
+            await a;
+            await add('sibling');
+          });
+          await Future.wait([a, b]);
+        });
+        seen = await items();
+      }),
+    );
+    expect(seen, ['query', 'transaction', 'sibling']);
+  });
+
+  // With `file` the callback gives the lock back; with `database` the lock is
+  // undone with the savepoint, and the callback's own query must not hang.
   for (final store in ['file', 'database']) {
     test('a unique job that a rolled back savepoint gave up is dispatched by '
         'the next one ($store locks)', () async {
