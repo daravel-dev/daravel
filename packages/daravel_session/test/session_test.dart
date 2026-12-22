@@ -877,6 +877,32 @@ void main() {
       }
     });
   });
+  test('null in .env means not set, as in Laravel: SESSION_DOMAIN and '
+      'SESSION_HTTP_ONLY', () {
+    SessionConfig read(String line) =>
+        SessionConfig.fromEnv(Env.fromMap(Env.parse(line)));
+    for (final value in [
+      'null',
+      'NULL',
+      '(null)',
+      '"null"',
+      "' null '",
+      "' '",
+      '',
+    ]) {
+      expect(read('SESSION_DOMAIN=$value').domain, isNull, reason: value);
+      expect(read('SESSION_HTTP_ONLY=$value').httpOnly, isTrue, reason: value);
+      expect(
+        read('APP_URL=https://a.test\nSESSION_SECURE_COOKIE=$value').secure,
+        isTrue,
+        reason: value,
+      );
+    }
+    expect(read('SESSION_DOMAIN=.shop.test').domain, '.shop.test');
+    expect(read('SESSION_HTTP_ONLY=false').httpOnly, isFalse);
+    expect(read('SESSION_HTTP_ONLY=true').httpOnly, isTrue);
+  });
+
   group('SESSION_SECURE_COOKIE (#844)', () {
     const http = {'APP_URL': 'http://shop.test'};
     const https = {'APP_URL': 'https://shop.test'};
@@ -899,6 +925,10 @@ void main() {
           for (final (explicit, expected) in [
             (null, isHttps),
             ('', isHttps),
+            // What env() of Laravel reads as null.
+            ('null', isHttps),
+            ('NULL', isHttps),
+            ('(null)', isHttps),
             ('true', true),
             ('1', true),
             ('false', false),

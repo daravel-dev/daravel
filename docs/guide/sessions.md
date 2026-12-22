@@ -93,6 +93,9 @@ the route, which answers `419`. Exempt it with `withSession(csrfExcept:
 | `SESSION_PARTITIONED_COOKIE` | `false` | `Partitioned` (CHIPS) on the session and `XSRF-TOKEN` cookies, for an application embedded in another site |
 | `SESSION_SERIALIZATION` | `php`, `json` with `COMPAT_LARAVEL_VERSION=13` | Format of new sessions, Laravel's `session.serialization` |
 
+`null` in `SESSION_SECURE_COOKIE`, `SESSION_HTTP_ONLY` or `SESSION_DOMAIN`
+means that it is not set, as in Laravel.
+
 Without `SESSION_SECURE_COOKIE`, the session, `XSRF-TOKEN` and remember-me
 cookies are Secure when `APP_URL` starts with `https://` (before 1.31 they were not). A
 browser drops a Secure cookie that arrives over plain `http`, so a site that

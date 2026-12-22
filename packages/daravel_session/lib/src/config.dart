@@ -28,11 +28,21 @@ final class SessionConfig implements ConfigSection {
   /// `SESSION_SERIALIZATION` defaults to `json` from
   /// `COMPAT_LARAVEL_VERSION=13`: only the laravel/laravel 13 skeleton sets
   /// `'serialization' => 'json'`, the framework's own default stays `php`.
-  /// `SESSION_SECURE_COOKIE`, when it is not set or empty, is `true` for an
-  /// `https` `APP_URL` and `false` for any other.
+  /// `SESSION_SECURE_COOKIE`, when it is not set, is `true` for an `https`
+  /// `APP_URL` and `false` for any other. It, `SESSION_HTTP_ONLY` and
+  /// `SESSION_DOMAIN` count as not set when they are empty or `null`.
   factory SessionConfig.fromEnv(Env env) {
     final appName = env.string('APP_NAME', 'daravel');
     final sameSite = env.string('SESSION_SAME_SITE', 'lax');
+    // Blank, and what env() of Laravel reads as null, is not set.
+    // Env.boolean takes null for false.
+    bool unset(String key) => const {
+      '',
+      'null',
+      '(null)',
+    }.contains((env.maybeString(key) ?? '').trim().toLowerCase());
+    bool flag(String key, bool fallback) =>
+        unset(key) ? fallback : env.boolean(key);
     return SessionConfig(
       driver: env.string('SESSION_DRIVER', 'database'),
       lifetime: Duration(minutes: env.integer('SESSION_LIFETIME', 120)),
@@ -46,15 +56,12 @@ final class SessionConfig implements ConfigSection {
       table: env.string('SESSION_TABLE', 'sessions'),
       cookie: env.string('SESSION_COOKIE', '${slug(appName)}_session'),
       path: env.string('SESSION_PATH', '/'),
-      domain: switch (env.maybeString('SESSION_DOMAIN')) {
-        null || '' => null,
-        final domain => domain,
-      },
-      secure: env.boolean(
+      domain: unset('SESSION_DOMAIN') ? null : env.string('SESSION_DOMAIN'),
+      secure: flag(
         'SESSION_SECURE_COOKIE',
         _isHttps(env.string('APP_URL', '')),
       ),
-      httpOnly: env.boolean('SESSION_HTTP_ONLY', true),
+      httpOnly: flag('SESSION_HTTP_ONLY', true),
       sameSite: sameSite == 'null' || sameSite.isEmpty ? null : sameSite,
       encrypt: env.boolean('SESSION_ENCRYPT', false),
       partitioned: env.boolean('SESSION_PARTITIONED_COOKIE', false),
