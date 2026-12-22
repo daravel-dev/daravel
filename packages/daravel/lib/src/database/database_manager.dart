@@ -1055,6 +1055,22 @@ final class DatabaseManager {
     });
   }
 
+  /// Runs [work] that is not a query and ends by itself (files deleted on a
+  /// disk), as work of the transaction around it: that one is not idle
+  /// meanwhile ([callbackWaitLimit]).
+  @internal
+  Future<T> asActivity<T>(
+    Future<T> Function() work, {
+    String? connection,
+  }) async {
+    final traffic = _activeScope(connection)?.traffic?..begin();
+    try {
+      return await work();
+    } finally {
+      traffic?.end();
+    }
+  }
+
   /// How long an idle transaction of a callback may hold up other work
   /// ([_CallbackTurn]). Set by tests only.
   @internal
@@ -2007,7 +2023,8 @@ final class _TransactionScope {
   }
 }
 
-/// The queries of a transaction and its savepoints: how long none has run.
+/// The queries of a transaction and its savepoints, and what counts as one
+/// ([DatabaseManager.asActivity]): how long none has run.
 final class _Traffic {
   int _running = 0;
   final Stopwatch _since = Stopwatch()..start();
