@@ -431,7 +431,8 @@ Laravel has no such option in its core. The header follows the IETF draft
 | the same key while the first request still runs | `409` with `Retry-After` |
 | the same key with another path, query or body | `422` |
 | the same key after an answer below 400 | that answer |
-| the same key after the handler answered a 4xx or 5xx | runs again |
+| the same key after the handler began and the answer was a 5xx (an exception, a `503` of its own, a cache or a pool that failed inside it, a request cancelled at its timeout) | that 5xx; the handler does not run again |
+| the same key after a 4xx, or after a 5xx from before the handler (maintenance, `throttle`, the declared validation) | runs again |
 | the same key after the handler answered below 400 and something after it failed (a middleware, the save of the session, the timeout of the route) | the answer of the handler |
 | the cache store cannot be reached, or was too slow to keep the key locked | `503` with `Retry-After`; the handler does not run |
 
@@ -495,11 +496,31 @@ a new id, under a key; it still keeps the answer, because a checkout that
 also logs in must not run twice. Other values that a handler put into the
 session or flashed are not put there again by a repeat either.
 
-**What is not kept.** A 4xx or 5xx is not kept, so that a corrected or later
-request can succeed. Whatever the handler wrote before such an answer is
-written again by the next one: write in a transaction. `Set-Cookie`, headers
-of the connection, a stream and a body above 256 KiB are not kept
-either. A repeat of a request whose answer was a stream or too large gets a
+**One key, one run.** A handler that commits the order and then loses the
+cache answers `503`, and so does one that wrote nothing. The server cannot
+tell them apart, so a 5xx of a handler that began is kept like a success: a
+repeat gets it with `Idempotency-Replayed: true` and without its
+`Retry-After`, for as long as the key is kept. To try again is a new request
+with a new key, for a person or a program that knows whether the first one
+left something behind. The same holds while you repair a handler that throws:
+send a new key.
+
+A handler that knows that it did nothing, such as one that found the payment
+provider down before it wrote, can leave the key free: answer a 4xx. A `409`
+with `Retry-After` is sent again by the Flutter client under the same key:
+
+```dart
+throw const HttpException(
+  409,
+  'The payment provider is down.',
+  headers: {'Retry-After': '10'},
+);
+```
+
+**What is not kept.** A 4xx is not kept, so that a corrected request can
+succeed. Whatever the handler wrote before such an answer is written again by
+the next one: write in a transaction. `Set-Cookie`, headers of the
+connection, a stream and a body above 256 KiB are not kept either. A repeat of a request whose answer was a stream or too large gets a
 `409` without `Retry-After` and does not run. A repeat has the cookies that
 the session middleware sets for the one who sends it, but a page in a stored
 answer still holds the CSRF token of the first.
@@ -552,7 +573,14 @@ connection. With `database` those are `DB_QUERY_TIMEOUT` (30 seconds) and
 before the handler that is one such wait, or two when the store begins to
 hang just after it gave the lock. After the handler the answer is written up
 to three times, with 1.2 seconds of pauses: a store that began to hang
-meanwhile delays a finished answer by about 4 seconds on an open Redis.
+meanwhile delays a finished answer by about 4 seconds on an open Redis. Then
+the client has its answer and the server goes on trying once a second, for 30
+times `lockFor:` or the timeout of the request, whichever is longer. A repeat
+meanwhile is a `503` or a `409`, not a second run. Three cases remain in
+which it can run again: the process ends during the outage; the store is away
+for longer than those tries last; or the lock did not survive the outage (it
+was longer than `lockFor:`, or the store restarted empty) and the repeat comes
+in the first second after it, before the next try.
 
 **It is not exactly-once.** This protects against a request that is repeated.
 The answer is stored after the handler, not in the transaction of its
@@ -585,9 +613,10 @@ files of a multipart form are read as for `request.file(...)`; use that,
 since `request.bodyStream()` is empty after it.
 
 For a browser app
-on another origin, expose `Retry-After` in your CORS settings
-(`exposedHeaders`), or the client cannot see it and takes the `409` of a
-running request as final; when you list `allowedHeaders`, add
+on another origin, expose `Retry-After` and `Idempotency-Replayed` in your
+CORS settings (`exposedHeaders`), or the client cannot see them: it takes the
+`409` of a running request as final, and sends a request that failed for good
+a few times more. When you list `allowedHeaders`, add
 `Idempotency-Key`.
 
 ## Subdomains

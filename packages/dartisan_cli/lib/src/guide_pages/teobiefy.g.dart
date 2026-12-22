@@ -128,7 +128,9 @@ application lists them.
   session, and a handshake, is `503`. The session is still good: the client
   keeps its keys and tries again later. No handler ran. Seal the body anew
   for that: the store may have kept the old nonce without being able to say
-  so, and a nonce that is sent again is a `406`.
+  so, and a nonce that is sent again is a `406`. A `503` can also come from
+  inside a handler, which may have written before it: repeat a write only on
+  a route with [`.idempotent()`](routing.md#safe-retries).
 
 `LIBSODIUM_PAYLOAD_V2_ENABLED=true` seals the zstd bytes directly and adds
 `enc_v: 2`; clients recognise it by zstd's magic number after decrypting.

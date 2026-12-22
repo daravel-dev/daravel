@@ -107,7 +107,7 @@ dipakai di luar itu, yaitu sesi yang menganggur lebih lama dari sebanyak
 itu request; Redis tidak punya batas seperti itu.
 
 ## Middleware
-<!-- sha256:e7c07a8429b5 -->
+<!-- sha256:4497d886eee9 -->
 
 Pasang `teobiefy` di route yang payload-nya dienkripsi, sesuai daftar di
 aplikasi Laravel.
@@ -133,7 +133,9 @@ aplikasi Laravel.
   menyimpan key-nya dan mencoba lagi nanti. Tidak ada handler yang berjalan.
   Enkripsi ulang body-nya saat mencoba lagi: store bisa saja sudah menyimpan
   nonce lama tanpa sempat menjawab, dan nonce yang dikirim ulang dijawab
-  `406`.
+  `406`. `503` juga bisa datang dari dalam handler, yang mungkin sudah menulis
+  sebelumnya: ulangi operasi tulis hanya pada route dengan
+  [`.idempotent()`](routing.md#percobaan-ulang-yang-aman).
 
 `LIBSODIUM_PAYLOAD_V2_ENABLED=true` menyegel byte zstd secara langsung dan
 menambahkan `enc_v: 2`; client mengenalinya dari magic number zstd setelah

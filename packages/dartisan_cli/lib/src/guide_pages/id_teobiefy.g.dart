@@ -133,7 +133,9 @@ aplikasi Laravel.
   menyimpan key-nya dan mencoba lagi nanti. Tidak ada handler yang berjalan.
   Enkripsi ulang body-nya saat mencoba lagi: store bisa saja sudah menyimpan
   nonce lama tanpa sempat menjawab, dan nonce yang dikirim ulang dijawab
-  `406`.
+  `406`. `503` juga bisa datang dari dalam handler, yang mungkin sudah menulis
+  sebelumnya: ulangi operasi tulis hanya pada route dengan
+  [`.idempotent()`](routing.md#percobaan-ulang-yang-aman).
 
 `LIBSODIUM_PAYLOAD_V2_ENABLED=true` menyegel byte zstd secara langsung dan
 menambahkan `enc_v: 2`; client mengenalinya dari magic number zstd setelah

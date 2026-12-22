@@ -1,0 +1,276 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:daravel/daravel.dart';
+import 'package:test/test.dart';
+
+/// `RouteEntry.idempotent()` when the first request fails: one key runs the
+/// handler at most once, since a handler that fails may have written before
+/// it did. Only what failed before the handler gives the key back.
+void main() {
+  late Application app;
+  late MemoryHandler log;
+  late int runs;
+
+  Future<void> boot(
+    void Function(Router router) routes, {
+    Map<String, String> env = const {},
+  }) async {
+    runs = 0;
+    app = Application.configure(basePath: Directory.systemTemp.path)
+        .withEnv({
+          'APP_ENV': 'testing',
+          'DB_DATABASE': ':memory:',
+          'CACHE_STORE': 'process',
+          'LOG_CHANNEL': 'null',
+          ...env,
+        })
+        .withRouting(apiPrefix: '', api: routes)
+        .create();
+    await app.boot();
+    addTearDown(app.shutdown);
+    log = await app.run(() async => Log.spy());
+    await app.run(
+      () => DB.statement('create table orders (id integer primary key)'),
+    );
+    await const CreateCacheTable().up(
+      SchemaBuilder(await app.container.make<DatabaseManager>().executor()),
+    );
+  }
+
+  Future<Response> send(
+    String path, {
+    String key = 'key-1',
+    Object? body = const {'item': 'tea'},
+  }) => app.handle(
+    Request.fake(
+      method: 'POST',
+      path: path,
+      json: body,
+      headers: {'accept': 'application/json', 'idempotency-key': key},
+    ),
+  );
+
+  /// An order that is committed, whatever becomes of the request.
+  Future<void> commit() async {
+    runs++;
+    await DB.transaction(() => DB.table('orders').insertGetId({'id': null}));
+  }
+
+  Future<int> orders() => app.run(() => DB.table('orders').count());
+
+  Future<Object?> json(Response response) async =>
+      jsonDecode(await response.bodyText());
+
+  group('a handler that committed and then failed does not run again:', () {
+    for (final (name, status, fail) in <(String, int, Object? Function())>[
+      ('an error', 500, () => throw StateError('after the commit')),
+      ('a 500 it answers', 500, () => Response.json(const {}, status: 500)),
+      (
+        'a 503 it answers',
+        503,
+        () => Response.json(const {'message': 'later'}, status: 503),
+      ),
+      ('an abort', 502, () => throw const HttpException(502, 'Bad Gateway')),
+      ('a cache that is gone', 503, () => throw const _CacheGone()),
+      (
+        'a full pool',
+        503,
+        () =>
+            throw PoolExhaustedException('sqlite', const Duration(seconds: 1)),
+      ),
+      (
+        'an open breaker',
+        503,
+        () => throw const HttpException(
+          503,
+          'The payment provider is down.',
+          headers: {'retry-after': '30'},
+        ),
+      ),
+    ]) {
+      test(name, () async {
+        await boot(
+          (r) => r.post('/orders', (_) async {
+            await commit();
+            return fail();
+          }).idempotent(),
+        );
+        final first = await send('/orders');
+        expect(first.status, status);
+        expect(first.headers.has('idempotency-replayed'), isFalse);
+        final body = await first.bodyText();
+        for (var i = 0; i < 3; i++) {
+          final again = await send('/orders');
+          expect(again.status, status);
+          expect(again.headers['idempotency-replayed'], 'true');
+          expect(
+            again.headers.has('retry-after'),
+            isFalse,
+            reason: 'coming back under this key changes nothing',
+          );
+          expect(await again.bodyText(), body);
+        }
+        expect(await orders(), 1);
+        await send('/orders', key: 'key-2');
+        expect(await orders(), 2, reason: 'a new key is a new request');
+      });
+    }
+
+    test('an answer that cannot be rendered', () async {
+      await boot(
+        (r) => r.post('/orders', (_) async {
+          await commit();
+          return Object();
+        }).idempotent(),
+      );
+      expect((await send('/orders')).status, 500);
+      final again = await send('/orders');
+      expect(again.status, 500);
+      expect(again.headers['idempotency-replayed'], 'true');
+      expect(await orders(), 1);
+    });
+
+    for (final store in ['process', 'database']) {
+      test('its request was cancelled at the timeout, with the $store '
+          'store', () async {
+        await boot(
+          (r) => r
+              .post('/orders', (_) async {
+                await commit();
+                await Future<void>.delayed(const Duration(milliseconds: 300));
+                return Response.created(await DB.table('orders').first());
+              })
+              .timeout(const Duration(milliseconds: 100))
+              .idempotent(store: store),
+          env: const {'HTTP_CANCEL_ON_TIMEOUT': 'enforce'},
+        );
+        final first = await send('/orders');
+        expect(first.status, 503);
+        final running = await send('/orders');
+        expect(running.status, 409);
+        expect(running.headers['retry-after'], '1');
+        await Future<void>.delayed(const Duration(milliseconds: 500));
+        final again = await send('/orders');
+        expect(again.status, 503);
+        expect(again.headers['idempotency-replayed'], 'true');
+        expect(await json(again), await json(first));
+        expect(await orders(), 1);
+      });
+    }
+  });
+
+  group('what failed before the handler gives the key back:', () {
+    test('the declared validation, whose query found no connection', () async {
+      var full = true;
+      await boot(
+        (r) => r
+            .post('/orders', (_) async {
+              await commit();
+              return Response.created(const {});
+            })
+            .validates(
+              _Form(() {
+                if (full) {
+                  throw PoolExhaustedException(
+                    'sqlite',
+                    const Duration(seconds: 1),
+                  );
+                }
+              }),
+            )
+            .idempotent(),
+      );
+      expect((await send('/orders')).status, 503);
+      expect(runs, 0);
+      full = false;
+      expect((await send('/orders')).status, 201);
+      expect(await orders(), 1);
+    });
+
+    test('the same, cancelled at the timeout', () async {
+      var slow = true;
+      await boot(
+        (r) => r
+            .post('/orders', (_) async {
+              await commit();
+              return Response.created(const {});
+            })
+            .validates(
+              _Form(() async {
+                if (slow) {
+                  await Future<void>.delayed(const Duration(milliseconds: 300));
+                  await DB.select('select 1');
+                }
+              }),
+            )
+            .timeout(const Duration(milliseconds: 100))
+            .idempotent(store: 'database'),
+        env: const {'HTTP_CANCEL_ON_TIMEOUT': 'enforce'},
+      );
+      expect((await send('/orders')).status, 503);
+      await Future<void>.delayed(const Duration(milliseconds: 500));
+      expect(runs, 0);
+      slow = false;
+      expect((await send('/orders')).status, 201);
+      expect(await orders(), 1);
+    });
+  });
+
+  test('an answer the store did not take is written once the store is back, '
+      'and until then the key stays taken', () async {
+    await boot(
+      (r) => r
+          .post('/orders', (_) async {
+            await commit();
+            // The store goes away while the handler runs.
+            await DB.statement('alter table cache rename to cache_gone');
+            return Response.created({'order': runs});
+          })
+          .idempotent(store: 'database', lockFor: const Duration(seconds: 2)),
+    );
+    expect((await send('/orders')).status, 201);
+    Future<void> back() =>
+        app.run(() => DB.statement('alter table cache_gone rename to cache'));
+    // Longer than the lock lasts by itself: its table works.
+    await Future<void>.delayed(const Duration(milliseconds: 3000));
+    expect((await send('/orders')).status, 503, reason: 'cannot be read');
+    await back();
+    final soon = await send('/orders');
+    expect(soon.status, anyOf(409, 201));
+    await Future<void>.delayed(const Duration(milliseconds: 1500));
+    final again = await send('/orders');
+    expect(again.status, 201);
+    expect(again.headers['idempotency-replayed'], 'true');
+    expect(await json(again), {'order': 1});
+    expect(await orders(), 1);
+    expect(
+      log.records.map((record) => record.message),
+      contains(contains('could not be stored yet')),
+    );
+  });
+}
+
+final class _CacheGone implements CacheUnreachableException {
+  const _CacheGone();
+
+  @override
+  Object? noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+/// Declared validation that asks something first.
+final class _Form extends FormRequest {
+  _Form(this._before);
+
+  final FutureOr<void> Function() _before;
+
+  @override
+  Future<bool> authorize(Request request) async {
+    await _before();
+    return true;
+  }
+
+  @override
+  Map<String, Object> rules(Request request) => const {'item': 'required'};
+}

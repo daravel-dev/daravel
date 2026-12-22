@@ -90,7 +90,7 @@ try {
 ```
 
 ## Percobaan ulang yang aman
-<!-- sha256:eb3ba155959a -->
+<!-- sha256:ea7481cce883 -->
 
 Ponsel sering kehilangan koneksi, dan sering kali setelah server
 menyelesaikan pekerjaannya. Karena itu operasi tulis ke route dengan
@@ -106,7 +106,10 @@ Request dikirim ulang setelah koneksi terputus, tidak ada jawaban dalam 60
 detik, `502`, `503`, atau `504`, dan `409` dengan `Retry-After` (percobaan
 pertama masih berjalan di server). Jedanya berlipat dua dari setengah detik
 sampai paling lama 30 detik, sebagian acak, dan tidak pernah lebih pendek
-dari `Retry-After`. Setelah percobaan terakhir, error-nya dilempar. Percobaan
+dari `Retry-After`. Setelah percobaan terakhir, error-nya dilempar. Kegagalan
+yang diulang oleh server (`Idempotency-Replayed`) langsung mengakhiri
+percobaan: handler sudah berjalan dan gagal, dan key ini tidak akan mendapat
+jawaban lain. Percobaan
 yang kehabisan waktu diminta batal sebelum percobaan berikutnya mulai, dan
 HTTP client bawaan lalu menghentikan upload-nya. `httpClient:` milik Anda
 sendiri yang tidak bisa membatalkan request tidak mendapat percobaan lagi
@@ -154,6 +157,26 @@ Server mengingat sebuah key selama 24 jam, kecuali route menentukan lain, dan
 hanya di [store yang menyimpannya selama itu](routing.md#percobaan-ulang-yang-aman):
 `database` atau `redis`, bukan `process` yang menjadi default. Antrean yang
 mengirim berjam-jam kemudian membutuhkan salah satunya.
+
+Pertahankan key-nya selama hasilnya belum pasti: setelah koneksi terputus,
+timeout, atau `ApiException` yang `replayed`-nya false. Bila `replayed`
+bernilai true, itulah jawaban akhir untuk key tersebut. Pesanannya sempat
+diproses lalu gagal, dan mungkin sudah tersimpan sebagian. Jadi jangan
+mengirimnya lagi dengan key yang sama (hasilnya tidak berubah), dan jangan
+pula otomatis dengan key baru (bisa menjadi pesanan kedua). Tampilkan kepada
+user agar ia memeriksa apakah pesanannya ada; ketukan berikutnya adalah
+pemanggilan baru dengan key baru:
+
+```dart
+try {
+  await api.orders.store(productId: 7, idempotencyKey: key);
+} on ApiException catch (error) {
+  if (error.replayed) {
+    // Keluarkan dari antrean: "Pesanan ini mungkin tidak berhasil. Periksa dulu."
+  }
+}
+```
+
 Kirim nilai yang sama setiap kali: nilai lain dengan key yang sama menjadi
 `422`, yang dilempar sebagai `ValidationException` tanpa error per field.
 

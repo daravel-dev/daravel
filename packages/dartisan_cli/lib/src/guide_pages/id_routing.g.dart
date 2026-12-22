@@ -458,7 +458,8 @@ Header-nya mengikuti draft IETF `draft-ietf-httpapi-idempotency-key-header`.
 | key yang sama saat request pertama masih berjalan | `409` dengan `Retry-After` |
 | key yang sama dengan path, query, atau body lain | `422` |
 | key yang sama setelah jawaban di bawah 400 | jawaban itu |
-| key yang sama setelah handler menjawab 4xx atau 5xx | dijalankan lagi |
+| key yang sama setelah handler mulai berjalan dan jawabannya 5xx (exception, `503` dari handler sendiri, cache atau pool yang gagal di dalamnya, request yang dibatalkan karena timeout) | 5xx itu juga; handler tidak dijalankan lagi |
+| key yang sama setelah 4xx, atau setelah 5xx yang muncul sebelum handler (maintenance, `throttle`, validasi yang dideklarasikan) | dijalankan lagi |
 | key yang sama setelah handler menjawab di bawah 400, lalu sesuatu sesudahnya gagal (middleware, penyimpanan session, timeout route) | jawaban dari handler |
 | cache store tidak bisa dihubungi, atau terlalu lambat untuk menjaga key tetap terkunci | `503` dengan `Retry-After`; handler tidak dijalankan |
 
@@ -529,8 +530,31 @@ key. Jawabannya tetap disimpan, karena checkout yang sekaligus login tidak
 boleh berjalan dua kali. Nilai lain yang ditaruh handler di session, termasuk
 flash, juga tidak ditaruh lagi oleh pengulangan.
 
-**Yang tidak disimpan.** 4xx dan 5xx tidak disimpan, agar request yang sudah
-diperbaiki atau dikirim belakangan bisa berhasil. Apa pun yang sudah ditulis
+**Satu key, satu kali jalan.** Handler yang sudah meng-commit pesanan lalu
+kehilangan cache menjawab `503`, begitu juga handler yang belum menulis apa
+pun. Server tidak bisa membedakan keduanya, jadi 5xx dari handler yang sudah
+mulai berjalan disimpan seperti jawaban sukses: pengulangannya mendapat
+jawaban itu dengan `Idempotency-Replayed: true` dan tanpa `Retry-After`,
+selama key itu masih disimpan. Mencoba lagi berarti request baru dengan key
+baru, oleh orang atau program yang tahu apakah yang pertama meninggalkan
+sesuatu. Ini juga berlaku saat Anda sedang memperbaiki handler yang melempar
+exception: kirim key baru.
+
+Handler yang tahu bahwa ia belum melakukan apa pun, misalnya karena penyedia
+pembayaran ternyata mati sebelum ia menulis, bisa membebaskan key-nya: jawab
+dengan 4xx. `409` dengan `Retry-After` dikirim ulang oleh client Flutter
+dengan key yang sama:
+
+```dart
+throw const HttpException(
+  409,
+  'The payment provider is down.',
+  headers: {'Retry-After': '10'},
+);
+```
+
+**Yang tidak disimpan.** 4xx tidak disimpan, agar request yang sudah
+diperbaiki bisa berhasil. Apa pun yang sudah ditulis
 handler sebelum jawaban seperti itu akan ditulis lagi oleh request
 berikutnya: menulislah di dalam transaksi. `Set-Cookie`, header milik
 koneksi, stream, dan body di atas 256 KiB juga tidak disimpan. Pengulangan
@@ -594,7 +618,15 @@ kali tunggu seperti itu, atau dua bila store mulai menggantung tepat setelah
 memberikan lock. Setelah handler, jawaban dicoba ditulis sampai tiga kali
 dengan total jeda 1,2 detik: store yang mulai menggantung di tengah jalan
 menunda jawaban yang sudah selesai sekitar 4 detik pada Redis yang koneksinya
-terbuka.
+terbuka. Setelah itu client menerima jawabannya, dan server terus mencoba
+menyimpannya sekali per detik, selama 30 kali `lockFor:` atau selama timeout
+request-nya, mana yang lebih lama. Pengulangan yang datang sementara itu
+mendapat `503` atau `409`, bukan eksekusi kedua. Tersisa tiga keadaan yang
+masih bisa menjalankannya lagi: proses berakhir saat store masih mati; store
+mati lebih lama daripada percobaan tadi; atau lock-nya tidak bertahan
+(gangguannya lebih lama dari `lockFor:`, atau store menyala lagi dalam keadaan
+kosong) dan pengulangan datang pada detik pertama setelah store pulih,
+sebelum percobaan berikutnya.
 
 **Ini bukan exactly-once.** Yang dicegah adalah request yang diulang. Jawaban
 disimpan setelah handler selesai, bukan di dalam transaksi penulisan
@@ -629,9 +661,10 @@ membaca `request.bodyStream()`. File dalam form multipart dibaca seperti pada
 setelahnya.
 
 Untuk aplikasi browser
-di origin lain, buka `Retry-After` di pengaturan CORS Anda
-(`exposedHeaders`). Tanpa itu client tidak bisa melihatnya dan menganggap
-`409` dari request yang masih berjalan sebagai jawaban akhir. Bila Anda
+di origin lain, buka `Retry-After` dan `Idempotency-Replayed` di pengaturan
+CORS Anda (`exposedHeaders`). Tanpa itu client tidak bisa melihatnya: ia
+menganggap `409` dari request yang masih berjalan sebagai jawaban akhir, dan
+mengirim ulang beberapa kali request yang sudah pasti gagal. Bila Anda
 mendaftar `allowedHeaders` satu per satu, tambahkan `Idempotency-Key`.
 
 ## Subdomain

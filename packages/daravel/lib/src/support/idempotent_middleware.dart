@@ -25,11 +25,13 @@ import '../logging/logger.dart';
 /// it through `RouteEntry.idempotent`, which places it after every other
 /// middleware of the route.
 ///
-/// It protects against a request that is repeated; it does not make the
-/// handler run exactly once. The record is written after the handler, not
-/// in the transaction of its database writes: when the process dies between
-/// the two, the lock of the key expires after [lockFor] and a repeat runs
-/// the handler again.
+/// One key runs the handler at most once, whatever it answers but a 4xx: a
+/// handler that failed may have written before it did, so its 5xx is kept
+/// and repeated as well. What failed before the handler gives the key back.
+///
+/// The record is written after the handler, not in the transaction of its
+/// database writes: when the process dies between the two, the lock of the
+/// key expires after [lockFor] and a repeat runs the handler again.
 final class IdempotentMiddleware implements Middleware {
   /// See `RouteEntry.idempotent` for the arguments.
   const IdempotentMiddleware({
@@ -194,6 +196,7 @@ final class IdempotentMiddleware implements Middleware {
     }
     var release = true;
     var running = false;
+    var extend = false;
     // From here on: the read below may take longer than the lock lasts.
     final timeout =
         request.route?.timeoutDuration ??
@@ -231,19 +234,37 @@ final class IdempotentMiddleware implements Middleware {
       }
       running = true;
       request.attributes[runningAttribute] = true;
-      final response = await next(request);
-      request.attributes.remove(runningAttribute);
-      if (_isFinal(response)) {
+      final Response response;
+      try {
+        response = await next(request);
+      } on Object catch (error) {
+        // Only when the exceptions are not rendered (`rethrowAttribute`).
+        release =
+            !request.handlerBegan ||
+            error is HttpException && error.status < 500;
+        rethrow;
+      } finally {
+        running = false;
+        request.attributes.remove(runningAttribute);
+      }
+      if (_isFinal(request, response)) {
         // From here a second run would be a second order: until the record
         // is written, the lock stays and only time ends it.
         // The same when the request was cancelled at its timeout meanwhile.
+        final value = _encode(response, fingerprint);
         release = await CancellationToken.uncancellable(
-          () => _store(cache, record, _encode(response, fingerprint), logger),
+          () => _store(cache, record, value, longest, logger),
         );
+        if (!release) {
+          extend = true;
+          _storeLater(cache, record, value, lock, heartbeat, longest, logger);
+        }
       }
       return response;
     } finally {
-      heartbeat.cancel();
+      if (!extend) {
+        heartbeat.cancel();
+      }
       if (release) {
         try {
           await lock.release();
@@ -404,12 +425,15 @@ final class IdempotentMiddleware implements Middleware {
   }
 
   /// Whether [response] ends the matter. A refusal (4xx, also the redirect
-  /// of a validation error) or a failure is not kept: nothing was done, and
-  /// a corrected or later request must be able to succeed.
-  static bool _isFinal(Response response) =>
-      response.status < 400 &&
-      response.exception == null &&
-      response.webSocket == null;
+  /// of a validation error) does not: nothing was done, and a corrected
+  /// request must be able to succeed. Neither does a failure before the
+  /// handler. One after it began does: a handler that committed an order and
+  /// then lost the cache must not run again.
+  static bool _isFinal(Request request, Response response) =>
+      response.webSocket == null &&
+      (response.status >= 500
+          ? request.handlerBegan
+          : response.status < 400 && response.exception == null);
 
   /// Writes the record, unless a request that ran after this one lost its
   /// lock was first. Whether it is written; three tries, since the handler
@@ -418,6 +442,7 @@ final class IdempotentMiddleware implements Middleware {
     CacheRepository cache,
     String record,
     String value,
+    Duration longest,
     Logger? logger,
   ) async {
     for (final wait in const [200, 1000, null]) {
@@ -428,7 +453,8 @@ final class IdempotentMiddleware implements Middleware {
         if (wait == null) {
           logger?.error(
             'Idempotency: the answer of a finished request could not be '
-            'stored; a repeat of it after ${lockFor.inSeconds} s runs again.',
+            'stored yet. It is tried again for ${longest.inSeconds} s; a '
+            'repeat is refused meanwhile.',
             error: error,
             stackTrace: stackTrace,
           );
@@ -440,12 +466,62 @@ final class IdempotentMiddleware implements Middleware {
     return false;
   }
 
+  /// Goes on where [_store] gave up, once a second for [longest], while
+  /// [heartbeat] extends [lock]. An outage longer than [lockFor] ends the
+  /// lock, so the record must be there soon after the store is.
+  void _storeLater(
+    CacheRepository cache,
+    String record,
+    String value,
+    Lock lock,
+    Timer heartbeat,
+    Duration longest,
+    Logger? logger,
+  ) {
+    final since = Stopwatch()..start();
+    var busy = false;
+    LockExtensions.periodic(const Duration(seconds: 1), (timer) async {
+      if (busy) {
+        return;
+      }
+      busy = true;
+      try {
+        await CancellationToken.uncancellable(
+          () => cache.add(record, value, ttl: ttl),
+        );
+      } on Object catch (error, stackTrace) {
+        busy = false;
+        if (since.elapsed >= longest) {
+          timer.cancel();
+          heartbeat.cancel();
+          logger?.error(
+            'Idempotency: the answer of a finished request could not be '
+            'stored for ${longest.inSeconds} s; a repeat of it runs again.',
+            error: error,
+            stackTrace: stackTrace,
+          );
+        }
+        return;
+      }
+      timer.cancel();
+      heartbeat.cancel();
+      try {
+        await lock.release();
+      } on Object {
+        // It expires after [lockFor].
+      }
+    });
+  }
+
   /// The record of [response] as one JSON string, which every store keeps
-  /// alike. Without a body (`b`) when it is a stream or too large.
+  /// alike. Without a body (`b`) when it is a stream or too large, and
+  /// without the `Retry-After` of a failure: under this key coming back
+  /// changes nothing.
   static String _encode(Response response, String fingerprint) {
     final headers = response.headers;
     final left = {
       ..._neverStored,
+      if (response.status >= 500) 'retry-after',
       for (final value in headers.all('connection'))
         for (final name in value.split(',')) name.trim().toLowerCase(),
     };

@@ -220,7 +220,9 @@ Map<String, Object?> buildOpenApi(
             'after Retry-After), or its answer was not stored.',
           ),
           'IdempotencyUnavailable': response(
-            'The request was refused before it ran; send it again.',
+            'The request was refused before it ran; send it again. With the '
+            'header Idempotency-Replayed it ran and failed before: this key '
+            'gets no other answer.',
           ),
         },
         'ValidationError': response('The given data was invalid.', {
