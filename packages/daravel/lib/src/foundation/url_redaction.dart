@@ -577,6 +577,11 @@ const Set<String> _exactUrlKeyNames = {'sig', 'key', 'code', 'auth', 'pass'};
 /// and the start of a path, in which a `*` is one segment
 /// (`chat.example.com/hooks/*/`); a host alone masks its whole path. An
 /// application passes `[...secretUrlPaths, 'chat.example.com/hooks/']`.
+///
+/// An entry in another form, which would never match, is refused with an
+/// [ArgumentError]: one with a scheme, user info, a port, a `?`, a `#`, a
+/// percent-encoded or non-ASCII character, an empty segment, or a `*` that no
+/// `/` follows.
 const List<String> secretUrlPaths = <String>[
   'hooks.slack.com/',
   'hooks.slack-gov.com/',
@@ -628,12 +633,18 @@ const List<String> secretUrlPaths = <String>[
 ///   encoded twice.
 /// - The part of the path that is the secret of a webhook is masked for the
 ///   addresses of [secretPaths] ([secretUrlPaths]:
-///   `https://hooks.slack.com/***`), nested ones too.
-/// - Masking the result again changes nothing.
+///   `https://hooks.slack.com/***`), nested ones too. An entry of another
+///   form is refused with an [ArgumentError].
+/// - Masking the result again changes nothing: a mask can change how the
+///   rest reads, so the text is read again until nothing changes, at most
+///   four times, which keeps the time linear. Only a contrived text, whose
+///   URLs hide each other in a chain (`?pa://ss:@et=@et=://@et=://@…`), needs
+///   more: there a value can stay readable that a second call masks.
 /// - Known limits: a name encoded twice (`%2574oken`) is not recognised,
 ///   as a server does not read it as `token` either; a fragment without
 ///   `=` is left alone. A nested URL encoded three times is not read, nor
-///   is an encoded value that is no URL or path (`%7B%22token%22…`), nor a
+///   is an encoded value that is no URL or path (`%7B%22token%22…`), a path
+///   without a `/` first included (`?next=reset%3Ftoken%3D…`), nor a
 ///   password cut by a raw `&` in an encoded URL. Matrix parameters
 ///   before the first query or fragment marker are outside pair scanning.
 ///   A name with a broken `%XX` is read with every broken `%` dropped
@@ -651,7 +662,7 @@ String redactUrl(
 }) {
   final rules = (
     names: _normalizedNames(names),
-    secretPaths: secretPaths,
+    secretPaths: _checkedPaths(secretPaths),
     inText: false,
   );
   return _settled(
@@ -674,6 +685,33 @@ List<String> _normalizedNames(List<String> names) =>
 final List<String> _normalizedDefaults = [
   for (final name in sensitiveKeyNames) normalizeKeyName(name),
 ];
+
+/// [paths], each in the form [secretUrlPaths] documents: an entry that never
+/// matches would leave its secret readable without a sign.
+List<String> _checkedPaths(List<String> paths) {
+  if (!identical(paths, secretUrlPaths)) {
+    for (var i = 0; i < paths.length; i++) {
+      if (!_secretPathForm.hasMatch(paths[i])) {
+        // Without the entry itself: it may be a URL with its secret.
+        throw ArgumentError(
+          'entry $i must be a host and the start of a path, as in '
+              "'chat.example.com/hooks/' or 'chat.example.com/hooks/*/': no "
+              'scheme, port, query or percent-encoding',
+          'secretPaths',
+        );
+      }
+    }
+  }
+  return paths;
+}
+
+/// A host, then segments of ASCII characters without `?`, `#` and `%`, in
+/// which a `*` stands only before a `/`.
+final _secretPathForm = RegExp(
+  r'^[a-z0-9_-]+(?:\.[a-z0-9_-]+)*'
+  r'(?:/(?:[ -"$&-)+-.0->@-~]|\*(?=/))+)*/?$',
+  caseSensitive: false,
+);
 
 /// What the caller of [redactUrl] or [redactUrlInText] asked to mask, its
 /// names normalized, and which of the two it called.
@@ -1136,7 +1174,7 @@ String redactUrlInText(
 }) {
   final rules = (
     names: _normalizedNames(names),
-    secretPaths: secretPaths,
+    secretPaths: _checkedPaths(secretPaths),
     inText: true,
   );
   return _settled(text, (text) => _redactText(text, rules));
@@ -1145,8 +1183,9 @@ String redactUrlInText(
 /// [text] masked by [redact] until that changes nothing, so that a line
 /// masked twice (in a message, then in the log) stays the same: a mask can
 /// change how the rest reads, as when it takes the `://` or the `?` that
-/// ended a URL. Each round only masks more; two are enough for all but
-/// contrived texts, and the bound keeps the time linear.
+/// ended a URL. Two rounds are enough for all but contrived texts. In those
+/// each mask can uncover one more, so without the bound the time would be
+/// quadratic: the limit [redactUrl] documents.
 String _settled(String text, String Function(String text) redact) {
   var masked = text;
   for (var round = 0; round < 4; round++) {

@@ -343,6 +343,19 @@ void main() {
           'https://api.telegram.org/%62ot12:$secret/x',
           'https://api.telegram.org/%62ot***',
         ),
+        (
+          'https://discord.com/API/Webhooks/1/$secret',
+          'https://discord.com/API/Webhooks/***',
+        ),
+        (
+          'https://hooks%2Eslack.com/services/$secret',
+          'https://hooks%2Eslack.com/***',
+        ),
+        // User info that runs past the authority: the host is after it.
+        (
+          'https://u:pa/ss@hooks.slack.com/services/T0/$secret',
+          'https://u:***@hooks.slack.com/***',
+        ),
         // Nested in a path or a query, raw or encoded.
         (
           'https://proxy/r/https://hooks.slack.com/services/$secret',
@@ -359,6 +372,11 @@ void main() {
       ]) {
         both(url, expected);
       }
+      // An encoded `://` before it hides that host once the user is masked.
+      expect(
+        redactUrl('https://a/r/https://%3A%2F%2F:/@hooks.slack.com/s/$secret'),
+        'https://a/r/https://***/***',
+      );
       expect(
         redactUrl('//hooks.slack.com/services/$secret'),
         '//hooks.slack.com/***',
@@ -420,6 +438,61 @@ void main() {
       }
       const url = 'https://hooks.slack.com/services/x';
       expect(redactUrl(url, secretPaths: const []), url);
+      for (final (entry, url, expected) in [
+        ('localhost', 'http://localhost:80/$secret', 'http://localhost:80/***'),
+        ('a_b.x/my hooks/', 'http://a_b.x/my%20hooks/$secret', null),
+        ('h.x/v*/in/', 'http://h.x/v12/in/$secret', 'http://h.x/v12/in/***'),
+        ('H.x/In:', 'http://h.x/in:$secret', 'http://h.x/in:***'),
+      ]) {
+        expect(
+          redactUrl(url, secretPaths: [entry]),
+          expected ?? 'http://a_b.x/my%20hooks/***',
+        );
+      }
+    });
+
+    test('an entry that could never match is refused', () {
+      for (final entry in [
+        'https://chat.example.com/hooks/',
+        '//chat.example.com/hooks/',
+        'chat.example.com:8443/hooks/',
+        'user@chat.example.com/hooks/',
+        '*.example.com/hooks/',
+        '.example.com/hooks/',
+        'chat.example.com./hooks/',
+        '[::1]/hooks/',
+        ' chat.example.com/hooks/',
+        '/hooks/',
+        '',
+        'chat.example.com/hooks/?token=',
+        'chat.example.com/hooks/#',
+        'chat.example.com/my%20hooks/',
+        'chat.example.com/café/',
+        'chat.example.com//hooks/',
+        // A `*` is one segment, so this would show what it stands for.
+        'chat.example.com/hooks/*',
+        'chat.example.com/hooks/*x/',
+      ]) {
+        for (final redact in [redactUrl, redactUrlInText]) {
+          expect(
+            // Whatever the text, so a wrong entry is seen at once.
+            () => redact('no URL', secretPaths: [...secretUrlPaths, entry]),
+            throwsA(
+              isA<ArgumentError>()
+                  .having((e) => e.name, 'name', 'secretPaths')
+                  .having(
+                    (e) => '${e.message}',
+                    'message',
+                    allOf(
+                      startsWith('entry ${secretUrlPaths.length} '),
+                      contains('chat.example.com/hooks/'),
+                    ),
+                  ),
+            ),
+            reason: entry,
+          );
+        }
+      }
     });
   });
 
@@ -485,6 +558,17 @@ void main() {
         expect(redactUrlPassword(url), expected);
       }
     });
+  });
+
+  test('what a mask uncovers is masked too, up to four times', () {
+    // Each `@et=://` hides the next pair until the one before it is masked.
+    String text(int pairs) => '?pa://ss:@et=${'@et=://' * pairs}@word=$secret';
+    for (final pairs in [0, 1]) {
+      expect(redactUrl(text(pairs)), '?pa://ss:***@word=***');
+    }
+    // The documented limit, which keeps the time linear.
+    expect(redactUrl(text(2)), '?pa://ss:***@et=:***@word=$secret');
+    expect(redactUrl(redactUrl(text(2))), '?pa://ss:***@word=***');
   });
 
   test('a text masked twice stays the same', () {
