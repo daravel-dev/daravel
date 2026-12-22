@@ -391,14 +391,18 @@ final class DatabaseManager {
       ? executor
       : ListeningQueryExecutor(executor, connectionName, [_dispatch]);
 
-  /// Whether the current zone is inside a transaction on the default
-  /// connection of this manager.
-  bool get inTransaction => _activeScope(null) != null;
+  /// Whether the default connection has an open transaction body in this
+  /// zone. This becomes false before COMMIT completes. Use [afterCommit]
+  /// to schedule work that depends on the outcome. See [inTransactionOn].
+  bool get inTransaction => inTransactionOn();
 
-  /// Whether the current zone is inside a transaction on [connection] (the
-  /// default connection when `null`).
+  /// Whether this zone has an open transaction body on [connection]
+  /// (the default when omitted). Late work sees false after the body ends
+  /// or times out, even while the driver is committing or rolling back.
+  /// A released savepoint follows its parent for this check and for
+  /// callbacks. Its own query executor stays closed.
   bool inTransactionOn([String? connection]) =>
-      _activeScope(connection) != null;
+      _activeScope(connection)?.callbackScope.isClosed == false;
 
   /// Whether this manager still counts the transaction of the current zone
   /// on [connection] (the default connection when `null`) as open: false
@@ -647,8 +651,7 @@ final class DatabaseManager {
     final driver = await this.connection(connection);
     var wait = retryBaseDelay;
     for (var attempt = 1; ; attempt++) {
-      final callbacks = <FutureOr<void> Function()>[];
-      final rollbacks = <FutureOr<void> Function()>[];
+      _TransactionScope? attemptScope;
       final T result;
       final probe = PoolWaitProbe();
       final watch = Stopwatch();
@@ -669,6 +672,7 @@ final class DatabaseManager {
         }
         final scope = _TransactionScope(tx, this, connectionName)
           ..enclosing = enclosing;
+        attemptScope = scope;
         return _bounded(
           runZoned<Future<T>>(
             _checkedBody(body, scope),
@@ -677,8 +681,8 @@ final class DatabaseManager {
               _scopeKey: scope,
               (_levelKey, connectionName): scope,
               depthKey: 1,
-              afterCommitKey: callbacks,
-              afterRollbackKey: rollbacks,
+              afterCommitKey: scope.commits,
+              afterRollbackKey: scope.rollbacks,
             },
           ),
           timeout,
@@ -692,7 +696,10 @@ final class DatabaseManager {
         // unique lock taken at dispatch), before any retry runs the body
         // again. Their errors are logged; the transaction's is the one the
         // caller sees.
-        await _runRollbackCallbacks(rollbacks);
+        if (attemptScope case final scope?) {
+          scope.rolledBack();
+          await scope.finish();
+        }
         // No connection, no BEGIN: nothing to pair a rollback with.
         if (begun) {
           _notifyTransaction(
@@ -713,6 +720,9 @@ final class DatabaseManager {
         }
         continue;
       }
+      final scope = attemptScope!;
+      scope.committed();
+      await scope.finish();
       // Committed. The listeners and callbacks run outside the retry
       // above: one that fails with a deadlock or busy error (a query of its
       // own) must not run the body, and its writes, a second time. A
@@ -724,7 +734,7 @@ final class DatabaseManager {
           );
         }
       } finally {
-        await _runAfterCommitCallbacks(callbacks);
+        await _runAfterCommitCallbacks(scope.commits);
       }
       return result;
     }
@@ -791,9 +801,10 @@ final class DatabaseManager {
     return result;
   };
 
-  Future<T> _savepoint<T>(Future<T> Function() body, Duration? timeout) {
+  Future<T> _savepoint<T>(Future<T> Function() body, Duration? timeout) async {
     final parent = Zone.current[_scopeKey]! as _TransactionScope;
-    return parent.runChild(() async {
+    _TransactionScope? child;
+    Future<T> run() async {
       // The level this savepoint would live in has ended (timed out, or its
       // body returned without awaiting this call): a SAVEPOINT now would
       // run outside any transaction, or in the one around it, and commit.
@@ -801,13 +812,12 @@ final class DatabaseManager {
       final tx = parent.connection;
       final depth = transactionDepth + 1;
       final name = 'daravel_sp_$depth';
-      final callbacks = <FutureOr<void> Function()>[];
-      final rollbacks = <FutureOr<void> Function()>[];
       final scope = _TransactionScope(tx, this, parent.connectionName, parent);
+      child = scope;
       try {
         await tx.execute('SAVEPOINT $name');
       } catch (error) {
-        scope.close();
+        scope.rolledBack();
         // PostgreSQL leaves this level aborted on a statement error.
         // There is no child savepoint to roll back to for recovery.
         if (tx.dialect == SqlDialect.postgres) {
@@ -831,40 +841,29 @@ final class DatabaseManager {
               _scopeKey: scope,
               (_levelKey, parent.connectionName): scope,
               depthKey: depth,
-              afterCommitKey: callbacks,
-              afterRollbackKey: rollbacks,
+              afterCommitKey: scope.commits,
+              afterRollbackKey: scope.rollbacks,
             },
           ),
           timeout,
           scope,
-        );
-        scope.close();
-        // The parent ended while the body ran: the savepoint went with it,
-        // and so did the body's writes.
+        ).whenComplete(scope.close);
+        // If the parent ended, the savepoint went with it. Its writes
+        // follow the parent, but its callbacks count as rolled back.
         parent.ensureOpen('RELEASE SAVEPOINT');
         await tx.execute('RELEASE SAVEPOINT $name');
+        parent.ensureOpen('RELEASE SAVEPOINT');
         _notifyTransaction(
           DbTransactionCommitted(parent.connectionName, depth, watch.elapsed),
         );
-        final pending =
-            Zone.current[afterCommitKey] as List<FutureOr<void> Function()>?;
-        if (pending != null && identical(pending, Zone.current[baselineKey])) {
-          // The app-level transaction "committed" inside a test baseline:
-          // its rollback callbacks are dropped with it.
-          await _runAfterCommitCallbacks(callbacks);
+        if (parent.isBaseline) {
+          scope.committed();
         } else {
-          pending?.addAll(callbacks);
-          // Released, not committed: a rollback of the level around it
-          // still undoes what it did. Laravel drops these (a committed
-          // savepoint's rollback callbacks never run when its parent rolls
-          // back, `DatabaseTransactionsManager::removeCommittedTransactions
-          // ThatAreChildrenOf`); Daravel keeps them on purpose (ACK 245).
-          (Zone.current[afterRollbackKey] as List<FutureOr<void> Function()>?)
-              ?.addAll(rollbacks);
+          scope.released();
         }
         return result;
-      } catch (error, stack) {
-        scope.close();
+      } catch (error) {
+        scope.rolledBack();
         // A parent that ended took the savepoint with it.
         if (!parent.isClosed) {
           try {
@@ -891,43 +890,76 @@ final class DatabaseManager {
             error,
           ),
         );
-        await _runRollbackCallbacks(rollbacks);
-        Error.throwWithStackTrace(error, stack);
+        rethrow;
       }
-    });
+    }
+
+    // A query in the caller's zone waits for runChild. Even on failure,
+    // wait for it to leave the parent's queue before running callbacks.
+    final T result;
+    try {
+      result = await parent.runChild(run);
+    } finally {
+      await child?.finish();
+    }
+    if (child?.outcome == _Outcome.committed) {
+      await _runAfterCommitCallbacks(child!.commits);
+    }
+    return result;
   }
 
-  /// Runs [callback] once the active transaction (and its savepoints)
-  /// commits; a rollback discards it. Outside a transaction it runs now.
+  /// Runs [callback] after the default connection commits. Registrations
+  /// between body end and COMMIT wait for the outcome. After commit, late
+  /// work runs the callback immediately in the transaction caller's zone
+  /// and receives any error. A rollback or timeout discards it.
+  ///
+  /// A released savepoint follows its parent. Await every child transaction.
+  /// If a parent commits with a child still open, the child's writes stay
+  /// but its after-commit callbacks (including queued jobs) are discarded.
+  ///
+  /// Outside a transaction or directly inside an open [rollbackAfter]
+  /// wrapper, the callback runs immediately. An application transaction
+  /// inside the wrapper fires its callbacks when its savepoint is released.
   Future<void> afterCommit(FutureOr<void> Function() callback) async {
-    final pending =
-        Zone.current[afterCommitKey] as List<FutureOr<void> Function()>?;
-    if (pending == null ||
-        !inTransaction ||
-        identical(pending, Zone.current[baselineKey])) {
+    final scope = _activeScope(null)?.callbackScope;
+    if (scope == null || (scope.isBaseline && !scope.isClosed)) {
       await callback();
-      return;
+    } else if (scope.outcome == _Outcome.committed && scope.endedIn != null) {
+      // As for an on-time callback, queries belong to the caller of
+      // transaction(), not to the expired executor of the body.
+      // Settle the error in that zone too, then raise it in the
+      // awaiter's zone (which may have its own runZonedGuarded).
+      final result = scope.endedIn!.run(
+        () => SharedResult<void>(() => Future<void>.sync(callback)),
+      );
+      await result.value;
+    } else if (scope.outcome != _Outcome.rolledBack) {
+      scope.commits.add(callback);
     }
-    pending.add(callback);
   }
 
-  /// Runs [callback] if the active transaction level (a savepoint, or the
-  /// transaction itself) rolls back, before a retry of
-  /// `transaction(attempts:)` runs the body again: to undo what the body
-  /// did outside the database, such as a unique lock taken at dispatch
-  /// (Laravel's `addCallbackForRollback`). A savepoint that is released
-  /// passes its callbacks to the level around it, so that level's rollback
-  /// still runs them; a commit drops them. Outside a transaction (or
-  /// directly inside a test baseline, which is not the application's) it
-  /// does nothing. A callback that throws is logged and the others still
-  /// run; the error that caused the rollback is the one the caller sees.
+  /// Runs [callback] after the default connection rolls back this level,
+  /// in the caller's zone, before [transaction] returns or retries. Use it
+  /// to undo work outside the database, such as taking a unique job lock.
+  /// A released savepoint passes its callbacks to its parent. A commit
+  /// drops them, except for a child still open when its parent ends. That
+  /// child's rollback callbacks run even if its writes commit with the parent.
+  ///
+  /// A registration during rollback waits for cleanup. After rollback,
+  /// late registration starts the callback immediately in a usable caller
+  /// zone, without waiting for it. Outside a transaction or directly inside
+  /// [rollbackAfter] it does nothing. Callback errors are logged and the
+  /// remaining callbacks still run. The original rollback error is preserved.
   void afterRollback(FutureOr<void> Function() callback) {
-    if (!inTransaction) {
+    final scope = _activeScope(null)?.callbackScope;
+    if (scope == null || scope.isBaseline) {
       return;
     }
-    final pending =
-        Zone.current[afterRollbackKey] as List<FutureOr<void> Function()>?;
-    pending?.add(callback);
+    if (scope.outcome == _Outcome.rolledBack) {
+      scope.lateRollback(callback);
+    } else if (scope.outcome == null) {
+      scope.rollbacks.add(callback);
+    }
   }
 
   Future<void> _runRollbackCallbacks(
@@ -968,6 +1000,7 @@ final class DatabaseManager {
         first ??= (error, stackTrace);
       }
     }
+    callbacks.clear();
     if (first case (final error, final stackTrace)) {
       Error.throwWithStackTrace(error, stackTrace);
     }
@@ -989,12 +1022,14 @@ final class DatabaseManager {
     final connectionName = connection ?? config.defaultConnection;
     final enclosing = Zone.current[_scopeKey] as _TransactionScope?;
     final driver = await this.connection(connection);
-    final baseline = <FutureOr<void> Function()>[];
     late T result;
+    _TransactionScope? baseline;
     try {
       await driver.transaction<void>((tx) {
         final scope = _TransactionScope(tx, this, connectionName)
-          ..enclosing = enclosing;
+          ..enclosing = enclosing
+          ..isBaseline = true;
+        baseline = scope;
         return runZoned<Future<void>>(
           () async {
             result = await body();
@@ -1006,13 +1041,15 @@ final class DatabaseManager {
             (_levelKey, connectionName): scope,
             (_wrapperKey, connectionName): scope,
             depthKey: 1,
-            afterCommitKey: baseline,
-            baselineKey: baseline,
+            afterCommitKey: scope.commits,
+            baselineKey: scope.commits,
           },
         ).whenComplete(scope.close);
       });
     } on _RollbackSignal {
       return result;
+    } finally {
+      await baseline?.finish();
     }
     return result;
   }
@@ -1240,6 +1277,8 @@ final class _RollbackSignal implements Exception {
   const _RollbackSignal();
 }
 
+enum _Outcome { committed, rolledBack, released }
+
 /// One transaction or savepoint level on a [connection].
 ///
 /// Its [executor] (what the zone hands to queries) stops working when the
@@ -1275,6 +1314,77 @@ final class _TransactionScope {
   Object? _closedBy;
   Future<void> _children = Future<void>.value();
 
+  // The executor closes when the body returns. The driver can still
+  // fail COMMIT, so registrations remain pending until the outcome is
+  // known. A released savepoint follows its parent even for late work.
+  final commits = <FutureOr<void> Function()>[];
+  final rollbacks = <FutureOr<void> Function()>[];
+  bool isBaseline = false;
+  _Outcome? outcome;
+  Zone? endedIn;
+
+  _TransactionScope get callbackScope =>
+      outcome == _Outcome.released ? _parent!.callbackScope : this;
+
+  void committed() {
+    outcome = _Outcome.committed;
+    rollbacks.clear();
+    _parent?._open.remove(this);
+  }
+
+  void released() {
+    final parent = _parent!;
+    outcome = _Outcome.released;
+    parent._open.remove(this);
+    parent.commits.addAll(commits);
+    // A rollback of the enclosing level still undoes this work (ACK 245).
+    parent.rollbacks.addAll(rollbacks);
+    commits.clear();
+    rollbacks.clear();
+  }
+
+  void rolledBack([Object? error]) {
+    close(error);
+    outcome = _Outcome.rolledBack;
+    commits.clear();
+    _parent?._open.remove(this);
+  }
+
+  // An abandoned child will not dispatch, even if the parent commits.
+  // Undo its locks when the parent finishes, without waiting for the
+  // child's body (which may never resume after a timeout).
+  List<FutureOr<void> Function()>? _abandoned;
+
+  // Called only after the driver or runChild has returned, in the zone
+  // whose executor is safe for callbacks to use.
+  Future<void> finish() async {
+    endedIn = Zone.current;
+    if (_abandoned case final callbacks?) {
+      _abandoned = null;
+      await owner._runRollbackCallbacks(callbacks);
+    }
+    if (outcome == _Outcome.rolledBack && rollbacks.isNotEmpty) {
+      await owner._runRollbackCallbacks(rollbacks);
+    }
+  }
+
+  void lateRollback(FutureOr<void> Function() callback) {
+    // The savepoint's caller may itself have ended, for example when
+    // it abandoned this child. Find the first usable caller.
+    var level = this;
+    while (level._parent?.isClosed == true) {
+      level = level._parent!;
+    }
+    final zone = level.endedIn;
+    if (zone == null) {
+      // A timeout or abandonment can decide the outcome before the
+      // driver finishes. Cleanup must still wait for that boundary.
+      (level._abandoned ??= []).add(callback);
+    } else {
+      zone.run(() => unawaited(owner._runRollbackCallbacks([callback])));
+    }
+  }
+
   /// Child savepoints still open: they end with this level.
   final Set<_TransactionScope> _open = <_TransactionScope>{};
 
@@ -1289,9 +1399,20 @@ final class _TransactionScope {
       return;
     }
     _closed = true;
-    _parent?._open.remove(this);
+    if (error != null || isBaseline) {
+      // A timeout, a failed savepoint or the end of the test wrapper
+      // already rules out commit, even before the driver returns.
+      outcome = _Outcome.rolledBack;
+    }
     for (final child in List<_TransactionScope>.of(_open)) {
-      child.close(_closedBy);
+      child.rolledBack(_closedBy);
+      final abandoned = _abandoned ??= [];
+      if (child._abandoned case final descendants?) {
+        abandoned.addAll(descendants);
+        child._abandoned = null;
+      }
+      abandoned.addAll(child.rollbacks);
+      child.rollbacks.clear();
     }
     _open.clear();
   }
