@@ -384,16 +384,19 @@ final class PaymentManager {
   static const Duration _saveTimeout = Duration(seconds: 10);
 
   /// [_record] for a transaction that was given up, once it has rolled back
-  /// and its connection is free. Nobody waits for this one: the log tells
+  /// and its connection is free. Nobody learns its result: the log tells
   /// how it ended, with what a person needs to find the payment.
   Future<void> _save(
     PaymentRequest request,
     PaymentCheckout checkout,
     String gateway,
   ) async {
-    if (DB.manager.inApplicationTransaction) {
+    if (DB.manager.inApplicationTransaction &&
+        DB.manager.transactionUsableOn()) {
       // Only a savepoint was given up. In the transaction that goes on the
-      // row could still be lost, and a refused one would end it: wait.
+      // row could still be lost, and a refused one would end it: wait. Not
+      // for one around a transaction on another connection, which takes no
+      // callback from here and lends no connection either.
       Future<void> save() => _save(request, checkout, gateway);
       DB.afterRollback(save);
       return DB.manager.afterCommit(save);

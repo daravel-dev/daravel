@@ -55,9 +55,27 @@ void main() {
       skip: available ? false : 'no $name server given',
     );
   }
+  // A second transaction on the default connection needs a second one.
+  final (available, env) = databases['PostgreSQL']!;
+  group(
+    'PostgreSQL, two connections',
+    () => _tests(
+      (dir) => {
+        ...env(dir),
+        'DB_DATABASE': '$dir/other.sqlite',
+        'DB_POOL_SIZE': '2',
+      },
+      nested: true,
+    ),
+    skip: available ? false : 'no PostgreSQL server given',
+  );
 }
 
-void _tests(Map<String, String> Function(String dir) env) {
+/// With [nested], only the test of transactions on two connections.
+void _tests(
+  Map<String, String> Function(String dir) env, {
+  bool nested = false,
+}) {
   late Directory dir;
   late HttpServer gateway;
   late Application app;
@@ -233,6 +251,33 @@ void _tests(Map<String, String> Function(String dir) env) {
 
   Future<int> post(String path) async =>
       (await app.handle(Request.fake(method: 'POST', path: path))).status;
+
+  if (nested) {
+    test('around the one that ran past its timeout, one on another '
+        'connection and one on this: recorded', () async {
+      await app.run(
+        () => DB.transaction(() async {
+          await order();
+          await DB.transaction(() async {
+            try {
+              await DB.transaction(
+                checkout,
+                timeout: const Duration(milliseconds: 100),
+              );
+            } on TransactionTimeoutException {
+              answer.complete();
+              await ended.future;
+            }
+            await until(() => log.records.isNotEmpty, 3);
+          }, connection: 'sqlite');
+        }),
+      );
+      expect(lines(.warning).single.context, named);
+      expect((await find())?.reference, 'inv-1');
+      expect(await orders(), 1);
+    });
+    return;
+  }
 
   test('no transaction: recorded, nothing to say', () async {
     expect(await post('/plain'), 503);

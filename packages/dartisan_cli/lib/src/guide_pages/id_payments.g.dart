@@ -104,7 +104,7 @@ dimulai di dalam transaksi tetap ada walaupun ordernya tidak.
   `Payment made at the gateway but not recorded` di log memuat gateway, id order,
   dan referensi dari gateway. Notifikasinya dijawab 409.
 - **Kode Anda sendiri membatalkan transaksi** setelah checkout, dengan melempar
-  exception: catatannya ikut hilang, dan notifikasi untuk order itu dijawab 409.
+  exception, atau `timeout`-nya baru habis saat itu: catatannya ikut hilang, dan notifikasi untuk order itu dijawab 409.
 
 ## Notifikasi
 

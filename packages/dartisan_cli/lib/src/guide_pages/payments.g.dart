@@ -98,8 +98,8 @@ inside is there even when the order is not.
 - **That record cannot be written** (the database is gone): an error in the log,
   `Payment made at the gateway but not recorded`, has the gateway, the order id
   and the gateway's reference. Notifications for it are answered 409.
-- **Your own code rolls the transaction back** after the checkout, by throwing:
-  the record goes with it, and notifications for the order are answered 409.
+- **Your own code rolls the transaction back** after the checkout, by throwing,
+  or its `timeout` runs out only then: the record goes with it, and notifications for the order are answered 409.
 
 ## Notifications
 

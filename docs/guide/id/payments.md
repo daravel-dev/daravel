@@ -40,7 +40,7 @@ Key tidak pernah muncul di response atau log: konfigurasi hanya
 menampilkan apakah setiap gateway sudah dikonfigurasi.
 
 ## Menerima pembayaran
-<!-- sha256:351436b0d301 -->
+<!-- sha256:db8e0a2ffdbd -->
 
 <!-- include: packages/daravel_payments/test/guide_examples_test.dart#payments-checkout -->
 ```dart
@@ -103,7 +103,7 @@ dimulai di dalam transaksi tetap ada walaupun ordernya tidak.
   `Payment made at the gateway but not recorded` di log memuat gateway, id order,
   dan referensi dari gateway. Notifikasinya dijawab 409.
 - **Kode Anda sendiri membatalkan transaksi** setelah checkout, dengan melempar
-  exception: catatannya ikut hilang, dan notifikasi untuk order itu dijawab 409.
+  exception, atau `timeout`-nya baru habis saat itu: catatannya ikut hilang, dan notifikasi untuk order itu dijawab 409.
 
 ## Notifikasi
 <!-- sha256:6250e47026f7 -->
