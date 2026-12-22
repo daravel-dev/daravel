@@ -215,7 +215,7 @@ group itself (it names the group or one of its middleware and does not
 leave that out with `withoutMiddleware`; for a group without middleware,
 it names the group), the application picks per route group what runs, as
 before 1.29: no web route is mounted in the group, and boot logs a notice
-(see [Upgrading to 1.29](upgrading.md)).
+(see [Upgrading to 1.29](upgrading.md#upgrading-to-129)).
 `webMiddleware:` names what they run instead, and nothing is decided
 then: `const []` for nothing, `['web', 'auth']` for a list of your own.
 

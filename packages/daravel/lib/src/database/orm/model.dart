@@ -58,6 +58,31 @@ final class ModelNotFoundException extends HttpException {
   final List<Object?> ids;
 }
 
+/// Stands for a [DatabaseManager] in the models loaded through it.
+///
+/// A model crosses isolates (the `process` cache store of a server with
+/// several isolates copies it to the coordinator), and a manager cannot: it
+/// reaches sockets, timers and native handles. So a model holds this object
+/// and the manager hangs off an [Expando], which stays behind: a copy in
+/// another isolate knows no manager, and uses its container's.
+final class _ManagerRef {
+  static final Expando<_ManagerRef> _refs = Expando<_ManagerRef>();
+  static final Expando<DatabaseManager> _managers = Expando<DatabaseManager>();
+
+  /// The one that stands for [manager].
+  static _ManagerRef of(DatabaseManager manager) {
+    final known = _refs[manager];
+    if (known != null) {
+      return known;
+    }
+    final ref = _refs[manager] = _ManagerRef();
+    _managers[ref] = manager;
+    return ref;
+  }
+
+  DatabaseManager? get manager => _managers[this];
+}
+
 /// Models from one query, which load their relations together. It hangs off
 /// an [Expando], so a model outside a group costs nothing, and the group goes
 /// when its models do.
@@ -234,8 +259,18 @@ abstract base class Model implements JsonSerializable, Responsable {
   final Set<String> _hiddenExtra = <String>{};
   final Set<String> _visibleExtra = <String>{};
   final Set<String> _appendsExtra = <String>{};
-  DatabaseManager? _db;
-  bool _eventsEnabled = true;
+  _ManagerRef? _managerRef;
+
+  /// The manager the model was loaded through, if this isolate has it.
+  DatabaseManager? get _db => _managerRef?.manager;
+  set _db(DatabaseManager? db) =>
+      _managerRef = db == null ? null : _ManagerRef.of(db);
+
+  // An [Expando], as [_ManagerRef]'s: a copy that another isolate reads was
+  // not made for the [withoutEvents] it was sent from.
+  static final Expando<bool> _eventsOff = Expando<bool>();
+  bool get _eventsEnabled => _eventsOff[this] != true;
+  set _eventsEnabled(bool enabled) => _eventsOff[this] = enabled ? null : true;
 
   /// Whether the model is persisted.
   bool exists = false;

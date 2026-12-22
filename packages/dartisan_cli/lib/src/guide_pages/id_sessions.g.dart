@@ -54,7 +54,7 @@ sendiri di sana sebagai gantinya.
 Route web yang menyebut sendiri grup ini atau salah satu entrinya
 (`middleware: ['web']`, atau `['encrypt_cookies', 'session', 'csrf']`) tidak
 dipasang di dalamnya: seperti sebelum 1.29, setiap route menjalankan apa
-yang disebutnya, dan boot mencatat notice ([Upgrade](upgrading.md)
+yang disebutnya, dan boot mencatat notice ([Upgrade ke 1.29](upgrading.md#upgrade-ke-129)
 menjelaskan apa yang dihitung menyebutnya). `csrf` membutuhkan session:
 bila disebut tanpa `session` sebelumnya, route itu menjawab `500`. Dengan
 `webMiddleware: ['web']` route itu dipasang, dan sejak 1.29 sebuah route

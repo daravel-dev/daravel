@@ -131,6 +131,17 @@ class MySQLConnection {
   int _autoPreparedCacheEvictions = 0;
   int _preparesSent = 0;
 
+  Map<String, String> _connectAttributes = const {};
+
+  /// The connection attributes given to [createConnection], sent in the
+  /// handshake when the server takes them (`CLIENT_CONNECT_ATTRS`).
+  Map<String, String> get connectAttributes => _connectAttributes;
+
+  /// Whether the server takes connection attributes.
+  bool get _sendsAttributes =>
+      _connectAttributes.isNotEmpty &&
+      _serverCapabilities & mysqlCapFlagClientConnectAttrs != 0;
+
   SecurityContext? _securityContext;
   bool Function(X509Certificate certificate)? _onBadCertificate;
   bool _verifyServerCertificate = true;
@@ -235,6 +246,7 @@ class MySQLConnection {
     bool queueConcurrentCalls = true,
     ZeroDateBehavior zeroDateBehavior = ZeroDateBehavior.convertToNull,
     Duration? socketTimeout,
+    Map<String, String> connectAttributes = const {},
   }) async {
     if (autoPreparedStatementCacheCapacity < 1) {
       throw ArgumentError.value(
@@ -279,6 +291,7 @@ class MySQLConnection {
     client._socketTimeout = socketTimeout;
     client._host = host;
     client._port = port;
+    client._connectAttributes = Map.unmodifiable(connectAttributes);
 
     return client;
   }
@@ -806,6 +819,7 @@ class MySQLConnection {
     final responsePayload = MySQLPacketSSLRequest.createDefault(
       initialHandshakePayload: payload,
       connectWithDB: _databaseName != null,
+      connectAttributes: _sendsAttributes,
     );
 
     final responsePacket = MySQLPacket(
@@ -897,6 +911,9 @@ class MySQLConnection {
           );
 
     responsePayload.database = _databaseName;
+    if (_sendsAttributes) {
+      responsePayload.connectAttributes = _connectAttributes;
+    }
 
     final responsePacket = MySQLPacket(
       payload: responsePayload,
@@ -952,12 +969,27 @@ class MySQLConnection {
   ]) =>
       _serialized(() => _execute(query, params, iterable, queryTimeout));
 
+  /// Daravel: runs [query], a statement without parameters, only when
+  /// [send] answers true, asked right before the command is written, with
+  /// no `await` in between; false when it was not sent. The KILL of an
+  /// orphaned session (#207) asks there whether it may still run.
+  Future<bool> executeIf(String query, bool Function() send) =>
+      _serialized(() async {
+        try {
+          await _execute(query, null, false, null, send: send);
+          return true;
+        } on _NotSent {
+          return false;
+        }
+      });
+
   Future<IResultSet> _execute(
     String query,
     Object? params,
     bool iterable,
-    Duration? queryTimeout,
-  ) async {
+    Duration? queryTimeout, {
+    bool Function()? send,
+  }) async {
     if (!_connected) {
       throw MySQLClientException("Can not execute query: connection closed");
     }
@@ -969,6 +1001,10 @@ class MySQLConnection {
     }
 
     final plan = _buildExecutePlan(query, params);
+
+    if (send != null && plan.usePrepared) {
+      throw ArgumentError.value(query, 'query', 'executeIf sends text only');
+    }
 
     if (plan.usePrepared) {
       final stmt = await _getOrCreateAutoPreparedStmt(
@@ -1007,6 +1043,11 @@ class MySQLConnection {
     // Encoded before the connection is marked busy: a failure here must not
     // leave it "busy with another command" forever.
     final encodedPacket = packet.encode();
+
+    // Daravel (executeIf): from here to the write below nothing is awaited.
+    if (send != null && !send()) {
+      throw const _NotSent();
+    }
 
     _state = _MySQLConnectionState.waitingCommandResponse;
 
@@ -3063,4 +3104,9 @@ class _NamedParamConversionResult {
   final List<String> paramNames;
 
   const _NamedParamConversionResult(this.query, this.paramNames);
+}
+
+/// Daravel: [MySQLConnection.executeIf]'s statement was not sent.
+class _NotSent implements Exception {
+  const _NotSent();
 }

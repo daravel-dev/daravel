@@ -41,6 +41,11 @@ class MySQLPacketHandshakeResponse41 extends MySQLPacketPayload {
   String username;
   String? database;
 
+  /// Connection attributes (`CLIENT_CONNECT_ATTRS`), sent when not empty;
+  /// the server shows them in `performance_schema.session_connect_attrs`.
+  /// Set only when the server announced the capability.
+  Map<String, String> connectAttributes = const {};
+
   /// Construtor da classe.
   MySQLPacketHandshakeResponse41({
     required this.capabilityFlags,
@@ -172,6 +177,9 @@ class MySQLPacketHandshakeResponse41 extends MySQLPacketPayload {
     if (database != null) {
       capabilityFlags = capabilityFlags | mysqlCapFlagClientConnectWithDB;
     }
+    if (connectAttributes.isNotEmpty) {
+      capabilityFlags = capabilityFlags | mysqlCapFlagClientConnectAttrs;
+    }
 
     // Escreve capabilityFlags (4 bytes)
     buffer.writeUint32(capabilityFlags);
@@ -205,6 +213,22 @@ class MySQLPacketHandshakeResponse41 extends MySQLPacketPayload {
     if (capabilityFlags & mysqlCapFlagClientPluginAuth != 0) {
       buffer.write(utf8.encode(authPluginName));
       buffer.writeUint8(0);
+    }
+
+    // Connection attributes: their length in bytes, then each key and value
+    // as a length-encoded string.
+    if (capabilityFlags & mysqlCapFlagClientConnectAttrs != 0) {
+      final attributes = ByteDataWriter(endian: Endian.little);
+      for (final MapEntry(:key, :value) in connectAttributes.entries) {
+        for (final text in [key, value]) {
+          final bytes = utf8.encode(text);
+          attributes.writeVariableEncInt(bytes.length);
+          attributes.write(bytes);
+        }
+      }
+      final bytes = attributes.toBytes();
+      buffer.writeVariableEncInt(bytes.length);
+      buffer.write(bytes);
     }
 
     return buffer.toBytes();

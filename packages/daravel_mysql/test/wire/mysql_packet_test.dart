@@ -752,5 +752,47 @@ void main() {
       );
       expect(sha2Resp.authResponse, isEmpty);
     });
+
+    // Local change (#207, VENDORED.md): connection attributes.
+    test(
+        "MySQLPacketHandshakeResponse41 ends with the connection attributes "
+        "and sets CLIENT_CONNECT_ATTRS, only when there are some", () {
+      final initial = MySQLPacketInitialHandshake(
+        protocolVersion: 10,
+        serverVersion: "8.0.0",
+        connectionID: 1,
+        authPluginDataPart1: Uint8List.fromList([1, 2, 3, 4, 5, 6, 7, 8]),
+        capabilityFlags: 0,
+        charset: 33,
+        statusFlags: Uint8List.fromList([0, 0]),
+        authPluginDataPart2: Uint8List.fromList(
+            [9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 0]),
+        authPluginName: "caching_sha2_password",
+      );
+      MySQLPacketHandshakeResponse41 response() =>
+          MySQLPacketHandshakeResponse41.createWithCachingSha2Password(
+            username: "root",
+            password: "",
+            initialHandshakePayload: initial,
+          );
+      int flags(Uint8List bytes) =>
+          ByteData.sublistView(bytes).getUint32(0, Endian.little);
+
+      final plain = response().encode();
+      expect(flags(plain) & mysqlCapFlagClientConnectAttrs, 0);
+
+      final tagged =
+          (response()..connectAttributes = {'daravel_tag': 'ab12'}).encode();
+      expect(flags(tagged) & mysqlCapFlagClientConnectAttrs,
+          mysqlCapFlagClientConnectAttrs);
+      // Length 17, then "daravel_tag" (11) and "ab12" (4).
+      expect(tagged.sublist(plain.length), [
+        17,
+        11,
+        ...utf8.encode('daravel_tag'),
+        4,
+        ...utf8.encode('ab12'),
+      ]);
+    });
   });
 }
