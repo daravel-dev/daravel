@@ -211,7 +211,7 @@ membuat isolate sibuk dengan microtask, sehingga timer di sekitar loop itu
 (`timeout`, batas waktu) baru menyala setelah loop selesai.
 
 ### Percobaan, timeout, dan `retry_after`
-<!-- sha256:1be6ee03aa8f -->
+<!-- sha256:84b77129d835 -->
 
 - Queue database menjalankan setiap job paling sedikit sekali, seperti di
   Laravel, bukan tepat sekali: worker yang kehilangan koneksi setelah job
@@ -268,12 +268,14 @@ membuat isolate sibuk dengan microtask, sehingga timer di sekitar loop itu
   handler itu berjalan dengan `ctx.cancellation` sebagai
   `CancellationToken.current`: `DB.transaction` yang masih dijalankannya
   di-rollback dengan `OperationCancelledException` alih-alih di-commit.
-  Query, `Cache.lock`, atau dispatch berikutnya melempar exception itu dan
-  tidak melakukan apa pun. Query yang sedang berjalan dihentikan di
-  PostgreSQL, MySQL, dan MariaDB. `token.remaining` adalah sisa waktunya,
-  untuk klien yang punya timeout sendiri. `WithoutOverlapping` menahan lock-nya sampai `expiresAfter`. Worker yang
-  job-nya timeout lalu di-release berhenti dengan exit code 1 (`queue:work`
-  mengakhiri prosesnya), sehingga process manager menjalankan worker baru.
+  Query, `Cache.lock`, request `Http`, atau dispatch berikutnya melempar
+  exception itu dan tidak melakukan apa pun. Query yang sedang berjalan
+  dihentikan di PostgreSQL, MySQL, dan MariaDB, dan koneksi request `Http`-nya
+  ditutup. `token.remaining` adalah sisa waktunya, untuk klien yang punya
+  timeout sendiri. `WithoutOverlapping` menahan lock-nya sampai
+  `expiresAfter`. Worker yang job-nya timeout lalu di-release berhenti dengan
+  exit code 1 (`queue:work` mengakhiri prosesnya), sehingga process manager
+  menjalankan worker baru.
 - Handler yang mengerjakan kerja sinkron panjang (membuat PDF, meng-encode
   JSON besar) memblok isolate-nya: timeout-nya sendiri tidak bisa terpicu
   sampai handler selesai. Di `daravel_horizon`, master menilai worker yang

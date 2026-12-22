@@ -34,6 +34,13 @@ Future<Object?> createCharge(String apiKey) async {
   `HttpClientFactory.maxResponseBytes`; body yang lebih besar melempar
   `ResponseTooLargeException` dan menutup koneksi, `null` untuk tanpa
   batas).
+- Sebuah request ikut dengan pekerjaan yang mengirimnya: bila job melewati
+  `timeout`-nya, atau request HTTP melewati timeout-nya dengan
+  `HTTP_CANCEL_ON_TIMEOUT=enforce` ([Operasional](operations.md)), koneksinya
+  ditutup dan panggilannya melempar `OperationCancelledException`, yang tidak
+  diulang oleh `retry`. Pihak lain mungkin sudah menerimanya: kirim
+  idempotency key bersama pembayaran, dan jalankan panggilan yang tidak boleh
+  terputus di dalam `CancellationToken.uncancellable`.
 - `retry(times, delay:, when:)` mencoba hingga `times` kali bila koneksi
   gagal atau respons 4xx/5xx, atau bila `when(response, error)`
   menghendakinya, lalu mengembalikan respons terakhir. `retry` di Laravel

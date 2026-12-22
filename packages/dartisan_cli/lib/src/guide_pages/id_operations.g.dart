@@ -427,6 +427,7 @@ bahwa request-nya gagal:
 | `DB.transaction`, tanpa query yang berjalan | langsung di-rollback; apa pun yang masih dicoba di dalamnya melempar `OperationCancelledException` |
 | sebuah query | PostgreSQL, MySQL, dan MariaDB menghentikannya, transaksinya di-rollback, dan koneksinya kembali ke pool. SQLite menjalankan statement sekaligus, jadi tidak ada yang sedang berjalan saat timeout |
 | menunggu koneksi dari pool | tidak ada yang dijalankan pada koneksi yang didapat kemudian |
+| request dari klien `Http`, atau jeda sebelum mencoba lagi | koneksinya ditutup, dan tidak dicoba lagi |
 | `Cache.lock(...).block` | berhenti menunggu, dan lock tidak diambil |
 | job dari antrean `sync` | job dibatalkan dan gagal, tanpa percobaan ulang |
 | callback after-commit | callback berjalan sampai selesai: transaksinya sudah di-commit |
