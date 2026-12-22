@@ -966,6 +966,10 @@ ctor HtmlDocument.new(lang:) optional String = 'en'
 ctor HtmlDocument.new(title:) optional String = ''
 ctor HtmlNode.new const generative
 ctor Http.new generative
+ctor HttpBreakerException.new generative
+ctor HttpBreakerException.new(0) required String
+ctor HttpBreakerException.new(1) required Duration
+ctor HttpBreakerException.new(isFull:) optional bool = false
 ctor HttpClientFactory.new generative
 ctor HttpClientFactory.new(clientFactory:) optional HttpClient Function()?
 ctor HttpClientFactory.new(random:) optional Random?
@@ -3227,6 +3231,7 @@ lib daravel.dart HexColorRule
 lib daravel.dart Histogram
 lib daravel.dart HmacJwtKey
 lib daravel.dart Http
+lib daravel.dart HttpBreakerException
 lib daravel.dart HttpClientFactory
 lib daravel.dart HttpException
 lib daravel.dart HttpFake
@@ -4247,6 +4252,7 @@ lib http.dart Handler
 lib http.dart HandlerConcurrency
 lib http.dart Headers
 lib http.dart Http
+lib http.dart HttpBreakerException
 lib http.dart HttpClientFactory
 lib http.dart HttpException
 lib http.dart HttpFake
@@ -8335,6 +8341,13 @@ member Http.backoffSequence static method -> Duration Function(int)
 member Http.backoffSequence(0) required List<Duration>
 member Http.baseUrl static method -> PendingRequest
 member Http.baseUrl(0) required String
+member Http.breaker static method -> PendingRequest
+member Http.breaker(coolDown:) optional Duration = const Duration(seconds: 30)
+member Http.breaker(failures:) optional int = 5
+member Http.breaker(maxConcurrent:) optional int?
+member Http.breaker(service:) optional String?
+member Http.breaker(share:) optional double = 0.5
+member Http.breaker(within:) optional Duration = const Duration(minutes: 1)
 member Http.delete static method -> Future<ClientResponse>
 member Http.delete(0) required String
 member Http.delete(json:) optional Object?
@@ -8408,6 +8421,15 @@ member Http.withToken static method -> PendingRequest
 member Http.withToken(0) required String
 member Http.withToken(type:) optional String = 'Bearer'
 member Http.withoutRedirecting static method -> PendingRequest
+member HttpBreakerException.headers getter -> Map<String, String>
+member HttpBreakerException.isFull field final bool
+member HttpBreakerException.prettyJson getter -> bool
+member HttpBreakerException.render method -> Response?
+member HttpBreakerException.render(0) required Request
+member HttpBreakerException.retryAfter field final Duration
+member HttpBreakerException.service field final String
+member HttpBreakerException.status getter -> int
+member HttpBreakerException.toString method -> String
 member HttpClientFactory.close method -> void
 member HttpClientFactory.connectTimeout field var Duration
 member HttpClientFactory.defaultMaxResponseBytes field static const int
@@ -11112,6 +11134,13 @@ member PendingRequest.attach(headers:) optional Map<String, String> = const {}
 member PendingRequest.attach(length:) optional int?
 member PendingRequest.baseUrl method -> PendingRequest
 member PendingRequest.baseUrl(0) required String
+member PendingRequest.breaker method -> PendingRequest
+member PendingRequest.breaker(coolDown:) optional Duration = const Duration(seconds: 30)
+member PendingRequest.breaker(failures:) optional int = 5
+member PendingRequest.breaker(maxConcurrent:) optional int?
+member PendingRequest.breaker(service:) optional String?
+member PendingRequest.breaker(share:) optional double = 0.5
+member PendingRequest.breaker(within:) optional Duration = const Duration(minutes: 1)
 member PendingRequest.delete method -> Future<ClientResponse>
 member PendingRequest.delete(0) required String
 member PendingRequest.delete(json:) optional Object?
@@ -17064,6 +17093,7 @@ type HtmlDocument final class extends HtmlNode
 type HtmlNode abstract base class implements Responsable
 type HtmxRequest extension on Request
 type Http abstract final class
+type HttpBreakerException final class extends ConnectionException implements HttpException
 type HttpClientFactory final class
 type HttpException class extends DaravelException
 type HttpFake final class
