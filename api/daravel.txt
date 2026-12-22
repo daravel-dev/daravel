@@ -8713,6 +8713,7 @@ member JobProcessing.queue field final String
 member JobProcessing.tags field final List<String>
 member JobProcessing.timeout field final Duration?
 member JobProcessing.uuid field final String?
+member JobProcessor.abandonedHandlers field var int
 member JobProcessor.container field final Container
 member JobProcessor.debounceKey static method -> String
 member JobProcessor.debounceKey(0) required Job

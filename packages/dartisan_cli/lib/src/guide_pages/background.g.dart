@@ -298,8 +298,12 @@ keep the isolate busy with microtasks, so a timer around that loop (a
   the connection of its `Http` request is closed.
   `token.remaining` is the time left, for a client with a timeout of its own.
   `WithoutOverlapping` keeps its lock until `expiresAfter`. A worker whose job
-  timed out and was released stops with exit code 1 (`queue:work` ends the
-  process), so the process manager starts a fresh one.
+  timed out and was released stops with exit code 1, so the process manager
+  starts a fresh one. A worker that ends for any other reason (`--max-time`,
+  a stop signal) does not wait for such a handler either: once its
+  application has shut down, the process ends, with whatever the handler
+  still did. The same goes for any command whose jobs ran past their
+  timeout.
 - A `timeout` is cooperative: it marks the job and cancels what checks
   `ctx.cancelled` or the cancellation token, but it does not stop
   CPU-bound synchronous work.
