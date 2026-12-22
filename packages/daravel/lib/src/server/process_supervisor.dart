@@ -71,7 +71,7 @@ final class ProcessSupervisor {
   }) : environment = Map.unmodifiable(environment),
        _executable = executable,
        _watchSignal = watchSignal ?? ((signal) => signal.watch()),
-       _hasTerminal = hasTerminal ?? (() => stdin.hasTerminal),
+       _hasTerminal = hasTerminal ?? stdinIsTerminal,
        _startProcess = startProcess ?? Process.start;
 
   final Stream<ProcessSignal> Function(ProcessSignal signal) _watchSignal;
@@ -97,6 +97,24 @@ final class ProcessSupervisor {
       'bin/server) to swap to the release a symlink points to.',
     );
     return resolved;
+  }
+
+  /// Whether stdin is a terminal, whose hangup is a `SIGHUP`.
+  ///
+  /// `stdin.hasTerminal` says so for every character device, `/dev/null`
+  /// included, which systemd, `nohup` and a container give a service: only a
+  /// terminal has an echo mode to read.
+  @visibleForTesting
+  static bool stdinIsTerminal() {
+    try {
+      if (!stdin.hasTerminal) {
+        return false;
+      }
+      stdin.echoMode;
+      return true;
+    } on StdinException {
+      return false;
+    }
   }
 
   /// The program run.
