@@ -50,6 +50,38 @@ void transactionCancelTests(DatabaseOpener open) {
     return token;
   }
 
+  test('steps of CancellationToken.unbroken finish in a transaction opened '
+      'inside it, and fail in one opened around it', () async {
+    Future<void> steps(CancellationToken token, String name) async {
+      await insert('$name, first');
+      token.cancel(reason);
+      await Future<void>.delayed(Duration.zero);
+      await insert('$name, second');
+    }
+
+    final inside = CancellationToken();
+    await inside.run(
+      () => CancellationToken.unbroken(
+        () => db.transaction(() => steps(inside, 'inside')),
+      ),
+    );
+    expect(await names(), ['inside, first', 'inside, second']);
+
+    final around = CancellationToken();
+    late Future<void> late;
+    await around.run(
+      () => expectLater(
+        db.transaction(
+          () =>
+              late = CancellationToken.unbroken(() => steps(around, 'around')),
+        ),
+        throwsA(timedOut),
+      ),
+    );
+    await expectLater(late, throwsA(timedOut));
+    expect(await names(), ['inside, first', 'inside, second']);
+  });
+
   group('time that runs out while a nested transaction', () {
     for (final (state, returns, late) in [
       ('is open', false, false),

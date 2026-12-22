@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:daravel/daravel.dart';
@@ -315,6 +316,12 @@ final class PaymentManager {
   ///
   /// A [CancellationToken] cancelled before stops it; one cancelled while
   /// the gateway is asked does not, so that the payment is recorded.
+  ///
+  /// Call it after a transaction, not inside. When one around it is given
+  /// up by a cancel, or by its own `timeout` before `checkout` returns, the
+  /// payment is recorded once that transaction has rolled back, and a
+  /// warning names it: the rest of the transaction, such as the order, is
+  /// gone. A transaction that its body rolls back takes the record with it.
   Future<PaymentCheckout> checkout(
     PaymentRequest request, {
     String? gateway,
@@ -329,26 +336,99 @@ final class PaymentManager {
     final target = this.gateway(gateway);
     // Unbroken: once the request is sent the payment may be made, whether
     // its answer is read or not, and its webhook would find no order.
+    final caller = CancellationToken.current;
     return CancellationToken.unbroken(() async {
       final checkout = await target.create(request);
-      final now = Clock.now().toUtc();
-      await DB.table(transactionsTable).insert({
-        'order_id': request.orderId,
-        'gateway': target.name,
-        'gateway_reference': checkout.reference,
-        'amount': request.amount,
-        'currency': request.currency.toUpperCase(),
-        'status': PaymentStatus.pending.name,
-        'payer_email': request.customer?.email,
-        'payer_name': request.customer?.name,
-        'metadata': request.metadata.isEmpty
-            ? null
-            : jsonEncode(request.metadata),
-        'created_at': now,
-        'updated_at': now,
-      });
+      Future<void> save() => _save(request, checkout, target.name);
+      try {
+        await _record(request, checkout, target.name);
+      } finally {
+        // The payment is there whatever becomes of a transaction around
+        // this. A cancel or a timeout rolls that back in the middle of its
+        // body: the row is then written once more, after the rollback.
+        if (!DB.inTransaction) {
+          DB.afterRollback(save); // None, or given up already.
+        } else if (caller != null) {
+          DB.afterRollback(() => caller.isCancelled ? save() : null);
+        }
+      }
       return checkout;
     });
+  }
+
+  /// Writes the pending row of [checkout].
+  Future<void> _record(
+    PaymentRequest request,
+    PaymentCheckout checkout,
+    String gateway,
+  ) async {
+    final now = Clock.now().toUtc();
+    await DB.table(transactionsTable).insert({
+      'order_id': request.orderId,
+      'gateway': gateway,
+      'gateway_reference': checkout.reference,
+      'amount': request.amount,
+      'currency': request.currency.toUpperCase(),
+      'status': PaymentStatus.pending.name,
+      'payer_email': request.customer?.email,
+      'payer_name': request.customer?.name,
+      'metadata': request.metadata.isEmpty
+          ? null
+          : jsonEncode(request.metadata),
+      'created_at': now,
+      'updated_at': now,
+    });
+  }
+
+  /// How long [_save] may take, the wait for a connection included.
+  static const Duration _saveTimeout = Duration(seconds: 10);
+
+  /// [_record] for a transaction that was given up, once it has rolled back
+  /// and its connection is free. Nobody learns its result: the log tells
+  /// how it ended, with what a person needs to find the payment.
+  Future<void> _save(
+    PaymentRequest request,
+    PaymentCheckout checkout,
+    String gateway,
+  ) async {
+    if (DB.manager.inApplicationTransaction &&
+        DB.manager.transactionUsableOn()) {
+      // Only a savepoint was given up. In the transaction that goes on the
+      // row could still be lost, and a refused one would end it: wait. Not
+      // for one around a transaction on another connection, which takes no
+      // callback from here and lends no connection either.
+      Future<void> save() => _save(request, checkout, gateway);
+      DB.afterRollback(save);
+      return DB.manager.afterCommit(save);
+    }
+    final logger = Container.currentOrNull?.tryMake<Logger>();
+    final context = {
+      'gateway': gateway,
+      'order_id': request.orderId,
+      'reference': checkout.reference,
+    };
+    final limit = CancellationToken();
+    final timer = Timer(
+      _saveTimeout,
+      () => limit.cancel('no answer in ${_saveTimeout.inSeconds}s'),
+    );
+    try {
+      await limit.run(() => _record(request, checkout, gateway));
+      logger?.warning(
+        'Payment recorded for a transaction that was given up: what else it '
+        'wrote is gone',
+        context,
+      );
+    } on Object catch (error, stackTrace) {
+      logger?.error(
+        'Payment made at the gateway but not recorded',
+        error: error,
+        stackTrace: stackTrace,
+        context: context,
+      );
+    } finally {
+      timer.cancel();
+    }
   }
 
   /// The payment of [orderId], if recorded.

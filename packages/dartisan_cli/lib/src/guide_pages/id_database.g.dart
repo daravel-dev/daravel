@@ -1936,6 +1936,12 @@ percobaan ada jeda acak 2 sampai 250 ms tanpa memegang koneksi, sehingga isolate
 yang bertabrakan tidak bertabrakan lagi. Clock test yang dibekukan langsung
 mengulang.
 
+Muat model yang Anda ubah di dalam callback. Rollback membatalkan baris di
+database, bukan objeknya: model yang dimuat di luar dianggap sudah tersimpan
+setelah percobaan pertama, sehingga pada percobaan kedua `save()` tidak menemukan
+apa pun untuk ditulis dan transaksi di-commit tanpa perubahan itu, sedangkan
+`n = n + 1` terhitung dua kali.
+
 Di MySQL dan MariaDB, deadlock (dan error 1020 di MariaDB 11.6 ke atas, saat baris
 sudah berubah sejak transaksi pertama kali membaca) membatalkan seluruh transaksi.
 Karena itu, tangkap error-nya di luar `DB.transaction`, bukan di dalamnya: setelah
