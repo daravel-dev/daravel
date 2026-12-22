@@ -553,7 +553,7 @@ abstract base class Model implements JsonSerializable, Responsable {
     // a caller that asks for a date, as Laravel's getDates gives one. The
     // model holds a DateTime until the row is read again.
     if (value is String && value is! R && cast == null && _isTimestamp(key)) {
-      return (parseDateTime(value) ?? value) as R;
+      return (castDateTime(value) ?? value) as R;
     }
     // Laravel's getDates and `datetime` casts give a Carbon; only an uncast
     // column keeps the driver's text.

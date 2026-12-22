@@ -145,7 +145,7 @@ export 'src/database/query/query_builder.dart';
 export 'src/database/query/query_grammar.dart';
 export 'src/database/schema/schema_grammars.dart';
 export 'src/database/sql_bindings.dart';
-export 'src/database/orm/casts.dart' hide setWithDateFormat;
+export 'src/database/orm/casts.dart' hide castDateTime, setWithDateFormat;
 export 'src/database/orm/keys.dart';
 export 'src/database/orm/model.dart';
 export 'src/database/orm/model_collection.dart';

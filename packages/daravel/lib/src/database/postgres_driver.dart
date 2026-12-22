@@ -17,6 +17,7 @@ import '../foundation/exceptions.dart';
 import 'advisory_lock.dart';
 import 'connection_waits.dart';
 import 'database_config.dart';
+import 'postgres_infinity.dart';
 import 'query_executor.dart';
 
 /// SSL modes exposed without leaking the `postgres` package type.
@@ -688,6 +689,7 @@ final class PostgresDriver
         applicationName: applicationName,
         // Taken by [_traced] when a statement fails, not on every one.
         ignoreStackTraces: true,
+        typeRegistry: postgresTypes,
         onOpen: _configure,
       ),
     );
@@ -1309,10 +1311,13 @@ final class _PgExecutor implements QueryExecutor, UnpreparedExecutor {
             date,
             PostgresDriver.dateText(date, value),
           );
+        // An infinite date, or a network type.
         case final pg.UndecodedBytes raw:
-          map[key] = raw.isBinary
-              ? networkText(raw.bytes, value)
-              : raw.asString;
+          map[key] = !raw.isBinary
+              ? raw.asString
+              : value == _date || value == _timestamp || value == _timestamptz
+              ? infinityText(raw.bytes)
+              : networkText(raw.bytes, value);
       }
     }
   }

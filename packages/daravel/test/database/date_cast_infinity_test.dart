@@ -1,0 +1,85 @@
+import 'package:daravel/daravel.dart';
+import 'package:test/test.dart';
+
+final class _Offer extends Model {
+  static final ModelDefinition<_Offer> definition = ModelDefinition<_Offer>(
+    table: 'offers',
+    factory: _Offer.new,
+    guarded: [],
+    casts: {'ends_at': Cast.dateTime, 'title': Cast.string},
+  );
+  @override
+  ModelDefinition<_Offer> get modelDefinition => definition;
+}
+
+/// PostgreSQL's `infinity` is no [DateTime]: a date cast says so, as
+/// Carbon's parse does in Laravel, and never reads it as "no date".
+void main() {
+  final casts = <String, Cast>{
+    'dateTime': Cast.dateTime,
+    'date': Cast.date,
+    'dateTimeFormat': Cast.dateTimeFormat('Y-m-d'),
+    'dateTimeIn': Cast.dateTimeIn('Asia/Makassar'),
+    'dateIn': Cast.dateIn('Asia/Makassar'),
+  };
+  final saysSo = throwsA(
+    isA<FormatException>().having(
+      (e) => e.message,
+      'message',
+      allOf(contains('infinity'), contains('DateTime')),
+    ),
+  );
+
+  for (final MapEntry(key: name, value: cast) in casts.entries) {
+    test(
+      'Cast.$name refuses to read infinity and -infinity, and writes it',
+      () {
+        expect(() => cast.get('infinity'), saysSo);
+        expect(() => cast.get('-infinity'), saysSo);
+        expect(cast.get(null), isNull);
+        expect(cast.get('no date'), isNull, reason: 'as before');
+        expect(cast.get('2024-01-02'), isA<DateTime>());
+        expect(cast.set('infinity'), 'infinity', reason: 'the column takes it');
+      },
+    );
+  }
+
+  test('a model with infinity in a cast column gives its other attributes, '
+      'its raw value, and stays clean', () {
+    final offer = _Offer.definition.hydrate({
+      'id': 1,
+      'title': 'open',
+      'ends_at': 'infinity',
+    });
+    expect(offer.getAttr<String>('title'), 'open');
+    expect(offer.attributes['ends_at'], 'infinity');
+    expect(offer.isDirty(), isFalse);
+    expect(() => offer.getAttr<DateTime?>('ends_at'), saysSo);
+    expect(offer.toJson, saysSo);
+    offer.setAttr('ends_at', DateTime.utc(2024));
+    expect(offer.isDirty('ends_at'), isTrue);
+  });
+
+  test('a timestamp without a cast gives infinity as its text, and says so '
+      'when a DateTime is asked for', () {
+    final offer = _Offer.definition.hydrate({'created_at': '-infinity'});
+    expect(offer.getAttr<Object?>('created_at'), '-infinity');
+    expect(() => offer.getAttr<DateTime?>('created_at'), saysSo);
+  });
+
+  test('a custom cast over parseDateTime reads it as null, as the upgrade '
+      'note says', () {
+    final cast = Cast.custom<DateTime>(
+      get: parseDateTime,
+      set: (value) => value,
+    );
+    expect(cast.get('infinity'), isNull);
+    expect(cast.get(DateTime.utc(2024)), DateTime.utc(2024));
+    expect(cast.set(DateTime.utc(2024)), DateTime.utc(2024));
+  });
+
+  test('parseDateTime still takes the text for no date', () {
+    expect(parseDateTime('infinity'), isNull);
+    expect(parseDateTime('-infinity'), isNull);
+  });
+}

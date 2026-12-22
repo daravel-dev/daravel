@@ -260,6 +260,26 @@ DateTime? parseDateTime(Object? raw) => switch (raw) {
   _ => null,
 };
 
+/// [parseDateTime] for an attribute that is a [DateTime], with PostgreSQL's
+/// infinities refused ([_refuseInfinity]).
+@internal
+DateTime? castDateTime(Object? raw) {
+  _refuseInfinity(raw);
+  return parseDateTime(raw);
+}
+
+/// Throws for PostgreSQL's `infinity` and `-infinity`, as Carbon's parse does
+/// in Laravel: null would read a date that never comes, or lies before all
+/// others, as no date.
+void _refuseInfinity(Object? raw) {
+  if (raw == 'infinity' || raw == '-infinity') {
+    throw FormatException(
+      "A DateTime cannot hold PostgreSQL's $raw. Read the column without a "
+      'date cast, as text, or with a Cast.custom.',
+    );
+  }
+}
+
 /// `Y-m-d`, or `Y-m-d H:i:s` (or with `T` for the space) with a fraction of
 /// one to nine digits and a `Z`, both optional: the forms databases and
 /// `Model.toJson` write, read digit by digit. Null for anything else,
@@ -512,7 +532,7 @@ final class DateTimeCast extends Cast {
   /// The datetime cast; use [Cast.dateTime].
   const DateTimeCast();
   @override
-  Object? get(Object? raw) => parseDateTime(raw);
+  Object? get(Object? raw) => castDateTime(raw);
   @override
   Object? set(Object? value) => _setDateTime(value, formatDateTime);
 }
@@ -551,7 +571,7 @@ final class DateCast extends Cast {
   const DateCast();
   @override
   Object? get(Object? raw) {
-    final parsed = parseDateTime(raw);
+    final parsed = castDateTime(raw);
     return parsed == null
         ? null
         : DateTime.utc(parsed.year, parsed.month, parsed.day);
@@ -579,7 +599,7 @@ final class DateTimeFormatCast extends Cast {
   final String format;
 
   @override
-  Object? get(Object? raw) => parseDateTime(raw);
+  Object? get(Object? raw) => castDateTime(raw);
 
   @override
   Object? set(Object? value) => const DateTimeCast().set(value);
@@ -704,7 +724,10 @@ final class ZonedDateTimeCast extends Cast {
   tz.Location get _location => Clock.timeZone(zone);
 
   @override
-  Object? get(Object? raw) => _readInZone(raw, _location);
+  Object? get(Object? raw) {
+    _refuseInfinity(raw);
+    return _readInZone(raw, _location);
+  }
 
   @override
   Object? set(Object? value) => _setWith(value, formatDateTime);
@@ -741,6 +764,7 @@ final class ZonedDateCast extends Cast {
 
   @override
   Object? get(Object? raw) {
+    _refuseInfinity(raw);
     final instant = _readInZone(raw, _location);
     if (instant == null) {
       return null;
