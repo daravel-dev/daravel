@@ -89,10 +89,17 @@ abstract final class HorizonSignals {
       final recent = alone
           ? const <(String, int)>[]
           : await _recent(store, name);
-      final now = DateTime.now().microsecondsSinceEpoch;
       // Later than the one before it, also when that one came from a
-      // machine whose clock is ahead: the master takes only later ones.
-      final at = recent.isEmpty ? now : max(now, recent.last.$2 + 1);
+      // machine whose clock is ahead: the master takes only later ones. A
+      // command line of another version writes that one under [key] alone.
+      final before = [
+        if (recent.isNotEmpty) recent.last.$2,
+        if (!alone) ?(await read(store, name))?.$2,
+      ];
+      final at = before.fold(
+        DateTime.now().microsecondsSinceEpoch,
+        (at, last) => max(at, last + 1),
+      );
       final from = max(0, recent.length + 1 - _recentCommands);
       // Strings, which every cache store keeps as they are.
       if (!alone) {
@@ -109,14 +116,28 @@ abstract final class HorizonSignals {
       await store.store.forever(key(name), '$command|$at');
     }
 
+    var locked = false;
+    var written = false;
     try {
       await store
           .lock('horizon:$name:commands:lock', ttl: const Duration(seconds: 10))
-          .block(const Duration(seconds: 3), () => write(alone: false));
+          .block(const Duration(seconds: 3), () async {
+            locked = true;
+            await write(alone: false);
+            written = true;
+          });
     } on Object {
+      if (locked) {
+        // Written, and only the lock was not given back (it ends by
+        // itself): once more would do the command twice.
+        if (written) {
+          return true;
+        }
+        rethrow;
+      }
       // No lock (another command line was killed while it held it, a store
-      // without a table for locks): rather a command that can hide the one
-      // before it than none. A store that is down fails this one too.
+      // without a table for locks): rather a command that the next one can
+      // hide than none. A store that is down fails this one too.
       await write(alone: true);
     }
     return true;

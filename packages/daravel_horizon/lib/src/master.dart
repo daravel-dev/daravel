@@ -321,8 +321,7 @@ final class HorizonMaster {
     }
     _timers.add(Timer.periodic(config.heartbeat, (_) => _checkLeases()));
     if (signals != null) {
-      // Commands sent before this master started are not its own.
-      _signalAt = (await _readSignal())?.$2 ?? 0;
+      await _readBaseline();
       _timers.add(
         Timer.periodic(const Duration(seconds: 1), (_) {
           // A read slower than a second must not let a second poll read the
@@ -357,7 +356,9 @@ final class HorizonMaster {
 
   // -- Commands from other processes (HorizonSignals) --------------------
 
-  int _signalAt = 0;
+  /// The moment of the last command seen; null until the store could be
+  /// read once.
+  int? _signalAt;
 
   /// Whether a poll of the signal store is under way.
   bool _polling = false;
@@ -387,19 +388,25 @@ final class HorizonMaster {
     }
   }
 
-  Future<(String, int)?> _readSignal() async {
+  /// Commands sent before this master started are not its own: the last of
+  /// them, a `horizon:terminate` often, still is in the store. While that
+  /// cannot be read, the next poll tries again.
+  Future<void> _readBaseline() async {
     try {
-      return await HorizonSignals.read(signals, name);
+      _signalAt = (await HorizonSignals.read(signals, name))?.$2 ?? 0;
     } on Object catch (e) {
       logger.warning('Could not read the Horizon signal: $e');
-      return null;
     }
   }
 
   Future<void> _poll() async {
+    final after = _signalAt;
+    if (after == null) {
+      return _readBaseline();
+    }
     final List<(String, int)> commands;
     try {
-      commands = await HorizonSignals.readSince(signals, name, _signalAt);
+      commands = await HorizonSignals.readSince(signals, name, after);
     } on Object catch (e) {
       logger.warning('Could not read the Horizon signal: $e');
       return;
@@ -407,7 +414,7 @@ final class HorizonMaster {
     for (final (command, at) in commands) {
       // Another reading, begun while this one waited for the store, may
       // have taken it.
-      if (at > _signalAt && !_stopping) {
+      if (at > (_signalAt ?? after) && !_stopping) {
         _signalAt = at;
         _obey(command);
       }
@@ -433,9 +440,14 @@ final class HorizonMaster {
         );
       case 'snapshot':
         // horizon:snapshot: the store lives in this process's coordinator.
-        unawaited(_settle(snapshot()));
+        // One after the other: two at once would count the same jobs.
+        _snapshots = _snapshots.then((_) => snapshot());
+        unawaited(_settle(_snapshots));
     }
   }
+
+  /// The snapshots asked for by a command, which run in turn.
+  Future<void> _snapshots = Future.value();
 
   /// Takes a metric snapshot in the store (`horizon:snapshot`).
   Future<void> snapshot() async {
@@ -1562,7 +1574,8 @@ final class HorizonMaster {
     await Future.wait([
       for (final w in killed)
         // Said Exited just before the kill: it ended by itself.
-        if (!w._saidExited) _afterStopKill(w),
+        // [_settle]: a second [stop] meanwhile waits for it too.
+        if (!w._saidExited) _settle(_afterStopKill(w)),
     ]);
     await Future.wait([for (final w in all) ?w._sessionsEnded]);
     if (!_stopped) {
