@@ -342,6 +342,6 @@ void main() {
           });
         },
       );
-    });
+    }, tags: name == 'PostgreSQL' ? 'integration' : null);
   }
 }

@@ -71,6 +71,83 @@ int? readMemoryLimit({String root = '', bool? linux}) =>
       )
     : null;
 
+/// The memory in use in a group of processes that has a limit, and that
+/// limit, in bytes.
+typedef MemoryUse = ({int used, int limit});
+
+/// How close this process is to being killed for memory: of its cgroup and
+/// the groups around it, the one that has used the largest part of its
+/// limit; null without a limit, or with one the machine cannot reach.
+///
+/// The memory used is what the kernel cannot take back. It counts the page
+/// cache too, which a server that reads or logs a lot fills up to the limit,
+/// and drops it before it kills anything: all of it is left out, also the
+/// `active_file` part, which the working set of Kubernetes counts.
+MemoryUse? readMemoryUse({String root = '', bool? linux}) {
+  if (!(linux ?? Platform.isLinux)) {
+    return null;
+  }
+  final machine = _machineMemory(root);
+  MemoryUse? closest;
+  for (final use in _perGroup(
+    root,
+    'memory',
+    unified: (group) => _memoryUse(
+      group,
+      limit: _bytes('$group/memory.max'),
+      used: 'memory.current',
+      droppable: const {'active_file', 'inactive_file', 'slab_reclaimable'},
+    ),
+    legacy: (group) => _memoryUse(
+      group,
+      limit: _legacyBytes(group),
+      used: 'memory.usage_in_bytes',
+      droppable: const {'total_active_file', 'total_inactive_file'},
+    ),
+  )) {
+    if (machine != null && use.limit >= machine) {
+      continue;
+    }
+    if (closest == null ||
+        use.used / use.limit > closest.used / closest.limit) {
+      closest = use;
+    }
+  }
+  return closest;
+}
+
+MemoryUse? _memoryUse(
+  String group, {
+  required int? limit,
+  required String used,
+  required Set<String> droppable,
+}) {
+  final counted = _bytes('$group/$used');
+  if (limit == null || limit == 0 || counted == null) {
+    return null;
+  }
+  var cached = 0;
+  for (final line in _lines('$group/memory.stat')) {
+    if (line.split(' ') case [final name, final value]
+        when droppable.contains(name)) {
+      cached += int.tryParse(value) ?? 0;
+    }
+  }
+  return (used: math.max(0, counted - cached), limit: limit);
+}
+
+/// The bytes process [pid] holds itself, without the files it maps, which
+/// the kernel can drop; 0 when that cannot be read.
+int readHeldMemory(int pid, {String root = ''}) {
+  var kib = 0;
+  for (final line in _lines('$root/proc/$pid/status')) {
+    kib += int.tryParse(_held.firstMatch(line)?[1] ?? '') ?? 0;
+  }
+  return kib * 1024;
+}
+
+final RegExp _held = RegExp(r'^Rss(?:Anon|Shmem):\s+([0-9]{1,15}) kB');
+
 /// `MemTotal` of `/proc/meminfo`, in bytes.
 int? _machineMemory(String root) {
   for (final line in _lines('$root/proc/meminfo')) {
@@ -120,17 +197,31 @@ int? _count(String list) {
 
 final RegExp _range = RegExp(r'^([0-9]{1,9})(?:-([0-9]{1,9}))?$');
 
-/// The smallest limit of [controller] (`cpu`, `memory`) found in the
-/// process's group and the groups around it, as far as they are mounted:
-/// [unified] reads the directory of a group in the hierarchy of cgroup v2,
-/// [legacy] one in the controller's own hierarchy of cgroup v1. A machine
-/// can have both (systemd's hybrid mode); a controller is in one of them.
+/// The smallest limit of [controller] (`cpu`, `memory`) that [_perGroup]
+/// finds.
 int? _tightest(
   String root,
   String controller, {
   required int? Function(String group) unified,
   required int? Function(String group) legacy,
-}) {
+}) => _perGroup(
+  root,
+  controller,
+  unified: unified,
+  legacy: legacy,
+).fold(null, (tightest, limit) => math.min(tightest ?? limit, limit));
+
+/// What is read of [controller] (`cpu`, `memory`) in the process's group
+/// and the groups around it, as far as they are mounted:
+/// [unified] reads the directory of a group in the hierarchy of cgroup v2,
+/// [legacy] one in the controller's own hierarchy of cgroup v1. A machine
+/// can have both (systemd's hybrid mode); a controller is in one of them.
+Iterable<T> _perGroup<T extends Object>(
+  String root,
+  String controller, {
+  required T? Function(String group) unified,
+  required T? Function(String group) legacy,
+}) sync* {
   String? unifiedGroup;
   String? legacyGroup;
   for (final line in _lines('$root/proc/self/cgroup')) {
@@ -145,7 +236,6 @@ int? _tightest(
       legacyGroup = match[3];
     }
   }
-  int? tightest;
   for (final line in _lines('$root/proc/self/mountinfo')) {
     final fields = line.split(' ');
     final separator = fields.indexOf('-');
@@ -168,13 +258,11 @@ int? _tightest(
       continue;
     }
     for (final path in _upwards(below)) {
-      final limit = read('$root${_unescape(fields[4])}$path');
-      if (limit != null) {
-        tightest = math.min(tightest ?? limit, limit);
+      if (read('$root${_unescape(fields[4])}$path') case final found?) {
+        yield found;
       }
     }
   }
-  return tightest;
 }
 
 final RegExp _membership = RegExp(r'^([0-9]+):([^:]*):(/.*)$', dotAll: true);

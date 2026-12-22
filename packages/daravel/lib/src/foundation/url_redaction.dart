@@ -19,7 +19,7 @@
 /// | 1 | the authority holds an `@` | from its first `:` to its last `@` | `pgsql://u:p@ss@h/db` → `pgsql://u:***@h/db` |
 /// | 2 | no `@` in the authority; a `:` followed by something other than a port (a password holding `/`, `?` or `#`) | from that `:`, admitting the first `@` of the URL | `pgsql://u:pa/ss@h/db` → `pgsql://u:***@h/db` |
 /// | 3 | no `@`; a port, then `/` and one segment with an `@` after its first character and no `&`, `=` or `;` (a password of digits and one `/`) | from the `:`, admitting that `@` | `redis://my:1234/a@s@h/0` → `redis://my:***@h/0`; `https://h:8443/a@2x.png/app:s@f` → `https://h:***@2x.png/app:***@f` (the port goes too) |
-/// | 4 | no `@`; a port, otherwise | nothing in the authority | `https://h:8080/p?email=a@b`, `https://h:8080/files/a@2x.png`, `https://h:443/@user` stay |
+/// | 4 | no `@`; a port, otherwise; also a web URL that ends with an image for a dense screen (`@2x.png`), which no host is called | nothing in the authority | `https://h:8080/p?email=a@b`, `https://h:8080/files/a@2x.png`, `https://h:8080/a@2x.png`, `https://h:443/@user` stay |
 /// | 5 | every URL, after rows 1 to 4: its path, read from the end of the user info a row admitted, else from the end of the authority | admitting the first `@` of the path (before any `?` or `#`) whose segment holds a `:` and no `&`, `=` or `;`, from that segment's first `:` | `x://h/app:s@h1/p?email=a@b` → `x://h/app:***@h1/p?email=a@b`; `https://u:p@h:8443/x/app:s@f` → `https://u:***@h:8443/x/app:***@f`; `postgres//app:s@host` → `postgres//app:***@host` |
 ///
 /// Promised whole: a URL without user info, with a user and no `:`, or
@@ -123,6 +123,8 @@ void _passwordSpans(
   int limit,
   List<_Span> spans, {
   required _LoneUser loneUser,
+  List<String> secretPaths = const [],
+  bool inQuery = false,
 }) {
   // The authority runs to the first `/`, `?` or `#` (RFC 3986 §3.2).
   var end = start;
@@ -149,6 +151,112 @@ void _passwordSpans(
   if (segment != null) {
     spans.add((segment.$1, segment.$2, '***'));
   }
+  if (secretPaths.isNotEmpty) {
+    // The host stands after the user info, masked or not. User info that
+    // runs past the authority may be a port and a path instead: both read.
+    final at = _lastIn(url, 0x40, start, end);
+    for (final (host, path) in [
+      (at < 0 ? start : at + 1, end),
+      if (user != null && user.$2 >= end) (user.$2 + 1, path),
+    ]) {
+      final secret = _secretPathSpan(
+        url,
+        host,
+        path,
+        limit,
+        secretPaths,
+        inQuery: inQuery,
+      );
+      if (secret != null) {
+        spans.add((secret.$1, secret.$2, '***'));
+      }
+    }
+  }
+}
+
+/// What follows the known part of a path of [secretPaths] in the URL whose
+/// host starts at [host] and whose path starts at [path], up to its `?` or
+/// `#`, or null. [inQuery] says that the URL is nested in a query, where an
+/// `&` ends it too.
+(int, int)? _secretPathSpan(
+  String url,
+  int host,
+  int path,
+  int limit,
+  List<String> secretPaths, {
+  required bool inQuery,
+}) {
+  if (path >= limit || url.codeUnitAt(path) != 0x2f) {
+    return null;
+  }
+  final port = _firstIn(url, 0x3a, host, path);
+  var name = _percentDecoded(url.substring(host, port < 0 ? path : port))
+      .toLowerCase();
+  if (name.endsWith('.')) {
+    name = name.substring(0, name.length - 1);
+  }
+  for (final entry in secretPaths) {
+    final slash = entry.indexOf('/');
+    final known = (slash < 0 ? entry : entry.substring(0, slash)).toLowerCase();
+    if (name != known && !name.endsWith('.$known')) {
+      continue;
+    }
+    final from = _afterPrefix(
+      url,
+      path,
+      limit,
+      slash < 0 ? '/' : entry.substring(slash).toLowerCase(),
+    );
+    if (from < 0) {
+      continue;
+    }
+    var end = from;
+    while (end < limit) {
+      final c = url.codeUnitAt(end);
+      if (c == 0x3f || c == 0x23 || (inQuery && c == 0x26)) {
+        break;
+      }
+      end++;
+    }
+    if (end > from) {
+      return (from, end);
+    }
+  }
+  return null;
+}
+
+/// Where the path of [url] at [from] goes on after [prefix], or -1 when it
+/// does not start with it. A `*` of [prefix] is one segment, a `/` one or
+/// more, and the letters compare percent-decoded, whatever their case.
+int _afterPrefix(String url, int from, int limit, String prefix) {
+  var i = from;
+  for (var p = 0; p < prefix.length; p++) {
+    final want = prefix.codeUnitAt(p);
+    final start = i;
+    if (want == 0x2f || want == 0x2a) {
+      while (i < limit &&
+          !(url.codeUnitAt(i) == 0x3f || url.codeUnitAt(i) == 0x23) &&
+          (url.codeUnitAt(i) == 0x2f) == (want == 0x2f)) {
+        i++;
+      }
+      if (i == start) {
+        return -1;
+      }
+      continue;
+    }
+    if (i >= limit) {
+      return -1;
+    }
+    var c = url.codeUnitAt(i++);
+    if (c == 0x25 && i + 1 < limit && !_isBrokenEscape(url, i - 1)) {
+      c = _hexValue(url.codeUnitAt(i)) << 4 | _hexValue(url.codeUnitAt(i + 1));
+      i += 2;
+    }
+    if ((_isLetter(c) ? c | 0x20 : c) != want) {
+      return -1;
+    }
+  }
+  return i;
 }
 
 /// The user info span rows 1 to 4 of [redactUrlPassword]'s table admit in
@@ -177,7 +285,8 @@ void _passwordSpans(
           break;
         }
         if (c == 0x40) {
-          if (i == end + 1) {
+          if (i == end + 1 ||
+              (end - colon <= 6 && _isScaledImage(url, start, i, limit))) {
             break;
           }
           return (colon + 1, _userInfoEnd(url, i, limit));
@@ -189,6 +298,31 @@ void _passwordSpans(
   }
   return null;
 }
+
+/// Whether the `@` at [at] is that of an image for a dense screen
+/// (`https://cdn:8443/logo@2x.png`), with which the path of a web URL ends.
+/// It cannot be the end of a password: the host would be `2x.png`, and no
+/// top-level domain is called `png`. Another `@` later in the URL leaves
+/// the doubt, and the mask.
+bool _isScaledImage(String url, int start, int at, int limit) {
+  if (start < 3 || !url.startsWith('://', start - 3)) {
+    return false;
+  }
+  var end = at;
+  while (end < limit && !_endsAuthority(url.codeUnitAt(end))) {
+    end++;
+  }
+  return (end == limit || url.codeUnitAt(end) != 0x2f) &&
+      end - at <= 9 &&
+      _scaledImage.hasMatch(url.substring(at, end)) &&
+      _firstIn(url, 0x40, end, limit) < 0 &&
+      _isWebScheme(url, start);
+}
+
+final _scaledImage = RegExp(
+  r'^@[1-9]x\.(?:png|jpe?g|gif|webp|avif|svg)$',
+  caseSensitive: false,
+);
 
 /// The user info without a `:` of the URL whose authority is
 /// `url[start, end)`, or null: it is masked whole unless [loneUser] keeps
@@ -435,6 +569,30 @@ bool isSensitiveKeyName(String key, [List<String> names = sensitiveKeyNames]) {
 /// `key`, an OAuth `code`, `auth`, `pass`. `design=` and `keyword=` stay.
 const Set<String> _exactUrlKeyNames = {'sig', 'key', 'code', 'auth', 'pass'};
 
+/// Web addresses whose path is the secret, for [redactUrl] and
+/// [redactUrlInText]: incoming webhooks of Slack and Discord, and the API of
+/// a Telegram bot. What follows the entry in the path is shown as `***`.
+///
+/// An entry is a host, which stands for its subdomains and every port too,
+/// and the start of a path, in which a `*` is one segment
+/// (`chat.example.com/hooks/*/`); a host alone masks its whole path. An
+/// application passes `[...secretUrlPaths, 'chat.example.com/hooks/']`.
+///
+/// An entry in another form, which would never match, is refused with an
+/// [ArgumentError]: one with a scheme, user info, a port, a `?`, a `#`, a
+/// percent-encoded or non-ASCII character, an empty segment, or a `*` that no
+/// `/` follows.
+const List<String> secretUrlPaths = <String>[
+  'hooks.slack.com/',
+  'hooks.slack-gov.com/',
+  'discord.com/api/webhooks/',
+  'discord.com/api/*/webhooks/',
+  'discordapp.com/api/webhooks/',
+  'discordapp.com/api/*/webhooks/',
+  'api.telegram.org/bot',
+  'api.telegram.org/file/bot',
+];
+
 /// [url] for messages and logs: the password in its user info masked
 /// ([redactUrlPassword]), and the value of every `name=value` pair whose
 /// name is sensitive replaced by `***`; other pairs stay
@@ -466,9 +624,28 @@ const Set<String> _exactUrlKeyNames = {'sig', 'key', 'code', 'auth', 'pass'};
 ///   `café_token` as `caf_token`; a pair without a raw `=` is decoded
 ///   first (`token%3Dvalue`).
 ///   No name makes it throw.
+///   An encoded `=` inside a name is dropped too (`passwo%3Drd=…`).
+/// - A nested URL is masked percent-encoded as well, in a value or in a
+///   path segment: one that decodes to a URL, or to a path
+///   (`%2Freset%3Ftoken%3D…`), in which something is masked is shown as
+///   `***` whole (`?next=https%3A%2F%2Fu%3Ap%40h` → `?next=***`), and stays
+///   as it is otherwise. It is decoded once, and once more for a value
+///   encoded twice.
+/// - The part of the path that is the secret of a webhook is masked for the
+///   addresses of [secretPaths] ([secretUrlPaths]:
+///   `https://hooks.slack.com/***`), nested ones too. An entry of another
+///   form is refused with an [ArgumentError].
+/// - Masking the result again changes nothing: a mask can change how the
+///   rest reads, so the text is read again until nothing changes, at most
+///   four times, which keeps the time linear. Only a contrived text, whose
+///   URLs hide each other in a chain (`?pa://ss:@et=@et=://@et=://@…`), needs
+///   more: there a value can stay readable that a second call masks.
 /// - Known limits: a name encoded twice (`%2574oken`) is not recognised,
 ///   as a server does not read it as `token` either; a fragment without
-///   `=` is left alone. Percent-encoded nested URLs and matrix parameters
+///   `=` is left alone. A nested URL encoded three times is not read, nor
+///   is an encoded value that is no URL or path (`%7B%22token%22…`), a path
+///   without a `/` first included (`?next=reset%3Ftoken%3D…`), nor a
+///   password cut by a raw `&` in an encoded URL. Matrix parameters
 ///   before the first query or fragment marker are outside pair scanning.
 ///   A name with a broken `%XX` is read with every broken `%` dropped
 ///   alone, then each with one character after it, then each with two,
@@ -481,23 +658,252 @@ String redactUrl(
   String url, {
   bool loneUserIsPassword = false,
   List<String> names = sensitiveKeyNames,
+  List<String> secretPaths = secretUrlPaths,
+}) {
+  final rules = (
+    names: _normalizedNames(names),
+    secretPaths: _checkedPaths(secretPaths),
+    inText: false,
+  );
+  return _settled(
+    url,
+    (url) => _redactWhole(
+      url,
+      rules,
+      loneUser: loneUserIsPassword ? .password : .keep,
+    ),
+  );
+}
+
+/// [names] as [isSensitiveKeyName] compares them: once for a text, not once
+/// for each pair in it.
+List<String> _normalizedNames(List<String> names) =>
+    identical(names, sensitiveKeyNames)
+    ? _normalizedDefaults
+    : [for (final name in names) normalizeKeyName(name)];
+
+final List<String> _normalizedDefaults = [
+  for (final name in sensitiveKeyNames) normalizeKeyName(name),
+];
+
+/// [paths], each in the form [secretUrlPaths] documents: an entry that never
+/// matches would leave its secret readable without a sign.
+List<String> _checkedPaths(List<String> paths) {
+  if (!identical(paths, secretUrlPaths)) {
+    for (var i = 0; i < paths.length; i++) {
+      if (!_secretPathForm.hasMatch(paths[i])) {
+        // Without the entry itself: it may be a URL with its secret.
+        throw ArgumentError(
+          'entry $i must be a host and the start of a path, as in '
+              "'chat.example.com/hooks/' or 'chat.example.com/hooks/*/': no "
+              'scheme, port, query or percent-encoding',
+          'secretPaths',
+        );
+      }
+    }
+  }
+  return paths;
+}
+
+/// A host, then segments of ASCII characters without `?`, `#` and `%`, in
+/// which a `*` stands only before a `/`.
+final _secretPathForm = RegExp(
+  r'^[a-z0-9_-]+(?:\.[a-z0-9_-]+)*'
+  r'(?:/(?:[ -"$&-)+-.0->@-~]|\*(?=/))+)*/?$',
+  caseSensitive: false,
+);
+
+/// What the caller of [redactUrl] or [redactUrlInText] asked to mask, its
+/// names normalized, and which of the two it called.
+typedef _Rules = ({List<String> names, List<String> secretPaths, bool inText});
+
+/// How many times a value is percent-decoded to find a nested URL.
+const _decodings = 2;
+
+/// [url], one URL from its start, masked as [redactUrl] says.
+String _redactWhole(
+  String url,
+  _Rules rules, {
+  required _LoneUser loneUser,
+  int decodings = _decodings,
 }) {
   final separator = url.indexOf('://');
   final start = separator > 0 && _isScheme(url, separator)
       ? separator + 3
       : (url.startsWith('//') ? 2 : 0);
-  final passwords = _urlSpans(
+  return _redactUrls(
     url,
+    0,
     start,
     _urlStarts(url),
-    loneUser: loneUserIsPassword ? .password : .keep,
+    rules,
+    loneUser: loneUser,
+    decodings: decodings,
   );
-  return _replaceSpans(url, [
+}
+
+/// [text] with the URL whose authority starts at [start], those of [starts]
+/// after it, and the pairs after the first `?` or `#` from [from] masked;
+/// then what is still percent-encoded in it ([_redactEncoded]).
+String _redactUrls(
+  String text,
+  int from,
+  int start,
+  List<(int, int)> starts,
+  _Rules rules, {
+  required _LoneUser loneUser,
+  required int decodings,
+}) {
+  final passwords = _urlSpans(
+    text,
+    start,
+    starts,
+    loneUser: loneUser,
+    secretPaths: rules.secretPaths,
+  );
+  final masked = _replaceSpans(text, [
     ...passwords,
-    ..._pairSpans(url, 0, names),
-    if (_holdSeparator(url, passwords))
-      ..._pairSpans(url, 0, names, passwords: passwords),
+    ..._pairSpans(text, from, rules.names),
+    if (_holdSeparator(text, passwords))
+      ..._pairSpans(text, from, rules.names, passwords: passwords),
   ]);
+  // Every span lies after [start], so it is the same place in [masked].
+  return _redactEncoded(masked, start, rules, decodings);
+}
+
+/// [text], masked already, with each path segment and each value of a pair
+/// after [start] that hides a secret once decoded ([_hidesSecret]) shown as
+/// `***`. Such a value runs to the next `&` or `#`, as a sensitive one does.
+///
+/// It reads the masked text: `?next=pgsql://u:***@h/db` keeps its host when
+/// only the password in it was encoded.
+String _redactEncoded(String text, int start, _Rules rules, int decodings) {
+  if (decodings == 0 || !text.contains('%', start)) {
+    return text;
+  }
+  bool hides(int from, int to) =>
+      _hidesSecret(text.substring(from, to), rules, decodings);
+  final spans = <_Span>[];
+  // The path, segment by segment.
+  var i = start;
+  while (i < text.length && !_endsAuthority(text.codeUnitAt(i))) {
+    i++;
+  }
+  while (i < text.length && text.codeUnitAt(i) == 0x2f) {
+    final segment = ++i;
+    while (i < text.length && !_endsAuthority(text.codeUnitAt(i))) {
+      i++;
+    }
+    if (hides(segment, i)) {
+      spans.add((segment, i, '***'));
+    }
+  }
+  // The query and the fragment. A `;` or `?` may begin a pair or be part of
+  // a value, so what they separate is read alone, then together.
+  while (i < text.length) {
+    final first = ++i;
+    var piece = first;
+    var hidden = -1;
+    while (true) {
+      final c = i < text.length ? text.codeUnitAt(i) : 0x26;
+      final ends = c == 0x26 || c == 0x23;
+      if (ends || c == 0x3b || c == 0x3f) {
+        if (hidden < 0) {
+          hidden = _hiddenFrom(text, piece, i, hides);
+        }
+        if (ends) {
+          break;
+        }
+        piece = i + 1;
+      }
+      i++;
+    }
+    if (hidden < 0 && piece > first) {
+      hidden = _hiddenFrom(text, first, i, hides);
+    }
+    if (hidden >= 0) {
+      spans.add((hidden, i, '***'));
+    }
+  }
+  return _replaceSpans(text, spans);
+}
+
+/// Where the part of the pair `text[from, to)` that [hides] a secret starts:
+/// its value, or the whole pair when an `=` of the nested URL was left raw
+/// and what is before it looks like a name; or -1.
+int _hiddenFrom(
+  String text,
+  int from,
+  int to,
+  bool Function(int from, int to) hides,
+) {
+  final equals = _firstIn(text, 0x3d, from, to);
+  if (equals < 0) {
+    return hides(from, to) ? from : -1;
+  }
+  if (hides(equals + 1, to)) {
+    return equals + 1;
+  }
+  final encoded = _firstIn(text, 0x25, from, equals) >= 0;
+  return encoded && hides(from, to) ? from : -1;
+}
+
+/// Whether [value], percent-decoded up to [decodings] times, is a URL or
+/// holds one (or is a path: `/reset?token=…`) in which something is masked.
+/// Each decoding reads the value a fixed number of times.
+bool _hidesSecret(String value, _Rules rules, int decodings) {
+  var decoded = value;
+  for (var left = decodings - 1; left >= 0; left--) {
+    final next = _percentDecoded(decoded);
+    if (next == decoded) {
+      return false;
+    }
+    decoded = next;
+    final path = decoded.startsWith('/');
+    if (!path && !decoded.contains('://')) {
+      continue;
+    }
+    final masked = rules.inText && !path
+        ? _redactTextToken(decoded, rules, decodings: left)
+        : _redactWhole(
+            decoded,
+            rules,
+            loneUser: rules.inText ? .authority : .keep,
+            decodings: left,
+          );
+    if (masked != decoded) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/// [text] with each `%XX` as the character of that one byte, which keeps
+/// everything the redactor reads (ASCII); a broken one stays, so it never
+/// throws.
+String _percentDecoded(String text) {
+  var percent = text.indexOf('%');
+  if (percent < 0) {
+    return text;
+  }
+  final out = StringBuffer();
+  var copied = 0;
+  while (percent >= 0) {
+    if (_isBrokenEscape(text, percent)) {
+      percent = text.indexOf('%', percent + 1);
+      continue;
+    }
+    out
+      ..write(text.substring(copied, percent))
+      ..writeCharCode(
+        _hexValue(text.codeUnitAt(percent + 1)) << 4 |
+            _hexValue(text.codeUnitAt(percent + 2)),
+      );
+    copied = percent + 3;
+    percent = text.indexOf('%', copied);
+  }
+  out.write(text.substring(copied));
+  return out.toString();
 }
 
 /// Where the scheme that ends at [separator] starts: the first letter among
@@ -542,22 +948,10 @@ List<_Span> _urlSpans(
   int start,
   List<(int, int)> starts, {
   _LoneUser loneUser = .keep,
+  List<String> secretPaths = const [],
 }) {
-  // The URLs: where each authority starts; each is read up to the scheme
-  // of the next one that does not start at its own authority.
-  final authorities = <int>[start];
-  final limits = <int>[];
-  for (final (schemeStart, authority) in starts) {
-    if (authority <= start) {
-      continue;
-    }
-    if (schemeStart == authorities.last) {
-      continue; // user info of the URL before
-    }
-    limits.add(schemeStart);
-    authorities.add(authority);
-  }
-  limits.add(text.length);
+  final (authorities, limits) = _urls(text, start, starts);
+  final query = secretPaths.isEmpty ? -1 : _queryStart(text, 0, text.length);
   final spans = <_Span>[];
   var inQuery = false;
   for (var i = 0; i < authorities.length; i++) {
@@ -572,6 +966,8 @@ List<_Span> _urlSpans(
         .authority when inQuery => .nested,
         _ => loneUser,
       },
+      secretPaths: secretPaths,
+      inQuery: query >= 0 && query < authorities[i],
     );
     if (loneUser == .authority && !inQuery) {
       // What this URL has outside its passwords, whose spans are in order.
@@ -584,6 +980,27 @@ List<_Span> _urlSpans(
     }
   }
   return spans;
+}
+
+/// The URLs of [text], the first with its authority at [start], the others
+/// of [starts] after it: where each authority starts, and where each URL
+/// ends, at the scheme of the next one that does not start at its own
+/// authority.
+(List<int>, List<int>) _urls(String text, int start, List<(int, int)> starts) {
+  final authorities = <int>[start];
+  final limits = <int>[];
+  for (final (schemeStart, authority) in starts) {
+    if (authority <= start) {
+      continue;
+    }
+    if (schemeStart == authorities.last) {
+      continue; // user info of the URL before
+    }
+    limits.add(schemeStart);
+    authorities.add(authority);
+  }
+  limits.add(text.length);
+  return (authorities, limits);
 }
 
 /// [text] with each of [spans] replaced. Spans that overlap or touch are
@@ -724,10 +1141,90 @@ List<_Span> _pairSpans(
 /// URL, which ends where the next `scheme://` starts. Then the pairs of the
 /// token after its first `?` or `#` are masked as in [redactUrl]. Text
 /// before the first URL stays, and so does every URL without credentials.
+///
+/// A password with a space, which no URL holds but a connection string
+/// typed by hand can, is masked for every scheme that is not of the web: up
+/// to the first `@` in the rest of the line, before the next `scheme://`
+/// (`postgres://app:correct horse@db/shop` → `postgres://app:***@db/shop`).
+/// A log line can also name a server and then somebody's address
+/// (`redis://cache:6379 refused, ask ops@example.com`), so it stays whole
+/// unless all of these hold:
+/// - a port, a path or a query follows the host after the `@`; or the
+///   password holds a single space, and that host is a name without a dot
+///   (`…horse@db`) or an IP address;
+/// - no punctuation (`.,;:!?`, a bracket, a quote, `*`, `_`, a dash) stands
+///   beside a space of the password, as in a sentence;
+/// - the password does not start with `/`, `?`, `#`, `\`, `$`, a space, or
+///   digits with anything but a letter after them, which are a port;
+/// - none of `"`, `{`, `}`, `<` and `>`, which cut a text too, stands in it,
+///   and no space before the `@`.
+///
+/// So a line with a word after the `:` instead of a port, and then
+/// `user@machine:port`, loses what is between them (`redis://host:port failed
+/// for app@db:22`), and so does `docker://nginx:latest root@node1`.
+///
+/// Known limits, besides those of [redactUrl]: a password with a space that
+/// one of these rules leaves out (`pgsql://u:1234 x@h/db`,
+/// `pgsql://u:1,a b@h/db`, `pgsql://u:one, two@h/db`,
+/// `pgsql://u:one two@db.example.com`), that a list of hosts without ports
+/// follows (`mongodb://u:a b c@h1,h2/db`) or that has an `@` before the space
+/// (`pgsql://u:p@x y@h`), a user without a password that holds a space, and
+/// a password with a space in a web URL are not masked past the space.
+/// Matrix parameters before a query and text without a scheme remain
+/// outside the redactor's contract.
+///
 /// Time linear in the text.
-/// Percent-encoded nested URLs, matrix parameters before a query, and text
-/// without a scheme remain outside the redactor's contract.
-String redactUrlInText(String text, {List<String> names = sensitiveKeyNames}) {
+String redactUrlInText(
+  String text, {
+  List<String> names = sensitiveKeyNames,
+  List<String> secretPaths = secretUrlPaths,
+}) {
+  final rules = (
+    names: _normalizedNames(names),
+    secretPaths: _checkedPaths(secretPaths),
+    inText: true,
+  );
+  return _settled(text, (text) => _redactText(text, rules));
+}
+
+/// [text] masked by [redact] until that changes nothing, so that a line
+/// masked twice (in a message, then in the log) stays the same: a mask can
+/// change how the rest reads, as when it takes the `://` or the `?` that
+/// ended a URL. Two rounds are enough for all but contrived texts. In those
+/// each mask can uncover one more, so without the bound the time would be
+/// quadratic: the limit [redactUrl] documents.
+String _settled(String text, String Function(String text) redact) {
+  var masked = text;
+  for (var round = 0; round < 4; round++) {
+    final next = redact(masked);
+    if (next == masked) {
+      break;
+    }
+    masked = next;
+  }
+  return masked;
+}
+
+/// One round of [redactUrlInText].
+String _redactText(String text, _Rules rules) {
+  final passwords = _spacedPasswords(text);
+  if (passwords.isEmpty) {
+    return _redactTokens(text, rules);
+  }
+  // What follows such a password is read as a token of its own, as without
+  // it, then together with what comes before: the rest of the URL may hold
+  // more (`…horse@db/shop?password=…`).
+  final out = StringBuffer();
+  var from = 0;
+  for (final (start, at) in passwords) {
+    out.write(_redactTokens('${text.substring(from, start)}***@', rules));
+    from = at + 1;
+  }
+  out.write(_redactTokens(text.substring(from), rules));
+  return _redactTokens(out.toString(), rules);
+}
+
+String _redactTokens(String text, _Rules rules) {
   final out = StringBuffer();
   var start = 0;
   for (var i = 0; i <= text.length; i++) {
@@ -735,7 +1232,7 @@ String redactUrlInText(String text, {List<String> names = sensitiveKeyNames}) {
       continue;
     }
     final token = text.substring(start, i);
-    out.write(_redactTextToken(token, names));
+    out.write(_redactTextToken(token, rules));
     if (i < text.length) {
       out.writeCharCode(text.codeUnitAt(i));
     }
@@ -744,25 +1241,176 @@ String redactUrlInText(String text, {List<String> names = sensitiveKeyNames}) {
   return out.toString();
 }
 
-String _redactTextToken(String token, List<String> names) {
+String _redactTextToken(
+  String token,
+  _Rules rules, {
+  int decodings = _decodings,
+}) {
   final starts = _urlStarts(token);
   if (starts.isEmpty) {
     return token;
   }
   // Text before the first URL stays; every span lies after it.
-  final first = starts.first.$1;
-  final passwords = _urlSpans(
+  final (scheme, authority) = starts.first;
+  return _redactUrls(
     token,
-    starts.first.$2,
+    scheme,
+    authority,
     starts,
+    rules,
     loneUser: .authority,
+    decodings: decodings,
   );
-  return _replaceSpans(token, [
-    ...passwords,
-    ..._pairSpans(token, first, names),
-    if (_holdSeparator(token, passwords))
-      ..._pairSpans(token, first, names, passwords: passwords),
-  ]);
+}
+
+/// The password of every URL of [text] that a space cuts before its `@`
+/// (`postgres://app:correct horse@db/shop`): where it starts, and its `@`,
+/// the first one in the rest of the line, before the next `scheme://`.
+///
+/// Such a text can also be a sentence that names a server and then somebody's
+/// address, so only what reads as a password is one: the URL is not of the
+/// web, its `:` is not a port's ([_isPortInProse]), no sentence stands in it
+/// ([_isPhraseEnd]), and a server follows it ([_serverFollows]). Each URL is
+/// read up to the next one, so the time is linear.
+List<(int, int)> _spacedPasswords(String text) {
+  final starts = _urlStarts(text);
+  if (starts.isEmpty) {
+    return const [];
+  }
+  final (authorities, limits) = _urls(text, starts.first.$2, starts);
+  final spans = <(int, int)>[];
+  for (var i = 0; i < authorities.length; i++) {
+    final start = authorities[i];
+    final limit = limits[i];
+    var token = start;
+    while (token < limit && !_isTextBoundary(text.codeUnitAt(token))) {
+      token++;
+    }
+    if (token == limit ||
+        !_isSpaceInLine(text.codeUnitAt(token)) ||
+        _firstIn(text, 0x40, start, token) >= 0 ||
+        _isWebScheme(text, start)) {
+      continue;
+    }
+    var end = start;
+    while (end < token && !_endsAuthority(text.codeUnitAt(end))) {
+      end++;
+    }
+    final colon = _authorityColon(text, start, end);
+    if (colon < 0 || _isPortInProse(text, colon + 1, end)) {
+      continue;
+    }
+    var spaces = 0;
+    for (var at = token; at < limit; at++) {
+      final c = text.codeUnitAt(at);
+      if (c == 0x40) {
+        if (_isTextBoundary(text.codeUnitAt(at - 1))) {
+          break; // a name that starts with it (`@acme/web`)
+        }
+        var last = at;
+        for (var j = at + 1; j < limit; j++) {
+          final c = text.codeUnitAt(j);
+          if (_isTextBoundary(c) || _endsAuthority(c)) {
+            break;
+          }
+          if (c == 0x40) {
+            last = j;
+          }
+        }
+        if (_serverFollows(text, last + 1, limit, twoWords: spaces == 1)) {
+          spans.add((colon + 1, last));
+        }
+        break;
+      }
+      if (!_isTextBoundary(c)) {
+        continue;
+      }
+      if (!_isSpaceInLine(c) ||
+          _isPhraseEnd(text.codeUnitAt(at - 1)) ||
+          (at + 1 < limit && _isPhraseEnd(text.codeUnitAt(at + 1)))) {
+        break; // the end of the line, or a sentence
+      }
+      spaces++;
+    }
+  }
+  return spans;
+}
+
+/// Whether [c] is white space, or another control character, that does not
+/// end a line.
+bool _isSpaceInLine(int c) => c <= 0x20 && c != 0x0a && c != 0x0d;
+
+/// Whether what follows a `:` at `text[from, end)`, in an authority that
+/// ends at [end], is no password: nothing (`redis://cache: refused`,
+/// `file://C:/a.txt`), a `\` or a `$` (`file://C:\a.txt`, `redis://h:$PORT`),
+/// or the digits of a port with no letter after them (`a:27017,b:27017`,
+/// `(redis://cache:6379),`).
+bool _isPortInProse(String text, int from, int end) {
+  if (from < end &&
+      (text.codeUnitAt(from) == 0x5c || text.codeUnitAt(from) == 0x24)) {
+    return true;
+  }
+  var i = from;
+  while (i < end && _isPort(text, i, i + 1)) {
+    i++;
+  }
+  return i == end || (i > from && !_isLetter(text.codeUnitAt(i)));
+}
+
+/// Whether [c], beside a space, is punctuation that ends, opens or parts a
+/// phrase: `.,;:!?`, a bracket or quote, `*`, `_`, a dash or `…`.
+bool _isPhraseEnd(int c) =>
+    ".,;:!?()[]'`*_-\u2013\u2014\u2018\u2019\u201c\u201d\u2026".codeUnits
+        .contains(c);
+
+/// Whether the server of a URL stands at `text[from, limit)`, not the rest
+/// of an e-mail address or of `user@machine`: a host with a port, a path or
+/// a query after it. A bare host is one only when no e-mail address ends so
+/// (no dot, or an IP address) and the password before it is of [twoWords].
+bool _serverFollows(
+  String text,
+  int from,
+  int limit, {
+  required bool twoWords,
+}) {
+  var end = from;
+  var letters = false;
+  var dots = 0;
+  var bareHost = false;
+  if (from < limit && text.codeUnitAt(from) == 0x5b) {
+    end = _firstIn(text, 0x5d, from, limit) + 1;
+    if (end == 0) {
+      return false;
+    }
+    bareHost = true;
+  } else {
+    for (; end < limit; end++) {
+      final c = text.codeUnitAt(end);
+      // A `_` is in the names of containers.
+      if (c != 0x5f && !_isSchemeCharacter(c)) {
+        break;
+      }
+      dots += c == 0x2e ? 1 : 0;
+      letters = letters || _isLetter(c);
+    }
+    // The full stop of a sentence is no part of the host (`@10.0.0.5.`).
+    for (var i = end; i > from && text.codeUnitAt(i - 1) == 0x2e; i--) {
+      dots--;
+    }
+    bareHost = letters ? dots == 0 : dots == 3;
+  }
+  int at(int i) => i < limit ? text.codeUnitAt(i) : 0x20;
+  final next = at(end);
+  if (next == 0x2f) {
+    return true; // also without a host: a socket (`@/shop?host=/run`)
+  }
+  final after = at(end + 1);
+  final digit = after >= 0x30 && after <= 0x39;
+  if ((next == 0x3a && digit) ||
+      (next == 0x3f && (digit || _isLetter(after)))) {
+    return true;
+  }
+  return twoWords && bareHost;
 }
 
 bool _isLetter(int c) => (c | 0x20) >= 0x61 && (c | 0x20) <= 0x7a;
@@ -796,7 +1444,11 @@ bool _isTextBoundary(int c) =>
     if (inner > 0 && _isSensitiveUrlName(decoded.substring(0, inner), names)) {
       return (0, '${decoded.substring(0, inner)}=***');
     }
-    if (equals >= 0 && _isSensitiveUrlName(decoded, names)) {
+    if (equals >= 0 &&
+        (_isSensitiveUrlName(decoded, names) ||
+            // An encoded `=` inside the name (`passwo%3Drd=…`).
+            (inner >= 0 &&
+                _isSensitiveUrlName(decoded.replaceAll('=', ''), names)))) {
       return (equals + 1, '***');
     }
   }
@@ -810,9 +1462,12 @@ bool _isTextBoundary(int c) =>
 /// name of its own (`product[id]code`), and an array index (`[0]`) names
 /// nothing.
 bool _isSensitiveUrlName(String name, List<String> names) {
-  bool matches(String value) =>
-      isSensitiveKeyName(value, names) ||
-      _exactUrlKeyNames.contains(normalizeKeyName(value));
+  bool matches(String value) {
+    final normalized = normalizeKeyName(value);
+    return names.any(normalized.contains) ||
+        _exactUrlKeyNames.contains(normalized);
+  }
+
   if (matches(name)) {
     return true;
   }

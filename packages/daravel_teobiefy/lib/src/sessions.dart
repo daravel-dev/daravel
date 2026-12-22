@@ -71,15 +71,20 @@ final class TeobiefySessions {
   ///
   /// A cache that cannot be read is a [ServiceUnavailableHttpException], as
   /// from [establish] and [useNonce]: on null the client throws its keys
-  /// away and handshakes. One that takes no writes gives the keys all the
-  /// same, not kept any longer.
+  /// away and handshakes, which is right for an entry that is damaged: its
+  /// keys are lost. One that takes no writes gives the keys all the same,
+  /// not kept any longer.
   Future<SessionKeys?> find(String? sessionId) async {
     if (sessionId == null || !_id.hasMatch(sessionId)) {
       return null;
     }
-    final stored = await ServiceUnavailableHttpException.guard(
-      () => cache.getStrict<Object>('$prefix$sessionId'),
-    );
+    final stored = await ServiceUnavailableHttpException.guard(() async {
+      try {
+        return await cache.getStrict<Object>('$prefix$sessionId');
+      } on DamagedCacheEntryException {
+        return null;
+      }
+    });
     if (stored is! Map<Object?, Object?>) {
       return null;
     }

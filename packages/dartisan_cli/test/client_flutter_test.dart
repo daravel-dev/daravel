@@ -45,6 +45,28 @@ const Map<String, Object> documentRules = {
   'thumb': 'nullable|file|min:1',
 };
 
+/// The rules of `POST /api/invoices`: a field only some requests need.
+const Map<String, Object> invoiceRules = {
+  'kind': 'required|string',
+  'vat': 'exclude_unless:kind,company|required|string',
+  'company': 'exclude_unless:kind,company|array',
+  'company.name': 'required|string',
+};
+
+/// Fields that have to be sent, also as null: in a JSON body, in the query
+/// and next to a file.
+const Map<String, Object> noteRules = {
+  'title': 'required|string',
+  'note': 'present|nullable|string',
+  'stars': 'present|nullable|integer',
+  'extra': 'nullable|string',
+};
+const Map<String, Object> scanRules = {
+  ...noteRules,
+  'scan': 'required|file',
+  'back': 'present|nullable|file',
+};
+
 const Map<String, String> signupAttributes = {'email': 'email address'};
 const Map<String, String> signupMessages = {'name.min': 'Name is too short.'};
 
@@ -159,6 +181,20 @@ void routes(Router r) {
       })
       .name('documents.store')
       .rules(documentRules);
+  r
+      .post(
+        '/invoices',
+        (request) => Response.json(request.validated().toMap()),
+      )
+      .name('invoices.store')
+      .rules(invoiceRules);
+  Response echo(Request request) => Response.json({
+    for (final MapEntry(:key, :value) in request.validated().toMap().entries)
+      key: value is UploadedFile ? value.size : value,
+  });
+  r.post('/notes', echo).name('notes.store').rules(noteRules);
+  r.get('/notes', echo).name('notes.index').rules(noteRules);
+  r.post('/scans', echo).name('scans.store').rules(scanRules);
   r
       .get(
         '/tags',
@@ -322,7 +358,7 @@ void main() {
     expect(api, contains('defaultValue('));
     // A one-segment name is a method on the client itself.
     expect(api, contains('Future<List<TagsItem>> tags('));
-    expect(client.operations, 14);
+    expect(client.operations, 18);
   });
 
   test('typed signatures from rules, path constraints and responses', () {
@@ -495,6 +531,58 @@ void main() {
       inputs.substring(0, inputs.indexOf(avatar)),
       isNot(contains("'file':")),
     );
+  });
+
+  test('a field that can be excluded: optional, checked by the server', () {
+    final inputs = file('lib/src/inputs.dart');
+    final invoice = inputs.substring(
+      inputs.indexOf('/// Input of `POST /api/invoices`'),
+      inputs.indexOf('final class InvoicesStoreInput'),
+    );
+    expect(
+      file('lib/src/api.dart'),
+      contains(
+        'store({required String kind, String? vat, '
+        'Map<String, Object?>? company})',
+      ),
+    );
+    expect(
+      invoice,
+      contains(
+        'Checked by the server only: `vat`: exclude_unless, required, string; '
+        '`company`: exclude_unless, array; `company.name`: required, string.',
+      ),
+    );
+  });
+
+  test('present|nullable is sent, also when it is null', () {
+    final inputs = file('lib/src/inputs.dart');
+    String body(String name) {
+      final input = inputs.substring(inputs.indexOf('final class $name {'));
+      return input.substring(
+        input.indexOf('toJson() => {'),
+        input.indexOf('};'),
+      );
+    }
+
+    expect(body('NotesStoreInput'), contains("        'note': note,\n"));
+    // The query and a multipart body have no null: an empty text is one.
+    expect(body('NotesIndexInput'), contains("        'note': note ?? '',\n"));
+    expect(body('ScansStoreInput'), contains("        'note': note ?? '',\n"));
+    expect(
+      body('ScansStoreInput'),
+      contains("        if (back == null) 'back': '',\n"),
+    );
+    for (final name in [
+      'NotesStoreInput',
+      'NotesIndexInput',
+      'ScansStoreInput',
+    ]) {
+      expect(
+        body(name),
+        contains("        if (extra != null) 'extra': extra,"),
+      );
+    }
   });
 
   test('state adapters: providers, cubits, blocs and their dependencies', () {
@@ -783,6 +871,25 @@ void main() {
           null,
           'The avatar field must not be greater than 100 kilobytes.',
         ]);
+        // The server refuses the request without these fields.
+        for (final (rules, name) in [
+          (noteRules, 'note'),
+          (noteRules, 'noteQuery'),
+          (scanRules, 'scan'),
+        ]) {
+          final without = await Validator({
+            'title': 't',
+            'scan': UploadedFile.fake.withContent('a.pdf', [1]),
+          }, rules).run();
+          expect(without.keys, containsAll(['note', 'stars']));
+          expect(out[name], containsPair('note', isIn([null, ''])));
+        }
+        expect(out['noteValidate'], [isEmpty, isEmpty]);
+        expect(out['noteSet'], {'title': 't', 'note': 'n', 'stars': 2});
+        // What the server ignores is not asked for on the device.
+        expect(out['invoiceValidate'], isEmpty);
+        expect(out['invoice'], {'kind': 'private'});
+        expect(out['invoice422'], ['vat', 'company.name']);
         // Optional files: absent ones are skipped, min, between and size
         // count kilobytes; the same messages as the server.
         final documents = out['documentsValidate']! as List<Object?>;
@@ -1018,6 +1125,21 @@ Future<void> main(List<String> args) async {
     title: 't',
     doc: part('doc', 1024),
   );
+  out['note'] = await api.notes.store(title: 't');
+  out['noteSet'] = await api.notes.store(title: 't', note: 'n', stars: 2);
+  out['noteQuery'] = await api.notes.index(title: 't');
+  out['scan'] = await api.scans.store(title: 't', scan: part('scan', 3)!);
+  out['noteValidate'] = [
+    const NotesStoreInput(title: 't').validate(),
+    ScansStoreInput(title: 't', scan: part('scan', 3)!).validate(),
+  ];
+  out['invoiceValidate'] = const InvoicesStoreInput(kind: 'private').validate();
+  out['invoice'] = await api.invoices.store(kind: 'private');
+  try {
+    await api.invoices.store(kind: 'company');
+  } on ValidationException catch (e) {
+    out['invoice422'] = e.errors.keys.toList();
+  }
   await api.accounts.destroy(3);
   final report = await api.reports.download(4);
   out['report'] = [report.bytes, report.filename, report.contentType];

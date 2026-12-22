@@ -531,6 +531,26 @@ void main() {
       },
     );
 
+    test('a call whose HTTP request ran past its timeout is stopped with '
+        'enforce, and not without it', () async {
+      for (final mode in ['enforce', 'observe']) {
+        slowStarted = Completer<void>();
+        slowFinished = Completer<bool>();
+        final app = buildApp(env: {'HTTP_CANCEL_ON_TIMEOUT': mode});
+        await app.boot();
+        addTearDown(app.shutdown);
+        // In one answer: a call that streams has answered at once.
+        final json = McpTestClient(TestClient(app), path: '/mcp/json');
+        await json.initialize();
+        // After the first request: over a socket that one starts the server,
+        // which gives the kernel its own HTTP_REQUEST_TIMEOUT.
+        app.kernel.defaultTimeout = const Duration(milliseconds: 300);
+        final response = await json.callTool('slow', {'ms': 900});
+        expect(response.status, 503);
+        expect(await slowFinished.future, mode == 'enforce', reason: mode);
+      }
+    });
+
     test('a cancellation from another isolate reaches the call', () async {
       final call = mcp.callTool('slow');
       await slowStarted.future;
@@ -564,6 +584,24 @@ void main() {
         403,
       );
       expect((await mallory.terminate()).status, 403);
+      (await alice.ping()).assertSuccessful();
+    });
+
+    test('a user who cannot be read is no guest (503)', () async {
+      addTearDown(() => guardOutage = null);
+      final alice = McpTestClient(http.withToken('member-1'));
+      await alice.initialize();
+      guardOutage = const ServiceUnavailableHttpException();
+      expect((await alice.ping()).status, 503);
+      expect((await alice.terminate()).status, 503);
+
+      // A session made now would be a guest's, open to who knows its id.
+      final late = McpTestClient(http.withToken('member-1'));
+      expect((await late.initialize()).status, 503);
+      expect(late.sessionId, isNull);
+      await McpTestClient(http).initialize();
+
+      guardOutage = null;
       (await alice.ping()).assertSuccessful();
     });
   });

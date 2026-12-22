@@ -89,4 +89,67 @@ void main() {
       );
     });
   });
+
+  group('SERVER_MEMORY_*', () {
+    (int?, int?, bool) memory(Map<String, String> values) {
+      final memory = resolve(values).memory;
+      return (memory.warnPercent, memory.restartPercent, memory.failReadiness);
+    }
+
+    test('warns at 80% and does nothing else unless told', () {
+      expect(memory(const {}), (80, null, false));
+      expect(const ServeOptions().memory.restartPercent, isNull);
+    });
+
+    test('are percentages of the limit, 0 being off', () {
+      expect(
+        memory(const {
+          'SERVER_MEMORY_WARN_PERCENT': '70',
+          'SERVER_MEMORY_RESTART_PERCENT': '90',
+          'SERVER_MEMORY_FAIL_READINESS': 'true',
+        }),
+        (70, 90, true),
+      );
+      expect(memory(const {'SERVER_MEMORY_WARN_PERCENT': '0'}), (
+        null,
+        null,
+        false,
+      ));
+    });
+
+    for (final (name, values) in const [
+      ('SERVER_MEMORY_WARN_PERCENT', {'SERVER_MEMORY_WARN_PERCENT': '101'}),
+      (
+        'SERVER_MEMORY_RESTART_PERCENT',
+        {'SERVER_MEMORY_RESTART_PERCENT': '-1'},
+      ),
+      // Not above the warning.
+      (
+        'SERVER_MEMORY_RESTART_PERCENT',
+        {'SERVER_MEMORY_RESTART_PERCENT': '80'},
+      ),
+      // Nothing would bring the instance back.
+      (
+        'SERVER_MEMORY_FAIL_READINESS',
+        {'SERVER_MEMORY_FAIL_READINESS': 'true'},
+      ),
+    ]) {
+      test('$values is refused', () {
+        expect(
+          () => resolve(values),
+          throwsA(isA<ArgumentError>().having((e) => e.name, 'name', name)),
+        );
+      });
+    }
+
+    test('a process of APP_PROCESSES leaves it to its supervisor', () {
+      expect(
+        memory(const {
+          'DARAVEL_PROCESS_INDEX': '1',
+          'SERVER_MEMORY_RESTART_PERCENT': '90',
+        }),
+        (null, null, false),
+      );
+    });
+  });
 }

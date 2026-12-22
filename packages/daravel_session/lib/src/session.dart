@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:daravel/daravel.dart';
 
 import 'handlers.dart';
+import 'idempotent_route.dart';
 
 /// One request's session (Laravel's `Illuminate\Session\Store`): a map of
 /// attributes loaded from a [SessionHandler] at the start of the request
@@ -362,6 +363,10 @@ final class Session implements SessionStore {
   /// session destroys nothing.
   Future<void> migrate({bool destroy = false}) async {
     _writing('a new id');
+    // Not when a handler ends the session of someone else.
+    if (identical(current, this)) {
+      warnOfIdempotentRoute();
+    }
     if (destroy && !_readOnly) {
       await handler.destroy(_id);
     }

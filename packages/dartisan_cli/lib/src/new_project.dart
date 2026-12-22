@@ -327,7 +327,9 @@ final class NewCommand extends Command<int> {
       ..addFlag(
         'mcp',
         negatable: false,
-        help: 'Also write .mcp.json and AGENTS.md for AI coding agents.',
+        help:
+            'Also register the MCP server for AI coding agents (.mcp.json); '
+            'AGENTS.md is always written.',
       )
       ..addFlag(
         'force',
@@ -434,8 +436,10 @@ or create the project with the published CLI
     }
     if (r['mcp'] as bool) {
       installMcp(directory);
+    } else {
+      writeAgentGuidelines(directory);
     }
-    stdout.writeln('Created ${files.length} files in ${r.rest.first}.');
+    stdout.writeln('Created ${files.length + 1} files in ${r.rest.first}.');
     if (!(r['no-pub'] as bool)) {
       final pub = await Process.run(dartExecutable(), const [
         'pub',
@@ -510,6 +514,12 @@ daravel_lints:
     string_validation_rule: true
     string_column_name: true
     prefer_sql_identifier: true
+
+# The same rules in the editor, as you type, come from a plugin:
+# https://pub.dev/packages/daravel_lints_plugin. It is not on by default:
+# `dart analyze` takes several seconds more with it, reports nothing when
+# the plugin cannot be downloaded, and takes its version apart from
+# pubspec.lock. `dartisan check` runs the rules without it.
 ''';
 
 const String _gitignore = r'''
@@ -543,6 +553,10 @@ APP_PORT=8000
 # CACHE_STORE, CACHE_LIMITER or QUEUE_UNIQUE_LOCK_STORE is not shared;
 # unset, production warns; false checks nothing
 # APP_CLUSTERED=
+# Near the container's memory limit, in percent of it: a warning in the log,
+# and a drain with exit code 12 for the process manager to start it again
+# SERVER_MEMORY_WARN_PERCENT=80
+# SERVER_MEMORY_RESTART_PERCENT=0
 # Load shedding: 503 + Retry-After while a worker's event loop is late, or
 # its queries keep waiting for a pooled database connection, by more than
 # this (500ms in production when unset; 0 or off for none)
@@ -553,6 +567,10 @@ APP_PORT=8000
 # the connections of a busy database, and none otherwise. A number fixes it;
 # 0 or off for no limit
 # HTTP_MAX_CONCURRENCY=auto
+# The work of a request answered 503 at its timeout: enforce cancels it, so
+# its transaction rolls back and its connection is free; observe, the default
+# when unset, lets it run on and logs what it waited on
+HTTP_CANCEL_ON_TIMEOUT=enforce
 # Request body limit in bytes (50 MiB; 0 for none), and the lower limits of
 # JSON and form bodies (1 MiB each; 0 for none of their own).
 # BodyLimitsMiddleware replaces the JSON and form limits with its own, never
@@ -623,6 +641,7 @@ A [Daravel](https://github.com/daravel-dev/daravel) application.
 ```bash
 dartisan migrate --seed
 dartisan serve --watch           # hot reload, http://127.0.0.1:8000
+dartisan check                   # all a change must pass; --fix repairs what it can
 dartisan test                    # = dart test
 dartisan test --conformance      # Laravel wire-format contract
 dartisan build --docker          # native bundle + Dockerfile
@@ -1636,9 +1655,14 @@ jobs:
         with:
           path: .dart_tool/hooks_runner/shared/sqlite3/build/download-*
           key: sqlite3-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pubspec.lock') }}
-      - run: dart format --output=none --set-exit-if-changed .
-      - run: dart analyze --fatal-infos
-      - run: dart test
+      # The environment and the database of a development machine:
+      # model:sync compares the models with the migrated tables, and
+      # names:sync the names with the routes of that environment.
+      - run: cp .env.example .env
+      - run: dart run bin/dartisan.dart migrate
+      # Generated code, lints, format, analysis and tests: what
+      # `dartisan check` runs on your machine.
+      - run: dart run bin/dartisan.dart check
       - name: Laravel conformance
         run: dart run bin/dartisan.dart test --conformance
       - name: Native bundle

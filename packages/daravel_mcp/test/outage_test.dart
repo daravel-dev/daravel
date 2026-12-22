@@ -88,6 +88,14 @@ void main() {
     expect(await status('GET'), 503);
   });
 
+  test('a damaged session has ended: 404, on which the client starts a new '
+      'one, not a 503 for as long as the entry lies there', () async {
+    await boot();
+    await mcp.initialize();
+    store.damaged = true;
+    expect((await mcp.ping()).status, 404);
+  });
+
   test('a message queued before the outage is not skipped by it', () async {
     await boot();
     await mcp.initialize();
@@ -150,6 +158,7 @@ final class _Flaky implements StrictReadCacheStore {
   final Set<String> _written = {};
   bool down = false;
   bool readOnly = false;
+  bool damaged = false;
 
   Set<String> get keys => {..._written};
 
@@ -163,8 +172,11 @@ final class _Flaky implements StrictReadCacheStore {
   Future<Object?> get(String key) async => down ? null : _store.get(key);
 
   @override
-  Future<Object?> getStrict(String key) async =>
-      down ? throw const _Gone() : _store.get(key);
+  Future<Object?> getStrict(String key) async => down
+      ? throw const _Gone()
+      : damaged
+      ? throw const DamagedCacheEntryException('/cache/ab/abc.json')
+      : _store.get(key);
 
   @override
   Future<void> put(String key, Object? value, {Duration? ttl}) =>

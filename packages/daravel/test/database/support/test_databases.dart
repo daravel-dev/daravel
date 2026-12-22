@@ -50,6 +50,29 @@ DatabaseManager postgresFromUrl(String url, {int pool = 2}) {
   );
 }
 
+/// Makes an empty database [name] beside the one of [url], for a test file
+/// that drops every table or looks at the whole database, which the files
+/// run at the same time use too. Returns its URL; it is dropped after the
+/// file's tests. Call it in `setUpAll`.
+Future<String> ownPostgresDatabase(String url, String name) async {
+  final database = 'daravel_test_$name';
+  Future<void> admin(List<String> statements) async {
+    final db = postgresFromUrl(url);
+    try {
+      for (final sql in statements) {
+        await db.unprepared(sql);
+      }
+    } finally {
+      await db.closeAll();
+    }
+  }
+
+  final drop = 'DROP DATABASE IF EXISTS $database WITH (FORCE)';
+  await admin([drop, 'CREATE DATABASE $database']);
+  addTearDown(() => admin([drop]));
+  return Uri.parse(url).replace(path: '/$database').toString();
+}
+
 /// Holds [tables] of [db] for one test file's use until the function it
 /// returns is called: test files run at once share one PostgreSQL
 /// database, and two that drop and create the same table at the same time

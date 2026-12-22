@@ -79,7 +79,7 @@ void main() {
     await expectLater(store.manyStrict(['jwt_denylist:a']), throwsException);
   });
 
-  test('an expired or foreign file is no revocation', () async {
+  test('an expired file is no revocation', () async {
     final dir = Directory.systemTemp.createTempSync('daravel_jwt_file');
     addTearDown(() => dir.deleteSync(recursive: true));
     final store = FileStore(dir.path, pruneInterval: null);
@@ -88,13 +88,6 @@ void main() {
     await store.put('a', true, ttl: const Duration(seconds: 1));
     Clock.travel(const Duration(seconds: 2));
     expect(await store.getStrict('a'), isNull);
-    await store.put('b', true);
-    dir
-        .listSync(recursive: true)
-        .whereType<File>()
-        .singleWhere((f) => f.path.endsWith('.json'))
-        .writeAsStringSync('not json');
-    expect(await store.getStrict('b'), isNull);
   });
 
   test('the cause is in the text for the log only', () {

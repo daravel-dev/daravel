@@ -286,6 +286,9 @@ McpServerDefinition testServer({int pageSize = 50}) => McpServerDefinition(
   prompts: [Summarize()],
 );
 
+/// What the guard throws for a request with a token, while set.
+Object? guardOutage;
+
 /// An application serving [testServer] at `/mcp` (stateful) and
 /// `/mcp/public` (stateless), and [server] at `/mcp/json` without
 /// streaming.
@@ -314,6 +317,9 @@ Application buildApp({
             name: 'token',
             resolver: (request) {
               final token = request.bearerToken() ?? '';
+              if (guardOutage case final error? when token.isNotEmpty) {
+                throw error;
+              }
               final match = RegExp(r'^(member|admin)-(\d{1,6})$')
                   .firstMatch(token);
               return match == null

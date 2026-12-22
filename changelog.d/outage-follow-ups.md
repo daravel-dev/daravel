@@ -5,7 +5,7 @@
 
 ### Changed
 
-- A `CacheUnreachableException` that a request does not catch (`Cache.put`, a lock, a pushed job or a command of your own while Redis is down) is answered with 503, `Retry-After` and `{"message": "Service Unavailable"}`, also with `APP_DEBUG`, instead of 500, and logged once a second with the number of the others (`suppressed`) instead of per request. The 503 of a session or a JWT denylist that is down has `Retry-After` too. A renderer or a reporter of your own works as before.
+- A `CacheUnreachableException` that a request does not catch (`Cache.put`, a lock, a pushed job or a command of your own while Redis is down) is answered with 503, `Retry-After` and `{"message": "Service Unavailable"}` instead of 500, and logged once a second with the number of the others (`suppressed`) instead of per request. The 503 of a session or a JWT denylist that is down has `Retry-After` too. With `APP_DEBUG=true` each of these has the error page, or the exception in its JSON, as a full database pool has, and stays a 503. A renderer or a reporter of your own works as before.
 - Losing the store of a `redis` or `cache` session between its read and its save no longer fails every request with a 500 after its route ran. A request that changed its session gets 503 without a cookie, since the change is lost; one that did not gets its answer, with a warning in the log.
 - After a failover behind one address (a managed service's primary endpoint, a proxy), the Redis client leaves a server that answers `READONLY` or `MASTERDOWN` and sends the command once more over a new connection, at most one a second; before, only with Sentinel, and otherwise every write failed until the connection dropped.
 

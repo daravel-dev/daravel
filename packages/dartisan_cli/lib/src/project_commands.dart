@@ -1590,6 +1590,22 @@ final class DoctorCommand extends DaravelCommand {
         );
       }
     }
+    try {
+      if (CancelOnTimeout.fromEnv(app.env) == .observe) {
+        checks.add(
+          const DoctorCheck(
+            CheckStatus.notice,
+            'HTTP_CANCEL_ON_TIMEOUT=enforce is not set',
+            'The work of a request answered 503 at its timeout runs on, with '
+                'its connection, and may still write. enforce cancels it: '
+                'see first which routes the "timed out after" log lines '
+                'name.',
+          ),
+        );
+      }
+    } on ConfigException {
+      // Refused at serve; not a note.
+    }
     final key = app.env.maybeString('APP_KEY') ?? '';
     if (key.isEmpty) {
       checks.add(
@@ -1637,6 +1653,29 @@ final class DoctorCommand extends DaravelCommand {
               'full, and a repeated request then runs again. Set '
               'CACHE_STORE=database or redis, or name such a store in '
               'idempotent(store:).',
+        ),
+      );
+    }
+    // Each key a client makes up keeps one answer for the ttl.
+    bool limits(Middleware m) =>
+        m is ThrottleMiddleware || m is AuthenticateMiddleware;
+    final open = app.kernel.middleware.orderedGlobal.any(limits)
+        ? const <String>[]
+        : [
+            for (final route in app.router.routes)
+              if (route.idempotency != null &&
+                  !route.resolvedMiddleware.any(limits))
+                '${route.methods.join('|')} ${route.path}',
+          ];
+    if (open.isNotEmpty) {
+      checks.add(
+        DoctorCheck(
+          CheckStatus.notice,
+          'Idempotent route without throttle or auth',
+          '${open.join(', ')}: each new Idempotency-Key keeps one answer in '
+              'the cache store, and nothing the framework knows limits how '
+              'many a guest sends. Add the throttle middleware, which runs '
+              'first.',
         ),
       );
     }

@@ -1,9 +1,12 @@
 import 'dart:async';
 
+import 'package:meta/meta.dart';
+
 import '../cache/cache.dart';
 import '../database/orm/model.dart';
 import '../database/orm/model_definition.dart';
 import '../foundation/cancellation.dart';
+import '../foundation/past_deadline.dart';
 import '../foundation/config.dart';
 import '../foundation/container.dart';
 import '../foundation/exceptions.dart';
@@ -242,22 +245,36 @@ final class JobContext {
   /// Effective maximum attempts (`null` = unlimited).
   final int? maxTries;
 
-  /// Cancelled when the handler exceeded its timeout. The handler runs with
-  /// it as [CancellationToken.current], so a `DB.transaction` it is still
-  /// in rolls back instead of committing.
+  /// Cancelled when the handler exceeded its timeout and, for a job of the
+  /// `sync` queue, with the work that dispatched it. The handler runs with it
+  /// as [CancellationToken.current], so a `DB.transaction` it is still in
+  /// rolls back instead of committing, and its next query throws
+  /// [OperationCancelledException].
   final CancellationToken cancellation = CancellationToken();
 
   /// Set when the handler exceeded its timeout; long loops should check it
-  /// and return early (Dart cannot kill a running Future). From then on its
-  /// transactions roll back instead of committing ([cancellation]).
+  /// and return early (Dart cannot kill a running Future). From then on it
+  /// runs no query and commits no transaction ([cancellation]).
   bool get cancelled => cancellation.isCancelled;
 
   /// Setting it to true cancels [cancellation]; it cannot be undone.
   set cancelled(bool value) {
     if (value) {
-      cancellation.cancel('Job attempt $attempt of $id was given up');
+      abandoned = true;
+      cancellation.cancel(givenUp);
     }
   }
+
+  /// Why [cancellation] is cancelled at the job's timeout.
+  @internal
+  PastDeadline get givenUp =>
+      PastDeadline('Job attempt $attempt of $id was given up');
+
+  /// Whether nobody waits for the handler any more, which may still run. A
+  /// `sync` job cancelled with the work around it is not: that work waits
+  /// for its end.
+  @internal
+  bool abandoned = false;
 
   Duration? _release;
   bool _delete = false;
@@ -342,7 +359,19 @@ final class WithoutOverlapping implements JobMiddleware {
       QueueLockKeys.overlap(job.displayName, key, shared: shared),
       ttl: expiresAfter,
     );
-    if (!await lock.acquire()) {
+    final bool acquired;
+    try {
+      acquired = await lock.acquire();
+    } catch (_) {
+      // The store may have it, and only its answer is lost.
+      try {
+        await lock.release();
+      } on Object {
+        // The error of the acquire says what went wrong.
+      }
+      rethrow;
+    }
+    if (!acquired) {
       if (dontRelease) {
         ctx.delete();
       } else {
@@ -356,7 +385,7 @@ final class WithoutOverlapping implements JobMiddleware {
       // A handler past its timeout still runs: its lock stays until
       // [expiresAfter], as when Laravel kills the worker, so the retry does
       // not run next to it.
-      if (!ctx.cancelled) {
+      if (!ctx.abandoned) {
         await lock.release();
       }
     }

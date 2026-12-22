@@ -49,7 +49,7 @@ jobs:
               continue
             fi
             mkdir -p "$RUNNER_TEMP/$id"
-            git archive "origin/$branch" docs/guide | tar -x -C "$RUNNER_TEMP/$id"
+            git archive "origin/$branch" docs | tar -x -C "$RUNNER_TEMP/$id"
             dart run tool/docs/generate.dart --version="$id" \
               --guide="$RUNNER_TEMP/$id/docs/guide" --keep
           done

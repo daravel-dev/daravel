@@ -82,6 +82,7 @@ The layout mirrors Laravel 12:
 | `lib/app/models`, `jobs`, `events`, `listeners`, `policies` | domain |
 | `database/migrations`, `seeders`, `factories` | schema and data |
 | `test/feature`, `test/unit`, `test/conformance` | tests |
+| `AGENTS.md` | Daravel's conventions for AI coding agents ([dartisan](dartisan.md#ai-coding-agents-mcp)) |
 
 Daravel uses no reflection and no code generation at build time. What
 Laravel discovers automatically is listed explicitly in `bootstrap/`;

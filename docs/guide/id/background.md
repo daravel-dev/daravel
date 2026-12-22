@@ -16,7 +16,7 @@ await Queue.dispatch(const PublishPost(1)).onQueue('posts');
 <!-- /include -->
 
 ## Cache
-<!-- sha256:23767f959d73 -->
+<!-- sha256:979f06321eb7 -->
 
 Store: `process` (bawaan: dibagi semua isolate server melalui
 coordinator), `memory` (per isolate, LRU), `file`, dan `database` (tabel
@@ -94,6 +94,20 @@ isolate langsung terlihat di isolate lain.
 `CACHE_STORE=memory` menyimpan nilai setiap isolate di isolate itu, seperti
 bawaan sebelum 1.30; `APP_ISOLATES=auto` lalu menahan server pada satu
 isolate ([Operasional](operations.md#app_isolatesauto)).
+
+Nilai yang Anda dapat dari `get`, `remember`, `rememberForever`, dan
+`flexible` boleh Anda ubah tanpa terlihat pemanggil lain pada store yang
+menyimpan JSON (`redis`, `file`, `database`, dan `process` untuk nilai
+berbentuk JSON), baik nilai itu sudah tersimpan, Anda yang menghitungnya,
+maupun Anda menunggu pemanggil lain yang menghitungnya; `memory`, `tiered`,
+dan `process` untuk nilai lain bisa memberi semua pemanggil satu objek yang
+disimpannya, jadi salin dulu sebelum mengubahnya.
+Pemanggil yang menunggu mendapat salinan dengan tipe yang sama seperti hasil
+callback, termasuk objek dari kelas Anda sendiri, dibuat seperti pesan ke
+isolate lain: model di dalamnya memakai database aplikasi, juga bila dimuat
+lewat `DatabaseManager` lain. Nilai yang tidak bisa dikirim ke isolate lain
+(misalnya karena memegang socket) tetap menjadi satu objek bagi semua yang
+menunggu.
 
 `Cache.flexible` menyajikan nilai stale sementara satu refresh di latar
 belakang per key berjalan. Jika refresh itu gagal, error-nya dicatat di log
@@ -200,6 +214,18 @@ id token yang dicabut) dihapus oleh `dartisan cache:prune-expired [store]`
 (seperti Laravel membersihkan `cache_locks`), dan oleh proses latar belakang
 file store paling sering sekali per jam.
 
+Store `file` menulis entri ke file sementara lalu me-rename-nya, sehingga
+proses yang crash atau disk yang penuh menyisakan entri lama, tidak pernah
+separuh entri baru. Store ini tidak menunggu disk: listrik yang padam dapat
+menghilangkan penulisan beberapa detik terakhir atau meninggalkan file yang
+rusak. `get` dan `remember` menganggap file seperti itu tidak ada, dan `put`
+berikutnya menggantinya. `getStrict` melempar `DamagedCacheEntryException`,
+dan `add` menjawab `false`, karena key itu pernah ada, sampai umur file
+melewati `ttl` yang diberikan (tanpa `ttl`: sampai ada `put` atau
+`forget`); penghitung mulai lagi dari awal.
+`FileStore.putDurably` menunggu disk (satu `fsync` atau lebih), untuk
+sedikit entri yang tidak boleh hilang.
+
 ## Event
 <!-- sha256:602a793b9738 -->
 
@@ -245,7 +271,7 @@ membuat isolate sibuk dengan microtask, sehingga timer di sekitar loop itu
 (`timeout`, batas waktu) baru menyala setelah loop selesai.
 
 ### Percobaan, timeout, dan `retry_after`
-<!-- sha256:d6e15d2bba4e -->
+<!-- sha256:84b77129d835 -->
 
 - Queue database menjalankan setiap job paling sedikit sekali, seperti di
   Laravel, bukan tepat sekali: worker yang kehilangan koneksi setelah job
@@ -280,6 +306,15 @@ membuat isolate sibuk dengan microtask, sehingga timer di sekitar loop itu
 - `timeout` bersifat kooperatif: ia menandai job dan membatalkan apa pun
   yang memeriksa `ctx.cancelled` atau token pembatalan, tetapi tidak
   menghentikan kerja sinkron yang berat CPU.
+- Pekerjaan yang dibatalkan tetap menuntaskan hal yang wajib tuntas:
+  `lock.release()`, callback `DB.afterRollback`, callback milik transaksi
+  yang sudah di-commit, dan pekerjaan yang ditunggu pihak lain (`compute`
+  milik `Cache.remember`, penyegaran latar belakang `Cache.flexible`).
+  Bungkus pembersihan milik Anda sendiri yang menjalankan query:
+  `await CancellationToken.uncancellable(() => row.delete())`.
+- Job di antrean `sync` yang di-dispatch oleh pekerjaan yang kemudian
+  dibatalkan ikut dibatalkan, lalu dicatat sebagai gagal. Bila di-dispatch
+  setelah pembatalan, job itu ditolak dengan `OperationCancelledException`.
 - Kode yang menunggu bisa berhenti begitu token dibatalkan, tanpa menunggu
   timeout-nya sendiri. `token.whenCancelled` adalah future yang selesai
   saat `cancel()` dipanggil, atau langsung bila token sudah dibatalkan.
@@ -292,10 +327,15 @@ membuat isolate sibuk dengan microtask, sehingga timer di sekitar loop itu
   yang melewati `timeout`-nya tetap berjalan. `ctx.cancelled`-nya di-set, dan
   handler itu berjalan dengan `ctx.cancellation` sebagai
   `CancellationToken.current`: `DB.transaction` yang masih dijalankannya
-  di-rollback dengan `OperationCancelledException` alih-alih di-commit, dan
-  `WithoutOverlapping` menahan lock-nya sampai `expiresAfter`. Worker yang
-  job-nya timeout lalu di-release berhenti dengan exit code 1 (`queue:work`
-  mengakhiri prosesnya), sehingga process manager menjalankan worker baru.
+  di-rollback dengan `OperationCancelledException` alih-alih di-commit.
+  Query, `Cache.lock`, request `Http`, atau dispatch berikutnya melempar
+  exception itu dan tidak melakukan apa pun. Query yang sedang berjalan
+  dihentikan di PostgreSQL, MySQL, dan MariaDB, dan koneksi request `Http`-nya
+  ditutup. `token.remaining` adalah sisa waktunya, untuk klien yang punya
+  timeout sendiri. `WithoutOverlapping` menahan lock-nya sampai
+  `expiresAfter`. Worker yang job-nya timeout lalu di-release berhenti dengan
+  exit code 1 (`queue:work` mengakhiri prosesnya), sehingga process manager
+  menjalankan worker baru.
 - Handler yang mengerjakan kerja sinkron panjang (membuat PDF, meng-encode
   JSON besar) memblok isolate-nya: timeout-nya sendiri tidak bisa terpicu
   sampai handler selesai. Di `daravel_horizon`, master menilai worker yang

@@ -520,10 +520,12 @@ final class RouteEntry {
   ///
   /// - The key is optional; with [required], a request without one is a
   ///   400, as is a malformed key.
-  /// - An answer below 400 is kept for [ttl], for one user, route, method
-  ///   and host. A guest is its client address. An application that finds
+  /// - An answer below 400 is kept for [ttl], for one user of one guard,
+  ///   route, method and host. A guest is its client address. An application that finds
   ///   its tenant in another way, such as a header, must return it from
-  ///   [scope], or users of two tenants with one id share their answers.
+  ///   [scope], or give it to `IdempotentMiddleware.tellApart` in the
+  ///   middleware that finds it, or users of two tenants with one id share
+  ///   their answers.
   /// - The same key with another path, query or body is a 422, and one
   ///   whose first request still runs a 409 with `Retry-After`.
   /// - When the cache [store] (`CACHE_STORE` by default) cannot be reached,
@@ -535,7 +537,12 @@ final class RouteEntry {
   /// named: a stored answer is only for who may still ask for it, and the
   /// headers and cookies those middleware add are made anew. It runs before
   /// [validates]: the first request may have made the repeat invalid (a
-  /// `unique` rule), which must get the answer and not a 422.
+  /// `unique` rule), which must get the answer and not a 422. The
+  /// `authorize` of that form request is asked again before a repeat gets
+  /// the stored answer; a check inside the handler is not.
+  ///
+  /// Not for a route whose result is the session (login, logout,
+  /// two-factor): a stored answer does not hold the new session.
   ///
   /// It is not exactly-once: the answer is stored after the handler, not in
   /// its database transaction. When the process dies in between, a repeat

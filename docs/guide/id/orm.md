@@ -51,6 +51,22 @@ default). Dengan `timestamps`, insert mengisi `createdAt` dan `updatedAt`
 kecuali model sudah men-set-nya, seperti Laravel: yang di-set ke `null`
 tetap `null`.
 
+### Mass assignment
+<!-- sha256:9fda1376caae -->
+
+`create`, `update`, dan `fill` hanya menulis yang disebut `fillable` (atau
+semua selain yang disebut `guarded`) dan membuang sisanya, seperti di
+Laravel. Dalam mode debug dan di test (`APP_ENV=testing`), sebuah peringatan
+di log menyebut apa yang dibuang, sekali per model dan atribut. Jalan
+keluarnya bergantung pada siapa yang mengisi nilainya:
+
+- boleh diisi oleh request: tambahkan ke `fillable`;
+- hanya diisi oleh kode Anda (role, pemilik): isi langsung,
+  `user['role'] = 'admin'`, atau pakai `forceFill`.
+
+`Model.preventSilentlyDiscardingAttributes = true` saat boot melempar
+`MassAssignmentException` sebagai gantinya.
+
 ### Kolom generated
 <!-- sha256:82db49d89d2f -->
 
@@ -90,7 +106,7 @@ ditulis, juga bila ditulis dengan tabelnya (`people.full_name`) atau path
 JSON (`meta->x`). Query builder (`DB.table`) tidak mengenal daftar ini.
 
 ## Atribut
-<!-- sha256:d34e5b012237 -->
+<!-- sha256:cef5edf92a37 -->
 
 Cast: `Cast.integer`, `decimal`, `boolean`, `string`, `dateTime`, `date`,
 `json`, `Cast.enumeration(MyEnum.values)`, dan `Cast.custom(...)`.
@@ -113,7 +129,10 @@ tetap string di-encode dulu: `jsonEncode(value)`. `accessors:` dan `mutators:` m
 `dartisan model:sync` menulis getter dan setter bertipe dari tabel, sehingga
 `user.email` adalah `String` yang dicek compiler. Tipenya mengikuti database:
 di PostgreSQL kolom `timestamp` adalah `DateTime`, sedangkan di SQLite dan
-MySQL kolom itu butuh `Cast.dateTime`. Kolom `decimal` tanpa cast bertipe
+MySQL kolom itu butuh `Cast.dateTime`. `created_at`, `updated_at`, dan, pada
+model dengan soft delete, `deleted_at` milik model tidak butuh cast untuk
+itu: accessor-nya `DateTime` di semua database, seperti yang diberikan
+`getDates()` di Laravel. Kolom `decimal` tanpa cast bertipe
 `Object?`, karena MySQL mengembalikannya sebagai string dan SQLite sebagai
 angka; `Cast.decimalString(2)` menjadikannya `String` di semua database.
 
@@ -826,7 +845,7 @@ Laravel membaca tipe yang berbeda-beda dari tabelnya.
   menjalankan guard. Laravel tidak punya padanannya.
 
 ## Perbedaan dari Laravel
-<!-- sha256:7f5070d5279b -->
+<!-- sha256:26c33ba7673f -->
 
 Status model mengikuti Eloquent, dicek terhadap Laravel 12 oleh test
 konformansi. Perbedaan berikut disengaja:
@@ -854,11 +873,20 @@ konformansi. Perbedaan berikut disengaja:
   - save di dalam observer itu membandingkan dengan isi baris, sehingga
     nilai yang dikembalikan ke nilai sebelum save tetap ditulis, dan save
     itu menemukan baris yang key-nya baru diubah;
+  - nilai yang di-set pada kolom dan belum disimpan ketika `increment()`
+    menaikkannya, atau yang di-set observer `updating` dari increment itu,
+    tetap dirty: database menambah isi barisnya (`hits` 1 di baris dan 50 di
+    model menjadi 2 dan 51), dan `save()` berikutnya menulis nilai model.
+    Laravel menandai kolomnya tersimpan;
   - setelah save yang observer-nya melempar error, save berikutnya menulis
     kolom yang sama lagi, juga nilai yang dikembalikan ke nilai sebelumnya.
-    Tidak demikian bila save itu mengubah key: seperti di Laravel, save
-    berikutnya mencari key sebelumnya, jadi baca ulang model dengan key
-    barunya;
+    Bila save itu mengubah key, `save()`, `increment()`, `delete()`,
+    `refresh()`, atau `fresh()` berikutnya menanyakan ke database key mana
+    yang dimiliki baris itu, yang baru atau, sesudah rollback, yang
+    sebelumnya; Laravel memakai key sebelumnya dan tidak mengubah baris apa
+    pun. Bila tidak ada baris untuk keduanya, `save()`, `increment()`, dan
+    soft delete melempar `ModelNotFoundException`, dan bila keduanya punya
+    baris, semuanya melempar `StateError`;
   - `Cast.decimal` melihat perubahan di dekat nol (`0.0` ke `1e-16`), dan
     angka tanpa cast dibandingkan dengan semua digitnya, sedangkan teks PHP
     hanya menyimpan 14.

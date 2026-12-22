@@ -6,6 +6,7 @@ import 'package:crypto/crypto.dart';
 import '../auth/auth_manager.dart';
 import '../auth/contracts.dart';
 import '../cache/cache.dart';
+import '../foundation/cancellation.dart';
 import '../foundation/container.dart';
 import '../http/headers.dart';
 import '../http/http_exceptions.dart';
@@ -64,6 +65,11 @@ final class IdempotentMiddleware implements Middleware {
   /// The header of an answer that is the stored one.
   static const String replayedHeader = 'Idempotency-Replayed';
 
+  /// `true` in [Request.attributes] while the handler runs and its answer is
+  /// about to be kept: a package whose work a stored answer cannot repeat
+  /// (a login) can say so.
+  static const String runningAttribute = 'daravel.idempotent.running';
+
   /// 1 to 255 visible ASCII characters without a quote, a backslash (the
   /// draft's string would escape them) or a comma (two headers in one),
   /// with or without the quotes of the draft.
@@ -86,6 +92,37 @@ final class IdempotentMiddleware implements Middleware {
     'content-length',
     'date',
   };
+
+  static const String _apartAttribute = 'daravel.idempotent.apart';
+
+  /// Keeps the answers of [request] apart from those to requests with
+  /// another [value] under [name], on every idempotent route it reaches; a
+  /// null [value] takes the name out. For the middleware that finds the
+  /// tenant: user 7 of two tenants is one user to the framework. The
+  /// form request and the handler are too late, they run after the answer
+  /// was looked for. `setPermissionsTeamId` of `daravel_permission` calls it
+  /// for the team.
+  ///
+  /// A [value] is a [String], a [num] or a [BigInt], such as an id. Anything
+  /// else throws an [ArgumentError]: the text of an object may be the same
+  /// for all.
+  static void tellApart(Request request, String name, Object? value) {
+    if (value is! String? && value is! num && value is! BigInt) {
+      throw ArgumentError.value(
+        value,
+        'value',
+        'What tells answers apart is a text or a number, such as an id',
+      );
+    }
+    final apart =
+        (request.attributes[_apartAttribute] ??= <String, String>{})
+            as Map<String, String>;
+    if (value == null) {
+      apart.remove(name);
+    } else {
+      apart[name] = '$value';
+    }
+  }
 
   @override
   Future<Response> handle(Request request, Next next) async {
@@ -119,6 +156,8 @@ final class IdempotentMiddleware implements Middleware {
     Future<T> reach<T>(Future<T> Function() call) async {
       try {
         return await call();
+      } on OperationCancelledException {
+        rethrow; // The request ran past its timeout: not the store's fault.
       } on Object catch (error, stackTrace) {
         logger?.error(
           'Idempotency: the cache store could not be reached; the request '
@@ -138,7 +177,7 @@ final class IdempotentMiddleware implements Middleware {
     // does), and here a miss runs the handler.
     final known = await reach(() => cache.getStrict<String>(record));
     if (known != null) {
-      return _replay(known, fingerprint);
+      return _replay(request, known, fingerprint);
     }
     // A name of its own: Redis keeps locks and values in one key space.
     final lock = cache.lock('idempotency:lock:$id', ttl: lockFor);
@@ -165,7 +204,7 @@ final class IdempotentMiddleware implements Middleware {
       // The holder before this one may have finished since the first look.
       final finished = await reach(() => cache.getStrict<String>(record));
       if (finished != null) {
-        return _replay(finished, fingerprint);
+        return await _replay(request, finished, fingerprint);
       }
       // After a slow read the lock may be gone all the same (the isolate
       // stood still, or the locks could not be reached). Nothing has run
@@ -183,15 +222,15 @@ final class IdempotentMiddleware implements Middleware {
         );
       }
       running = true;
+      request.attributes[runningAttribute] = true;
       final response = await next(request);
+      request.attributes.remove(runningAttribute);
       if (_isFinal(response)) {
         // From here a second run would be a second order: until the record
         // is written, the lock stays and only time ends it.
-        release = await _store(
-          cache,
-          record,
-          _encode(response, fingerprint),
-          logger,
+        // The same when the request was cancelled at its timeout meanwhile.
+        release = await CancellationToken.uncancellable(
+          () => _store(cache, record, _encode(response, fingerprint), logger),
         );
       }
       return response;
@@ -228,30 +267,39 @@ final class IdempotentMiddleware implements Middleware {
 
   /// What the record and the lock are kept under: the route, the host (it may
   /// be the tenant, and users of two tenants can share an id), the method,
-  /// [scope], who asks and the key. The cache store adds the prefix of the
-  /// application.
+  /// what [tellApart] was given and [scope], who asks and the key. The cache
+  /// store adds the prefix of the application.
   Future<String> _identify(
     Request request,
     String key,
     Container container,
   ) async {
     final route = request.route;
+    final scoped = await scope?.call(request);
+    final who = await _who(request, container.tryMake<AuthManager>());
+    // Last: [scope] and the guard that finds the user may call [tellApart].
+    final apart =
+        request.attributes[_apartAttribute] as Map<String, String>? ?? const {};
     return _hash(
       utf8.encode(
         jsonEncode([
           route?.path ?? request.path,
           request.host.toLowerCase(),
           request.method,
-          await scope?.call(request),
-          ...await _who(request, container.tryMake<AuthManager>()),
+          [
+            for (final name in apart.keys.toList()..sort()) [name, apart[name]],
+          ],
+          scoped,
+          ...who,
           key,
         ]),
       ),
     );
   }
 
-  /// The user, with its class (a user and an admin can share an id), or
-  /// for a guest the client's address, as the `throttle` middleware counts.
+  /// The user, with the guard that knows it and its class (a teacher and a
+  /// student can share an id, and both be rows of one class), or for a guest
+  /// the client's address, as the `throttle` middleware counts.
   static Future<List<String>> _who(Request request, AuthManager? auth) async {
     final Guard<Authenticatable>? guard;
     try {
@@ -262,7 +310,12 @@ final class IdempotentMiddleware implements Middleware {
     final user = await guard?.user();
     return user == null
         ? ['guest', request.ip]
-        : ['user', '${user.runtimeType}', '${user.authIdentifier}'];
+        : [
+            'user',
+            guard!.name,
+            '${user.runtimeType}',
+            '${user.authIdentifier}',
+          ];
   }
 
   /// A hash of the path, the query and the body. A multipart body is
@@ -311,11 +364,13 @@ final class IdempotentMiddleware implements Middleware {
 
   /// Extends [lock] at each [_beat] until it is cancelled. An error is tried
   /// again at the next one; a lock that is gone (the isolate stood still for
-  /// longer than [lockFor]) cannot be taken back, and [onLost] is told.
+  /// longer than [lockFor]) cannot be taken back, and [onLost] is told. Not
+  /// cancelled with the request: its handler runs on.
   Timer _keepAlive(Lock lock, void Function() onLost) =>
       Timer.periodic(_beat, (timer) async {
         try {
-          if (!await lock.refresh() && timer.isActive) {
+          if (!await CancellationToken.uncancellable(lock.refresh) &&
+              timer.isActive) {
             timer.cancel();
             onLost();
           }
@@ -388,13 +443,24 @@ final class IdempotentMiddleware implements Middleware {
     });
   }
 
-  static Response _replay(String record, String fingerprint) {
+  /// The answer of [record], for a [request] that is the same and is still
+  /// allowed. The middleware of the route have asked already, its form
+  /// request has not: it runs with the validation, after this.
+  static Future<Response> _replay(
+    Request request,
+    String record,
+    String fingerprint,
+  ) async {
     final stored = jsonDecode(record) as Map<String, Object?>;
     if (stored['f'] != fingerprint) {
       throw const HttpException(
         422,
         'This Idempotency-Key was used for another request.',
       );
+    }
+    final form = request.route?.formRequest;
+    if (form != null && !await form.authorize(request)) {
+      throw ForbiddenHttpException(form.forbiddenMessage);
     }
     final body = stored['b'] as String?;
     if (body == null) {
