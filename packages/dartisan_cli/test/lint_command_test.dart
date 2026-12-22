@@ -651,9 +651,11 @@ bool _canWriteInto(String dir) {
   final probe = File(p.join(dir, '.write_probe'));
   try {
     probe.writeAsStringSync('');
-    probe.deleteSync();
-    return true;
   } on FileSystemException {
     return false;
   }
+  // Outside the try: a probe that cannot be removed fails the test rather
+  // than staying behind for `lint --fix` to find.
+  probe.deleteSync();
+  return true;
 }
