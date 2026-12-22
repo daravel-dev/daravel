@@ -22,4 +22,5 @@ dependencies:
   daravel: ^1.30.0
 
 dev_dependencies:
+  daravel_session: ^1.30.0
   test: ^1.33.0
