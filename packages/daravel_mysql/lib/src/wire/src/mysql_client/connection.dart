@@ -795,6 +795,9 @@ class MySQLConnection {
 
   Future<void>? _processInitialHandshake(Uint8List data) {
     // logger.d("Processing initial handshake");
+    if (_startingTls) {
+      throw _dataBeforeTls;
+    }
     // First packet can be error packet
     if (MySQLPacket.detectPacketType(data) == MySQLGenericPacketType.error) {
       final packet = MySQLPacket.decodeGenericPacket(data);
@@ -830,9 +833,19 @@ class MySQLConnection {
     return null;
   }
 
+  /// Daravel: the greeting was read, and TLS is to follow.
+  bool _startingTls = false;
+
+  /// Daravel: what is read before the TLS handshake is not the encrypted
+  /// connection's, and must not become the start of its first packet.
+  static const _dataBeforeTls = MySQLProtocolException(
+    'The server sent data before the TLS handshake',
+  );
+
   Future<void> _initiateSslAndSendHandshakeResponse(
     MySQLPacketInitialHandshake payload,
   ) async {
+    _startingTls = true;
     final responsePayload = MySQLPacketSSLRequest.createDefault(
       initialHandshakePayload: payload,
       connectWithDB: _databaseName != null,
@@ -857,6 +870,14 @@ class MySQLConnection {
     // completes, so a connect() timeout closes the transport.
     await _socketSubscription?.cancel();
     _socketSubscription = null;
+    if (_state == _MySQLConnectionState.closed) {
+      // Refused meanwhile, or connect() timed out.
+      return;
+    }
+    // Bytes not read yet go to the TLS handshake, which they fail.
+    if (_pendingPacketBytes != null || _largePacket != null) {
+      throw _dataBeforeTls;
+    }
     final detached = plain.detachForUpgrade();
 
     var onBadCertificate = _onBadCertificate;
@@ -1811,6 +1832,16 @@ class MySQLConnection {
     try {
       return await future.timeout(queryTimeout);
     } on TimeoutException {
+      // Daravel: the server may still answer with the error that ends the
+      // transaction. The caller gets the timeout then, and
+      // [_inTransactionOf] does not see that error.
+      final answered = future.then<void>((_) {}, onError: (Object error) {
+        if (error is MySQLServerException &&
+            _endsTransaction(error.errorCode) &&
+            _inOwnTransaction) {
+          _transactionEndedBy ??= error;
+        }
+      });
       // The statement kept running on the server and the connection stayed
       // "busy" until it finished. Interrupt it and wait for its reply, so the
       // connection is ready for the next command when the error is thrown.
@@ -1822,6 +1853,8 @@ class MySQLConnection {
         }
         await _waitForState(_MySQLConnectionState.connectionEstablished)
             .timeout(const Duration(seconds: 5));
+        // Before the next command's turn.
+        await answered.timeout(_stopGrace);
       } catch (_) {
         _forceClose();
       }

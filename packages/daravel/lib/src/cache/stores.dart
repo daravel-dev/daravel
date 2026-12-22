@@ -1477,16 +1477,17 @@ final class FileStore
   /// cannot be deleted for that moment: the delete is tried again, as
   /// [_replace] does, and an error past [_replaceTimeout]. Taken for "already
   /// gone", it let `forget` answer true and leave the entry (#617).
-  static Future<void> _delete(File file) async {
+  /// Whether this call deleted [file]: of several at once, one alone did.
+  static Future<bool> _delete(File file) async {
     final waited = Stopwatch()..start();
     for (var wait = 1; ; wait = min(wait * 2, 20)) {
       try {
         await debugDeleteFile(file);
-        return;
+        return true;
       } on FileSystemException catch (error) {
         if (!_busy(error)) {
           // Already gone, or an error that waiting does not change.
-          return;
+          return false;
         }
         if (waited.elapsed > _replaceTimeout) {
           rethrow;
@@ -1607,18 +1608,18 @@ final class FileStore
         return true;
       });
 
-  /// In turn with the other writes that read first. A [forget] waits for
-  /// none of them: one that lands between the read and the write here is
-  /// undone.
+  /// Without the key's lock, whose file would stay for every key ever
+  /// replaced (one per session): it is a [put] after a look. A [forget]
+  /// between the two is undone, and as with [put] a [touch] or an [increment]
+  /// at the same moment may write the value it read before.
   @override
-  Future<bool> replace(String key, Object? value, {Duration? ttl}) =>
-      _exclusive(key, () async {
-        if (await _readStrict(key) == null) {
-          return false;
-        }
-        await _write(key, value, ttl);
-        return true;
-      });
+  Future<bool> replace(String key, Object? value, {Duration? ttl}) async {
+    if (await _readStrict(key) == null) {
+      return false;
+    }
+    await _write(key, value, ttl);
+    return true;
+  }
 
   /// Atomic across processes and the calls of this isolate: no increment is
   /// lost to one made at the same time.
@@ -1652,9 +1653,13 @@ final class FileStore
       case FileSystemEntityType.directory:
         await _removeDirectory(path);
       case FileSystemEntityType.link:
-        await Link(path).delete();
+        try {
+          await Link(path).delete();
+        } on PathNotFoundException {
+          return false;
+        }
       default:
-        await _delete(File(path));
+        return _delete(File(path));
     }
     return true;
   }
