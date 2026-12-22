@@ -14,11 +14,13 @@ import 'contracts.dart';
 import 'ed25519_key_pairs.dart';
 import 'es256.dart';
 import 'p256_encoding.dart';
+import 'rs256.dart';
 import 'hashing.dart' show constantTimeBytesEquals;
 import 'tokens.dart' show bearerTokenOf;
 
 /// Signing algorithms (BLUEPRINT_V2 §7.6.2): HMAC-SHA256, Ed25519 and
-/// ECDSA P-256 with SHA-256.
+/// ECDSA P-256 with SHA-256, and RS256 to verify tokens of identity
+/// providers.
 enum JwtAlgorithm {
   /// HMAC with SHA-256, with a shared secret.
   hs256('HS256'),
@@ -28,7 +30,13 @@ enum JwtAlgorithm {
 
   /// ECDSA P-256 with SHA-256 (RFC 7518, section 3.4), with a key pair:
   /// what tymon/jwt-auth and firebase/php-jwt call ES256.
-  es256('ES256');
+  es256('ES256'),
+
+  /// RSASSA-PKCS1-v1_5 with SHA-256 (RFC 7518 §3.3), verification only:
+  /// the tokens of Google, Firebase, Auth0, Keycloak and other identity
+  /// providers, checked with the keys they publish ([RsaJwtKey],
+  /// [JsonWebKeySet], `JwksVerifier`).
+  rs256('RS256');
 
   /// The algorithm written as [header] in the JWT header.
   const JwtAlgorithm(this.header);
@@ -36,11 +44,12 @@ enum JwtAlgorithm {
   /// Value of the `alg` header.
   final String header;
 
-  /// The algorithm named [value] (`HS256`, `EdDSA`, `ES256`).
+  /// The algorithm named [value] (`HS256`, `EdDSA`, `ES256`, `RS256`).
   static JwtAlgorithm parse(String value) => values.firstWhere(
     (a) => a.header == value || a.name == value.toLowerCase(),
     orElse: () => throw ConfigException(
-      'Unsupported JWT algorithm [$value]; use HS256, EdDSA or ES256.',
+      'Unsupported JWT algorithm [$value]; use HS256, EdDSA or ES256, '
+      'or RS256 to verify only.',
     ),
   );
 }
@@ -284,10 +293,98 @@ final class Es256JwtKey extends JwtKey {
   }
 }
 
+/// RSA public key for RS256 (RFC 7518 §3.3). It only verifies: Daravel
+/// signs its own tokens with HS256, EdDSA or ES256, and RS256 keys are
+/// those an identity provider publishes, usually read from its JSON Web
+/// Key Set ([RsaJwtKey.fromJwk], [JsonWebKeySet]).
+final class RsaJwtKey extends JwtKey {
+  /// A key from its [modulus] (`n`) and public [exponent] (`e`); any other
+  /// than these is an [ArgumentError]:
+  ///
+  /// - a modulus of 2048 bits (the least RFC 7518 §3.3 allows) to 8192,
+  ///   and odd, as every product of two large primes is;
+  /// - an odd exponent from 65537 (FIPS 186-5 allows none under it) to
+  ///   under 2^32. The upper bounds keep the cost of a verification, which
+  ///   grows with both, to a few milliseconds.
+  RsaJwtKey({required this.modulus, required this.exponent, super.kid}) {
+    if (modulus.isNegative ||
+        modulus.bitLength < 2048 ||
+        modulus.bitLength > _maxBits) {
+      throw ArgumentError.value(
+        modulus.bitLength,
+        'modulus',
+        'an RS256 key must be 2048 (RFC 7518 §3.3) to $_maxBits bits',
+      );
+    }
+    if (modulus.isEven) {
+      throw ArgumentError('an RSA modulus is odd', 'modulus');
+    }
+    if (exponent < _minExponent || exponent.bitLength > 32 || exponent.isEven) {
+      throw ArgumentError(
+        'an RSA public exponent must be odd, at least 65537 and under 2^32',
+        'exponent',
+      );
+    }
+  }
+
+  static const int _maxBits = 8192;
+  static final BigInt _minExponent = BigInt.from(65537);
+
+  /// A key from an RSA JWK (RFC 7518 §6.3: `kty` `RSA`, base64url `n` and
+  /// `e`, optional `kid`). Throws [FormatException] for anything else and
+  /// [ArgumentError] for a key [RsaJwtKey.new] refuses.
+  factory RsaJwtKey.fromJwk(Map<String, Object?> jwk) {
+    final n = jwk['n'];
+    final e = jwk['e'];
+    final kid = jwk['kid'];
+    if (jwk['kty'] != 'RSA' || n is! String || e is! String) {
+      throw const FormatException('Not an RSA JSON Web Key.');
+    }
+    if (kid != null && kid is! String) {
+      throw const FormatException('The JWK kid is not a string.');
+    }
+    final modulus = JwtCodec._decode(n);
+    final exponent = JwtCodec._decode(e);
+    // Before the numbers are built, whose cost is quadratic; one zero byte
+    // in front is a sign byte some providers leave there.
+    if (modulus.length > _maxBits ~/ 8 + 1 || exponent.length > 5) {
+      throw const FormatException('The RSA JSON Web Key is too large.');
+    }
+    return RsaJwtKey(
+      modulus: rsaInteger(modulus),
+      exponent: rsaInteger(exponent),
+      kid: kid as String?,
+    );
+  }
+
+  /// The modulus `n`.
+  final BigInt modulus;
+
+  /// The public exponent `e`.
+  final BigInt exponent;
+
+  /// The length of the modulus and of every signature, in bytes.
+  int get length => (modulus.bitLength + 7) ~/ 8;
+
+  @override
+  JwtAlgorithm get algorithm => JwtAlgorithm.rs256;
+}
+
 /// Raised for malformed, expired, not-yet-valid or badly signed tokens.
 final class JwtException extends DaravelException {
   /// A token that is malformed, expired, or wrongly signed.
   const JwtException(super.message);
+}
+
+/// The keys of the identity provider could not be loaded, so nothing is
+/// known about the token (`JwksVerifier.verify`): a temporary failure of the
+/// service, which a caller may answer with `503`, and not a refusal of the
+/// credentials. Code that catches [JwtException] refuses the token.
+///
+/// `JwtGuard` never sees it: it verifies its own tokens, with its own keys.
+final class JwtKeysUnavailableException extends JwtException {
+  /// The keys could not be loaded.
+  const JwtKeysUnavailableException(super.message);
 }
 
 /// Verified claims of a token.
@@ -453,7 +550,10 @@ final class JwtCodec {
   }
 
   /// Verifies signature and time claims; throws [JwtException] otherwise,
-  /// and nothing else for any token. [checkTimes] false skips `exp`,
+  /// and nothing else for any token. A token with a `crit` header, whatever
+  /// it holds, or with a `b64` other than true is refused, since the codec
+  /// knows no critical extension (RFC 7515 §4.1.11, RFC 7797 §7);
+  /// [decodeUnverified] still reads it. [checkTimes] false skips `exp`,
   /// `nbf` and `iat` (a token still signed by a key of the ring, as for
   /// revoking one that has expired).
   Future<JwtClaims> verify(String token, {bool checkTimes = true}) async {
@@ -470,6 +570,10 @@ final class JwtCodec {
       signature = _decode(parts[2]);
     } on FormatException {
       throw const JwtException('Malformed token.');
+    }
+    if (header.containsKey('crit') ||
+        (header.containsKey('b64') && header['b64'] != true)) {
+      throw const JwtException('Unsupported critical header.');
     }
     final alg = header['alg'];
     if (alg is! String || alg == 'none') {
@@ -605,6 +709,11 @@ final class JwtCodec {
           );
         }
         return es256Sign(_privateKey, input);
+      case RsaJwtKey():
+        throw const ConfigException(
+          'RS256 keys only verify; Daravel signs with HS256, EdDSA or '
+          'ES256.',
+        );
     }
   }
 
@@ -624,6 +733,10 @@ final class JwtCodec {
       case Es256JwtKey():
         return Future<bool>.value(
           es256Verify(key._publicKey, input, signature),
+        );
+      case RsaJwtKey():
+        return Future<bool>.value(
+          rs256Verify(key.modulus, key.exponent, input, signature),
         );
     }
   }

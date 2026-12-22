@@ -1,8 +1,8 @@
 # Wycheproof test vectors
 
-`ed25519_test.json` is `testvectors_v1/ed25519_test.json` and
-`ecdsa_secp256r1_sha256_p1363_test.json` is
-`testvectors_v1/ecdsa_secp256r1_sha256_p1363_test.json` of
+`ed25519_test.json`, `ecdsa_secp256r1_sha256_p1363_test.json` and
+`rsa_signature_2048_sha256_test.json` are the files of these names in
+`testvectors_v1/` of
 [Project Wycheproof](https://github.com/C2SP/wycheproof) at commit
 `a3d5d1423f2592d6646836a45a21a1b209da9f4d` (2026-10-23), unchanged. They are
 licensed under the Apache License 2.0, a copy of which is in `LICENSE`.
@@ -22,3 +22,10 @@ the other 5 (tcId 169, 205, 208, 222 and 223) it reports an error rather
 than a refusal, and `es256Verify` then asks the Dart implementation,
 which refuses them. The tests count each of these, and fail when any
 other call falls back.
+
+`test/auth/rs256_vectors_test.dart` reads the 259 RSA PKCS#1 v1.5 SHA-256
+signatures by keys of 2048 bits (9 valid, 249 not, most of them forged or
+malformed paddings) and asks all of them of `rs256Verify`. The one marked
+"acceptable" (tcId 8, a `DigestInfo` without its NULL) is refused. Two of
+the valid ones are by a key of exponent 3, which `rs256Verify` computes and
+`RsaJwtKey` does not take.

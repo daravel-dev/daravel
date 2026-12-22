@@ -1134,6 +1134,12 @@ ctor JsonSerializable.new generative
 ctor JsonStructuralDiffer.new generative
 ctor JsonStructuralDiffer.new(ignoreKeys:) optional Iterable<String> = const []
 ctor JsonStructuralDiffer.new(limit:) optional int = 5
+ctor JsonWebKeySet.fromJson factory
+ctor JsonWebKeySet.fromJson(0) required Map<String, Object?>
+ctor JsonWebKeySet.new generative
+ctor JsonWebKeySet.new(0) required List<JwtKey>
+ctor JsonWebKeySet.parse factory
+ctor JsonWebKeySet.parse(0) required String
 ctor JsonWhere.new const generative
 ctor JsonWhere.new(0) required String
 ctor JsonWhere.new(1) required String
@@ -1141,6 +1147,32 @@ ctor JsonWhere.new(2) required String
 ctor JsonWhere.new(3) required Object?
 ctor JsonWhere.new(boolean:) optional String = 'AND'
 ctor JsonWhere.new(not:) optional bool = false
+ctor JwksVerifier.firebase factory
+ctor JwksVerifier.firebase(0) required String
+ctor JwksVerifier.firebase(clock:) optional DateTime Function()?
+ctor JwksVerifier.firebase(elapsed:) optional Duration Function()?
+ctor JwksVerifier.firebase(fetch:) optional Future<ClientResponse> Function(Uri)?
+ctor JwksVerifier.google factory
+ctor JwksVerifier.google(0) required String
+ctor JwksVerifier.google(clock:) optional DateTime Function()?
+ctor JwksVerifier.google(elapsed:) optional Duration Function()?
+ctor JwksVerifier.google(fetch:) optional Future<ClientResponse> Function(Uri)?
+ctor JwksVerifier.new generative
+ctor JwksVerifier.new(0) required Uri
+ctor JwksVerifier.new(algorithms:) optional Set<JwtAlgorithm> = const <JwtAlgorithm>{JwtAlgorithm.rs256, JwtAlgorithm.es256, JwtAlgorithm.eddsa}
+ctor JwksVerifier.new(allowHttp:) optional bool = false
+ctor JwksVerifier.new(audience:) required String?
+ctor JwksVerifier.new(clock:) optional DateTime Function()?
+ctor JwksVerifier.new(defaultCacheFor:) optional Duration = const Duration(hours: 1)
+ctor JwksVerifier.new(elapsed:) optional Duration Function()?
+ctor JwksVerifier.new(fetch:) optional Future<ClientResponse> Function(Uri)?
+ctor JwksVerifier.new(fetchTimeout:) optional Duration = const Duration(seconds: 10)
+ctor JwksVerifier.new(issuers:) required Set<String>
+ctor JwksVerifier.new(leeway:) optional Duration = const Duration(seconds: 30)
+ctor JwksVerifier.new(maxStale:) optional Duration = const Duration(days: 1)
+ctor JwksVerifier.new(refetchInterval:) optional Duration = const Duration(minutes: 1)
+ctor JwksVerifier.new(requiredClaims:) optional List<String> = const <String>['exp']
+ctor JwksVerifier.new(validate:) optional FutureOr<void> Function(JwtClaims)?
 ctor JwtClaims.new const generative
 ctor JwtClaims.new(0) required Map<String, Object?>
 ctor JwtClaims.new(header:) optional Map<String, Object?> = const <String, Object?>{}
@@ -1172,6 +1204,8 @@ ctor JwtGuard.new(subjectClass:) optional String?
 ctor JwtGuard.new(ttl:) optional Duration = const Duration(minutes: 60)
 ctor JwtKey.new const generative
 ctor JwtKey.new(kid:) optional String?
+ctor JwtKeysUnavailableException.new const generative
+ctor JwtKeysUnavailableException.new(0) required String
 ctor KeyGenerator.new generative
 ctor Lang.new generative
 ctor LegacyKey.new generative
@@ -2166,6 +2200,12 @@ ctor RouteResponse.new(shape:) optional ResponseShape = ResponseShape.item
 ctor RouteResponse.new(status:) optional int?
 ctor Router.new generative
 ctor RoutesNotifications.new generative
+ctor RsaJwtKey.fromJwk factory
+ctor RsaJwtKey.fromJwk(0) required Map<String, Object?>
+ctor RsaJwtKey.new generative
+ctor RsaJwtKey.new(exponent:) required BigInt
+ctor RsaJwtKey.new(kid:) optional String?
+ctor RsaJwtKey.new(modulus:) required BigInt
 ctor Rule.new const generative
 ctor RuleBuilder.new generative
 ctor RuleBuilder.new(0) optional Iterable<Rule> = const []
@@ -2765,6 +2805,8 @@ lib auth.dart HashInfo
 lib auth.dart HashManager
 lib auth.dart HashingSaturatedException
 lib auth.dart HmacJwtKey
+lib auth.dart JsonWebKeySet
+lib auth.dart JwksVerifier
 lib auth.dart JwtAlgorithm
 lib auth.dart JwtClaims
 lib auth.dart JwtCodec
@@ -2772,6 +2814,7 @@ lib auth.dart JwtDenylist
 lib auth.dart JwtException
 lib auth.dart JwtGuard
 lib auth.dart JwtKey
+lib auth.dart JwtKeysUnavailableException
 lib auth.dart MemoryJwtDenylist
 lib auth.dart ModelUserProvider
 lib auth.dart NewAccessToken
@@ -2779,6 +2822,7 @@ lib auth.dart PersonalAccessToken
 lib auth.dart Policy
 lib auth.dart RequestAuth
 lib auth.dart RequestGuard
+lib auth.dart RsaJwtKey
 lib auth.dart StatefulGuard
 lib auth.dart TokenGuard
 lib auth.dart UserProvider
@@ -3189,7 +3233,9 @@ lib daravel.dart JsonRule
 lib daravel.dart JsonSchema
 lib daravel.dart JsonSerializable
 lib daravel.dart JsonStructuralDiffer
+lib daravel.dart JsonWebKeySet
 lib daravel.dart JsonWhere
+lib daravel.dart JwksVerifier
 lib daravel.dart JwtAlgorithm
 lib daravel.dart JwtClaims
 lib daravel.dart JwtCodec
@@ -3197,6 +3243,7 @@ lib daravel.dart JwtDenylist
 lib daravel.dart JwtException
 lib daravel.dart JwtGuard
 lib daravel.dart JwtKey
+lib daravel.dart JwtKeysUnavailableException
 lib daravel.dart KeyGenerator
 lib daravel.dart KeyType
 lib daravel.dart LabelledHistogram
@@ -3473,6 +3520,7 @@ lib daravel.dart RouteRejection
 lib daravel.dart RouteResponse
 lib daravel.dart Router
 lib daravel.dart RoutesNotifications
+lib daravel.dart RsaJwtKey
 lib daravel.dart Rule
 lib daravel.dart RuleBuilder
 lib daravel.dart RuleChain
@@ -8248,6 +8296,7 @@ member Http.withHeaders(0) required Map<String, String>
 member Http.withToken static method -> PendingRequest
 member Http.withToken(0) required String
 member Http.withToken(type:) optional String = 'Bearer'
+member Http.withoutRedirecting static method -> PendingRequest
 member HttpClientFactory.close method -> void
 member HttpClientFactory.connectTimeout field var Duration
 member HttpClientFactory.defaultMaxResponseBytes field static const int
@@ -8674,17 +8723,37 @@ member JsonStructuralDiffer.compare(0) required Object?
 member JsonStructuralDiffer.compare(1) required Object?
 member JsonStructuralDiffer.ignoreKeys field final Set<String>
 member JsonStructuralDiffer.limit field final int
+member JsonWebKeySet.keys field final List<JwtKey>
+member JsonWebKeySet.withKid method -> List<JwtKey>
+member JsonWebKeySet.withKid(0) required String
 member JsonWhere.column field final String
 member JsonWhere.kind field final String
 member JsonWhere.not field final bool
 member JsonWhere.operator field final String
 member JsonWhere.value field final Object?
+member JwksVerifier.algorithms field final Set<JwtAlgorithm>
+member JwksVerifier.audience field final String?
+member JwksVerifier.defaultCacheFor field final Duration
+member JwksVerifier.fetchTimeout field final Duration
+member JwksVerifier.firebaseKeysUri field static final Uri
+member JwksVerifier.flush method -> void
+member JwksVerifier.googleKeysUri field static final Uri
+member JwksVerifier.issuers field final Set<String>
+member JwksVerifier.leeway field final Duration
+member JwksVerifier.maxStale field final Duration
+member JwksVerifier.refetchInterval field final Duration
+member JwksVerifier.requiredClaims field final List<String>
+member JwksVerifier.uri field final Uri
+member JwksVerifier.validate field final FutureOr<void> Function(JwtClaims)?
+member JwksVerifier.verify method -> Future<JwtClaims>
+member JwksVerifier.verify(0) required String
 member JwtAlgorithm.eddsa value
 member JwtAlgorithm.es256 value
 member JwtAlgorithm.header field final String
 member JwtAlgorithm.hs256 value
 member JwtAlgorithm.parse static method -> JwtAlgorithm
 member JwtAlgorithm.parse(0) required String
+member JwtAlgorithm.rs256 value
 member JwtClaims.[] operator -> Object?
 member JwtClaims.[](0) required String
 member JwtClaims.audience getter -> Object?
@@ -10966,6 +11035,7 @@ member PendingRequest.withToken(0) required String
 member PendingRequest.withToken(type:) optional String = 'Bearer'
 member PendingRequest.withUserAgent method -> PendingRequest
 member PendingRequest.withUserAgent(0) required String
+member PendingRequest.withoutRedirecting method -> PendingRequest
 member PersonalAccessToken.abilities field final List<String>
 member PersonalAccessToken.abilitiesOf static method -> List<String>
 member PersonalAccessToken.abilitiesOf(0) required Object?
@@ -13367,6 +13437,10 @@ member Router.ws(slowClientCode:) optional int = 1008
 member RoutesNotifications.routeNotificationFor abstract method -> Object?
 member RoutesNotifications.routeNotificationFor(0) required String
 member RoutesNotifications.routeNotificationFor(1) required Notification
+member RsaJwtKey.algorithm getter -> JwtAlgorithm
+member RsaJwtKey.exponent field final BigInt
+member RsaJwtKey.length getter -> int
+member RsaJwtKey.modulus field final BigInt
 member Rule.implicit getter -> bool
 member Rule.name abstract getter -> String
 member Rule.parameters getter -> Map<String, Object?>
@@ -16874,7 +16948,9 @@ type JsonRule final class extends Rule
 type JsonSchema abstract final class
 type JsonSerializable abstract interface class
 type JsonStructuralDiffer final class
+type JsonWebKeySet final class
 type JsonWhere final class extends WhereClause
+type JwksVerifier final class
 type JwtAlgorithm enum
 type JwtClaims final class
 type JwtCodec final class
@@ -16882,6 +16958,7 @@ type JwtDenylist abstract interface class
 type JwtException final class extends DaravelException
 type JwtGuard <T extends Authenticatable> final class extends RequestGuard<T>
 type JwtKey sealed class
+type JwtKeysUnavailableException final class extends JwtException
 type KeyGenerator abstract final class
 type KeyType enum
 type LabelledHistogram final class
@@ -17166,6 +17243,7 @@ type RouteRejection enum
 type RouteResponse final class
 type Router final class
 type RoutesNotifications abstract interface class
+type RsaJwtKey final class extends JwtKey
 type Rule abstract class
 type RuleBuilder final class
 type RuleChain extension on Rule

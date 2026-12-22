@@ -47,4 +47,35 @@ void main() {
       tags: 'security',
     );
   }
+
+  test(
+    'withoutRedirecting returns the redirect and asks nobody else',
+    () async {
+      var reached = 0;
+      final target = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => target.close(force: true));
+      target.listen((r) {
+        reached++;
+        r.response.close();
+      });
+      final origin = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => origin.close(force: true));
+      origin.listen((r) {
+        r.response
+          ..statusCode = 302
+          ..headers.set('location', 'http://127.0.0.1:${target.port}/x')
+          ..close();
+      });
+      final url = 'http://127.0.0.1:${origin.port}/start';
+      final response = await app.run(() => Http.withoutRedirecting().get(url));
+      expect(response.status, 302);
+      expect(response.header('location'), endsWith('/x'));
+      expect(response.successful, isFalse);
+      expect(reached, 0);
+
+      // The next request of the pooled client follows as before.
+      expect((await app.run(() => Http.get(url))).status, 200);
+      expect(reached, 1);
+    },
+  );
 }
