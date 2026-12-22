@@ -55,8 +55,10 @@ class RawSocketAdapter extends Stream<Uint8List> implements Socket {
   @override
   Encoding encoding = utf8;
 
-  /// Daravel: whether the system holds bytes that were not read yet.
-  bool get hasUnreadData => !_destroyed && _raw.available() > 0;
+  /// Daravel: whether the system holds bytes that were not read yet; one is
+  /// lost then. `available()` does not tell: it is the count of the last
+  /// read event.
+  bool takeUnreadData() => !_destroyed && _raw.read(1) != null;
 
   /// Hands the raw socket and its subscription to `RawSecureSocket.secure`.
   /// Pending writes must be flushed first. The adapter delivers no more

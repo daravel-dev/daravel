@@ -58,13 +58,13 @@ void main() {
       .having((error) => error.errorCode, 'errorCode', code));
 
   for (final MapEntry(key: name, value: (command, ask)) in asks.entries) {
-    for (final when in ['the KILL connects', 'the KILL is sent']) {
+    for (final when in _Answer.values) {
       for (final code in [1213, 1020]) {
-        test('$name answered with $code while $when: nothing after it is sent',
+        test('$name answered with $code ${when.text}: nothing after it is sent',
             () async {
           server
             ..slow = command
-            ..answerAtKill = when == 'the KILL is sent'
+            ..answer = when
             ..error = code;
           late Future<void> behind;
           await expectLater(connection.transactional((c) async {
@@ -86,7 +86,7 @@ void main() {
     test('$name that the KILL stops leaves the transaction open', () async {
       server
         ..slow = command
-        ..answerAtKill = true
+        ..answer = _Answer.afterKill
         ..error = 1317;
       await connection.transactional((c) async {
         await expectLater(ask(c), timedOut);
@@ -95,10 +95,37 @@ void main() {
       expect(server.commands, ['START TRANSACTION', 'LATER', 'COMMIT']);
     });
   }
+
+  // The connection is free for a moment between the two prepares.
+  test(
+      'a prepare refused after the KILL and tried again: the answer to the '
+      'second one counts', () async {
+    await connection.execute('KEPT ?', [1]);
+    server
+      ..slow = 0x16
+      ..answer = _Answer.afterKill
+      ..error = 1461
+      ..errorOfNext = 1213;
+    await expectLater(connection.transactional((c) async {
+      await expectLater(within(c, [1]), timedOut);
+      await expectLater(c.execute('LATER'), fails(1213));
+    }), fails(1213));
+    expect(server.commands, ['START TRANSACTION', 'ROLLBACK']);
+  });
+}
+
+/// When the statement is answered.
+enum _Answer {
+  connecting("while the KILL's connection opens"),
+  beforeKill('before the KILL is'),
+  afterKill('after the KILL is');
+
+  const _Answer(this.text);
+  final String text;
 }
 
 /// Answers every statement with OK, but for the one held back: that one gets
-/// [error] once the connection of the KILL comes, or its KILL.
+/// [error] at the time [answer] says.
 class _Server {
   _Server._(this._socket) {
     _socket.listen(_serve);
@@ -113,8 +140,11 @@ class _Server {
 
   /// The first command of this kind on the first connection is held back.
   int? slow;
-  bool answerAtKill = false;
+  _Answer answer = _Answer.connecting;
   int error = 0;
+
+  /// What the same command gets when it comes again, a little later.
+  int? errorOfNext;
   Socket? _held;
 
   /// The queries of the first connection that were answered.
@@ -130,8 +160,7 @@ class _Server {
   Future<void> _answerHeld() async {
     final held = _held;
     _held = null;
-    held?.add(_packet(
-        1, [0xff, error & 255, error >> 8, ...ascii.encode('#40001ended')]));
+    held?.add(_error(error));
     // Read by the client before what the KILL's connection gets next.
     await held?.flush();
     await Future<void>.delayed(const Duration(milliseconds: 20));
@@ -141,7 +170,7 @@ class _Server {
     _clients.add(client);
     final first = _clients.length == 1;
     client.done.ignore();
-    if (!first && !answerAtKill) {
+    if (!first && answer == _Answer.connecting) {
       await _answerHeld();
     }
     client.add(_packet(0, [
@@ -180,6 +209,10 @@ class _Server {
               (command != 0x03 || text == 'SLOW')) {
             slow = null;
             _held = client;
+          } else if (errorOfNext case final next? when command == 0x16) {
+            errorOfNext = null;
+            await Future<void>.delayed(const Duration(milliseconds: 50));
+            client.add(_error(next));
           } else if (command == 0x16) {
             client.add([
               ..._packet(1, [0, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0]),
@@ -191,10 +224,16 @@ class _Server {
               _query(client, text);
               continue;
             }
-            if (text.startsWith('KILL') && answerAtKill) {
+            final kill = text.startsWith('KILL');
+            if (kill && answer == _Answer.beforeKill) {
               await _answerHeld();
             }
             client.add(_packet(1, _ok));
+            if (kill && answer == _Answer.afterKill) {
+              await client.flush();
+              await Future<void>.delayed(const Duration(milliseconds: 20));
+              await _answerHeld();
+            }
           } else if (command == 0x17) {
             client.add(_packet(1, _ok));
           }
@@ -209,6 +248,9 @@ class _Server {
     commands.add(text);
     client.add(_packet(1, _ok));
   }
+
+  static List<int> _error(int code) =>
+      _packet(1, [0xff, code & 255, code >> 8, ...ascii.encode('#40001ended')]);
 
   static const _ok = [0, 0, 0, 2, 0, 0, 0];
 
