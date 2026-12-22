@@ -593,6 +593,138 @@ void main() {
       });
     });
 
+    // Laravel throws from the dispatch, so there the closure fails with it.
+    for (final during in ['the body', 'the wait after it']) {
+      test('rolls back with the error of a store that fails during '
+          '$during', () async {
+        await boot({'QUEUE_UNIQUE_LOCK_STORE': 'flaky'});
+        await app!.run(() async {
+          final asked = Completer<void>();
+          flaky.beforeAcquire = () async {
+            asked.complete();
+            await Future<void>.delayed(
+              Duration(milliseconds: during == 'the body' ? 0 : 20),
+            );
+            throw const SocketException('Connection refused');
+          };
+          final spy = Log.spy();
+          final events = <String>[];
+          await expectLater(
+            DB.transaction(() async {
+              await DB.manager.afterCommit(() => events.add('committed'));
+              DB.afterRollback(() => events.add('rolled back'));
+              unawaited(Queue.dispatch(const Plain('unique')));
+              await asked.future;
+              if (during == 'the body') {
+                await Future<void>.delayed(const Duration(milliseconds: 20));
+              }
+            }),
+            throwsA(isA<SocketException>()),
+          );
+          expect(events, ['rolled back']);
+          expect(await Queue.size(), 0);
+          spy.assertLogged(LogLevel.error, 'Dispatching Plain failed');
+
+          // Nothing of it stays: the next one is queued.
+          flaky.beforeAcquire = null;
+          await DB.transaction(() async {
+            unawaited(Queue.dispatch(const Plain('unique')));
+          });
+          expect(await Queue.size(), 1);
+        });
+      });
+    }
+
+    // Its push begins in a microtask, and the body may return before that.
+    test('rolls back also when the dispatch is the last thing the body '
+        'does', () async {
+      await boot({'QUEUE_UNIQUE_LOCK_STORE': 'flaky'});
+      await app!.run(() async {
+        flaky.beforeAcquire = () => throw const SocketException('down');
+        final events = <String>[];
+        for (var turns = 0; turns < 10; turns++) {
+          await expectLater(
+            DB.transaction(() async {
+              await DB.manager.afterCommit(() => events.add('committed'));
+              await DB.select('select 1');
+              for (var i = 0; i < turns; i++) {
+                await null;
+              }
+              unawaited(Queue.dispatch(const Plain('unique')));
+            }),
+            throwsA(isA<SocketException>()),
+            reason: '$turns turns',
+          );
+        }
+        expect(events, isEmpty);
+      });
+    });
+
+    test('commits when its error is caught, late or in the body', () async {
+      await boot({'QUEUE_UNIQUE_LOCK_STORE': 'flaky'});
+      await app!.run(() async {
+        const refused = SocketException('Connection refused');
+        flaky.beforeAcquire = () => throw refused;
+        final caught = <Object>[];
+        var committed = 0;
+        final ways = <String, Future<void> Function()>{
+          'try': () async {
+            try {
+              await Queue.dispatch(const Plain('unique'));
+            } on SocketException catch (error) {
+              caught.add(error);
+            }
+          },
+          'catchError': () async {
+            unawaited(
+              Queue.dispatch(const Plain('unique')).catchError((Object error) {
+                caught.add(error);
+                return null;
+              }),
+            );
+          },
+          'ignore': () async => Queue.dispatch(const Plain('unique')).ignore(),
+          'awaited after it failed': () async {
+            final dispatch = Queue.dispatch(const Plain('unique'));
+            await Future<void>.delayed(const Duration(milliseconds: 5));
+            try {
+              await dispatch;
+            } on SocketException catch (error) {
+              caught.add(error);
+            }
+          },
+        };
+        for (final MapEntry(key: way, value: body) in ways.entries) {
+          await DB.transaction(() async {
+            await DB.manager.afterCommit(() => committed++);
+            await body();
+          });
+          expect(committed, 1, reason: way);
+          committed = 0;
+        }
+        expect(caught, [refused, refused, refused]);
+      });
+    });
+
+    test('rolls back its own savepoint only', () async {
+      await boot({'QUEUE_UNIQUE_LOCK_STORE': 'flaky'});
+      await app!.run(() async {
+        flaky.beforeAcquire = () => throw const SocketException('down');
+        final events = <String>[];
+        await DB.transaction(() async {
+          await DB.manager.afterCommit(() => events.add('outer committed'));
+          await expectLater(
+            DB.transaction(() async {
+              DB.afterRollback(() => events.add('inner rolled back'));
+              unawaited(Queue.dispatch(const Plain('unique')));
+            }),
+            throwsA(isA<SocketException>()),
+          );
+        });
+        expect(events, ['inner rolled back', 'outer committed']);
+      });
+    });
+
     test('waits ten seconds for all its locks, not for each', () async {
       await boot({'QUEUE_UNIQUE_LOCK_STORE': 'flaky'});
       await app!.run(() async {

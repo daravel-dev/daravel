@@ -193,11 +193,26 @@ final class QueueFake {
 /// or not it is awaited (as Laravel pushes from `PendingDispatch`'s
 /// destructor); awaiting it yields the driver job id (`null` when a unique
 /// job was skipped) or the push's error. A failed push nobody awaits is
-/// logged.
+/// logged; when it is the unique lock that cannot be taken, for a job that
+/// waits for a transaction to commit, that transaction rolls back with the
+/// error. To commit without the job, handle the error (`catchError`,
+/// `ignore`).
 final class PendingDispatch implements Future<Object?> {
   /// A dispatch of [job], pushed in a microtask.
   PendingDispatch(this._manager, this.job) {
-    scheduleMicrotask(_start);
+    final db = _manager.database;
+    if (db == null || !db.inTransaction) {
+      scheduleMicrotask(_start);
+      return;
+    }
+    // A body whose last statement this is returns before the microtask: its
+    // transaction waits for it, or the push would come after the commit.
+    final started = Completer<void>();
+    scheduleMicrotask(() {
+      _start();
+      started.complete();
+    });
+    unawaited(db.holdOpen(() => started.future));
   }
 
   final QueueManager _manager;
@@ -241,12 +256,13 @@ final class PendingDispatch implements Future<Object?> {
   /// Pushes at once, even inside a transaction.
   PendingDispatch beforeCommit() => _set(() => _afterCommit = false);
 
-  Future<Object?> _push() => _future ??= _manager.push(
+  Future<Object?> _push() => _future ??= _manager._pushFor(
     job,
     queue: _queue,
     connection: _connection,
     delay: _delay,
     afterCommit: _afterCommit,
+    unheard: () => !_observed,
   );
 
   /// The microtask: pushes unless an `await` already did.
@@ -1610,6 +1626,24 @@ final class QueueManager {
     String? connection,
     Duration? delay,
     bool? afterCommit,
+  }) => _pushFor(
+    job,
+    queue: queue,
+    connection: connection,
+    delay: delay,
+    afterCommit: afterCommit,
+  );
+
+  /// [push]; with [unheard], a lock that cannot be taken rolls the
+  /// transaction back when nothing awaits the dispatch, as it does when the
+  /// body awaits it: the job would be missing from what commits.
+  Future<Object?> _pushFor(
+    Job job, {
+    required String? queue,
+    required String? connection,
+    required Duration? delay,
+    required bool? afterCommit,
+    bool Function()? unheard,
   }) async {
     // Before the fake, so a test catches the mistake too.
     if (job.uniqueId != null && job.debounceFor != null) {
@@ -1679,6 +1713,7 @@ final class QueueManager {
                   'The transaction was rolled back: its body returned while '
                   'the unique lock of the job ${job.displayName} was being '
                   'taken, and the lock store has not answered.',
+              unheard: unheard,
             );
       if (locks == null) {
         if (take.rolledBack) {
