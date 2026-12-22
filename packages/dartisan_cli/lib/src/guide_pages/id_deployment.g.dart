@@ -421,6 +421,11 @@ dan itu juga dihitung sebagai henti seperti itu. Setiap proses punya penyimpanan
 server menolak start sampai `CACHE_STORE`, `CACHE_LIMITER`, dan
 `QUEUE_UNIQUE_LOCK_STORE` menunjuk ke `database` atau Redis
 (`APP_PROCESSES_ALLOW_UNSHARED_STATE=true` menerima state per proses).
+Penyimpanan buatan sendiri (`withCacheStore`) bernama `memory`, `array`, atau
+`process` dinilai menurut scope-nya: diterima bila `StateScope.cluster`
+(`CACHE_LIMITER=process`, juga bila tidak diset, selalu berarti penyimpanan
+bawaan). Yang bernama `file` diterima seperti penyimpanan bawaannya, dengan peringatan di
+log bila scope-nya isolate.
 Gabungkan dengan `APP_ISOLATES` untuk endpoint yang terikat I/O: empat
 proses berisi dua isolate di mesin delapan core. Platform container
 melakukan hal yang sama dengan replika; pakai satu proses per replika di
@@ -555,8 +560,10 @@ satu mesin: replika jarang berbagi direktorinya, sehingga
 menerimanya, karena proses-proses di satu mesin berbagi direktori itu).
 Replika yang penyimpanan `file`-nya ada di storage bersama butuh
 `APP_PROCESSES_ALLOW_UNSHARED_STATE=true`, yang juga mematikan pemeriksaan
-dua setelan lainnya. Penyimpanan yang ditambahkan dengan
-`CacheManager.extend` dengan nama lain tidak diperiksa. Mode maintenance
+dua setelan lainnya. Penyimpanan buatan sendiri (`withCacheStore`) dengan
+salah satu nama ini ditolak kecuali scope-nya `StateScope.cluster`; yang
+ditambahkan `CacheManager.extend` dengan nama itu selalu ditolak. Penyimpanan
+dengan nama lain tidak diperiksa. Mode maintenance
 adalah state lain yang akan disimpan setiap replika untuk dirinya sendiri:
 simpan di penyimpanan bersama dengan `APP_MAINTENANCE_DRIVER=cache`
 ([Beberapa server](#beberapa-server)).
