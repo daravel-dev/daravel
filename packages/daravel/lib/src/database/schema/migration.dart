@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import '../../foundation/cancellation.dart';
 import '../../foundation/exceptions.dart';
 import '../advisory_lock.dart';
 import '../database_manager.dart';
@@ -245,7 +246,10 @@ final class Migrator {
       await _ensureLocked();
       await _inTransactionIf(migration.withinTransaction, () async {
         await migration.up(SchemaBuilder(await _db.executor()));
-        await _ledger().insert({'migration': migration.name, 'batch': batch});
+        // It is done: unrecorded, the next run would do it again.
+        await CancellationToken.uncancellable(
+          () => _ledger().insert({'migration': migration.name, 'batch': batch}),
+        );
       });
       migrated.add(migration.name);
     }
@@ -333,7 +337,9 @@ final class Migrator {
       await _ensureLocked();
       await _inTransactionIf(migration.withinTransaction, () async {
         await migration.down(SchemaBuilder(await _db.executor()));
-        await _ledger().where('migration', name).delete();
+        await CancellationToken.uncancellable(
+          _ledger().where('migration', name).delete,
+        );
       });
       rolledBack.add(name);
     }
