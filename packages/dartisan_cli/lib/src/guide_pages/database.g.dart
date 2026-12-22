@@ -1804,6 +1804,11 @@ errors) run the whole callback again. When an exception implements
 attempts it waits a random 2 to 250 ms, holding no connection, so isolates that
 collided do not collide again. A frozen test clock retries at once.
 
+On MySQL and MariaDB, a deadlock (and error 1020 on MariaDB 11.6 or newer, for a
+row changed since the transaction first read) undoes the whole transaction, so
+catch it around `DB.transaction`, not inside: after it, every later statement
+in the body and the commit fail with the same error.
+
 ## Transactions left open
 
 A connection whose owner stopped in the middle of a transaction stays open

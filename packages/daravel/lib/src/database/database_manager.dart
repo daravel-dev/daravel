@@ -1058,9 +1058,10 @@ final class DatabaseManager {
             // outside a transaction. The body's error is still the one
             // the caller sees.
             parent.close(
-              StateError(
+              _TransactionGone(
                 'The transaction can no longer be used: rolling back '
                 'savepoint $name failed ($rollbackError) after: $error',
+                rollbackError,
               ),
             );
           }
@@ -1482,6 +1483,15 @@ final class DatabaseManager {
         );
     }
   }
+}
+
+/// A transaction that ended under a savepoint. MySQL says why at the
+/// savepoint's rollback (a deadlock), and `attempts:` retries for that.
+final class _TransactionGone extends StateError implements TransactionFailure {
+  _TransactionGone(super.message, this.cause);
+
+  @override
+  final Object cause;
 }
 
 /// Internal: forces [DatabaseManager.rollbackAfter] to roll back.

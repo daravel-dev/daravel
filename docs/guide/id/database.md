@@ -1906,7 +1906,7 @@ try {
 <!-- /include -->
 
 ## Mengulang transaksi
-<!-- sha256:56ae586a8c47 -->
+<!-- sha256:44e82eb6aad5 -->
 
 ```dart
 await DB.transaction(() async {
@@ -1921,6 +1921,12 @@ satu error tersebut. Di antara
 percobaan ada jeda acak 2 sampai 250 ms tanpa memegang koneksi, sehingga isolate
 yang bertabrakan tidak bertabrakan lagi. Clock test yang dibekukan langsung
 mengulang.
+
+Di MySQL dan MariaDB, deadlock (dan error 1020 di MariaDB 11.6 ke atas, saat baris
+sudah berubah sejak transaksi pertama kali membaca) membatalkan seluruh transaksi.
+Karena itu, tangkap error-nya di luar `DB.transaction`, bukan di dalamnya: setelah
+error itu, semua statement berikutnya di dalam callback dan commit-nya gagal
+dengan error yang sama.
 
 `query.poolWait` pada `DB.listen` adalah waktu menunggu koneksi, terpisah
 dari `query.time`: nilai tinggi berarti pool terlalu kecil, bukan database
