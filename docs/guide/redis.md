@@ -98,7 +98,8 @@ Daravel (`dartisan cache:clear`) rather than from Laravel.
 | `QUEUE_REDIS_ENGINE` | `list` | `stream` keeps jobs in a stream with a consumer group |
 | `QUEUE_REDIS_NAMESPACE` | `daravel` | The queues' key space, apart from Laravel's `queues:` |
 
-`/up/ready` gains a `redis` check (`PING`), whose failure takes an instance
+`/up/ready` gains a `redis` check (`PING` on the `default` connection, and
+on the one that holds what follows), whose failure takes an instance
 out of rotation only when no request could be authenticated without Redis:
 sessions in it (`SESSION_DRIVER=redis`, or `cache` on a `redis` or `tiered`
 store), or a JWT guard with `CACHE_STORE=redis` or `tiered`, whose denylist

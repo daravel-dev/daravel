@@ -21,6 +21,7 @@ void main() {
     Map<String, String> env, {
     bool session = false,
     bool jwt = false,
+    FakeRedis? cache,
   }) async {
     final base = Directory.systemTemp.createTempSync('daravel_ready_outage');
     addTearDown(() => base.deleteSync(recursive: true));
@@ -30,6 +31,20 @@ void main() {
     }
     if (jwt) {
       builder = builder.withAuth((auth) => auth.jwt<_User>('jwt', _Users()));
+    }
+    if (cache != null) {
+      // The `cache` connection on a server of its own.
+      builder = builder.withConfig<RedisConfig>((env) {
+        RedisConfig read(FakeRedis redis) =>
+            RedisConfig.fromEnv(env.overriddenBy({'REDIS_URL': redis.url}));
+        return RedisConfig(
+          connections: {
+            'default': read(redis).connection(),
+            'cache': read(cache).connection('cache'),
+          },
+          healthCritical: read(redis).healthCritical,
+        );
+      });
     }
     final app = builder
         .withRouting(api: (router) => router.get('/open', (_) => 'ok'))
@@ -146,6 +161,72 @@ void main() {
         expect(healthy, isFalse);
         expect(body['status'], 'failing');
         expect(check(body, 'redis').containsKey('critical'), isFalse);
+      });
+    }
+  });
+
+  group('the cache connection on a server of its own, which is down:', () {
+    final cases =
+        <String, (Map<String, String>, {bool session, bool jwt, bool ready})>{
+          'SESSION_DRIVER=cache on redis': (
+            {'SESSION_DRIVER': 'cache', 'SESSION_STORE': 'redis'},
+            session: true,
+            jwt: false,
+            ready: false,
+          ),
+          'SESSION_DRIVER=cache on CACHE_STORE=tiered': (
+            {'SESSION_DRIVER': 'cache', 'CACHE_STORE': 'tiered'},
+            session: true,
+            jwt: false,
+            ready: false,
+          ),
+          'SESSION_DRIVER=redis with SESSION_CONNECTION=cache': (
+            {'SESSION_DRIVER': 'redis', 'SESSION_CONNECTION': 'cache'},
+            session: true,
+            jwt: false,
+            ready: false,
+          ),
+          'a JWT guard with CACHE_STORE=redis': (
+            {'CACHE_STORE': 'redis'},
+            session: false,
+            jwt: true,
+            ready: false,
+          ),
+          'a cache alone stays ready': (
+            {'CACHE_STORE': 'redis'},
+            session: false,
+            jwt: false,
+            ready: true,
+          ),
+          'a cache beside sessions on the default connection stays ready': (
+            {'CACHE_STORE': 'redis', 'SESSION_DRIVER': 'redis'},
+            session: true,
+            jwt: false,
+            ready: true,
+          ),
+          'REDIS_HEALTH_CRITICAL=false stays ready': (
+            {
+              'SESSION_DRIVER': 'cache',
+              'SESSION_STORE': 'redis',
+              'REDIS_HEALTH_CRITICAL': 'false',
+            },
+            session: true,
+            jwt: false,
+            ready: true,
+          ),
+        };
+    for (final MapEntry(key: name, value: (env, :session, :jwt, :ready))
+        in cases.entries) {
+      test(name, () async {
+        final cache = await FakeRedis.listen();
+        addTearDown(cache.stop);
+        final app = await boot(env, session: session, jwt: jwt, cache: cache);
+        expect((await run(app)).healthy, isTrue);
+        await cache.stop();
+        final (:healthy, :body) = await run(app);
+        expect(healthy, ready, reason: '$body');
+        await cache.start();
+        expect((await run(app)).body['status'], 'ok');
       });
     }
   });
