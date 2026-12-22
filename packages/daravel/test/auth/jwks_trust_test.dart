@@ -239,14 +239,59 @@ void main() {
         now = testNow.add(const Duration(hours: 1)).subtract(back);
         await expectLater(v.verify(lasting), unavailable);
       }
-      // Nor does a clock set forward end a life early.
-      answer = null;
-      pass(const Duration(seconds: 5));
-      await v.verify(lasting);
-      fetches = 0;
-      now = now.add(const Duration(days: 2));
-      await v.verify(lasting);
-      expect(fetches, 0);
+    });
+
+    test(
+      'goes on while the machine sleeps and its timer stands still',
+      () async {
+        // Only the wall clock moves.
+        Future<void> sleeps(Duration duration) async => now = now.add(duration);
+        final v = verifier();
+        await v.verify(lasting);
+        await sleeps(const Duration(minutes: 59));
+        await v.verify(lasting);
+        expect(fetches, 1);
+        // The key is withdrawn meanwhile, and refused once the hour is over.
+        served = [rsaJwk(kid: 'k2')];
+        await sleeps(const Duration(minutes: 1));
+        await expectLater(
+          v.verify(lasting),
+          refused('No key matches the token.'),
+        );
+        expect(fetches, 2);
+
+        // So are keys past maxStale while the provider is down.
+        served = [rsaJwk()];
+        final other = verifier();
+        await other.verify(lasting);
+        answer = () async => ClientResponse.fake('', status: 503);
+        await sleeps(const Duration(hours: 25));
+        await expectLater(
+          other.verify(lasting),
+          throwsA(isA<JwtKeysUnavailableException>()),
+        );
+      },
+    );
+
+    test('a clock set forward and back prolongs no life', () async {
+      final v = verifier(maxStale: Duration.zero);
+      // Set forward by a year during the fetch, and back after it.
+      answer = () async {
+        now = now.add(const Duration(days: 365));
+        return ClientResponse.fake({'keys': served}, headers: headers);
+      };
+      await v.verify(
+        tokenOf(
+          claims: claimsOf({'exp': secondsAt(const Duration(days: 999))}),
+        ),
+      );
+      now = testNow;
+      answer = () async => ClientResponse.fake('', status: 503);
+      pass(const Duration(hours: 1));
+      await expectLater(
+        v.verify(lasting),
+        throwsA(isA<JwtKeysUnavailableException>()),
+      );
     });
 
     test('a set past maxStale is dropped for good', () async {

@@ -146,7 +146,8 @@ final class JsonWebKeySet {
 /// rotate keys, but at most once per [refetchInterval], a limit that tokens
 /// with made-up ids use up like any other: a key published in that time is
 /// refused until it is over. A key replaced under the `kid` it had is seen
-/// when the set's life is over, or after [flush].
+/// when the set's life is over, or after [flush]. Time passes by the wall
+/// clock and by one that is never set back, whichever shows more of it.
 ///
 /// **When a fetch fails**, the keys already held go on verifying for
 /// [maxStale] past their time, whatever `must-revalidate` says, and a
@@ -202,8 +203,8 @@ final class JwksVerifier {
   /// transport: https, redirects, and ending what it started when its answer
   /// is no longer waited for; the time and size limits still hold. [clock]
   /// is the time the claims are compared with and [elapsed] the time since
-  /// some fixed moment, which never goes back, for the life of the keys;
-  /// both are for tests.
+  /// some fixed moment, which never goes back; the life of the keys is
+  /// measured with both. They are for tests.
   JwksVerifier(
     this.uri, {
     required Set<String> issuers,
@@ -554,7 +555,7 @@ final class JwksVerifier {
   /// Fetches the set when none is held, its time is up or it has no key
   /// [kid], as far as the limits allow. Never fails.
   Future<void> _prepare(_HeldKeys held, String? kid) async {
-    if (_current(held) == null || _elapsed() >= held.freshUntil) {
+    if (_current(held) == null || _left(held) <= Duration.zero) {
       await _refreshUnlessDown(held);
     }
     if (_pick(held, kid).isEmpty) {
@@ -585,11 +586,26 @@ final class JwksVerifier {
   /// The set of [held], which is dropped once it is [maxStale] past its
   /// time.
   JsonWebKeySet? _current(_HeldKeys held) {
-    if (held.set != null && _elapsed() >= held.freshUntil + maxStale) {
+    if (held.set != null && _left(held) + maxStale <= Duration.zero) {
       held.set = null;
     }
     return held.set;
   }
+
+  /// How long the set of [held] is still fresh; negative once it is not.
+  Duration _left(_HeldKeys held) {
+    final taken = held.takenAt;
+    return taken == null ? Duration.zero : held.life - _since(taken);
+  }
+
+  _Moment get _now => (elapsed: _elapsed(), wall: _clock());
+
+  /// The time since [moment], by the clock that shows more of it. The wall
+  /// clock may be set back, and the one of [Stopwatch] may stand still
+  /// while the machine is suspended; either alone would let keys live on
+  /// whose time is up. A wall clock set forward only costs a fetch.
+  Duration _since(_Moment moment) =>
+      _longer(_elapsed() - moment.elapsed, _clock().difference(moment.wall));
 
   /// Fetches the set, or waits for the fetch under way; neither when the
   /// last one was too short ago. Never fails.
@@ -601,7 +617,7 @@ final class JwksVerifier {
           (_current(held)?.keys.isEmpty ?? true) && refetchInterval > _coldRetry
           ? _coldRetry
           : refetchInterval;
-      if (last != null && _elapsed() < last + wait) {
+      if (last != null && _since(last) < wait) {
         return;
       }
     }
@@ -618,8 +634,8 @@ final class JwksVerifier {
   /// Fetches the set into [held], which [flush] may have put aside
   /// meanwhile: then nobody reads it any more.
   Future<void> _load(_HeldKeys held) async {
-    final started = _elapsed();
-    Duration? ended;
+    final started = _now;
+    _Moment? ended;
     String? problem;
     try {
       final response = await (_customFetch ?? _httpGet)(uri)
@@ -632,17 +648,18 @@ final class JwksVerifier {
         problem = _tooLarge;
       } else {
         final all = JsonWebKeySet.parse(response.body).keys;
-        ended = _elapsed();
+        ended = _now;
         held
           ..set = JsonWebKeySet([
             for (final key in all)
               if (algorithms.contains(key.algorithm)) key,
           ])
+          ..takenAt = ended
           // Counted from the request, as the answer may be as old, but
           // never so short that the next fetch would be too early.
-          ..freshUntil = _later(
-            started + _lifetimeOf(response),
-            ended + refetchInterval,
+          ..life = _longer(
+            _lifetimeOf(response) - _since(started),
+            refetchInterval,
           )
           ..failing = false;
       }
@@ -665,7 +682,7 @@ final class JwksVerifier {
                 'app.run, or give the verifier a fetch: of its own)'
           : '${error.runtimeType}';
     }
-    held.fetchedAt = ended ?? _elapsed();
+    held.fetchedAt = ended ?? _now;
     final keys = _current(held)?.keys ?? const <JwtKey>[];
     if (problem != null) {
       held.failing = true;
@@ -673,7 +690,7 @@ final class JwksVerifier {
         held,
         'could not be loaded: $problem. '
         '${keys.isEmpty ? _refusing : 'The keys held go on verifying for '
-                  '${_shown(held.freshUntil + maxStale - _elapsed())}.'}',
+                  '${_shown(_left(held) + maxStale)}.'}',
       );
     } else if (keys.isEmpty) {
       _warn(held, 'has no key that verifies here. $_refusing');
@@ -690,7 +707,7 @@ final class JwksVerifier {
   static String _shown(Duration left) =>
       '${left.inHours} hours and ${left.inMinutes % 60} minutes';
 
-  static Duration _later(Duration a, Duration b) => a > b ? a : b;
+  static Duration _longer(Duration a, Duration b) => a > b ? a : b;
 
   /// Logs through the container the fetch runs under. The provider is
   /// named by its origin: the path and query may hold a key of the
@@ -752,20 +769,23 @@ final class JwksVerifier {
 
   static DateTime _utcNow() => Clock.now().toUtc();
 
-  /// Not the wall clock, which may be set back: keys whose time was up would
-  /// verify again.
   static final Stopwatch _stopwatch = Stopwatch()..start();
   static Duration _sinceStart() => _stopwatch.elapsed;
 }
 
-/// The keys a [JwksVerifier] holds for one application container, with
-/// times by its `elapsed` clock.
+/// A moment by both clocks of a [JwksVerifier].
+typedef _Moment = ({Duration elapsed, DateTime wall});
+
+/// The keys a [JwksVerifier] holds for one application container.
 final class _HeldKeys {
   JsonWebKeySet? set;
-  Duration freshUntil = Duration.zero;
+
+  /// When [set] was read, and how long it is fresh from then on.
+  _Moment? takenAt;
+  Duration life = Duration.zero;
 
   /// When the last fetch ended, well or not.
-  Duration? fetchedAt;
+  _Moment? fetchedAt;
 
   /// Whether the last fetch failed.
   bool failing = false;
