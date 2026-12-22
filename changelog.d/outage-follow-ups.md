@@ -1,7 +1,20 @@
+### Added
+
+- `RedisUnavailableException`, a `RedisCommandException` for the error replies `LOADING`, `READONLY`, `MASTERDOWN` and `CLUSTERDOWN`: the server answered, and cannot serve now. It implements `CacheUnreachableException`, so the cache takes it for the outage a lost connection is.
+
+### Changed
+
+- After a failover behind one address (a managed service's primary endpoint, a proxy), the Redis client leaves a server that answers `READONLY` or `MASTERDOWN` and sends the command once more over a new connection, at most one a second; before, only with Sentinel, and otherwise every write failed until the connection dropped.
+
 ### Upgrade notes
 
+- While Redis loads its data set after a restart, is a replica or has its cluster down, a cache read (`Cache.get`, `many`) is a miss, and `remember` and `flexible` compute without storing; they threw a `RedisCommandException` before. A cache pointed at a replica by mistake therefore shows in `Cache.put`, locks and the `cache` health check, no longer in `remember`.
+- New public names: `RedisUnavailableException`.
 - With `APP_MAINTENANCE_DRIVER=cache` on a `redis`, `tiered` or `file` store that cannot be read, the guide's rule now holds: a server keeps the state it read last, and one that starts during the outage answers 503 until it can read the store; before, both answered as up.
 
 ### Fixed
 
+- A Redis that was loading its data set after a restart failed every cached page with a 500, when the connection was back and the outage looked over. The same while a cluster was down.
+- The `tiered` store gave up its copy in memory until the process restarted when `CLIENT TRACKING` met a Redis that was loading, and `Redis.events` ended its stream; both connect again.
+- A Redis Cluster whose slot map was read while no node served slots stayed down for commands without a key (`PING`, so `/up/ready` too) after the cluster was back.
 - Maintenance mode lifted itself while Redis was down (`APP_MAINTENANCE_DRIVER=cache` on `redis` or `tiered`; the `file` store did the same with an entry it could not read): the lost connection read as "no maintenance", so a site taken down for a migration served requests within a second. It stays down now, and `dartisan up` prints the error instead of `Application is already up.` (#1041).

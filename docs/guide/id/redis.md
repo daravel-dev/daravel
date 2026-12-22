@@ -119,7 +119,7 @@ job yang gagal. `REDIS_HEALTH_CRITICAL=true` atau `false` menggantikan
 aturan ini. Password tidak pernah muncul di log maupun error.
 
 ## Sentinel dan Cluster
-<!-- sha256:1ac41b00fb26 -->
+<!-- sha256:b8d7b82ed848 -->
 
 ```dotenv
 # Master yang disebut Sentinel, ditemukan lagi setelah failover
@@ -136,6 +136,11 @@ sudah diturunkan (`READONLY`) tidak sempat berjalan dan dikirim ulang ke
 master baru. Penulisan yang diterima master lama sesaat sebelum Sentinel
 menurunkannya bisa hilang: jendela itu berasal dari replikasi asinkron
 Redis.
+
+Tanpa Sentinel, alamat yang berpindah ke master baru (endpoint primary milik
+layanan terkelola, sebuah proxy) bekerja dengan cara yang sama: saat dijawab
+`READONLY` atau `MASTERDOWN`, client menyambung lagi ke alamat itu dan
+mengirim perintahnya sekali lagi, paling banyak satu koneksi baru per detik.
 
 Di cluster, setiap perintah dikirim ke master hash slot key-nya, berdasarkan
 slot map yang dibaca dengan `CLUSTER SLOTS` dan dikoreksi oleh `MOVED` dan
@@ -335,7 +340,7 @@ tidak ikut mengompilasi CLI.
 | `cache:prune-stale-tags [--store]` | Membuang key yang sudah kedaluwarsa dari daftar tag |
 
 ## Jaminan
-<!-- sha256:7b0360bdf0eb -->
+<!-- sha256:390863ec4cea -->
 
 - **Pembacaan cache fail-open:** saat Redis mati, pembacaan dianggap miss
   dan aplikasi menjawab dari sumber aslinya. `Cache.remember`,
@@ -348,6 +353,13 @@ tidak ikut mengompilasi CLI.
   melempar exception; denylist JWT memakainya, dan guard-nya lalu menjawab
   `503` ([Autentikasi](auth.md#jwt)). Store buatan sendiri yang membungkus
   store lain mengimplementasikan `StrictReadCacheStore` untuk meneruskannya.
+- **Redis yang menjawab tetapi tidak bisa melayani juga dianggap mati.**
+  Selama ia memuat data setelah restart (`LOADING`), menjadi replica dan
+  tetap begitu (`READONLY` untuk penulisan dan lock, `MASTERDOWN`), atau
+  cluster-nya mati (`CLUSTERDOWN`), perintah melempar
+  `RedisUnavailableException`, dan semua yang di atas berlaku seperti pada
+  koneksi yang putus. Jawaban error lain (`WRONGTYPE`, `NOAUTH`, `OOM`)
+  tetap error, juga untuk pembacaan.
 - **Lock fail-closed** dan dimiliki pemiliknya, seperti `RedisLock` dari
   Laravel. Ini lock satu instance, bukan Redlock: failover dengan replikasi
   asinkron bisa menghilangkannya. Untuk pekerjaan yang tidak boleh berjalan

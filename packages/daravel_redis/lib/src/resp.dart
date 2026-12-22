@@ -23,6 +23,57 @@ final class RedisCommandException implements Exception {
   String toString() => 'RedisCommandException: $message';
 }
 
+/// An error reply that is about the server and not about the command: it
+/// cannot serve it now, whatever is asked. The command did not run.
+///
+/// - `LOADING`: it reads its data set after a restart. Only time helps; the
+///   connection is kept.
+/// - `READONLY`, `MASTERDOWN` ([fromReplica]): it is a replica, which takes
+///   no writes, or none that serves data while its master is away. After a
+///   failover the address may lead to the new master by now, so the client
+///   connects again and sends the command once more.
+/// - `CLUSTERDOWN`: the cluster does not serve the key's slot, or none. The
+///   client reads its slot map again for the next command.
+///
+/// For a cache it is the outage a lost connection is
+/// ([CacheUnreachableException]): a read is a miss, `remember` computes, a
+/// strict read, a write and a lock throw this.
+final class RedisUnavailableException extends RedisCommandException
+    implements CacheUnreachableException {
+  /// The server cannot serve commands now: [message]; [code] when the
+  /// message does not start with it (an error inside a script).
+  const RedisUnavailableException(super.message, {this._code});
+
+  final String? _code;
+
+  @override
+  String get code => _code ?? super.code;
+
+  /// Whether the server says that it is a replica.
+  bool get fromReplica => code == 'READONLY' || code == 'MASTERDOWN';
+
+  @override
+  String toString() => 'RedisUnavailableException: $message';
+
+  /// The exception of the error reply [message]: this one, or a plain
+  /// [RedisCommandException] when the command was refused for what it is.
+  static RedisCommandException ofReply(String message) {
+    final error = RedisCommandException(message);
+    return switch (error.code) {
+      'LOADING' ||
+      'READONLY' ||
+      'MASTERDOWN' ||
+      'CLUSTERDOWN' => RedisUnavailableException(message),
+      // Before Redis 7 a script that a replica stopped at its first write.
+      'ERR'
+          when message.startsWith('ERR Error running script') &&
+              message.contains(' -READONLY ') =>
+        RedisUnavailableException(message, code: 'READONLY'),
+      _ => error,
+    };
+  }
+}
+
 /// The connection failed, closed, or a command timed out: whether the
 /// command ran is unknown.
 final class RedisConnectionException implements CacheUnreachableException {

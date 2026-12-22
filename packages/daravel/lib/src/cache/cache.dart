@@ -94,9 +94,10 @@ abstract interface class StrictReadCacheStore implements CacheStore {
 }
 
 /// What a store throws, from [StrictReadCacheStore.getStrict], a write or a
-/// lock, when it cannot be reached (daravel_redis's
-/// `RedisConnectionException`), as opposed to one that answered with an
-/// error. [CacheRepository.remember] and [CacheRepository.flexible] then
+/// lock, when it cannot be reached or says that it cannot serve now
+/// (daravel_redis's `RedisConnectionException` and
+/// `RedisUnavailableException`), as opposed to one that refused what it was
+/// asked. [CacheRepository.remember] and [CacheRepository.flexible] then
 /// compute without the store; a store of your own gets the same by throwing
 /// an exception that implements this.
 abstract interface class CacheUnreachableException implements Exception {}
