@@ -185,6 +185,11 @@ what it names.
   that ends the transaction, also with `failClosed: true`: on PostgreSQL every
   error of a query, elsewhere a deadlock, for example. It counted by itself before
   ([Rate limiting](routing.md#rate-limiting)).
+- **`CACHE_STORE=database`: look for cache keys that can be longer than 255
+  characters**, `CACHE_PREFIX` included, such as one made of a URL. `Cache.put`,
+  `remember` and `forever` now throw an `ArgumentError` for one, as `add` did.
+  SQLite kept such a key until now; the other databases refused it or cut it. Use
+  a hash of it as the key.
 - **`Cache.flushLocks()` on a store of another package** is an
   `UnsupportedError` when the store has no `LockFlushingCacheStore`. It released
   nothing before.

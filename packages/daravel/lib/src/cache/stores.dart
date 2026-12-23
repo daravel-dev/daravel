@@ -2206,6 +2206,7 @@ final class DatabaseStore
 
   @override
   Future<void> put(String key, Object? value, {Duration? ttl}) async {
+    _checkKey(key, table);
     await db
         .table(table, connection: connection)
         .upsert(
@@ -2221,6 +2222,10 @@ final class DatabaseStore
 
   @override
   Future<void> putMany(Map<String, Object?> values, {Duration? ttl}) async {
+    // All of them or none: before the first is written.
+    for (final key in values.keys) {
+      _checkKey(key, table);
+    }
     for (final e in values.entries) {
       await put(e.key, e.value, ttl: ttl);
     }
@@ -2362,9 +2367,9 @@ final class DatabaseStore
   }
 
   /// Refuses a [key] longer than the column of [into] holds: PostgreSQL
-  /// would refuse it with an error read as "taken" before, and MySQL's
-  /// `INSERT IGNORE` (`insertOrIgnore`) would cut it to 255 characters and
-  /// store it under another key.
+  /// would refuse it with an error read as "taken" before, and MySQL without
+  /// a strict mode, or with `INSERT IGNORE` (`insertOrIgnore`), would cut it
+  /// to 255 characters and store it under another key.
   static void _checkKey(String key, String into) {
     if (key.runes.length > _maxKeyLength) {
       throw ArgumentError.value(

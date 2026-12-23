@@ -200,6 +200,11 @@ yang disebutnya.
   mengakhiri transaksi itu, juga dengan `failClosed: true`: di PostgreSQL setiap
   error query, di database lain misalnya deadlock. Dulu limiter menghitung sendiri
   ([Rate limiting](routing.md#rate-limiting)).
+- **`CACHE_STORE=database`: cari kunci cache yang bisa lebih panjang dari 255
+  karakter**, termasuk `CACHE_PREFIX`, misalnya kunci yang dibuat dari URL.
+  `Cache.put`, `remember`, dan `forever` kini melempar `ArgumentError` untuk
+  kunci seperti itu, seperti `add` sejak dulu. SQLite selama ini menyimpannya;
+  database lain menolak atau memotongnya. Pakai hash-nya sebagai kunci.
 - **`Cache.flushLocks()` di store dari package lain** menjadi `UnsupportedError`
   bila store itu tidak memiliki `LockFlushingCacheStore`. Dulu tidak ada lock yang
   dilepas.
