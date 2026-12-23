@@ -31,6 +31,24 @@ final class DetachedTasks {
   final Set<Detached<Object?>> _running = <Detached<Object?>>{};
   bool _stopping = false;
 
+  int _sweepAt = 64;
+
+  void _add(Detached<Object?> task) {
+    // A one-shot timer does not say that it has fired, and nobody cancels
+    // it then: those are let go here, or a request that starts one each time
+    // would add to the set for ever.
+    if (_running.length >= _sweepAt) {
+      _running.removeWhere(
+        (task) => switch (task._value) {
+          final Timer timer => !timer.isActive,
+          _ => false,
+        },
+      );
+      _sweepAt = _running.length < 32 ? 64 : _running.length * 2;
+    }
+    _running.add(task);
+  }
+
   /// The names of the tasks running now (diagnostics, tests).
   List<String> get names => [for (final task in _running) task.name];
 
@@ -143,7 +161,7 @@ Detached<T> runDetached<T>(
   final tasks = container?.tryMake<DetachedTasks>();
   final task = Detached<T>._(name, tasks, stop);
   task._value = _detachedZone(container, name, tasks).run(body);
-  tasks?._running.add(task);
+  tasks?._add(task);
   return task;
 }
 

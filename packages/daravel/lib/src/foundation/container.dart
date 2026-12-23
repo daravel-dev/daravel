@@ -311,7 +311,10 @@ final class Container {
         if (scope == null) {
           throw ScopeRequiredException(key);
         }
-        scope._refuseSingleton(key);
+        scope
+          .._refuseSingleton(key)
+          // Before the factory: nothing would dispose of what it opens.
+          .._ensureActive();
         final created = _build(key, binding);
         scope._put(key, created);
         return created;

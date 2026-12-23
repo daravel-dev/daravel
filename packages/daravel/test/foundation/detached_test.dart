@@ -187,6 +187,24 @@ void main() {
     expect(channel.releases.first, isNull);
   });
 
+  test('one-shot timers that have fired are let go', () async {
+    // As a request that starts one each time does, for the life of a process.
+    for (var i = 0; i < 1000; i++) {
+      await inRequest(
+        () => runDetached(() => Timer(Duration.zero, () {}), name: 'once'),
+      );
+      await Future<void>.delayed(Duration.zero);
+    }
+    final waiting = runDetached(
+      () => Timer(const Duration(minutes: 1), () {}),
+      name: 'waiting',
+    );
+    final names = app.container.make<DetachedTasks>().names;
+    expect(names.where((name) => name == 'once').length, lessThan(200));
+    expect(names, contains('waiting'));
+    await waiting.cancel();
+  });
+
   test('the application stops its detached tasks when it shuts down', () async {
     var ticks = 0;
     final task = await app.run(

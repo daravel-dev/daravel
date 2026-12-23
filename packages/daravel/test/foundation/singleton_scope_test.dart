@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:daravel/daravel.dart';
@@ -150,6 +151,33 @@ void main() {
       });
     });
   });
+
+  test(
+    'work left behind makes no scoped instance once its scope is over',
+    () async {
+      var made = 0;
+      c.scoped<Helper>((c) {
+        made++;
+        return Helper(Visitor('late'));
+      });
+      final gate = Completer<void>();
+      final late = Completer<Object>();
+      await c.runScoped('A', (_) {
+        unawaited(
+          gate.future.then((_) {
+            try {
+              late.complete(c.make<Helper>());
+            } on Object catch (error) {
+              late.complete(error);
+            }
+          }),
+        );
+      });
+      gate.complete();
+      expect(await late.future, isA<StateError>());
+      expect(made, 0, reason: 'nothing would dispose of it');
+    },
+  );
 
   test('a singleton that keeps the container asks in each request', () async {
     c.singleton<LazyGreeter>(LazyGreeter.new);
