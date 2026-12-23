@@ -45,7 +45,7 @@ void main() {
 
     Future<void> clean() async {
       final schema = SchemaBuilder(await connect().executor());
-      for (final table in ['ic_rows', 'ic_more', 'migrations']) {
+      for (final table in ['ic_rows', 'ic_more', 'ic_new', 'migrations']) {
         await schema.dropIfExists(table);
       }
     }
@@ -93,17 +93,19 @@ void main() {
         expect(await migrate(() => fail('it ran')), isEmpty);
       });
 
-      test('that fails later takes back what came since the table', () async {
+      test('that fails later takes back what came since the first nested '
+          'transaction after the table', () async {
         await expectLater(
           migrate(() async {
             await create('ic_rows');
+            await add(7);
             await db.transaction(() => add(1));
             await add(2);
             throw StateError('broken');
           }),
           broken,
         );
-        expect(await rows(), isEmpty);
+        expect(await rows(), [7]);
         expect(await db.table('migrations').count(), 0);
       });
 
@@ -202,35 +204,172 @@ void main() {
         );
       });
 
-      // The whole transaction with `innodb_rollback_on_timeout`, which only
-      // the start of the server sets; the statement alone without it.
-      test('a wait for a lock that rolled it back', () async {
+      /// Whether 1205 rolls the whole transaction back. Only the start of the
+      /// server sets `innodb_rollback_on_timeout`, and the servers of CI do
+      /// not: there these tests check that a transaction which is still open
+      /// goes on, and 'a table that is there already' above, whose error
+      /// comes after the commit, what follows one that has ended. Run them
+      /// with the other answer against a server started with
+      /// `--innodb-rollback-on-timeout=ON`.
+      Future<bool> whole() async =>
+          '${(await db.select('SELECT @@innodb_rollback_on_timeout AS it')).single['it']}' ==
+          '1';
+
+      /// Runs [work] while another connection has the row 1 of `ic_rows`.
+      Future<void> withRowLocked(Future<void> Function() work) async {
         await create('ic_rows');
         await create('ic_more');
         await add(1);
-        final whole = (await db.select(
-          'SELECT @@innodb_rollback_on_timeout AS it',
-        )).single['it'];
         final other = connect();
         await other.transaction(() async {
-          await other.table('ic_rows').where('n', 1).update({'n': 1});
           await other.select('SELECT * FROM ic_rows FOR UPDATE');
-          final work = db.transaction(() async {
-            await db.table('ic_more').insert({'n': 1});
-            await db.statement('SET SESSION innodb_lock_wait_timeout = 1');
-            await expectLater(
-              db.table('ic_rows').where('n', 1).update({'n': 2}),
-              throwsA(isA<QueryException>()),
-            );
-            await db.select('SELECT 1');
-            await db.transaction(() => db.table('ic_more').insert({'n': 2}));
-          });
-          await ('$whole' == '1' ? expectLater(work, gone) : work);
+          await work();
         });
-        final left = await db.table('ic_more').count();
-        // Never the second row alone and no error.
-        expect(left, '$whole' == '1' ? 1 : 2);
+      }
+
+      Future<void> more(int n) => db.table('ic_more').insert({'n': n});
+      Future<void> waitInVain() async {
+        await db.statement('SET SESSION innodb_lock_wait_timeout = 1');
+        await expectLater(
+          db.table('ic_rows').where('n', 1).update({'n': 2}),
+          throwsA(isA<QueryException>()),
+        );
+      }
+
+      test('a wait for a lock that rolled it back', () async {
+        await withRowLocked(() async {
+          final rolledBack = await whole();
+          final work = db.transaction(() async {
+            await more(1);
+            await waitInVain();
+            await db.select('SELECT 1');
+            await db.transaction(() => more(2));
+          });
+          await (rolledBack ? expectLater(work, gone) : work);
+        });
       });
+
+      for (final (what, last) in <(String, Future<void> Function()?)>[
+        ('nothing', null),
+        ('a write', () => more(3)),
+        ('a query', () => db.select('SELECT 1')),
+      ]) {
+        test('one whose savepoint a table had committed before, '
+            '$what after the error', () async {
+          await withRowLocked(() async {
+            final rolledBack = await whole();
+            final work = db.transaction(() async {
+              await db.transaction(() async {
+                await create('ic_new');
+                await db.transaction(() => more(2));
+                await waitInVain();
+                await last?.call();
+              });
+            });
+            await (rolledBack ? expectLater(work, gone) : work);
+          });
+          if (await whole()) {
+            return;
+          }
+          expect(await db.table('ic_more').count(), what == 'a write' ? 2 : 1);
+        });
+      }
+
+      test('a statement that failed and took back only itself', () async {
+        await db.transaction(() async {
+          await db.transaction(() async {
+            await create('ic_rows');
+            await db.transaction(() => add(1));
+            await expectLater(add(1), throwsA(isA<QueryException>()));
+          });
+          await add(2);
+        });
+        expect(await rows(), [1, 2]);
+      });
+    });
+
+    group('locked tables', () {
+      // START TRANSACTION would unlock them without a word.
+      for (final lock in [
+        'LOCK TABLES ic_rows WRITE',
+        '/* mine */ lock table ic_rows write',
+        '/*!40000 LOCK TABLES ic_rows WRITE */',
+      ]) {
+        test('are not unlocked by a nested transaction: $lock', () async {
+          await create('ic_rows');
+          await expectLater(
+            db.transaction(() async {
+              await db.statement(lock);
+              await db.transaction(() => add(1));
+            }),
+            throwsA(
+              predicate<Object>((e) => '$e'.contains('1305'), 'error 1305'),
+            ),
+          );
+        });
+
+        test('nor when a table was created before: $lock', () async {
+          await expectLater(
+            db.transaction(() async {
+              await create('ic_rows');
+              await db.statement(lock);
+              await db.transaction(() => add(1));
+            }),
+            throwsA(
+              predicate<Object>((e) => '$e'.contains('1305'), 'error 1305'),
+            ),
+          );
+        });
+      }
+
+      test('that are unlocked again are none', () async {
+        await db.transaction(() async {
+          await create('ic_rows');
+          await db.statement('LOCK TABLES ic_rows WRITE');
+          await add(1);
+          await db.statement('UNLOCK TABLES');
+          await db.transaction(() => add(2));
+        });
+        expect(await rows(), [1, 2]);
+      });
+    });
+
+    test('a COMMIT of the application is no such statement', () async {
+      await create('ic_rows');
+      await expectLater(
+        db.transaction(() async {
+          await db.transaction(() async {
+            await add(1);
+            await db.statement('ROLLBACK');
+          });
+        }),
+        throwsA(predicate<Object>((e) => '$e'.contains('1305'), 'error 1305')),
+      );
+      expect(await rows(), isEmpty);
+    });
+
+    test('text that names a savepoint is sent as it is', () async {
+      final schema = SchemaBuilder(await db.executor());
+      await schema.create('ic_more', (t) => t.text('body'));
+      const texts = [
+        'RELEASE SAVEPOINT daravel_sp_2',
+        'ROLLBACK TO SAVEPOINT daravel_sp_2 failed',
+        'SAVEPOINT daravel_sp_2',
+      ];
+      await db.transaction(() async {
+        for (final text in texts) {
+          await db.statement("INSERT INTO ic_more (body) VALUES ('$text')");
+          await db.statement('INSERT INTO ic_more (body) VALUES (?)', [text]);
+          await db.statement(
+            'UPDATE ic_more SET body = body WHERE body = ? '
+            '/* RELEASE SAVEPOINT daravel_sp_2 */',
+            [text],
+          );
+        }
+      });
+      expect([
+        for (final row in await db.table('ic_more').get()) row['body'],
+      ], unorderedEquals([...texts, ...texts]));
     });
 
     test('the connection goes back to its pool clean', () async {

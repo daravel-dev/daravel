@@ -853,13 +853,23 @@ row, unless it overrides `bool get withinTransaction` with false
 (Laravel's `$withinTransaction`).
 
 On PostgreSQL and SQLite a migration that fails leaves nothing behind. MySQL
-and MariaDB commit at every `CREATE`, `ALTER`, `DROP` and `TRUNCATE`, whatever
-transaction is open: a migration that fails after one keeps the table and is
-not recorded, so the next `migrate` stops at a table that exists. Undo that by
-hand, and put one change of the schema in a migration. A migration that only
-changes data rolls back as a whole there too, where Laravel, which opens no
-transaction for a migration on MySQL, keeps the first half. A `DB.transaction`
-inside the migration works after such a statement as well.
+and MariaDB commit at every `CREATE`, `ALTER`, `DROP` and `TRUNCATE`, and no
+transaction is open after it. A migration that fails later keeps the table and
+is not recorded, so the next `migrate` stops at a table that exists: undo that
+by hand, and put one change of the schema in a migration. The rows it wrote
+after the statement stay too, up to its next `DB.transaction`: that one opens
+the transaction again, and a failure takes back everything from there on. So
+write the rows that belong to a new table in a `DB.transaction`. A migration
+that only changes data rolls back as a whole there too, where Laravel, which
+opens no transaction for a migration on MySQL, keeps the first half.
+
+A `DB.transaction` that comes after one of these still fails with
+`SAVEPOINT ... does not exist` (1305), on MySQL and MariaDB: a script of
+`DB.unprepared`, a `CALL`, `LOCK TABLES` until `UNLOCK TABLES`, or a `CREATE`,
+`ALTER` or `DROP` that failed and whose error you caught; on MySQL also a
+`CREATE` or `DROP` of a trigger, a procedure, a function or an event. For a
+script, a procedure or a trigger, give the migration
+`bool get withinTransaction => false`.
 
 Only one process at a time migrates a database. `migrate`,
 `migrate:rollback`, `migrate:reset` and `migrate:fresh` hold a lock of the

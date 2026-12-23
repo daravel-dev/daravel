@@ -872,7 +872,7 @@ batas menandakan cache yang lebih besar akan membantu.
 membuat driver sendiri.
 
 ## Migrasi
-<!-- sha256:9fb3b449fcc6 -->
+<!-- sha256:53a48d22cf51 -->
 
 <!-- include: packages/daravel/test/docs/guide_examples_test.dart#migration -->
 ```dart
@@ -908,13 +908,23 @@ Laravel).
 
 Di PostgreSQL dan SQLite, migrasi yang gagal tidak meninggalkan apa pun. MySQL
 dan MariaDB melakukan commit pada setiap `CREATE`, `ALTER`, `DROP`, dan
-`TRUNCATE`, transaksi apa pun yang sedang terbuka: migrasi yang gagal
-sesudahnya meninggalkan tabelnya dan tidak tercatat, sehingga `migrate`
-berikutnya berhenti di tabel yang sudah ada. Batalkan perubahan itu dengan
-tangan, dan isi setiap migrasi dengan satu perubahan skema saja. Migrasi yang
-hanya mengubah data tetap dibatalkan seluruhnya di sana, sedangkan Laravel, yang
-tidak membuka transaksi untuk migrasi di MySQL, menyimpan separuh pertamanya.
-`DB.transaction` di dalam migrasi juga berfungsi setelah statement seperti itu.
+`TRUNCATE`, dan sesudahnya tidak ada transaksi yang terbuka. Migrasi yang gagal
+setelah itu meninggalkan tabelnya dan tidak tercatat, sehingga `migrate`
+berikutnya berhenti di tabel yang sudah ada: batalkan perubahan itu dengan
+tangan, dan isi setiap migrasi dengan satu perubahan skema saja. Baris yang
+ditulis setelah statement itu juga tetap ada, sampai `DB.transaction`
+berikutnya: transaksi dibuka kembali di sana, dan kegagalan membatalkan semua
+yang terjadi sejak titik itu. Jadi, tulis baris milik tabel baru di dalam
+`DB.transaction`. Migrasi yang hanya mengubah data tetap dibatalkan seluruhnya
+di sana, sedangkan Laravel, yang tidak membuka transaksi untuk migrasi di
+MySQL, menyimpan separuh pertamanya.
+
+`DB.transaction` masih gagal dengan `SAVEPOINT ... does not exist` (1305) di
+MySQL dan MariaDB bila didahului salah satu dari ini: skrip `DB.unprepared`,
+`CALL`, `LOCK TABLES` sampai `UNLOCK TABLES`, atau `CREATE`, `ALTER`, atau `DROP`
+yang gagal dan error-nya Anda tangkap; di MySQL juga `CREATE` atau `DROP` untuk
+trigger, procedure, function, atau event. Untuk skrip, procedure, atau trigger,
+beri migrasinya `bool get withinTransaction => false`.
 
 Hanya satu proses pada satu waktu yang memigrasi sebuah database. `migrate`,
 `migrate:rollback`, `migrate:reset`, dan `migrate:fresh` memegang lock
