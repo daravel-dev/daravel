@@ -2987,6 +2987,42 @@ final class Application {
     return container.runScoped<R>(scope, (_) => body());
   }
 
+  /// Makes every registered singleton that is not made yet, as a request
+  /// that needs it would, and answers those that failed with their error:
+  /// before the first request, a [ScopeRequiredException] for each that
+  /// takes a `scoped` service, `Request.current`, `Auth.user` or
+  /// `Session.current`.
+  ///
+  /// `dartisan doctor` calls it. In a test of the application:
+  ///
+  /// ```dart
+  /// expect(
+  ///   (await app.buildSingletons()).values.whereType<ScopeRequiredException>(),
+  ///   isEmpty,
+  /// );
+  /// ```
+  ///
+  /// What was made stays, and a factory that connects or starts something
+  /// does so here. A singleton with `keepsScoped` is not made. No middleware ran for the request here:
+  /// what one puts into the scope (`Session` asked for by its type, say) is a
+  /// [BindingResolutionException], and a factory that takes a session, a user,
+  /// a locale or a [Context] value only when there is one is not found.
+  Future<Map<BindingKey, Object>> buildSingletons() async {
+    await boot();
+    return container.runScoped(
+      'request',
+      (scope) {
+        scope.put<Request>(Request.fake(path: '/'));
+        return container.buildSingletons();
+      },
+      onUncaughtError: (error, stackTrace) => logger.error(
+        'What a singleton started has failed',
+        error: error,
+        stackTrace: stackTrace,
+      ),
+    );
+  }
+
   /// Serves with [factory]: in-process when `isolates <= 1`, otherwise a
   /// [Supervisor] spawns `isolates` workers that each build their own
   /// application. Returns the process exit code.

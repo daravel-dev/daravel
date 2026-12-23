@@ -43,6 +43,36 @@ void main() {
     );
   });
 
+  test('a scrape is answered while the coordinator is saturated, with what '
+      'this worker counted since it last published', () async {
+    final service = MetricsService(
+      coordinatorStats: () => const {'messages': 7},
+    );
+    final coordinator = Coordinator()..register(service);
+    addTearDown(coordinator.close);
+    final channel = RemoteCoordinatorChannel(coordinator.listen());
+    addTearDown(channel.close);
+    final metrics = AppMetrics(MetricsRegistry(), channel: channel);
+    metrics.jobs.inc({'status': 'processed'}, 2);
+    final publishing = metrics.startPublishing(
+      every: const Duration(milliseconds: 1),
+    )!;
+    while (service.stats()['workers'] == 0) {
+      await Future<void>.delayed(const Duration(milliseconds: 1));
+    }
+    publishing.cancel();
+
+    coordinator.observeLag(const Duration(seconds: 1));
+    while (channel.coordinatorState != CoordinatorState.saturated) {
+      await Future<void>.delayed(const Duration(milliseconds: 1));
+    }
+    metrics.jobs.inc({'status': 'processed'}, 3);
+    final text = await metrics.render();
+    // Once, not beside the snapshot it had published.
+    expect(text, contains('queue_jobs_total{status="processed"} 5'));
+    expect(text, contains('coordinator_messages_total'));
+  });
+
   test(
     'render asks for the snapshots, not the merged collect, and shows '
     'what it did: every worker summed, with the coordinator numbers',
@@ -72,6 +102,61 @@ void main() {
       expect(ops, isNot(contains('collect')));
     },
   );
+
+  test('a publish put off until after a scrape does not take the count '
+      'back', () {
+    Map<String, Object?> snapshot(double n) => {
+      'n': {
+        'type': 'counter',
+        'help': 'N.',
+        'series': {'': n},
+      },
+    };
+    double count(MetricsService service) =>
+        ((((service.handle('collect', const {})! as Map)['n']!
+                    as Map)['series']!
+                as Map)['']!
+            as double);
+    final service = MetricsService()
+      ..handle('snapshots', {
+        'worker': 'a',
+        'snapshot': snapshot(100),
+        'at': 2000,
+      })
+      ..handle('publish', {
+        'worker': 'a',
+        'snapshot': snapshot(90),
+        'at': 1000,
+      });
+    expect(count(service), 100);
+    service.handle('publish', {
+      'worker': 'a',
+      'snapshot': snapshot(110),
+      'at': 3000,
+    });
+    expect(count(service), 110);
+  });
+
+  test('a scrape and a publish say when the snapshot was taken', () async {
+    final at = <Object?>[];
+    final coordinator = Coordinator()..register(_AtSpy(at));
+    addTearDown(coordinator.close);
+    final channel = RemoteCoordinatorChannel(coordinator.listen());
+    addTearDown(channel.close);
+    final metrics = AppMetrics(MetricsRegistry(), channel: channel);
+    await metrics.render();
+    final timer = metrics.startPublishing(
+      every: const Duration(milliseconds: 5),
+    );
+    addTearDown(() => timer?.cancel());
+    metrics.jobs.inc({'status': 'processed'});
+    final waited = Stopwatch()..start();
+    while (at.length < 2 && waited.elapsed < const Duration(seconds: 10)) {
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+    }
+    expect(at.length, greaterThanOrEqualTo(2));
+    expect(at[1]! as int, greaterThan(at[0]! as int));
+  });
 
   test('collect still answers the merged metrics, for a caller that asks '
       'the coordinator directly', () {
@@ -167,7 +252,7 @@ final class _OpsSpy implements CoordinatorService {
   final CoordinatorService inner;
   final List<String> ops;
 
-  /// The latest snapshot each worker published, as it arrived.
+  /// The latest snapshot each worker sent, as it arrived.
   final Map<String, Object?> published;
 
   @override
@@ -176,7 +261,7 @@ final class _OpsSpy implements CoordinatorService {
   @override
   FutureOr<Object?> handle(String op, Map<String, Object?> args) {
     ops.add(op);
-    if (op == 'publish') {
+    if (args.containsKey('snapshot')) {
       published[args['worker']! as String] = args['snapshot'];
     }
     return inner.handle(op, args);
@@ -184,4 +269,25 @@ final class _OpsSpy implements CoordinatorService {
 
   @override
   Map<String, Object?> stats() => inner.stats();
+}
+
+/// Notes when each snapshot says that it was taken.
+final class _AtSpy implements CoordinatorService {
+  _AtSpy(this.at);
+  final List<Object?> at;
+  final _inner = MetricsService();
+
+  @override
+  String get name => _inner.name;
+
+  @override
+  FutureOr<Object?> handle(String op, Map<String, Object?> args) {
+    if (args.containsKey('snapshot')) {
+      at.add(args['at']);
+    }
+    return _inner.handle(op, args);
+  }
+
+  @override
+  Map<String, Object?> stats() => _inner.stats();
 }

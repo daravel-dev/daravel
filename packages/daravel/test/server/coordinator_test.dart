@@ -68,7 +68,8 @@ final class _SpyService implements CoordinatorService {
 
   @override
   FutureOr<Object?> handle(String op, Map<String, Object?> args) {
-    if (op == 'publish') {
+    // A publish, or a scrape, which brings its worker's snapshot.
+    if (args.containsKey(field)) {
       published.add(args[field]);
     }
     return inner.handle(op, args);
