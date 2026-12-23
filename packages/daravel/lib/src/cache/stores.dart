@@ -2226,6 +2226,43 @@ final class DatabaseStore
     }
   }
 
+  /// [put] that keeps the end of the row it finds when that is the later one.
+  @internal
+  Future<void> putAtLeast(
+    String key,
+    Object? value, {
+    required Duration? ttl,
+  }) async {
+    _checkKey(key, table);
+    final executor = await db.executor(connection);
+    final grammar = QueryGrammar.forDialect(executor.dialect);
+    final insert = grammar.compileUpsert(
+      table,
+      [
+        {'key': key, 'value': _encode(value), 'expiration': _expiration(ttl)},
+      ],
+      const ['key'],
+      const ['value'],
+    );
+    final end = grammar.wrap('expiration');
+    final later = executor.dialect == .sqlite ? 'MAX' : 'GREATEST';
+    await executor.execute(
+      '${insert.sql}, $end = $later(${grammar.wrap('$table.expiration')}, '
+      '${grammar.excludedValue('expiration')})',
+      insert.bindings,
+    );
+    await _lotteryPrune(table);
+  }
+
+  /// Whether there is a row that has not ended under one of [keys], whatever
+  /// its value: one that is damaged was written as well.
+  @internal
+  Future<bool> hasAny(List<String> keys) => db
+      .table(table, connection: connection)
+      .whereIn('key', keys)
+      .where('expiration', '>', _now)
+      .exists();
+
   @override
   Future<bool> add(String key, Object? value, {Duration? ttl}) async {
     if (await _insertNew(table, <String, Object?>{
