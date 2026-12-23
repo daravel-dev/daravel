@@ -1138,10 +1138,16 @@ final class DatabaseManager {
     try {
       result = await body();
     } catch (error) {
-      scope._thrown = error;
+      scope
+        .._thrown = error
+        ..endInside();
       rethrow;
     }
-    scope._hasReturned = true;
+    // Before the wait below: what the body left open on another connection is
+    // over now, however long its own work takes.
+    scope
+      .._hasReturned = true
+      ..endInside();
     final openAtReturn = scope._pending > 0;
     Stopwatch? waited; // One limit for all of it, from here.
     // A nested call of the application may be what that work waits behind,
@@ -1442,6 +1448,7 @@ final class DatabaseManager {
         ..ensureOpen('SAVEPOINT')
         ..ensureReachable('SAVEPOINT')
         ..tellLost();
+      inside?.ensureGoesOn('SAVEPOINT');
       CancellationToken.current?.throwIfCancelled();
       final tx = parent.connection;
       final guarded = _guarded(tx, parent.connectionName);
@@ -2260,12 +2267,31 @@ final class _Inside {
   /// Whether the call has ended.
   bool isOver = false;
 
-  /// Ends it: [level], whose body made the call, has ended.
+  /// The level whose body made the call and has ended before it.
+  _TransactionScope? _endedBy;
+
+  final _HeldIn? _held = Zone.current[DatabaseManager._heldKey] as _HeldIn?;
+
+  /// Whether [level] waits for the call, or for work that it is part of: it
+  /// then goes on when the body of [level] has returned.
+  bool isWaitedForBy(_TransactionScope level) {
+    var held = _held;
+    while (held != null && !identical(held.level, level)) {
+      held = held.outer;
+    }
+    return held != null;
+  }
+
+  /// Throws for [sql], a statement of the savepoint, once the call was ended.
+  void ensureGoesOn(String sql) => _endedBy?.throwEnded(sql);
+
+  /// Ends it: the body of [level], which made the call, has ended.
   void end(_TransactionScope level) {
     // A query that the body left behind is finished.
     if (isOver || leaving != null || ofQuery && !level._isGivenUp) {
       return;
     }
+    _endedBy = level;
     if (!ofQuery) {
       parent
         .._pending -= 1
@@ -2411,6 +2437,7 @@ final class _TransactionScope implements GivenUpLevel {
   /// connection that called it has ended.
   void ensureCalled(String sql) {
     if (call case final call?) {
+      call.ensureGoesOn(sql);
       around!.firstEnded(call.parent, ofQuery: call.ofQuery)?.throwEnded(sql);
     }
   }
@@ -2663,10 +2690,22 @@ final class _TransactionScope implements GivenUpLevel {
       _close(error);
     }
     // Also when it was closed before: a broken level has a body that goes on.
-    if (inside.isNotEmpty && _isEnded) {
-      final began = List.of(inside);
-      inside.clear();
-      for (final one in began) {
+    if (_isEnded) {
+      endInside();
+    }
+  }
+
+  /// Ends the savepoints on other connections that the body of this level,
+  /// which has ended, left open. While the level itself is open it still waits
+  /// for work of its own: what is part of that goes on, and may yet be given
+  /// up with the level.
+  void endInside() {
+    if (inside.isEmpty) {
+      return;
+    }
+    for (final one in List.of(inside)) {
+      if (_closed || !(one.ofQuery || one.isWaitedForBy(this))) {
+        inside.remove(one);
         one.end(this);
       }
     }

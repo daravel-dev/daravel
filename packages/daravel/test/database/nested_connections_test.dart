@@ -1234,6 +1234,70 @@ void nestedConnectionTests(TwoConnections open) {
       }, timeout: const Timeout(Duration(seconds: 20)));
     }
 
+    test('by returning, also while b still waits for its own work', () async {
+      final told = <Object>[];
+      var begun = 0;
+      await on('a', () async {
+        await insert('a', 1);
+        final first = Completer<void>();
+        final through = Completer<void>();
+        final work = Completer<void>();
+        late Future<void> left;
+        final b = on('b', () async {
+          left = Future.wait([
+            // The second one waits for its turn.
+            for (final id in [2, 3])
+              on('a', () async {
+                await insert('a', id);
+                if (begun++ == 0) {
+                  first.complete();
+                }
+                await through.future;
+              }).then((_) {}, onError: told.add),
+          ]);
+          await first.future;
+          // As an `updateOrInsert` that nobody awaits.
+          unawaited(db.holdOpen(() => work.future, connection: 'b'));
+          await insert('b', 1);
+        });
+        // The body of b has returned long since when that of the savepoint
+        // does.
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+        through.complete();
+        await left;
+        work.complete();
+        await b;
+        await insert('a', 4);
+      });
+      expect(told, [isStateError, isStateError]);
+      expect(begun, 1);
+      expect(await rows(), [
+        [1, 4],
+        [1],
+      ]);
+    }, timeout: const Timeout(Duration(seconds: 20)));
+
+    test('by returning, but not what b itself waits for', () async {
+      await on('a', () async {
+        await on('b', () async {
+          final work = Completer<void>();
+          for (final (id, connection) in [(1, 'a'), (2, 'b')]) {
+            unawaited(
+              db.holdOpen(connection: connection, () async {
+                await work.future;
+                await on('a', () async {
+                  await insert('a', id);
+                  await Future<void>.delayed(const Duration(milliseconds: 20));
+                });
+              }),
+            );
+          }
+          Timer(const Duration(milliseconds: 20), work.complete);
+        });
+      });
+      expect(await ids('a'), [1, 2]);
+    }, timeout: const Timeout(Duration(seconds: 20)));
+
     test('by returning: late work on a throws', () async {
       await on('a', () async {
         final wait = Completer<void>();
