@@ -1404,10 +1404,6 @@ Future<void> main() async {
           'database',
         ]) {
           final env = {'APP_CLUSTERED': 'true', ...shared, setting: store};
-          // CacheConfig reads CACHE_STORE=array as memory, as Laravel's.
-          final named = setting == 'CACHE_STORE' && store == 'array'
-              ? 'memory'
-              : store;
           final doctor = clusterChecks(await diagnose(env));
           Object? refused;
           try {
@@ -1435,13 +1431,13 @@ Future<void> main() async {
             clustered
                 ? [
                     'error: APP_CLUSTERED=true with state other instances '
-                        'would not see: $setting=$named',
+                        'would not see: $setting=$store',
                   ]
                 : isEmpty,
             reason: '$setting=$store',
           );
           if (clustered) {
-            expect(refused, contains('between them: $setting=$named.'));
+            expect(refused, contains('between them: $setting=$store.'));
           }
         }
       }

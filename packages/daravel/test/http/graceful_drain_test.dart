@@ -388,7 +388,10 @@ void main() {
 
     test('a WebSocket handshake read during the drain is upgraded and told '
         'to go away, not refused with 426', () async {
-      if (dartIoOnly('WebSockets are served by dart:io only') case final why?) {
+      if (dartIoOnly(
+            'the test counts connections by acceptedConnections, which only dart:io counts',
+          )
+          case final why?) {
         markTestSkipped(why);
         return;
       }
@@ -519,7 +522,11 @@ void main() {
       // Headers out, the body still coming: now the drain.
       final stopping = engine.stop();
       expect(await body, [for (var i = 0; i < 10; i++) 'chunk $i\n'].join());
+      // The connection ends with the answer: it said nothing of closing, and
+      // must not count as one that waits for its next request.
+      final rest = Stopwatch()..start();
       await stopping;
+      expect(rest.elapsed, lessThan(const Duration(seconds: 2)));
     });
 
     for (final force in [false, true]) {

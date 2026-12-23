@@ -451,6 +451,13 @@ middleware:
 )
 ```
 
+With `keys:`, `TEOBIEFY_ENCRYPTION_ACTIVE_KID` names the one new bodies are
+written with, here `TEOBIEFY_ENCRYPTION_ACTIVE_KID=v1`; the others still read
+what they wrote. Without it an encrypted response is a 500, and the config
+check warns. `signingKeys:` and `TEOBIEFY_SIGNING_ACTIVE_KID` are the same for
+the signed profiles. One key without an id is `TEOBIEFY_ENCRYPTION_KEY`
+(`TEOBIEFY_SIGNING_KEY`), with no `keys:`.
+
 Patterns match a route name or path, as `route_profiles` in
 `config/teobiefy.php`. `'teobiefy.profile:encrypted,plain'` on a route sets
 the response and request profiles, as the `ResponseProfile` and

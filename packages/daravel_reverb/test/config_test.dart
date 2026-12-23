@@ -321,7 +321,9 @@ void main() {
     expect(messages(ConfigIssueLevel.error), contains('key "k"'));
     expect(messages(ConfigIssueLevel.error), contains('https://example.com/x'));
     expect(messages(ConfigIssueLevel.warning), contains('32 bytes'));
-    expect(messages(ConfigIssueLevel.warning), contains('max_message_size'));
+    // Each application has its own limit, above REVERB_APP_MAX_MESSAGE_SIZE
+    // too.
+    expect(issues.join(), isNot(contains('max_message_size')));
     expect(issues.join(), isNot(contains(longSecret)));
   });
 

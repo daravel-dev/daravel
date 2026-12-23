@@ -3,18 +3,18 @@
 @Timeout(Duration(minutes: 3))
 library;
 
-import 'package:daravel_native/src/preflight.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
 import '../../daravel/test/server/serve_boot_stop_test.dart' as boot_stop;
 import '../../daravel/test/server/stop_held_test.dart' as held;
+import 'support/backend.dart';
 
 /// Daravel's own tests of a stop on the native engine (#762), whose library
 /// has threads of its own: the process ends, whatever the application left
 /// behind and also while it still boots.
 void main() {
-  if (nativeUnavailableReason() case final reason?) {
+  if (backendUnavailable() case final reason?) {
     test('a stop', () {}, skip: 'Not on this machine: $reason');
     return;
   }

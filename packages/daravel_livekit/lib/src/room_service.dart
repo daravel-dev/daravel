@@ -57,9 +57,9 @@ final class RoomServiceClient {
   /// processed, and `SendData` sent twice is two messages.
   final int retries;
 
-  /// The wait before the first retry, doubled each time up to 5 seconds,
-  /// with a random share of it added (equal jitter), so workers that
-  /// failed together do not retry together.
+  /// The longest wait before the first retry, doubled each time up to 5
+  /// seconds. Each wait is a random time between half of it and all of it
+  /// (equal jitter), so workers that failed together do not retry together.
   final Duration retryDelay;
 
   final HttpClientFactory? _http;

@@ -198,7 +198,7 @@ abstract final class MediaLibrary {
       maxQueue: maxQueue,
     );
     if (queued.isNotEmpty) {
-      final dispatch = Queue.dispatch(
+      final pending = Queue.dispatch(
         PerformConversionsJob(
           media.id,
           conversions: queued,
@@ -207,6 +207,13 @@ abstract final class MediaLibrary {
           forCheckedUpload: checkedUpload && _conversionJobsRunInline(),
         ),
       );
+      // The job needs the row: it waits for the commit of that, not for a
+      // transaction on another connection, whose rollback leaves the media.
+      final dispatch =
+          // ignore: invalid_use_of_internal_member (asked for this row)
+          DB.manager.callbacksWaitElsewhere(Media.definition.connection)
+          ? pending.beforeCommit()
+          : pending;
       final queue = config.queueName;
       await (queue == null ? dispatch : dispatch.onQueue(queue));
     }
@@ -241,7 +248,15 @@ abstract final class MediaLibrary {
       final original = await Storage.disk(media.disk).getBytes(media.path());
       final (:converted, :failure) = await convertImages(
         original,
-        [for (final conversion in toMake) conversion.manipulations],
+        [
+          for (final conversion in toMake)
+            {
+              ...conversion.manipulations,
+              // `keepOriginalImageFormat()` goes by the original: the bytes
+              // are of the format the file is named for.
+              'format': [conversion.fileName(media.fileName).split('.').last],
+            },
+        ],
         maxPixels: config.maxImagePixels,
         maxFrames: config.maxImageFrames,
         maxConcurrent: config.maxConcurrentConversions,

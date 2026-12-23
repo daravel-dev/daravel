@@ -479,7 +479,7 @@ seperti Spatie dengan model yang di-fresh, sehingga batasnya tetap
 terjaga apa pun yang sudah dimuat.
 
 ## Konversi
-<!-- sha256:6b64add6bb83 -->
+<!-- sha256:c7613dfda3a3 -->
 
 Konversi adalah JPEG yang dibuat dari sebuah gambar, bernama
 `<nama file>-<konversi>.jpg` di direktori `conversions` media tersebut,
@@ -494,7 +494,8 @@ masing-masing pada hasil manipulasi sebelumnya, seperti di Spatie:
 | `fit(Fit.stretch, w, h)` | Tepat seukuran kotak, rasio aspek diabaikan |
 | `crop(w, h, CropPosition.top)` | Potongan di posisi tertentu |
 | `quality(85)` | Kualitas JPEG (default 75, seperti GD) |
-| `format(ImageFormat.png)`, `keepOriginalImageFormat()` | PNG, GIF, BMP, atau TIFF sebagai ganti JPEG |
+| `format(ImageFormat.png)` | PNG, GIF, BMP, atau TIFF sebagai ganti JPEG |
+| `keepOriginalImageFormat()` | PNG dari PNG dan GIF dari GIF; dari file lain, `format` milik konversinya |
 | `greyscale()`, `blur(10)` | Filter |
 
 File JPEG, PNG, GIF, WebP, BMP, dan TIFF bisa dikonversi, setelah rotasi

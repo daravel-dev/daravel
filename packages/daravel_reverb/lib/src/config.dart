@@ -302,7 +302,6 @@ final class ReverbConfig implements ConfigSection {
   /// secrets long enough, origin patterns that are host names, a port.
   static Iterable<ConfigIssue> check(Env env, ConfigRepository config) {
     final reverb = config.section<ReverbConfig>();
-    final broadcasting = config.section<BroadcastConfig>();
     final issues = <ConfigIssue>[];
     if (reverb.port < 0 || reverb.port > 65535) {
       issues.add(
@@ -362,16 +361,6 @@ final class ReverbConfig implements ConfigSection {
         );
       }
       issues.addAll(appIssues(app, 'REVERB_APPS app ${app.id}'));
-      if (app.maxMessageSize > broadcasting.maxMessageSize) {
-        issues.add(
-          ConfigIssue(
-            ConfigIssueLevel.warning,
-            'REVERB_APPS app ${app.id}: max_message_size '
-            '${app.maxMessageSize} is above REVERB_APP_MAX_MESSAGE_SIZE '
-            '(${broadcasting.maxMessageSize}), which bounds every frame.',
-          ),
-        );
-      }
     }
     return issues;
   }

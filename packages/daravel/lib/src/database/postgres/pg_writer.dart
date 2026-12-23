@@ -166,12 +166,16 @@ final class PgWriter {
     // The types only when one is not left to the server.
     var typed = false;
     for (final value in parameters) {
-      typed = typed || value is pg.TypedValue;
+      typed = typed || isTyped(value);
     }
     _int16(typed ? parameters.length : 0);
     if (typed) {
       for (final value in parameters) {
-        _int32(value is pg.TypedValue ? value.type.oid ?? 0 : 0);
+        _int32(switch (value) {
+          pg.TypedValue() => value.type.oid ?? 0,
+          _Encoded(:final type?) => type,
+          _ => 0,
+        });
       }
     }
     _end(at);
@@ -206,21 +210,13 @@ final class PgWriter {
       } else if (value is int) {
         _text(value.toString());
       } else {
-        final pg.TypedValue<Object> typed = value is pg.TypedValue<Object>
-            ? value
-            : pg.TypedValue(pg.Type.unspecified, value);
-        final encoded = typed.isSqlNull
-            ? null
-            : postgresTypes.encode(typed, _context);
-        if (encoded is Future) {
-          throw UnsupportedError('A codec that needs to wait.');
-        }
-        final bytes = encoded?.bytes;
+        final encoded = value is _Encoded ? value : _Encoded.of(value);
+        final bytes = encoded.bytes;
         if (bytes == null) {
           _data.setInt32(lengthAt, -1);
           continue;
         }
-        if (encoded!.isBinary) {
+        if (encoded.isBinary) {
           _data.setUint16(formats + 2 * i, 1);
         }
         _raw(bytes);
@@ -269,23 +265,6 @@ final class PgWriter {
   /// Terminate.
   void terminate() => _raw(Uint8List.fromList(const [0x58, 0, 0, 0, 4]));
 
-  /// Whether code that is not ours may run when [bindings] are written: the
-  /// `toJson` of a value, its way to go through what it holds, or what its
-  /// [pg.Type] makes of it.
-  static bool hasCode(List<Object?> bindings) {
-    for (final binding in bindings) {
-      if (binding != null &&
-          binding is! String &&
-          binding is! num &&
-          binding is! bool &&
-          binding is! DateTime &&
-          binding is! Uint8List) {
-        return true;
-      }
-    }
-    return false;
-  }
-
   /// The bindings of a statement as [parse] and [bind] take them; the list
   /// itself when nothing has to change.
   static List<Object?> parametersOf(List<Object?> bindings) {
@@ -302,4 +281,86 @@ final class PgWriter {
     }
     return bindings;
   }
+
+  /// [parametersOf] a statement that is not written at once, or perhaps once
+  /// more: what it is given now stays, whatever its caller does with the list
+  /// or with what a value holds. Code that belongs to a value (`toJson`) runs
+  /// here, in the call, and so does the error of one that cannot be sent.
+  /// [parameters] are what [parametersOf] gave, if it was asked already.
+  static List<Object?> frozen(
+    List<Object?> bindings, [
+    List<Object?>? parameters,
+  ]) {
+    final count = bindings.length;
+    if (count == 0) {
+      return const <Object?>[];
+    }
+    if (parameters == null || identical(parameters, bindings)) {
+      // Mostly texts and integers: in one pass, for each query that waits comes
+      // this way.
+      final own = List<Object?>.filled(count, null);
+      var i = 0;
+      for (; i < count; i++) {
+        final value = bindings[i];
+        if (value != null && value is! String && value is! int) {
+          break;
+        }
+        own[i] = value;
+      }
+      if (i == count && count <= maxParameters) {
+        return own;
+      }
+      parameters = parametersOf(bindings);
+    }
+    for (var i = 0; i < parameters.length; i++) {
+      final value = parameters[i];
+      if (value != null &&
+          value is! String &&
+          value is! num &&
+          value is! bool &&
+          value is! _Encoded) {
+        parameters[i] = _Encoded.of(value, mayWait: true);
+      }
+    }
+    return parameters;
+  }
+
+  /// Whether [value], one of [parametersOf], says which type it has.
+  static bool isTyped(Object? value) =>
+      value is pg.TypedValue || value is _Encoded && value.type != null;
+}
+
+/// A value as it is sent.
+final class _Encoded {
+  _Encoded._(this.bytes, this.type, {required this.isBinary});
+
+  /// [value], not null; with [mayWait] its bytes are nobody else's.
+  factory _Encoded.of(Object value, {bool mayWait = false}) {
+    final pg.TypedValue<Object> typed = value is pg.TypedValue<Object>
+        ? value
+        : pg.TypedValue(pg.Type.unspecified, value);
+    final encoded = typed.isSqlNull
+        ? null
+        : postgresTypes.encode(typed, PgWriter._context);
+    if (encoded is Future) {
+      throw UnsupportedError('A codec that needs to wait.');
+    }
+    final bytes = encoded?.bytes;
+    return _Encoded._(
+      // The bytes of a bytea are those of its caller.
+      mayWait && bytes != null && identical(bytes, typed.value)
+          ? Uint8List.fromList(bytes)
+          : bytes,
+      identical(value, typed) ? typed.type.oid ?? 0 : null,
+      isBinary: encoded?.isBinary ?? false,
+    );
+  }
+
+  /// Null for NULL.
+  final Uint8List? bytes;
+
+  /// The `pg_type` it was given, 0 for one without a number; null when its
+  /// type is left to the server.
+  final int? type;
+  final bool isBinary;
 }

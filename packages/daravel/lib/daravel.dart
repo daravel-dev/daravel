@@ -13,6 +13,9 @@ export 'src/database/legacy_key.dart';
 export 'src/database/advisory_lock.dart';
 export 'src/database/query_executor.dart' hide LostTransaction, PoolWaitMetrics;
 export 'src/database/schema/blueprint.dart';
+// For the migrations of the framework's packages.
+// ignore: invalid_export_of_internal_element
+export 'src/database/schema/connection_tables.dart';
 export 'src/database/schema/migration.dart';
 export 'src/database/schema/schema_builder.dart';
 export 'src/database/sqlite_driver.dart';
@@ -101,6 +104,7 @@ export 'src/support/facades.dart';
 export 'src/support/brand.dart';
 export 'src/support/dashboard_gate.dart';
 export 'src/foundation/client_sockets.dart';
+export 'src/http/json_cells.dart';
 export 'src/support/collection.dart';
 export 'src/support/helpers.dart';
 export 'src/support/idempotent_middleware.dart';

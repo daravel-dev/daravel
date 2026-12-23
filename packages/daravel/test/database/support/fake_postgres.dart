@@ -117,7 +117,7 @@ final class FakePostgres {
 
   static Future<FakePostgres> start({
     required FutureOr<void> Function(FakeSession session, String last) onBatch,
-    void Function(Uint8List request)? onCancel,
+    FutureOr<void> Function(Uint8List request)? onCancel,
   }) async {
     final server = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
     final fake = FakePostgres._(server);
@@ -142,7 +142,7 @@ final class FakePostgres {
             final message = Uint8List.sublistView(bytes, 0, length);
             bytes = Uint8List.sublistView(bytes, length);
             if (!isOpen && data.getInt32(4) == 80877102) {
-              onCancel?.call(message);
+              await onCancel?.call(message);
               socket.destroy();
               return;
             }
@@ -259,7 +259,10 @@ final class FakeTransactions {
     final reply = <int>[];
     for (final sql in batch) {
       seen.add('$status $sql');
-      final ends = sql == 'COMMIT' || sql == 'ROLLBACK';
+      final ends =
+          sql == 'COMMIT' ||
+          sql == 'ROLLBACK' ||
+          sql.startsWith('PREPARE TRANSACTION');
       final heals = sql.startsWith('ROLLBACK TO');
       if (sql != 'ROLLBACK') {
         ran++;

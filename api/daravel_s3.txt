@@ -133,6 +133,7 @@ member S3Config.bucket field final String
 member S3Config.check static method -> Iterable<ConfigIssue>
 member S3Config.check(0) required Env
 member S3Config.check(1) required ConfigRepository
+member S3Config.check(disk:) optional String = 's3'
 member S3Config.endpoint field final String?
 member S3Config.key getter -> String
 member S3Config.region field final String

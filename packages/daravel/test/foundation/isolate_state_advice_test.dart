@@ -52,7 +52,7 @@ void main() {
 
   test('array is the memory store', () async {
     final app = await booted(const {'CACHE_STORE': 'array'});
-    expect(settings(app, 2), ['CACHE_STORE=memory']);
+    expect(settings(app, 2), ['CACHE_STORE=array']);
   });
 
   test(

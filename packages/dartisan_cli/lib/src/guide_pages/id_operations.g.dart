@@ -874,7 +874,10 @@ apakah endpoint ini menyala.
 
 Command ini membaca `DOCTOR_LIVE_TOKEN` dan `APP_PORT` dari `.env` yang
 sama dengan server. Command ini bertanya ke setiap proses `APP_PROCESSES`,
-di port masing-masing. `--url=http://127.0.0.1:8001` dan `--token=...`
+di port masing-masing, dihitung dari `APP_PORT`. Setelah pergantian lewat
+`SIGHUP`, proses-prosesnya berada di port yang lain (mulai `APP_PORT + N`,
+setiap pergantian kedua kembali ke semula): sebutkan masing-masing dengan
+`--url`. `--url=http://127.0.0.1:8001` dan `--token=...`
 menggantikannya, dan `--json` mencetak jawabannya apa adanya, dengan kode
 keluar yang sama: 1 bila ada pengecekan yang gagal. Token yang berisi
 baris baru, karakter kontrol lain, atau karakter non-ASCII ditolak

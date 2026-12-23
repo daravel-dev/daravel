@@ -135,12 +135,13 @@ abstract final class Livekit {
   /// The verified webhook of [request]; [LivekitWebhookException] (401)
   /// when it is not LiveKit's, older than [maxAge], without an id or a
   /// readable `created_at`, or already received: each event id is
-  /// remembered in the application's cache for as long as an event is
+  /// remembered in the default cache store, or in the `process` store when
+  /// each isolate has the default one for itself, for as long as an event is
   /// accepted ([LivekitWebhookReceiver.acceptance]: [maxAge] plus twice
   /// the skew), so a captured webhook replayed inside the window is
   /// refused too (LiveKit retries a webhook it got no 2xx for under the
   /// same id, so a handler that failed sees it again only if it answered
-  /// an error; an isolate-scoped cache store sees repeats per isolate).
+  /// an error). Several servers need a store they share, such as Redis.
   static Future<LivekitWebhookEvent> webhook(
     Request request, {
     Duration? maxAge = const Duration(minutes: 5),
@@ -153,7 +154,11 @@ abstract final class Livekit {
     ).fromRequest(request);
     if (maxAge != null) {
       // The receiver refused an event without an id while maxAge is set.
-      final fresh = await Cache.add(
+      final store = Cache.store();
+      final seen = store.store.scope == StateScope.isolate
+          ? Cache.store('process')
+          : store;
+      final fresh = await seen.add(
         'livekit:webhook:${event.id}',
         1,
         ttl: LivekitWebhookReceiver.acceptance(maxAge),

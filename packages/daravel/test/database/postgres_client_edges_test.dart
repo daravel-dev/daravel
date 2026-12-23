@@ -657,7 +657,11 @@ void main() {
     });
 
     for (final cancel in ['late', 'swallow']) {
-      test('ends its transaction first, and well ($cancel)', () async {
+      final arrives = cancel == 'late';
+      final name = arrives
+          ? 'ends its transaction first, and well'
+          : 'and whose cancel never gets through fails its transaction';
+      test(name, () async {
         final chaos = await proxy();
         final driver = await open(
           port: chaos.port,
@@ -665,13 +669,17 @@ void main() {
         );
         final pid = await pidOf(driver);
         await chaos.arm(Chaos(cancel: cancel, cancelMs: 300));
-        final seen = await driver.transaction((tx) async {
+        final seen = driver.transaction((tx) async {
           await inTime(() => tx.select('SELECT pg_sleep(0.2)::text AS a'));
-          // Longer than the cancel is on its way.
+          // Waits until it is known where the cancel went.
           await tx.select('SELECT pg_sleep(0.3)::text AS b');
           return pidOf(tx);
         });
-        expect(seen, pid);
+        if (arrives) {
+          expect(await seen, pid);
+        } else {
+          await expectLater(seen, throwsA(isA<pg.PgException>()));
+        }
         expect(await pidOf(driver), isNot(pid));
       });
     }

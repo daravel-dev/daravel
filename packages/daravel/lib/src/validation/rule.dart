@@ -48,7 +48,7 @@ final class ValidationContext {
   /// matched by the rule key [pattern], whose [value] was [present] in
   /// [data].
   const ValidationContext({
-    required this.attribute,
+    required String this._attribute,
     required this.pattern,
     required this.value,
     required this.present,
@@ -68,7 +68,7 @@ final class ValidationContext {
   /// instead of them.
   @internal
   ValidationContext.at({
-    required InputPath path,
+    required InputPath this._path,
     required PathPattern rulePattern,
     required this.value,
     required this.present,
@@ -79,9 +79,8 @@ final class ValidationContext {
     this.booleans = const <String>{},
     this.attributeNames = const <String, String>{},
     this.memo,
-  }) : attribute = path.dotted,
+  }) : _attribute = null,
        pattern = rulePattern.written,
-       _path = path,
        _rulePattern = rulePattern;
 
   final InputPath? _path;
@@ -207,7 +206,11 @@ final class ValidationContext {
   final bool numeric;
 
   /// Concrete attribute path (`items.2.id`).
-  final String attribute;
+  String get attribute => _attribute ?? _path!.dotted;
+
+  // Null when the context has a [_path], which renders it once it is asked
+  // for: most items of a list pass without anybody asking.
+  final String? _attribute;
 
   /// Rule key as written (`items.*.id`).
   final String pattern;

@@ -205,10 +205,16 @@ final class HorizonConfig implements ConfigSection {
     Map<String, Duration>? waits,
   }) => HorizonConfig(
     enabled: env.boolean('HORIZON_ENABLED', true),
-    name: env.maybeString('HORIZON_NAME'),
+    name: switch (env.maybeString('HORIZON_NAME')) {
+      null || '' => null,
+      final name => name,
+    },
     path: env.string('HORIZON_PATH', '/horizon'),
     store: env.string('HORIZON_STORE', 'process'),
-    storeConnection: env.maybeString('HORIZON_STORE_CONNECTION'),
+    storeConnection: switch (env.maybeString('HORIZON_STORE_CONNECTION')) {
+      null || '' => null,
+      final name => name,
+    },
     storeMaxPerStatus: env.integer('HORIZON_STORE_MAX_PER_STATUS', 10000),
     plans: resolvePlans(
       defaults,

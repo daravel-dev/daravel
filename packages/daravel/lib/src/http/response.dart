@@ -111,6 +111,16 @@ final class Response {
     this.exception,
   }) : headers = headers ?? Headers();
 
+  /// Whether the framework made this response for the request it answers,
+  /// and no code of the application has seen it: only then may its headers
+  /// be changed in place. A response an application has may be one it keeps
+  /// and gives to every client, and what is written into it for one (the
+  /// request id, a cookie) would go to the others.
+  ///
+  /// Whoever hands a response to the application takes this back first.
+  @internal
+  bool isOwn = false;
+
   /// Laravel's `$response->exception`: what this response was rendered
   /// from. An exception never passes through `next`, so this is how a
   /// middleware that used to catch one sees it, and how one wrapping a
@@ -695,6 +705,7 @@ final class Response {
       withCookie(name, '', path: path, domain: domain);
 
   /// Copy without a body (used for `HEAD`), keeping the advertised length.
+  /// A stream is left alone: to cancel it would start its producer.
   Response withoutBody() {
     final length = switch (body) {
       BytesBody(:final bytes) => bytes.length,
@@ -850,7 +861,9 @@ final class Response {
   }) {
     final Headers wireHeaders;
     if (headers.isChecked) {
-      wireHeaders = headers.copy()..remove('content-length');
+      wireHeaders = isOwn && !headers.has('content-length')
+          ? headers
+          : (headers.copy()..remove('content-length'));
     } else {
       // Its lists were handed out: what they hold now is checked again.
       wireHeaders = Headers();
@@ -936,6 +949,13 @@ final class Response {
   /// No length and no chunks declared, for a status without a body.
   static void _noBody(HttpResponse out) =>
       out.headers.chunkedTransferEncoding = false;
+
+  /// Lets go of the source of this response's body, which another response
+  /// takes the place of.
+  @internal
+  void letGoOfBody() {
+    if (body case StreamBody(:final stream)) _letGo(stream);
+  }
 
   /// Lets go of the source of a body that is not sent (a file, an
   /// upstream): it is listened to and cancelled at once. The response does

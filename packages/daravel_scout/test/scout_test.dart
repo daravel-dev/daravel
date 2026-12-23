@@ -180,6 +180,17 @@ void main() {
     });
   });
 
+  test('first leaves the search as it was', () async {
+    await app.run(() async {
+      final search = Scout.search(Post.definition).take(3);
+      final both = (search.first(), search.get());
+      expect((await both.$1)!.key, 12);
+      expect(await both.$2, hasLength(3));
+      expect(await search.get(), hasLength(3));
+      expect(await Scout.search(Post.definition).take(0).first(), isNull);
+    });
+  });
+
   test('full text needs a database that has it', () async {
     await app.run(() async {
       await expectLater(

@@ -113,7 +113,12 @@ Tamu mendapat 401 (`?? abort(401)`), dan user yang belum menghubungkan
 kalendernya, atau yang token-nya tidak memiliki scope kalender, mendapat
 409 dengan `{"message": "Connect Google Calendar first."}`.
 
-Request yang butuh refresh pada saat bersamaan berbagi satu refresh. Refresh
+Request di satu isolate worker yang butuh refresh pada saat bersamaan berbagi
+satu refresh, dan masing-masing menerima token barunya di `onRefresh`. Antar
+isolate dan antar server tidak berbagi: masing-masing bisa me-refresh token
+yang sama satu kali, dan itu diperbolehkan Google; refresh token-nya tetap
+berlaku, dan access token yang disimpan terakhir sama baiknya dengan yang
+lain. Refresh
 token yang sudah dicabut user gagal dengan `GoogleException` yang `reason`-nya
 `invalid_grant`: minta user menghubungkan ulang. `Google.oauth.revoke(token)`
 memutus koneksi.
@@ -166,12 +171,15 @@ ada juga `externalOnly` dan `none`). `DateTime` dalam UTC adalah sebuah
 instan, begitu pula waktu di sebuah zona (`Clock.nowIn('Asia/Tokyo')`), yang
 zonanya dipakai event kecuali Anda menyebut `timeZone`; selain itu adalah jam
 dinding di `timeZone` event atau kalender (`APP_TIMEZONE`); `EventTime.date(day)` adalah event sehari penuh.
+`from:` dan `to:` pada `list` dibaca dengan cara yang sama, jadi "mulai
+sekarang" ditulis `from: Clock.nowUtc()`: `DateTime.now()` adalah jam dinding
+servernya.
 
 | Pemanggilan | Fungsinya |
 | :-- | :-- |
 | `create(event)` | menambahkan event; `meet: true` membuat link Meet |
 | `get(id)` | satu event |
-| `list(from:, to:, query:)` | event dalam suatu periode, setiap kemunculan event berulang, urut menurut waktu mulai, semua halaman |
+| `list(from:, to:, query:)` | event dalam suatu periode, setiap kemunculan event berulang, urut menurut waktu mulai, semua halaman; `max: 50` berhenti setelah 50 |
 | `patch(id, changes)` | hanya mengubah field yang di-set; tamu dan link Meet tetap kecuali di-set |
 | `replace(id, event)` | mengganti seluruh event (PUT): yang tidak diisi akan dikosongkan |
 | `delete(id)` | menghapusnya; event yang sudah terhapus tidak masalah |

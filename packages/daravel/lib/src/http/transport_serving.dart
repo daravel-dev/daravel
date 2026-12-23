@@ -7,8 +7,7 @@ part of 'server_engine.dart';
 ///
 /// What [ServerEngine._handle] learns has to be repeated here: the suites
 /// of packages/daravel/test/http that `daravel_native` runs on its
-/// engine tell when it was not. Not here yet: WebSockets, which a transport
-/// request asking for one is refused (`501`).
+/// engine tell when it was not.
 extension _TransportServing on ServerEngine {
   /// Logs [message] at `warning`, once per isolate.
   void _warnEngineOnce(String message) {
@@ -38,6 +37,7 @@ extension _TransportServing on ServerEngine {
     }
     _listener = listener;
     _transportName = name;
+    _transportClosesWithIsolate = transport.info.closesWithIsolate;
     kernel.defaultTimeout = options.requestTimeout;
     // dartisan doctor --live: measured while the server runs.
     app.startLiveDoctor();
@@ -153,6 +153,7 @@ extension _TransportServing on ServerEngine {
 
   /// [ServerEngine._handle] for a request a transport read.
   void _handleExchange(ServerTransportExchange exchange) {
+    final arrived = ServeClock.read();
     final Uri target;
     final Headers headers;
     try {
@@ -196,7 +197,7 @@ extension _TransportServing on ServerEngine {
         _neverShed.contains(path) ||
         _isPublish(path) ||
         _doctorAskedOf(exchange, path, headers);
-    if (!exempt && _overloaded) {
+    if (!exempt && _overloadedAt(arrived)) {
       _countShed(exchange.method, path);
       _answerEarly(
         exchange,
@@ -221,8 +222,8 @@ extension _TransportServing on ServerEngine {
       return;
     }
     _inFlight++;
-    _startLagTimer();
-    _markLagBusy();
+    _startLagTimer(arrived);
+    _lagBusyUs = arrived;
     var released = false;
     Zone? zone;
     void release() {
@@ -230,7 +231,7 @@ extension _TransportServing on ServerEngine {
         released = true;
         _requestZones.remove(zone);
         _inFlight--;
-        _markLagBusy();
+        _lagReleased = true;
         if (_inFlight == 0) {
           _idle?.complete();
           _idle = null;
@@ -238,7 +239,6 @@ extension _TransportServing on ServerEngine {
       }
     }
 
-    final stopwatch = Stopwatch()..start();
     final id = RequestId.generate();
     final Request request;
     try {
@@ -256,9 +256,16 @@ extension _TransportServing on ServerEngine {
     final head = exchange.method == 'HEAD';
     final gate = exempt ? null : _gate;
 
+    // The handler's turn is in the zone of its request, not in one of its
+    // own.
+    final slot = gate == null || _controller == null
+        ? null
+        : ConnectionWaitsSlot();
+
     unawaited(
       app.container
-          .runScoped<void>(
+          .runScopedWith<void>(
+            {ConnectionWaitsSlot.key: ?slot},
             'request',
             (scope) async {
               if (!released) {
@@ -279,21 +286,11 @@ extension _TransportServing on ServerEngine {
                     }
                     holdsHandler = true;
                   }
-                  if (gate != null && _controller != null) {
-                    turn = _Turn(_pools, gate);
-                    final answer = ConnectionWaits.run(
-                      turn,
-                      () => _respond(request),
-                    );
-                    response = answer is Future<Response>
-                        ? await answer
-                        : answer;
-                  } else {
-                    final answer = _respond(request);
-                    response = answer is Future<Response>
-                        ? await answer
-                        : answer;
+                  if (slot != null) {
+                    slot.waits = turn = _Turn(_pools, gate!);
                   }
+                  final answer = _respond(request);
+                  response = answer is Future<Response> ? await answer : answer;
                   _warnUntrustedForwarding(request);
                 } catch (error, stackTrace) {
                   logger.error(
@@ -309,15 +306,32 @@ extension _TransportServing on ServerEngine {
                 } finally {
                   if (turn != null) {
                     turn.end();
+                    // A body or a session may keep the rest for hours.
+                    slot!.waits = turn = null;
                   } else if (holdsHandler) {
                     gate?.leave();
                   }
                 }
                 var close = _stopping;
-                if (response.webSocket != null) {
-                  if (isWebSocketUpgrade(request)) {
-                    // Not served on a transport yet: refused, and the
-                    // connection closed, never left waiting for a 101.
+                if (response.webSocket case final onSocket?) {
+                  if (exchange is ServerTransportUpgradable) {
+                    final handshake = TransportHandshake(exchange, request);
+                    if (ServerEngine._upgradeAsk(handshake, request) !=
+                        _UpgradeAsk.none) {
+                      return await _upgradeExchange(
+                        handshake,
+                        request,
+                        response,
+                        onSocket,
+                        release,
+                      );
+                    }
+                    response = Response.json(const <String, Object?>{
+                      'message': 'Upgrade Required',
+                    }, status: 426).withHeader('upgrade', 'websocket');
+                  } else if (isWebSocketUpgrade(request)) {
+                    // The transport cannot let go of a connection: refused,
+                    // and closed, never left waiting for a 101.
                     _warnEngineOnce(
                       'The $_transportName engine does not serve '
                       'WebSockets yet: a WebSocket request is answered '
@@ -333,6 +347,7 @@ extension _TransportServing on ServerEngine {
                     }, status: 426).withHeader('upgrade', 'websocket');
                   }
                 }
+                response = _finalAnswer(request, response);
                 if (request.hasUnreadBody) {
                   // A 404, 401, 429, 413 or a handler that ignores the
                   // body: answered at once; the transport throws the
@@ -362,11 +377,14 @@ extension _TransportServing on ServerEngine {
                   exchange.abort();
                 }
                 // Time to response, without terminate() and deferred work.
-                final elapsed = stopwatch.elapsedMicroseconds / 1000;
+                int? answered;
                 if (kernel.needsTerminate(request)) {
+                  answered = ServeClock.read();
                   await kernel.terminate(request, response);
                 }
-                if (options.accessLog) {
+                if (options.accessLog && logger.writes(.info)) {
+                  answered ??= ServeClock.read();
+                  final elapsed = (answered - arrived) / 1000;
                   logger.info(
                     '${request.methodText} ${request.path} '
                     '${response.status} '
@@ -400,6 +418,32 @@ extension _TransportServing on ServerEngine {
             );
           }),
     );
+  }
+
+  /// What the server does with a WebSocket request of `dart:io`: [handler]
+  /// until the socket closes, or the refusal.
+  Future<void> _upgradeExchange(
+    TransportHandshake handshake,
+    Request request,
+    Response response,
+    WebSocketHandler handler,
+    void Function() release,
+  ) async {
+    final (:socket, :answered) = await _upgrade(
+      handshake,
+      request,
+      response,
+      request.id,
+    );
+    request.detachBody();
+    if (socket != null) {
+      release();
+      // The session terminates the request when it ends.
+      await _session(socket, request, response, handler, request.id);
+    } else {
+      await kernel.terminate(request, answered!);
+      release();
+    }
   }
 
   /// [ServerEngine._doctorAsked] for a transport.

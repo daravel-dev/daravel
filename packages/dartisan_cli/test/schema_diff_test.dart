@@ -236,6 +236,18 @@ DatabaseManager manager(ConnectionConfig connection) => DatabaseManager(
   },
 );
 
+/// A [temporaryDatabase] that is gone after the test, also after one that
+/// failed or timed out before it dropped the database itself: its name is a
+/// new one each time, so no later run would. Dropping it twice does no harm.
+Future<(ConnectionConfig, Future<void> Function())> testDatabase(
+  DatabaseManager target,
+  ConnectionConfig config,
+) async {
+  final (database, drop) = await temporaryDatabase(target, config);
+  addTearDown(drop);
+  return (database, drop);
+}
+
 /// Makes [db]'s `diff_users` the issue's live table: `ts_created_at` with
 /// an expression default, and `status` of another length.
 Future<void> createLiveUsers(DatabaseManager db) async {
@@ -1679,13 +1691,21 @@ void main() {
       'compare it: the columns it cannot see would never differ', () async {
     final config = ConnectionConfig.fromUrl(pgUrl!);
     final admin = manager(config);
+    addTearDown(admin.closeAll);
     final role = 'schema_diff_cols_$pid';
     await admin.statement('DROP TABLE IF EXISTS diff_grants');
     await admin.statement(
       'CREATE TABLE diff_grants (id integer, name text, legacy_flag boolean)',
     );
+    addTearDown(() => admin.statement('DROP TABLE IF EXISTS diff_grants'));
     await admin.statement('DROP ROLE IF EXISTS $role');
     await admin.statement("CREATE ROLE $role LOGIN PASSWORD 'secret'");
+    // Before the grants: one that fails would leave the role on the server,
+    // which has one more with every run (its name holds the process id).
+    addTearDown(() async {
+      await admin.statement('DROP OWNED BY $role');
+      await admin.statement('DROP ROLE IF EXISTS $role');
+    });
     await admin.statement(
       'GRANT CONNECT ON DATABASE "${config.database}" TO $role',
     );
@@ -1701,13 +1721,7 @@ void main() {
         password: 'secret',
       ),
     );
-    addTearDown(() async {
-      await limited.closeAll();
-      await admin.statement('DROP TABLE IF EXISTS diff_grants');
-      await admin.statement('DROP OWNED BY $role');
-      await admin.statement('DROP ROLE IF EXISTS $role');
-      await admin.closeAll();
-    });
+    addTearDown(limited.closeAll);
     expect(
       (await readSchema(admin, tables: {'diff_grants'}))['diff_grants'],
       hasLength(3),
@@ -1737,7 +1751,7 @@ void main() {
     final config = ConnectionConfig.fromUrl(pgUrl!);
     final target = manager(config);
     addTearDown(target.closeAll);
-    final (scratchConfig, drop) = await temporaryDatabase(target, config);
+    final (scratchConfig, drop) = await testDatabase(target, config);
     final scratch = manager(scratchConfig);
     await scratch.select('SELECT 1');
     await drop();
@@ -1759,7 +1773,7 @@ void main() {
     final config = ConnectionConfig.fromUrl(pgUrl!);
     final target = manager(config);
     addTearDown(target.closeAll);
-    final (scratchConfig, drop) = await temporaryDatabase(target, config);
+    final (scratchConfig, drop) = await testDatabase(target, config);
     final scratch = manager(scratchConfig);
     final locker = manager(scratchConfig);
     final release = Completer<void>();
@@ -1825,7 +1839,7 @@ void main() {
       final config = ConnectionConfig.fromUrl(mysqlUrl!);
       final target = manager(config);
       addTearDown(target.closeAll);
-      final (scratchConfig, drop) = await temporaryDatabase(target, config);
+      final (scratchConfig, drop) = await testDatabase(target, config);
       final other = ConnectionConfig(
         driver: config.driver == 'mariadb' ? 'mysql' : 'mariadb',
         database: scratchConfig.database,
@@ -1918,7 +1932,7 @@ void main() {
       );
       final target = manager(config);
       addTearDown(target.closeAll);
-      final (scratchConfig, drop) = await temporaryDatabase(target, config);
+      final (scratchConfig, drop) = await testDatabase(target, config);
       final scratch = manager(scratchConfig);
       late List<SchemaDifference> differences;
       try {
@@ -2009,7 +2023,7 @@ void main() {
       final admin = manager(config);
       addTearDown(admin.closeAll);
       // An empty database, reached twice, as two host names would.
-      final (empty, drop) = await temporaryDatabase(admin, config);
+      final (empty, drop) = await testDatabase(admin, config);
       final scratch = manager(empty);
       final target = manager(empty);
       try {
@@ -2230,7 +2244,7 @@ void main() {
           await target.closeAll();
         });
         await createLiveUsers(target);
-        final (scratchConfig, drop) = await temporaryDatabase(target, config);
+        final (scratchConfig, drop) = await testDatabase(target, config);
         final scratch = manager(scratchConfig);
         late List<SchemaDifference> differences;
         try {

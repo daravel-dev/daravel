@@ -1,5 +1,5 @@
 import 'dart:async';
-import 'dart:io' show InternetAddress;
+import 'dart:io' show InternetAddress, Socket;
 
 import 'package:meta/meta.dart';
 
@@ -99,6 +99,7 @@ final class ServerTransportInfo {
     required this.backend,
     required this.backendVersion,
     required this.platform,
+    this.closesWithIsolate = false,
   });
 
   /// The package that registers the engine.
@@ -115,6 +116,15 @@ final class ServerTransportInfo {
 
   /// The machine it would run on, such as `linux_x64, glibc 2.39`.
   final String platform;
+
+  /// Whether an isolate that ends without closing its
+  /// [ServerTransportListener] (an [OutOfMemoryError], a kill) takes its
+  /// part of the server with it: its connections close, and it is handed
+  /// no new one. The supervisor then replaces that isolate alone, as on
+  /// `dart:io`. Where it is false (the default), the others share a server
+  /// that goes on handing the lost one connections, so the whole process
+  /// ends with exit code 1.
+  final bool closesWithIsolate;
 }
 
 /// Thrown by [ServerTransport.bind] when the transport cannot serve in
@@ -191,6 +201,18 @@ abstract interface class ServerTransportExchange {
 
   /// Drops the connection without an answer, or in the middle of one.
   void abort();
+}
+
+/// A [ServerTransportExchange] whose connection can leave HTTP, as a
+/// WebSocket's does. A request for one on a transport without this is
+/// answered `501`.
+@experimental
+abstract interface class ServerTransportUpgradable
+    implements ServerTransportExchange {
+  /// Writes [head], the status line and the header fields of a `101`, and
+  /// gives the connection away: the socket begins with what the client sent
+  /// after its request. In place of [respond], for a request without a body.
+  Socket detach(List<int> head);
 }
 
 /// A response as it goes on the wire, by the rules the engine applies on

@@ -683,7 +683,18 @@ dart run bin/dartisan.dart schema:diff --tables=users --tables=orders
   lewat `DB`, mendorong job ke queue `database`, atau memicu event yang
   listener-nya menulis, menulis ke database scratch, tidak pernah ke
   database yang dibandingkan. Migrasi yang menyebut koneksi lain
-  (`DB.connection('mysql')`) gagal, dan command keluar dengan kode 2.
+  (`DB.connection('mysql')`) gagal, dan command keluar dengan kode 2. Tabel
+  Horizon, activity log, session, broadcasting, dan Pulse, yang dibuat di koneksi
+  dari pengaturannya (`HORIZON_STORE_CONNECTION`), juga dibuat di database
+  scratch. Bila yang dibandingkan adalah koneksi default dan pengaturannya
+  menyebut koneksi lain, tabel yang tidak ada di sana bukan perbedaan: satu
+  baris menyebut tabel itu, koneksinya, dan apa yang harus dijalankan untuk
+  membandingkannya di sana (`--connection=<koneksi itu> --tables=<tabel>`).
+  Dengan `--connection` lain, terutama sebuah URL, tabel yang tidak ada selalu
+  menjadi perbedaan, juga bila pengaturannya menempatkan tabel itu di koneksi
+  lain: command tidak bisa tahu untuk apa database itu. Barisnya lalu menyebut
+  di mana pengaturan itu menempatkannya. Pengaturan yang menyebut koneksi
+  default sama dengan tidak diisi.
 - **Tanpa `--scratch`**, migrasi dijalankan di database sementara pada
   server database yang dibandingkan: `<database>_schema_diff_<suffix>`,
   yang di-drop di akhir, juga saat Ctrl-C atau `SIGTERM` (command lalu
@@ -739,9 +750,11 @@ database.
 
 - **Skema.** Target lebih dulu dimigrasi dengan migrasi dari aplikasi
   (`--no-migrate` bila sudah). Setiap database mendapat tipe kolomnya
-  sendiri, bukan terjemahan DDL dari sumber. Tabel yang tidak dibuat oleh
-  migrasi mana pun dicantumkan lalu dilewati, dan catatan `migrations` tidak
-  pernah disalin.
+  sendiri, bukan terjemahan DDL dari sumber. Tabel yang oleh sebuah
+  pengaturan ditempatkan di koneksi lain (`ACTIVITY_LOGGER_DB_CONNECTION`)
+  juga dibuat di target, dan tidak ada yang dibuat di koneksi itu. Tabel
+  yang tidak dibuat oleh migrasi mana pun dicantumkan lalu dilewati, dan
+  catatan `migrations` tidak pernah disalin.
 - **Urutan dan atomisitas.** Tabel disalin mulai dari induknya, mengikuti
   foreign key di target, dalam satu transaksi di target. Kegagalan
   membiarkan target seperti semula. Di PostgreSQL, foreign key ditunda
@@ -1746,7 +1759,19 @@ callback after-commit (`DB.afterCommit(callback)`, yang dipakai job di queue
 dan `Event.dispatchAfterCommit`) hanya berjalan saat transaksi terluar
 di-commit, dan langsung berjalan di luar transaksi. `DB.afterRollback(callback)`
 adalah kebalikannya: membatalkan pekerjaan di luar database saat level-nya
-di-rollback.
+di-rollback. Keduanya mengikuti transaksi tempat mereka dipanggil, di koneksi
+mana pun (`DB.transaction(..., connection: 'legacy')`). Di transaksi yang
+berada di dalam transaksi koneksi lain, yang diikuti adalah transaksi yang
+paling dalam, seperti di Laravel. Pekerjaan itu lalu berjalan di dalam
+transaksi luar: dengan queue `database` di koneksi transaksi luar, worker baru
+melihat job setelah transaksi luar di-commit, dan rollback transaksi luar
+membuang job itu lagi, walaupun transaksi dalam sudah di-commit. Lock milik
+unique job ikut dilepas. Jika saat itu transaksi luar sudah berakhir karena
+`timeout:`-nya terlampaui, pekerjaan berjalan di luar transaksi tersebut dan job
+tetap masuk queue. Jika sebuah savepoint di transaksi luar gagal di-rollback
+(deadlock di MySQL, disk penuh di SQLite), transaksi luar hanya bisa di-rollback,
+tetapi body-nya masih berjalan: pekerjaan itu baru dijalankan setelah transaksi
+luar berakhir.
 
 `DB.transactionLevel()` menyebutkan berapa level yang sedang terbuka
 (`DB::transactionLevel()` dari Laravel: 0 di luar, 1 di dalam transaksi,
@@ -2631,7 +2656,10 @@ Tanpa listener, query tidak diukur waktunya dan tidak dilaporkan. Daftarkan
 listener sekali saja, di `boot` sebuah service provider: setiap listener
 berjalan untuk setiap query di isolate itu. `DB.listen`,
 `DB.listenTransactions`, dan `DB.whenQueryingForLongerThan` mengembalikan
-fungsi yang menghapus listener tersebut.
+fungsi yang menghapus listener tersebut. Error yang dilempar listener
+`DB.listen` menjadi error query itu, seperti di Laravel, padahal database
+sudah selesai mengerjakannya: tangkap di dalam listener apa pun yang tidak
+boleh menggagalkan `INSERT` yang sudah tertulis.
 
 Saat semua koneksi di pool tetap sibuk selama `DB_CONNECT_TIMEOUT`, query
 atau transaksi melempar `PoolExhaustedException` (sebuah `QueryException`)

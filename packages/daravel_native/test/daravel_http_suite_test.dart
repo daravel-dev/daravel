@@ -5,8 +5,8 @@
 // packages/daravel/test/http/support/engine.dart), with the reason the
 // deployment guide lists. The files of packages/daravel_session that send
 // requests run too: what a browser gets of a session is headers. Left out:
-// the WebSocket and realtime files (WebSockets are served by dart:io
-// only), the framing filter in front of dart:io's parser, the HTTP
+// the WebSocket and realtime files (core_websocket_suite_test.dart, on the
+// backend that serves them), the framing filter in front of dart:io's parser, the HTTP
 // client's own files, and those that start a server process of their own
 // (native_stop_test.dart and native_swap_test.dart run some). A new file of packages/daravel/test/http that serves
 // through a socket goes in here too: it tells whether the transport's side
@@ -18,7 +18,6 @@ library;
 import 'dart:io';
 
 import 'package:daravel/daravel.dart';
-import 'package:daravel_native/src/preflight.dart';
 import 'package:daravel_native/src/native_transport.dart';
 import 'package:test/test.dart';
 
@@ -63,6 +62,8 @@ import '../../daravel/test/http/host_and_length_socket_test.dart'
     as http_host_and_length_socket;
 import '../../daravel/test/http/input_vars_limit_test.dart'
     as http_input_vars_limit;
+import '../../daravel/test/http/interim_status_socket_test.dart'
+    as http_interim_status_socket;
 import '../../daravel/test/http/isolate_sizing_test.dart'
     as http_isolate_sizing;
 import '../../daravel/test/http/json_api_test.dart' as http_json_api;
@@ -147,6 +148,8 @@ import '../../daravel/test/http/live_doctor_shed_test.dart'
 import '../../daravel/test/http/load_shedding_test.dart' as http_load_shedding;
 import '../../daravel/test/http/max_concurrency_test.dart'
     as http_max_concurrency;
+import '../../daravel/test/http/request_path_socket_test.dart'
+    as http_request_path_socket;
 import '../../daravel/test/http/request_peer_test.dart' as http_request_peer;
 import '../../daravel/test/http/request_refused_body_events_test.dart'
     as http_request_refused_body_events;
@@ -216,6 +219,8 @@ import '../../daravel_session/test/read_only_session_test.dart'
 import '../../daravel_session/test/session_depth_test.dart'
     as session_session_depth;
 import '../../daravel_session/test/session_test.dart' as session_session;
+import '../../daravel_session/test/shared_response_test.dart'
+    as session_shared_response;
 import '../../daravel_session/test/test_client_test.dart'
     as session_test_client;
 import '../../daravel_session/test/user_id_outage_test.dart'
@@ -223,6 +228,7 @@ import '../../daravel_session/test/user_id_outage_test.dart'
 import '../../daravel_session/test/validation_redirect_test.dart'
     as session_validation_redirect;
 import '../../daravel_session/test/web_routes_test.dart' as session_web_routes;
+import 'support/backend.dart';
 
 void main() {
   final env = Platform.environment;
@@ -237,7 +243,7 @@ void main() {
     );
     return;
   }
-  if (nativeUnavailableReason() case final reason?) {
+  if (backendUnavailable() case final reason?) {
     test("Daravel's HTTP tests on the native engine", () {}, skip: reason);
     return;
   }
@@ -247,13 +253,7 @@ void main() {
   // tests the default, which refuses them.
   ServerTransport.registerForTests(
     NativeTransport.engineName,
-    (env) => NativeTransport(
-      chunkedBodies: true,
-      inlineBody: env.integer(
-        'HTTP_NATIVE_INLINE_BODY',
-        NativeTransport.defaultInlineBody,
-      ),
-    ),
+    chunkedTransport,
   );
   group(
     'http/body_default_limit_socket_test.dart',
@@ -296,6 +296,10 @@ void main() {
     http_host_and_length_socket.main,
   );
   group('http/input_vars_limit_test.dart', http_input_vars_limit.main);
+  group(
+    'http/interim_status_socket_test.dart',
+    http_interim_status_socket.main,
+  );
   group('http/isolate_sizing_test.dart', http_isolate_sizing.main);
   group('http/json_api_test.dart', http_json_api.main);
   group('http/json_stream_test.dart', http_json_stream.main);
@@ -378,6 +382,7 @@ void main() {
   group('http/live_doctor_shed_test.dart', http_live_doctor_shed.main);
   group('http/load_shedding_test.dart', http_load_shedding.main);
   group('http/max_concurrency_test.dart', http_max_concurrency.main);
+  group('http/request_path_socket_test.dart', http_request_path_socket.main);
   group('http/request_peer_test.dart', http_request_peer.main);
   group(
     'http/request_refused_body_events_test.dart',
@@ -452,6 +457,7 @@ void main() {
   group('session/read_only_session_test.dart', session_read_only_session.main);
   group('session/session_depth_test.dart', session_session_depth.main);
   group('session/session_test.dart', session_session.main);
+  group('session/shared_response_test.dart', session_shared_response.main);
   group('session/test_client_test.dart', session_test_client.main);
   group('session/user_id_outage_test.dart', session_user_id_outage.main);
   group(

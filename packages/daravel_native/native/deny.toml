@@ -1,0 +1,45 @@
+# `cargo deny check` for the core (native-crates.yml), also on the fuzzers
+# with --manifest-path fuzz/Cargo.toml.
+
+[graph]
+targets = [
+    "x86_64-unknown-linux-gnu",
+    "aarch64-unknown-linux-gnu",
+    "x86_64-unknown-linux-musl",
+    "aarch64-unknown-linux-musl",
+    "aarch64-apple-darwin",
+    "x86_64-apple-darwin",
+    "x86_64-pc-windows-msvc",
+]
+
+# RustSec. An advisory that does not concern us is ignored here, with the
+# reason and a date: { id = "RUSTSEC-0000-0000", reason = "..." }.
+[advisories]
+yanked = "deny"
+ignore = []
+
+# None of these is copyleft or asks for more than its text in
+# THIRD_PARTY_NOTICES.md, which tool/native_notices.dart checks. Another
+# licence is a decision, not a line to add in passing.
+[licenses]
+allow = ["MIT", "Apache-2.0"]
+confidence-threshold = 0.9
+# The two crates of this directory, which are on no registry.
+private = { ignore = true }
+unused-license-exception = "allow"
+exceptions = [
+    # libFuzzer itself. In no library that is released.
+    { crate = "libfuzzer-sys", allow = ["NCSA"] },
+]
+
+[bans]
+# One version of each crate: two are twice the advisories.
+multiple-versions = "deny"
+# `foo = "*"` would take whatever comes; the fuzzers' path dependency on
+# the core has no version.
+wildcards = "deny"
+allow-wildcard-paths = true
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

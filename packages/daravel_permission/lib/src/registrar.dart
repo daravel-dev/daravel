@@ -329,7 +329,8 @@ final class PermissionRegistrar {
       }
     });
     // The body may have ended while COMMIT is still pending.
-    await DB.manager.afterCommit(_forget);
+    // ignore: invalid_use_of_internal_member (the rows are on this one)
+    await DB.manager.afterCommitOn(null, _forget);
   }
 
   Detached<Timer>? _again;

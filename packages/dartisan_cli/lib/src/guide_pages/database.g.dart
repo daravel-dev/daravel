@@ -652,7 +652,17 @@ dart run bin/dartisan.dart schema:diff --tables=users --tables=orders
   through `DB`, pushes a job on the `database` queue or fires an event
   whose listener writes, writes into the scratch database, never into the
   database compared. A migration that names another connection
-  (`DB.connection('mysql')`) fails, and the command exits 2.
+  (`DB.connection('mysql')`) fails, and the command exits 2. The tables of
+  Horizon, the activity log, the sessions, broadcasting and Pulse, which are
+  made on the connection of their setting (`HORIZON_STORE_CONNECTION`), are made in
+  the scratch database too. When the default connection is compared and the
+  setting names another one, a table it lacks is no difference: a line names
+  the table and its connection, and what to run to compare it there
+  (`--connection=<that connection> --tables=<table>`). With any other
+  `--connection`, a URL above all, a table it lacks is always a difference,
+  also when the setting puts it elsewhere: the command cannot tell what that
+  database is for. The line says then where the setting puts it. A setting
+  that names the default connection is as none.
 - **Without `--scratch`**, the migrations run in a temporary database on
   the compared database's server: `<database>_schema_diff_<suffix>`,
   dropped at the end, also on Ctrl-C or `SIGTERM` (the command then
@@ -705,7 +715,9 @@ databases.
 
 - **Schema.** The target is migrated with the application's migrations
   first (`--no-migrate` when it already is). Each database gets its own
-  column types rather than a translation of the source's DDL. Tables that
+  column types rather than a translation of the source's DDL. The tables that
+  a setting puts on another connection (`ACTIVITY_LOGGER_DB_CONNECTION`) are
+  made on the target too, and nothing on that connection. Tables that
   no migration creates are listed and skipped, and the `migrations` ledger
   is never copied.
 - **Order and atomicity.** Tables are copied parents first, following the
@@ -1653,7 +1665,17 @@ Transactions follow the zone: nested calls become savepoints, and
 after-commit callbacks (`DB.afterCommit(callback)`, used by queued jobs and
 `Event.dispatchAfterCommit`) run only when the outer transaction commits, and
 at once outside a transaction. `DB.afterRollback(callback)` is the other way
-round: it undoes work outside the database when its level rolls back.
+round: it undoes work outside the database when its level rolls back. Both
+follow the transaction they are called in, on whatever connection it is
+(`DB.transaction(..., connection: 'legacy')`). In a transaction inside one on
+another connection, that is the inner one, as in Laravel. The work then runs
+inside the outer one: with the `database` queue on the outer connection, workers
+see the job once the outer transaction commits, and its rollback takes the job
+away again, although the inner one has committed. A unique job then gives its
+lock back. When the outer one is over by then, because its `timeout:` passed,
+the work runs outside it and the job is queued. When a savepoint of the outer
+one could not roll back (a deadlock on MySQL, a full disk on SQLite), that one
+can only roll back, but its body goes on: the work then runs once it has ended.
 
 `DB.transactionLevel()` says how many levels are open (Laravel's
 `DB::transactionLevel()`: 0 outside, 1 in a transaction, one more per
@@ -2489,6 +2511,9 @@ Without listeners, queries are neither timed nor reported. Register
 listeners once, in a service provider's `boot`: each runs for every query of
 the isolate. `DB.listen`, `DB.listenTransactions` and
 `DB.whenQueryingForLongerThan` return a function that removes the listener.
+An error thrown by a `DB.listen` listener is the error of the query, as in
+Laravel, although the database has done its work by then: catch inside the
+listener what must not fail an `INSERT` that is already written.
 
 When every pooled connection stays busy for `DB_CONNECT_TIMEOUT`, a query or
 transaction throws `PoolExhaustedException` (a `QueryException`) on

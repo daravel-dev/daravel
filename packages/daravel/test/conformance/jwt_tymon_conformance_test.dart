@@ -116,6 +116,32 @@ void main() {
     expect(await userOf(a, tymonToken), 7);
   });
 
+  test('an integer sub, as tymon/jwt-auth 1.x writes it, signs the user '
+      'in', () async {
+    // 1.0.2 hands `getJWTIdentifier()` to lcobucci/jwt 3.3 as it is
+    // (`Providers/JWT/Lcobucci.php`, `encode`), so an integer key stays a
+    // number; 2.x goes through `relatedTo(string)`, which makes it a text.
+    // firebase/php-jwt writes what the application gives it.
+    final a = await app(subjectClass: r'App\Models\User');
+    Future<String> withSub(Object? sub) => a.run(
+      () => Auth.jwtGuard().codec.sign({...payloadOf(tymonToken), 'sub': sub}),
+    );
+    expect(await userOf(a, await withSub(7)), 7);
+    expect(await userOf(a, await withSub('7')), 7);
+    for (final sub in <Object?>[
+      // As the text '7.0' it would find user 7: SQLite compares it with the
+      // integer key as a number.
+      7.0,
+      7.5,
+      true,
+      [7],
+      {'id': 7},
+      null,
+    ]) {
+      expect(await userOf(a, await withSub(sub)), isNull, reason: '$sub');
+    }
+  });
+
   test('a prv for another model class is refused', () async {
     final a = await app(subjectClass: r'App\Models\Admin');
     expect(await userOf(a, tymonToken), isNull);

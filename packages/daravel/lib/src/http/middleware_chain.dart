@@ -15,7 +15,9 @@ abstract interface class MiddlewareStep implements Middleware {
   /// The answer to [request], or null to go on. A failure is thrown.
   FutureOr<Response?> before(Request request);
 
-  /// What becomes of [response], for a [request] that [before] let through.
+  /// What becomes of [response], for a [request] that [before] let through:
+  /// the response itself or a copy of its own, that nothing else has. It
+  /// changes the headers in place only where [Response.isOwn] says so.
   Response after(Request request, Response response);
 }
 
@@ -81,6 +83,7 @@ final class MiddlewareChain {
         continue;
       }
       close();
+      frame._isInner = true;
       final next = frame._next;
       steps = <MiddlewareStep>[];
       inner = (request) => layer.handle(request, next);
@@ -98,6 +101,10 @@ final class MiddlewareChain {
   /// Null where [_inner] is a middleware, which gives a response.
   final FutureOr<Response> Function(Object? result, Request request)? _answer;
   final Rescue _rescue;
+
+  /// Whether a middleware stands around this frame, which gets what the
+  /// frame answers.
+  bool _isInner = false;
 
   /// This frame as the `next` of the layer around it.
   Future<Response> _next(Request request) {
@@ -201,10 +208,20 @@ final class MiddlewareChain {
     var response = answer;
     for (var i = at - 1; i >= 0; i--) {
       try {
-        response = _steps[i].after(request, response);
+        final left = _steps[i].after(request, response);
+        if (!identical(left, response)) {
+          // A copy, which the next step may change; not one that shares the
+          // headers of the application's, as `withStatus` makes.
+          response = left
+            ..isOwn =
+                response.isOwn || !identical(left.headers, response.headers);
+        }
       } catch (error, stackTrace) {
         return _rescued(request, i, error, stackTrace);
       }
+    }
+    if (_isInner) {
+      response.isOwn = false;
     }
     return response;
   }

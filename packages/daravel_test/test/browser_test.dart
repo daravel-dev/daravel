@@ -229,6 +229,19 @@ void main() {
         },
       );
 
+      test('assertRedirect to a path needs a Location', () {
+        final nowhere = TestResponse(
+          status: 302,
+          headers: Headers(const {}),
+          bodyBytes: const [],
+          request: Request.fake(path: '/login'),
+        )..assertRedirect();
+        expect(
+          () => nowhere.assertRedirect('/login'),
+          throwsA(isA<TestFailure>()),
+        );
+      });
+
       test('assertRedirect compares absolute URLs, as Laravel', () async {
         (await client.get('/hop/2'))
             .assertRedirect()

@@ -1,6 +1,6 @@
 ### Added
 
-- `DB.afterCommit(callback)`, Laravel's `DB::afterCommit`: runs the callback once the transaction on the default connection has committed, and at once outside one. It was only on `DB.manager`.
+- `DB.afterCommit(callback)`, Laravel's `DB::afterCommit`: runs the callback once the transaction around it has committed, and at once outside one. It was only on `DB.manager`.
 
 ### Upgrade notes
 

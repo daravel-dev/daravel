@@ -293,6 +293,16 @@ void databaseQueueRq2Tests(DatabaseOpener open) {
           reason: raw,
         );
       }
+      // Whatever it is called.
+      const laravelName = r'{"job":"App\\Jobs\\Send@handle","data":{}}';
+      expect(DatabaseQueue.isForeignPayload(laravelName), isTrue);
+      expect(
+        DatabaseQueue.isForeignPayload(
+          laravelName,
+          isKnownJob: (name) => name == r'App\Jobs\Send@handle',
+        ),
+        isFalse,
+      );
       final registered = JobPayload.forJob(const Commander('ping')).encode();
       expect(DatabaseQueue.isForeignPayload(registered), isTrue);
       expect(

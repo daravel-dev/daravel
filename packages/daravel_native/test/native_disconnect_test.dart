@@ -5,15 +5,16 @@ import 'dart:typed_data';
 
 import 'package:daravel/daravel.dart';
 import 'package:daravel_native/daravel_native.dart';
-import 'package:daravel_native/src/preflight.dart';
 import 'package:test/test.dart';
+
+import 'support/backend.dart';
 
 /// Clients that go away in the middle, many at once, on the native engine
 /// (#762): in the head, in a body read before the route, in one the route
 /// streams, before the answer, and while the answer streams. Nothing of
 /// them stays behind, and the other clients are answered throughout.
 void main() {
-  final unavailable = nativeUnavailableReason();
+  final unavailable = backendUnavailable();
   if (unavailable != null) {
     test('disconnects', () {}, skip: 'Not on this machine: $unavailable');
     return;

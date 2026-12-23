@@ -427,7 +427,7 @@ Object? _attribute(Model model, String attribute) {
 
 Object? _value(Model model, String attribute, {bool raw = false}) {
   final value = raw
-      ? model.attributes[attribute]
+      ? _rawValue(model, attribute)
       : _attribute(model, attribute);
   if (value == null) {
     return null;
@@ -445,6 +445,18 @@ Object? _value(Model model, String attribute, {bool raw = false}) {
     return model.attributes[attribute];
   }
   return value;
+}
+
+/// [attribute] as stored. Of a JSON column that is its text, which PHP reads
+/// from every database (`getAttributeFromArray`); the PostgreSQL driver gives
+/// the value decoded.
+Object? _rawValue(Model model, String attribute) {
+  final value = model.attributes[attribute];
+  return switch (model.modelDefinition.casts[attribute]) {
+    // It leaves JSON text as it is.
+    final JsonCast json => json.set(value),
+    _ => value is Map ? jsonEncode(value) : value,
+  };
 }
 
 bool _isDate(ModelDefinition<Model> definition, String attribute) =>

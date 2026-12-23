@@ -49,7 +49,9 @@ typedef InputTransformer = Object? Function(String key, Object? value);
 final class Request {
   Request._({
     required String method,
-    required this.uri,
+    required this._origin,
+    required this._target,
+    this._uri,
     required this.headers,
     this._remoteAddress,
     this._connection,
@@ -86,15 +88,26 @@ final class Request {
     bool secure = false,
     String listenerAuthority = 'localhost',
   }) {
-    final Uri uri;
+    final target = httpRequest.uri;
+    final hosts = httpRequest.headers[HttpHeaders.hostHeader];
+    final Uri? origin;
+    Uri? uri;
     final Headers headers;
     try {
-      uri = requestUri(
-        httpRequest.uri,
-        httpRequest.headers[HttpHeaders.hostHeader],
+      origin = plainOrigin(
+        target,
+        hosts,
         secure: secure,
         listenerAuthority: listenerAuthority,
       );
+      if (origin == null) {
+        uri = requestUriInFull(
+          target,
+          hosts,
+          secure: secure,
+          listenerAuthority: listenerAuthority,
+        );
+      }
       headers = Headers.fromHttpHeaders(httpRequest.headers);
     } on FormatException {
       throw const BadRequestHttpException('Malformed request URI or Host.');
@@ -103,6 +116,8 @@ final class Request {
     }
     return Request._(
       method: _methodOf(httpRequest.method),
+      origin: origin ?? uri!,
+      target: uri ?? target,
       uri: uri,
       headers: headers,
       connection: httpRequest,
@@ -123,21 +138,34 @@ final class Request {
     required String id,
     String listenerAuthority = 'localhost',
   }) {
-    final Uri uri;
+    final target = exchange.target;
     final headers = exchange.headers;
+    final hosts = headers.valuesOf('host');
+    final Uri? origin;
+    Uri? uri;
     try {
-      uri = requestUri(
-        exchange.target,
-        headers.valuesOf('host'),
+      origin = plainOrigin(
+        target,
+        hosts,
         secure: false,
         listenerAuthority: listenerAuthority,
       );
+      if (origin == null) {
+        uri = requestUriInFull(
+          target,
+          hosts,
+          secure: false,
+          listenerAuthority: listenerAuthority,
+        );
+      }
     } on FormatException {
       throw const BadRequestHttpException('Malformed request URI or Host.');
     }
     final body = exchange.body;
     return Request._(
       method: _methodOf(exchange.method),
+      origin: origin ?? uri!,
+      target: uri ?? target,
       uri: uri,
       headers: headers,
       exchange: exchange,
@@ -209,6 +237,8 @@ final class Request {
     }
     return Request._(
       method: method.toUpperCase(),
+      origin: uri,
+      target: uri,
       uri: uri,
       headers: requestHeaders,
       remoteAddress: ip,
@@ -258,7 +288,14 @@ final class Request {
   void overrideMethod(String method) => _method = method.toUpperCase();
 
   /// Full request URI as received by the server.
-  final Uri uri;
+  Uri get uri => _uri ??= joinRequestUri(_origin, _target);
+  Uri? _uri;
+
+  /// The scheme, host and port of [uri].
+  final Uri _origin;
+
+  /// The path and query of [uri].
+  final Uri _target;
 
   /// Request headers.
   final Headers headers;
@@ -517,7 +554,7 @@ final class Request {
       <FutureOr<void> Function()>[];
 
   /// Path component of the URI.
-  String get path => _path ??= uri.path;
+  String get path => _path ??= _target.path;
   String? _path;
 
   /// Single-valued query parameters: of a name given more than once, the
@@ -536,7 +573,7 @@ final class Request {
   /// Multi-valued query parameters, decoded as [query] decodes them.
   Map<String, List<String>> get queryMulti {
     _checkQueryCount();
-    return _queryAll ??= _queryPairs(uri.query);
+    return _queryAll ??= _queryPairs(_target.query);
   }
 
   Map<String, String>? _querySingle;
@@ -547,7 +584,7 @@ final class Request {
   /// plain key keeps its last value.
   Map<String, Object?> get queryInput {
     _checkQueryCount();
-    return _queryInput ??= parseQueryString(uri.query);
+    return _queryInput ??= parseQueryString(_target.query);
   }
 
   /// Whether the query was counted against [maxInputVars], and the error
@@ -562,7 +599,7 @@ final class Request {
       final limit = maxInputVars;
       if (limit != null) {
         _queryCountError = _overInputVars(
-          _countInputVars(uri.query.codeUnits, limit),
+          _countInputVars(_target.query.codeUnits, limit),
           limit,
         );
       }
@@ -581,7 +618,7 @@ final class Request {
       _forwardedIps.isEmpty ? <String>[remoteAddress] : _forwardedIps;
 
   /// Scheme as seen by the client (`X-Forwarded-Proto` when trusted).
-  String get scheme => _forwardedScheme ?? uri.scheme;
+  String get scheme => _forwardedScheme ?? _origin.scheme;
 
   /// Whether the client connection used HTTPS.
   bool get isSecure => scheme == 'https';
@@ -608,7 +645,7 @@ final class Request {
   /// Host as seen by the client, without a port (`X-Forwarded-Host` when
   /// trusted; Symfony's `getHost()`). An IPv6 address comes without its
   /// brackets.
-  String get host => _forwardedHost ?? uri.host;
+  String get host => _forwardedHost ?? _origin.host;
 
   /// Port as seen by the client (Symfony's `getPort()`): from a trusted
   /// proxy's `X-Forwarded-Port`, else the port of its `X-Forwarded-Host`,
@@ -619,8 +656,8 @@ final class Request {
       return forwarded;
     }
     // A forwarded host without a port says nothing about the Host's.
-    if (_forwardedHost == null && uri.hasPort) {
-      return uri.port;
+    if (_forwardedHost == null && _origin.hasPort) {
+      return _origin.port;
     }
     return scheme == 'https' ? 443 : 80;
   }
@@ -633,7 +670,7 @@ final class Request {
   /// Scheme, host (with a non-default port) and path, without the query
   /// string or trailing slash (Laravel `$request->url()`), e.g.
   /// `http://localhost/api/users`.
-  String get url => trimTrailingSlashes('$schemeAndHttpHost${uri.path}');
+  String get url => trimTrailingSlashes('$schemeAndHttpHost${_target.path}');
 
   /// Scheme and host, with a non-default port, as the client sees them
   /// (Laravel's `$request->schemeAndHttpHost()`): `https://example.com`,
@@ -680,7 +717,7 @@ final class Request {
   /// the escapes of characters that need none decoded, as [Uri] reads the
   /// request (`%7e` is `~`).
   String get fullUrl {
-    final query = uri.query;
+    final query = _target.query;
     return query.isEmpty ? url : '$url$_question$query';
   }
 
@@ -714,7 +751,8 @@ final class Request {
   }
 
   /// `/?` at the root (where [url] has no path), as Laravel.
-  String get _question => uri.path == '/' || uri.path.isEmpty ? '/?' : '?';
+  String get _question =>
+      _target.path == '/' || _target.path.isEmpty ? '/?' : '?';
 
   String _withQuery(Map<String, Object?> query) {
     final encoded = encodePhpQuery(query);
@@ -1662,14 +1700,15 @@ final class Request {
     Map<String, String> attributes = const <String, String>{},
   }) async {
     final input = _all();
-    return Validator(
+    final answer = Validator(
       input is Future<Map<String, Object?>> ? await input : input,
       rules,
       messages: messages,
       attributes: attributes,
       container: Container.currentOrNull,
       locale: this.attributes['locale'] as String? ?? currentLocale(),
-    ).validate();
+    ).validateNow();
+    return answer is Future<ValidatedData> ? await answer : answer;
   }
 
   /// Schedules [callback] to run after the response has been sent
@@ -1723,7 +1762,7 @@ final class Request {
   }
 
   @override
-  String toString() => 'Request($method ${uri.path})';
+  String toString() => 'Request($method ${_target.path})';
 }
 
 /// Parses a query string (or form body) the way PHP's `parse_str` fills

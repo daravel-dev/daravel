@@ -73,6 +73,22 @@ void main() {
     ]);
   });
 
+  test('each tells how long it waited, once', () async {
+    await open(make());
+    final waits = <Duration>[];
+    driver.queryWaited = waits.add;
+    final held = hold();
+    final answers = [for (var i = 0; i < 5; i++) read(i)];
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    held.complete();
+    await Future.wait(answers);
+    expect(server.asked, [0, 1, 2, 3, 4, null]);
+    expect(waits, hasLength(5));
+    waits.sort();
+    expect(waits.first, Duration.zero);
+    expect(waits[1], greaterThan(const Duration(milliseconds: 15)));
+  });
+
   test('without the setting each goes alone', () async {
     await open(make(shared: 0));
     expect(server.texts, isNot(contains(contains('aurora'))));

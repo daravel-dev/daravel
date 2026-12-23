@@ -1,0 +1,367 @@
+// What becomes of connections when an isolate, a server or an answer ends
+// in the middle.
+// ignore_for_file: experimental_member_use
+@TestOn('!windows')
+library;
+
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:isolate';
+import 'dart:typed_data';
+
+import 'package:daravel/daravel.dart';
+import 'package:daravel_native/native_core.dart';
+import 'package:test/test.dart';
+
+import '../support/backend.dart';
+
+/// Longer than the end of a connection takes, far less than a deadline.
+const _soon = Duration(seconds: 2);
+
+/// Says goodbye as a driver does, closes, and ends at once.
+Future<void> _leave(int port) async {
+  final socket = await CoreSocket.connect(
+    NativeCore.instance!,
+    '127.0.0.1',
+    port,
+  );
+  socket.write(utf8.encode('bye'));
+  unawaited(socket.close());
+  Isolate.exit();
+}
+
+/// Serves, holds a connection, and ends without a word when told to.
+Future<void> _vanish((int, SendPort) at) async {
+  final (port, told) = at;
+  await CoreSocket.connect(NativeCore.instance!, '127.0.0.1', port);
+  final server = await CoreTransport().bind(
+    const ServeOptions(host: '127.0.0.1', port: 0),
+    (_) {},
+  );
+  final end = RawReceivePort();
+  end.handler = (Object? _) => Isolate.exit();
+  told.send((server.port, end.sendPort));
+}
+
+/// Stops the second server of an isolate by force while a connection that it
+/// upgraded is open and never ends; then ends without a word when told to.
+Future<void> _forced(SendPort told) async {
+  Future<ServerTransportListener> serve(
+    void Function(ServerTransportExchange exchange) onExchange,
+  ) => CoreTransport().bind(
+    const ServeOptions(host: '127.0.0.1', port: 0),
+    onExchange,
+  );
+  await serve((_) {}); // Has the isolate's core, so the next has its own.
+  final upgraded = Completer<Socket>();
+  final server = await serve(
+    (exchange) => upgraded.complete(
+      (exchange as ServerTransportUpgradable).detach(const []),
+    ),
+  );
+  final end = RawReceivePort();
+  end.handler = (Object? _) => Isolate.exit();
+  told.send((server.port, end.sendPort));
+  // It never ends: that is the test.
+  // ignore: close_sinks
+  final socket = await upgraded.future;
+  socket.listen((_) {});
+  await server.forceClose();
+  socket.write('still here');
+}
+
+/// Serves one request, closes, and has nothing more to do.
+Future<void> _serveAndClose(SendPort told) async {
+  final served = Completer<void>();
+  final server = await CoreTransport().bind(
+    const ServeOptions(host: '127.0.0.1', port: 0),
+    (exchange) {
+      unawaited(_answer(exchange, utf8.encode('done')));
+      served.complete();
+    },
+  );
+  told.send(server.port);
+  await served.future;
+  await server.close();
+}
+
+Future<void> _answer(ServerTransportExchange exchange, List<int> bytes) =>
+    exchange.respond(
+      ServerTransportResponse(status: 200, headers: Headers(), bytes: bytes),
+    );
+
+Future<String> _get(int port, String path) async {
+  final socket = await Socket.connect('127.0.0.1', port);
+  socket.write('GET $path HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n');
+  try {
+    return await utf8.decodeStream(socket);
+  } on SocketException {
+    return 'reset';
+  } finally {
+    socket.destroy();
+  }
+}
+
+void main() {
+  final core = testCore();
+  if (core == null) {
+    test('the end of a core', () {}, skip: 'No library of the core here.');
+    return;
+  }
+
+  late ServerSocket database;
+  late StreamIterator<Socket> connections;
+  setUp(() async {
+    database = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+    connections = StreamIterator(database);
+  });
+  tearDown(() async {
+    await connections.cancel();
+    await database.close();
+  });
+
+  test('a close reaches the peer though the isolate ends at once', () async {
+    await Isolate.spawn(_leave, database.port);
+    expect(await connections.moveNext(), isTrue);
+    expect(await utf8.decodeStream(connections.current).timeout(_soon), 'bye');
+  });
+
+  test(
+    'an isolate that just ends closes its connections and its server',
+    () async {
+      final told = ReceivePort();
+      await Isolate.spawn(_vanish, (database.port, told.sendPort));
+      expect(await connections.moveNext(), isTrue);
+      final (port, end) = await told.first as (int, SendPort);
+      final client = await Socket.connect('127.0.0.1', port);
+      addTearDown(client.destroy);
+      final ended = [
+        connections.current.drain<void>(),
+        client.drain<void>(),
+      ].map((end) => end.catchError((Object _) {})).wait;
+      end.send(null);
+      await ended.timeout(_soon);
+      await expectLater(
+        Socket.connect('127.0.0.1', port),
+        throwsA(isA<SocketException>()),
+      );
+    },
+  );
+
+  test('a server of its own core, stopped by force: a connection that it '
+      'upgraded goes on, and ends with the isolate', () async {
+    final told = ReceivePort();
+    await Isolate.spawn(_forced, told.sendPort);
+    final (port, end) = await told.first as (int, SendPort);
+    final client = await Socket.connect('127.0.0.1', port);
+    addTearDown(client.destroy);
+    client.write('GET / HTTP/1.1\r\nHost: a\r\n\r\n');
+    final got = StreamIterator(client);
+    expect(await got.moveNext().timeout(_soon), isTrue);
+    expect(utf8.decode(got.current), 'still here');
+    end.send(null);
+    expect(await got.moveNext().timeout(_soon), isFalse);
+  });
+
+  test('an isolate ends by itself once its server closed', () async {
+    final told = ReceivePort();
+    final ended = ReceivePort();
+    await Isolate.spawn(_serveAndClose, told.sendPort, onExit: ended.sendPort);
+    expect(await _get(await told.first as int, '/'), endsWith('done'));
+    await ended.first.timeout(_soon);
+  });
+
+  test('a server that closed leaves the core to the next', () async {
+    Future<ServerTransportListener> serve(String text) => CoreTransport().bind(
+      const ServeOptions(host: '127.0.0.1', port: 0),
+      (exchange) => unawaited(_answer(exchange, utf8.encode(text))),
+    );
+    final first = await serve('first');
+    expect(await _get(first.port, '/'), endsWith('first'));
+    await first.close();
+    expect(core.http, isNull);
+    final second = await serve('second');
+    addTearDown(second.forceClose);
+    expect(core.http, isNotNull);
+    // Late, and none of its business.
+    await first.forceClose();
+    await first.close();
+    expect(await _get(second.port, '/'), endsWith('second'));
+  });
+
+  for (final how in ['close', 'forceClose']) {
+    test('a server stopped by force from within its $how leaves the core to '
+        'the next', () async {
+      Future<ServerTransportListener> serve(String text) =>
+          CoreTransport().bind(
+            const ServeOptions(host: '127.0.0.1', port: 0),
+            (exchange) => unawaited(_answer(exchange, utf8.encode(text))),
+          );
+      final first = await serve('first');
+      final second = Completer<ServerTransportListener>();
+      // Heard in the last turn of the first server, which its end works. A
+      // close works one before that, which makes the last one hear more.
+      final listener = await RawServerSocket.bind('127.0.0.1', 0);
+      addTearDown(listener.close);
+      final here = await CoreSocket.connect(core, '127.0.0.1', listener.port);
+      final there = await listener.first;
+      addTearDown(there.close);
+      var turns = how == 'close' ? 2 : 1;
+      here.listen((event) {
+        if (event != RawSocketEvent.read) return;
+        here.read();
+        if (--turns > 0) {
+          there.write([1]);
+        } else if (turns == 0) {
+          unawaited(first.forceClose());
+          second.complete(serve('second'));
+        }
+      });
+      await Future<void>.delayed(Duration.zero);
+      // Nothing is waited for from here on, so it is not heard before.
+      there.write([1]);
+      sleep(const Duration(milliseconds: 50));
+      final ended = how == 'close' ? first.close() : first.forceClose();
+      await ended.timeout(_soon);
+      final next = await second.future.timeout(_soon);
+      addTearDown(next.forceClose);
+      expect(core.http, isNotNull);
+      expect(await _get(next.port, '/'), endsWith('second'));
+      await here.close();
+    });
+  }
+
+  test('a client may take its time without a send timeout', () async {
+    // The other one shows that the time is long enough.
+    for (final (timeout, isWhole) in [
+      (Duration.zero, true),
+      (const Duration(milliseconds: 100), false),
+    ]) {
+      final long = Uint8List(24 << 20);
+      final server = await CoreTransport(sendTimeout: timeout).bind(
+        const ServeOptions(host: '127.0.0.1', port: 0),
+        (exchange) => unawaited(_answer(exchange, long)),
+      );
+      addTearDown(server.forceClose);
+      final client = await Socket.connect('127.0.0.1', server.port);
+      client.write('GET / HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n');
+      var got = 0;
+      final ended = Completer<void>();
+      final reads = client.listen(
+        (bytes) => got += bytes.length,
+        onError: (Object _) {},
+        onDone: ended.complete,
+      )..pause();
+      await Future<void>.delayed(const Duration(milliseconds: 900));
+      reads.resume();
+      await ended.future.timeout(_soon * 2);
+      await reads.cancel();
+      expect(got > long.length, isWhole, reason: '$timeout: $got');
+      client.destroy();
+    }
+  });
+
+  test('a body that is no bytes costs its own answer only', () async {
+    final logged = <String>[];
+    core.log = logged.add;
+    final server = await CoreTransport().bind(
+      const ServeOptions(host: '127.0.0.1', port: 0),
+      (exchange) async {
+        try {
+          await _answer(
+            exchange,
+            exchange.target.path == '/bad'
+                ? <Object>[1, 'x'].cast<int>()
+                : utf8.encode('hello'),
+          );
+        } on TypeError {
+          exchange.abort();
+        }
+      },
+    );
+    addTearDown(server.forceClose);
+    final socket = await CoreSocket.connect(core, '127.0.0.1', database.port);
+    expect(await connections.moveNext(), isTrue);
+    for (var i = 0; i < 5; i++) {
+      expect(await _get(server.port, '/bad'), anyOf('', 'reset'));
+      expect(await _get(server.port, '/'), endsWith('\r\n\r\nhello'));
+    }
+    socket.write(utf8.encode('still here'));
+    await socket.close();
+    expect(await utf8.decodeStream(connections.current), 'still here');
+    expect(logged, isEmpty);
+  });
+
+  test('a server that ends while it hears of a request leaves the next one '
+      'alone', () async {
+    final again = Completer<ServerTransportListener>();
+    late final ServerTransportListener first;
+    first = await CoreTransport().bind(
+      const ServeOptions(host: '127.0.0.1', port: 0),
+      (_) {
+        unawaited(first.forceClose());
+        again.complete(
+          CoreTransport().bind(
+            ServeOptions(host: '127.0.0.1', port: first.port),
+            (exchange) => unawaited(_answer(exchange, utf8.encode('second'))),
+          ),
+        );
+      },
+    );
+    expect(await _get(first.port, '/'), anyOf('', 'reset'));
+    final second = await again.future;
+    addTearDown(second.forceClose);
+    expect(await _get(second.port, '/'), endsWith('\r\n\r\nsecond'));
+  });
+
+  test('a client that never reads holds back what it is sent', () async {
+    // Both ways out of the application: an answer that streams, and the
+    // socket of a connection it upgraded.
+    for (final upgraded in [false, true]) {
+      final chunk = List<int>.filled(16 << 10, 1);
+      var made = 0;
+      Stream<List<int>> endless() async* {
+        while (true) {
+          made += chunk.length;
+          yield chunk;
+        }
+      }
+
+      final server = await CoreTransport().bind(
+        const ServeOptions(host: '127.0.0.1', port: 0),
+        (exchange) {
+          if (upgraded) {
+            (exchange as ServerTransportUpgradable)
+                .detach(const [])
+                .addStream(endless())
+                .ignore();
+          } else {
+            exchange
+                .respond(
+                  ServerTransportResponse(
+                    status: 200,
+                    headers: Headers(),
+                    stream: endless(),
+                  ),
+                )
+                .ignore();
+          }
+        },
+      );
+      addTearDown(server.forceClose);
+      final client = await RawSocket.connect('127.0.0.1', server.port);
+      client
+        ..readEventsEnabled = false
+        ..write(utf8.encode('GET / HTTP/1.1\r\nHost: a\r\n\r\n'));
+      var before = -1;
+      while (made != before) {
+        before = made;
+        await Future<void>.delayed(const Duration(milliseconds: 200));
+      }
+      // What the system's buffers take on both sides, and no more.
+      expect(made, inInclusiveRange(32 << 10, 16 << 20), reason: '$upgraded');
+      await client.close();
+    }
+  });
+}

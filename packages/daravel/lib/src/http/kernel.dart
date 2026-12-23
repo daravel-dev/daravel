@@ -25,6 +25,7 @@ import 'middleware_chain.dart';
 import 'multipart.dart';
 import 'request.dart';
 import 'response.dart';
+import 'serve_clock.dart';
 
 /// Laravel's `SubstituteBindings`, in the place [RouteEntry] gives it.
 final class _SubstituteBindings implements MiddlewareStep {
@@ -180,7 +181,8 @@ final class HttpKernel {
       response! as Response;
 
   /// Handles a single request and always yields a response.
-  Future<Response> handle(Request request) async => respond(request);
+  Future<Response> handle(Request request) async =>
+      (await respond(request))..isOwn = false;
 
   /// [handle], for the server: the response itself when nothing on its way
   /// had to wait.
@@ -276,6 +278,7 @@ final class HttpKernel {
     if (!needsTerminate(request)) {
       return;
     }
+    response.isOwn = false;
     final layers = <Middleware>[
       // The same order as the request went through them.
       ...middleware.orderedGlobal,
@@ -411,10 +414,17 @@ final class HttpKernel {
       if (response is Future<Response>) {
         return _rendered(request, response, observed: true);
       }
-      observeRoute?.call(request, response);
+      _observed(request, response);
       return response;
     } catch (error, stackTrace) {
       return exceptions.handle(error, stackTrace, request);
+    }
+  }
+
+  void _observed(Request request, Response response) {
+    if (observeRoute case final observe?) {
+      response.isOwn = false;
+      observe(request, response);
     }
   }
 
@@ -427,7 +437,7 @@ final class HttpKernel {
     try {
       final response = await pending;
       if (observed) {
-        observeRoute?.call(request, response);
+        _observed(request, response);
       }
       return response;
     } catch (error, stackTrace) {
@@ -471,9 +481,13 @@ final class HttpKernel {
 
   /// The response a handler's [result] stands for.
   static FutureOr<Response> _answer(Object? result, Request request) =>
-      result is PreparedResponsable
-      ? result.prepare(request).then((_) => toResponse(result, request))
-      : toResponse(result, request);
+      switch (result) {
+        PreparedResponsable() =>
+          result.prepare(request).then((_) => toResponse(result, request)),
+        // The application's, whatever it does with it.
+        Response() || Responsable() => toResponse(result, request),
+        _ => toResponse(result, request)..isOwn = true,
+      };
 
   /// The answer to [error] of a route under [token]. A handler that ends
   /// because its request was cancelled has not failed: that is not
@@ -795,18 +809,23 @@ final class HttpKernel {
     try {
       final scope = Container.current.currentScope;
       if (scope != null && scope.get<LogContext>() == null) {
-        // The W3C trace context, under OpenTelemetry's names; never the
-        // tracestate.
+        // Read now, also for the application: the request may have other
+        // headers by the time it asks.
+        final id = request.id;
         final trace = request.traceContext;
         scope.put<LogContext>(
-          LogContext(<String, Object?>{
-            'request_id': request.id,
-            if (trace != null) ...<String, Object?>{
-              'trace_id': trace.traceId,
-              'span_id': trace.spanId,
-              'parent_span_id': trace.parentId,
+          LogContext.lazy(
+            () => <String, Object?>{
+              'request_id': id,
+              // The W3C trace context, under OpenTelemetry's names; never
+              // the tracestate.
+              if (trace != null) ...<String, Object?>{
+                'trace_id': trace.traceId,
+                'span_id': trace.spanId,
+                'parent_span_id': trace.parentId,
+              },
             },
-          }),
+          ),
         );
       }
     } on StateError {
@@ -874,7 +893,6 @@ final class _Deadlines {
 
   static const Duration _coarseFrom = Duration(seconds: 2);
   static const Duration _interval = Duration(seconds: 1);
-  static final Stopwatch _clock = Stopwatch()..start();
 
   final Set<_Deadline> _pending = <_Deadline>{};
   Timer? _sweeper;
@@ -894,7 +912,7 @@ final class _Deadlines {
       _sweeper ??= Zone.root.run(() => Timer.periodic(_interval, _sweep));
     }
     if (token == null) {
-      final at = _clock.elapsedMicroseconds + timeout.inMicroseconds;
+      final at = ServeClock.read() + timeout.inMicroseconds;
       final work = run(request);
       if (work is! Future<Response>) {
         return work;
@@ -907,7 +925,7 @@ final class _Deadlines {
       return work.timeout(
         timeout,
         onTimeout: () {
-          final at = _clock.elapsedMicroseconds;
+          final at = ServeClock.read();
           void ended() => _late(request, at);
           work.then((_) => ended(), onError: (Object _) => ended());
           _report(request, timeout);
@@ -916,7 +934,7 @@ final class _Deadlines {
       );
     }
     final deadline = _Deadline(
-      _clock.elapsedMicroseconds + timeout.inMicroseconds,
+      ServeClock.read() + timeout.inMicroseconds,
       timeout,
       request,
       token,
@@ -967,7 +985,7 @@ final class _Deadlines {
       _sweeper = null;
       return;
     }
-    final now = _clock.elapsedMicroseconds;
+    final now = ServeClock.read();
     _expire([
       for (final deadline in _pending)
         if (deadline.at <= now) deadline,
@@ -1012,7 +1030,7 @@ final class _Deadlines {
 
   void _late(Request request, int at) {
     try {
-      onLate(request, Duration(microseconds: _clock.elapsedMicroseconds - at));
+      onLate(request, Duration(microseconds: ServeClock.read() - at));
     } on Object catch (error, stackTrace) {
       Zone.current.print(
         '[daravel] Reporting a timeout failed: $error\n$stackTrace',
@@ -1029,7 +1047,7 @@ final class _Deadlines {
 final class _Deadline {
   _Deadline(this.at, this.timeout, this.request, this.token, this.zone);
 
-  /// Microseconds on [_Deadlines._clock].
+  /// By [ServeClock].
   final int at;
   final Duration timeout;
   final Request request;

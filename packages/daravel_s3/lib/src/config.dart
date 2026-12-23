@@ -64,9 +64,14 @@ final class S3Config implements ConfigSection {
   /// `public` sends `x-amz-acl: public-read` with each write.
   final String visibility;
 
-  /// Errors for an `s3` default disk without credentials or a bucket.
-  static Iterable<ConfigIssue> check(Env env, ConfigRepository config) {
-    if (config.section<StorageConfig>().defaultDisk != 's3') {
+  /// Errors for a default disk [disk], the bucket's, without credentials or a
+  /// bucket.
+  static Iterable<ConfigIssue> check(
+    Env env,
+    ConfigRepository config, {
+    String disk = 's3',
+  }) {
+    if (config.section<StorageConfig>().defaultDisk != disk) {
       return const [];
     }
     final s3 = config.section<S3Config>();
@@ -79,7 +84,7 @@ final class S3Config implements ConfigSection {
         if (value.isEmpty)
           ConfigIssue(
             ConfigIssueLevel.error,
-            'S3: FILESYSTEM_DISK is s3 but $name is empty.',
+            'S3: FILESYSTEM_DISK is $disk but $name is empty.',
           ),
       if (s3.visibility != 'private' && s3.visibility != 'public')
         ConfigIssue(
