@@ -44,7 +44,11 @@ enum GraphLevel implements JsonSerializable {
 /// Models, relations and values made from a seed: the same graph for the
 /// same seed, however often it is made.
 final class JsonGraphs {
-  JsonGraphs(int seed) : _random = Random(seed);
+  JsonGraphs(int seed, {this.plain = false}) : _random = Random(seed);
+
+  /// Whether every model has to write itself: no class with a `toJson` or
+  /// `getAttr` of its own, no two members of one name, nothing that fails.
+  final bool plain;
 
   final Random _random;
 
@@ -94,7 +98,7 @@ final class JsonGraphs {
     14 => -9223372036854775808,
     15 => 1767225600,
     16 => _pick([0.0, -0.0, 1.5, -12.75, 1e21, 1.7e308, 5e-324, 100.0]),
-    17 => _one(8) ? _pick([double.nan, double.infinity]) : 0.1,
+    17 => !plain && _one(8) ? _pick([double.nan, double.infinity]) : 0.1,
     18 => true,
     19 => false,
     20 => DateTime.utc(2026, 1, 2, 3, 4, 5, 6, 7),
@@ -113,8 +117,8 @@ final class JsonGraphs {
     29 => <String, Object?>{},
     30 => GraphState.closed,
     31 => GraphLevel.high,
-    32 => _one(6) ? BigInt.parse('18446744073709551615') : 7,
-    _ => _one(10) ? Object() : 'open',
+    32 => !plain && _one(6) ? BigInt.parse('18446744073709551615') : 7,
+    _ => !plain && _one(10) ? Object() : 'open',
   };
 
   Cast _cast() => switch (_random.nextInt(18)) {
@@ -163,7 +167,7 @@ final class JsonGraphs {
 
   /// A definition with [columns].
   ModelDefinition<GraphModel> definition(List<String> columns) {
-    final kind = _random.nextInt(20);
+    final kind = plain ? 2 : _random.nextInt(20);
     late final ModelDefinition<GraphModel> made;
     return made = ModelDefinition<GraphModel>(
       table: 'graphs',
@@ -175,16 +179,25 @@ final class JsonGraphs {
       guarded: const [],
       casts: {
         for (final name in columns)
-          if (_one(2)) name: _cast(),
+          if (_one(2))
+            // Those that take any value there is.
+            name: plain ? _pick([.string, .boolean]) : _cast(),
       },
-      accessors: _one(4)
+      accessors: plain
+          ? {
+              for (final name in _some(columns, 2))
+                if (_one(4)) name: (_) => 'computed',
+            }
+          : _one(4)
           ? {
               for (final name in _some([...columns, 'extra'], 2))
                 name: _accessor(_one(4)),
               'appended_late': (_) => 'late',
             }
           : const {},
-      appends: _one(6) ? _some([...columns, 'extra', 'author'], 2) : const [],
+      appends: !plain && _one(6)
+          ? _some([...columns, 'extra', 'author'], 2)
+          : const [],
       hidden: _one(4) ? _some([...columns, ..._relationNames], 3) : const [],
       visible: _one(6) ? _some([...columns, ..._relationNames], 6) : const [],
       timestamps: !_one(4),
@@ -216,7 +229,9 @@ final class JsonGraphs {
     final related = depth == 0
         ? const <GraphModel>[]
         : this.models(1 + _random.nextInt(3), depth - 1, hydrate);
-    final relations = _some(_relationNames, _one(4) ? 3 : 1);
+    final relations = plain
+        ? _some(const ['owner', 'replies', 'likedBy'], 3)
+        : _some(_relationNames, _one(4) ? 3 : 1);
     for (final model in models) {
       if (depth > 0) {
         for (final name in relations) {
@@ -230,7 +245,7 @@ final class JsonGraphs {
           });
         }
       }
-      if (_one(12)) {
+      if (!plain && _one(12)) {
         model.pivot = {'role': 'x', 'at': DateTime.utc(2026), 'n': value()};
       }
       if (names.isNotEmpty && _one(10)) {
@@ -246,11 +261,11 @@ final class JsonGraphs {
       if (_one(12)) {
         model.makeVisible([_pick(_names), _pick(_relationNames)]);
       }
-      if (_one(20)) {
+      if (!plain && _one(20)) {
         model.append(['extra_append', if (names.isNotEmpty) _pick(names)]);
       }
     }
-    if (_one(60) && related.isNotEmpty) {
+    if (!plain && _one(60) && related.isNotEmpty) {
       related.first.setRelation('author', models.first);
       models.first.setRelation('author', related.first);
     }

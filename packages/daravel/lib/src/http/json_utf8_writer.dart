@@ -108,6 +108,30 @@ Uint8List? _written(
 @visibleForTesting
 int? get idleJsonUtf8BufferBytes => JsonUtf8Writer._idle?._buffer.length;
 
+/// Lets the next call begin with a buffer of [bytes] bytes, which has to grow
+/// at any place there is.
+@visibleForTesting
+void startJsonUtf8BufferWith(int bytes) =>
+    JsonUtf8Writer._idle = JsonUtf8Writer._(bytes);
+
+/// How models were written, counted with assertions on only: how many wrote
+/// themselves (or were copied from where they had), how many were left to
+/// their `toJson`, and how many answers began again after a failure. For the
+/// tests, which compare the two ways and have to know which one was taken.
+final class JsonModelTally {
+  JsonModelTally._();
+
+  /// The count of this isolate.
+  static final JsonModelTally instance = JsonModelTally._();
+
+  int direct = 0;
+  int left = 0;
+  int failed = 0;
+
+  /// Begins again.
+  void clear() => direct = left = failed = 0;
+}
+
 /// The name of a JSON member as its bytes with what stands around it,
 /// `,"name":`, for [JsonUtf8Writer.writeKey]: worked out once and written
 /// eight bytes at a time.
@@ -273,6 +297,7 @@ final class JsonUtf8Writer {
         return true;
       }
     } catch (_) {
+      assert(++JsonModelTally.instance.failed > 0, 'counts');
       _modelsWrite = false;
     } finally {
       _inModel = false;
@@ -562,14 +587,18 @@ final class JsonUtf8Writer {
           bytes[i + 2] == 0xBF) {
         return false;
       }
-      // Six bytes at most for one, and the quote.
-      _ensure(at - _length + (end - i) * 6 + 1);
+      // Six bytes at most for one, and the quote. A new buffer takes over
+      // what [_length] covers.
+      final start = _length;
+      _length = at;
+      _ensure((end - i) * 6 + 1);
       out = _buffer;
       while (i < end) {
         final byte = bytes[i++];
         if (byte >= 0x80) {
           final more = _continuation(bytes, i, end, byte);
           if (more < 0) {
+            _length = start;
             return false;
           }
           out[at++] = byte;

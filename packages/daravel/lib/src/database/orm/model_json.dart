@@ -219,10 +219,14 @@ final class _JsonPlan {
     if (last != null && identical(last.relation, name)) {
       return last;
     }
-    return _lastRelation = _relations[name] ??= _JsonRelation(
+    return _lastRelation = _kept<_JsonRelation>(
+      _relations,
       name,
-      snake ? Model._snake(name) : name,
-      shown: shows(name),
+      () => _JsonRelation(
+        name,
+        snake ? Model._snake(name) : name,
+        shown: shows(name),
+      ),
     );
   }
 
@@ -230,19 +234,39 @@ final class _JsonPlan {
   final Map<String, _JsonRelation> _relations = {};
 
   /// The key of an append, or of the pivot.
-  JsonKey member(String name) => _members[name] ??= JsonKey(name);
+  JsonKey member(String name) => _kept(_members, name, () => JsonKey(name));
   final Map<String, JsonKey> _members = {};
 
-  _JsonColumn column(String name) => _columns[name] ??= _JsonColumn(
-    JsonKey(name),
-    _kindOf(name),
-    shown: shows(name),
-    runsCode:
-        accessors.contains(name) ||
-        casts[name] is CustomCast ||
-        // An enum may have a `toJson` of its own.
-        casts[name] is EnumCast,
+  _JsonColumn column(String name) => _kept(
+    _columns,
+    name,
+    () => _JsonColumn(
+      JsonKey(name),
+      _kindOf(name),
+      shown: shows(name),
+      runsCode:
+          accessors.contains(name) ||
+          casts[name] is CustomCast ||
+          // An enum may have a `toJson` of its own.
+          casts[name] is EnumCast,
+    ),
   );
+
+  /// What [made] has for [name], or what [make] gives, kept there.
+  static T _kept<T>(Map<String, T> made, String name, T Function() make) {
+    final known = made[name];
+    if (known != null) {
+      return known;
+    }
+    if (made.length >= _keptNames) {
+      made.clear();
+    }
+    return made[name] = make();
+  }
+
+  /// The names kept of each sort: an unguarded model, or a query, can be
+  /// given names without end.
+  static const int _keptNames = 1000;
 
   _JsonKind _kindOf(String name) {
     if (accessors.contains(name)) {
@@ -365,11 +389,13 @@ bool _writeModel(Model model, JsonUtf8Writer out) {
   final definition = model.modelDefinition;
   var plan = plans.plan(definition);
   if (!plan.writes(model)) {
+    assert(++JsonModelTally.instance.left > 0, 'counts');
     return false;
   }
   final attributes = model._attributes;
   var appends = model._appendedNames;
   if (_namesMeet(model, plan, attributes, appends)) {
+    assert(++JsonModelTally.instance.left > 0, 'counts');
     return false;
   }
   bool Function(String name)? shows;
@@ -453,6 +479,7 @@ bool _writeModel(Model model, JsonUtf8Writer out) {
       ..writeValue(pivot);
   }
   out.closeObject(start);
+  assert(++JsonModelTally.instance.direct > 0, 'counts');
   return true;
 }
 
@@ -516,6 +543,7 @@ void _writeRelation(Object? value, JsonUtf8Writer out, _JsonPlans plans) {
       out.writeNull();
     case final Model model:
       if (plans.writeAgain(model, out)) {
+        assert(++JsonModelTally.instance.direct > 0, 'counts');
         return;
       }
       final start = out.length;
