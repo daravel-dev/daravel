@@ -46,8 +46,9 @@ void main() {
         expect(phpDateMatchesFormat(text, format), isTrue, reason: text);
       }
       expect(phpDateMatchesFormat('8640000000000.500000', 'U.u'), isFalse);
-      // `u` writes six digits.
-      expect(phpDateMatchesFormat('1700000000.12', 'U.u'), isFalse);
+      // `u` writes six digits; Laravel compares numbers as numbers.
+      expect(phpDateMatchesFormat('1700000000.12', 'U.u'), isTrue);
+      expect(phpDateMatchesFormat('1700000000.5', 'U.u'), isTrue);
     });
 
     test('what PHP reads differently fails', () {
