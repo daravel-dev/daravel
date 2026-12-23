@@ -412,6 +412,13 @@ Selama gangguan, keduanya membaca hitungan milik server sendiri, sehingga login
 yang bertanya dulu sebelum menghitung juga dihentikan. `limiter.clear`
 menghapus hitungan itu; hitungan di store tetap ada sampai window-nya berakhir.
 
+Di dalam `DB.transaction` pada koneksi milik `CACHE_LIMITER=database`, limiter,
+termasuk `attempt`, justru melempar error yang mengakhiri transaksi itu: di
+PostgreSQL setiap error query, karena setiap query sesudahnya ditolak, dan di
+database lain deadlock, lock timeout, atau error yang membuat SQLite melakukan
+rollback. `attempts:` lalu mengulang transaksinya bila itu bisa menolong.
+Tanyakan limiter sebelum transaksi dan panggil `clear` sesudahnya.
+
 Batas yang harus berlaku di semua server apa pun yang terjadi bisa
 fail-closed: selama store-nya tidak bisa menghitung, setiap request mendapat
 `429` dengan `Retry-After: 1`, termasuk request user Anda sendiri.

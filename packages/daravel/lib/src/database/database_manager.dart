@@ -1471,6 +1471,20 @@ final class DatabaseManager {
   Future<bool> isRetryable(Object error, {String? connection}) async =>
       _isRetryable(await this.connection(connection), error);
 
+  /// Whether the open transaction on [connection] cannot go on after [error],
+  /// which a query of it threw: PostgreSQL refuses every query after any
+  /// error, SQLite rolls back at some by itself (`SQLITE_FULL`), and at a
+  /// deadlock or a lock timeout `transaction(attempts:)` starts it again. To
+  /// be asked in the zone of the transaction, by what would go on otherwise.
+  @internal
+  Future<bool> endsTransaction(Object error, {String? connection}) async {
+    final driver = await this.connection(connection);
+    return error is QueryException && driver.dialect == SqlDialect.postgres ||
+        driver is SqliteDriver && driver.rolledBackItself ||
+        _isRetryable(driver, error) ||
+        !transactionUsableOn(connection);
+  }
+
   /// Whether [error], thrown by a query on [connection], is the database
   /// refusing a value as its column's type (a data exception, SQLSTATE
   /// class 22: PostgreSQL's, or a driver's [DataExceptionErrors]). Route

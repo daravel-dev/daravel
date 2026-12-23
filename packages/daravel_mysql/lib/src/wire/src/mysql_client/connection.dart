@@ -129,11 +129,13 @@ class MySQLConnection {
   MySQLServerException? _transactionEndedBy;
 
   /// Daravel: the errors at which the server rolls back the whole
-  /// transaction, not the statement: a deadlock (1213), and MariaDB's 1020
-  /// for a row changed since the snapshot (`innodb_snapshot_isolation`, on
-  /// by default since 11.6). A lock wait timeout (1205) is not one, unless
-  /// the server runs with `innodb_rollback_on_timeout`.
-  static bool _endsTransaction(int code) => code == 1213 || code == 1020;
+  /// transaction, not the statement: a deadlock (1213), a full lock table
+  /// (1206), and MariaDB's 1020 for a row changed since the snapshot
+  /// (`innodb_snapshot_isolation`, on by default since 11.6). A lock wait
+  /// timeout (1205) is not one, unless the server runs with
+  /// `innodb_rollback_on_timeout`.
+  static bool _endsTransaction(int code) =>
+      code == 1213 || code == 1020 || code == 1206;
 
   /// See `queueConcurrentCalls` in [createConnection].
   final bool _queueConcurrentCalls;
@@ -497,6 +499,14 @@ class MySQLConnection {
   /// which did not fail: an ERR packet carries none.
   int _statusFlags = mysqlServerFlagAutocommit;
 
+  /// Daravel: see [transactionInDoubt].
+  bool _failedWhileOpen = false;
+
+  /// Daravel: whether a transaction may have ended at an error: a command of
+  /// it failed, and no answer since has said that one is open. An ERR packet
+  /// has no flags, and the server rolls back at some errors.
+  bool get transactionInDoubt => _failedWhileOpen;
+
   /// Whether the server said a transaction is open ([_statusFlags]).
   bool get transactionOpen => _statusFlags & mysqlServerFlagInTransaction != 0;
 
@@ -506,6 +516,11 @@ class MySQLConnection {
   /// Whether the session was in autocommit once its pool had opened it. When
   /// not, every statement opens a transaction, as the application asked.
   bool openedInAutocommit = false;
+
+  void _noteStatus(int flags) {
+    _statusFlags = flags;
+    if (transactionOpen) _failedWhileOpen = false;
+  }
 
   /// Daravel: whether the pool closes this connection when its user returns
   /// it, instead of lending it again: its session is not as it was opened.
@@ -1285,7 +1300,7 @@ class MySQLConnection {
                 // Another result follows (`INSERT ...; SELECT ...`, CALL).
                 return;
               }
-              _statusFlags = ok.statusFlags;
+              _noteStatus(ok.statusFlags);
               _markConnectionEstablished();
               if (iterable) {
                 closeStream();
@@ -1386,7 +1401,7 @@ class MySQLConnection {
                 }
                 state = 4;
 
-                _statusFlags = eofPayload.statusFlags;
+                _noteStatus(eofPayload.statusFlags);
                 _markConnectionEstablished();
                 closeStream();
                 return;
@@ -1445,7 +1460,7 @@ class MySQLConnection {
                 } else {
                   // there is no more results, just return
                   state = 4;
-                  _statusFlags = eofPayload.statusFlags;
+                  _noteStatus(eofPayload.statusFlags);
                   _markConnectionEstablished();
                   completer.complete(firstResultSet);
                   return;
@@ -1614,6 +1629,7 @@ class MySQLConnection {
       return await command();
     } on MySQLServerException catch (error) {
       if (_endsTransaction(error.errorCode)) _transactionEndedBy ??= error;
+      if (transactionOpen) _failedWhileOpen = true;
       rethrow;
     }
   }
@@ -1947,6 +1963,7 @@ class MySQLConnection {
       // transaction. The caller gets the timeout then, and
       // [_inTransactionOf] does not see that error.
       final answered = future.then<void>((_) {}, onError: (Object error) {
+        if (transactionOpen) _failedWhileOpen = true;
         if (error is MySQLServerException &&
             _endsTransaction(error.errorCode) &&
             _inOwnTransaction) {
@@ -2327,7 +2344,7 @@ class MySQLConnection {
         return;
       }
       state = 4;
-      _statusFlags = statusFlags;
+      _noteStatus(statusFlags);
       _markConnectionEstablished();
       if (iterable) {
         closeStream();

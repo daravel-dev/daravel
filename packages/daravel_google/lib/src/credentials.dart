@@ -114,13 +114,20 @@ final class UserCredentials implements GoogleCredentials {
 /// so repeated `Google.serviceCalendar()` calls share one token (and one
 /// in-flight fetch) instead of signing an assertion and calling Google's
 /// token endpoint each. Per isolate: worker isolates share no memory, so
-/// each holds its own token, like a PHP-FPM worker's APCu cache.
+/// each holds its own token, like a PHP-FPM worker's APCu cache. Past
+/// [maxCredentials] the credentials unused for the longest are dropped, and
+/// fetch a token again when they are asked for.
 final class ServiceAccountCredentialsCache {
   /// Caches the access tokens of [account] by scopes and subject.
   ServiceAccountCredentialsCache(this.account);
 
+  /// How many credentials are held at most.
+  static const int maxCredentials = 1000;
+
   /// The service account.
   final GoogleServiceAccount account;
+
+  /// In the order of their last use.
   final Map<String, ServiceAccountCredentials> _credentials = {};
 
   /// Credentials held for this isolate.
@@ -130,10 +137,16 @@ final class ServiceAccountCredentialsCache {
   ServiceAccountCredentials of({
     required List<String> scopes,
     String? subject,
-  }) => _credentials.putIfAbsent(
-    '${subject ?? ''}|${(List.of(scopes)..sort()).join(' ')}',
-    () => ServiceAccountCredentials(account, scopes: scopes, subject: subject),
-  );
+  }) {
+    final key = '${subject ?? ''}|${(List.of(scopes)..sort()).join(' ')}';
+    final credentials =
+        _credentials.remove(key) ??
+        ServiceAccountCredentials(account, scopes: scopes, subject: subject);
+    if (_credentials.length >= maxCredentials) {
+      _credentials.remove(_credentials.keys.first);
+    }
+    return _credentials[key] = credentials;
+  }
 }
 
 /// A service account's token for [scopes] (acting as [subject] when

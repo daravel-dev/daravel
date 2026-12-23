@@ -52,8 +52,8 @@ final class LogViewerConfig implements ConfigSection {
   /// Deleting a file from the page (`LOG_VIEWER_ALLOW_DELETE`, off).
   final bool allowDelete;
 
-  /// Keys whose values are shown as `********` (substring, ignoring case),
-  /// on top of what `LOG_REDACT` removed when the entry was written.
+  /// Keys whose values are shown as `********` (substring, ignoring case,
+  /// `-` and `_`), on top of what `LOG_REDACT` removed when the entry was written.
   final List<String> maskKeys;
 
   /// How much of a file one page reads at most while filtering

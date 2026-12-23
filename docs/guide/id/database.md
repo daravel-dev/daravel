@@ -985,7 +985,7 @@ ia menjawab apa saja yang diminta, dan tidak mau dijalankan bersama
 `DB_REQUIRE_AUTH`.
 
 ## Migrasi
-<!-- sha256:cf1f18a4bf18 -->
+<!-- sha256:4f84203c72c0 -->
 
 <!-- include: packages/daravel/test/docs/guide_examples_test.dart#migration -->
 ```dart
@@ -1018,6 +1018,29 @@ Laravel dan aplikasi Daravel bisa berbagi satu catatan. Command: `migrate`,
 `migrations`-nya, kecuali migrasi itu meng-override
 `bool get withinTransaction` dengan false (`$withinTransaction` dari
 Laravel).
+
+Di PostgreSQL dan SQLite, migrasi yang gagal tidak meninggalkan apa pun. MySQL
+dan MariaDB melakukan commit pada setiap `CREATE`, `ALTER`, `DROP`, dan
+`TRUNCATE`, dan sesudahnya tidak ada transaksi yang terbuka. Migrasi yang gagal
+setelah itu meninggalkan tabelnya dan tidak tercatat, sehingga `migrate`
+berikutnya berhenti di tabel yang sudah ada: batalkan perubahan itu dengan
+tangan, dan isi setiap migrasi dengan satu perubahan skema saja. Baris yang
+ditulis setelah statement itu juga tetap ada, sampai `DB.transaction`
+berikutnya: transaksi dibuka kembali di sana, dan kegagalan membatalkan semua
+yang terjadi sejak titik itu. Jadi, tulis baris milik tabel baru di dalam
+`DB.transaction`. Migrasi yang hanya mengubah data tetap dibatalkan seluruhnya
+di sana, sedangkan Laravel, yang tidak membuka transaksi untuk migrasi di
+MySQL, menyimpan separuh pertamanya.
+
+`DB.transaction` masih gagal dengan `SAVEPOINT ... does not exist` (1305) di
+MySQL dan MariaDB bila didahului salah satu dari ini: skrip `DB.unprepared`,
+`CALL`, `LOCK TABLES` atau `FLUSH`, `COMMIT` atau `ROLLBACK` yang Anda tulis
+sendiri, `SET autocommit`, atau `CREATE`, `ALTER`, atau `DROP` yang gagal dan
+error-nya Anda tangkap; di MySQL juga `CREATE` atau `DROP` untuk trigger,
+procedure, function, atau event. Error itu muncul setiap kali Daravel tidak bisa
+memastikan bahwa hanya statement seperti itu yang mengakhiri transaksinya. Untuk
+skrip, procedure, atau trigger,
+beri migrasinya `bool get withinTransaction => false`.
 
 Hanya satu proses pada satu waktu yang memigrasi sebuah database. `migrate`,
 `migrate:rollback`, `migrate:reset`, dan `migrate:fresh` memegang lock
@@ -1767,7 +1790,7 @@ lagi yang perlu diketahui:
   product.refresh()` membaca nilai yang baru.
 
 ### Mengubah atau menghapus sebagian baris
-<!-- sha256:c06504b511b5 -->
+<!-- sha256:fa2e1eda83a9 -->
 
 `update`, `increment`, `decrement`, dan `delete` pada sebuah query menulis
 baris dari tabelnya sendiri yang akan dikembalikan `get()`: `limit` beserta
@@ -1822,7 +1845,11 @@ Beberapa worker yang mengambil baris dengan `where(...).limit(10).update(...)`
 pada saat yang sama mendapat baris yang berbeda. PostgreSQL memerlukan dua
 pernyataan untuk penulisan dengan limit, offset, atau join, dalam satu
 transaksi: yang pertama mengunci barisnya, yang kedua menulisnya. Di dalam
-`DB.transaction`, keduanya berjalan dalam sebuah savepoint.
+`DB.transaction`, keduanya berjalan dalam sebuah savepoint. Penguncian itu
+memerlukan `SELECT` pada tabelnya dan `UPDATE` pada paling sedikit satu kolomnya,
+juga untuk `delete`: role yang hanya boleh menghapus mendapat `QueryException`
+(`permission denied`). Dengan row level security, `delete` dengan limit melewati
+baris yang tidak boleh di-update role itu menurut policy mana pun, tanpa error.
 
 Tiga hal tidak terlihat oleh query builder. Tabel SQLite yang mendeklarasikan
 kolomnya sendiri bernama `_rowid_` menutupi alamat barisnya: limit atau join
@@ -2210,7 +2237,7 @@ try {
 <!-- /include -->
 
 ## Mengulang transaksi
-<!-- sha256:745c9f109425 -->
+<!-- sha256:ae3253a7a4e5 -->
 
 ```dart
 await DB.transaction(() async {
@@ -2232,8 +2259,9 @@ setelah percobaan pertama, sehingga pada percobaan kedua `save()` tidak menemuka
 apa pun untuk ditulis dan transaksi di-commit tanpa perubahan itu, sedangkan
 `n = n + 1` terhitung dua kali.
 
-Di MySQL dan MariaDB, deadlock (dan error 1020 di MariaDB 11.6 ke atas, saat baris
-sudah berubah sejak transaksi pertama kali membaca) membatalkan seluruh transaksi.
+Di MySQL dan MariaDB, deadlock (juga error 1206, tabel lock yang penuh, dan error
+1020 di MariaDB 11.6 ke atas, saat baris sudah berubah sejak transaksi pertama
+kali membaca) membatalkan seluruh transaksi.
 Karena itu, tangkap error-nya di luar `DB.transaction`, bukan di dalamnya: setelah
 error itu, semua statement berikutnya di dalam callback gagal, begitu juga
 commit-nya.

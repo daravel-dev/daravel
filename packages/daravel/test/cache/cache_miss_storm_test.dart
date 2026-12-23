@@ -200,7 +200,8 @@ void main() {
   });
 
   group('a computation longer than its lock', () {
-    const lockTimeout = Duration(milliseconds: 300);
+    // Extended three times in it: a busy machine may stop the test for less.
+    const lockTimeout = Duration(milliseconds: 900);
 
     for (final flexible in [false, true]) {
       final name = flexible ? 'flexible' : 'remember';
@@ -214,18 +215,18 @@ void main() {
         var computed = 0;
         Future<int> compute() async {
           computed++;
-          await ms(750);
+          await ms(2250);
           return computed;
         }
 
         final first = read(one, compute);
-        await ms(150);
-        // Waits past the 300 ms the lock was taken for: gives up.
+        await ms(450);
+        // Waits past the 900 ms the lock was taken for: gives up.
         final early = expectLater(
           read(two, compute),
           throwsA(isA<LockTimeoutException>()),
         );
-        await ms(400);
+        await ms(1200);
         // Its lockTimeout ends after the computation does: gets the value.
         final late = read(two, compute);
         expect(await first, 1);

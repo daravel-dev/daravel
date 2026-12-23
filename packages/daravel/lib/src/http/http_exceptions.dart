@@ -1,4 +1,5 @@
 import '../foundation/exceptions.dart';
+import '../foundation/retry_after.dart';
 import 'request.dart';
 import 'response.dart';
 
@@ -129,6 +130,13 @@ final class ServiceUnavailableHttpException extends HttpException {
   /// known. It is part of [toString], so the log names it; the response
   /// carries [message] only.
   final Object? cause;
+
+  /// `retry-after`, 1 to 3 seconds, when a [cause] is known: what is gone may
+  /// be back by then. A renderer that passes the headers on sends it.
+  @override
+  Map<String, String> get headers => cause == null
+      ? super.headers
+      : {'retry-after': ?RetryAfterSpread.headersFor(this)['Retry-After']};
 
   @override
   String toString() =>

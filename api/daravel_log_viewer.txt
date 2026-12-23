@@ -17,6 +17,7 @@ ctor LogFileRefused.new const generative
 ctor LogFileRefused.new(0) required String
 ctor LogFilter.new const generative
 ctor LogFilter.new(levels:) optional Set<String> = const {}
+ctor LogFilter.new(masker:) optional Masker?
 ctor LogFilter.new(search:) optional String?
 ctor LogPage.new const generative
 ctor LogPage.new(0) required List<LogEntry>
@@ -68,6 +69,7 @@ member LogEntry.trace field final String?
 member LogFileRefused.name field final String
 member LogFileRefused.toString method -> String
 member LogFilter.levels field final Set<String>
+member LogFilter.masker field final Masker?
 member LogFilter.matches method -> bool
 member LogFilter.matches(0) required LogEntry
 member LogFilter.mayMatch method -> bool
@@ -97,6 +99,8 @@ member LogViewerConfig.maxScanBytes field final int
 member LogViewerConfig.path field final String
 member LogViewerConfig.perPage field final int
 member LogViewerConfig.toMap method -> Map<String, Object?>
+member Masker.entry method -> Map<String, Object?>
+member Masker.entry(0) required LogEntry
 member Masker.json method -> Object?
 member Masker.json(0) required Object?
 member Masker.mask field static const String
@@ -109,7 +113,9 @@ member PathGuard.resolve(0) required String
 member PathGuard.validName static method -> bool
 member PathGuard.validName(0) required String
 member ReverseLogReader.blockSize field final int
+member ReverseLogReader.maxEntryBytes field static const int
 member ReverseLogReader.maxLineBytes field static const int
+member ReverseLogReader.maxPageBytes field static const int
 member ReverseLogReader.page method -> Future<LogPage>
 member ReverseLogReader.page(before:) optional int?
 member ReverseLogReader.page(filter:) optional LogFilter = const LogFilter()

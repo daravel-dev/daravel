@@ -107,6 +107,39 @@ void main() {
       await expectChecked();
     });
 
+    // CREATE commits, and the nested transaction opens the outer one again.
+    for (final (how, fails) in [('a commit', false), ('an error', true)]) {
+      for (final (order, first) in [('before', true), ('after', false)]) {
+        test(
+          '$how of a transaction opened again, turned off $order that',
+          () async {
+            await db.statement('DROP TABLE IF EXISTS checks_more');
+            addTearDown(() => db.statement('DROP TABLE IF EXISTS checks_more'));
+            final before = await session();
+            final work = db.transaction(() async {
+              if (first) {
+                await off();
+              }
+              await db.statement('CREATE TABLE checks_more (n INT)');
+              await db.transaction(() async {
+                if (!first) {
+                  await off();
+                }
+                await orphan(1);
+              });
+              if (fails) {
+                throw StateError('broken');
+              }
+            });
+            await (fails ? expectLater(work, throwsStateError) : work);
+            expect(await db.table('checks_child').count(), fails ? 0 : 1);
+            expect(await session(), isNot(before));
+            await expectChecked();
+          },
+        );
+      }
+    }
+
     test('a deadlock, when the body still tries to turn them on', () async {
       final holding = Completer<void>();
       Object? refused;
