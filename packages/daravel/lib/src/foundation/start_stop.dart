@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:isolate';
 
 import '../server/process_supervisor.dart' show watchSupervisorParent;
 
@@ -25,7 +26,8 @@ final class StartStop {
   /// environment that says so is loaded by the boot.
   final Duration Function() within;
 
-  /// Tells that the stop took longer than [within].
+  /// Tells that the stop took longer than [within]. The process waits for
+  /// it, so it has to end; it exits also when this fails.
   final Future<void> Function(Duration within) onOverdue;
 
   final List<StreamSubscription<ProcessSignal>> _signals = [];
@@ -88,11 +90,32 @@ final class StartStop {
     // process at once.
     handOver();
     final limit = within();
-    _deadline = Timer(limit, () async {
-      await onOverdue(limit);
-      exit(0);
-    });
+    _deadline = Timer(limit, () => unawaited(_exitOverdue(limit)));
     stop(why);
+  }
+
+  /// Ends the process with 0, as a stop that was asked for does, whatever
+  /// [onOverdue] meets: a process manager takes another code for a crash.
+  Future<void> _exitOverdue(Duration limit) async {
+    try {
+      // An error that nothing catches ends the process with 255 before the
+      // exit below. It may come from any zone: what guards a server hands on
+      // the errors of an application that has not booted.
+      final uncaught = RawReceivePort((Object? message) {
+        if (message case [final Object? error, ...]) {
+          stderr.writeln('While the process exits: $error');
+        }
+      });
+      Isolate.current
+        ..addErrorListener(uncaught.sendPort)
+        ..setErrorsFatal(false);
+      await onOverdue(limit);
+      await stderr.flush().timeout(const Duration(seconds: 1));
+    } on Object catch (error) {
+      stderr.writeln('While the process exits: $error');
+    } finally {
+      exit(0);
+    }
   }
 
   /// Leaves the signals to what serves, which watches them by now.
