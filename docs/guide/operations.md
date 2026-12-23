@@ -759,8 +759,8 @@ on `/metrics`.
 A cache call that the coordinator refuses, because its queue is full, or
 does not answer in time ends with an error that is a
 `CacheUnreachableException`: the request gets a `503` with `Retry-After`.
-`Cache.remember` and `Cache.flexible` compute the value instead and store
-nothing. A plain `Cache.get` is an error rather than a miss, so that a
+`Cache.remember` and `Cache.flexible` compute the value instead, possibly
+beside another caller, and store it if the coordinator answers by then. A plain `Cache.get` is an error rather than a miss, so that a
 server with too much to do does not send every reader to the database.
 
 So when the coordinator lags or is saturated for more than a moment, or

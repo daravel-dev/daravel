@@ -83,6 +83,21 @@ void main() {
     expect(app.container.resolved<Clock>(), same(app.container.make<Clock>()));
   });
 
+  test('a deferred provider that fails is named too, and the rest is still '
+      'made', () async {
+    final app = await appWith(
+      (c) => c
+        ..deferred([Late, Listener], (_) => throw StateError('no setting'))
+        ..scoped<Visitor>((_) => Visitor())
+        ..singleton<Greeter>((c) => Greeter(c<Visitor>())),
+    );
+    final failed = await app.buildSingletons();
+    expect(failed[const BindingKey(Late)], isStateError);
+    expect(failed[const BindingKey(Listener)], isStateError);
+    expect(failed[const BindingKey(Greeter)], isA<ScopeRequiredException>());
+    expect(failed, hasLength(3));
+  });
+
   test(
     'leaves alone what is made already, and what may keep a scope',
     () async {

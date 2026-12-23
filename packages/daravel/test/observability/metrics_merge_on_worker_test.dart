@@ -103,6 +103,61 @@ void main() {
     },
   );
 
+  test('a publish put off until after a scrape does not take the count '
+      'back', () {
+    Map<String, Object?> snapshot(double n) => {
+      'n': {
+        'type': 'counter',
+        'help': 'N.',
+        'series': {'': n},
+      },
+    };
+    double count(MetricsService service) =>
+        ((((service.handle('collect', const {})! as Map)['n']!
+                    as Map)['series']!
+                as Map)['']!
+            as double);
+    final service = MetricsService()
+      ..handle('snapshots', {
+        'worker': 'a',
+        'snapshot': snapshot(100),
+        'at': 2000,
+      })
+      ..handle('publish', {
+        'worker': 'a',
+        'snapshot': snapshot(90),
+        'at': 1000,
+      });
+    expect(count(service), 100);
+    service.handle('publish', {
+      'worker': 'a',
+      'snapshot': snapshot(110),
+      'at': 3000,
+    });
+    expect(count(service), 110);
+  });
+
+  test('a scrape and a publish say when the snapshot was taken', () async {
+    final at = <Object?>[];
+    final coordinator = Coordinator()..register(_AtSpy(at));
+    addTearDown(coordinator.close);
+    final channel = RemoteCoordinatorChannel(coordinator.listen());
+    addTearDown(channel.close);
+    final metrics = AppMetrics(MetricsRegistry(), channel: channel);
+    await metrics.render();
+    final timer = metrics.startPublishing(
+      every: const Duration(milliseconds: 5),
+    );
+    addTearDown(() => timer?.cancel());
+    metrics.jobs.inc({'status': 'processed'});
+    final waited = Stopwatch()..start();
+    while (at.length < 2 && waited.elapsed < const Duration(seconds: 10)) {
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+    }
+    expect(at.length, greaterThanOrEqualTo(2));
+    expect(at[1]! as int, greaterThan(at[0]! as int));
+  });
+
   test('collect still answers the merged metrics, for a caller that asks '
       'the coordinator directly', () {
     final service = MetricsService();
@@ -214,4 +269,25 @@ final class _OpsSpy implements CoordinatorService {
 
   @override
   Map<String, Object?> stats() => inner.stats();
+}
+
+/// Notes when each snapshot says that it was taken.
+final class _AtSpy implements CoordinatorService {
+  _AtSpy(this.at);
+  final List<Object?> at;
+  final _inner = MetricsService();
+
+  @override
+  String get name => _inner.name;
+
+  @override
+  FutureOr<Object?> handle(String op, Map<String, Object?> args) {
+    if (args.containsKey('snapshot')) {
+      at.add(args['at']);
+    }
+    return _inner.handle(op, args);
+  }
+
+  @override
+  Map<String, Object?> stats() => _inner.stats();
 }

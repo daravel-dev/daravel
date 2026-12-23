@@ -2990,7 +2990,8 @@ final class Application {
   /// Makes every registered singleton that is not made yet, as a request
   /// that needs it would, and answers those that failed with their error:
   /// before the first request, a [ScopeRequiredException] for each that
-  /// takes a scoped service, the request, the user or the session.
+  /// takes a `scoped` service, `Request.current`, `Auth.user` or
+  /// `Session.current`.
   ///
   /// `dartisan doctor` calls it. In a test of the application:
   ///
@@ -3002,9 +3003,10 @@ final class Application {
   /// ```
   ///
   /// What was made stays, and a factory that connects or starts something
-  /// does so here. A singleton with `keepsScoped` is not made. The request here has no user, chose no locale
-  /// and put nothing in [Context]: a factory that reads those only when they
-  /// are there is not found.
+  /// does so here. A singleton with `keepsScoped` is not made. No middleware ran for the request here:
+  /// what one puts into the scope (`Session` asked for by its type, say) is a
+  /// [BindingResolutionException], and a factory that takes a session, a user,
+  /// a locale or a [Context] value only when there is one is not found.
   Future<Map<BindingKey, Object>> buildSingletons() async {
     await boot();
     return container.runScoped(

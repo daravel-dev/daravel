@@ -200,10 +200,12 @@ test('no singleton takes what belongs to one request', () async {
 ```
 <!-- /include -->
 
-That request has no user, locale or `Context` value: read the factories that ask
-for one only when it is there. A singleton that cannot be made for another
-reason, such as a key that is not set there, is a note in `doctor`: it was not
-checked.
+No middleware runs for that request, so it has no session, user, locale or
+`Context` value: read the factories that ask for one only when it is there. A
+singleton that cannot be made for another reason is a note in `doctor`, which
+does not fail it: a key that is not set there, or a type that nothing registers.
+Look at the second one: if a middleware puts that type into the request, as
+`Session` is, a real request finds the singleton refused.
 
 ## Zones instead of global state
 

@@ -1283,8 +1283,9 @@ final class CacheRepository {
       try {
         acquired = await guard.acquire();
       } on CacheUnreachableException {
-        // Nobody can hold the lock. The values may be on another server
-        // than the locks, so what is computed is still offered to them.
+        // Nobody can get the lock (one who has it may be computing beside
+        // this caller). The values may be on another server than the locks,
+        // so what is computed is still offered to them.
         final value = await compute();
         await _keep(key, value, ttl);
         return value;

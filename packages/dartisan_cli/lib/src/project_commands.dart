@@ -1723,7 +1723,10 @@ final class DoctorCommand extends DaravelCommand {
     final others = [
       for (final MapEntry(:key, :value) in failed.entries)
         if (value is! ScopeRequiredException)
-          '$key: ${'$value'.split('\n').first}',
+          '$key: ${redactUrlInText('$value'.split('\n').first)}'
+              '${value is BindingResolutionException ? ' If a middleware puts '
+                        'it into the request, the singleton is refused there: '
+                        'let it keep the container and ask when it is used.' : ''}',
     ];
     return [
       for (final MapEntry(:key, :value) in refused.entries)

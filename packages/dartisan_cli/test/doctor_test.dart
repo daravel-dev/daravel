@@ -102,6 +102,32 @@ void main() {
       );
     });
 
+    test('one that asks for what only a middleware puts there is noted with '
+        'that', () async {
+      final found = about(
+        await checksWith((c) => c.singleton<_Reports>((c) => _Reports(c()))),
+      );
+      expect(found.single.status, CheckStatus.notice);
+      expect(
+        found.single.detail,
+        allOf(contains('_Tenant'), contains('middleware')),
+      );
+    });
+
+    test('the password of a URL in an error is not shown', () async {
+      final found = about(
+        await checksWith(
+          (c) => c.singleton<_Tenant>(
+            (_) => throw StateError('no answer from amqp://app:geheim@mq/'),
+          ),
+        ),
+      );
+      expect(
+        found.single.detail,
+        allOf(contains('amqp://app:***@mq'), isNot(contains('geheim'))),
+      );
+    });
+
     test('others pass in one line', () async {
       final found = about(
         await checksWith((c) => c.singleton<_Tenant>((_) => _Tenant())),

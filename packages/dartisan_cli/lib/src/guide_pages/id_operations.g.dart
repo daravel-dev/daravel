@@ -812,8 +812,9 @@ berjalan, beserta sarannya; baca `coordinator_health`,
 Panggilan cache yang ditolak coordinator karena antreannya penuh, atau
 yang tidak dijawabnya tepat waktu, berakhir dengan error berjenis
 `CacheUnreachableException`: request mendapat `503` dengan `Retry-After`.
-`Cache.remember` dan `Cache.flexible` menghitung nilainya sendiri dan tidak
-menyimpan apa pun. `Cache.get` biasa menghasilkan error, bukan miss, supaya
+`Cache.remember` dan `Cache.flexible` menghitung nilainya sendiri, mungkin
+bersamaan dengan pemanggil lain, dan menyimpannya kalau saat itu coordinator
+sudah menjawab lagi. `Cache.get` biasa menghasilkan error, bukan miss, supaya
 server yang sudah kewalahan tidak mengirim setiap pembaca ke database.
 
 Jadi, saat coordinator tertinggal atau jenuh lebih dari sesaat, atau

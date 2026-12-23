@@ -387,12 +387,22 @@ final class Container {
   /// `keepsScoped`, and answers what the others threw, by their key.
   @internal
   Map<BindingKey, Object> buildSingletons() {
+    final failed = <BindingKey, Object>{};
     while (_deferred.isNotEmpty) {
       final register = _deferred.values.first;
-      _deferred.removeWhere((_, callback) => identical(callback, register));
-      register(this);
+      final types = [
+        for (final MapEntry(:key, :value) in _deferred.entries)
+          if (identical(value, register)) key,
+      ];
+      types.forEach(_deferred.remove);
+      try {
+        register(this);
+      } on Object catch (error) {
+        for (final type in types) {
+          failed[BindingKey(type)] = error;
+        }
+      }
     }
-    final failed = <BindingKey, Object>{};
     for (final MapEntry(:key, :value) in _bindings.entries.toList()) {
       if (value.lifetime == Lifetime.singleton && !value.keepsScoped) {
         try {

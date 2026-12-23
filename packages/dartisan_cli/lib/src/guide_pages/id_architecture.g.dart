@@ -211,10 +211,13 @@ test('no singleton takes what belongs to one request', () async {
 ```
 <!-- /include -->
 
-Request itu tidak punya user, locale, atau nilai `Context`: baca sendiri factory
-yang memintanya hanya kalau ada. Singleton yang gagal dibuat karena alasan lain,
-misalnya key yang tidak diatur di sana, menjadi catatan di `doctor`: ia belum
-diperiksa.
+Tidak ada middleware yang berjalan untuk request itu, jadi ia tidak punya
+session, user, locale, atau nilai `Context`: baca sendiri factory yang memintanya
+hanya kalau ada. Singleton yang gagal dibuat karena alasan lain menjadi catatan
+di `doctor` dan tidak menggagalkannya: key yang tidak diatur di sana, atau tipe
+yang tidak didaftarkan siapa pun. Perhatikan yang kedua: kalau tipe itu
+dimasukkan middleware ke request, seperti `Session`, singleton tersebut ditolak
+di request yang sebenarnya.
 
 ## Zone sebagai pengganti state global
 
