@@ -939,6 +939,12 @@ memastikan bahwa hanya statement seperti itu yang mengakhiri transaksinya. Untuk
 skrip, procedure, atau trigger,
 beri migrasinya `bool get withinTransaction => false`.
 
+Di luar migrasi, isi `DB.transaction` yang mengirim `COMMIT` atau `ROLLBACK`
+sebagai SQL, juga di dalam skrip, sudah mengakhiri transaksinya di MySQL dan
+MariaDB. Statement berikutnya gagal dan tidak dikirim, kecuali bila itu
+`START TRANSACTION` atau `BEGIN`. Untuk commit, biarkan isinya selesai; untuk
+rollback, lempar exception.
+
 Hanya satu proses pada satu waktu yang memigrasi sebuah database. `migrate`,
 `migrate:rollback`, `migrate:reset`, dan `migrate:fresh` memegang lock
 database dari awal sampai akhir. Jadi bila dua rilis mulai bersamaan, atau
