@@ -559,6 +559,35 @@ void databaseQueueRq2Tests(DatabaseOpener open) {
       expect(await rows(), 1, reason: 'not lost');
     });
 
+    test('a job that is queued again is a new row: with as many attempts it is '
+        'not the reservation of the worker that had it before', () async {
+      final q = queue();
+      final payload = JobPayload.forJob(const Ping());
+      await q.push(payload, queue: 'default');
+      final first = (await q.pop('default'))!;
+      now = now.add(const Duration(seconds: 11));
+      // The last row of the table: a new one must not get its id.
+      expect(await q.deleteOwned((await q.pop('default'))!), isTrue);
+      await q.push(payload, queue: 'default');
+      final again = (await q.pop('default'))!;
+      expect(again.attempts, first.attempts);
+      expect(again.id, isNot(first.id));
+      expect(await q.owns(first), isFalse);
+      expect(await q.reservationOf(first), ReservationState.gone);
+      expect(await q.extend(first), isNull);
+      await q.release(first, Duration.zero);
+      expect(
+        await q.reclaimReservation(
+          'default',
+          first.id,
+          attempts: first.attempts,
+        ),
+        isFalse,
+      );
+      expect(await q.deleteOwned(first), isFalse);
+      expect(await q.reservationOf(again), ReservationState.held);
+    });
+
     for (final sameConnection in [true, false]) {
       test(
         'a worker that lost its job to another does not fail it: no '

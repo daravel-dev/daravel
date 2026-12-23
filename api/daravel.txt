@@ -1935,6 +1935,7 @@ ctor QueuedJob.new(id:) required Object
 ctor QueuedJob.new(payload:) required JobPayload
 ctor QueuedJob.new(queue:) required String
 ctor QueuedJob.new(raw:) required String
+ctor QueuedJob.new(reservation:) optional String?
 ctor QueuedJob.new(reservedUntil:) optional DateTime?
 ctor QueuedJobView.fromStored factory
 ctor QueuedJobView.fromStored(attempts:) required int
@@ -2086,6 +2087,7 @@ ctor RequiredWithoutAllRule.new(0) required List<String>
 ctor RequiredWithoutRule.new const generative
 ctor RequiredWithoutRule.new(0) required List<String>
 ctor ReservationQueueDriver.new generative
+ctor ReservationReclaimableQueueDriver.new generative
 ctor ReservingQueueDriver.new generative
 ctor ResourceCollection.new generative
 ctor ResourceCollection.new(0) required Object
@@ -3638,6 +3640,7 @@ lib daravel.dart RequiredWithRule
 lib daravel.dart RequiredWithoutAllRule
 lib daravel.dart RequiredWithoutRule
 lib daravel.dart ReservationQueueDriver
+lib daravel.dart ReservationReclaimableQueueDriver
 lib daravel.dart ReservationState
 lib daravel.dart ReservingQueueDriver
 lib daravel.dart ResourceCollection
@@ -12829,6 +12832,7 @@ member QueuedJob.id field final Object
 member QueuedJob.payload field final JobPayload
 member QueuedJob.queue field final String
 member QueuedJob.raw field final String
+member QueuedJob.reservation field final String?
 member QueuedJob.reservedUntil field final DateTime?
 member QueuedJobView.attempts field final int
 member QueuedJobView.availableAt field final DateTime
@@ -13453,6 +13457,11 @@ member RequiredWithoutRule.passes method -> String?
 member RequiredWithoutRule.passes(0) required ValidationContext
 member ReservationQueueDriver.reservationOf abstract method -> Future<ReservationState>
 member ReservationQueueDriver.reservationOf(0) required QueuedJob
+member ReservationReclaimableQueueDriver.reclaimReservation abstract method -> Future<bool>
+member ReservationReclaimableQueueDriver.reclaimReservation(0) required String
+member ReservationReclaimableQueueDriver.reclaimReservation(1) required Object
+member ReservationReclaimableQueueDriver.reclaimReservation(attempts:) required int
+member ReservationReclaimableQueueDriver.reclaimReservation(reservation:) optional String?
 member ReservationState.ended value
 member ReservationState.gone value
 member ReservationState.held value
@@ -17886,6 +17895,7 @@ type RequiredWithRule final class extends Rule
 type RequiredWithoutAllRule final class extends Rule
 type RequiredWithoutRule final class extends Rule
 type ReservationQueueDriver abstract interface class implements OwnershipQueueDriver
+type ReservationReclaimableQueueDriver abstract interface class implements AttemptReclaimableQueueDriver
 type ReservationState enum
 type ReservingQueueDriver abstract interface class implements QueueDriver
 type ResourceCollection <T> final class implements JsonSerializable, Responsable

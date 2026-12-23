@@ -245,6 +245,7 @@ final class QueuedJob {
     required this.payload,
     required this.attempts,
     required this.raw,
+    this.reservation,
     this.reservedUntil,
     this.attemptsExhausted = false,
   });
@@ -266,6 +267,13 @@ final class QueuedJob {
 
   /// Attempts including the current one.
   final int attempts;
+
+  /// What tells this reservation from every other one of the job, also after
+  /// the job left the queue and was queued again under the same [id] with its
+  /// [attempts] starting anew: the Redis queue, whose ids are the uuids of the
+  /// jobs. Null when [id] and [attempts] tell, as with the database queue,
+  /// where a job that is queued again is a new row.
+  final String? reservation;
 
   /// Stored JSON (for `failed_jobs`).
   final String raw;
@@ -533,6 +541,23 @@ abstract interface class AttemptReclaimableQueueDriver
     String queue,
     Object jobId, {
     required int attempts,
+  });
+}
+
+/// An [AttemptReclaimableQueueDriver] whose jobs keep their id when they are
+/// queued again, with their `attempts` starting anew: the Redis queue. There
+/// a [QueuedJob.reservation] tells the reservation of the gone worker from a
+/// later one with as many attempts. `daravel_horizon` passes it on.
+abstract interface class ReservationReclaimableQueueDriver
+    implements AttemptReclaimableQueueDriver {
+  /// As [AttemptReclaimableQueueDriver.reclaimReservation], and only while it
+  /// is [reservation] that the job is reserved by, when it is given.
+  @override
+  Future<bool> reclaimReservation(
+    String queue,
+    Object jobId, {
+    required int attempts,
+    String? reservation,
   });
 }
 
