@@ -149,8 +149,9 @@ abstract final class Rules {
   static Rule contains(List<String> values) =>
       ArrayValuesRule('contains', values);
 
-  /// `doesnt_contain`: an array holding none of [values] (compared
-  /// strictly).
+  /// `doesnt_contain`: an array holding none of [values], each item compared
+  /// as the text PHP makes of it: `1`, `1.0` and `true` are `'1'`, `false`
+  /// and null `''`.
   static Rule doesntContain(List<String> values) =>
       ArrayValuesRule('doesnt_contain', values);
 
@@ -4196,11 +4197,9 @@ final class ArrayValuesRule extends Rule {
     }
     final ok = name == 'contains'
         ? values.every((v) => items.any((item) => _looselyEquals(item, v)))
-        // `in_array(..., true)`: a parameter is a string, so only an equal
-        // string matches.
-        : values.every(
-            (v) => !items.any((item) => item is String && item == v),
-          );
+        // `in_array((string) $element, $parameters, true)`: a list or map has
+        // no such text and matches nothing.
+        : !items.any((item) => values.contains(phpStringForm(item)));
     return ok ? null : name;
   }
 }

@@ -48,10 +48,41 @@ void main() {
     });
   });
 
-  test('doesnt_contain: none of the values, compared strictly', () async {
+  test('doesnt_contain: none of the values, each item as text', () async {
     expect(await ok(['x'], 'doesnt_contain:y'), isTrue);
     expect(await ok(['x'], 'doesnt_contain:x,y'), isFalse);
-    expect(await ok([1], 'doesnt_contain:1'), isTrue, reason: 'int 1 !== "1"');
+    // Laravel 13.48: `in_array((string) $element, $parameters, true)`, and
+    // an array has no such text.
+    for (final (item, parameter, found) in <(Object?, String, bool)>[
+      (1, '1', true),
+      (true, '1', true),
+      (true, 'true', false),
+      (false, '', true),
+      (false, '0', false),
+      (null, '', true),
+      (null, 'null', false),
+      ('01', '1', false),
+      ('1.0', '1', false),
+      (1.0, '1', true),
+      (1.5, '1.5', true),
+      (<Object?>[1], '1', false),
+      (<String, Object?>{'a': 1}, 'Array', false),
+    ]) {
+      expect(
+        (await errors(
+          {
+            'a': [item],
+          },
+          {
+            'a': [
+              Rules.doesntContain([parameter]),
+            ],
+          },
+        )).isEmpty,
+        !found,
+        reason: '$item contains $parameter',
+      );
+    }
     expect(
       await errors(
         {
