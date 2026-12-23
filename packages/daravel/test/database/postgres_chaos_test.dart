@@ -50,9 +50,9 @@ void main() {
   );
   tearDownAll(() => shared?.close());
 
-  for (final step in chaosSteps) {
+  for (final (number, step) in chaosSteps.indexed) {
     test('${step.name}, hurt at many bytes', () async {
-      final random = Random(seed);
+      final random = Random(seed + number);
       print('DARAVEL_CHAOS_SEED=$seed');
       final app = await world();
       app.tally.clear();
@@ -62,7 +62,15 @@ void main() {
       final size = await measure(app, step);
       expect(app.violations, isEmpty, reason: 'without a fault');
       while (watch.elapsed < const Duration(milliseconds: 1500)) {
-        await hurt(app, step, randomChaos(random, step, size), broken);
+        final chaos = randomChaos(random, step, size, isDead: false);
+        await hurt(app, step, chaos, broken);
+        runs++;
+      }
+      // A network that is dead takes every time limit there is: once, for
+      // some.
+      if (const {'transaction', 'many at once', 'login'}.contains(step.name)) {
+        final chaos = randomChaos(random, step, size, isDead: true);
+        await hurt(app, step, chaos, broken);
         runs++;
       }
       print('$runs runs over $size bytes: ${app.tally}');
@@ -395,14 +403,20 @@ Future<void> hurt(
 }
 
 /// A fault for [step], which moves [size] bytes: two in five near
-/// the last byte, where a COMMIT and its answer are.
-Chaos randomChaos(Random random, ChaosStep step, ({int up, int down}) size) {
+/// the last byte, where a COMMIT and its answer are. With [isDead] the network
+/// goes dead there, without it never; either when it is null.
+Chaos randomChaos(
+  Random random,
+  ChaosStep step,
+  ({int up, int down}) size, {
+  bool? isDead,
+}) {
   const acts = [
     ...['cut', 'cut', 'cut', 'glue', 'reset', 'reset', 'reset', 'half', 'half'],
-    ...['half', 'orphan', 'orphan', 'stall', 'hole', 'freeze'],
+    ...['half', 'orphan', 'orphan', 'stall', ..._dead],
   ];
   const modes = ['whole', 'whole', 'whole', 'bytes', 'chop', 'merge'];
-  const cancels = ['pass', 'pass', 'refuse', 'swallow', 'late', 'linger'];
+  const cancels = ['pass', 'pass', 'refuse', 'late', 'linger', 'swallow'];
   final isUp = random.nextInt(5) < 2;
   final total = isUp ? size.up : size.down;
   final near = min(total + 1, 60);
@@ -411,16 +425,24 @@ Chaos randomChaos(Random random, ChaosStep step, ({int up, int down}) size) {
     1 when step.isBig => random.nextInt(near),
     _ => random.nextInt(total + 1),
   };
-  final act = acts[random.nextInt(acts.length)];
-  final waits = step.isSlow && random.nextInt(3) == 0;
+  final act = switch (isDead) {
+    null => acts[random.nextInt(acts.length)],
+    true => _dead[random.nextInt(_dead.length)],
+    false => acts[random.nextInt(acts.length - _dead.length)],
+  };
+  final waits = isDead != true && step.isSlow && random.nextInt(3) == 0;
   return Chaos(
     act: waits ? 'await-cancel' : act,
     dir: waits || !isUp ? 'down' : 'up',
     at: at,
     ms: random.nextInt(30),
     mode: modes[random.nextInt(modes.length)],
-    cancel: step.isSlow ? cancels[random.nextInt(cancels.length)] : 'pass',
+    cancel: step.isSlow
+        ? cancels[random.nextInt(cancels.length - (isDead == false ? 1 : 0))]
+        : 'pass',
     cancelMs: random.nextInt(120),
     seed: random.nextInt(1 << 31),
   );
 }
+
+const _dead = ['hole', 'freeze'];
