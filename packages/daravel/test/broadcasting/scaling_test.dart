@@ -349,9 +349,12 @@ void scalingTests({
   BroadcastRelay relayOf(int index) =>
       servers[index].$1.container.make<BroadcastManager>().server!.relay!;
 
+  // Where the servers keep it (PusherServer.topicOf).
+  final room = provider ? '$appId:presence-room' : 'presence-room';
+
   Future<void> ghost(ChannelState state, String socket, String user) =>
       state.call('join', {
-        'channel': 'presence-room',
+        'channel': room,
         'socket': socket,
         'user_id': user,
         'user_info': {'name': user},
@@ -359,6 +362,7 @@ void scalingTests({
 
   Future<(String, Object?)> memberEvent(_Client client) async {
     final frame = await client.next();
+    expect(frame['channel'], 'presence-room');
     return (
       '${frame['event']}'.replaceFirst('pusher_internal:', ''),
       (jsonDecode(frame['data']! as String) as Map)['user_id'],
@@ -425,7 +429,7 @@ void scalingTests({
     if (back is DatabaseChannelState) {
       await back.prune();
     }
-    await back.call('users', {'channel': 'presence-room'});
+    await back.call('users', {'channel': room});
     await Future<void>.delayed(const Duration(milliseconds: 200));
     expect(client.pending, isEmpty);
     await client.close();
