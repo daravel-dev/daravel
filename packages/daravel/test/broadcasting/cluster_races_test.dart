@@ -1,0 +1,480 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:daravel/daravel.dart';
+import 'package:test/test.dart';
+
+import '../database/support/test_databases.dart';
+
+/// Holds or fails the statements of one server that match a pattern, to put
+/// another server's between two of them.
+final class SqlGate {
+  final List<_Hold> _holds = [];
+
+  /// Holds the next statement outside a transaction that matches [pattern]:
+  /// before it runs, or its result once it has run ([after]).
+  SqlHold hold(Pattern pattern, {bool after = false}) {
+    final hold = _Hold(pattern, after);
+    _holds.add(hold);
+    return hold;
+  }
+
+  /// Statements that match it fail, as with a database that is away.
+  Pattern? failing;
+
+  /// The statements that ran, with those of transactions.
+  final List<String> statements = [];
+
+  Future<T> _pass<T>(String sql, Future<T> Function() run) async {
+    if (failing case final pattern? when sql.contains(pattern)) {
+      throw StateError('The database is away.');
+    }
+    final at = _holds.indexWhere((hold) => sql.contains(hold.pattern));
+    if (at < 0) {
+      return _run(sql, run);
+    }
+    final hold = _holds.removeAt(at);
+    if (!hold.after) {
+      hold._reached.complete();
+      await hold._open.future;
+      return _run(sql, run);
+    }
+    final result = await _run(sql, run);
+    hold._reached.complete();
+    await hold._open.future;
+    return result;
+  }
+
+  Future<T> _run<T>(String sql, Future<T> Function() run) {
+    statements.add(sql);
+    return run();
+  }
+}
+
+/// A statement held by a [SqlGate].
+abstract interface class SqlHold {
+  /// Completes once the statement waits.
+  Future<void> get reached;
+
+  /// Lets it go on.
+  void open();
+}
+
+final class _Hold implements SqlHold {
+  _Hold(this.pattern, this.after);
+
+  final Pattern pattern;
+  final bool after;
+  final Completer<void> _reached = Completer<void>();
+  final Completer<void> _open = Completer<void>();
+
+  @override
+  Future<void> get reached => _reached.future.timeout(
+    const Duration(seconds: 10),
+    onTimeout: () => fail('nothing matched $pattern'),
+  );
+  @override
+  void open() => _open.complete();
+}
+
+/// A driver whose statements pass a [SqlGate].
+final class RacingDriver implements DatabaseDriver {
+  /// [_inner], behind [gate].
+  RacingDriver(this._inner, this.gate);
+
+  final DatabaseDriver _inner;
+
+  /// What the statements pass.
+  final SqlGate gate;
+
+  @override
+  SqlDialect get dialect => _inner.dialect;
+  @override
+  String get name => _inner.name;
+  @override
+  bool get isConnected => _inner.isConnected;
+  @override
+  Future<void> connect() => _inner.connect();
+  @override
+  Future<void> close() => _inner.close();
+  @override
+  Future<List<Map<String, Object?>>> select(
+    String sql, [
+    List<Object?> bindings = const <Object?>[],
+  ]) => gate._pass(sql, () => _inner.select(sql, bindings));
+  @override
+  Future<int> execute(
+    String sql, [
+    List<Object?> bindings = const <Object?>[],
+  ]) => gate._pass(sql, () => _inner.execute(sql, bindings));
+  @override
+  Future<Object?> insertGetId(
+    String sql, [
+    List<Object?> bindings = const <Object?>[],
+  ]) => gate._pass(sql, () => _inner.insertGetId(sql, bindings));
+  @override
+  Future<T> transaction<T>(Future<T> Function(QueryExecutor tx) body) =>
+      gate._pass('begin', () => _inner.transaction(body));
+}
+
+/// Opens a [DatabaseManager] of one server on the database the others use,
+/// through a [RacingDriver] on [gate].
+typedef RacingOpener = DatabaseManager Function(SqlGate gate);
+
+const _tables = [
+  'broadcast_messages',
+  'broadcast_members',
+  'broadcast_servers',
+  'broadcast_cache',
+];
+
+const _room = 'presence-room';
+
+/// The orders of steps in which a TLA+ model of the servers
+/// (test_models/broadcasting) lost members and events, each step held where
+/// the model stopped it. On MySQL and MariaDB too, by
+/// daravel_mysql/test/orm_matrix_test.dart.
+void clusterRaceTests(RacingOpener open) {
+  final managers = <DatabaseManager>[];
+  late DatabaseManager db;
+  late Future<void> Function() release;
+
+  /// The database as one server has it.
+  (DatabaseManager, SqlGate) own() {
+    final gate = SqlGate();
+    final db = open(gate);
+    managers.add(db);
+    return (db, gate);
+  }
+
+  setUp(() async {
+    (db, _) = own();
+    release = await holdTables(db, _tables);
+    final schema = SchemaBuilder(await db.executor());
+    await const CreateBroadcastingTables().down(schema);
+    await const CreateBroadcastingTables().up(schema);
+  });
+
+  tearDown(() async {
+    await const CreateBroadcastingTables().down(
+      SchemaBuilder(await db.executor()),
+    );
+    await release();
+    for (final manager in managers) {
+      await manager.closeAll();
+    }
+    managers.clear();
+  });
+
+  /// A server [name], which has sent its first heartbeat.
+  Future<(DatabaseChannelState, SqlGate)> server(
+    String name, {
+    int beats = 1,
+  }) async {
+    final (db, gate) = own();
+    final state = DatabaseChannelState(db, server: name);
+    for (var i = 0; i < beats; i++) {
+      await state.beat();
+    }
+    return (state, gate);
+  }
+
+  /// One that may take others for dead.
+  Future<(DatabaseChannelState, SqlGate)> steady(String name) =>
+      server(name, beats: 4);
+
+  Future<Map<Object?, Object?>> join(
+    DatabaseChannelState state,
+    String socket,
+    String user, {
+    int? max,
+  }) async =>
+      (await state.call('join', {
+            'channel': _room,
+            'socket': socket,
+            'user_id': user,
+            'user_info': {'name': 'user $user'},
+            'max_members': max,
+          }))!
+          as Map;
+
+  Future<Object?> leave(DatabaseChannelState state, String socket) =>
+      state.call('leave', {'channel': _room, 'socket': socket});
+
+  Future<Object?> users(DatabaseChannelState state) =>
+      state.call('users', {'channel': _room});
+
+  /// The heartbeats of [name] stopped [seconds] ago.
+  Future<void> silence(String name, {int seconds = 100}) =>
+      db.table('broadcast_servers').where('server', 'like', '$name%').update({
+        'seen_at': DateTime.now().millisecondsSinceEpoch ~/ 1000 - seconds,
+      });
+
+  /// What the clients of every server were told: `+7` for a user who joined,
+  /// `-7` for one who left.
+  Future<List<String>> told() async => [
+    for (final row in await db.table('broadcast_messages').orderBy('id').get())
+      if (jsonDecode('${row['frame']}'.substring(1)) case {
+        'event': final String event,
+        'data': final String data,
+      })
+        '${event.endsWith('added') ? '+' : '-'}'
+            '${(jsonDecode(data) as Map)['user_id']}',
+  ];
+
+  Future<int> rows() => db.table('broadcast_members').count();
+
+  final servers = RegExp(
+    '^select.*from .broadcast_servers',
+    caseSensitive: false,
+  );
+
+  group('a server that lives', () {
+    test('keeps its members when it sends a heartbeat after another one '
+        'chose it as dead', () async {
+      final (a, _) = await server('a');
+      await join(a, '7.1', '7');
+      final (b, gate) = await steady('b');
+      await silence('a');
+      final chosen = gate.hold(servers, after: true);
+      final pruned = b.prune();
+      await chosen.reached;
+      await a.beat();
+      chosen.open();
+      await pruned;
+      expect(await users(b), ['7']);
+      expect(await told(), isEmpty);
+    });
+
+    test('puts its members back when it was taken for dead, and tells of '
+        'them', () async {
+      final (a, _) = await server('a');
+      await join(a, '7.1', '7');
+      await join(a, '7.2', '7');
+      await join(a, '8.1', '8');
+      await leave(a, '8.1');
+      await a.call('join', {'channel': 'news', 'socket': '7.1'});
+      final (b, _) = await steady('b');
+      await silence('a');
+      await b.prune();
+      expect(await users(b), isEmpty);
+      expect(await told(), ['-7']);
+      await a.beat();
+      expect(await users(b), ['7']);
+      expect(await b.call('channels', {'prefix': ''}), {_room: 2, 'news': 1});
+      expect(await told(), ['-7', '+7']);
+      expect((await leave(a, '7.1'))! as Map, {'removed': null});
+      expect((await leave(a, '7.2'))! as Map, {'removed': '7'});
+      // Nothing is put back twice.
+      await a.beat();
+      await a.beat();
+      expect(await told(), ['-7', '+7']);
+      expect(await rows(), 1);
+    });
+
+    test('whose first heartbeat failed keeps the members who joined '
+        'meanwhile', () async {
+      final (own1, gate) = own();
+      final a = DatabaseChannelState(own1, server: 'a');
+      gate.failing = 'broadcast_';
+      await expectLater(a.beat(), throwsStateError);
+      gate.failing = null;
+      await join(a, '7.1', '7');
+      await a.beat();
+      final (b, _) = await server('b');
+      expect(await users(b), ['7']);
+      expect(await told(), isEmpty);
+    });
+
+    test('puts back who joined while it was buried, once', () async {
+      final (a, gate) = await server('a');
+      final (b, _) = await steady('b');
+      await silence('a');
+      // Written, and the answer is on its way.
+      final written = gate.hold(
+        RegExp('^insert.*broadcast_members', caseSensitive: false),
+        after: true,
+      );
+      final joined = join(a, '7.1', '7');
+      await written.reached;
+      await b.prune();
+      await a.beat();
+      written.open();
+      expect((await joined)['added'], isTrue);
+      expect(await users(b), ['7']);
+      expect(await rows(), 1);
+      expect((await leave(a, '7.1'))! as Map, {'removed': '7'});
+      expect(await rows(), 0);
+    });
+
+    test('does not put back who leaves meanwhile', () async {
+      final (a, gate) = await server('a');
+      await join(a, '7.1', '7');
+      await join(a, '8.1', '8');
+      final (b, _) = await steady('b');
+      await silence('a');
+      await b.prune();
+      // It has seen that its members are gone, and is about to write them.
+      final writes = gate.hold('begin');
+      final beaten = a.beat();
+      await writes.reached;
+      expect((await leave(a, '7.1'))! as Map, {'removed': null});
+      writes.open();
+      await beaten;
+      expect(await users(b), ['8']);
+      expect(await rows(), 1);
+      expect(
+        (await told()).where((user) => user.endsWith('7')).last,
+        '-7',
+        reason: 'the clients do not show who left',
+      );
+    });
+
+    test('puts its members back when they were deleted while it was silent, '
+        'and its heartbeat was not', () async {
+      final (a, _) = await server('a');
+      await join(a, '7.1', '7');
+      addTearDown(Clock.restore);
+      Clock.travel(const Duration(seconds: 61));
+      // As a server of 1.32 does that chose it before this heartbeat: it
+      // deletes the members by the name, and leaves the server.
+      await a.beat();
+      await db.table('broadcast_members').delete();
+      await a.beat();
+      expect(await users(a), ['7']);
+      expect(await told(), ['+7']);
+    });
+  });
+
+  group('a server that started again', () {
+    test('keeps its new members when its earlier life is buried', () async {
+      final (first, _) = await server('a');
+      await join(first, '7.1', '7');
+      final (b, gate) = await steady('b');
+      await silence('a');
+      final chosen = gate.hold(servers, after: true);
+      final pruned = b.prune();
+      await chosen.reached;
+      final (second, _) = await server('a');
+      await join(second, '8.1', '8');
+      chosen.open();
+      await pruned;
+      expect(await users(b), ['8']);
+      expect(await told(), ['-7'], reason: 'once');
+    });
+
+    test('is not buried by a server of 1.32 for its earlier life', () async {
+      final (first, _) = await server('a');
+      await join(first, '7.1', '7');
+      // It reads the names of the dead once.
+      final names = await db.table('broadcast_servers').get();
+      final (second, _) = await server('a');
+      await join(second, '8.1', '8');
+      for (final row in names) {
+        await db
+            .table('broadcast_members')
+            .where('server', row['server'])
+            .delete();
+      }
+      expect(await users(second), ['8']);
+    });
+
+    test('deletes the members of an earlier life in 1.32', () async {
+      await db.table('broadcast_servers').insert({
+        'server': 'a',
+        'seen_at': DateTime.now().millisecondsSinceEpoch ~/ 1000,
+      });
+      await db.table('broadcast_members').insert({
+        'server': 'a',
+        'socket': '7.1',
+        'channel': _room,
+        'user_id': '7',
+        'created_at': 1,
+      });
+      final (a, _) = await server('a');
+      expect(await users(a), isEmpty);
+      expect(await told(), ['-7']);
+    });
+  });
+
+  group('the members of a server that died are found', () {
+    /// As a minute later.
+    Future<void> age() =>
+        db.table('broadcast_members').update({'created_at': 1});
+
+    test('when they joined before it was forgotten', () async {
+      final (a, _) = await server('a');
+      final (b, gate) = await steady('b');
+      await silence('a');
+      final forgets = gate.hold(
+        RegExp('^(delete.*broadcast_servers|begin)', caseSensitive: false),
+      );
+      final pruned = b.prune();
+      await forgets.reached;
+      await join(a, '7.1', '7'); // under way when it fell silent; it dies
+      forgets.open();
+      await pruned;
+      await age();
+      await b.prune();
+      expect(await rows(), 0);
+    });
+
+    test('when they joined after it was forgotten', () async {
+      final (a, _) = await server('a');
+      final (b, _) = await steady('b');
+      await silence('a');
+      await b.prune();
+      await join(a, '7.1', '7');
+      await b.prune();
+      expect(await rows(), 1, reason: 'it may live, and say so');
+      await age();
+      await b.prune();
+      expect(await rows(), 0);
+      expect(await told(), ['-7']);
+    });
+  });
+}
+
+void main() {
+  group('sqlite', () {
+    late Directory dir;
+    setUpAll(
+      () => dir = Directory.systemTemp.createTempSync('daravel_cluster_'),
+    );
+    tearDownAll(() => dir.deleteSync(recursive: true));
+    clusterRaceTests(
+      (gate) => DatabaseManager(
+        DatabaseConfig(
+          defaultConnection: 'sqlite',
+          connections: {
+            'sqlite': ConnectionConfig(
+              driver: 'sqlite',
+              database: '${dir.path}/shared.sqlite',
+            ),
+          },
+        ),
+        drivers: {
+          'sqlite': (name, connection) =>
+              RacingDriver(SqliteDriver.fromConfig(name, connection), gate),
+        },
+      ),
+    );
+  });
+  final url = Platform.environment['DARAVEL_TEST_PG'];
+  if (url != null && url.isNotEmpty) {
+    group(
+      'pgsql',
+      () => clusterRaceTests(
+        (gate) => DatabaseManager(
+          postgresFromUrl(url).config,
+          drivers: {
+            'pgsql': (name, connection) =>
+                RacingDriver(PostgresDriver.fromConfig(name, connection), gate),
+          },
+        ),
+      ),
+      tags: 'integration',
+    );
+  }
+}

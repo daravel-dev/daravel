@@ -10,6 +10,8 @@ import 'package:test/test.dart';
 // The framework's database-independent suites, run here because only this
 // package has the MySQL driver. Not published (.pubignore): the imports
 // reach into the workspace.
+import '../../daravel/test/broadcasting/cluster_races_test.dart'
+    show RacingDriver, clusterRaceTests;
 import '../../daravel/test/broadcasting/scaling_test.dart' show scalingTests;
 import '../../daravel/test/database/binary_columns_test.dart'
     show binaryColumnTests;
@@ -161,6 +163,18 @@ void main() {
     () => datetimePrecisionTests(open),
   );
   group('expression defaults (#540)', () => expressionDefaultTests(open));
+  group(
+    'broadcasting servers at once',
+    () => clusterRaceTests(
+      (gate) => DatabaseManager(
+        config,
+        drivers: {
+          'mysql': (name, connection) =>
+              RacingDriver(MySqlDriver.fromConfig(name, connection), gate),
+        },
+      ),
+    ),
+  );
   group(
     'broadcast scaling',
     () => scalingTests(

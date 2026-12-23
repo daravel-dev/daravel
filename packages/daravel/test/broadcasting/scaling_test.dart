@@ -60,7 +60,8 @@ final class DatabaseDyingServers implements DyingServers {
   Future<void> silence(BroadcastRelay relay, String name) =>
       (relay as DatabaseBroadcastRelay).db
           .table('broadcast_servers')
-          .where('server', name)
+          // And which life of it this is.
+          .where('server', 'like', '$name#%')
           .update({'seen_at': 1});
 
   @override
