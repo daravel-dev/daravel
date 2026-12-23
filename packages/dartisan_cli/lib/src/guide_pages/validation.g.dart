@@ -162,7 +162,10 @@ message can name a field differently from the server's.
   `exclude_with`, `exclude_without`. The field is left out of `validated()`, the
   rules after it stop, and later rules see it as missing. So is an element of a
   list (`items.*` with `exclude_if`): the others keep their index, with `null` in
-  its place.
+  its place. Fields are checked in the order you write them, so an exclude rule
+  belongs before the rules it should stop. Laravel checks the keys with a `*`
+  after all others: a rule for `items.*` written before `items` runs last there,
+  and first here.
 - **Arrays:** `array` accepts a JSON array or a JSON object, as Laravel's
   `array` accepts any PHP array; `array:name,email` allows only those keys (a
   list's keys are its indexes). `list` accepts only a JSON array and `map`

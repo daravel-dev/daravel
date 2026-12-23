@@ -147,7 +147,7 @@ yang berbeda dari pesan server.
   menerima list, agar jawabannya `422`.
 
 ## Aturan lainnya
-<!-- sha256:bf41b2dd8e39 -->
+<!-- sha256:57f34bfd3f5d -->
 
 - **Perbandingan:** `gt`, `gte`, `lt`, dan `lte` menerima angka jika nilainya
   numerik, atau field lain dengan tipe yang sama. Angka dibandingkan sebagai
@@ -171,7 +171,11 @@ yang berbeda dari pesan server.
   `exclude_with`, `exclude_without`. Field dikeluarkan dari `validated()`, aturan
   sesudahnya berhenti, dan aturan berikutnya melihatnya sebagai tidak ada.
   Begitu juga elemen sebuah list (`items.*` dengan `exclude_if`): elemen lain
-  mempertahankan indeksnya, dengan `null` di tempatnya.
+  mempertahankan indeksnya, dengan `null` di tempatnya. Field diperiksa menurut
+  urutan Anda menulisnya, jadi aturan exclude ditulis sebelum aturan yang hendak
+  dihentikannya. Laravel memeriksa key yang memuat `*` sesudah semua yang lain:
+  aturan `items.*` yang ditulis sebelum `items` berjalan terakhir di sana, dan
+  pertama di sini.
 - **Array:** `array` menerima array JSON maupun objek JSON, sama seperti
   `array` di Laravel yang menerima array PHP apa pun; `array:name,email` hanya
   mengizinkan key tersebut (key sebuah list adalah indeksnya). `list` hanya

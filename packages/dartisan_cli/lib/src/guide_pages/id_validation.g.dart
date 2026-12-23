@@ -170,7 +170,11 @@ yang berbeda dari pesan server.
   `exclude_with`, `exclude_without`. Field dikeluarkan dari `validated()`, aturan
   sesudahnya berhenti, dan aturan berikutnya melihatnya sebagai tidak ada.
   Begitu juga elemen sebuah list (`items.*` dengan `exclude_if`): elemen lain
-  mempertahankan indeksnya, dengan `null` di tempatnya.
+  mempertahankan indeksnya, dengan `null` di tempatnya. Field diperiksa menurut
+  urutan Anda menulisnya, jadi aturan exclude ditulis sebelum aturan yang hendak
+  dihentikannya. Laravel memeriksa key yang memuat `*` sesudah semua yang lain:
+  aturan `items.*` yang ditulis sebelum `items` berjalan terakhir di sana, dan
+  pertama di sini.
 - **Array:** `array` menerima array JSON maupun objek JSON, sama seperti
   `array` di Laravel yang menerima array PHP apa pun; `array:name,email` hanya
   mengizinkan key tersebut (key sebuah list adalah indeksnya). `list` hanya
