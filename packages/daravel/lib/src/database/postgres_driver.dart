@@ -15,10 +15,12 @@ import '../foundation/clock.dart';
 import '../foundation/container.dart';
 import '../foundation/exceptions.dart';
 import 'advisory_lock.dart';
+import 'column_rows.dart';
 import 'connection_waits.dart';
 import 'database_config.dart';
 import 'postgres_infinity.dart';
 import 'query_executor.dart';
+import 'statement_cache.dart';
 
 /// SSL modes exposed without leaking the `postgres` package type.
 enum PostgresSslMode {
@@ -53,6 +55,7 @@ final class PostgresDriver
         SessionTerminatingDriver,
         AdvisoryLockingDriver,
         QueryErrors,
+        ColumnSelect,
         UnpreparedExecutor {
   /// SQLSTATE 23505 (`unique_violation`), as Laravel checks it.
   @override
@@ -678,7 +681,7 @@ final class PostgresDriver
         if (proceed != null && !proceed()) {
           return (ended: false, reassigned: false);
         }
-        final executor = _PgExecutor(connection, queryTimeout);
+        final executor = _PgExecutor(connection, queryTimeout, _columns);
         var sent = 0;
         // Each statement of the ending; nothing awaited before the first.
         Future<List<Map<String, Object?>>> run(
@@ -986,6 +989,16 @@ final class PostgresDriver
     List<Object?> bindings = const [],
   ]) => _measured(sql, bindings, (e) => e.select(sql, bindings));
 
+  /// The columns of the statements run last.
+  final StatementCache<_PgColumns> _columns = StatementCache();
+
+  @internal
+  @override
+  Future<List<Map<String, Object?>>> selectColumns(
+    String sql,
+    List<Object?> bindings,
+  ) => _measured(sql, bindings, (e) => e.selectColumns(sql, bindings));
+
   @override
   Future<int> execute(String sql, [List<Object?> bindings = const []]) =>
       _measured(sql, bindings, (e) => e.execute(sql, bindings));
@@ -1105,7 +1118,7 @@ final class PostgresDriver
     final token = CancellationToken.current;
     if (probe == null && waits == null && poolWait == null && token == null) {
       return _acquiring(
-        () => run(_PgExecutor(pool, queryTimeout)),
+        () => run(_PgExecutor(pool, queryTimeout, _columns)),
         sql: sql,
         bindings: bindings,
       );
@@ -1119,7 +1132,9 @@ final class PostgresDriver
         try {
           _connected(watch.elapsed, probe, poolWait);
           // Work given up while it waited runs nothing: see [_PgExecutor].
-          final result = await run(_PgExecutor(connection, queryTimeout));
+          final result = await run(
+            _PgExecutor(connection, queryTimeout, _columns),
+          );
           // As the pool's own `execute` does: a statement that leaves a
           // transaction open is an error, not something to drop quietly
           // (`withConnection` then closes the connection, rolling it back).
@@ -1187,7 +1202,8 @@ final class PostgresDriver
                 token?.throwIfCancelled();
                 return _TxOutcome<T>.value(
                   await connection.runTx<T>(
-                    (session) => body(_PgExecutor(session, queryTimeout)),
+                    (session) =>
+                        body(_PgExecutor(session, queryTimeout, _columns)),
                   ),
                 );
               } on pg.PgException {
@@ -1246,11 +1262,54 @@ final class _TxOutcome<T> {
   }
 }
 
-final class _PgExecutor implements QueryExecutor, UnpreparedExecutor {
-  _PgExecutor(this._session, this._queryTimeout);
+/// The columns of a statement's result as `package:postgres` gives them, and
+/// what follows from them.
+final class _PgColumns {
+  _PgColumns(List<pg.ResultSchemaColumn> columns)
+    : names = [
+        for (final (i, column) in columns.indexed) column.columnName ?? '[$i]',
+      ],
+      types = [for (final column in columns) column.typeOid];
+
+  final List<String> names;
+  final List<int> types;
+
+  /// The type of each column that is read further ([_PgExecutor._textTypes]),
+  /// 0 for the others; null when there is none.
+  late final List<int>? texts = types.any(_PgExecutor._textTypes.contains)
+      ? [
+          for (final type in types)
+            _PgExecutor._textTypes.contains(type) ? type : 0,
+        ]
+      : null;
+
+  /// The names, or null when two of them are the same.
+  late final ColumnTable? table = names.toSet().length == names.length
+      ? ColumnTable(names)
+      : null;
+
+  /// Whether a result with [columns] has these.
+  bool fits(List<pg.ResultSchemaColumn> columns) {
+    if (columns.length != names.length) {
+      return false;
+    }
+    for (var i = 0; i < columns.length; i++) {
+      final column = columns[i];
+      if (column.typeOid != types[i] ||
+          (column.columnName ?? '[$i]') != names[i]) {
+        return false;
+      }
+    }
+    return true;
+  }
+}
+
+final class _PgExecutor implements ColumnSelect, UnpreparedExecutor {
+  _PgExecutor(this._session, this._queryTimeout, this._columns);
 
   final pg.Session _session;
   final Duration _queryTimeout;
+  final StatementCache<_PgColumns> _columns;
 
   /// The limit of the next statement when the work it belongs to has less
   /// time left than [_queryTimeout]; null keeps that one. The package
@@ -1362,6 +1421,49 @@ final class _PgExecutor implements QueryExecutor, UnpreparedExecutor {
       parameters: _normalize(bindings),
       timeout: _limit,
     );
+    return _maps(result);
+  }
+
+  @override
+  Future<List<Map<String, Object?>>> selectColumns(
+    String sql,
+    List<Object?> bindings,
+  ) async {
+    final result = await _execute(
+      pg.Sql(sql),
+      parameters: _normalize(bindings),
+      timeout: _limit,
+    );
+    final schema = result.schema.columns;
+    var columns = _columns[sql];
+    if (columns == null || !columns.fits(schema)) {
+      _columns[sql] = columns = _PgColumns(schema);
+    }
+    final table = columns.table;
+    // For duplicate labels keep normal map semantics: last value wins.
+    if (table == null) {
+      return _maps(result);
+    }
+    final texts = columns.texts;
+    return ColumnRows.of(table, [for (final row in result) _cells(row, texts)]);
+  }
+
+  /// The values of [row] as [select] gives them; [texts] is
+  /// [_PgColumns.texts].
+  static List<Object?> _cells(pg.ResultRow row, List<int>? texts) {
+    final cells = List<Object?>.of(row, growable: false);
+    if (texts != null) {
+      for (var i = 0; i < cells.length; i++) {
+        final type = texts[i];
+        if (type != 0) {
+          cells[i] = _readText(cells[i], type);
+        }
+      }
+    }
+    return cells;
+  }
+
+  static List<Map<String, Object?>> _maps(pg.Result result) {
     final text = <String, int>{
       for (final column in result.schema.columns)
         if (_textTypes.contains(column.typeOid))
@@ -1411,21 +1513,23 @@ final class _PgExecutor implements QueryExecutor, UnpreparedExecutor {
 
   static void _readTexts(Map<String, Object?> map, Map<String, int> columns) {
     for (final MapEntry(:key, :value) in columns.entries) {
-      switch (map[key]) {
-        case final DateTime date:
-          map[key] = DatabaseDateTime(
-            date,
-            PostgresDriver.dateText(date, value),
-          );
-        // A network type. A date that is no DateTime is a text already
-        // ([postgresTypes]).
-        case final pg.UndecodedBytes raw:
-          map[key] = raw.isBinary
-              ? networkText(raw.bytes, value)
-              : raw.asString;
-      }
+      map[key] = _readText(map[key], value);
     }
   }
+
+  /// [value] of the type [oid], one of [_textTypes], as the application gets
+  /// it.
+  static Object? _readText(Object? value, int oid) => switch (value) {
+    final DateTime date => DatabaseDateTime(
+      date,
+      PostgresDriver.dateText(date, oid),
+    ),
+    // A network type. A date that is no DateTime is a text already
+    // ([postgresTypes]).
+    final pg.UndecodedBytes raw =>
+      raw.isBinary ? networkText(raw.bytes, oid) : raw.asString,
+    _ => value,
+  };
 
   /// A binary `inet`, `cidr` or `macaddr[8]` value as PostgreSQL prints it:
   /// `10.0.0.1`, `2001:db8::1/64`, `10.0.0.0/8`, `08:00:2b:01:02:03`.
