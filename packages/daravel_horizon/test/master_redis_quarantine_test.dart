@@ -106,60 +106,80 @@ void main() {
         }
       });
 
-      test(
-        'a job that brings its worker down twice is quarantined and leaves '
-        'the queue',
-        timeout: const Timeout(Duration(minutes: 2)),
-        () async {
-          await app.run(() => Queue.push(const Boom(), queue: 'a'));
-          final m = HorizonMaster(
-            redisApp,
-            HorizonConfig(
-              plans: const [
-                SupervisorPlan(
-                  name: SupervisorName('s'),
+      // A master can die between the record and the removal of the job.
+      for (final recorded in [false, true]) {
+        test(
+          'a job that brings its worker down twice is quarantined and leaves '
+          'the queue${recorded ? ', also when it is recorded already' : ''}',
+          timeout: const Timeout(Duration(minutes: 2)),
+          () async {
+            await app.run(() async {
+              await Queue.push(const Boom(), queue: 'a');
+              if (recorded) {
+                final queue = Queue.connection() as RedisQueue;
+                await App.make<QueueManager>().processor.failedJobs.log(
                   connection: 'redis',
-                  queues: [QueueName('a')],
-                  balance: BalanceStrategy.off,
-                  maxProcesses: 1,
-                  sleep: Duration(milliseconds: 50),
-                ),
-              ],
-              heartbeat: const Duration(milliseconds: 100),
-            ),
-            driver: (connection) =>
-                app.container.make<QueueManager>().connection(connection),
-            logger: Logger(minimumLevel: LogLevel.critical),
-            coordinator: coordinator.listen(),
-            store: LocalCoordinatorChannel(coordinator),
-            failedJobs: app.container.make<QueueManager>().processor.failedJobs,
-            onEvent: (event, data) => events.add((event, data)),
-            crashDelay: (_) => const Duration(milliseconds: 50),
-          );
-          addTearDown(() => m.stop(timeout: const Duration(seconds: 20)));
-          await m.start();
-          final deadline = DateTime.now().add(const Duration(seconds: 60));
-          while (!events.any((e) => e.$1 == 'JobQuarantined')) {
-            if (DateTime.now().isAfter(deadline)) {
-              fail('no quarantine: ${events.map((e) => e.$1).toList()}');
+                  queue: 'a',
+                  payload: (await queue.pending('a')).single.payload,
+                  exception: 'before',
+                );
+              }
+            });
+            final m = HorizonMaster(
+              redisApp,
+              HorizonConfig(
+                plans: const [
+                  SupervisorPlan(
+                    name: SupervisorName('s'),
+                    connection: 'redis',
+                    queues: [QueueName('a')],
+                    balance: BalanceStrategy.off,
+                    maxProcesses: 1,
+                    sleep: Duration(milliseconds: 50),
+                  ),
+                ],
+                heartbeat: const Duration(milliseconds: 100),
+              ),
+              driver: (connection) =>
+                  app.container.make<QueueManager>().connection(connection),
+              logger: Logger(minimumLevel: LogLevel.critical),
+              coordinator: coordinator.listen(),
+              store: LocalCoordinatorChannel(coordinator),
+              failedJobs: app.container
+                  .make<QueueManager>()
+                  .processor
+                  .failedJobs,
+              onEvent: (event, data) => events.add((event, data)),
+              crashDelay: (_) => const Duration(milliseconds: 50),
+            );
+            addTearDown(() => m.stop(timeout: const Duration(seconds: 20)));
+            await m.start();
+            final deadline = DateTime.now().add(const Duration(seconds: 60));
+            while (!events.any((e) => e.$1 == 'JobQuarantined')) {
+              if (DateTime.now().isAfter(deadline)) {
+                fail('no quarantine: ${events.map((e) => e.$1).toList()}');
+              }
+              await Future<void>.delayed(const Duration(milliseconds: 20));
             }
-            await Future<void>.delayed(const Duration(milliseconds: 20));
-          }
-          final failed = await app.run(
-            () => App.make<QueueManager>().processor.failedJobs.all(),
-          );
-          expect(failed, hasLength(1));
-          expect(failed.single.exception, contains('JobQuarantinedException'));
-          expect(
-            await app.run(() => Queue.size('a')),
-            0,
-            reason:
-                'the waiting job left the list or stream, not only its '
-                'hash',
-          );
-          await m.stop(timeout: const Duration(seconds: 20));
-        },
-      );
+            final failed = await app.run(
+              () => App.make<QueueManager>().processor.failedJobs.all(),
+            );
+            expect(failed, hasLength(1));
+            expect(
+              failed.single.exception,
+              contains('JobQuarantinedException'),
+            );
+            expect(
+              await app.run(() => Queue.size('a')),
+              0,
+              reason:
+                  'the waiting job left the list or stream, not only its '
+                  'hash',
+            );
+            await m.stop(timeout: const Duration(seconds: 20));
+          },
+        );
+      }
     });
   }
 }

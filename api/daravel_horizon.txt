@@ -81,6 +81,7 @@ ctor HorizonMaster.new(0) required Application Function()
 ctor HorizonMaster.new(1) required HorizonConfig
 ctor HorizonMaster.new(coordinator:) optional SendPort?
 ctor HorizonMaster.new(crashDelay:) optional Duration Function(int)?
+ctor HorizonMaster.new(defaultConnection:) optional String?
 ctor HorizonMaster.new(driver:) required QueueDriver Function(String?)
 ctor HorizonMaster.new(failedJobs:) optional FailedJobProvider?
 ctor HorizonMaster.new(failsAfterTimeout:) optional Future<bool> Function(JobPayload, int, {int? tries})?
@@ -470,6 +471,7 @@ member HorizonMaster.balance method -> Future<ScalingDecision>
 member HorizonMaster.balance(0) required SupervisorPlan
 member HorizonMaster.config field final HorizonConfig
 member HorizonMaster.coordinator field final SendPort?
+member HorizonMaster.defaultConnection field final String?
 member HorizonMaster.detectLongWaits method -> void
 member HorizonMaster.detectLongWaits(0) required String
 member HorizonMaster.detectLongWaits(1) required List<QueueLoad>

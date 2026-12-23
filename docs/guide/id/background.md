@@ -296,7 +296,7 @@ membuat isolate sibuk dengan microtask, sehingga timer di sekitar loop itu
 (`timeout`, batas waktu) baru menyala setelah loop selesai.
 
 ### Percobaan, timeout, dan `retry_after`
-<!-- sha256:b597452e8f19 -->
+<!-- sha256:ace9369b3f37 -->
 
 - Queue database menjalankan setiap job paling sedikit sekali, seperti di
   Laravel, bukan tepat sekali: worker yang kehilangan koneksi setelah job
@@ -316,7 +316,10 @@ membuat isolate sibuk dengan microtask, sehingga timer di sekitar loop itu
   dan worker mencatat galatnya di level `error` (paling banyak satu entri
   per menit, dengan jumlah yang terlewat), jadi pasang alert pada entri itu.
 - `tries` menghitung setiap reservasi, termasuk release oleh middleware
-  (`WithoutOverlapping`, `RateLimitedJob`) atau `ctx.release()`. Job yang
+  (`WithoutOverlapping`, `RateLimitedJob`) atau `ctx.release()`. Seperti di
+  Laravel, worker yang mati juga menghabiskan satu percobaan, bahkan sebelum
+  handler dimulai: dengan `tries: 1` (bawaan), job seperti itu gagal tanpa
+  pernah dijalankan. Job yang
   direservasi lagi setelah percobaan terakhirnya gagal dengan
   `MaxAttemptsExceededException` tanpa dijalankan, seperti di Laravel, begitu
   pula job yang direservasi setelah `retryUntil`-nya lewat
@@ -336,6 +339,13 @@ membuat isolate sibuk dengan microtask, sehingga timer di sekitar loop itu
   percobaan: `tries` (atau `retryUntil`) menentukan seberapa lama gangguan
   yang dapat dilewati job tersebut. `RateLimitedJob` sementara itu menghitung
   di memori worker sendiri.
+- `timeout` berlaku untuk seluruh percobaan, seperti di Laravel: middleware
+  job ikut dihitung, dan middleware yang menunggu selamanya menggagalkan atau
+  me-release job seperti handler yang demikian. Handler dari percobaan yang
+  dihentikan saat masih di middleware tidak dimulai lagi. Middleware di
+  sekeliling handler yang melewati timeout menerima
+  `TimeoutExceededException` dari `next()`, dan punya 5 detik untuk
+  bersih-bersih.
 - `timeout` bersifat kooperatif: ia menandai job dan membatalkan apa pun
   yang memeriksa `ctx.cancelled` atau token pembatalan, tetapi tidak
   menghentikan kerja sinkron yang berat CPU.
@@ -454,8 +464,9 @@ membuat isolate sibuk dengan microtask, sehingga timer di sekitar loop itu
   - Batas di master dihitung dari saat job *direservasi*, sama dengan
     `retry_after` driver; margin hanya cadangan untuk master yang terlambat
     memutuskan dan untuk pembunuhan itu sendiri (sekitar 0,1 ms). Timeout
-    processor dihitung dari awal `handle`, jadi batas master lebih awal
-    sebesar `fromJson` dan middleware; `HORIZON_KILL_GRACE` menutup selisih normal.
+    processor dihitung dari awal middleware, jadi batas master lebih awal
+    sebesar `fromJson` dan listener `JobProcessing`; `HORIZON_KILL_GRACE`
+    menutup selisih normal.
   - Kerja sinkron yang tidak boleh membuat worker diam sebaiknya dijalankan di
     isolate tersendiri (`Concurrency.run`).
   - Batas yang diketahui: worker di proses atau host lain (server lain,
@@ -470,10 +481,12 @@ membuat isolate sibuk dengan microtask, sehingga timer di sekitar loop itu
   tidak di-await) menggagalkan percobaan setelah handler selesai, tidak
   pernah selagi handler masih berjalan.
 - Queue database dan Redis menyerahkan job yang direservasi ke worker lain
-  setelah `QUEUE_RETRY_AFTER` (90 detik). Selama job berjalan, worker
+  setelah `QUEUE_RETRY_AFTER` (90 detik). Sejak mengambil sebuah job, worker
   memperpanjang reservasinya setiap setengah `retry_after`, sehingga job yang
-  lama tidak dijalankan dua kali sekaligus; job dari worker yang berhenti
-  merespons menunggu `retry_after`. Seperti di Laravel, jaga
+  lama, atau yang menunggu listener `JobProcessing` yang lambat, tidak
+  dijalankan dua kali sekaligus. Sebelum handler dimulai, perpanjangan itu
+  berlangsung paling lama selama `timeout` job tersebut. Job dari worker yang
+  berhenti merespons menunggu `retry_after`. Seperti di Laravel, jaga
   `QUEUE_RETRY_AFTER` di atas `timeout` job yang paling lama: worker
   memperingatkan bila timeout sebuah job (atau `--timeout`) tidak di
   bawahnya. Di Redis dan antrean database, worker yang tetap kehilangan
@@ -481,7 +494,11 @@ membuat isolate sibuk dengan microtask, sehingga timer di sekitar loop itu
   sehingga perpanjangan tidak sempat berjalan) tidak lagi menghapus atau
   me-release job yang sudah diambil worker lain: pemanggilannya tidak
   berbuat apa-apa, dan worker mencatat satu peringatan per job ("ran past
-  retry_after"). Naikkan `retry_after` di atas job terlama bila Anda
+  retry_after"). Worker itu juga tidak memulai job seperti ini, tidak mengirim
+  `JobProcessed` untuknya, dan membiarkan kunci uniknya dipegang worker yang
+  memegang job itu. Bila saat itu worker lain tersebut sudah selesai, job-nya
+  sudah tidak ada di antrean, sama seperti setelah `queue:clear`, dan keduanya
+  mengirim `JobProcessed`. Naikkan `retry_after` di atas job terlama bila Anda
   melihatnya. Antrean database Laravel hanya memeriksa bahwa barisnya ada.
 - Antrean database melewati job yang di-push aplikasi Laravel ke antrean
   yang sama dengan sebuah kursor, dan menemukan job di bawah kursor yang
@@ -505,7 +522,10 @@ membuat isolate sibuk dengan microtask, sehingga timer di sekitar loop itu
   berjalan saat body selesai, lalu gagal sebelum commit, me-rollback
   transaksinya, apa pun yang menangani future-nya. Push yang gagal setelah
   commit tidak bisa membatalkannya: `DB.transaction` melempar error-nya, dan
-  event `JobPushFailedAfterCommit` dikirim.
+  event `JobPushFailedAfterCommit` dikirim. Seperti di Laravel, proses yang mati
+  di antara commit dan push kehilangan job itu, dan meninggalkan kunci uniknya
+  sampai `uniqueFor` berakhir: bila antrean berada di database yang sama,
+  `beforeCommit()` menjadikan job bagian dari transaksinya.
 
 Worker yang menganggur menunggu paling lama `--sleep` (3 detik, seperti
 Laravel) di antara polling yang kosong, tetapi push langsung
@@ -758,7 +778,7 @@ loop yang menambahkan key baru setiap kali membuatnya terus membesar
 selama isolate hidup.
 
 ## Penjadwalan
-<!-- sha256:0fd29a450039 -->
+<!-- sha256:e64f8e73087a -->
 
 `routes/console.dart` mendeklarasikan jadwal:
 
@@ -844,6 +864,11 @@ zona dikompilasi ke dalam biner (sekitar 0,5 MB, dengan nama alias yang
 diterima PHP: `UTC`, `GMT`, `US/Eastern`, ...); nama zona yang tidak dikenal
 melempar exception saat boot, dan `dartisan lint` melaporkannya
 (`invalid_timezone`).
+
+Seperti di cron dan Laravel, task yang membatasi tanggal dan juga hari dalam
+minggu berjalan pada setiap hari yang cocok dengan salah satunya:
+`monthlyOn(31).weekdays()` berjalan pada setiap hari kerja dan pada tanggal 31.
+Pakai `when(...)` untuk hari yang harus cocok dengan keduanya.
 
 ### Task sub-menit
 <!-- sha256:a6c0b13bb4b3 -->

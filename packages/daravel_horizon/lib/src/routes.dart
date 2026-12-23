@@ -631,7 +631,12 @@ abstract final class HorizonDashboard {
 
   static Future<Object?> _retry(Request request) async {
     final uuid = request.param<String>('uuid');
-    final retried = await _queues.retryFailed(uuid);
+    final FailedJob? retried;
+    try {
+      retried = await _queues.retryFailed(uuid);
+    } on JobStillQueuedException catch (error) {
+      return laravelErrorResponse({'message': error.message}, status: 409);
+    }
     if (retried == null) {
       throw NotFoundHttpException();
     }
