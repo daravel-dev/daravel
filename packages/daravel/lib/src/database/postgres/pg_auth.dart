@@ -9,7 +9,7 @@ import 'package:stream_channel/stream_channel.dart';
 /// same for every connection Daravel opens.
 final class PgAuthPolicy {
   /// Takes only [accepted], by libpq's names; without it, whatever keeps the
-  /// password from others on the way: in clear text only where [isPrivate].
+  /// password from those who listen: in clear text only where [isPrivate].
   const PgAuthPolicy(this.accepted, {required this.isPrivate});
 
   /// The policy of a connection to [endpoint].
@@ -33,8 +33,9 @@ final class PgAuthPolicy {
   /// The methods of [methods] that are allowed, null when none are named.
   final Set<String>? accepted;
 
-  /// Whether nobody else can read the connection: it has TLS, or does not
-  /// leave this machine.
+  /// Whether listening on the way is no use: the connection has TLS, or does
+  /// not leave this machine. Who answers in place of the server still reads
+  /// everything, unless TLS checks the certificate (`verify-full`).
   final bool isPrivate;
 
   static bool _isLocal(pg.Endpoint endpoint) =>

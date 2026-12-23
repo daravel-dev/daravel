@@ -896,6 +896,13 @@ TLS, to a loopback address (`localhost`, `127.0.0.1`, `::1`) or through a
 Unix socket. Elsewhere the connection ends with an error that names the two
 ways out: TLS, or `DB_REQUIRE_AUTH=password` for a network you trust.
 
+That keeps the password from somebody who listens on the network.
+`DB_SSLMODE=require` does not keep it from somebody who sits between you and
+the server and answers in its place: it encrypts without checking the
+certificate, so a false server can ask for the password in clear text and gets
+it. `DB_SSLMODE=verify-full` protects against that, and so does
+`DB_REQUIRE_AUTH=scram-sha-256` for the password alone.
+
 `DB_REQUIRE_AUTH` (or `?require_auth=` in `DB_URL`) names the logins you
 accept, separated by commas, as `require_auth` of libpq does:
 
@@ -912,9 +919,7 @@ DB_REQUIRE_AUTH=scram-sha-256
 
 Anything else ends the connection before the password is used. Unset, `md5`
 is still accepted, so name `scram-sha-256` wherever your server has it. None
-of this hides the queries and their rows; TLS does. `DB_SSLMODE=require`
-encrypts but does not check who answers, so there too a false server may ask
-for the password itself; `verify-full` checks.
+of this hides the queries and their rows; TLS does.
 
 The rules hold for every connection to PostgreSQL, those of `LISTEN` and
 the migration lock too. `DB_PGSQL_CLIENT=package` has none of them: it

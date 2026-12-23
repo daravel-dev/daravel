@@ -105,6 +105,12 @@ void main() {
       }
     });
 
+    test('asks for an extension this client does not know', () {
+      final it = login();
+      ask(it, 10, offer);
+      expect(() => ask(it, 11, 'm=x,$challenge'), refuses('extension'));
+    });
+
     test('asks for no rounds, or for more than anybody needs', () {
       for (final rounds in ['0', '-1', 'x', '', '2147483647']) {
         final it = login();
@@ -263,12 +269,19 @@ void main() {
 
   test('DB_REQUIRE_AUTH is read strictly', () {
     expect(PostgresDriver.requireAuthOption(null), isNull);
-    expect(PostgresDriver.requireAuthOption(' , '), isNull);
+    expect(PostgresDriver.requireAuthOption(' '), isNull);
     expect(PostgresDriver.requireAuthOption(' SCRAM-SHA-256,md5 '), {
       'scram-sha-256',
       'md5',
     });
-    for (final wrong in ['scram', '!password', 'md5 password', 'gss']) {
+    for (final wrong in [
+      ',',
+      ' , ',
+      'scram',
+      '!password',
+      'md5 password',
+      'gss',
+    ]) {
       expect(
         () => PostgresDriver.requireAuthOption(wrong),
         throwsA(isA<ConfigException>()),

@@ -116,10 +116,14 @@ final class PostgresDriver
   final Set<String>? requireAuth;
 
   /// Reads `DB_REQUIRE_AUTH`, names separated by commas; unset or empty is
-  /// null. A name it does not know throws a [ConfigException].
+  /// null. A name it does not know, or no name, is a [ConfigException].
   static Set<String>? requireAuthOption(Object? value) {
+    final text = '${value ?? ''}'.trim();
+    if (text.isEmpty) {
+      return null;
+    }
     final names = {
-      for (final name in '${value ?? ''}'.split(','))
+      for (final name in text.split(','))
         if (name.trim() case final name when name.isNotEmpty)
           name.toLowerCase(),
     };
@@ -131,7 +135,13 @@ final class PostgresDriver
         );
       }
     }
-    return names.isEmpty ? null : names;
+    if (names.isEmpty) {
+      throw ConfigException(
+        'DB_REQUIRE_AUTH "$value" names no login: use one or more of '
+        '${PgAuthPolicy.methods.join(', ')}, or leave it unset.',
+      );
+    }
+    return names;
   }
 
   /// What a connection of `package:postgres` that Daravel opens beside the

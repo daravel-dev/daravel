@@ -949,7 +949,7 @@ transaksinya, dan melakukan commit atas sisanya. (`DB.transaction` menolak
 query yang datang terlambat, lihat [Query](#query).)
 
 ### Cara PostgreSQL boleh meminta password
-<!-- sha256:12ebfedcd5e0 -->
+<!-- sha256:7dc77f87b4be -->
 
 Server yang memilih cara client login, jadi siapa pun yang menjawab
 menggantikannya ikut memilih. Karena itu Daravel mengirim password apa
@@ -957,6 +957,13 @@ adanya (clear text) hanya lewat TLS, ke alamat loopback (`localhost`,
 `127.0.0.1`, `::1`), atau lewat Unix socket. Di tempat lain koneksinya
 berakhir dengan error yang menyebut dua jalan keluar: TLS, atau
 `DB_REQUIRE_AUTH=password` untuk jaringan yang Anda percaya.
+
+Aturan itu menjaga password dari orang yang menyadap jaringan.
+`DB_SSLMODE=require` tidak menjaganya dari orang yang berada di antara Anda
+dan server lalu menjawab menggantikannya: mode itu mengenkripsi tanpa
+memeriksa sertifikat, jadi server palsu bisa meminta password apa adanya dan
+mendapatkannya. `DB_SSLMODE=verify-full` melindungi dari hal itu, begitu juga
+`DB_REQUIRE_AUTH=scram-sha-256`, tetapi hanya untuk password-nya.
 
 `DB_REQUIRE_AUTH` (atau `?require_auth=` di `DB_URL`) menyebut cara login
 yang Anda terima, dipisahkan koma, seperti `require_auth` milik libpq:
@@ -975,9 +982,7 @@ DB_REQUIRE_AUTH=scram-sha-256
 Cara lain mengakhiri koneksi sebelum password dipakai. Bila tidak diisi,
 `md5` masih diterima, jadi sebutkan `scram-sha-256` di mana pun server Anda
 memilikinya. Semua ini tidak menyembunyikan query dan barisnya; TLS yang
-melakukannya. `DB_SSLMODE=require` mengenkripsi tetapi tidak memeriksa siapa
-yang menjawab, jadi di sana pun server palsu bisa meminta password itu
-sendiri; `verify-full` memeriksanya.
+melakukannya.
 
 Aturan ini berlaku untuk setiap koneksi ke PostgreSQL, termasuk milik
 `LISTEN` dan lock migrasi. `DB_PGSQL_CLIENT=package` tidak memiliki satu pun:

@@ -182,6 +182,10 @@ final class _Scram {
     }
     _challenged = true;
     final fields = _fields(challenge);
+    if (fields.containsKey('m')) {
+      // RFC 5802, 5.1: who does not know it must not go on.
+      throw _failed('The server asked for an unknown SCRAM extension.');
+    }
     final nonce = fields['r'];
     if (nonce == null ||
         nonce.length <= _nonce.length ||
