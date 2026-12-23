@@ -24,6 +24,9 @@ part of 'application.dart';
 /// SQLite and the stores in memory and in files start it over instead. In both
 /// cases [attempts], [availableIn] and [clear] use [fallback] as well, and
 /// throw with [failClosed].
+///
+/// In a `DB.transaction` on the connection of a [DatabaseStore] every call
+/// throws instead: the error is the transaction's ([_inTransaction]).
 final class CacheRateLimitStore implements AlgorithmRateLimitStore {
   /// [store] is resolved on first use (the cache is built after the
   /// limiter at boot).
@@ -60,6 +63,25 @@ final class CacheRateLimitStore implements AlgorithmRateLimitStore {
 
   @override
   StateScope get scope => store.scope;
+
+  /// Whether a call made now is part of a transaction of the application. An
+  /// error of the store then belongs to that transaction, whatever
+  /// [failClosed] says: PostgreSQL refuses each statement after it, and with
+  /// a deadlock its `attempts:` starts the transaction again, but only when
+  /// it hears of it. To be asked before the call, which may end the
+  /// transaction. The one around a refreshDatabase test does not count: the
+  /// code under test did not open it.
+  bool get _inTransaction {
+    final CacheStore store;
+    try {
+      store = this.store;
+    } on Exception {
+      return false;
+    }
+    return store is DatabaseStore &&
+        store.db.inTransactionOn(store.connection) &&
+        store.db.applicationTransactionLevel(connection: store.connection) > 0;
+  }
 
   static int get _nowMs => Clock.now().toUtc().millisecondsSinceEpoch;
 
@@ -131,7 +153,7 @@ final class CacheRateLimitStore implements AlgorithmRateLimitStore {
   /// A counter the database cannot convert to a number (PostgreSQL's
   /// `22P02`, MySQL's `1292`: something else is stored under the key) takes
   /// the same path, but [onError] hears of it once per key, not on every
-  /// request.
+  /// request. In a transaction every error is thrown ([_inTransaction]).
   Future<RateLimitResult> _guard(
     String key,
     String fallbackKey,
@@ -139,12 +161,16 @@ final class CacheRateLimitStore implements AlgorithmRateLimitStore {
     Duration decay,
     Future<RateLimitResult> Function() count,
   ) async {
+    final inTransaction = _inTransaction;
     try {
       final result = await count();
       // Counting again: a later unreadable value is reported again.
       _unreadable.remove(key);
       return result;
     } on Exception catch (error) {
+      if (inTransaction) {
+        rethrow;
+      }
       if (!await _isUnreadableCounter(error, key) || _unreadable.add(key)) {
         if (_unreadable.length > 1000) {
           _unreadable.remove(_unreadable.first);
@@ -292,12 +318,14 @@ final class CacheRateLimitStore implements AlgorithmRateLimitStore {
   /// What [ask] reads in the cache store, or [own] in [fallback] when it
   /// cannot be read there: [_guard] counts there meanwhile, so an outage does
   /// not lift a limit that is asked before it is counted. Throws instead when
-  /// [failClosed]. A damaged counter is told by the attempts on it.
+  /// [failClosed], and in a transaction ([_inTransaction]). A damaged counter
+  /// is told by the attempts on it.
   Future<T> _ask<T>(Future<T> Function() ask, Future<T> Function() own) async {
+    final inTransaction = _inTransaction;
     try {
       return await ask();
     } on Exception catch (error) {
-      if (failClosed) {
+      if (failClosed || inTransaction) {
         rethrow;
       }
       if (error is! DamagedCacheEntryException) {
@@ -349,9 +377,10 @@ final class CacheRateLimitStore implements AlgorithmRateLimitStore {
   /// Forgets the attempts of [key]. While the cache store cannot be reached,
   /// [onError] is told and only what [fallback] counted is forgotten: the
   /// shared count stays until its window ends. Throws instead when
-  /// [failClosed].
+  /// [failClosed], and in a transaction ([_inTransaction]).
   @override
   Future<void> clear(String key) async {
+    final inTransaction = _inTransaction;
     _unreadable.remove(key);
     try {
       for (final algorithm in RateLimitAlgorithm.values) {
@@ -371,7 +400,7 @@ final class CacheRateLimitStore implements AlgorithmRateLimitStore {
       await forget('$prefix$key:sliding');
       await forget('$prefix$key:gcra');
     } on Exception catch (error) {
-      if (failClosed) {
+      if (failClosed || inTransaction) {
         rethrow;
       }
       onError?.call(error);
