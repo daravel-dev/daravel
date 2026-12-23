@@ -1,13 +1,15 @@
 import 'dart:async';
 import 'dart:collection';
+import 'dart:typed_data';
 
 import 'package:daravel_redis/daravel_redis.dart';
 import 'package:test/test.dart';
 
 import 'support/fake_redis.dart';
 
-/// Turning the arguments of a command into text or bytes, which runs code of
-/// the caller, is over before the first byte of the command is written.
+/// What a command sends is what its arguments were when it was asked for,
+/// and turning them into text or bytes, which runs code of the caller, is
+/// over before the first byte of the command is written.
 void main() {
   late FakeRedis redis;
   late RedisClient client;
@@ -121,6 +123,128 @@ void main() {
       expect(await client.get('c'), 'of c');
       expect(redis.commands, ['GET']);
     });
+  });
+
+  group('Arguments changed after the call are sent as they were', () {
+    final bytes = Uint8List.fromList([0x41]);
+    final list = <int>[0x41];
+    late List<Object?> args;
+    void change() {
+      args
+        ..[1] = 'other'
+        ..[2] = 'B'
+        ..add('XX');
+      bytes[0] = 0x42;
+      list[0] = 0x42;
+    }
+
+    setUp(() {
+      bytes[0] = 0x41;
+      list[0] = 0x41;
+    });
+
+    for (final (name, value) in [
+      ('text', 'A'),
+      ('typed bytes', bytes),
+      ('a list of bytes', list),
+    ]) {
+      test('while the connection opens ($name)', () async {
+        args = ['SET', 'k', value];
+        final sent = client.command(args);
+        change();
+        expect(await sent, 'OK');
+        expect(redis['k'], 'A');
+        expect(redis['other'], isNull);
+      });
+
+      test('while the connection of a pipeline opens ($name)', () async {
+        args = ['SET', 'k', value];
+        final commands = [args];
+        final sent = client.pipeline(commands);
+        change();
+        commands.clear();
+        expect(await sent, ['OK']);
+        expect(redis['k'], 'A');
+      });
+
+      test('by set() ($name)', () async {
+        final sent = client.set('k', value);
+        bytes[0] = 0x42;
+        list[0] = 0x42;
+        expect(await sent, isTrue);
+        expect(redis['k'], 'A');
+      });
+
+      test('to the master after a replica refused them ($name)', () async {
+        await client.command(['PING']);
+        final before = redis.connections;
+        redis.answer = (_, connection) =>
+            connection <= before ? "-READONLY You can't write." : null;
+        args = ['SET', 'k', value];
+        final sent = client.command(args);
+        await Future<void>.delayed(Duration.zero);
+        change();
+        expect(await sent, 'OK');
+        expect(redis['k'], 'A');
+      });
+
+      test(
+        'while the connection of a blocking command opens ($name)',
+        () async {
+          final heard = <List<String>>[];
+          redis.answer = (args, _) {
+            heard.add(args);
+            return ':0';
+          };
+          args = ['BLPOP', 'k', value, '1'];
+          final sent = client.command(args);
+          change();
+          expect(await sent, 0);
+          expect(heard.single, ['BLPOP', 'k', 'A', '1']);
+        },
+      );
+
+      test('by a script the server does not know ($name)', () async {
+        final heard = <List<String>>[];
+        redis.answer = (args, _) {
+          heard.add(args);
+          return args.first == 'EVAL' ? ':1' : null;
+        };
+        final keys = ['key'];
+        final values = <Object?>[value];
+        final sent = client.eval(
+          RedisScript('return 1'),
+          keys: keys,
+          args: values,
+        );
+        keys[0] = 'other';
+        values[0] = 'B';
+        bytes[0] = 0x42;
+        list[0] = 0x42;
+        expect(await sent, 1);
+        expect(heard.last, ['EVAL', 'return 1', '1', 'key', 'A']);
+      });
+
+      test('to a node of a cluster ($name)', () async {
+        redis.answer = (args, _) => args.first == 'CLUSTER'
+            ? '*1\r\n*3\r\n:0\r\n:16383\r\n*2\r\n\$9\r\n127.0.0.1\r\n'
+                  ':${redis.port}'
+            : null;
+        final cluster = RedisClient(
+          RedisConnectionConfig(
+            port: redis.port,
+            mode: RedisMode.cluster,
+            nodes: [(host: '127.0.0.1', port: redis.port)],
+          ),
+        );
+        addTearDown(cluster.close);
+        args = ['SET', 'k', value];
+        final sent = cluster.command(args);
+        change();
+        expect(await sent, 'OK');
+        expect(redis['k'], 'A');
+      });
+    }
   });
 }
 

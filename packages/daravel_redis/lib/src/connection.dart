@@ -234,7 +234,7 @@ final class RedisConnection {
   }) {
     final RedisArgs now;
     try {
-      now = RedisArgs.of(args);
+      now = RedisArgs.of(args, atOnce: true);
     } on Object catch (error, stack) {
       return Future.error(error, stack);
     }
@@ -293,7 +293,7 @@ final class RedisConnection {
   /// subscriber connection).
   void write(List<Object?> args) {
     if (!_closed) {
-      _out.add(RedisArgs.of(args));
+      _out.add(RedisArgs.of(args, atOnce: true));
       _scheduleFlush();
     }
   }
@@ -549,7 +549,9 @@ final class RedisConnection {
       if (command.undo case final build?) {
         try {
           final waited = _clock.elapsedMicroseconds - command._sent;
-          _out.add(RedisArgs.of(build(Duration(microseconds: waited))));
+          _out.add(
+            RedisArgs.of(build(Duration(microseconds: waited)), atOnce: true),
+          );
         } on Object {
           // No command to undo with: the connection is closed all the
           // same.

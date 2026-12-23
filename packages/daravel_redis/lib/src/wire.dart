@@ -8,17 +8,21 @@ import 'dart:typed_data';
 extension type RedisArgs._(List<Object?> _args) implements List<Object?> {
   /// [args] as they are now, in a list of its own. Throws what a `toString`
   /// or a list among them throws.
-  factory RedisArgs.of(List<Object?> args) =>
-      RedisArgs.own(List<Object?>.of(args, growable: false));
+  ///
+  /// Typed bytes are copied, since the caller can still change them while the
+  /// connection opens or before the command is sent once more. Those of a
+  /// command that is written at once, and only once, need no copy ([atOnce]).
+  factory RedisArgs.of(List<Object?> args, {bool atOnce = false}) =>
+      RedisArgs.own(List<Object?>.of(args, growable: false), atOnce: atOnce);
 
   /// [RedisArgs.of] in [args] itself, a list that nobody else holds.
-  factory RedisArgs.own(List<Object?> args) {
+  factory RedisArgs.own(List<Object?> args, {bool atOnce = false}) {
     for (var i = 0; i < args.length; i++) {
       final arg = args[i];
       if (arg is String || arg is num || arg == null) {
         continue;
       }
-      if (arg is! Uint8List) {
+      if (!atOnce || arg is! Uint8List) {
         args[i] = arg is List<int> ? Uint8List.fromList(arg) : '$arg';
       }
     }
