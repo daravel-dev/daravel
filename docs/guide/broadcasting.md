@@ -465,7 +465,9 @@ API, `Broadcast.send` or a whisper) reaches clients connected to any of
 them. On PostgreSQL the servers wake each other with `NOTIFY`; on MySQL and
 MariaDB they read every `REVERB_SCALING_POLL` (`100ms`) while frames flow, and
 back off to once a second while none do, so idle worker isolates do not
-query ten times a second each. The applications of `REVERB_APPS`, of the
+query ten times a second each. An event sent inside a transaction
+(`afterCommit: false`) reaches the other servers when the transaction
+commits, up to a minute after events that were sent later. The applications of `REVERB_APPS`, of the
 `reverb_apps` table and of `withBroadcasting(apps:)` are shared between the
 servers in the same way ([Several applications](#several-applications)).
 

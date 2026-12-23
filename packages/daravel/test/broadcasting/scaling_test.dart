@@ -627,6 +627,44 @@ void scalingTests({
     // SQLite waits for its lock without giving up the isolate.
   }, skip: redis || databaseUrl == null ? 'a lock of the database' : false);
 
+  test('an event sent in a transaction that commits after many others is not '
+      'lost', () async {
+    final client = await connect(1);
+    await client.subscribe('news');
+    final (sent, commit) = (Completer<void>(), Completer<void>());
+    final slow = onServer(
+      0,
+      (db) => db.transaction(() async {
+        await App.make<BroadcastManager>().send(
+          'slow',
+          ['news'],
+          const {'n': 0},
+          afterCommit: false,
+        );
+        sent.complete();
+        await commit.future;
+      }),
+    );
+    await sent.future;
+    // They take the ids after it, and commit before it.
+    const others = 100;
+    for (var i = 0; i < others; i++) {
+      await relayOf(0).send('news', '\n{"event":"fast","data":$i}');
+    }
+    for (var i = 0; i < others; i++) {
+      expect((await client.next())['data'], i);
+    }
+    commit.complete();
+    await slow;
+    expect((await client.next())['event'], 'slow');
+    // Once, and what comes after it too.
+    await relayOf(0).send('news', '\n{"event":"last","data":0}');
+    expect((await client.next())['event'], 'last');
+    await Future<void>.delayed(const Duration(milliseconds: 1200));
+    expect(client.pending, isEmpty);
+    await client.close();
+  }, skip: redis || databaseUrl == null ? 'transactions at once' : false);
+
   test('an idle relay reads less and less often, and close() waits for '
       'its loop (#153)', () async {
     final client = await connect(0); // starts server a's relay
