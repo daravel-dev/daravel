@@ -4,6 +4,7 @@ import 'dart:math' show Random;
 import 'dart:io' show SecurityContext, stderr;
 
 import 'package:daravel/daravel.dart';
+import 'package:daravel/database_driver.dart';
 
 import 'bindings.dart';
 import 'wire/exception.dart';
@@ -47,6 +48,7 @@ final class MySqlDriver
         QueryErrors,
         DataExceptionErrors,
         RefusedValueErrors,
+        ColumnSelect,
         UnpreparedExecutor {
   /// A pooled MySQL or MariaDB connection; usually made by
   /// [MySqlDriver.fromConfig] from the `DB_*` settings.
@@ -1692,6 +1694,17 @@ final class MySqlDriver
     bindings: bindings,
   );
 
+  /// [select] with the rows as `ColumnRows`, for the ORM.
+  @override
+  Future<List<Map<String, Object?>>> selectColumns(
+    String sql,
+    List<Object?> bindings,
+  ) => _withConnection(
+    (c) => _executor(c).selectColumns(sql, bindings),
+    sql: sql,
+    bindings: bindings,
+  );
+
   @override
   Future<int> execute(String sql, [List<Object?> bindings = const []]) =>
       _withConnection(
@@ -1744,6 +1757,9 @@ final class MySqlDriver
         }
       }, ownTransaction: true);
 
+  /// The columns of the statements run last.
+  final StatementCache<_MySqlColumns> _columns = StatementCache();
+
   _MySqlExecutor _executor(
     my.MySQLConnection connection, {
     bool inTransaction = false,
@@ -1751,6 +1767,7 @@ final class MySqlDriver
     connection,
     queryTimeout,
     dialect,
+    _columns,
     mayKill: (killer, threadId) => _mayKill(connection, killer, threadId),
     serverSide: serverSideTimeouts,
     inTransaction: inTransaction,
@@ -1764,18 +1781,56 @@ final class _StatementCounts {
   int evictions = 0;
 }
 
+/// The columns of a statement's result, and what follows from them.
+final class _MySqlColumns {
+  _MySqlColumns(this._columns)
+    : readers = [for (final column in _columns) _MySqlExecutor._reader(column)];
+
+  final List<my.ResultSetColumn> _columns;
+
+  /// How each column is read ([_MySqlExecutor._reader]).
+  final List<_Reader?> readers;
+
+  /// The names, or null when two of them are the same.
+  late final ColumnTable? table = _tableOf([
+    for (final column in _columns) column.name,
+  ]);
+
+  static ColumnTable? _tableOf(List<String> names) =>
+      names.toSet().length == names.length ? ColumnTable(names) : null;
+
+  /// Whether a result with [columns] has these.
+  bool fits(List<my.ResultSetColumn> columns) {
+    if (columns.length != _columns.length) {
+      return false;
+    }
+    for (var i = 0; i < columns.length; i++) {
+      final a = columns[i];
+      final b = _columns[i];
+      if (a.type.intVal != b.type.intVal ||
+          a.length != b.length ||
+          a.name != b.name) {
+        return false;
+      }
+    }
+    return true;
+  }
+}
+
 /// Runs statements on one connection (a pooled one, or a transaction's).
-final class _MySqlExecutor implements QueryExecutor, UnpreparedExecutor {
+final class _MySqlExecutor implements ColumnSelect, UnpreparedExecutor {
   _MySqlExecutor(
     this._connection,
     this._queryTimeout,
-    this.dialect, {
+    this.dialect,
+    this._columns, {
     required this.mayKill,
     this.serverSide = false,
     this.inTransaction = false,
   }) : _told = _connection.transactionOpen;
 
   final my.MySQLConnection _connection;
+  final StatementCache<_MySqlColumns> _columns;
 
   /// Whether another connection reaches this one's session.
   final my.MayKill mayKill;
@@ -2296,7 +2351,47 @@ final class _MySqlExecutor implements QueryExecutor, UnpreparedExecutor {
     String sql, [
     List<Object?> bindings = const [],
   ]) async {
+    return _maps(await _run(sql, bindings));
+  }
+
+  @override
+  Future<List<Map<String, Object?>>> selectColumns(
+    String sql,
+    List<Object?> bindings,
+  ) async {
     final result = await _run(sql, bindings);
+    final found = result.cols.toList(growable: false);
+    var columns = _columns[sql];
+    if (columns == null || !columns.fits(found)) {
+      _columns[sql] = columns = _MySqlColumns(found);
+    }
+    final table = columns.table;
+    // For duplicate labels keep normal map semantics: last value wins.
+    if (table == null) {
+      return _maps(result);
+    }
+    final readers = columns.readers;
+    return ColumnRows.of(table, [
+      for (final row in result.rows) _cells(row.values, readers),
+    ]);
+  }
+
+  /// The [values] of a row as [select] gives them, in their own list: the
+  /// client made it for this row and keeps nothing of it.
+  static List<Object?> _cells(List<Object?> values, List<_Reader?> readers) {
+    for (var i = 0; i < readers.length; i++) {
+      final reader = readers[i];
+      if (reader != null) {
+        final value = values[i];
+        if (value is String) {
+          values[i] = reader(value);
+        }
+      }
+    }
+    return values;
+  }
+
+  static List<Map<String, Object?>> _maps(my.IResultSet result) {
     final columns = result.cols.toList(growable: false);
     final names = [for (final column in columns) column.name];
     final readers = [for (final column in columns) _reader(column)];

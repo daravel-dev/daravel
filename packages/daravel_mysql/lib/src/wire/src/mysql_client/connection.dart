@@ -3073,6 +3073,9 @@ class ResultSetRow {
   })  : _metadata = metadata,
         _values = values;
 
+  /// The values of the row, in the order of the columns: the list itself.
+  List<dynamic> get values => _values;
+
   /// Get number of columns for this row
   int get numOfColumns => _metadata.columns.length;
 

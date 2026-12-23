@@ -11,11 +11,14 @@ import 'package:meta/meta.dart';
 
 import '../../foundation/container.dart';
 import '../../http/http_exceptions.dart';
+import '../../http/json_utf8_writer.dart';
 import '../../http/request.dart';
 import '../../http/response.dart';
+import '../column_rows.dart';
 import '../database_manager.dart';
 import '../query/query_ast.dart';
 import '../query_executor.dart';
+import '../result_buffer.dart';
 import 'casts.dart';
 import 'discarded_attributes.dart';
 import 'generated_columns.dart';
@@ -26,6 +29,8 @@ import 'model_definition.dart';
 import 'model_query.dart';
 import 'observer.dart';
 import 'relations.dart';
+
+part 'model_json.dart';
 
 /// Thrown when mass assigning a guarded attribute while
 /// [Model.preventSilentlyDiscardingAttributes] is enabled.
@@ -275,6 +280,42 @@ final class _LentAttributes extends UnmodifiableMapBase<String, Object?> {
   bool containsKey(Object? key) => _values.containsKey(key);
 }
 
+/// The methods of a [Model] an application overrides and the framework calls
+/// for every model of a list. They stand in a class of their own so [Model]
+/// can compare its `super.toJson` with the `toJson` a call reaches, and do
+/// the work of many models at once where nobody overrides it
+/// ([_ModelClass]).
+abstract base class _ModelHooks implements JsonSerializable, Responsable {
+  /// Replaces every attribute from a database row. Called by the query.
+  void hydrateFrom(Map<String, Object?> row, {DatabaseManager? db}) =>
+      (this as Model)._hydrateFrom(row, db);
+
+  /// Typed attribute read with casts and accessors applied. [toJson] does
+  /// not call an override of it for a [Cast.dateTime] or [Cast.date] column
+  /// whose value the driver gave as SQL date text (`Y-m-d`, optionally with
+  /// ` H:i:s` or `TH:i:s` and up to six fraction digits, each field in
+  /// range, as MySQL and MariaDB always give it and SQLite when stored so),
+  /// as Laravel's `attributesToArray` does not call `getAttribute`: an
+  /// accessor is the hook for that.
+  ///
+  /// The timestamps ([ModelDefinition.createdAt], `updatedAt`, and
+  /// `deletedAt` with soft deletes) without a cast are read as a [DateTime]
+  /// when [R] is one, also from the text SQLite and MySQL give; any other
+  /// [R] gets what the model holds.
+  R getAttr<R>(String key) => (this as Model)._read<R>(key);
+
+  /// Fires [event] (used by queries for `retrieved`).
+  Future<bool> fireEvent(ModelEvent event) => (this as Model)._fireEvent(event);
+
+  /// JSON representation: visible attributes, appends and loaded relations
+  /// (relation names snake_cased as given), in the order Laravel 8 to 13
+  /// write them (`HasAttributes::attributesToArray`): an append that names
+  /// an existing attribute replaces it in place, and a
+  /// [Cast.dateTimeFormat] attribute is written in its format, in UTC.
+  @override
+  Map<String, Object?> toJson() => (this as Model)._toJson();
+}
+
 /// Base for Hybrid Active Record models (ADR-006): an attribute bag with
 /// typed accessors written by the developer (or `dartisan make:model`),
 /// dirty tracking, casts, timestamps, soft deletes, relations and events.
@@ -290,7 +331,7 @@ final class _LentAttributes extends UnmodifiableMapBase<String, Object?> {
 ///   set name(String value) => setAttr('name', value);
 /// }
 /// ```
-abstract base class Model implements JsonSerializable, Responsable {
+abstract base class Model extends _ModelHooks {
   /// An empty model; `ModelDefinition.factory` creates models through it.
   Model();
 
@@ -410,10 +451,14 @@ abstract base class Model implements JsonSerializable, Responsable {
   // The same for [relations]: [_writableRelations] copies a shared map.
   Map<String, Object?> _relations = <String, Object?>{};
   bool _relationsShared = false;
-  final Set<String> _hiddenExtra = <String>{};
-  final Set<String> _visibleExtra = <String>{};
-  final Set<String> _appendsExtra = <String>{};
+  // Made when an instance is given names of its own: most never are.
+  Set<String>? _hiddenExtra;
+  Set<String>? _visibleExtra;
+  Set<String>? _appendsExtra;
   _ManagerRef? _managerRef;
+
+  // Where a response being written has the model already ([_JsonPlans]).
+  int _jsonPlace = 0;
 
   /// The manager the model was loaded through, if this isolate has it.
   DatabaseManager? get _db => _managerRef?.manager;
@@ -490,8 +535,13 @@ abstract base class Model implements JsonSerializable, Responsable {
   /// Attaches a database manager (used by queries and tests).
   void attachDatabase(DatabaseManager? db) => _db = db;
 
-  /// Replaces every attribute from a database row. Called by the query.
-  void hydrateFrom(Map<String, Object?> row, {DatabaseManager? db}) {
+  void _hydrateFrom(Map<String, Object?> row, DatabaseManager? db) {
+    if (row is RowMap) {
+      if (row.columns case final columns? when !columns.hasPivot) {
+        // Cells nobody writes to: no copy, only a view of its own.
+        return _takeRow(row.view(), _refOf(db));
+      }
+    }
     // One copy of the row, which `_original` shares until the first write.
     final attributes = Map<String, Object?>.of(row);
     Map<String, Object?>? pivotColumns;
@@ -514,25 +564,70 @@ abstract base class Model implements JsonSerializable, Responsable {
     }
   }
 
-  /// Typed attribute read with casts and accessors applied. [toJson] does
-  /// not call an override of it for a [Cast.dateTime] or [Cast.date] column
-  /// whose value the driver gave as SQL date text (`Y-m-d`, optionally with
-  /// ` H:i:s` or `TH:i:s` and up to six fraction digits, each field in
-  /// range, as MySQL and MariaDB always give it and SQLite when stored so),
-  /// as Laravel's `attributesToArray` does not call `getAttribute`: an
-  /// accessor is the hook for that.
-  ///
-  /// The timestamps ([ModelDefinition.createdAt], `updatedAt`, and
-  /// `deletedAt` with soft deletes) without a cast are read as a [DateTime]
-  /// when [R] is one, also from the text SQLite and MySQL give; any other
-  /// [R] gets what the model holds.
-  R getAttr<R>(String key) {
-    final accessor = modelDefinition.accessors[key];
-    if (accessor != null) {
-      return accessor(this) as R;
+  /// The models of [definition] for the [rows] of one result.
+  @internal
+  static List<T> hydrateAll<T extends Model>(
+    ModelDefinition<T> definition,
+    List<Map<String, Object?>> rows,
+    DatabaseManager? db,
+  ) {
+    if (rows is ResultBuffer && !rows.columns.hasPivot) {
+      final manager = _refOf(db);
+      return [
+        for (var i = 0; i < rows.length; i++)
+          _hydrated(definition.factory(), RowMap.at(rows, i), manager, db),
+      ];
+    }
+    if (rows is! ColumnRows || rows.columns.hasPivot) {
+      return [for (final row in rows) definition.hydrate(row, db: db)];
+    }
+    final columns = rows.columns;
+    final manager = _refOf(db);
+    return [
+      for (final cells in rows.rows)
+        _hydrated(definition.factory(), RowMap(columns, cells), manager, db),
+    ];
+  }
+
+  static T _hydrated<T extends Model>(
+    T model,
+    RowMap row,
+    _ManagerRef? manager,
+    DatabaseManager? db,
+  ) {
+    if (_ModelClass.of(model).hydrates) {
+      model._takeRow(row, manager);
+    } else {
+      model.hydrateFrom(row, db: db);
+    }
+    return model;
+  }
+
+  static _ManagerRef? _refOf(DatabaseManager? db) =>
+      db == null ? null : _ManagerRef.of(db);
+
+  /// Makes [row], which nobody writes to, the attributes and the original.
+  void _takeRow(RowMap row, _ManagerRef? manager) {
+    _attributes = row;
+    _original = row;
+    _attributesShared = true;
+    _written = null;
+    _unsure = const {};
+    _unsureKeys = null;
+    exists = true;
+    _managerRef = manager;
+  }
+
+  R _read<R>(String key) {
+    final definition = modelDefinition;
+    if (definition.accessors.isNotEmpty) {
+      final accessor = definition.accessors[key];
+      if (accessor != null) {
+        return accessor(this) as R;
+      }
     }
     var raw = _attributes[key];
-    final cast = modelDefinition.casts[key];
+    final cast = definition.casts[key];
     // A vector cast builds a list of its own.
     if (_isMutable(raw) && cast is! VectorCast) {
       final lent = _lent(raw, _original[key]);
@@ -563,8 +658,9 @@ abstract base class Model implements JsonSerializable, Responsable {
         as R;
   }
 
-  bool _isTimestamp(String key) {
-    final definition = modelDefinition;
+  bool _isTimestamp(String key) => _isTimestampOf(modelDefinition, key);
+
+  static bool _isTimestampOf(ModelDefinition<Model> definition, String key) {
     return (definition.timestamps &&
             (key == definition.createdAt || key == definition.updatedAt)) ||
         (definition.softDeletes && key == definition.deletedAt);
@@ -2075,8 +2171,7 @@ abstract base class Model implements JsonSerializable, Responsable {
     return true;
   }
 
-  /// Fires [event] (used by queries for `retrieved`).
-  Future<bool> fireEvent(ModelEvent event) {
+  Future<bool> _fireEvent(ModelEvent event) {
     final allowed = _allowed;
     if (allowed != null &&
         (modelDefinition.observers.isEmpty || !_eventsEnabled)) {
@@ -2088,6 +2183,18 @@ abstract base class Model implements JsonSerializable, Responsable {
   /// What [fireEvent] returns when nobody observes, while [fireRetrieved]
   /// calls it: set and cleared within that one synchronous call.
   static Future<bool>? _allowed;
+
+  /// Whether one of [models], just read, does anything for `retrieved`.
+  @internal
+  static bool anyHearsRetrieved(List<Model> models) {
+    for (final model in models) {
+      if (!_ModelClass.of(model).fires ||
+          model.modelDefinition.observers.isNotEmpty) {
+        return true;
+      }
+    }
+    return false;
+  }
 
   /// Fires `retrieved` on [model], one of many a query read. Returns null
   /// when there is nothing to wait for, without making a future (#750).
@@ -2121,8 +2228,8 @@ abstract base class Model implements JsonSerializable, Responsable {
 
   /// Hides [attributes] from [toJson] for this instance.
   Model makeHidden(List<String> attributes) {
-    _hiddenExtra.addAll(attributes);
-    _visibleExtra.removeAll(attributes);
+    (_hiddenExtra ??= {}).addAll(attributes);
+    _visibleExtra?.removeAll(attributes);
     return this;
   }
 
@@ -2132,14 +2239,14 @@ abstract base class Model implements JsonSerializable, Responsable {
   /// they join the model's `visible` list only when it has one. A model
   /// without a `visible` list keeps showing every other attribute.
   Model makeVisible(List<String> attributes) {
-    _visibleExtra.addAll(attributes);
-    _hiddenExtra.removeAll(attributes);
+    (_visibleExtra ??= {}).addAll(attributes);
+    _hiddenExtra?.removeAll(attributes);
     return this;
   }
 
   /// Adds the accessors [attributes] to [toJson] for this instance.
   Model append(List<String> attributes) {
-    _appendsExtra.addAll(attributes);
+    (_appendsExtra ??= {}).addAll(attributes);
     return this;
   }
 
@@ -2148,28 +2255,10 @@ abstract base class Model implements JsonSerializable, Responsable {
     for (final key in _attributes.keys) key: getAttr<Object?>(key),
   };
 
-  /// JSON representation: visible attributes, appends and loaded relations
-  /// (relation names snake_cased as given), in the order Laravel 8 to 13
-  /// write them (`HasAttributes::attributesToArray`): an append that names
-  /// an existing attribute replaces it in place, and a
-  /// [Cast.dateTimeFormat] attribute is written in its format, in UTC.
-  @override
-  Map<String, Object?> toJson() {
-    // What `makeVisible` named joins the `visible` list of a model that has
-    // one. Without such a list every attribute is visible, and the names
-    // must not become a list of their own (`HidesAttributes::makeVisible`).
-    final visible = modelDefinition.visible.isEmpty
-        ? const <String>{}
-        : {...modelDefinition.visible, ..._visibleExtra};
-    // The definition's list itself when nothing was hidden or shown on
-    // this instance, rather than a new set per model.
-    final Iterable<String> hidden =
-        _hiddenExtra.isEmpty && _visibleExtra.isEmpty
-        ? modelDefinition.hidden
-        : ({...modelDefinition.hidden, ..._hiddenExtra}
-            ..removeAll(_visibleExtra));
-    bool show(String key) =>
-        (visible.isEmpty || visible.contains(key)) && !hidden.contains(key);
+  Map<String, Object?> _toJson() {
+    final visible = _visibleNames;
+    final hidden = _hiddenNames;
+    bool show(String key) => _shows(key, visible, hidden);
 
     // When every attribute shows, a copy of them in one block, in which only
     // the values JSON writes differently are written over (#750). A shared
@@ -2187,8 +2276,8 @@ abstract base class Model implements JsonSerializable, Responsable {
         }
       }
     }
-    if (modelDefinition.appends.isNotEmpty || _appendsExtra.isNotEmpty) {
-      for (final key in {...modelDefinition.appends, ..._appendsExtra}) {
+    if (_appendedNames case final appends?) {
+      for (final key in appends) {
         if (show(key)) {
           result[key] = _serialize(getAttr<Object?>(key));
         }
@@ -2205,6 +2294,35 @@ abstract base class Model implements JsonSerializable, Responsable {
     }
     return result;
   }
+
+  /// The names `toJson` is held to, or none when every one shows. What
+  /// `makeVisible` named joins the `visible` list of a model that has one.
+  /// Without such a list every attribute is visible, and the names must not
+  /// become a list of their own (`HidesAttributes::makeVisible`).
+  Set<String> get _visibleNames => modelDefinition.visible.isEmpty
+      ? const <String>{}
+      : {...modelDefinition.visible, ...?_visibleExtra};
+
+  /// The names `toJson` leaves out: the definition's list itself when
+  /// nothing was hidden or shown on this instance, rather than a new set
+  /// per model.
+  Iterable<String> get _hiddenNames =>
+      _hiddenExtra == null && _visibleExtra == null
+      ? modelDefinition.hidden
+      : ({...modelDefinition.hidden, ...?_hiddenExtra}
+          ..removeAll(_visibleExtra ?? const <String>{}));
+
+  /// The names `toJson` adds, or null for none.
+  Set<String>? get _appendedNames =>
+      modelDefinition.appends.isEmpty && _appendsExtra == null
+      ? null
+      : {...modelDefinition.appends, ...?_appendsExtra};
+
+  static bool _shows(
+    String key,
+    Set<String> visible,
+    Iterable<String> hidden,
+  ) => (visible.isEmpty || visible.contains(key)) && !hidden.contains(key);
 
   /// [key] as `toJson` writes it. A [Cast.dateTimeFormat] attribute, and a
   /// [Cast.dateTimeIn] or [Cast.dateIn] attribute with a format, is
@@ -2347,6 +2465,18 @@ abstract base class Model implements JsonSerializable, Responsable {
     return value;
   }
 
+  /// Writes [model] to [out] as the JSON of its [toJson], without building
+  /// that map; false, with [out] to be taken back to where it was, for a
+  /// model that has to go through it.
+  @internal
+  static bool writeJson(Model model, JsonUtf8Writer out) =>
+      _writeModel(model, out);
+
+  bool get _usesFrameworkJson =>
+      toJson == super.toJson && getAttr == super.getAttr;
+  bool get _usesFrameworkHydration => hydrateFrom == super.hydrateFrom;
+  bool get _usesFrameworkEvents => fireEvent == super.fireEvent;
+
   /// Laravel's `Str::snake` on a relation name, kept once per name.
   static String _snake(String name) => _snakeNames.putIfAbsent(
     name,
@@ -2377,7 +2507,13 @@ abstract base class Model implements JsonSerializable, Responsable {
   };
 
   @override
-  Response toResponse(Request request) => Response.json(toJson());
+  Response toResponse(Request request) =>
+      switch (encodeModelJson(this, Response.jsonValue)) {
+        final bytes? => Response.bytes(bytes, contentType: 'application/json'),
+        // Also where it failed: what `toJson` throws reaches the handler as it
+        // is, not inside a JsonUnsupportedObjectError.
+        null => Response.json(toJson()),
+      };
 
   @override
   String toString() => '$runtimeType(${modelDefinition.primaryKey}: $key)';

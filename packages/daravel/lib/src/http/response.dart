@@ -172,7 +172,7 @@ final class Response {
     body: BytesBody(
       phpCompatible
           ? encodePhpJsonUtf8(data, _phpEncoder)
-          : encodeJsonUtf8(data, _toEncodable),
+          : encodeJsonUtf8(data, _toEncodable, dates: true),
     ),
   );
 
@@ -576,6 +576,10 @@ final class Response {
 
   /// Encodes [data] with the framework's JSON conventions.
   static String encodeJson(Object? data) => _encoder.convert(data);
+
+  /// What [Response.json] writes for a [value] that is no JSON value.
+  @internal
+  static Object? jsonValue(Object? value) => _toEncodable(value);
 
   static Object? _toEncodable(Object? value) {
     if (value is DateTime) {

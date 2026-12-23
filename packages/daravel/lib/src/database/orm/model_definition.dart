@@ -1,5 +1,7 @@
 import 'dart:async';
 
+import 'package:meta/meta.dart';
+
 import '../../foundation/ids.dart';
 import '../database_manager.dart';
 import 'casts.dart';
@@ -470,6 +472,11 @@ final class ModelDefinition<T extends Model> {
     model.hydrateFrom(row, db: db);
     return model;
   }
+
+  /// The models of the [rows] of one result.
+  @internal
+  List<T> hydrateAll(List<Map<String, Object?>> rows, {DatabaseManager? db}) =>
+      Model.hydrateAll(this, rows, db);
 
   /// Builds a new, unsaved model with [attributes] mass assigned.
   T newInstance([

@@ -11,6 +11,7 @@ import '../foundation/shared_result.dart';
 import '../foundation/exceptions.dart';
 import '../foundation/wait_marks.dart';
 import '../logging/logger.dart';
+import 'column_rows.dart';
 import 'database_config.dart';
 import 'postgres_driver.dart';
 import 'query/query_ast.dart';
@@ -2255,7 +2256,7 @@ final class _CallbackTurn {
   }
 }
 
-final class _ScopedExecutor implements QueryExecutor, UnpreparedExecutor {
+final class _ScopedExecutor implements ColumnSelect, UnpreparedExecutor {
   _ScopedExecutor(this._scope);
 
   final _TransactionScope _scope;
@@ -2268,6 +2269,15 @@ final class _ScopedExecutor implements QueryExecutor, UnpreparedExecutor {
     String sql, [
     List<Object?> bindings = const <Object?>[],
   ]) => _scope.send(sql, () => _scope.connection.select(sql, bindings));
+
+  @override
+  Future<List<Map<String, Object?>>> selectColumns(
+    String sql,
+    List<Object?> bindings,
+  ) => _scope.send(
+    sql,
+    () => ColumnSelect.run(_scope.connection, sql, bindings),
+  );
 
   @override
   Future<int> execute(

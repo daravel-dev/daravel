@@ -415,6 +415,16 @@ ctor ColumnInfo.new(name:) required String
 ctor ColumnInfo.new(nullable:) required bool
 ctor ColumnInfo.new(primary:) optional bool = false
 ctor ColumnInfo.new(type:) required String
+ctor ColumnRows.new generative
+ctor ColumnRows.new(0) required List<String>
+ctor ColumnRows.new(1) required List<List<Object?>>
+ctor ColumnRows.of generative
+ctor ColumnRows.of(0) required ColumnTable
+ctor ColumnRows.of(1) required List<List<Object?>>
+ctor ColumnSelect.new generative
+ctor ColumnTable.new generative
+ctor ColumnTable.new(0) required List<String>
+ctor ColumnTable.new(1) optional Uint8List?
 ctor ColumnWhere.new const generative
 ctor ColumnWhere.new(0) required String
 ctor ColumnWhere.new(1) required String
@@ -2532,6 +2542,8 @@ ctor SseStateChannel.new(throttle:) optional Map<String, Duration> = const <Stri
 ctor StartsWithRule.new const generative
 ctor StartsWithRule.new(0) required List<String>
 ctor StatefulGuard.new generative
+ctor StatementCache.new generative
+ctor StatementCache.new(size:) optional int = 256
 ctor StaticAssets.new generative
 ctor StaticAssets.new(0) optional List<StaticFiles>?
 ctor StaticFiles.new generative
@@ -4107,6 +4119,10 @@ lib database.dart phpJsonEncode
 lib database.dart relationTokenMembers
 lib database.dart rfc3986Query
 lib database.dart urlWindow
+lib database_driver.dart ColumnRows
+lib database_driver.dart ColumnSelect
+lib database_driver.dart ColumnTable
+lib database_driver.dart StatementCache
 lib foundation.dart App
 lib foundation.dart AppConfig
 lib foundation.dart Application
@@ -6226,6 +6242,28 @@ member ColumnInfo.primary field final bool
 member ColumnInfo.toString method -> String
 member ColumnInfo.type field final String
 member ColumnPredicate.clause field final WhereClause
+member ColumnRows.[] operator -> Map<String, Object?>
+member ColumnRows.[](0) required int
+member ColumnRows.[]= operator -> void
+member ColumnRows.[]=(0) required int
+member ColumnRows.[]=(1) required Map<String, Object?>
+member ColumnRows.columns field final ColumnTable
+member ColumnRows.length getter -> int
+member ColumnRows.length= setter int
+member ColumnRows.names getter -> List<String>
+member ColumnRows.rows field final List<List<Object?>>
+member ColumnSelect.run static method -> Future<List<Map<String, Object?>>>
+member ColumnSelect.run(0) required QueryExecutor
+member ColumnSelect.run(1) required String
+member ColumnSelect.run(2) required List<Object?>
+member ColumnSelect.selectColumns abstract method -> Future<List<Map<String, Object?>>>
+member ColumnSelect.selectColumns(0) required String
+member ColumnSelect.selectColumns(1) required List<Object?>
+member ColumnTable.hasPivot field late final bool
+member ColumnTable.indexOf method -> int?
+member ColumnTable.indexOf(0) required Object?
+member ColumnTable.kinds field final Uint8List?
+member ColumnTable.names field final List<String>
 member ColumnType.bigInteger value
 member ColumnType.binary value
 member ColumnType.boolean value
@@ -15416,6 +15454,13 @@ member StatefulGuard.login abstract method -> Future<void>
 member StatefulGuard.login(0) required T
 member StatefulGuard.login(remember:) optional bool = false
 member StatefulGuard.logout abstract method -> Future<void>
+member StatementCache.[] operator -> T?
+member StatementCache.[](0) required String
+member StatementCache.[]= operator -> void
+member StatementCache.[]=(0) required String
+member StatementCache.[]=(1) required T
+member StatementCache.longestSql field static const int
+member StatementCache.size field final int
 member StaticAssets.directories field final List<StaticFiles>
 member StaticAssets.url method -> String
 member StaticAssets.url(0) required String
@@ -17030,6 +17075,9 @@ type ColumnGeneration final class
 type ColumnGenerationType enum
 type ColumnInfo final class
 type ColumnPredicate <M extends Model> extension type (WhereClause) implements Object
+type ColumnRows final class extends ListBase<Map<String, Object?>>
+type ColumnSelect abstract interface class implements QueryExecutor
+type ColumnTable final class
 type ColumnType enum
 type ColumnWhere final class extends WhereClause
 type CommandAction final class extends ScheduledAction
@@ -17334,7 +17382,7 @@ type Limit final class
 type LimitResolver typedef FutureOr<Object?> Function(Request)
 type ListAppProvider final class implements BroadcastAppProvider
 type ListRule final class extends Rule
-type ListeningQueryExecutor final class implements QueryExecutor, UnpreparedExecutor
+type ListeningQueryExecutor final class implements ColumnSelect, UnpreparedExecutor
 type LiveDoctor final class
 type LiveDoctorAccess enum
 type LiveDoctorConfig final class implements ConfigSection
@@ -17482,7 +17530,7 @@ type PoolExhaustedException final class extends QueryException
 type PoolReportingDriver abstract interface class implements DatabaseDriver
 type PoolUsage final class
 type PoolWaitProbe final class
-type PostgresDriver final class implements AdvisoryLockingDriver, NotifyingDriver, PoolReportingDriver, QueryErrors, SessionTerminatingDriver, UnpreparedExecutor
+type PostgresDriver final class implements AdvisoryLockingDriver, ColumnSelect, NotifyingDriver, PoolReportingDriver, QueryErrors, SessionTerminatingDriver, UnpreparedExecutor
 type PostgresQueryGrammar final class extends QueryGrammar
 type PostgresSchemaGrammar final class extends SchemaGrammar
 type PostgresSslMode enum
@@ -17517,7 +17565,7 @@ type QueryBuilder final class
 type QueryConstraint typedef Object? Function(QueryBuilder)
 type QueryErrors abstract interface class
 type QueryException class implements Exception
-type QueryExceptionExecutor final class implements QueryExecutor, UnpreparedExecutor
+type QueryExceptionExecutor final class implements ColumnSelect, UnpreparedExecutor
 type QueryExecuted final class
 type QueryExecutor abstract interface class
 type QueryGrammar abstract class
@@ -17684,7 +17732,7 @@ type SqlDialect enum
 type SqlFragment extension type (String) implements String
 type SqlIdentifier extension type (String) implements String
 type SqlTextException sealed class implements Exception
-type SqliteDriver final class implements AdvisoryLockingDriver, DatabaseDriver, QueryErrors, QueryExecutor, RetryableErrors, UnpreparedExecutor
+type SqliteDriver final class implements AdvisoryLockingDriver, ColumnSelect, DatabaseDriver, QueryErrors, RetryableErrors, UnpreparedExecutor
 type SqliteQueryGrammar final class extends QueryGrammar
 type SqliteReplicator final class
 type SqliteSchemaGrammar final class extends SchemaGrammar
@@ -17695,6 +17743,7 @@ type SseStateChannel final class
 type StartsWithRule final class extends Rule
 type StateScope enum
 type StatefulGuard <T extends Authenticatable> abstract interface class implements Guard<T>
+type StatementCache <T extends Object> final class
 type StaticAssets final class
 type StaticFile final class
 type StaticFiles final class

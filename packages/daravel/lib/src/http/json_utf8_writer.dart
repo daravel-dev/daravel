@@ -39,6 +39,10 @@ import 'dart:typed_data';
 import 'package:meta/meta.dart';
 
 import '../database/column_rows.dart';
+import '../database/orm/model.dart';
+import '../database/result_buffer.dart';
+import '../foundation/clock.dart';
+import 'entry_map.dart';
 
 /// The UTF-8 bytes of `jsonEncode(value, toEncodable: toEncodable)`, written
 /// in one pass without the intermediate string: the bytes of
@@ -46,6 +50,9 @@ import '../database/column_rows.dart';
 /// and the same errors ([JsonUnsupportedObjectError] with the same cause
 /// chain and partial result, [JsonCyclicError]) for every input it rejects.
 /// Only the nesting depth at which the stack overflows differs a little.
+///
+/// With [dates], [toEncodable] gives `jsonDate` for a [DateTime], and is not
+/// asked for one.
 ///
 /// Not exported: `Response.json` uses it. It follows `dart:convert`'s
 /// `_JsonStringifier` step for step (the order in which values are tested,
@@ -56,19 +63,42 @@ import '../database/column_rows.dart';
 /// encoder adds every byte through a chunk-boundary check.
 Uint8List encodeJsonUtf8(
   Object? value,
+  Object? Function(Object? nonEncodable) toEncodable, {
+  bool dates = false,
+}) => _written(toEncodable, (writer) {
+  writer
+    .._writesDates = dates
+    .._writeObject(value);
+  return true;
+})!;
+
+/// The bytes of [model]'s JSON as it writes itself, or null when it is one
+/// that cannot, or when something in it failed: its `toJson` is then what
+/// to encode, and what to throw. [toEncodable] gives `jsonDate` for a date.
+Uint8List? encodeModelJson(
+  Model model,
   Object? Function(Object? nonEncodable) toEncodable,
+) => _written(toEncodable, (writer) {
+  writer._writesDates = true;
+  return writer._writeModel(model);
+});
+
+/// The bytes [write] leaves in a writer, or null when it returns false.
+Uint8List? _written(
+  Object? Function(Object? nonEncodable) toEncodable,
+  bool Function(JsonUtf8Writer writer) write,
 ) {
   // One scratch buffer per isolate, kept between calls; a nested call (a
   // `toJson` that encodes JSON itself) gets its own.
-  final writer = _JsonUtf8Writer._idle ?? _JsonUtf8Writer();
-  _JsonUtf8Writer._idle = null;
+  final writer = JsonUtf8Writer._idle ?? JsonUtf8Writer._();
+  JsonUtf8Writer._idle = null;
+  writer._toEncodable = toEncodable;
   try {
-    writer._writeObject(value, toEncodable);
-    return writer._buffer.sublist(0, writer._length);
+    return write(writer) ? writer._buffer.sublist(0, writer._length) : null;
   } finally {
     writer._reset();
-    if (writer._buffer.length <= _JsonUtf8Writer._keepBytes) {
-      _JsonUtf8Writer._idle = writer;
+    if (writer._buffer.length <= JsonUtf8Writer._keepBytes) {
+      JsonUtf8Writer._idle = writer;
     }
   }
 }
@@ -76,11 +106,71 @@ Uint8List encodeJsonUtf8(
 /// The size of the buffer kept for the next call, or null when none is kept
 /// (after a body that grew it past 1 MiB, until the next call).
 @visibleForTesting
-int? get idleJsonUtf8BufferBytes => _JsonUtf8Writer._idle?._buffer.length;
+int? get idleJsonUtf8BufferBytes => JsonUtf8Writer._idle?._buffer.length;
 
-final class _JsonUtf8Writer {
+/// Lets the next call begin with a buffer of [bytes] bytes, which has to grow
+/// at any place there is.
+@visibleForTesting
+void startJsonUtf8BufferWith(int bytes) =>
+    JsonUtf8Writer._idle = JsonUtf8Writer._(bytes);
+
+/// How models were written, counted with assertions on only: how many wrote
+/// themselves (or were copied from where they had), how many were left to
+/// their `toJson`, and how many answers began again after a failure. For the
+/// tests, which compare the two ways and have to know which one was taken.
+final class JsonModelTally {
+  JsonModelTally._();
+
+  /// The count of this isolate.
+  static final JsonModelTally instance = JsonModelTally._();
+
+  int direct = 0;
+  int left = 0;
+  int failed = 0;
+
+  /// The most names one definition kept of a sort.
+  int names = 0;
+
+  /// Begins again.
+  void clear() => direct = left = failed = names = 0;
+}
+
+/// The name of a JSON member as its bytes with what stands around it,
+/// `,"name":`, for [JsonUtf8Writer.writeKey]: worked out once and written
+/// eight bytes at a time.
+final class JsonKey {
+  /// The key [name].
+  factory JsonKey(String name) {
+    final writer = JsonUtf8Writer._(64)
+      .._writeByte(0x2C)
+      .._writeString(name)
+      .._writeByte(0x3A);
+    final length = writer._length;
+    final words = Uint64List((length + 7) >> 3);
+    Uint8List.sublistView(words).setRange(0, length, writer._buffer);
+    return JsonKey._(words, length);
+  }
+
+  JsonKey._(this._words, this._length);
+
+  final Uint64List _words;
+  final int _length;
+}
+
+/// What a writer's caller keeps while one value is written, cleared when
+/// code of the application may have run.
+abstract interface class JsonWriterState {
+  /// Forgets what was kept.
+  void clear();
+}
+
+/// Writes JSON as UTF-8 into one growing buffer: [encodeJsonUtf8], and what
+/// a [Model] writes of itself through it ([Model.writeJson]).
+final class JsonUtf8Writer {
+  JsonUtf8Writer._([int bytes = _initialBytes]) : _buffer = Uint8List(bytes);
+
   /// The scratch writer waiting for the next call, if any.
-  static _JsonUtf8Writer? _idle;
+  static JsonUtf8Writer? _idle;
 
   /// A buffer larger than this (one very large response) is not kept for
   /// the next call.
@@ -92,8 +182,30 @@ final class _JsonUtf8Writer {
   /// capacity check: each becomes at most 6 bytes.
   static const int _sliceUnits = 4096;
 
-  Uint8List _buffer = Uint8List(_initialBytes);
+  Uint8List _buffer;
+
+  /// [_buffer], for eight bytes at a time.
+  late ByteData _words = ByteData.sublistView(_buffer);
   int _length = 0;
+
+  static Object? _refuse(Object? value) =>
+      throw JsonUnsupportedObjectError(value);
+
+  Object? Function(Object? nonEncodable) _toEncodable = _refuse;
+
+  /// Whether a [DateTime] is written as `jsonDate` gives it, which is what
+  /// [_toEncodable] does with it then.
+  bool _writesDates = false;
+
+  /// Whether models may write themselves: not any more once one of them
+  /// failed to, so the error is the one [_toEncodable] gives.
+  bool _modelsWrite = true;
+
+  /// What the models keep between them while one value is written.
+  JsonWriterState? modelState;
+
+  /// Whether a model is writing itself.
+  bool _inModel = false;
 
   /// Lists, maps and converted objects being written, for cycle detection
   /// (identity, as `dart:convert`).
@@ -102,6 +214,11 @@ final class _JsonUtf8Writer {
   void _reset() {
     _length = 0;
     _seen.clear();
+    _toEncodable = _refuse;
+    _writesDates = false;
+    _modelsWrite = true;
+    _inModel = false;
+    modelState = null;
   }
 
   /// What `dart:convert` reports as the partial result: the text written
@@ -110,15 +227,21 @@ final class _JsonUtf8Writer {
       utf8.decode(Uint8List.sublistView(_buffer, 0, _length));
 
   /// Room for [bytes] more bytes after [_length].
+  @pragma('vm:prefer-inline')
   void _ensure(int bytes) {
-    final needed = _length + bytes;
-    if (needed > _buffer.length) {
-      var capacity = _buffer.length * 2;
-      if (capacity < needed) {
-        capacity = needed;
-      }
-      _buffer = Uint8List(capacity)..setRange(0, _length, _buffer);
+    if (_length + bytes > _buffer.length) {
+      _grow(_length + bytes);
     }
+  }
+
+  @pragma('vm:never-inline')
+  void _grow(int needed) {
+    var capacity = _buffer.length * 2;
+    if (capacity < needed) {
+      capacity = needed;
+    }
+    _buffer = Uint8List(capacity)..setRange(0, _length, _buffer);
+    _words = ByteData.sublistView(_buffer);
   }
 
   void _checkCycle(Object? object) {
@@ -132,17 +255,22 @@ final class _JsonUtf8Writer {
 
   /// `_JsonStringifier.writeObject`: a JSON value as it is, anything else
   /// through [toEncodable] once.
-  void _writeObject(
-    Object? object,
-    Object? Function(Object? nonEncodable) toEncodable,
-  ) {
-    if (_writeJsonValue(object, toEncodable)) {
+  void _writeObject(Object? object) {
+    if (object is Model && _modelsWrite && _writeModel(object)) {
+      return;
+    }
+    if (_writeJsonValue(object)) {
+      return;
+    }
+    if (object is DateTime && _writesDates && _writeDateTime(object)) {
       return;
     }
     _checkCycle(object);
     try {
-      final custom = toEncodable(object);
-      if (!_writeJsonValue(custom, toEncodable)) {
+      final custom = _toEncodable(object);
+      // It may have run code of the application, which may change a model.
+      modelState?.clear();
+      if (!_writeJsonValue(custom)) {
         throw JsonUnsupportedObjectError(object, partialResult: _partialResult);
       }
       _seen.removeLast();
@@ -155,12 +283,449 @@ final class _JsonUtf8Writer {
     }
   }
 
+  /// Has [model] write itself; false when it is one that cannot, or when
+  /// anything in it failed. What it wrote is then taken back, and the whole
+  /// model goes through [_toEncodable] after all, as `dart:convert` has it,
+  /// with the error that way gives. Only the outermost model starts again,
+  /// so a failure deep inside costs one more try, not one per level.
+  bool _writeModel(Model model) {
+    if (_inModel) {
+      return Model.writeJson(model, this);
+    }
+    final start = _length;
+    final seen = _seen.length;
+    _inModel = true;
+    try {
+      if (Model.writeJson(model, this)) {
+        return true;
+      }
+    } catch (_) {
+      assert(++JsonModelTally.instance.failed > 0, 'counts');
+      _modelsWrite = false;
+    } finally {
+      _inModel = false;
+    }
+    _length = start;
+    _seen.length = seen;
+    return false;
+  }
+
+  // ---------------------------------------------------------------------------
+  // For a model that writes itself
+  // ---------------------------------------------------------------------------
+
+  /// Where the next byte goes.
+  int get length => _length;
+
+  /// Writes [key] with the comma before it: [closeObject] makes the first
+  /// one the brace.
+  @pragma('vm:prefer-inline')
+  void writeKey(JsonKey key) {
+    final words = key._words;
+    _ensure(words.length << 3);
+    final out = _words;
+    var at = _length;
+    for (var i = 0; i < words.length; i++) {
+      out.setUint64(at, words[i], Endian.host);
+      at += 8;
+    }
+    _length += key._length;
+  }
+
+  /// Ends the object whose members were written from [start] on.
+  void closeObject(int start) {
+    if (_length == start) {
+      _writeByte(0x7B); // {
+    } else {
+      _buffer[start] = 0x7B;
+    }
+    _writeByte(0x7D); // }
+  }
+
+  /// Writes any value, as [encodeJsonUtf8] does.
+  void writeValue(Object? value) => _writeObject(value);
+
+  /// Writes a string.
+  void writeString(String value) => _writeString(value);
+
+  /// Writes an integer.
+  void writeInt(int value) => _writeInt(value);
+
+  /// Writes a finite number.
+  void writeDouble(double value) => _writeAscii(value.toString());
+
+  /// Writes a boolean.
+  void writeBool(bool value) => _writeAscii(value ? 'true' : 'false');
+
+  /// Writes `null`.
+  void writeNull() => _writeAscii('null');
+
+  /// Writes again what stands from [start] to [end].
+  void writeCopy(int start, int end) {
+    final count = end - start;
+    _ensure(count);
+    _buffer.setRange(_length, _length + count, _buffer, start);
+    _length += count;
+  }
+
+  /// Writes one byte of punctuation.
+  void writeByte(int byte) => _writeByte(byte);
+
+  /// Writes the SQL text of a date as `jsonDate` writes the date it is read
+  /// as, its day alone with [dateOnly]: `Y-m-d` and `Y-m-d H:i:s` (or with
+  /// `T`) with a fraction of one to six digits. False, with nothing written,
+  /// for any other text, a field out of range among it.
+  bool writeSqlDate(String text, {required bool dateOnly}) {
+    final length = text.length;
+    if (length < 10 || length > 26) {
+      return false;
+    }
+    _ensure(_dateRoom);
+    final out = _buffer;
+    final at = _length + 1;
+    var units = 0;
+    for (var i = 0; i < length; i++) {
+      final unit = text.codeUnitAt(i);
+      units |= unit;
+      out[at + i] = unit;
+    }
+    // A unit past a byte would have lost its upper half.
+    return units < 0x80 && _finishDate(length, dateOnly);
+  }
+
+  /// [writeSqlDate] for a date of [buffer], as text or as PostgreSQL and
+  /// MySQL send it.
+  bool writeDateCell(
+    ResultBuffer buffer,
+    int row,
+    int column, {
+    required bool dateOnly,
+  }) {
+    _ensure(_dateRoom);
+    final out = _buffer;
+    final at = _length + 1;
+    final kind = buffer.kindOf(column);
+    if (kind == CellKind.text) {
+      final start = buffer.startOf(row, column);
+      final length = buffer.endOf(row, column) - start;
+      if (length < 10 || length > 26) {
+        return false;
+      }
+      final bytes = buffer.bytes;
+      for (var i = 0; i < length; i++) {
+        out[at + i] = bytes[start + i];
+      }
+      return _finishDate(length, dateOnly);
+    }
+    var end = buffer.putAscii(row, column, out, at);
+    if (end < 0) {
+      return false;
+    }
+    if (kind == CellKind.pgTimestampTz) {
+      end -= 3; // +00
+    }
+    if (kind == CellKind.pgTimestamp || kind == CellKind.pgTimestampTz) {
+      // Worked out from a number: no day but one of the calendar.
+      _closeDate(end - at, dateOnly);
+      return true;
+    }
+    return _finishDate(end - at, dateOnly);
+  }
+
+  /// A date with its quotes, and what [ResultBuffer.putAscii] asks for.
+  static const int _dateRoom = ResultBuffer.asciiRoom + 2;
+
+  /// Makes the [length] bytes of an SQL date behind the next byte the JSON
+  /// of it; false when they are none.
+  bool _finishDate(int length, bool dateOnly) {
+    if (length != 10 && (length < 19 || length == 20 || length > 26)) {
+      return false;
+    }
+    final out = _buffer;
+    final at = _length + 1;
+    if (length == 10) {
+      _putMidnight(out, at);
+    } else {
+      final separator = out[at + 10];
+      if (separator != 0x20 && separator != 0x54) {
+        return false;
+      }
+      if (length > 19) {
+        if (out[at + 19] != 0x2E) {
+          return false;
+        }
+        for (var i = at + 20; i < at + length; i++) {
+          if (!_isDigit(out[i])) {
+            return false;
+          }
+        }
+      }
+    }
+    out[at + 10] = 0x54; // T
+    // `YYYY-MM-` and `DDTHH:MM`, eight bytes at a time. XOR with the pattern
+    // leaves 0 to 9 for a digit and 0 for what stands between them; adding
+    // 0x76 and 0x7F sets the top bit of a byte that is more.
+    final yearMonth = _words.getUint64(at, Endian.little) ^ 0x2D30302D30303030;
+    final dayTime =
+        _words.getUint64(at + 8, Endian.little) ^ 0x30303A3030543030;
+    if (((yearMonth + 0x7F76767F76767676) |
+                yearMonth |
+                (dayTime + 0x76767F76767F7676) |
+                dayTime) &
+            -0x7F7F7F7F7F7F7F80 !=
+        0) {
+      return false;
+    }
+    if (out[at + 16] != 0x3A ||
+        !_isDigit(out[at + 17]) ||
+        !_isDigit(out[at + 18])) {
+      return false;
+    }
+    final month = _readTwo(out, at + 5);
+    final day = _readTwo(out, at + 8);
+    if (month < 1 ||
+        month > 12 ||
+        day < 1 ||
+        day > 28 &&
+            day >
+                _daysIn(
+                  _readTwo(out, at) * 100 + _readTwo(out, at + 2),
+                  month,
+                ) ||
+        _readTwo(out, at + 11) > 23 ||
+        out[at + 14] > 0x35 ||
+        out[at + 17] > 0x35) {
+      return false;
+    }
+    _closeDate(length, dateOnly);
+    return true;
+  }
+
+  /// [_finishDate] of a date known to be one, with its time.
+  void _closeDate(int length, bool dateOnly) {
+    final out = _buffer;
+    final at = _length + 1;
+    if (dateOnly) {
+      _putMidnight(out, at);
+    }
+    out[at - 1] = 0x22; // "
+    out[at + 10] = 0x54; // T
+    out[at + 19] = 0x2E; // .
+    for (var i = dateOnly || length <= 19 ? 20 : length; i < 26; i++) {
+      out[at + i] = 0x30;
+    }
+    out[at + 26] = 0x5A; // Z
+    out[at + 27] = 0x22;
+    _length = at + 28;
+  }
+
+  /// Writes `T00:00:00` behind the day that starts at [at].
+  static void _putMidnight(Uint8List out, int at) {
+    out[at + 10] = 0x54; // T
+    out[at + 11] = out[at + 12] = 0x30;
+    out[at + 13] = 0x3A; // :
+    out[at + 14] = out[at + 15] = 0x30;
+    out[at + 16] = 0x3A;
+    out[at + 17] = out[at + 18] = 0x30;
+  }
+
+  @pragma('vm:prefer-inline')
+  static bool _isDigit(int byte) => byte >= 0x30 && byte <= 0x39;
+
+  /// The number two ASCII digits write.
+  @pragma('vm:prefer-inline')
+  static int _readTwo(Uint8List bytes, int at) =>
+      bytes[at] * 10 + bytes[at + 1] - 0x210;
+
+  /// Writes a number of [buffer], or with [quoted] the text of a date; false,
+  /// with nothing written, where [ResultBuffer.putAscii] gives none.
+  bool writeAsciiCell(
+    ResultBuffer buffer,
+    int row,
+    int column, {
+    required bool quoted,
+  }) {
+    _ensure(_dateRoom);
+    if (!quoted) {
+      final end = buffer.putAscii(row, column, _buffer, _length);
+      if (end < 0) {
+        return false;
+      }
+      _length = end;
+      return true;
+    }
+    final end = buffer.putAscii(row, column, _buffer, _length + 1);
+    if (end < 0) {
+      return false;
+    }
+    _buffer[_length] = 0x22; // "
+    _buffer[end] = 0x22;
+    _length = end + 1;
+    return true;
+  }
+
+  /// Writes a UTF-8 text of [buffer] as a string. False, with nothing
+  /// written, for bytes that are no UTF-8, and for a text that starts with a
+  /// byte order mark, which its value is without.
+  bool writeTextCell(ResultBuffer buffer, int row, int column) {
+    final bytes = buffer.bytes;
+    var i = buffer.startOf(row, column);
+    final end = buffer.endOf(row, column);
+    _ensure(end - i + 2);
+    var out = _buffer;
+    var at = _length;
+    out[at++] = 0x22; // "
+    for (; i < end; i++) {
+      final byte = bytes[i];
+      if (byte < 0x20 || byte >= 0x80 || byte == 0x22 || byte == 0x5C) {
+        break;
+      }
+      out[at++] = byte;
+    }
+    if (i < end) {
+      if (bytes[i] == 0xEF &&
+          i == buffer.startOf(row, column) &&
+          end - i > 2 &&
+          bytes[i + 1] == 0xBB &&
+          bytes[i + 2] == 0xBF) {
+        return false;
+      }
+      // Six bytes at most for one, and the quote. A new buffer takes over
+      // what [_length] covers.
+      final start = _length;
+      _length = at;
+      _ensure((end - i) * 6 + 1);
+      out = _buffer;
+      while (i < end) {
+        final byte = bytes[i++];
+        if (byte >= 0x80) {
+          final more = _continuation(bytes, i, end, byte);
+          if (more < 0) {
+            _length = start;
+            return false;
+          }
+          out[at++] = byte;
+          for (final last = i + more; i < last; i++) {
+            out[at++] = bytes[i];
+          }
+        } else if (byte < 0x20 || byte == 0x22 || byte == 0x5C) {
+          at = _putEscape(out, at, byte);
+        } else {
+          out[at++] = byte;
+        }
+      }
+    }
+    out[at++] = 0x22; // "
+    _length = at;
+    return true;
+  }
+
+  /// How many bytes from [at] on belong to the character that [first] starts,
+  /// or -1 when they do not make one (Unicode, table 3-7).
+  static int _continuation(Uint8List bytes, int at, int end, int first) {
+    final int count;
+    var lowest = 0x80;
+    var highest = 0xBF;
+    if (first < 0xC2 || first > 0xF4) {
+      return -1;
+    } else if (first < 0xE0) {
+      count = 1;
+    } else if (first < 0xF0) {
+      count = 2;
+      if (first == 0xE0) {
+        lowest = 0xA0;
+      } else if (first == 0xED) {
+        highest = 0x9F; // The surrogates.
+      }
+    } else {
+      count = 3;
+      if (first == 0xF0) {
+        lowest = 0x90;
+      } else if (first == 0xF4) {
+        highest = 0x8F;
+      }
+    }
+    if (at + count > end || bytes[at] < lowest || bytes[at] > highest) {
+      return -1;
+    }
+    for (var i = at + 1; i < at + count; i++) {
+      if (bytes[i] & 0xC0 != 0x80) {
+        return -1;
+      }
+    }
+    return count;
+  }
+
+  static int _daysIn(int year, int month) => month == 2
+      ? (year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) ? 29 : 28)
+      : month == 4 || month == 6 || month == 9 || month == 11
+      ? 30
+      : 31;
+
+  /// Writes the instant [micros] microseconds after the epoch as `jsonDate`
+  /// writes it. False, with nothing written, outside the years 0 to 9999.
+  bool writeDate(int micros) {
+    const day = 86400000000;
+    final days = (micros - micros % day) ~/ day;
+    // From -0000-01-01 up to the last day of 9999.
+    if (days < -719528 || days > 2932896) {
+      return false;
+    }
+    // The civil date of a day number: 400-year eras of 146097 days that
+    // start on a March 1st.
+    final shifted = days + 719468;
+    final era = (shifted >= 0 ? shifted : shifted - 146096) ~/ 146097;
+    final ofEra = shifted - era * 146097;
+    final yearOfEra =
+        (ofEra - ofEra ~/ 1460 + ofEra ~/ 36524 - ofEra ~/ 146096) ~/ 365;
+    final ofYear =
+        ofEra - (365 * yearOfEra + yearOfEra ~/ 4 - yearOfEra ~/ 100);
+    final fromMarch = (5 * ofYear + 2) ~/ 153;
+    final month = fromMarch < 10 ? fromMarch + 3 : fromMarch - 9;
+    final year = yearOfEra + era * 400 + (month <= 2 ? 1 : 0);
+    _ensure(32);
+    final out = _buffer;
+    final at = _length;
+    out[at] = 0x22; // "
+    _two(out, at + 1, year ~/ 100);
+    _two(out, at + 3, year % 100);
+    out[at + 5] = 0x2D; // -
+    _two(out, at + 6, month);
+    out[at + 8] = 0x2D;
+    _two(out, at + 9, ofYear - (153 * fromMarch + 2) ~/ 5 + 1);
+    out[at + 11] = 0x54; // T
+    var rest = micros % day;
+    final fraction = rest % 1000000;
+    rest = rest ~/ 1000000;
+    _two(out, at + 12, rest ~/ 3600);
+    out[at + 14] = 0x3A; // :
+    _two(out, at + 15, rest ~/ 60 % 60);
+    out[at + 17] = 0x3A;
+    _two(out, at + 18, rest % 60);
+    out[at + 20] = 0x2E; // .
+    _two(out, at + 21, fraction ~/ 10000);
+    _two(out, at + 23, fraction ~/ 100 % 100);
+    _two(out, at + 25, fraction % 100);
+    out[at + 27] = 0x5A; // Z
+    out[at + 28] = 0x22;
+    _length = at + 29;
+    return true;
+  }
+
+  @pragma('vm:prefer-inline')
+  static void _two(Uint8List out, int at, int value) {
+    final tens = value ~/ 10;
+    out[at] = 0x30 + tens;
+    out[at + 1] = 0x30 + value - tens * 10;
+  }
+
+  // ---------------------------------------------------------------------------
+  // The stringifier
+  // ---------------------------------------------------------------------------
+
   /// `_JsonStringifier.writeJsonValue`: `false` when [object] is not a
   /// JSON value (or is a map with a key that is not a string).
-  bool _writeJsonValue(
-    Object? object,
-    Object? Function(Object? nonEncodable) toEncodable,
-  ) {
+  bool _writeJsonValue(Object? object) {
     // A string cannot also be a number, a list or a map, so testing it
     // first (the most common value) changes no outcome.
     if (object is String) {
@@ -193,33 +758,30 @@ final class _JsonUtf8Writer {
     // A list before a map: an object that is both is written as a list.
     if (object is List) {
       _checkCycle(object);
-      _writeList(object, toEncodable);
+      _writeList(object);
       _seen.removeLast();
       return true;
     }
     if (object is Map) {
       _checkCycle(object);
-      final written = _writeMap(object, toEncodable);
+      final written = _writeMap(object);
       _seen.removeLast();
       return written;
     }
     return false;
   }
 
-  void _writeList(
-    List<Object?> list,
-    Object? Function(Object? nonEncodable) toEncodable,
-  ) {
+  void _writeList(List<Object?> list) {
     if (list is ColumnRows) {
-      _writeRows(list, toEncodable);
+      _writeRows(list);
       return;
     }
     _writeByte(0x5B); // [
     if (list.isNotEmpty) {
-      _writeObject(list[0], toEncodable);
+      _writeObject(list[0]);
       for (var i = 1; i < list.length; i++) {
         _writeByte(0x2C); // ,
-        _writeObject(list[i], toEncodable);
+        _writeObject(list[i]);
       }
     }
     _writeByte(0x5D); // ]
@@ -227,10 +789,7 @@ final class _JsonUtf8Writer {
 
   // The driver owns these rows. No application code can mutate them
   // while a value is written, so no per-row snapshot is needed.
-  void _writeRows(
-    ColumnRows page,
-    Object? Function(Object? nonEncodable) toEncodable,
-  ) {
+  void _writeRows(ColumnRows page) {
     _writeByte(0x5B); // [
     final names = page.names;
     final rows = page.rows;
@@ -242,7 +801,7 @@ final class _JsonUtf8Writer {
         if (j != 0) _writeByte(0x2C); // ,
         _writeString(names[j]);
         _writeByte(0x3A); // :
-        _writeObject(row[j], toEncodable);
+        _writeObject(row[j]);
       }
       _writeByte(0x7D); // }
     }
@@ -253,13 +812,16 @@ final class _JsonUtf8Writer {
   /// `dart:convert` does: a key that is not a string sends the whole map to
   /// `toEncodable`, and a `toJson` that changes the map does not disturb
   /// its encoding.
-  bool _writeMap(
-    Map<Object?, Object?> map,
-    Object? Function(Object? nonEncodable) toEncodable,
-  ) {
+  bool _writeMap(Map<Object?, Object?> map) {
     if (map.isEmpty) {
       _writeAscii('{}');
       return true;
+    }
+    if (map is EntryMap) {
+      if (map.flat case final flat?) {
+        _writeEntries(flat, map.used);
+        return true;
+      }
     }
     final keyValueList = List<Object?>.filled(map.length * 2, null);
     var i = 0;
@@ -274,16 +836,47 @@ final class _JsonUtf8Writer {
     if (!allStringKeys) {
       return false;
     }
+    _writeEntries(keyValueList, keyValueList.length);
+    return true;
+  }
+
+  /// An object of the first [used] places of [entries]: a key, its value, the
+  /// next key.
+  void _writeEntries(List<Object?> entries, int used) {
     _writeByte(0x7B); // {
-    for (var i = 0; i < keyValueList.length; i += 2) {
+    for (var i = 0; i < used; i += 2) {
       if (i > 0) {
         _writeByte(0x2C); // ,
       }
-      _writeString(keyValueList[i]! as String);
+      _writeString(entries[i]! as String);
       _writeByte(0x3A); // :
-      _writeObject(keyValueList[i + 1], toEncodable);
+      _writeObject(entries[i + 1]);
     }
     _writeByte(0x7D); // }
+  }
+
+  /// Writes [time] as `jsonDate` gives it; false for one it takes longer
+  /// for.
+  bool _writeDateTime(DateTime time) {
+    if (time is DatabaseDateTime) {
+      _writeString(time.text);
+      return true;
+    }
+    // Not a class of the application, whose getters are its own.
+    if (time.runtimeType != DateTime) {
+      return false;
+    }
+    _ensure(_dateRoom);
+    final at = _length + 1;
+    final end = ResultBuffer.putDateTime(
+      time.microsecondsSinceEpoch,
+      _buffer,
+      at,
+    );
+    if (end < 0) {
+      return false;
+    }
+    _closeDate(end - at, false);
     return true;
   }
 
@@ -381,27 +974,7 @@ final class _JsonUtf8Writer {
             buffer[position++] = unit;
             continue;
           }
-          buffer[position++] = 0x5C; // \
-          switch (unit) {
-            case 0x22 || 0x5C:
-              buffer[position++] = unit;
-            case 0x08:
-              buffer[position++] = 0x62; // b
-            case 0x09:
-              buffer[position++] = 0x74; // t
-            case 0x0A:
-              buffer[position++] = 0x6E; // n
-            case 0x0C:
-              buffer[position++] = 0x66; // f
-            case 0x0D:
-              buffer[position++] = 0x72; // r
-            default:
-              buffer[position++] = 0x75; // u
-              buffer[position++] = 0x30;
-              buffer[position++] = 0x30;
-              buffer[position++] = _hexDigit(unit >> 4);
-              buffer[position++] = _hexDigit(unit & 0xF);
-          }
+          position = _putEscape(buffer, position, unit);
         } else if (unit < 0x800) {
           buffer[position++] = 0xC0 | (unit >> 6);
           buffer[position++] = 0x80 | (unit & 0x3F);
@@ -433,6 +1006,33 @@ final class _JsonUtf8Writer {
       }
       _length = position;
     }
+  }
+
+  /// Writes the escape of [unit], below 0x20, a quote or a backslash, and
+  /// gives the place after it.
+  static int _putEscape(Uint8List out, int at, int unit) {
+    out[at++] = 0x5C; // \
+    switch (unit) {
+      case 0x22 || 0x5C:
+        out[at++] = unit;
+      case 0x08:
+        out[at++] = 0x62; // b
+      case 0x09:
+        out[at++] = 0x74; // t
+      case 0x0A:
+        out[at++] = 0x6E; // n
+      case 0x0C:
+        out[at++] = 0x66; // f
+      case 0x0D:
+        out[at++] = 0x72; // r
+      default:
+        out[at++] = 0x75; // u
+        out[at++] = 0x30;
+        out[at++] = 0x30;
+        out[at++] = _hexDigit(unit >> 4);
+        out[at++] = _hexDigit(unit & 0xF);
+    }
+    return at;
   }
 
   /// `0-9a-f`, lower case as `dart:convert` writes.
