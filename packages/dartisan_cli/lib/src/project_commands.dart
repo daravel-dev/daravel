@@ -1658,16 +1658,7 @@ final class DoctorCommand extends DaravelCommand {
         ),
       ];
     }
-    // ignore: invalid_use_of_internal_member (the rule of the server)
-    final advice = app.ownFileStoreAdvice(processes);
-    return [
-      if (advice != null)
-        DoctorCheck(
-          CheckStatus.notice,
-          'APP_PROCESSES=$processes with a cache store of your own called file',
-          advice,
-        ),
-    ];
+    return const [];
   }
 
   /// `--production` only (ADR-031): how to spread [isolates] over
@@ -1779,11 +1770,8 @@ final class DoctorCommand extends DaravelCommand {
       (name) => auth.guard(name) is JwtGuard<Authenticatable>,
     );
     final cacheStore = app.config.section<CacheConfig>().defaultStore;
-    // A store of the application's own may have one of these names.
-    bool isVolatile(String store) =>
-        const {'memory', 'process'}.contains(store) &&
-        // ignore: invalid_use_of_internal_member (the rule of the server)
-        !app.isOwnSharedStore(store);
+    // ignore: invalid_use_of_internal_member (the rule of the server)
+    final isVolatile = app.isVolatileStore;
     if (hasJwt && isVolatile(cacheStore)) {
       checks.add(
         DoctorCheck(
@@ -3914,8 +3902,8 @@ Future<T?> _withApp<T>(
     return await app.run<T?>(() async {
       final mode = app.maintenanceMode;
       if (mode is CacheBasedMaintenanceMode &&
-          (mode.store.store is MemoryStore ||
-              mode.store.store is ProcessStore)) {
+          // ignore: invalid_use_of_internal_member (the rule of the server)
+          !mode.store.isShared(instances: false)) {
         stderr.writeln(
           'Failed to $action: APP_MAINTENANCE_DRIVER=cache keeps it in a '
           '${mode.store.store.runtimeType} (APP_MAINTENANCE_STORE, or '

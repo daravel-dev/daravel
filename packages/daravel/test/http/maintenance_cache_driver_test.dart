@@ -818,25 +818,46 @@ void main() {
     });
   });
 
-  test('an in-process store outside testing logs a boot warning', () async {
-    final dir = base();
-    final logs = Directory(p.join(dir.path, 'logs'))..createSync();
-    final app = Application.configure(basePath: dir.path).withEnv({
-      'APP_ENV': 'local',
-      'DB_DATABASE': ':memory:',
-      'CACHE_STORE': 'memory',
-      'APP_MAINTENANCE_DRIVER': 'cache',
-      'LOG_CHANNEL': 'daily',
-      'LOG_PATH': logs.path,
-    }).create();
-    await app.boot();
-    await app.shutdown();
-    final text = [
-      for (final file in logs.listSync().whereType<File>())
-        file.readAsStringSync(),
-    ].join();
-    expect(text, contains('APP_MAINTENANCE_DRIVER=cache keeps maintenance'));
-    expect(text, contains('[memory]'));
+  test('a store of one isolate or process outside testing logs a boot '
+      'warning, whatever its name', () async {
+    for (final (store, warned) in [
+      ('memory', true),
+      ('array', true),
+      ('process', true),
+      ('mine', true),
+      ('file', false),
+      ('database', false),
+    ]) {
+      final dir = base();
+      final logs = Directory(p.join(dir.path, 'logs'))..createSync();
+      final app = Application.configure(basePath: dir.path)
+          .withEnv({
+            'APP_ENV': 'local',
+            'DB_DATABASE': ':memory:',
+            'APP_MAINTENANCE_STORE': store,
+            'APP_MAINTENANCE_DRIVER': 'cache',
+            'LOG_CHANNEL': 'daily',
+            'LOG_PATH': logs.path,
+          })
+          .withCacheStore('mine', (_) => MemoryStore())
+          .create();
+      await app.boot();
+      await app.shutdown();
+      final text = [
+        for (final file in logs.listSync().whereType<File>())
+          file.readAsStringSync(),
+      ].join();
+      expect(
+        text,
+        warned
+            ? allOf(
+                contains('APP_MAINTENANCE_DRIVER=cache keeps maintenance'),
+                contains('[$store]'),
+              )
+            : isNot(contains('APP_MAINTENANCE_DRIVER=cache')),
+        reason: store,
+      );
+    }
   });
 
   test('the file constructor still reads the down file', () {

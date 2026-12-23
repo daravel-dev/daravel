@@ -976,18 +976,19 @@ final class ProcessStore
       await _lock(LockMessage(LockOwner.op, name)) as String?;
 }
 
-/// JSON files under a directory (scope `cluster` on a shared disk, otherwise
-/// `process`). Writes go to a temp file then `rename` (atomic on POSIX and
-/// NTFS). `add`, `increment`, `decrement` and `touch` hold an OS lock per key,
-/// so one caller at a time reads and writes it, whichever isolate or process
-/// it is in. A lock is a file in `locks/`, taken and released under the same
-/// kind of mutex, so two of them never both hold it.
+/// JSON files under a directory, which the processes of the machine share
+/// ([MachineCacheStore]). Writes go to a temp file then `rename` (atomic on
+/// POSIX and NTFS). `add`, `increment`, `decrement` and `touch` hold an OS lock
+/// per key, so one caller at a time reads and writes it, whichever isolate or
+/// process it is in. A lock is a file in `locks/`, taken and released under the
+/// same kind of mutex, so two of them never both hold it.
 ///
 /// An expired entry is deleted when read, by [pruneExpired]
 /// (`dartisan cache:prune-expired`), and by a background prune that a write
 /// starts at most once per [pruneInterval]. [flush] keeps the locks.
 final class FileStore
     implements
+        MachineCacheStore,
         TouchableCacheStore,
         ReplacingCacheStore,
         LockFlushingCacheStore,
