@@ -88,7 +88,8 @@ final class Case {
   /// `Transfer-Encoding`.
   final int? declares;
 
-  /// A status that ends with its headers (1xx, 204, 304): no body, and
+  /// A status that ends with its headers (204, 304; for one
+  /// below 200 see interim_status_socket_test.dart): no body, and
   /// neither `Content-Length` nor `Transfer-Encoding`.
   final bool bare;
 
@@ -136,13 +137,6 @@ const List<Case> cases = <Case>[
     'a 204 that holds a stream and a length',
     'GET /no-body-status-with-length?status=204',
     status: 204,
-    length: 0,
-    bare: true,
-  ),
-  Case(
-    'a 103 that holds a stream and a length',
-    'GET /no-body-status-with-length?status=103',
-    status: 103,
     length: 0,
     bare: true,
   ),

@@ -2459,6 +2459,24 @@ final class ServerEngine {
     return null;
   }
 
+  /// What a handler answered; a 500 in its place, logged, when that is not
+  /// an answer. After a status below 200 the client waits on (RFC 9110,
+  /// 15.2): it would take the answer to its next request on the connection
+  /// for the one to this. The 101 of a WebSocket never comes here.
+  Response _finalAnswer(Request request, Response response) {
+    if (response.status >= 200) return response;
+    logger.error(
+      '${request.methodText} ${request.path} was answered with the status '
+      '${response.status}, which ends no request: 500 was sent in its place. '
+      'Answer with a status from 200 on.',
+      context: <String, Object?>{'request_id': request.id},
+    );
+    response.letGoOfBody();
+    return laravelErrorResponse(const <String, Object?>{
+      'message': 'Server Error',
+    }, status: 500);
+  }
+
   /// [text] from a client, fit for a log line: at most [max] characters
   /// (then `…`), and every control or non-ASCII character as `?`, so a
   /// header name or path cannot forge log lines or fill them.
@@ -2691,6 +2709,7 @@ final class ServerEngine {
                   }
                   return;
                 }
+                response = _finalAnswer(request, response);
                 _DiscardedBody? unread;
                 if (request.hasUnreadBody) {
                   // A 404, 401, 429, 413 or a handler that ignores the

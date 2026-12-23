@@ -924,6 +924,13 @@ final class Response {
   static void _noBody(HttpResponse out) =>
       out.headers.chunkedTransferEncoding = false;
 
+  /// Lets go of the source of this response's body, which another response
+  /// takes the place of.
+  @internal
+  void letGoOfBody() {
+    if (body case StreamBody(:final stream)) _letGo(stream);
+  }
+
   /// Lets go of the source of a body that is not sent (a file, an
   /// upstream): it is listened to and cancelled at once. The response does
   /// not wait for it, and whatever its listening or its cancelling throws

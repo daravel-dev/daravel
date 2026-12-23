@@ -60,6 +60,8 @@ import '../../daravel/test/http/host_and_length_socket_test.dart'
     as http_host_and_length_socket;
 import '../../daravel/test/http/input_vars_limit_test.dart'
     as http_input_vars_limit;
+import '../../daravel/test/http/interim_status_socket_test.dart'
+    as http_interim_status_socket;
 import '../../daravel/test/http/isolate_sizing_test.dart'
     as http_isolate_sizing;
 import '../../daravel/test/http/json_api_test.dart' as http_json_api;
@@ -287,6 +289,10 @@ void main() {
     http_host_and_length_socket.main,
   );
   group('http/input_vars_limit_test.dart', http_input_vars_limit.main);
+  group(
+    'http/interim_status_socket_test.dart',
+    http_interim_status_socket.main,
+  );
   group('http/isolate_sizing_test.dart', http_isolate_sizing.main);
   group('http/json_api_test.dart', http_json_api.main);
   group('http/json_stream_test.dart', http_json_stream.main);

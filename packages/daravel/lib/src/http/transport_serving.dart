@@ -343,6 +343,7 @@ extension _TransportServing on ServerEngine {
                     }, status: 426).withHeader('upgrade', 'websocket');
                   }
                 }
+                response = _finalAnswer(request, response);
                 if (request.hasUnreadBody) {
                   // A 404, 401, 429, 413 or a handler that ignores the
                   // body: answered at once; the transport throws the
