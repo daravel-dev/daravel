@@ -82,6 +82,47 @@ void main() {
 
     const short = Duration(milliseconds: 50);
 
+    test('has its answer at once, and the next one waits', () async {
+      final connection = await open();
+      expect(await connection.execute('slow', const [], timeout: short), 0);
+      final next = connection.execute('next', const []);
+      await Future<void>.delayed(wait);
+      expect(server.seen, ['I slow'], reason: 'it may be hit');
+      passedOn.complete();
+      await next;
+      expect(server.seen, ['I slow', 'I next']);
+      expect(connection.isSpent, isTrue);
+    });
+
+    test('has it in a transaction too, and COMMIT waits', () async {
+      final connection = await open();
+      var isAnswered = false;
+      final ended = connection.transaction((tx) async {
+        await tx.execute('INSERT 1', const []);
+        await tx.execute('slow', const [], timeout: short);
+        isAnswered = true;
+      });
+      await Future<void>.delayed(wait);
+      expect(isAnswered, isTrue);
+      expect(server.seen, isNot(contains('T COMMIT')));
+      passedOn.complete();
+      await ended;
+      expect(server.committed, [1]);
+    });
+
+    test('ends its connection when nobody knows where the cancel is', () async {
+      final connection = await open(
+        connectTimeout: const Duration(milliseconds: 300),
+      );
+      await connection.execute('slow', const [], timeout: short);
+      await expectLater(
+        connection.execute('next', const []),
+        throwsA(isA<pg.PgException>()),
+      );
+      expect(server.seen, ['I slow']);
+      expect(connection.isOpen, isFalse);
+    });
+
     test('keeps its answer when the connection ends', () async {
       final connection = await open();
       final slow = connection.execute('slow', const [], timeout: short);

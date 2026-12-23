@@ -387,6 +387,10 @@ final class PgWireConnection implements PgConnection {
   /// has the connection may go on, but it goes to nobody else.
   bool isSpent = false;
 
+  /// Whether nothing is sent, because the cancel of a statement that has its
+  /// answer is on its way, and would hit the next one.
+  bool _isBlocked = false;
+
   /// Whether it may hold an advisory lock of the session.
   bool get mayHoldLocks => _session.mayHoldLocks;
 
@@ -1057,12 +1061,9 @@ final class PgWireConnection implements PgConnection {
     _cancelling = null;
     if (cancelling != null && call.cancelSent) {
       // The cancel may still be on its way, also when the server stopped it: a
-      // `statement_timeout` and an administrator give the same 57014. An answer
-      // does not wait for it, so nobody else gets this connection.
-      final isStopped = _isStopped(call);
-      isSpent = isSpent || !isStopped;
-      if (isStopped || _transaction != null || _queue.isNotEmpty) {
-        // What follows waits until the server has passed it on.
+      // `statement_timeout` and an administrator give the same 57014. What
+      // follows waits until the server has passed it on.
+      if (_isStopped(call)) {
         unawaited(
           cancelling.whenComplete(() {
             if (identical(_active, call)) {
@@ -1072,6 +1073,15 @@ final class PgWireConnection implements PgConnection {
         );
         return;
       }
+      // An answer does not wait for it, so nobody else gets this connection.
+      isSpent = true;
+      _isBlocked = true;
+      unawaited(
+        cancelling.whenComplete(() {
+          _isBlocked = false;
+          _next();
+        }),
+      );
     }
     _finished(call);
   }
@@ -1239,7 +1249,7 @@ final class PgWireConnection implements PgConnection {
     // Not ahead of those that wait: one that fails before it is sent tells its
     // caller at once, with the others still in the queue. A ROLLBACK that
     // overtook them would leave them to run outside the transaction.
-    if (_active == null && _queue.isEmpty) {
+    if (_active == null && _queue.isEmpty && !_isBlocked) {
       isLate ? _tooLate(call) : _start(call);
     } else {
       call.freeze();
@@ -1293,7 +1303,7 @@ final class PgWireConnection implements PgConnection {
       '`withinTransaction` false.';
 
   void _next() {
-    while (_active == null && _queue.isNotEmpty) {
+    while (_active == null && _queue.isNotEmpty && !_isBlocked) {
       final call = _queue.removeFirst();
       if (call.transaction case final transaction?
           when call.cancellable &&
@@ -1702,12 +1712,12 @@ final class PgWireConnection implements PgConnection {
         await events.cancel();
       }().timeout(limit);
     } catch (_) {
-      if (!call.answered) {
-        // The statement may still be running, and a cancel may still come: the
-        // connection cannot be used again.
+      if (!call.answered || call.cancelSent) {
+        // The statement may still be running, or the cancel may still come and
+        // hit another: the connection cannot be used again.
+        isSpent = true;
         _shut(pg.PgException('Query cancellation failed; connection closed.'));
       }
-      isSpent = isSpent || call.cancelSent; // It may still come.
     } finally {
       gaveUp = true;
       if (socket case final socket?) {
@@ -2058,9 +2068,9 @@ final class PgWireConnection implements PgConnection {
   /// [force].
   Future<void> close({bool force = false}) async {
     if (!force) {
-      while (!_isClosed && _active != null) {
+      while (!_isClosed && (_active != null || _queue.isNotEmpty)) {
         // One whose caller was told before its answer came is over already.
-        await (_reads == null ? _active!.over : quiet);
+        await (_reads == null ? (_active ?? _queue.last).over : quiet);
       }
       if (!_isClosed && _socket != null && _unsent == null) {
         _flush(_writer..terminate());
