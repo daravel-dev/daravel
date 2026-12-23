@@ -465,7 +465,7 @@ Laravel (dengan `encryption_master_key_base64`) dan Daravel mengenkripsi
 dengan cara yang sama.
 
 ## Beberapa server
-<!-- sha256:c691c9b25bc3 -->
+<!-- sha256:34a5718f6997 -->
 
 ```dotenv
 REVERB_SCALING_ENABLED=true
@@ -499,6 +499,15 @@ dan log menyebut bahwa tabelnya tidak ada. Jalankan `delete from migrations
 where migration = '0001_01_01_000003_create_broadcasting_tables'` di koneksi
 default, lalu `dartisan migrate`. Tabel lama tetap ada sampai Anda
 menghapusnya.
+
+Event yang dikirim satu server ke sebuah channel, satu demi satu, sampai
+dengan urutan itu di semua server. Antara event dari server yang berbeda tidak
+ada urutan, dan Pusher Channels pun tidak menjanjikannya: server langsung
+meneruskan event-nya sendiri ke client-nya dan baru sesaat kemudian membaca
+event server lain, sehingga dua client bisa menerima dua event yang sama dengan
+urutan terbalik. Hal ini juga berlaku untuk user yang keluar di satu server dan
+bergabung di server lain pada saat yang sama. Bila urutan itu penting, kirimkan
+nomor atau keadaan lengkapnya bersama event.
 
 Anggota presence juga dibagi, berbeda dengan Reverb yang `here`-nya hanya
 memuat anggota di server yang sama: `here`, `member_added` (sekali per

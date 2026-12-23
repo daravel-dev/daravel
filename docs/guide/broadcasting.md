@@ -483,6 +483,14 @@ says that the tables are missing. Run `delete from migrations where migration
 = '0001_01_01_000003_create_broadcasting_tables'` on the default connection,
 then `dartisan migrate`. The old tables stay until you drop them.
 
+What one server sends to a channel, one event after the other, arrives in that
+order on every server. Between events of different servers there is no order,
+and Pusher Channels promises none either: a server hands its own events to its
+clients at once and reads those of the others a moment later, so two clients
+can get the same two events the other way round. This also holds for a user who
+leaves on one server and joins on another at the same moment. Where the order
+matters, send a number or the state itself with the event.
+
 Presence members are shared too, unlike Reverb, whose `here` lists only
 the members on the same server: `here`, `member_added` (once per user,
 whichever server the user's tabs are on) and the HTTP API's `channels`,
