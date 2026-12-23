@@ -62,6 +62,11 @@ The most common first. Each concerns you only when you use what it names.
   `...paymentCommands` from `package:daravel_payments/commands.dart` is in
   `bootstrap/commands.dart`; without it the task fails each time with
   `Could not find an option named "--starting"`.
+- **With `CACHE_LIMITER=database`, call `RateLimiter.attempt` before a
+  transaction, not inside it** (`git grep -niE "limiter.*\.attempt\("`): inside a
+  `DB.transaction` on the same connection it now throws an error of the database
+  that ends the transaction, on PostgreSQL every error of a query, where it
+  counted by itself ([Rate limiting](routing.md#rate-limiting)).
 - **Extend an `HttpClient` you wrote by hand** for
   `HttpClientFactory(clientFactory:)`, as in a test. `Http` follows redirects
   itself, so its requests need the setter `followRedirects` and `headers.set`,

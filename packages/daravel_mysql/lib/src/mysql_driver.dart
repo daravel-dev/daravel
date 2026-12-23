@@ -1773,7 +1773,7 @@ final class _MySqlExecutor implements QueryExecutor, UnpreparedExecutor {
     required this.mayKill,
     this.serverSide = false,
     this.inTransaction = false,
-  });
+  }) : _told = _connection.transactionOpen;
 
   final my.MySQLConnection _connection;
 
@@ -2422,6 +2422,10 @@ final class _MySqlExecutor implements QueryExecutor, UnpreparedExecutor {
     r'^(SAVEPOINT|RELEASE SAVEPOINT|ROLLBACK TO SAVEPOINT) (daravel_sp_\d+)$',
   );
 
+  /// Whether the server has said that this transaction, which has just begun,
+  /// is open: a proxy that does not pass that on says nothing by its silence.
+  final bool _told;
+
   /// The savepoints the server took inside a transaction.
   final Set<String> _savepoints = <String>{};
 
@@ -2454,13 +2458,18 @@ final class _MySqlExecutor implements QueryExecutor, UnpreparedExecutor {
     final first = _word(sql, start);
     if (script || _hasConditional(sql, 0, start)) {
       _unknown = true;
+    } else if (sql.startsWith('(', start)) {
+      // Only a query starts so, as the union of the query builder does.
     } else if (first.word == 'lock' || first.word == 'flush') {
       _locks++;
     } else if (first.word == 'set') {
-      // MariaDB's SET STATEMENT … FOR runs another statement.
+      // MariaDB's SET STATEMENT … FOR runs another statement. With autocommit
+      // off a transaction is open again after any other, also after an error
+      // that ended the one before.
       final next = _skipIgnored(sql, first.end);
       if (_hasConditional(sql, first.end, next) ||
-          _word(sql, next).word == 'statement') {
+          _word(sql, next).word == 'statement' ||
+          sql.toLowerCase().contains('autocommit')) {
         _unknown = true;
       }
     } else if (first.word != 'unlock' && !_ordinary.contains(first.word)) {
@@ -2495,7 +2504,7 @@ final class _MySqlExecutor implements QueryExecutor, UnpreparedExecutor {
   Future<int> _executeNested(String sql, String verb, String name) async {
     Future<int> send(String sql) async =>
         (await _run(sql, const [], own: true)).affectedRows.toInt();
-    final known = _locks == _unlocked && !_unknown;
+    final known = _told && _locks == _unlocked && !_unknown;
     final committed =
         known &&
         _connection.autocommit &&

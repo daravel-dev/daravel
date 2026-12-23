@@ -93,6 +93,19 @@ void main() {
         expect(await migrate(() => fail('it ran')), isEmpty);
       });
 
+      test('that reads a union after the table', () async {
+        await migrate(() async {
+          await create('ic_rows');
+          await db
+              .table('ic_rows')
+              .select(['n'])
+              .union(db.table('ic_rows').select(['n']))
+              .get();
+          await db.transaction(() => add(1));
+        });
+        expect(await rows(), [1]);
+      });
+
       test('that fails later takes back what came since the first nested '
           'transaction after the table', () async {
         await expectLater(
@@ -204,6 +217,22 @@ void main() {
         );
       });
 
+      test('one that a table had committed before', () async {
+        await create('ic_more');
+        await expectLater(
+          db.transaction(() async {
+            await db.transaction(() async {
+              await create('ic_rows');
+              await db.transaction(() => add(1));
+              // Commits as well, and fails: the server may have rolled back
+              // for all that the driver can tell.
+              await expectLater(create('ic_more'), throwsA(anything));
+            });
+          }),
+          gone,
+        );
+      });
+
       /// Whether 1205 rolls the whole transaction back. Only the start of the
       /// server sets `innodb_rollback_on_timeout`, and the servers of CI do
       /// not: there these tests check that a transaction which is still open
@@ -253,6 +282,13 @@ void main() {
         ('nothing', null),
         ('a write', () => more(3)),
         ('a query', () => db.select('SELECT 1')),
+        (
+          'no autocommit',
+          () async {
+            await db.statement('SET autocommit = 0');
+            await db.select('SELECT * FROM ic_more');
+          },
+        ),
       ]) {
         test('one whose savepoint a table had committed before, '
             '$what after the error', () async {
@@ -266,12 +302,19 @@ void main() {
                 await last?.call();
               });
             });
-            await (rolledBack ? expectLater(work, gone) : work);
+            // The driver cannot tell with autocommit off, and does not guess.
+            await (rolledBack || what == 'no autocommit'
+                ? expectLater(work, gone)
+                : work);
           });
           if (await whole()) {
             return;
           }
-          expect(await db.table('ic_more').count(), what == 'a write' ? 2 : 1);
+          expect(await db.table('ic_more').count(), switch (what) {
+            'a write' => 2,
+            'no autocommit' => 0,
+            _ => 1,
+          });
         });
       }
 

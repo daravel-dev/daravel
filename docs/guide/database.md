@@ -865,9 +865,11 @@ opens no transaction for a migration on MySQL, keeps the first half.
 
 A `DB.transaction` that comes after one of these still fails with
 `SAVEPOINT ... does not exist` (1305), on MySQL and MariaDB: a script of
-`DB.unprepared`, a `CALL`, `LOCK TABLES` until `UNLOCK TABLES`, or a `CREATE`,
-`ALTER` or `DROP` that failed and whose error you caught; on MySQL also a
-`CREATE` or `DROP` of a trigger, a procedure, a function or an event. For a
+`DB.unprepared`, a `CALL`, a `LOCK TABLES` or `FLUSH`, a `COMMIT` or `ROLLBACK`
+of your own, a `SET autocommit`, or a `CREATE`, `ALTER` or `DROP` that failed
+and whose error you caught; on MySQL also a `CREATE` or `DROP` of a trigger, a
+procedure, a function or an event. The error comes wherever Daravel cannot tell
+that such a statement, and nothing else, ended the transaction. For a
 script, a procedure or a trigger, give the migration
 `bool get withinTransaction => false`.
 
@@ -1992,8 +1994,9 @@ the objects: a model loaded outside counts as saved after the first attempt, so
 in the second its `save()` finds nothing to write and the transaction commits
 without the change, while `n = n + 1` is counted twice.
 
-On MySQL and MariaDB, a deadlock (and error 1020 on MariaDB 11.6 or newer, for a
-row changed since the transaction first read) undoes the whole transaction, so
+On MySQL and MariaDB, a deadlock (also error 1206, a full lock table, and error
+1020 on MariaDB 11.6 or newer, for a row changed since the transaction first
+read) undoes the whole transaction, so
 catch it around `DB.transaction`, not inside: after it, every later statement
 in the body fails, and so does the commit.
 
