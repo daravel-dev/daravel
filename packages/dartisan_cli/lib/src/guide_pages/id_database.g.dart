@@ -1635,27 +1635,32 @@ final published = await Post.query()
 | :-- | :-- | :-- |
 | MySQL, MariaDB | `DELETE ... ORDER BY ... LIMIT` | `DELETE posts FROM posts INNER JOIN ...` |
 | SQLite | baris menurut `_rowid_`-nya, dari sebuah subquery | sama |
-| PostgreSQL | baris menurut `tableoid` dan `ctid`, dari subquery yang menguncinya (`FOR UPDATE`) | sama |
+| PostgreSQL | baris menurut `tableoid` dan `ctid`, dari subquery yang menguncinya | sama |
 
 Yang tidak bisa dipenuhi oleh pernyataan SQL-nya melempar `UnsupportedError`,
 dan tidak ada yang ditulis:
 
 - `groupBy`, `having`, `union`, `fromSub`, `distinct` dengan limit atau
   offset, serta `lockForUpdate` atau `sharedLock` dengan join;
-- di MySQL dan MariaDB, `offset`, dan limit dengan join;
+- limit atau offset dengan urutan menurut nomor kolom yang di-select
+  (`orderByRaw('1')`), atau menurut alias yang di-select di samping sebuah
+  agregat;
+- di MySQL dan MariaDB, `offset`, limit dengan join, dan limit dengan urutan
+  menurut alias yang di-select (`withCount`);
 - di PostgreSQL, `rightJoin`.
 
 Untuk kasus-kasus itu, baca dulu key-nya (`pluck('id')`), lalu tulis barisnya
 dengan `whereIn('id', keys)`. Tabel SQLite yang dibuat `WITHOUT ROWID` tidak
 punya `_rowid_`: limit atau join padanya menghasilkan `QueryException` yang
-menyebut kolom itu. Kolom yang di-select dan urutan tanpa limit tidak mengubah
-baris mana yang ditulis, jadi diabaikan.
+menyebut kolom itu. Urutan tanpa limit atau offset diabaikan, dan kolom yang
+di-select hanya dibaca bila urutannya menyebut salah satunya.
 
 Beberapa worker yang mengambil baris dengan `where(...).limit(10).update(...)`
-pada saat yang sama mendapat baris yang berbeda. Di PostgreSQL, baris yang
-diubah transaksi lain selagi pernyataan itu berjalan bisa tertinggal untuk
-pernyataan berikutnya: barisnya lebih sedikit dari limit, tidak pernah baris
-yang lain.
+pada saat yang sama mendapat baris yang berbeda. PostgreSQL memerlukan dua
+pernyataan untuk penulisan dengan limit, offset, atau join, dalam satu
+transaksi: yang pertama mengunci barisnya. Baris yang diubah transaksi lain
+tepat di antara keduanya bisa terlewat, jadi baris yang ditulis bisa lebih
+sedikit dari limit, tetapi tidak pernah baris yang lain.
 
 ## Mencocokkan pola
 

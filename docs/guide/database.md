@@ -1554,26 +1554,30 @@ final published = await Post.query()
 | :-- | :-- | :-- |
 | MySQL, MariaDB | `DELETE ... ORDER BY ... LIMIT` | `DELETE posts FROM posts INNER JOIN ...` |
 | SQLite | the rows by their `_rowid_`, from a subquery | the same |
-| PostgreSQL | the rows by `tableoid` and `ctid`, from a subquery that locks them (`FOR UPDATE`) | the same |
+| PostgreSQL | the rows by `tableoid` and `ctid`, from a subquery that locks them | the same |
 
 What the statement cannot honour throws an `UnsupportedError`, and nothing is
 written:
 
 - `groupBy`, `having`, `union`, `fromSub`, `distinct` with a limit or an
   offset, and `lockForUpdate` or `sharedLock` with a join;
-- on MySQL and MariaDB, `offset`, and a limit with a join;
+- a limit or an offset with an order by the number of a selected column
+  (`orderByRaw('1')`), or by a selected alias beside an aggregate;
+- on MySQL and MariaDB, `offset`, a limit with a join, and a limit with an
+  order by a selected alias (`withCount`);
 - on PostgreSQL, `rightJoin`.
 
 Read the keys first in these cases (`pluck('id')`), and write the rows with
 `whereIn('id', keys)`. A SQLite table made `WITHOUT ROWID` has no `_rowid_`: a
-limit or a join on it is a `QueryException` that names that column. The selected
-columns and an order without a limit change nothing in which rows are written,
-and are left out.
+limit or a join on it is a `QueryException` that names that column. An order
+without a limit or an offset is left out, and the selected columns are only
+read when the order names one.
 
 Workers that claim rows with `where(...).limit(10).update(...)` at the same
-time take different rows. On PostgreSQL a row that another transaction changed
-while the statement ran can be left for the next one: fewer rows than the
-limit, never others.
+time take different rows. PostgreSQL needs two statements for a write with a
+limit, an offset or a join, in one transaction: the first locks the rows. A row
+that another transaction changes just between the two can be left out, so fewer
+rows are written than the limit, never others.
 
 ## Matching a pattern
 

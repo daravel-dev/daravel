@@ -2006,13 +2006,46 @@ final class QueryBuilder {
   /// cannot honour is an [UnsupportedError] before anything is written:
   /// [groupBy], [having], [union], [fromSub], [distinct] with a limit, a
   /// row lock with a join, [rightJoin] on PostgreSQL and, on MySQL and
-  /// MariaDB, [offset] and a limit with a join.
-  Future<int> update(Map<String, Object?> values) async {
+  /// MariaDB, [offset], a limit with a join and an order by a selected
+  /// alias.
+  ///
+  /// On PostgreSQL such a write is two statements in a transaction (the open
+  /// one, if any): the first locks the rows.
+  Future<int> update(Map<String, Object?> values) =>
+      _write(_ast, (grammar) => grammar.compileUpdate(_ast, values));
+
+  /// Runs the write of [query] that [compile] gives, after the statement
+  /// that locks its rows where there is one.
+  Future<int> _write(
+    QueryAst query,
+    CompiledQuery Function(QueryGrammar grammar) compile, {
+    bool delete = false,
+  }) async {
     final executor = await _db.executor(_connection);
-    final compiled = QueryGrammar.forDialect(executor.dialect)
-        .compileUpdate(_ast, values);
-    return executor.execute(compiled.sql, compiled.bindings);
+    final grammar = QueryGrammar.forDialect(executor.dialect);
+    final write = compile(grammar);
+    final lock = grammar.compileWriteLock(query, delete: delete);
+    if (lock == null) {
+      return executor.execute(write.sql, write.bindings);
+    }
+    Future<int> lockAndWrite() async {
+      final executor = await _db.executor(_connection);
+      final rows = await executor.select(lock.sql, lock.bindings);
+      return rows.first['picked'] == 0
+          ? 0
+          : executor.execute(write.sql, write.bindings);
+    }
+
+    return _db.inTransactionOn(_connection)
+        ? lockAndWrite()
+        : _db.transaction(lockAndWrite, connection: _connection);
   }
+
+  /// [column] as one of the query's own table: over a join a bare name may
+  /// be ambiguous.
+  String _own(String column) => _ast.joins.isEmpty || column.contains('.')
+      ? column
+      : '${_ast.tableName}.$column';
 
   /// Updates the row matching [attributes] with [values], or inserts both
   /// when none matches.
@@ -2039,7 +2072,7 @@ final class QueryBuilder {
     Map<String, Object?> extra = const {},
   ]) {
     final name = columnName(column, 'column');
-    final wrapped = _db.grammarFor(_connection).wrap(name);
+    final wrapped = _db.grammarFor(_connection).wrap(_own(name));
     return update({
       name: RawExpression('$wrapped + ?', [amount]),
       ...extra,
@@ -2054,7 +2087,7 @@ final class QueryBuilder {
     Map<String, Object?> extra = const {},
   ]) {
     final name = columnName(column, 'column');
-    final wrapped = _db.grammarFor(_connection).wrap(name);
+    final wrapped = _db.grammarFor(_connection).wrap(_own(name));
     return update({
       name: RawExpression('$wrapped - ?', [amount]),
       ...extra,
@@ -2064,13 +2097,12 @@ final class QueryBuilder {
   /// Deletes the matching rows, or the row with `id` [id], and returns how
   /// many were deleted. Which rows match, and what is refused: as [update].
   Future<int> delete([Object? id]) async {
-    // Over a join a bare `id` would be ambiguous.
-    final key = _ast.joins.isEmpty ? 'id' : '${_ast.tableName}.id';
-    final q = id == null ? this : clone().where(key, id);
-    final executor = await _db.executor(_connection);
-    final compiled = QueryGrammar.forDialect(executor.dialect)
-        .compileDelete(q._ast);
-    return executor.execute(compiled.sql, compiled.bindings);
+    final query = (id == null ? this : clone().where(_own('id'), id))._ast;
+    return _write(
+      query,
+      (grammar) => grammar.compileDelete(query),
+      delete: true,
+    );
   }
 
   /// Empties the table (`DELETE FROM` on SQLite, `TRUNCATE` elsewhere).

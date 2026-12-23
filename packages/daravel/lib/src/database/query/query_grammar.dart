@@ -768,7 +768,8 @@ abstract class QueryGrammar {
       sets.add('$key = ${jsonUpdate(key, value, c)}');
     }
     return CompiledQuery(
-      'UPDATE $table SET ${sets.join(', ')}${_writeWhere(query, c)}',
+      'UPDATE $table SET ${sets.join(', ')}'
+      '${_writeWhere(query, c, 'NO KEY UPDATE')}',
       c.bindings,
     );
   }
@@ -784,7 +785,30 @@ abstract class QueryGrammar {
         ? '${wrap(query.tableName)} '
         : '';
     return CompiledQuery(
-      'DELETE ${own}FROM ${_writeTable(query, c)}${_writeWhere(query, c)}',
+      'DELETE ${own}FROM ${_writeTable(query, c)}'
+      '${_writeWhere(query, c, 'UPDATE')}',
+      c.bindings,
+    );
+  }
+
+  /// On PostgreSQL the statement to run before an update (a [delete] when
+  /// so) of a [query] with a join, a limit or an offset, in the same
+  /// transaction: it locks the rows and counts them, as `picked`. Null where
+  /// the write needs none.
+  ///
+  /// The write finds a row by its `ctid`, which changes with each version.
+  /// Alone, it would pass over a row that another transaction changed while
+  /// it waited: `where('id', 1).limit(1).increment('n')`, run twice at once,
+  /// would count once. A statement after the wait sees the new version.
+  @internal
+  CompiledQuery? compileWriteLock(QueryAst query, {required bool delete}) {
+    if (dialect != SqlDialect.postgres || !_narrowed(query)) {
+      return null;
+    }
+    final c = Compilation(this);
+    final (rows, _) = _picked(query, c, delete ? 'UPDATE' : 'NO KEY UPDATE');
+    return CompiledQuery(
+      'WITH $rows SELECT count(*) AS ${_quote('picked')} FROM $_pickedName',
       c.bindings,
     );
   }
@@ -796,6 +820,7 @@ abstract class QueryGrammar {
   void _refuseUnwritable(QueryAst query) {
     final bounded = query.limit != null || query.offset != null;
     final joined = query.joins.isNotEmpty;
+    final byAlias = bounded && _ordersByAlias(query);
     final what = query.fromSubQuery != null
         ? 'fromSub()'
         : query.groups.isNotEmpty
@@ -815,6 +840,12 @@ abstract class QueryGrammar {
         ? 'offset() on MySQL and MariaDB'
         : dialect.isMySqlFamily && query.limit != null && joined
         ? 'limit() with a join on MySQL and MariaDB'
+        : dialect.isMySqlFamily && byAlias
+        ? 'an order by a selected alias on MySQL and MariaDB'
+        : byAlias && query.columns.any(_isAggregate)
+        ? 'an order by a selected alias beside an aggregate'
+        : bounded && query.orders.any(_isOrdinal)
+        ? 'an order by the number of a selected column'
         : null;
     if (what != null) {
       throw UnsupportedError(
@@ -824,6 +855,27 @@ abstract class QueryGrammar {
       );
     }
   }
+
+  static final RegExp _aggregate = RegExp(
+    r'\b(avg|count|max|min|sum|total|\w+_agg|\w*group_\w+)\s*\(',
+    caseSensitive: false,
+  );
+
+  /// Whether [column] may make one row of all, which has no address.
+  static bool _isAggregate(Object column) =>
+      column is RawExpression && _aggregate.hasMatch(column.sql);
+
+  static final RegExp _ordinal = RegExp(r'^\s*\d+\s*(\s\w.*)?$');
+
+  /// Whether [order] is by a position in the select list (`1 desc`), which
+  /// a write does not have.
+  static bool _isOrdinal(OrderClause order) => switch (order) {
+    OrderClause(:final raw?) => Projection.parts(
+      raw.sql,
+    ).any(_ordinal.hasMatch),
+    OrderClause(column: RawExpression(:final sql)) => _ordinal.hasMatch(sql),
+    _ => false,
+  };
 
   /// Whether an update or a delete of [query] needs more than its wheres.
   static bool _narrowed(QueryAst query) =>
@@ -841,10 +893,14 @@ abstract class QueryGrammar {
     return '${_from(query, c)}$joins';
   }
 
-  /// What follows the table, or the values, of an update or a delete.
-  String _writeWhere(QueryAst query, Compilation c) {
+  /// What follows the table, or the values, of an update or a delete, which
+  /// takes the row lock [lock] on PostgreSQL.
+  String _writeWhere(QueryAst query, Compilation c, String lock) {
     if (_narrowed(query) && !dialect.isMySqlFamily) {
-      return ' WHERE ${_picked(query, c)}';
+      final (rows, columns) = _picked(query, c, lock);
+      final address = _address(query).map(wrap).join(', ');
+      return ' WHERE ($address) IN (WITH $rows SELECT $columns '
+          'FROM $_pickedName)';
     }
     final where = _wheres(query.wheres, c);
     final order = query.limit == null || query.orders.isEmpty
@@ -871,27 +927,32 @@ abstract class QueryGrammar {
     });
   }
 
-  /// The condition that a row is one [query] selects, on SQLite and
-  /// PostgreSQL: they have no join, order or limit in a write. As in
-  /// Laravel the row is known by its physical address, with three
-  /// differences:
-  /// - SQLite: `_rowid_`, as a table may have a column named `rowid`.
-  /// - PostgreSQL: the `tableoid` too, as the partitions of a table repeat
-  ///   each other's `ctid`.
-  /// - PostgreSQL: the rows are locked as they are picked. One that another
-  ///   transaction changes meanwhile is looked at again, and the next is
-  ///   taken when it no longer matches; without the lock, two workers
-  ///   would pick the same rows.
+  /// Where a row of [query]'s table is, which tells it from every other,
+  /// as Laravel's `rowid` and `ctid`. On SQLite `_rowid_`, as a table may
+  /// have a column named `rowid`; on PostgreSQL the `tableoid` too, as the
+  /// partitions of a table repeat each other's `ctid`.
+  List<String> _address(QueryAst query) => [
+    for (final column
+        in dialect == SqlDialect.sqlite ? ['_rowid_'] : ['tableoid', 'ctid'])
+      '${query.tableName}.$column',
+  ];
+
+  /// The name of the rows of [_picked].
+  String get _pickedName => _quote('${GroupLimit.reservedPrefix}picked');
+
+  /// The addresses of the rows [query] selects, as an entry of a `WITH` and
+  /// the names of its columns, on SQLite and PostgreSQL: they have no join,
+  /// order or limit in a write. PostgreSQL locks the rows ([lock]) as it
+  /// picks them: one that another transaction changes meanwhile is looked
+  /// at again, and the next is taken when it no longer matches. Without the
+  /// lock two workers would pick the same rows.
   ///
-  /// In a `WITH`, which is computed once: as a plain subquery the rows of a
-  /// random order or of a locking select could be picked again for each row
-  /// of the table, more than the limit in all.
-  String _picked(QueryAst query, Compilation c) {
+  /// A `WITH` is computed once: from a plain subquery the rows of a random
+  /// order or of a locking select could be picked again for each row of the
+  /// table, more than the limit in all.
+  (String, String) _picked(QueryAst query, Compilation c, String lock) {
     final sqlite = dialect == SqlDialect.sqlite;
-    final address = [
-      for (final column in sqlite ? ['_rowid_'] : ['tableoid', 'ctid'])
-        '${query.tableName}.$column',
-    ];
+    final address = _address(query);
     final names = [
       for (var i = 0; i < address.length; i++)
         '${GroupLimit.reservedPrefix}row_$i',
@@ -912,13 +973,13 @@ abstract class QueryGrammar {
         for (final (i, column) in address.indexed) '$column as ${names[i]}',
         if (ordersByAlias) ...query.columns,
       ]);
-    final lock = sqlite
+    final locked = sqlite
         ? ''
-        : ' FOR UPDATE OF ${_quote(query.tableName.split('.').last)}';
-    final rows = _quote('${GroupLimit.reservedPrefix}picked');
-    return '(${address.map(wrap).join(', ')}) IN '
-        '(WITH $rows AS (${_select(pick, c)}$lock) '
-        'SELECT ${names.map(_quote).join(', ')} FROM $rows)';
+        : ' FOR $lock OF ${_quote(query.tableName.split('.').last)}';
+    return (
+      '$_pickedName AS (${_select(pick, c)}$locked)',
+      names.map(_quote).join(', '),
+    );
   }
 
   /// The statement emptying [table].

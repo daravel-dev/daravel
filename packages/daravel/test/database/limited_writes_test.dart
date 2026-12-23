@@ -105,12 +105,14 @@ void limitedWriteTests(DatabaseOpener open) {
       t.id();
       t.string('name');
       t.boolean('banned');
+      t.integer('version').defaultTo(0);
     });
     await schema.create('lw_posts', (t) {
       t.id();
       t.integer('user_id');
-      // Also a column of lw_users: bare, it is ambiguous in a join.
+      // Also columns of lw_users: bare, they are ambiguous in a join.
       t.string('name');
+      t.integer('version').defaultTo(0);
       t.integer('views').defaultTo(0);
       t.json('meta').nullable();
       t.timestamps();
@@ -308,6 +310,15 @@ void limitedWriteTests(DatabaseOpener open) {
       expect(
         await posts()
             .join('lw_users', 'lw_users.id', '=', 'lw_posts.user_id')
+            .where('lw_users.banned', false)
+            .increment('version', 2),
+        3,
+      );
+      expect(await posts().orderBy('id').pluck('version'), [0, 2, 0, 2, 0, 2]);
+      expect(await db.table('lw_users').sum('version'), 0);
+      expect(
+        await posts()
+            .join('lw_users', 'lw_users.id', '=', 'lw_posts.user_id')
             .where('lw_users.name', 'ana')
             .update({'name': 'new', 'meta->by': 'ana'}),
         3,
@@ -399,6 +410,14 @@ void limitedWriteTests(DatabaseOpener open) {
             .join('lw_users', 'lw_users.id', '=', 'lw_posts.user_id')
             .lockForUpdate(),
       ),
+      (
+        'the number of a selected column',
+        () => posts().select(['name']).orderByRaw('id, 1 desc').limit(1),
+      ),
+      (
+        'an order by a selected alias',
+        () => posts().selectRaw('count(*) as n').orderBy('n').limit(1),
+      ),
       if (db.dialectOf() == SqlDialect.postgres)
         (
           'rightJoin()',
@@ -443,9 +462,17 @@ void limitedWriteTests(DatabaseOpener open) {
           .limit(2)
           .forceDelete();
       if (mysql) {
-        // The statement selects nothing: the server names the column.
-        await expectLater(delete, throwsA(isA<QueryException>()));
-        expect(await ids(), [1, 2, 3, 4, 5, 6]);
+        // The statement selects nothing, and a column of that name in the
+        // table would be read instead.
+        await refused(delete, 'an order by a selected alias');
+        await refused(
+          () => posts()
+              .selectRaw('id * -1 as id')
+              .orderBy('id')
+              .limit(1)
+              .delete(),
+          'an order by a selected alias',
+        );
         return;
       }
       expect(await delete(), 2);
@@ -489,42 +516,69 @@ void limitedWriteTests(DatabaseOpener open) {
     });
   });
 
-  test('chunkById() with a delete of each chunk empties the query', () async {
-    await posts()
-        .where('user_id', 1)
-        .chunkById(
-          2,
-          (rows) => posts().whereIn('id', [
-            for (final row in rows) row['id'],
-          ]).delete(),
-        );
+  test('a delete a few at a time until none is left', () async {
+    final deleted = <int>[];
+    do {
+      deleted.add(await posts().where('user_id', 1).limit(2).delete());
+    } while (deleted.last > 0);
+    expect(deleted, [2, 1, 0]);
     expect(await ids(), [2, 4, 6]);
   });
+
+  /// What [first] and [second] return, the second started while the first's
+  /// transaction holds its rows.
+  Future<(int, int)> atOnce(
+    Future<int> Function(DatabaseManager db) first,
+    Future<int> Function(DatabaseManager db) second,
+  ) async {
+    final other = open();
+    addTearDown(other.closeAll);
+    final written = Completer<void>();
+    final commit = Completer<void>();
+    final one = db.transaction(() async {
+      final count = await first(db);
+      written.complete();
+      await commit.future;
+      return count;
+    });
+    await written.future;
+    final two = second(other);
+    // Long enough for the second to wait for the first's rows.
+    await Future<void>.delayed(const Duration(milliseconds: 300));
+    commit.complete();
+    return (await one, await two);
+  }
 
   test('two claims at once take different rows', () async {
     if (db.dialectOf() == SqlDialect.sqlite) {
       return; // One writer at a time.
     }
-    final other = open();
-    addTearDown(other.closeAll);
-    QueryBuilder next(DatabaseManager on) =>
-        on.table('lw_posts').where('views', 0).orderBy('id').limit(2);
-    final claimed = Completer<void>();
-    final commit = Completer<void>();
-    final first = db.transaction(() async {
-      final count = await next(db).update({'views': 1});
-      claimed.complete();
-      await commit.future;
-      return count;
-    });
-    await claimed.future;
-    final second = next(other).update({'views': 2});
-    // Long enough for the second to wait for the first's rows.
-    await Future<void>.delayed(const Duration(milliseconds: 300));
-    commit.complete();
-    expect(await first, 2);
-    expect(await second, 2);
+    Future<int> claim(DatabaseManager on, int worker) => on
+        .table('lw_posts')
+        .where('views', 0)
+        .orderBy('id')
+        .limit(2)
+        .update({'views': worker});
+    expect(await atOnce((db) => claim(db, 1), (db) => claim(db, 2)), (2, 2));
     expect(await posts().orderBy('id').pluck('views'), [1, 1, 2, 2, 0, 0]);
+  });
+
+  test('a row changed meanwhile that still matches is written', () async {
+    if (db.dialectOf() == SqlDialect.sqlite) {
+      return; // One writer at a time.
+    }
+    Future<int> one(DatabaseManager on) =>
+        on.table('lw_posts').where('id', 1).limit(1).increment('views');
+    expect(await atOnce(one, one), (1, 1));
+    expect(await posts().where('id', 1).value<int>('views'), 2);
+
+    Future<int> joined(DatabaseManager on) => on
+        .table('lw_posts')
+        .join('lw_users', 'lw_users.id', '=', 'lw_posts.user_id')
+        .where('lw_users.banned', true)
+        .increment('views');
+    expect(await atOnce(joined, joined), (3, 3));
+    expect(await posts().orderBy('id').pluck('views'), [4, 0, 2, 0, 2, 0]);
   });
 }
 
@@ -608,6 +662,19 @@ void main() {
         '"jobs") SELECT "__daravel_row_0", "__daravel_row_1" '
         'FROM "__daravel_picked")',
       );
+      final lock = const PostgresQueryGrammar().compileWriteLock(
+        query,
+        delete: true,
+      )!;
+      expect(lock.sql, startsWith('WITH "__daravel_picked" AS (SELECT '));
+      expect(
+        lock.sql,
+        endsWith(
+          r'LIMIT $2 FOR UPDATE OF "jobs") '
+          'SELECT count(*) AS "picked" FROM "__daravel_picked"',
+        ),
+      );
+      expect(lock.bindings, ['x', 3]);
       expect(
         mysql.sql,
         'DELETE FROM `jobs` WHERE `status` = ? ORDER BY `id` ASC LIMIT ?',
@@ -637,7 +704,7 @@ void main() {
       );
       expect(mysql.bindings, [true, 2, 'x']);
       expect(postgres.sql, contains(r'SET "tries" = $1 WHERE'));
-      expect(postgres.sql, contains('FOR UPDATE OF "j"'));
+      expect(postgres.sql, contains('FOR NO KEY UPDATE OF "j"'));
       expect(sqlite.bindings, [2, true, 'x']);
       expect(postgres.bindings, [2, true, 'x']);
       expect(
