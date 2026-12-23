@@ -621,8 +621,11 @@ final class ServeOptions {
   /// to [maxInFlight]. And requests are refused while queries keep waiting
   /// longer than this for a pooled database connection
   /// (`ServerEngine.recordPoolWait`), or would if
-  /// [HandlerConcurrency.auto] kept no request in line. `null` turns it
-  /// off. It is the
+  /// [HandlerConcurrency.auto] kept no request in line. A pool that gives
+  /// nobody a connection refuses a request as it asks for its first one
+  /// ([ConnectionWaits]). And behind [maxConcurrency] or [concurrency], a
+  /// request that would wait longer than this in a line that keeps growing
+  /// is refused. `null` turns it off. It is the
   /// constructor's default; `ServeOptions.fromEnv` gives
   /// [defaultMaxQueueDelay] in production when `HTTP_MAX_QUEUE_DELAY` is
   /// unset, and `HTTP_MAX_QUEUE_DELAY=0` or `off` turns it off there.
@@ -644,9 +647,10 @@ final class ServeOptions {
   /// requests a second than it does with a few at a time.
   ///
   /// A request that waits counts as in flight ([maxInFlight] bounds how
-  /// many may wait), and the time the first in line has waited counts as
-  /// queue delay ([maxQueueDelay] refuses new requests above it, and does
-  /// not shorten the line that formed before). A request waits for as long
+  /// many may wait), and its wait counts as queue delay: [maxQueueDelay]
+  /// refuses a new request that would wait longer in the line it finds, once
+  /// that line keeps growing or its first has waited that long, and does
+  /// not shorten the line that formed before. A request waits for as long
   /// as the handlers before it take, with no deadline of its own, also
   /// while the server drains: [requestTimeout] starts when the handler
   /// does. A handler that timeout cuts off gives its turn back while what

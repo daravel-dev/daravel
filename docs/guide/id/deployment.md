@@ -672,7 +672,7 @@ bukan `LocalDisk` dianggap dibagi. `APP_CLUSTERED=false` dan
 `APP_PROCESSES_ALLOW_UNSHARED_STATE=true` membungkam peringatannya.
 
 ## Konkurensi handler
-<!-- sha256:937fd1e3e412 -->
+<!-- sha256:f49b585903fb -->
 
 Tanpa batas, worker memulai handler setiap request begitu `dart:io`
 menyerahkannya.
@@ -737,14 +737,14 @@ worker memilih: itu sebabnya default-nya `auto`, bukan sebuah angka. Ukur
 dengan beban Anda sendiri sebelum menetapkannya.
 
 Request yang menunggu giliran dihitung sebagai in-flight, sehingga
-`HTTP_MAX_IN_FLIGHT` membatasi berapa banyak yang boleh menunggu, dan lama
-tunggu request terdepan dihitung sebagai queue delay, sehingga
-`HTTP_MAX_QUEUE_DELAY` (500 ms di production) menolak request baru begitu
-antrean bergerak selambat itu; peringatannya lalu menyebut
-`HTTP_MAX_CONCURRENCY`. Request yang sudah berada di antrean tetap di
-sana: hanya `HTTP_MAX_IN_FLIGHT` yang membatasi panjangnya, dan batas itu
-mati kecuali diset: tanpanya tidak ada yang membatasinya selain koneksi
-yang terbuka, dan di luar production batas delay pun mati.
+`HTTP_MAX_IN_FLIGHT` membatasi berapa banyak yang boleh menunggu, dan
+`HTTP_MAX_QUEUE_DELAY` (500 ms di production) membatasi berapa lama: request
+baru ditolak bila [antrean yang ditemuinya](#antrean-yang-ditemui-request)
+akan membuatnya menunggu lebih lama dari itu; peringatannya lalu menyebut
+`HTTP_MAX_CONCURRENCY`. Request yang sudah berada di antrean tetap di sana.
+Di luar production batas delay mati, dan `HTTP_MAX_IN_FLIGHT` mati kecuali
+diset: saat itu tidak ada yang membatasi antrean selain koneksi yang
+terbuka.
 `HTTP_REQUEST_TIMEOUT` mulai dihitung ketika handler mulai, dan sebuah request menunggu selama handler
 di depannya berjalan, juga selagi server melakukan drain. Handler yang
 dihentikan timeout mengembalikan gilirannya sementara pekerjaannya masih
@@ -762,7 +762,7 @@ tidak ada yang ditahan); worker
 tanpa batas tidak memiliki kedua series itu.
 
 ### Membiarkan worker memilih: `auto`
-<!-- sha256:7d505a01a8c8 -->
+<!-- sha256:8d0274a1e1a6 -->
 
 `HTTP_MAX_CONCURRENCY=auto` (`serve --max-concurrency=auto`), default-nya,
 membuat tiap worker menentukan N sendiri. Worker mulai tanpa batas yang berlaku, dan
@@ -786,9 +786,12 @@ handler yang menunggu koneksi, dan memutuskan tiap 50 ms.
   Handler yang sudah 100 kali diberi koneksi (untuk satu query, atau untuk
   satu transaksi utuh), seperti ekspor, akan memegang gilirannya lama. Giliran itu diserahkan ke antrean terdepan, dan sejak itu
   apa yang ditunggunya tidak lagi menurunkan batas.
-- **Lama menunggu giliran saja tidak menolak siapa pun.** Dengan sebuah
-  angka, lama itu dihitung sebagai queue delay. Pada
-  batas yang dipilih worker sendiri, yang dihitung adalah berapa lama sebuah
+- **Lama menunggu giliran saja tidak menolak siapa pun, selama antreannya
+  tidak terus memanjang.** Dengan sebuah angka, lama itu dihitung sebagai
+  queue delay. Pada batas yang dipilih worker sendiri, antrean yang terus
+  memanjang berarti beban melebihi kemampuan worker, dan request
+  [ditolak](#antrean-yang-ditemui-request). Untuk antrean yang tidak
+  memanjang, yang dihitung adalah berapa lama sebuah
   query akan menunggu koneksi seandainya semua yang mengantre sudah masuk,
   sehingga [load shedding](#load-shedding) mulai kira-kira di titik yang
   sama seperti tanpa batas: request dengan banyak query mengantre lebih lama
@@ -886,7 +889,9 @@ Yang perlu diketahui tentangnya:
   mendapat manfaat**: handler-nya menyerahkan giliran sebelum selesai, sehingga
   banyak yang bekerja sekaligus, seperti tanpa batas.
 - **Request yang lama melebihi kemampuan worker tetap berakhir dengan
-  penolakan atau timeout**, lebih lambat daripada dengan sebuah angka. Dengan
+  penolakan atau timeout**. Angka-angka ini diukur sebelum antrean yang terus
+  memanjang menolak request, seperti yang kini terjadi dengan `auto` maupun
+  dengan sebuah angka. Dengan
   3 500 bacaan Chirper per detik yang terus datang, worker menjawab 1 682 dan
   1 714 per detik dalam 1,6 detik (median), 1 093 dan 1 097 dalam 1,8 sampai
   1,9 detik tanpa batas, dan 1 707 dan 1 712 dalam 0,5 detik dengan 16.
@@ -913,17 +918,20 @@ Yang perlu diketahui tentangnya:
   bisa berbeda.
 
 ## Load shedding
-<!-- sha256:5d9b6450c020 -->
+<!-- sha256:443992a7c377 -->
 
 Tanpa batas, worker yang kelebihan beban menerima setiap koneksi yang
 diberikan `dart:io` dan menjawabnya makin lama makin lambat, sampai semua
 klien kena timeout sekaligus. Dua batas per worker menolak request seketika
 sebagai gantinya, dengan `503 Service Unavailable`, `Retry-After` dan
-body JSON, sebelum routing, middleware, atau request scope berjalan.
+body JSON, sebelum routing, middleware, atau request scope berjalan (dengan
+satu pengecualian, yaitu [pool yang tidak memberi koneksi sama
+sekali](#pool-yang-tidak-memberi-koneksi-sama-sekali)).
 `Retry-After` bergantian 1, 2, atau 3 detik, sehingga klien yang ditolak
 dalam detik yang sama tidak kembali serentak di satu detik berikutnya.
-Request tanpa body mempertahankan koneksi keep-alive-nya; yang body-nya
-tidak terbaca ditutup. Health probe (`/up`, `/up/ready`) tidak pernah ditolak,
+Request tanpa body mempertahankan koneksi keep-alive-nya, dan di `dart:io`
+begitu pula request yang seluruh body-nya tiba bersama head-nya; bila
+body-nya masih dalam perjalanan, koneksinya ditutup. Health probe (`/up`, `/up/ready`) tidak pernah ditolak,
 sehingga worker yang sibuk tidak di-restart karena sibuk, begitu pula
 `/metrics` bila dilayani (`METRICS_ENABLED`), sehingga penolakan tetap bisa
 di-scrape selagi terjadi. Begitu pula broadcast yang dipublikasikan server
@@ -979,14 +987,15 @@ awal saat burst: set bila itu pertukaran yang Anda inginkan.
 - `HTTP_MAX_QUEUE_DELAY=500ms` (`serve --max-queue-delay=500ms`) menolak
   request selama event loop worker berjalan lebih terlambat dari itu. Sebuah
   timer berdetak tiap 5 ms dan mengukur keterlambatannya sendiri, dihaluskan
-  selama beberapa detak; keterlambatan itu adalah lamanya request menunggu
+  selama beberapa detak ketika naik; keterlambatan itu adalah lamanya request menunggu
   di antrean event setelah `dart:io` menerima koneksinya, apa pun yang
   dilakukan handler. Waktu di antrean accept (accept backlog) kernel tidak
   terlihat: `dart:io` menerima koneksi sebuah burst beberapa sekaligus, satu
   kelompok per putaran loop, sehingga burst koneksi baru bisa menunggu lebih
   lama dari batas tanpa ada yang ditolak, seperti pada burst di atas (burst
   200 butuh sekitar 1,3 s untuk selesai, dan default tidak menolak satu
-  pun). Inilah batas yang bisa melihat pekerjaan yang berat di CPU atau
+  pun). Yang karena itu menjadi tugas proxy Anda ada [di
+  bawah](#yang-tetap-menjadi-tugas-proxy). Inilah batas yang bisa melihat pekerjaan yang berat di CPU atau
   SQLite, yang tidak terlihat oleh batas in-flight. Ia juga menolak selama
   query menunggu selama itu untuk koneksi database dari pool (PostgreSQL,
   MySQL, MariaDB), atau akan menunggu selama itu seandainya tidak ada yang
@@ -1006,7 +1015,9 @@ awal saat burst: set bila itu pertukaran yang Anda inginkan.
   dihitung; SQLite tidak punya pool dan tidak melaporkannya. Di bawah
   sekitar 20 checkout per detik per worker, sinyal waktu tunggu pool tidak
   dipakai (satu interval butuh sedikitnya dua waktu tunggu); set
-  `HTTP_MAX_IN_FLIGHT` untuk membatasi kasus itu. Ukur efeknya di bawah
+  `HTTP_MAX_IN_FLIGHT` untuk membatasi kasus itu; pool yang [tidak memberi
+  koneksi sama sekali](#pool-yang-tidak-memberi-koneksi-sama-sekali) tetap
+  terlihat tanpanya. Ukur efeknya di bawah
   beban Anda sendiri (skenario 12 di `bench/`). Di bawah supervisor, tiap
   worker mengukur loop dan pool-nya sendiri, dan dengan `APP_PROCESSES` tiap
   proses membaca setelan yang sama untuk worker-nya sendiri: batasnya per
@@ -1040,6 +1051,82 @@ worker, seperti `http_requests_in_flight`) dan dicatat sebagai warning paling ba
 menyebutkan batas yang tersentuh; penolakan yang terus-menerus berarti
 server butuh lebih banyak isolate atau instance, bukan batas yang lebih
 tinggi.
+
+### Antrean yang ditemui request
+<!-- sha256:9174f93e28d9 -->
+
+Di belakang [batas handler](#konkurensi-handler) request mengantre, dan saat
+badai di antrean itulah waktunya habis. Ditolak atau tidaknya sebuah request
+baru bergantung pada antrean yang ditemuinya sendiri: berapa request di
+depannya, dengan kecepatan giliran yang baru saja diberikan. Bila hasilnya
+lebih dari `HTTP_MAX_QUEUE_DELAY`, request itu ditolak; request berikutnya,
+setelah beberapa giliran kembali, boleh masuk. Jadi yang diterima menunggu
+kira-kira selama batas itu, dan worker tetap sibuk.
+
+Itu baru dimulai ketika antrean menunjukkan bahwa yang datang melebihi
+kemampuan worker:
+
+- antrean memanjang selama dua jendela 50 ms berturut-turut, diukur dari
+  antrean terpendek di masing-masing, dan satu request lagi akan menunggu
+  lebih lama dari batas, atau
+- request terdepan sudah menunggu lebih lama dari batas. (Dengan `auto`: lebih
+  lama daripada query-nya akan menunggu koneksi seandainya tidak ada antrean.)
+
+Dan itu berakhir setelah selama satu detik tidak ada yang perlu ditolak.
+Sebuah burst memanjangkan antrean satu kali, lalu antrean itu menyusut, dan
+klien berjumlah tetap yang masing-masing menunggu jawabannya tidak membuatnya
+lebih panjang daripada jumlah mereka: keduanya tidak ditolak karena antrean
+yang tidak terus memanjang.
+
+### Pool yang tidak memberi koneksi sama sekali
+<!-- sha256:05938f9542c3 -->
+
+Database yang membeku, atau begitu lambat sampai semua koneksi pool
+terpakai, tidak memberi waktu tunggu yang bisa diukur: tidak ada yang mendapat
+koneksi. Karena itu penantian yang masih berlangsung pun dihitung. Bila yang
+tertua sudah berlangsung 200 ms lebih lama dari `HTTP_MAX_QUEUE_DELAY`, dan
+yang menunggu sedikitnya sebanyak koneksi pool, sebuah request ditolak saat
+meminta koneksi pertamanya, dengan `503` dan `Retry-After` yang sama: halaman
+yang tidak membutuhkan database tetap dilayani, begitu pula health check.
+Penolakan itu datang dari handler (`PoolExhaustedException`, seperti setelah
+`DB_CONNECT_TIMEOUT`, hanya lebih cepat), sehingga tercatat sebagai error di
+`http_requests_total` dan tidak di `http_requests_shed_total`. Request yang
+sudah menunggu sejak awal tetap menunggu selama `DB_CONNECT_TIMEOUT` (10 s).
+Koneksi pertama yang kembali mengakhirinya.
+
+Laporan lambat milik satu pengguna bukan keadaan itu. Pool dianggap berhenti
+hanya bila selama itu tidak seorang pun mendapat koneksi, dan bila koneksinya
+dipegang oleh request yang berbeda-beda: bila satu request mendapat lebih dari
+separuh koneksi yang terakhir diberikan, seperti sebuah ekspor atau halaman
+yang menjalankan query-nya bersamaan, yang lain menunggunya dan tidak ditolak.
+Pool dengan satu koneksi (`DB_POOL_SIZE=1`) tidak bisa membedakan keduanya,
+dan tidak menolak siapa pun karenanya.
+
+### Yang tetap menjadi tugas proxy
+<!-- sha256:acaa126ee06d -->
+
+Server menerima sampai 4096 koneksi mendahului yang dibacanya (`backlog`
+port-nya; Linux membatasinya pada `net.core.somaxconn`, 4096 sejak Linux 5.4
+dan 128 sebelumnya: naikkan di sana). Itu cukup agar penolakan sampai ke semua
+klien dalam badai lima kali kemampuan dua core. Yang tidak bisa dilakukannya
+untuk Anda:
+
+- **Penolakan itu murah, bukan gratis.** Pada beban lima kali lipat, server
+  menghabiskan seperlima sampai separuh prosesornya untuk menolak, lebih
+  banyak di `dart:io` daripada di engine native. Batasi laju tiap klien di
+  proxy (`limit_req` di nginx, modul rate limit di Caddy): yang ditolak di sana
+  tidak membebani aplikasi sama sekali.
+- **Koneksi.** Tidak ada yang membatasi jumlah koneksi yang terbuka (engine
+  native bisa, dengan `HTTP_NATIVE_MAX_CONNECTIONS`), dan masing-masing memakai
+  memori dan satu file terbuka. Batasi di proxy (`limit_conn` di nginx), dan
+  biarkan proxy mempertahankan koneksinya sendiri ke server (`keepalive`):
+  dengan begitu badai koneksi baru berhenti di proxy.
+- **Koneksi baru ke handler yang hanya menghitung.** Worker yang hanya
+  mengerjakan pekerjaannya sendiri (SQLite, template, gambar) menerima koneksi
+  baru sedikit demi sedikit, di sela request-nya. Sisanya menunggu di kernel,
+  tempat server tidak melihatnya dan tidak menolak siapa pun. Request pada
+  koneksi yang sudah terbuka tetap terlihat, dan itulah yang dikirim proxy
+  dengan `keepalive`.
 
 ## Shutdown yang rapi dan deploy bergilir
 <!-- sha256:6836da52ff94 -->
