@@ -24,6 +24,10 @@ import '../../daravel/test/database/jwt_denylist_database_test.dart'
 import '../../daravel/test/database/maintenance_database_test.dart'
     show maintenanceDatabaseTests;
 import '../../daravel/test/database/support/store_server.dart';
+import '../../daravel/test/database/transaction_cuts_test.dart'
+    show transactionCutTests;
+import '../../daravel/test/database/unknown_outcome_test.dart'
+    show unknownOutcomeTests;
 import '../../daravel/test/queue/lost_release_database_test.dart'
     show lostReleaseDatabaseTests;
 
@@ -68,6 +72,19 @@ void main() {
   }
 
   group('a transaction in doubt', () => transactionDoubtTests(server()));
+  group('an unknown outcome', () => unknownOutcomeTests(server()));
+  group('cut transactions', () => transactionCutTests(server()));
+  group(
+    'cut transactions, autocommit off',
+    () => transactionCutTests(
+      server(),
+      options: {'init_commands': 'SET autocommit = 0'},
+    ),
+  );
+  group(
+    'cut transactions, behind a proxy that does not tell of them',
+    () => transactionCutTests(server(), hidesTransaction: true),
+  );
 
   group(
     'reads that share a connection',

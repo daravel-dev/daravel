@@ -432,13 +432,18 @@ final class PgWireConnection implements PgConnection {
   @override
   bool get mayHaveSaved => _hasEndedTransaction || _isInDoubt;
 
+  @override
+  bool get hasEndedTransaction =>
+      _hasEndedTransaction || _isInDoubt && _isOfCommit;
+
   /// Whether a statement of its body has ended the transaction, also when
   /// another one is open by now.
   bool _hasEndedTransaction = false;
 
   /// Whether a statement that may commit was sent, and the server has not said
-  /// yet what became of it.
+  /// yet what became of it; and whether its text says that it commits.
   bool _isInDoubt = false;
+  bool _isOfCommit = false;
 
   // --- Opening ------------------------------------------------------------
 
@@ -1435,13 +1440,18 @@ final class PgWireConnection implements PgConnection {
       call.begun = pgNow();
     }
     final wasInDoubt = _isInDoubt;
+    final wasOfCommit = _isOfCommit;
     // Now, for its answer may be lost.
-    _isInDoubt = wasInDoubt || call.isOfBody && call.effect.maySave;
+    if (call.isOfBody && call.effect.maySave) {
+      _isOfCommit = _isInDoubt && _isOfCommit || call.effect.commits;
+      _isInDoubt = true;
+    }
     try {
       _send(call);
     } catch (error) {
       // A value that cannot be sent: nothing was.
       _isInDoubt = wasInDoubt;
+      _isOfCommit = wasOfCommit;
       _active = null;
       call.error = error;
       _unsentOf(call);

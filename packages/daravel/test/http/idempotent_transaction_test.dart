@@ -6,6 +6,8 @@ import 'package:daravel/daravel.dart';
 import 'package:sqlite3/sqlite3.dart' show SqliteException;
 import 'package:test/test.dart';
 
+typedef _Route = Future<Response> Function();
+
 /// `RouteEntry.idempotent()` inside a transaction that a middleware opened
 /// around the route: the answer is one only once that transaction committed.
 void main() {
@@ -439,25 +441,33 @@ void main() {
     await runsAgain();
   });
 
-  test('so does a transaction on another connection', () async {
-    await boot();
-    around = (route) => DB.transaction(() async {
-      await route();
-      throw const HttpException(500, 'after the route');
-    }, connection: 'other');
-    expect((await send()).status, 500);
-    await app.run(() => DB.table('orders').delete());
-    await runsAgain();
-  });
+  for (final (String name, Future<Response> Function(_Route) run) in [
+    ('a transaction on another connection', (route) => route()),
+    ('nor one with a transaction inside it that committed', DB.transaction),
+  ]) {
+    test('$name does not take the order back, and the key stays', () async {
+      await boot();
+      around = (route) => DB.transaction(() async {
+        await run(route);
+        throw const HttpException(500, 'after the route');
+      }, connection: 'other');
+      expect((await send()).status, 500);
+      expect(await orders(), 1);
+      around = (route) => route();
+      expect((await send()).status, 409);
+      expect((runs, await orders()), (1, 1));
+    });
+  }
 
-  test('and one inside it that committed', () async {
+  test('one on another connection does when all in it rolled back', () async {
     await boot();
     around = (route) => DB.transaction(() async {
-      await DB.transaction(route);
-      throw const HttpException(500, 'after the inner transaction');
+      await DB.transaction(() async {
+        await route();
+        throw const HttpException(500, 'after the route');
+      });
     }, connection: 'other');
     expect((await send()).status, 500);
-    await app.run(() => DB.table('orders').delete());
     await runsAgain();
   });
 

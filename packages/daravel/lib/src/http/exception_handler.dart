@@ -5,6 +5,8 @@ import 'package:meta/meta.dart' show internal;
 
 import '../database/database_manager.dart';
 import '../database/query_executor.dart';
+import '../database/saved_apart.dart';
+import '../foundation/container.dart';
 import '../foundation/php.dart';
 import '../foundation/retry_after.dart';
 import '../logging/logger.dart';
@@ -448,34 +450,45 @@ final class ExceptionHandler {
   /// The error that means [unavailable]: [error], or what a package's error
   /// or a 503 of the framework (a session, a denylist) is around.
   Object? _unavailableCause(Object error) {
-    final cause = _causeOf(error);
-    return _unavailable.any((means) => means(cause)) ? cause : null;
-  }
-
-  /// The write that may have happened and that [error] is, or is around.
-  static Object? _lostWrite(Object error) {
-    // A lost transaction may be within the error of a session.
-    var one = error;
-    for (var depth = 0; depth < 4; depth++) {
-      if (DatabaseManager.isUnknownCommit(one)) {
+    for (final one in causesOf(error)) {
+      if (_unavailable.any((means) => means(one))) {
         return one;
       }
-      one = _causeOf(one);
+      if (one is QueryException) {
+        return null; // What the driver said is no outage by itself.
+      }
     }
     return null;
   }
 
+  /// The write that may have happened and that [error] is, or is around.
+  static Object? _lostWrite(Object error) =>
+      DatabaseManager.isUnknownCommit(error)
+      ? causesOf(error).firstWhere(
+          (one) => one is QueryException || one is UnknownCommitException,
+        )
+      : null;
+
   /// Whether [error] must not ask the client for another try, although it is of
   /// something that is gone for now: something may be saved, or is.
   bool _isTooLateToRepeat(Object error, Request request) {
-    if (_lostWrite(error) != null) {
+    if (DatabaseManager.isUnknownCommit(error)) {
       return true;
     }
-    final cause = _unavailableCause(error);
-    return cause != null &&
-        (request.attributes[hasRunAttribute] == true ||
-            DatabaseManager.isAfterCommit(error) ||
-            DatabaseManager.isAfterCommit(cause));
+    final isUnavailable = _unavailableCause(error) != null;
+    if (!isUnavailable &&
+        !(error is HttpException &&
+            error.status == 503 &&
+            maintenanceAnswers[error] != true)) {
+      return false;
+    }
+    // The application may have caught the error that said so, or show it as one
+    // of its own.
+    final apart = SavedApart.of(Scope.current);
+    return isUnavailable && request.attributes[hasRunAttribute] == true ||
+        DatabaseManager.isAfterCommit(error) ||
+        (apart?.isUnknown ?? false) ||
+        (apart?.isLate ?? false);
   }
 
   /// The status and the headers [handle] gives [error] by itself, for a
@@ -505,14 +518,6 @@ final class ExceptionHandler {
       // The transaction around it failed after a refusal for now: that is
       // still the answer.
       (request.lostWithRefusal?.call(error) ?? false);
-
-  static Object _causeOf(Object error) => switch (error) {
-    TransactionFailure(:final cause) => cause,
-    ServiceUnavailableHttpException(:final cause?) => cause,
-    // A body went on after its transaction was lost.
-    LostTransaction(:final cause) => cause,
-    _ => error,
-  };
 
   static Map<String, String> _busyHeaders() => <String, String>{
     'retry-after': RetryAfterSpread.next(),

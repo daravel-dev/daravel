@@ -44,4 +44,11 @@ abstract interface class OpenTransaction {
   /// transaction, and not one begun since, is still open. The driver's own
   /// `COMMIT` or `ROLLBACK` at the end does not count.
   bool get isStillOpen;
+
+  /// Whether it has ended as far as an answer says, or the text of a statement
+  /// that was sent and that nothing has disproved (`TransactionEffect.commits`):
+  /// what came before is saved, and the body must not run again. False for
+  /// what only cannot be ruled out, such as the call of a procedure, for which
+  /// [isStillOpen] is false.
+  bool get hasEnded;
 }

@@ -3317,6 +3317,9 @@ final class _MySqlExecutor
   @override
   bool get isStillOpen => inTransaction && !_connection.mayHaveSaved;
 
+  @override
+  bool get hasEnded => _connection.hasEndedEarly;
+
   /// The savepoints the server took inside a transaction.
   final Set<String> _savepoints = <String>{};
 

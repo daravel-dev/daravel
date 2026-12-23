@@ -46,10 +46,10 @@ void main() {
     check(TransactionEffect.mayReplace, pg, [
       'COMMIT AND CHAIN',
       'END/*x*/ AND CHAIN',
-      // Its comments nest.
-      '/* /* */ */ SELECT 1',
     ]);
     check(TransactionEffect.rollsBack, pg, ['ROLLBACK', 'ABORT']);
+    // Its comments nest.
+    check(TransactionEffect.unknown, pg, ['/* /* */ */ SELECT 1']);
   });
 
   test('PostgreSQL, a script', () {
@@ -65,7 +65,9 @@ void main() {
       'SELECT 1; -- it\rCOMMIT',
       'COMMIT; BEGIN',
       'ROLLBACK; SELECT 1',
-      // Not read for certain.
+    ]);
+    // Not read for certain.
+    check(TransactionEffect.unknown, pg, isScript: true, [
       "SELECT E'\\''; COMMIT; --'",
       r'SELECT $a$ $A$; COMMIT; SELECT $A$ $a$',
       r'SELECT $a$',
@@ -99,12 +101,15 @@ void main() {
       'START TRANSACTION',
       'SET autocommit = 1',
       'SET STATEMENT max_statement_time = 1 FOR COMMIT',
+      'XA START 1',
+    ]);
+    check(TransactionEffect.unknown, my, [
       'CALL work()',
       'EXECUTE it',
       "EXECUTE IMMEDIATE 'COMMIT'",
-      'XA START 1',
       '/*!40000 COMMIT */',
       'l: BEGIN NOT ATOMIC COMMIT; END',
+      "SIGNAL SQLSTATE '40001'",
     ]);
     check(TransactionEffect.rollsBack, my, ['ROLLBACK']);
   });
@@ -119,9 +124,14 @@ void main() {
     ]);
     check(TransactionEffect.mayReplace, my, isScript: true, [
       'CREATE TABLE a (id INT); START TRANSACTION',
+      'CREATE TABLE a (id INT); CALL work()',
+      'CALL work(); COMMIT',
+      'ROLLBACK; SELECT 1',
+    ]);
+    check(TransactionEffect.unknown, my, isScript: true, [
+      'UPDATE a SET b = 1; CALL work()',
       'SELECT 1; /*!40000 COMMIT */',
       r"SELECT 'it\'; COMMIT'",
-      'ROLLBACK; SELECT 1',
       'SELECT 1 # it\n; COMMIT',
     ]);
   });

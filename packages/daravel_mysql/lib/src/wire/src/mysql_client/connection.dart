@@ -557,6 +557,11 @@ class MySQLConnection {
   /// answer since proves that it is open. The `COMMIT` or `ROLLBACK` of
   /// [_runTransaction] itself does not count.
   bool get mayHaveSaved => _hasEndedEarly || _isInDoubt;
+
+  /// Daravel: whether it has ended, as an answer or the text of a statement
+  /// says, and not only may have, by a procedure for one.
+  bool get hasEndedEarly => _hasEndedEarly || _isInDoubt && _hasSentCommit;
+  bool _hasSentCommit = false;
   bool _hasEndedEarly = false;
   bool _isInDoubt = false;
 
@@ -587,14 +592,15 @@ class MySQLConnection {
   /// may be lost.
   void _noteSent(TransactionEffect effect) {
     if (effect.maySave || _mayBeRolledBack && autocommit) _isInDoubt = true;
-    if (effect == TransactionEffect.mayReplace) _isProvable = false;
+    if (effect.commits) _hasSentCommit = true;
+    if (effect.index >= TransactionEffect.mayReplace.index) _isProvable = false;
   }
 
   /// After the answer to it, one without an error.
   void _noteAnswered(TransactionEffect effect) {
     // With autocommit off another one is open after any statement.
     if (transactionOpen && autocommit && _tellsOpen && _isProvable) {
-      _isInDoubt = _mayBeRolledBack = false;
+      _isInDoubt = _mayBeRolledBack = _hasSentCommit = false;
     } else if (effect == TransactionEffect.rollsBack && !_tellsOpen) {
       _isInDoubt = true;
     }
@@ -1941,6 +1947,7 @@ class MySQLConnection {
     _isEnding = true; // Not of the callback yet.
     await execute("START TRANSACTION");
     _isEnding = _hasEndedEarly = _isInDoubt = _mayBeRolledBack = false;
+    _hasSentCommit = false;
     _isProvable = true;
     _tellsOpen = transactionOpen;
 

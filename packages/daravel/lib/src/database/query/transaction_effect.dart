@@ -19,10 +19,13 @@ enum TransactionEffect {
   /// itself.
   mayCommit,
 
-  /// It may commit and begin another (`COMMIT AND CHAIN`, a procedure of
-  /// MySQL, a script with both): that a transaction is open after it says
-  /// nothing of the first.
-  mayReplace;
+  /// It may commit and begin another (`COMMIT AND CHAIN`, a script with both):
+  /// that a transaction is open after it says nothing of the first.
+  mayReplace,
+
+  /// The text does not say it: a procedure of MySQL, a statement this does not
+  /// know or cannot read. It may do what [mayReplace] does, and seldom does.
+  unknown;
 
   /// That of [sql], one statement, or with [isScript] any number of them.
   factory TransactionEffect.of(
@@ -32,5 +35,8 @@ enum TransactionEffect {
   }) => SqlEffect.onTransaction(sql, dialect, isScript: isScript);
 
   /// Whether something of the transaction may be saved by it.
-  bool get maySave => this == mayCommit || this == mayReplace;
+  bool get maySave => commits || this == unknown;
+
+  /// Whether the text says that it commits.
+  bool get commits => this == mayCommit || this == mayReplace;
 }

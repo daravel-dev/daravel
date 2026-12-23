@@ -707,8 +707,9 @@ final class DatabaseUnreachableException extends QueryException {
 
 /// The connection to the database was lost after a statement was sent, and
 /// nobody can say whether it ran: a write outside a transaction (or a
-/// `COMMIT` in SQL of one's own) may have happened. [previous] is the driver's
-/// error.
+/// `COMMIT` in SQL of one's own) may have happened; or it was lost in a
+/// transaction of which something may be saved, or in which something was on
+/// another connection. [previous] is the driver's error.
 ///
 /// A [DatabaseUnreachableException] says that nothing happened and that the
 /// client may try again; this one does not. A request that does not catch it
@@ -747,7 +748,9 @@ final class QueryExceptionExecutor
     this.errors, {
     this.unreachable,
     this._isInTransaction,
-  }) : manager = null;
+  }) : manager = null,
+       _onUnknown = null,
+       _onDone = null;
 
   /// The executor of a connection of [manager].
   @internal
@@ -758,6 +761,8 @@ final class QueryExceptionExecutor
     this.errors, {
     this.unreachable,
     this._isInTransaction,
+    this._onUnknown,
+    this._onDone,
   });
 
   /// The `DatabaseManager` whose connection this is, when one made it.
@@ -783,6 +788,10 @@ final class QueryExceptionExecutor
   /// its connection; null for none.
   final bool Function()? _isInTransaction;
 
+  /// Told a statement that may have run without an answer, and one that ran.
+  final void Function(String sql)? _onUnknown;
+  final void Function(String sql, SqlDialect dialect)? _onDone;
+
   /// The error of [sql] as its caller gets it: [error], when it is none of the
   /// query itself.
   @internal
@@ -803,7 +812,16 @@ final class QueryExceptionExecutor
           sql: sql,
           bindings: bindings,
         )
-      : UnknownWriteException(connectionName, sql, bindings, error);
+      : _unknown(sql, bindings, error);
+
+  UnknownWriteException _unknown(
+    String sql,
+    List<Object?> bindings,
+    Object error,
+  ) {
+    _onUnknown?.call(sql);
+    return UnknownWriteException(connectionName, sql, bindings, error);
+  }
 
   /// Whether it is certain that [sql], which was sent and failed with [error],
   /// a server that is gone, changed nothing.
@@ -845,6 +863,7 @@ final class QueryExceptionExecutor
     return told = running.then(
       (result) {
         mark?.leave();
+        _onDone?.call(sql, dialect);
         return result;
       },
       onError: (Object error, StackTrace stack) =>
@@ -872,11 +891,13 @@ final class QueryExceptionExecutor
         error is OperationCancelledException) {
       Error.throwWithStackTrace(error, stack);
     }
+    // Before the next line: that a write may have happened is noted here.
+    final explained = explain(sql, bindings, error);
     // Stopped by the driver because the work ran out of time, or failed
     // in work given up meanwhile: whatever it says, nobody waits for it.
     CancellationToken.current?.throwIfCancelled();
     Error.throwWithStackTrace(
-      explain(sql, bindings, error),
+      explained,
       // A driver that completes a query from a socket callback may fail it
       // without a stack trace, and the exception would then say which SQL
       // failed but not which code ran it: the trace of this call, with the

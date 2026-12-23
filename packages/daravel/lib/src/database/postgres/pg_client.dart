@@ -103,6 +103,9 @@ abstract interface class PgConnection implements PgSession {
   /// have, and its answer has not come. The `COMMIT` or `ROLLBACK` of
   /// [transaction] itself does not count.
   bool get mayHaveSaved;
+
+  /// Whether it has ended, and not only may have by a text that cannot be read.
+  bool get hasEndedTransaction;
 }
 
 /// A pool of connections.
@@ -537,18 +540,22 @@ final class PackageConnection extends _PackageSession implements PgConnection {
   bool _mayHaveSaved = false;
   bool _isBodyOver = false;
 
+  @override
+  bool get hasEndedTransaction => _hasEnded || !_isBodyOver && isIdle;
+  bool _hasEnded = false;
+
   /// Before each statement of the body, which begins when BEGIN has its answer:
   /// from then on an idle connection has ended it. That a transaction is open
   /// does not take away what the text of a statement before may have done: this
   /// client tells no tags, and that state may still be the one before it.
   void _watchEnd(String sql, {required bool isScript}) {
-    _mayHaveSaved =
-        mayHaveSaved ||
-        TransactionEffect.of(
-          sql,
-          SqlDialect.postgres,
-          isScript: isScript,
-        ).maySave;
+    final effect = TransactionEffect.of(
+      sql,
+      SqlDialect.postgres,
+      isScript: isScript,
+    );
+    _mayHaveSaved = mayHaveSaved || effect.maySave;
+    _hasEnded = hasEndedTransaction || effect.commits;
   }
 
   @override
@@ -563,7 +570,7 @@ final class PackageConnection extends _PackageSession implements PgConnection {
   @override
   Future<T> transaction<T>(Future<T> Function(PgSession tx) body) async {
     var commits = false;
-    _mayHaveSaved = _isBodyOver = false;
+    _mayHaveSaved = _hasEnded = _isBodyOver = false;
     try {
       return await _connection.runTx((session) async {
         final T result;
@@ -573,6 +580,7 @@ final class PackageConnection extends _PackageSession implements PgConnection {
           );
         } finally {
           _mayHaveSaved = mayHaveSaved;
+          _hasEnded = hasEndedTransaction;
           _isBodyOver = true;
         }
         // One that has failed is sent a ROLLBACK.

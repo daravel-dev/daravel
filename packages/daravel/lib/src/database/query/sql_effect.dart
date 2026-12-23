@@ -73,7 +73,7 @@ abstract final class SqlEffect {
     }
     final (statements, :isCertain) = _read(sql, dialect);
     if (statements.isEmpty || isScript && !isCertain) {
-      return TransactionEffect.mayReplace;
+      return TransactionEffect.unknown;
     }
     // Of one statement its first word says it, though a text in it is one that
     // cannot be read.
@@ -90,7 +90,9 @@ abstract final class SqlEffect {
       return effects.single;
     }
     if (effects.contains(TransactionEffect.rollsBack) ||
-        !dialect.isMySqlFamily && effects.any((effect) => effect.maySave)) {
+        !dialect.isMySqlFamily && effects.any((effect) => effect.maySave) ||
+        effects.contains(TransactionEffect.unknown) &&
+            effects.any((effect) => effect.commits)) {
       // What comes after it in the script runs outside or begins another.
       return TransactionEffect.mayReplace;
     }
@@ -116,7 +118,7 @@ abstract final class SqlEffect {
           ? TransactionEffect.none
           : isCertain
           ? TransactionEffect.rollsBack
-          : TransactionEffect.mayReplace;
+          : TransactionEffect.unknown;
     }
     if (first == 'commit' || first == 'end') {
       // MySQL's `completion_type` may make a chain of any.
@@ -144,8 +146,12 @@ abstract final class SqlEffect {
         ? TransactionEffect.none
         : _committingMySql.contains(first)
         ? TransactionEffect.mayCommit
-        : TransactionEffect.mayReplace;
+        : _replacingMySql.contains(first)
+        ? TransactionEffect.mayReplace
+        : TransactionEffect.unknown;
   }
+
+  static const Set<String> _replacingMySql = {'begin', 'start', 'xa'};
 
   static const Set<String> _harmlessMySql = {
     'savepoint',

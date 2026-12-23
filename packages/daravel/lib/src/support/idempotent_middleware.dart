@@ -9,6 +9,7 @@ import '../cache/cache.dart';
 import '../cache/stores.dart';
 import '../database/database_manager.dart';
 import '../database/query_executor.dart';
+import '../database/saved_apart.dart';
 import '../foundation/cancellation.dart';
 import '../foundation/container.dart';
 import '../foundation/lock_extensions.dart';
@@ -374,10 +375,12 @@ final class IdempotentMiddleware implements Middleware {
       Future<void> settle(Response response, [Object? error]) async {
         request.attributes.remove(runningAttribute);
         // Of the handler's own transaction: no refusal, whatever it is shown
-        // as.
+        // as, also when the handler caught the error.
+        final scope = Scope.current;
         final isUnknown =
             request.handlerBegan &&
-            DatabaseManager.isUnknownCommit(error ?? response.exception);
+            (DatabaseManager.isUnknownCommit(error ?? response.exception) ||
+                (SavedApart.of(scope)?.isUnknown ?? false));
         if (!isUnknown && !_isFinal(request, response)) {
           return;
         }
@@ -414,8 +417,12 @@ final class IdempotentMiddleware implements Middleware {
           () => DatabaseManager.afterOutcome(
             committed: () => keep(value),
             // The order is gone with the transaction, so a repeat must run;
-            // unless it may be there.
-            rolledBack: () => isUnknown || DatabaseManager.isRollbackUnknown
+            // unless it may be there, or something of it is on another
+            // connection.
+            rolledBack: () =>
+                isUnknown ||
+                    DatabaseManager.isRollbackUnknown ||
+                    (SavedApart.of(scope)?.outlastsRollback ?? false)
                 ? keepUnknown()
                 : giveBack(),
           ),

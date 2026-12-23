@@ -5,6 +5,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:daravel/daravel.dart';
+import 'package:daravel/database_driver.dart';
 import 'package:daravel_test/daravel_test.dart';
 import 'package:test/test.dart';
 
@@ -129,6 +130,38 @@ void transactionDoubtTests(
       },
     );
   }
+
+  test('the driver knows it from the moment the statement is sent', () async {
+    final proxy = await server.proxy();
+    final app = await server.boot(proxy: proxy, env: env);
+    await app.run(() async {
+      final driver = await DB.manager.connection();
+      for (final (sql, isOpen) in [
+        ('COMMIT', false),
+        ('SELECT 1; COMMIT', false),
+        ('CREATE TABLE gone (id INT)', isPostgres),
+        ('UPDATE orders SET id = 0 WHERE id = 0', true),
+        ('ROLLBACK', true),
+      ]) {
+        bool? was;
+        await expectLater(
+          driver.transaction((tx) async {
+            await tx.execute("INSERT INTO orders (item) VALUES ('bench')");
+            final transaction = tx as OpenTransaction;
+            expect(transaction.isStillOpen, isTrue);
+            proxy.cutAfter = sql;
+            try {
+              await UnpreparedExecutor.run(tx, sql);
+            } finally {
+              was = transaction.isStillOpen;
+            }
+          }),
+          throwsA(isA<Exception>()),
+        );
+        expect(was, isOpen, reason: sql);
+      }
+    });
+  });
 
   test('a harmless script leaves the transaction open: 503', () async {
     final (status, saved) = await answerTo(() async {

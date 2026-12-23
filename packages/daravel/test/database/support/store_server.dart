@@ -203,7 +203,7 @@ final class ServerProxy {
 
   /// Takes SERVER_STATUS_IN_TRANS out of the answers in [bytes], whole packets
   /// of MySQL; [command] is what they answer.
-  static void _hideTransaction(Uint8List bytes, int command) {
+  static void hideTransaction(Uint8List bytes, int command) {
     const prepare = 0x16;
     var at = 0;
     while (at + 4 < bytes.length) {
@@ -242,7 +242,7 @@ final class ServerProxy {
       if (hidesTransaction && toServer && bytes.length > 4 && bytes[3] == 0) {
         commands[0] = bytes[4];
       } else if (hidesTransaction && !toServer) {
-        _hideTransaction(bytes, commands[0]);
+        hideTransaction(bytes, commands[0]);
       }
       if (silent || _held.contains(from)) {
         return;
