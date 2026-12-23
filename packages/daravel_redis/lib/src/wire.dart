@@ -12,22 +12,34 @@ extension type RedisArgs._(List<Object?> _args) implements List<Object?> {
   /// Typed bytes are copied, since the caller can still change them while the
   /// connection opens or before the command is sent once more. Those of a
   /// command that is written at once, and only once, need no copy ([atOnce]).
-  factory RedisArgs.of(List<Object?> args, {bool atOnce = false}) =>
-      RedisArgs.own(List<Object?>.of(args, growable: false), atOnce: atOnce);
-
-  /// [RedisArgs.of] in [args] itself, a list that nobody else holds.
-  factory RedisArgs.own(List<Object?> args, {bool atOnce = false}) {
-    for (var i = 0; i < args.length; i++) {
+  factory RedisArgs.of(List<Object?> args, {bool atOnce = false}) {
+    final now = List<Object?>.filled(args.length, null);
+    for (var i = 0; i < now.length; i++) {
       final arg = args[i];
-      if (arg is String || arg is num || arg == null) {
-        continue;
-      }
-      if (!atOnce || arg is! Uint8List) {
-        args[i] = arg is List<int> ? Uint8List.fromList(arg) : '$arg';
-      }
+      now[i] = arg is String ? arg : one(arg, atOnce: atOnce);
     }
-    return RedisArgs._(args);
+    return RedisArgs._(now);
   }
+
+  /// [args] itself: a list that nobody else holds, of texts, numbers and what
+  /// [one] has made. Nothing is looked at again, on the way of every command
+  /// that the framework sends itself.
+  RedisArgs.settled(this._args)
+    : assert(
+        _args.every((arg) => arg == null || _isSettled(arg)),
+        'Not text, a number or bytes: $_args',
+      );
+
+  static bool _isSettled(Object arg) =>
+      arg is String || arg is num || arg is Uint8List;
+
+  /// One argument as it is now ([RedisArgs.of]).
+  static Object? one(Object? arg, {bool atOnce = false}) => switch (arg) {
+    null || String() || num() => arg,
+    Uint8List() when atOnce => arg,
+    final List<int> bytes => Uint8List.fromList(bytes),
+    _ => '$arg',
+  };
 
   /// How long this command may block on the server: null when it does not,
   /// [Duration.zero] when it does without limit.

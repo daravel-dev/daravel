@@ -24,8 +24,12 @@ enum ConnectionUse {
     if (args.isEmpty) {
       return null;
     }
-    final name = args.text(0);
-    if (name.isEmpty || name.length >= _lengths || !_isLikely(name)) {
+    final first = args[0];
+    final name = first is String ? first : args.text(0);
+    final length = name.length;
+    if (length < _shortest ||
+        length > _longest ||
+        _likely[length << 5 | name.codeUnitAt(0) & 31] == 0) {
       return null;
     }
     final upper = name.toUpperCase();
@@ -76,16 +80,14 @@ enum ConnectionUse {
     'QUIT': takesOver,
   };
 
-  static const int _lengths = 16;
+  static const int _shortest = 4; // Not GET, SET, DEL or TTL.
+  static const int _longest = 12;
 
-  /// Whether a name of [_uses] has this length and this first letter. Asked
-  /// before every command, where the name in upper case and its hash would
-  /// be a cost to all for the sake of a few.
-  static bool _isLikely(String name) =>
-      _likely[name.length << 5 | name.codeUnitAt(0) & 31] != 0;
-
+  /// Which lengths and first letters the names of [_uses] have. Asked before
+  /// every command, where the name in upper case and its hash would be a cost
+  /// to all for the sake of a few.
   static final Uint8List _likely = () {
-    final likely = Uint8List(_lengths << 5);
+    final likely = Uint8List((_longest + 1) << 5);
     for (final name in _uses.keys) {
       likely[name.length << 5 | name.codeUnitAt(0) & 31] = 1;
     }

@@ -126,22 +126,15 @@ abstract base class RedisClient {
   /// [command], with what [read] makes of the reply: called as soon as the
   /// reply is there, outside the zone of the caller, so it must not ask for
   /// the current request or container. The list [args] is given away: only
-  /// this client holds it.
+  /// this client holds it, and it has texts and numbers (another value by
+  /// [RedisArgs.one]).
   @internal
   Future<T> commandAs<T>(
     List<Object?> args,
     T Function(Object? reply) read, {
     Duration? timeout,
     RedisUndo? undo,
-  }) {
-    final RedisArgs now;
-    try {
-      now = RedisArgs.own(args);
-    } on Object catch (error, stack) {
-      return Future.error(error, stack);
-    }
-    return _run(now, read, timeout: timeout, undo: undo);
-  }
+  }) => _run(RedisArgs.settled(args), read, timeout: timeout, undo: undo);
 
   /// Sends the command [args] where it belongs.
   Future<T> _run<T>(
@@ -254,12 +247,12 @@ abstract base class RedisClient {
     RedisScript script,
     List<String> keys,
     List<Object?> args,
-  ) => RedisArgs.own([
+  ) => RedisArgs.settled([
     script._saysNoScript ? 'EVAL' : 'EVALSHA',
     script._saysNoScript ? script.source : script.sha,
     keys.length,
     ...keys,
-    ...args,
+    for (final arg in args) arg is String ? arg : RedisArgs.one(arg),
   ]);
 
   /// Whether [error] is the server's own, that it does not know the script
@@ -291,14 +284,22 @@ abstract base class RedisClient {
     Duration? ttl,
     bool onlyIfAbsent = false,
     bool onlyIfPresent = false,
-  }) => commandAs([
-    'SET',
-    key,
-    value,
-    if (ttl != null) ...['PX', max(1, ttl.inMilliseconds)],
-    if (onlyIfAbsent) 'NX',
-    if (onlyIfPresent) 'XX',
-  ], _isOk);
+  }) {
+    final Object? now;
+    try {
+      now = RedisArgs.one(value);
+    } on Object catch (error, stack) {
+      return Future.error(error, stack);
+    }
+    return commandAs([
+      'SET',
+      key,
+      now,
+      if (ttl != null) ...['PX', max(1, ttl.inMilliseconds)],
+      if (onlyIfAbsent) 'NX',
+      if (onlyIfPresent) 'XX',
+    ], _isOk);
+  }
 
   /// Deletes [keys] and returns how many existed (`DEL`).
   Future<int> del(List<String> keys) =>
@@ -1151,10 +1152,10 @@ final class RedisClusterClient extends RedisClient {
           for (final MapEntry(key: slot, value: indexes) in groups)
             _send(
               slot,
-              RedisArgs.own([
+              RedisArgs.settled([
                 args.first,
                 for (final i in indexes) args[keys[i]],
-              ], atOnce: true),
+              ]),
               timeout,
             ),
         ]);
@@ -1193,7 +1194,7 @@ final class RedisClusterClient extends RedisClient {
     try {
       if (asking != null) {
         final [_, reply] = await node._together([
-          RedisArgs.own(['ASKING']),
+          RedisArgs.settled(['ASKING']),
           args,
         ], timeout: timeout);
         if (reply is RedisCommandException) {
