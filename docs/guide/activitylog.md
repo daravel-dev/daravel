@@ -117,7 +117,7 @@ serializes them (`2026-10-28T07:30:00.000000Z`), enums as stored.
 | `dontLogIfAttributesChangedOnly([...])` | nothing when only these changed (`updated_at`, a counter) |
 | `useLogName('...')` | the `log_name` (the default log otherwise) |
 | `setDescriptionForEvent((event) => ...)` | the description; an empty one logs nothing |
-| `useAttributeRawValues([...])` | these as stored, without casts or accessors |
+| `useAttributeRawValues([...])` | these as stored, without casts or accessors; a timestamp or a column with a `date` or `dateTime` cast is still written as `2026-10-28T07:30:00.000000Z`, as Spatie does |
 
 `ActivityLogObserver(recordEvents: [...], doNotRecordEvents: [...])`
 replaces or trims the events (Spatie's `$recordEvents` and

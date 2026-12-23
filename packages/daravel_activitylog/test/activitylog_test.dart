@@ -408,6 +408,30 @@ void activitylogTests({String? databaseUrl}) {
     });
   });
 
+  test(
+    'a raw value that is a date is written as any other, as Spatie does',
+    () async {
+      final app = await migrated();
+      await app.run(() async {
+        final previous = Assessment.options;
+        addTearDown(() => Assessment.options = previous);
+        Assessment.options = LogOptions.defaults()
+            .logOnly(['created_at', 'meta'])
+            .useAttributeRawValues(['created_at', 'meta']);
+        Clock.travelTo(DateTime.utc(2026, 10, 28, 7, 30));
+        await assessment({
+          'title': 'Exam',
+          'meta': {'floor': 2},
+        });
+        final [created] = await activities();
+        expect(created.properties['attributes'], {
+          'created_at': '2026-10-28T07:30:00.000000Z',
+          'meta': '{"floor":2}',
+        });
+      });
+    },
+  );
+
   test('soft deletes and restores, every attribute but the excluded', () async {
     final app = await migrated();
     await app.run(() async {
