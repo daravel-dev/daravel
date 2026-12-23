@@ -9,6 +9,7 @@
 - The log viewer masks the whole value of an `Authorization`, `Cookie` or `Set-Cookie` header in a text, of a value in escaped quotes (JSON inside a string), of a list or an object, and of a value over several lines.
 - A search in the log viewer looks at what the viewer shows. It also finds text that the file holds escaped (`caf\u00e9`, `say \"hi\"`).
 - The live view of the log viewer shows a line once that is written in several parts, reads on after a line longer than 8 MB, and no longer reads the same bytes again with every check. An offset within a line means the start of that line.
+- The live view of the log viewer stops reading a file once its reader is gone; in a file that nobody wrote to it went on.
 - A page of the log viewer stops at `LOG_VIEWER_MAX_SCAN_MB` in a file without entries, or with one very long line, too; it read on to the start of the file and held all of it in memory.
 - Excel: shared strings are read up to 256 MiB whatever path the workbook gives them.
 - Excel: an export whose reader is gone (a download that was cancelled) runs no further query. It read the whole table.
