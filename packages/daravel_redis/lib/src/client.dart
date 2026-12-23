@@ -1377,7 +1377,9 @@ final class RedisSubscription {
   /// The messages, as they arrive.
   Stream<RedisMessage> get messages => _messages.stream;
 
-  /// Completes once the server confirmed the first subscription.
+  /// Completes once the server confirmed the first subscription, and with a
+  /// [RedisConnectionException] when the subscription is cancelled ([cancel],
+  /// or the client closes) before that.
   Future<void> get ready => _ready.future;
 
   void _run() => unawaited(_loop());
@@ -1471,6 +1473,13 @@ final class RedisSubscription {
     _cancelled = true;
     _onCancel(this);
     _wake?.call();
+    if (!_ready.isCompleted) {
+      // Nobody has to wait for it: then it is no uncaught error.
+      _ready.future.ignore();
+      _ready.completeError(
+        const RedisConnectionException('Subscription cancelled.'),
+      );
+    }
     if (_confirming case final confirming? when !confirming.isCompleted) {
       confirming.completeError(
         const RedisConnectionException('Subscription cancelled.'),
