@@ -581,7 +581,7 @@ final class JwtCodec {
     final Map<String, Object?> payload;
     final List<int> signature;
     try {
-      header = _json(parts[0]);
+      header = _headers.read(parts[0]);
       payload = _json(parts[1]);
       signature = _segment(parts[2]);
     } on FormatException {
@@ -763,6 +763,8 @@ final class JwtCodec {
     }
   }
 
+  static final _LastHeader _headers = _LastHeader();
+
   static Map<String, Object?> _json(String segment) {
     final decoded = jsonDecode(utf8.decode(_segment(segment)));
     if (decoded is! Map<String, Object?>) {
@@ -798,6 +800,27 @@ final class JwtCodec {
       base64Url.decode(segment.padRight((segment.length + 3) ~/ 4 * 4, '='));
 
   static DateTime _utcNow() => Clock.now().toUtc();
+}
+
+/// The header of the token before, read again only when the next token has
+/// another: the tokens of one key begin with the same text.
+final class _LastHeader {
+  String? _segment;
+  Map<String, Object?> _fields = const <String, Object?>{};
+
+  /// The fields of the header [segment], in a map of the caller's own.
+  Map<String, Object?> read(String segment) {
+    if (segment != _segment) {
+      final fields = JwtCodec._json(segment);
+      if (fields.values.any((value) => value is Map || value is List)) {
+        // Not one of ours, and not to be shared between two callers.
+        return fields;
+      }
+      _fields = fields;
+      _segment = segment;
+    }
+    return <String, Object?>{..._fields};
+  }
 }
 
 /// Revoked token ids (`jti`) until their expiry.

@@ -7,46 +7,61 @@ import 'php_serialize.dart';
 /// PHP's `rawurlencode`: every byte of the UTF-8 encoding except
 /// `A-Z a-z 0-9 - _ . ~` becomes `%XX` (upper case).
 String phpRawUrlEncode(String value) {
-  var kept = 0;
-  while (kept < value.length && _isUnreserved(value.codeUnitAt(kept))) {
-    kept++;
-  }
-  if (kept == value.length) {
-    return value;
-  }
-  final bytes = utf8.encode(value);
+  // A table kept as a text needs no object of its own to be read.
+  const kept = _unreserved;
   var escapes = 0;
-  for (final byte in bytes) {
-    if (!_isUnreserved(byte)) {
+  for (var i = 0; i < value.length; i++) {
+    final unit = value.codeUnitAt(i);
+    if (unit >= 0x80) {
+      return _rawUrlEncodeBytes(utf8.encode(value));
+    }
+    if (kept.codeUnitAt(unit) == 0x30) {
       escapes++;
     }
   }
-  final out = Uint8List(bytes.length + 2 * escapes);
+  if (escapes == 0) {
+    return value;
+  }
+  final out = Uint8List(value.length + 2 * escapes);
   var at = 0;
-  for (final byte in bytes) {
-    if (_isUnreserved(byte)) {
-      out[at++] = byte;
+  for (var i = 0; i < value.length; i++) {
+    final unit = value.codeUnitAt(i);
+    if (kept.codeUnitAt(unit) == 0x31) {
+      out[at++] = unit;
     } else {
-      out[at] = 0x25;
-      out[at + 1] = _upperHex.codeUnitAt(byte >> 4);
-      out[at + 2] = _upperHex.codeUnitAt(byte & 0xf);
-      at += 3;
+      at = _escapeByte(unit, out, at);
     }
   }
   return String.fromCharCodes(out);
 }
 
-const String _upperHex = '0123456789ABCDEF';
+String _rawUrlEncodeBytes(Uint8List bytes) {
+  final out = Uint8List(3 * bytes.length);
+  var at = 0;
+  for (final byte in bytes) {
+    if (byte < 0x80 && _unreserved.codeUnitAt(byte) == 0x31) {
+      out[at++] = byte;
+    } else {
+      at = _escapeByte(byte, out, at);
+    }
+  }
+  return String.fromCharCodes(out, 0, at);
+}
 
-/// `A-Z a-z 0-9 - _ . ~`.
-bool _isUnreserved(int unit) =>
-    (unit >= 0x61 && unit <= 0x7A) ||
-    (unit >= 0x41 && unit <= 0x5A) ||
-    (unit >= 0x30 && unit <= 0x39) ||
-    unit == 0x2D ||
-    unit == 0x2E ||
-    unit == 0x5F ||
-    unit == 0x7E;
+int _escapeByte(int byte, Uint8List out, int at) {
+  const hex = '0123456789ABCDEF';
+  out[at] = 0x25;
+  out[at + 1] = hex.codeUnitAt(byte >> 4);
+  out[at + 2] = hex.codeUnitAt(byte & 0xf);
+  return at + 3;
+}
+
+/// By code unit, `1` for `A-Z a-z 0-9 - _ . ~`.
+const String _unreserved =
+    '00000000000000000000000000000000'
+    '00000000000001101111111111000000'
+    '01111111111111111111111111100001'
+    '01111111111111111111111111100010';
 
 /// Rewrites [json] (the output of `dart:convert`'s encoder) into the bytes
 /// PHP's `json_encode()` writes with default flags: `/` becomes `\/` and

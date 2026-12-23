@@ -180,7 +180,8 @@ final class Headers implements Loggable {
   static String _checkValue(String name, String value) {
     for (var i = 0; i < value.length; i++) {
       final unit = value.codeUnitAt(i);
-      if (unit == 0x0D || unit == 0x0A || unit == 0x00) {
+      // One comparison for nearly every character.
+      if (unit <= 0x0D && (unit == 0x0D || unit == 0x0A || unit == 0x00)) {
         throw ArgumentError.value(
           value,
           name,

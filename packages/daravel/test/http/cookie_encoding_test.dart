@@ -54,4 +54,19 @@ void main() {
     expect(phpRawUrlEncode(''), '');
     expect(phpRawUrlEncode('😀/x'), '%F0%9F%98%80%2Fx');
   });
+
+  test('a cookie name is refused for the characters PHP refuses', () {
+    final refused = RegExp(r'[=,; \t\r\n\x0b\x0c]');
+    for (var unit = 0; unit < 0x100; unit++) {
+      final name = 'a${String.fromCharCode(unit)}b';
+      Object? error;
+      try {
+        formatSetCookie(name, 'v');
+      } on ArgumentError catch (thrown) {
+        error = thrown;
+      }
+      expect(error != null, refused.hasMatch(name), reason: '$unit');
+    }
+    expect(() => formatSetCookie('', 'v'), throwsArgumentError);
+  });
 }

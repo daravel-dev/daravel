@@ -49,7 +49,7 @@ String? _decodeAscii(String value) {
     if (unit >= 0x80) {
       return null;
     }
-    if (unit == 0x25 || unit == 0x2B) {
+    if (unit <= 0x2B && (unit == 0x25 || unit == 0x2B)) {
       changes = true;
     }
   }
@@ -162,10 +162,17 @@ String formatSetCookie(
   return buffer.toString();
 }
 
-final RegExp _notInName = RegExp(r'[=,; \t\r\n\x0b\x0c]');
-
 void _checkName(String name) {
-  if (name.isEmpty || _notInName.hasMatch(name)) {
+  var valid = name.isNotEmpty;
+  for (var i = 0; valid && i < name.length; i++) {
+    valid = switch (name.codeUnitAt(i)) {
+      // = , ; and white space.
+      0x3D || 0x2C || 0x3B || 0x20 => false,
+      >= 0x09 && <= 0x0D => false,
+      _ => true,
+    };
+  }
+  if (!valid) {
     throw ArgumentError.value(name, 'name', 'not a valid cookie name');
   }
 }
