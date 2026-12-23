@@ -107,7 +107,12 @@ void sharedReadTests(
   required String endSession,
 }) {
   server.prepare();
-  final env = {setting: '8', 'DB_POOL_SIZE': '1'};
+  final env = {
+    setting: '8',
+    'DB_POOL_SIZE': '1',
+    // The one that shares, also in a run that names the other for all tests.
+    'DB_PGSQL_CLIENT': 'daravel',
+  };
 
   Future<List<int>> statuses(Iterable<Future<TestResponse>> answers) async => [
     for (final answer in await Future.wait(answers))
