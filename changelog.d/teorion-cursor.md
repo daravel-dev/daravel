@@ -4,8 +4,8 @@
 
 ### Fixed
 
-- daravel_teorion: a client could cause a `500` by adding `pagination=cursor` to a list. With `order_null_bottoms[]`, or a sort that a cursor cannot follow (an expression of `customSorts` or `sortScope`, a joined column that is not selected, a count such as `comments_count` outside SQLite, a column of bytes), the answer is now a `400` that names the parameter (`CursorPaginationException`). When your own `defaultSort` or scope is such an order, `pagination` is refused. A list without any sort goes by the model's key.
-- MySQL: a `?cursor=` with a text such as an emoji for a number column was a `500` (error 3988). It is read as no cursor now, the first page, like other values that the database refuses.
+- `daravel_teorion`: a list with `pagination=cursor` answers `400`, naming the parameter (`CursorPaginationException`), when a cursor cannot follow the order: with `order_null_bottoms[]`, or a sort by an expression of `customSorts` or `sortScope`, a joined column that is not selected, a count such as `comments_count` outside SQLite, or a column of bytes. It was a `500`. When your own `defaultSort` or scope is such an order, `pagination` is refused. A list without any sort goes by the model's key.
+- MySQL: a `?cursor=` with a value that the column cannot be compared with (error 3988) gives the first page, like other values that the database refuses. It was a `500`.
 
 ### Upgrade notes
 
