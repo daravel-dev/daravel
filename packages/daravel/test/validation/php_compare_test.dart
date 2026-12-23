@@ -47,5 +47,8 @@ void main() {
     expect(UniqueRule.skippedKey(1e14), '1.0E+14');
     expect(UniqueRule.skippedKey(-0.0), '0');
     expect(UniqueRule.skippedKey(1.0), '1');
+    // No key: a comparison with its text failed on a number column.
+    expect(UniqueRule.skippedKey([1, 2]), isNull);
+    expect(UniqueRule.skippedKey({'a': 1}), isNull);
   });
 }

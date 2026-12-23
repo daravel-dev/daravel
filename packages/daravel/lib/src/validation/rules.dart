@@ -3569,13 +3569,17 @@ final class UniqueRule extends Rule {
   final String? ignoreFrom;
 
   /// The key Laravel's validateUnique skips for [raw], an ignore written
-  /// in the string form or read from the input: `null` (in any case) or a
-  /// missing value skips nothing; otherwise PHP's string of it with
+  /// in the string form or read from the input: `null` (in any case), a
+  /// missing value, a list or an object skips nothing; otherwise PHP's string of it with
   /// `stripslashes` applied (13.x prepareUniqueId 1149-1164, then
   /// validateUnique 1107-1113). The integer cast in between is undone by
   /// `stripslashes`, which returns a string.
   static String? skippedKey(Object? raw) {
     if (raw == null) {
+      return null;
+    }
+    // PHP's string of an array throws there (a 500): no key either.
+    if (raw is List<Object?> || raw is Map<Object?, Object?>) {
       return null;
     }
     final text = switch (raw) {
