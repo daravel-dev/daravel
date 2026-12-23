@@ -60,7 +60,10 @@ may act. After each step everything runs out, and then:
 
 - every byte a peer sent has come to Dart, once, in order and under its own
   name, or that peer or Dart had ended it;
+- every answer that Dart gave has gone out whole to a client that is there, also
+  to one that closed its side;
 - nothing comes for somebody before the word that it is open or after its end;
+- a stop takes in who had connected, as far as there is room;
 - who has left is gone, and what Dart closed leaves within its deadlines;
 - each slot is free or used, once, and only who has one waits in the queue.
 
@@ -68,7 +71,7 @@ Some scenes are small enough to be run to the end. The others go to a depth.
 `build.rs` lists the repairs that `broken.sh` takes out, and all are faults
 that the core had, or would have without that line.
 
-Not in it: Windows and macOS, bodies in chunks, answers in parts, the limit on
-connections, the deadlines of idle clients, the helper thread, failures of the
+Not in it: Windows and macOS, bodies in chunks, `100 Continue`, the deadlines of
+idle clients and of clients that read nothing, the helper thread, failures of the
 system such as no more descriptors, and more events in one poll in another
 order than they came. The flags of its poll are those we saw on Linux 6.8.

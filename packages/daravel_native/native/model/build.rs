@@ -43,6 +43,23 @@ const BREAKS: &[(&str, &str, &str, &str)] = &[
     ("pause", "pipe", "if !p.paused && std::mem::take(&mut p.unread) {", "if false && std::mem::take(&mut p.unread) {"),
     // No event says what an upgrade finds.
     ("adopt", "pipe", "        cx.queue.push(Lane::Upgraded, Self::token(k).0);\n", ""),
+    // Found by review, and then by the model once it had such clients: half of
+    // one leaves in the middle of its body, and its answer is cut.
+    ("half", "http", "matches!(c.rx, Rx::Stream(..)) && c.tx != Tx::None", "false"),
+    // One time for what a client sends and for what it takes.
+    (
+        "times",
+        "http",
+        "Rx::Stream(decoder, waiting) => {\n",
+        "Rx::Stream(decoder, waiting) => {\n                    c.stall = cx.now + limits.body;\n",
+    ),
+    // A stop that does not know that an upgraded connection has just left.
+    (
+        "place-of-upgraded",
+        "core",
+        "                    self.http.upgraded = self.pipes.adopted();\n                    self.http.stop",
+        "                    self.http.stop",
+    ),
 ];
 
 fn main() {

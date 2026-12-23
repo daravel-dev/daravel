@@ -43,6 +43,9 @@ pub struct World {
     pub waiting: VecDeque<u32>,
     listener: Option<usize>,
     listener_ready: bool,
+    /// How many `x` the core wrote to each: only bodies of answers have any.
+    /// It stays when the socket is gone.
+    pub got: BTreeMap<u32, usize>,
     /// Those with an event, in the order they got it.
     pub ready: VecDeque<u32>,
     pub now: u64,
@@ -342,6 +345,22 @@ pub mod mio {
 
         impl Write for TcpStream {
             fn write(&mut self, b: &[u8]) -> io::Result<usize> {
+                let (n, id) = (self.takes(b)?, self.0);
+                let x = b[..n].iter().filter(|b| **b == b'x').count();
+                with(|w| *w.got.entry(id).or_default() += x);
+                Ok(n)
+            }
+            fn write_vectored(&mut self, parts: &[IoSlice<'_>]) -> io::Result<usize> {
+                let all: Vec<u8> = parts.iter().flat_map(|p| p.iter().copied()).collect();
+                self.write(&all)
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
+        impl TcpStream {
+            fn takes(&self, b: &[u8]) -> io::Result<usize> {
                 self.on(|s| {
                     if s.shut || s.reset {
                         return Err(ErrorKind::BrokenPipe.into());
@@ -352,13 +371,6 @@ pub mod mio {
                     s.written += n;
                     if n == 0 { Err(ErrorKind::WouldBlock.into()) } else { Ok(n) }
                 })
-            }
-            fn write_vectored(&mut self, parts: &[IoSlice<'_>]) -> io::Result<usize> {
-                let all: Vec<u8> = parts.iter().flat_map(|p| p.iter().copied()).collect();
-                self.write(&all)
-            }
-            fn flush(&mut self) -> io::Result<()> {
-                Ok(())
             }
         }
 

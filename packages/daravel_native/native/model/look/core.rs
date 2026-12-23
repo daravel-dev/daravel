@@ -11,6 +11,11 @@ impl Core {
         now.0.saturating_sub(self.ticked.0).min(TICK).hash(to);
     }
 
+    /// Whether the client of a request is there.
+    pub fn holds(&self, id: u64) -> bool {
+        self.http.holds(id)
+    }
+
     /// Slots, and that only who is there waits in the queue.
     pub fn check(&self) -> Result<(), String> {
         let mut there = self.http.check()?;

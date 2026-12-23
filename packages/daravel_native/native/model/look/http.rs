@@ -20,9 +20,13 @@ impl Https {
             }
             let flags = [c.keep_alive, c.http10, c.unread, c.tell, c.expects, c.served, c.ended];
             // What is over is over, however long.
-            let left = c.deadline.0.saturating_sub(now.0);
+            let left = [c.deadline, if c.out.is_empty() { now } else { c.stall }].map(|t| t.0.saturating_sub(now.0));
             (c.sock.0, c.tx as u8, c.id, c.out.look(), flags, left).hash(to);
         }
+    }
+
+    pub fn holds(&self, id: u64) -> bool {
+        self.list.iter().flatten().any(|c| c.id == id)
     }
 
     /// Each slot is used or free, once; the tokens of those in use.

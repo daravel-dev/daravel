@@ -19,8 +19,10 @@ pub enum Move {
     Arrives,
     /// So many requests at once.
     Asks(usize, usize),
-    /// A request with a body longer than what is read ahead.
+    /// A request with the first part of a body longer than what is read
+    /// ahead, and its rest.
     Posts(usize),
+    Rest(usize),
     /// So many bytes on a socket that is not HTTP.
     Sends(usize, usize),
     Ends(usize),
@@ -33,6 +35,9 @@ pub enum Move {
     Answers(usize),
     /// More than the peer takes without reading.
     AnswersLong(usize),
+    /// An answer in parts: a first one, more than the peer takes, and the last.
+    Begins(usize),
+    Finishes(usize),
     Took(usize),
     Aborts(usize),
     Upgrades(usize),
@@ -51,6 +56,10 @@ pub struct Scene {
     sockets: usize,
     /// How often each peer sends at most.
     sends: usize,
+    /// How many clients the core takes, and the seconds it waits for more of
+    /// a body.
+    room: usize,
+    body: u64,
     /// What may happen besides turns, by the names of [Move].
     may: &'static [&'static str],
 }
@@ -62,13 +71,17 @@ pub const SCENES: &[Scene] = &[
         clients: 1,
         sockets: 0,
         sends: 2,
-        may: &["Asks", "Posts", "Ends", "Resets", "Reads", "Answers", "AnswersLong", "Took", "Aborts", "Stops"],
+        room: 100,
+        body: 1000,
+        may: &["Asks", "Posts", "Rest", "Ends", "Resets", "Reads", "Answers", "AnswersLong", "Took", "Aborts", "Stops"],
     },
     Scene {
         name: "one-socket",
         clients: 0,
         sockets: 1,
         sends: 2,
+        room: 100,
+        body: 1000,
         may: &["Sends", "Ends", "Resets", "Accepts", "Refuses", "Pauses", "Resumes", "Closes"],
     },
     Scene {
@@ -76,6 +89,8 @@ pub const SCENES: &[Scene] = &[
         clients: 0,
         sockets: 2,
         sends: 1,
+        room: 100,
+        body: 1000,
         may: &["Sends", "Ends", "Resets", "Accepts", "Refuses", "Pauses", "Resumes", "Closes"],
     },
     Scene {
@@ -83,6 +98,8 @@ pub const SCENES: &[Scene] = &[
         clients: 2,
         sockets: 0,
         sends: 1,
+        room: 100,
+        body: 1000,
         may: &["Asks", "Ends", "Resets", "Answers", "Aborts"],
     },
     Scene {
@@ -90,7 +107,39 @@ pub const SCENES: &[Scene] = &[
         clients: 1,
         sockets: 1,
         sends: 1,
+        room: 100,
+        body: 1000,
         may: &["Asks", "Sends", "Ends", "Resets", "Accepts", "Refuses", "Answers", "Upgrades", "Closes"],
+    },
+    // Answers in parts, and clients that stop in the middle.
+    Scene {
+        name: "parts",
+        clients: 1,
+        sockets: 0,
+        sends: 2,
+        room: 100,
+        body: 1000,
+        may: &["Asks", "Posts", "Rest", "Ends", "Resets", "Reads", "Begins", "Finishes", "Took"],
+    },
+    // The time for a body is over soon, that for an answer never.
+    Scene {
+        name: "slow",
+        clients: 1,
+        sockets: 0,
+        sends: 1,
+        room: 100,
+        body: 2,
+        may: &["Posts", "Rest", "Reads", "Begins", "Finishes", "AnswersLong", "Took", "Time"],
+    },
+    // One client at a time, also when it left HTTP.
+    Scene {
+        name: "limit",
+        clients: 2,
+        sockets: 0,
+        sends: 1,
+        room: 1,
+        body: 1000,
+        may: &["Asks", "Ends", "Resets", "Answers", "Aborts", "Upgrades", "Closes", "Stops"],
     },
     // Too large for that: up to a depth.
     Scene {
@@ -98,6 +147,8 @@ pub const SCENES: &[Scene] = &[
         clients: 3,
         sockets: 0,
         sends: 2,
+        room: 100,
+        body: 1000,
         may: &["Asks", "Ends", "Resets", "Reads", "Answers", "AnswersLong", "Aborts"],
     },
     Scene {
@@ -105,6 +156,8 @@ pub const SCENES: &[Scene] = &[
         clients: 0,
         sockets: 3,
         sends: 2,
+        room: 100,
+        body: 1000,
         may: &["Sends", "Ends", "Resets", "Accepts", "Refuses", "Pauses", "Resumes", "Closes"],
     },
     Scene {
@@ -112,6 +165,8 @@ pub const SCENES: &[Scene] = &[
         clients: 2,
         sockets: 1,
         sends: 2,
+        room: 100,
+        body: 1000,
         may: &["Asks", "Sends", "Ends", "Resets", "Accepts", "Refuses", "Answers", "Upgrades", "Closes", "Time"],
     },
     Scene {
@@ -119,13 +174,17 @@ pub const SCENES: &[Scene] = &[
         clients: 2,
         sockets: 0,
         sends: 2,
-        may: &["Asks", "Posts", "Ends", "Resets", "Answers", "Took", "Aborts"],
+        room: 100,
+        body: 1000,
+        may: &["Asks", "Posts", "Rest", "Ends", "Resets", "Answers", "Took", "Aborts"],
     },
     Scene {
         name: "stop",
         clients: 3,
         sockets: 0,
         sends: 2,
+        room: 100,
+        body: 1000,
         may: &["Asks", "Ends", "Reads", "Answers", "AnswersLong", "Stops", "Time"],
     },
     Scene {
@@ -133,6 +192,8 @@ pub const SCENES: &[Scene] = &[
         clients: 1,
         sockets: 2,
         sends: 2,
+        room: 100,
+        body: 1000,
         may: &["Asks", "Upgrades", "Sends", "Ends", "Resets", "Reads", "Accepts", "Writes", "Closes", "Time"],
     },
 ];
@@ -149,6 +210,10 @@ struct Peer {
     seen: usize,
     sends: usize,
     asked: u8,
+    /// Of a body that it has not sent whole.
+    owes: usize,
+    /// The `x` that Dart said to it.
+    said: usize,
     fin: bool,
     reset: bool,
     connected: bool,
@@ -171,6 +236,10 @@ struct Asked {
     /// Its body has not ended, and what came of it that Dart has not taken.
     streams: bool,
     waiting: usize,
+    /// Dart began an answer in parts.
+    begun: bool,
+    /// The core still had the connection then.
+    in_time: bool,
 }
 
 pub struct Play {
@@ -181,6 +250,8 @@ pub struct Play {
     stopped: bool,
     /// The numbers of requests that are over for Dart.
     over: Vec<u64>,
+    /// Peers whose request Dart gave up.
+    aborted: Vec<usize>,
     outside: bool,
 }
 
@@ -203,6 +274,17 @@ fn bytes(op: u32, id: u64, b: &[u8]) -> Vec<u8> {
     record(op, &[&id.to_le_bytes(), &(b.len() as u32).to_le_bytes(), &[0; 4], b])
 }
 
+/// The `x` of a long answer, more than a peer takes without reading, and of a
+/// short one or a last part.
+const LONG: usize = 500;
+const LAST: usize = 4;
+
+fn answer(id: u64, flags: u16, n: usize) -> Vec<u8> {
+    let head = [200u16.to_le_bytes(), flags.to_le_bytes()].concat();
+    let (len, long) = ((n as u32).to_le_bytes(), (n as u64).to_le_bytes());
+    record(1, &[&id.to_le_bytes(), &head, &[0; 4], &long, &len, &[0; 4], &vec![b'x'; n]])
+}
+
 type Is = Result<(), String>;
 
 impl Play {
@@ -217,13 +299,22 @@ impl Play {
             inline: 8,
             idle: long,
             head: long,
-            body: long,
-            connections: 100,
+            body: Duration::from_secs(scene.body),
+            connections: scene.room,
             stall: long,
         };
         core.listen(([127, 0, 0, 1], 80).into(), false, limits).map_err(|e| e.to_string())?;
         let outside = std::env::var_os("OUTSIDE").is_some();
-        Ok(Play { scene, core, peers: Vec::new(), asked: Vec::new(), stopped: false, over: Vec::new(), outside })
+        Ok(Play {
+            scene,
+            core,
+            peers: Vec::new(),
+            asked: Vec::new(),
+            stopped: false,
+            over: Vec::new(),
+            aborted: Vec::new(),
+            outside,
+        })
     }
 
     pub fn look(&self) -> u128 {
@@ -231,8 +322,8 @@ impl Play {
             let mut to = DefaultHasher::new();
             seed.hash(&mut to);
             self.core.look(&mut to);
-            sim::with(|w| (&w.socks, &w.waiting, &w.ready, w.is_ready()).hash(&mut to));
-            (&self.peers, &self.asked, self.stopped).hash(&mut to);
+            sim::with(|w| (&w.got, &w.socks, &w.waiting, &w.ready, w.is_ready()).hash(&mut to));
+            (&self.peers, &self.asked, self.stopped, &self.aborted).hash(&mut to);
             to.finish() as u128
         };
         of(1) << 64 | of(2)
@@ -258,7 +349,9 @@ impl Play {
                 if !p.fin {
                     all.push(Ends(i));
                     if p.sends < self.scene.sends {
-                        if p.id != 0 {
+                        if p.owes > 0 {
+                            all.push(Rest(i));
+                        } else if p.id != 0 {
                             all.extend([Sends(i, 10), Sends(i, 100)]);
                         } else {
                             all.extend([Asks(i, 1), Asks(i, 3), Posts(i)]);
@@ -277,11 +370,16 @@ impl Play {
             }
         }
         for (i, r) in self.asked.iter().enumerate() {
-            all.extend([Answers(i), AnswersLong(i), Aborts(i)]);
+            if r.begun {
+                all.push(Finishes(i));
+            } else {
+                all.extend([Answers(i), AnswersLong(i), Begins(i)]);
+            }
+            all.push(Aborts(i));
             if r.waiting > 0 {
                 all.push(Took(i));
             }
-            if !r.streams {
+            if !r.streams && !r.begun {
                 all.push(Upgrades(i));
             }
         }
@@ -328,8 +426,15 @@ impl Play {
                 p.asked += 1;
                 let at = (b'a' + p.asked) as char;
                 let mut b = format!("POST /{i}{at} HTTP/1.1\r\nhost:a\r\ncontent-length:{BODY}\r\n\r\n").into_bytes();
-                b.extend((0..BODY).map(|n| n as u8));
+                b.extend((0..BODY / 2).map(|n| n as u8));
+                p.owes = BODY - BODY / 2;
                 self.send(i, b);
+                // The rest is no other sending.
+                self.peers[i].sends -= 1;
+            }
+            Rest(i) => {
+                let n = std::mem::take(&mut self.peers[i].owes);
+                self.send(i, (BODY - n..BODY).map(|n| n as u8).collect());
             }
             Sends(i, n) => {
                 let from = self.peers[i].sent.len();
@@ -353,8 +458,8 @@ impl Play {
                 self.peers[i].reset = true;
                 sim::with(|w| w.answers(self.peers[i].sock, Stage::Refused));
             }
-            Answers(i) => return self.answer(i, 2),
-            AnswersLong(i) => return self.answer(i, 500),
+            Answers(i) => return self.answer(i, LAST),
+            AnswersLong(i) => return self.answer(i, LONG),
             Took(i) => {
                 let r = &mut self.asked[i];
                 let n = std::mem::take(&mut r.waiting) as u32;
@@ -365,7 +470,26 @@ impl Play {
                 let r = self.asked.remove(i);
                 self.over.push(r.id);
                 self.peers[r.peer].let_go = true;
+                self.aborted.push(r.peer);
                 return self.say(record(3, &[&r.id.to_le_bytes()]));
+            }
+            Begins(i) => {
+                let r = &mut self.asked[i];
+                (r.begun, r.in_time) = (true, self.core.holds(r.id));
+                let p = &mut self.peers[r.peer];
+                p.let_go |= r.streams;
+                p.said += LONG * r.in_time as usize;
+                let id = r.id;
+                return self.say(answer(id, 2 | 4, LONG));
+            }
+            Finishes(i) => {
+                let r = self.asked.remove(i);
+                self.over.push(r.id);
+                self.peers[r.peer].said += LAST * r.in_time as usize;
+                return self.say(record(
+                    2,
+                    &[&r.id.to_le_bytes(), &1u32.to_le_bytes(), &(LAST as u32).to_le_bytes(), &[b'x'; LAST]],
+                ));
             }
             Upgrades(i) => {
                 let r = self.asked.remove(i);
@@ -380,7 +504,14 @@ impl Play {
             }
             Stops => {
                 self.stopped = true;
-                return self.say(record(4, &[]));
+                // Those who had connected, as far as there was room.
+                let waiting = || sim::with(|w| w.waiting.len());
+                let (before, room) = (waiting(), self.free());
+                self.say(record(4, &[]))?;
+                if waiting() > before.saturating_sub(room) {
+                    return Err("the stop leaves out one who had connected".into());
+                }
+                return Ok(());
             }
             Connects => {
                 let id = 100 + self.peers.len() as u64;
@@ -422,18 +553,14 @@ impl Play {
 
     fn answer(&mut self, i: usize, n: usize) -> Is {
         let r = self.asked.remove(i);
+        // One that is gone gets nothing, and Dart is about to hear of it.
+        let gets = n * self.core.holds(r.id) as usize;
         self.over.push(r.id);
-        if r.streams {
-            // The connection ends with the answer.
-            self.peers[r.peer].let_go = true;
-        }
-        let head = [&200u16.to_le_bytes()[..], &0u16.to_le_bytes()].concat();
-        let body = vec![b'x'; n.next_multiple_of(4)];
-        let (len, long) = (body.len() as u32, body.len() as u64);
-        self.say(record(
-            1,
-            &[&r.id.to_le_bytes(), &head, &0u32.to_le_bytes(), &long.to_le_bytes(), &len.to_le_bytes(), &[0; 4], &body],
-        ))
+        let p = &mut self.peers[r.peer];
+        // The connection ends with the answer when its body has not.
+        p.let_go |= r.streams;
+        p.said += gets;
+        self.say(answer(r.id, 0, n))
     }
 
     /// Whether Dart heard anything.
@@ -470,7 +597,14 @@ impl Play {
             }
             let head = p.sent[p.seen..].windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
             p.seen += head;
-            self.asked.push(Asked { id, peer: i, streams: u32_at(b, 52) & 1 != 0, waiting: 0 });
+            self.asked.push(Asked {
+                id,
+                peer: i,
+                streams: u32_at(b, 52) & 1 != 0,
+                waiting: 0,
+                begun: false,
+                in_time: true,
+            });
             return Ok(());
         }
         let number = u32_at(b, 16);
@@ -483,18 +617,35 @@ impl Play {
             let r = &mut self.asked[at];
             let p = &mut self.peers[r.peer];
             match kind {
+                // The body stopped: its time is over, or half of the client
+                // left. What came of it is no matter then.
+                2 if r.streams && (number == 408 && self.scene.body < 1000 || number == 400 && p.fin && p.owes > 0) => {
+                    r.streams = false;
+                    p.let_go = true;
+                }
                 2 if !r.streams || number > 1 => return Err(format!("a body with {number}, streams: {}", r.streams)),
                 2 => {
                     r.streams = number == 0;
                     r.waiting += data.len();
                     return p.takes(data, r.peer);
                 }
+                // Half of a client that left still reads its answer. Without
+                // the rest of its body and without an answer it is gone.
+                3 if p.fin && !p.reset && !p.let_go && (p.owes == 0 || r.begun && r.in_time) => {
+                    return Err(format!("peer {} still reads, and its request is dropped", r.peer));
+                }
+                // It was told that the body stopped, and said nothing.
+                3 if self.scene.body < 1000 && p.let_go && !r.begun => {
+                    p.gone = true;
+                    self.over.push(self.asked.remove(at).id);
+                }
                 3 if !p.reset && !p.fin => {
                     return Err(format!("peer {} is there, and Dart hears that it left", r.peer));
                 }
                 3 => {
                     p.gone = true;
-                    self.over.push(self.asked.remove(at).id);
+                    let r = self.asked.remove(at);
+                    self.over.push(r.id);
                 }
                 _ => return Err("nobody asked for a word when all is sent".into()),
             }
@@ -534,6 +685,9 @@ impl Play {
             if !self.peers[i].connected && !self.peers[i].reset {
                 self.step(Move::Accepts(i))?;
             }
+            if self.peers[i].owes > 0 && !self.peers[i].fin && !self.peers[i].reset {
+                self.step(Move::Rest(i))?;
+            }
             if self.peers[i].paused && !self.peers[i].gone && !self.peers[i].let_go {
                 self.step(Move::Resumes(i))?;
             }
@@ -545,8 +699,8 @@ impl Play {
                 self.step(Move::Took(i))?;
                 said = true;
             }
-            while let Some(i) = self.asked.iter().position(|r| !r.streams) {
-                self.step(Move::Answers(i))?;
+            while let Some(i) = self.asked.iter().position(|r| !r.streams || r.begun) {
+                self.step(if self.asked[i].begun { Move::Finishes(i) } else { Move::Answers(i) })?;
                 said = true;
             }
             for p in &self.peers {
@@ -562,21 +716,51 @@ impl Play {
         Err("it never comes to rest".into())
     }
 
+    /// How many more clients the core may take.
+    fn free(&self) -> usize {
+        sim::with(|w| {
+            let is_in = |p: &&Peer| p.is_client && w.socks.contains_key(&p.sock) && !w.waiting.contains(&p.sock);
+            self.scene.room.saturating_sub(self.peers.iter().filter(is_in).count())
+        })
+    }
+
+    /// Whether somebody waits to be accepted though there is room.
+    fn has_room(&self) -> bool {
+        self.free() > 0 && sim::with(|w| !w.waiting.is_empty())
+    }
+
     /// What Dart closed is gone when its time is over, whatever the peer does.
     fn the_closed_leave(&mut self) -> Is {
         let is_there = |p: &&Peer| p.let_go && sim::with(|w| w.socks.contains_key(&p.sock));
         for _ in 0..60 {
             if !self.peers.iter().any(|p| is_there(&p)) {
-                return Ok(());
+                break;
             }
             sim::with(|w| w.now += 2500);
             self.turn()?;
         }
-        Err("a socket that Dart closed stays".into())
+        if self.peers.iter().any(|p| is_there(&p)) {
+            return Err("a socket that Dart closed stays".into());
+        }
+        // When the core was full, a tick looks for who waits.
+        if self.has_room() && !self.stopped {
+            sim::with(|w| w.now += 2500);
+            self.turn()?;
+        }
+        if self.has_room() && !self.stopped { Err("a client waits though there is room".into()) } else { Ok(()) }
     }
 
     fn nobody_is_forgotten(&self) -> Is {
+        // Who the core has no room for waits until there is some.
+        let waits = |p: &Peer| self.scene.room < 100 && sim::with(|w| w.waiting.contains(&p.sock));
         for (i, p) in self.peers.iter().enumerate() {
+            if waits(p) {
+                continue;
+            }
+            let got = sim::with(|w| w.got.get(&p.sock).copied().unwrap_or(0));
+            if !p.reset && !(p.let_go && p.id == 0 && self.aborted.contains(&i)) && got < p.said {
+                return Err(format!("peer {i} got {got} of the {} bytes of its answers", p.said));
+            }
             let (there, left) = sim::with(|w| w.socks.get(&p.sock).map_or((false, 0), |s| (true, s.inbox.len())));
             let has_right = !p.let_go && !p.reset && !(self.stopped && p.is_client && p.id == 0);
             if has_right && p.seen < p.sent.len() {
@@ -614,6 +798,8 @@ impl Peer {
             seen: 0,
             sends: 0,
             asked: 0,
+            owes: 0,
+            said: 0,
             fin: false,
             reset: false,
             connected: is_client,
