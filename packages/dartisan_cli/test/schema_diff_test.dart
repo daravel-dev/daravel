@@ -1679,13 +1679,21 @@ void main() {
       'compare it: the columns it cannot see would never differ', () async {
     final config = ConnectionConfig.fromUrl(pgUrl!);
     final admin = manager(config);
+    addTearDown(admin.closeAll);
     final role = 'schema_diff_cols_$pid';
     await admin.statement('DROP TABLE IF EXISTS diff_grants');
     await admin.statement(
       'CREATE TABLE diff_grants (id integer, name text, legacy_flag boolean)',
     );
+    addTearDown(() => admin.statement('DROP TABLE IF EXISTS diff_grants'));
     await admin.statement('DROP ROLE IF EXISTS $role');
     await admin.statement("CREATE ROLE $role LOGIN PASSWORD 'secret'");
+    // Before the grants: one that fails would leave the role on the server,
+    // which has one more with every run (its name holds the process id).
+    addTearDown(() async {
+      await admin.statement('DROP OWNED BY $role');
+      await admin.statement('DROP ROLE IF EXISTS $role');
+    });
     await admin.statement(
       'GRANT CONNECT ON DATABASE "${config.database}" TO $role',
     );
@@ -1701,13 +1709,7 @@ void main() {
         password: 'secret',
       ),
     );
-    addTearDown(() async {
-      await limited.closeAll();
-      await admin.statement('DROP TABLE IF EXISTS diff_grants');
-      await admin.statement('DROP OWNED BY $role');
-      await admin.statement('DROP ROLE IF EXISTS $role');
-      await admin.closeAll();
-    });
+    addTearDown(limited.closeAll);
     expect(
       (await readSchema(admin, tables: {'diff_grants'}))['diff_grants'],
       hasLength(3),
