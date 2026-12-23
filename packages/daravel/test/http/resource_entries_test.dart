@@ -200,6 +200,17 @@ void main() {
     }
   });
 
+  test('a resource is written without a second map', () {
+    final data = _Resource({
+      'a': 1,
+      'b': _Resource({'c': missing, 'd': 2}),
+    }).resolve();
+    expect(utf8.decode(_bytes(Response.json(data))), '{"a":1,"b":{"d":2}}');
+    expect((data as EntryMap).flat, isNotNull);
+    expect(data['a'], 1);
+    expect(data.flat, isNull);
+  });
+
   test('a map changed while it is written is written as it was', () {
     late final Map<String, Object?> data;
     data = _Resource({'a': _Changing(() => data['b'] = 2), 'b': 1}).resolve();
