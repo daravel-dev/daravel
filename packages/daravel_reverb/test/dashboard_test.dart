@@ -510,6 +510,36 @@ void main() {
     expect(redirected, 0);
   }, tags: 'security');
 
+  test('REVERB_METRICS_URL with a body that does not end: 503, and no '
+      'more of it is read than metrics can be', () async {
+    var sent = 0;
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    final line = utf8.encode('reverb_connections{app="42"} 1\n' * 32768);
+    server.listen((r) async {
+      try {
+        r.response.bufferOutput = false;
+        while (sent < 256 << 20) {
+          r.response.add(line);
+          await r.response.flush();
+          sent += line.length;
+        }
+        await r.response.close();
+      } on Object {
+        // The dashboard closed the connection.
+      }
+    });
+    final app = await booted(
+      appWith(
+        env: {'REVERB_METRICS_URL': 'http://127.0.0.1:${server.port}/metrics'},
+      ),
+    );
+    final stats = await TestClient(app).get('/reverb/api/stats');
+    expect(stats.status, 503);
+    expect(stats.jsonMap['message'], contains('too long'));
+    expect(sent, lessThan(64 << 20));
+  });
+
   test('REVERB_METRICS_URL is http(s) only', () {
     final env = Env.fromMap({'REVERB_METRICS_URL': 'file:///etc/passwd'});
     final config = ConfigRepository()

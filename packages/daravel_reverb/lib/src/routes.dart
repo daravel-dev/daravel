@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
+import 'dart:typed_data';
 
 import 'package:daravel/daravel.dart';
 
@@ -86,6 +87,10 @@ abstract final class ReverbDashboard {
   /// How long the dashboard waits for `REVERB_METRICS_URL`.
   static const Duration metricsTimeout = Duration(seconds: 2);
 
+  /// The most bytes of `REVERB_METRICS_URL` it keeps: far above the series
+  /// of a server with thousands of applications.
+  static const int _maxMetrics = 16 << 20;
+
   /// The report the dashboard shows: of `REVERB_METRICS_URL` when set,
   /// else of this process. A server that cannot be read is a
   /// [MetricsUnreachable], whose message names neither the URL nor the
@@ -129,24 +134,30 @@ abstract final class ReverbDashboard {
     // host named, and to no other one a redirect points at.
     final client = HttpClient()..connectionTimeout = metricsTimeout;
     try {
-      final int status;
-      final String body;
-      try {
-        final request = await client.getUrl(uri).timeout(metricsTimeout);
-        request.followRedirects = false;
-        if (token != null && token.isNotEmpty) {
-          request.headers.set(HttpHeaders.authorizationHeader, 'Bearer $token');
-        }
-        final response = await request.close().timeout(metricsTimeout);
-        status = response.statusCode;
-        body = await utf8.decodeStream(response).timeout(metricsTimeout);
-      } on Object {
-        throw const MetricsUnreachable('no answer from REVERB_METRICS_URL');
+      final request = await client.getUrl(uri).timeout(metricsTimeout);
+      request.followRedirects = false;
+      if (token != null && token.isNotEmpty) {
+        request.headers.set(HttpHeaders.authorizationHeader, 'Bearer $token');
       }
+      final response = await request.close().timeout(metricsTimeout);
+      final status = response.statusCode;
       if (status < 200 || status >= 300) {
         throw MetricsUnreachable('REVERB_METRICS_URL answered $status');
       }
-      return ReverbReport.parse(body);
+      final bytes = BytesBuilder(copy: false);
+      await response
+          .forEach((chunk) {
+            bytes.add(chunk);
+            if (bytes.length > _maxMetrics) {
+              throw const MetricsUnreachable('REVERB_METRICS_URL is too long');
+            }
+          })
+          .timeout(metricsTimeout);
+      return ReverbReport.parse(utf8.decode(bytes.takeBytes()));
+    } on MetricsUnreachable {
+      rethrow;
+    } on Object {
+      throw const MetricsUnreachable('no answer from REVERB_METRICS_URL');
     } finally {
       client.close(force: true);
     }

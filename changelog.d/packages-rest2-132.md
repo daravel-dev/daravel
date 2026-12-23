@@ -8,6 +8,7 @@
 - `daravel_livekit`: `RoomServiceClient` with 40 or more `retries` waits its 5 seconds at most before each. Past that the doubled wait overflowed: calls were sent again without a pause, or ended with a `RangeError`.
 - `daravel_reverb`: a `rate_limiting` of a `REVERB_APPS` entry or a `reverb_apps` row that cannot be read is refused by name, where the application was served without a limit before: `true`, a number, a list, or the object as text (JSON encoded twice). `terminate_on_limit` takes what `enabled` takes (`1`, `"true"`, `"on"`), and refuses the rest.
 - `daravel_reverb`: `reverb:stats` and the `/reverb` dashboard read a `/metrics` with a value of `NaN` or `+Inf`, or a histogram whose only bucket is `+Inf`. They ended with an error, a 500 in the dashboard; such a value now counts as 0, and such a histogram is left out.
+- `daravel_reverb`: the `/reverb` dashboard reads at most 16 MiB of `REVERB_METRICS_URL`, and nothing of an answer that is not a success. It kept whatever arrived within 2 seconds in memory.
 
 ### Upgrade notes
 
