@@ -23,7 +23,7 @@ Application createApp() {
       .withEnv({
         'APP_ENV': 'local',
         'APP_DEBUG': 'false',
-        'APP_KEY': 'base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=',
+        'APP_KEY': 'base64:AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=',
         'DB_CONNECTION': 'sqlite',
         'DB_DATABASE': '$directory${Platform.pathSeparator}db.sqlite',
         'LOG_CHANNEL': 'console',

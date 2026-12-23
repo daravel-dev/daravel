@@ -20,6 +20,13 @@ a password such as `p$ss` reads the same in Laravel and Daravel.
 boot without serving, such as `migrate`, `db:seed` or `doctor`, still run
 and log a warning, and `key:generate` never boots the application.
 
+An `APP_KEY` that is one byte repeated 32 times (`base64:AAAA...A=`) is a
+placeholder, not a secret: nothing boots with it, whatever the environment,
+except with `APP_ENV=testing`, where it logs a warning. In
+`APP_PREVIOUS_KEYS` such a key logs a warning and still decrypts, so copy it
+there first if stored data was encrypted with it; then
+`dartisan key:generate --force` replaces it.
+
 ## Encrypted environment files
 
 `dartisan env:encrypt` writes `.env.encrypted` in the format of

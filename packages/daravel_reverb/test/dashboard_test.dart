@@ -188,7 +188,7 @@ void main() {
       for (final environment in ['local', 'production']) {
         final env = {
           'APP_ENV': environment,
-          'APP_KEY': 'base64:${base64.encode(List.filled(32, 3))}',
+          'APP_KEY': 'base64:${base64.encode(List.generate(32, (i) => i + 3))}',
         };
         for (final before in [true, false]) {
           final route = const _ApplicationRoute();
@@ -226,7 +226,8 @@ void main() {
         appWith(
           env: {
             'APP_ENV': environment,
-            'APP_KEY': 'base64:${base64.encode(List.filled(32, 3))}',
+            'APP_KEY':
+                'base64:${base64.encode(List.generate(32, (i) => i + 3))}',
           },
         ),
       );
@@ -404,7 +405,7 @@ void main() {
       appWith(
         env: {
           'APP_ENV': 'production',
-          'APP_KEY': 'base64:${base64.encode(List.filled(32, 3))}',
+          'APP_KEY': 'base64:${base64.encode(List.generate(32, (i) => i + 3))}',
         },
       ),
     );
@@ -427,7 +428,7 @@ void main() {
       appWith(
         env: {
           'APP_ENV': 'production',
-          'APP_KEY': 'base64:${base64.encode(List.filled(32, 3))}',
+          'APP_KEY': 'base64:${base64.encode(List.generate(32, (i) => i + 3))}',
         },
         middleware: [const _Allow()],
       ),
