@@ -8,8 +8,6 @@ pub const CONTINUE: &[u8] = b"HTTP/1.1 100 Continue\r\n\r\n";
 const USUAL_FIELDS: usize = 64;
 /// The longest line of a chunk size, with its extensions.
 const MAX_CHUNK_LINE: usize = 1024;
-/// The largest trailer section, which is read and dropped.
-const MAX_TRAILER: usize = 8 * 1024;
 
 #[derive(Debug, PartialEq, Clone, Copy)]
 pub enum Framing {
@@ -41,17 +39,24 @@ pub struct Head {
 /// Where the head that starts at 0 ends, looking from `from` on (what is
 /// before was looked at already), so a head that comes byte by byte is not
 /// read again from its start each time.
-pub fn head_end(b: &[u8], from: usize) -> Option<usize> {
-    let mut at = from.saturating_sub(3);
-    while let Some(n) = memchr::memchr(b'\n', &b[at..]) {
-        at += n + 1;
-        match b.get(at..) {
-            Some([b'\n', ..]) => return Some(at + 1),
-            Some([b'\r', b'\n', ..]) => return Some(at + 2),
-            _ => {}
+///
+/// `Err` when it begins with an empty line, or a line ends without its CR: a
+/// proxy that takes only CR LF for the end would see one field where another
+/// reader sees two, or one request for two.
+pub fn head_end(b: &[u8], from: usize) -> Result<Option<usize>, u16> {
+    if matches!(b.first(), Some(b'\r' | b'\n')) {
+        return Err(400);
+    }
+    for n in memchr::memchr_iter(b'\n', &b[from..]) {
+        let line = &b[..from + n];
+        if !line.ends_with(b"\r") {
+            return Err(400);
+        }
+        if line.ends_with(b"\r\n\r") {
+            return Ok(Some(line.len() + 1));
         }
     }
-    None
+    Ok(None)
 }
 
 fn range(b: &[u8], part: &[u8]) -> Range<usize> {
@@ -70,7 +75,7 @@ pub fn head(b: &[u8], fields: usize) -> Result<Head, u16> {
     let mut more = Vec::new();
     let lines = memchr::memchr_iter(b'\n', b).count();
     let store = if lines <= USUAL_FIELDS {
-        &mut store[..]
+        &mut store[..fields.min(USUAL_FIELDS)]
     } else {
         more.resize(lines.min(fields), httparse::EMPTY_HEADER);
         &mut more[..]
@@ -145,12 +150,12 @@ pub fn head(b: &[u8], fields: usize) -> Result<Head, u16> {
     })
 }
 
-/// The chunked coding, fed with whatever arrives.
+/// The chunked coding, fed with whatever arrives. A trailer is refused, as
+/// `dart:io` does: nobody here would read it.
 #[derive(Debug, Default)]
 pub struct Chunked {
     at: Part,
     line: usize,
-    trailer: usize,
 }
 
 #[derive(Debug, Default)]
@@ -163,9 +168,8 @@ enum Part {
     Data(u64),
     DataCr,
     DataLf,
-    /// In the trailer: whether the line has a byte yet.
-    Trailer(bool),
-    TrailerLf(bool),
+    EndCr,
+    EndLf,
     Done,
 }
 
@@ -207,36 +211,21 @@ impl Chunked {
                     self.line += 1;
                     match c {
                         b'\r' => Part::SizeLf(n),
-                        b'\n' => return Err(400),
-                        _ if self.line > MAX_CHUNK_LINE => return Err(400),
-                        _ => Part::Extension(n),
+                        b'\t' | b' '..=b'~' | 0x80.. if self.line <= MAX_CHUNK_LINE => Part::Extension(n),
+                        _ => return Err(400),
                     }
                 }
                 Part::SizeLf(n) if c == b'\n' => {
                     if n == 0 {
-                        Part::Trailer(false)
+                        Part::EndCr
                     } else {
                         Part::Data(n)
                     }
                 }
                 Part::DataCr if c == b'\r' => Part::DataLf,
                 Part::DataLf if c == b'\n' => Part::Start,
-                Part::Trailer(some) => {
-                    self.trailer += 1;
-                    match c {
-                        _ if self.trailer > MAX_TRAILER => return Err(431),
-                        b'\r' => Part::TrailerLf(some),
-                        b'\n' => return Err(400),
-                        _ => Part::Trailer(true),
-                    }
-                }
-                Part::TrailerLf(some) if c == b'\n' => {
-                    if some {
-                        Part::Trailer(false)
-                    } else {
-                        Part::Done
-                    }
-                }
+                Part::EndCr if c == b'\r' => Part::EndLf,
+                Part::EndLf if c == b'\n' => Part::Done,
                 _ => return Err(400),
             };
             i += 1;
@@ -333,11 +322,13 @@ mod tests {
             assert_eq!(head(of(n).as_bytes(), 100).unwrap().headers.len(), n);
         }
         assert_eq!(head(of(101).as_bytes(), 100).unwrap_err(), 431);
+        assert_eq!(head(of(20).as_bytes(), 20).unwrap().headers.len(), 20);
+        assert_eq!(head(of(21).as_bytes(), 20).unwrap_err(), 431);
     }
 
     fn req(s: &str) -> Result<Head, u16> {
         let b = s.replace('\n', "\r\n");
-        assert_eq!(head_end(b.as_bytes(), 0), Some(b.len()));
+        assert_eq!(head_end(b.as_bytes(), 0), Ok(Some(b.len())));
         head(b.as_bytes(), 100)
     }
 
@@ -372,11 +363,30 @@ mod tests {
     }
 
     #[test]
+    fn a_line_ends_with_both_bytes() {
+        for bad in [
+            "GET / HTTP/1.1\nhost: a\r\n\r\n",
+            "GET / HTTP/1.1\r\nhost: a\nx: y\r\n\r\n",
+            "GET / HTTP/1.1\r\nhost: a\r\n\n",
+            "GET / HTTP/1.1\r\nhost: a\n\r\n",
+            "GET / HTTP/1.1\r\nhost: a\n\n",
+            "\r\nGET / HTTP/1.1\r\nhost: a\r\n\r\n",
+            "\nGET",
+            "\r",
+        ] {
+            assert_eq!(head_end(bad.as_bytes(), 0), Err(400), "{bad:?}");
+        }
+        for bad in ["GET / HTTP/1.1\r\nhost: a\rx: y\r\n\r\n", "GET /\r HTTP/1.1\r\nhost: a\r\n\r\n"] {
+            assert_eq!(head(bad.as_bytes(), 100).unwrap_err(), 400, "{bad:?}");
+        }
+    }
+
+    #[test]
     fn a_head_is_found_whatever_way_it_is_cut() {
         let b = b"GET /a?b HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\nrest";
         for cut in 0..b.len() - 4 {
-            assert_eq!(head_end(&b[..cut], 0), None);
-            assert_eq!(head_end(b, cut), Some(b.len() - 4), "{cut}");
+            assert_eq!(head_end(&b[..cut], 0), Ok(None));
+            assert_eq!(head_end(b, cut), Ok(Some(b.len() - 4)), "{cut}");
         }
         let h = head(b, 100).unwrap();
         assert_eq!(&b[h.target.clone()], b"/a?b");
@@ -385,14 +395,14 @@ mod tests {
 
     #[test]
     fn chunks_are_read_whatever_way_they_are_cut() {
-        let b = b"5;x=y\r\nhello\r\n1\r\n!\r\n0\r\nx: y\r\n\r\nNEXT";
+        let b = b"5;x=y\r\nhello\r\n1\r\n!\r\n0\r\n\r\nNEXT";
         for cut in 0..b.len() {
             let (mut c, mut out) = (Chunked::default(), Vec::new());
             let (n, done) = c.feed(&b[..cut], &mut out).unwrap();
             let (m, end) = if done { (0, true) } else { c.feed(&b[n..], &mut out).unwrap() };
             assert!(end && out == b"hello!" && &b[n + m..] == b"NEXT", "{cut}");
         }
-        for bad in ["x\r\n", "5\nhello", "5\r\nhelloX", "-1\r\n", "fffffffffffffffff\r\n", "\r\n", "0\r\n\n"] {
+        for bad in ["x\r\n", "5\nhello", "5\r\nhelloX", "-1\r\n", "fffffffffffffffff\r\n", "\r\n", "0\r\n\n", "0\r\nx: y\r\n", "0\r\n \r\n", "5;\0", "5;\x7f", "5;a\n"] {
             assert!(Chunked::default().feed(bad.as_bytes(), &mut Vec::new()).is_err(), "{bad:?}");
         }
     }

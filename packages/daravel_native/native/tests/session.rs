@@ -47,6 +47,8 @@ struct Lab {
     core: Core,
     say: Vec<u8>,
     addr: SocketAddr,
+    /// Of the buffer Dart gives.
+    room: usize,
 }
 
 impl Lab {
@@ -69,7 +71,7 @@ impl Lab {
         };
         change(&mut limits);
         let port = core.listen(([127, 0, 0, 1], 0).into(), false, limits).unwrap();
-        Lab { core, say: Vec::new(), addr: ([127, 0, 0, 1], port).into() }
+        Lab { core, say: Vec::new(), addr: ([127, 0, 0, 1], port).into(), room: 1 << 20 }
     }
 
     fn client(&self) -> TcpStream {
@@ -79,7 +81,7 @@ impl Lab {
     }
 
     fn turn(&mut self) -> Vec<Said> {
-        let mut to = vec![0; 1 << 20];
+        let mut to = vec![0; self.room];
         let n = self.core.turn(&std::mem::take(&mut self.say), &mut to, Duration::from_millis(2));
         assert_ne!(n, BROKEN);
         assert!(n >= 0);
@@ -607,4 +609,169 @@ fn a_client_that_waits_for_continue_owes_nothing() {
     lab.say = numbered(11, id, 0, None);
     let end = lab.until(2);
     assert_eq!((end.id, end.number), (id, 408));
+}
+
+/// Writes as fast as it can until the other side has enough.
+fn flood(mut to: TcpStream) -> std::thread::JoinHandle<()> {
+    std::thread::spawn(move || {
+        to.set_read_timeout(None).unwrap();
+        let b = vec![b'x'; 1 << 20];
+        while to.write_all(&b).is_ok() {}
+    })
+}
+
+/// Time for one more client to be served, in turns as Dart takes them.
+fn serves(lab: &mut Lab) -> Duration {
+    let start = Instant::now();
+    let mut c = lab.client();
+    c.write_all(GET).unwrap();
+    let id = lab.until(1).id;
+    lab.say = answer(id, 1, 2, b"ok");
+    let got = lab.read(&mut c, |g| g.ends_with(b"ok"));
+    assert!(got.ends_with("ok"));
+    start.elapsed()
+}
+
+/// Fills the buffers of the system, while the loop rests.
+fn fill(to: &mut TcpStream) {
+    to.set_nonblocking(true).unwrap();
+    let b = vec![b'x'; 1 << 20];
+    let mut n = 0;
+    for _ in 0..100 {
+        n += to.write(&b).unwrap_or_default();
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(n > 1 << 20, "{n}");
+    to.set_nonblocking(false).unwrap();
+}
+
+/// Whether the last turn left something for the next, which is due at once.
+fn has_more(lab: &Lab) -> bool {
+    lab.core.due().is_some_and(|due| due <= Instant::now())
+}
+
+#[test]
+fn a_turn_reads_a_share_of_what_nobody_wants() {
+    let mut lab = Lab::new();
+    let mut c = lab.client();
+    c.write_all(b"no request\r\n\r\n").unwrap();
+    lab.read(&mut c, |g| g.ends_with(b"}"));
+    fill(&mut c);
+    assert!(lab.turn().is_empty());
+    assert!(has_more(&lab));
+    lab.rest(&mut c);
+
+    let mut peer = opened(&mut lab);
+    let mut b = [&9u64.to_le_bytes()[..], &(16u32 << 20).to_le_bytes(), &[0; 4]].concat();
+    b.resize(b.len() + (16 << 20), b'x');
+    lab.say = [record(6, &b), record(7, &9u64.to_le_bytes())].concat();
+    lab.turn();
+    fill(&mut peer);
+    assert!(lab.turn().is_empty());
+    assert!(has_more(&lab));
+}
+
+#[test]
+fn a_client_that_floods_a_closing_connection_stops_nobody() {
+    let mut lab = Lab::new();
+    let floods: Vec<_> = (0..4)
+        .map(|_| {
+            let mut c = lab.client();
+            c.write_all(b"no request\r\n\r\n").unwrap();
+            flood(c)
+        })
+        .collect();
+    pause(&mut lab, Duration::from_millis(100));
+    for _ in 0..5 {
+        let time = serves(&mut lab);
+        assert!(time < Duration::from_millis(500), "{time:?}");
+    }
+    // Nor does a flood keep its connection beyond the linger time.
+    pause(&mut lab, Duration::from_millis(2500));
+    assert_eq!(lab.core.open_connections(), 0);
+    floods.into_iter().for_each(|f| f.join().unwrap());
+}
+
+#[test]
+fn a_peer_that_floods_a_closing_socket_stops_nobody() {
+    let mut lab = Lab::new();
+    let peer = opened(&mut lab);
+    // More than the system takes, for a peer that never reads.
+    let mut b = 9u64.to_le_bytes().to_vec();
+    b.extend_from_slice(&(16u32 << 20).to_le_bytes());
+    b.extend_from_slice(&0u32.to_le_bytes());
+    b.resize(b.len() + (16 << 20), b'x');
+    lab.say = record(6, &b);
+    lab.turn();
+    lab.say = record(7, &9u64.to_le_bytes());
+    lab.turn();
+    let stop = peer.try_clone().unwrap();
+    let flood = flood(peer);
+    pause(&mut lab, Duration::from_millis(50));
+    for _ in 0..5 {
+        let time = serves(&mut lab);
+        assert!(time < Duration::from_millis(500), "{time:?}");
+    }
+    let _ = stop.shutdown(Shutdown::Both);
+    flood.join().unwrap();
+}
+
+#[test]
+fn a_fast_sender_leaves_the_others_their_turn_and_waits_for_dart() {
+    let mut lab = Lab::new();
+    lab.room = 256 << 10;
+    let peer = opened(&mut lab);
+    let stop = peer.try_clone().unwrap();
+    let flood = flood(peer);
+    let mut most = 0;
+    for _ in 0..200 {
+        // Slower than the peer.
+        std::thread::sleep(Duration::from_millis(1));
+        assert!(lab.turn().iter().any(|s| s.kind == 5));
+        most = most.max(lab.core.backlog());
+    }
+    assert!(most <= 640 << 10, "{most}");
+    for _ in 0..5 {
+        let time = serves(&mut lab);
+        assert!(time < Duration::from_millis(500), "{time:?}");
+    }
+    let _ = stop.shutdown(Shutdown::Both);
+    flood.join().unwrap();
+}
+
+#[test]
+fn a_reset_is_heard_while_reading_rests() {
+    let mut lab = Lab::new();
+    let mut peer = opened(&mut lab);
+    lab.say = numbered(8, 9, 1, None);
+    lab.turn();
+    peer.write_all(b"unread").unwrap();
+    lab.say = record(6, &[&9u64.to_le_bytes()[..], &3u32.to_le_bytes(), &0u32.to_le_bytes(), b"abc"].concat());
+    pause(&mut lab, Duration::from_millis(50));
+    // It leaves with bytes unread, which resets the connection.
+    drop(peer);
+    let end = lab.until(6);
+    assert_eq!(end.id, 9);
+    assert_ne!(end.number, 0);
+}
+
+#[test]
+fn an_upgraded_connection_counts() {
+    let mut lab = Lab::with(|l| l.connections = 1);
+    let mut c = lab.client();
+    c.write_all(GET).unwrap();
+    let id = lab.until(1).id;
+    let mut b = id.to_le_bytes().to_vec();
+    b.extend_from_slice(&5u64.to_le_bytes());
+    b.extend_from_slice(&[0; 8]);
+    lab.say = record(13, &b);
+    lab.turn();
+    let mut second = lab.client();
+    second.write_all(GET).unwrap();
+    let end = Instant::now() + Duration::from_millis(600);
+    while Instant::now() < end {
+        assert!(lab.turn().iter().all(|s| s.kind != 1));
+    }
+    lab.say = record(7, &5u64.to_le_bytes());
+    lab.until(1);
 }

@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use mio::net::{TcpListener, TcpStream};
 use mio::{Interest, Token};
 
-use crate::batch::{Batch, Cx, Out};
+use crate::batch::{Batch, Cx, Out, SHARE};
 use crate::http1::{self, Chunked, Framing};
 use crate::listener::{self, Lease};
 use crate::wire::Reader;
@@ -132,8 +132,18 @@ pub struct Https {
     /// Whether the last accept ended because nobody waited.
     accepting: bool,
     draining: bool,
-    next_id: u32,
+    next_id: u64,
+    /// Connections that left HTTP and are open ([Pipes::adopted]).
+    ///
+    /// [Pipes::adopted]: crate::pipe::Pipes::adopted
+    pub upgraded: usize,
+    /// Connections with more to read than their share of a turn.
+    again: Vec<usize>,
 }
+
+/// The bits of a request's id that say which connection it is on. The rest
+/// count requests, so a number comes again after 2^40 of them.
+const SLOT: u32 = 24;
 
 impl Https {
     /// An empty one that goes on with the numbers of this: Dart may still
@@ -164,6 +174,8 @@ impl Default for Https {
             accepting: true,
             draining: false,
             next_id: 0,
+            upgraded: 0,
+            again: Vec::new(),
         }
     }
 }
@@ -199,7 +211,7 @@ impl Https {
 
     pub fn accept(&mut self, cx: &mut Cx) {
         while let Some((l, _)) = &self.listener {
-            if self.open >= self.limits.connections {
+            if self.open + self.upgraded >= self.limits.connections {
                 self.accepting = false;
                 return;
             }
@@ -212,7 +224,7 @@ impl Https {
                         self.list.len() - 1
                     });
                     let both = Interest::READABLE | Interest::WRITABLE;
-                    if cx.registry.register(&mut sock, Self::token(k), both).is_err() {
+                    if k >> SLOT != 0 || cx.registry.register(&mut sock, Self::token(k), both).is_err() {
                         self.free.push(k);
                         continue;
                     }
@@ -267,7 +279,7 @@ impl Https {
     }
 
     fn find(&mut self, id: u64) -> Option<(usize, &mut Conn)> {
-        let k = (id & 0xffff_ffff) as usize;
+        let k = (id & ((1 << SLOT) - 1)) as usize;
         let c = self.conn(k)?;
         (id != 0 && c.id == id).then_some((k, c))
     }
@@ -583,7 +595,12 @@ impl Https {
     /// more, which no later event will say again.
     fn read(&mut self, k: usize, closed: bool, cx: &mut Cx) {
         let mut scratch = std::mem::take(cx.scratch);
+        let mut total = 0;
         while let Some(c) = self.conn(k) {
+            if total >= SHARE {
+                self.again.push(k);
+                break;
+            }
             let full = match &c.rx {
                 Rx::Busy(ahead) => ahead.len() >= MAX_AHEAD,
                 Rx::Stream(_, waiting) => *waiting >= WINDOW,
@@ -604,6 +621,7 @@ impl Https {
                     break;
                 }
                 Ok(n) => {
+                    total += n;
                     self.data(k, &scratch[..n], cx);
                     // On Unix a short read means there is no more, and the
                     // next bytes raise a new event.
@@ -622,9 +640,21 @@ impl Https {
         *cx.scratch = scratch;
     }
 
+    /// Whether [Https::resume] has something to do.
+    pub fn behind(&self) -> bool {
+        !self.again.is_empty()
+    }
+
+    /// Goes on with who had more to read than its share.
+    pub fn resume(&mut self, cx: &mut Cx) {
+        for k in std::mem::take(&mut self.again) {
+            self.read(k, true, cx);
+        }
+    }
+
     fn new_id(&mut self, k: usize) -> u64 {
-        self.next_id = self.next_id.wrapping_add(1).max(1);
-        (self.next_id as u64) << 32 | k as u64
+        self.next_id = ((self.next_id + 1) & (u64::MAX >> SLOT)).max(1);
+        self.next_id << SLOT | k as u64
     }
 
     /// Bytes of a client, in whatever state its connection is.
@@ -639,11 +669,6 @@ impl Https {
                     return;
                 }
                 Rx::Head(have, searched) => {
-                    // An empty line before a request (RFC 9112, 2.2).
-                    if have.is_empty() && matches!(data[0], b'\r' | b'\n') {
-                        data = &data[1..];
-                        continue;
-                    }
                     let before = have.len();
                     if before == 0 {
                         c.deadline = cx.now + if self.draining { FIRST.min(limits.head) } else { limits.head };
@@ -654,7 +679,10 @@ impl Https {
                         have.extend_from_slice(data);
                         have
                     };
-                    let end = http1::head_end(whole, *searched);
+                    let end = match http1::head_end(whole, *searched) {
+                        Ok(end) => end,
+                        Err(status) => return self.refuse(k, status, cx),
+                    };
                     if end.unwrap_or(whole.len()) > limits.head_bytes {
                         return self.refuse(k, 431, cx);
                     }

@@ -23,6 +23,11 @@ const TICK: Duration = Duration::from_millis(250);
 /// the core is gone, and it is as new.
 pub const BROKEN: i64 = i64::MIN;
 
+/// The token of the [Waker] that ends the helper thread's wait.
+///
+/// [Waker]: mio::Waker
+pub const WAKE: Token = Token(1);
+
 /// The record that panics.
 pub const PANIC: u32 = 0xDEAD;
 
@@ -69,32 +74,44 @@ impl Core {
         self.http.open()
     }
 
-    pub fn next_tick(&self) -> Instant {
+    fn next_tick(&self) -> Instant {
         self.ticked + TICK
     }
 
-    /// Whether a deadline can pass while nothing arrives.
-    pub fn ticks(&self) -> bool {
-        self.http.ticks() || self.pipes.ticks()
+    /// When there is something to do though nothing arrives: at once, for
+    /// what a turn left, or when a deadline may have passed.
+    pub fn due(&self) -> Option<Instant> {
+        if self.http.behind() || self.pipes.unread() {
+            return Some(self.now);
+        }
+        (self.http.ticks() || self.pipes.ticks()).then(|| self.next_tick())
+    }
+
+    /// Bytes that Dart has not taken.
+    pub fn backlog(&self) -> usize {
+        self.batch.left()
     }
 
     /// Takes the records in `from`, does the I/O, and copies what is ready
     /// into `to`. Waits up to `budget` when nothing is. [BROKEN] for records
-    /// that make no sense.
+    /// that make no sense. With no room in `to` it only takes.
     pub fn turn(&mut self, from: &[u8], to: &mut [u8], budget: Duration) -> i64 {
         self.now = Instant::now();
         if self.submit(from).is_none() {
             self.reset();
             return BROKEN;
         }
-        if self.pipes.unread() {
+        // What the last turn left goes on, each with its share again.
+        if !to.is_empty() {
+            self.http.resume(cx!(self));
             self.pipes.resume(cx!(self));
         }
         let mut wait = Duration::ZERO;
         let until = self.now + budget;
         loop {
-            // What is ready goes to Dart first when it fills a batch.
-            if self.batch.b.len() < to.len() {
+            // Also while much waits for Dart: one busy socket must not keep
+            // the others, and the deadlines, from their turn.
+            if !to.is_empty() {
                 self.poll_once(if self.batch.is_empty() { wait } else { Duration::ZERO });
                 if self.now >= self.next_tick() {
                     self.ticked = self.now;
@@ -106,7 +123,7 @@ impl Core {
                 return self.batch.take(to);
             }
             self.now = Instant::now();
-            if self.now >= until {
+            if self.now >= until || self.http.behind() {
                 return 0;
             }
             wait = until - self.now;
@@ -134,8 +151,10 @@ impl Core {
         {
             debug_assert!(false, "poll: {e}");
         }
+        self.http.upgraded = self.pipes.adopted();
         for e in self.events.iter() {
             match e.token() {
+                WAKE => {}
                 LISTENER => self.http.accept(cx!(self)),
                 Token(t) if t % 2 == 0 => self.http.event(t, e, cx!(self)),
                 Token(t) => self.pipes.event(t, e, cx!(self)),
