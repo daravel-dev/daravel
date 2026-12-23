@@ -143,6 +143,33 @@ void _suite(String url) {
     });
   }
 
+  test('a sweep that lasts until the next heartbeats drops the members of '
+      'the dead on every channel', () async {
+    final crashed = state('daravel-worker-1');
+    await crashed.beat();
+    for (var i = 0; i < 50; i++) {
+      await crashed.call('join', {
+        'channel': 'presence-$i',
+        'socket': '1.$i',
+        'user_id': '7',
+        'user_info': null,
+      });
+    }
+    await silence('daravel-worker-1');
+    final other = state('daravel-worker-2');
+    for (var i = 0; i < 5; i++) {
+      await other.beat();
+    }
+    var sweeping = true;
+    final sweep = other.beat().whenComplete(() => sweeping = false);
+    while (sweeping) {
+      await Future<void>.delayed(const Duration(milliseconds: 2));
+      await other.beat();
+    }
+    await sweep;
+    expect(await client.scan(match: '$prefix*members*').toList(), isEmpty);
+  });
+
   test('a presence channel holds at most max_members users (#152)', () async {
     final worker = state('daravel-worker-1');
     await worker.beat();

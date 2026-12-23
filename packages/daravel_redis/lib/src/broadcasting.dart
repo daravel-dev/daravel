@@ -131,7 +131,10 @@ final class RedisChannelState implements ChannelState {
       return;
     }
     for (final channel in await _names(_channels)) {
-      if ((await _live(channel)).isEmpty) {
+      // Also while a heartbeat is on its way, which this may last until:
+      // the dead are forgotten below, and nothing else looks for them.
+      final (members, _) = await _read(channel, bury: true);
+      if (members.isEmpty) {
         await _unlist(channel);
       }
     }
@@ -243,14 +246,18 @@ return users
   Future<List<_Member>> _live(String channel) async =>
       (await _read(channel)).$1;
 
-  /// [_live], and the servers that stopped beating.
-  Future<(List<_Member>, Set<String>)> _read(String channel) async {
+  /// [_live], and the servers that stopped beating, whose connections are
+  /// dropped with [bury], or when this server may ([_mayBury]).
+  Future<(List<_Member>, Set<String>)> _read(
+    String channel, {
+    bool bury = false,
+  }) async {
     final members = await _entries(channel);
     final dead = await _silent(
       ({for (final m in members) m.server}..remove(instance)).toList(),
     );
     if (dead.isNotEmpty) {
-      if (_mayBury) {
+      if (bury || _mayBury) {
         await _drop(channel, [
           for (final m in members)
             if (dead.contains(m.server)) m.socket,
