@@ -49,7 +49,8 @@ DARAVEL_ENGINE=native build/server/bundle/bin/server
   whatever `DARAVEL_ENGINE` says.
 - With several isolates, a worker that is lost (an `OutOfMemoryError`, say)
   ends the server with exit code 1 instead of being replaced: the library
-  would go on handing it connections. Run the server under something that
+  would go on handing it connections. (With `HTTP_NATIVE_BACKEND=core` only
+  that worker is replaced, as on `dart:io`.) Run the server under something that
   starts it again after a failure (systemd's `Restart=on-failure`, Docker's
   `--restart unless-stopped`).
 

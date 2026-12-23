@@ -37,6 +37,7 @@ extension _TransportServing on ServerEngine {
     }
     _listener = listener;
     _transportName = name;
+    _transportClosesWithIsolate = transport.info.closesWithIsolate;
     kernel.defaultTimeout = options.requestTimeout;
     // dartisan doctor --live: measured while the server runs.
     app.startLiveDoctor();

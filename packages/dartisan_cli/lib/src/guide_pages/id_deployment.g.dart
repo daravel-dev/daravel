@@ -1148,14 +1148,15 @@ Peralihan itu hanya catatan: `doctor --production` tidak gagal karenanya.
 Jalankan di mesin yang melayani, di dalam build bundle: mesin yang mem-build
 bisa punya library C atau CPU yang berbeda.
 
-Isolate dari `APP_ISOLATES` (sampai 1024) berbagi satu server native di port
-itu. Server itu tidak diberi tahu ketika sebuah isolate berakhir tanpa
+Dengan `relic`, isolate dari `APP_ISOLATES` (sampai 1024) berbagi satu server
+native di port itu. Server itu tidak diberi tahu ketika sebuah isolate berakhir tanpa
 menutupnya (`OutOfMemoryError`, stack overflow, worker yang dimatikan karena
 event loop-nya macet): ia terus memberi worker yang hilang itu jatah koneksi
 baru, yang tidak dijawab siapa pun. Karena itu server yang kehilangan worker
-di engine ini mencatatnya di level `error`, men-drain worker lainnya, lalu
-berakhir dengan exit code 1, padahal di `dart:io` supervisor mengganti worker
-itu. Jalankan di bawah sesuatu yang menyalakannya lagi setelah gagal:
+di `relic` mencatatnya di level `error`, men-drain worker lainnya, lalu
+berakhir dengan exit code 1, sedangkan di `dart:io` dan di
+[core milik Daravel sendiri](#core-milik-daravel-sendiri) supervisor hanya
+mengganti worker itu. Jalankan di bawah sesuatu yang menyalakannya lagi setelah gagal:
 `Restart=on-failure` di systemd (atau `always`, seperti di unit-unit di
 bawah), `--restart on-failure` atau `unless-stopped` di Docker (`restart:` di
 Compose), `restartPolicy: Always` di Kubernetes, atau `APP_PROCESSES`. Tanpa
@@ -1378,8 +1379,9 @@ Bagian-bagian di atas menjelaskan `relic`. Core ini lebih dekat ke `dart:io`:
 berlaku seperti di sana, dan seperti `dart:io` ia menolak trailer setelah body
 chunked serta baris kosong sebelum sebuah request.
 `HTTP_NATIVE_CHUNKED_BODIES` tidak berlaku baginya: body chunked diterima
-seperti di `dart:io`. `HTTP_NATIVE_MAX_CONNECTIONS` juga menghitung WebSocket.
-Yang sengaja berbeda:
+seperti di `dart:io`. Worker isolate yang hilang diganti seperti di sana:
+koneksinya ditutup, dan yang lain terus melayani di port yang sama.
+`HTTP_NATIVE_MAX_CONNECTIONS` juga menghitung WebSocket. Yang sengaja berbeda:
 
 - **Lebih banyak request ditolak.** `400` dan koneksinya ditutup, sedangkan
   `dart:io` melayaninya: tidak ada field `Host` di HTTP/1.1; field yang

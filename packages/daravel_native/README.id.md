@@ -1,5 +1,5 @@
 <!-- source: README.md -->
-<!-- sha256:6dc0563e7864 -->
+<!-- sha256:047eb7710528 -->
 <img src="https://raw.githubusercontent.com/daravel-dev/daravel/main/docs/brand/png/daravel-icon-128.png" alt="Daravel" width="64" align="right">
 
 # daravel_native
@@ -55,7 +55,9 @@ DARAVEL_ENGINE=native build/server/bundle/bin/server
   apa pun isi `DARAVEL_ENGINE`.
 - Dengan beberapa isolate, worker yang hilang (misalnya karena
   `OutOfMemoryError`) mengakhiri server dengan exit code 1, bukan diganti:
-  library itu akan terus memberinya koneksi. Jalankan server di bawah
+  library itu akan terus memberinya koneksi. (Dengan
+  `HTTP_NATIVE_BACKEND=core` hanya worker itu yang diganti, seperti di
+  `dart:io`.) Jalankan server di bawah
   sesuatu yang menyalakannya lagi setelah gagal (`Restart=on-failure` di
   systemd, `--restart unless-stopped` di Docker).
 
