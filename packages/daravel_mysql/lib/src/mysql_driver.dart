@@ -1748,9 +1748,14 @@ final class MySqlDriver
   Future<T> transaction<T>(Future<T> Function(QueryExecutor tx) body) =>
       _withConnection((connection) async {
         try {
-          return await connection.transactional<T>(
-            (tx) => body(_executor(tx, inTransaction: true)),
-          );
+          return await connection.transactional<T>((tx) async {
+            final executor = _executor(tx, inTransaction: true);
+            try {
+              return await body(executor);
+            } finally {
+              executor._isOver = true;
+            }
+          });
         } finally {
           if (_joined != null) {
             await _leave(connection);
@@ -1808,6 +1813,19 @@ final class _MySqlExecutor implements ColumnSelect, UnpreparedExecutor {
 
   /// Inside a transaction: no client backstop (a ROLLBACK would wait).
   final bool inTransaction;
+
+  /// Whether the body of the transaction has returned: a statement that comes
+  /// now would run after its COMMIT, on its own.
+  bool _isOver = false;
+
+  void _ensureOpen() {
+    if (_isOver) {
+      throw const MySQLClientException(
+        'The transaction has ended, and this statement of it came too late. '
+        'Await every statement in the body of a transaction.',
+      );
+    }
+  }
 
   @override
   final SqlDialect dialect;
@@ -2157,6 +2175,7 @@ final class _MySqlExecutor implements ColumnSelect, UnpreparedExecutor {
   /// this connection are forgotten.
   @override
   Future<void> unprepared(String sql) async {
+    _ensureOpen();
     await _run(sql, const [], checked: false);
   }
 
@@ -2324,6 +2343,7 @@ final class _MySqlExecutor implements ColumnSelect, UnpreparedExecutor {
     String sql, [
     List<Object?> bindings = const [],
   ]) async {
+    _ensureOpen();
     final known = _columns[sql];
     final result = await _run(sql, bindings, rows: my.RowsWanted(known: known));
     final columns = result.resultColumns;
@@ -2344,6 +2364,7 @@ final class _MySqlExecutor implements ColumnSelect, UnpreparedExecutor {
     String sql,
     List<Object?> bindings,
   ) async {
+    _ensureOpen();
     final known = _columns[sql];
     final result = await _run(
       sql,
@@ -2410,6 +2431,7 @@ final class _MySqlExecutor implements ColumnSelect, UnpreparedExecutor {
 
   @override
   Future<int> execute(String sql, [List<Object?> bindings = const []]) async {
+    _ensureOpen();
     if (inTransaction && bindings.isEmpty && sql.length <= 48) {
       if (_nested.firstMatch(sql) case final match?) {
         return _connection.inOneTurn(
@@ -2554,6 +2576,7 @@ final class _MySqlExecutor implements ColumnSelect, UnpreparedExecutor {
     String sql, [
     List<Object?> bindings = const [],
   ]) async {
+    _ensureOpen();
     final id = (await _run(sql, bindings)).lastInsertID;
     return id == BigInt.zero ? null : id.toInt();
   }

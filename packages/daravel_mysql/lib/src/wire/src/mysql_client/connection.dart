@@ -143,6 +143,18 @@ class MySQLConnection {
   static bool _endsTransaction(int code) =>
       code == 1213 || code == 1020 || code == 1206;
 
+  /// Daravel: whether the callback of the transaction has ended: what it left
+  /// behind has nobody to do something about an error.
+  bool _callbackEnded = false;
+
+  /// Daravel: the error that ended the callback, or the first one after it:
+  /// nothing of the callback that still waits for its turn is sent then.
+  (Object, StackTrace)? _transactionFailedAt;
+
+  void _noteAfterCallback(Object error, StackTrace stackTrace) {
+    if (_callbackEnded) _transactionFailedAt ??= (error, stackTrace);
+  }
+
   /// See `queueConcurrentCalls` in [createConnection].
   final bool _queueConcurrentCalls;
 
@@ -1646,13 +1658,22 @@ class MySQLConnection {
     while (_transactionGate != null && !_inOwnTransaction) {
       await _transactionGate!.future;
     }
+    final inTransaction = !always && _inOwnTransaction;
     final previous = _commandTail;
     final turn = _commandTail = _Turn();
     try {
       if (previous != null) {
         await previous.over;
+        if (inTransaction && _transactionFailedAt != null) {
+          throw MySQLClientException(
+              "The transaction has failed, and this statement of it, which "
+              "waited for the one before, was never sent.");
+        }
       }
       return await _inTransactionOf(command, always);
+    } catch (error, stackTrace) {
+      if (inTransaction) _noteAfterCallback(error, stackTrace);
+      rethrow;
     } finally {
       _releaseTurnWhenIdle(turn);
     }
@@ -1709,15 +1730,28 @@ class MySQLConnection {
       FutureOr<T> Function(MySQLConnection conn) callback) async {
     // A failing START or ROLLBACK leaves no transaction state behind.
     _transactionEndedBy = null;
+    _callbackEnded = false;
+    _transactionFailedAt = null;
     await execute("START TRANSACTION");
 
     try {
       final result = await callback(this);
+      // Daravel: success has everything, so what the callback left behind
+      // must end well first.
+      _callbackEnded = true;
+      while (_commandTail != null) {
+        await _commandTail!.over;
+      }
+      if (_transactionFailedAt case (final error, final stackTrace)?) {
+        Error.throwWithStackTrace(error, stackTrace);
+      }
       // Daravel: throws when the server has rolled back, though the callback
       // caught that error.
       await execute("COMMIT");
       return result;
     } catch (e, stackTrace) {
+      _callbackEnded = true;
+      _noteAfterCallback(e, stackTrace);
       try {
         // Daravel: sent also when the server has rolled back, and only it:
         // statements of the callback may still wait for their turn.
@@ -3281,6 +3315,9 @@ final class _BufferedReply {
       _connection
           ._stopCommand(answered.future, time, mayKill)
           .then<void>((_) {}, onError: (Object error, StackTrace stackTrace) {
+        if (inTransaction && turn != null) {
+          _connection._noteAfterCallback(error, stackTrace);
+        }
         _endTurn();
         _result.completeError(error, stackTrace);
       });
@@ -3323,8 +3360,14 @@ final class _BufferedReply {
       return;
     }
     _endLimit();
-    if (inTransaction && error is MySQLServerException) {
-      _connection._noteErrorInTransaction(error);
+    if (inTransaction) {
+      if (error is MySQLServerException) {
+        _connection._noteErrorInTransaction(error);
+      }
+      // Of a turn that commands share, its caller sees to that.
+      if (turn != null) {
+        _connection._noteAfterCallback(error, stackTrace ?? StackTrace.current);
+      }
     }
     _endTurn();
     _result.completeError(error, stackTrace);

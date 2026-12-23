@@ -893,6 +893,21 @@ batas menandakan cache yang lebih besar akan membantu.
 `MySqlDriver(statementCacheSize:, metrics:)` mengatur keduanya bila Anda
 membuat driver sendiri.
 
+### Statement yang ditinggalkan transaksi di MySQL dan MariaDB
+<!-- sha256:88d32592b1d7 -->
+
+Transaksi yang body-nya selesai saat masih ada statement yang berjalan,
+karena kurang `await`, tetap utuh: yang berhasil memiliki semuanya, yang
+gagal tidak memiliki apa pun. Statement itu berjalan menurut urutannya
+sebelum `COMMIT`. Bila satu gagal (misalnya kunci ganda, atau nilai yang
+tidak bisa dikirim), yang di belakangnya tidak dikirim, semuanya
+di-rollback, dan transaksinya melempar error itu. Hal yang sama berlaku
+untuk yang masih menunggu saat body-nya melempar error. Error yang ditunggu
+dan ditangkap oleh body itu sendiri tidak dihitung: MySQL melanjutkan
+setelah sebagian besar error, dan begitu pula transaksinya. Error yang
+datang selagi body-nya masih berjalan hanya sampai kepada yang menunggu
+statement-nya, jadi pakai `await` pada setiap statement.
+
 ### Client PostgreSQL
 <!-- sha256:d5a0450288cc -->
 
