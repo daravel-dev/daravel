@@ -2410,13 +2410,13 @@ final class _TransactionScope implements GivenUpLevel {
   }
 
   /// Throws for [sql], which this level or one inside it asks of a connection
-  /// without a transaction, when the body was given up. A transaction on
-  /// another connection inside such a body has an outcome of its own, and goes
-  /// on.
+  /// without a transaction, when the body was given up, unless it is what that
+  /// must still do ([_sparesWork]). A transaction on another connection inside
+  /// such a body has an outcome of its own, and goes on.
   void ensureNotGivenUp(String sql) {
     _TransactionScope? level = this;
     while (level != null) {
-      if (level._isGivenUp) {
+      if (level._isGivenUp && !level._sparesWork) {
         level.throwEnded(sql);
       }
       if (level._parent == null) {
@@ -2424,6 +2424,18 @@ final class _TransactionScope implements GivenUpLevel {
       }
       level = level.around;
     }
+  }
+
+  /// Whether the current zone does what the body of this level must still do
+  /// when it is given up ([CancellationToken.uncancellable]): a lock given
+  /// back, a half made row deleted.
+  bool get _sparesWork {
+    final from = CancellationToken.uncancellableFrom;
+    var level = from?[DatabaseManager._scopeKey] as _TransactionScope?;
+    while (level != null && !identical(level, this)) {
+      level = level.around;
+    }
+    return level != null;
   }
 
   @override

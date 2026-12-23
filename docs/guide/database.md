@@ -585,7 +585,9 @@ Two databases do not commit together, so mind the order:
   and the outer transaction goes on without it. Whatever the body still asks of
   the outer connection then throws: a `TransactionTimeoutException`, an
   `OperationCancelledException` or a `StateError`. A body that was given up
-  gets that error from every connection.
+  gets that error from every connection, except in
+  `CancellationToken.uncancellable`: what runs there still reaches a connection
+  without a transaction, so a lock taken there is given back.
 - When the outer transaction ends first (its `timeout:` passed, or its body
   did not `await` the inner one), the inner one goes on and commits or rolls
   back by itself. Whatever names the outer connection there throws the same

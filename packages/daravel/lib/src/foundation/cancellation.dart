@@ -30,6 +30,14 @@ final class CancellationToken {
   static CancellationToken? get current =>
       Zone.current[_key] as CancellationToken?;
 
+  static final Object _spared = Object();
+
+  /// The zone that [uncancellable] was called in, for work inside it that no
+  /// [run] made cancellable again. Work can be given up without a token too (a
+  /// `DB.transaction` past its timeout), and this is spared then as well.
+  @internal
+  static Zone? get uncancellableFrom => Zone.current[_spared] as Zone?;
+
   static final Stopwatch _clock = Stopwatch()..start();
 
   bool _cancelled = false;
@@ -198,10 +206,11 @@ final class CancellationToken {
 
   /// Runs [body] with this token as [current].
   R run<R>(R Function() body) =>
-      runZoned(body, zoneValues: <Object?, Object?>{_key: this});
+      runZoned(body, zoneValues: <Object?, Object?>{_key: this, _spared: null});
 
   /// Runs [body] with no [current] token: for what cancelled work must still
-  /// do, or the cancel does harm. Giving back a lock, undoing half a change,
+  /// do, or the cancel does harm. A `DB.transaction` around it that was given
+  /// up does not stop its queries on another connection either. Giving back a lock, undoing half a change,
   /// and work whose result others wait for run to their end this way.
   ///
   /// ```dart
@@ -215,9 +224,10 @@ final class CancellationToken {
   ///
   /// Keep [body] short: nothing stops it. For several steps that belong
   /// together, [unbroken] first asks whether the work is still wanted.
-  static R uncancellable<R>(R Function() body) => current == null
-      ? body()
-      : runZoned(body, zoneValues: <Object?, Object?>{_key: null});
+  static R uncancellable<R>(R Function() body) => runZoned(
+    body,
+    zoneValues: <Object?, Object?>{_key: null, _spared: Zone.current},
+  );
 
   /// Runs [steps] to their end once they have begun: for steps that do harm
   /// when only the first of them happen, such as taking the old roles away

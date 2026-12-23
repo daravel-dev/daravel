@@ -618,7 +618,10 @@ Dua database tidak di-commit bersamaan, jadi perhatikan urutannya:
   savepoint itu di-rollback dan transaksi luar berjalan terus tanpanya. Apa pun
   yang masih diminta body itu dari koneksi luar akan melempar
   `TransactionTimeoutException`, `OperationCancelledException`, atau
-  `StateError`. Body yang dihentikan mendapat error itu dari semua koneksi.
+  `StateError`. Body yang dihentikan mendapat error itu dari semua koneksi,
+  kecuali di dalam `CancellationToken.uncancellable`: yang berjalan di sana
+  tetap bisa memakai koneksi tanpa transaksi, sehingga lock yang diambil di
+  situ tetap dilepas.
 - Jika transaksi luar berakhir lebih dulu (`timeout:`-nya terlampaui, atau
   body-nya tidak meng-`await` transaksi dalam), transaksi dalam tetap berjalan
   dan di-commit atau di-rollback sendiri. Apa pun di sana yang menyebut koneksi

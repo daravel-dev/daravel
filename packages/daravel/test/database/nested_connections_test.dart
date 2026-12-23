@@ -886,6 +886,112 @@ void nestedConnectionTests(TwoConnections open) {
       }, timeout: const Timeout(Duration(seconds: 20)));
     }
 
+    for (final MapEntry(key: name, value: giveUp) in ways.entries) {
+      test('$name, but not what it has to clean up', () async {
+        final wait = Completer<void>();
+        final ended = Completer<List<Object?>>();
+        await expectLater(
+          giveUp(() async {
+            await insert('a', 1);
+            await wait.future;
+            final told = <Object?>[];
+            for (final work in <Future<void> Function()>[
+              // As a lock gives itself back, and a half made row goes.
+              () => CancellationToken.uncancellable(
+                () => db.table(tables['a']!, connection: 'a').delete(),
+              ),
+              () => CancellationToken.uncancellable(
+                () => on('a', () => insert('a', 2)),
+              ),
+              // One that begins inside has a limit of its own.
+              () => CancellationToken.uncancellable(
+                () => on('a', () async {
+                  await Future<void>.delayed(const Duration(milliseconds: 60));
+                  await insert('b', 3);
+                }, timeout: const Duration(milliseconds: 20)),
+              ),
+              () => insert('a', 4),
+            ]) {
+              told.add(
+                await work().then<Object?>(
+                  (_) => null,
+                  onError: (Object error) => error,
+                ),
+              );
+            }
+            ended.complete(told);
+          }),
+          givenUp,
+        );
+        wait.complete();
+        expect(await ended.future, [
+          isNull,
+          isNull,
+          isA<TransactionTimeoutException>(),
+          isNotNull,
+        ]);
+        // The one that was given up asks for its row on b later.
+        await Future<void>.delayed(const Duration(milliseconds: 60));
+        expect(await rows(), [
+          [2],
+          isEmpty,
+        ]);
+      }, timeout: const Timeout(Duration(seconds: 20)));
+
+      test('$name, and gives back the lock it took', () async {
+        await db.statement('DROP TABLE IF EXISTS nested_locks', null, 'a');
+        await db.statement(
+          'CREATE TABLE nested_locks '
+              '(${db.dialectOf('a').isMySqlFamily ? '`key`' : '"key"'} '
+              'VARCHAR(190) PRIMARY KEY, owner VARCHAR(190), '
+              'expiration INTEGER)',
+          null,
+          'a',
+        );
+        addTearDown(
+          () => db.statement('DROP TABLE IF EXISTS nested_locks', null, 'a'),
+        );
+        final store = DatabaseStore(
+          db,
+          connection: 'a',
+          lockTable: 'nested_locks',
+        );
+        Lock lock() => Lock(store, 'one', ttl: const Duration(hours: 1));
+        final wait = Completer<void>();
+        late Future<void> held;
+        await expectLater(
+          giveUp(() => held = lock().get(() => wait.future)),
+          givenUp,
+        );
+        expect(await lock().acquire(), isFalse);
+        wait.complete();
+        await held;
+        expect(await lock().acquire(), isTrue);
+      }, timeout: const Timeout(Duration(seconds: 20)));
+
+      test('$name, also in work that is not cancelled itself', () async {
+        final wait = Completer<void>();
+        final late = Completer<Object?>();
+        await expectLater(
+          CancellationToken.uncancellable(
+            () => giveUp(() async {
+              await wait.future;
+              late.complete(
+                await insert(
+                  'a',
+                  1,
+                ).then<Object?>((_) => null, onError: (Object error) => error),
+              );
+            }),
+          ),
+          givenUp,
+        );
+        wait.complete();
+        expect(await late.future, isNotNull);
+        expect(await ids('a'), isEmpty);
+      }, timeout: const Timeout(Duration(seconds: 20)));
+    }
+
     test('a query on a that waits behind a savepoint is not sent', () async {
       late Future<void> waiting;
       await on('a', () async {

@@ -550,7 +550,7 @@ yang sama, hanya blok key-nya yang disimpan, dan client sendiri menolak
 modulus di bawah 1024 bit.
 
 ### Beberapa database sekaligus
-<!-- sha256:bbaf4da3f75f -->
+<!-- sha256:b2de62f811fb -->
 
 Key `DB_*` mengonfigurasi satu database. Tambahkan yang lain dengan
 pengaturannya sendiri di `bootstrap/app.dart`, misalnya dari URL dalam
@@ -625,7 +625,10 @@ Dua database tidak di-commit bersamaan, jadi perhatikan urutannya:
   savepoint itu di-rollback dan transaksi luar berjalan terus tanpanya. Apa pun
   yang masih diminta body itu dari koneksi luar akan melempar
   `TransactionTimeoutException`, `OperationCancelledException`, atau
-  `StateError`. Body yang dihentikan mendapat error itu dari semua koneksi.
+  `StateError`. Body yang dihentikan mendapat error itu dari semua koneksi,
+  kecuali di dalam `CancellationToken.uncancellable`: yang berjalan di sana
+  tetap bisa memakai koneksi tanpa transaksi, sehingga lock yang diambil di
+  situ tetap dilepas.
 - Jika transaksi luar berakhir lebih dulu (`timeout:`-nya terlampaui, atau
   body-nya tidak meng-`await` transaksi dalam), transaksi dalam tetap berjalan
   dan di-commit atau di-rollback sendiri. Apa pun di sana yang menyebut koneksi
