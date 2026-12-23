@@ -3,6 +3,7 @@ import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:daravel/daravel.dart';
+import 'package:daravel/src/database/column_rows.dart';
 import 'package:daravel/src/database/postgres_infinity.dart';
 import 'package:daravel/src/database/result_buffer.dart';
 import 'package:test/test.dart';

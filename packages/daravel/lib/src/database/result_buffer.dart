@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import '../foundation/clock.dart';
+import 'column_rows.dart';
 import 'postgres_infinity.dart';
 
 /// How the bytes of a cell of a [ResultBuffer] are read: one code for each
@@ -74,29 +75,6 @@ abstract final class CellKind {
   static const int mysqlDateTime = 26;
 }
 
-/// The columns of the results of one statement.
-///
-/// A driver gives the *same object* for every execution of a statement while
-/// its columns do not change, so that what is worked out from it once is
-/// kept in [plan].
-final class ColumnTable {
-  /// Columns called [names], read as [kinds] ([CellKind]) says.
-  ColumnTable(List<String> names, this.kinds)
-    : names = List<String>.unmodifiable(names),
-      assert(names.length == kinds.length, 'one kind for each name');
-
-  /// The names, each of them once: a result with two columns of one name is
-  /// given in another form.
-  final List<String> names;
-
-  /// A [CellKind] for each column.
-  final Uint8List kinds;
-
-  /// What the ORM keeps with the columns (the place of each name, the keys
-  /// of the JSON, the casts). No driver reads or writes it.
-  Object? plan;
-}
-
 /// The rows of a result as they came from the server: one buffer, and where
 /// each cell starts and ends in it. Nothing is made for a row or a cell
 /// until it is read, and nothing that is read is kept.
@@ -113,14 +91,22 @@ final class ResultBuffer extends ListBase<Map<String, Object?>> {
     this.cells, {
     this.boxed = const <Object?>[],
     this.plain = false,
-  }) : _data = ByteData.sublistView(bytes),
+  }) : _kinds = columns.kinds!,
+       _data = ByteData.sublistView(bytes),
        assert(
          cells.length >= 2 * length * columns.names.length,
          'two offsets for each cell',
        );
 
-  /// The columns.
+  /// The most bytes a driver gives in this form: [ColumnRows] above it. A
+  /// model keeps the whole reply alive, and takes it along when it is sent to
+  /// another isolate.
+  static const int mostBytes = 64 * 1024;
+
+  /// The columns, with their [ColumnTable.kinds].
   final ColumnTable columns;
+
+  final Uint8List _kinds;
 
   /// The number of rows.
   @override
@@ -151,14 +137,12 @@ final class ResultBuffer extends ListBase<Map<String, Object?>> {
   Object? value(int row, int column) {
     final at = 2 * (row * columns.names.length + column);
     final start = cells[at];
-    return start < 0
-        ? null
-        : _value(columns.kinds[column], start, cells[at + 1]);
+    return start < 0 ? null : _value(_kinds[column], start, cells[at + 1]);
   }
 
   /// The values of a row, in the order of the columns: a new list.
   List<Object?> values(int row) {
-    final kinds = columns.kinds;
+    final kinds = _kinds;
     final count = kinds.length;
     final out = List<Object?>.filled(count, null);
     var at = 2 * row * count;
@@ -266,7 +250,7 @@ final class ResultBuffer extends ListBase<Map<String, Object?>> {
       return -1;
     }
     final int number;
-    switch (columns.kinds[column]) {
+    switch (_kinds[column]) {
       case CellKind.int64Be:
         number = _data.getInt64(start);
       case CellKind.int64Le:

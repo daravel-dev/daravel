@@ -1,4 +1,5 @@
 import 'dart:collection';
+import 'dart:typed_data';
 
 import 'package:meta/meta.dart';
 
@@ -29,13 +30,24 @@ abstract interface class ColumnSelect implements QueryExecutor {
 ///
 /// A driver gives the same table for every execution of a statement while
 /// its columns do not change: what the models work out for the columns (the
-/// JSON keys, the casts) is then worked out once.
+/// JSON keys, the casts) is then worked out once. It is kept with the
+/// definition, found by the identity of the table, and never in here: a model
+/// holds its table and can be sent to another isolate.
 final class ColumnTable {
-  /// A table of [names], which hold no name twice.
-  ColumnTable(this.names);
+  /// A table of [names], which hold no name twice, read as [kinds] says when
+  /// the rows are a `ResultBuffer`.
+  ColumnTable(List<String> names, [this.kinds])
+    : names = List<String>.unmodifiable(names),
+      assert(
+        kinds == null || names.length == kinds.length,
+        'one kind for each name',
+      );
 
   /// The names, in the order of the cells of a row.
   final List<String> names;
+
+  /// A `CellKind` for each column, or null where the cells are values.
+  final Uint8List? kinds;
 
   late final Map<String, int> _places = {
     for (var i = 0; i < names.length; i++) names[i]: i,
