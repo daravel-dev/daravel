@@ -89,12 +89,16 @@ final class EnvEncryptCommand extends Command<int> {
       stderr.writeln(error.message);
       return 1;
     }
-    target.writeAsStringSync(
-      await encrypter.encrypt(
-        plain.readAsStringSync(),
-        readable: args['readable'] as bool,
-      ),
+    final encrypted = await encrypter.encrypt(
+      plain.readAsStringSync(),
+      readable: args['readable'] as bool,
     );
+    if (encrypted.isEmpty) {
+      // An application refuses to boot with an empty encrypted file.
+      stderr.writeln('No variable to encrypt in ${plain.path}');
+      return 1;
+    }
+    target.writeAsStringSync(encrypted);
     if (args['prune'] as bool) {
       plain.deleteSync();
     }

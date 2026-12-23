@@ -38,6 +38,20 @@ final class NotifyWarehouse extends QueuedListener<OrderPlaced> {
       OrderPlaced(json['id']! as int);
 }
 
+final class NotifyManager extends QueuedListener<BigOrderPlaced> {
+  const NotifyManager();
+
+  @override
+  Future<void> handle(BigOrderPlaced event) async {}
+
+  @override
+  Map<String, Object?> eventToJson(BigOrderPlaced event) => {'id': event.id};
+
+  @override
+  BigOrderPlaced eventFromJson(Map<String, Object?> json) =>
+      BigOrderPlaced(json['id']! as int);
+}
+
 void main() {
   test(
     'listeners run by priority, once listeners drop out, subtypes match',
@@ -128,6 +142,30 @@ void main() {
       () => events.listenQueued<OrderPlaced>(NotifyWarehouse(log)),
       throwsA(isA<ConfigException>()),
     );
+  });
+
+  test('a listener may be registered or go while a job is pushed', () async {
+    final events = EventDispatcher();
+    final pushed = <String>[];
+    events.listenQueued<OrderPlaced>(NotifyWarehouse([]));
+    events.queuePusher = (job) async {
+      pushed.add(job.jobName);
+      if (events.hasListeners<BigOrderPlaced>()) {
+        events.forget<OrderPlaced>();
+      } else {
+        events.listenQueued<BigOrderPlaced>(const NotifyManager());
+      }
+      return 1;
+    };
+    await events.dispatch(const BigOrderPlaced(1));
+    expect(pushed, ['daravel:listener:NotifyWarehouse']);
+    await events.dispatch(const BigOrderPlaced(2));
+    expect(pushed.skip(1), [
+      'daravel:listener:NotifyWarehouse',
+      'daravel:listener:NotifyManager',
+    ]);
+    await events.dispatch(const BigOrderPlaced(3));
+    expect(pushed.skip(3), ['daravel:listener:NotifyManager']);
   });
 
   test(

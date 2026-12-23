@@ -1412,8 +1412,8 @@ dart run bin/dartisan.dart env:decrypt --key=base64:...   # back to .env
 At runtime, set `DARAVEL_ENV_ENCRYPTION_KEY` (or `LARAVEL_ENV_ENCRYPTION_KEY`)
 and the application decrypts `.env.encrypted` and `.env.{APP_ENV}.encrypted`
 in memory at boot; no plain `.env` is written to disk. The generated
-`.dockerignore` lets encrypted files into the image. A wrong key stops the
-boot with a clear error, and `dartisan doctor` warns when an encrypted file
+`.dockerignore` lets encrypted files into the image. A wrong key or a
+damaged file, an empty one too, stops the boot with a clear error, and `dartisan doctor` warns when an encrypted file
 has no key.
 
 `dartisan env:obfuscate --only=API_TOKEN` writes a Dart class whose values are
