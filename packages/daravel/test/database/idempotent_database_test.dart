@@ -508,8 +508,44 @@ void idempotentDatabaseTests(StoreServer server) {
       await expectReplay(app, run: 2);
     });
 
-    // Two connections that wait for each other. PostgreSQL ends the one that
-    // finds out, MySQL and MariaDB the one that wrote less.
+    /// Another connection that holds `cache_locks` and, once `updated` is
+    /// complete, wants the order 'x' as well, which the request changed by
+    /// then: the two wait for each other. PostgreSQL ends the one that finds
+    /// out, MySQL and MariaDB the one that wrote less: the request.
+    Future<({Completer<void> updated, Future<void> undone})> holdLocks(
+      List<Application> apps,
+    ) async {
+      await apps.first.run(() => DB.table('orders').insert({'item': 'x'}));
+      final locked = Completer<void>();
+      final updated = Completer<void>();
+      final other = apps.last.run(
+        () => DB.transaction(() async {
+          await DB.table('orders').insert([
+            for (var i = 0; i < 200; i++) {'item': 'heavy'},
+          ]);
+          await (server.connection == 'pgsql'
+              ? DB.statement('LOCK TABLE cache_locks IN EXCLUSIVE MODE')
+              : DB.select('SELECT * FROM cache_locks FOR UPDATE'));
+          locked.complete();
+          await updated.future;
+          // Not before the request waits for `cache_locks`: PostgreSQL ends the
+          // one that has waited for a second first.
+          while (server.connection == 'pgsql' &&
+              (await DB.select(
+                "SELECT 1 FROM pg_locks WHERE relation = 'cache_locks'::regclass "
+                'AND NOT granted',
+              )).isEmpty) {
+            await Future<void>.delayed(const Duration(milliseconds: 10));
+          }
+          await DB.table('orders').where('item', 'x').update({'item': 'y'});
+          throw const _Undo();
+        }),
+      );
+      final undone = expectLater(other, throwsA(isA<_Undo>()));
+      await locked.future;
+      return (updated: updated, undone: undone);
+    }
+
     // PostgreSQL loses the savepoint alone, so nothing is left to try again.
     for (final (attempts, status, ran) in [
       (1, 503, 0),
@@ -518,27 +554,7 @@ void idempotentDatabaseTests(StoreServer server) {
       test('a deadlock before the handler, with $attempts attempts: '
           '$status', () async {
         final apps = [await boot(), await boot()];
-        await apps.first.run(() => DB.table('orders').insert({'item': 'x'}));
-        final locked = Completer<void>();
-        final updated = Completer<void>();
-        final other = apps.last.run(
-          () => DB.transaction(() async {
-            await DB.table('orders').insert([
-              for (var i = 0; i < 200; i++) {'item': 'heavy'},
-            ]);
-            await (server.connection == 'pgsql'
-                ? DB.statement('LOCK TABLE cache_locks IN EXCLUSIVE MODE')
-                : DB.select('SELECT * FROM cache_locks FOR UPDATE'));
-            locked.complete();
-            await updated.future;
-            // The request waits for `cache_locks` by then.
-            await Future<void>.delayed(const Duration(milliseconds: 300));
-            await DB.table('orders').where('item', 'x').update({'item': 'y'});
-            throw const _Undo();
-          }),
-        );
-        final undone = expectLater(other, throwsA(isA<_Undo>()));
-        await locked.future;
+        final (:updated, :undone) = await holdLocks(apps);
         var tries = 0;
         around = (route) => DB.transaction(() async {
           tries++;
@@ -559,6 +575,112 @@ void idempotentDatabaseTests(StoreServer server) {
         expect((await send(apps.first)).status, 201);
         expect(runs, 1);
       });
+    }
+
+    if (server.connection == 'pgsql') {
+      // What fails is the COMMIT itself, with the error of the driver.
+      for (final fails in [false, true]) {
+        test(
+          'a COMMIT that the server refuses after a refusal: a '
+          '${fails ? '500, when the next try fails for itself' : '503'}',
+          () async {
+            final apps = [await boot(), await boot()];
+            await apps.first.run(
+              () => DB.table('orders').insert([
+                {'item': 'a'},
+                {'item': 'b'},
+              ]),
+            );
+            Future<void> serializable(int mine) async {
+              await DB.statement(
+                'SET TRANSACTION ISOLATION LEVEL SERIALIZABLE',
+              );
+              await DB.table('orders').get();
+              await DB.table('orders').where('id', mine).update({'item': 'c'});
+            }
+
+            var tries = 0;
+            Object? lost;
+            around = (route) async {
+              try {
+                return await DB.transaction(() async {
+                  if (++tries > 1) {
+                    throw StateError('of the application');
+                  }
+                  await serializable(1);
+                  // Beside it, and committed first: one of the two has to go.
+                  await apps.last.run(
+                    () => DB.transaction(() => serializable(2)),
+                  );
+                  return route();
+                }, attempts: fails ? 3 : 1);
+              } on Object catch (error) {
+                lost = error;
+                rethrow;
+              }
+            };
+            final response = await send(apps.first);
+            expect(runs, 0);
+            expect((response.status, tries), fails ? (500, 2) : (503, 1));
+            expect(response.headers.has('retry-after'), !fails);
+            expect(lost, fails ? isStateError : isNot(isA<QueryException>()));
+            around = (route) => DB.transaction(route);
+            expect(((await send(apps.first)).status, runs), (201, 1));
+          },
+        );
+      }
+    } else {
+      // PostgreSQL would lose the savepoint alone.
+      test('a transaction lost before the route began: a 503 too, though what '
+          'lost it was caught', () async {
+        final apps = [await boot(), await boot()];
+        final (:updated, :undone) = await holdLocks(apps);
+        var caught = 0;
+        around = (route) => DB.transaction(() async {
+          await DB.table('orders').where('id', 1).update({'item': 'z'});
+          updated.complete();
+          try {
+            await DB.transaction(
+              () => DB.table('cache_locks').insert({
+                'key': 'another',
+                'owner': 'me',
+                'expiration': 1,
+              }),
+            );
+          } on QueryException {
+            caught++;
+          }
+          return route();
+        });
+        final response = await send(apps.first);
+        await undone;
+        expect(caught, 1);
+        expect((response.status, runs), (503, 0));
+        expect(response.headers.has('retry-after'), isTrue);
+        around = (route) => DB.transaction(route);
+        expect(((await send(apps.first)).status, runs), (201, 1));
+      });
+
+      test(
+        'a next try that fails for itself before the route is a 500',
+        () async {
+          final apps = [await boot(), await boot()];
+          final (:updated, :undone) = await holdLocks(apps);
+          var tries = 0;
+          around = (route) => DB.transaction(() async {
+            if (++tries > 1) {
+              throw StateError('of the application');
+            }
+            await DB.table('orders').where('id', 1).update({'item': 'z'});
+            updated.complete();
+            return route();
+          }, attempts: 3);
+          final response = await send(apps.first);
+          await undone;
+          expect((response.status, tries, runs), (500, 2, 0));
+          expect(response.headers.has('retry-after'), isFalse);
+        },
+      );
     }
 
     test('a refusal gives the key back and leaves nothing', () async {
