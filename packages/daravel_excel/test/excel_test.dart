@@ -199,6 +199,15 @@ final class SecondSheet implements WithMultipleSheetImports {
   Map<Object, Object> sheets() => {'Dua': rows};
 }
 
+/// Where the link at [path] points to; empty when it is gone by now.
+String _target(String path) {
+  try {
+    return Link(path).targetSync();
+  } on FileSystemException {
+    return '';
+  }
+}
+
 void main() {
   late Directory dir;
   late Application app;
@@ -820,6 +829,32 @@ void main() {
           reason: 'Dua has one row, before startRow 2',
         );
       });
+    });
+
+    test('a file that a disk cannot read leaves nothing behind', () async {
+      final temp = Directory('${dir.path}/temp')..createSync();
+      await app.run(() async {
+        Storage.fake('uploads');
+        await IOOverrides.runZoned(
+          () => expectLater(
+            Excel.import(StudentsImport(), 'missing.csv', disk: 'uploads'),
+            throwsA(anything),
+          ),
+          getSystemTempDirectory: () => temp,
+        );
+      });
+      expect(temp.listSync(), isEmpty);
+      if (Platform.isLinux) {
+        expect(
+          [
+            for (final fd in Directory('/proc/self/fd').listSync())
+              if (fd is Link || FileSystemEntity.isLinkSync(fd.path))
+                _target(fd.path),
+          ].where((path) => path.startsWith(temp.path)),
+          isEmpty,
+          reason: 'no file is left open',
+        );
+      }
     });
 
     test('a file on a disk, an upload kept on disk', () async {
