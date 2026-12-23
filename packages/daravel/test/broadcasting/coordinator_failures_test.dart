@@ -180,6 +180,25 @@ void main() {
       expect(broadcastStats()['channels'], 0);
     });
 
+    test('a failed leave of an unsubscribe is tried again when the '
+        'connection closes', () async {
+      final client = await connect();
+      await client.next();
+      client.subscribe('news');
+      await client.next();
+      channel.failNext('channels', 'leave');
+      client.socket.add(
+        jsonEncode({
+          'event': 'pusher:unsubscribe',
+          'data': {'channel': 'news'},
+        }),
+      );
+      await client.ended;
+      await Future.wait(sessions);
+      expect((await info('news'))['occupied'], isFalse);
+      expect(errors, isEmpty);
+    });
+
     test('a join that fails leaves the channel neither subscribed nor '
         'counted', () async {
       final client = await connect();
