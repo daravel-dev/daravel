@@ -364,7 +364,7 @@ final class TestClient {
         !requestHeaders.containsKey('x-csrf-token')) {
       requestHeaders['x-xsrf-token'] = xsrfCookie;
     }
-    final sessionData = jar == null ? _session?.all : _session?.take();
+    final sessionData = jar == null ? _session?.all : _session?.take(jar);
     final request = Request.fake(
       method: method,
       path: uri,
@@ -459,19 +459,21 @@ final class _SessionSeed {
 
   /// What an earlier [TestClient.withSession] of the same client gave.
   final _SessionSeed? _before;
-  bool _applied = false;
+
+  /// The browsers that have it.
+  final Expando<bool> _applied = Expando();
 
   /// Everything given, for a client that starts a new session each time.
   Map<String, Object?> get all => {...?_before?.all, ..._data};
 
-  /// What no request of a browser has taken yet, now taken; `null` for
-  /// nothing.
-  Map<String, Object?>? take() {
-    final before = _before?.take();
-    if (_applied) {
+  /// What no request of the browser with [jar] has taken yet, now taken;
+  /// `null` for nothing.
+  Map<String, Object?>? take(CookieJar jar) {
+    final before = _before?.take(jar);
+    if (_applied[jar] ?? false) {
       return before;
     }
-    _applied = true;
+    _applied[jar] = true;
     return {...?before, ..._data};
   }
 }
