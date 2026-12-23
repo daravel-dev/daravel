@@ -1477,11 +1477,32 @@ final class Differential {
   Future<String?> compare(DiffCase c, [DiffStats? stats]) async {
     final (:data, :renamed, :kept) = plainKeys(c.data, c.rules);
     final plain = c.withData(data);
-    final now = await today(plain);
-    final then = await before(plain);
+    var now = await today(plain);
+    var then = await before(plain);
+    if ('${then.early} ${then.validated}'.contains(_cannotModify) &&
+        !'${now.early} ${now.validated}'.contains(_cannotModify)) {
+      // The frozen copy writes into the input when it puts what a rule below
+      // names into a parent it took whole. On an input that cannot be
+      // written to it is no reference, so both get one that can.
+      final writable = plain.withData(_writable(data)! as Map<String, Object?>);
+      now = await today(writable);
+      then = await before(writable);
+    }
     stats?.count(c, then, renamed: renamed, kept: kept);
     return now.differsFrom(then);
   }
+
+  static const String _cannotModify = 'Unsupported operation: Cannot modify';
+
+  static Object? _writable(Object? value) => switch (value) {
+    final List<Object?> list => <Object?>[
+      for (final item in list) _writable(item),
+    ],
+    final Map<String, Object?> map => <String, Object?>{
+      for (final MapEntry(:key, :value) in map.entries) key: _writable(value),
+    },
+    _ => value,
+  };
 
   /// The parts of the path API that are called without a validator, on
   /// [data]: `ValidationContext.dig` and `exists` and

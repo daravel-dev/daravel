@@ -6,8 +6,17 @@ import 'messages.dart';
 import 'object_rules.dart';
 import 'rule.dart';
 import 'rule_parser.dart';
-import 'rules.dart' show BooleanRule, ExcludeRule, IntegerRule, NumericRule;
+import 'rules.dart'
+    show
+        ArrayRule,
+        BooleanRule,
+        ExcludeRule,
+        IntegerRule,
+        ListRule,
+        MapRule,
+        NumericRule;
 import 'validated_data.dart';
+import 'validated_shape.dart';
 import 'validation_exception.dart';
 
 /// Validates a map of input against rules (BLUEPRINT_V2 §7.4).
@@ -101,10 +110,12 @@ final class Validator {
     _failed.clear();
     _excluded.clear();
     _nestedPatterns.clear();
+    _parents.clear();
+    _unnamed.clear();
     _input = data;
     // Laravel's filterConditionalRules: `when`/`unless` are decided once,
     // on the whole input, before any rule runs.
-    final resolved = {
+    final resolved = _resolved = {
       for (final MapEntry(:key, :value) in rules.entries)
         key: _resolveConditionals(value, key),
     };
@@ -117,6 +128,9 @@ final class Validator {
       for (final path in _attributes(pattern)) {
         _plan(path, pattern, list, plan);
       }
+    }
+    if (_unnamed.isNotEmpty) {
+      _unnamed.removeAll([for (final planned in plan) planned.path]);
     }
     _booleans = {
       for (final (:path, :pattern, :rules) in plan)
@@ -158,26 +172,74 @@ final class Validator {
     return validated();
   }
 
-  /// The subset of [data] covered by rules, keeping nested structure: each
-  /// level has the shape it has in [data] (a map stays a map, its keys as
-  /// sent; a list stays a list), so a key the client sent never decides
-  /// the length of a list.
+  static bool _excludesUnvalidated = true;
+
+  /// Makes [validated] give an array whole again when it has rules below it
+  /// (`'user': 'array', 'user.name': 'string'`), its other keys included,
+  /// as before 1.32. For every validator of the isolate: call it in the
+  /// `boot` of a provider (Laravel's
+  /// `Validator::includeUnvalidatedArrayKeys()`).
+  static void includeUnvalidatedArrayKeys() => _excludesUnvalidated = false;
+
+  /// The default: [validated] gives an array with rules below it with the
+  /// keys that have rules (Laravel's
+  /// `Validator::excludeUnvalidatedArrayKeys()`).
+  static void excludeUnvalidatedArrayKeys() => _excludesUnvalidated = true;
+
+  /// What the rules name of [data], keeping nested structure: each level has
+  /// the shape it has in [data] (a map stays a map, its keys as sent; a list
+  /// stays a list), so a key the client sent never decides the length of a
+  /// list.
+  ///
+  /// An attribute whose rule is `array`, `list` or `map` is given whole
+  /// where no rule is below it, else with the keys that have rules, as in
+  /// Laravel ([includeUnvalidatedArrayKeys] turns that off). `array:a,b`
+  /// names its keys, and a parent without one of these rules (`required`
+  /// alone) is named whole.
   ValidatedData validated() {
-    final result = <String, Object?>{};
-    final patterns = [
-      for (final key in rules.keys) PathPattern.parse(key),
-      ..._nestedPatterns,
-    ];
-    for (final pattern in patterns) {
-      for (final path in _attributes(pattern)) {
-        if (_isExcluded(path) || !path.lookup(_input).found) {
-          continue;
+    final resolved = _resolved ?? rules;
+    final input = _input;
+    if (_nestedPatterns.isEmpty &&
+        !resolved.keys.any((key) => key.contains('.') || key == '*')) {
+      // Each key names one attribute, whole.
+      final result = <String, Object?>{};
+      for (final key in resolved.keys) {
+        final value = input[key];
+        if (value != null || input.containsKey(key)) {
+          result[key] = value;
         }
-        _assign(result, _input, path);
       }
+      return ValidatedData(result);
     }
-    return ValidatedData(result);
+    final shape = ValidatedShape(
+      excluded: _excluded,
+      unnamed: _excludesUnvalidated ? _unnamed : const {},
+      parents: _excludesUnvalidated ? _parents : const {},
+      wholeParents: !_excludesUnvalidated,
+    );
+    for (final MapEntry(:key, value: list) in resolved.entries) {
+      shape.add(
+        PathPattern.parse(key),
+        parent: list.any(_namesChildren),
+        leavesOut: list.isNotEmpty && list.every(_onlyExcludes),
+      );
+    }
+    for (final pattern in _nestedPatterns) {
+      shape.add(pattern);
+    }
+    return ValidatedData(shape.of(input));
   }
+
+  static bool _onlyExcludes(Rule rule) =>
+      rule is ExcludeRule && rule.name == 'exclude';
+
+  /// Whether [rule] says of a map or list only that it is one, so rules
+  /// below it name what is given of it.
+  static bool _namesChildren(Rule rule) => switch (rule) {
+    ArrayRule(:final keys) => keys == null,
+    ListRule() || MapRule() => true,
+    _ => false,
+  };
 
   /// The attributes of the input that [pattern] matches, each as the path
   /// it was found at: a key that holds a dot or an asterisk is one key, as
@@ -199,6 +261,17 @@ final class Validator {
   /// (`items.2.meta`); [validated] includes them, as Laravel merges
   /// compiled rules into the validator's rules.
   final Set<PathPattern> _nestedPatterns = <PathPattern>{};
+
+  /// The rules of the last [run], `when` and `unless` decided.
+  Map<String, List<Rule>>? _resolved;
+
+  /// The attributes a `forEach` of the last [run] gave a rule that
+  /// [_namesChildren].
+  final Set<InputPath> _parents = <InputPath>{};
+
+  /// The attributes that got rules for their keys from a `forEachNested` of
+  /// the last [run], and none of their own.
+  final Set<InputPath> _unnamed = <InputPath>{};
 
   /// How deep `when`, `unless` and `forEach` may nest in one another. Laravel
   /// sets no limit; one here turns a `forEach` callback that returns itself
@@ -246,6 +319,9 @@ final class Validator {
     int depth = 0,
   ]) {
     if (!list.any((rule) => rule is ForEachRule)) {
+      if (depth > 0 && list.any(_namesChildren)) {
+        _parents.add(path);
+      }
       plan.add((path: path, pattern: pattern, rules: list));
       return;
     }
@@ -273,7 +349,11 @@ final class Validator {
         );
       }
     }
-    _plan(path, pattern, own, plan, depth + 1);
+    if (own.isEmpty && nested.isNotEmpty) {
+      _unnamed.add(path);
+    } else {
+      _plan(path, pattern, own, plan, depth + 1);
+    }
     for (final MapEntry(:key, value: rules) in nested.entries) {
       final below = PathPattern.exact(path).append(key);
       _nestedPatterns.add(below);
@@ -399,64 +479,6 @@ final class Validator {
       parameters: rule.parametersFor(context),
       overrides: overrides,
     );
-  }
-
-  /// Puts the value at [path] of [input] into [target], building each level
-  /// as it is in [input]: where [input] has a map, [target] gets a map with
-  /// the key as sent; where it has a list, a list, at an index that exists
-  /// in it (the gaps of what was not validated are `null`, as before).
-  /// Nothing here reads a map key as a number: a list is never longer than
-  /// the list it comes from.
-  static void _assign(
-    Map<String, Object?> target,
-    Map<String, Object?> input,
-    InputPath path,
-  ) {
-    Object current = target;
-    Object? source = input;
-    for (var i = 0; i < path.length; i++) {
-      final segment = path.segments[i].key;
-      final last = i == path.length - 1;
-      final Object? child;
-      final int? index;
-      switch (source) {
-        case final Map<Object?, Object?> map:
-          child = map[segment];
-          index = null;
-        case final List<Object?> list:
-          index = path.segments[i].indexIn(list.length);
-          if (index == null) {
-            return;
-          }
-          child = list[index];
-        default:
-          return;
-      }
-      Object? put(Object? existing) => last
-          ? child
-          : existing ??
-                (child is List<Object?> ? <Object?>[] : <String, Object?>{});
-      switch (current) {
-        case final Map<String, Object?> map when index == null:
-          final next = map[segment] = put(map[segment]);
-          if (last || next == null) {
-            return;
-          }
-          current = next;
-        case final List<Object?> list when index != null:
-          while (list.length <= index) {
-            list.add(null);
-          }
-          final next = list[index] = put(list[index]);
-          if (last || next == null) {
-            return;
-          }
-          current = next;
-        default:
-          return;
-      }
-      source = child;
-    }
   }
 
   /// Expands a wildcard [pattern] against [data] into concrete attributes.
