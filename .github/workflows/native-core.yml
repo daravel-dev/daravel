@@ -8,6 +8,11 @@ name: Native core
 # publishes it (packages/daravel_native/native/RELEASING.md). Elsewhere the
 # same is built and thrown away.
 #
+# It runs on a pull request that touches the engine: this package, or the part
+# of the framework that only an engine implements. The rest of the framework
+# is under the core too, and its HTTP and WebSocket suites run here, so main
+# has a run after every merge.
+#
 # Not every target is released, and the name of its job says so, whatever
 # colour GitHub gives a job that may fail:
 # - musl: there is no Dart SDK for it, so nothing can load the library from
@@ -16,19 +21,22 @@ name: Native core
 #   so that it keeps compiling, and marked as not for release.
 on:
   push:
+    branches: [main]
     tags: ["native-core-v[0-9]+.[0-9]+.[0-9]+"]
   pull_request:
     paths:
-      - "packages/daravel_native/native/**"
-      - "packages/daravel_native/hook/**"
-      - "packages/daravel_native/lib/src/core/**"
-      - "packages/daravel_native/lib/src/hook/**"
-      - "packages/daravel_native/tool/core_smoke.dart"
+      - "packages/daravel_native/**"
+      - "!packages/daravel_native/**/*.md"
+      - "packages/daravel/lib/src/foundation/client_sockets.dart"
+      - "packages/daravel/lib/src/http/json_cells.dart"
+      - "packages/daravel/lib/src/http/server_transport.dart"
+      - "packages/daravel/lib/src/http/transport_*.dart"
       - ".github/workflows/native-core.yml"
   workflow_dispatch:
 
-# A new push to a pull request cancels its older run; a tag's run is never
-# cancelled.
+# A new push to a pull request cancels its older run; one of main or of a tag
+# is never cancelled once it runs. Of the runs that wait on main, GitHub keeps
+# the newest.
 concurrency:
   group: native-core-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -85,6 +93,17 @@ jobs:
         env:
           HTTP_NATIVE_BACKEND: core
         run: dart test test/core --reporter=expanded
+      # Daravel's own suites through sockets, as ci.yml runs the first on
+      # relic_native. `publish` needs this job.
+      - name: Daravel's HTTP and WebSocket suites, on the core
+        working-directory: packages/daravel_native
+        env:
+          HTTP_NATIVE_BACKEND: core
+          DARAVEL_ENGINE: native
+          DARAVEL_TEST_TRANSPORT: socket
+        run: |
+          dart test test/daravel_http_suite_test.dart \
+            test/core_websocket_suite_test.dart --reporter=expanded
 
   build:
     name: Build ${{ matrix.target }}${{ matrix.note }}

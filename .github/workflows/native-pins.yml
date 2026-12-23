@@ -8,6 +8,7 @@ name: Native pins
 on:
   pull_request:
     paths:
+      - "packages/daravel_native/hook/**"
       - "packages/daravel_native/lib/src/hook/**"
       - "packages/daravel_native/tool/pin_core.dart"
       - ".github/workflows/native-pins.yml"

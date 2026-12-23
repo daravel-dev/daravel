@@ -27,11 +27,12 @@ bundles nothing and the server says at its start that it uses `dart:io`.
 
 1. **A pull request** with the change and a new `version` in
    `native/Cargo.toml`. Run `cargo check` in `native/` and in `native/fuzz/`:
-   both `Cargo.lock` files name the version. "Native core" and "Native
-   crates" have to pass. A crate that is new or moved needs its section in
-   `THIRD_PARTY_NOTICES.md`; the check says which. To run it yourself, in
-   the root of the repository: `dart run tool/native_notices.dart`, after
-   `cargo fetch --locked` in `native/`.
+   both `Cargo.lock` files name the version. "Native core" (with Daravel's
+   HTTP and WebSocket suites on the core) and "Native crates" have to pass. A
+   crate that is new or moved needs its section in `THIRD_PARTY_NOTICES.md`;
+   the check says which. To run it yourself, in the root of the repository:
+   `dart run tool/native_notices.dart`, after `cargo fetch --locked` in
+   `native/`.
 2. **Tag the merged commit** and push the tag:
    `git tag -a native-core-v0.2.0 -m "Native core 0.2.0" <commit>`, then
    `git push origin native-core-v0.2.0`. CI builds, loads, signs, and makes
@@ -43,9 +44,11 @@ bundles nothing and the server says at its start that it uses `dart:io`.
 4. **Pin it.** In `packages/daravel_native`: `dart run tool/pin_core.dart
    0.2.0`. It fetches the files, compares the sums and lets `gh attestation
    verify` say that CI built each from that tag, at the commit the tag names
-   now. Open a pull request with the
-   changed `core_pins.dart`; "Native pins" repeats the check and serves a
-   request with the library the hook fetched.
+   now. Open a pull request with the changed `core_pins.dart`. With the first
+   release, it also takes out "No library has been released yet" in the guide
+   (`docs/guide/deployment.md`) and the package's README, both also in
+   Indonesian. "Native pins" repeats the check and serves a request with the
+   library the hook fetched.
 5. **Release Daravel** as CONTRIBUTING.md says. Before its tag, start "Native
    pins" by hand on that branch: it fails when the Dart code has moved on and
    the pinned library no longer fits. Applications get the new core with the
