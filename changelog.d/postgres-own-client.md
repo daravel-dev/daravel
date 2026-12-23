@@ -11,3 +11,4 @@
 
 - PostgreSQL: a column that changes its type while the application runs can fail one transaction for each connection, with `0A000` or an error about the type, because the connection keeps statements made for the old one. Queries outside a transaction are prepared again and answered. `DB_STATEMENT_CACHE_SIZE=0` during the change avoids it. New and dropped columns are not affected. See [Database](docs/guide/database.md#the-postgresql-client).
 - PostgreSQL: a connection that keeps statements sets `plan_cache_mode` to `force_custom_plan` for its session, so that a query is planned for its values, as before. A setting of the role or the database stays.
+- New name in `package:daravel/daravel.dart` and `database.dart`: `PostgresClient`. An application with a class of that name hides one of the two in its import.
