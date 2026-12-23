@@ -294,7 +294,9 @@ Without stubs, every request answers an empty 200.
 `Http.fake` reads every part of a multipart request into
 `request.parts` (`ClientPart`: `name`, `filename`, `contentType`,
 `bytes`, `text`). `request.hasFile(name, contents:, filename:)` works like
-Laravel's `hasFile`, and `request.data()` gives each text field's value:
+Laravel's `hasFile`: it looks at every part, so a text field of that name counts
+too unless `filename:` is given. `request.data()` gives each text field's value,
+and each file as its `ClientPart`:
 
 ```dart
 http.assertSent(

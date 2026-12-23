@@ -281,7 +281,7 @@ response.header('content-type');
 - Dengan `retry`, hanya percobaan yang berhasil yang ditulis.
 
 ## Testing
-<!-- sha256:9a9b4b378ea7 -->
+<!-- sha256:2febc7047156 -->
 
 `Http.fake` menjawab request tanpa jaringan dan merekamnya:
 
@@ -316,7 +316,9 @@ kosong.
 `Http.fake` membaca setiap bagian request multipart ke `request.parts`
 (`ClientPart`: `name`, `filename`, `contentType`, `bytes`, `text`).
 `request.hasFile(name, contents:, filename:)` bekerja seperti `hasFile`
-di Laravel, dan `request.data()` memberi nilai setiap field teks:
+di Laravel: semua bagian diperiksa, jadi field teks dengan nama itu juga dihitung
+kecuali `filename:` diberikan. `request.data()` memberi nilai setiap field teks,
+dan setiap file sebagai `ClientPart`-nya:
 
 ```dart
 http.assertSent(
