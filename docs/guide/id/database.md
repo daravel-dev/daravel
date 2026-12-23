@@ -1691,7 +1691,7 @@ lagi yang perlu diketahui:
   product.refresh()` membaca nilai yang baru.
 
 ### Mengubah atau menghapus sebagian baris
-<!-- sha256:c06504b511b5 -->
+<!-- sha256:fa2e1eda83a9 -->
 
 `update`, `increment`, `decrement`, dan `delete` pada sebuah query menulis
 baris dari tabelnya sendiri yang akan dikembalikan `get()`: `limit` beserta
@@ -1746,7 +1746,11 @@ Beberapa worker yang mengambil baris dengan `where(...).limit(10).update(...)`
 pada saat yang sama mendapat baris yang berbeda. PostgreSQL memerlukan dua
 pernyataan untuk penulisan dengan limit, offset, atau join, dalam satu
 transaksi: yang pertama mengunci barisnya, yang kedua menulisnya. Di dalam
-`DB.transaction`, keduanya berjalan dalam sebuah savepoint.
+`DB.transaction`, keduanya berjalan dalam sebuah savepoint. Penguncian itu
+memerlukan `SELECT` pada tabelnya dan `UPDATE` pada paling sedikit satu kolomnya,
+juga untuk `delete`: role yang hanya boleh menghapus mendapat `QueryException`
+(`permission denied`). Dengan row level security, `delete` dengan limit melewati
+baris yang tidak boleh di-update role itu menurut policy mana pun, tanpa error.
 
 Tiga hal tidak terlihat oleh query builder. Tabel SQLite yang mendeklarasikan
 kolomnya sendiri bernama `_rowid_` menutupi alamat barisnya: limit atau join

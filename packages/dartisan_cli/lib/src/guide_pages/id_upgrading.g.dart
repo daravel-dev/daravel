@@ -141,7 +141,7 @@ yang disebutnya.
   query melakukan commit sendiri.
 - **MySQL dan MariaDB dengan `HTTP_CANCEL_ON_TIMEOUT=enforce`: jangan
   meninggalkan query di dalam handler.** Query yang dimulai handler dan tidak
-  ditunggu sebelum menjawab kini dihentikan pada timeout request; dulu berjalan
+  ditunggu sebelum menjawab kini bisa dihentikan pada timeout request; dulu berjalan
   sampai selesai. Lint `unawaited_futures` menemukan yang ada di handler `async`.
   Await query itu, atau mulai di `request.defer`, job antrean, atau
   `CancellationToken.uncancellable`
@@ -154,6 +154,12 @@ yang disebutnya.
   melempar `FormatException` untuknya; dulu hasilnya null.
 - **PostgreSQL: bind kata-kata untuk `tsquery` sebagai teks.** `DateTime` yang
   di-bind di sana dulu dibaca sebagai kata dalam tanda kutip, dan kini ditolak.
+- **Dengan `CACHE_LIMITER=database`, panggil `RateLimiter.attempt` sebelum
+  transaksi, bukan di dalamnya** (`git grep -niE "limiter.*\.attempt\("`). Di dalam
+  `DB.transaction` di koneksi yang sama, `attempt` kini melempar error database yang
+  mengakhiri transaksi itu, juga dengan `failClosed: true`: di PostgreSQL setiap
+  error query, di database lain misalnya deadlock. Dulu limiter menghitung sendiri
+  ([Rate limiting](routing.md#rate-limiting)).
 - **`Cache.flushLocks()` di store dari package lain** menjadi `UnsupportedError`
   bila store itu tidak memiliki `LockFlushingCacheStore`. Dulu tidak ada lock yang
   dilepas.
@@ -216,6 +222,9 @@ yang disebutnya.
   disebut untuk `author`; tanpa entri, semuanya dikembalikan seperti sebelumnya.
   Tulis nama kolomnya saja: relasi yang entrinya hanya berisi nama seperti
   `users.name` tidak dimuat, dan ditolak di mode strict.
+- **Log viewer mencari di entri seperti yang ditampilkan**, di halaman dan di
+  `/log-viewer/api/entries` dan `/api/tail`. Nilai yang disamarkan tidak lagi
+  ditemukan.
 - **`latestOfMany`, `oldestOfMany`, dan `ofMany` berisi satu baris di setiap
   query**, juga di `delete()`
   ([di bawah](#latestofmany-berisi-satu-baris-di-setiap-query)).
@@ -237,7 +246,8 @@ yang disebutnya.
   zona kalendernya kini menjadi saat yang disebutnya.
 - **Tolak sendiri saat store rate limit mati**, bila selama ini Anda mengandalkan
   exception untuk itu (`git grep -nE "tooManyAttempts|availableIn|\.remaining\("`).
-  Selama store mati, semuanya kini membaca hitungan server itu sendiri. Untuk
+  Selama store mati, semuanya kini membaca hitungan server itu sendiri, kecuali
+  sesudah error yang mengakhiri transaksi tempatnya dipanggil. Untuk
   menolak, pakai `attempt` dengan `failClosed: true`, atau limit dengan
   `failsClosed()` ([Rate limiting](routing.md#rate-limiting)).
 - **`COMPAT_LARAVEL_VERSION` 8 sampai 11: password lama tidak berlaku lagi**
@@ -454,8 +464,9 @@ seperti `authenticateSessions:`, tidak bisa dikompilasi dengan 1.31.
 
 1.32 tidak membawa migration sendiri, jadi tidak ada yang perlu di-rollback.
 Session, remember cookie, job di antrean, nilai di tabel cache, signed link, dan
-maintenance mode yang dibuat 1.32 tetap berfungsi dengan 1.31. Yang berikut tidak
-kembali dengan sendirinya:
+maintenance mode yang disimpan di file (`APP_MAINTENANCE_DRIVER=file`, nilai
+bawaannya) yang dibuat 1.32 tetap berfungsi dengan 1.31. Yang berikut tidak kembali
+dengan sendirinya:
 
 - **`.env`.** Bila Anda sudah memasang `APP_KEY` baru, pertahankan, beserta
   `APP_PREVIOUS_KEYS`: bila key lama dikembalikan, siapa pun yang login sejak itu
