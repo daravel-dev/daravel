@@ -8,8 +8,8 @@ import 'package:test/test.dart';
 
 import 'support/driver_values.dart';
 
-/// The values of [PostgresDriver] against a real server, with the client that
-/// the environment chooses. Runs when `DARAVEL_TEST_PG` is set.
+/// The values of [PostgresDriver] against a real server, with both clients.
+/// Runs when `DARAVEL_TEST_PG` is set.
 void main() {
   final url = Platform.environment['DARAVEL_TEST_PG'];
   if (url == null || url.isEmpty) {
@@ -21,15 +21,18 @@ void main() {
     return;
   }
   final uri = Uri.parse(url);
-  postgresValues(
-    'PostgresDriver',
-    () => PostgresDriver(
-      host: uri.host,
-      port: uri.port,
-      database: uri.path.substring(1),
-      username: uri.userInfo.split(':').first,
-      password: Uri.decodeComponent(uri.userInfo.split(':').last),
-      maxConnections: 2,
-    ),
-  );
+  for (final client in PostgresClient.values) {
+    postgresValues(
+      'PostgresDriver(client: ${client.name})',
+      () => PostgresDriver(
+        host: uri.host,
+        port: uri.port,
+        database: uri.path.substring(1),
+        username: uri.userInfo.split(':').first,
+        password: Uri.decodeComponent(uri.userInfo.split(':').last),
+        maxConnections: 2,
+        client: client,
+      ),
+    );
+  }
 }

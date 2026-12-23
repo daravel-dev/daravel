@@ -14,7 +14,8 @@ library;
 
 import 'package:daravel/daravel.dart';
 
-export 'package:daravel/daravel.dart' show PostgresDriver, PostgresSslMode;
+export 'package:daravel/daravel.dart'
+    show PostgresClient, PostgresDriver, PostgresSslMode;
 
 /// Registers the PostgreSQL driver.
 extension PostgresApplication on ApplicationBuilder {

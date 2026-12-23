@@ -121,6 +121,7 @@ final class ConnectionConfig {
   static const Set<String> _securityOptions = {
     'sslmode',
     'sslrootcert',
+    'require_auth',
     'sslcert',
     'sslkey',
     'server_public_key',
@@ -285,6 +286,10 @@ final class ConnectionConfig {
           null => null,
           final path => _urlSecurityOption('sslrootcert', path),
         },
+        'statement_cache_size': ?switch (query['statement_cache_size']) {
+          null => null,
+          final text => int.tryParse(text) ?? text,
+        },
         if (driver == 'pgsql') ...{
           'sslcert': ?switch (query['sslcert']) {
             null => null,
@@ -294,15 +299,15 @@ final class ConnectionConfig {
             null => null,
             final path => _urlSecurityOption('sslkey', path),
           },
+          'require_auth': ?switch (query['require_auth']) {
+            null => null,
+            final names => _urlSecurityOption('require_auth', names),
+          },
         },
         if (driver != 'pgsql') ...{
           'charset': query['charset'] ?? 'utf8mb4',
           'collation': query['collation'] ?? 'utf8mb4_unicode_ci',
           'timezone': query['timezone'],
-          'statement_cache_size': ?switch (query['statement_cache_size']) {
-            null => null,
-            final text => int.tryParse(text) ?? text,
-          },
           'init_commands': ?query['init_commands'],
           'server_public_key': ?switch (query['server_public_key']) {
             null => null,
@@ -642,6 +647,12 @@ final class DatabaseConfig implements ConfigSection {
           'idle_transaction_timeout': env.maybeString(
             'DB_IDLE_TRANSACTION_TIMEOUT',
           ),
+          // `package` for the client of package:postgres.
+          'client': env.maybeString('DB_PGSQL_CLIENT'),
+          // How the server may ask for the password, as libpq's
+          // `require_auth`.
+          'require_auth': env.maybeString('DB_REQUIRE_AUTH'),
+          'statement_cache_size': env.maybeString('DB_STATEMENT_CACHE_SIZE'),
           // Laravel's 'search_path' (8 calls it 'schema').
           'search_path':
               env.maybeString('DB_SEARCH_PATH') ?? env.maybeString('DB_SCHEMA'),

@@ -773,7 +773,11 @@ final class JsonUtf8Writer {
 
   void _writeList(List<Object?> list) {
     if (list is ColumnRows) {
-      _writeRows(list);
+      _writeRows(list.names, list.length, list.rows.elementAt);
+      return;
+    }
+    if (list is ResultBuffer) {
+      _writeRows(list.columns.names, list.length, list.values);
       return;
     }
     _writeByte(0x5B); // [
@@ -789,14 +793,16 @@ final class JsonUtf8Writer {
 
   // The driver owns these rows. No application code can mutate them
   // while a value is written, so no per-row snapshot is needed.
-  void _writeRows(ColumnRows page) {
+  void _writeRows(
+    List<String> names,
+    int length,
+    List<Object?> Function(int row) cells,
+  ) {
     _writeByte(0x5B); // [
-    final names = page.names;
-    final rows = page.rows;
-    for (var i = 0; i < rows.length; i++) {
+    for (var i = 0; i < length; i++) {
       if (i != 0) _writeByte(0x2C); // ,
       _writeByte(0x7B); // {
-      final row = rows[i];
+      final row = cells(i);
       for (var j = 0; j < names.length; j++) {
         if (j != 0) _writeByte(0x2C); // ,
         _writeString(names[j]);
