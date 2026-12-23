@@ -1463,6 +1463,10 @@ await DB.transaction(() async {
 ```
 <!-- /include -->
 
+Query berjalan sebagaimana adanya saat Anda memanggilnya, dan subquery dihitung
+sebagaimana adanya saat Anda memberikannya ke query lain: apa yang ditambahkan ke
+kedua builder itu sesudahnya hanya berlaku untuk pemakaian berikutnya.
+
 Transaksi mengikuti zone: pemanggilan bersarang menjadi savepoint, dan
 callback after-commit (`DB.afterCommit(callback)`, yang dipakai job di queue
 dan `Event.dispatchAfterCommit`) hanya berjalan saat transaksi terluar

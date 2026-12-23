@@ -243,6 +243,10 @@ what it names.
   (`git grep -n "relatedKey:"`). `attach`, `detach`, `sync` and `toggle` take that
   column of the models you give them, as in Laravel; they took the primary key.
   Rows attached with models before hold the primary key: correct them.
+- **Finish a subquery before you give it to another query**
+  (`whereIn`, `whereExists`, `joinSub`, `fromSub`, `selectSub`, `union`). A
+  condition added to it afterwards no longer reaches the outer query, nor does one
+  added to a builder after its `get()`, `insert()` or `lazy()` was called.
 - **`relatedQuery` on a model without a key finds nothing**
   (`git grep -n "relatedQuery"`). It found the rows whose foreign key is `NULL`. To
   list those, ask for them: `Category.query().whereNull('parent_id')`.

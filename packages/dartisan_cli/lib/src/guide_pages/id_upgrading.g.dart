@@ -264,6 +264,10 @@ yang disebutnya.
   kolom itu dari model yang Anda berikan, seperti di Laravel; dulu yang diambil
   primary key-nya. Baris yang dulu dipasang lewat model berisi primary key:
   perbaiki.
+- **Selesaikan subquery sebelum memberikannya ke query lain**
+  (`whereIn`, `whereExists`, `joinSub`, `fromSub`, `selectSub`, `union`). Kondisi
+  yang ditambahkan sesudahnya tidak lagi sampai ke query luarnya, begitu juga yang
+  ditambahkan ke builder sesudah `get()`, `insert()`, atau `lazy()`-nya dipanggil.
 - **`relatedQuery` pada model tanpa key tidak menemukan apa pun**
   (`git grep -n "relatedQuery"`). Dulu yang ditemukan adalah baris yang foreign
   key-nya `NULL`. Untuk mendaftarnya, minta langsung:

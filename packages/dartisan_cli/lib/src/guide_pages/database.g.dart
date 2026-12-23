@@ -1393,6 +1393,10 @@ await DB.transaction(() async {
 ```
 <!-- /include -->
 
+A query runs as it is when you call it, and a subquery counts as it is when you
+give it to another query: what you add to either builder afterwards is for its
+next use.
+
 Transactions follow the zone: nested calls become savepoints, and
 after-commit callbacks (`DB.afterCommit(callback)`, used by queued jobs and
 `Event.dispatchAfterCommit`) run only when the outer transaction commits, and

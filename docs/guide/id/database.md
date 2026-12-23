@@ -1462,7 +1462,7 @@ input yang masuk ke SQL tetap dijaga oleh binding dan lint
 `no_sql_string_interpolation`.
 
 ## Query
-<!-- sha256:9ad934d4c347 -->
+<!-- sha256:fff0bc6f1224 -->
 
 <!-- include: packages/daravel/test/docs/guide_examples_test.dart#query -->
 ```dart
@@ -1481,6 +1481,10 @@ await DB.transaction(() async {
 });
 ```
 <!-- /include -->
+
+Query berjalan sebagaimana adanya saat Anda memanggilnya, dan subquery dihitung
+sebagaimana adanya saat Anda memberikannya ke query lain: apa yang ditambahkan ke
+kedua builder itu sesudahnya hanya berlaku untuk pemakaian berikutnya.
 
 Transaksi mengikuti zone: pemanggilan bersarang menjadi savepoint, dan
 callback after-commit (`DB.afterCommit(callback)`, yang dipakai job di queue

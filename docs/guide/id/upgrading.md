@@ -247,7 +247,7 @@ yang disebutnya.
   baris yang tersentuh, atau baris milik key yang Anda isikan ke model itu.
 
 ### Yang memberi hasil lain, tanpa error
-<!-- sha256:44d196a252eb -->
+<!-- sha256:e28138dc3b3a -->
 
 - **JSON model di SQLite, MySQL, dan MariaDB: timestamp-nya berformat ISO 8601**,
   juga tanpa cast. Bila ada klien yang membaca `2024-01-02 10:20:30`, ubah klien
@@ -266,6 +266,10 @@ yang disebutnya.
   kolom itu dari model yang Anda berikan, seperti di Laravel; dulu yang diambil
   primary key-nya. Baris yang dulu dipasang lewat model berisi primary key:
   perbaiki.
+- **Selesaikan subquery sebelum memberikannya ke query lain**
+  (`whereIn`, `whereExists`, `joinSub`, `fromSub`, `selectSub`, `union`). Kondisi
+  yang ditambahkan sesudahnya tidak lagi sampai ke query luarnya, begitu juga yang
+  ditambahkan ke builder sesudah `get()`, `insert()`, atau `lazy()`-nya dipanggil.
 - **`relatedQuery` pada model tanpa key tidak menemukan apa pun**
   (`git grep -n "relatedQuery"`). Dulu yang ditemukan adalah baris yang foreign
   key-nya `NULL`. Untuk mendaftarnya, minta langsung:
