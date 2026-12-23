@@ -181,7 +181,7 @@ final class CoreSocket extends Stream<RawSocketEvent> implements RawSocket {
 
   /// Above this much unread, the rest stays in the kernel, and the peer's
   /// writes wait.
-  static const int _mostUnread = 1 << 20;
+  static const int _mostUnread = 256 << 10;
 
   void _arrived(Uint8List bytes) {
     if (_isClosing || _isReadClosed) return;
@@ -305,7 +305,7 @@ final class CoreSocket extends Stream<RawSocketEvent> implements RawSocket {
 
   /// Above this much on its way, [write] takes no more until a write event,
   /// as when the buffer of a socket is full.
-  static const int _mostUnsent = 1 << 20;
+  static const int _mostUnsent = 256 << 10;
 
   /// Bytes given to the core since it last said that all is sent, at most,
   /// and those of them given since it was asked.

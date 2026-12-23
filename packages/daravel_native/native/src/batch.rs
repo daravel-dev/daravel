@@ -88,6 +88,10 @@ impl Batch {
     }
 }
 
+/// The most room an [Out] keeps once it is empty: there is one for each
+/// connection.
+const KEPT: usize = 16 * 1024;
+
 /// Bytes the socket has not taken yet.
 #[derive(Default)]
 pub struct Out {
@@ -121,7 +125,8 @@ impl Out {
         }
         self.b.clear();
         self.sent = 0;
-        if self.b.capacity() > 1 << 20 {
+        // One large answer is no reason to hold its size for an idle peer.
+        if self.b.capacity() > KEPT {
             self.b = Vec::new();
         }
         let total: usize = parts.iter().map(|p| p.len()).sum();

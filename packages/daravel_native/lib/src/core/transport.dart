@@ -556,7 +556,7 @@ final class _Outgoing {
   bool _waits = false;
 
   /// Above this much, the source waits for the client.
-  static const int _most = 256 << 10;
+  static const int _most = 32 << 10;
 
   void start(Stream<List<int>> source) {
     try {
