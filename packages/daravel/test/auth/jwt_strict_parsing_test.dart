@@ -168,6 +168,60 @@ void main() {
     expect((await codec.verify(without)).subject, '1');
   });
 
+  test('subject is a text or an integer id, and null for anything '
+      'else', () async {
+    Future<String?> subjectOf(String json) async => (await codec.verify(
+      signed(header, rsa.encode64(utf8.encode('{"sub":$json}'))),
+    )).subject;
+    expect(await subjectOf('"user-1"'), 'user-1');
+    expect(await subjectOf('7'), '7');
+    expect(await subjectOf('-7'), '-7');
+    expect(await subjectOf('9223372036854775807'), '9223372036854775807');
+    for (final json in [
+      // Past 64 bits a JSON number is read rounded: these two users would
+      // be one.
+      '110169484474386276334',
+      '110169484474386276335',
+      '7.5',
+      '7.0',
+      'true',
+      '["7"]',
+      '{"id":"7"}',
+      'null',
+    ]) {
+      expect(await subjectOf(json), isNull, reason: json);
+    }
+  });
+
+  test('a required sub is one that subject reads', () async {
+    final strict = JwtCodec.hs256(secret, requiredClaims: ['sub']);
+    String withSub(String json) =>
+        signed(header, rsa.encode64(utf8.encode('{"sub":$json}')));
+    // Required, so that `claims.subject!` is safe, and no query is made
+    // with the null that finds the users who have no id of the provider.
+    for (final json in [
+      '110169484474386276334',
+      '7.5',
+      '7.0',
+      'true',
+      '["7"]',
+      '{"id":"7"}',
+      'null',
+    ]) {
+      for (final checkTimes in [true, false]) {
+        await expectLater(
+          strict.verify(withSub(json), checkTimes: checkTimes),
+          rsa.refused('The token has no [sub] claim.'),
+          reason: '$json, checkTimes: $checkTimes',
+        );
+      }
+    }
+    expect((await strict.verify(withSub('7'))).subject, '7');
+    expect((await strict.verify(withSub('"user-1"'))).subject, 'user-1');
+    // An empty text is there, as for any other claim.
+    expect((await strict.verify(withSub('""'))).subject, '');
+  });
+
   test('an aud list holds texts only', () async {
     final api = JwtCodec.hs256(secret, audience: 'api');
     String withAud(Object? aud) =>
