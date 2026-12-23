@@ -3,6 +3,7 @@ import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
+import 'dart:typed_data';
 
 import 'package:meta/meta.dart';
 
@@ -1710,7 +1711,7 @@ final class ServerEngine {
           'retry-after': RetryAfterSpread.next(),
           'cache-control': 'no-store',
         }),
-        body: BytesBody(utf8.encode('{"message":"Service Unavailable"}')),
+        body: BytesBody(utf8.encode(_refusalBody)),
       );
       unawaited(
         _writeClosing(httpRequest, refusal).catchError((Object _) {
@@ -1723,14 +1724,74 @@ final class ServerEngine {
       ..statusCode = HttpStatus.serviceUnavailable
       ..headers.contentType = ContentType.json
       ..headers.set(HttpHeaders.retryAfterHeader, RetryAfterSpread.next())
-      ..headers.set(HttpHeaders.cacheControlHeader, 'no-store');
-    response.write('{"message":"Service Unavailable"}');
+      ..headers.set(HttpHeaders.cacheControlHeader, 'no-store')
+      ..contentLength = _refusalBody.length;
+    response.write(_refusalBody);
     unawaited(
       response.close().catchError((Object _) {
         // Client gone.
       }),
     );
   }
+
+  /// [_shedRequest] for a request `dart:io` has not read, given whole: the
+  /// bytes of its answer when it is refused, `null` when `dart:io` is to
+  /// read it. That is also for each one there is more to: a path that is
+  /// never refused or that `dart:io` may read as another one, a method that
+  /// is not plain letters, a `HEAD`, whose answer has no body.
+  Uint8List? _refuseUnread(Uint8List request) {
+    if (!_overloaded || _stopping) {
+      return null;
+    }
+    const space = 0x20;
+    const slash = 0x2f;
+    var at = 0;
+    while (request[at] >= 0x41 && request[at] <= 0x5a) {
+      at++;
+    }
+    if (at == 0 || request[at] != space || request[at + 1] != slash) {
+      return null; // Also `OPTIONS *` and a whole URL.
+    }
+    final method = String.fromCharCodes(request, 0, at);
+    final start = ++at;
+    for (; request[at] != space && request[at] != 0x3f; at++) {
+      final byte = request[at];
+      if (byte < space ||
+          byte >= 0x7f ||
+          byte == 0x25 || // %
+          byte == 0x5c || // a backslash
+          byte == 0x23 || // #
+          (byte == slash &&
+              (request[at + 1] == slash || request[at + 1] == 0x2e))) {
+        return null;
+      }
+    }
+    final path = String.fromCharCodes(request, start, at);
+    if (method == 'HEAD' ||
+        _neverShed.contains(path) ||
+        _isPublish(path) ||
+        path == _doctorPath) {
+      return null;
+    }
+    _countShed(method, path);
+    return _refusals[RetryAfterSpread.next()];
+  }
+
+  static const String _refusalBody = '{"message":"Service Unavailable"}';
+
+  /// The answer of [_refuseUnread] for each `Retry-After`.
+  static final Map<String, Uint8List> _refusals = {
+    for (final seconds in const ['1', '2', '3'])
+      seconds: utf8.encode(
+        'HTTP/1.1 503 Service Unavailable\r\n'
+        'content-type: application/json; charset=utf-8\r\n'
+        'cache-control: no-store\r\n'
+        'retry-after: $seconds\r\n'
+        'content-length: ${_refusalBody.length}\r\n'
+        '\r\n'
+        '$_refusalBody',
+      ),
+  };
 
   /// Counts a request refused by load shedding and logs why, once a second
   /// at most.
@@ -1897,7 +1958,11 @@ final class ServerEngine {
       shared: options.shared,
       // Each connection's request framing is read before dart:io reads
       // it: see _handle.
-      wrap: RequestFramingSocket.new,
+      wrap: (connection) => RequestFramingSocket(
+        connection,
+        refusal: _refuseUnread,
+        idleTimeout: options.idleTimeout,
+      ),
     );
     if (_stopping) {
       // stop() came while the port was being bound and has drained what

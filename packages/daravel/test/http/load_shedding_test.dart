@@ -1425,15 +1425,9 @@ void main() {
         expect(head.first, startsWith('HTTP/1.1 503 '), reason: text);
         expect(headers['retry-after'], anyOf('1', '2', '3'));
         expect(headers['content-type'], startsWith('application/json'));
-        expect(headers['transfer-encoding'], 'chunked');
-        // One chunk: its size in hex, then the bytes, then the last chunk.
         final body = text.substring(split + 4);
-        final size = body.indexOf('\r\n');
-        final length = int.parse(body.substring(0, size), radix: 16);
-        expect(body.substring(size + 2 + length), '\r\n0\r\n\r\n');
-        expect(jsonDecode(body.substring(size + 2, size + 2 + length)), {
-          'message': 'Service Unavailable',
-        });
+        expect(headers['content-length'], '${body.length}');
+        expect(jsonDecode(body), {'message': 'Service Unavailable'});
       }
       expect(defaulted.shedRequests, 3);
 
