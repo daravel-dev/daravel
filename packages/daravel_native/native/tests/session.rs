@@ -1749,3 +1749,33 @@ fn the_last_word_of_an_upgraded_connection_arrives_though_the_client_still_sends
         assert_eq!(lab.core.sockets(true), 0);
     }
 }
+
+/// A client that sends all of its body before it reads gets the answer that
+/// came before the body was taken, and is not cut off while it sends.
+#[test]
+fn an_answer_before_the_end_of_a_long_body_arrives() {
+    let mut lab = Lab::with(|l| {
+        l.body = Duration::from_secs(30);
+        l.stall = Duration::from_secs(30);
+    });
+    let mut c = lab.client();
+    const BODY: usize = 24 << 20;
+    let client = std::thread::spawn(move || {
+        c.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        let start = Instant::now();
+        write!(c, "POST /a HTTP/1.1\r\nhost: a\r\ncontent-length: {BODY}\r\n\r\n").unwrap();
+        let sent = c.write_all(&vec![b'x'; BODY]).map_err(|e| e.kind());
+        let mut got = Vec::new();
+        let end = c.read_to_end(&mut got).map_err(|e| e.kind());
+        (sent, end.map(|_| ()), String::from_utf8_lossy(&got).into_owned(), start.elapsed())
+    });
+    let id = lab.until(1).id;
+    // Dart takes nothing: the window is full, and then the system's buffers.
+    pause(&mut lab, Duration::from_millis(300));
+    lab.say = answer(id, 0, 2, b"no");
+    while !client.is_finished() {
+        lab.turn();
+    }
+    let (sent, end, got, took) = client.join().unwrap();
+    assert!(sent.is_ok() && end.is_ok() && got.ends_with("\r\n\r\nno"), "{sent:?} {end:?} {got:?} {took:?}");
+}
