@@ -282,6 +282,32 @@ void main() {
     timeout: const Timeout(Duration(seconds: 6)),
   );
 
+  test(
+    'a commit callback of a savepoint can await late work that queries',
+    () async {
+      final counts = <int>[];
+      await db
+          .rollbackAfter(() async {
+            final resume = Completer<void>();
+            late Future<void> lateWork;
+            await db.transaction(() async {
+              await db.statement("INSERT INTO items VALUES ('kept')");
+              lateWork = resume.future.then(
+                (_) => db.afterCommit(() async {
+                  counts.add(await db.table('items').count());
+                }),
+              );
+              await db.afterCommit(() async {
+                resume.complete();
+                await lateWork.timeout(limit, onTimeout: () => counts.add(-1));
+              });
+            });
+          })
+          .timeout(const Duration(seconds: 4));
+      expect(counts, [1]);
+    },
+  );
+
   test('late rollback callbacks can query after rollback', () async {
     final resume = Completer<void>();
     final count = Completer<int>();
