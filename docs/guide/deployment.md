@@ -401,8 +401,8 @@ five starts in a row that did not come to listen stop the server with exit
 code 1 too, however long they took: with two processes and the default
 timeouts after about three minutes. The process manager then starts it anew.
 While another program listens on the port of a process that exited, that
-process is not started: an error in the log names the port, and it counts as
-such a start.
+process is not started: an error in the log names the port, and each try
+counts as one more exit and as such a start.
 A database that is down is no reason to stop: the processes listen without
 it, and `/up/ready` answers 503 until it is back. Only an application that
 waits for its database in its own boot (a service provider that runs a query)

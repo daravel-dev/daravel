@@ -426,8 +426,8 @@ yang melayani, lima start berturut-turut yang tidak sampai listen juga
 menghentikan server dengan exit code 1, berapa pun lamanya: dengan dua proses
 dan timeout bawaan setelah kira-kira tiga menit. Process manager lalu
 menjalankannya dari awal. Selama program lain memakai port milik proses yang
-berhenti, proses itu tidak dijalankan: galat di log menyebut port-nya, dan itu
-dihitung sebagai start seperti itu. Database yang mati bukan alasan untuk
+berhenti, proses itu tidak dijalankan: galat di log menyebut port-nya, dan tiap
+percobaan dihitung sebagai satu henti lagi dan sebagai start seperti itu. Database yang mati bukan alasan untuk
 berhenti:
 proses-prosesnya tetap listen tanpanya, dan `/up/ready` menjawab 503 sampai
 database itu kembali. Hanya aplikasi yang menunggu database di boot-nya sendiri

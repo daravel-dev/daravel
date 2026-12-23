@@ -8,4 +8,4 @@
 
 ### Fixed
 
-- A server of `APP_PROCESSES` above 1 no longer takes another program on the port of a process that exited for that process. It started the process again and again without an end, also when none served. It does not start one now while the port is taken: an error names the port, and it counts as a start that did not come to listen.
+- A server of `APP_PROCESSES` above 1 no longer takes another program on the port of a process that exited for that process. It started the process again and again without an end, also when none served. It does not start one now while the port is taken: an error names the port, and each try counts as one more exit and as a start that did not come to listen. A program that takes the port only during the boot of the new process is found at the next start.
