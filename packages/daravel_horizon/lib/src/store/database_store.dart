@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:daravel/daravel.dart';
+import 'package:meta/meta.dart';
 
 import '../config.dart';
 import 'horizon_store.dart';
@@ -16,7 +17,8 @@ import 'process_store.dart';
 /// With `HORIZON_STORE=database` they are made on `HORIZON_STORE_CONNECTION`,
 /// where the store reads and writes them, else on the connection of the
 /// migrations.
-final class CreateHorizonTables extends Migration {
+// ignore: invalid_use_of_internal_member (the framework's own)
+final class CreateHorizonTables extends Migration with ConnectionTables {
   /// The migration creating `horizon_jobs`, `horizon_job_counts`,
   /// `horizon_job_tags`,
   /// `horizon_monitored_tags` and `horizon_snapshots`.
@@ -27,41 +29,34 @@ final class CreateHorizonTables extends Migration {
   @override
   String get name => _name;
 
-  /// Tables on another connection than the migrations' are not in their
-  /// transaction.
+  @internal
   @override
-  bool get withinTransaction => _connection == null;
+  String get connectionSetting => 'HORIZON_STORE_CONNECTION';
 
-  /// The connection of the tables when it is not the migrations'. That of
-  /// a store other than `database` is no database connection.
-  static String? get _connection {
-    // Without an application (a tool, a test), on the schema it is given.
-    final container = Container.currentOrNull;
-    final config = container?.tryMake<ConfigRepository>();
-    if (config == null || !config.hasSection<HorizonConfig>()) {
+  /// That of a store other than `database` is no database connection.
+  @internal
+  @override
+  String? configuredConnection(ConfigRepository config) {
+    if (!config.hasSection<HorizonConfig>()) {
       return null;
     }
     final horizon = config.section<HorizonConfig>();
-    final name = horizon.store == 'database' ? horizon.storeConnection : null;
-    final db = container?.tryMake<DatabaseManager>();
-    return name == db?.config.defaultConnection ? null : name;
+    return horizon.store == 'database' ? horizon.storeConnection : null;
   }
 
-  static Future<SchemaBuilder> _schema(SchemaBuilder given) async {
-    final name = _connection;
-    return name == null
-        ? given
-        : SchemaBuilder(
-            await Container.current.make<DatabaseManager>().executor(name),
-          );
-  }
-
-  /// Only the tables not there yet: on a connection of their own,
-  /// `migrate:fresh` (which empties the migrations' connection) leaves
-  /// them, and runs this again.
+  @internal
   @override
-  Future<void> up(SchemaBuilder given) async {
-    final schema = await _schema(given);
+  List<String> get tables => const [
+    'horizon_jobs',
+    'horizon_job_counts',
+    'horizon_job_tags',
+    'horizon_monitored_tags',
+    'horizon_snapshots',
+  ];
+
+  @internal
+  @override
+  Future<void> createTables(SchemaBuilder schema) async {
     await schema.createIfNotExists('horizon_jobs', (table) {
       table.id();
       table.string('uuid').unique();
@@ -113,20 +108,6 @@ final class CreateHorizonTables extends Migration {
       table.doublePrecision('avg_ms').nullable();
       table.index(['kind', 'key', 'taken_at']);
     });
-  }
-
-  @override
-  Future<void> down(SchemaBuilder given) async {
-    final schema = await _schema(given);
-    for (final table in const [
-      'horizon_snapshots',
-      'horizon_monitored_tags',
-      'horizon_job_tags',
-      'horizon_job_counts',
-      'horizon_jobs',
-    ]) {
-      await schema.dropIfExists(table);
-    }
   }
 }
 
@@ -592,7 +573,7 @@ final class DatabaseHorizonStore implements BufferedHorizonStore {
         'migrations and run `dartisan migrate`. If it says there is nothing '
         'to migrate, an earlier release made them on the default connection: '
         'run `delete from migrations where migration = '
-        "'${CreateHorizonTables._name}'` there, then `dartisan migrate`. "
+        "'${const CreateHorizonTables().name}'` there, then `dartisan migrate`. "
         'The old tables stay until you drop them.';
   }
 

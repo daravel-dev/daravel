@@ -560,7 +560,21 @@ final class PoolExhaustedException extends QueryException {
 /// trace of the call that ran the query.
 final class QueryExceptionExecutor implements ColumnSelect, UnpreparedExecutor {
   /// Wraps [inner], recognising unique violations through [errors].
-  QueryExceptionExecutor(this.inner, this.connectionName, this.errors);
+  QueryExceptionExecutor(this.inner, this.connectionName, this.errors)
+    : manager = null;
+
+  /// The executor of a connection of [manager].
+  @internal
+  QueryExceptionExecutor.of(
+    this.manager,
+    this.inner,
+    this.connectionName,
+    this.errors,
+  );
+
+  /// The `DatabaseManager` whose connection this is, when one made it.
+  @internal
+  final Object? manager;
 
   /// The wrapped executor.
   final QueryExecutor inner;

@@ -145,12 +145,7 @@ member ActivitylogCleanCommand.description getter -> String
 member ActivitylogCleanCommand.name getter -> String
 member ActivitylogCleanCommand.run method -> Future<int>
 member CausesActivity.actions method -> ModelQuery<Activity>
-member CreateActivityLogTable.down method -> Future<void>
-member CreateActivityLogTable.down(0) required SchemaBuilder
 member CreateActivityLogTable.name getter -> String
-member CreateActivityLogTable.up method -> Future<void>
-member CreateActivityLogTable.up(0) required SchemaBuilder
-member CreateActivityLogTable.withinTransaction getter -> bool
 member LogBatch.isOpen static getter -> bool
 member LogBatch.using static method <R> -> Future<R>
 member LogBatch.using(0) required String
@@ -219,7 +214,7 @@ type ActivityLogger final class
 type ActivityQuery extension on ModelQuery<Activity>
 type ActivitylogCleanCommand final class extends DaravelCommand
 type CausesActivity base mixin on Model
-type CreateActivityLogTable final class extends Migration
+type CreateActivityLogTable final class extends Migration with ConnectionTables
 type LogBatch abstract final class
 type LogOptions final class
 type LogsActivity base mixin on Model

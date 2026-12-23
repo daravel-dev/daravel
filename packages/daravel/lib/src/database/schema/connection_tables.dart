@@ -1,0 +1,83 @@
+import 'package:meta/meta.dart';
+
+import '../../foundation/config.dart';
+import '../../foundation/container.dart';
+import '../database_manager.dart';
+import 'migration.dart';
+import 'schema_builder.dart';
+
+/// A migration of the framework whose tables are read and written on the
+/// connection a setting names (`HORIZON_STORE_CONNECTION`), so they are made
+/// there and not on the default connection.
+///
+/// That holds for the application's own migrations. A [Migrator] of another
+/// database (`dartisan db:transfer`), or a schema of one, is given the tables
+/// itself: the setting names a connection of the application, which such a
+/// run has no business with.
+@internal
+mixin ConnectionTables on Migration {
+  /// The setting that names the connection.
+  String get connectionSetting;
+
+  /// The connection the setting names in [config]; null when it names none,
+  /// or none of a database.
+  String? configuredConnection(ConfigRepository config);
+
+  /// The tables, those that refer to others last.
+  List<String> get tables;
+
+  /// Makes [tables] on [schema], only those not there yet: on a connection of
+  /// their own, `migrate:fresh` (which empties the default connection) leaves
+  /// them, and runs this again.
+  Future<void> createTables(SchemaBuilder schema);
+
+  /// Tables on another connection than the migrations' are not in their
+  /// transaction.
+  @override
+  bool get withinTransaction {
+    final migrating = Migrator.migrating;
+    return _elsewhere == null ||
+        (migrating != null &&
+            !identical(
+              migrating,
+              Container.currentOrNull?.tryMake<DatabaseManager>(),
+            ));
+  }
+
+  @override
+  Future<void> up(SchemaBuilder schema) async =>
+      createTables(await _schema(schema));
+
+  @override
+  Future<void> down(SchemaBuilder schema) async {
+    final on = await _schema(schema);
+    for (final table in tables.reversed) {
+      await on.dropIfExists(table);
+    }
+  }
+
+  /// The configured connection when it is not the default one of the
+  /// application's [DatabaseManager]. Null without an application (a tool, a
+  /// test).
+  String? get _elsewhere {
+    final container = Container.currentOrNull;
+    final config = container?.tryMake<ConfigRepository>();
+    final db = container?.tryMake<DatabaseManager>();
+    if (config == null || db == null) {
+      return null;
+    }
+    final name = configuredConnection(config);
+    return name == db.config.defaultConnection ? null : name;
+  }
+
+  Future<SchemaBuilder> _schema(SchemaBuilder given) async {
+    final name = _elsewhere;
+    if (name == null) {
+      return given;
+    }
+    final db = Container.current.make<DatabaseManager>();
+    return given.isOn(db, db.config.defaultConnection)
+        ? SchemaBuilder(await db.executor(name))
+        : given;
+  }
+}

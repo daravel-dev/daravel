@@ -3,13 +3,15 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
+import 'package:meta/meta.dart';
+
 import '../database/database_manager.dart';
 import '../database/query/query_builder.dart';
+import '../database/schema/connection_tables.dart';
 import '../database/schema/migration.dart';
 import '../database/schema/schema_builder.dart';
 import '../foundation/clock.dart';
 import '../foundation/config.dart';
-import '../foundation/container.dart';
 import '../server/coordinator_ops.dart';
 import 'broadcast_config.dart';
 
@@ -571,50 +573,42 @@ final class DatabaseBroadcastRelay implements BroadcastRelay {
 ///
 /// They are made on `REVERB_SCALING_CONNECTION`, where the servers read and
 /// write them, else on the connection of the migrations.
-final class CreateBroadcastingTables extends Migration {
+final class CreateBroadcastingTables extends Migration with ConnectionTables {
   /// The migration creating the broadcasting relay tables.
   const CreateBroadcastingTables();
 
   @override
   String get name => '0001_01_01_000003_create_broadcasting_tables';
 
-  /// Tables on another connection than the migrations' are not in their
-  /// transaction.
+  @internal
   @override
-  bool get withinTransaction => _connection == null;
+  String get connectionSetting => 'REVERB_SCALING_CONNECTION';
 
-  /// The connection of the tables when it is not the migrations'. That of
-  /// another scaling driver is no database connection.
-  static String? get _connection {
-    // Without an application (a tool, a test), on the schema it is given.
-    final container = Container.currentOrNull;
-    final config = container?.tryMake<ConfigRepository>();
-    if (config == null || !config.hasSection<BroadcastConfig>()) {
+  /// That of another scaling driver is no database connection.
+  @internal
+  @override
+  String? configuredConnection(ConfigRepository config) {
+    if (!config.hasSection<BroadcastConfig>()) {
       return null;
     }
     final scaling = config.section<BroadcastConfig>();
-    final name = scaling.scalingDriver == 'database'
+    return scaling.scalingDriver == 'database'
         ? scaling.scalingConnection
         : null;
-    final db = container?.tryMake<DatabaseManager>();
-    return name == db?.config.defaultConnection ? null : name;
   }
 
-  static Future<SchemaBuilder> _schema(SchemaBuilder given) async {
-    final name = _connection;
-    return name == null
-        ? given
-        : SchemaBuilder(
-            await Container.current.make<DatabaseManager>().executor(name),
-          );
-  }
-
-  /// Only the tables not there yet: on a connection of their own,
-  /// `migrate:fresh` (which empties the migrations' connection) leaves
-  /// them, and runs this again.
+  @internal
   @override
-  Future<void> up(SchemaBuilder given) async {
-    final schema = await _schema(given);
+  List<String> get tables => const [
+    'broadcast_messages',
+    'broadcast_members',
+    'broadcast_servers',
+    'broadcast_cache',
+  ];
+
+  @internal
+  @override
+  Future<void> createTables(SchemaBuilder schema) async {
     await schema.createIfNotExists('broadcast_messages', (table) {
       table.id();
       table.string('origin');
@@ -640,14 +634,5 @@ final class CreateBroadcastingTables extends Migration {
       table.longText('frame');
       table.unsignedInteger('expires_at');
     });
-  }
-
-  @override
-  Future<void> down(SchemaBuilder given) async {
-    final schema = await _schema(given);
-    await schema.dropIfExists('broadcast_cache');
-    await schema.dropIfExists('broadcast_servers');
-    await schema.dropIfExists('broadcast_members');
-    await schema.dropIfExists('broadcast_messages');
   }
 }

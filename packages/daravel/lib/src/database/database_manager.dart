@@ -465,7 +465,8 @@ final class DatabaseManager {
   QueryExecutor _guarded(QueryExecutor executor, String connectionName) =>
       executor is QueryExceptionExecutor
       ? executor
-      : QueryExceptionExecutor(
+      : QueryExceptionExecutor.of(
+          this,
           executor,
           connectionName,
           switch (_connections[connectionName]) {

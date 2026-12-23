@@ -1,4 +1,5 @@
 import 'package:daravel/daravel.dart';
+import 'package:meta/meta.dart';
 
 import 'config.dart';
 
@@ -10,45 +11,36 @@ import 'config.dart';
 ///
 /// With the `database` driver the table is made on `SESSION_CONNECTION`,
 /// where the sessions are, else on the connection of the migrations.
-final class CreateSessionsTable extends Migration {
+// ignore: invalid_use_of_internal_member (the framework's own)
+final class CreateSessionsTable extends Migration with ConnectionTables {
   /// The migration creating `sessions`, as Laravel's.
   const CreateSessionsTable();
 
   @override
   String get name => '2026_10_29_000000_create_sessions_table';
 
-  /// A table on another connection than the migrations' is not in their
-  /// transaction.
+  @internal
   @override
-  bool get withinTransaction => _connection == null;
+  String get connectionSetting => 'SESSION_CONNECTION';
 
-  /// The connection of the table when it is not the migrations'. That of
-  /// another driver is no database connection.
-  static String? get _connection {
-    // Without an application (a tool, a test), on the schema it is given.
-    final container = Container.currentOrNull;
-    final config = container?.tryMake<ConfigRepository>();
-    if (config == null || !config.hasSection<SessionConfig>()) {
+  /// That of another driver is no database connection.
+  @internal
+  @override
+  String? configuredConnection(ConfigRepository config) {
+    if (!config.hasSection<SessionConfig>()) {
       return null;
     }
     final session = config.section<SessionConfig>();
-    final name = session.driver == 'database' ? session.connection : null;
-    final db = container?.tryMake<DatabaseManager>();
-    return name == db?.config.defaultConnection ? null : name;
+    return session.driver == 'database' ? session.connection : null;
   }
 
-  static Future<SchemaBuilder> _schema(SchemaBuilder given) async {
-    final name = _connection;
-    return name == null
-        ? given
-        : SchemaBuilder(
-            await Container.current.make<DatabaseManager>().executor(name),
-          );
-  }
-
+  @internal
   @override
-  Future<void> up(SchemaBuilder given) async {
-    final schema = await _schema(given);
+  List<String> get tables => const ['sessions'];
+
+  @internal
+  @override
+  Future<void> createTables(SchemaBuilder schema) async {
     if (await schema.hasTable('sessions')) {
       return;
     }
@@ -61,8 +53,4 @@ final class CreateSessionsTable extends Migration {
       table.integer('last_activity').index();
     });
   }
-
-  @override
-  Future<void> down(SchemaBuilder given) async =>
-      (await _schema(given)).dropIfExists('sessions');
 }

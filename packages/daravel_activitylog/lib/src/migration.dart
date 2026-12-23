@@ -1,4 +1,5 @@
 import 'package:daravel/daravel.dart';
+import 'package:meta/meta.dart';
 
 import 'activity_log.dart';
 
@@ -12,37 +13,30 @@ import 'activity_log.dart';
 ///
 /// The table is made on `ACTIVITY_LOGGER_DB_CONNECTION`, where activities
 /// are written, else on the connection of the migrations.
-final class CreateActivityLogTable extends Migration {
+// ignore: invalid_use_of_internal_member (the framework's own)
+final class CreateActivityLogTable extends Migration with ConnectionTables {
   /// The migration creating `activity_log`, as Spatie's.
   const CreateActivityLogTable();
 
   @override
   String get name => '2026_10_28_000000_create_activity_log_table';
 
-  /// A table on another connection than the migrations' is not in their
-  /// transaction.
+  @internal
   @override
-  bool get withinTransaction => _connection == null;
+  String get connectionSetting => 'ACTIVITY_LOGGER_DB_CONNECTION';
 
-  /// The connection of the table when it is not the migrations'.
-  static String? get _connection {
-    final name = ActivityLog.config.connection;
-    final db = Container.current.tryMake<DatabaseManager>();
-    return name == db?.config.defaultConnection ? null : name;
-  }
-
-  static Future<SchemaBuilder> _schema(SchemaBuilder given) async {
-    final name = _connection;
-    return name == null
-        ? given
-        : SchemaBuilder(
-            await Container.current.make<DatabaseManager>().executor(name),
-          );
-  }
-
+  @internal
   @override
-  Future<void> up(SchemaBuilder given) async {
-    final schema = await _schema(given);
+  String? configuredConnection(ConfigRepository config) =>
+      ActivityLog.config.connection;
+
+  @internal
+  @override
+  List<String> get tables => [ActivityLog.config.tableName];
+
+  @internal
+  @override
+  Future<void> createTables(SchemaBuilder schema) async {
     final table = ActivityLog.config.tableName;
     if (await schema.hasTable(table)) {
       return;
@@ -66,8 +60,4 @@ final class CreateActivityLogTable extends Migration {
       table.index(['log_name']);
     });
   }
-
-  @override
-  Future<void> down(SchemaBuilder given) async =>
-      (await _schema(given)).dropIfExists(ActivityLog.config.tableName);
 }
