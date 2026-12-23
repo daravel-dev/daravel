@@ -382,6 +382,72 @@ void clusterRaceTests(RacingOpener open) {
       expect(await users(a), ['7']);
       expect(await told(), ['+7']);
     });
+
+    test('keeps a member who subscribes again as it is put back', () async {
+      final (a, gate) = await server('a');
+      await join(a, '7.1', '7');
+      final (b, _) = await steady('b');
+      await silence('a');
+      await b.prune();
+      // Put back, and the answer is on its way.
+      final writes = gate.hold('begin', after: true);
+      final beaten = a.beat();
+      await writes.reached;
+      // The new row is there, and the join not through.
+      final read = gate.hold(
+        RegExp('^select.*broadcast_members.*order by', caseSensitive: false),
+        after: true,
+      );
+      final joined = join(a, '7.1', '7');
+      // It may as well wait until the other is put back.
+      await Future.any([
+        read.reached,
+        Future<void>.delayed(const Duration(milliseconds: 300)),
+      ]);
+      writes.open();
+      await beaten;
+      read.open();
+      await joined;
+      expect(await users(b), ['7']);
+      expect(await rows(), 1);
+      expect(await told(), ['-7', '+7']);
+      expect(await leave(a, '7.1'), {'removed': '7'});
+    });
+
+    test('tells of a member who was said to have left while it was silent, '
+        'though nobody deleted it', () async {
+      final (a, _) = await server('a');
+      await join(a, '7.1', '7');
+      final (b, _) = await server('b');
+      await join(b, '7.2', '7');
+      addTearDown(Clock.restore);
+      Clock.travel(const Duration(seconds: 40));
+      await b.beat();
+      // As the connections of a silent server do not count.
+      expect(await leave(b, '7.2'), {'removed': '7'});
+      await a.beat();
+      await a.beat();
+      expect(await users(b), ['7']);
+      expect(await told(), ['+7']);
+      await a.beat();
+      expect(await told(), ['+7'], reason: 'once');
+    });
+
+    test('does not tell of one who leaves as it tells of all', () async {
+      final (a, gate) = await server('a');
+      await join(a, '7.1', '7');
+      addTearDown(Clock.restore);
+      Clock.travel(const Duration(seconds: 40));
+      await a.beat();
+      final writes = gate.hold('begin');
+      final beaten = a.beat();
+      await writes.reached;
+      expect(await leave(a, '7.1'), {'removed': '7'});
+      writes.open();
+      await beaten;
+      expect((await told()).lastOrNull, isNot('+7'));
+      expect(await rows(), 0);
+    });
   });
 
   group('a server that started again', () {

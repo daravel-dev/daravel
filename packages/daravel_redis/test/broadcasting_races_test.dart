@@ -176,9 +176,11 @@ void _suite(String url, {required bool cluster}) {
       expect(await heard(), ['-7', '+7']);
       await a.beat();
       await a.beat();
+      // Told once more, of which a client that knows them does not hear.
+      expect(await heard(), ['-7', '+7', '+7']);
       expect(await leave(a, '7.1'), {'removed': null});
       expect(await leave(a, '7.2'), {'removed': '7'});
-      expect(await heard(), ['-7', '+7']);
+      expect(await heard(), ['-7', '+7', '+7']);
     });
 
     test('puts its members back when Redis lost them all', () async {
@@ -261,6 +263,65 @@ void _suite(String url, {required bool cluster}) {
           await direct.command(['HLEN', (await keys('members:')).single]),
           1,
         );
+      });
+    }
+
+    test('tells of a member who was said to have left while it was silent, '
+        'though nobody dropped it', () async {
+      final (a, _) = await server('a');
+      await join(a, '7.1', '7');
+      // Too young to drop anybody: they only do not count.
+      final (b, _) = await server('b');
+      await join(b, '7.2', '7');
+      await silence('a');
+      expect(await leave(b, '7.2'), {'removed': '7'});
+      await a.beat();
+      await a.beat();
+      expect(await users(b), ['7']);
+      expect((await heard()).lastOrNull, '+7');
+    });
+
+    if (!cluster) {
+      test('keeps a member who subscribes again as it is put back', () async {
+        // So that Redis knows the scripts.
+        final (c, _) = await server('c');
+        await join(c, '9.1', '9', channel: 'presence-other');
+        await silence('c');
+        await c.beat();
+
+        final (a, proxy) = await server('a');
+        await join(a, '7.1', '7');
+        final (b, _) = await steady('b');
+        await silence('a');
+        expect(await users(b), isEmpty);
+        final written = proxy!.hold(RegExp('^EVAL.*members:'), after: true);
+        final beaten = a.beat();
+        await written.reached;
+        final joined = join(a, '7.1', '7');
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+        written.open();
+        await beaten;
+        await joined;
+        expect(await users(b), ['7']);
+        expect((await heard()).lastOrNull, '+7');
+        await a.beat();
+        expect(await leave(a, '7.1'), {'removed': '7'});
+      });
+
+      test('keeps the channel on the list when Redis did not know the script '
+          'of the join', () async {
+        final (b, _) = await server('b');
+        await join(b, '8.1', '8');
+        final (a, proxy) = await server('a');
+        // Every client sends a script that is not known again.
+        await direct.command(['SCRIPT', 'FLUSH']);
+        final again = proxy!.hold(RegExp('^EVAL .*members:', dotAll: true));
+        final joined = join(a, '7.1', '7', max: 10);
+        await again.reached;
+        await leave(b, '8.1');
+        again.open();
+        await joined;
+        expect(await b.call('channels', {}), {_room: 1});
       });
     }
   });

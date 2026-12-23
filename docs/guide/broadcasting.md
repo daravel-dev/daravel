@@ -511,8 +511,11 @@ A server can be silent and live after all: its process stalled, or it could not
 reach the database. When another server has deleted its members, it notices with
 its next heartbeat, within ten seconds of being back, and writes down again
 those who are still connected. The clients of the other servers get
-`member_added` for them. The members also come back like this after Redis lost
-its data.
+`member_added` for them. They also get it, within ten more seconds, for a user
+they were told had left because the connection on the silent server did not
+count. The members come back in the same way after Redis lost its data; on a
+Redis Cluster not when only one node lost it, unless that node had the
+heartbeat.
 
 `member_added` and `member_removed` tell a client what changed, and one of them
 can be missing: a server that is killed after it wrote the member down, or

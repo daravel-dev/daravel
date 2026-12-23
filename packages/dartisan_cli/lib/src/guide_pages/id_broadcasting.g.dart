@@ -525,8 +525,11 @@ Server yang diam bisa saja ternyata masih hidup: prosesnya tersendat, atau
 database-nya tidak terjangkau. Bila server lain sudah menghapus anggotanya, ia
 mengetahuinya pada heartbeat berikutnya, paling lama sepuluh detik setelah
 pulih, lalu mencatat lagi anggota yang masih terhubung. Client di server lain
-menerima `member_added` untuk mereka. Dengan cara yang sama anggota kembali
-setelah Redis kehilangan datanya.
+menerima `member_added` untuk mereka. Paling lama sepuluh detik kemudian mereka
+juga menerimanya untuk user yang tadi diberitakan keluar karena koneksinya di
+server yang diam itu tidak dihitung. Dengan cara yang sama anggota kembali
+setelah Redis kehilangan datanya; di Redis Cluster tidak, bila hanya satu node
+yang kehilangan data dan bukan node yang menyimpan heartbeat itu.
 
 `member_added` dan `member_removed` memberi tahu client apa yang berubah, dan
 salah satunya bisa tidak pernah datang: server yang dimatikan paksa setelah
