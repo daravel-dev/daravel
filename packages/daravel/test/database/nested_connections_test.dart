@@ -1422,6 +1422,9 @@ final class _LoggedDriver implements DatabaseDriver {
   final Future<void>? commits;
   final Future<void>? savepoints;
 
+  /// What each transaction ends with, though it has committed.
+  Exception? lost;
+
   @override
   SqlDialect get dialect => inner.dialect;
   @override
@@ -1453,12 +1456,18 @@ final class _LoggedDriver implements DatabaseDriver {
     List<Object?> bindings = const [],
   ]) => inner.insertGetId(sql, bindings);
   @override
-  Future<T> transaction<T>(Future<T> Function(QueryExecutor tx) body) =>
-      inner.transaction((_) async {
+  Future<T> transaction<T>(Future<T> Function(QueryExecutor tx) body) => inner
+      .transaction((_) async {
         final result = await body(this);
         await commits;
         return result;
-      });
+      })
+      .then((result) => lost == null ? result : throw lost!);
+}
+
+final class _NoAnswer implements UnknownCommitException {
+  @override
+  Object get cause => 'the network';
 }
 
 ConnectionConfig sqliteFile(String path) =>
@@ -1658,6 +1667,54 @@ void main() {
     expect(failure, isNull);
     expect(await db.table('rows_a').count(), 1);
   });
+
+  for (final waits in [true, false]) {
+    test('a COMMIT of b without an answer is no reason to run a again, and a '
+        'is known to be rolled back, when it '
+        '${waits ? 'waits for b' : 'leaves b behind'}', () async {
+      final driver = _LoggedDriver(SqliteDriver(path: ':memory:'), []);
+      final db = twoConnections(
+        newSqliteFile(),
+        const ConnectionConfig(driver: 'sqlite', database: ':memory:'),
+        drivers: {
+          'sqlite': (name, config) => name == 'b'
+              ? driver
+              : SqliteDriver(path: config.database, name: name),
+        },
+      );
+      addTearDown(db.closeAll);
+      await db.statement('CREATE TABLE rows_a (id INTEGER)');
+      await db.statement('CREATE TABLE rows_b (id INTEGER)', null, 'b');
+      driver.lost = _NoAnswer();
+      final log = <String>[];
+      void tell(String name) => log.add(
+        '$name: ${DatabaseManager.isRollbackUnknown ? 'unknown' : 'undone'}',
+      );
+      await expectLater(
+        db.transaction(connection: 'a', attempts: 3, () async {
+          log.add('a');
+          db.afterRollback(() => tell('a'));
+          await db.table('rows_a').insert({'id': 1});
+          Future<void> b() =>
+              db.transaction(connection: 'b', attempts: 3, () async {
+                log.add('b');
+                db.afterRollback(() => tell('b'));
+                await db.table('rows_b', connection: 'b').insert({'id': 1});
+              });
+          if (waits) {
+            await b();
+          } else {
+            // As a dispatch without `await` does.
+            db.holdOpen(b, connection: 'a', unheard: () => true).ignore();
+          }
+        }),
+        throwsA(isA<Exception>()),
+      );
+      expect(log, ['a', 'b', 'b: unknown', 'a: undone']);
+      expect(await db.table('rows_a').count(), 0);
+      expect(await db.table('rows_b', connection: 'b').count(), 1);
+    });
+  }
 
   test('a transaction that cannot begin is tried again there only', () async {
     final file = newSqliteFile();

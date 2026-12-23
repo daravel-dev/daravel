@@ -991,17 +991,16 @@ final class DatabaseManager {
         // unique lock taken at dispatch), before any retry runs the body
         // again. Their errors are logged; the transaction's is the one the
         // caller sees.
+        final isOwn = !_isOfAnother(connectionName, error);
         final again =
-            attempt < attempts &&
-            !_isOfAnother(connectionName, error) &&
-            _isRetryable(driver, error);
+            attempt < attempts && isOwn && _isRetryable(driver, error);
         if (attemptScope == null) {
           _noteConnection(error, connectionName);
         }
         if (attemptScope case final scope?) {
           _noteEnd(scope, error);
           scope
-            ..isUnknown = scope._hasReturned && isUnknownCommit(error)
+            ..isUnknown = scope._hasReturned && isOwn && isUnknownCommit(error)
             ..rolledBack();
           await scope.finish();
           if (again) {
