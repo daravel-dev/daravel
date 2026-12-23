@@ -690,6 +690,42 @@ void main() {
       expect(await app.run(() => DB.table('cancel_notes').count()), 0);
     });
 
+    test('work given up already runs nothing on a connection that is free, '
+        'and gives it back', () async {
+      final uri = Uri.parse(_url!);
+      final user = uri.userInfo.split(':');
+      final driver = MySqlDriver(
+        host: uri.host,
+        port: uri.port,
+        database: uri.pathSegments.first,
+        username: Uri.decodeComponent(user.first),
+        password: Uri.decodeComponent(user.last),
+        maxConnections: 1,
+        metrics: MetricsRegistry(),
+      );
+      await driver.connect();
+      addTearDown(driver.close);
+      Future<Object?> id() async =>
+          (await driver.select('select connection_id() as id')).single['id'];
+      final before = await id();
+      final token = CancellationToken()..cancel('gone');
+      for (final work in <Future<Object?> Function()>[
+        () => driver.select('select sleep(9)'),
+        () => driver.execute('select sleep(9)'),
+        () => driver.transaction((_) async => fail('begun')),
+      ]) {
+        await expectLater(
+          token.run(work).timeout(soon),
+          throwsA(isA<OperationCancelledException>()),
+        );
+        // The caller hears of it just before the pool has it back.
+        await Future<void>.delayed(Duration.zero);
+        expect(driver.inFlight, 0);
+        expect(driver.poolUsage()!.idle, 1);
+      }
+      expect(await id(), before);
+    });
+
     test('the row is there exactly when transaction() returned, wherever '
         'the deadline falls', () async {
       final random = Random(845);
@@ -748,7 +784,13 @@ void main() {
               .timeout(short);
           router
               .get('/left', (_) {
-                left.complete(_sleep(0.6).then((_) => _note('left')));
+                // Its query starts after the answer: one it is already in
+                // keeps the time of the request.
+                left.complete(
+                  Future<void>.delayed(const Duration(milliseconds: 50))
+                      .then((_) => _sleep(0.6))
+                      .then((_) => _note('left')),
+                );
                 return 'done';
               })
               .timeout(short);

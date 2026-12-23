@@ -645,6 +645,7 @@ return [
             return;
           }
           if (server == null) {
+            // ignore: close_sinks (destroyed with the client)
             final opened = server = await Socket.connect(uri.host, uri.port);
             opened.done.ignore();
             opened.listen(client.add, onError: (_) {}, onDone: client.destroy);

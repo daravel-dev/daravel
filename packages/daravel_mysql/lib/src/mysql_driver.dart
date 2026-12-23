@@ -1178,7 +1178,9 @@ final class MySqlDriver
   /// "Incorrect %s value: '%s'": a text that is no date for a date column)
   /// and MySQL's `ER_CANNOT_CONVERT_STRING` (3854, "Cannot convert string
   /// '%s' from %s to %s": a text the column's character set does not
-  /// hold).
+  /// hold) and `ER_IMPOSSIBLE_STRING_CONVERSION` (3988, "Conversion from
+  /// collation %s into %s impossible for parameter": a text beyond latin1,
+  /// such as an emoji, for a number column).
   ///
   /// The other codes of [isDataException] are not here: 1264, 1366 and 1406
   /// name a column and a row, so a row being written, and 1690 names an
@@ -1188,7 +1190,7 @@ final class MySqlDriver
   @override
   bool isRefusedValue(Object error) =>
       error is MySQLServerException &&
-      const {1292, 1525, 3854}.contains(error.errorCode);
+      const {1292, 1525, 3854, 3988}.contains(error.errorCode);
 
   /// The server's error number of [error] as text (`1525`), or null when it
   /// is not an error of the server.
@@ -1521,24 +1523,8 @@ final class MySqlDriver
       var abandoned = false;
       var leftOpen = false;
       final result = Completer<T>();
-      final timer = Timer(connectTimeout, () {
-        if (acquired || result.isCompleted) {
-          return;
-        }
-        abandoned = true;
-        ended?.call(connected: false);
-        result.completeError(
-          PoolExhaustedException(
-            name,
-            watch.elapsed,
-            sql: sql,
-            bindings: bindings,
-          ),
-          StackTrace.current,
-        );
-      });
       final work = Future<Object?>.sync(
-        () => pool.withConnection<Object?>((connection) {
+        () => pool.withConnection<Object?>((connection) async {
           if (abandoned) {
             return null;
           }
@@ -1556,27 +1542,52 @@ final class MySqlDriver
             return null;
           }
           _lent++;
-          final Future<T> done;
-          if (metrics == null) {
-            done = Future<T>.sync(() => body(connection));
-          } else {
-            done = Future<T>.sync(() => body(connection))
-                .whenComplete(() => _countStatements(connection));
-          }
-          return done.whenComplete(() {
-            _lent--;
-            // What the pool closes the connection for.
-            if (connection.openedInAutocommit) {
-              if (connection.transactionOpen) {
-                // Not after the COMMIT of DB.transaction: that work is done.
-                leftOpen = !ownTransaction;
-              } else if (!connection.autocommit) {
-                _warnOfAutocommit();
+          try {
+            return await body(connection);
+          } finally {
+            try {
+              if (metrics != null) {
+                _countStatements(connection);
+              }
+            } finally {
+              _lent--;
+              // What the pool closes the connection for.
+              if (connection.openedInAutocommit) {
+                if (connection.transactionOpen) {
+                  // Not after the COMMIT of DB.transaction: that work is done.
+                  leftOpen = !ownTransaction;
+                } else if (!connection.autocommit) {
+                  _warnOfAutocommit();
+                }
               }
             }
-          });
+          }
         }),
       );
+      if (acquired && !result.isCompleted) {
+        // An idle connection, taken at once: there is no wait to bound.
+        final value = await work as T;
+        if (leftOpen) {
+          throw _leftOpen;
+        }
+        return value;
+      }
+      final timer = Timer(connectTimeout, () {
+        if (acquired || result.isCompleted) {
+          return;
+        }
+        abandoned = true;
+        ended?.call(connected: false);
+        result.completeError(
+          PoolExhaustedException(
+            name,
+            watch.elapsed,
+            sql: sql,
+            bindings: bindings,
+          ),
+          StackTrace.current,
+        );
+      });
       unawaited(
         work.then(
           (value) {
@@ -2200,7 +2211,13 @@ final class _MySqlExecutor implements QueryExecutor, UnpreparedExecutor {
     final timeout = _queryTimeout;
     final limited = _limit() != null;
     if (!limited && timeout == null) {
-      return _connection.execute(sql, mysqlBindings(bindings), false, null);
+      return _connection.execute(
+        sql,
+        mysqlBindings(bindings),
+        false,
+        null,
+        true,
+      );
     }
     Future<my.IResultSet> running;
     // Always with [mayKill], also for the connection's own timeout: `execute`
@@ -2216,9 +2233,16 @@ final class _MySqlExecutor implements QueryExecutor, UnpreparedExecutor {
         mysqlBindings(bindings),
         () => _limit() ?? timeout,
         mayKill,
+        numbers: true,
       );
     } else {
-      running = _connection.execute(sql, mysqlBindings(bindings), false, null);
+      running = _connection.execute(
+        sql,
+        mysqlBindings(bindings),
+        false,
+        null,
+        true,
+      );
     }
     if (!limited && serverSide && !inTransaction) {
       final limit = timeout! + MySqlDriver.backstopGrace;
@@ -2297,8 +2321,10 @@ final class _MySqlExecutor implements QueryExecutor, UnpreparedExecutor {
   }
 
   /// How the text of [column] is read, or `null` to keep it as it comes
-  /// (strings, decimals, JSON, bytes). Both protocols deliver these types as
-  /// text: `mysql_dart` formats binary-protocol numbers and dates too.
+  /// (strings, decimals, JSON, bytes). Both protocols deliver dates and times
+  /// as text; [_run] asks for numbers as numbers, and those that do not come
+  /// so (TINYINT(1), an integer that may not fit an `int`, a FLOAT or DOUBLE
+  /// of the text protocol) are read here.
   static _Reader? _reader(my.ResultSetColumn column) =>
       switch (column.type.intVal) {
         // TINYINT(1) is a boolean to mysql_dart; Laravel reads 0/1.
