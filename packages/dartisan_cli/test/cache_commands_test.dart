@@ -27,6 +27,7 @@ void main() {
         'DB_DATABASE': p.join(root.path, 'database.sqlite'),
         'CACHE_STORE': 'database',
       })
+      .withCacheStore('plain', (_) => _PlainStore())
       .withMigrations(const [CreateCacheTable()])
       .create();
 
@@ -68,6 +69,20 @@ void main() {
     });
   });
 
+  test('cache:clear --locks says so when the store cannot', () async {
+    _PlainStore.flushed = 0;
+    expect(await run(['cache:clear', 'plain', '--locks']), 1);
+    expect(_PlainStore.flushed, 0);
+    expect(await run(['cache:clear', 'plain']), 0);
+    expect(_PlainStore.flushed, 1);
+    await inApp(() async {
+      final cache = App.make<CacheManager>().store('plain');
+      expect(cache.supportsFlushingLocks, isFalse);
+      await expectLater(cache.flushLocks(), throwsUnsupportedError);
+      expect(Cache.store().supportsFlushingLocks, isTrue);
+    });
+  });
+
   test('cache:prune-expired deletes expired rows and locks', () async {
     Clock.freeze();
     await inApp(() async {
@@ -83,4 +98,18 @@ void main() {
       expect(await DB.table('cache_locks').count(), 0);
     });
   });
+}
+
+/// A store of another package, without `LockFlushingCacheStore`.
+final class _PlainStore implements CacheStore {
+  static int flushed = 0;
+
+  @override
+  StateScope get scope => StateScope.cluster;
+
+  @override
+  Future<void> flush() async => flushed++;
+
+  @override
+  Object? noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }

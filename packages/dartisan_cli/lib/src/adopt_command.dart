@@ -294,7 +294,10 @@ final class AdoptCommand extends Command<int> {
               // As DatabaseConfig.fromEnv: no forced 'disable', so a
               // Laravel .env with MYSQL_ATTR_SSL_CA and no mode verifies.
               'sslmode': env['DB_SSLMODE'],
-              'sslrootcert': env['DB_SSLROOTCERT'] ?? env['MYSQL_ATTR_SSL_CA'],
+              'sslrootcert': switch (env['DB_SSLROOTCERT']) {
+                null || '' => env['MYSQL_ATTR_SSL_CA'],
+                final path => path,
+              },
               'pool': 1,
             },
           ),

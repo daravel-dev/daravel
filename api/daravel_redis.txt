@@ -633,6 +633,7 @@ member RedisStore.decrement(1) optional int = 1
 member RedisStore.encode method -> String
 member RedisStore.encode(0) required Object?
 member RedisStore.flush method -> Future<void>
+member RedisStore.flushLocks method -> Future<void>
 member RedisStore.flushPrefix field final String
 member RedisStore.flushStaleTags method -> Future<int>
 member RedisStore.forceReleaseLock method -> Future<void>
@@ -803,6 +804,7 @@ member TieredStore.decrement method -> Future<int>
 member TieredStore.decrement(0) required String
 member TieredStore.decrement(1) optional int = 1
 member TieredStore.flush method -> Future<void>
+member TieredStore.flushLocks method -> Future<void>
 member TieredStore.forceReleaseLock method -> Future<void>
 member TieredStore.forceReleaseLock(0) required String
 member TieredStore.forever method -> Future<void>
@@ -932,7 +934,7 @@ type RedisQueueEngine enum
 type RedisScript final class
 type RedisSerializer enum
 type RedisStatsCommand final class extends DaravelCommand
-type RedisStore final class implements CachePrefixShaping, LockRefreshingCacheStore, RateCounterStore, ReplacingCacheStore, StrictReadCacheStore, TaggableCacheStore, TouchableCacheStore, WindowCounterStore
+type RedisStore final class implements CachePrefixShaping, LockFlushingCacheStore, LockRefreshingCacheStore, RateCounterStore, ReplacingCacheStore, StrictReadCacheStore, TaggableCacheStore, TouchableCacheStore, WindowCounterStore
 type RedisSubscription final class
 type RedisTaggedCacheStore final class implements LockRefreshingCacheStore, ReplacingCacheStore, StrictReadCacheStore, TaggedCacheStore
 type RedisThrottleBuilder final class
@@ -941,4 +943,4 @@ type RedisUndo typedef List<Object?> Function(Duration)
 type RespDecoder final class
 type RespError final class
 type RespPush final class
-type TieredStore final class implements CounterForgettingCacheStore, LockRefreshingCacheStore, RateCounterStore, ReplacingCacheStore, StrictReadCacheStore, TaggableCacheStore, TouchableCacheStore, WindowCounterStore
+type TieredStore final class implements CounterForgettingCacheStore, LockFlushingCacheStore, LockRefreshingCacheStore, RateCounterStore, ReplacingCacheStore, StrictReadCacheStore, TaggableCacheStore, TouchableCacheStore, WindowCounterStore

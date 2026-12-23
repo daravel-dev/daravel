@@ -60,6 +60,89 @@ void main() {
     expect(html, isNot(contains('<x-mail')));
   });
 
+  test('a markdown link or image keeps the addresses Laravel keeps', () {
+    for (final address in [
+      'javascript:a(1)',
+      'JavaScript:a(1)',
+      'javascript&colon;a(1)',
+      'vbscript:a',
+      'file:///etc/hosts',
+      'data:text/html,a',
+    ]) {
+      final html = theme.render('[text]($address) ![image]($address)');
+      expect(html, contains('>text</a>'), reason: address);
+      expect(html, isNot(contains('href')), reason: address);
+      expect(html, isNot(contains('src')), reason: address);
+    }
+    for (final address in [
+      'https://example.com/?a=file:b',
+      'mailto:ana@example.com',
+      '/orders/7',
+      'data:image/png;base64,AAAA',
+    ]) {
+      final html = theme.render('[text]($address) ![image]($address)');
+      expect(html, contains('href="$address"'));
+      expect(html, contains('src="$address"'));
+    }
+  });
+
+  test('mailPanel escapes HTML and keeps markdown', () {
+    const given =
+        'Note **now**: <a href="https://x.test">Click</a> a < b & `List<int>`\n\n'
+        '> quoted &amp; ${"</x-mail::panel><img src=x>"} [shop](https://s.test)\n\n'
+        '```\n<one>\n\n<b>two</b> **three**\n```';
+    final html = theme.render('${mailPanel(given)}\n\n*After*');
+    expect(html, contains('>now</strong>: &lt;a href='));
+    expect(html, contains('a &lt; b &amp; '));
+    expect(html, contains('List&lt;int&gt;</code>'));
+    expect(
+      html,
+      contains('quoted &amp; &lt;/x-mail::panel&gt;&lt;img src=x&gt;'),
+    );
+    expect(html, contains('href="https://s.test"'));
+    expect(html, contains('<blockquote'));
+    expect(html, contains('&lt;b&gt;two&lt;/b&gt; **three**'));
+    expect(html, contains('After</em>'));
+    for (final tag in ['<a href="https://x', '<img', '<b>', '<one>', '#x3c']) {
+      expect(html, isNot(contains(tag)), reason: tag);
+    }
+    expect(RegExp('<table').allMatches(html), hasLength(1));
+
+    final text = markdownToText(mailPanel(given));
+    expect(text, contains('<a href="https://x.test">Click</a> a < b'));
+    expect(text, contains('`List<int>`'));
+
+    // HTML of your own goes in the tag.
+    expect(
+      theme.render('<x-mail::panel>\n<b>bold</b>\n</x-mail::panel>'),
+      contains('<b>bold</b>'),
+    );
+    // What is escaped already is not escaped twice.
+    expect(
+      theme.render(mailPanel('Hello ${escapeHtml('<Ann> & "Bo"')}')),
+      contains('Hello &lt;Ann&gt; &amp; &quot;Bo&quot;'),
+    );
+  });
+
+  test('a blank line in a button or a panel stays inside it', () {
+    const url = 'https://x.test/\n\n# url';
+    for (final gap in ['\n\n', '\n \t\n\n', '\r\n\r\n', '\r\r']) {
+      final label = 'One$gap# Two$gap* three';
+      for (final html in [
+        theme.render('${mailButton(label, url)}\n\n*After*'),
+        theme.render('${theme.button(label, url)}\n\n*After*'),
+      ]) {
+        final button = html.substring(0, html.indexOf('</a>'));
+        for (final part in ['One', '# Two', '* three', '# url']) {
+          expect(button, contains(part), reason: '$gap $part');
+        }
+        expect(html, isNot(contains('<h1')));
+        expect(html, isNot(contains('<li')));
+        expect(html, contains('After</em>'));
+      }
+    }
+  });
+
   test('markdown elements get the theme\'s inline styles', () {
     final html = theme.render('# Hi\n\nText with [a link](https://x.test).');
     expect(RegExp('<h1[^>]* style="').hasMatch(html), isTrue);

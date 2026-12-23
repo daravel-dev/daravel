@@ -151,6 +151,7 @@ final class TieredStore
         CounterForgettingCacheStore,
         TaggableCacheStore,
         LockRefreshingCacheStore,
+        LockFlushingCacheStore,
         StrictReadCacheStore {
   /// Redis behind a per-isolate copy invalidated through Redis.
   TieredStore(
@@ -369,6 +370,10 @@ final class TieredStore
     await values.flush();
     _invalidate(null);
   }
+
+  /// Releases every lock of [shared], where the locks are.
+  @override
+  Future<void> flushLocks() => shared.flushLocks();
 
   @override
   Future<bool> acquireLock(String name, String owner, Duration ttl) =>

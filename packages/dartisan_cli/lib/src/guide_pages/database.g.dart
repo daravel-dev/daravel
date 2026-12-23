@@ -2180,7 +2180,10 @@ DB.listenTransactions((event) {
 
 The application also sends them as the events `TransactionBeginning`,
 `TransactionCommitted` and `TransactionRolledBack`, for `Event.listen`. A failing
-listener does not touch the transaction.
+listener does not touch the transaction; its error is logged as a warning. The
+callback of `DB.listenTransactions` runs in line: one that throws at the
+beginning rolls that transaction or savepoint back, and one that throws after
+the commit lets `DB.transaction` throw, with the rows committed.
 
 A listener that writes does so after the end of the outermost transaction
 (`depth` 1). An event with a higher `depth` comes while the transaction around
