@@ -109,7 +109,9 @@ do. A refusal is a `LivekitException` with Twirp's `code` (`not_found`,
 `permission_denied`) and the HTTP status. A call whose connection failed
 before anything was sent (refused, reset), or that LiveKit answered 502
 or 503 (a node restarting), is sent again up to `retries` (2) more
-times after `retryDelay` (200 ms) doubled each time with jitter; a timeout
+times. The longest wait is `retryDelay` (200 ms), doubled each time up to 5
+seconds, and each wait is a random time between half of it and all of it:
+100 to 200 ms, then 200 to 400 ms. A timeout
 or any other answer is final, since the call may have been processed and
 `sendData` twice is two messages. The client sends through the
 application's HTTP client, so `Http.fake()` stubs it in tests.

@@ -75,7 +75,7 @@ berlaku 4 jam kecuali `ttl` menentukan lain.
 `LivekitToken.verify(jwt, apiKey: ..., apiSecret: ...)` membacanya kembali.
 
 ## Room dan participant
-<!-- sha256:63ea0887eff2 -->
+<!-- sha256:557c80fcddb9 -->
 
 <!-- include: packages/daravel_livekit/test/guide_examples_test.dart#livekit-rooms -->
 ```dart
@@ -110,8 +110,10 @@ room itu), seperti SDK LiveKit. Penolakan berupa `LivekitException` dengan
 `code` dari Twirp (`not_found`, `permission_denied`) dan status HTTP-nya.
 Pemanggilan yang koneksinya gagal sebelum apa pun terkirim (ditolak,
 reset), atau yang dijawab LiveKit dengan 502 atau 503 (node sedang
-restart), dikirim ulang paling banyak `retries` (2) kali lagi setelah
-`retryDelay` (200 ms) yang digandakan tiap kali dengan jitter; timeout
+restart), dikirim ulang paling banyak `retries` (2) kali lagi. Jeda
+terlamanya `retryDelay` (200 ms), digandakan tiap kali sampai 5 detik, dan
+setiap jeda acak antara setengahnya dan seluruhnya: 100 sampai 200 ms, lalu
+200 sampai 400 ms. Timeout
 atau jawaban lain bersifat final, karena pemanggilan itu mungkin sudah
 diproses dan `sendData` dua kali berarti dua pesan. Client mengirim lewat
 HTTP client aplikasi, sehingga `Http.fake()` bisa menggantikannya di test.
