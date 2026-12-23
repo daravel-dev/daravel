@@ -2495,6 +2495,9 @@ ctor ShadowParityRunner.new(normalizeKeys:) optional Set<String> Function(Reques
 ctor ShadowParityRunner.new(onDrift:) optional void Function(ShadowParityDrift)?
 ctor ShadowParityRunner.new(random:) optional Random?
 ctor ShadowParityRunner.new(sampleRate:) required double
+ctor SharedResult.detached generative
+ctor SharedResult.detached(0) required Future<T> Function()
+ctor SharedResult.detached(name:) required String
 ctor SharedResult.new generative
 ctor SharedResult.new(0) required Future<T> Function()
 ctor ShouldBroadcast.new generative

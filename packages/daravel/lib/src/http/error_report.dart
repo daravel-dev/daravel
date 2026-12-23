@@ -116,7 +116,9 @@ final class DebugQueryLog {
   /// Keeps [event] in the current scope's log (a query listener).
   static void record(QueryExecuted event) {
     final scope = Container.currentOrNull?.currentScope;
-    if (scope == null) {
+    // A query left behind by a request whose answer is out: no error page
+    // will show it.
+    if (scope == null || scope.disposed) {
       return;
     }
     var log = scope.record<DebugQueryLog>();

@@ -279,7 +279,7 @@ abstract final class HorizonDashboard {
     if (last != null && now.difference(last.at) < const Duration(seconds: 1)) {
       return last;
     }
-    final taking = _taking[key] ??= SharedResult(() async {
+    final taking = _taking[key] ??= SharedResult.detached(() async {
       try {
         final status = await _status();
         final loads = await _queueLoads(status);
@@ -292,7 +292,7 @@ abstract final class HorizonDashboard {
       } finally {
         _taking[key] = null;
       }
-    });
+    }, name: 'horizon snapshot');
     return taking.value;
   }
 

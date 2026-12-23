@@ -111,7 +111,13 @@ abstract final class ReverbDashboard {
       // request in its own zone (a failing future shared across request
       // zones would leave the others hanging).
       final container = app.container;
-      sample = (at: now, result: SharedResult(() => _read(container)));
+      sample = (
+        at: now,
+        result: SharedResult.detached(
+          () => _read(container),
+          name: 'reverb report',
+        ),
+      );
       _samples[app] = sample;
     }
     return sample.result.value;
