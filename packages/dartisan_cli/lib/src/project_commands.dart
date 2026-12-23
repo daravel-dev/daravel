@@ -13,7 +13,7 @@ import 'package:args/command_runner.dart';
 import 'package:daravel/daravel.dart';
 import 'package:daravel_lints/daravel_lints.dart';
 import 'package:daravel_mysql/daravel_mysql.dart' show MySqlDriver;
-import 'package:meta/meta.dart' show visibleForTesting;
+import 'package:meta/meta.dart' show internal, visibleForTesting;
 import 'package:path/path.dart' as p;
 
 import '../dartisan_cli.dart';
@@ -458,6 +458,7 @@ DoctorCheck? idleTransactionTimeoutCheck(ConnectionConfig? connection) {
 /// once (`DB_PGSQL_SHARED_READS`, `DB_MYSQL_SHARED_READS`), and whether the
 /// setting says so or the engine of [env]. `null` when nobody asked and none
 /// do.
+@internal
 DoctorCheck? sharedReadsCheck(ConnectionConfig? connection, Env env) {
   final setting = switch (connection?.driver) {
     'pgsql' => 'DB_PGSQL_SHARED_READS',

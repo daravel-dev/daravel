@@ -723,7 +723,6 @@ lib dartisan_cli.dart searchGuide
 lib dartisan_cli.dart searchPackages
 lib dartisan_cli.dart searchPubDev
 lib dartisan_cli.dart setEnvValue
-lib dartisan_cli.dart sharedReadsCheck
 lib dartisan_cli.dart sharedTables
 lib dartisan_cli.dart spawnModelSync
 lib dartisan_cli.dart sponsorUrl
@@ -2086,9 +2085,6 @@ top setEnvValue function -> String
 top setEnvValue(0) required String
 top setEnvValue(1) required String
 top setEnvValue(2) required String
-top sharedReadsCheck function -> DoctorCheck?
-top sharedReadsCheck(0) required ConnectionConfig?
-top sharedReadsCheck(1) required Env
 top sharedTables const List<String>
 top spawnModelSync function -> Future<int>
 top spawnModelSync(0) required String
