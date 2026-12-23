@@ -11,26 +11,10 @@ name: Docs MCP image
 # checks ran on. No pull request starts this workflow, and in a fork no job
 # runs. By hand on another branch than main it builds and checks only.
 #
-# A new stable tag changes what the image holds (its release guides) without
-# a push to main: run this by hand after one.
+# It runs by hand only: nothing is published before the maintainer has decided
+# on the public image. What it holds changes with the guide, the packages of
+# apps/docs_mcp and a new stable tag: run it after those.
 on:
-  push:
-    branches: [main]
-    # What is compiled into the image, and how it is made and checked
-    # (docs/guide is the source of the guide in dartisan_cli).
-    paths:
-      - "apps/docs_mcp/**"
-      - "docs/guide/**"
-      - "packages/daravel/**"
-      - "packages/daravel_lints/**"
-      - "packages/daravel_mcp/**"
-      - "packages/daravel_mysql/**"
-      - "packages/dartisan_cli/**"
-      - "pubspec.lock"
-      - "pubspec.yaml"
-      - "tool/ci/docs_mcp_versions.sh"
-      - "tool/docs_mcp_image_check.dart"
-      - ".github/workflows/docs-mcp-image.yml"
   workflow_dispatch:
 
 permissions: {}
