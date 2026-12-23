@@ -522,6 +522,58 @@ def scene4():
     s.stop()
 
 
+def scene7():
+    """Scene 4's handover alone, twelve times: one event says little."""
+    s = Server().ready()
+    rate = scene_rate()
+    for n in range(12):
+        l = Load(9, rate)
+        time.sleep(1)
+        new = Server()
+        while 'listening on http' not in new.text() and new.p.poll() is None and time.time() - l.began < 8:
+            time.sleep(.05)
+        time.sleep(1)
+        code, took = s.stop()
+        r = l.end()
+        note('7', f'handover {n}: lost {r["lost"]}, 5xx {r["http_5xx"]}, code {code}, {took:.2f} s, load {open("/proc/loadavg").read().split()[0]}; {brief(r)}')
+        s = new
+    s.stop()
+
+
+def scene8():
+    """A stop under load with nobody to take over, twelve times: what is cut
+    was accepted, what is refused came while nothing listened."""
+    s = Server().ready()
+    rate = scene_rate()
+    cut = 0
+    for n in range(12):
+        l = Load(6, rate)
+        time.sleep(2)
+        code, took = s.stop()
+        new = Server()
+        r = l.end()
+        cut += r['cut_fresh'] + r['cut_reused']
+        note('8', f'stop {n}: cut fresh {r["cut_fresh"]}, reused {r["cut_reused"]}, timeout {r["timeout"]}, garbled {r["garbled"]}, 5xx {r["http_5xx"]}, refused while nobody listened {r["connect_failed"]}; code {code}, {took:.2f} s, load {open("/proc/loadavg").read().split()[0]}')
+        s = new.ready()
+    note('8', f'cut in all: {cut}')
+    s.stop()
+
+
+def scene9():
+    """Scene 4's swap behind the proxy alone, five times."""
+    s = Server(APP_PROCESSES='2', APP_ISOLATES=str(max(1, ISOLATES // 2)), SHUTDOWN_DRAIN_DELAY='2s').ready()
+    time.sleep(3)
+    rate = scene_rate()
+    for n in range(5):
+        l = Load(14, rate, port=PROXY)
+        time.sleep(4)
+        s.p.send_signal(signal.SIGHUP)
+        r = l.end()
+        note('9', f'swap {n} at {time.strftime("%H:%M:%S", time.gmtime(l.began + 4))}: lost {r["lost"]}, 5xx {r["http_5xx"]}, 503 without Retry-After {r["shed_without_retry_after"]}, p99 {ms(r)} ms, load {open("/proc/loadavg").read().split()[0]}')
+        time.sleep(3)
+    s.stop()
+
+
 # ---- scene 2 --------------------------------------------------------------------
 def scene2():
     s = Server().ready()

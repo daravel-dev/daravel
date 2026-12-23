@@ -142,6 +142,25 @@ generator may open are all waiting (finding 3).
 listening server; the promise is about the accepted ones, and is broken by the
 killed isolate on both engines and by the restart on native.
 
+### Scenes 7, 8 and 9: one event of scene 4, repeated
+
+One stop says little: whether a connection waits to be accepted at the moment
+the port closes is chance. Commit a1c5cefdb merged with 10608cfba (branch
+native-core-133), 1,900 arrivals a second, server on cores 0 and 1, load average
+of the machine 89 to 102. "Own core" is `HTTP_NATIVE_BACKEND=core`, "relic" the
+default library of `native`.
+
+| | Own core | relic | dart:io |
+|---|---|---|---|
+| 8: 12 stops, nobody takes over: accepted and cut | 0 | 28 (1 to 15 in a stop, in nine of the 12) | 70, all in one stop |
+| 7: 12 handovers to a new process on the same port: lost | 0 | not run: cannot share the port (above) | not run: the same |
+| 9: 10 swaps behind HAProxy: lost | 0 | 0 | not run |
+
+Every request that was cut was on a new connection (`cut_fresh`), none on one
+that had served before: they were connections that the system had completed and
+the server had not accepted when it closed the port. So the "none that was
+accepted" of `dart:io` above was the luck of one stop.
+
 ### Scene 2
 
 2,000 arrivals a second beside 10,000 connections, opened at 1,000 a second.
@@ -313,3 +332,9 @@ Nothing in `packages/*/lib` was changed. Line numbers are those of 1cccc1556.
 Not explained: on `dart:io` at 2x and more, 500 to 1,300 uploads whose connection
 was cut without the `503` they were due (`_shedRequest`, `server_engine.dart:1621`);
 none was cut on native below 10x.
+
+Not explained: 112 answers `503` without `Retry-After` in the second of the
+`SIGHUP`, in one swap behind HAProxy (scene 4, own core). In 20 more swaps (scene
+9, own core and relic) it did not come back. HAProxy takes a server out after one
+missed check and answers such a `503` itself when it has none left; `storm.sh`
+now keeps its log (`results/haproxy.log`), which would tell.
