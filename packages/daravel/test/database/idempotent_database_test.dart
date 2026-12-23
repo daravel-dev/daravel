@@ -461,8 +461,8 @@ void idempotentDatabaseTests(StoreServer server) {
       });
     }
 
-    test('nothing but the answer is ever in the table, also when the process '
-        'dies', () async {
+    test('the mark that stands for a record is gone before the handler '
+        'runs', () async {
       final app = await boot();
       late int rows;
       answer = () async {
@@ -471,6 +471,30 @@ void idempotentDatabaseTests(StoreServer server) {
       };
       expect(((await send(app)).status, rows), (201, 0));
       await expectReplay(app);
+    });
+
+    // To the server, a process that dies is a connection that ends.
+    test('nor is it left when the connection ends before it is taken out '
+        'again', () async {
+      final proxy = await server.proxy();
+      final apps = [await boot(proxy: proxy), await boot()];
+      final seen = <String>[];
+      final stop = await apps.first.run(
+        () async => DB.listen((query) {
+          if (RegExp(r'\bcache\b').hasMatch(query.sql)) {
+            seen.add(query.sql.split(' ').first.toLowerCase());
+            if (seen.last == 'insert') {
+              proxy.away();
+            }
+          }
+        }),
+      );
+      addTearDown(stop);
+      expect(((await send(apps.first)).status, runs), (503, 0));
+      expect(seen, ['select', 'insert']);
+      expect(await apps.last.run(() => DB.table('cache').count()), 0);
+      expect((await send(apps.last)).status, 201);
+      await expectReplay(apps.last);
     });
 
     test('the mark that stands for a record is none: the next one runs, and '
