@@ -50,6 +50,9 @@ void main() {
             }
 
             router
+              // Nothing to dispose of, which would be waited for.
+              ..get('/plain', (_) => 'a')
+              ..get('/plain-later', (_) async => 'a')
               ..get(
                 '/limited/{name}',
                 handle,
@@ -135,6 +138,30 @@ void main() {
     send('/ready');
     expect(events, ['handler', 'respond 200 a']);
     expect(engine.inFlight, 0);
+  });
+
+  test('a ready answer leaves nothing to a future', () async {
+    await serve();
+    // What a future calls when it completes goes through the zone; the end
+    // of the scope is left to the root's.
+    Future<int> microtasksOf(String path) async {
+      var count = 0;
+      runZoned(
+        () => send(path),
+        zoneSpecification: ZoneSpecification(
+          scheduleMicrotask: (self, parent, zone, body) {
+            count++;
+            parent.scheduleMicrotask(zone, body);
+          },
+        ),
+      );
+      await pumpEventQueue();
+      return count;
+    }
+
+    expect(await microtasksOf('/plain-later'), greaterThan(0));
+    expect(await microtasksOf('/plain'), 0);
+    expect(events, ['respond 200 a', 'respond 200 a']);
   });
 
   test('an answer, with work after it', () async {
