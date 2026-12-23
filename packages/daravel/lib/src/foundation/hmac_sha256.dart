@@ -1,38 +1,50 @@
 import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart' show sha256;
+import 'package:meta/meta.dart';
+
+import 'native_cipher.dart';
 
 /// HMAC-SHA256 (RFC 2104) under one key, for a key that is used for every
-/// request: the hash of the key's two pads is made once and kept, where
-/// `Hmac` of `package:crypto` makes it again for every message, half of the
-/// work for a short one. The code has no branch and no table lookup that
-/// depends on the key or the message.
+/// request. By the system's `libcrypto` where it can be used
+/// ([NativeCipher]), in Dart elsewhere: there the hash of the key's two pads
+/// is made once and kept, where `Hmac` of `package:crypto` makes it again
+/// for every message, half of the work for a short one. The Dart code has no
+/// branch and no table lookup that depends on the key or the message.
 ///
 /// It is synchronous and not reentrant, which nothing in one isolate can
 /// notice: the message is read before a call returns.
 final class HmacSha256 {
   /// The HMAC under [key], a copy of which is kept: see [isFor].
-  HmacSha256(List<int> key) : _key = Uint8List.fromList(key) {
-    final pad = Uint8List(_blockBytes)
-      ..setAll(0, key.length > _blockBytes ? sha256.convert(key).bytes : key);
+  HmacSha256(List<int> key) : this.by(NativeCipher.instance, key);
+
+  /// The HMAC under [key] by [library], in Dart when that is null.
+  @visibleForTesting
+  HmacSha256.by(this._library, List<int> key) : _key = Uint8List.fromList(key) {
+    _innerPad.setAll(
+      0,
+      key.length > _blockBytes ? sha256.convert(key).bytes : key,
+    );
     for (var i = 0; i < _blockBytes; i++) {
-      pad[i] ^= 0x36;
+      _outerPad[i] = _innerPad[i] ^ 0x5c;
+      _innerPad[i] ^= 0x36;
     }
-    _inner.setAll(0, _initial);
-    _compress(_inner, pad, 0);
-    for (var i = 0; i < _blockBytes; i++) {
-      pad[i] ^= 0x36 ^ 0x5c;
-    }
-    _outer.setAll(0, _initial);
-    _compress(_outer, pad, 0);
-    pad.fillRange(0, _blockBytes, 0);
   }
 
   static const int _blockBytes = 64;
 
+  final NativeCipher? _library;
   final Uint8List _key;
-  final Uint32List _inner = Uint32List(8);
-  final Uint32List _outer = Uint32List(8);
+  final Uint8List _innerPad = Uint8List(_blockBytes);
+  final Uint8List _outerPad = Uint8List(_blockBytes);
+  late final Uint32List _inner = _afterPad(_innerPad);
+  late final Uint32List _outer = _afterPad(_outerPad);
+
+  static Uint32List _afterPad(Uint8List pad) {
+    final state = Uint32List(8)..setAll(0, _initial);
+    _compress(state, pad, 0);
+    return state;
+  }
 
   /// Whether this is the HMAC under [key], as its bytes are now: the owner
   /// of a key that is a list may have changed it.
@@ -46,32 +58,29 @@ final class HmacSha256 {
 
   /// The 32 bytes of the HMAC of [message].
   Uint8List convert(Uint8List message) {
-    _run(message);
     final result = Uint8List(32);
-    for (var i = 0; i < 8; i++) {
-      final word = _state[i];
-      result[4 * i] = word >> 24;
-      result[4 * i + 1] = word >> 16;
-      result[4 * i + 2] = word >> 8;
-      result[4 * i + 3] = word;
-    }
+    _run(message, result);
     return result;
   }
 
   /// [convert], as 64 lower-case hex characters.
   String hex(Uint8List message) {
-    _run(message);
     final result = Uint8List(64);
-    for (var i = 0; i < 64; i++) {
-      final digit = (_state[i >> 3] >> (28 - 4 * (i & 7))) & 0xf;
+    _run(message, result);
+    // Backwards: a byte is read before its place is written.
+    for (var i = 63; i >= 0; i--) {
+      final digit = (result[i >> 1] >> (4 - 4 * (i & 1))) & 0xf;
       // '0'..'9', 'a'..'f': no lookup by what may be a secret.
       result[i] = 0x30 + digit + (((9 - digit) >> 8) & 0x27);
     }
     return String.fromCharCodes(result);
   }
 
-  /// Leaves the HMAC of [message] in [_state].
-  void _run(Uint8List message) {
+  /// Puts the HMAC of [message] into the first 32 bytes of [result].
+  void _run(Uint8List message, Uint8List result) {
+    if (_library?.hmacSha256(_innerPad, _outerPad, message, result) ?? false) {
+      return;
+    }
     _state.setAll(0, _inner);
     final length = message.length;
     var at = 0;
@@ -92,17 +101,22 @@ final class HmacSha256 {
       _compress(_state, tail, _blockBytes);
     }
     tail.fillRange(0, 2 * _blockBytes, 0);
-    for (var i = 0; i < 8; i++) {
-      final word = _state[i];
-      tail[4 * i] = word >> 24;
-      tail[4 * i + 1] = word >> 16;
-      tail[4 * i + 2] = word >> 8;
-      tail[4 * i + 3] = word;
-    }
+    _putState(tail);
     tail[32] = 0x80;
     _putLength(tail, _blockBytes, _blockBytes + 32);
     _state.setAll(0, _outer);
     _compress(_state, tail, 0);
+    _putState(result);
+  }
+
+  static void _putState(Uint8List bytes) {
+    for (var i = 0; i < 8; i++) {
+      final word = _state[i];
+      bytes[4 * i] = word >> 24;
+      bytes[4 * i + 1] = word >> 16;
+      bytes[4 * i + 2] = word >> 8;
+      bytes[4 * i + 3] = word;
+    }
   }
 
   static void _putLength(Uint8List block, int end, int bytes) {

@@ -1,12 +1,13 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
-import 'package:cryptography/cryptography.dart' as cg;
-
 import '../foundation/exceptions.dart';
 import '../foundation/hmac_sha256.dart';
+import '../foundation/native_cipher.dart';
 import '../foundation/php_serialize.dart';
 import '../foundation/secure_random.dart';
+import 'aes.dart';
 import 'hashing.dart' show constantTimeEquals;
 
 /// Symmetric ciphers supported by [Encrypter].
@@ -174,35 +175,33 @@ final class Encrypter {
   /// Encrypts [value] with the active key.
   Future<String> encryptString(String value) async {
     final plain = utf8.encode(value);
-    final secret = cg.SecretKey(key);
-    final Map<String, String> payload;
     switch (cipher) {
       case .aes256gcm:
         final iv = secureRandomBytes(12);
-        final box = await cg.AesGcm.with256bits().encrypt(
-          plain,
-          secretKey: secret,
-          nonce: iv,
-        );
-        payload = <String, String>{
+        final sealed = aesGcmEncrypt(NativeCipher.instance, key, iv, plain);
+        final (:cipherText, :tag) = sealed is Future<AesGcmBox>
+            ? await sealed
+            : sealed;
+        final payload = <String, String>{
           'iv': base64.encode(iv),
-          'value': base64.encode(box.cipherText),
+          'value': base64.encode(cipherText),
           'mac': '',
-          'tag': base64.encode(box.mac.bytes),
+          'tag': base64.encode(tag),
         };
+        return base64.encode(utf8.encode(jsonEncode(payload)));
       case .aes256cbc:
         final iv = secureRandomBytes(16);
-        final box = await cg.AesCbc.with256bits(
-          macAlgorithm: cg.MacAlgorithm.empty,
-        ).encrypt(plain, secretKey: secret, nonce: iv);
-        return _cbcPayload(iv, box.cipherText);
+        final value = aesCbcEncrypt(NativeCipher.instance, key, iv, plain);
+        return _cbcPayload(
+          iv,
+          value is Future<Uint8List> ? await value : value,
+        );
     }
-    return base64.encode(utf8.encode(jsonEncode(payload)));
   }
 
   /// The payload of a CBC box: `jsonEncode` of the four texts, none of
   /// which has a character it escapes, put together as bytes.
-  String _cbcPayload(Uint8List iv, List<int> cipherText) {
+  String _cbcPayload(Uint8List iv, Uint8List cipherText) {
     final ivText = base64.encode(iv);
     final valueText = base64.encode(cipherText);
     final signed = Uint8List(ivText.length + valueText.length);
@@ -251,7 +250,8 @@ final class Encrypter {
   Future<String> decryptString(String payload) async {
     final parsed = _parsePayload(payload);
     for (var i = 0; i < _keys.length; i++) {
-      final result = await _tryDecrypt(parsed, i);
+      final answer = _tryDecrypt(parsed, i);
+      final result = answer is Future<String?> ? await answer : answer;
       if (result != null) {
         return result;
       }
@@ -261,7 +261,9 @@ final class Encrypter {
     );
   }
 
-  Future<String?> _tryDecrypt(_Payload payload, int index) async {
+  /// The text of [payload] under the key at [index]; null when that is not
+  /// its key or it was changed, whichever part does not fit.
+  FutureOr<String?> _tryDecrypt(_Payload payload, int index) {
     final candidate = _keys[index];
     final Uint8List iv;
     final Uint8List value;
@@ -272,39 +274,42 @@ final class Encrypter {
       throw const DecryptException('The payload is invalid.');
     }
     final (iv: ivText, value: valueText, :mac, :tag) = payload;
-    final secret = cg.SecretKey(candidate);
-    try {
-      if (tag.isNotEmpty) {
-        if (iv.length != 12) {
-          return null;
-        }
-        final plain = await cg.AesGcm.with256bits().decrypt(
-          cg.SecretBox(value, nonce: iv, mac: cg.Mac(base64.decode(tag))),
-          secretKey: secret,
-        );
-        return utf8.decode(plain);
+    final library = NativeCipher.instance;
+    final FutureOr<Uint8List?> clear;
+    if (tag.isNotEmpty) {
+      final Uint8List tagBytes;
+      try {
+        tagBytes = base64.decode(tag);
+      } on FormatException {
+        return null;
       }
+      if (iv.length != 12 || tagBytes.length != 16) {
+        return null;
+      }
+      clear = aesGcmDecrypt(library, candidate, iv, value, tagBytes);
+    } else {
       if (iv.length != 16) {
         return null;
       }
       // Base64 was read out of both: they are ASCII.
       final signed = Uint8List(ivText.length + valueText.length);
       _put(valueText, signed, _put(ivText, signed, 0));
-      final expected = _macOf(index).hex(signed);
-      if (!constantTimeEquals(expected, mac)) {
+      // Nothing is decrypted, and no padding looked at, before the MAC is
+      // right.
+      if (!constantTimeEquals(_macOf(index).hex(signed), mac)) {
         return null;
       }
-      final plain =
-          await cg.AesCbc.with256bits(macAlgorithm: cg.MacAlgorithm.empty)
-              .decrypt(
-                cg.SecretBox(value, nonce: iv, mac: cg.Mac.empty),
-                secretKey: secret,
-              );
-      return utf8.decode(plain);
-    } on cg.SecretBoxAuthenticationError {
+      clear = aesCbcDecrypt(library, candidate, iv, value);
+    }
+    return clear is Future<Uint8List?> ? clear.then(_textOf) : _textOf(clear);
+  }
+
+  static String? _textOf(Uint8List? clear) {
+    if (clear == null) {
       return null;
-    } on cg.SecretBoxPaddingError {
-      return null;
+    }
+    try {
+      return utf8.decode(clear);
     } on FormatException {
       return null;
     }
