@@ -1,0 +1,175 @@
+/// Writes the pool as the model runs it: the source as it is, with [_names]
+/// from `sim.dart` in place of its imports, and a look inside at the end.
+library;
+
+import 'dart:io';
+
+const String _names = '''
+import 'dart:async';
+import 'dart:collection';
+import 'dart:math';
+
+import 'sim.dart' as pg;
+import 'sim.dart';
+import 'pg_alarm.dart';
+''';
+
+/// Lines whose loss the model has to find: a name, what stands in the pool,
+/// and what is put in its place.
+const Map<String, (String, String)> faults = {
+  // A connection less, and nobody who waits is told.
+  'lost-waiter': (
+    '''
+    if (_nextWaiter() case final waiter?) {
+      waiter.turn.complete(null);
+    } else {
+      _taken--;
+    }
+''',
+    '    _taken--;\n',
+  ),
+  'two-owners': ('return _free.removeLast();', 'return _free.last;'),
+  'count-after-connect': (
+    '''
+        if (!connection.isSpent || _isClosing || pgNow() >= deadline) {
+          await _drop(connection);
+          rethrow;
+''',
+    '''
+        if (!connection.isSpent || _isClosing || pgNow() >= deadline) {
+          _all.remove(connection);
+          unawaited(connection.close(force: true));
+          rethrow;
+''',
+  ),
+  // A close with force leaves those in use alone.
+  'endless-close': (
+    '''
+      if (force)
+        for (final connection in _all.difference(free.toSet()))
+          connection.close(force: true),
+''',
+    '',
+  ),
+  'close-forgets-readers': (
+    '''
+    _alarm.stop();
+    for (final waiting in [_waiters, _readers]) {
+''',
+    '''
+    _alarm.stop();
+    for (final waiting in [_waiters]) {
+''',
+  ),
+  // Who got a place while the pool closed keeps it.
+  'place-after-close': (
+    '''
+    if (connection == null) {
+      _giveUpPlace();
+    } else {
+''',
+    '''
+    if (connection != null) {
+''',
+  ),
+  // Advisory locks stay for the next.
+  'locks-stay': ('      !connection.mayHoldLocks;', '      true;'),
+  'spent-goes-on': (
+    '''
+      !connection.isBusy &&
+      !connection.isSpent &&
+''',
+    '''
+      !connection.isBusy &&
+''',
+  ),
+  // The alarm is not set again for the next.
+  'one-alarm': ('        next = min(next, waiting.first.deadline);\n', ''),
+  // A line is over while an answer is still to come.
+  'not-quiet': ('    if (line.connection.isBusy) {\n', '    if (false) {\n'),
+  'reads-not-filled': (
+    '''
+        // Perhaps this line, now that another does not move.
+        _reserve();
+      }
+      _fill();
+''',
+    '''
+        // Perhaps this line, now that another does not move.
+        _reserve();
+      }
+''',
+  ),
+  // Two that the pool had.
+  'promised-to-nobody': (
+    'if (line._isReserved && _promised < _waiters.length) {',
+    'if (line._isReserved) {',
+  ),
+  'promise-stays': ('    _promised = min(_promised, _waiters.length);\n', ''),
+};
+
+String _once(String text, String from, String to, String what) {
+  if (from.allMatches(text).length != 1) {
+    throw StateError(
+      '$what: not there once, but '
+      '${from.allMatches(text).length} times:\n$from',
+    );
+  }
+  return text.replaceFirst(from, to);
+}
+
+/// The program in [to], from the sources in [postgres] and the model in
+/// [model]; without the lines of [fault].
+void make(String postgres, String model, String to, {String? fault}) {
+  Directory(to).createSync(recursive: true);
+  for (final name in ['sim.dart', 'play.dart', 'main.dart']) {
+    File('$model/$name').copySync('$to/$name');
+  }
+  var pool = File('$postgres/pg_pool.dart').readAsStringSync();
+  if (fault != null) {
+    final (from, by) = faults[fault]!;
+    pool = _once(pool, from, by, fault);
+  }
+  // Here a timer is exact, and rings at a microsecond.
+  pool = _once(
+    pool,
+    'deadline - pgNow() + 999',
+    'deadline - pgNow()',
+    'a rest',
+  );
+  final rest = pool.split('\n').where((line) => !line.startsWith('import '));
+  File('$to/pg_pool.dart').writeAsStringSync(
+    '$_names${rest.join('\n')}\n${File('$model/look.txt').readAsStringSync()}',
+  );
+  var alarm = File('$postgres/pg_alarm.dart').readAsStringSync();
+  alarm = _once(alarm, '_clock.elapsedMicroseconds', 'world.now', 'the clock');
+  alarm = _once(
+    alarm,
+    'final Stopwatch _clock = Stopwatch()..start();\n',
+    '',
+    'the clock',
+  );
+  alarm = _once(
+    alarm,
+    'Zone.root.createTimer',
+    'world.zone.createTimer',
+    'the timer',
+  );
+  alarm = _once(
+    alarm,
+    'deadline - pgNow() + 1000',
+    'deadline - pgNow()',
+    'the wait',
+  );
+  File('$to/pg_alarm.dart').writeAsStringSync(
+    _once(
+      alarm,
+      "import 'dart:async';",
+      "import 'dart:async';\nimport 'sim.dart';",
+      'the import',
+    ),
+  );
+}
+
+void main(List<String> args) =>
+    make(args[0], args[1], args[2], fault: args.length > 3 ? args[3] : null);
