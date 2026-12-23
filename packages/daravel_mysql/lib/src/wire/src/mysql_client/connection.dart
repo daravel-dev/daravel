@@ -1241,8 +1241,7 @@ class MySQLConnection {
       return reply.future;
     } catch (error, stackTrace) {
       if (inTransaction && !shares) {
-        // Takes its turn, for the rule of the transaction.
-        return _serialized(() => Error.throwWithStackTrace(error, stackTrace));
+        return refuse(error, stackTrace);
       }
       return Future.error(error, stackTrace);
     }
@@ -1299,17 +1298,23 @@ class MySQLConnection {
     return packet;
   }
 
+  /// Daravel: fails with [error] in the turn of a command that cannot be sent
+  /// because of it: in a transaction it counts as that command's error.
+  Future<Never> refuse(Object error, StackTrace stackTrace) =>
+      _serialized(() => Error.throwWithStackTrace(error, stackTrace));
+
   /// Daravel: [prepare], bounded as [executeWithin].
   Future<PreparedStmt> prepareWithin(
     String query,
     Duration? Function() limit,
-    MayKill mayKill,
-  ) =>
+    MayKill mayKill, {
+    Duration Function()? more,
+  }) =>
       _serialized(() {
         // Before it is sent: it may throw.
         final timeout = limit();
         return _applyQueryTimeout(
-            _prepareMakingRoom(query, false), timeout, mayKill);
+            _prepareMakingRoom(query, false), timeout, mayKill, more);
       });
 
   /// Daravel: how long the KILL of [executeWithin], and then the reply to

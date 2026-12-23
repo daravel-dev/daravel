@@ -1833,6 +1833,49 @@ final class MySqlDriver
   );
 }
 
+/// How long one statement of [_executor] may take: what its work has left, or
+/// the query timeout.
+final class _StatementLimit {
+  _StatementLimit(this._executor);
+
+  final _MySqlExecutor _executor;
+  final CancellationToken? _work = CancellationToken.current;
+  Duration _given = Duration.zero;
+
+  /// Whether the work's limit, not the query timeout, bounds the statement.
+  bool ofWork = false;
+
+  /// The limit when the statement's turn comes. Throws when the work was
+  /// given up.
+  Duration? atTurn() {
+    final left = _executor._limit();
+    ofWork = left != null;
+    _given = left ?? Duration.zero;
+    return left ?? _executor._queryTimeout;
+  }
+
+  /// How much longer it may take once that has passed. What a request leaves
+  /// behind when it has answered in time is not bound by the request's limit
+  /// any more.
+  Duration more() {
+    final work = _work;
+    if (!ofWork || work == null || work.isCancelled) {
+      return Duration.zero;
+    }
+    final left = work.remaining;
+    if (left != null) {
+      _given += left;
+      return left;
+    }
+    ofWork = false;
+    final timeout = _executor._queryTimeout;
+    return timeout == null || (_executor.serverSide && _executor.inTransaction)
+        // No limit of the client's.
+        ? const Duration(days: 3650)
+        : timeout - _given;
+  }
+}
+
 /// A call that waits for a connection of the pool.
 final class _PoolWait {
   _PoolWait(this.giveUp);
@@ -2186,12 +2229,14 @@ final class _MySqlExecutor implements ColumnSelect, UnpreparedExecutor {
       return;
     }
     try {
+      final limit = _StatementLimit(this);
       final statement = await (_limit() == null
           ? _bounded(_connection.prepare(sql))
           : _connection.prepareWithin(
               sql,
-              () => _limit() ?? _queryTimeout,
+              limit.atTurn,
               mayKill,
+              more: limit.more,
             ));
       await statement.deallocate();
     } on MySQLServerException catch (error) {
@@ -2287,15 +2332,23 @@ final class _MySqlExecutor implements ColumnSelect, UnpreparedExecutor {
       // Before it is sent: a cancel may come before its answer.
       _connection.closeOnRelease = true;
     }
+    // Before a turn is asked for: a value's own code (`toJson`) may start a
+    // statement, which would come into it.
+    final List<Object?>? values;
+    try {
+      values = mysqlBindings(bindings);
+    } catch (error, stackTrace) {
+      if (!inTransaction) {
+        rethrow;
+      }
+      return _connection.refuse(error, stackTrace);
+    }
     // What was checked holds for this statement only when none that waits
     // for its turn can change that: else it is looked up in its own turn.
     if (!changes &&
         (bindings.isNotEmpty || (seen.waiting == 0 && seen.touch(sql)))) {
-      return _send(sql, bindings, rows);
+      return _send(sql, values, rows);
     }
-    // Before the turn: a value's own code (`toJson`) may start a statement,
-    // which would come into it.
-    final values = mysqlBindings(bindings) ?? const <Object?>[];
     // In one turn: a statement called after this one (the ROLLBACK of a
     // transaction past its timeout, the SAVEPOINT of the next nested one)
     // must not run between the check and the statement.
@@ -2322,24 +2375,16 @@ final class _MySqlExecutor implements ColumnSelect, UnpreparedExecutor {
 
   Future<my.IResultSet> _send(
     String sql,
-    List<Object?> bindings,
+    List<Object?>? values,
     my.RowsWanted? rows,
   ) async {
     final timeout = _queryTimeout;
     final limited = _limit() != null;
     if (!limited && timeout == null) {
-      return _connection.execute(
-        sql,
-        mysqlBindings(bindings),
-        false,
-        null,
-        true,
-        rows,
-      );
+      return _connection.execute(sql, values, false, null, true, rows);
     }
     Future<my.IResultSet> running;
-    // Whether the work's limit, not [timeout], bounds the statement.
-    var ofWork = false;
+    final limit = _StatementLimit(this);
     // Always with [mayKill], also for the connection's own timeout: `execute`
     // would send its KILL to whichever server answers.
     if (limited || !serverSide) {
@@ -2348,59 +2393,29 @@ final class _MySqlExecutor implements ColumnSelect, UnpreparedExecutor {
       // KILL QUERY and hands the connection on when the statement has
       // answered. Asked again at its turn: statements started together wait
       // for each other.
-      final work = CancellationToken.current;
-      var given = Duration.zero;
       running = _connection.executeWithin(
         sql,
-        mysqlBindings(bindings),
-        () {
-          final left = _limit();
-          ofWork = left != null;
-          given = left ?? Duration.zero;
-          return left ?? timeout;
-        },
+        values,
+        limit.atTurn,
         mayKill,
-        // What a request leaves behind when it has answered in time is not
-        // bound by the request's limit any more.
-        more: () {
-          if (!ofWork || work == null || work.isCancelled) {
-            return Duration.zero;
-          }
-          final left = work.remaining;
-          if (left != null) {
-            given += left;
-            return left;
-          }
-          ofWork = false;
-          return timeout == null || (serverSide && inTransaction)
-              // No limit of the client's.
-              ? const Duration(days: 3650)
-              : timeout - given;
-        },
+        more: limit.more,
         numbers: true,
         rows: rows,
       );
     } else if (inTransaction) {
-      running = _connection.execute(
-        sql,
-        mysqlBindings(bindings),
-        false,
-        null,
-        true,
-        rows,
-      );
+      running = _connection.execute(sql, values, false, null, true, rows);
     } else {
       // Past the backstop the server did not stop it (an UPDATE on MySQL,
       // which bounds only SELECT, or a connection that stopped answering):
       // close this connection, which the pool then replaces, rather than a
       // KILL through a second one.
-      final limit = timeout! + MySqlDriver.backstopGrace;
+      final backstop = timeout! + MySqlDriver.backstopGrace;
       running = _connection.executeClosingAfter(
         sql,
-        mysqlBindings(bindings),
-        limit,
+        values,
+        backstop,
         () => StatementTimeoutException(
-          'Statement still running $limit after it started; the '
+          'Statement still running $backstop after it started; the '
           'connection was closed.',
           timeout: timeout,
         ),
@@ -2420,7 +2435,7 @@ final class _MySqlExecutor implements ColumnSelect, UnpreparedExecutor {
       }
       rethrow;
     } on MySQLTimeoutException catch (error) {
-      if (ofWork) {
+      if (limit.ofWork) {
         rethrow;
       }
       throw StatementTimeoutException(error.message, timeout: timeout);

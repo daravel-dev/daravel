@@ -2,6 +2,7 @@
 library;
 
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:daravel/daravel.dart';
@@ -14,6 +15,9 @@ final String? _url = Platform.environment['DARAVEL_TEST_MYSQL'];
 
 /// A transaction whose body returns with statements still running: success
 /// has everything, failure has nothing.
+/// A map that has no JSON.
+final _noJson = {'n': double.nan};
+
 void main() {
   final skip = (_url ?? '').isEmpty ? 'DARAVEL_TEST_MYSQL is not set' : null;
   group('a statement the body of a transaction left behind', skip: skip, () {
@@ -101,6 +105,11 @@ void main() {
         ('between', [1, Object(), 2]),
         ('last', [1, 2, Object()]),
         ('alone', [Object()]),
+        // Fails before the statement reaches the connection.
+        ('no JSON, first', [_noJson, 1, 2]),
+        ('no JSON, between', [1, _noJson, 2]),
+        ('no JSON, last', [1, 2, _noJson]),
+        ('no JSON, alone', [_noJson]),
       ]) {
         test('and whose value cannot be sent does the same: $where, '
             '$when', () async {
@@ -127,41 +136,67 @@ void main() {
         });
       }
 
-      test('a value that cannot be sent whose error the body waits for and '
-          'catches does not count: $when', () async {
-        if (prepared) {
-          await db.execute('INSERT INTO unawaited_statement VALUES (?)', [9]);
-          await db.execute('DELETE FROM unawaited_statement');
-        }
-        final failed = <Object>[];
-        Future<void> bad(QueryExecutor tx) => expectLater(
-          tx.execute('INSERT INTO unawaited_statement VALUES (?)', [Object()]),
-          throwsA(isNot(neverSent)),
+      for (final bad in [Object(), _noJson]) {
+        test(
+          '${bad is Map ? 'JSON' : 'a value'} that cannot be sent whose error the body waits for and '
+          'catches does not count: $when',
+          () async {
+            if (prepared) {
+              await db.execute('INSERT INTO unawaited_statement VALUES (?)', [
+                9,
+              ]);
+              await db.execute('DELETE FROM unawaited_statement');
+            }
+            final failed = <Object>[];
+            Future<void> sendBad(QueryExecutor tx) => expectLater(
+              tx.execute('INSERT INTO unawaited_statement VALUES (?)', [bad]),
+              throwsA(isNot(neverSent)),
+            );
+            // First, with statements after it, and as the last thing of the body.
+            await db.transaction((tx) async {
+              await sendBad(tx);
+              await tx.execute('INSERT INTO unawaited_statement VALUES (?)', [
+                1,
+              ]);
+              await sendBad(tx);
+              insert(tx, [2], failed);
+            });
+            await db.transaction((tx) async {
+              insert(tx, [3], failed);
+              await sendBad(tx);
+            });
+            await db.transaction((tx) async {
+              try {
+                await tx.execute('INSERT INTO unawaited_statement VALUES (?)', [
+                  bad,
+                ]);
+              } on Object {
+                return;
+              }
+            });
+            expect(failed, isEmpty);
+            expect(await rows(), [1, 2, 3]);
+          },
         );
-        // First, with statements after it, and as the last thing of the body.
-        await db.transaction((tx) async {
-          await bad(tx);
-          await tx.execute('INSERT INTO unawaited_statement VALUES (?)', [1]);
-          await bad(tx);
-          insert(tx, [2], failed);
-        });
-        await db.transaction((tx) async {
-          insert(tx, [3], failed);
-          await bad(tx);
-        });
-        await db.transaction((tx) async {
-          try {
-            await tx.execute('INSERT INTO unawaited_statement VALUES (?)', [
-              Object(),
-            ]);
-          } on Object {
-            return;
-          }
-        });
-        expect(failed, isEmpty);
-        expect(await rows(), [1, 2, 3]);
-      });
+      }
     }
+
+    test('and whose value cannot be sent, of a SET, does the same', () async {
+      final failed = <Object>[];
+      await expectLater(
+        db.transaction((tx) async {
+          insert(tx, [1], failed);
+          unawaited(
+            tx
+                .execute('SET @unawaited = ?', [_noJson])
+                .then<void>((_) {}, onError: failed.add),
+          );
+        }),
+        throwsA(isA<JsonUnsupportedObjectError>()),
+      );
+      expect(failed, [isA<JsonUnsupportedObjectError>()]);
+      expect(await rows(), isEmpty);
+    });
 
     test('and that has no bindings does the same', () async {
       // Checked as one statement first, in one turn with it.
