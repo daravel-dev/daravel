@@ -5,3 +5,4 @@
 ### Fixed
 
 - `DatabaseTransfer` turns foreign key checks on again when it fails, on MySQL and MariaDB. They stayed off on the pooled connection, whose later writes the server then did not check. `dartisan db:transfer` was not affected: it closes its connections at the end.
+- The `db_query` tool of `dartisan mcp:serve` leaves SQLite writable when the query is cancelled between two of its statements.
