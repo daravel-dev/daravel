@@ -206,7 +206,8 @@ frozen after boot.
 otherwise be skipped. Under `APP_ENV=production` a missing `APP_KEY` is an
 error (the server does not start without one), `HASH_VERIFY=false`, `BCRYPT_ROUNDS` below 10, `HTTP_MAX_BODY=0`, `HTTP_MAX_JSON_BODY=0` or `HTTP_MAX_FORM_BODY=0` (without `BodyLimitsMiddleware`) and `HTTP_JSON_MAX_DEPTH` at `0` or above 1 024 (a JSON body a few thousand levels deep can overflow the stack) are warnings, and a
 plain-`http` `APP_URL`, `HASH_DRIVER=pbkdf2` and secrets in a plain `.env`
-are notes. Tuning advice (one isolate on a machine with more cores,
+are notes. A default guard (`AUTH_GUARD`, `token` when unset) that `withAuth` does
+not register is a warning, and a note with `--production`. Tuning advice (one isolate on a machine with more cores,
 `LOG_LEVEL` below `warning`, a SQLite file shared by several isolates, the
 PostgreSQL pool against `max_connections`) is printed as `[note]` and never
 fails; so is a missing `.env` when `APP_ENV` comes from the OS environment,

@@ -15112,6 +15112,7 @@ member ServiceProvider.shutdown(0) required Container
 member ServiceUnavailableHttpException.cause field final Object?
 member ServiceUnavailableHttpException.guard static method <T> -> Future<T>
 member ServiceUnavailableHttpException.guard(0) required Future<T> Function()
+member ServiceUnavailableHttpException.headers getter -> Map<String, String>
 member ServiceUnavailableHttpException.toString method -> String
 member SessionReassignedException.message field final String
 member SessionReassignedException.toString method -> String

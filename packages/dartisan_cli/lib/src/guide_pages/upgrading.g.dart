@@ -13,6 +13,17 @@ the [changelog](https://github.com/daravel-dev/daravel/blob/main/CHANGELOG.md).
 1.29 does [Upgrading to 1.30](#upgrading-to-130) below first, and one that
 goes on to 1.32 does [Upgrading to 1.32](#upgrading-to-132) after it.
 
+Going from 1.29 straight to 1.32, check these first. They reach a server without a
+change to its code or its settings:
+
+| Look at | Because | Since |
+| :-- | :-- | :-- |
+| `APP_ISOLATES` | unset, a server starts one isolate per processor, and all that runs in the web process runs once in each ([below](#1-app_isolates-and-cache_store-have-new-defaults)) | 1.30 |
+| `TRUSTED_PROXIES` | the framework reads it by itself ([below](#3-requestip-behind-a-proxy)) | 1.30 |
+| Your error page | it answers while Redis is down too ([below](#what-fails-while-it-runs)) | 1.31 |
+| `APP_KEY` | one repeated byte stops the start ([below](#an-app_key-of-one-repeated-byte-does-not-boot)) | 1.32 |
+| `DB_SSLROOTCERT` | without `DB_SSLMODE` it now means `verify-full` ([below](#what-can-stop-the-start)) | 1.32 |
+
 The searches are `git grep`, which works the same in every shell and looks
 at the files git tracks. A search that finds nothing means the item does
 not concern you, unless the item says otherwise.
@@ -71,9 +82,33 @@ what it names.
 - **With `APP_PROCESSES` above 1, let systemd or a restart policy start the
   server again**: it ends with exit code 1 when none of its processes serves and
   five starts in a row failed.
+- **Allow `postgres: ^3.8.0`** when your own `pubspec.yaml` names that package
+  (`git grep -n "postgres:" -- "*pubspec.yaml"`). `daravel` needs it now, and
+  `dart pub upgrade` finds no solution otherwise.
 
 ### What fails while it runs
 
+- **Does your error page or its layout read the session?** Search where your views
+  and `withExceptions` are:
+  `git grep -nE "sessionOrNull|request\.session|Session\.current" -- lib bootstrap`.
+  A layout that shows a flash message does. With sessions in Redis or in a cache
+  store, that read throws while the store is down, so the error page fails too.
+  1.31 then answered a bare JSON `500`; 1.32 sends the status and the `Retry-After`
+  of the first error, but not your page. To show it, ask
+  `session.isUnavailable` before you read
+  ([An error page of your own](responses.md#an-error-page-of-your-own)).
+- **Does a renderer throw a 5xx exception on purpose?** Such as
+  `throw const ServiceUnavailableHttpException()` in
+  `e.render<MyError>(...)`. That now counts as a renderer that failed, and the
+  answer is the one `MyError` has by itself, a `500`. Return a response, or call
+  `abort(503)`. A renderer that throws an `HttpException` below 500 answers with it
+  as before.
+- **Look for `is not registered` in the log or in `dartisan doctor`.** `AUTH_GUARD`
+  unset means `token`. When you register only another guard, such as `web`,
+  `Gate`, the dashboards and rate limits take a signed-in user for a guest: a `403`
+  without a reason. That is not new, but it is said now, once when the server
+  starts. Set `AUTH_GUARD=web`. `doctor --production` prints it as a note and does
+  not fail.
 - **Do not use `DB`, a model or `Redis` after `app.shutdown()`**
   (`git grep -n "shutdown()" -- test`): it is a `StateError`, where a new
   connection opened. In a test, query first. A `withShutdown` hook that uses
@@ -571,6 +606,13 @@ cluster is down), an application answers like this:
 | arrives while the site is `down`, kept with `APP_MAINTENANCE_DRIVER=cache` | served, as if the site were up | the maintenance page; a server that starts during the outage answers `503` on every route, also when the site is up |
 | `/up/ready`, Redis only a cache or a queue | `503` on every instance | `200` with `"status": "degraded"`, once Redis was reached since the start |
 | `/up/ready`, sessions or a JWT denylist in Redis | `503` | the same |
+
+The `503` of this table is the default answer. A renderer of your own comes first:
+with an `e.render<Object>` that answers `500` to all it does not know, a `Cache.put`
+without Redis and a full pool stay a `500`
+(`git grep -nE "render<(Object|Exception|HttpException)>"`).
+[An error page of your own](responses.md#an-error-page-of-your-own) shows one that
+tells them apart.
 
 A full database pool (`PoolExhaustedException`) is a `503` with
 `Retry-After` too, where it was a `500`, with or without Redis. The
@@ -1213,6 +1255,13 @@ those of the items below.
 - A server without `APP_ISOLATES` starts one HTTP isolate for each
   processor it may use, where it started one, and a cache without
   `CACHE_STORE` is shared by those isolates (item 1).
+- **An engine of your own in the web process then runs several times at once**: a
+  bot, a poller, a queue consumer or a timer that a provider or `createApp` starts.
+  Four isolates are four engines, and each does the work, places the order or sends
+  the message. Set `APP_ISOLATES=1` before the deploy, in the environment the server
+  really reads, not only in `.env.example`
+  (`git grep -nE "Timer\.periodic|Isolate\.(run|spawn)|runDetached|\.listen\(" -- lib bootstrap bin`
+  finds most of them; item 1).
 - A guest who asks for a page behind `auth` is sent to the route named
   `login`, unless the request says it expects JSON (item 2).
 - `request.ip` behind a proxy can be another address, and
@@ -1266,9 +1315,10 @@ isolates should check:
 - The server's own request limits count per isolate:
   `HTTP_MAX_IN_FLIGHT=40` admits 280 requests with seven isolates. Rate
   limits are still shared.
-- State of your own (a static, a singleton, a timer that a provider starts)
-  exists once in each isolate. Use the scheduler, an embedded worker or the
-  cache for what must exist or run once.
+- State of your own (a static, a singleton) exists once in each isolate, and
+  what a provider starts (a timer, a poller, a bot) runs once in each: with
+  `APP_ISOLATES` unset, up to eight times where it ran once. Keep `APP_ISOLATES=1`, or move it to a command that runs as a service of
+  its own, the scheduler or an embedded worker, before you allow more.
 - The start: the application boots once in the main isolate, then in every
   HTTP worker at the same time, so what a provider does at boot happens
   that many times. An HTTP worker that is not ready within 30 seconds ends
@@ -2250,6 +2300,9 @@ viewer guide, whose gate has another name. Pulse behind
 Define the gate the package asks for, for example
 `gate.define('viewLogViewer', (user, args) => user is User && user.isAdmin)`,
 or set the callback inside `createApp` for an application without sessions.
+The gate is asked about the user of the default guard, `AUTH_GUARD`, which is
+`token` when unset. An application that registers only `web` sets
+`AUTH_GUARD=web`, or a signed-in administrator gets the `403` too.
 A test that opens a dashboard sets the callback
 (`Pulse.auth((request) => true)`) and clears it in `tearDown`
 (`Pulse.auth(null)`). See "Who can see it" for

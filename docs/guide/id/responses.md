@@ -869,6 +869,67 @@ e.render<MyError>((error, request) => Response.json({...}, status: 409)))`.
 Renderer boleh `async`: renderer bisa menulis baris audit atau membaca
 terjemahan sebelum menjawab.
 
+### Halaman error buatan sendiri
+<!-- sha256:643d2fb55dc9 -->
+
+Renderer untuk `Object` menerima semua error, jadi renderer itu harus menentukan
+mana yang `503`:
+
+<!-- include: packages/daravel_session/test/error_page_outage_test.dart#error-page -->
+```dart
+// In withExceptions((e) { ... }) of bootstrap/app.dart
+e.render<Object>((error, request) {
+  // JSON for a client of the API, back to the form, or to the login page.
+  if (request.expectsJson ||
+      error is ValidationException ||
+      error is AuthenticationException) {
+    return null;
+  }
+  final (int status, Map<String, String> headers) = switch (error) {
+    HttpException() => (error.status, error.headers),
+    // Busy or gone, not broken.
+    PoolExhaustedException() ||
+    CacheUnreachableException() => (503, {'retry-after': '2'}),
+    _ => (500, {}),
+  };
+  // The store of the sessions may be what is down.
+  final session = request.sessionOrNull;
+  final notice = session == null || session.isUnavailable
+      ? null
+      : session.get<String>('notice');
+  return Response.html(
+    errorPage(status, notice),
+    status: status,
+    headers: headers,
+  );
+});
+```
+<!-- /include -->
+
+- **Halaman error harus bergantung pada lebih sedikit hal daripada halaman yang
+  digantikannya.** Selama Redis mati, session yang disimpan di sana tidak bisa
+  dibaca, dan membacanya melempar error. Layout yang menampilkan pesan flash
+  membaca session, jadi tanyakan `isUnavailable` lebih dulu
+  ([Saat penyimpanannya mati](sessions.md#saat-penyimpanannya-mati)).
+- **Teruskan `error.headers`.** Isinya `Retry-After` dari session atau denylist
+  yang mati, `Allow` dari `405`, dan apa yang diberikan ke `abort`. Pool database
+  yang penuh dan cache yang mati bukan `HttpException`: beri `503` dan
+  `Retry-After` sendiri.
+
+Bila renderer gagal, atau halaman yang direndernya, klien tetap mendapat jawaban
+untuk error semula: status dan header-nya, sebagai JSON atau, untuk browser,
+sebagai halaman HTML pendek yang hanya berisi statusnya. Error kedua juga
+dilaporkan dan dicatat di log (`The renderer of ... failed`, paling banyak sekali
+per detik), dan tidak muncul di jawaban mana pun. Laravel melakukan hal yang sama
+untuk view error-nya, kecuali dengan `APP_DEBUG=true`, saat yang ditampilkannya
+error kedua; di sana, apa yang dilempar callback `render` menggantikan error
+pertama.
+
+Renderer tetap boleh menjawab dengan error lain dengan melemparnya: `abort(404)`
+di renderer untuk exception Anda sendiri menjadi `404`. Itu berlaku untuk `abort`
+dengan status apa pun, untuk validasi yang gagal, dan untuk setiap `HttpException`
+di bawah 500.
+
 ### Halaman error debug
 <!-- sha256:aa6fa032fa26 -->
 
