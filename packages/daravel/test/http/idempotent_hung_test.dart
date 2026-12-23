@@ -103,9 +103,11 @@ void main() {
 
   group('a store whose writes hang without an error', () {
     late _HangingStore store;
+    void Function()? meanwhile;
 
     Future<void> boot(Duration lockFor) async {
       runs = 0;
+      meanwhile = null;
       store = _HangingStore();
       app = Application.configure(basePath: Directory.systemTemp.path)
           .withEnv(const {
@@ -117,7 +119,10 @@ void main() {
           .withRouting(
             apiPrefix: '',
             api: (r) => r
-                .post('/orders', (_) => Response.created({'order': ++runs}))
+                .post('/orders', (_) {
+                  meanwhile?.call();
+                  return Response.created({'order': ++runs});
+                })
                 .middleware([
                   IdempotentMiddleware(lockFor: lockFor, store: 'hanging'),
                 ]),
@@ -182,6 +187,16 @@ void main() {
       );
     }
 
+    test('an entry that is damaged by the end of the run stays: it is of a '
+        'run too', () async {
+      await boot(const Duration(seconds: 2));
+      meanwhile = () => store.damaged = true;
+      expect(await order(), (201, '{"order":1}', false));
+      final (status, _, replayed) = await order();
+      expect((status, replayed, runs), (409, true, 1));
+      expect(errors(), isNot(contains(contains('could not be stored'))));
+    });
+
     test(
       'for longer than the tries last: the log says so, a repeat runs, and '
       'a try of before does not take the place of its record',
@@ -222,6 +237,9 @@ final class _HangingStore
   /// next [put].
   bool ended = false;
 
+  /// Whether each value is there and cannot be read, until the next [put].
+  bool damaged = false;
+
   void letGo() {
     _held.complete();
     _held = Completer<void>();
@@ -231,15 +249,18 @@ final class _HangingStore
   StateScope get scope => StateScope.cluster;
 
   @override
-  Future<Object?> getStrict(String key) async =>
-      ended ? null : await _memory.get(key);
+  Future<Object?> getStrict(String key) async => damaged
+      ? throw const DamagedCacheEntryException('in a test')
+      : ended
+      ? null
+      : await _memory.get(key);
 
   @override
   Future<Object?> get(String key) => getStrict(key);
 
   @override
   Future<bool> add(String key, Object? value, {Duration? ttl}) async {
-    if (ended) {
+    if (ended || damaged) {
       return false;
     }
     if (hangs) {
@@ -253,7 +274,7 @@ final class _HangingStore
     if (hangs) {
       await _held.future;
     }
-    ended = false;
+    ended = damaged = false;
     await _memory.put(key, value, ttl: ttl);
   }
 
