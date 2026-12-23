@@ -6,7 +6,7 @@ Daravel mempertahankan konsep Laravel dan mengubah mekanisme yang tidak bisa
 dibagi oleh bahasa bertipe statis yang dikompilasi ahead-of-time dengan PHP.
 
 ## Siklus hidup request
-<!-- sha256:e40a5514850e -->
+<!-- sha256:440b6e621bb2 -->
 
 1. `bin/server` membangun aplikasi dari `createApp()` di
    `bootstrap/app.dart` dan mem-boot-nya: environment, konfigurasi bertipe
@@ -15,7 +15,7 @@ dibagi oleh bahasa bertipe statis yang dikompilasi ahead-of-time dengan PHP.
    middleware global, router radix-tree, route model binding, middleware
    route, validasi yang dideklarasikan (`.validates()`), lalu handler.
 3. Hasil handler menjadi respons: `Response`, resource, model, map atau list
-   (JSON), string (teks), atau `null` (204).
+   (JSON), string (teks), atau `null` (200, kosong).
 4. Setelah respons ditulis, terminable middleware dan callback
    `request.defer()` dijalankan.
 

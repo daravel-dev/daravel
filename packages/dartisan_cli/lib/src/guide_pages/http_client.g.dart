@@ -73,7 +73,9 @@ Future<Object?> createCharge(String apiKey) async {
   `OPTIONS`, `TRACE`, `PUT`, `DELETE`; RFC 9110): sending a `POST` or `PATCH`
   again could act twice. A 429 or 5xx is a response, so
   `retryOnConnectionOr5xx` retries it for every method; selecting that
-  predicate opts into retrying a `POST` answered with 5xx. `honorRetryAfter: true`
+  predicate opts into retrying a `POST` answered with 5xx. A `POST` that was
+  answered with a `303` is never sent again, also when the `GET` that follows
+  fails: you get that error or response. `honorRetryAfter: true`
   waits what a
   `429` or `503` asks in `Retry-After`, at most `maxRetryAfter` (10 s):
 
@@ -292,7 +294,9 @@ Without stubs, every request answers an empty 200.
 `Http.fake` reads every part of a multipart request into
 `request.parts` (`ClientPart`: `name`, `filename`, `contentType`,
 `bytes`, `text`). `request.hasFile(name, contents:, filename:)` works like
-Laravel's `hasFile`, and `request.data()` gives each text field's value:
+Laravel's `hasFile`: it looks at every part, so a text field of that name counts
+too unless `filename:` is given. `request.data()` gives each text field's value,
+and each file as its `ClientPart`:
 
 ```dart
 http.assertSent(

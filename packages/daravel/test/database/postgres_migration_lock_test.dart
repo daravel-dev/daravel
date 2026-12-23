@@ -81,6 +81,17 @@ void main() {
       (await db.select('SELECT count(*)::int AS n $holders')).single['n']!
           as int;
 
+  /// Ends the session that holds the lock of a run, not the one it migrates
+  /// on.
+  Future<void> loseLock(DatabaseManager db) async {
+    final key = PostgresDriver.advisoryKey('migrate', 'public');
+    final ended = await db.select(
+      'SELECT pg_terminate_backend(pid) $holders '
+      'AND (classid::bigint << 32) + objid::bigint = $key',
+    );
+    expect(ended, hasLength(1));
+  }
+
   test('CREATE INDEX CONCURRENTLY runs while a second release waits', () async {
     final log = <String>[];
     Migrator release() {
@@ -231,7 +242,7 @@ void main() {
       Migrator(connect(url), [
         _Do('first', () async {
           ran.add('first');
-          await admin.select('SELECT pg_terminate_backend(pid) $holders');
+          await loseLock(admin);
         }),
         _Do('second', () async => ran.add('second')),
       ]).run(),
@@ -251,6 +262,151 @@ void main() {
       _Do('second', () async => log.add('second')),
     ]).run();
     expect(log, ['second']);
+  });
+
+  group('a lock lost in the middle of a migration', () {
+    late DatabaseManager admin;
+    late Completer<void> lost;
+    late Completer<void> gate;
+
+    setUp(() async {
+      admin = connect(url);
+      await admin.unprepared('CREATE TABLE counted (n int)');
+      lost = Completer<void>();
+      gate = Completer<void>();
+    });
+
+    Future<int> counted() => admin.table('counted').count();
+
+    /// `count` changes data; the first release to run it loses its lock there
+    /// and goes on until [gate].
+    List<Migration> migrations(DatabaseManager db, List<String> log) => [
+      _Do('count', () async {
+        log.add('count');
+        await db.table('counted').insert({'n': 1});
+        if (!lost.isCompleted) {
+          await loseLock(admin);
+          lost.complete();
+          await gate.future;
+        }
+      }),
+      _Do('next', () async => log.add('next')),
+    ];
+
+    for (final isolation in ['read committed', 'repeatable read']) {
+      for (final empty in [true, false]) {
+        test('the next release waits, and leaves it out: $isolation, '
+            '`migrations` ${empty ? 'empty' : 'filled'}', () async {
+          await admin.statement(
+            "ALTER ROLE CURRENT_USER SET default_transaction_isolation = "
+            "'$isolation'",
+          );
+          addTearDown(
+            () => connect(url).statement(
+              'ALTER ROLE CURRENT_USER RESET default_transaction_isolation',
+            ),
+          );
+          if (!empty) {
+            await Migrator(admin, [_Do('before', () async {})]).run();
+          }
+          final log = <String>[];
+          final (one, two) = (connect(url), connect(url));
+          final first = Migrator(one, migrations(one, log)).run();
+          final stopped = expectLater(
+            first,
+            throwsA(isA<MigrationLockException>()),
+          );
+          await lost.future;
+          final waits = Completer<void>();
+          final skipped = <String>[];
+          final second = Migrator(two, migrations(two, log));
+          final ran = second.locked(
+            second.run,
+            onWait: waits.complete,
+            onSkipped: skipped.add,
+          );
+          await waits.future.timeout(const Duration(seconds: 5));
+          // Others go on with the table meanwhile.
+          await admin
+              .table('migrations')
+              .insert({'migration': 'of_laravel', 'batch': 1})
+              .timeout(const Duration(seconds: 2));
+          await Migrator(admin, const []).status();
+          gate.complete();
+          expect(await ran, ['next']);
+          expect(skipped, ['count']);
+          await stopped;
+          expect(log, ['count', 'next']);
+          expect(await counted(), 1);
+          expect(
+            await admin.table('migrations').where('migration', 'count').count(),
+            1,
+          );
+          expect(await held(admin), 0);
+        });
+      }
+    }
+
+    test('the wait for it is bounded, and says so', () async {
+      final one = connect(url);
+      final first = Migrator(one, migrations(one, [])).run();
+      final stopped = expectLater(
+        first,
+        throwsA(isA<MigrationLockException>()),
+      );
+      await lost.future;
+      final two = connect(url, wait: '0');
+      await expectLater(
+        Migrator(two, migrations(two, [])).run(),
+        throwsA(
+          isA<MigrationLockException>().having(
+            (e) => e.message,
+            'message',
+            allOf(contains('[count]'), contains('DB_MIGRATION_LOCK_TIMEOUT')),
+          ),
+        ),
+      );
+      gate.complete();
+      await stopped;
+      expect(await counted(), 1);
+    });
+
+    test('a release that waits for the lock and then for the migration says '
+        'so once', () async {
+      final (one, two) = (connect(url), connect(url));
+      final first = Migrator(one, [
+        _Do('slow', () async {
+          lost.complete();
+          await gate.future;
+          await loseLock(admin);
+          await Future<void>.delayed(const Duration(seconds: 2));
+        }),
+      ]).run();
+      await lost.future;
+      var waits = 0;
+      final second = Migrator(two, [_Do('slow', () async {})]);
+      final ran = second.locked(second.run, onWait: () => waits++);
+      while (waits == 0) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+      gate.complete();
+      expect(await ran, isEmpty);
+      expect(waits, 1);
+      expect(await first, ['slow']);
+    });
+
+    test('one that fails is run by the next release', () async {
+      final (one, two) = (connect(url), connect(url));
+      final first = Migrator(one, migrations(one, [])).run();
+      final failed = expectLater(first, throwsA(isA<StateError>()));
+      await lost.future;
+      final second = Migrator(two, migrations(two, [])).run();
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+      gate.completeError(StateError('broken'));
+      expect(await second, ['count', 'next']);
+      await failed;
+      expect(await counted(), 1);
+    });
   });
 
   test('a pooler with one server connection fails early, by name', () async {
@@ -281,29 +437,37 @@ void main() {
     );
   });
 
-  test('a pooler that gives the lock no connection is named too', () async {
-    // In session mode the pool keeps the only one from its first query on.
-    final uri = Uri.parse(url);
-    final proxy = await _Proxy.start(uri.host, uri.port);
-    proxy.firstOnly = true;
-    final db = connect(
-      '${uri.replace(host: '127.0.0.1', port: proxy.port)}',
-      timeout: 1,
-    );
-    await expectLater(
-      Migrator(db, const [_Items()]).run(),
-      throwsA(
-        isA<MigrationLockException>().having(
-          (e) => e.message,
-          'message',
-          allOf(
-            contains('PgBouncer'),
-            contains('DB_MIGRATION_LOCK_TIMEOUT=off'),
+  for (final (what, set) in <(String, void Function(_Proxy proxy))>[
+    ('login', (proxy) => proxy.firstOnly = true),
+    // What a pooler does: it answers the login itself.
+    ('first statement', (proxy) => proxy.firstQueries = true),
+  ]) {
+    test('a pooler that gives the lock no connection is named too: '
+        '$what', () async {
+      // In session mode the pool keeps the only one from its first query on.
+      final uri = Uri.parse(url);
+      final proxy = await _Proxy.start(uri.host, uri.port);
+      set(proxy);
+      final db = connect(
+        '${uri.replace(host: '127.0.0.1', port: proxy.port)}',
+        timeout: 1,
+        wait: '1',
+      );
+      await expectLater(
+        Migrator(db, const [_Items()]).run(),
+        throwsA(
+          isA<MigrationLockException>().having(
+            (e) => e.message,
+            'message',
+            allOf(
+              contains('PgBouncer'),
+              contains('DB_MIGRATION_LOCK_TIMEOUT=off'),
+            ),
           ),
         ),
-      ),
-    );
-  });
+      );
+    });
+  }
 
   test(
     'through PgBouncer in transaction mode one release migrates at a time, '
@@ -424,6 +588,9 @@ final class _Proxy {
 
   /// The oldest connection keeps the server's only one: session mode.
   bool firstOnly = false;
+
+  /// As [firstOnly], from the first simple query of the others on.
+  bool firstQueries = false;
   final List<Socket> _open = [];
 
   int get port => _server.port;
@@ -436,7 +603,9 @@ final class _Proxy {
         (bytes) async {
           while (_open.contains(from) &&
               (oneAtATime && _open.last != from ||
-                  firstOnly && _open.first != from)) {
+                  firstOnly && _open.first != from ||
+                  // `Q`: the login of the lock's connection has none.
+                  firstQueries && _open.first != from && bytes.first == 0x51)) {
             await Future<void>.delayed(const Duration(milliseconds: 20));
           }
           if (!silent) {

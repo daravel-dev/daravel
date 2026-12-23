@@ -367,6 +367,7 @@ final class HttpClientFactory {
     _Sink? sink,
     bool followRedirects = true,
     BreakerTry? guard,
+    void Function()? redirected,
   ]) async {
     final token = CancellationToken.current;
     token?.throwIfCancelled();
@@ -477,6 +478,7 @@ final class HttpClientFactory {
       var last = outgoing; // Of those sent, the one whose answer this is.
       final followed = <Uri>[];
       while (followRedirects && incoming.isRedirect) {
+        redirected?.call();
         // To its end, so that the connection can be used again.
         await _readBody(
           incoming,
@@ -492,10 +494,7 @@ final class HttpClientFactory {
         try {
           next = await open(method, _redirectTarget(incoming, followed, last));
         } on Object catch (error) {
-          // Not after a POST: retry() takes a connection error for a request
-          // to send again, and the server has answered this one.
-          if (request.method != 'POST' &&
-              (error is FormatException || error is ArgumentError)) {
+          if (error is FormatException || error is ArgumentError) {
             // The server's fault, not that of the caller's URL. Without the
             // address, which may hold a token.
             throw const io.RedirectException(
@@ -1216,7 +1215,9 @@ final class PendingRequest {
   /// the connection fails or the response is a client or server error (or
   /// when [when] says so: [Http.retryOnConnectionOr5xx] leaves other 4xx
   /// alone). The last response is returned either way; the default retries
-  /// every failed response, as Laravel's `Http::retry()` does.
+  /// every failed response, as Laravel's `Http::retry()` does. A `POST` that
+  /// was answered with a `303` is not sent again, whatever [when] says, when
+  /// the `GET` that follows fails.
   ///
   /// [backoff] gives the wait after try `attempt` (from 1) instead of
   /// [delay] ([Http.exponentialBackoff], [Http.backoffSequence]); [jitter]
@@ -1422,6 +1423,7 @@ final class PendingRequest {
     ClientResponse? response;
     ConnectionException? error;
     StackTrace? stackTrace;
+    var redirected = false;
     ClientResponse outcome() => error == null
         ? response!
         : Error.throwWithStackTrace(error, stackTrace!);
@@ -1449,6 +1451,7 @@ final class PendingRequest {
           _sink,
           _followRedirects,
           guard,
+          () => redirected = true,
         );
       } on ConnectionException catch (e, s) {
         error = e;
@@ -1467,7 +1470,10 @@ final class PendingRequest {
       // A stream attachment was read by this try: it cannot be sent again.
       final once = request._multipart?.oneShot ?? false;
       final refused = guard != null && !guard.mayFollow;
-      if (attempt >= _tries || !retryable || once || refused) {
+      // The server has done what the POST asked: only the GET it sent the
+      // client to has failed, and another try would begin with the POST.
+      final done = redirected && request.method == 'POST';
+      if (attempt >= _tries || !retryable || once || refused || done) {
         return outcome();
       }
       final wait = _retryWait(attempt, response);

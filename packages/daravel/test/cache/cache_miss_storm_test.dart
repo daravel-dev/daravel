@@ -343,6 +343,51 @@ void main() {
       expect(await two.flexible<int>('k', window, () => 3), 2);
     });
 
+    test('a background refresh that never ends does not keep its isolate from '
+        'the key for good', () async {
+      CacheRepository.debugRefreshLimit = const Duration(milliseconds: 50);
+      addTearDown(() => CacheRepository.debugRefreshLimit = null);
+      Clock.freeze();
+      final cache = CacheRepository(MemoryStore());
+      Future<int> read(FutureOr<int> Function() compute) =>
+          cache.flexible<int>('k', window, compute);
+      await read(() => 1);
+      Clock.travel(const Duration(minutes: 2));
+      final never = Completer<int>();
+      expect(await read(() => never.future), 1);
+      await ms(10);
+      // Its lock, no longer extended, has ended too.
+      Clock.travel(const Duration(seconds: 31));
+      expect(await read(() => 2), 1);
+      await ms(10);
+      expect(await read(() => 3), 1, reason: 'it may still end');
+      await ms(50);
+      expect(await read(() => 4), 1);
+      await ms(10);
+      expect(await read(() => 5), 4);
+    });
+
+    test('a refresh that finds the value refreshed does not run', () async {
+      Clock.freeze();
+      final channel = LocalCoordinatorChannel(createStandardCoordinator());
+      final one = CacheRepository(ProcessStore(channel));
+      final locks = _SlowLocks(ProcessStore(channel));
+      final two = CacheRepository(ProcessStore(channel), lockStore: locks);
+      await one.flexible<int>('k', window, () => 1);
+      Clock.travel(const Duration(minutes: 2));
+      var computed = 0;
+      int compute() => ++computed + 1;
+      // Both read the old value; the second gets the lock after the first.
+      expect(await two.flexible<int>('k', window, compute), 1);
+      expect(await one.flexible<int>('k', window, compute), 1);
+      await ms(20);
+      expect(computed, 1);
+      locks.gate.complete();
+      await ms(20);
+      expect(computed, 1);
+      expect(await two.flexible<int>('k', window, compute), 2);
+    });
+
     test('a lock another owner took meanwhile is not extended', () async {
       final (one, two) = twoIsolates();
       final gate = Completer<int>();
@@ -363,4 +408,25 @@ void main() {
       expect(await other.currentOwner(), other.owner);
     });
   });
+}
+
+/// Locks that wait for [gate] before they are taken.
+final class _SlowLocks implements CacheStore {
+  _SlowLocks(this._store);
+
+  final CacheStore _store;
+  final Completer<void> gate = Completer<void>();
+
+  @override
+  Future<bool> acquireLock(String name, String owner, Duration ttl) async {
+    await gate.future;
+    return _store.acquireLock(name, owner, ttl);
+  }
+
+  @override
+  Future<bool> releaseLock(String name, String owner) =>
+      _store.releaseLock(name, owner);
+
+  @override
+  Object? noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }

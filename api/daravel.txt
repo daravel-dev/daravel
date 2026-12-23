@@ -12,6 +12,7 @@ ctor AcceptanceRule.new(values:) optional List<String> = const <String>[]
 ctor ActiveUrlRule.new const generative
 ctor AdvisoryLock.new generative
 ctor AdvisoryLock.new(check:) required Future<bool> Function()
+ctor AdvisoryLock.new(join:) optional Future<bool> Function(QueryExecutor)?
 ctor AdvisoryLock.new(keepAlive:) optional Duration? = const Duration(seconds: 30)
 ctor AdvisoryLock.new(release:) required Future<void> Function()
 ctor AdvisoryLockingDriver.new generative
@@ -535,6 +536,7 @@ ctor CorsConfig.new(maxAge:) optional Duration = const Duration(hours: 1)
 ctor CorsConfig.new(supportsCredentials:) optional bool = false
 ctor CorsMiddleware.new generative
 ctor CorsMiddleware.new(0) optional CorsConfig = const CorsConfig()
+ctor CounterForgettingCacheStore.new generative
 ctor CreateBroadcastingTables.new const generative
 ctor CreateCacheTable.new const generative
 ctor CreateFeaturesTable.new const generative
@@ -3089,6 +3091,7 @@ lib daravel.dart CorruptPayloadException
 lib daravel.dart CorsConfig
 lib daravel.dart CorsMiddleware
 lib daravel.dart Counter
+lib daravel.dart CounterForgettingCacheStore
 lib daravel.dart CreateBroadcastingTables
 lib daravel.dart CreateCacheTable
 lib daravel.dart CreateFeaturesTable
@@ -4586,6 +4589,8 @@ member ActiveUrlRule.schemaHint getter -> Map<String, Object?>
 member AdvisoryLock.checkedName static method -> String
 member AdvisoryLock.checkedName(0) required String
 member AdvisoryLock.isHeld method -> Future<bool>
+member AdvisoryLock.join method -> Future<bool>
+member AdvisoryLock.join(0) required QueryExecutor
 member AdvisoryLock.poll static method -> Future<bool>
 member AdvisoryLock.poll(0) required Future<bool> Function()
 member AdvisoryLock.poll(onWait:) optional void Function()?
@@ -6581,6 +6586,8 @@ member Counter.inc(1) optional double = 1
 member Counter.name field final String
 member Counter.value method -> double
 member Counter.value(0) optional Map<String, String> = const {}
+member CounterForgettingCacheStore.forgetCounter abstract method -> Future<void>
+member CounterForgettingCacheStore.forgetCounter(0) required String
 member CreateBroadcastingTables.down method -> Future<void>
 member CreateBroadcastingTables.down(0) required SchemaBuilder
 member CreateBroadcastingTables.name getter -> String
@@ -6701,6 +6708,8 @@ member CustomCast.get method -> Object?
 member CustomCast.get(0) required Object?
 member CustomCast.set method -> Object?
 member CustomCast.set(0) required Object?
+member DB.afterCommit static method -> Future<void>
+member DB.afterCommit(0) required FutureOr<void> Function()
 member DB.afterRollback static method -> void
 member DB.afterRollback(0) required FutureOr<void> Function()
 member DB.applicationTransactionLevel static method -> int
@@ -8238,6 +8247,10 @@ member HasOne.eagerLoad method -> Future<void>
 member HasOne.eagerLoad(0) required List<Model>
 member HasOne.eagerLoad(1) required DatabaseManager
 member HasOne.eagerLoad(2) optional void Function(ModelQuery<Model>)?
+member HasOne.existenceQuery method -> ModelQuery<R>
+member HasOne.existenceQuery(0) required ModelDefinition<Model>
+member HasOne.existenceQuery(1) required DatabaseManager
+member HasOne.existenceQuery(parentTable:) required String
 member HasOne.latestOfMany method -> HasOne<R>
 member HasOne.latestOfMany(0) optional String = 'id'
 member HasOne.ofMany method -> HasOne<R>
@@ -10009,6 +10022,7 @@ member Migrator.fresh method -> Future<List<String>>
 member Migrator.install method -> Future<void>
 member Migrator.locked method <T> -> Future<T>
 member Migrator.locked(0) required Future<T> Function()
+member Migrator.locked(onSkipped:) optional void Function(String)?
 member Migrator.locked(onWait:) optional void Function()?
 member Migrator.migrations field final List<Migration>
 member Migrator.reset method -> Future<List<String>>
@@ -17053,6 +17067,7 @@ type CorruptPayloadException final class extends DaravelException
 type CorsConfig final class
 type CorsMiddleware final class implements Middleware
 type Counter final class
+type CounterForgettingCacheStore abstract interface class implements CacheStore
 type CreateBroadcastingTables final class extends Migration
 type CreateCacheTable final class extends Migration
 type CreateFeaturesTable final class extends Migration

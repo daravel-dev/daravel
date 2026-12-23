@@ -37,6 +37,7 @@ import '../../daravel/test/database/model_lost_updates_test.dart'
     show modelLostUpdateTests;
 import '../../daravel/test/database/model_uncast_timestamps_test.dart'
     show uncastTimestampTests;
+import '../../daravel/test/database/one_of_many_test.dart' show oneOfManyTests;
 import '../../daravel/test/database/orm_eager_limit_test.dart'
     show eagerLimitTests;
 import '../../daravel/test/database/or_where_variants_test.dart'
@@ -95,6 +96,7 @@ void main() {
   group('timestamps without a cast', () => uncastTimestampTests(open));
   group('eager-load limit per parent (#869)', () => eagerLimitTests(open));
   group('writes keep to the query', () => limitedWriteTests(open));
+  group('one of many', () => oneOfManyTests(open));
   group(
     'self relations and aggregates',
     () => selfRelationAndAggregateTests(open),

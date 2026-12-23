@@ -114,22 +114,27 @@ final class ReverbConfig implements ConfigSection {
     ];
   }
 
-  /// `rate_limiting.enabled` as the environment's booleans are read: `true`,
-  /// `1`, `"true"`, `"yes"`, `"on"` turn it on; `false`, `0`, `"false"`,
-  /// `"no"`, `"off"`, `"null"`, `""` and none leave it off. Anything else
-  /// is refused: `"enabled": "true"` used to leave it off without a word.
-  static bool _enabled(Object? value, String where) => switch (value) {
+  /// `rate_limiting.enabled` (or another switch, [name]) as the
+  /// environment's booleans are read: `true`, `1`, `"true"`, `"yes"`,
+  /// `"on"` turn it on; `false`, `0`, `"false"`, `"no"`, `"off"`, `"null"`,
+  /// `""` and none leave it off. Anything else is refused:
+  /// `"enabled": "true"` used to leave it off without a word.
+  static bool _enabled(
+    Object? value,
+    String where, [
+    String name = 'enabled',
+  ]) => switch (value) {
     null || false || 0 => false,
     true || 1 => true,
     final String text => switch (text.trim().toLowerCase()) {
       'true' || '1' || 'yes' || 'on' => true,
       'false' || '0' || 'no' || 'off' || 'null' || '' => false,
       _ => throw ConfigException(
-        '$where: "rate_limiting.enabled" is true or false, not "$text".',
+        '$where: "rate_limiting.$name" is true or false, not "$text".',
       ),
     },
     final other => throw ConfigException(
-      '$where: "rate_limiting.enabled" is true or false, not $other.',
+      '$where: "rate_limiting.$name" is true or false, not $other.',
     ),
   };
 
@@ -182,9 +187,18 @@ final class ReverbConfig implements ConfigSection {
         '$where: "allowed_origins" is a list, not $other.',
       ),
     };
-    final limit = entry['rate_limiting'];
+    final limit = switch (entry['rate_limiting']) {
+      final Map<String, Object?> map => map,
+      // Nothing set: PHP writes an empty array as [], a column may hold '',
+      // or the 0 that SQLite and MySQL store for false.
+      null || false || 0 || '' || [] => const <String, Object?>{},
+      final other => throw ConfigException(
+        '$where: "rate_limiting" is an object, as {"enabled": true, '
+        '"max_attempts": 60}, not $other.',
+      ),
+    };
     final BroadcastRateLimit? rateLimiting;
-    if (limit is Map<String, Object?> && _enabled(limit['enabled'], where)) {
+    if (_enabled(limit['enabled'], where)) {
       // `decay_seconds: 0` made the limit never apply, and a string was
       // quietly the default.
       int attempt(String name, int fallback) =>
@@ -193,7 +207,12 @@ final class ReverbConfig implements ConfigSection {
         maxAttempts: attempt('max_attempts', 60),
         decay: Duration(seconds: attempt('decay_seconds', 60)),
         terminate:
-            limit['terminate_on_limit'] == true || limit['terminate'] == true,
+            _enabled(
+              limit['terminate_on_limit'],
+              where,
+              'terminate_on_limit',
+            ) ||
+            _enabled(limit['terminate'], where, 'terminate'),
       );
     } else {
       rateLimiting = null;

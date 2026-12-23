@@ -538,6 +538,11 @@ const Map<String, (int, String)> _knownLongLived = {
         'started once the server listens (Application.startLiveDoctor)',
   ),
   'observability/metrics.dart': (1, 'the metrics publisher, at boot'),
+  'process/process.dart': (
+    1,
+    'the output of one command, for the caller that waits for it; both '
+        'reads are cancelled when it returns',
+  ),
   'queue/drivers.dart': (1, 'LISTEN of the worker loop that waits'),
   'queue/queue_manager.dart': (
     1,
@@ -591,6 +596,7 @@ const Map<String, String> _knownFutureFields = {
   'database/database_manager.dart:_waiting': 'completed with no error',
   'database/database_manager.dart:free': 'completed with no error',
   'database/database_manager.dart:last': 'a chain that never fails',
+  'database/database_manager.dart:rollbacks': 'completed with no error',
   'database/orm/model.dart:_allowed':
       'completed with a value; kept only during one synchronous call',
   'database/orm/model.dart:future': 'per object, one owner',

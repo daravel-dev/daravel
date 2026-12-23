@@ -21,6 +21,7 @@ resolution: workspace
 dependencies:
   daravel: ^1.30.0
   pointycastle: ^4.0.0
+  timezone: ^0.11.2
 
 dev_dependencies:
   daravel_test: ^1.30.0

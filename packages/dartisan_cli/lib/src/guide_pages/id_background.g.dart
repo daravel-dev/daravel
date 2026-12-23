@@ -40,8 +40,10 @@ milidetik lagi, jadi key yang dihitung di setiap request lebih cepat di
 yang sudah dibacanya. `increment` pada store
 `database` hanya menghitung bilangan bulat (digit, atau bilangan bulat yang
 tersimpan sebagai angka) dan selebihnya tidak menyentuh nilai lalu melempar
-galat, sedangkan Laravel menjawab `false`; store `memory` dan `file`
-menghitung nilai lain sebagai 0, seperti store array dan file Laravel.
+galat, sedangkan Laravel menjawab `false`; store `memory`,
+`process`, dan `file` membuang pecahan (3.7 dihitung 3) dan menghitung nilai yang
+bukan angka sebagai 0. Itu termasuk string `'5'`, yang dihitung 5 oleh store
+array dan file Laravel.
 Kolom `key` dan `owner` lock pada store `database` menampung 255 karakter:
 `acquireLock`, `add`, dan `increment` menolak kunci yang lebih panjang
 dengan `ArgumentError`, penulisan lain gagal dengan `QueryException`. Nilai
@@ -126,6 +128,8 @@ belakang per key berjalan. Jika refresh itu gagal, error-nya dicatat di log
 selama 5 detik, sehingga loader yang gagal tidak dijalankan di setiap
 request; setelah jendela stale berakhir, atau bila belum ada yang
 tersimpan, nilainya dihitung inline dan error-nya sampai ke pemanggil.
+Refresh yang tidak pernah selesai menahan refresh berikutnya untuk key itu
+selama 15 menit.
 `Cache.remember` membiarkan satu pemanggil
 menghitung nilai yang hilang: miss yang bersamaan dalam satu isolate
 berbagi perhitungan itu, dan pemanggil di tempat lain mengecek nilainya

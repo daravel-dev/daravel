@@ -163,8 +163,9 @@ meeting.meetUrl = event.meetUrl;
 
 Google mengirim email ke para tamu (`sendUpdates: SendUpdates.all`, default;
 ada juga `externalOnly` dan `none`). `DateTime` dalam UTC adalah sebuah
-instan; selain itu adalah jam dinding di `timeZone` event atau kalender
-(`APP_TIMEZONE`); `EventTime.date(day)` adalah event sehari penuh.
+instan, begitu pula waktu di sebuah zona (`Clock.nowIn('Asia/Tokyo')`), yang
+zonanya dipakai event kecuali Anda menyebut `timeZone`; selain itu adalah jam
+dinding di `timeZone` event atau kalender (`APP_TIMEZONE`); `EventTime.date(day)` adalah event sehari penuh.
 
 | Pemanggilan | Fungsinya |
 | :-- | :-- |

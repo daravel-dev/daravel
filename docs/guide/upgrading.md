@@ -18,6 +18,75 @@ not concern you, unless the item says otherwise.
 This part is for an application that runs on Daravel 1.31.x. One still on
 1.30 does the rest of this page first.
 
+### What to change or check
+
+The most common first. Each concerns you only when you use what it names.
+
+- **Do not use `DB`, a model or `Redis` after `app.shutdown()`**
+  (`git grep -n "shutdown()" -- test`): it is a `StateError` now, where a new
+  connection opened. In a test, query first. A `withShutdown` hook that uses
+  Redis belongs in `ShutdownPhase.flush`, the default.
+- **Call `Payment.checkout` after the transaction, not inside it**
+  (`git grep -n "Payment.checkout"`): inside a `DB.transaction`, on any
+  connection, it is a `StateError` now, before the gateway is asked. Move it
+  behind the `await DB.transaction(...)`, or into `DB.afterCommit`
+  ([Payments](payments.md#taking-a-payment)).
+- **Await each `Queue.dispatch` of a unique job inside a transaction.** When the
+  lock store is down, the transaction now rolls back also when nothing awaits the
+  dispatch. To commit without the job, write `Queue.dispatch(job).ignore()`.
+- **Do not start a transaction in a database listener**
+  (`git grep -nE "DB\.(listen|whenQueryingForLongerThan)|Transaction(Beginning|Committed|RolledBack)"`)
+  unless it has ended when the body around it returns: that body now always
+  rolls back. Nor make a slow call inside a transaction that `DB.afterRollback`
+  starts: after ten seconds without a query it rolls back when other work waits
+  for it.
+- **Add `RestartSec=2` to your systemd units** for `queue:work` and
+  `schedule:work`. A worker with a job past its timeout now ends in more cases,
+  and with systemd's default five ends within 10 seconds are the last.
+- **PostgreSQL: correct stored dates** in arrays and text columns, [as
+  below](#postgresql-dates-in-arrays-and-in-text-columns), and write a day in a
+  list as `DateTime.utc(2024, 7, 2)`.
+- **PostgreSQL: check code that reads raw values**
+  (`git grep -nE "UndecodedBytes|'-\.[0-9]"`): `numeric[]`, `oid`, `regclass`
+  and a range with the bound `infinity` or `-infinity` are no longer
+  `UndecodedBytes`, and a `numeric` reads `-0.50`, not `-.50`.
+- **Schedule `payment:check --starting` every hour** if you call
+  `Payment.checkout`:
+  `schedule.command('payment:check', ['--starting']).hourly()`. A checkout whose
+  gateway did not answer now leaves a `pending` row, which this brings up to
+  date or ends ([Payments](payments.md)).
+- **Extend an `HttpClient` you wrote by hand** for
+  `HttpClientFactory(clientFactory:)`, as in a test. `Http` follows redirects
+  itself, so its requests need the setter `followRedirects` and `headers.set`,
+  its responses `isRedirect`; without them every request is a
+  `NoSuchMethodError`.
+- **With `APP_PROCESSES` above 1, let systemd or a restart policy start the
+  server again**: it now ends with exit code 1 when none of its processes serves
+  and five starts in a row failed.
+- **MySQL and MariaDB: use `DB.transaction`** in place of `START TRANSACTION`,
+  `BEGIN` or `SET autocommit = 0` in a call of its own
+  (`git grep -niE "start transaction|begin['; ]|autocommit|call " -- '*.dart'`
+  finds more than these). A call that leaves a transaction open, a procedure
+  too, is now a `QueryException`; `autocommit` no longer reaches the next query.
+- **Teobiefy: let `encryptResponse` decide on the route**, not on what the
+  handler sets: it is asked before the handler too. A write without an object as
+  its body and with an unknown `X-Session-Id` now gets its `409` before the
+  handler, also when the answer would have had nothing to encrypt. A client that
+  shakes hands on a `409` needs no change.
+- **Beside Laravel, look for an old maintenance entry before the upgrade** if
+  both keep maintenance mode in one `cache` table
+  (`APP_MAINTENANCE_DRIVER=cache`, the same `CACHE_PREFIX`): Daravel is now down
+  when Laravel is. If Laravel was left down for good, delete the row with the
+  key `<CACHE_PREFIX>illuminate:foundation:down`, or run `dartisan up` after the
+  upgrade: on 1.31 that command does not see the row
+  ([Several servers](deployment.md#several-servers)).
+- **Select the column of a raw aggregate** on a query with `having` and a join:
+  `sum(DB.raw('id'))` is refused as ambiguous when two tables have the column.
+  Say which one is meant with `select(['orders.id'])`. With `distinct()` it
+  reads the distinct values.
+- **Rename or hide a class of yours** called `PaymentFound`, `PaymentLookup`,
+  `PaymentPaidTwice` or `AuthenticateSessionMiddleware`, where `dart analyze` reports a clash.
+
 ### Beside Laravel 8 to 11: an old password counts no more
 
 Concerns you only when `COMPAT_LARAVEL_VERSION` is 8, 9, 10 or 11
@@ -148,6 +217,24 @@ COMMIT;
 - A `date[]` keeps the day it has. A date that your own SQL put into JSON or into
   a longer text (`jsonb_build_object('at', ?::text)`) keeps its quotes: correct it
   at its place.
+
+### `latestOfMany` holds one row, in every query
+
+Concerns you when a model has such a relation:
+`git grep -nE "(latest|oldest)OfMany|\.ofMany\("`.
+
+Eager loading always gave one row. The relation query did not: it read, updated
+and deleted all rows of the parent, in order. Now it holds the picked row alone,
+as in Laravel, and so do `whereHas`, `withCount` and the other aggregates:
+
+- `user.relatedQuery<Order>('latestOrder').delete()` deletes one order, where it
+  deleted them all.
+- A condition you add filters the picked row. `.where('status', 'paid')` finds
+  nothing when the latest order is not paid; before, `first()` gave the latest
+  paid order. To keep that, ask the `HasMany` relation:
+  `user.relatedQuery<Order>('orders').where('status', 'paid').orderBy('id', 'desc').first()`.
+
+See [More on relations](orm.md#more-on-relations).
 
 ## Before you deploy
 
@@ -324,7 +411,7 @@ nothing to migrate. What to look at:
   `DB_POOL_SIZE`. A database user limited to a single connection cannot
   migrate.
 - **PgBouncer** has to give two server connections to each release that
-  migrates, and one to each that waits. With `default_pool_size=1` `migrate`
+  migrates, and one to each that waits (two in session mode). With `default_pool_size=1` `migrate`
   fails with a `MigrationLockException` that says so.
 - **SQLite** gets an empty file beside the database,
   `database.sqlite-migrate`, which stays there. The user that migrates must
