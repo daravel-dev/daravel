@@ -110,13 +110,15 @@ void main() {
       expect(worker.refused, 0);
     });
 
-    test('of a burst that arrives within a tenth of a second', () {
-      final worker = _Worker(1000)..run(1000, arrivals: 100);
-      worker
-        ..run(100, arrivals: 20000)
-        ..run(4000, arrivals: 100);
-      expect(worker.longestMs, greaterThan(1000));
-      expect(worker.refused, 0);
+    test('of a burst that arrives within 50 ms, whenever it does', () {
+      for (var ms = 1000; ms < 1055; ms++) {
+        final worker = _Worker(1000)
+          ..run(ms, arrivals: 100)
+          ..run(50, arrivals: 30000)
+          ..run(4000, arrivals: 100);
+        expect(worker.longestMs, greaterThan(1000));
+        expect(worker.refused, 0, reason: 'after $ms ms');
+      }
     });
 
     test('of a fixed number of clients that never pause, however long '

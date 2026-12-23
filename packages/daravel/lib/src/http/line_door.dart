@@ -37,9 +37,10 @@ final class LineDoor {
   /// The time over which the line and the pace are read.
   static const Duration window = Duration(milliseconds: 50);
 
-  /// In how many windows in a row the line has to grow: a burst that
-  /// arrives within them is let in.
-  static const int growing = 3;
+  /// In how many windows in a row the line has to grow: a burst that arrives
+  /// within one is let in. With a third, half as many requests again got in
+  /// before the door closed, and waited for seconds.
+  static const int growing = 2;
 
   /// How long after its last refusal the door opens again.
   static const Duration memory = Duration(seconds: 1);
