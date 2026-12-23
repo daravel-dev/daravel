@@ -9,6 +9,7 @@ import 'package:meta/meta.dart';
 import '../database/connection_waits.dart';
 import '../database/connection_waits_slot.dart';
 import '../foundation/application.dart';
+import '../foundation/container.dart';
 import '../foundation/env.dart';
 import '../foundation/processors.dart';
 import '../foundation/retry_after.dart';
