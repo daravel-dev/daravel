@@ -1406,7 +1406,7 @@ milik package ini. Apache-2.0 tidak cocok dengan GPL-2.0-only: aplikasi dengan
 lisensi itu sebaiknya tidak mendistribusikan library-nya.
 
 ## Topologi
-<!-- sha256:c463030448d4 -->
+<!-- sha256:b2972ba239f7 -->
 
 Jalankan Daravel di belakang reverse proxy (Caddy, nginx) yang mengakhiri TLS
 dan mengompresi respons, lalu percayai proxy itu secara eksplisit, untuk
@@ -1420,6 +1420,12 @@ TRUSTED_HEADERS=for,proto
 ```
 
 Tanpa itu, header `X-Forwarded-*` diabaikan.
+
+Proxy itu juga menjauhkan klien yang lambat dari aplikasi. Tanpa proxy, pada
+`dart:io`, klien yang tidak pernah menyelesaikan bagian awal request-nya
+(baris request dan header) menahan koneksinya selama 1 sampai 2 kali
+`HTTP_IDLE_TIMEOUT` (default 60 detik): turunkan nilainya bila tidak ada apa
+pun di depan aplikasi.
 
 Pada [engine native](#engine-http-native-eksperimental) proxy itu bukan
 pilihan: proxy itu harus membingkai ulang body request (buffering request
