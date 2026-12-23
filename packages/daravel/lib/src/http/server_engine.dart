@@ -1312,9 +1312,12 @@ final class ServerEngine {
     _lagTimer = Timer.periodic(lagTick, (timer) {
       final now = _lagClock.elapsedMicroseconds;
       final late = (now - _lagExpectedUs).clamp(0, 1 << 40);
-      // A short moving average: a single late tick (a GC pause) does not
-      // shed, a saturated loop does within a few ticks.
-      _lagUs = (_lagUs * 3 + late) ~/ 4;
+      // Up by a short moving average: a single late tick (a GC pause) does
+      // not shed, a saturated loop does within a few ticks. Down at once: the
+      // tick waited in the same queue as the requests, so what comes after
+      // it is no later than it was. An average would refuse for a few turns
+      // more, and turns are long when the loop has been behind.
+      _lagUs = late < _lagUs ? late : (_lagUs * 3 + late) ~/ 4;
       _lagExpectedUs = now + lagTick.inMicroseconds;
       _rollPoolWindow(now);
       if (controller != null) {
