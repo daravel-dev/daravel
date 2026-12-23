@@ -614,7 +614,10 @@ berupa objek, atau tidak ada (tidak ditulis, `null`, `false`, `0`,
 teks kosong, atau `[]`): `true` atau angka lain melanggar aturan, bukannya membiarkan
 aplikasi itu tanpa batas laju. `encryption_master_key` berupa base64;
 pemeriksaan konfigurasi memperingatkan key di `REVERB_APPS` yang bukan 32
-byte (`openssl rand -base64 32`). Membaca entri `REVERB_APPS` yang melanggar
+byte (`openssl rand -base64 32`). Key itu hanya disimpan bersama aplikasinya:
+broadcast Daravel sendiri dan `/broadcasting/auth` memakai
+`REVERB_ENCRYPTION_MASTER_KEY_BASE64`, dan backend aplikasi itu mengenkripsi
+dengan key di konfigurasinya sendiri. Membaca entri `REVERB_APPS` yang melanggar
 aturan menghentikan boot dengan `ConfigException` yang menyebutkannya.
 
 Baris `reverb_apps` yang melanggar aturan, atau yang `allowed_origins` atau

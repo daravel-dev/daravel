@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:crypto/crypto.dart';
 import 'package:daravel/daravel.dart';
 
+import 'client.dart';
 import 'store.dart';
 
 /// Laravel 12's `RedisTaggedCache` and `RedisTagSet`, key for key, so both
@@ -53,10 +54,7 @@ final class RedisTaggedCacheStore
   /// Lists [key] under every tag, expiring after [ttl] (never when null);
   /// [onlyNew] keeps an expiry already set (`ZADD NX`).
   Future<void> _addEntry(String key, {Duration? ttl, bool onlyNew = false}) {
-    final score = ttl == null
-        ? -1
-        : Clock.now().toUtc().millisecondsSinceEpoch ~/ 1000 +
-              (ttl.inMilliseconds / 1000).ceil();
+    final score = ttl == null ? -1 : _expiry(ttl);
     return Future.wait([
       for (final name in names)
         store.client.command([
@@ -68,6 +66,18 @@ final class RedisTaggedCacheStore
         ]),
     ]);
   }
+
+  static int _expiry(Duration ttl) =>
+      Clock.now().toUtc().millisecondsSinceEpoch ~/ 1000 +
+      (ttl.inMilliseconds / 1000).ceil();
+
+  /// `ZADD` of ARGV[2] with the expiry ARGV[1], unless it is listed for
+  /// longer, or for ever (-1).
+  static final RedisScript _extend = RedisScript('''
+local listed = tonumber(redis.call('ZSCORE', KEYS[1], ARGV[2]) or 0)
+if listed ~= -1 and listed < tonumber(ARGV[1]) then
+  redis.call('ZADD', KEYS[1], ARGV[1], ARGV[2])
+end''');
 
   @override
   Future<Object?> get(String key) => store.get(_value(key));
@@ -110,12 +120,37 @@ final class RedisTaggedCacheStore
           put(key, value, ttl: ttl),
       ]);
 
+  /// Listed before the value is there, so that a flush finds it whatever
+  /// happens in between. The expiry on the lists is that of the value: one
+  /// that was there already keeps its own.
+  ///
+  /// The lists are written again after the value, for a key that was still
+  /// listed since one that expired. Another request can have written the key
+  /// for longer in between: that stays, or a flush would miss its value once
+  /// the entry is pruned. An entry left too long goes at the next flush.
   @override
   Future<bool> add(String key, Object? value, {Duration? ttl}) async {
-    if (ttl != null && ttl > Duration.zero) {
-      await _addEntry(key, ttl: ttl);
+    if (ttl != null && ttl <= Duration.zero) {
+      return store.add(_value(key), value, ttl: ttl);
     }
-    return store.add(_value(key), value, ttl: ttl);
+    await _addEntry(key, ttl: ttl, onlyNew: true);
+    if (!await store.add(_value(key), value, ttl: ttl)) {
+      return false;
+    }
+    if (ttl == null) {
+      await _addEntry(key);
+    } else {
+      final expiry = _expiry(ttl);
+      await Future.wait([
+        for (final name in names)
+          store.client.eval(
+            _extend,
+            keys: [_tag(name)],
+            args: [expiry, _entry(key)],
+          ),
+      ]);
+    }
+    return true;
   }
 
   /// A key that is there is on the tags' lists already; its expiry there

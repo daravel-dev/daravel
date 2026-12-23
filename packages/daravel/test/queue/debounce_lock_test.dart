@@ -34,7 +34,7 @@ void main() {
     );
   });
   test('with the cache table on a connection of its own, a transaction there '
-      'takes the name back when it fails', () async {
+      'gives the name once it commits', () async {
     _ran.clear();
     final app = Application.configure(basePath: '.')
         .withEnv({
@@ -68,23 +68,22 @@ void main() {
       expect(first, isNotNull);
       await DB.transaction(() async {
         await dispatch(2);
-        // The transaction of the default connection knows nothing of it.
-        expect(await owner(), isNot(first));
+        expect(await owner(), first);
       }, connection: 'locks');
       final second = await owner();
       expect(second, isNot(first));
       await expectLater(
         DB.transaction(() async {
           await dispatch(3);
-          expect(await owner(), isNot(second));
+          expect(await owner(), second);
           throw const FormatException('rolled back');
         }, connection: 'locks'),
         throwsFormatException,
       );
       expect(await owner(), second);
 
-      // The name cannot be written: the transaction hears of it, a dispatch
-      // outside one does not fail.
+      // The name cannot be written: the job is queued already, so a dispatch
+      // does not fail, in a transaction or outside one.
       final locks = await app.container.make<DatabaseManager>().executor(
         'locks',
       );
@@ -93,10 +92,7 @@ void main() {
         "WHEN NEW.key LIKE '%laravel_debounced_job:%' "
         "BEGIN SELECT RAISE(ABORT, 'refused'); END",
       );
-      await expectLater(
-        DB.transaction(() => dispatch(4), connection: 'locks'),
-        throwsA(isA<QueryException>()),
-      );
+      await DB.transaction(() => dispatch(4), connection: 'locks');
       await dispatch(5);
       expect(await owner(), second);
     });

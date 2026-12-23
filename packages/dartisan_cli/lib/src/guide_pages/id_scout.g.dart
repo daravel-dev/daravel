@@ -85,7 +85,9 @@ final both = await Scout.search(
 
 `semantic` menyisakan baris yang setidaknya semirip itu (default 0,6), yang terdekat
 lebih dulu. `hybrid` menggabungkan peringkat teks dan makna dengan reciprocal rank
-fusion, seperti Scout. Keduanya tidak bisa digabung dengan `orderBy`. Kolomnya
+fusion, seperti Scout; yang diperingkat adalah 1 000 pertama dari masing-masing, dan
+`get()` mengembalikan paling banyak 1 000 model, juga dengan `take` yang lebih besar.
+Keduanya tidak bisa digabung dengan `orderBy`. Kolomnya
 berasal dari `table.vector` ([Database](database.md#kolom-vector)); di SQLite
 keduanya melempar error.
 

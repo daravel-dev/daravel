@@ -599,7 +599,10 @@ at least 1. `rate_limiting` itself is an object, or none (left out, `null`,
 `false`, `0`, an empty text or `[]`): `true` or another number breaks the
 rules rather than leave the application without a limit. `encryption_master_key` is
 base64; the config check warns of one in `REVERB_APPS` that is not 32
-bytes (`openssl rand -base64 32`). Reading an entry of `REVERB_APPS` that
+bytes (`openssl rand -base64 32`). It is stored with the application only:
+Daravel's own broadcasts and `/broadcasting/auth` use
+`REVERB_ENCRYPTION_MASTER_KEY_BASE64`, and the application's backend
+encrypts with the key in its own configuration. Reading an entry of `REVERB_APPS` that
 breaks a rule stops the boot with a `ConfigException` naming it.
 
 A `reverb_apps` row that breaks a rule, or whose `allowed_origins` or

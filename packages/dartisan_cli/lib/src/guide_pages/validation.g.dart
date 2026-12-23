@@ -528,8 +528,9 @@ handle validation failures apart from other HTTP errors, test for
 Plain `boolean` passes `true`, `false`, `1`, `0`, `'1'` and `'0'`, as
 Laravel does, and also `'true'`, `'false'`, `1.0` and `0.0`, which
 Laravel rejects (a JSON `1.0` decodes to a double). `ValidatedData.boolean`,
-`maybeBoolean` and `field` read each of them as the matching `bool`. A
-payload validated by both frameworks therefore gets different answers for
+`maybeBoolean` and `field` read each of them as the matching `bool`, and so
+do rules that depend on the field: `required_if:flag,false` requires with
+`flag=false` from a form. A payload validated by both frameworks therefore gets different answers for
 those four values: send JSON `true` and `false`, or `1` and `0`. For
 Laravel's exact list on plain `boolean`, write a custom `Rule`.
 

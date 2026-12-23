@@ -149,8 +149,9 @@ abstract final class Rules {
   static Rule contains(List<String> values) =>
       ArrayValuesRule('contains', values);
 
-  /// `doesnt_contain`: an array holding none of [values] (compared
-  /// strictly).
+  /// `doesnt_contain`: an array holding none of [values], each item compared
+  /// as the text PHP makes of it: `1`, `1.0` and `true` are `'1'`, `false`
+  /// and null `''`.
   static Rule doesntContain(List<String> values) =>
       ArrayValuesRule('doesnt_contain', values);
 
@@ -755,7 +756,7 @@ final class RequiredIfRule extends Rule {
     if (!c.has(other)) {
       return null;
     }
-    return _dependentMatches(c, other, values) && isEmptyValue(c.value)
+    return _otherMatches(c, other, values) && isEmptyValue(c.value)
         ? 'required_if'
         : null;
   }
@@ -810,7 +811,7 @@ final class RequiredUnlessRule extends Rule {
   @override
   String? passes(ValidationContext c) =>
       // 13.x ValidatesAttributes::validateRequiredUnless (2413-2424).
-      !_dependentMatches(c, other, values) && isEmptyValue(c.value)
+      !_otherMatches(c, other, values) && isEmptyValue(c.value)
       ? 'required_unless'
       : null;
 }
@@ -890,8 +891,8 @@ bool _phpLooseEquals(Object a, PhpLooseString? text, Object? b) {
       : phpNumberString(a) == b;
 }
 
-/// Whether [other]'s input is one of [values] for the rules that Laravel
-/// 13.x decides as it decides `required_if` (`accepted_if`, `declined_if`,
+/// Whether [other]'s input is one of [values] for `required_if` and the
+/// rules that Laravel 13.x decides as it does (`accepted_if`, `declined_if`,
 /// `prohibited_if`, `missing_if`, `present_if`, `exclude_if` and their
 /// `unless` forms): [_dependentMatches], so `1.0`, `'1.0'` and `'01'` match
 /// `1` by PHP's loose `==`.
@@ -3582,13 +3583,17 @@ final class UniqueRule extends Rule {
   final String? ignoreFrom;
 
   /// The key Laravel's validateUnique skips for [raw], an ignore written
-  /// in the string form or read from the input: `null` (in any case) or a
-  /// missing value skips nothing; otherwise PHP's string of it with
+  /// in the string form or read from the input: `null` (in any case), a
+  /// missing value, a list or an object skips nothing; otherwise PHP's string of it with
   /// `stripslashes` applied (13.x prepareUniqueId 1149-1164, then
   /// validateUnique 1107-1113). The integer cast in between is undone by
   /// `stripslashes`, which returns a string.
   static String? skippedKey(Object? raw) {
     if (raw == null) {
+      return null;
+    }
+    // PHP's string of an array throws there (a 500): no key either.
+    if (raw is List<Object?> || raw is Map<Object?, Object?>) {
       return null;
     }
     final text = switch (raw) {
@@ -4167,14 +4172,14 @@ final class DateFormatRule extends Rule {
 // ---------------------------------------------------------------------------
 
 /// [value] as PHP's loose `==` sees it against a rule's string parameter:
-/// the same text, or the same number.
-bool _looselyEquals(Object? value, String parameter) {
-  if ('$value' == parameter) {
-    return true;
-  }
-  final number = num.tryParse(parameter);
-  return number != null && value is num && value == number;
-}
+/// the same text or number, a bool by whether the text counts as true
+/// (`'false'` does), and null only as the empty text.
+bool _looselyEquals(Object? value, String parameter) => switch (value) {
+  null => parameter.isEmpty,
+  final bool flag => flag == phpTruthy(parameter),
+  final String text => PhpLooseString(text).equals(parameter),
+  _ => _phpLooseEquals(value, null, parameter),
+};
 
 /// The values of an array (JSON list or object), or null for anything else.
 Iterable<Object?>? _arrayValues(Object? value) => switch (value) {
@@ -4205,11 +4210,9 @@ final class ArrayValuesRule extends Rule {
     }
     final ok = name == 'contains'
         ? values.every((v) => items.any((item) => _looselyEquals(item, v)))
-        // `in_array(..., true)`: a parameter is a string, so only an equal
-        // string matches.
-        : values.every(
-            (v) => !items.any((item) => item is String && item == v),
-          );
+        // `in_array((string) $element, $parameters, true)`: a list or map has
+        // no such text and matches nothing.
+        : !items.any((item) => values.contains(phpStringForm(item)));
     return ok ? null : name;
   }
 }

@@ -365,8 +365,18 @@ const String _escapedLess = '#x3c;';
 /// regular expressions used before scanned to the end of the text from
 /// every opener without its closer, and this runs for every markdown mail.
 String markdownToText(String markdown) {
+  // Those with an attribute in single quotes first; the rest as they are.
+  final singles = replaceButtonTags(markdown, (source, inner) {
+    // Escaped still: that ends below, for the whole text.
+    final url = {
+      for (final (name, value) in attributePairs(source)) name: value,
+    }['url'];
+    return url == null || !source.contains("='")
+        ? '<x-mail::button$source>$inner</x-mail::button>'
+        : '${inner.trim()}: $url';
+  });
   final buttons = replaceAttributeTags(
-    markdown,
+    singles,
     open: '<x-mail::button',
     boundary: true,
     attribute: 'url',
