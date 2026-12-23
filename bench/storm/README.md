@@ -418,7 +418,13 @@ Nothing in `packages/*/lib` was changed. Line numbers are those of 1cccc1556.
    seconds after the end the heap shrinks (208 to 141 MB) with one pause of 23 ms;
    from then on a timer is at most 12 ms late. The p99 was 27 ms before the storm
    and 9 and 12 ms after it, and the slowest single request took 410 ms before and
-   459 ms after. The 76 ms did not come back; that run had busy cores.
+   459 ms after. The 76 ms did not come back.
+
+   "Busy before it" does not show the other half of a core: with other work on
+   the hyperthread siblings (CPUs 24-27 beside 0-3) it said 1 to 6 %, while the
+   same build gave 1,558 to 1,801 good answers a second on `dart:io` instead of
+   2,379 to 2,636. The p99 at half the load was then 38 and 84 ms before a storm,
+   and 15 to 51 ms ten seconds after it. Compare builds in turns only.
 
 Not explained in that run: on `dart:io` at 2x and more, 500 to 1,300 uploads whose
 connection was cut without the `503` they were due (`_shedRequest`,
