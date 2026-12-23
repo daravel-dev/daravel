@@ -151,6 +151,7 @@ void main() {
         'SELECT `a`, REPLACE(`b`, "x", "y") FROM `c` WHERE `d` = ?',
         'select * from `a` where json_contains(`b`, ?) lock in share mode',
         'SHOW TABLES',
+        'select match(`a`) against (? in boolean mode), year(`b`) from `c`',
       ]) {
         expect(explained(sql, dialect: mysql), isOutage, reason: sql);
       }
@@ -170,6 +171,9 @@ void main() {
         'SELECT "Place Order"(1)',
         'SELECT app.count(1)',
         "SELECT nextval('ids')",
+        'SELECT match(\$1, \$2)',
+        'WITH hot AS (SELECT key FROM a ORDER BY key) UPDATE a SET b = 1',
+        'WITH hot AS (SELECT no key FROM a) UPDATE a SET b = 1',
         'select 1; delete from a',
         r"select 'a\'; delete from a; select '",
         r'select $$a$$',
@@ -192,6 +196,7 @@ void main() {
         'select 1 /*M! , f() */',
         'select 1 # it\'s\n',
         'select 1--f()',
+        'select pg_sleep(1)',
         r"select 'a\' or f() or 'b'",
       ]) {
         expect(explained(sql, dialect: mysql), mayHaveRun, reason: sql);
@@ -242,6 +247,8 @@ void main() {
         explained('insert into a values (1)', inTransaction: false),
         mayHaveRun,
       );
+      // A read as well: what the transaction had written is saved.
+      expect(explained('select 1', inTransaction: false), mayHaveRun);
     });
 
     test('and that the server says it ended is an outage, if it is one', () {

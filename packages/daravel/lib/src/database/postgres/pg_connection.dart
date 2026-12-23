@@ -334,6 +334,12 @@ final class PgWireConnection implements PgConnection {
   @override
   bool get isIdle => _status == _idle;
 
+  /// Whether the server has said that the last transaction is open.
+  bool _hasBegun = false;
+
+  @override
+  bool get hasEndedTransaction => _hasBegun && isIdle;
+
   // --- Opening ------------------------------------------------------------
 
   /// Connects, logs in and prepares the session, within the connect timeout.
@@ -878,6 +884,7 @@ final class PgWireConnection implements PgConnection {
       throw FormatException('It is ready in a state $status.');
     }
     _status = status;
+    _hasBegun = _hasBegun || status != _idle;
     call.answered = true;
     _session.readyForQuery(inTransaction: status != _idle);
     if (status == _inTransaction) {
@@ -1592,6 +1599,7 @@ final class PgWireConnection implements PgConnection {
       );
     }
     final transaction = _transaction = _WireTransaction(this);
+    _hasBegun = false;
     // The end of a transaction is not cancelled halfway: past this the
     // connection is closed.
     final limit = _settings.queryTimeout + _settings.connectTimeout;

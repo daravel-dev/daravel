@@ -2449,14 +2449,16 @@ final class _MySqlExecutor
   ) async {
     final timeout = _queryTimeout;
     final limited = _limit() != null;
-    if (!limited && timeout == null) {
+    if (!limited && timeout == null && !inTransaction) {
       return _connection.execute(sql, values, false, null, true, rows);
     }
     Future<my.IResultSet> running;
     final limit = _StatementLimit(this);
     // Always with [mayKill], also for the connection's own timeout: `execute`
     // would send its KILL to whichever server answers.
-    if (limited || !serverSide) {
+    if (!limited && timeout == null) {
+      running = _connection.execute(sql, values, false, null, true, rows);
+    } else if (limited || !serverSide) {
       // Bounded from here also where the server bounds statements: its limit
       // is the session's, and MySQL's covers SELECT only. The client sends
       // KILL QUERY and hands the connection on when the statement has
@@ -2495,6 +2497,9 @@ final class _MySqlExecutor
     try {
       return await running;
     } on MySQLServerException catch (error) {
+      if (error.errorCode == 1205) {
+        _mayBeRolledBack = true;
+      }
       if (serverSide && MySqlDriver.isTimeoutCode(error.errorCode)) {
         throw StatementTimeoutException(
           error.message,
@@ -2629,9 +2634,14 @@ final class _MySqlExecutor
   /// is open: a proxy that does not pass that on says nothing by its silence.
   final bool _told;
 
+  /// Whether a lock wait ran out (1205): with `innodb_rollback_on_timeout` the
+  /// server has rolled the transaction back, and an error does not say so.
+  bool _mayBeRolledBack = false;
+
   @override
   bool get isStillOpen =>
       inTransaction &&
+      !(_mayBeRolledBack && _connection.transactionInDoubt) &&
       (_connection.transactionOpen ||
           // A proxy that never says it, or a session whose statements open one.
           !_told && !_unknown ||

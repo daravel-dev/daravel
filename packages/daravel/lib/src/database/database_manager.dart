@@ -972,6 +972,9 @@ final class DatabaseManager {
             DbTransactionCommitted(connectionName, 1, watch.elapsed),
           );
         }
+      } on Exception catch (error) {
+        _laterErrors[error] = true;
+        rethrow;
       } finally {
         final mark = scope.commits.isEmpty
             ? null
@@ -993,6 +996,15 @@ final class DatabaseManager {
     Zone.root.createTimer(Duration.zero, next.complete);
     return next.future;
   }
+
+  /// The errors of work that ran once its transaction had committed.
+  static final Expando<bool> _laterErrors = Expando<bool>();
+
+  /// Whether [error] is of work that ran after a commit: the transaction is
+  /// saved, and to run it again would write its rows twice.
+  @internal
+  static bool isAfterCommit(Object error) =>
+      error is Exception && (_laterErrors[error] ?? false);
 
   /// The errors transactions ended with once their body was through.
   final Expando<bool> _endErrors = Expando<bool>();
@@ -1585,6 +1597,9 @@ final class DatabaseManager {
     }
     callbacks.clear();
     if (first case (final error, final stackTrace)) {
+      if (error is Exception) {
+        _laterErrors[error] = true;
+      }
       Error.throwWithStackTrace(error, stackTrace);
     }
   }

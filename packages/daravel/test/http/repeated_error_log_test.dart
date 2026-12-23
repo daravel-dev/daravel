@@ -127,6 +127,15 @@ void main() {
     expect(log.records, hasLength(5));
   });
 
+  test('a status or a code in the text does', () async {
+    text = 'HTTP request returned status code 500.';
+    await send('/bug', 20);
+    text = 'HTTP request returned status code 401.';
+    await send('/bug', 1);
+    expect(log.records, hasLength(6));
+    expect('${log.records.last.error}', contains('401'));
+  });
+
   test('texts without end are not remembered without end', () async {
     for (var i = 0; i < 600; i++) {
       text = String.fromCharCodes([

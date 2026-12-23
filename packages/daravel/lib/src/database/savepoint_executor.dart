@@ -35,9 +35,10 @@ abstract interface class SavepointExecutor {
 }
 
 /// The executor of a transaction whose driver knows whether the server still
-/// has that transaction: on MySQL a change of the schema commits it, and what
-/// follows is saved at once.
+/// has that transaction: a `COMMIT` in SQL of the application ends it, on MySQL
+/// a change of the schema does, and what follows is saved at once.
 abstract interface class OpenTransaction {
-  /// Whether it was open after the last answer of the server.
+  /// Whether it was open after the last answer of the server; false also when
+  /// that is in doubt.
   bool get isStillOpen;
 }

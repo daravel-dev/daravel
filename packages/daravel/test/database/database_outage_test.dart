@@ -332,6 +332,53 @@ void databaseOutageTests(
     );
   });
 
+  test('so is one after a COMMIT of the application, and a read then is no '
+      'reason to send the request again', () async {
+    final proxy = await server.proxy();
+    final outage = await _Outage.boot(server, proxy: proxy, env: env);
+    for (final (path, item, saved) in [
+      ('/after-commit-sql', 'stool', 1),
+      ('/read-after-commit-sql', 'bench', 2),
+    ]) {
+      await outage.expectBack();
+      proxy.cutAfter = item == 'stool' ? item : 'from orders';
+      await outage.expectMayHaveRun(path);
+      expect(proxy.cutAfter, isNull, reason: path);
+      expect(await outage.countOf(server, item), saved);
+    }
+    // The first statement of a transaction, and one after an error.
+    for (final path in ['/write', '/write-after-error']) {
+      await outage.expectBack();
+      proxy.cutAfter = 'book';
+      await outage.expectUnavailable(path);
+      expect(proxy.cutAfter, isNull, reason: path);
+    }
+    expect(await outage.countOf(server, 'book'), 0);
+  });
+
+  test('an outage in work after the commit is no 503: the transaction is '
+      'saved', () async {
+    final proxy = await server.proxy();
+    final outage = await _Outage.boot(
+      server,
+      proxy: proxy,
+      env: env,
+      cut: proxy.away,
+    );
+    for (final (path, saved) in [('/after-commit', 1), ('/after-nested', 2)]) {
+      await outage.expectBack();
+      final answer = await outage.client.get(path);
+      expect(answer.status, 500, reason: path);
+      expect(answer.headers['retry-after'], isNull);
+      expect(
+        outage.log.records.last.error,
+        isA<DatabaseUnreachableException>(),
+      );
+      proxy.back();
+      expect(await outage.countOf(server, 'sofa'), saved);
+    }
+  });
+
   test('a write the server ends is a 503 when it says so', () async {
     final outage = await _Outage.boot(server, env: env, sleep: slowWrite);
     final admin = await server.boot();
@@ -536,6 +583,64 @@ final class _Outage {
               return DB.table('orders').insert({'item': 'stool'});
             }),
           )
+          ..get(
+            '/after-commit-sql',
+            (_) => DB.transaction(() async {
+              await DB.table('orders').insert({'item': 'bench'});
+              await DB.unprepared('COMMIT');
+              return DB.table('orders').insert({'item': 'stool'});
+            }),
+          )
+          ..get(
+            '/read-after-commit-sql',
+            (_) => DB.transaction(() async {
+              await DB.table('orders').insert({'item': 'bench'});
+              await DB.unprepared('COMMIT');
+              return DB.select('SELECT * from orders');
+            }),
+          )
+          ..get(
+            '/write-after-error',
+            (_) => DB.transaction(() async {
+              await DB.select('SELECT 1');
+              try {
+                await DB.transaction(() => DB.select('SELECT no_such_column'));
+              } on QueryException {
+                // The savepoint is rolled back.
+              }
+              return DB.table('orders').insert({'item': 'book'});
+            }),
+          )
+          ..get('/after-commit', (_) {
+            return DB
+                .transaction(() async {
+                  await DB.table('orders').insert({'item': 'sofa'});
+                  await DB.afterCommit(() async {
+                    cut!();
+                    for (var i = 0; i < 6; i++) {
+                      // Until no connection is left that was open.
+                      await DB
+                          .select('SELECT 1')
+                          .then<void>((_) {}, onError: (_) {});
+                    }
+                    await DB.table('orders').insert({'item': 'sofa'});
+                  });
+                })
+                .then((_) => 'done');
+          })
+          ..get('/after-nested', (_) {
+            return DB
+                .transaction(() async {
+                  await DB.transaction(() async {
+                    await DB.table('orders').insert({'item': 'sofa'});
+                    await DB.afterCommit(() async {
+                      cut!();
+                      await DB.transaction(() => DB.select('SELECT 1'));
+                    });
+                  });
+                })
+                .then((_) => 'done');
+          })
           ..get('/own-commit', (_) async {
             await DB.unprepared(
               "BEGIN; INSERT INTO orders (item) VALUES ('pen'); COMMIT",

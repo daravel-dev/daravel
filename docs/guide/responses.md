@@ -831,10 +831,11 @@ request) => Response.json({...}, status: 409)))`. A renderer may be
 `async`: it can write an audit row or read a translation before it answers.
 
 An error that is a `500` is logged with its stack trace. When the same one (type,
-text and place) comes more than five times a second, the rest is counted: one line
-a second then says how many were left out (`suppressed`) and has the stack trace
-once a minute, so that a page that fails for everybody does not fill the disk. A
-reporter (`e.report`) hears of each.
+text and place; numbers in the text count only as a status or a code) comes more
+than five times a second, the rest is counted: one line a second then says how
+many were left out (`suppressed`) and has the stack trace once a minute, so that
+a page that fails for everybody does not fill the disk. A reporter (`e.report`)
+hears of each.
 
 ### An error page of your own
 

@@ -18,20 +18,31 @@ abstract final class SqlEffect {
       return false;
     }
     for (final (i, word) in words.indexed) {
-      if (word.isCalled && !_reading.contains(word.text)) {
+      if (word.isCalled &&
+          !_reading.contains(word.text) &&
+          !(dialect.isMySqlFamily ? _readingMySql : _readingPostgres).contains(
+            word.text,
+          )) {
         return false;
       }
       if (_writing.contains(word.text)) {
         return false;
       }
-      // Other than the lock of `FOR UPDATE` and `FOR NO KEY UPDATE`.
-      if (word.text == 'update' &&
-          !(i > 0 && const {'for', 'key'}.contains(words[i - 1].text))) {
+      if (word.text == 'update' && !_isLock(words, i)) {
         return false;
       }
     }
     return true;
   }
+
+  /// Whether the `UPDATE` at [at] is the lock of a read: `FOR UPDATE` or
+  /// `FOR NO KEY UPDATE`. `key` is also the name of a column, `for` is not.
+  static bool _isLock(List<_Word> words, int at) =>
+      at >= 1 && words[at - 1].text == 'for' ||
+      at >= 3 &&
+          words[at - 1].text == 'key' &&
+          words[at - 2].text == 'no' &&
+          words[at - 3].text == 'for';
 
   /// Whether nothing is left of [sql] when the server says that it ended it:
   /// one statement on rows. A script or a procedure may have committed before,
@@ -86,48 +97,53 @@ abstract final class SqlEffect {
     // The language.
     'select', 'from', 'where', 'and', 'or', 'not', 'in', 'exists', 'as', //
     'on', 'join', 'using', 'any', 'all', 'some', 'over', 'filter', 'by', //
-    'union', 'intersect', 'except', 'having', 'between', 'like', 'ilike', //
-    'when', 'then', 'else', 'case', 'distinct', 'lateral', 'values', 'row', //
-    'limit', 'offset', 'is', 'group', 'within', 'materialized', 'array', //
-    'interval', 'regexp', 'rlike', 'similar', 'to', 'of', 'xor', 'div', //
+    'union', 'intersect', 'except', 'having', 'between', 'like', 'when', //
+    'then', 'else', 'case', 'distinct', 'lateral', 'values', 'row', //
+    'limit', 'offset', 'is', 'group', 'interval',
     // Types.
-    'char', 'varchar', 'character', 'varying', 'binary', 'varbinary', //
-    'decimal', 'numeric', 'float', 'time', 'timestamp', 'timestamptz', //
-    'datetime', 'bit', 'vector',
+    'char', 'varchar', 'binary', 'decimal', 'numeric', 'float', 'time', //
+    'timestamp', 'bit',
     // Aggregates and windows.
-    'count', 'sum', 'min', 'max', 'avg', 'stddev', 'variance', 'bool_and', //
-    'bool_or', 'every', 'string_agg', 'array_agg', 'group_concat', //
-    'json_agg', 'jsonb_agg', 'json_object_agg', 'jsonb_object_agg', //
-    'json_arrayagg', 'json_objectagg', 'any_value', 'row_number', 'rank', //
-    'dense_rank', 'percent_rank', 'ntile', 'lag', 'lead', 'first_value', //
-    'last_value',
-    // Values.
-    'coalesce', 'nullif', 'ifnull', 'if', 'greatest', 'least', 'cast', //
-    'convert', 'abs', 'round', 'floor', 'ceil', 'ceiling', 'mod', 'power', //
-    'sqrt', 'sign', 'rand', 'random', //
-    // Text.
-    'lower', 'upper', 'trim', 'ltrim', 'rtrim', 'btrim', 'length', //
-    'char_length', 'octet_length', 'concat', 'concat_ws', 'substring', //
-    'substr', 'left', 'right', 'replace', 'position', 'strpos', 'instr', //
-    'locate', 'lpad', 'rpad', 'reverse', 'repeat', 'split_part', 'md5', //
-    'hex', 'match', 'against', 'to_tsvector', 'to_tsquery', //
-    'plainto_tsquery', 'phraseto_tsquery', 'websearch_to_tsquery', //
-    'ts_rank', 'ts_rank_cd', 'similarity', //
-    // Times.
-    'now', 'current_timestamp', 'curdate', 'curtime', 'utc_timestamp', //
-    'date', 'year', 'month', 'week', 'day', 'hour', 'minute', 'second', //
-    'date_trunc', 'date_part', 'extract', 'date_format', 'date_add', //
-    'date_sub', 'datediff', 'timestampdiff', 'unix_timestamp', //
-    'from_unixtime', 'to_char', 'to_date', 'to_timestamp', 'age', 'epoch', //
-    // JSON and sets.
-    'json_extract', 'json_unquote', 'json_contains', 'json_contains_path', //
-    'json_length', 'json_value', 'json_object', 'json_array', 'json_type', //
+    'count', 'sum', 'min', 'max', 'avg', 'stddev', 'variance', //
+    'row_number', 'rank', 'dense_rank', 'percent_rank', 'ntile', 'lag', //
+    'lead', 'first_value', 'last_value',
+    // Values and text.
+    'coalesce', 'nullif', 'greatest', 'least', 'cast', 'abs', 'round', //
+    'floor', 'ceil', 'ceiling', 'mod', 'power', 'sqrt', 'sign', //
+    'lower', 'upper', 'trim', 'ltrim', 'rtrim', 'length', 'char_length', //
+    'octet_length', 'concat', 'concat_ws', 'substring', 'substr', 'left', //
+    'right', 'replace', 'position', 'lpad', 'rpad', 'reverse', 'repeat', //
+    'md5', 'now', 'current_timestamp', 'extract', 'version',
+  };
+
+  /// Those of MySQL and MariaDB. Elsewhere the name is free for a function of
+  /// the application.
+  static const Set<String> _readingMySql = {
+    'regexp', 'rlike', 'xor', 'div', 'datetime', 'varbinary', 'vector', //
+    'group_concat', 'json_arrayagg', 'json_objectagg', 'any_value', //
+    'ifnull', 'if', 'convert', 'rand', 'instr', 'locate', 'hex', 'match', //
+    'against', 'curdate', 'curtime', 'utc_timestamp', 'date', 'year', //
+    'month', 'week', 'day', 'hour', 'minute', 'second', 'date_format', //
+    'date_add', 'date_sub', 'datediff', 'timestampdiff', 'unix_timestamp', //
+    'from_unixtime', 'json_extract', 'json_unquote', 'json_contains', //
+    'json_contains_path', 'json_length', 'json_value', 'json_object', //
+    'json_array', 'json_type', 'database', 'schema', 'sleep',
+  };
+
+  /// Those of PostgreSQL.
+  static const Set<String> _readingPostgres = {
+    'ilike', 'within', 'materialized', 'array', 'similar', 'to', //
+    'character', 'varying', 'timestamptz', //
+    'bool_and', 'bool_or', 'every', 'string_agg', 'array_agg', 'json_agg', //
+    'jsonb_agg', 'json_object_agg', 'jsonb_object_agg', //
+    'random', 'btrim', 'strpos', 'split_part', 'date', 'date_trunc', //
+    'date_part', 'age', 'to_char', 'to_date', 'to_timestamp', //
+    'to_tsvector', 'to_tsquery', 'plainto_tsquery', 'phraseto_tsquery', //
+    'websearch_to_tsquery', 'ts_rank', 'ts_rank_cd', //
     'json_array_length', 'jsonb_array_length', 'json_build_object', //
-    'jsonb_build_object', 'jsonb_exists', 'jsonb_typeof', 'row_to_json', //
-    'to_json', 'to_jsonb', 'unnest', 'generate_series', //
-    // The server.
-    'version', 'database', 'schema', 'current_database', 'current_schema', //
-    'sleep', 'pg_sleep',
+    'jsonb_build_object', 'jsonb_typeof', 'row_to_json', 'to_json', //
+    'to_jsonb', 'unnest', 'generate_series', 'current_database', //
+    'current_schema', 'pg_sleep',
   };
 
   static final RegExp _word = RegExp(r'[a-z_\u0080-\uffff][\w$\u0080-\uffff]*');

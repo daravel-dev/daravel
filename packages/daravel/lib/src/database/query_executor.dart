@@ -629,7 +629,9 @@ final class PoolExhaustedException extends QueryException {
 /// Nothing has happened: the statement was never sent, the server says that it
 /// ended it, it only reads, or its transaction is rolled back. A write outside
 /// a transaction whose connection was lost after it was sent is an
-/// [UnknownWriteException]. The `COMMIT` of `DB.transaction` whose answer never
+/// [UnknownWriteException]. It is about this statement: work after a commit
+/// (`DB.afterCommit`) can throw it out of `DB.transaction`, whose rows are
+/// saved then, and the answer is a `500`. The `COMMIT` of `DB.transaction` whose answer never
 /// came throws the driver's own error: nobody can say whether the transaction
 /// happened either, so nothing may invite to try it again.
 ///
@@ -711,8 +713,8 @@ final class QueryExceptionExecutor
   @override
   SqlDialect get dialect => inner.dialect;
 
-  /// Whether a transaction is open around what [inner] runs, which goes with
-  /// its connection; null for never.
+  /// Whether the transaction [inner] runs in is still open, and so goes with
+  /// its connection; null for none.
   final bool Function()? _isInTransaction;
 
   /// The error of [sql] as its caller gets it: [error], when it is none of the
@@ -740,10 +742,16 @@ final class QueryExceptionExecutor
   /// Whether it is certain that [sql], which was sent and failed with [error],
   /// a server that is gone, changed nothing.
   bool _leftNothing(String sql, Object error) =>
-      SqlEffect.onlyReads(sql, dialect) ||
-      (_isInTransaction?.call() ?? false) &&
-          SqlEffect.leavesTransactionOpen(sql, dialect) ||
-      unreachable!.hasEnded(error) && SqlEffect.isAllOrNothing(sql, dialect);
+      switch (_isInTransaction?.call()) {
+        true when SqlEffect.leavesTransactionOpen(sql, dialect) => true,
+        // The transaction has committed before, and with it what a second try
+        // would write again, even when this statement only reads.
+        false => false,
+        _ =>
+          SqlEffect.onlyReads(sql, dialect) ||
+              unreachable!.hasEnded(error) &&
+                  SqlEffect.isAllOrNothing(sql, dialect),
+      };
 
   Future<T> _guarded<T>(
     String sql,

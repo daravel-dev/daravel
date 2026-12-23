@@ -7923,6 +7923,7 @@ member ExceptionHandler.handle method -> Future<Response>
 member ExceptionHandler.handle(0) required Object
 member ExceptionHandler.handle(1) required StackTrace
 member ExceptionHandler.handle(2) required Request
+member ExceptionHandler.hasRunAttribute field static const String
 member ExceptionHandler.logger= setter Logger
 member ExceptionHandler.render method <T extends Object> -> void
 member ExceptionHandler.render(0) required FutureOr<Response?> Function(T, Request)

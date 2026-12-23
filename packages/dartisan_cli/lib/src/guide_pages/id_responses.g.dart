@@ -875,11 +875,11 @@ Renderer boleh `async`: renderer bisa menulis baris audit atau membaca
 terjemahan sebelum menjawab.
 
 Error yang menjadi `500` dicatat di log beserta stack trace-nya. Bila error yang
-sama (tipe, teks, dan tempatnya) datang lebih dari lima kali per detik, sisanya
-hanya dihitung: satu baris per detik lalu menyebutkan berapa yang dilewati
-(`suppressed`) dan membawa stack trace sekali per menit, supaya halaman yang gagal
-untuk semua orang tidak memenuhi disk. Reporter (`e.report`) tetap menerima
-semuanya.
+sama (tipe, teks, dan tempatnya; angka di dalam teks hanya dibedakan bila berupa
+status atau kode) datang lebih dari lima kali per detik, sisanya hanya dihitung:
+satu baris per detik lalu menyebutkan berapa yang dilewati (`suppressed`) dan
+membawa stack trace sekali per menit, supaya halaman yang gagal untuk semua orang
+tidak memenuhi disk. Reporter (`e.report`) tetap menerima semuanya.
 
 ### Halaman error buatan sendiri
 

@@ -2169,6 +2169,9 @@ takes its name with it.
   `COMMIT` of `DB.transaction` the driver's own error: look whether the write is
   there before you repeat it, and keep the writes of a request in one
   transaction, where only the `COMMIT` can be in doubt.
+- **An outage after the commit** is a `500` too, for the rows are saved: in
+  `DB.afterCommit`, a job that is queued then, or saving the database session of a
+  request other than a `GET`.
 - **A job** that meets it fails its attempt like with any other error. A worker
   that cannot fetch a job waits and counts nothing.
 

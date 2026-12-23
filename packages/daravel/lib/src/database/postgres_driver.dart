@@ -878,7 +878,7 @@ final class PostgresDriver
         if (proceed != null && !proceed()) {
           return (ended: false, reassigned: false);
         }
-        final executor = _PgExecutor(connection, queryTimeout);
+        final executor = _PgExecutor(connection, queryTimeout, connection);
         var sent = 0;
         // Each statement of the ending; nothing awaited before the first.
         Future<List<Map<String, Object?>>> run(
@@ -1480,7 +1480,8 @@ final class PostgresDriver
                 token?.throwIfCancelled();
                 return _TxOutcome<T>.value(
                   await connection.transaction<T>(
-                    (session) => body(_PgExecutor(session, queryTimeout)),
+                    (session) =>
+                        body(_PgExecutor(session, queryTimeout, connection)),
                   ),
                 );
               } on pg.PgException {
@@ -1563,11 +1564,19 @@ final class _TxOutcome<T> {
 }
 
 final class _PgExecutor
-    implements ColumnSelect, UnpreparedExecutor, SavepointExecutor {
-  _PgExecutor(this._session, this._queryTimeout);
+    implements
+        ColumnSelect,
+        UnpreparedExecutor,
+        SavepointExecutor,
+        OpenTransaction {
+  _PgExecutor(this._session, this._queryTimeout, this._connection);
 
   final PgSession _session;
   final Duration _queryTimeout;
+  final PgConnection _connection;
+
+  @override
+  bool get isStillOpen => !_connection.hasEndedTransaction;
 
   Future<T> _run<T>(_Statement<T> run, {bool isScript = false}) =>
       _traced(() => _limited(run, isScript ? null : _queryTimeout));

@@ -92,6 +92,10 @@ abstract interface class PgConnection implements PgSession {
 
   /// Runs [body] between `BEGIN` and `COMMIT`; any error rolls back.
   Future<T> transaction<T>(Future<T> Function(PgSession tx) body);
+
+  /// Whether a statement within the body of [transaction] ended it (a
+  /// `COMMIT` of the application): the server had it open, and has it no more.
+  bool get hasEndedTransaction;
 }
 
 /// A pool of connections.
@@ -491,6 +495,10 @@ final class PackageConnection extends _PackageSession implements PgConnection {
 
   @override
   bool get isIdle => _connection.transactionStatus == pg.TransactionStatus.idle;
+
+  /// The body begins when BEGIN has its answer.
+  @override
+  bool get hasEndedTransaction => isIdle;
 
   @override
   Object get identity => _connection;

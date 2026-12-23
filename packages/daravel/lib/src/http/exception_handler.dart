@@ -3,6 +3,7 @@ import 'dart:convert';
 
 import 'package:meta/meta.dart' show internal;
 
+import '../database/database_manager.dart';
 import '../database/query_executor.dart';
 import '../foundation/php.dart';
 import '../foundation/retry_after.dart';
@@ -75,7 +76,10 @@ final class _SolutionProvider<T extends Object> {
 ///
 /// A write that may have happened ([UnknownWriteException]) is none of them,
 /// whatever error is around it: it is a `500` that does not ask the client for
-/// another try, for that would write twice.
+/// another try, for that would write twice. So is an outage that came when
+/// something was saved for certain: in work after the commit of a transaction
+/// (`DB.afterCommit`), or in saving a database session after a request that
+/// may write.
 ///
 /// With [debug] (`APP_DEBUG`), everything but an [HttpException] gets the
 /// error page (Ignition's). So do those errors, also as the cause of a
@@ -113,6 +117,11 @@ final class ExceptionHandler {
   /// Request attribute that makes [handle] rethrow instead of rendering
   /// (`withoutExceptionHandling()` in tests).
   static const String rethrowAttribute = 'daravel.rethrow_exceptions';
+
+  /// Request attribute that says, when true, that the route has run and may
+  /// have written: an outage met since then is a `500` that does not ask the
+  /// client to send the request again.
+  static const String hasRunAttribute = 'daravel.has_run';
 
   /// A handler reporting to the given logger.
   ExceptionHandler({this._logger});
@@ -409,8 +418,14 @@ final class ExceptionHandler {
     return (suppressed: suppressed, traced: traced);
   }
 
+  static final RegExp _numbers = RegExp(
+    r'(\b(?:status|code)[ :=]+)?\d+',
+    caseSensitive: false,
+  );
+
   /// What makes two errors the same for the log: type, text and place. Numbers
-  /// do not count, for a port or an id differs each time.
+  /// do not count, for a port or an id differs each time, but for a status or
+  /// a code: a 401 is not one more 500.
   static Object _placeOf(Object error, StackTrace stackTrace) {
     String text;
     try {
@@ -424,7 +439,7 @@ final class ExceptionHandler {
     }
     return (
       error.runtimeType,
-      text.replaceAll(RegExp(r'\d+'), '0'),
+      text.replaceAllMapped(_numbers, (m) => m[1] == null ? '0' : m[0]!),
       '$stackTrace'.split('\n').take(3).join('\n'),
     );
   }
@@ -444,6 +459,19 @@ final class ExceptionHandler {
       one = _causeOf(one);
     }
     return one is UnknownWriteException ? one : null;
+  }
+
+  /// Whether [error] must not ask the client for another try, although it is of
+  /// something that is gone for now: something may be saved, or is.
+  bool _isTooLateToRepeat(Object error, Request request) {
+    if (_lostWrite(error) != null) {
+      return true;
+    }
+    final cause = _unavailableCause(error);
+    return cause != null &&
+        (request.attributes[hasRunAttribute] == true ||
+            DatabaseManager.isAfterCommit(error) ||
+            DatabaseManager.isAfterCommit(cause));
   }
 
   static Object _causeOf(Object error) => switch (error) {
@@ -469,8 +497,8 @@ final class ExceptionHandler {
       return Response.json(error.toJson(), status: 422);
     }
     // A session or a denylist that could not be written says 503 around it.
-    final lostWrite = _lostWrite(error) != null;
-    final http = error is HttpException && !lostWrite ? error : null;
+    final tooLate = _isTooLateToRepeat(error, request);
+    final http = error is HttpException && !tooLate ? error : null;
     // Laravel's renderable exceptions: one that renders itself.
     if (selfRender) {
       if (http?.render(request) case final response?) {
@@ -478,12 +506,12 @@ final class ExceptionHandler {
       }
     }
     final busy =
-        !lostWrite &&
+        !tooLate &&
         (_unavailableCause(error) != null ||
             // The transaction around it failed after a refusal for now: that
             // is still the answer.
             (request.lostWithRefusal?.call(error) ?? false));
-    if (error is HttpException && !lostWrite && !(busy && debug)) {
+    if (error is HttpException && !tooLate && !(busy && debug)) {
       final body = <String, Object?>{'message': error.message};
       final headers = busy
           ? {..._busyHeaders(), ...error.headers}

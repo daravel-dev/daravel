@@ -2290,7 +2290,7 @@ try {
 <!-- /include -->
 
 ## Saat server database mati
-<!-- sha256:2813ecd30022 -->
+<!-- sha256:09fe2ba0e437 -->
 
 Server database yang tidak bisa dijangkau adalah gangguan, bukan bug di aplikasi.
 Query, atau awal sebuah transaksi, saat itu melempar
@@ -2324,6 +2324,9 @@ dihentikan ikut membawa namanya.
   apakah datanya sudah ada sebelum mengulang, dan taruh semua penulisan sebuah
   request dalam satu transaksi, karena di sana hanya `COMMIT` yang bisa
   diragukan.
+- **Gangguan setelah commit** juga menjadi `500`, karena datanya sudah tersimpan:
+  di `DB.afterCommit`, saat job yang menunggu commit dimasukkan ke antrean, atau
+  saat menyimpan session database dari request selain `GET`.
 - **Job** yang mengalaminya gagal pada percobaan itu, seperti dengan error lain.
   Worker yang tidak bisa mengambil job akan menunggu dan tidak menghitung apa pun.
 
