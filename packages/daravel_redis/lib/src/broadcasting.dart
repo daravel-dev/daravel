@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math';
 
 import 'package:daravel/daravel.dart';
 
@@ -13,7 +14,15 @@ import 'client.dart';
 /// A channel's connections are a hash (socket → server, user, join order);
 /// each server keeps a heartbeat key alive ([beat]), and the connections of
 /// a server whose key expired (it crashed) are dropped as they are read, or
-/// by the others' heartbeats, and the clients are told who left with it.
+/// by the others' heartbeats, and the clients are told who left with it. A
+/// server that lives after all finds that out with its next heartbeat, puts
+/// its connections back and tells of them.
+///
+/// Every script has one channel's hash and publishes what it changed there
+/// itself, so that clients hear of the changes in their order, and of all of
+/// them. In a cluster a script cannot look at the heartbeat as well: what it
+/// drops is what was read, and a server writes its entries anew when it puts
+/// them back.
 final class RedisChannelState implements ChannelState {
   /// Channel state of the server [server] in Redis, keys prefixed with
   /// [prefix].
@@ -39,7 +48,30 @@ final class RedisChannelState implements ChannelState {
   /// worker (the same name) forgets its previous life at its first beat.
   String get instance => worker == null ? server : '$server/$worker';
 
+  /// The name in Redis: [instance], and which life of it this is. One that
+  /// started again has another name, and another heartbeat, than the one
+  /// that crashed.
+  late final String _life =
+      '$instance#${Random.secure().nextInt(1 << 32).toRadixString(36)}';
+
   bool _started = false;
+
+  /// The connections this state holds, by channel and socket: what
+  /// [_restore] puts back.
+  final Map<String, Map<String, _Present>> _present = {};
+
+  /// How often this server found that others may have taken it for dead: a
+  /// part of the entries it writes.
+  int _losses = 0;
+
+  /// With how many heartbeats [_present] is still written again.
+  int _restores = 0;
+
+  /// When the last heartbeat that arrived was sent (wall clock).
+  DateTime? _leased;
+
+  /// The heartbeat on its way.
+  Future<void>? _leasing;
 
   /// The heartbeats in a row, none later than [liveness] after the one
   /// before it, and when the last one was (wall clock).
@@ -80,40 +112,181 @@ final class RedisChannelState implements ChannelState {
   /// Now and then one looks for servers that died.
   Future<void> beat() async {
     if (!_started) {
-      await _forgetPreviousLife();
+      await _forgetEarlierLives();
       _started = true;
     }
     final steady = _steady;
     _steady = 0; // unless this one arrives
-    await client.set(_server(instance), '1', ttl: liveness);
-    await client.command(['SADD', _servers, instance]);
+    await _lease();
     final now = DateTime.now();
     final last = _beaten;
     _beaten = now;
     _steady = last != null && now.difference(last) < liveness ? steady + 1 : 1;
+    if (_restores > 0) {
+      final losses = _losses;
+      await _restore();
+      if (losses == _losses) {
+        _restores--;
+      }
+    }
     if (_mayBury && _steady % _sweepEvery == 0) {
       await _sweep();
     }
   }
 
+  /// Sends the heartbeat; when the last one had expired, others may have
+  /// dropped the connections of this server.
+  Future<void> _lease() =>
+      _leasing ??= _renew().whenComplete(() => _leasing = null);
+
+  Future<void> _renew() async {
+    final last = _leased;
+    final sent = DateTime.now();
+    final had = await client.eval(
+      _renewLease,
+      keys: [_server(_life)],
+      args: [liveness.inMilliseconds],
+    );
+    // After the key: who takes a server off this list looks at its key then.
+    await client.command(['SADD', _servers, _life]);
+    _leased = sent;
+    if (last == null
+        ? _present.isNotEmpty
+        : had == 0 || sent.difference(last) >= liveness) {
+      _losses++;
+      // Once more with the next heartbeat: a server of 1.32 drops by the
+      // socket alone, also what was put back.
+      _restores = 2;
+    }
+  }
+
+  /// Sets the heartbeat; returns whether the last one was there still.
+  static final RedisScript _renewLease = RedisScript('''
+local had = redis.call('EXISTS', KEYS[1])
+redis.call('SET', KEYS[1], '1', 'PX', ARGV[1])
+return had
+''');
+
+  /// Writes the connections again that others may have dropped, and tells
+  /// every server's clients of the users of those that were.
+  Future<void> _restore() async {
+    const many = 1000;
+    for (final channel in _present.keys.toList()) {
+      final mine = [...?_present[channel]?.entries];
+      for (var i = 0; i < mine.length; i += many) {
+        final some = mine.sublist(i, min(i + many, mine.length));
+        await _listed(
+          channel,
+          () => client.eval(
+            _putBack,
+            keys: [_members(channel)],
+            args: [
+              _topic,
+              for (final MapEntry(key: socket, value: present) in some) ...[
+                socket,
+                _entry(present),
+                if (present.userId case final userId?)
+                  _memberEvent('added', channel, {
+                    'user_id': userId,
+                    'user_info': ?present.userInfo,
+                  })
+                else
+                  '',
+              ],
+            ],
+          ),
+        );
+        // Those that left as they were written.
+        for (final MapEntry(key: socket) in some) {
+          if (_present[channel]?[socket] == null) {
+            final left = await _leave(channel, socket);
+            if (left['removed'] case final String userId) {
+              await client.publish(
+                _topic,
+                _memberEvent('removed', channel, {'user_id': userId}),
+              );
+            }
+          }
+        }
+      }
+    }
+  }
+
+  /// Writes entries (ARGV: the topic, then socket, entry and message of
+  /// each) and publishes the messages of those that were not there, each
+  /// once.
+  static final RedisScript _putBack = RedisScript('''
+local told = {}
+for i = 2, #ARGV, 3 do
+  if redis.call('HEXISTS', KEYS[1], ARGV[i]) == 0 and ARGV[i + 2] ~= '' then
+    if not told[ARGV[i + 2]] then
+      told[ARGV[i + 2]] = true
+      redis.call('PUBLISH', ARGV[1], ARGV[i + 2])
+    end
+  end
+  redis.call('HSET', KEYS[1], ARGV[i], ARGV[i + 1])
+end
+''');
+
+  /// The connection [present] as it is written; `e` is this server's alone.
+  String _entry(_Present present) => jsonEncode({
+    's': _life,
+    'u': present.userId,
+    'i': present.userInfo,
+    'n': present.order,
+    'e': _losses,
+  });
+
+  /// What the relay publishes when a user comes to or leaves [topic], to
+  /// everybody. Another application's topic is `<app id>:<channel>`, and
+  /// its clients know the channel alone.
+  static String _memberEvent(
+    String what,
+    String topic,
+    Map<String, Object?> data,
+  ) {
+    final frame = jsonEncode({
+      'event': 'pusher_internal:member_$what',
+      'data': jsonEncode(data),
+      'channel': topic.substring(topic.indexOf(':') + 1),
+    });
+    // No server's own: each one hands it to its clients, this one too.
+    return jsonEncode({'o': '', 'c': topic, 'f': '\n$frame'});
+  }
+
+  String get _topic => '${prefix}daravel:broadcast';
+
   Future<List<String>> _names(String set) async =>
       ((await client.command(['SMEMBERS', set]))! as List).cast<String>();
 
-  Future<void> _forgetPreviousLife() async {
-    for (final name in await _names(_channels)) {
-      final mine = [
-        for (final m in await _entries(name))
-          if (m.server == instance) m.socket,
-      ];
-      await _drop(name, mine);
+  /// Drops what the earlier lives of this [instance] left.
+  Future<void> _forgetEarlierLives() async {
+    final ended = <String>{};
+    for (final channel in await _names(_channels)) {
+      final theirs = <String, List<_Member>>{};
+      for (final member in await _entries(channel)) {
+        // 1.32 wrote the instance alone.
+        if (member.server == instance ||
+            member.server.startsWith('$instance#') && member.server != _life) {
+          (theirs[member.server] ??= []).add(member);
+        }
+      }
+      for (final MapEntry(key: server, value: members) in theirs.entries) {
+        if (ended.add(server)) {
+          // It crashed a moment ago, and its heartbeat has not expired yet.
+          // If it lives, it finds it gone.
+          await client.del([_server(server)]);
+        }
+        await _drop(channel, server, members);
+      }
     }
   }
 
   /// Drops the connections of the servers that died, on every channel:
   /// where nobody joins or leaves, nothing else would.
   Future<void> _sweep() async {
-    final names = (await _names(_servers))..remove(instance);
-    final dead = await _silent(names);
+    final names = (await _names(_servers))..remove(_life);
+    var dead = await _silent(names);
     if (dead.isEmpty) {
       return;
     }
@@ -122,7 +295,7 @@ final class RedisChannelState implements ChannelState {
     final mine = await client.command([
       'SET',
       '${_base}sweep',
-      instance,
+      _life,
       'NX',
       'EX',
       '60',
@@ -130,6 +303,10 @@ final class RedisChannelState implements ChannelState {
     if (mine == null) {
       return;
     }
+    // One that came back meanwhile may have written to a channel this has
+    // passed, and died: it stays on the list, for the next search. It is
+    // seen for as long as its heartbeat lasts, so this looks more often.
+    var looked = DateTime.now();
     for (final channel in await _names(_channels)) {
       // Also while a heartbeat is on its way, which this may last until:
       // the dead are forgotten below, and nothing else looks for them.
@@ -137,10 +314,35 @@ final class RedisChannelState implements ChannelState {
       if (members.isEmpty) {
         await _unlist(channel);
       }
+      if (DateTime.now().difference(looked) >= liveness ~/ 3) {
+        looked = DateTime.now();
+        dead = await _silent(dead.toList());
+      }
     }
-    // One that came back meanwhile says so again with its next heartbeat.
-    await client.command(['SREM', _servers, ...dead]);
+    if (dead.isNotEmpty) {
+      await client.command(['SREM', _servers, ...dead]);
+      final back = dead.difference(await _silent(dead.toList()));
+      if (back.isNotEmpty) {
+        await client.command(['SADD', _servers, ...back]);
+      }
+    }
     await client.del(['${_base}sweep']);
+  }
+
+  /// Runs [write], which puts a connection on [channel], with the command
+  /// that puts the channel on the list. Both at once: when this server dies
+  /// between them nobody would find the connection. Two commands, since one
+  /// key per script keeps it to one slot of a cluster. Listing the channel
+  /// again is harmless.
+  Future<T> _listed<T>(String channel, Future<T> Function() write) async {
+    Future<Object?> list() => client.command(['SADD', _channels, channel]);
+    final (result, _) = await (write(), list()).wait;
+    if (!_together([_members(channel), _channels])) {
+      // On two servers of a cluster the second may come first, and
+      // [_unlist] between them.
+      await list();
+    }
+    return result;
   }
 
   /// Takes [channel], where nobody is who lives, off the list, unless it
@@ -149,10 +351,30 @@ final class RedisChannelState implements ChannelState {
   /// find them when it comes back under the same name, and they would count
   /// as its own, for good.
   Future<void> _unlist(String channel) async {
-    if (await client.command(['EXISTS', _members(channel)]) == 0) {
+    final keys = [_members(channel), _channels];
+    if (_together(keys)) {
+      await client.eval(_unlistEmpty, keys: keys, args: [channel]);
+      return;
+    }
+    if (await client.command(['EXISTS', keys.first]) == 0) {
       await client.command(['SREM', _channels, channel]);
+      // Who joins lists it once more after the connection is written.
+      if (await client.command(['EXISTS', keys.first]) == 1) {
+        await client.command(['SADD', _channels, channel]);
+      }
     }
   }
+
+  static final RedisScript _unlistEmpty = RedisScript('''
+if redis.call('EXISTS', KEYS[1]) == 0 then
+  redis.call('SREM', KEYS[2], ARGV[1])
+end
+''');
+
+  /// Whether one script may have all of [keys]: always on one server, in a
+  /// cluster when they share a slot (a prefix with a hash tag).
+  bool _together(List<String> keys) =>
+      keys.every((key) => client.slot(key) == client.slot(keys.first));
 
   /// Those of [servers] whose heartbeat stopped.
   Future<Set<String>> _silent(List<String> servers) async {
@@ -181,52 +403,53 @@ final class RedisChannelState implements ChannelState {
     ];
   }
 
-  /// Drops [sockets] of a dead server from [channel], and tells every
+  /// Drops [members] of the dead [server] from [channel], and tells every
   /// server's clients which users left with them. Of several servers at it
-  /// at once, one drops an entry and tells it.
-  Future<void> _drop(String channel, List<String> sockets) async {
-    if (sockets.isEmpty) {
-      return;
-    }
-    final gone =
-        (await client.eval(
-              _dropEntries,
-              keys: [_members(channel)],
-              args: sockets,
-            ))!
-            as List;
-    for (final userId in gone) {
-      final frame = jsonEncode({
-        'event': 'pusher_internal:member_removed',
-        'data': jsonEncode({'user_id': '$userId'}),
-        // Another application's is `<app id>:<channel>` here.
-        'channel': channel.substring(channel.indexOf(':') + 1),
-      });
-      // No server's own: each one hands it to its clients, this one too.
-      await client.publish(
-        '${prefix}daravel:broadcast',
-        jsonEncode({'o': '', 'c': channel, 'f': '\n$frame'}),
-      );
-    }
+  /// at once, one drops an entry and tells it. An entry that was written
+  /// again since it was read stays, and where one script can see it, so do
+  /// all when the heartbeat is back.
+  Future<void> _drop(
+    String channel,
+    String server,
+    List<_Member> members,
+  ) async {
+    final keys = [_members(channel), _server(server)];
+    final users = {for (final member in members) ?member.userId};
+    await client.eval(
+      _dropEntries,
+      keys: _together(keys) ? keys : keys.sublist(0, 1),
+      args: [
+        _topic,
+        members.length,
+        for (final member in members) ...[member.socket, member.raw],
+        for (final userId in users) ...[
+          userId,
+          _memberEvent('removed', channel, {'user_id': userId}),
+        ],
+      ],
+    );
   }
 
-  /// Drops the entries of the sockets in ARGV; returns the users who had one
-  /// and have none left.
+  /// Drops the entries in ARGV (the topic, how many, socket and entry of
+  /// each, then users and their messages) and publishes the messages of the
+  /// users who had one and have none left. Nothing when the heartbeat
+  /// KEYS[2] is there.
   static final RedisScript _dropEntries = RedisScript('''
-local gone, some = {}, false
-for _, socket in ipairs(ARGV) do
-  local raw = redis.call('HGET', KEYS[1], socket)
-  if raw then
-    redis.call('HDEL', KEYS[1], socket)
-    local ok, member = pcall(cjson.decode, raw)
+if KEYS[2] and redis.call('EXISTS', KEYS[2]) == 1 then
+  return
+end
+local gone, users = {}, 3 + 2 * tonumber(ARGV[2])
+for i = 3, users - 1, 2 do
+  if redis.call('HGET', KEYS[1], ARGV[i]) == ARGV[i + 1] then
+    redis.call('HDEL', KEYS[1], ARGV[i])
+    local ok, member = pcall(cjson.decode, ARGV[i + 1])
     if ok and type(member) == 'table' and type(member.u) == 'string' then
       gone[member.u] = true
-      some = true
     end
   end
 end
-if not some then
-  return {}
+if not next(gone) then
+  return
 end
 for _, raw in ipairs(redis.call('HVALS', KEYS[1])) do
   local ok, member = pcall(cjson.decode, raw)
@@ -234,11 +457,11 @@ for _, raw in ipairs(redis.call('HVALS', KEYS[1])) do
     gone[member.u] = nil
   end
 end
-local users = {}
-for user in pairs(gone) do
-  users[#users + 1] = user
+for i = users, #ARGV, 2 do
+  if gone[ARGV[i]] then
+    redis.call('PUBLISH', ARGV[1], ARGV[i + 1])
+  end
 end
-return users
 ''');
 
   /// The live connections of [channel], in join order; drops those of
@@ -254,14 +477,16 @@ return users
   }) async {
     final members = await _entries(channel);
     final dead = await _silent(
-      ({for (final m in members) m.server}..remove(instance)).toList(),
+      ({for (final m in members) m.server}..remove(_life)).toList(),
     );
     if (dead.isNotEmpty) {
       if (bury || _mayBury) {
-        await _drop(channel, [
-          for (final m in members)
-            if (dead.contains(m.server)) m.socket,
-        ]);
+        for (final server in dead) {
+          await _drop(channel, server, [
+            for (final m in members)
+              if (m.server == server) m,
+          ]);
+        }
       }
       members.removeWhere((m) => dead.contains(m.server));
     }
@@ -311,98 +536,15 @@ return {1, previous}
   Future<Object?> call(String op, Map<String, Object?> args) async {
     switch (op) {
       case 'join':
-        final channel = args['channel']! as String;
-        final userId = args['user_id'] as String?;
-        final socket = args['socket']! as String;
-        final maxMembers = (args['max_members'] as num?)?.toInt() ?? 0;
-        // A connection subscribing again replaces its entry (HSET), and is
-        // not announced again, as in Reverb.
-        final Object? previous;
-        if (userId != null && maxMembers > 0) {
-          // A new user past the limit is refused, nothing written. The
-          // count and the write are one script, so joins at once, on any
-          // server, cannot both take the last place.
-          final (_, dead) = await _read(channel);
-          final order = (await client.command(['INCR', _sequence]))! as int;
-          final reply =
-              (await client.eval(
-                    _joinCapped,
-                    keys: [_members(channel)],
-                    args: [
-                      socket,
-                      userId,
-                      maxMembers,
-                      jsonEncode({
-                        's': instance,
-                        'u': userId,
-                        'i': args['user_info'],
-                        'n': order,
-                      }),
-                      ...dead,
-                    ],
-                  ))!
-                  as List;
-          if (reply.first == 0) {
-            return {'full': true, 'added': false, 'members': null};
-          }
-          previous = reply.length > 1 ? reply[1] : null;
-          // Its own command: one key per script keeps it to one slot of a
-          // cluster. Listing the channel again is harmless.
-          await client.command(['SADD', _channels, channel]);
-        } else {
-          previous = await client.command(['HGET', _members(channel), socket]);
-          final order = (await client.command(['INCR', _sequence]))! as int;
-          await (
-            client.command([
-              'HSET',
-              _members(channel),
-              socket,
-              jsonEncode({
-                's': instance,
-                'u': userId,
-                'i': args['user_info'],
-                'n': order,
-              }),
-            ]),
-            client.command(['SADD', _channels, channel]),
-          ).wait;
-        }
-        if (userId == null) {
-          return {'added': false, 'members': null};
-        }
-        final members = await _live(channel);
-        return {
-          // The user's first connection on any server: the first in join
-          // order, not the only one. Of two that join at once each may see
-          // both, and then neither was the only one. Both may be told as
-          // first; a client hears one of them.
-          'added':
-              members.where((m) => m.userId == userId).firstOrNull?.socket ==
-                  socket &&
-              (previous is! String ||
-                  _Member.decode(socket, previous).userId != userId),
-          'members': _users(members),
-        };
+        return _join(
+          args['channel']! as String,
+          args['socket']! as String,
+          args['user_id'] as String?,
+          args['user_info'],
+          (args['max_members'] as num?)?.toInt() ?? 0,
+        );
       case 'leave':
-        final channel = args['channel']! as String;
-        final socket = args['socket']! as String;
-        final raw = await client.command(['HGET', _members(channel), socket]);
-        if (raw is! String) {
-          return {'removed': null};
-        }
-        await client.command(['HDEL', _members(channel), socket]);
-        final left = _Member.decode(socket, raw);
-        final members = await _live(channel);
-        if (members.isEmpty) {
-          await _unlist(channel);
-        }
-        final userId = left.userId;
-        return {
-          // The user's last connection on any server.
-          'removed': userId != null && !members.any((m) => m.userId == userId)
-              ? userId
-              : null,
-        };
+        return _leave(args['channel']! as String, args['socket']! as String);
       case 'channel':
         final members = await _live(args['channel']! as String);
         return {
@@ -444,15 +586,165 @@ return {1, previous}
     }
     throw StateError('Unknown channels operation [$op].');
   }
+
+  Future<Map<String, Object?>> _join(
+    String channel,
+    String socket,
+    String? userId,
+    Object? userInfo,
+    int maxMembers,
+  ) async {
+    if (_leased case final leased?
+        when DateTime.now().difference(leased) >= liveness) {
+      // This server was silent itself. A connection it writes has to be
+      // found if it dies: it goes back on the list of servers first.
+      await _lease();
+    }
+    // Not to be put back as it was, while it is written anew.
+    _forget(channel, socket);
+    var added = false;
+    while (true) {
+      final losses = _losses;
+      final joined = await _write(
+        channel,
+        socket,
+        userId,
+        userInfo,
+        maxMembers,
+      );
+      if (joined['full'] == true) {
+        _forget(channel, socket);
+        return joined;
+      }
+      added = added || joined['added'] == true;
+      if (losses == _losses) {
+        return {...joined, 'added': added};
+      }
+      // This server was taken for dead as the entry was on its way, and did
+      // not know of it as it put the others back: written again.
+    }
+  }
+
+  void _forget(String channel, String socket) {
+    final sockets = _present[channel];
+    if (sockets != null && sockets.remove(socket) != null && sockets.isEmpty) {
+      _present.remove(channel);
+    }
+  }
+
+  Future<Map<String, Object?>> _write(
+    String channel,
+    String socket,
+    String? userId,
+    Object? userInfo,
+    int maxMembers,
+  ) async {
+    // A connection subscribing again replaces its entry (HSET), and is not
+    // announced again, as in Reverb.
+    final Object? previous;
+    final _Present present;
+    if (userId != null && maxMembers > 0) {
+      // A new user past the limit is refused, nothing written. The count and
+      // the write are one script, so joins at once, on any server, cannot
+      // both take the last place.
+      final (_, dead) = await _read(channel);
+      final order = (await client.command(['INCR', _sequence]))! as int;
+      present = _Present(userId, userInfo, order);
+      final reply =
+          (await _listed(
+                channel,
+                () => client.eval(
+                  _joinCapped,
+                  keys: [_members(channel)],
+                  args: [socket, userId, maxMembers, _entry(present), ...dead],
+                ),
+              ))!
+              as List;
+      if (reply.first == 0) {
+        return {'full': true, 'added': false, 'members': null};
+      }
+      previous = reply.length > 1 ? reply[1] : null;
+    } else {
+      final Object? order;
+      (previous, order) = await (
+        client.command(['HGET', _members(channel), socket]),
+        client.command(['INCR', _sequence]),
+      ).wait;
+      present = _Present(userId, userInfo, order! as int);
+      await _listed(
+        channel,
+        () => client.command([
+          'HSET',
+          _members(channel),
+          socket,
+          _entry(present),
+        ]),
+      );
+    }
+    (_present[channel] ??= {})[socket] = present;
+    if (userId == null) {
+      return {'added': false, 'members': null};
+    }
+    final members = await _live(channel);
+    return {
+      // The user's first connection on any server: the first in join order,
+      // not the only one. Of two that join at once each may see both, and
+      // then neither was the only one. Both may be told as first; a client
+      // hears one of them.
+      'added':
+          members.where((m) => m.userId == userId).firstOrNull?.socket ==
+              socket &&
+          (previous is! String ||
+              _Member.decode(socket, previous).userId != userId),
+      'members': _users(members),
+    };
+  }
+
+  Future<Map<String, Object?>> _leave(String channel, String socket) async {
+    _forget(channel, socket); // first: [_restore] may be about to write it
+    final raw = await client.command(['HGET', _members(channel), socket]);
+    if (raw is! String) {
+      return {'removed': null};
+    }
+    await client.command(['HDEL', _members(channel), socket]);
+    final members = await _live(channel);
+    if (members.isEmpty) {
+      await _unlist(channel);
+    }
+    final userId = _Member.decode(socket, raw).userId;
+    return {
+      // The user's last connection on any server.
+      'removed': userId != null && !members.any((m) => m.userId == userId)
+          ? userId
+          : null,
+    };
+  }
+}
+
+/// A connection on a channel, as [RedisChannelState] keeps it.
+final class _Present {
+  const _Present(this.userId, this.userInfo, this.order);
+
+  final String? userId;
+  final Object? userInfo;
+  final int order;
 }
 
 final class _Member {
-  _Member(this.socket, this.server, this.userId, this.userInfo, this.order);
+  _Member(
+    this.socket,
+    this.raw,
+    this.server,
+    this.userId,
+    this.userInfo,
+    this.order,
+  );
 
   factory _Member.decode(String socket, String raw) {
     final data = jsonDecode(raw) as Map<String, Object?>;
     return _Member(
       socket,
+      raw,
       '${data['s']}',
       data['u'] as String?,
       data['i'],
@@ -461,6 +753,9 @@ final class _Member {
   }
 
   final String socket;
+
+  /// The entry as it is in Redis.
+  final String raw;
   final String server;
   final String? userId;
   final Object? userInfo;

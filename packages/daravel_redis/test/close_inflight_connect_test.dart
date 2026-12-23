@@ -709,7 +709,7 @@ void main() {
       timers.run(() => relay.start((_, _) {})),
       throwsA(_clientClosed),
     );
-    expect(server.received, contains('SET'), reason: 'the heartbeat ran');
+    expect(server.received, contains('SADD'), reason: 'the heartbeat ran');
     expect(timers.periodic.where((timer) => timer.isActive), isEmpty);
     await relay.close();
   });
