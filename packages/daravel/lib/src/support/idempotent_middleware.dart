@@ -402,13 +402,20 @@ final class IdempotentMiddleware implements Middleware {
           }
         }
 
+        // Once no transaction is left around it, whatever becomes of them:
+        // one that rolls back would take the record with it.
+        Future<void> keepUnknown() => DatabaseManager.afterOutcome(
+          committed: () => keep(_unknown(fingerprint)),
+          rolledBack: keepUnknown,
+        );
+
         await CancellationToken.uncancellable(
           () => DatabaseManager.afterOutcome(
             committed: () => keep(value),
             // The order is gone with the transaction, so a repeat must run;
             // unless it may be there.
             rolledBack: () => isUnknown || DatabaseManager.isRollbackUnknown
-                ? keep(_unknown(fingerprint))
+                ? keepUnknown()
                 : giveBack(),
           ),
         );
