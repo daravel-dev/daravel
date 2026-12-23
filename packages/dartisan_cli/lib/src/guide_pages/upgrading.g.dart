@@ -72,6 +72,14 @@ The most common first. Each concerns you only when you use what it names.
   (`git grep -niE "start transaction|begin['; ]|autocommit|call " -- '*.dart'`
   finds more than these). A call that leaves a transaction open, a procedure
   too, is now a `QueryException`; `autocommit` no longer reaches the next query.
+- **MySQL and MariaDB with `HTTP_CANCEL_ON_TIMEOUT=enforce`: do not leave a
+  query behind in a handler.** One that the handler starts, does not await and
+  answers without waiting for is now stopped at the request's timeout: it is
+  sent before the answer, where it was sent just after it and ran to its end.
+  The lint `unawaited_futures` finds those in an `async` handler. Await the
+  query, or start it in `request.defer`, a queued job or
+  `CancellationToken.uncancellable`
+  ([Operations](operations.md#requests-past-their-timeout)).
 - **Teobiefy: let `encryptResponse` decide on the route**, not on what the
   handler sets: it is asked before the handler too. A write without an object as
   its body and with an unknown `X-Session-Id` now gets its `409` before the
