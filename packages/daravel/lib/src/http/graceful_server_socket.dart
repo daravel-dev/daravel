@@ -147,7 +147,9 @@ final class GracefulServerSocket extends StreamView<Socket>
   bool _isHurried = false;
   set isHurried(bool value) {
     _isHurried = value;
-    if (value) {
+    // Not in the last call: to refuse them takes the time in which others
+    // connect, and it would not see its end.
+    if (value && !_isLastCall) {
       _handOnAll();
     }
   }

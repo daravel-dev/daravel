@@ -205,6 +205,42 @@ void main() {
     }, testOn: 'linux');
   }
 
+  test('on the last call it hands nobody on, also when it starts to hurry: '
+      'to serve them takes the time in which others connect', () async {
+    final socket = await GracefulServerSocket.bind(
+      '127.0.0.1',
+      0,
+      shared: true,
+    );
+    // How many it had accepted as each was handed on.
+    final accepted = <int>[];
+    socket.listen((connection) {
+      accepted.add(socket.accepted);
+      connection.destroy();
+    });
+    final ports = ReceivePort();
+    final clients = await Isolate.spawn(_connectMany, (
+      ports.sendPort,
+      socket.port,
+    ));
+    await ports.first;
+    sleep(const Duration(milliseconds: 900));
+    var looks = 0;
+    await socket.stopAccepting(
+      room: () {
+        looks++;
+        // As the engine does, whose timer runs meanwhile.
+        Timer.run(() => socket.isHurried = true);
+        return 60000;
+      },
+    );
+    clients.kill(priority: Isolate.immediate);
+    expect(looks, greaterThan(1));
+    expect(accepted, hasLength(1500));
+    expect(accepted.toSet(), {1500});
+    await socket.finish();
+  }, testOn: 'linux');
+
   test('says how many files there is room for: less than are free, and less '
       'with each that is open', () async {
     // The other tests in this process open and close files as well: it takes
