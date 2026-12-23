@@ -1,6 +1,8 @@
 // The engine implements Daravel's transport interface, experimental
 // while this package is (#762).
 // ignore_for_file: experimental_member_use
+// The headers are read as they are, without a copy of each list.
+// ignore_for_file: invalid_use_of_internal_member
 
 import 'dart:async';
 import 'dart:collection';

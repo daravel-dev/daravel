@@ -9442,7 +9442,7 @@ member Log.warning(0) required String
 member Log.warning(1) optional Map<String, Object?>?
 member Log.withContext static method -> void
 member Log.withContext(0) required Map<String, Object?>
-member LogContext.values field final Map<String, Object?>
+member LogContext.values getter -> Map<String, Object?>
 member LogHandler.close abstract method -> Future<void>
 member LogHandler.handle abstract method -> void
 member LogHandler.handle(0) required LogRecord
@@ -13296,7 +13296,7 @@ member Request.takeDeferred method -> List<FutureOr<void> Function()>
 member Request.toString method -> String
 member Request.traceContext field late final TraceContext?
 member Request.uploadedFiles method -> Future<List<UploadedFile>>
-member Request.uri field final Uri
+member Request.uri getter -> Uri
 member Request.url getter -> String
 member Request.validate method -> Future<ValidatedData>
 member Request.validate(0) required Map<String, Object>
