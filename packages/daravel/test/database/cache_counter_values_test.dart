@@ -147,7 +147,8 @@ void cacheCounterValueTests(DatabaseOpener open) {
     expect((await limiter.attempt('login', 3, minute)).allowed, isFalse);
     expect(
       await limiter.availableIn('login', 3, minute),
-      greaterThan(Duration.zero),
+      allOf(greaterThan(Duration.zero), lessThanOrEqualTo(minute)),
+      reason: 'a window of the limit, not the end of the entry',
     );
     // Another key is another counter.
     expect(await limiter.attempts('other', minute), 0);
@@ -156,6 +157,13 @@ void cacheCounterValueTests(DatabaseOpener open) {
 
     await damage();
     final closed = CacheRateLimitStore(() => store, failClosed: true);
+    if (db.dialectOf() == SqlDialect.sqlite) {
+      // The hit starts the counter over, so nothing refuses to be read.
+      expect(await closed.attempts('login', minute), 0);
+      expect((await closed.attempt('login', 3, minute)).allowed, isTrue);
+      expect(await closed.attempts('login', minute), 1);
+      return;
+    }
     for (final ask in [
       () => closed.attempts('login', minute),
       () => closed.availableIn('login', 3, minute),

@@ -2544,14 +2544,19 @@ final class DatabaseStore
     final oldValue = grammar.wrap('$table.value');
     final oldEnd = grammar.wrap('$table.expiration');
     final hits = 'CAST($oldValue AS $number)';
+    // SQLite casts any text (to 0, or its leading digits), where the others
+    // refuse the statement: what is no number starts over, as an ended row.
+    final ended = dialect == .sqlite
+        ? "($oldEnd <= ? OR $oldValue GLOB '*[^0-9-]*')"
+        : '$oldEnd <= ?';
     // MySQL assigns left to right: the value reads the old expiration
     // before the expiration is assigned, as in the other dialects.
     final sets =
-        "$v = CASE WHEN $oldEnd <= ? THEN '1' "
+        "$v = CASE WHEN $ended THEN '1' "
         'WHEN $hits < 0 THEN $oldValue '
         'WHEN $hits < ? THEN CAST($hits + 1 AS $text) '
         'ELSE CAST(-$hits AS $text) END, '
-        '$e = CASE WHEN $oldEnd <= ? THEN ? ELSE $oldEnd END';
+        '$e = CASE WHEN $ended THEN ? ELSE $oldEnd END';
     final insert = "INSERT INTO $t ($k, $v, $e) VALUES (?, '1', ?)";
     final upsert = dialect.isMySqlFamily
         ? '$insert ON DUPLICATE KEY UPDATE $sets'
@@ -2587,8 +2592,11 @@ final class DatabaseStore
     if (row == null) {
       return null;
     }
-    final hits = int.tryParse('${row['value']}');
+    final hits = _counter(row['value']);
     if (hits == null) {
+      if (db.dialectOf(connection) == .sqlite) {
+        return null; // The next hit starts over in the row: [hitWindow].
+      }
       throw DamagedCacheEntryException('in the table [$table]');
     }
     return (

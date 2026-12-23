@@ -179,7 +179,8 @@ abstract interface class WindowCounterStore implements CacheStore {
   );
 
   /// Hits counted in the current window of [key], or null without one. A
-  /// [DamagedCacheEntryException] when what is there is no number.
+  /// [DamagedCacheEntryException] when what is there is no number and
+  /// [hitWindow] fails on it; null when [hitWindow] starts it over.
   Future<({int hits, DateTime resetAt})?> currentWindow(String key);
 }
 

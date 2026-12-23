@@ -19,9 +19,11 @@ part of 'application.dart';
 /// this server alone, and [onError] is told: an outage neither takes a page
 /// down nor lifts a limit. [failClosed], or the limit's own
 /// [Limit.failClosed], refuses them instead. Either way the result is
-/// [RateLimitResult.degraded]. A counter that is there and is no number is
-/// counted there too, until its entry ends, and [attempts] and [availableIn]
-/// ask there; with [failClosed] they throw, as while the store cannot be read.
+/// [RateLimitResult.degraded]. A counter the store cannot count in, because
+/// what is there is no number, is counted there too, until its entry ends, and
+/// [attempts] and [availableIn] ask there; with [failClosed] they throw, as
+/// while the store cannot be read. SQLite and the stores in memory and in
+/// files start such a counter over instead.
 final class CacheRateLimitStore implements AlgorithmRateLimitStore {
   /// [store] is resolved on first use (the cache is built after the
   /// limiter at boot).
