@@ -362,6 +362,8 @@ void main() {
       'reads what an application without the library wrote, and is read '
       'by it',
       skip: skip,
+      // It compiles the framework in a process of its own.
+      timeout: const Timeout(Duration(minutes: 3)),
       () async {
         final script = File(
           '${Directory.systemTemp.createTempSync('daravel-aes').path}/other.dart',

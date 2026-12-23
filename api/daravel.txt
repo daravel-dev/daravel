@@ -4137,6 +4137,7 @@ lib foundation.dart CacheRateLimitStore
 lib foundation.dart CancellationListener
 lib foundation.dart CancellationToken
 lib foundation.dart CircularDependencyException
+lib foundation.dart ClientSockets
 lib foundation.dart Clock
 lib foundation.dart Config
 lib foundation.dart ConfigCheck
@@ -4187,6 +4188,7 @@ lib foundation.dart MemoryHandler
 lib foundation.dart OperationCancelledException
 lib foundation.dart PhpJsonEncoder
 lib foundation.dart PhpObject
+lib foundation.dart RawSocketOpener
 lib foundation.dart Schema
 lib foundation.dart Scope
 lib foundation.dart ScopeDisposeException
