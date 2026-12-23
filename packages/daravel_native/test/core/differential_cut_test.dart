@@ -48,7 +48,7 @@ void main() {
   });
 
   for (final (index, one) in cases.indexed) {
-    final finding = findingOf(one.name, cut: true);
+    final finding = findingOf(one.name);
     test(one.name, () async {
       final wrong = <String>[];
       final length = one.all.length;

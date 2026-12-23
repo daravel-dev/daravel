@@ -155,13 +155,9 @@ final class Finding extends Reason {
     super.why,
     super.fits, {
     required this.cases,
-    this.onlyCut = false,
   });
 
   final int number;
-
-  /// Whether they show it only when they come in two pieces.
-  final bool onlyCut;
 
   /// The fixed cases that show it, by name.
   final Set<String> cases;
@@ -498,34 +494,11 @@ final List<Finding> findings = [
       'chunk of 49, not read',
     },
   ),
-  Finding(
-    7,
-    'closed after a body that was read',
-    'lib/src/core/transport.dart, _Incoming.add: a body that streams counts '
-        'as read to its end only in a later turn, so an application that '
-        'answers in the turn it ends has its connection closed. Not against '
-        'the rule, and not intended.',
-    (sent, d) =>
-        _refuses(d) &&
-        d.at == sent.before + 1 &&
-        d.core == null &&
-        d.coreAnswer == null &&
-        sent.hasBody &&
-        sent.target.contains('now'),
-    cases: const {
-      'a body answered at once', 'chunks answered at once', //
-    },
-    onlyCut: true,
-  ),
 ];
 
-/// The finding that the fixed case [name] shows, [cut] in two or whole, or
-/// `null`.
-int? findingOf(String name, {bool cut = false}) => findings
-    .where((finding) => finding.cases.contains(name))
-    .where((finding) => cut || !finding.onlyCut)
-    .firstOrNull
-    ?.number;
+/// The finding that the fixed case [name] shows, or `null`.
+int? findingOf(String name) =>
+    findings.where((one) => one.cases.contains(name)).firstOrNull?.number;
 
 String _wordsOf(String value) => value.trim();
 List<String> _words(List<String> values) => [

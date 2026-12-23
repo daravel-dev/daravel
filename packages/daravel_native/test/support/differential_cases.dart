@@ -741,6 +741,12 @@ final List<Case> cases = [
   // ---- what comes behind ----
   for (final path in ['/first', '/204', '/304', '/500', '/stream', '/ignore'])
     Case.text('HEAD $path', 'HEAD $path HTTP/1.1\r\nHost: a\r\n\r\n'),
+  for (final path in ['/100', '/103', '/199', '/103-text'])
+    Case.text('a handler that answers $path', get(path)),
+  Case.text(
+    'a handler that answers /103 on HTTP/1.0',
+    'GET /103 HTTP/1.0\r\nHost: a\r\n\r\n',
+  ),
   Case.text(
     'HEAD on HTTP/1.0',
     'HEAD /first HTTP/1.0\r\nHost: a\r\nConnection: keep-alive\r\n\r\n',

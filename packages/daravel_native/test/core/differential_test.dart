@@ -168,6 +168,39 @@ void main() {
     expect(seen.got.single.headers.keys, names);
   });
 
+  // A client takes 1xx for a word before the answer: it waits on, and reads
+  // the answer to its next request as the one to this. dart:io sends it and
+  // goes on, and so does the core.
+  for (final status in [100, 103, 199]) {
+    test('a handler that answers $status, on the wire', () async {
+      Future<List<String>> lines(Side side, {required bool alone}) async {
+        final seen = await side.talk([
+          [...latin1.encode(get('/$status')), if (!alone) ...second],
+        ], quiet: const Duration(milliseconds: 400));
+        expect(seen.closed, !alone, reason: '$seen');
+        return [
+          for (final head in latin1.decode(seen.wire).split('\r\n\r\n'))
+            // Without the reason, which is free text, and in one order.
+            (head.split('\r\n')
+                  ..first = head.split(' ').take(2).join(' ')
+                  ..sort())
+                .join('|'),
+        ];
+      }
+
+      final first = ['HTTP/1.1 $status|x-app: GET', ''];
+      for (final side in [limited.io, limited.core]) {
+        expect(await lines(side, alone: true), first);
+        expect(await lines(side, alone: false), [
+          first[0],
+          'HTTP/1.1 200|connection: close|content-length: 10'
+              '|content-type: text/plain; charset=utf-8|x-app: GET',
+          'ok /second',
+        ]);
+      }
+    });
+  }
+
   // Two layers refuse: the parser in Rust, before anything reaches Dart, and
   // the engine, once it has the request (transport_serving.dart). All other
   // cases that are refused with 400 are the parser's.

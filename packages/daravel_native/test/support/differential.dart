@@ -89,10 +89,13 @@ final class Answer {
 
 /// What came of one connection.
 final class Seen {
-  Seen(this.got, this.answers, {required this.closed});
+  Seen(this.got, this.answers, this.wire, {required this.closed});
 
   final List<Got> got;
   final List<Answer> answers;
+
+  /// What the server sent, byte for byte.
+  final List<int> wire;
 
   /// Whether the server had closed the connection when nothing more came.
   final bool closed;
@@ -195,7 +198,7 @@ final class Side {
       try {
         got.body = latin1.decode(await request.bytes());
         // An application that works on what it read; `/now` answers in the
-        // turn in which the body ended (finding 10).
+        // turn in which the body ended.
         if (path != '/now') await Future<void>.delayed(Duration.zero);
       } on Object catch (error) {
         got.broken = error is PayloadTooLargeHttpException
@@ -213,6 +216,11 @@ final class Side {
     return switch (path) {
       '/204' => Response.noContent(headers: headers),
       '/304' => Response(status: 304, headers: Headers(headers)),
+      '/100' || '/103' || '/199' => Response(
+        status: int.parse(path.substring(1)),
+        headers: Headers(headers),
+      ),
+      '/103-text' => Response.text('ok', status: 103, headers: headers),
       '/500' => throw StateError('for the test'),
       '/stream' => Response.stream(
         Stream.fromIterable([utf8.encode('str'), utf8.encode('eam')]),
@@ -294,9 +302,11 @@ final class Side {
     final got = _got.remove(from) ?? const [];
     _moved.remove(from);
     socket.destroy();
+    final wire = bytes.takeBytes();
     return Seen(
       got,
-      readAnswers(bytes.takeBytes(), [for (final one in got) one.method]),
+      readAnswers(wire, [for (final one in got) one.method]),
+      wire,
       closed: wasClosed,
     );
   }
