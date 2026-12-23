@@ -34,20 +34,20 @@ work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 workers=${TLC_WORKERS:-4}
 module=$PWD/Queue.tla
-case ${1:-Queue} in
+case ${1:-Control} in
   mutant)
     module=${2:?the changed Queue.tla}
     cfg=$PWD/${3:-Control}.cfg
     ;;
   *)
-    cfg=$PWD/${1:-Queue}.cfg
+    cfg=$PWD/${1:-Control}.cfg
     if [[ ! -f $cfg ]]; then
       # The name of one property: alone, with one worker, so that the trace is
       # a shortest one.
       grep -Eq "^$1 ==" Queue.tla || { echo "Unknown check $1" >&2; exit 2; }
       workers=1
       cfg=$work/One.cfg
-      sed '/^INVARIANT/,$d' Queue.cfg > "$cfg"
+      sed '/^INVARIANT/,$d' Control.cfg > "$cfg"
       echo "INVARIANT Shape Guarded $1" >> "$cfg"
     fi
     ;;
