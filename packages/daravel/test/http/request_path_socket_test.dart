@@ -133,6 +133,87 @@ void main() {
     });
   });
 
+  group('the time limit of a route counts', () {
+    const limit = Duration(seconds: 2);
+    // Late requests are looked for once a second, from the first on.
+    const long = Duration(milliseconds: 1800);
+    const before = Duration(milliseconds: 1500);
+
+    test('not the time in line for a handler', () async {
+      final engine = await serve(
+        (router) {
+          router
+            ..get('/first', (_) => Future.delayed(before, () => 'first'))
+            ..get('/second', (_) => Future.delayed(long, () => 'second'));
+          for (final route in router.routes) {
+            route.timeout(limit);
+          }
+        },
+        options: const ServeOptions(
+          host: '127.0.0.1',
+          port: 0,
+          handleSignals: false,
+          concurrency: HandlerConcurrency.fixed(1),
+        ),
+      );
+      final first = get(engine, '/first');
+      while (engine.inFlight == 0) {
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+      }
+      expect(await get(engine, '/second'), 'second');
+      expect(await first, 'first');
+    });
+
+    test('not the time a middleware of every request waited', () async {
+      final engine = await serve(
+        (router) => router
+            .get('/long', (_) => Future.delayed(long, () => 'long'))
+            .timeout(limit),
+        middleware: (middleware) => middleware.prepend(
+          FunctionalMiddleware((request, next) async {
+            await Future<void>.delayed(before);
+            return next(request);
+          }),
+        ),
+      );
+      expect(await get(engine, '/long'), 'long');
+    });
+
+    test('for a request that a handler serves itself, from then on', () async {
+      late ServerEngine engine;
+      engine = await serve((router) {
+        router
+          ..get('/outer', (_) async {
+            sleep(before);
+            final inner = await engine.kernel.handle(
+              Request.fake(path: '/inner'),
+            );
+            return '${inner.status}';
+          })
+          ..get(
+            '/inner',
+            (_) => Future.delayed(long, () => 'x'),
+          ).timeout(limit);
+      });
+      expect(await get(engine, '/outer'), '200');
+    });
+
+    test('and ends one that takes too long', () async {
+      final engine = await serve(
+        (router) => router
+            .get(
+              '/late',
+              (_) => Future.delayed(const Duration(seconds: 6), () => 'x'),
+            )
+            .timeout(limit),
+      );
+      final watch = Stopwatch()..start();
+      expect(await get(engine, '/late'), contains('did not complete'));
+      expect(watch.elapsed, lessThan(const Duration(seconds: 5)));
+      expect(watch.elapsed, greaterThanOrEqualTo(limit));
+    });
+  });
+
   test('Logger.writes says what log() does', () {
     for (final minimum in LogLevel.values) {
       for (final level in LogLevel.values) {

@@ -25,6 +25,7 @@ import 'middleware_chain.dart';
 import 'multipart.dart';
 import 'request.dart';
 import 'response.dart';
+import 'serve_clock.dart';
 
 /// Laravel's `SubstituteBindings`, in the place [RouteEntry] gives it.
 final class _SubstituteBindings implements MiddlewareStep {
@@ -874,7 +875,6 @@ final class _Deadlines {
 
   static const Duration _coarseFrom = Duration(seconds: 2);
   static const Duration _interval = Duration(seconds: 1);
-  static final Stopwatch _clock = Stopwatch()..start();
 
   final Set<_Deadline> _pending = <_Deadline>{};
   Timer? _sweeper;
@@ -894,7 +894,7 @@ final class _Deadlines {
       _sweeper ??= Zone.root.run(() => Timer.periodic(_interval, _sweep));
     }
     if (token == null) {
-      final at = _clock.elapsedMicroseconds + timeout.inMicroseconds;
+      final at = ServeClock.takeOfRequest() + timeout.inMicroseconds;
       final work = run(request);
       if (work is! Future<Response>) {
         return work;
@@ -907,7 +907,7 @@ final class _Deadlines {
       return work.timeout(
         timeout,
         onTimeout: () {
-          final at = _clock.elapsedMicroseconds;
+          final at = ServeClock.read();
           void ended() => _late(request, at);
           work.then((_) => ended(), onError: (Object _) => ended());
           _report(request, timeout);
@@ -916,7 +916,7 @@ final class _Deadlines {
       );
     }
     final deadline = _Deadline(
-      _clock.elapsedMicroseconds + timeout.inMicroseconds,
+      ServeClock.takeOfRequest() + timeout.inMicroseconds,
       timeout,
       request,
       token,
@@ -967,7 +967,7 @@ final class _Deadlines {
       _sweeper = null;
       return;
     }
-    final now = _clock.elapsedMicroseconds;
+    final now = ServeClock.read();
     _expire([
       for (final deadline in _pending)
         if (deadline.at <= now) deadline,
@@ -1012,7 +1012,7 @@ final class _Deadlines {
 
   void _late(Request request, int at) {
     try {
-      onLate(request, Duration(microseconds: _clock.elapsedMicroseconds - at));
+      onLate(request, Duration(microseconds: ServeClock.read() - at));
     } on Object catch (error, stackTrace) {
       Zone.current.print(
         '[daravel] Reporting a timeout failed: $error\n$stackTrace',
@@ -1029,7 +1029,7 @@ final class _Deadlines {
 final class _Deadline {
   _Deadline(this.at, this.timeout, this.request, this.token, this.zone);
 
-  /// Microseconds on [_Deadlines._clock].
+  /// By [ServeClock].
   final int at;
   final Duration timeout;
   final Request request;

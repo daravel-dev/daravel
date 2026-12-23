@@ -153,6 +153,7 @@ extension _TransportServing on ServerEngine {
 
   /// [ServerEngine._handle] for a request a transport read.
   void _handleExchange(ServerTransportExchange exchange) {
+    final arrived = ServeClock.read();
     final Uri target;
     final Headers headers;
     try {
@@ -196,7 +197,7 @@ extension _TransportServing on ServerEngine {
         _neverShed.contains(path) ||
         _isPublish(path) ||
         _doctorAskedOf(exchange, path, headers);
-    if (!exempt && _overloaded) {
+    if (!exempt && _overloadedAt(arrived)) {
       _countShed(exchange.method, path);
       _answerEarly(
         exchange,
@@ -221,8 +222,8 @@ extension _TransportServing on ServerEngine {
       return;
     }
     _inFlight++;
-    _startLagTimer();
-    _markLagBusy();
+    _startLagTimer(arrived);
+    _lagBusyUs = arrived;
     var released = false;
     Zone? zone;
     void release() {
@@ -230,7 +231,7 @@ extension _TransportServing on ServerEngine {
         released = true;
         _requestZones.remove(zone);
         _inFlight--;
-        _markLagBusy();
+        _lagReleased = true;
         if (_inFlight == 0) {
           _idle?.complete();
           _idle = null;
@@ -238,7 +239,6 @@ extension _TransportServing on ServerEngine {
       }
     }
 
-    final stopwatch = Stopwatch()..start();
     final id = RequestId.generate();
     final Request request;
     try {
@@ -270,11 +270,13 @@ extension _TransportServing on ServerEngine {
                 // Held from here until the handler has answered or
                 // thrown: not while the response is written.
                 var holdsHandler = false;
+                var waited = false;
                 _Turn? turn;
                 try {
                   if (gate != null) {
                     final wait = gate.enter();
                     if (wait != null) {
+                      waited = true;
                       await wait;
                     }
                     holdsHandler = true;
@@ -283,13 +285,13 @@ extension _TransportServing on ServerEngine {
                     turn = _Turn(_pools, gate);
                     final answer = ConnectionWaits.run(
                       turn,
-                      () => _respond(request),
+                      () => _respond(request, waited ? null : arrived),
                     );
                     response = answer is Future<Response>
                         ? await answer
                         : answer;
                   } else {
-                    final answer = _respond(request);
+                    final answer = _respond(request, waited ? null : arrived);
                     response = answer is Future<Response>
                         ? await answer
                         : answer;
@@ -378,11 +380,14 @@ extension _TransportServing on ServerEngine {
                   exchange.abort();
                 }
                 // Time to response, without terminate() and deferred work.
-                final elapsed = stopwatch.elapsedMicroseconds / 1000;
+                int? answered;
                 if (kernel.needsTerminate(request)) {
+                  answered = ServeClock.read();
                   await kernel.terminate(request, response);
                 }
                 if (options.accessLog && logger.writes(.info)) {
+                  answered ??= ServeClock.read();
+                  final elapsed = (answered - arrived) / 1000;
                   logger.info(
                     '${request.methodText} ${request.path} '
                     '${response.status} '
