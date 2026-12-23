@@ -219,6 +219,8 @@ import '../../daravel_session/test/read_only_session_test.dart'
 import '../../daravel_session/test/session_depth_test.dart'
     as session_session_depth;
 import '../../daravel_session/test/session_test.dart' as session_session;
+import '../../daravel_session/test/shared_response_test.dart'
+    as session_shared_response;
 import '../../daravel_session/test/test_client_test.dart'
     as session_test_client;
 import '../../daravel_session/test/user_id_outage_test.dart'
@@ -455,6 +457,7 @@ void main() {
   group('session/read_only_session_test.dart', session_read_only_session.main);
   group('session/session_depth_test.dart', session_session_depth.main);
   group('session/session_test.dart', session_session.main);
+  group('session/shared_response_test.dart', session_shared_response.main);
   group('session/test_client_test.dart', session_test_client.main);
   group('session/user_id_outage_test.dart', session_user_id_outage.main);
   group(

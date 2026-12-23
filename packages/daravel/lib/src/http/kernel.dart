@@ -181,7 +181,8 @@ final class HttpKernel {
       response! as Response;
 
   /// Handles a single request and always yields a response.
-  Future<Response> handle(Request request) async => respond(request);
+  Future<Response> handle(Request request) async =>
+      (await respond(request))..isOwn = false;
 
   /// [handle], for the server: the response itself when nothing on its way
   /// had to wait.
@@ -277,6 +278,7 @@ final class HttpKernel {
     if (!needsTerminate(request)) {
       return;
     }
+    response.isOwn = false;
     final layers = <Middleware>[
       // The same order as the request went through them.
       ...middleware.orderedGlobal,
@@ -412,10 +414,17 @@ final class HttpKernel {
       if (response is Future<Response>) {
         return _rendered(request, response, observed: true);
       }
-      observeRoute?.call(request, response);
+      _observed(request, response);
       return response;
     } catch (error, stackTrace) {
       return exceptions.handle(error, stackTrace, request);
+    }
+  }
+
+  void _observed(Request request, Response response) {
+    if (observeRoute case final observe?) {
+      response.isOwn = false;
+      observe(request, response);
     }
   }
 
@@ -428,7 +437,7 @@ final class HttpKernel {
     try {
       final response = await pending;
       if (observed) {
-        observeRoute?.call(request, response);
+        _observed(request, response);
       }
       return response;
     } catch (error, stackTrace) {
@@ -472,9 +481,13 @@ final class HttpKernel {
 
   /// The response a handler's [result] stands for.
   static FutureOr<Response> _answer(Object? result, Request request) =>
-      result is PreparedResponsable
-      ? result.prepare(request).then((_) => toResponse(result, request))
-      : toResponse(result, request);
+      switch (result) {
+        PreparedResponsable() =>
+          result.prepare(request).then((_) => toResponse(result, request)),
+        // The application's, whatever it does with it.
+        Response() || Responsable() => toResponse(result, request),
+        _ => toResponse(result, request)..isOwn = true,
+      };
 
   /// The answer to [error] of a route under [token]. A handler that ends
   /// because its request was cancelled has not failed: that is not
