@@ -362,6 +362,11 @@ one worker may briefly be unavailable to another, for at most 200 ms, even
 when that worker goes quiet), and the coordinator is no longer on every
 request: concurrent requests for one key on one worker share a single lease
 request.
+A lease ends with its window at the latest, and a change of the system's clock
+neither ends a window nor makes it longer. `limiter.clear` starts the count of
+a key again at once; for at most 200 ms the other workers may still spend what
+they had leased of it before (never more than one limit between them) or answer
+`429` from memory.
 
 A fixed window lets up to twice the limit through around a reset.
 `Limit.perMinute(60).slidingWindow()` also weighs the previous window, and

@@ -6,6 +6,7 @@ import 'package:crypto/crypto.dart';
 import '../foundation/clock.dart';
 import '../foundation/container.dart';
 import '../foundation/detached.dart';
+import '../foundation/process_clock.dart';
 import '../foundation/shared_result.dart';
 
 import '../server/coordinator.dart';
@@ -264,10 +265,22 @@ abstract interface class AlgorithmRateLimitStore implements RateLimitStore {
 /// Fixed-window counter of one key: Laravel's `RateLimiter` model (a hit
 /// counter plus the time its window resets, started by the first hit).
 final class _Bucket {
-  _Bucket(this.resetAtMs);
+  _Bucket(this.endsAt, this.resetAtMs, this.generation);
 
   int hits = 0;
+
+  /// When the window ends, in microseconds of the store's own time
+  /// ([MemoryRateLimitStore._now]).
+  final int endsAt;
+
+  /// The same as a date, for people and headers: epoch milliseconds, as the
+  /// system's time was when the window started.
   final int resetAtMs;
+
+  /// Tells this window from every other one of the store, also from one of
+  /// the same key that started in the same millisecond (a [clear] in
+  /// between): hits leased from one are given back to that one only.
+  final int generation;
 }
 
 /// Grant of [MemoryRateLimitStore.acquireSync]: how many of the requested
@@ -281,7 +294,16 @@ final class RateLimitGrant implements CoordinatorMessage {
     required this.granted,
     required this.hits,
     required this.resetAtMs,
-  });
+  }) : _endsAt = null,
+       _generation = null;
+
+  const RateLimitGrant._(
+    this.granted,
+    this.hits,
+    this.resetAtMs,
+    this._endsAt,
+    this._generation,
+  );
 
   /// Hits recorded (0 when the key is exhausted).
   final int granted;
@@ -291,6 +313,19 @@ final class RateLimitGrant implements CoordinatorMessage {
 
   /// Epoch milliseconds when the window resets.
   final int resetAtMs;
+
+  /// When the window ends on the [ProcessClock], which the worker reads as
+  /// the coordinator does: no hit of this grant may be spent from then on.
+  /// Null for a grant of another service, which has only [resetAtMs].
+  final int? _endsAt;
+
+  /// The window's [_Bucket.generation].
+  final int? _generation;
+
+  /// [_endsAt], or [resetAtMs] by the system's time.
+  int get _end =>
+      _endsAt ??
+      ProcessClock.now + resetAtMs * 1000 - Clock.now().microsecondsSinceEpoch;
 }
 
 /// Fixed-window counters in this isolate's memory, like Laravel's
@@ -298,14 +333,34 @@ final class RateLimitGrant implements CoordinatorMessage {
 /// key, whatever the limit.
 final class MemoryRateLimitStore implements RateLimitStore {
   /// A store keeping at most [maxKeys] keys; [clock] is for tests.
-  MemoryRateLimitStore({DateTime Function()? clock, this.maxKeys = 100000})
-    : _clock = clock ?? _utcNow;
+  MemoryRateLimitStore({this._clock, this.maxKeys = 100000});
 
-  final DateTime Function() _clock;
+  final DateTime Function()? _clock;
+
+  /// Now, in microseconds since the epoch: the [ProcessClock], so that a
+  /// change of the system's time neither ends a window nor makes it longer;
+  /// the test's time when a test gives one or has faked [Clock].
+  int _now() {
+    final clock = _clock;
+    if (clock != null) {
+      return clock().microsecondsSinceEpoch;
+    }
+    return Clock.isFaked
+        ? Clock.now().microsecondsSinceEpoch
+        : ProcessClock.sinceEpoch(ProcessClock.now);
+  }
+
+  /// The milliseconds from [now] to [end], a begun one counted whole: who
+  /// waits that long does not come too early.
+  static Duration _left(int end, int now) =>
+      Duration(milliseconds: (end - now + 999) ~/ 1000);
 
   /// Keys retained before the least-recently-touched ones are evicted.
   final int maxKeys;
   final Map<String, _Bucket> _buckets = <String, _Bucket>{};
+
+  /// The [_Bucket.generation] of the last window started.
+  int _generations = 0;
 
   /// Evictions left before the next sweep of windows that are over.
   int _evictionsBeforeSweep = 0;
@@ -324,7 +379,7 @@ final class MemoryRateLimitStore implements RateLimitStore {
     Duration decay, {
     int cost = 1,
   }) {
-    final now = _clock().millisecondsSinceEpoch;
+    final now = _now();
     final bucket = _bucket(key, decay, now);
     final resetAt = DateTime.fromMillisecondsSinceEpoch(
       bucket.resetAtMs,
@@ -336,7 +391,7 @@ final class MemoryRateLimitStore implements RateLimitStore {
         limit: maxAttempts,
         remaining: 0,
         resetAt: resetAt,
-        retryAfter: Duration(milliseconds: bucket.resetAtMs - now),
+        retryAfter: _left(bucket.endsAt, now),
       );
     }
     bucket.hits += cost;
@@ -356,24 +411,36 @@ final class MemoryRateLimitStore implements RateLimitStore {
     Duration decay,
     int want,
   ) {
-    final now = _clock().millisecondsSinceEpoch;
+    final now = _now();
     final bucket = _bucket(key, decay, now);
     final free = maxAttempts - bucket.hits;
     final granted = free <= 0 ? 0 : (want < free ? want : free);
     bucket.hits += granted;
-    return RateLimitGrant(
-      granted: granted,
-      hits: bucket.hits,
-      resetAtMs: bucket.resetAtMs,
+    return RateLimitGrant._(
+      granted,
+      bucket.hits,
+      bucket.resetAtMs,
+      // A test's time stands still or jumps; the worker's does not.
+      _clock == null && !Clock.isFaked
+          ? ProcessClock.fromEpoch(bucket.endsAt)
+          : ProcessClock.now + bucket.endsAt - now,
+      bucket.generation,
     );
   }
 
   /// Gives back [count] unused leased hits of the window ending at
   /// [resetAtMs] (ignored once that window is over).
   /// Returns the hits left in the window.
-  int releaseSync(String key, int count, int resetAtMs) {
+  int releaseSync(String key, int count, int resetAtMs) =>
+      _giveBack(key, count, resetAtMs, null);
+
+  /// [releaseSync] to the window of [generation], when the caller knows it.
+  int _giveBack(String key, int count, int resetAtMs, int? generation) {
     final bucket = _buckets[key];
-    if (bucket == null || bucket.resetAtMs != resetAtMs) {
+    if (bucket == null ||
+        (generation == null
+            ? bucket.resetAtMs != resetAtMs
+            : bucket.generation != generation)) {
       return 0;
     }
     bucket.hits = bucket.hits > count ? bucket.hits - count : 0;
@@ -383,20 +450,17 @@ final class MemoryRateLimitStore implements RateLimitStore {
   /// The attempts of [key] in the current window.
   int attemptsSync(String key, Duration decay) {
     final bucket = _buckets[key];
-    final now = _clock().millisecondsSinceEpoch;
-    return bucket == null || now >= bucket.resetAtMs ? 0 : bucket.hits;
+    return bucket == null || _now() >= bucket.endsAt ? 0 : bucket.hits;
   }
 
   /// The time until [key] may try again.
   Duration availableInSync(String key, int maxAttempts, Duration decay) {
     final bucket = _buckets[key];
-    final now = _clock().millisecondsSinceEpoch;
-    if (bucket == null ||
-        now >= bucket.resetAtMs ||
-        bucket.hits < maxAttempts) {
+    final now = _now();
+    if (bucket == null || now >= bucket.endsAt || bucket.hits < maxAttempts) {
       return Duration.zero;
     }
-    return Duration(milliseconds: bucket.resetAtMs - now);
+    return _left(bucket.endsAt, now);
   }
 
   @override
@@ -427,8 +491,15 @@ final class MemoryRateLimitStore implements RateLimitStore {
   /// expired; keeps keys in least-recently-used order for eviction.
   _Bucket _bucket(String key, Duration decay, int now) {
     var bucket = _buckets.remove(key);
-    if (bucket == null || now >= bucket.resetAtMs) {
-      bucket = _Bucket(now + decay.inMilliseconds);
+    if (bucket == null || now >= bucket.endsAt) {
+      final date = _clock == null
+          ? Clock.now().millisecondsSinceEpoch
+          : now ~/ 1000;
+      bucket = _Bucket(
+        now + decay.inMilliseconds * 1000,
+        date + decay.inMilliseconds,
+        ++_generations,
+      );
     }
     _buckets[key] = bucket;
     if (_buckets.length > maxKeys) {
@@ -436,7 +507,7 @@ final class MemoryRateLimitStore implements RateLimitStore {
         // Windows that are over go before live ones, which are evicted only
         // under real pressure; one pass per maxKeys / 16 evictions keeps the
         // cost amortised.
-        _buckets.removeWhere((_, b) => now >= b.resetAtMs);
+        _buckets.removeWhere((_, b) => now >= b.endsAt);
         _evictionsBeforeSweep = maxKeys ~/ 16 < 1 ? 1 : maxKeys ~/ 16;
       }
       while (_buckets.length > maxKeys) {
@@ -445,8 +516,6 @@ final class MemoryRateLimitStore implements RateLimitStore {
     }
     return bucket;
   }
-
-  static DateTime _utcNow() => Clock.now().toUtc();
 }
 
 /// One call to [RateLimitService], as [ProcessRateLimitStore] sends it
@@ -465,7 +534,18 @@ final class RateLimitMessage implements ExpiringCoordinatorMessage {
     this.want = 0,
     this.count = 0,
     this.resetAt = 0,
-  });
+  }) : _generation = null;
+
+  /// Gives [count] hits back to the window of a grant.
+  const RateLimitMessage._release(
+    this.key, {
+    required this.count,
+    required this.resetAt,
+    required this._generation,
+  }) : op = 'release',
+       max = 0,
+       decayMs = 0,
+       want = 0;
 
   /// `attempt`, `acquire`, `release`, `attempts`, `availableIn`, `clear` or
   /// `flush`.
@@ -489,6 +569,10 @@ final class RateLimitMessage implements ExpiringCoordinatorMessage {
   /// Epoch milliseconds when the window of a `release` ends.
   final int resetAt;
 
+  /// Which window of the key a `release` is for ([RateLimitGrant]); null
+  /// when only [resetAt] says.
+  final int? _generation;
+
   /// Counting and reading calls expire with the worker's wait: an attempt
   /// or a lease the worker already let through uncounted (or refused) is
   /// not counted later. A `release`, `clear` or `flush` never expires.
@@ -507,6 +591,7 @@ final class RateLimitMessage implements ExpiringCoordinatorMessage {
     'want': want,
     'count': count,
     'resetAt': resetAt,
+    'generation': ?_generation,
   };
 }
 
@@ -541,10 +626,11 @@ final class RateLimitService
     return switch (op) {
       'attempt' => store.attemptSync(key, max, decay),
       'acquire' => store.acquireSync(key, max, decay, args['want'] as int),
-      'release' => store.releaseSync(
+      'release' => store._giveBack(
         key,
         args['count'] as int,
         args['resetAt'] as int,
+        args['generation'] as int?,
       ),
       'attempts' => store.attemptsSync(key, decay),
       'availableIn' => store.availableInSync(key, max, decay).inMilliseconds,
@@ -570,7 +656,12 @@ final class RateLimitService
         Duration(milliseconds: message.decayMs),
         message.want,
       ),
-      'release' => store.releaseSync(key, message.count, message.resetAt),
+      'release' => store._giveBack(
+        key,
+        message.count,
+        message.resetAt,
+        message._generation,
+      ),
       'attempts' => store.attemptsSync(
         key,
         Duration(milliseconds: message.decayMs),
@@ -591,16 +682,17 @@ final class RateLimitService
 
 /// Hits a worker leased from the coordinator for one key.
 final class _Lease {
-  _Lease(this.tokens, this.limit, this.hits, this.resetAtMs, this.expiresAt);
+  _Lease(this.tokens, this.limit, this.grant, this.expiresAt);
 
   int tokens;
   final int limit;
 
-  /// Coordinator hits after the lease (includes the leased tokens).
-  final int hits;
-  final int resetAtMs;
+  /// What the coordinator granted: the hits it counts after this lease (the
+  /// leased ones included), and the window they are of.
+  final RateLimitGrant grant;
 
-  /// Monotonic microseconds after which unused tokens go back.
+  /// When unused tokens go back ([ProcessClock]): at the end of the window
+  /// at the latest, since the next one counts from zero without them.
   final int expiresAt;
 }
 
@@ -685,11 +777,11 @@ final class ProcessRateLimitStore implements RateLimitStore {
   final Map<String, int> _batch = <String, int>{};
   final Map<String, (int, RateLimitResult)> _blocked =
       <String, (int, RateLimitResult)>{};
-  final Stopwatch _monotonic = Stopwatch()..start();
 
-  /// The lease request in flight per key (single flight).
-  final Map<String, SharedResult<void>> _acquiring =
-      <String, SharedResult<void>>{};
+  /// The lease request in flight per key (single flight). [clear] and
+  /// [flush] take it away: what it answers is of the count that is gone.
+  final Map<String, SharedResult<bool>> _acquiring =
+      <String, SharedResult<bool>>{};
 
   /// Attempts waiting for the lease request of their key.
   final Map<String, int> _waiting = <String, int>{};
@@ -785,9 +877,9 @@ final class ProcessRateLimitStore implements RateLimitStore {
     int maxAttempts,
     Duration decay,
   ) async {
+    var tooLate = false;
     while (true) {
-      final now = _monotonic.elapsedMicroseconds;
-      _sweep(now);
+      final now = ProcessClock.now;
       final blocked = _blocked[key];
       if (blocked != null) {
         if (now < blocked.$1) {
@@ -804,9 +896,9 @@ final class ProcessRateLimitStore implements RateLimitStore {
           return RateLimitResult(
             allowed: true,
             limit: maxAttempts,
-            remaining: maxAttempts - lease.hits + lease.tokens,
+            remaining: maxAttempts - lease.grant.hits + lease.tokens,
             resetAt: DateTime.fromMillisecondsSinceEpoch(
-              lease.resetAtMs,
+              lease.grant.resetAtMs,
               isUtc: true,
             ),
           );
@@ -814,16 +906,20 @@ final class ProcessRateLimitStore implements RateLimitStore {
           _retire(key, lease, usedUp: true);
         }
       }
+      // Not before a hit is spent: it may give back thousands of leases,
+      // and the time read above has to hold for the hit.
+      _sweep(now);
       // Single flight: concurrent misses wait for the request in flight
       // and spend its lease, instead of each leasing (and overwriting) its
       // own batch.
+      final bool inTime;
       final inFlight = _acquiring[key];
       if (inFlight != null) {
         _waiting[key] = (_waiting[key] ?? 0) + 1;
         try {
           // Its error, if any, raised here in this caller's zone: the
           // attempts of other requests wait on it too.
-          await inFlight.value;
+          inTime = await inFlight.value;
         } finally {
           final left = (_waiting[key] ?? 1) - 1;
           if (left > 0) {
@@ -832,44 +928,70 @@ final class ProcessRateLimitStore implements RateLimitStore {
             _waiting.remove(key);
           }
         }
-        continue;
+      } else {
+        inTime = await _request(key, maxAttempts, decay);
       }
-      // Shared with the concurrent misses of other requests, so it never
-      // fails as a future (an error would not reach a request waiting from
-      // another zone, which would hang instead of failing open).
-      final acquiring = SharedResult<void>(
-        () => _acquire(key, maxAttempts, decay, now),
-      );
-      _acquiring[key] = acquiring;
-      try {
-        await acquiring.value;
-      } finally {
-        if (identical(_acquiring[key], acquiring)) {
-          _acquiring.remove(key);
+      if (!inTime) {
+        // The window was over when the answer came, so the next answer is of
+        // a new one. That one over too: a window shorter than the way to the
+        // coordinator, for which no answer comes in time.
+        if (tooLate) {
+          throw CoordinatorTimeoutException(
+            RateLimitService.serviceName,
+            timeout,
+          );
         }
+        tooLate = true;
+      }
+    }
+  }
+
+  /// Asks for a lease of [key], for every attempt that comes for it
+  /// meanwhile; whether the answer came before the window it is of was over.
+  Future<bool> _request(String key, int maxAttempts, Duration decay) async {
+    // Shared with the concurrent misses of other requests, so it never
+    // fails as a future (an error would not reach a request waiting from
+    // another zone, which would hang instead of failing open).
+    late final SharedResult<bool> acquiring;
+    acquiring = SharedResult<bool>(
+      () => _acquire(
+        key,
+        maxAttempts,
+        decay,
+        () => identical(_acquiring[key], acquiring),
+      ),
+    );
+    _acquiring[key] = acquiring;
+    try {
+      return await acquiring.value;
+    } finally {
+      if (identical(_acquiring[key], acquiring)) {
+        _acquiring.remove(key);
       }
     }
   }
 
   /// Leases hits of [key] from the coordinator: as many as the batch size
   /// or the attempts waiting for them, whichever is larger, up to
-  /// [maxLease]. Stores the lease, or the block when none is left.
-  Future<void> _acquire(
+  /// [maxLease]. Stores the lease, or the block when none is left, unless
+  /// the key was cleared meanwhile (not [wanted] any more) or the window is
+  /// over; false for the latter.
+  Future<bool> _acquire(
     String key,
     int maxAttempts,
     Duration decay,
-    int now,
+    bool Function() wanted,
   ) async {
     final batch = _batch[key] ?? 1;
     final demand = 1 + (_waiting[key] ?? 0);
-    final wanted = demand > batch ? demand : batch;
+    final want = demand > batch ? demand : batch;
     final pending = _call(
       RateLimitMessage(
         'acquire',
         key,
         max: maxAttempts,
         decayMs: decay.inMilliseconds,
-        want: wanted > maxLease ? maxLease : wanted,
+        want: want > maxLease ? maxLease : want,
       ),
       wait: lateGrantTimeout,
     );
@@ -883,15 +1005,25 @@ final class ProcessRateLimitStore implements RateLimitStore {
       unawaited(
         pending.then<void>((Object? late) {
           if (late is RateLimitGrant && late.granted > 0) {
-            _release(key, late.granted, late.resetAtMs);
+            _release(key, late.granted, late);
           }
         }, onError: (Object _) {}),
       );
       throw CoordinatorTimeoutException(RateLimitService.serviceName, timeout);
     }
+    final now = ProcessClock.now;
+    final left = grant._end - now;
+    if (!wanted()) {
+      // Of the count that a clear() of this worker has ended: the attempts
+      // ask again. The coordinator takes the hits back where the count is
+      // still that one.
+      _release(key, grant.granted, grant);
+      return true;
+    }
+    if (left <= 0) {
+      return false;
+    }
     if (grant.granted == 0) {
-      final wallNow = Clock.now().toUtc().millisecondsSinceEpoch;
-      final retryMs = grant.resetAtMs - wallNow;
       final result = RateLimitResult(
         allowed: false,
         limit: maxAttempts,
@@ -900,14 +1032,13 @@ final class ProcessRateLimitStore implements RateLimitStore {
           grant.resetAtMs,
           isUtc: true,
         ),
-        retryAfter: Duration(milliseconds: retryMs < 0 ? 0 : retryMs),
+        retryAfter: MemoryRateLimitStore._left(left, 0),
       );
       final ttl = blockedCacheTtl.inMicroseconds;
-      final untilReset = retryMs * 1000;
-      _blocked[key] = (now + (untilReset < ttl ? untilReset : ttl), result);
+      _blocked[key] = (now + (left < ttl ? left : ttl), result);
       _batch.remove(key);
       _startReaper();
-      return;
+      return true;
     }
     final replaced = _leases[key];
     if (replaced != null) {
@@ -915,14 +1046,15 @@ final class ProcessRateLimitStore implements RateLimitStore {
       // hits left must never be dropped without giving them back.
       _retire(key, replaced, usedUp: false);
     }
+    final ttl = leaseTtl.inMicroseconds;
     _leases[key] = _Lease(
       grant.granted,
       maxAttempts,
-      grant.hits,
-      grant.resetAtMs,
-      _monotonic.elapsedMicroseconds + leaseTtl.inMicroseconds,
+      grant,
+      now + (left < ttl ? left : ttl),
     );
     _startReaper();
+    return true;
   }
 
   /// Starts the timer that retires expired leases and blocks.
@@ -935,7 +1067,7 @@ final class ProcessRateLimitStore implements RateLimitStore {
   /// blocks. A timer calls it every [leaseTtl] while this worker holds
   /// either, so a worker that goes quiet does not keep part of a window.
   void retireExpired() {
-    final now = _monotonic.elapsedMicroseconds;
+    final now = ProcessClock.now;
     for (final entry in _leases.entries.toList()) {
       if (now >= entry.value.expiresAt) {
         _retire(entry.key, entry.value, usedUp: false);
@@ -961,16 +1093,27 @@ final class ProcessRateLimitStore implements RateLimitStore {
       return;
     }
     if (lease.tokens > 0) {
-      _release(key, lease.tokens, lease.resetAtMs);
+      _release(key, lease.tokens, lease.grant);
       lease.tokens = 0;
     }
   }
 
-  /// Gives [count] leased hits of the window ending at [resetAtMs] back.
-  void _release(String key, int count, int resetAtMs) => unawaited(
-    _call(RateLimitMessage('release', key, count: count, resetAt: resetAtMs))
-        .then<void>((_) {}, onError: (Object error) => onError?.call(error)),
-  );
+  /// Gives [count] hits of [grant] back.
+  void _release(String key, int count, RateLimitGrant grant) {
+    if (count == 0) {
+      return;
+    }
+    unawaited(
+      _call(
+        RateLimitMessage._release(
+          key,
+          count: count,
+          resetAt: grant.resetAtMs,
+          generation: grant._generation,
+        ),
+      ).then<void>((_) {}, onError: (Object error) => onError?.call(error)),
+    );
+  }
 
   /// Asks the coordinator, or [own] when it does not answer: [attempt] counts
   /// there meanwhile. Throws instead when [failClosed].
@@ -1018,6 +1161,7 @@ final class ProcessRateLimitStore implements RateLimitStore {
     _leases.remove(key);
     _batch.remove(key);
     _blocked.remove(key);
+    _acquiring.remove(key);
     _own._buckets.remove(key);
     try {
       await _call(RateLimitMessage('clear', key));
@@ -1034,6 +1178,7 @@ final class ProcessRateLimitStore implements RateLimitStore {
     _leases.clear();
     _batch.clear();
     _blocked.clear();
+    _acquiring.clear();
     _own._buckets.clear();
     return _call(const RateLimitMessage('flush', ''));
   }

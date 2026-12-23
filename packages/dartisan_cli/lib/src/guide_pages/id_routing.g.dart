@@ -386,6 +386,11 @@ bisa sejenak tidak tersedia bagi worker lain, paling lama 200 ms, juga saat
 worker itu berhenti menerima request), dan coordinator tidak lagi dilibatkan
 di setiap request: request bersamaan untuk satu key di satu worker berbagi
 satu permintaan lease.
+Sebuah lease berakhir paling lambat bersama jendelanya, dan perubahan jam
+sistem tidak mengakhiri maupun memperpanjang jendela. `limiter.clear` langsung
+memulai hitungan sebuah key dari awal; selama paling lama 200 ms worker lain
+masih bisa memakai hit yang sudah mereka lease sebelumnya (jumlahnya tidak
+pernah lebih dari satu batas) atau menjawab `429` dari memori.
 
 Fixed window bisa meloloskan sampai dua kali batas di sekitar reset.
 `Limit.perMinute(60).slidingWindow()` juga menimbang jendela sebelumnya,
