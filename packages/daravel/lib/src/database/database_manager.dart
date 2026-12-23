@@ -1162,6 +1162,7 @@ final class DatabaseManager {
       parent.ensureOpen('SAVEPOINT');
       CancellationToken.current?.throwIfCancelled();
       final tx = parent.connection;
+      final guarded = _guarded(tx, parent.connectionName);
       final depth = transactionDepth + 1;
       final name = _savepointName(depth);
       final scope = _TransactionScope(tx, this, parent.connectionName, parent)
@@ -1173,7 +1174,7 @@ final class DatabaseManager {
       try {
         // This and what ends it below: quick, and never cut half-way.
         await CancellationToken.uncancellable(
-          () => tx.execute('SAVEPOINT $name'),
+          () => guarded.execute('SAVEPOINT $name'),
         );
       } catch (error) {
         scope.rolledBack();
@@ -1211,7 +1212,7 @@ final class DatabaseManager {
         // it.
         parent.ensureOpen('RELEASE SAVEPOINT');
         await CancellationToken.uncancellable(
-          () => tx.execute('RELEASE SAVEPOINT $name'),
+          () => guarded.execute('RELEASE SAVEPOINT $name'),
         );
         parent.ensureOpen('RELEASE SAVEPOINT');
         _notifyTransaction(

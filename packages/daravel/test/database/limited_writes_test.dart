@@ -962,6 +962,33 @@ void main() {
 
   final url = Platform.environment['DARAVEL_TEST_PG'];
   if (url != null && url.isNotEmpty) {
+    test(
+      'postgres: in an aborted transaction it fails as a query does',
+      () async {
+        final db = postgresFromUrl(url);
+        addTearDown(db.closeAll);
+        final failures = <Object>[];
+        await expectLater(
+          db.transaction(() async {
+            for (final run in [
+              () => db.select('SELECT 1/0'),
+              () => db.table('pg_class').limit(1).update({'relname': 'x'}),
+            ]) {
+              try {
+                await run();
+              } on Object catch (error) {
+                failures.add(error);
+              }
+            }
+          }),
+          throwsA(anything),
+        );
+        expect(failures, everyElement(isA<QueryException>()));
+        expect((failures[1] as QueryException).sql, startsWith('SAVEPOINT'));
+      },
+      tags: 'integration',
+    );
+
     test('postgres: a partitioned table, whose partitions repeat a ctid, and '
         'a table of a schema', () async {
       final db = postgresFromUrl(url);
