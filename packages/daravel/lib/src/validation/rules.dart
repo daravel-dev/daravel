@@ -1685,12 +1685,25 @@ num? sizeOf(Object? value, {bool numeric = false}) => switch (value) {
   // by its value, as Laravel's getSize does: every form and query input
   // is a string, so `numeric|max:100` must bound "500" by 500, not by its
   // three characters.
-  String() when numeric => num.tryParse(value.trim()) ?? value.runes.length,
-  String() => value.runes.length,
+  String() when numeric => num.tryParse(value.trim()) ?? _runes(value),
+  String() => _runes(value),
   List<Object?>() => value.length,
   Map<Object?, Object?>() => value.length,
   _ => null,
 };
+
+/// `text.runes.length` without an iterator: a surrogate pair is one.
+int _runes(String text) {
+  var count = text.length;
+  for (var i = text.length - 1; i > 0; i--) {
+    if ((text.codeUnitAt(i) & 0xFC00) == 0xDC00 &&
+        (text.codeUnitAt(i - 1) & 0xFC00) == 0xD800) {
+      count--;
+      i--;
+    }
+  }
+  return count;
+}
 
 String _sizeKind(Object? value, {bool numeric = false}) => switch (value) {
   num() => 'numeric',

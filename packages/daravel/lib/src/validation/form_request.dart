@@ -96,7 +96,11 @@ abstract class FormRequest<D extends ValidatedData> {
       container: _containerOrNull(),
       locale: request.attributes['locale'] as String? ?? currentLocale(),
     );
-    return form.passed(request, await validator.validate());
+    final answer = validator.validateNow();
+    return form.passed(
+      request,
+      answer is Future<ValidatedData> ? await answer : answer,
+    );
   }
 
   static Container? _containerOrNull() {
