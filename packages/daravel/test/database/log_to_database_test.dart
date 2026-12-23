@@ -5,6 +5,7 @@ library;
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
 
 import 'package:daravel/daravel.dart';
 import 'package:path/path.dart' as p;
@@ -55,6 +56,23 @@ void _tests({required bool postgres}) {
     });
   });
 
+  /// Ends the sessions named [name], and waits until the server has none.
+  /// A query of a process that ended runs on there, and its session keeps
+  /// its locks: the tests after this one would wait for them.
+  Future<void> endSessions(String name) => other.run(() async {
+    final waited = Stopwatch()..start();
+    while ((await DB.select(
+      'select pg_terminate_backend(pid) from pg_stat_activity '
+      'where application_name = ?',
+      [name],
+    )).isNotEmpty) {
+      if (waited.elapsed > const Duration(seconds: 10)) {
+        fail('the server still has the session "$name"');
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+    }
+  });
+
   /// How the shutdown of the application ended, in a process that ended too.
   Future<String> run({
     String then = '',
@@ -62,13 +80,23 @@ void _tests({required bool postgres}) {
     String how = '',
     String timeout = '30s',
   }) async {
+    final session = 'log_to_database ${Random.secure().nextInt(1 << 32)}';
     final process = await Process.start(Platform.resolvedExecutable, [
       p.join('test', 'database', 'fixtures', 'log_to_database.dart'),
       jsonEncode({...env, 'SHUTDOWN_TIMEOUT': timeout}),
       then,
       provider,
       how,
+      session,
     ]);
+    // Also when the test failed or timed out, with the process still there.
+    addTearDown(() async {
+      process.kill(ProcessSignal.sigkill);
+      await process.exitCode;
+      if (postgres) {
+        await endSessions(session);
+      }
+    });
     final begun = Completer<void>();
     final printed = StringBuffer();
     final out = process.stdout
