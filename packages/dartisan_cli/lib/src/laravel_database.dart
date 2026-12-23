@@ -10,13 +10,16 @@ typedef LaravelValue = ({String? text, bool read});
 const LaravelValue _none = (text: null, read: true);
 const LaravelValue _notRead = (text: null, read: false);
 
+/// Stands for PHP's null where that is told apart from false.
+const LaravelValue _null = (text: '', read: true);
+
 /// What a Laravel project says about one database connection: its entry in
 /// `config/database.php`, with `env()` read from its `.env`.
 ///
 /// No PHP runs. Read are plain arrays, literals, `env('KEY')` and
-/// `env('KEY', literal)`, and around the PDO options the `array_filter` and
-/// the `extension_loaded('pdo_mysql')` of Laravel's own file. Whatever else
-/// stands there is not read, never guessed. A connection that is not in the
+/// `env('KEY', literal)`, and around the PDO options what Laravel's own files
+/// (8 to 13) have there. Whatever else stands there is not read, never
+/// guessed. A connection that is not in the
 /// file is the one of Laravel's own file, as Laravel 11 and newer take it.
 final class LaravelConnection {
   /// The connection [name] of the project at [root], whose `.env` holds
@@ -26,7 +29,13 @@ final class LaravelConnection {
     if (!file.existsSync()) {
       return;
     }
-    final config = _array(_returned(file.readAsStringSync()));
+    var source = '';
+    try {
+      source = file.readAsStringSync();
+    } on FileSystemException {
+      // Not UTF-8, or not for this user: nothing of it is read.
+    }
+    final config = _array(_returned(source));
     final connections = config == null
         ? null
         : _array(config['connections'] ?? '[]');
@@ -65,7 +74,11 @@ final class LaravelConnection {
 
   /// The PDO options by what follows `ATTR_`; null when they are not read.
   Map<String, String>? _options = const {};
-  bool _filtered = false;
+
+  /// What the `array_filter` around the options drops: null alone, every
+  /// false value, or nothing without one.
+  bool _dropsNull = false;
+  bool _dropsFalse = false;
 
   static const Set<String> _tls = {
     'url',
@@ -91,19 +104,24 @@ final class LaravelConnection {
     _ => _notRead,
   };
 
-  /// Whether `MYSQL_ATTR_SSL_VERIFY_SERVER_CERT` is there and false. Inside
-  /// `array_filter`, which drops a false one, it is not there.
-  bool get checksNothing =>
-      !_filtered &&
-      (_options?.containsKey('SSL_VERIFY_SERVER_CERT') ?? false) &&
-      attribute('SSL_VERIFY_SERVER_CERT') == _none;
+  /// Whether `MYSQL_ATTR_SSL_VERIFY_SERVER_CERT` is there and false, after
+  /// the `array_filter` around the options.
+  bool get checksNothing {
+    final code = _options?['SSL_VERIFY_SERVER_CERT'];
+    return code != null &&
+        !_dropsFalse &&
+        _evaluate(code) == _none &&
+        !(_dropsNull && _evaluate(code, ofNull: _null) == _null);
+  }
 
-  /// The variable [key] of the `.env`, as Laravel's `env()` returns it.
-  LaravelValue fromEnv(String key) => switch (env[key]?.toLowerCase()) {
-    null || '' || '0' || 'null' || '(null)' || 'empty' || '(empty)' => _none,
-    'false' || '(false)' => _none,
-    _ => (text: env[key], read: true),
-  };
+  /// The variable [key] of the `.env`, as Laravel's `env()` returns it, with
+  /// [ofNull] for null.
+  LaravelValue fromEnv(String key, {LaravelValue ofNull = _none}) =>
+      switch (env[key]?.toLowerCase()) {
+        null || 'null' || '(null)' => ofNull,
+        '' || '0' || 'empty' || '(empty)' || 'false' || '(false)' => _none,
+        _ => (text: env[key], read: true),
+      };
 
   /// [path] as an absolute one: PHP reads a relative one from the directory
   /// it runs in, the project for `artisan` and `public` for a web request.
@@ -115,8 +133,8 @@ final class LaravelConnection {
         : inRoot;
   }
 
-  LaravelValue _evaluate(String code) {
-    if (_literal(code) case final value?) {
+  LaravelValue _evaluate(String code, {LaravelValue ofNull = _none}) {
+    if (_literal(code, ofNull) case final value?) {
       return value;
     }
     final call = RegExp(r'^\\?env\(').firstMatch(code);
@@ -125,11 +143,11 @@ final class LaravelConnection {
     }
     final key = _expression(code, call.end);
     var end = call.end + key.length;
-    LaravelValue? fallback = _none;
+    LaravelValue? fallback = ofNull;
     if (code.startsWith(',', end)) {
       final second = _expression(code, end + 1);
       end += 1 + second.length;
-      fallback = _literal(second.trim());
+      fallback = _literal(second.trim(), ofNull);
     }
     final variable = _string(key.trim());
     // Nothing behind the call: `env('A') ?: 'b'` is not its value.
@@ -137,16 +155,19 @@ final class LaravelConnection {
       return _notRead;
     }
     // Set but empty is not missing: the default is not used.
-    return env.containsKey(variable) ? fromEnv(variable) : fallback;
+    return env.containsKey(variable)
+        ? fromEnv(variable, ofNull: ofNull)
+        : fallback;
   }
 
   /// The value of [code] when it is a literal, else null.
-  static LaravelValue? _literal(String code) {
+  static LaravelValue? _literal(String code, LaravelValue ofNull) {
     final text = _string(code);
     return switch (text ?? code.toLowerCase()) {
       '' when text == null => null,
       '' || '0' => _none,
-      'null' || 'false' when text == null => _none,
+      'null' when text == null => ofNull,
+      'false' when text == null => _none,
       final value
           when text != null || RegExp(r'^(\d+|true)$').hasMatch(value) =>
         (text: value, read: true),
@@ -172,18 +193,42 @@ final class LaravelConnection {
   }
 
   Map<String, String>? _pdoOptions(String code) {
+    /// The groups of [pattern] when all of [code] is that, else null.
+    List<String>? parts(String pattern, String code) => RegExp(
+      '^$pattern\$',
+      dotAll: true,
+    ).firstMatch(code)?.groups([1, 2]).map((g) => (g ?? '').trim()).toList();
+
     var options = code;
-    final loaded = RegExp(
-      r'''^\\?extension_loaded\(\s*['"]pdo_mysql['"]\s*\)\s*\?(.*):\s*\[\s*\]$''',
-      dotAll: true,
-    ).firstMatch(options);
-    options = (loaded?[1] ?? options).trim();
-    final filter = RegExp(
-      r'^\\?array_filter\((.*?),?\s*\)$',
-      dotAll: true,
-    ).firstMatch(options);
-    _filtered = filter != null;
-    return _array((filter?[1] ?? options).trim(), _attribute);
+    if (parts(
+          r"\\?extension_loaded\(\s*'pdo_mysql'\s*\)\s*\?(.*):\s*\[\s*\]()",
+          options,
+        )
+        case [final inner, _]) {
+      options = inner;
+    }
+    if (parts(r'\\?array_filter\((.*?),?\s*\)()', options) case [
+      final inner,
+      _,
+    ]) {
+      options = inner;
+      final callback = parts(
+        r'(.*\S)\s*,\s*fn\s*\(\$value\)\s*=>\s*\$value\s*!==\s*null()',
+        options,
+      );
+      options = callback?.first ?? options;
+      _dropsNull = callback != null;
+      _dropsFalse = callback == null;
+    }
+    // Laravel 13: the check of the certificate, where PHP has it.
+    final two = parts(
+      r"(\[.*\])\s*\+\s*\(defined\(\\?(?:Pdo\\)?Mysql::class\s*\.\s*"
+      r"'::ATTR_SSL_VERIFY_SERVER_CERT'\)\s*\?\s*(\[.*\])\s*:\s*\[\s*\]\s*\)",
+      options,
+    );
+    final first = _array(two?.first ?? options, _attribute);
+    final second = _array(two?.last ?? '[]', _attribute);
+    return first == null || second == null ? null : {...second, ...first};
   }
 
   /// What follows `ATTR_` in the PDO option [code], which Laravel's own file
@@ -574,49 +619,62 @@ final class LaravelDatabaseTls {
   }
 }
 
-/// The settings the TLS parameters of a `DB_URL` stand for.
-const Map<String, String> _tlsParameters = {
+/// The settings that stand for the parameters of a `DB_URL` that decide
+/// whom the connection trusts.
+const Map<String, String> _trustParameters = {
   'sslmode': 'DB_SSLMODE',
   'sslrootcert': 'DB_SSLROOTCERT',
   'sslcert': 'DB_SSLCERT',
   'sslkey': 'DB_SSLKEY',
+  'server_public_key': 'DB_MYSQL_SERVER_PUBLIC_KEY',
+  'public_key_retrieval': 'DB_MYSQL_PUBLIC_KEY_RETRIEVAL',
 };
 
-/// [url] without its TLS parameters, those [parameters], and the [settings]
-/// they stand for. A URL that cannot be decoded stays as it is: whoever
-/// connects with it says what is wrong.
-({String url, Map<String, String> parameters, Map<String, String> settings})
-splitTlsOfUrl(String url) {
-  final parameters = <String, String>{};
+/// [url] without the parameters that decide whom the connection trusts:
+/// those of [tls], and the settings the [others] stand for. A URL that
+/// cannot be decoded stays as it is: whoever connects with it says what is
+/// wrong.
+({String url, Map<String, String> tls, Map<String, String> others})
+splitTrustOfUrl(String url) {
+  final tls = <String, String>{};
+  final others = <String, String>{};
   try {
     for (final MapEntry(:key, :value) in Uri.parse(
       url,
     ).queryParameters.entries) {
-      if (_tlsParameters.containsKey(key) && value.isNotEmpty) {
-        parameters[key] = value;
+      if (value.isNotEmpty) {
+        switch (_trustParameters[key]) {
+          case final setting? when LaravelDatabaseTls.keys.contains(setting):
+            tls[key] = value;
+          case final setting?:
+            others[setting] = value;
+        }
       }
     }
   } on Object {
-    return (url: url, parameters: const {}, settings: const {});
+    return (url: url, tls: const {}, others: const {});
   }
-  final mark = url.indexOf('?');
-  if (parameters.isEmpty || mark < 0) {
-    return (url: url, parameters: const {}, settings: const {});
+  if (tls.isEmpty && others.isEmpty) {
+    return (url: url, tls: tls, others: others);
   }
   // The text itself, so what stays is not encoded another way.
+  final mark = url.indexOf('?');
   final kept = url
       .substring(mark + 1)
       .split('&')
-      .where((part) => !_tlsParameters.containsKey(part.split('=').first));
+      .where((part) => !_trustParameters.containsKey(part.split('=').first));
   return (
     url: url.substring(0, mark) + (kept.isEmpty ? '' : '?${kept.join('&')}'),
-    parameters: parameters,
-    settings: {
-      for (final MapEntry(:key, :value) in parameters.entries)
-        _tlsParameters[key]!: value,
-    },
+    tls: tls,
+    others: others,
   );
 }
+
+/// The settings the parameters [tls] of a `DB_URL` stand for.
+Map<String, String> settingsOfTls(Map<String, String> tls) => {
+  for (final MapEntry(:key, :value) in tls.entries)
+    _trustParameters[key]!: value,
+};
 
 /// The driver of a `DB_URL`, when it is one of a server Daravel supports.
 String? serverOfUrl(String url) => switch (ConnectionConfig.driverOfUrl(url)) {
