@@ -870,7 +870,7 @@ Renderer boleh `async`: renderer bisa menulis baris audit atau membaca
 terjemahan sebelum menjawab.
 
 ### Halaman error buatan sendiri
-<!-- sha256:643d2fb55dc9 -->
+<!-- sha256:38fba71fbcd1 -->
 
 Renderer untuk `Object` menerima semua error, jadi renderer itu harus menentukan
 mana yang `503`:
@@ -918,7 +918,8 @@ e.render<Object>((error, request) {
 
 Bila renderer gagal, atau halaman yang direndernya, klien tetap mendapat jawaban
 untuk error semula: status dan header-nya, sebagai JSON atau, untuk browser,
-sebagai halaman HTML pendek yang hanya berisi statusnya. Error kedua juga
+sebagai halaman HTML pendek yang hanya berisi statusnya (validasi yang gagal tetap
+JSON, dan tamu tetap dikirim ke halaman login). Error kedua juga
 dilaporkan dan dicatat di log (`The renderer of ... failed`, paling banyak sekali
 per detik), dan tidak muncul di jawaban mana pun. Laravel melakukan hal yang sama
 untuk view error-nya, kecuali dengan `APP_DEBUG=true`, saat yang ditampilkannya

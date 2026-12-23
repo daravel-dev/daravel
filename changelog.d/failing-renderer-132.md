@@ -8,7 +8,7 @@
 
 ### Upgrade notes
 
-- Breaking: a renderer registered with `withExceptions` that throws a 5xx exception on purpose (`throw const ServiceUnavailableHttpException()` for an exception of your own) no longer answers with it: it counts as a renderer that failed, and the client gets the default answer to the first error. Return a response, or call `abort(503)`. One that throws with `abort`, an `HttpException` below 500 or a `ValidationException` answers with that, as before.
+- Breaking: what a renderer registered with `withExceptions` throws is no longer answered in place of the first error: a `ServiceUnavailableHttpException`, an exception with a renderer of its own, or a full pool the renderer met (a 503 before). The client gets the default answer to the first error, a 500 for an exception of your own. Return a response, or call `abort(503)`. One that throws with `abort`, an `HttpException` below 500 or a `ValidationException` answers with that, as before, once: when the renderer of that one throws too, the first error is answered.
 
 ### Fixed
 
