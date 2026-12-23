@@ -118,7 +118,7 @@ Exception lain dicatat ke log beserta stack trace-nya, dan model membaca
 `An internal error occurred.` (pesannya juga ikut jika `APP_DEBUG=true`).
 
 ### Progres, log, dan pembatalan
-<!-- sha256:c3b1a8d7ed50 -->
+<!-- sha256:fadd8ddc9e46 -->
 
 <!-- include: packages/daravel_mcp/test/guide_examples_test.dart#mcp-progress -->
 ```dart
@@ -157,8 +157,9 @@ yang sebelumnya. `context.log` mengirim `notifications/message` pada atau
 di atas level yang dipilih client dengan `logging/setLevel` (`info` sampai
 client memilih). Lewat HTTP, notifikasi pertama mengubah respons menjadi
 stream server-sent event: notifikasi dikirim begitu muncul, lalu hasilnya.
-Client yang tidak menerima `text/event-stream` mendapat JSON tanpa
-notifikasi.
+Client harus menerima `application/json` dan `text/event-stream`, seperti
+yang diminta spesifikasinya; kalau tidak, jawabannya 406. Endpoint dengan
+`streaming: false` hanya menjawab dalam JSON, tanpa notifikasi.
 
 `notifications/cancelled` membatalkan `context.cancellation`, yaitu
 `CancellationToken` Daravel: `isCancelled` menjadi true,

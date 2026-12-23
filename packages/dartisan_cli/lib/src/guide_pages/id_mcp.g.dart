@@ -156,8 +156,9 @@ yang sebelumnya. `context.log` mengirim `notifications/message` pada atau
 di atas level yang dipilih client dengan `logging/setLevel` (`info` sampai
 client memilih). Lewat HTTP, notifikasi pertama mengubah respons menjadi
 stream server-sent event: notifikasi dikirim begitu muncul, lalu hasilnya.
-Client yang tidak menerima `text/event-stream` mendapat JSON tanpa
-notifikasi.
+Client harus menerima `application/json` dan `text/event-stream`, seperti
+yang diminta spesifikasinya; kalau tidak, jawabannya 406. Endpoint dengan
+`streaming: false` hanya menjawab dalam JSON, tanpa notifikasi.
 
 `notifications/cancelled` membatalkan `context.cancellation`, yaitu
 `CancellationToken` Daravel: `isCancelled` menjadi true,

@@ -151,8 +151,10 @@ for it (`_meta.progressToken`); each value must be higher than the last.
 `context.log` sends `notifications/message` at or above the level the
 client chose with `logging/setLevel` (`info` until then). Over HTTP, the
 first notification turns the response into a server-sent event stream:
-the notifications as they come, then the result. A client that does not
-accept `text/event-stream` gets JSON and no notifications.
+the notifications as they come, then the result. A client must accept both
+`application/json` and `text/event-stream`, as the specification asks, or
+gets a 406. An endpoint with `streaming: false` answers in JSON only, without
+notifications.
 
 `notifications/cancelled` cancels `context.cancellation`, Daravel's
 `CancellationToken`: `isCancelled` turns true, `throwIfCancelled()` throws,
