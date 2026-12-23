@@ -1716,7 +1716,7 @@ final class QueryBuilder {
     String? path,
     String cursorName = 'cursor',
     Map<String, String> query = const {},
-  }) => clone()._cursorPage(perPage, cursor, path, cursorName, query);
+  }) => _keyset()._cursorPage(perPage, cursor, path, cursorName, query);
 
   Future<CursorPaginator<Map<String, Object?>>> _cursorPage(
     int perPage,
@@ -1812,7 +1812,7 @@ final class QueryBuilder {
     if (row.containsKey(column)) {
       return column;
     }
-    final name = column.split('.').last;
+    final name = _rowName(column);
     if (row.containsKey(name)) {
       return name;
     }
@@ -1927,20 +1927,49 @@ final class QueryBuilder {
     }
   }
 
+  /// A copy to add page bounds to ([chunkById], [cursorPaginate]). A
+  /// condition holds for the first branch of a union only, so the rows of
+  /// one are read as a derived table, by the names they have there.
+  QueryBuilder _keyset() {
+    if (_ast.unions.isEmpty) {
+      return clone();
+    }
+    final rows = _ast.clone()
+      ..orders.clear()
+      ..limit = null
+      ..offset = null;
+    final over = QueryAst('union_rows')..fromSubQuery = rows;
+    for (final order in _ast.orders) {
+      final column = order.column;
+      over.orders.add(
+        order.raw == null && column is String
+            ? OrderClause(_rowName(column), order.direction)
+            : order,
+      );
+    }
+    return QueryBuilder(_db, over.table, connection: _connection, ast: over);
+  }
+
+  /// The name a row has [column] under: `id` of `posts.id`.
+  static String _rowName(String column) => column.split('.').last;
+
   /// Chunks by ascending [column] (stable while rows are inserted/deleted).
   Future<void> chunkById(
     int size,
     FutureOr<Object?> Function(List<Map<String, Object?>> rows) callback, {
     String column = 'id',
   }) async {
-    final query = clone();
+    final query = _keyset();
+    final key = _rowName(column);
+    // Qualified, a join may need it; a union's rows have the name alone.
+    final by = _ast.unions.isEmpty ? column : key;
     Object? last;
     while (true) {
-      final q = query.clone().reorder(column).limit(size);
+      final q = query.clone().reorder(by).limit(size);
       if (last != null) {
         q
           .._nestWheresHoldingOr()
-          ..where(column, '>', last);
+          ..where(by, '>', last);
       }
       final rows = await q._get();
       if (rows.isEmpty) {
@@ -1949,7 +1978,7 @@ final class QueryBuilder {
       if (await callback(rows) == false || rows.length < size) {
         return;
       }
-      last = rows.last[column.split('.').last];
+      last = rows.last[key];
     }
   }
 
