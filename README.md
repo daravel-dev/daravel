@@ -50,13 +50,13 @@ It starts in about 14 ms, hot-reloads while you develop, runs side by side with 
 Laravel database, and scales across every CPU core on a single server before you add Redis,
 switching to `daravel_redis` when you scale horizontally across nodes.
 
-> This README describes `main`. 1.31.0 brought safe retries with an `Idempotency-Key`, tokens of
-> other issuers (Firebase, Google, Auth0, Okta), migrations that wait for each other, a circuit
-> breaker for the HTTP client, `dartisan check` and `api:breaking`, policies that start closed, an
-> experimental native HTTP engine and more, listed in the [roadmap](#roadmap). To upgrade from 1.30,
-> name `^1.31.0` for `daravel` and for every other Daravel package the application uses, and read
-> [Upgrading to 1.31](docs/guide/upgrading.md#upgrading-to-131) first: updates and deletes with a
-> limit now write only the rows they select.
+> This README describes `main`. 1.32.0 brought sessions that end with a changed password, "log out
+> other devices", payments that are recorded before the gateway is asked, `DB.afterCommit`, the
+> `jsonb` operators of PostgreSQL in raw SQL, less CPU for each query on MySQL and MariaDB, and
+> many repairs, listed in the [roadmap](#roadmap). To upgrade from 1.31, name `^1.32.0` for
+> `daravel` and for every other Daravel package the application uses, and read
+> [Upgrading to 1.32](docs/guide/upgrading.md#upgrading-to-132) first: it begins with what can stop
+> the start of a server.
 
 > [!TIP]
 > **Give your coding agent the Daravel docs.** The guide is an MCP server at
@@ -746,6 +746,7 @@ created lib/app/http/resources/post_resource.dart
 | **1.29** | Released in `1.29.0`: load shedding on by default in production and `HTTP_MAX_CONCURRENCY`, graceful shutdown that waits for the requests in flight, the registered `api` middleware group on every API route and the `web` group on every web route unless a web route already runs one of its middleware, maintenance mode in a shared cache store, W3C Trace Context, direct uploads to S3 and temporary URLs in the media library, the MySQL and MariaDB client vendored into `daravel_mysql`, Zstandard in `daravel_teobiefy`, EdDSA through the system's `libcrypto` on Linux, and JSON written straight to UTF-8 bytes (`paginateJson`, `streamJson`) | ✅ done |
 | **1.30** | Released in `1.30.0`: one HTTP isolate for each processor by default (at most 8; one with SQLite) and a cache they share, `SIGHUP` to swap a server of several processes to a new release, guests of an `auth` route sent to the login page, an error page with the source under `APP_DEBUG`, a limit in an eager load per parent, ES256 for JWTs, `TRUSTED_PROXIES`, schedules every few seconds, file uploads and streamed downloads in the HTTP client, `dartisan route:explain`, `schema:diff` and `doctor --live`, roles per team in `daravel_permission`, `.xls` workbooks and cell styles in `daravel_excel`, and Pulse data of every server in one database | ✅ done |
 | **1.31** | Released in `1.31.0`: `idempotent()` routes that answer a repeated `Idempotency-Key` without running twice, `JwksVerifier` for tokens of Firebase, Google and other issuers, a lock around `migrate`, `HTTP_CANCEL_ON_TIMEOUT=enforce`, `Http.breaker`, `dartisan check` and `api:breaking`, `ServiceProvider.shutdown()`, warnings near the memory limit, `Storm` and `TestRedis` in `daravel_test`, updates and deletes that respect limit, offset and joins, new policies that refuse until a rule is written, and `daravel_native`, an experimental native HTTP engine | ✅ done |
+| **1.32** | Released in `1.32.0`: `withSession(authenticateSessions: true)` and `guard.logoutOtherDevices(password)`, payments recorded before the gateway is asked and `dartisan payment:check --starting`, `DB.afterCommit`, `??` for the `jsonb` operators of PostgreSQL in raw SQL, `latestOfMany` relations that hold one row in every query, `validated()` that gives what the rules name, migrations that a second release does not run as well, a server of `APP_PROCESSES` that ends when none of its processes comes to listen, and less CPU for each query on MySQL and MariaDB | ✅ done |
 | **DX & Tooling** | Zero-boilerplate `part` codegen (`*.daravel.dart`) for ultra-clean model/request files, primary constructors in stubs, `fix_data.yaml` auto-migrations, and sub-second cached `dartisan` & MCP launcher | planned |
 | **Runtime & Ecosystem** | Streaming outbound `Http` client v2 (streams, multipart & end-to-end `CancellationToken` for AI/LLM proxies), `daravel_otel` (OpenTelemetry `traceparent`), `daravel_socialite`, `daravel_telescope`, and pure micro-kernel driver split (a later `1.x` minor) | planned |
 

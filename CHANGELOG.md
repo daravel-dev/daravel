@@ -13,6 +13,12 @@ upgrade note, and Laravel-facing formats change only to match Laravel more close
 
 ## Unreleased
 
+These are the changes since 1.31.0. To upgrade, name `^1.32.0` in `pubspec.yaml` for `daravel` and for every other Daravel package the application uses, or run `dartisan self-update` and then `dartisan upgrade` in the project. 1.32 requires Dart 3.14 or later, as 1.31 does.
+
+Most of 1.32 is repairs. A query on a `latestOfMany` relation holds the one picked row, also in a `delete()`; `Payment.checkout` records the payment before it asks the gateway; a second release no longer runs a migration that the first is still running in its transaction; and a server of `APP_PROCESSES` ends when none of its processes comes to listen again, so that systemd or the container can start it anew. New: `withSession(authenticateSessions: true)` and `guard.logoutOtherDevices(password)`, `DB.afterCommit`, `dartisan payment:check --starting`, and `??` for PostgreSQL's `jsonb` operators in raw SQL. `validated()` gives what the rules name, as Laravel does since 9. A query on MySQL and MariaDB costs less CPU.
+
+Before upgrading an application, read [Upgrading to 1.32](docs/guide/upgrading.md#upgrading-to-132). The upgrade notes below begin with what can stop the start or the connection to the database, then comes what fails while the application runs, then what gives another result without an error. The new names are at the end.
+
 ### Added
 
 ### Changed
