@@ -19,6 +19,7 @@ import 'package:daravel/daravel.dart' show ClientSockets;
 import '../../mysql_protocol.dart';
 import '../../exception.dart';
 import '../mysql_protocol/column_utils.dart';
+import '../mysql_protocol/result_columns.dart';
 import '../mysql_protocol/row_reader.dart';
 import 'caching_sha2_auth.dart';
 import 'raw_socket_adapter.dart';
@@ -160,7 +161,7 @@ class MySQLConnection {
   String? _activeAuthPluginName;
   int _timeoutMs = 10000;
   final int _autoPreparedStmtCacheCapacity;
-  final LinkedHashMap<String, PreparedStmt> _autoPreparedStmtCache =
+  final LinkedHashMap<_StmtKey, PreparedStmt> _autoPreparedStmtCache =
       LinkedHashMap();
   final ListQueue<int> _deferredStmtCloseIds = ListQueue<int>();
   int _autoPreparedCacheHits = 0;
@@ -1070,15 +1071,17 @@ class MySQLConnection {
   /// Daravel: with [numbers], the buffered rows hold an `int` or a `double`
   /// where the column's type is one, instead of the text of the number
   /// (see [readTextRow] and [readBinaryRow] for the values that stay text).
+  /// [rows] says what the caller knows of the columns, and takes the rows.
   Future<IResultSet> execute(
     String query, [
     Object? params,
     bool iterable = false,
     Duration? queryTimeout,
     bool numbers = false,
+    RowsWanted? rows,
   ]) =>
-      _serialized(() =>
-          _execute(query, params, iterable, queryTimeout, numbers: numbers));
+      _serialized(() => _execute(query, params, iterable, queryTimeout,
+          numbers: numbers, rows: rows));
 
   /// Daravel: [execute] with a time limit asked for when the command's turn
   /// comes, after those queued before it, and again once it is prepared.
@@ -1087,17 +1090,18 @@ class MySQLConnection {
   /// The limit covers the prepare too. Past it the command is stopped with
   /// `KILL QUERY` when [mayKill] says so of the connection that would send
   /// it, given this one's thread id; otherwise, or when the server does not
-  /// answer within [_stopGrace], this connection is closed. [numbers] as in
-  /// [execute].
+  /// answer within [_stopGrace], this connection is closed. [numbers] and
+  /// [rows] as in [execute].
   Future<IResultSet> executeWithin(
     String query,
     Object? params,
     Duration? Function() limit,
     MayKill mayKill, {
     bool numbers = false,
+    RowsWanted? rows,
   }) =>
       _serialized(() => _execute(query, params, false, null,
-          limit: limit, mayKill: mayKill, numbers: numbers));
+          limit: limit, mayKill: mayKill, numbers: numbers, rows: rows));
 
   /// Daravel: [prepare], bounded as [executeWithin].
   Future<PreparedStmt> prepareWithin(
@@ -1139,6 +1143,7 @@ class MySQLConnection {
     bool numbers = false,
     Duration? Function()? limit,
     MayKill? mayKill,
+    RowsWanted? rows,
   }) async {
     if (!_connected) {
       throw MySQLClientException("Can not execute query: connection closed");
@@ -1172,8 +1177,8 @@ class MySQLConnection {
         );
       }
       final timeout = limit == null ? queryTimeout : limit();
-      final futureResult =
-          _executePreparedStmt(stmt, plan.positionalParams, iterable, numbers);
+      final futureResult = _executePreparedStmt(
+          stmt, plan.positionalParams, iterable, numbers, rows);
       return _applyQueryTimeout(futureResult, timeout, mayKill);
     }
 
@@ -1222,8 +1227,9 @@ class MySQLConnection {
     int state = 0;
     int colsCount = 0;
     List<MySQLColumnDefinitionPacket> colDefs = [];
-    List<bool>? binaryColumns;
-    List<bool>? integerColumns;
+    ColumnsReader? columnsReader;
+    ResultColumns? columns;
+    RowCollector? collector;
     List<MySQLResultSetRowPacket> resultSetRows = [];
 
     // support for iterable result set
@@ -1269,13 +1275,31 @@ class MySQLConnection {
     _abortCommand = fail;
     _responseCallback = (buffer, start, end) {
       try {
-        // The rows, but for one whose first value takes 16 MiB or more
-        // (0xfe, as an EOF): read where they lie.
-        if (state == 3 && !iterable && buffer[start] < 0xfe) {
+        // The rows, read where they lie. One whose first value takes 16 MiB or
+        // more starts as an EOF (0xfe), which has fewer than 9 bytes.
+        if (state == 3 &&
+            !iterable &&
+            (buffer[start] < 0xfe ||
+                (buffer[start] == 0xfe && end - start >= 9))) {
+          if (collector case final collector?) {
+            collector.add(buffer, start, end);
+            return;
+          }
           resultSetRows.add(MySQLResultSetRowPacket(
-            values: readTextRow(buffer, start, end, binaryColumns!,
-                integers: integerColumns),
+            values: readTextRow(buffer, start, end, columns!.binary,
+                integers: numbers ? columns!.integers : null),
           ));
+          return;
+        }
+        if (state == 1) {
+          columns = columnsReader!.add(buffer, start, end);
+          if (columns case final columns?) {
+            colDefs = columns.packets;
+            collector = iterable
+                ? null
+                : rows?.collect?.call(columns, rows.known, binary: false);
+            state = 2;
+          }
           return;
         }
         final data = Uint8List.sublistView(buffer, start - 4, end);
@@ -1312,9 +1336,6 @@ class MySQLConnection {
             }
 
             packet = MySQLPacket.decodeColumnCountPacket(data);
-            break;
-          case 1:
-            packet = MySQLPacket.decodeColumnDefPacket(data);
             break;
           case 2:
             packet = MySQLPacket.decodeGenericPacket(data);
@@ -1414,7 +1435,7 @@ class MySQLConnection {
               packet = MySQLPacket.decodeResultSetRowPacket(
                 data,
                 colDefs,
-                binaryColumns: binaryColumns,
+                binaryColumns: columns!.binary,
               );
               final values = (packet.payload as MySQLResultSetRowPacket).values;
               sink!.add(
@@ -1438,7 +1459,9 @@ class MySQLConnection {
                 final resultSet = ResultSet._(
                   resultSetPacket: resultSetPacket,
                   zeroDateBehavior: _zeroDateBehavior,
-                );
+                )
+                  ..resultColumns = columns
+                  ..collected = collector;
 
                 if (currentResultSet != null) {
                   currentResultSet!.next = resultSet;
@@ -1470,7 +1493,7 @@ class MySQLConnection {
               packet = MySQLPacket.decodeResultSetRowPacket(
                 data,
                 colDefs,
-                binaryColumns: binaryColumns,
+                binaryColumns: columns!.binary,
               );
               break;
             }
@@ -1489,25 +1512,8 @@ class MySQLConnection {
           } else if (payload is MySQLPacketColumnCount) {
             state = 1;
             colsCount = payload.columnCount.toInt();
+            columnsReader = ColumnsReader(rows?.known, colsCount);
             return;
-          } else if (payload is MySQLColumnDefinitionPacket) {
-            colDefs.add(payload);
-
-            if (colDefs.length == colsCount) {
-              binaryColumns = List<bool>.generate(
-                colDefs.length,
-                (i) => columnShouldBeBinary(colDefs[i]),
-                growable: false,
-              );
-              if (numbers) {
-                integerColumns = List<bool>.generate(
-                  colDefs.length,
-                  (i) => columnIsInteger(colDefs[i]),
-                  growable: false,
-                );
-              }
-              state = 2;
-            }
           } else if (payload is MySQLResultSetRowPacket) {
             assert(iterable == false);
             resultSetRows.add(payload);
@@ -1877,8 +1883,7 @@ class MySQLConnection {
     bool iterable,
     List<dynamic> params,
   ) async {
-    final key =
-        '${_buildAutoPreparedCacheKey(query, iterable)}::${_paramTypesKey(params)}';
+    final key = (iterable, query, _paramTypesKey(params));
     final cached = _autoPreparedStmtCache.remove(key);
 
     if (cached != null) {
@@ -1903,19 +1908,11 @@ class MySQLConnection {
     return stmt;
   }
 
-  String _buildAutoPreparedCacheKey(String query, bool iterable) {
-    return '${iterable ? 'iter' : 'plain'}::$query';
-  }
-
-  String _paramTypesKey(List<dynamic> params) {
-    final key = StringBuffer();
-    for (final param in params) {
-      key
-        ..write(_determineParamType(_normalizeParam(param))?.intVal ?? -1)
-        ..write(',');
-    }
-    return key.toString();
-  }
+  /// One character for the type of each parameter.
+  String _paramTypesKey(List<dynamic> params) => String.fromCharCodes([
+        for (final param in params)
+          _determineParamType(_normalizeParam(param))?.intVal ?? 0xffff,
+      ]);
 
   /// A statement that changes the schema: the auto-prepared statements may
   /// refer to tables whose columns changed, and MySQL keeps the parameter
@@ -2244,6 +2241,7 @@ class MySQLConnection {
     List<dynamic> params,
     bool iterable, [
     bool numbers = false,
+    RowsWanted? rows,
   ]) async {
     if (!_connected) {
       throw MySQLClientException(
@@ -2293,7 +2291,9 @@ class MySQLConnection {
     int state = 0;
     int colsCount = 0;
     List<MySQLColumnDefinitionPacket> colDefs = [];
-    List<bool>? textualColumns;
+    ColumnsReader? columnsReader;
+    ResultColumns? columns;
+    RowCollector? collector;
     List<MySQLBinaryResultSetRowPacket> resultSetRows = [];
 
     // support for iterable result set
@@ -2359,10 +2359,25 @@ class MySQLConnection {
       try {
         // The rows, read where they lie.
         if (state == 3 && !iterable && buffer[start] == 0) {
+          if (collector case final collector?) {
+            collector.add(buffer, start, end);
+            return;
+          }
           resultSetRows.add(MySQLBinaryResultSetRowPacket(
-            values: readBinaryRow(buffer, start, end, colDefs, textualColumns!,
+            values: readBinaryRow(buffer, start, end, colDefs, columns!.textual,
                 numbers: numbers),
           ));
+          return;
+        }
+        if (state == 1) {
+          columns = columnsReader!.add(buffer, start, end);
+          if (columns case final columns?) {
+            colDefs = columns.packets;
+            collector = iterable
+                ? null
+                : rows?.collect?.call(columns, rows.known, binary: true);
+            state = 2;
+          }
           return;
         }
         final data = Uint8List.sublistView(buffer, start - 4, end);
@@ -2389,9 +2404,6 @@ class MySQLConnection {
             }
 
             packet = MySQLPacket.decodeColumnCountPacket(data);
-            break;
-          case 1:
-            packet = MySQLPacket.decodeColumnDefPacket(data);
             break;
           case 2:
             packet = MySQLPacket.decodeGenericPacket(data);
@@ -2476,7 +2488,7 @@ class MySQLConnection {
               packet = MySQLPacket.decodeBinaryResultSetRowPacket(
                 data,
                 colDefs,
-                textualColumns: textualColumns,
+                textualColumns: columns!.textual,
               );
               final values =
                   (packet.payload as MySQLBinaryResultSetRowPacket).values;
@@ -2501,7 +2513,9 @@ class MySQLConnection {
                 addResult(PreparedStmtResultSet._(
                   resultSetPacket: resultSetPacket,
                   zeroDateBehavior: _zeroDateBehavior,
-                ));
+                )
+                  ..resultColumns = columns
+                  ..collected = collector);
 
                 final eofPayload = MySQLPacket.decodeGenericPacket(data).payload
                     as MySQLPacketEOF;
@@ -2513,7 +2527,7 @@ class MySQLConnection {
               packet = MySQLPacket.decodeBinaryResultSetRowPacket(
                 data,
                 colDefs,
-                textualColumns: textualColumns,
+                textualColumns: columns!.textual,
               );
 
               break;
@@ -2532,18 +2546,8 @@ class MySQLConnection {
           } else if (payload is MySQLPacketColumnCount) {
             state = 1;
             colsCount = payload.columnCount.toInt();
+            columnsReader = ColumnsReader(rows?.known, colsCount);
             return;
-          } else if (payload is MySQLColumnDefinitionPacket) {
-            colDefs.add(payload);
-            //  print(  '  _executePreparedStmt [Debug] -> Column definition: name=${payload.name}, type=${payload.type.intVal}');
-            if (colDefs.length == colsCount) {
-              textualColumns = List<bool>.generate(
-                colDefs.length,
-                (i) => columnShouldBeTextual(colDefs[i]),
-                growable: false,
-              );
-              state = 2;
-            }
           } else if (payload is MySQLBinaryResultSetRowPacket) {
             resultSetRows.add(payload);
           } else {
@@ -2828,6 +2832,14 @@ abstract class IResultSet
   /// Prepared statements and iterable result sets does not supprot this
   IResultSet? next;
 
+  /// Daravel: the columns of a buffered result, to give back as
+  /// [RowsWanted.known] with the next execution of the statement.
+  ResultColumns? resultColumns;
+
+  /// Daravel: what [RowsWanted.collect] made, with the rows, which [rows]
+  /// then has not.
+  RowCollector? collected;
+
   IResultSet? _current;
 
   @override
@@ -2919,6 +2931,12 @@ class IterableResultSet with IterableMixin<IResultSet> implements IResultSet {
       onCancel: onCancel,
     );
   }
+
+  @override
+  ResultColumns? resultColumns;
+
+  @override
+  RowCollector? collected;
 
   @override
   IResultSet? get next => throw UnimplementedError();
@@ -3379,6 +3397,10 @@ class _NamedParamConversionResult {
 
   const _NamedParamConversionResult(this.query, this.paramNames);
 }
+
+/// Daravel: what an auto-prepared statement is kept by: whether its rows are
+/// streamed, the SQL, and the types of the parameters.
+typedef _StmtKey = (bool, String, String);
 
 /// Daravel: [MySQLConnection.executeIf]'s statement was not sent.
 class _NotSent implements Exception {

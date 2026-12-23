@@ -5,6 +5,7 @@ import 'package:crypto/crypto.dart' show sha256;
 
 import '../column_rows.dart';
 import '../result_buffer.dart';
+import '../row_buffer.dart';
 import '../statement_cache.dart';
 import 'pg_session_state.dart';
 
@@ -138,8 +139,7 @@ final class PgStatement {
   int uses = 0;
 
   /// How much its last `ResultBuffer` needed, for the next one.
-  int bytes = 0;
-  int cells = 0;
+  final RowBufferSize size = RowBufferSize();
 
   /// The columns it gave the last time: the same object while the server
   /// describes them the same.

@@ -349,6 +349,7 @@ ctor CanRule.new(0) required String
 ctor CanRule.new(1) optional List<Object?> = const []
 ctor CancellationToken.new generative
 ctor Cast.new const generative
+ctor CellKind.new generative
 ctor ChannelDescription.new const generative
 ctor ChannelDescription.new(events:) required List<BroadcastEventSchema>
 ctor ChannelDescription.new(parameters:) required List<String>
@@ -2186,6 +2187,13 @@ ctor ResponseSequence.new(0) required List<ClientResponse>
 ctor ResponseTooLargeException.new generative
 ctor ResponseTooLargeException.new(0) required Uri
 ctor ResponseTooLargeException.new(1) required int
+ctor ResultBuffer.new generative
+ctor ResultBuffer.new(0) required ColumnTable
+ctor ResultBuffer.new(1) required int
+ctor ResultBuffer.new(2) required Uint8List
+ctor ResultBuffer.new(3) required Int32List
+ctor ResultBuffer.new(boxed:) optional List<Object?> = const <Object?>[]
+ctor ResultBuffer.new(plain:) optional bool = false
 ctor RetryAllResult.new const generative
 ctor RetryAllResult.new(after:) required int
 ctor RetryAllResult.new(remaining:) required int
@@ -2266,6 +2274,9 @@ ctor RouteResponse.new(shape:) optional ResponseShape = ResponseShape.item
 ctor RouteResponse.new(status:) optional int?
 ctor Router.new generative
 ctor RoutesNotifications.new generative
+ctor RowBuffer.new generative
+ctor RowBuffer.new(0) required RowBufferSize
+ctor RowBufferSize.new generative
 ctor RsaJwtKey.fromJwk factory
 ctor RsaJwtKey.fromJwk(0) required Map<String, Object?>
 ctor RsaJwtKey.new generative
@@ -4127,9 +4138,13 @@ lib database.dart phpJsonEncode
 lib database.dart relationTokenMembers
 lib database.dart rfc3986Query
 lib database.dart urlWindow
+lib database_driver.dart CellKind
 lib database_driver.dart ColumnRows
 lib database_driver.dart ColumnSelect
 lib database_driver.dart ColumnTable
+lib database_driver.dart ResultBuffer
+lib database_driver.dart RowBuffer
+lib database_driver.dart RowBufferSize
 lib database_driver.dart StatementCache
 lib foundation.dart App
 lib foundation.dart AppConfig
@@ -6072,6 +6087,33 @@ member Cast.set abstract method -> Object?
 member Cast.set(0) required Object?
 member Cast.string field static const Cast
 member Cast.vector field static const Cast
+member CellKind.boolean field static const int
+member CellKind.boxed field static const int
+member CellKind.bytes field static const int
+member CellKind.digits field static const int
+member CellKind.flag field static const int
+member CellKind.flagDigits field static const int
+member CellKind.float32Be field static const int
+member CellKind.float32Le field static const int
+member CellKind.float64Be field static const int
+member CellKind.float64Le field static const int
+member CellKind.int16Be field static const int
+member CellKind.int16Le field static const int
+member CellKind.int32Be field static const int
+member CellKind.int32Le field static const int
+member CellKind.int64Be field static const int
+member CellKind.int64Le field static const int
+member CellKind.int8 field static const int
+member CellKind.mysqlDate field static const int
+member CellKind.mysqlDateTime field static const int
+member CellKind.pgDate field static const int
+member CellKind.pgTimestamp field static const int
+member CellKind.pgTimestampTz field static const int
+member CellKind.text field static const int
+member CellKind.uint16Le field static const int
+member CellKind.uint32Le field static const int
+member CellKind.uint64Le field static const int
+member CellKind.uint8 field static const int
 member ChannelDescription.channel getter -> String
 member ChannelDescription.events field final List<BroadcastEventSchema>
 member ChannelDescription.parameters field final List<String>
@@ -13436,6 +13478,47 @@ member ResponseShape.raw value
 member ResponseShape.simplePaginated value
 member ResponseTooLargeException.maxBytes field final int
 member ResponseTooLargeException.url field final Uri
+member ResultBuffer.[] operator -> Map<String, Object?>
+member ResultBuffer.[](0) required int
+member ResultBuffer.[]= operator -> void
+member ResultBuffer.[]=(0) required int
+member ResultBuffer.[]=(1) required Map<String, Object?>
+member ResultBuffer.asciiRoom field static const int
+member ResultBuffer.boxed field final List<Object?>
+member ResultBuffer.bytes field final Uint8List
+member ResultBuffer.cells field final Int32List
+member ResultBuffer.columns field final ColumnTable
+member ResultBuffer.endOf method -> int
+member ResultBuffer.endOf(0) required int
+member ResultBuffer.endOf(1) required int
+member ResultBuffer.isNull method -> bool
+member ResultBuffer.isNull(0) required int
+member ResultBuffer.isNull(1) required int
+member ResultBuffer.isPlainNumber method -> bool
+member ResultBuffer.isPlainNumber(0) required int
+member ResultBuffer.kindOf method -> int
+member ResultBuffer.kindOf(0) required int
+member ResultBuffer.length field final int
+member ResultBuffer.length= setter int
+member ResultBuffer.mostBytes field static const int
+member ResultBuffer.plain field final bool
+member ResultBuffer.putAscii method -> int
+member ResultBuffer.putAscii(0) required int
+member ResultBuffer.putAscii(1) required int
+member ResultBuffer.putAscii(2) required Uint8List
+member ResultBuffer.putAscii(3) required int
+member ResultBuffer.putDateTime static method -> int
+member ResultBuffer.putDateTime(0) required int
+member ResultBuffer.putDateTime(1) required Uint8List
+member ResultBuffer.putDateTime(2) required int
+member ResultBuffer.startOf method -> int
+member ResultBuffer.startOf(0) required int
+member ResultBuffer.startOf(1) required int
+member ResultBuffer.value method -> Object?
+member ResultBuffer.value(0) required int
+member ResultBuffer.value(1) required int
+member ResultBuffer.values method -> List<Object?>
+member ResultBuffer.values(0) required int
 member RetryAllResult.after field final int
 member RetryAllResult.remaining field final int
 member RetryAllResult.retried field final List<String>
@@ -13791,6 +13874,22 @@ member Router.ws(slowClientCode:) optional int = 1008
 member RoutesNotifications.routeNotificationFor abstract method -> Object?
 member RoutesNotifications.routeNotificationFor(0) required String
 member RoutesNotifications.routeNotificationFor(1) required Notification
+member RowBuffer.boxed field final List<Object?>
+member RowBuffer.bytes field var Uint8List
+member RowBuffer.cells field var Int32List
+member RowBuffer.length field var int
+member RowBuffer.lists method -> List<List<Object?>>
+member RowBuffer.lists(0) required ColumnTable
+member RowBuffer.result method -> ResultBuffer
+member RowBuffer.result(0) required ColumnTable
+member RowBuffer.roomFor method -> Int32List
+member RowBuffer.roomFor(0) required int
+member RowBuffer.roomFor(1) required int
+member RowBuffer.size field var int
+member RowBuffer.takes method -> bool
+member RowBuffer.takes(0) required int
+member RowBufferSize.bytes field var int
+member RowBufferSize.cells field var int
 member RsaJwtKey.algorithm getter -> JwtAlgorithm
 member RsaJwtKey.exponent field final BigInt
 member RsaJwtKey.length getter -> int
@@ -17088,6 +17187,7 @@ type CancelOnTimeout enum
 type CancellationListener final class
 type CancellationToken final class
 type Cast sealed class
+type CellKind abstract final class
 type ChannelAuthorizer typedef FutureOr<Object?> Function(Authenticatable, Map<String, String>)
 type ChannelDescription final class
 type ChannelMembershipService final class with PrioritizedService implements CoordinatorService, WorkerAwareService
@@ -17675,6 +17775,7 @@ type ResponseBody sealed class
 type ResponseSequence final class
 type ResponseShape enum
 type ResponseTooLargeException final class extends DaravelException
+type ResultBuffer final class extends ListBase<Map<String, Object?>>
 type RetryAllResult final class
 type RetryAllRunningException final class extends DaravelException
 type RetryableErrors abstract interface class
@@ -17695,6 +17796,8 @@ type RouteRejection enum
 type RouteResponse final class
 type Router final class
 type RoutesNotifications abstract interface class
+type RowBuffer final class
+type RowBufferSize final class
 type RsaJwtKey final class extends JwtKey
 type Rule abstract class
 type RuleBuilder final class

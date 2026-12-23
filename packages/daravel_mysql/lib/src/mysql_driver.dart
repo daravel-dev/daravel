@@ -7,6 +7,7 @@ import 'package:daravel/daravel.dart';
 import 'package:daravel/database_driver.dart';
 
 import 'bindings.dart';
+import 'mysql_rows.dart';
 import 'wire/exception.dart';
 import 'wire/mysql_dart.dart' as my;
 
@@ -1758,7 +1759,7 @@ final class MySqlDriver
       }, ownTransaction: true);
 
   /// The columns of the statements run last.
-  final StatementCache<_MySqlColumns> _columns = StatementCache();
+  final StatementCache<my.ResultColumns> _columns = StatementCache();
 
   _MySqlExecutor _executor(
     my.MySQLConnection connection, {
@@ -1781,42 +1782,6 @@ final class _StatementCounts {
   int evictions = 0;
 }
 
-/// The columns of a statement's result, and what follows from them.
-final class _MySqlColumns {
-  _MySqlColumns(this._columns)
-    : readers = [for (final column in _columns) _MySqlExecutor._reader(column)];
-
-  final List<my.ResultSetColumn> _columns;
-
-  /// How each column is read ([_MySqlExecutor._reader]).
-  final List<_Reader?> readers;
-
-  /// The names, or null when two of them are the same.
-  late final ColumnTable? table = _tableOf([
-    for (final column in _columns) column.name,
-  ]);
-
-  static ColumnTable? _tableOf(List<String> names) =>
-      names.toSet().length == names.length ? ColumnTable(names) : null;
-
-  /// Whether a result with [columns] has these.
-  bool fits(List<my.ResultSetColumn> columns) {
-    if (columns.length != _columns.length) {
-      return false;
-    }
-    for (var i = 0; i < columns.length; i++) {
-      final a = columns[i];
-      final b = _columns[i];
-      if (a.type.intVal != b.type.intVal ||
-          a.length != b.length ||
-          a.name != b.name) {
-        return false;
-      }
-    }
-    return true;
-  }
-}
-
 /// Runs statements on one connection (a pooled one, or a transaction's).
 final class _MySqlExecutor implements ColumnSelect, UnpreparedExecutor {
   _MySqlExecutor(
@@ -1830,7 +1795,9 @@ final class _MySqlExecutor implements ColumnSelect, UnpreparedExecutor {
   }) : _told = _connection.transactionOpen;
 
   final my.MySQLConnection _connection;
-  final StatementCache<_MySqlColumns> _columns;
+
+  /// The columns each statement gave the last time.
+  final StatementCache<my.ResultColumns> _columns;
 
   /// Whether another connection reaches this one's session.
   final my.MayKill mayKill;
@@ -2217,6 +2184,7 @@ final class _MySqlExecutor implements ColumnSelect, UnpreparedExecutor {
     List<Object?> bindings, {
     bool checked = true,
     bool own = false,
+    my.RowsWanted? rows,
   }) async {
     // The server reads a NUL as the end of the text: SELECT 1 followed by
     // a NUL and junk answered as SELECT 1, and two INSERTs split by a NUL
@@ -2240,7 +2208,7 @@ final class _MySqlExecutor implements ColumnSelect, UnpreparedExecutor {
     // for its turn can change that: else it is looked up in its own turn.
     if (!changes &&
         (bindings.isNotEmpty || (seen.waiting == 0 && seen.touch(sql)))) {
-      return _send(sql, bindings);
+      return _send(sql, bindings, rows);
     }
     // In one turn: a statement called after this one (the ROLLBACK of a
     // transaction past its timeout, the SAVEPOINT of the next nested one)
@@ -2252,7 +2220,7 @@ final class _MySqlExecutor implements ColumnSelect, UnpreparedExecutor {
           await _ensureSingle(sql);
         }
         try {
-          return await _send(sql, bindings);
+          return await _send(sql, bindings, rows);
         } finally {
           // Also when it failed: a SET that fails half-way may still have
           // changed the session.
@@ -2266,7 +2234,11 @@ final class _MySqlExecutor implements ColumnSelect, UnpreparedExecutor {
     }
   }
 
-  Future<my.IResultSet> _send(String sql, List<Object?> bindings) async {
+  Future<my.IResultSet> _send(
+    String sql,
+    List<Object?> bindings,
+    my.RowsWanted? rows,
+  ) async {
     final timeout = _queryTimeout;
     final limited = _limit() != null;
     if (!limited && timeout == null) {
@@ -2276,6 +2248,7 @@ final class _MySqlExecutor implements ColumnSelect, UnpreparedExecutor {
         false,
         null,
         true,
+        rows,
       );
     }
     Future<my.IResultSet> running;
@@ -2299,6 +2272,7 @@ final class _MySqlExecutor implements ColumnSelect, UnpreparedExecutor {
         },
         mayKill,
         numbers: true,
+        rows: rows,
       );
     } else {
       running = _connection.execute(
@@ -2307,6 +2281,7 @@ final class _MySqlExecutor implements ColumnSelect, UnpreparedExecutor {
         false,
         null,
         true,
+        rows,
       );
     }
     if (!limited && serverSide && !inTransaction) {
@@ -2351,7 +2326,19 @@ final class _MySqlExecutor implements ColumnSelect, UnpreparedExecutor {
     String sql, [
     List<Object?> bindings = const [],
   ]) async {
-    return _maps(await _run(sql, bindings));
+    final known = _columns[sql];
+    final result = await _run(sql, bindings, rows: my.RowsWanted(known: known));
+    final columns = result.resultColumns;
+    if (columns == null) {
+      return <Map<String, Object?>>[];
+    }
+    if (!identical(columns, known)) {
+      _columns[sql] = columns;
+    }
+    return _maps(
+      result,
+      MySqlColumns.of(columns, binary: bindings.isNotEmpty, known: known),
+    );
   }
 
   @override
@@ -2359,50 +2346,43 @@ final class _MySqlExecutor implements ColumnSelect, UnpreparedExecutor {
     String sql,
     List<Object?> bindings,
   ) async {
-    final result = await _run(sql, bindings);
-    final found = result.cols.toList(growable: false);
-    var columns = _columns[sql];
-    if (columns == null || !columns.fits(found)) {
-      _columns[sql] = columns = _MySqlColumns(found);
+    final known = _columns[sql];
+    final result = await _run(
+      sql,
+      bindings,
+      rows: my.RowsWanted(known: known, collect: MySqlRows.collect),
+    );
+    final columns = result.resultColumns;
+    if (columns == null) {
+      return <Map<String, Object?>>[];
     }
-    final table = columns.table;
+    if (!identical(columns, known)) {
+      _columns[sql] = columns;
+    }
+    if (result.collected case final MySqlRows rows) {
+      return rows.rows;
+    }
     // For duplicate labels keep normal map semantics: last value wins.
-    if (table == null) {
-      return _maps(result);
-    }
+    return _maps(
+      result,
+      MySqlColumns.of(columns, binary: bindings.isNotEmpty, known: known),
+    );
+  }
+
+  static List<Map<String, Object?>> _maps(
+    my.IResultSet result,
+    MySqlColumns columns,
+  ) {
+    final names = columns.names;
     final readers = columns.readers;
-    return ColumnRows.of(table, [
-      for (final row in result.rows) _cells(row.values, readers),
-    ]);
-  }
-
-  /// The [values] of a row as [select] gives them, in their own list: the
-  /// client made it for this row and keeps nothing of it.
-  static List<Object?> _cells(List<Object?> values, List<_Reader?> readers) {
-    for (var i = 0; i < readers.length; i++) {
-      final reader = readers[i];
-      if (reader != null) {
-        final value = values[i];
-        if (value is String) {
-          values[i] = reader(value);
-        }
-      }
-    }
-    return values;
-  }
-
-  static List<Map<String, Object?>> _maps(my.IResultSet result) {
-    final columns = result.cols.toList(growable: false);
-    final names = [for (final column in columns) column.name];
-    final readers = [for (final column in columns) _reader(column)];
     Map<String, Object?>? first;
     return [
       for (final row in result.rows)
         // A row after the first starts as a copy of it, in one block: every
         // value is then written over, and no hash table grows (#750).
         first == null
-            ? first = _row(row, names, readers, <String, Object?>{})
-            : _row(row, names, readers, Map<String, Object?>.of(first)),
+            ? first = _row(row.values, names, readers, <String, Object?>{})
+            : _row(row.values, names, readers, Map<String, Object?>.of(first)),
     ];
   }
 
@@ -2410,113 +2390,24 @@ final class _MySqlExecutor implements ColumnSelect, UnpreparedExecutor {
   /// bool), and dates and times as the server's `Y-m-d H:i:s` text rather
   /// than a local-time `DateTime` (the ORM parses them as UTC).
   ///
-  /// One pass over the values with the column's [_reader]. It replaced
+  /// One pass over the values with the column's reader. It replaced
   /// `assoc()` + `typedAssoc()` + a third map per row, which parsed every
   /// DATETIME into a `DateTime` only to read the text back and built three
   /// 40-entry maps per row: half of the time a 1 000 x 40 result took.
   static Map<String, Object?> _row(
-    my.ResultSetRow row,
+    List<Object?> cells,
     List<String> names,
-    List<_Reader?> readers,
+    List<ColumnReader?> readers,
     Map<String, Object?> values,
   ) {
     for (var i = 0; i < names.length; i++) {
-      final Object? value = row.colAt(i);
+      final value = cells[i];
       final reader = readers[i];
       values[names[i]] = reader == null || value is! String
           ? value
           : reader(value);
     }
     return values;
-  }
-
-  /// How the text of [column] is read, or `null` to keep it as it comes
-  /// (strings, decimals, JSON, bytes). Both protocols deliver dates and times
-  /// as text; [_run] asks for numbers as numbers, and those that do not come
-  /// so (TINYINT(1), an integer that may not fit an `int`, a FLOAT or DOUBLE
-  /// of the text protocol) are read here.
-  static _Reader? _reader(my.ResultSetColumn column) =>
-      switch (column.type.intVal) {
-        // TINYINT(1) is a boolean to mysql_dart; Laravel reads 0/1.
-        0x01 when column.length == 1 => (text) => int.parse(text) > 0 ? 1 : 0,
-        // TINY, SHORT, LONG, LONGLONG, INT24, YEAR; BIGINT UNSIGNED above
-        // 2^63 - 1 does not fit a Dart int.
-        0x01 ||
-        0x02 ||
-        0x03 ||
-        0x08 ||
-        0x09 ||
-        0x0d => (text) => int.tryParse(text) ?? BigInt.parse(text),
-        // FLOAT, DOUBLE.
-        0x04 || 0x05 => double.parse,
-        // DATE and NEWDATE: the binary protocol decoder adds a midnight time
-        // that Laravel never sees.
-        0x0a || 0x0e =>
-          (text) => !_representableDate(text)
-              ? null
-              : text.length > 10
-              ? text.substring(0, 10)
-              : text,
-        // TIMESTAMP, DATETIME, TIMESTAMP2, DATETIME2.
-        0x07 ||
-        0x0c ||
-        0x11 ||
-        0x12 => (text) => _representableDate(text) ? text : null,
-        _ => null,
-      };
-
-  /// Whether the date in [text] (`Y-m-d`, with or without a time) is one a
-  /// `DateTime` can represent. The zero date `0000-00-00`, a zero month or
-  /// day and an invalid day (`2024-02-30` under ALLOW_INVALID_DATES) read as
-  /// null, as `mysql_dart`'s `ZeroDateBehavior.convertToNull` did. Text in
-  /// another form is kept as it is.
-  static bool _representableDate(String text) {
-    if (text.length < 10) {
-      return true;
-    }
-    final year = _digits(text, 0, 4);
-    final month = _digits(text, 5, 7);
-    final day = _digits(text, 8, 10);
-    if (year < 0 || month < 0 || day < 0) {
-      return true;
-    }
-    if (month < 1 || month > 12 || day < 1) {
-      return false;
-    }
-    final int daysInMonth;
-    if (month == 2) {
-      final leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
-      daysInMonth = leap ? 29 : 28;
-    } else {
-      daysInMonth = const [
-        31,
-        0,
-        31,
-        30,
-        31,
-        30,
-        31,
-        31,
-        30,
-        31,
-        30,
-        31,
-      ][month - 1];
-    }
-    return day <= daysInMonth;
-  }
-
-  /// The decimal number in `text[start, end)`, or -1 for a non-digit.
-  static int _digits(String text, int start, int end) {
-    var value = 0;
-    for (var i = start; i < end; i++) {
-      final digit = text.codeUnitAt(i) - 0x30;
-      if (digit < 0 || digit > 9) {
-        return -1;
-      }
-      value = value * 10 + digit;
-    }
-    return value;
   }
 
   @override
@@ -2669,9 +2560,6 @@ final class _MySqlExecutor implements ColumnSelect, UnpreparedExecutor {
     return id == BigInt.zero ? null : id.toInt();
   }
 }
-
-/// Reads a column's text into the value Laravel sees.
-typedef _Reader = Object? Function(String text);
 
 /// Where `DB_QUERY_TIMEOUT` is enforced on MySQL and MariaDB
 /// ([MySqlDriver.statementTimeoutMode]).
