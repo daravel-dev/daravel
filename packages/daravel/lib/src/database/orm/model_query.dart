@@ -1270,15 +1270,6 @@ final class ModelQuery<T extends Model> {
   /// The SQL this query runs, with `?` placeholders, for debugging.
   String toSql() => prepared().toSql();
 
-  T _hydrate(Map<String, Object?> row) {
-    queryRow = row;
-    try {
-      return definition.hydrate(row, db: _db);
-    } finally {
-      queryRow = null;
-    }
-  }
-
   Future<ModelCollection<T>> _hydrateAll(
     List<Map<String, Object?>> rows,
   ) async {
@@ -1303,7 +1294,15 @@ final class ModelQuery<T extends Model> {
       ];
     }
     final autoload = _autoload || Model.automaticallyEagerLoad;
-    final models = ModelCollection<T>([for (final row in rows) _hydrate(row)]);
+    makingModelsOfQueryRows = true;
+    final ModelCollection<T> models;
+    try {
+      models = ModelCollection<T>([
+        for (final row in rows) definition.hydrate(row, db: _db),
+      ]);
+    } finally {
+      makingModelsOfQueryRows = false;
+    }
     final allowed = Future<bool>.value(true);
     for (final model in models) {
       final fired = Model.fireRetrieved(model, allowed);

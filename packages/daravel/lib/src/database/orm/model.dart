@@ -522,7 +522,7 @@ abstract base class Model implements JsonSerializable, Responsable {
   void hydrateFrom(Map<String, Object?> row, {DatabaseManager? db}) {
     // One copy of the row, which `_original` shares until the first write.
     final attributes = Map<String, Object?>.of(row);
-    if (!identical(row, queryRow)) {
+    if (!makingModelsOfQueryRows) {
       attributes.updateAll(
         (_, value) => _isMutable(value) ? _copied(value) : value,
       );
@@ -2429,8 +2429,8 @@ abstract base class Model implements JsonSerializable, Responsable {
   /// and the one met again is an error. A loop always gets there, and the
   /// JSON of an ordinary answer keeps nothing.
   Object? _serializeHeld(String name, Object? value) {
-    if (value is! Model && value is! Iterable && value is! Map) {
-      return _serialize(value);
+    if (value == null) {
+      return null;
     }
     final deep = _jsonDepth >= _jsonLoopDepth;
     if (deep) {
