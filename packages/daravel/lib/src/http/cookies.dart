@@ -1,4 +1,5 @@
 import 'dart:io' show HttpDate;
+import 'dart:typed_data';
 
 import '../foundation/clock.dart';
 import '../foundation/php.dart';
@@ -26,6 +27,10 @@ Map<String, String> parseRequestCookies(Headers headers) {
 }
 
 String _decode(String value) {
+  final ascii = _decodeAscii(value);
+  if (ascii != null) {
+    return ascii;
+  }
   try {
     return Uri.decodeQueryComponent(value);
   } on ArgumentError {
@@ -34,6 +39,66 @@ String _decode(String value) {
     return value;
   }
 }
+
+/// `Uri.decodeQueryComponent` of a [value] that is ASCII, before and after:
+/// an encrypted cookie, a token. Null for any other, for that to read.
+String? _decodeAscii(String value) {
+  var changes = false;
+  for (var i = 0; i < value.length; i++) {
+    final unit = value.codeUnitAt(i);
+    if (unit >= 0x80) {
+      return null;
+    }
+    if (unit == 0x25 || unit == 0x2B) {
+      changes = true;
+    }
+  }
+  if (!changes) {
+    return value;
+  }
+  final out = Uint8List(value.length);
+  var at = 0;
+  for (var i = 0; i < value.length; i++) {
+    final unit = value.codeUnitAt(i);
+    if (unit == 0x25) {
+      if (i + 2 >= value.length) {
+        return null;
+      }
+      final high = _hexDigit(value.codeUnitAt(i + 1));
+      final low = _hexDigit(value.codeUnitAt(i + 2));
+      // Not an escape (-1), or a byte past ASCII.
+      if (high < 0 || low < 0 || high > 7) {
+        return null;
+      }
+      out[at++] = high << 4 | low;
+      i += 2;
+    } else {
+      out[at++] = unit == 0x2B ? 0x20 : unit;
+    }
+  }
+  return String.fromCharCodes(out, 0, at);
+}
+
+int _hexDigit(int unit) => switch (unit) {
+  >= 0x30 && <= 0x39 => unit - 0x30,
+  >= 0x41 && <= 0x46 => unit - 0x37,
+  >= 0x61 && <= 0x66 => unit - 0x57,
+  _ => -1,
+};
+
+/// [HttpDate.format] of [moment], which a page's cookies ask for more than
+/// once, and the pages of one second too.
+String _httpDate(DateTime moment) {
+  final second = moment.millisecondsSinceEpoch ~/ 1000;
+  if (second != _dateSecond) {
+    _date = HttpDate.format(moment);
+    _dateSecond = second;
+  }
+  return _date;
+}
+
+int? _dateSecond;
+String _date = '';
 
 /// A `Set-Cookie` header value in the format Laravel sends (Symfony's
 /// `Cookie::__toString`): the value is `rawurlencode`d, attributes are
@@ -60,13 +125,13 @@ String formatSetCookie(
     final past = Clock.now().toUtc().subtract(
       const Duration(seconds: 31536001),
     );
-    buffer.write('deleted; expires=${HttpDate.format(past)}; Max-Age=0');
+    buffer.write('deleted; expires=${_httpDate(past)}; Max-Age=0');
   } else {
     buffer.write(phpRawUrlEncode(value));
     if (maxAge != null) {
       final seconds = maxAge.inSeconds < 0 ? 0 : maxAge.inSeconds;
       final expires = Clock.now().toUtc().add(Duration(seconds: seconds));
-      buffer.write('; expires=${HttpDate.format(expires)}; Max-Age=$seconds');
+      buffer.write('; expires=${_httpDate(expires)}; Max-Age=$seconds');
     }
   }
   buffer.write('; path=$path');
@@ -93,8 +158,10 @@ String formatSetCookie(
   return buffer.toString();
 }
 
+final RegExp _notInName = RegExp(r'[=,; \t\r\n\x0b\x0c]');
+
 void _checkName(String name) {
-  if (name.isEmpty || RegExp(r'[=,; \t\r\n\x0b\x0c]').hasMatch(name)) {
+  if (name.isEmpty || _notInName.hasMatch(name)) {
     throw ArgumentError.value(name, 'name', 'not a valid cookie name');
   }
 }

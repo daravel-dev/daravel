@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'php_json_writer.dart';
 import 'php_serialize.dart';
@@ -6,26 +7,46 @@ import 'php_serialize.dart';
 /// PHP's `rawurlencode`: every byte of the UTF-8 encoding except
 /// `A-Z a-z 0-9 - _ . ~` becomes `%XX` (upper case).
 String phpRawUrlEncode(String value) {
-  final out = StringBuffer();
-  for (final byte in utf8.encode(value)) {
-    final unreserved =
-        (byte >= 0x41 && byte <= 0x5A) ||
-        (byte >= 0x61 && byte <= 0x7A) ||
-        (byte >= 0x30 && byte <= 0x39) ||
-        byte == 0x2D ||
-        byte == 0x2E ||
-        byte == 0x5F ||
-        byte == 0x7E;
-    if (unreserved) {
-      out.writeCharCode(byte);
-    } else {
-      out
-        ..write('%')
-        ..write(byte.toRadixString(16).toUpperCase().padLeft(2, '0'));
+  var kept = 0;
+  while (kept < value.length && _isUnreserved(value.codeUnitAt(kept))) {
+    kept++;
+  }
+  if (kept == value.length) {
+    return value;
+  }
+  final bytes = utf8.encode(value);
+  var escapes = 0;
+  for (final byte in bytes) {
+    if (!_isUnreserved(byte)) {
+      escapes++;
     }
   }
-  return out.toString();
+  final out = Uint8List(bytes.length + 2 * escapes);
+  var at = 0;
+  for (final byte in bytes) {
+    if (_isUnreserved(byte)) {
+      out[at++] = byte;
+    } else {
+      out[at] = 0x25;
+      out[at + 1] = _upperHex.codeUnitAt(byte >> 4);
+      out[at + 2] = _upperHex.codeUnitAt(byte & 0xf);
+      at += 3;
+    }
+  }
+  return String.fromCharCodes(out);
 }
+
+const String _upperHex = '0123456789ABCDEF';
+
+/// `A-Z a-z 0-9 - _ . ~`.
+bool _isUnreserved(int unit) =>
+    (unit >= 0x61 && unit <= 0x7A) ||
+    (unit >= 0x41 && unit <= 0x5A) ||
+    (unit >= 0x30 && unit <= 0x39) ||
+    unit == 0x2D ||
+    unit == 0x2E ||
+    unit == 0x5F ||
+    unit == 0x7E;
 
 /// Rewrites [json] (the output of `dart:convert`'s encoder) into the bytes
 /// PHP's `json_encode()` writes with default flags: `/` becomes `\/` and

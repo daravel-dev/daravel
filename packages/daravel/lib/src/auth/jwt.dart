@@ -10,6 +10,7 @@ import 'package:cryptography/cryptography.dart' as cg;
 
 import '../foundation/exceptions.dart';
 import '../foundation/hmac_keys.dart';
+import '../foundation/hmac_sha256.dart';
 import '../http/request.dart';
 import 'contracts.dart';
 import 'ed25519_key_pairs.dart';
@@ -103,6 +104,17 @@ final class HmacJwtKey extends JwtKey {
 
   /// The shared secret.
   final Uint8List secret;
+
+  HmacSha256? _made;
+
+  /// The HMAC under [secret], made once for as long as it holds the same
+  /// bytes.
+  HmacSha256 get _mac {
+    final made = _made;
+    return made != null && made.isFor(secret)
+        ? made
+        : _made = HmacSha256(secret);
+  }
 
   @override
   JwtAlgorithm get algorithm => JwtAlgorithm.hs256;
@@ -701,10 +713,10 @@ final class JwtCodec {
     }
   }
 
-  Future<List<int>> _sign(JwtKey key, List<int> input) async {
+  Future<List<int>> _sign(JwtKey key, Uint8List input) async {
     switch (key) {
       case HmacJwtKey():
-        return crypto.Hmac(crypto.sha256, key.secret).convert(input).bytes;
+        return key._mac.convert(input);
       case Ed25519JwtKey():
         final seed = key.seed;
         if (seed == null) {
@@ -730,13 +742,10 @@ final class JwtCodec {
     }
   }
 
-  Future<bool> _verify(JwtKey key, List<int> input, List<int> signature) {
+  Future<bool> _verify(JwtKey key, Uint8List input, List<int> signature) {
     switch (key) {
       case HmacJwtKey():
-        final expected = crypto.Hmac(
-          crypto.sha256,
-          key.secret,
-        ).convert(input).bytes;
+        final expected = key._mac.convert(input);
         return Future<bool>.value(constantTimeBytesEquals(expected, signature));
       case Ed25519JwtKey():
         if (signature.length != 64) {
@@ -769,13 +778,20 @@ final class JwtCodec {
   /// §2), so that a token has one spelling. The decoder of `dart:convert`
   /// alone reads the standard alphabet and padding too.
   static List<int> _segment(String segment) {
-    if (!_base64Url.hasMatch(segment)) {
-      throw const FormatException('Not unpadded base64url.');
+    for (var i = 0; i < segment.length; i++) {
+      final unit = segment.codeUnitAt(i);
+      final ok =
+          (unit >= 0x61 && unit <= 0x7a) ||
+          (unit >= 0x41 && unit <= 0x5a) ||
+          (unit >= 0x30 && unit <= 0x39) ||
+          unit == 0x2d ||
+          unit == 0x5f;
+      if (!ok) {
+        throw const FormatException('Not unpadded base64url.');
+      }
     }
     return _decode(segment);
   }
-
-  static final RegExp _base64Url = RegExp(r'^[A-Za-z0-9_-]*$');
 
   /// The bytes of a member of a JSON Web Key, padded or not.
   static List<int> _decode(String segment) =>
