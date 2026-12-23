@@ -225,8 +225,9 @@ final class PostgresDriver
         osError,
       ),
       pg.PgException(:final message, :final severity)
-          when error is! pg.ServerException &&
-              message.contains('does not support SSL') =>
+          when error is pg.BadCertificateException ||
+              (error is! pg.ServerException &&
+                  message.contains('does not support SSL')) =>
         pg.PgException('$message$why', severity: severity),
       _ => error,
     };

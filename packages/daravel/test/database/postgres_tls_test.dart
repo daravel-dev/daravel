@@ -68,8 +68,8 @@ void main() {
       await expectLater(
         db.connect(),
         throwsA(
-          isA<TlsException>().having(
-            (e) => e.message,
+          isA<Exception>().having(
+            (e) => '$e',
             'message',
             allOf(contains('DB_SSLROOTCERT'), contains('DB_SSLMODE=disable')),
           ),
