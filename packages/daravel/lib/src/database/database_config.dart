@@ -642,6 +642,9 @@ final class DatabaseConfig implements ConfigSection {
           'idle_transaction_timeout': env.maybeString(
             'DB_IDLE_TRANSACTION_TIMEOUT',
           ),
+          // `package` for the client of package:postgres.
+          'client': env.maybeString('DB_PGSQL_CLIENT'),
+          'statement_cache_size': env.maybeString('DB_STATEMENT_CACHE_SIZE'),
           // Laravel's 'search_path' (8 calls it 'schema').
           'search_path':
               env.maybeString('DB_SEARCH_PATH') ?? env.maybeString('DB_SCHEMA'),

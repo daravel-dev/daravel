@@ -840,6 +840,44 @@ misses while `Prepared_stmt_count` stays well below the limit says a
 larger cache would help. `MySqlDriver(statementCacheSize:, metrics:)` sets
 both when you build the driver yourself.
 
+### The PostgreSQL client
+
+Queries and transactions reach PostgreSQL through a client that is part of
+Daravel. It sends a whole query in one write and reads the reply in one
+pass, which costs about half the CPU of `package:postgres`, the client of
+1.32 and before. Values, errors (`ServerException` and its subclasses) and
+the rules of the pool are the same. `package:postgres` still serves
+`LISTEN` and the migration lock.
+
+`DB_PGSQL_CLIENT=package` goes back to `package:postgres` for everything
+(`client` in a connection's options). Use it if you find a difference, and
+please report it.
+
+A connection prepares a statement by name once it has run a few times, and
+the server then neither parses nor describes it again. Each connection
+keeps up to `DB_STATEMENT_CACHE_SIZE` of them (100 by default); past that
+many the least recently used one is closed. `0` keeps none: every query is
+then parsed as it comes, as before 1.33. You need not think of these cases:
+
+- **PgBouncer and other poolers.** The next query may reach another
+  server process, so nothing is kept there. Daravel finds out by itself: the
+  process that answers is not the one the connection was opened with.
+- **A migration that changes a table while the application runs.** The
+  first query that meets the change is prepared again and answered. Inside a
+  transaction that is impossible, so a `*` query (most ORM queries have
+  one) is not run by name there. A column that changes its *type* can still fail
+  one transaction for each connection, with `0A000` or an error about the
+  type; the next one works.
+- **`DISCARD ALL`, `DEALLOCATE ALL`.** The connection prepares again.
+
+By itself PostgreSQL goes over to one plan for all values (a *generic plan*)
+once a kept statement has run five times, and with a value that is rare in
+its table such a plan can take a hundred times as long. So a connection that
+keeps statements sets `plan_cache_mode` to `force_custom_plan` for its
+session (PostgreSQL 12 and later): each run is planned for the values at
+hand, as without kept statements. A `plan_cache_mode` that you set for the
+role or the database stays.
+
 ## Migrations
 
 <!-- include: packages/daravel/test/docs/guide_examples_test.dart#migration -->
@@ -1015,6 +1053,14 @@ or add it again in a new one after a change that has run. Editing a migration
 that production has run helps new databases only. When a list goes and none
 takes its place, or a second list of the column goes with the one that is
 replaced, `migrate` prints the constraint and the statement that puts it back. More in [Upgrading](upgrading.md#postgresql).
+
+A migration that runs while the application serves requests: on PostgreSQL a
+new or dropped column does not disturb the statements its connections keep
+([The PostgreSQL client](#the-postgresql-client)). A column that changes its
+type can fail one transaction for each connection. When that must not happen,
+add a column of the new type, fill it, let the application use it, and drop
+the old one in a later deploy; or run with `DB_STATEMENT_CACHE_SIZE=0` during
+the change.
 
 ### Generated columns
 

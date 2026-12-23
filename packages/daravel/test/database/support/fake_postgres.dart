@@ -1,0 +1,182 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
+/// Messages as a PostgreSQL server writes them.
+abstract final class Reply {
+  static Uint8List message(String type, [List<int> body = const []]) =>
+      Uint8List.fromList([
+        type.codeUnitAt(0),
+        ...int32(body.length + 4),
+        ...body,
+      ]);
+
+  static List<int> int16(int value) => [value >> 8 & 255, value & 255];
+
+  static List<int> int32(int value) =>
+      (ByteData(4)..setInt32(0, value)).buffer.asUint8List();
+
+  static List<int> int64(int value) =>
+      (ByteData(8)..setInt64(0, value)).buffer.asUint8List();
+
+  static List<int> text(String value) => [...utf8.encode(value), 0];
+
+  static Uint8List authentication(int kind, [List<int> body = const []]) =>
+      message('R', [...int32(kind), ...body]);
+
+  static Uint8List key(int pid, int secret) =>
+      message('K', [...int32(pid), ...int32(secret)]);
+
+  static Uint8List ready([String status = 'I']) =>
+      message('Z', [status.codeUnitAt(0)]);
+
+  /// What a server that trusts everybody says first.
+  static List<int> get trusted => [
+    ...authentication(0),
+    ...message('S', [...text('server_version'), ...text('17.0')]),
+    ...key(4711, 42),
+    ...ready(),
+  ];
+
+  static Uint8List columns(Map<String, int> types) => message('T', [
+    ...int16(types.length),
+    for (final MapEntry(:key, :value) in types.entries) ...[
+      ...text(key),
+      ...int32(0),
+      ...int16(0),
+      ...int32(value),
+      ...int16(-1),
+      ...int32(-1),
+      ...int16(1),
+    ],
+  ]);
+
+  static Uint8List row(List<List<int>?> values) => message('D', [
+    ...int16(values.length),
+    for (final value in values)
+      if (value == null)
+        ...int32(-1)
+      else ...[
+        ...int32(value.length),
+        ...value,
+      ],
+  ]);
+
+  static Uint8List error(
+    String code,
+    String text, {
+    String severity = 'ERROR',
+  }) => message('E', [
+    ...utf8.encode('S$severity'),
+    0,
+    ...utf8.encode('V$severity'),
+    0,
+    ...utf8.encode('C$code'),
+    0,
+    ...utf8.encode('M$text'),
+    0,
+    0,
+  ]);
+
+  static Uint8List done(String tag) => message('C', text(tag));
+
+  /// The reply to Parse, Bind, Describe, Execute, Close, Sync.
+  static List<int> result(
+    Map<String, int> types,
+    List<List<List<int>?>> rows, {
+    String status = 'I',
+  }) => [
+    ...message('1'),
+    ...message('2'),
+    ...columns(types),
+    for (final values in rows) ...row(values),
+    ...done('SELECT ${rows.length}'),
+    ...message('3'),
+    ...ready(status),
+  ];
+}
+
+/// One client of a [FakePostgres].
+final class FakeSession {
+  FakeSession(this.socket);
+
+  final Socket socket;
+
+  /// The messages read, as their type and body; the startup message, which has
+  /// no type, is ''.
+  final List<(String, Uint8List)> messages = [];
+
+  void send(List<int> bytes) => socket.add(bytes);
+}
+
+/// A server that answers as a test tells it: the startup message, and every
+/// batch that ends in Sync or is a Query or a password.
+final class FakePostgres {
+  FakePostgres._(this._server);
+
+  static Future<FakePostgres> start({
+    required FutureOr<void> Function(FakeSession session, String last) onBatch,
+    void Function(Uint8List request)? onCancel,
+  }) async {
+    final server = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+    final fake = FakePostgres._(server);
+    server.listen((socket) {
+      socket.setOption(SocketOption.tcpNoDelay, true);
+      fake.sessions++;
+      final session = FakeSession(socket);
+      fake._sockets.add(socket);
+      final pending = BytesBuilder();
+      var isOpen = false;
+      socket.done.ignore();
+      socket.listen(
+        (chunk) async {
+          pending.add(chunk);
+          var bytes = pending.takeBytes();
+          while (bytes.length >= (isOpen ? 5 : 8)) {
+            final data = ByteData.sublistView(bytes);
+            final length = isOpen ? 1 + data.getInt32(1) : data.getInt32(0);
+            if (bytes.length < length) {
+              break;
+            }
+            final message = Uint8List.sublistView(bytes, 0, length);
+            bytes = Uint8List.sublistView(bytes, length);
+            if (!isOpen && data.getInt32(4) == 80877102) {
+              onCancel?.call(message);
+              socket.destroy();
+              return;
+            }
+            final type = isOpen ? String.fromCharCode(message[0]) : '';
+            session.messages.add((
+              type,
+              Uint8List.sublistView(message, isOpen ? 5 : 8),
+            ));
+            isOpen = true;
+            if (const {'', 'S', 'Q', 'p'}.contains(type)) {
+              await onBatch(session, type);
+            }
+          }
+          pending.add(bytes);
+        },
+        onError: (_) {},
+        cancelOnError: true,
+      );
+    });
+    return fake;
+  }
+
+  final ServerSocket _server;
+  final List<Socket> _sockets = [];
+
+  /// The connections that came, cancel requests too.
+  int sessions = 0;
+
+  int get port => _server.port;
+
+  Future<void> stop() async {
+    await _server.close();
+    for (final socket in _sockets) {
+      socket.destroy();
+    }
+  }
+}

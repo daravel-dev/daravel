@@ -893,8 +893,51 @@ batas menandakan cache yang lebih besar akan membantu.
 `MySqlDriver(statementCacheSize:, metrics:)` mengatur keduanya bila Anda
 membuat driver sendiri.
 
+### Client PostgreSQL
+<!-- sha256:f9e075aad452 -->
+
+Query dan transaksi mencapai PostgreSQL lewat client yang menjadi bagian
+dari Daravel. Client itu mengirim satu query utuh dalam satu write dan
+membaca jawabannya sekali jalan, dengan CPU kira-kira setengah dari
+`package:postgres`, client di 1.32 dan sebelumnya. Nilai, error
+(`ServerException` dan subclass-nya), dan aturan pool-nya sama.
+`package:postgres` tetap melayani `LISTEN` dan lock migrasi.
+
+`DB_PGSQL_CLIENT=package` kembali ke `package:postgres` untuk semuanya
+(`client` di opsi koneksi). Pakai bila Anda menemukan perbedaan, dan mohon
+laporkan.
+
+Koneksi me-prepare sebuah statement dengan nama setelah statement itu
+berjalan beberapa kali, dan sejak itu server tidak mem-parse atau
+mendeskripsikannya lagi. Setiap koneksi menyimpan paling banyak
+`DB_STATEMENT_CACHE_SIZE` statement (default 100); lewat dari itu, yang
+paling lama tidak dipakai ditutup. `0` berarti tidak menyimpan apa pun:
+setiap query di-parse saat datang, seperti sebelum 1.33. Kasus berikut tidak
+perlu Anda pikirkan:
+
+- **PgBouncer dan pooler lain.** Query berikutnya bisa sampai ke proses
+  server yang lain, jadi di sana tidak ada yang disimpan. Daravel
+  mengetahuinya sendiri: proses yang menjawab bukan proses yang membuka
+  koneksinya.
+- **Migrasi yang mengubah tabel selagi aplikasi berjalan.** Query pertama
+  yang menemui perubahan itu di-prepare lagi lalu dijawab. Di dalam
+  transaksi hal itu tidak mungkin, jadi query dengan `*` (kebanyakan query ORM
+  memilikinya) tidak dijalankan dengan nama di sana. Kolom yang berubah
+  *tipe* masih bisa menggagalkan satu transaksi per koneksi, dengan `0A000`
+  atau error tentang tipenya; transaksi berikutnya berjalan.
+- **`DISCARD ALL`, `DEALLOCATE ALL`.** Koneksi me-prepare lagi.
+
+PostgreSQL sendiri beralih ke satu rencana untuk semua nilai (*generic plan*)
+setelah statement yang disimpan berjalan lima kali, dan untuk nilai yang
+jarang di tabelnya rencana seperti itu bisa seratus kali lebih lama. Karena
+itu koneksi yang menyimpan statement mengatur `plan_cache_mode` ke
+`force_custom_plan` untuk session-nya (PostgreSQL 12 ke atas): setiap kali
+berjalan, statement direncanakan untuk nilai yang sedang dipakai, sama seperti
+tanpa statement yang disimpan. `plan_cache_mode` yang Anda atur untuk role
+atau database-nya tetap berlaku.
+
 ## Migrasi
-<!-- sha256:5a181890b08b -->
+<!-- sha256:cf1f18a4bf18 -->
 
 <!-- include: packages/daravel/test/docs/guide_examples_test.dart#migration -->
 ```dart
@@ -1082,6 +1125,14 @@ membantu database baru. Bila sebuah daftar dihapus tanpa pengganti, atau daftar
 kedua pada kolom itu ikut terhapus bersama daftar yang diganti, `migrate`
 mencetak constraint itu beserta statement untuk mengembalikannya.
 Selengkapnya di [Upgrade](upgrading.md#postgresql).
+
+Migrasi yang berjalan selagi aplikasi melayani request: di PostgreSQL, kolom
+yang ditambahkan atau dihapus tidak mengganggu statement yang disimpan
+koneksinya ([Client PostgreSQL](#client-postgresql)). Kolom yang berubah tipe
+bisa menggagalkan satu transaksi per koneksi. Bila itu tidak boleh terjadi,
+tambahkan kolom dengan tipe baru, isi, biarkan aplikasi memakainya, lalu hapus
+kolom lama di deploy berikutnya; atau jalankan dengan
+`DB_STATEMENT_CACHE_SIZE=0` selama perubahan itu.
 
 ### Kolom generated
 <!-- sha256:f27003ab84fe -->

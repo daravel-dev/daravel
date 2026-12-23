@@ -1,0 +1,380 @@
+import 'dart:async';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:postgres/postgres.dart' as pg;
+
+import '../../foundation/clock.dart';
+import '../postgres_infinity.dart';
+
+/// Runs statements on one PostgreSQL session: what the driver needs of a
+/// client. [PackagePool] gives it over `package:postgres`, `PgWirePool` over
+/// Daravel's own connection.
+///
+/// A `timeout` counts from the call; past it the statement is cancelled on
+/// the server, and it fails with a [TimeoutException].
+abstract interface class PgSession {
+  /// The rows of [sql], each value as the driver gives it.
+  Future<List<Map<String, Object?>>> select(
+    String sql,
+    List<Object?> parameters, {
+    Duration? timeout,
+  });
+
+  /// Runs [sql] and gives the number of rows its command tag names.
+  Future<int> execute(
+    String sql,
+    List<Object?> parameters, {
+    Duration? timeout,
+  });
+
+  /// The first value of the first row of [sql], null without one.
+  Future<Object?> value(
+    String sql,
+    List<Object?> parameters, {
+    Duration? timeout,
+  });
+
+  /// Runs [sql] with the simple protocol, several statements included.
+  Future<void> script(String sql, {Duration? timeout});
+}
+
+/// One connection.
+abstract interface class PgConnection implements PgSession {
+  /// Whether statements can still be sent.
+  bool get isOpen;
+
+  /// Completes when the connection has ended.
+  Future<void> get closed;
+
+  /// The same object for the same connection, always.
+  Object get identity;
+
+  /// Tells the process id of the backend that `pg_backend_pid()` gave. When
+  /// it is the one the connection was opened with, nothing stands between that
+  /// could hand the next statement to another backend.
+  void backendIs(int pid);
+
+  /// Whether it prepares statements by name and keeps them.
+  bool get keepsStatements;
+
+  /// Whether no transaction is open, or failed and not rolled back.
+  bool get isIdle;
+
+  /// Runs [body] between `BEGIN` and `COMMIT`; any error rolls back.
+  Future<T> transaction<T>(Future<T> Function(PgSession tx) body);
+}
+
+/// A pool of connections.
+abstract interface class PgPool {
+  /// Runs [body] on a connection no other caller has meanwhile. One that is
+  /// closed or not idle afterwards is dropped.
+  Future<T> withConnection<T>(Future<T> Function(PgConnection connection) body);
+
+  /// Closes the connections once they are free, with [force] at once.
+  Future<void> close({bool force = false});
+}
+
+/// How a client connects.
+final class PgSettings {
+  /// Connects to [endpoint] as the driver is configured.
+  const PgSettings({
+    required this.endpoint,
+    required this.sslMode,
+    required this.securityContext,
+    required this.connectTimeout,
+    required this.queryTimeout,
+    required this.applicationName,
+    required this.maxConnections,
+    required this.onOpen,
+    this.keptStatements = 0,
+  });
+
+  final pg.Endpoint endpoint;
+  final pg.SslMode sslMode;
+  final SecurityContext? securityContext;
+  final Duration connectTimeout;
+  final Duration queryTimeout;
+  final String applicationName;
+  final int maxConnections;
+
+  /// How many statements a connection prepares by name and keeps; 0 for none.
+  /// Only `PgWirePool` does.
+  final int keptStatements;
+
+  /// Runs on every new connection, and again after a session was reset.
+  final Future<void> Function(PgConnection connection) onOpen;
+}
+
+/// The message of the [TimeoutException] when no connection became free
+/// within the connect timeout, in both clients.
+const String pgPoolTimeout = 'Failed to acquire pool lock.';
+
+/// PostgreSQL's types that arrive as something else than what PDO gives.
+abstract final class PgOid {
+  static const int date = 1082, timestamp = 1114, timestamptz = 1184;
+  static const int cidr = 650, inet = 869, macaddr = 829, macaddr8 = 774;
+}
+
+/// A binary `inet`, `cidr` or `macaddr[8]` value as PostgreSQL prints it:
+/// `10.0.0.1`, `2001:db8::1/64`, `10.0.0.0/8`, `08:00:2b:01:02:03`.
+String pgNetworkText(List<int> bytes, int oid) {
+  if (oid == PgOid.macaddr || oid == PgOid.macaddr8) {
+    return [for (final byte in bytes) byte.toRadixString(16).padLeft(2, '0')]
+        .join(':');
+  }
+  // family, netmask bits, is_cidr, address length, address.
+  final raw = Uint8List.fromList(bytes.sublist(4));
+  final bits = bytes[1];
+  final address = InternetAddress.fromRawAddress(raw).address;
+  return oid == PgOid.cidr || bits != raw.length * 8
+      ? '$address/$bits'
+      : address;
+}
+
+/// The bindings of a statement as `package:postgres` sends them best.
+List<Object?> pgParameters(List<Object?> bindings) => [
+  for (final value in bindings)
+    switch (value) {
+      // As text: package:postgres puts quotes around a single date, which a
+      // date type reads past and a text column kept.
+      DateTime() => dateParameter(value),
+      Enum() => value.name,
+      // A typed float8 goes out in binary, where Infinity and NaN are plain
+      // values; untyped, package:postgres sends them as text.
+      double() when !value.isFinite => pg.TypedValue(pg.Type.double, value),
+      // Only a Uint8List means bytes. Untyped, package:postgres sends it as
+      // `\x...` text, which is a bytea only where the server infers one
+      // from a column; typed, it goes out as a bytea everywhere. A plain
+      // List<int> stays an array, for int[] columns and `= ANY(?)`.
+      Uint8List() => pg.TypedValue(pg.Type.byteArray, value),
+      List<Object?>() => _utcDates(value) ?? value,
+      _ => value,
+    },
+];
+
+/// A list of dates as an array of what each would be alone, in UTC; null
+/// when [list] is another one, or goes out like that by itself.
+///
+/// `package:postgres` writes a local [DateTime] in a list with its wall
+/// clock and offset, and a `timestamp` or `date` ignores the offset. It
+/// refuses a list of another class, such as the [DatabaseDateTime]s of rows,
+/// and one of several, such as `[date, 'infinity']` read from an array.
+List<Object?>? _utcDates(List<Object?> list) {
+  if (list is List<String?> || list is List<num?>) {
+    return null;
+  }
+  var dates = false;
+  var plain = true;
+  var texts = false;
+  for (final item in list) {
+    switch (item) {
+      case null:
+        break;
+      case DateTime():
+        dates = true;
+        plain &= item.isUtc && item.runtimeType == DateTime;
+      case final String text when isOutsideDateTime(text):
+        texts = true;
+      default:
+        return null;
+    }
+  }
+  if (!dates || plain && !texts) {
+    return null;
+  }
+  return [
+    for (final item in list)
+      if (item is! DateTime)
+        item
+      else if (texts)
+        dateParameter(item)
+      else
+        DateTime.fromMicrosecondsSinceEpoch(
+          item.microsecondsSinceEpoch,
+          isUtc: true,
+        ),
+  ];
+}
+
+/// [PgPool] over `package:postgres`.
+final class PackagePool implements PgPool {
+  /// Opens connections as [settings] says, the first one on demand.
+  PackagePool(PgSettings settings, this._dateText)
+    : _pool = pg.Pool<Object?>.withEndpoints(
+        [settings.endpoint],
+        settings: pg.PoolSettings(
+          maxConnectionCount: settings.maxConnections,
+          sslMode: settings.sslMode,
+          securityContext: settings.securityContext,
+          connectTimeout: settings.connectTimeout,
+          queryTimeout: settings.queryTimeout,
+          applicationName: settings.applicationName,
+          // Taken by the driver when a statement fails, not on every one.
+          ignoreStackTraces: true,
+          typeRegistry: postgresTypes,
+          onOpen: (connection) =>
+              settings.onOpen(PackageConnection(connection, _dateText)),
+        ),
+      );
+
+  final pg.Pool<Object?> _pool;
+  final PgDateText _dateText;
+
+  @override
+  Future<T> withConnection<T>(
+    Future<T> Function(PgConnection connection) body,
+  ) => _pool.withConnection(
+    (connection) => body(PackageConnection(connection, _dateText)),
+  );
+
+  @override
+  Future<void> close({bool force = false}) => _pool.close(force: force);
+}
+
+/// `PostgresDriver.dateText`.
+typedef PgDateText = String Function(DateTime date, int oid);
+
+final class _PackageSession implements PgSession {
+  _PackageSession(this._session, this._dateText);
+
+  final pg.Session _session;
+  final PgDateText _dateText;
+
+  Future<pg.Result> _run(
+    String sql,
+    List<Object?> parameters,
+    Duration? timeout,
+  ) => _session.execute(
+    pg.Sql(sql),
+    parameters: pgParameters(parameters),
+    timeout: timeout,
+  );
+
+  @override
+  Future<List<Map<String, Object?>>> select(
+    String sql,
+    List<Object?> parameters, {
+    Duration? timeout,
+  }) async {
+    final result = await _run(sql, parameters, timeout);
+    final text = <String, int>{
+      for (final column in result.schema.columns)
+        if (_textTypes.contains(column.typeOid))
+          column.columnName ?? '': column.typeOid,
+    };
+    // `ResultRow.toColumnMap` for the first row; a later one starts as a
+    // copy of it, in one block, and every value is written over, so no
+    // hash table grows (#750).
+    final names = [
+      for (final (i, column) in result.schema.columns.indexed)
+        column.columnName ?? '[$i]',
+    ];
+    Map<String, Object?>? first;
+    final rows = <Map<String, Object?>>[];
+    for (final row in result) {
+      final map = first == null
+          ? <String, Object?>{}
+          : Map<String, Object?>.of(first);
+      for (var i = 0; i < names.length; i++) {
+        map[names[i]] = row[i];
+      }
+      _readTexts(map, text);
+      first ??= map;
+      rows.add(map);
+    }
+    return rows;
+  }
+
+  static const Set<int> _textTypes = {
+    PgOid.date,
+    PgOid.timestamp,
+    PgOid.timestamptz,
+    PgOid.cidr,
+    PgOid.inet,
+    PgOid.macaddr,
+    PgOid.macaddr8,
+  };
+
+  void _readTexts(Map<String, Object?> map, Map<String, int> columns) {
+    for (final MapEntry(:key, :value) in columns.entries) {
+      switch (map[key]) {
+        case final DateTime date:
+          map[key] = DatabaseDateTime(date, _dateText(date, value));
+        // A network type. A date that is no DateTime is a text already
+        // ([postgresTypes]).
+        case final pg.UndecodedBytes raw:
+          map[key] = raw.isBinary
+              ? pgNetworkText(raw.bytes, value)
+              : raw.asString;
+      }
+    }
+  }
+
+  @override
+  Future<int> execute(
+    String sql,
+    List<Object?> parameters, {
+    Duration? timeout,
+  }) async => (await _run(sql, parameters, timeout)).affectedRows;
+
+  @override
+  Future<Object?> value(
+    String sql,
+    List<Object?> parameters, {
+    Duration? timeout,
+  }) async {
+    final result = await _run(sql, parameters, timeout);
+    return result.isEmpty || result.first.isEmpty ? null : result.first.first;
+  }
+
+  @override
+  Future<void> script(String sql, {Duration? timeout}) async {
+    // A String, not pg.Sql: no placeholder parsing, sent as it is.
+    await _session.execute(
+      sql,
+      queryMode: pg.QueryMode.simple,
+      ignoreRows: true,
+      timeout: timeout,
+    );
+  }
+}
+
+/// [PgConnection] over a connection of `package:postgres`; equal to another
+/// one over the same.
+final class PackageConnection extends _PackageSession implements PgConnection {
+  /// Over a connection, with dates as the [PgDateText] writes them.
+  PackageConnection(pg.Connection super._session, super._dateText)
+    : _connection = _session;
+
+  final pg.Connection _connection;
+
+  @override
+  bool get isOpen => _connection.isOpen;
+
+  @override
+  Future<void> get closed => _connection.closed;
+
+  @override
+  bool get isIdle => _connection.transactionStatus == pg.TransactionStatus.idle;
+
+  @override
+  Object get identity => _connection;
+
+  @override
+  void backendIs(int pid) {}
+
+  @override
+  bool get keepsStatements => false;
+
+  @override
+  Future<T> transaction<T>(Future<T> Function(PgSession tx) body) =>
+      _connection.runTx((session) => body(_PackageSession(session, _dateText)));
+
+  @override
+  bool operator ==(Object other) =>
+      other is PackageConnection && identical(other._connection, _connection);
+
+  @override
+  int get hashCode => identityHashCode(_connection);
+}
