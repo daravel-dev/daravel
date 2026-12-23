@@ -411,11 +411,12 @@ does not get that far. Each process keeps its
 own `process` cache store, rate limits and locks, so the server refuses to
 start until `CACHE_STORE`, `CACHE_LIMITER` and `QUEUE_UNIQUE_LOCK_STORE`
 point at `database` or Redis (`APP_PROCESSES_ALLOW_UNSHARED_STATE=true`
-accepts per-process state). A store of your own (`withCacheStore`) called
-`memory`, `array` or `process` counts by its scope: it is accepted when it is
-`StateScope.cluster` (`CACHE_LIMITER=process`, also when unset, is always the
-built-in store). One called `file` is accepted as the built-in store is,
-with a warning in the log when its scope is the isolate. Combine with `APP_ISOLATES` for I/O-bound
+accepts per-process state). A store counts by the `scope` of its
+values and its locks, whatever its name, also one of your own
+(`withCacheStore`, `CacheManager.extend`): the processes share one of
+`StateScope.cluster`, and one on the disk that implements
+`MachineCacheStore`, as the `file` store does.
+`CACHE_LIMITER=process`, also when unset, is always the built-in store. Combine with `APP_ISOLATES` for I/O-bound
 endpoints: four processes of two isolates on an eight-core machine.
 Container platforms do the same with replicas; use one process per
 replica there ([Several replicas](#several-replicas)).
@@ -543,10 +544,8 @@ machine: replicas seldom share its directory, so `APP_CLUSTERED=true`
 refuses it too (the `APP_PROCESSES` check alone accepts it, since processes
 of one machine share it). Replicas whose `file` store is on shared storage
 need `APP_PROCESSES_ALLOW_UNSHARED_STATE=true`, which also turns off the
-check of the other two settings. A store of your own (`withCacheStore`) that
-has one of these names is refused unless its scope is `StateScope.cluster`;
-one that `CacheManager.extend` adds under them is always refused. A store
-under another name is not checked. Maintenance mode is another piece of
+check of the other two settings. A store of your own is refused
+unless its scope is `StateScope.cluster`, whatever its name. Maintenance mode is another piece of
 state each replica would keep for itself: keep it in a shared store with
 `APP_MAINTENANCE_DRIVER=cache` ([Several servers](#several-servers)).
 
@@ -1768,8 +1767,8 @@ expiry, and every server answers 503 within a second; `up` deletes the
 key. Each server isolate reads the store at most once a second; after
 its first read it reads in the background, so requests do not wait. The
 store must be one the servers share (`redis`, `database`, a `file` store
-on shared storage): `down` and `up` refuse the `memory` and `process`
-stores, which live in the command's own process, and a boot outside
+on shared storage): `down` and `up` refuse a store of one isolate or
+one process (`memory`, `process`), which lives in the command's own process, and a boot outside
 `APP_ENV=testing` logs a warning for them. An unknown store name fails the
 boot.
 

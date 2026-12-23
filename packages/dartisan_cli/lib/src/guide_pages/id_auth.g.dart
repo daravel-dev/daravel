@@ -158,7 +158,8 @@ guard.
 `Auth.jwtGuard().invalidate()` mencabut token sampai kedaluwarsa (ditambah
 leeway): denylist disimpan di cache store default, sehingga dengan
 `CACHE_STORE=database` (atau Redis) semua mesin menolak token itu. Bila
-cache store-nya ada di memori (`memory` atau `process`), id yang dicabut
+cache store-nya `process` atau yang disimpan di setiap isolate (`memory`, atau
+buatan sendiri yang scope-nya isolate), id yang dicabut
 mendapat store tersendiri di coordinator, sehingga semua worker isolate
 menolak token itu dan key yang di-cache aplikasi tidak dapat
 menggusurnya. Store itu menyimpan `JWT_DENYLIST_MAX_ENTRIES` id (100.000):

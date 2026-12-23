@@ -133,6 +133,7 @@ void cacheDriverTests() {
             ...env,
           })
           .withMigrations(const [CreateCacheTable()])
+          .withCacheStore('mine', (_) => _OwnStore())
           .withRouting(api: (r) => r.get('/ping', (_) => {'ok': true}))
           .create();
 
@@ -189,9 +190,11 @@ void cacheDriverTests() {
   });
 
   test('refuses a store in the command\'s own memory', () async {
-    final cli = runner(factory(a, env: {'APP_MAINTENANCE_STORE': 'memory'}));
-    expect(await cli.run(['down']), 1);
-    expect(await cli.run(['up']), 1);
+    for (final store in ['memory', 'process', 'mine']) {
+      final cli = runner(factory(a, env: {'APP_MAINTENANCE_STORE': store}));
+      expect(await cli.run(['down']), 1, reason: store);
+      expect(await cli.run(['up']), 1, reason: store);
+    }
   });
 
   test(
@@ -210,4 +213,13 @@ void cacheDriverTests() {
     final cli = runner(factory(a, env: {'APP_MAINTENANCE_DRIVER': 'nope'}));
     await expectLater(cli.run(['down']), throwsA(isA<ConfigException>()));
   });
+}
+
+/// A store of the application that each process keeps.
+final class _OwnStore implements CacheStore {
+  @override
+  StateScope get scope => StateScope.process;
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }

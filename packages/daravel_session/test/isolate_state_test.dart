@@ -138,6 +138,8 @@ void main() {
     for (final env in [
       const {'SESSION_DRIVER': 'database'},
       const {'SESSION_DRIVER': 'cache', 'SESSION_STORE': 'database'},
+      // Its files are the machine's: the processes share them.
+      const {'SESSION_DRIVER': 'cache', 'SESSION_STORE': 'file'},
     ]) {
       final app = await _booted(env);
       expect(app.processLocalState(2), isEmpty, reason: '$env');

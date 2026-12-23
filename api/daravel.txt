@@ -1352,6 +1352,7 @@ ctor LoggingConfig.new(redact:) optional List<String> = defaultRedactedKeys
 ctor LoggingConfig.new(stack:) optional List<String> = const <String>['console']
 ctor LowercaseRule.new const generative
 ctor MacAddressRule.new const generative
+ctor MachineCacheStore.new generative
 ctor Mail.new generative
 ctor MailAddress.new generative
 ctor MailAddress.new(0) required String
@@ -3361,6 +3362,7 @@ lib daravel.dart Logger
 lib daravel.dart LoggingConfig
 lib daravel.dart LowercaseRule
 lib daravel.dart MacAddressRule
+lib daravel.dart MachineCacheStore
 lib daravel.dart Mail
 lib daravel.dart MailAddress
 lib daravel.dart MailAttachment
@@ -12464,9 +12466,6 @@ member Queue.size static method -> Future<int>
 member Queue.size(0) optional String?
 member Queue.size(1) optional String?
 member QueueConfig.afterCommit field final bool
-member QueueConfig.check static method -> Iterable<ConfigIssue>
-member QueueConfig.check(0) required Env
-member QueueConfig.check(1) required ConfigRepository
 member QueueConfig.defaultConnection field final String
 member QueueConfig.defaultQueue field final String
 member QueueConfig.failedTable field final String
@@ -17188,7 +17187,7 @@ type FeatureStore abstract interface class
 type Field <T> extension type (String) implements String
 type FileBasedMaintenanceMode final class implements MaintenanceModeDriver
 type FileRule final class extends Rule
-type FileStore final class implements LockFlushingCacheStore, LockRefreshingCacheStore, PrunableCacheStore, ReplacingCacheStore, StrictReadCacheStore, TouchableCacheStore
+type FileStore final class implements LockFlushingCacheStore, LockRefreshingCacheStore, MachineCacheStore, PrunableCacheStore, ReplacingCacheStore, StrictReadCacheStore, TouchableCacheStore
 type FilledRule final class extends Rule
 type ForEachItem typedef ({String attribute, Map<String, Object?> input, Object? parent, Object? value})
 type ForEachRule final class extends ExpandingRule
@@ -17332,6 +17331,7 @@ type Logger final class
 type LoggingConfig final class implements ConfigSection
 type LowercaseRule final class extends Rule
 type MacAddressRule final class extends Rule
+type MachineCacheStore abstract interface class implements CacheStore
 type Mail abstract final class
 type MailAddress final class
 type MailAttachment final class

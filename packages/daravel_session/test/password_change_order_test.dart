@@ -63,6 +63,39 @@ void main() {
     expect(await world.who(const []), 'user 1');
     expect(sessions.held[id], contains('password_hash_web'));
   });
+
+  test('a session whose password hash has the form of another version is '
+      'served when the new form cannot be saved', () async {
+    final world = await _World.start(_Writes.atOnce);
+    final sessions = world.sessions;
+    final id = sessions.held.keys.single;
+    // The bare hash, as with COMPAT_LARAVEL_VERSION up to 11.
+    final session = (jsonDecode(sessions.held[id]!) as Map)
+      ..['password_hash_web'] = 'old';
+    final older = sessions.held[id] = jsonEncode(session);
+    sessions.readOnly = true;
+    expect(await world.who(const []), 'user 1');
+    expect(sessions.held[id], older);
+    // What a route changed is lost all the same, a new password above all.
+    for (final change in ['/put', '/others', '/save']) {
+      expect((await world.send(change)).status, 503, reason: change);
+    }
+    expect(sessions.held[id], older);
+  });
+
+  test('the new form of a password hash is saved', () async {
+    final world = await _World.start(_Writes.atOnce);
+    final sessions = world.sessions;
+    final id = sessions.held.keys.single;
+    final session = jsonDecode(sessions.held[id]!) as Map;
+    final written = session['password_hash_web'];
+    sessions.held[id] = jsonEncode(session..['password_hash_web'] = 'old');
+    expect(await world.who(const []), 'user 1');
+    expect(
+      (jsonDecode(sessions.held[id]!) as Map)['password_hash_web'],
+      written,
+    );
+  });
 }
 
 /// How the store replaces a session.
