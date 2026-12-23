@@ -104,6 +104,27 @@ final class SqlBindings {
     }
   }
 
+  /// How many placeholders [sql] has where they are numbered (PostgreSQL):
+  /// its `?` outside strings, quoted names and comments that are not the
+  /// operator `??`.
+  @internal
+  static int countNumbered(String sql) {
+    var count = 0;
+    for (var i = 0; i < sql.length; i++) {
+      final end = skipText(sql, i);
+      if (end > i) {
+        i = end - 1;
+      } else if (sql[i] == '?') {
+        if (sql.startsWith('?', i + 1)) {
+          i++;
+        } else {
+          count++;
+        }
+      }
+    }
+    return count;
+  }
+
   /// Whether the string at [start] is PostgreSQL's `E'...'`, in which a
   /// backslash escapes the character after it.
   static bool _escapeString(String sql, int start) =>

@@ -503,13 +503,16 @@ abstract class QueryGrammar {
 
   /// The expressions of a raw order, each with its direction (ascending
   /// when it has none) and its share of the bindings.
-  static List<(RawExpression, String)> _rawOrders(RawExpression raw) {
+  List<(RawExpression, String)> _rawOrders(RawExpression raw) {
+    final numbered = parameter(1) != '?';
     final orders = <(RawExpression, String)>[];
     var bound = 0;
     for (final part in Projection.parts(raw.sql)) {
       final match = _rawDirection.firstMatch(part.trim())!;
       final sql = match[1]!;
-      final count = '?'.allMatches(sql).length;
+      final count = numbered
+          ? SqlBindings.countNumbered(sql)
+          : '?'.allMatches(sql).length;
       final end = bound + count > raw.bindings.length
           ? raw.bindings.length
           : bound + count;
