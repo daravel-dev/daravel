@@ -524,8 +524,9 @@ class MySQLConnection {
     }
   }
 
-  /// The server's status flags in the answer that ended the last command
-  /// which did not fail: an ERR packet carries none.
+  /// The server's status flags in its last answer: that of the last command,
+  /// or of the last statement of a script that did not fail. An ERR packet
+  /// carries none.
   int _statusFlags = mysqlServerFlagAutocommit;
 
   /// Daravel: see [transactionInDoubt].
@@ -1208,6 +1209,10 @@ class MySQLConnection {
     if (inTransaction && (!_inOwnTransaction || _transactionEndedBy != null)) {
       return null;
     }
+    if (inTransaction &&
+        (_hasCallbackSentEnd || _endOfTransaction.hasMatch(query))) {
+      return null;
+    }
 
     final PreparedStmt? stmt;
     final _StmtParams? values;
@@ -1404,6 +1409,9 @@ class MySQLConnection {
     }
 
     final plan = _buildExecutePlan(query, params);
+    if (_inOwnTransaction) {
+      _checkEndByCallback(query);
+    }
 
     if (send != null && plan.usePrepared) {
       throw ArgumentError.value(query, 'query', 'executeIf sends text only');
@@ -1514,13 +1522,13 @@ class MySQLConnection {
 
     // Ends the command, or waits for the next result.
     void endResult(int statusFlags) {
+      _noteStatus(statusFlags);
       discardResults = true;
       if (statusFlags & mysqlServerFlagMoreResultsExists != 0) {
         state = 0;
         return;
       }
       state = 4;
-      _noteStatus(statusFlags);
       _markConnectionEstablished();
       closeStream();
     }
@@ -1813,8 +1821,47 @@ class MySQLConnection {
     turn.end();
   }
 
+  /// Daravel: whether the callback has sent a statement that ends the
+  /// transaction ([_endOfTransaction]). Whether that ended it, and no other
+  /// has begun, the server says: [transactionOpen].
+  bool _hasCallbackSentEnd = false;
+
+  /// Daravel: throws when the callback has ended the transaction itself and
+  /// [query], which it sends now, does not begin another. With autocommit off
+  /// there always is one. A migration goes on, as after a `CREATE TABLE`: it
+  /// must be recorded once it has run.
+  void _checkEndByCallback(String query) {
+    if (transactionOpen) {
+      // It ended nothing (a text with a COMMIT in it), or another has begun.
+      _hasCallbackSentEnd = false;
+    }
+    if (_endOfTransaction.hasMatch(query)) {
+      _hasCallbackSentEnd = true;
+    } else if (_hasCallbackSentEnd &&
+        autocommit &&
+        !_beginOfTransaction.hasMatch(query) &&
+        Zone.current[#daravelMigration] == null) {
+      throw const MySQLClientException(
+          "The transaction was ended by a COMMIT or ROLLBACK of its own body, "
+          "and this statement of it was not sent: it would have been committed "
+          "at once, whatever becomes of the rest.");
+    }
+  }
+
+  /// A `COMMIT` or a `ROLLBACK`, or a script with one, but no `ROLLBACK TO` a
+  /// savepoint. What commits by itself, such as `CREATE TABLE`, is not meant.
+  static final _endOfTransaction = RegExp(
+      '(?:^|;)$_betweenWords(?:commit|rollback(?!\\s+(?:work\\s+)?to\\b))\\b',
+      caseSensitive: false);
+  static final _beginOfTransaction = RegExp(
+      '^$_betweenWords(?:begin|start\\s+transaction)\\b',
+      caseSensitive: false);
+  static const _betweenWords =
+      r'(?:\s+|/\*(?!M?!)(?:[^*]|\*(?!/))*\*/|#[^\n]*\n|--\s[^\n]*\n)*';
+
   Future<T> _runTransaction<T>(
       FutureOr<T> Function(MySQLConnection conn) callback) async {
+    _hasCallbackSentEnd = false;
     // A failing START or ROLLBACK leaves no transaction state behind.
     _transactionEndedBy = null;
     _callbackEnded = false;
@@ -2146,14 +2193,14 @@ class MySQLConnection {
   Future<T> _limited<T>(
     Future<T> running,
     Duration limit,
-    Future<Never> Function() stop, [
+    Future<T> Function() stop, [
     Duration Function()? more,
   ]) {
     final result = Completer<T>();
     var late = false;
     void passed() {
       late = true;
-      stop().then<void>((_) {}, onError: result.completeError);
+      stop().then<void>(result.complete, onError: result.completeError);
     }
 
     _timeLimit.begin(limit, passed, more);
@@ -2191,7 +2238,11 @@ class MySQLConnection {
   }
 
   /// Ends the running command, whose answer is [future], past its time.
-  Future<Never> _stopCommand<T>(
+  ///
+  /// Daravel: gives its result when the server has confirmed it after all, a
+  /// write for one: that is done. Not rows, which can be those of a statement
+  /// that was stopped (`SELECT SLEEP(5)`).
+  Future<T> _stopCommand<T>(
     Future<T> future,
     Duration queryTimeout,
     MayKill? mayKill,
@@ -2199,7 +2250,12 @@ class MySQLConnection {
     // Daravel: the server may still answer with the error that ends the
     // transaction. The caller gets the timeout then, and
     // [_inTransactionOf] does not see that error.
-    final answered = future.then<void>((_) {}, onError: (Object error) {
+    T? confirmed;
+    final answered = future.then<void>((value) {
+      if (value is IResultSet && _hasNoRows(value)) {
+        confirmed = value;
+      }
+    }, onError: (Object error) {
       if (transactionOpen) _failedWhileOpen = true;
       if (error is MySQLServerException &&
           _endsTransaction(error.errorCode) &&
@@ -2223,7 +2279,20 @@ class MySQLConnection {
     } catch (_) {
       _forceClose();
     }
+    if (confirmed case final result?) {
+      return result;
+    }
     throw MySQLTimeoutException("Query timed out after $queryTimeout");
+  }
+
+  /// Daravel: whether [result], and with a script each one after it, is an OK.
+  static bool _hasNoRows(IResultSet result) {
+    for (IResultSet? each = result; each != null; each = each.next) {
+      if (each.cols.isNotEmpty) {
+        return false;
+      }
+    }
+    return true;
   }
 
   /// `KILL QUERY <thread id>` through a short-lived second connection (the
@@ -3427,7 +3496,7 @@ final class _BufferedReply implements _Reply {
   void Function()? _passed;
 
   /// Once the time of the command is up: completes with the answer after all.
-  Completer<void>? _answeredLate;
+  Completer<IResultSet>? _answeredLate;
 
   /// Gives the command [time]. Past it, the socket is closed and the command
   /// fails with what [late] gives, or without [late] it is stopped, as
@@ -3445,10 +3514,12 @@ final class _BufferedReply implements _Reply {
         _connection._socket.destroy();
         return;
       }
-      final answered = _answeredLate = Completer<void>();
-      _connection
-          ._stopCommand(answered.future, given, mayKill)
-          .then<void>((_) {}, onError: (Object error, StackTrace stackTrace) {
+      final answered = _answeredLate = Completer<IResultSet>();
+      _connection._stopCommand(answered.future, given, mayKill).then<void>(
+          (result) {
+        _endTurn();
+        _result.complete(result);
+      }, onError: (Object error, StackTrace stackTrace) {
         if (inTransaction && turn != null) {
           _connection._noteAfterCallback(error, stackTrace);
         }
@@ -3485,7 +3556,7 @@ final class _BufferedReply implements _Reply {
   void _complete() {
     _isOver = true;
     if (_answeredLate case final late?) {
-      late.complete();
+      late.complete(_first);
       return;
     }
     _endLimit();
@@ -3678,13 +3749,12 @@ final class _BufferedReply implements _Reply {
       batch._answered(result: _first, statusFlags: statusFlags);
       return;
     }
+    _connection._noteStatus(statusFlags);
     if (statusFlags & mysqlServerFlagMoreResultsExists != 0) {
       _step = _start;
       return;
     }
-    _connection
-      .._noteStatus(statusFlags)
-      .._markConnectionEstablished();
+    _connection._markConnectionEstablished();
     _complete();
   }
 }

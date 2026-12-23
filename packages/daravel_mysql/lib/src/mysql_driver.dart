@@ -877,7 +877,7 @@ final class MySqlDriver
     } on MySQLServerException {
       // Unknown everywhere else.
       if (!await connection.answersInOrder(
-        connectTimeout < _orderLimit ? connectTimeout : _orderLimit,
+        connectTimeout < _orderLimit * 2 ? connectTimeout ~/ 2 : _orderLimit,
       )) {
         fault =
             'three commands in one write did not get their answers in order, '
@@ -903,7 +903,8 @@ final class MySqlDriver
     }
   }
 
-  /// How long a server has for the answers of [_checkSharing].
+  /// How long a server has for the answers of [_checkSharing], and never more
+  /// than half of the time for the opening they are part of.
   static const Duration _orderLimit = Duration(seconds: 5);
 
   /// Lists [connection]'s session ([sessionIds]): its id, the server's

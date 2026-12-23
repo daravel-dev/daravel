@@ -1151,7 +1151,7 @@ ia menjawab apa saja yang diminta, dan tidak mau dijalankan bersama
 `DB_REQUIRE_AUTH`.
 
 ## Migrasi
-<!-- sha256:4f84203c72c0 -->
+<!-- sha256:f8e54eabcae8 -->
 
 <!-- include: packages/daravel/test/docs/guide_examples_test.dart#migration -->
 ```dart
@@ -1207,6 +1207,12 @@ procedure, function, atau event. Error itu muncul setiap kali Daravel tidak bisa
 memastikan bahwa hanya statement seperti itu yang mengakhiri transaksinya. Untuk
 skrip, procedure, atau trigger,
 beri migrasinya `bool get withinTransaction => false`.
+
+Di luar migrasi, isi `DB.transaction` yang mengirim `COMMIT` atau `ROLLBACK`
+sebagai SQL, juga di dalam skrip, sudah mengakhiri transaksinya di MySQL dan
+MariaDB. Statement berikutnya gagal dan tidak dikirim, kecuali bila itu
+`START TRANSACTION` atau `BEGIN`. Untuk commit, biarkan isinya selesai; untuk
+rollback, lempar exception.
 
 Hanya satu proses pada satu waktu yang memigrasi sebuah database. `migrate`,
 `migrate:rollback`, `migrate:reset`, dan `migrate:fresh` memegang lock

@@ -1126,6 +1126,12 @@ that such a statement, and nothing else, ended the transaction. For a
 script, a procedure or a trigger, give the migration
 `bool get withinTransaction => false`.
 
+Outside a migration, a body of `DB.transaction` that sends `COMMIT` or
+`ROLLBACK` as SQL, also in a script, has ended its transaction on MySQL and
+MariaDB. Its next statement fails and is not sent, unless it is
+`START TRANSACTION` or `BEGIN`. Return from the body to commit, and throw to
+roll back.
+
 Only one process at a time migrates a database. `migrate`,
 `migrate:rollback`, `migrate:reset` and `migrate:fresh` hold a lock of the
 database from beginning to end, so when two releases start at once, or every

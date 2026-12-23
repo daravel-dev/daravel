@@ -381,12 +381,20 @@ class MySQLConnectionPool {
       }
       _connecting.add(opening = conn);
       await conn.connect(timeoutMs: timeoutMs);
-      if (timeZone != null) {
-        await conn.execute('SET time_zone = :tz', {'tz': timeZone});
-      }
-      if (onConnectionOpen != null) {
-        await onConnectionOpen!(conn);
-      }
+      // Daravel: with a limit as well. A server that stops answering here
+      // would keep this place of the pool for ever.
+      await () async {
+        if (timeZone != null) {
+          await conn.execute('SET time_zone = :tz', {'tz': timeZone});
+        }
+        await onConnectionOpen?.call(conn);
+      }()
+          .timeout(Duration(milliseconds: timeoutMs), onTimeout: () {
+        conn.getSocket().destroy();
+        throw TimeoutException(
+            'The first statements of a new connection were not answered in time',
+            Duration(milliseconds: timeoutMs));
+      });
 
       conn.openedInAutocommit = conn.autocommit;
       final pooled = _PooledConnection(conn)..markBorrowed();

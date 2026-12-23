@@ -142,6 +142,10 @@ Unlike those above, these change what the client does.
 | `src/mysql_client/connection.dart` | `answersInOrder()`: whether `SELECT 1`, an unknown command and a PING in one write get their answers in that order; `isFree`: no transaction is open and autocommit is on. | ProxySQL and MaxScale do not answer in order. |
 | `src/mysql_client/pool.dart` | `lend(isOver:)`: a waiter whose work was done meanwhile is passed over when its turn comes. | A read that went along with another needs no connection of its own any more. |
 | `src/mysql_client/time_limit.dart` | `end` compares the callback with `==`, not `identical`. | Two tear-offs of one method are equal but not identical, so the limit of a finished command stayed armed. |
+| `src/mysql_client/connection.dart` | A command past its time limit gives its result when the server has confirmed it after all with an OK, a script with nothing but OKs. Rows still count as a timeout: `SELECT SLEEP(5)` gives a row when it is killed (`confirmed_late_test.dart`, Daravel's own). | What the server has confirmed is done. |
+| `src/mysql_client/connection.dart` | In `transactional()`, once the callback has ended the transaction with a `COMMIT` or `ROLLBACK` of its own, its later statements are not sent and throw a `MySQLClientException`, until it begins another. What commits by itself (`CREATE TABLE`) is as before (`transaction_ended_by_body_test.dart`, Daravel's own). | Such a statement is in no transaction. |
+| `src/mysql_client/connection.dart` | The status flags of every answer of a script are kept, not only of the last. | A script that fails after a `COMMIT` in it has ended the transaction. |
+| `src/mysql_client/pool.dart` | `SET time_zone` and `onConnectionOpen` of a new connection have `timeoutMs` as well; past it, its socket is closed (`opening_that_hangs_test.dart`, Daravel's own). | A server that stopped answering after the login kept the place in the pool for ever. |
 
 ### Tests (`test/wire/`)
 
