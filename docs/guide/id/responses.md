@@ -415,6 +415,21 @@ Streaming membatasi memori, bukan CPU: baris tetap di-decode dan di-encode
 terlalu besar untuk ditahan, atau yang perlu mulai dibaca klien sebelum
 query halaman terakhir berjalan; gunakan paginasi bila memungkinkan.
 
+### Jawaban besar dan klien yang lambat
+<!-- sha256:811fd4d11396 -->
+
+`Response.text`, `Response.html`, dan `Response.json` membuat seluruh body lebih
+dulu, dan body itu tetap di memori sampai kliennya membaca byte terakhir. Untuk
+beberapa kilobyte tidak terasa. 200 klien yang membaca jawaban 8 MB dengan lambat
+menahan 1,8 GB di `dart:io` dan 668 MB di engine native, dan selama 200 body itu
+dibuat, request lain di isolate yang sama menunggu sampai 2,9 detik.
+
+Kirim yang besar sepotong demi sepotong: `Response.stream` atau
+`Response.streamJson` untuk yang dibuat bagi request itu, `Response.file` atau
+sebuah [disk](#file) untuk yang tersimpan. Keduanya hanya membaca secepat
+kliennya. Proxy yang mem-buffer jawaban (nginx begitu) mengambil alih klien yang
+lambat dari aplikasi, selama jawabannya muat di buffer proxy.
+
 ## Server-sent events dan WebSocket
 <!-- sha256:7041f4dd8a27 -->
 

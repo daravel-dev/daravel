@@ -391,6 +391,20 @@ Streaming bounds memory, not CPU: the rows are still decoded and encoded
 to hold comfortably, or that a client should start reading before the last
 page query has run; paginate when it can.
 
+### Large answers and slow readers
+
+`Response.text`, `Response.html` and `Response.json` make the whole body first,
+and it stays in memory until its client has read the last byte. With a few
+kilobytes nobody notices. 200 clients that read an answer of 8 MB slowly held
+1.8 GB on `dart:io` and 668 MB on the native engine, and while the 200 bodies were
+made, other requests of the same isolates waited up to 2.9 seconds.
+
+Send what is large in pieces: `Response.stream` or `Response.streamJson` for what
+is made for the request, `Response.file` or a [disk](#files) for what is stored.
+They read on only as fast as the client does. A proxy that buffers answers
+(nginx does) takes the slow client off the application, as long as the answer
+fits its buffers.
+
 ## Server-sent events and WebSockets
 
 `Response.sse` is Laravel's `response()->eventStream()`: each item of the
