@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
@@ -23,6 +22,7 @@ import 'concurrency_controller.dart';
 import 'exception_handler.dart';
 import 'graceful_server_socket.dart';
 import 'handler_concurrency.dart';
+import 'handler_gate.dart';
 import 'headers.dart';
 import 'http_exceptions.dart';
 import 'kernel.dart';
@@ -1099,29 +1099,31 @@ final class ServerEngine {
       ConcurrencyController(min: low, max: high),
     _ => null,
   };
-  late final _HandlerGate? _gate = switch ((
+  late final HandlerGate? _gate = switch ((
     _controller,
     options.concurrency == null
         ? options.maxConcurrency
         : options.concurrency!.limit,
   )) {
-    (final controller?, _) => _HandlerGate(
+    (final controller?, _) => HandlerGate(
       controller.limit,
       most: controller.max,
       onWaiting: onWaiting,
+      door: _door,
     ),
-    (_, final int limit) when limit > 0 => _HandlerGate(
+    (_, final int limit) when limit > 0 => HandlerGate(
       limit,
       onWaiting: onWaiting,
+      door: _door,
     ),
     _ => null,
   };
   final _Pools _pools = _Pools();
 
-  /// Whom the line for a handler has no room for; `null` without a line or
-  /// without [ServeOptions.maxQueueDelay].
+  /// Whom the line for a handler has no room for; `null` without
+  /// [ServeOptions.maxQueueDelay].
   late final LineDoor? _door = switch (options.maxQueueDelay) {
-    final delay? when _gate != null => LineDoor(delay.inMicroseconds),
+    final delay? => LineDoor(delay.inMicroseconds),
     _ => null,
   };
 
@@ -1264,30 +1266,20 @@ final class ServerEngine {
     return _poolStandingUs > lag && _lagTimer != null ? _poolStandingUs : lag;
   }
 
-  /// Whether the line of this moment says who is let in: the door is closed
-  /// and handlers make room. A line that does not move tells its wait only
-  /// by the first in it.
-  bool get _doorDecides {
-    final door = _door;
-    // Without the lag timer nothing reads the line.
-    return door != null && door.isClosed && door.knowsPace && _lagTimer != null;
-  }
-
-  /// How long the next request would wait for a handler, as far as it
-  /// counts.
-  int _lineWaitUs() =>
-      _doorDecides ? _door!.waitUs(_gate!.before) : _handlerWaitUs();
-
-  /// How long the first request in line for a handler has waited, or what
-  /// [queueDelay] counts instead. Zero without
-  /// [ServeOptions.maxQueueDelay], as the rest of [queueDelay].
-  int _handlerWaitUs() {
+  /// How long the next request would wait for a handler, as far as it counts
+  /// ([HandlerGate.nextWaitUs]). Zero without [ServeOptions.maxQueueDelay], as
+  /// the rest of [queueDelay].
+  int _lineWaitUs() {
     final gate = _gate;
-    if (gate == null || options.maxQueueDelay == null) {
-      return 0;
-    }
-    return _lineIsOurs(gate) ? _controller!.poolWaitUs : gate.waitedUs;
+    return gate == null || options.maxQueueDelay == null
+        ? 0
+        : gate.nextWaitUs(heldUs: _heldUs(gate));
   }
+
+  /// What a wait in [gate]'s line counts as when it is not the first
+  /// request's: see [_lineIsOurs].
+  int? _heldUs(HandlerGate gate) =>
+      _lineIsOurs(gate) ? _controller!.poolWaitUs : null;
 
   /// Whether only the limit that [HandlerConcurrency.auto] chose keeps
   /// [gate]'s line waiting. A handler of 60 queries waits 60 times for a
@@ -1295,7 +1287,7 @@ final class ServerEngine {
   /// worker that refused requests for that would refuse what it answers
   /// without a limit. At the upper bound the line is the application's own
   /// choice, as with a number.
-  bool _lineIsOurs(_HandlerGate gate) => _controller != null && !gate.isAtMost;
+  bool _lineIsOurs(HandlerGate gate) => _controller != null && !gate.isAtMost;
 
   /// Requests queued behind synchronous work reach [_handle] before the late
   /// tick has run and updated the average, so a tick overdue right now
@@ -1351,24 +1343,8 @@ final class ServerEngine {
         for (final use in _pools.uses) {
           use.look(now, limitUs);
         }
-        if (_door case final door?) {
-          final gate = _gate!;
-          door.sample(
-            nowUs: now,
-            line: gate.before,
-            freed: gate.freed,
-            refused: _shed,
-          );
-          if (!door.isClosed && _handlerWaitUs() > limitUs) {
-            door.close();
-          }
-          // Those the door let in before it closed, and those it let in for
-          // a pace that did not last: a storm's first tenths of a second put
-          // more in line than a worker does in seconds. Half the limit is the
-          // room for a pace that wavers.
-          if (door.isStorm && !_stopping) {
-            gate.turnAway(limitUs * 3 ~/ 2);
-          }
+        if (_gate case final gate?) {
+          gate.read(nowUs: now, refused: _shed, heldUs: _heldUs(gate));
         }
         _socket?.isHurried =
             (_door?.isClosed ?? false) || _loopOrPoolUs(now) > limitUs;
@@ -1558,14 +1534,11 @@ final class ServerEngine {
       return false;
     }
     final delayUs = delay.inMicroseconds;
-    return _loopOrPoolUs(nowUs) > delayUs ||
-        (_doorDecides
-            ? _door!.refuses(_gate!.before)
-            : _handlerWaitUs() > delayUs);
+    return _loopOrPoolUs(nowUs) > delayUs || _lineWaitUs() > delayUs;
   }
 
   /// The turn of a handler that came through [gate], in whose zone it runs.
-  _Turn _turn(_HandlerGate? gate) => _Turn(
+  _Turn _turn(HandlerGate? gate) => _Turn(
     _pools,
     gate,
     gives: _controller != null,
@@ -1827,6 +1800,7 @@ final class ServerEngine {
   /// at most.
   void _countShed(String method, String path) {
     _shed++;
+    _gate?.refused();
     onShed?.call();
     final now = DateTime.now().millisecondsSinceEpoch;
     if (now - _lastShedLogMs >= 1000) {
@@ -1838,14 +1812,14 @@ final class ServerEngine {
       } else {
         String ms(int us) => (us / 1000).toStringAsFixed(0);
         final lag = _currentLagUs(ServeClock.read());
-        final waited = _handlerWaitUs();
+        final waited = _lineWaitUs();
         // As [_queueDelayUs] reads it: not a wait left from before the
         // lag timer stopped.
         final pooled = _lagTimer == null ? 0 : _poolStandingUs;
         final gate = _gate;
-        final next = _doorDecides ? _lineWaitUs() : 0;
-        final cause = next > lag && next > pooled && gate != null
-            ? 'one more request would wait ${ms(next)}ms for a handler, '
+        final cause =
+            waited > lag && waited > pooled && gate != null && gate.doorDecides
+            ? 'one more request would wait ${ms(waited)}ms for a handler, '
                   'behind ${gate.before} others '
                   '(HTTP_MAX_CONCURRENCY=${_concurrencyLabel()})'
             : waited > lag &&
@@ -3055,7 +3029,7 @@ final class _Turn implements ConnectionWaits {
   final _Pools _pools;
 
   /// The gate the handler came through; `null` without a limit.
-  final _HandlerGate? _gate;
+  final HandlerGate? _gate;
 
   /// Whether a long handler gives up its turn: not under a fixed limit.
   final bool _gives;
@@ -3156,123 +3130,6 @@ final class _Turn implements ConnectionWaits {
   }
 
   static void _nothing({required bool connected}) {}
-}
-
-/// [ServeOptions.maxConcurrency]: the handlers of at most [limit] requests
-/// run at once, and the others wait in the order they came.
-final class _HandlerGate {
-  _HandlerGate(this._limit, {this.most, this.onWaiting});
-
-  /// Told of every request that joins the line (1) or leaves it (-1).
-  final void Function(int change)? onWaiting;
-
-  int _limit;
-
-  /// The most handlers at work, those that gave up their turn included;
-  /// `null` where none ever does.
-  final int? most;
-
-  int _running = 0;
-  int _aside = 0;
-
-  /// How often a handler gave its turn back.
-  int freed = 0;
-
-  /// The requests that have to give their turn back before the next one that
-  /// arrives gets one: those in line, and what runs above the limit.
-  int get before => _line.length + (_running > _limit ? _running - _limit : 0);
-
-  /// The handlers that hold a turn. More than [limit] right after it came
-  /// down: nothing is cut off, the gate only lets fewer in until they are
-  /// done.
-  int get running => _running;
-
-  /// The handlers at work that gave up their turn.
-  int get aside => _aside;
-
-  /// The most handlers that hold a turn at once.
-  int get limit => _limit;
-
-  /// A higher limit starts the first in line at once, in their order.
-  set limit(int value) {
-    _limit = value;
-    _letIn();
-  }
-
-  bool get _hasTurn => _running < _limit && !isAtMost;
-
-  /// Whether as many handlers are at work as [most] allows.
-  bool get isAtMost {
-    final most = this.most;
-    return most != null && _running + _aside >= most;
-  }
-
-  void _letIn() {
-    while (_line.isNotEmpty && _hasTurn) {
-      _running++;
-      _line.removeFirst().$2.complete(true);
-      onWaiting?.call(-1);
-    }
-  }
-
-  /// Sends those away who have waited longer than [longestUs]: their turn is
-  /// not one.
-  void turnAway(int longestUs) {
-    while (waitedUs > longestUs) {
-      _line.removeFirst().$2.complete(false);
-      onWaiting?.call(-1);
-    }
-  }
-
-  /// When each waiting request joined the line, by [_clock], and what it
-  /// waits for.
-  final ListQueue<(int, Completer<bool>)> _line =
-      ListQueue<(int, Completer<bool>)>();
-  final Stopwatch _clock = Stopwatch()..start();
-
-  /// Requests in line.
-  int get waiting => _line.length;
-
-  /// How long the first in line has waited, in microseconds: zero with no
-  /// line.
-  int get waitedUs =>
-      _line.isEmpty ? 0 : _clock.elapsedMicroseconds - _line.first.$1;
-
-  /// Takes a handler for the caller: `null` when one was free, otherwise
-  /// the caller's turn, which completes with `true` when a handler is its
-  /// own, and the caller calls [leave] once, after either; or with `false`
-  /// when it was sent away ([turnAway]).
-  Future<bool>? enter() {
-    if (_hasTurn) {
-      _running++;
-      return null;
-    }
-    final turn = Completer<bool>();
-    _line.add((_clock.elapsedMicroseconds, turn));
-    onWaiting?.call(1);
-    return turn.future;
-  }
-
-  /// The caller goes on without its turn, which the first in line gets.
-  void stepAside() {
-    freed++;
-    _running--;
-    _aside++;
-    _letIn();
-  }
-
-  /// The caller is done. The first in line gets its turn at once, unless
-  /// the limit has come down below what runs. [aside] says that the caller
-  /// had given it up before.
-  void leave({bool aside = false}) {
-    if (aside) {
-      _aside--;
-    } else {
-      freed++;
-      _running--;
-    }
-    _letIn();
-  }
 }
 
 /// A request body the server takes off the connection and throws away.

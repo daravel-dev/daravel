@@ -21,10 +21,16 @@ final class _Worker {
   /// test last set it to 0.
   int longestMs = 0;
 
+  bool _refuses(int before) =>
+      before > 0 && door.isClosed && door.waitUs(before) > door.limitUs;
+
+  bool _wasEmpty = true;
+
   void arrive(int count) {
     for (var n = 0; n < count; n++) {
-      if (door.refuses(line.length)) {
+      if (_refuses(line.length)) {
         refused++;
+        door.refused();
       } else {
         line.add(us);
       }
@@ -49,6 +55,7 @@ final class _Worker {
       }
       if (line.isEmpty) {
         _room = 0; // what it could have done while idle is gone
+        _wasEmpty = true;
       }
       if (us % 5000 == 0) {
         door.sample(
@@ -56,7 +63,10 @@ final class _Worker {
           line: line.length,
           freed: _freed,
           refused: refused,
+          wasEmpty: _wasEmpty,
+          atWork: 1,
         );
+        _wasEmpty = line.isEmpty;
       }
     }
   }
@@ -83,16 +93,32 @@ void main() {
       });
     }
 
-    test('that has gone: the door opens a second after the last refusal, '
-        'and nobody was refused meanwhile', () {
+    test('that has gone: the door opens as the line has, and nobody was '
+        'refused meanwhile', () {
       final worker = _Worker(2000)..run(3000, arrivals: 10000);
       final refused = worker.refused;
       expect(worker.door.isClosed, isTrue);
-      worker.run(900, arrivals: 1000);
+      worker.run(400, arrivals: 200);
+      expect(worker.line, isNotEmpty);
       expect(worker.door.isClosed, isTrue);
-      worker.run(200, arrivals: 1000);
+      expect(worker.door.isStorm, isFalse);
+      worker.run(400, arrivals: 200);
       expect(worker.door.isClosed, isFalse);
+      expect(worker.door.knowsPace, isFalse);
       expect(worker.refused, refused);
+    });
+
+    test('that has gone with a line left: the door opens a second after the '
+        'last refusal, however often it is asked meanwhile', () {
+      final worker = _Worker(2000)..run(3000, arrivals: 10000);
+      worker.run(900, arrivals: 1950);
+      for (var n = 0; n < 1000; n++) {
+        expect(worker.door.waitUs(5000), greaterThan(worker.door.limitUs));
+      }
+      expect(worker.door.isClosed, isTrue);
+      worker.run(200, arrivals: 1950);
+      expect(worker.line, isNotEmpty);
+      expect(worker.door.isClosed, isFalse);
     });
 
     test('also of heavy pages, which wait for longer than any query of '
@@ -146,18 +172,29 @@ void main() {
     test('while no handler has made room: nobody knows the wait', () {
       final door = LineDoor(500000);
       for (var ms = 0; ms < 5000; ms += 5) {
-        door.sample(nowUs: ms * 1000, line: ms, freed: 0, refused: 0);
+        door.sample(
+          nowUs: ms * 1000,
+          line: ms,
+          freed: 0,
+          refused: 0,
+          wasEmpty: false,
+          atWork: 1,
+        );
       }
       expect(door.isClosed, isFalse);
-      expect(door.refuses(5000), isFalse);
+      expect(door.knowsPace, isFalse);
+      expect(door.waitUs(5000), 0);
     });
   });
 
   test('closed by somebody else, it judges by the line as well', () {
-    final worker = _Worker(1000)..run(1000, arrivals: 900);
+    final worker = _Worker(1000)
+      ..run(1000, arrivals: 900)
+      ..arrive(400)
+      ..run(200, arrivals: 900);
     worker.door.close();
-    expect(worker.door.refuses(100), isFalse);
-    expect(worker.door.refuses(600), isTrue);
+    expect(worker.door.waitUs(100), inInclusiveRange(90000, 110000));
+    expect(worker.door.waitUs(600), greaterThan(worker.door.limitUs));
   });
 
   group('a storm is known', () {
@@ -175,7 +212,8 @@ void main() {
         'are refused', () {
       final worker = _Worker(1000)
         ..run(1000, arrivals: 100)
-        ..arrive(3000);
+        ..arrive(3000)
+        ..run(150);
       worker.door.close();
       worker.run(300, arrivals: 5000);
       expect(worker.line.length, lessThan(3000));
@@ -185,7 +223,8 @@ void main() {
     test('not by a door that somebody else closed behind a burst', () {
       final worker = _Worker(1000)
         ..run(1000, arrivals: 100)
-        ..arrive(1500);
+        ..arrive(1500)
+        ..run(150);
       worker.door.close();
       for (var ms = 0; ms < 2000; ms += 5) {
         worker.run(5, arrivals: 100);
