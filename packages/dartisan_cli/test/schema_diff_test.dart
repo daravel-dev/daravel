@@ -1324,7 +1324,9 @@ void main() {
               return () async => watching--;
             },
             exitProcess: (code) {
-              goneAtExit = !File(SignalledMigration.ranIn!).existsSync();
+              // Its directory: Windows can delete the database and still
+              // refuse another file beside it.
+              goneAtExit = !File(SignalledMigration.ranIn!).parent.existsSync();
               SignalledMigration.exited.complete(code);
             },
           ),
