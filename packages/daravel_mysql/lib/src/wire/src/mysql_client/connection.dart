@@ -15,6 +15,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:daravel/daravel.dart' show ClientSockets;
+import 'package:daravel/database_driver.dart' show TransactionLevel;
 
 import '../../mysql_protocol.dart';
 import '../../exception.dart';
@@ -1684,6 +1685,9 @@ class MySQLConnection {
       await _transactionGate!.future;
     }
     final inTransaction = !always && _inOwnTransaction;
+    // The callback may be DB.transaction, which knows of its levels whether
+    // their body has returned, while this callback waits for them.
+    final level = inTransaction ? TransactionLevel.current : null;
     final previous = _commandTail;
     final turn = _commandTail = _Turn();
     try {
@@ -1692,7 +1696,7 @@ class MySQLConnection {
         // Not when the server has ended the transaction: [_inTransactionOf]
         // then gives the server's error, as to every command after it.
         if (inTransaction &&
-            _transactionFailedAt != null &&
+            (_transactionFailedAt != null || (level?.hasFailed ?? false)) &&
             _transactionEndedBy == null) {
           throw MySQLClientException(
               "The transaction has failed, and this statement of it, which "
@@ -1702,13 +1706,14 @@ class MySQLConnection {
       return await _inTransactionOf(command, always);
     } catch (error, stackTrace) {
       if (inTransaction) {
-        if (!_callbackEnded) {
+        if (!_callbackEnded && !(level?.isLeftBehind ?? false)) {
           // It may have failed within the call, a value that cannot be sent.
           // By the next event a callback that does not wait for it has
           // returned; one that waits cannot have.
           await Future<void>(() {});
         }
         _noteAfterCallback(error, stackTrace);
+        if (level?.isLeftBehind ?? false) level!.failed(error, stackTrace);
       }
       rethrow;
     } finally {

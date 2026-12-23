@@ -11,3 +11,4 @@ export 'src/database/column_rows.dart'
 export 'src/database/result_buffer.dart' show CellKind, ResultBuffer;
 export 'src/database/row_buffer.dart' show RowBuffer, RowBufferSize;
 export 'src/database/statement_cache.dart' show StatementCache;
+export 'src/database/transaction_level.dart' show TransactionLevel;

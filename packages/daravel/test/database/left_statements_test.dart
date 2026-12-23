@@ -314,4 +314,106 @@ void leftStatementTests(DatabaseOpener open) {
   });
 }
 
-void main() => forEachDatabase(leftStatementTests);
+/// A driver from outside: it knows nothing of the levels of the manager, sends
+/// what it is given in its turn and goes on after an error, as MySQL does.
+final class _ForeignDriver implements DatabaseDriver {
+  final List<String> sent = [];
+  Future<void> _turn = Future.value();
+
+  @override
+  SqlDialect get dialect => SqlDialect.mysql;
+  @override
+  String get name => 'main';
+  @override
+  bool get isConnected => true;
+  @override
+  Future<void> connect() async {}
+  @override
+  Future<void> close() async {}
+
+  @override
+  Future<int> execute(String sql, [List<Object?> bindings = const []]) {
+    final answer = _turn.then((_) async {
+      sent.add(sql);
+      await Future<void>.delayed(const Duration(milliseconds: 1));
+      if (sql == 'bad') {
+        throw const FormatException('bad');
+      }
+      return 1;
+    });
+    _turn = answer.then((_) {}, onError: (_) {});
+    return answer;
+  }
+
+  @override
+  Future<T> transaction<T>(Future<T> Function(QueryExecutor tx) body) async {
+    await execute('BEGIN');
+    try {
+      final result = await body(this);
+      await execute('COMMIT');
+      return result;
+    } catch (_) {
+      await execute('ROLLBACK');
+      rethrow;
+    }
+  }
+
+  @override
+  Object? noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+void main() {
+  forEachDatabase(leftStatementTests);
+
+  test('a driver that does not know of them is rolled back too', () async {
+    for (final nested in [false, true]) {
+      final driver = _ForeignDriver();
+      final db = DatabaseManager(
+        const DatabaseConfig(
+          defaultConnection: 'main',
+          connections: {'main': ConnectionConfig(driver: 'f', database: 'x')},
+        ),
+        drivers: {'f': (_, _) => driver},
+      );
+      Future<void> run(List<String> statements) {
+        Future<void> body() async {
+          for (final sql in statements) {
+            db.statement(sql).ignore();
+          }
+        }
+
+        return db.transaction(() => nested ? db.transaction(body) : body());
+      }
+
+      await run(['one', 'two']);
+      expect(driver.sent, [
+        'BEGIN',
+        if (nested) 'SAVEPOINT daravel_sp_2',
+        'one',
+        'two',
+        if (nested) 'RELEASE SAVEPOINT daravel_sp_2',
+        'COMMIT',
+      ]);
+      driver.sent.clear();
+      await expectLater(
+        run(['one', 'bad', 'two']),
+        throwsA(
+          isA<QueryException>().having(
+            (e) => e.previous,
+            'previous',
+            isFormatException,
+          ),
+        ),
+      );
+      expect(driver.sent, [
+        'BEGIN',
+        if (nested) 'SAVEPOINT daravel_sp_2',
+        'one',
+        'bad',
+        'two',
+        if (nested) 'ROLLBACK TO SAVEPOINT daravel_sp_2',
+        'ROLLBACK',
+      ]);
+    }
+  });
+}

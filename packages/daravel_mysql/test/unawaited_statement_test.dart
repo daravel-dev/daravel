@@ -6,6 +6,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:daravel/daravel.dart';
+import 'package:daravel/database_driver.dart';
 import 'package:daravel_mysql/daravel_mysql.dart';
 import 'package:test/test.dart';
 
@@ -13,11 +14,32 @@ import 'package:test/test.dart';
 /// (MySQL or MariaDB); skipped without it.
 final String? _url = Platform.environment['DARAVEL_TEST_MYSQL'];
 
-/// A transaction whose body returns with statements still running: success
-/// has everything, failure has nothing.
 /// A map that has no JSON.
 final _noJson = {'n': double.nan};
 
+/// A level whose body has returned.
+final class _Level implements TransactionLevel {
+  final List<Object> errors = [];
+  @override
+  bool get isLeftBehind => true;
+  @override
+  void failed(Object error, StackTrace stackTrace) => errors.add(error);
+  @override
+  bool get hasFailed => errors.isNotEmpty;
+}
+
+DatabaseManager managerOf(MySqlDriver db) => DatabaseManager(
+  DatabaseConfig(
+    defaultConnection: 'mysql',
+    connections: {
+      'mysql': const ConnectionConfig(driver: 'mysql', database: 'x'),
+    },
+  ),
+  drivers: {'mysql': (_, _, {onWarning}) => db},
+);
+
+/// A transaction whose body returns with statements still running: success
+/// has everything, failure has nothing.
 void main() {
   final skip = (_url ?? '').isEmpty ? 'DARAVEL_TEST_MYSQL is not set' : null;
   group('a statement the body of a transaction left behind', skip: skip, () {
@@ -278,15 +300,7 @@ void main() {
     });
 
     test('fails DB.transaction too', () async {
-      final manager = DatabaseManager(
-        DatabaseConfig(
-          defaultConnection: 'mysql',
-          connections: {
-            'mysql': const ConnectionConfig(driver: 'mysql', database: 'x'),
-          },
-        ),
-        drivers: {'mysql': (_, _, {onWarning}) => db},
-      );
+      final manager = managerOf(db);
       final failed = <Object>[];
       await expectLater(
         manager.transaction(() async {
@@ -303,6 +317,97 @@ void main() {
       );
       expect(failed, hasLength(2));
       expect(await rows(), isEmpty);
+    });
+
+    for (final nested in [false, true]) {
+      test('behind the one that failed does not commit by itself, '
+          '${nested ? 'nested' : 'flat'}', () async {
+        final manager = managerOf(db);
+        final failed = <Object>[];
+        Future<void> body() async {
+          for (final sql in [
+            'INSERT INTO unawaited_statement VALUES (1)',
+            'INSERT INTO unawaited_statement VALUES (1)',
+            // Commits what came before it.
+            'ALTER TABLE unawaited_statement ADD COLUMN added INT',
+            'TRUNCATE TABLE unawaited_statement',
+            'INSERT INTO unawaited_statement VALUES (2)',
+          ]) {
+            unawaited(
+              manager.statement(sql).then<void>((_) {}, onError: failed.add),
+            );
+          }
+        }
+
+        await manager.statement('INSERT INTO unawaited_statement VALUES (9)');
+        await manager.transaction(() async {
+          await manager.statement('INSERT INTO unawaited_statement VALUES (8)');
+          if (nested) {
+            await expectLater(
+              manager.transaction(body),
+              throwsA(isA<UniqueConstraintViolationException>()),
+            );
+          }
+        });
+        if (!nested) {
+          await expectLater(
+            manager.transaction(body),
+            throwsA(isA<UniqueConstraintViolationException>()),
+          );
+        }
+        expect(failed, hasLength(4));
+        expect(await rows(), [8, 9]);
+        final columns = await db.select(
+          "SHOW COLUMNS FROM unawaited_statement LIKE 'added'",
+        );
+        expect(columns, isEmpty);
+      });
+    }
+
+    test('that commits by itself does so as anywhere: what came before it '
+        'stays, though one behind it fails', () async {
+      final manager = managerOf(db);
+      Future<void> left(List<String> statements) =>
+          manager.transaction(() async {
+            for (final sql in statements) {
+              manager.statement(sql).ignore();
+            }
+          });
+      await left([
+        'INSERT INTO unawaited_statement VALUES (1)',
+        'ALTER TABLE unawaited_statement COMMENT = "one"',
+      ]);
+      expect(await rows(), [1]);
+      await expectLater(
+        left([
+          'INSERT INTO unawaited_statement VALUES (2)',
+          'ALTER TABLE unawaited_statement COMMENT = "two"',
+          'INSERT INTO unawaited_statement VALUES (2)',
+          'INSERT INTO unawaited_statement VALUES (3)',
+        ]),
+        throwsA(isA<UniqueConstraintViolationException>()),
+      );
+      expect(await rows(), [1, 2]);
+    });
+
+    test('is told to the level of its zone before the next has its turn, and '
+        'that one asks it', () async {
+      final level = _Level();
+      final failed = <Object>[];
+      await db.transaction((tx) async {
+        runZoned(
+          () => insert(tx, [1, 1, 2], failed),
+          zoneValues: {TransactionLevel.zoneKey: level},
+        );
+        // The body goes on, so for the driver nothing is lost.
+        insert(tx, [3], failed);
+        while (failed.length < 2) {
+          await Future<void>.delayed(const Duration(milliseconds: 5));
+        }
+      });
+      expect(level.errors.first, isNot(neverSent));
+      expect(failed.last, neverSent);
+      expect(await rows(), [1, 3]);
     });
 
     test('is not sent once the body has thrown', () async {

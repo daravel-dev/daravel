@@ -21,6 +21,7 @@ import 'query_executor.dart';
 import 'savepoint_executor.dart';
 import 'sql_bindings.dart';
 import 'sqlite_driver.dart';
+import 'transaction_level.dart';
 
 /// Manages named connections, Zone-aware transactions with savepoints and
 /// raw SQL binding expansion (BLUEPRINT_V2 §5.6, ADR-005).
@@ -80,7 +81,7 @@ final class DatabaseManager {
   static const Symbol _heldKey = #daravel.txHeld;
 
   /// Zone key of the active transaction level (its lock and executor).
-  static const Symbol _scopeKey = #daravel.txScope;
+  static const Symbol _scopeKey = TransactionLevel.zoneKey;
 
   // Paired with the connection name, these per-manager zone keys let the
   // level readers see past transactions on other connections. Routing
@@ -1111,7 +1112,8 @@ final class DatabaseManager {
     // reaches the driver and the retry classifier unchanged.
     scope.ensureOpen('COMMIT');
     token?.throwIfCancelled();
-    if (scope._lost case (final error, final stackTrace)?) {
+    if (scope._lost ?? scope._failedInDriver
+        case (final error, final stackTrace)?) {
       scope.close(error);
       Error.throwWithStackTrace(error, stackTrace);
     }
@@ -1898,7 +1900,7 @@ final class _HeldWork {
 /// instead of running outside the transaction. Child savepoints run one at
 /// a time ([runChild]), and queries of this level wait while a child is
 /// open, so none lands inside a savepoint that is then rolled back.
-final class _TransactionScope {
+final class _TransactionScope implements TransactionLevel {
   _TransactionScope(
     this.connection,
     this.owner,
@@ -2227,6 +2229,12 @@ final class _TransactionScope {
       _lost ??= (error, StackTrace.current);
       throw error;
     }
+    if (hasFailed && !_isHeldWork) {
+      throw StateError(
+        'The transaction has failed: a query that its body left behind did. '
+        'Nothing more of it is sent: $sql',
+      );
+    }
     _statements++;
     try {
       final queue = _queue;
@@ -2281,6 +2289,20 @@ final class _TransactionScope {
       _lost ??= (error(), stack);
     }
   }
+
+  @override
+  bool get isLeftBehind => _hasReturned && !_isHeldWork;
+
+  @override
+  void failed(Object error, StackTrace stackTrace) =>
+      _failedInDriver ??= (error, stackTrace);
+
+  @override
+  bool get hasFailed =>
+      _lost != null || _failedInDriver != null || (_parent?.hasFailed ?? false);
+
+  /// The first failure as the driver told it, before [_lost] has it.
+  (Object, StackTrace)? _failedInDriver;
 
   /// Whether the current zone does work the level waits for by itself, which
   /// has its own rule for errors ([DatabaseManager.holdOpen]).

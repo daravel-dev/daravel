@@ -2684,6 +2684,7 @@ ctor TransactionEvent.new const generative
 ctor TransactionEvent.new(0) required String
 ctor TransactionEvent.new(1) required int
 ctor TransactionFailure.new generative
+ctor TransactionLevel.new generative
 ctor TransactionRolledBack.new const generative
 ctor TransactionRolledBack.new(0) required String
 ctor TransactionRolledBack.new(depth:) optional int = 1
@@ -4146,6 +4147,7 @@ lib database_driver.dart ResultBuffer
 lib database_driver.dart RowBuffer
 lib database_driver.dart RowBufferSize
 lib database_driver.dart StatementCache
+lib database_driver.dart TransactionLevel
 lib foundation.dart App
 lib foundation.dart AppConfig
 lib foundation.dart Application
@@ -16057,6 +16059,13 @@ member TransactionCommitted.elapsed field final Duration
 member TransactionEvent.connectionName field final String
 member TransactionEvent.depth field final int
 member TransactionFailure.cause abstract getter -> Object
+member TransactionLevel.current static getter -> TransactionLevel?
+member TransactionLevel.failed abstract method -> void
+member TransactionLevel.failed(0) required Object
+member TransactionLevel.failed(1) required StackTrace
+member TransactionLevel.hasFailed abstract getter -> bool
+member TransactionLevel.isLeftBehind abstract getter -> bool
+member TransactionLevel.zoneKey field static const Symbol
 member TransactionRolledBack.connection field final String
 member TransactionRolledBack.depth field final int
 member TransactionRolledBack.elapsed field final Duration
@@ -17930,6 +17939,7 @@ type TransactionBeginning final class
 type TransactionCommitted final class
 type TransactionEvent sealed class
 type TransactionFailure abstract interface class implements Exception
+type TransactionLevel abstract interface class
 type TransactionRolledBack final class
 type TransactionTimeoutException final class extends TimeoutException
 type TranslationLines abstract interface class

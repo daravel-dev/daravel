@@ -894,7 +894,7 @@ batas menandakan cache yang lebih besar akan membantu.
 membuat driver sendiri.
 
 ### Statement yang ditinggalkan transaksi di MySQL dan MariaDB
-<!-- sha256:76e0c1d1f5dc -->
+<!-- sha256:46aea656a70f -->
 
 Transaksi, bersarang atau tidak, yang body-nya selesai saat masih ada
 statement yang berjalan, karena kurang `await`, tetap utuh, sama seperti di
@@ -904,6 +904,8 @@ tidak memiliki apa pun. Statement itu berjalan menurut urutannya sebelum
 nilai yang tidak bisa dikirim, seperti map yang berisi `NaN`), yang di
 belakangnya tidak dikirim, level itu di-rollback, dan level itu melempar
 error-nya. Bila body-nya melempar error, yang masih menunggu juga tidak dikirim.
+Statement yang melakukan commit sendiri (`ALTER TABLE`, `TRUNCATE`) tetap
+melakukannya di sini: rollback sesudahnya tidak membatalkan yang sebelumnya.
 
 MySQL melanjutkan setelah sebagian besar error, dan begitu pula transaksinya
 selama body-nya berjalan. Error yang ditunggu dan ditangkap oleh body tidak
