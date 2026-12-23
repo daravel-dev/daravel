@@ -478,6 +478,29 @@ void main() {
       });
     }
 
+    for (final name in forms) {
+      test("'$name' on a model is ignored and not written", () {
+        return app.run(() async {
+          await prepare();
+          expect(Person.definition.isFillable(name), isFalse);
+          expect((Person()..fill({name: 'x'})).attributes, isEmpty);
+          // Past the mass assignment.
+          read.forceFill({'first': 'Grace', name: 'x'});
+          expect(read.getDirty(), {'first': 'Grace'});
+          expect(read.isDirty(name), isFalse);
+          await read.save();
+          expect(queries.single, isNot(contains(RegExp('full_name|meta'))));
+          expect(read.attributes.keys, isNot(contains(name)));
+          expect(read.replicate().attributes.keys, isNot(contains(name)));
+          final made = Person()
+            ..forceFill({'first': 'Alan', 'last': 'Turing', name: 'x'});
+          await made.save();
+          final row = await DB.table('people').where('id', made.key).first();
+          expect(row!['full_name'], 'Alan Turing');
+        });
+      });
+    }
+
     test('a column of another table, or a prefix that is not this '
         "model's table, is not", () {
       return app.run(() async {

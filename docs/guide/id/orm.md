@@ -68,7 +68,7 @@ keluarnya bergantung pada siapa yang mengisi nilainya:
 `MassAssignmentException` sebagai gantinya.
 
 ### Kolom generated
-<!-- sha256:82db49d89d2f -->
+<!-- sha256:a24c4309e84b -->
 
 `generated:` menyebut kolom yang dihitung database (`virtualAs` dan
 `storedAs` di migration, lihat
@@ -92,7 +92,8 @@ final copy = await Person.create(ada.toMap()..remove('id'));
 `dartisan model:sync` menulis `static const List<String> generatedColumns`
 ke model dari tabelnya, dan memberi peringatan bila definisinya memberi
 daftar lain atau tidak memberi sama sekali. Nama dibandingkan tanpa
-membedakan huruf besar dan kecil.
+membedakan huruf besar dan kecil, dan key dengan nama tabelnya
+(`people.full_name`) atau path JSON (`meta->x`) juga menyebut kolom itu.
 
 Kolom generated tidak pernah dirty: `isDirty`, `getDirty`, `getChanges` dan
 `wasChanged` tidak menyebutnya, dan `replicate()` tidak menyalinnya. Nilai
@@ -917,7 +918,7 @@ konformansi. Perbedaan berikut disengaja:
   Laravel menyalinnya.
 
 ## Padanan Laravel
-<!-- sha256:80a6eabff9ff -->
+<!-- sha256:1f892ef64a62 -->
 
 Bagian lain dari Laravel yang ikut didukung, beserta API yang bisa dicari di pub.dev.
 
@@ -926,7 +927,7 @@ Bagian lain dari Laravel yang ikut didukung, beserta API yang bisa dicari di pub
 | `php artisan model:show User` | `dartisan model:show User (models listed in bootstrap/models.dart)` | `ModelRegistry` | Tanpa penemuan class: registry-nya eksplisit, seperti migration dan job. |
 | `$model->getMorphClass()` | `Relation.morphClassOf(User.definition)` | `Relation.morphClassOf` | Alias morph, atau `ModelDefinition.morphClass` (`App\Models\User` secara default). |
 | `->firstOrFail()` | `.firstOrFail()` | `ModelQuery.firstOrFail` |  |
-| `User::firstOrCreate / updateOrCreate` | `firstOrCreate / updateOrCreate` | `ModelQuery.updateOrCreate` | Lewat createOrFirst, seperti Laravel 12: create yang bersamaan mengembalikan baris pemenangnya. |
+| `User::firstOrCreate / updateOrCreate` | `firstOrCreate / updateOrCreate` | `ModelQuery.updateOrCreate` | Lewat createOrFirst, seperti Laravel 12: create yang bersamaan mengembalikan baris pemenangnya. Setelah orWhere, kondisi query dikelompokkan dulu, (a OR b) AND atribut, juga di updateOrInsert; Laravel membacanya a OR (b AND atribut). |
 | `User::createOrFirst($attributes, $values)` | `await User.query().createOrFirst(attributes, values)` | `ModelQuery.createOrFirst` | Di dalam savepoint bila di dalam transaksi. |
 | `->with('user:id,name')` | `.with_('user:id,name')` | `ModelQuery.parseWith` | Kolom kunci yang dipakai relasi ditambahkan bila tidak ikut dipilih. |
 | `->whereHas('posts.comments', fn) / whereDoesntHave / orWhereHas` | `.whereHas('posts.comments', (q) {...})` | `ModelQuery.orWhereDoesntHave` | Relasi bertingkat menjadi EXISTS bertingkat, seperti di Laravel. |
