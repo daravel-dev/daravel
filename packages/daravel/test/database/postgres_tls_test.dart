@@ -65,7 +65,16 @@ void main() {
       expect(await encrypted(driver({'sslrootcert': ca})), isTrue);
       final db = driver({'sslrootcert': ca}, host: '127.0.0.1');
       addTearDown(db.close);
-      await expectLater(db.connect(), throwsA(anything));
+      await expectLater(
+        db.connect(),
+        throwsA(
+          isA<TlsException>().having(
+            (e) => e.message,
+            'message',
+            allOf(contains('DB_SSLROOTCERT'), contains('DB_SSLMODE=disable')),
+          ),
+        ),
+      );
       expect(
         await encrypted(driver({'sslmode': 'disable', 'sslrootcert': ca})),
         isFalse,
