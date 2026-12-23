@@ -557,8 +557,13 @@ void main() {
     while (watch.elapsed < const Duration(milliseconds: 2500)) {
       await many(driver, 200);
     }
+    driver.poolWaits = (_) {}; // So that poolUsage() counts.
+    // 32 have a place when they share, 4 when their statement rests, and then
+    // the transaction has its turn behind all 200: that says nothing here.
+    bool isSharing() => driver.poolUsage()!.waiting < 180;
     final waits = <int>[];
-    for (var round = 0; round < 20; round++) {
+    watch.reset();
+    while (waits.length < 20 && watch.elapsed < const Duration(seconds: 40)) {
       var goesOn = true;
       var answered = 0;
       final readers = [
@@ -572,21 +577,26 @@ void main() {
       ];
       await Future<void>.delayed(const Duration(milliseconds: 20));
       final before = answered;
+      var shared = isSharing();
       late int during;
       await driver.transaction((tx) async {
         during = answered - before;
+        shared = shared && isSharing();
         expect(await own(tx, 7), isTrue);
       });
       goesOn = false;
       await Future.wait(readers);
-      waits.add(during);
+      if (shared) {
+        waits.add(during);
+      }
     }
     waits.sort();
     print('reads answered while a transaction waited: $waits');
+    expect(waits, hasLength(greaterThan(4)), reason: 'they hardly shared');
     // Four connections with eight reads each: with the batch before it, that
     // is 64 at most; the median, for a busy machine may hold one up.
     expect(waits[waits.length ~/ 2], lessThan(120));
-  });
+  }, timeout: const Timeout(Duration(minutes: 1)));
 
   for (final transactions in [1, 2, 3]) {
     test('A read that hangs on a lock keeps $transactions '
