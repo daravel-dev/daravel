@@ -3,6 +3,7 @@
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::time::Duration;
 
+use crate::batch::SCRATCH;
 use crate::core::{BROKEN, Core};
 use crate::http::Limits;
 use crate::sim::{self, Stage};
@@ -161,7 +162,18 @@ pub const SCENES: &[Scene] = &[
         room: 1,
         body: 1000,
         all: 1000,
-        may: &["Asks", "Ends", "Resets", "Answers", "Aborts", "Upgrades", "Closes", "Stops"],
+        may: &["Asks", "Posts", "Ends", "Resets", "Answers", "Aborts", "Upgrades", "Closes", "Stops"],
+    },
+    // So much comes at once that a stop has no room to read them all.
+    Scene {
+        name: "full",
+        clients: 4,
+        sockets: 0,
+        sends: 1,
+        room: 3,
+        body: 1000,
+        all: 1000,
+        may: &["Asks", "Answers", "Stops"],
     },
     // Too large for that: up to a depth.
     Scene {
@@ -605,7 +617,7 @@ impl Play {
                 self.stopped = true;
                 // Those who had connected, as far as there was room.
                 let waiting = || sim::with(|w| w.waiting.len());
-                let (before, room) = (waiting(), self.free());
+                let (before, room) = (waiting(), self.free(true));
                 self.say(record(4, &[]))?;
                 if waiting() > before.saturating_sub(room) {
                     return Err("the stop leaves out one who had connected".into());
@@ -854,17 +866,38 @@ impl Play {
         Err("it never comes to rest".into())
     }
 
-    /// How many more clients the core may take.
-    fn free(&self) -> usize {
+    /// How many more clients the core may take. At a stop none is held by those
+    /// to whom it has said all: they have only their last word to say, or are
+    /// idle, or have left, or sent a next request behind the answered one, read
+    /// or not, which the core does not serve.
+    fn free(&self, at_a_stop: bool) -> usize {
         sim::with(|w| {
-            let is_in = |p: &&Peer| p.is_client && w.socks.contains_key(&p.sock) && !w.waiting.contains(&p.sock);
-            self.scene.room.saturating_sub(self.peers.iter().filter(is_in).count())
+            let is_owed = |i: usize, p: &Peer, s: &sim::Sock| {
+                p.id != 0
+                    || self.asked.iter().any(|r| r.peer == i)
+                    || self.core.waits_to_send(p.sock) == Some(true)
+                    || if p.seen < p.sent.len() {
+                        // One that asked and was reset is gone with the read
+                        // that finds the reset, if one gets that far.
+                        let is_gone = p.reset && s.inbox.len() < SCRATCH && self.core.is_between(p.sock);
+                        self.core.listens_to(p.sock) && !is_gone
+                    } else {
+                        // It has just connected, and its request may be on the way.
+                        p.seen == 0 && !p.fin && !p.reset
+                    }
+            };
+            let is_in = |(i, p): &(usize, &Peer)| {
+                p.is_client
+                    && w.socks.get(&p.sock).is_some_and(|s| !at_a_stop || !s.shut && is_owed(*i, p, s))
+                    && !w.waiting.contains(&p.sock)
+            };
+            self.scene.room.saturating_sub(self.peers.iter().enumerate().filter(is_in).count())
         })
     }
 
     /// Whether somebody waits to be accepted though there is room.
     fn has_room(&self) -> bool {
-        self.free() > 0 && sim::with(|w| !w.waiting.is_empty())
+        self.free(false) > 0 && sim::with(|w| !w.waiting.is_empty())
     }
 
     /// What Dart closed is gone when its time is over, whatever the peer does.

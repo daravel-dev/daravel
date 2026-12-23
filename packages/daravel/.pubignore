@@ -5,3 +5,5 @@ coverage/
 .dart_tool/
 # Code against removed APIs, for test/fix_data_test.dart in the repository.
 test_fixes/
+# The same for what test/database/postgres_pool_model_test.dart runs.
+test_models/

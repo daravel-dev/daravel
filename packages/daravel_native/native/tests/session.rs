@@ -1383,6 +1383,7 @@ fn opened_of(lab: &mut Lab, l: &TcpListener) -> TcpStream {
 
 #[test]
 fn an_upgrade_makes_no_room_for_one_more() {
+    let _alone = CROWD.lock();
     let mut lab = Lab::with(|l| l.connections = 300);
     let mut first = lab.client();
     first.write_all(GET).unwrap();
@@ -1502,6 +1503,26 @@ fn a_stop_takes_in_all_who_connected_before_it() {
         }
     }
     assert_eq!(served, 300);
+}
+
+/// More of them than the system tells of at once, and a slow turn after the
+/// stop: whose request was there at the stop is not cut for saying nothing.
+#[test]
+fn a_stop_reads_all_whom_it_takes_in() {
+    let _alone = CROWD.lock();
+    let mut lab = Lab::with(|l| l.connections = 2000);
+    for _ in 0..600 {
+        // Gone before its turn, so that it costs this process no descriptor.
+        lab.client().write_all(GET).unwrap();
+    }
+    // As Dart says it between two turns: the core only takes.
+    assert_ne!(lab.core.turn(&record(4, &[]), &mut [], Duration::ZERO), BROKEN);
+    std::thread::sleep(Duration::from_millis(300));
+    let mut served = 0;
+    for _ in 0..20 {
+        served += lab.turn().iter().filter(|s| s.kind == 1).count();
+    }
+    assert_eq!(served, 600);
 }
 
 /// A socket that sends so much that nobody else has room.
@@ -1856,6 +1877,210 @@ fn a_stop_takes_in_who_waited_for_the_place_of_a_connection_that_left_http() {
     let id = lab.until(1).id;
     lab.say = answer(id, 0, 2, b"ok");
     assert!(lab.rest(&mut second).ends_with("ok"));
+}
+
+/// The whole answer is with the system, and the client reads it only once its
+/// body is out. It has as long as it sends, but not for ever.
+#[test]
+fn who_still_sends_its_body_reads_the_end_of_its_answer() {
+    let mut lab = Lab::with(|l| (l.body, l.stall) = (Duration::from_secs(30), Duration::from_secs(30)));
+    let mut c = lab.client();
+    c.write_all(b"POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 100000\r\n\r\nsome").unwrap();
+    let id = lab.until(1).id;
+    let body = vec![b'x'; 1 << 20];
+    lab.say = answer(id, 0, body.len() as u64, &body);
+    for _ in 0..35 {
+        c.write_all(b"more").unwrap();
+        pause(&mut lab, Duration::from_millis(100));
+    }
+    let got = lab.rest(&mut c);
+    assert!(is_whole(&got, body.len()), "{}", got.len());
+    // One that says nothing more is gone soon.
+    let mut c = lab.client();
+    c.write_all(b"POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 100000\r\n\r\nsome").unwrap();
+    let id = lab.until(1).id;
+    lab.say = answer(id, 0, 2, b"ok");
+    pause(&mut lab, Duration::from_millis(3500));
+    assert_eq!(lab.core.open_connections(), 0);
+}
+
+/// It has sent on in time, and only the turn of the others came first.
+#[test]
+fn who_still_sends_is_not_cut_because_others_are_read_first() {
+    const POST: &[u8] = b"POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 1000000\r\n\r\nsome";
+    let mut lab = Lab::with(|l| l.body = Duration::from_secs(30));
+    let mut c = lab.client();
+    c.write_all(POST).unwrap();
+    let id = lab.until(1).id;
+    let mut others: Vec<_> = (0..12).map(|_| lab.client()).collect();
+    for other in &mut others {
+        other.write_all(POST).unwrap();
+        lab.until(1);
+    }
+    lab.say = answer(id, 0, 2, b"ok");
+    lab.turn();
+    for other in &mut others {
+        other.write_all(&[b'x'; 100_000]).unwrap();
+    }
+    c.write_all(b"more").unwrap();
+    std::thread::sleep(Duration::from_millis(2200));
+    lab.turn();
+    assert_eq!(lab.core.open_connections(), 13);
+    assert!(lab.rest(&mut c).ends_with("ok"));
+}
+
+#[test]
+fn a_stop_does_not_wait_for_who_still_sends_its_body() {
+    let mut lab = Lab::with(|l| l.body = Duration::from_secs(30));
+    let mut c = lab.client();
+    c.write_all(b"POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 100000\r\n\r\nsome").unwrap();
+    let id = lab.until(1).id;
+    // Answered before the stop, and after it.
+    let mut late = lab.client();
+    late.write_all(b"POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 100000\r\n\r\nsome").unwrap();
+    let other = lab.until(1).id;
+    lab.say = answer(id, 0, 2, b"ok");
+    lab.turn();
+    lab.say = [record(4, &[]), answer(other, 0, 2, b"ok")].concat();
+    for _ in 0..25 {
+        let _ = c.write_all(b"more");
+        let _ = late.write_all(b"more");
+        pause(&mut lab, Duration::from_millis(100));
+    }
+    assert_eq!(lab.core.open_connections(), 0);
+}
+
+#[test]
+fn a_body_without_end_keeps_its_connection_for_the_time_of_a_body() {
+    let mut lab = Lab::with(|l| l.body = Duration::from_secs(4));
+    let mut c = lab.client();
+    c.write_all(b"POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 9000000000000\r\n\r\nsome").unwrap();
+    let id = lab.until(1).id;
+    lab.say = answer(id, 0, 2, b"ok");
+    let flood = flood(c);
+    pause(&mut lab, Duration::from_millis(3000));
+    assert_eq!(lab.core.open_connections(), 1);
+    pause(&mut lab, Duration::from_millis(1500));
+    assert_eq!(lab.core.open_connections(), 0);
+    flood.join().unwrap();
+}
+
+/// All is said on the only connection there may be, and only the last word of
+/// its client is missing, which may take 2 seconds: a stop does not wait for it.
+#[test]
+fn a_stop_takes_in_who_waits_while_the_last_connection_parts() {
+    for leaves_http in [true, false] {
+        let mut lab = Lab::with(|l| l.connections = 1);
+        let mut first = lab.client();
+        first
+            .write_all(if leaves_http { GET } else { b"GET / HTTP/1.1\r\nhost: a\r\nconnection: close\r\n\r\n" })
+            .unwrap();
+        let request = lab.until(1).id;
+        let mut second = lab.client();
+        second.write_all(GET).unwrap();
+        pause(&mut lab, Duration::from_millis(50));
+        if leaves_http {
+            lab.say = record(13, &[&request.to_le_bytes()[..], &7u64.to_le_bytes(), &[0; 8]].concat());
+            lab.turn();
+            lab.say = record(7, &7u64.to_le_bytes());
+        } else {
+            lab.say = answer(request, 0, 2, b"ok");
+        }
+        lab.turn();
+        lab.say = record(4, &[]);
+        let id = lab.until(1).id;
+        lab.say = answer(id, 0, 2, b"ok");
+        assert!(lab.rest(&mut second).ends_with("ok"), "leaves http: {leaves_http}");
+        drop(first);
+    }
+}
+
+/// The stop closes the idle connection itself, so its place is free.
+#[test]
+fn a_stop_takes_in_who_waits_behind_an_idle_connection() {
+    let mut lab = Lab::with(|l| l.connections = 1);
+    let mut first = lab.client();
+    first.write_all(GET).unwrap();
+    let id = lab.until(1).id;
+    let mut second = lab.client();
+    second.write_all(GET).unwrap();
+    lab.say = answer(id, 0, 2, b"ok");
+    lab.read(&mut first, |g| g.ends_with(b"ok"));
+    assert_eq!(lab.core.open_connections(), 1);
+    lab.say = record(4, &[]);
+    let id = lab.until(1).id;
+    lab.say = answer(id, 0, 2, b"ok");
+    assert!(lab.rest(&mut second).ends_with("ok"));
+}
+
+/// So many requests come with the stop that there is no room to read the idle
+/// ones: they are looked at all the same, and one that has asked again is not
+/// idle.
+#[test]
+fn a_stop_takes_in_who_waits_though_there_is_no_room_to_read() {
+    let mut lab = Lab::with(|l| (l.connections, l.inline) = (14, 100_000));
+    let mut all: Vec<_> = (0..14).map(|_| lab.client()).collect();
+    for c in &mut all {
+        c.write_all(GET).unwrap();
+        let id = lab.until(1).id;
+        lab.say = answer(id, 0, 2, b"ok");
+        lab.read(c, |g| g.ends_with(b"ok"));
+    }
+    assert_eq!(lab.core.open_connections(), 14);
+    let mut waits = lab.client();
+    waits.write_all(b"GET /waits HTTP/1.1\r\nHost: a\r\n\r\n").unwrap();
+    let post = [&b"POST /much HTTP/1.1\r\nHost: a\r\nContent-Length: 60000\r\n\r\n"[..], &[b'x'; 60_000]].concat();
+    all[..12].iter_mut().for_each(|c| c.write_all(&post).unwrap());
+    all[13].write_all(b"GET /again HTTP/1.1\r\nHost: a\r\n\r\n").unwrap();
+    std::thread::sleep(Duration::from_millis(50));
+    lab.say = record(4, &[]);
+    let mut asked = Vec::new();
+    for _ in 0..50 {
+        for s in lab.turn().into_iter().filter(|s| s.kind == 1) {
+            lab.say.extend(answer(s.id, 0, 2, b"ok"));
+            asked.push(s.target);
+        }
+    }
+    asked.sort();
+    assert_eq!(asked, [&["/again"][..], &["/much"; 12], &["/waits"]].concat());
+    assert!(lab.rest(&mut waits).ends_with("ok"));
+}
+
+/// Its second request is not served, so its place is free as well.
+#[test]
+fn a_stop_takes_in_who_waits_behind_a_request_that_is_not_served() {
+    let mut lab = Lab::with(|l| l.connections = 1);
+    let mut first = lab.client();
+    first.write_all(&[GET, GET].concat()).unwrap();
+    let id = lab.until(1).id;
+    let mut second = lab.client();
+    second.write_all(b"GET /second HTTP/1.1\r\nHost: a\r\n\r\n").unwrap();
+    pause(&mut lab, Duration::from_millis(20));
+    lab.say = [answer(id, 0, 2, b"ok"), record(4, &[])].concat();
+    let said = lab.until(1);
+    assert_eq!(said.target, "/second");
+    lab.say = answer(said.id, 0, 2, b"ok");
+    assert!(lab.rest(&mut second).ends_with("ok"));
+}
+
+/// Its next request has come, though nobody has read it: it keeps its place.
+#[test]
+fn a_stop_does_not_give_away_the_place_of_a_request_that_just_came() {
+    let mut lab = Lab::with(|l| l.connections = 1);
+    let mut first = lab.client();
+    first.write_all(GET).unwrap();
+    let id = lab.until(1).id;
+    let mut second = lab.client();
+    second.write_all(b"GET /second HTTP/1.1\r\nHost: a\r\n\r\n").unwrap();
+    lab.say = answer(id, 0, 2, b"ok");
+    lab.read(&mut first, |g| g.ends_with(b"ok"));
+    first.write_all(GET).unwrap();
+    std::thread::sleep(Duration::from_millis(20));
+    lab.say = record(4, &[]);
+    let said = lab.until(1);
+    assert_eq!((said.target.as_str(), lab.core.open_connections()), ("/", 1));
+    lab.say = answer(said.id, 0, 2, b"ok");
+    assert!(lab.rest(&mut first).ends_with("ok"));
 }
 
 /// Each turn hears Dart first, so what Dart adds takes the room that the
