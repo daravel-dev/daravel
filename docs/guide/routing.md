@@ -383,6 +383,11 @@ itself, so a login that asks before it counts is stopped as well.
 `limiter.clear` clears that count; the one in the store stays until its window
 ends.
 
+Inside a `DB.transaction` on the connection of `CACHE_LIMITER=database` the
+limiter throws the error instead, `attempt` too: PostgreSQL refuses every later
+query of that transaction, and `attempts:` can start it again after a deadlock.
+Ask the limiter before the transaction and call `clear` after it.
+
 A limit that must hold over all servers whatever happens can fail closed:
 while its store cannot count, every request gets the `429` with
 `Retry-After: 1`, those of your users too.

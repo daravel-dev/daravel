@@ -360,7 +360,7 @@ didaftarkan paket (`role`, `permission`, `session`, `csrf`, `teobiefy`, ...)
 ditulis sebagai string: paket-paket itu belum punya token.
 
 ## Rate limiting
-<!-- sha256:8a406d0a57eb -->
+<!-- sha256:3114d7ef1470 -->
 
 Limiter bernama didefinisikan di `withRateLimits` dan diterapkan dengan
 `Mw.throttle('<name>')` (`throttle:<name>`):
@@ -416,6 +416,11 @@ sama sampai entrinya berakhir, juga untuk `limiter.tooManyAttempts` dan
 Selama gangguan, keduanya membaca hitungan milik server sendiri, sehingga login
 yang bertanya dulu sebelum menghitung juga dihentikan. `limiter.clear`
 menghapus hitungan itu; hitungan di store tetap ada sampai window-nya berakhir.
+
+Di dalam `DB.transaction` pada koneksi milik `CACHE_LIMITER=database`, limiter
+justru melempar error itu, `attempt` juga: PostgreSQL menolak setiap query
+berikutnya dalam transaksi tersebut, dan `attempts:` bisa mengulangnya setelah
+deadlock. Tanyakan limiter sebelum transaksi dan panggil `clear` sesudahnya.
 
 Batas yang harus berlaku di semua server apa pun yang terjadi bisa
 fail-closed: selama store-nya tidak bisa menghitung, setiap request mendapat
