@@ -2249,10 +2249,20 @@ abstract base class Model implements JsonSerializable, Responsable {
         modelDefinition.casts[key] == null &&
         !modelDefinition.accessors.containsKey(key)) {
       return _jsonOfSqlDate(value, dateOnly: false) ??
-          _serialize(parseDateTime(value) ?? value);
+          _serialize(
+            // With an offset. Anything else that reads as a date (a zero
+            // date, a number) would come out as another one.
+            _sqlDateStart.hasMatch(value)
+                ? parseDateTime(value) ?? value
+                : value,
+          );
     }
     return _serialize(value);
   }
+
+  static final RegExp _sqlDateStart = RegExp(
+    r'^[0-9]{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12][0-9]|3[01])[ T][0-9]{2}:',
+  );
 
   /// `jsonDate(parseDateTime(text))`, or of its day alone when [dateOnly]
   /// (`Cast.date`), for `Y-m-d` and `Y-m-d H:i:s` (or with `T`) with a

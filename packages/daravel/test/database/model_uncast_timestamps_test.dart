@@ -129,6 +129,17 @@ void uncastTimestampTests(DatabaseOpener open) {
     },
   );
 
+  test('text that is no SQL date stays as it is in JSON', () {
+    for (final text in [
+      '0000-00-00 00:00:00',
+      '1704190830',
+      '2024-13-01 00:00:00',
+    ]) {
+      final note = Note()..hydrateFrom({'created_at': text}, db: db);
+      expect(note.toJson(), {'created_at': text});
+    }
+  });
+
   test('another date column without a cast is not read as one', () async {
     await Note.definition.query(db: db).create({'read_at': now});
     final read = (await Note.definition.query(db: db).first())!;
