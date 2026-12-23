@@ -822,6 +822,9 @@ final class FileStore
   static const String _locksName = 'locks';
   static const String _mutexName = 'mutex';
 
+  /// The lock file of [_deleteInTurn], beside the mutexes of the keys.
+  static const String _forgetName = 'forget.lock';
+
   /// Runs [body] holding the OS mutex of the lock [name] (apart from the
   /// mutex of a key of the same name).
   Future<T> _lockExclusive<T>(String name, Future<T> Function() body) =>
@@ -1192,7 +1195,8 @@ final class FileStore
     }
   }
 
-  /// Whether this call deleted [file]: of several at once, one alone did.
+  /// Whether this call deleted [file]: of several at once, one alone did,
+  /// except on Windows ([_deleteInTurn]).
   static Future<bool> _delete(File file) async {
     try {
       await file.delete();
@@ -1200,6 +1204,69 @@ final class FileStore
     } on FileSystemException {
       // Already gone.
       return false;
+    }
+  }
+
+  /// [_delete] on Windows, where two deletes of one file at the same moment
+  /// can both succeed: they go one after the other, also from other isolates
+  /// and processes, so one alone answers true.
+  ///
+  /// Each holds the byte of its key ([hash]) in one lock file for all keys: a
+  /// file per key would stay for every key ever forgotten. Windows locks bytes
+  /// past the end of a file, per handle, and releases them when a process
+  /// ends. The turn is not the key's mutex ([_exclusive]), and nothing else is
+  /// locked while it is held.
+  ///
+  /// A file that a reader has open cannot be deleted for that moment. That is
+  /// tried again; it is not "already gone", which would leave the entry. The
+  /// whole call gives up after [_replaceTimeout].
+  Future<bool> _deleteInTurn(File file, String hash) async {
+    final turns = File(p.join(directory, _mutexName, _forgetName));
+    final byte = int.parse(hash.substring(0, 8), radix: 16);
+    RandomAccessFile? handle;
+    for (var attempt = 1; handle == null; attempt++) {
+      try {
+        await turns.parent.create(recursive: true);
+        handle = await turns.open(mode: FileMode.append);
+      } on FileSystemException {
+        if (attempt >= _attempts) {
+          rethrow;
+        }
+      }
+    }
+    try {
+      // A Stopwatch, not Clock.now(): a test that freezes the clock still
+      // gives up.
+      final waited = Stopwatch()..start();
+      while (!await _tryLock(handle, FileLock.exclusive, byte)) {
+        if (!await file.exists()) {
+          return false; // The one before deleted it.
+        }
+        if (waited.elapsed > _replaceTimeout) {
+          throw FileSystemException(
+            'The lock file was held for ${_replaceTimeout.inSeconds} seconds',
+            turns.path,
+          );
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 1));
+      }
+      for (var wait = 1; ; wait = min(wait * 2, 20)) {
+        try {
+          await file.delete();
+          return true;
+        } on FileSystemException catch (error) {
+          final code = error.osError?.errorCode;
+          if (code != 5 && code != 32) {
+            return false; // Already gone.
+          }
+          if (waited.elapsed > _replaceTimeout) {
+            rethrow;
+          }
+        }
+        await Future<void>.delayed(Duration(milliseconds: wait));
+      }
+    } finally {
+      await handle.close();
     }
   }
 
@@ -1319,7 +1386,7 @@ final class FileStore
     if (!await file.exists()) {
       return false;
     }
-    return _delete(file);
+    return Platform.isWindows ? _deleteInTurn(file, _hash(key)) : _delete(file);
   }
 
   /// Removes every value; the locks stay (see [flushLocks]), and so do the

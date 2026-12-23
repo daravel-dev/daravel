@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:crypto/crypto.dart' show sha1;
 import 'package:daravel/daravel.dart';
 import 'package:path/path.dart' as p;
 
@@ -156,6 +157,9 @@ final class FileSessionHandler
   @override
   Future<bool> remove(String id) async {
     final file = _file(id);
+    if (Platform.isWindows) {
+      return _removeInTurn(file, id);
+    }
     try {
       await file.delete();
       return true;
@@ -166,6 +170,74 @@ final class FileSessionHandler
       return false;
     }
   }
+
+  /// [remove] on Windows, where two deletes of one file at the same moment
+  /// can both succeed: they go one after the other, also from other isolates
+  /// and processes of Daravel, so one alone answers true.
+  ///
+  /// Each holds the byte of its session in one lock file for all sessions.
+  /// Windows locks bytes past the end of a file, per handle, and releases them
+  /// when a process ends. The lock file is a dotfile, which neither [gc] nor
+  /// Laravel's sweep takes for a session.
+  ///
+  /// A file that another request has open cannot be deleted for that moment,
+  /// so that is tried again. The whole call gives up after [_busyTimeout].
+  Future<bool> _removeInTurn(File file, String id) async {
+    if (!await file.exists()) {
+      return false;
+    }
+    final turns = File(p.join(directory, _turnsName));
+    // Two ids that differ in case name one file on Windows.
+    final hash = sha1.convert(utf8.encode(id.toLowerCase())).bytes;
+    final byte = hash.take(4).fold(0, (byte, next) => byte << 8 | next);
+    final RandomAccessFile handle;
+    try {
+      handle = await turns.open(mode: FileMode.append);
+    } on PathNotFoundException {
+      return false; // The directory went meanwhile.
+    }
+    try {
+      final waited = Stopwatch()..start();
+      while (true) {
+        try {
+          await handle.lock(FileLock.exclusive, byte, byte + 1);
+          break;
+        } on FileSystemException {
+          if (!await file.exists()) {
+            return false; // The one before deleted it.
+          }
+          if (waited.elapsed > _busyTimeout) {
+            rethrow;
+          }
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 1));
+      }
+      while (true) {
+        try {
+          await file.delete();
+          return true;
+        } on PathNotFoundException {
+          return false;
+        } on PathAccessException {
+          if (!await file.exists()) {
+            return false;
+          }
+          if (waited.elapsed > _busyTimeout) {
+            rethrow;
+          }
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+      }
+    } finally {
+      await handle.close();
+    }
+  }
+
+  static const String _turnsName = '.daravel-remove.lock';
+
+  /// How long a session's file may stay open elsewhere, or refuse the delete
+  /// for another reason, before that is an error.
+  static const Duration _busyTimeout = Duration(seconds: 5);
 
   /// Whether [error] on [file] means the file is gone or going: not found,
   /// or refused while another isolate or process deletes it (Windows
