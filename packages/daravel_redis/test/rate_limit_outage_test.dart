@@ -1,5 +1,6 @@
 import 'package:daravel/daravel.dart';
 import 'package:daravel_redis/daravel_redis.dart';
+import 'package:daravel_test/daravel_test.dart';
 import 'package:test/test.dart';
 
 /// `CACHE_LIMITER=redis` with no Redis: a login limit without `failsClosed()`
@@ -40,15 +41,66 @@ void main() {
       [401, 401, 401, 401, 401, 429, 429],
     );
     expect(await guess('bob'), 401);
+    // Asked by hand, with the key the middleware counts.
+    final limiter = app.container.make<RateLimiter>();
+    const minute = Duration(minutes: 1);
+    final ip = Request.fake(path: '/').ip;
+    expect(await limiter.tooManyAttempts('login:ann|$ip', 5, minute), isTrue);
+    expect(await limiter.attempts('login:bob|$ip', minute), 1);
   });
 
-  test('RateLimiter asked by hand without Redis: one error, a 503', () async {
+  for (final tiered in [false, true]) {
+    test('${tiered ? 'tiered' : 'redis'}: a limiter asked by hand while Redis '
+        'goes away and comes back', () async {
+      final redis = await TestRedis.start();
+      final client = RedisClient(RedisConnectionConfig.fromUrl(redis.url));
+      addTearDown(client.close);
+      final store = RedisStore(client);
+      final errors = <Object>[];
+      final limiter = RateLimiter(
+        store: CacheRateLimitStore(
+          () => tiered
+              ? TieredStore(
+                  RedisStore(client, prefix: 'tiered:'),
+                  shared: store,
+                )
+              : store,
+          onError: errors.add,
+        ),
+      );
+      const minute = Duration(minutes: 1);
+      await limiter.attempt('ann', 5, minute);
+      await limiter.attempt('ann', 5, minute);
+      expect(await limiter.attempts('ann', minute), 2);
+
+      final storm = await Storm.redisDown(redis);
+      var checked = 0;
+      for (var i = 0; i < 8; i++) {
+        if (!await limiter.tooManyAttempts('ann', 5, minute)) {
+          checked++;
+          await limiter.attempt('ann', 5, minute);
+        }
+      }
+      expect(checked, 5);
+      expect(
+        await limiter.availableIn('ann', 5, minute),
+        greaterThan(const Duration(seconds: 50)),
+      );
+      expect(errors, everyElement(isA<CacheUnreachableException>()));
+
+      await storm.end();
+      expect(await limiter.attempts('ann', minute), 2);
+    });
+  }
+
+  test('failing closed, a limiter asked by hand without Redis: one error, a '
+      '503', () async {
     final client = RedisClient(
       RedisConnectionConfig.fromUrl('redis://127.0.0.1:1'),
     );
     addTearDown(client.close);
     final limiter = RateLimiter(
-      store: CacheRateLimitStore(() => RedisStore(client)),
+      store: CacheRateLimitStore(() => RedisStore(client), failClosed: true),
     );
     const minute = Duration(minutes: 1);
     for (final ask in [
