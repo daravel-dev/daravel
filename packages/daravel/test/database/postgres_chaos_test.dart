@@ -220,20 +220,37 @@ void main() {
     final world = await alone();
     for (var wait = 20; wait <= 200; wait += 20) {
       final mark = world.mark();
-      final token = CancellationToken()
-        ..expireIn(const Duration(milliseconds: 40), 'too late');
+      final token = CancellationToken();
       await world.proxy.arm(Chaos(cancel: 'late', cancelMs: wait));
-      // Its answer overtakes the cancel, unless the machine is busy.
-      try {
-        final rows = await token.run(
-          () => world.driver.select(r'SELECT $1::int AS mark, pg_sleep(0.05)', [
-            mark,
-          ]),
-        );
-        expect(rows.single['mark'], mark);
-      } on pg.ServerException catch (error) {
-        expect(error.code, '57014');
+      // The statement waits for a lock, which is free once the proxy has the
+      // cancel. Its answer overtakes that, unless the machine is busy.
+      await world.see('SELECT pg_advisory_lock($mark)');
+      final late = token.run(
+        () => world.driver.select(
+          r'SELECT $1::int AS mark, pg_advisory_xact_lock($1::int)',
+          [mark],
+        ),
+      );
+      final ended = expectLater(
+        late
+            .then<Object?>((rows) => rows.single['mark'])
+            .onError<pg.ServerException>(
+              (error, _) => error.code == '57014' ? mark : error,
+            ),
+        completion(mark),
+      );
+      while ((await world.see(
+        "SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND NOT granted "
+        'AND objid = $mark',
+      )).isEmpty) {
+        await Future<void>.delayed(const Duration(milliseconds: 1));
       }
+      token.cancel('too late');
+      while ((await world.proxy.stats())['cancels'] == 0) {
+        await Future<void>.delayed(const Duration(milliseconds: 1));
+      }
+      await world.see('SELECT pg_advisory_unlock($mark)');
+      await ended;
       final next = await world.driver.select(
         r'SELECT $1::int AS mark, pg_sleep(0.25)',
         [-mark],
