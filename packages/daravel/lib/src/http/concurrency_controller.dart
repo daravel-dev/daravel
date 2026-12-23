@@ -1,3 +1,4 @@
+import 'dart:collection';
 import 'dart:math' as math;
 
 import 'package:meta/meta.dart';
@@ -26,6 +27,88 @@ final class PoolUse {
   int _startCount = 0;
   int _previousStartCount = 0;
   bool _busy = false;
+
+  /// The connections asked for, and the waits for one that ended, with a
+  /// connection or without: the pool serves who asked first, so the one that
+  /// waits longest is the first that has not ended.
+  int asked = 0;
+  int ended = 0;
+
+  /// The handlers that were given the last [size] connections, by the number
+  /// of their turn.
+  late final List<int> _holders = List<int>.filled(math.max(1, size), -1);
+
+  /// Tells that the handler of [turn] was given a connection.
+  void gave(int turn) => _holders[handedOut++ % _holders.length] = turn;
+
+  /// How many had asked at a time, for as long as one of them waits: the
+  /// first tells since when the oldest wait goes on.
+  final ListQueue<({int asked, int us})> _marks = ListQueue();
+  int _handedOutBefore = 0;
+  int _oldestUs = 0;
+  bool _still = false;
+
+  /// How long a handler has waited for a connection by now, at least, in
+  /// microseconds, as of the last [look].
+  int get oldestWaitUs => _oldestUs;
+
+  /// Whether the pool stands still: a request that would ask it is better
+  /// refused ([look]).
+  bool get standsStill => _still && waiting >= size;
+
+  /// How much longer than the limit somebody has to wait before the pool
+  /// stands still, so that a burst it will have served by then is none.
+  static const Duration patience = Duration(milliseconds: 200);
+
+  /// Looks at the waits that are not over, at [nowUs]. A wait tells how long
+  /// it took only when it ends, and with a database that answers nobody none
+  /// does.
+  ///
+  /// The pool stands still when somebody has waited longer than [limitUs]
+  /// and [patience], at least as many handlers wait as it has connections,
+  /// and those that were given the last of them are not one and the same: a
+  /// report that runs its queries side by side can hold every connection
+  /// there is, and is one user's. It goes on when a wait of [limitUs] or
+  /// less ended with a connection.
+  void look(int nowUs, int limitUs) {
+    // The last wait that has ended took about this long.
+    var tookUs = 0;
+    while (_marks.isNotEmpty && ended >= _marks.first.asked) {
+      tookUs = nowUs - _marks.removeFirst().us;
+    }
+    if (_still && handedOut > _handedOutBefore && tookUs <= limitUs) {
+      _still = _marks.isNotEmpty && nowUs - _marks.first.us > limitUs;
+    }
+    _handedOutBefore = handedOut;
+    if (asked > ended &&
+        (_marks.isEmpty ||
+            (asked > _marks.last.asked &&
+                nowUs - _marks.last.us >= _markEveryUs))) {
+      _marks.add((asked: asked, us: nowUs));
+    }
+    _oldestUs = _marks.isEmpty ? 0 : nowUs - _marks.first.us;
+    if (!_still &&
+        _oldestUs > limitUs + patience.inMicroseconds &&
+        waiting >= size &&
+        !_heldByOne()) {
+      _still = true;
+    }
+  }
+
+  /// How exactly the age of a wait is known.
+  static const int _markEveryUs = 20000;
+
+  /// Whether one handler was given more than half of the last connections.
+  bool _heldByOne() {
+    final counts = <int, int>{};
+    for (final turn in _holders) {
+      if (turn >= 0 &&
+          (counts[turn] = (counts[turn] ?? 0) + 1) * 2 > _holders.length) {
+        return true;
+      }
+    }
+    return false;
+  }
 
   /// Whether no handler has used the pool for a window or more.
   bool get isIdle => waiting == 0 && handedOut == _previousStartCount;

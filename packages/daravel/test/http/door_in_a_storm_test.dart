@@ -1,0 +1,170 @@
+import 'dart:async';
+import 'dart:io';
+import 'dart:math';
+
+import 'package:daravel/daravel.dart';
+import 'package:test/test.dart';
+
+/// Requests that arrive whatever the server does, on real connections, at a
+/// worker whose handlers all want the one connection of a database: who is
+/// let in by the line it finds ([LineDoor] has the rules).
+void main() {
+  late Application app;
+  late ServerEngine engine;
+  late HttpClient client;
+  late MemoryHandler log;
+
+  /// How many queries the database answers in a turn of 5 ms.
+  const perTurn = 2;
+  late List<Completer<void>> line;
+  final pool = Object();
+
+  Future<void> query() async {
+    final ended = ConnectionWaits.current?.begin(pool, 4);
+    final turn = Completer<void>();
+    line.add(turn);
+    await turn.future;
+    ended?.call(connected: true);
+  }
+
+  setUp(() async {
+    line = [];
+    app = Application.configure(basePath: Directory.systemTemp.path)
+        .withEnv(const {'APP_ENV': 'testing', 'DB_DATABASE': ':memory:'})
+        .withLogLevel(LogLevel.critical)
+        .withRouting(
+          apiPrefix: '',
+          health: '/up',
+          api: (router) {
+            router.get('/page', (_) async {
+              for (var n = 0; n < 4; n++) {
+                await query();
+              }
+              return 'page';
+            });
+          },
+        )
+        .create();
+    await app.boot();
+    addTearDown(app.shutdown);
+    client = HttpClient();
+    addTearDown(() => client.close(force: true));
+    // By the clock, so that a late timer makes up for it: 400 queries and
+    // 100 pages a second.
+    final clock = Stopwatch()..start();
+    var turns = 0;
+    final database = Timer.periodic(const Duration(milliseconds: 5), (_) {
+      final due = clock.elapsedMilliseconds ~/ 5;
+      for (; turns < due; turns++) {
+        for (var n = 0; n < perTurn && line.isNotEmpty; n++) {
+          line.removeAt(0).complete();
+        }
+      }
+    });
+    addTearDown(database.cancel);
+  });
+
+  Future<void> serve({
+    HandlerConcurrency? concurrency,
+    int? maxConcurrency,
+  }) async {
+    engine = ServerEngine(
+      app,
+      ServeOptions(
+        host: '127.0.0.1',
+        port: 0,
+        handleSignals: false,
+        maxQueueDelay: const Duration(milliseconds: 250),
+        concurrency: concurrency,
+        maxConcurrency: maxConcurrency,
+      ),
+      kernel: app.kernel,
+      logger: Logger(handlers: [log = MemoryHandler()]),
+    );
+    await engine.start();
+    addTearDown(engine.stop);
+  }
+
+  Future<({int status, String? retryAfter, int ms, int sentMs})> get(
+    Stopwatch clock,
+  ) async {
+    final sent = clock.elapsedMilliseconds;
+    final request = await client.getUrl(
+      Uri.parse('http://127.0.0.1:${engine.port}/page'),
+    );
+    final response = await request.close();
+    await response.drain<void>();
+    return (
+      status: response.statusCode,
+      retryAfter: response.headers.value('retry-after'),
+      ms: clock.elapsedMilliseconds - sent,
+      sentMs: sent,
+    );
+  }
+
+  for (final (name, concurrency, number) in [
+    // The limit it finds itself, held in place from the start here: this
+    // database is not busy enough for the worker to close it.
+    ('auto with a bound', const HandlerConcurrency.auto(min: 4, max: 8), null),
+    ('a number', null, 8),
+  ]) {
+    group('$name:', () {
+      test('in a storm of five times what the worker can do, who is let in '
+          'waits about HTTP_MAX_QUEUE_DELAY, the others are refused, and '
+          'the worker stays busy', () async {
+        await serve(concurrency: concurrency, maxConcurrency: number);
+        final clock = Stopwatch()..start();
+        final answers =
+            <Future<({int status, String? retryAfter, int ms, int sentMs})>>[];
+        // 500 a second for three seconds.
+        while (clock.elapsedMilliseconds < 3000) {
+          while (answers.length < clock.elapsedMilliseconds ~/ 2) {
+            answers.add(get(clock));
+          }
+          await Future<void>.delayed(const Duration(milliseconds: 2));
+        }
+        final all = await Future.wait(answers);
+        final good = [
+          for (final answer in all)
+            if (answer.status == 200) answer,
+        ];
+        final refused = all.where((answer) => answer.status != 200);
+        expect({for (final answer in refused) answer.status}, {503});
+        expect(
+          refused.map((answer) => answer.retryAfter),
+          everyElement(isNotNull),
+        );
+        // A hundred a second is all there is.
+        expect(
+          good.length,
+          greaterThan(225),
+          reason: log.records.map((line) => line.message).join('\n'),
+        );
+        // Once the storm is known for one, nobody waits for much longer
+        // than the limit.
+        final later = [
+          for (final answer in good)
+            if (answer.sentMs > 1000) answer.ms,
+        ];
+        expect(later, isNotEmpty);
+        expect(later.reduce(max), lessThan(600));
+      });
+
+      test('a burst on a quiet worker is answered whole, also when its last '
+          'request waits longer than HTTP_MAX_QUEUE_DELAY', () async {
+        await serve(concurrency: concurrency, maxConcurrency: number);
+        final clock = Stopwatch()..start();
+        // One after the other, for a while.
+        for (var n = 0; n < 5; n++) {
+          expect((await get(clock)).status, 200);
+        }
+        final burst = await Future.wait([
+          for (var n = 0; n < 100; n++) get(clock),
+        ]);
+        expect({for (final answer in burst) answer.status}, {200});
+        expect(burst.map((answer) => answer.ms).reduce(max), greaterThan(400));
+        expect(engine.shedRequests, 0);
+      });
+    });
+  }
+}

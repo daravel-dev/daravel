@@ -7,6 +7,7 @@ import 'dart:math';
 import 'package:meta/meta.dart';
 
 import '../database/connection_waits.dart';
+import '../database/query_executor.dart' show PoolExhaustedException;
 import '../foundation/application.dart';
 import '../foundation/env.dart';
 import '../foundation/processors.dart';
@@ -23,6 +24,7 @@ import 'handler_concurrency.dart';
 import 'headers.dart';
 import 'http_exceptions.dart';
 import 'kernel.dart';
+import 'line_door.dart';
 import 'request.dart';
 import 'request_framing.dart';
 import 'realtime.dart';
@@ -1102,6 +1104,19 @@ final class ServerEngine {
     _ => null,
   };
   final _Pools _pools = _Pools();
+
+  /// Whom the line for a handler has no room for; `null` without a line or
+  /// without [ServeOptions.maxQueueDelay].
+  late final LineDoor? _door = switch (options.maxQueueDelay) {
+    final delay? when _gate != null => LineDoor(delay.inMicroseconds),
+    _ => null,
+  };
+
+  /// Whether the handlers are watched as they wait for a database
+  /// connection: for the limit of [HandlerConcurrency.auto], and to see a
+  /// pool that stands still.
+  late final bool _watchesPools =
+      _controller != null || options.maxQueueDelay != null;
   int _loggedLimit = 0;
   int _loggedLimitMs = 0;
   Timer? _lagTimer;
@@ -1160,7 +1175,8 @@ final class ServerEngine {
   int get handlerLimitDecreases => _controller?.decreases ?? 0;
 
   /// The handlers that wait for a pooled database connection right now, as
-  /// [HandlerConcurrency.auto] counts them. Zero without it.
+  /// [HandlerConcurrency.auto] and [ServeOptions.maxQueueDelay] count them.
+  /// Zero without either.
   @internal
   int get handlersWaitingForConnection => _pools.waiting;
 
@@ -1169,8 +1185,7 @@ final class ServerEngine {
   @internal
   int get handlersWithoutTurn => _gate?.aside ?? 0;
 
-  /// The same for each database pool [HandlerConcurrency.auto] keeps count
-  /// of.
+  /// The same for each database pool.
   @internal
   Map<Object, int> get handlersWaitingByPool => _pools.waitingByPool;
 
@@ -1209,6 +1224,9 @@ final class ServerEngine {
   /// set below its upper bound, the line counts as the wait for a
   /// connection it takes the place of: how long a query would wait if
   /// everybody in line had been let in.
+  ///
+  /// While more requests arrive than the worker answers, it is how long the
+  /// next request would wait for a handler, when that is the most.
   Duration get queueDelay => Duration(microseconds: _queueDelayUs());
 
   int _queueDelayUs() {
@@ -1216,13 +1234,29 @@ final class ServerEngine {
       // Measured for [HandlerConcurrency.auto] alone: nothing is refused.
       return 0;
     }
-    final lag = _currentLagUs();
-    final delay = _poolStandingUs > lag && _lagTimer != null
-        ? _poolStandingUs
-        : lag;
-    final waited = _handlerWaitUs();
-    return waited > delay ? waited : delay;
+    return max(_loopOrPoolUs(), _lineWaitUs());
   }
+
+  /// How far the event loop is behind, or the standing wait for a pooled
+  /// connection when that is more.
+  int _loopOrPoolUs() {
+    final lag = _currentLagUs();
+    return _poolStandingUs > lag && _lagTimer != null ? _poolStandingUs : lag;
+  }
+
+  /// Whether the line of this moment says who is let in: the door is closed
+  /// and handlers make room. A line that does not move tells its wait only
+  /// by the first in it.
+  bool get _doorDecides {
+    final door = _door;
+    // Without the lag timer nothing reads the line.
+    return door != null && door.isClosed && door.knowsPace && _lagTimer != null;
+  }
+
+  /// How long the next request would wait for a handler, as far as it
+  /// counts.
+  int _lineWaitUs() =>
+      _doorDecides ? _door!.waitUs(_gate!.before) : _handlerWaitUs();
 
   /// How long the first request in line for a handler has waited, or what
   /// [queueDelay] counts instead. Zero without
@@ -1286,6 +1320,18 @@ final class ServerEngine {
       if (controller != null) {
         _control(controller, now);
       }
+      if (limitUs != null) {
+        for (final use in _pools.uses) {
+          use.look(now, limitUs);
+        }
+        if (_door case final door?) {
+          final gate = _gate!;
+          door.sample(nowUs: now, line: gate.before, freed: gate.freed);
+          if (!door.isClosed && _handlerWaitUs() > limitUs) {
+            door.close();
+          }
+        }
+      }
       if (_inFlight == 0 &&
           now - _lagBusyUs >= lagIdleStop.inMicroseconds &&
           (limitUs == null || _lagUs <= limitUs)) {
@@ -1293,11 +1339,12 @@ final class ServerEngine {
         // request in flight still sheds the requests queued behind it.
         timer.cancel();
         _lagTimer = null;
+        // A quiet worker starts over: the next load may be another one.
         if (controller != null) {
-          // A quiet worker starts over: the next load may be another one.
           _applyLimit(controller.reset());
-          _pools.clear();
         }
+        _door?.reset();
+        _pools.clear();
       }
     });
   }
@@ -1470,10 +1517,27 @@ final class ServerEngine {
   /// reached.
   bool get _overloaded {
     final limit = options.maxInFlight;
+    if (limit != null && _inFlight >= limit) {
+      return true;
+    }
     final delay = options.maxQueueDelay;
-    return (limit != null && _inFlight >= limit) ||
-        (delay != null && _queueDelayUs() > delay.inMicroseconds);
+    if (delay == null) {
+      return false;
+    }
+    final delayUs = delay.inMicroseconds;
+    return _loopOrPoolUs() > delayUs ||
+        (_doorDecides
+            ? _door!.refuses(_gate!.before)
+            : _handlerWaitUs() > delayUs);
   }
+
+  /// The turn of a handler that came through [gate], in whose zone it runs.
+  _Turn _turn(_HandlerGate? gate) => _Turn(
+    _pools,
+    gate,
+    gives: _controller != null,
+    refuses: options.maxQueueDelay != null,
+  );
 
   /// A broadcast another server is publishing through this one
   /// (`POST <prefix>/apps/{id}/events` or `.../batch_events`): its sender
@@ -1682,8 +1746,15 @@ final class ServerEngine {
         // lag timer stopped.
         final pooled = _lagTimer == null ? 0 : _poolStandingUs;
         final gate = _gate;
-        final cause =
-            waited > lag && waited > pooled && gate != null && _lineIsOurs(gate)
+        final next = _doorDecides ? _lineWaitUs() : 0;
+        final cause = next > lag && next > pooled && gate != null
+            ? 'one more request would wait ${ms(next)}ms for a handler, '
+                  'behind ${gate.before} others '
+                  '(HTTP_MAX_CONCURRENCY=${_concurrencyLabel()})'
+            : waited > lag &&
+                  waited > pooled &&
+                  gate != null &&
+                  _lineIsOurs(gate)
             ? 'a query would wait ${ms(waited)}ms for a database connection '
                   'if nobody were in line, where ${gate.waiting} requests '
                   'are '
@@ -1691,7 +1762,7 @@ final class ServerEngine {
             : waited > lag && waited > pooled
             ? 'a request has waited ${ms(waited)}ms for a handler '
                   '(HTTP_MAX_CONCURRENCY=${_concurrencyLabel()})'
-            : _poolStandingUs > lag
+            : pooled > lag
             ? 'queries waited ${ms(_poolStandingUs)}ms for a database '
                   'connection'
             : 'event loop ${ms(lag)}ms behind';
@@ -2626,12 +2697,11 @@ final class ServerEngine {
     // The health probes, `/metrics` and a broadcast being published never
     // wait for a handler, as they are never refused.
     final path = httpRequest.uri.path;
-    final gate =
+    final exempt =
         _neverShed.contains(path) ||
-            _isPublish(path) ||
-            _doctorAsked(httpRequest)
-        ? null
-        : _gate;
+        _isPublish(path) ||
+        _doctorAsked(httpRequest);
+    final gate = exempt ? null : _gate;
     // The closure below lives as long as a WebSocket does: it lets go of
     // the HTTP request once the socket has taken over.
     HttpRequest? raw = httpRequest;
@@ -2660,8 +2730,8 @@ final class ServerEngine {
                     }
                     holdsHandler = true;
                   }
-                  if (gate != null && _controller != null) {
-                    turn = _Turn(_pools, gate);
+                  if (!exempt && _watchesPools) {
+                    turn = _turn(gate);
                     final answer = ConnectionWaits.run(
                       turn,
                       () => _respond(request),
@@ -2819,7 +2889,7 @@ final class ServerEngine {
 }
 
 /// The database pools the handlers of a worker use, for
-/// [HandlerConcurrency.auto].
+/// [HandlerConcurrency.auto] and [ServeOptions.maxQueueDelay].
 final class _Pools {
   final Map<Object, PoolUse> _uses = Map<Object, PoolUse>.identity();
 
@@ -2849,20 +2919,37 @@ final class _Pools {
   void clear() => _uses.clear();
 }
 
-/// A handler's turn under [HandlerConcurrency.auto], in whose zone the
-/// handler runs: what it waits for counts until it has answered, once for
-/// each pool, however many queries it has going.
+/// A handler's turn, in whose zone the handler runs: what it waits for
+/// counts until it has answered, once for each pool, however many queries it
+/// has going.
 ///
-/// A handler that has been given
+/// Under [HandlerConcurrency.auto], a handler that has been given
 /// [ConcurrencyController.longHandler] connections runs query after query,
 /// as an export does. It would keep its turn for long, so it gives it up
 /// and goes on without one: the next in line starts, and what it waits for
 /// from then on is no reason to hold anyone back.
 final class _Turn implements ConnectionWaits {
-  _Turn(this._pools, this._gate);
+  _Turn(
+    this._pools,
+    this._gate, {
+    required this._gives,
+    required this._refuses,
+  });
 
   final _Pools _pools;
-  final _HandlerGate _gate;
+
+  /// The gate the handler came through; `null` without a limit.
+  final _HandlerGate? _gate;
+
+  /// Whether a long handler gives up its turn: not under a fixed limit.
+  final bool _gives;
+
+  /// Whether a request is refused when its pool stands still
+  /// ([ServeOptions.maxQueueDelay]).
+  final bool _refuses;
+
+  static int _turns = 0;
+  final int _number = _turns++;
   final Map<PoolUse, int> _waits = Map<PoolUse, int>.identity();
   int _open = 0;
   int _given = 0;
@@ -2876,6 +2963,16 @@ final class _Turn implements ConnectionWaits {
       return _nothing;
     }
     final use = _pools.of(pool, connections);
+    if (use.standsStill && _refuses && _given + _open == 0) {
+      // It would wait behind others for as long as they do, and holds
+      // nothing yet. One that was given a connection before goes on: what
+      // it did would be for nothing.
+      throw PoolExhaustedException(
+        'database',
+        Duration(microseconds: use.oldestWaitUs),
+      );
+    }
+    use.asked++;
     if (!_aside) {
       final before = _waits[use] ?? 0;
       _waits[use] = before + 1;
@@ -2888,12 +2985,17 @@ final class _Turn implements ConnectionWaits {
     }
     var waits = true;
     return ({required connected}) {
-      if (!waits || _ended) {
+      if (!waits) {
         return;
       }
       waits = false;
+      // Also of a handler that has ended: whoever asked after it is next.
+      use.ended++;
+      if (_ended) {
+        return;
+      }
       if (connected) {
-        use.handedOut++;
+        use.gave(_number);
       }
       if (_aside) {
         return;
@@ -2906,10 +3008,12 @@ final class _Turn implements ConnectionWaits {
       if (--_open == 0) {
         _pools.waiting--;
       }
-      if (connected && ++_given == ConcurrencyController.longHandler) {
+      if (connected &&
+          ++_given == ConcurrencyController.longHandler &&
+          _gives) {
         _aside = true;
         _forgetWaits();
-        _gate.stepAside();
+        _gate?.stepAside();
       }
     };
   }
@@ -2921,7 +3025,7 @@ final class _Turn implements ConnectionWaits {
     if (!_aside) {
       _forgetWaits();
     }
-    _gate.leave(aside: _aside);
+    _gate?.leave(aside: _aside);
   }
 
   void _forgetWaits() {
@@ -2954,6 +3058,13 @@ final class _HandlerGate {
 
   int _running = 0;
   int _aside = 0;
+
+  /// How often a handler gave its turn back.
+  int freed = 0;
+
+  /// The requests that have to give their turn back before the next one that
+  /// arrives gets one: those in line, and what runs above the limit.
+  int get before => _line.length + (_running > _limit ? _running - _limit : 0);
 
   /// The handlers that hold a turn. More than [limit] right after it came
   /// down: nothing is cut off, the gate only lets fewer in until they are
@@ -3018,6 +3129,7 @@ final class _HandlerGate {
 
   /// The caller goes on without its turn, which the first in line gets.
   void stepAside() {
+    freed++;
     _running--;
     _aside++;
     _letIn();
@@ -3030,6 +3142,7 @@ final class _HandlerGate {
     if (aside) {
       _aside--;
     } else {
+      freed++;
       _running--;
     }
     _letIn();

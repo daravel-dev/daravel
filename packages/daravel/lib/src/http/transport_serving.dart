@@ -278,8 +278,8 @@ extension _TransportServing on ServerEngine {
                     }
                     holdsHandler = true;
                   }
-                  if (gate != null && _controller != null) {
-                    turn = _Turn(_pools, gate);
+                  if (!exempt && _watchesPools) {
+                    turn = _turn(gate);
                     final answer = ConnectionWaits.run(
                       turn,
                       () => _respond(request),
