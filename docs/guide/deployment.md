@@ -1119,7 +1119,9 @@ DARAVEL_ENGINE=native build/server/bundle/bin/server
 ```
 
 `DARAVEL_ENGINE` takes `io` (or nothing) for `dart:io` and `native` for this
-engine. Any other value, and `native` in an application without
+engine. With `native`, short reads also share a database connection when the
+pool is taken ([Database](database.md#short-reads-that-share-a-connection)).
+Any other value, and `native` in an application without
 `withNativeEngine()`, stops the start with an error that names the valid ones.
 The server's first line says which one serves: `Daravel server listening on
 http://0.0.0.0:8000 (native engine, experimental)`. Build with `dart build

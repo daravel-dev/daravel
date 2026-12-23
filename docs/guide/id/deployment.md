@@ -1179,7 +1179,7 @@ health check milik Caddy). Server berbicara HTTP biasa; TLS diakhiri di
 depannya.
 
 ## Engine HTTP native (eksperimental)
-<!-- sha256:105d94b8f684 -->
+<!-- sha256:7677512150fa -->
 
 Daravel melayani HTTP dengan `dart:io`. Mulai 1.31, package `daravel_native`
 menambahkan engine kedua, masih eksperimental: sebuah library native menerima
@@ -1220,7 +1220,9 @@ DARAVEL_ENGINE=native build/server/bundle/bin/server
 ```
 
 `DARAVEL_ENGINE` menerima `io` (atau kosong) untuk `dart:io` dan `native`
-untuk engine ini. Nilai lain, dan `native` di aplikasi yang tidak memanggil
+untuk engine ini. Dengan `native`, query baca pendek juga berbagi koneksi
+database saat semua koneksi di pool terpakai
+([Database](database.md#query-baca-pendek-yang-berbagi-koneksi)). Nilai lain, dan `native` di aplikasi yang tidak memanggil
 `withNativeEngine()`, menghentikan start dengan error yang menyebut nilai yang
 sah. Baris pertama server menyebut engine yang melayani: `Daravel server
 listening on http://0.0.0.0:8000 (native engine, experimental)`. Build dengan
