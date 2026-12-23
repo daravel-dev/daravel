@@ -183,7 +183,7 @@ final class XlsxReader {
       }
     }
 
-    await for (final event in _events(_zip, sheet._path)) {
+    await for (final event in _events(_zip, sheet._path, maxBytes: null)) {
       switch (event) {
         case XmlStartElementEvent(:final name, :final isSelfClosing):
           switch (_local(name)) {
@@ -261,8 +261,15 @@ final class XlsxReader {
   /// Closes the file.
   Future<void> close() => _zip.close();
 
-  static Stream<XmlEvent> _events(ZipReader zip, String path) => zip
-      .read(path, maxBytes: path.contains('worksheets/') ? null : maxPartBytes)
+  /// The XML of [path]. Only the rows of a sheet, which are handed on one by
+  /// one, are read without a limit: whatever is held whole has one, wherever
+  /// the workbook says that it lies.
+  static Stream<XmlEvent> _events(
+    ZipReader zip,
+    String path, {
+    int? maxBytes = maxPartBytes,
+  }) => zip
+      .read(path, maxBytes: maxBytes)
       .transform(const Utf8Decoder(allowMalformed: true))
       .toXmlEvents()
       .normalizeEvents()

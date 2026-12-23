@@ -291,6 +291,24 @@ void main() {
       expect(fake.recorded, hasLength(1), reason: 'still valid');
     });
 
+    test('credentials are held for the subjects used last', () {
+      const max = ServiceAccountCredentialsCache.maxCredentials;
+      final cache = ServiceAccountCredentialsCache(account);
+      ServiceAccountCredentials of(int user) =>
+          cache.of(scopes: const ['a', 'b'], subject: 'user$user@x.test');
+      final first = of(0);
+      final second = of(1);
+      for (var user = 2; user < max; user++) {
+        of(user);
+      }
+      expect(cache.size, max);
+      expect(of(0), same(first));
+      of(max);
+      expect(cache.size, max);
+      expect(of(0), same(first), reason: 'used after the second');
+      expect(of(1), isNot(same(second)), reason: 'unused for the longest');
+    });
+
     test('gets a token with the jwt-bearer grant', () async {
       final token = await account.token(scopes: [GoogleScopes.calendar]);
       expect(token.accessToken, 'ya29.service');
