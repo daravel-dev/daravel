@@ -125,6 +125,15 @@ message can name a field differently from the server's.
   `validated()` keeps it as sent. A custom message of the rule key
   (`items.*.role.in`) does not apply to a key that holds a dot, as in
   Laravel; one of the field (`items.a.b.role.in`) does.
+- `validated()` gives what the rules name. An `array`, `list` or `map` with
+  rules below it comes with the keys that have rules
+  (`'user': 'array', 'user.name': 'string'` gives `user` with `name` alone);
+  with no rule below it, whole. When none of those keys was sent, the parent is
+  not there either. `array:name,email` names its keys, and a parent without one
+  of these rules (`required` alone) comes whole; an `array` with rules below it
+  is cut down to them also inside a parent that is given whole.
+  `Validator.includeUnvalidatedArrayKeys()` in the `boot` of a provider gives
+  such arrays whole.
 - `validated()` keeps each level as it was sent: a JSON object stays a map
   with its keys (also when they are numbers), a list stays a list. Under an
   `array` rule, `list()` reads a map keyed `"0"`, `"1"`, ... in order as a

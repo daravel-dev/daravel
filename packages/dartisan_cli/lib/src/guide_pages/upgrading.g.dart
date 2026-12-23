@@ -226,6 +226,14 @@ what it names.
 - **JSON of a model on SQLite, MySQL and MariaDB: its timestamps are ISO 8601**,
   also without a cast. If a client parses `2024-01-02 10:20:30`, change it, or give
   the columns `Cast.dateTimeFormat('Y-m-d H:i:s')`.
+- **`validated()`: name every key you read of an array**
+  (`git grep -nE "['|](array|list|map)\b|Rules\.(array|list|map)\("`). An `array`, `list`
+  or `map` with rules below it comes with the keys that have rules, as in Laravel
+  since 9: `'user': 'array', 'user.name': 'string'` gives `user` with `name` alone.
+  It came whole. To keep that, call `Validator.includeUnvalidatedArrayKeys()` in
+  the `boot` of a provider. When none of the named keys was sent, the parent is not
+  there either, and `data.map('user')` throws: add `required` to one of the keys,
+  or ask `data.has('user')` first.
 - **`relatedQuery` on a model without a key finds nothing**
   (`git grep -n "relatedQuery"`). It found the rows whose foreign key is `NULL`. To
   list those, ask for them: `Category.query().whereNull('parent_id')`.

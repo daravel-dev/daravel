@@ -240,6 +240,15 @@ yang disebutnya.
 - **JSON model di SQLite, MySQL, dan MariaDB: timestamp-nya berformat ISO 8601**,
   juga tanpa cast. Bila ada klien yang membaca `2024-01-02 10:20:30`, ubah klien
   itu, atau beri kolomnya `Cast.dateTimeFormat('Y-m-d H:i:s')`.
+- **`validated()`: sebutkan setiap key array yang Anda baca**
+  (`git grep -nE "['|](array|list|map)\b|Rules\.(array|list|map)\("`). `array`, `list`,
+  atau `map` yang punya rule di bawahnya kini berisi key yang punya rule saja,
+  seperti di Laravel sejak versi 9: `'user': 'array', 'user.name': 'string'` memberi
+  `user` dengan `name` saja. Dulu isinya utuh. Untuk mempertahankannya, panggil
+  `Validator.includeUnvalidatedArrayKeys()` di `boot` sebuah provider. Bila tidak
+  satu pun key yang disebut itu dikirim, induknya juga tidak ada, dan
+  `data.map('user')` melempar error: beri `required` pada salah satu key-nya, atau
+  periksa `data.has('user')` dulu.
 - **`relatedQuery` pada model tanpa key tidak menemukan apa pun**
   (`git grep -n "relatedQuery"`). Dulu yang ditemukan adalah baris yang foreign
   key-nya `NULL`. Untuk mendaftarnya, minta langsung:

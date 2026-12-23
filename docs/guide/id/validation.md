@@ -115,7 +115,7 @@ baris-baris ini, sehingga pesannya bisa menyebut sebuah field dengan nama
 yang berbeda dari pesan server.
 
 ## Semantik yang dikunci ke Laravel
-<!-- sha256:51601c4dd258 -->
+<!-- sha256:4a458b4589b9 -->
 
 - `nullable` menghentikan rule berikutnya bila nilainya `null`.
 - Field yang tidak ada dan tidak `required` melewati rule non-implisit;
@@ -130,6 +130,15 @@ yang berbeda dari pesan server.
   menyimpannya seperti yang dikirim. Pesan kustom untuk key rule
   (`items.*.role.in`) tidak berlaku untuk key yang memuat titik, seperti di
   Laravel; pesan untuk field-nya (`items.a.b.role.in`) berlaku.
+- `validated()` memberi apa yang disebut rule-nya. `array`, `list`, atau `map`
+  yang punya rule di bawahnya berisi key yang punya rule saja
+  (`'user': 'array', 'user.name': 'string'` memberi `user` dengan `name` saja);
+  tanpa rule di bawahnya, isinya utuh. Bila tidak satu pun key itu dikirim,
+  induknya juga tidak ada. `array:name,email` menyebut key-nya, dan induk tanpa
+  salah satu rule ini (`required` saja) diberikan utuh; `array` yang punya rule di
+  bawahnya tetap dipotong menjadi key itu, juga di dalam induk yang diberikan utuh.
+  `Validator.includeUnvalidatedArrayKeys()` di `boot` sebuah provider membuat
+  array seperti itu diberikan utuh.
 - `validated()` mempertahankan bentuk tiap tingkat seperti yang dikirim:
   objek JSON tetap map dengan key-nya (juga bila key-nya angka), list
   tetap list. Di bawah rule `array`, `list()` membaca map dengan key
