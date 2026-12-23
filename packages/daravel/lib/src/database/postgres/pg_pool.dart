@@ -141,10 +141,11 @@ final class PgWirePool implements PgPool {
   }
 
   void _release(PgWireConnection connection) {
-    if (_nextWaiter() case final waiter?) {
-      waiter.turn.complete(connection);
-    } else {
+    if (_waiters.isEmpty && _readers.isEmpty) {
+      _promised = 0;
       _free.add(connection);
+    } else {
+      _nextWaiter()!.turn.complete(connection);
     }
   }
 
@@ -193,23 +194,25 @@ final class PgWirePool implements PgPool {
       _waiters.add(waiter);
       _alarm.by(deadline);
       _reserve();
-      connection = await _turnOf(waiter);
+      connection = await waiter.turn.future;
+      if (_isClosing) {
+        await _turnedAway(connection);
+      }
     }
-    return _madeReady(connection, deadline);
+    // No future more than needed: under load every query comes this way.
+    return connection != null && !connection.isDirty && _isUsable(connection)
+        ? connection
+        : _madeReady(connection, deadline);
   }
 
-  /// What [waiter] gets when its turn comes.
-  Future<PgWireConnection?> _turnOf(_Waiter waiter) async {
-    final connection = await waiter.turn.future;
-    if (_isClosing && waiter.line == null) {
-      if (connection == null) {
-        _giveUpPlace();
-      } else {
-        await _drop(connection);
-      }
-      _checkOpen();
+  /// The pool has closed before [connection], or a place, could be used.
+  Future<void> _turnedAway(PgWireConnection? connection) async {
+    if (connection == null) {
+      _giveUpPlace();
+    } else {
+      await _drop(connection);
     }
-    return connection;
+    _checkOpen();
   }
 
   /// [connection], or a new one in its place when there is none or it is not
@@ -328,7 +331,10 @@ final class PgWirePool implements PgPool {
     final waiter = _Waiter(deadline);
     _readers.add(waiter);
     _alarm.by(deadline);
-    final connection = await _turnOf(waiter);
+    final connection = await waiter.turn.future;
+    if (_isClosing && waiter.line == null) {
+      await _turnedAway(connection);
+    }
     return waiter.line ?? _begin(await _madeReady(connection, deadline));
   }
 
