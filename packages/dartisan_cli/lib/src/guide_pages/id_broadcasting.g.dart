@@ -576,6 +576,10 @@ Echo meneruskannya ke `.error()`:
 Echo.join('room').error((e) => { /* e.type === 'LimitReached' */ });
 ```
 
+Rate limiting adalah pengecualian: pesan yang melewati batasnya ditolak tanpa
+dibaca, sehingga subscription di antaranya hanya mendapat `pusher:error`
+`4301`, tanpa keterangan channel mana yang ditolak.
+
 Saat sebuah worker isolate crash, anggota presence yang semua koneksinya
 ada di isolate itu diumumkan ke subscriber lain dengan
 `pusher_internal:member_removed` (`leaving` di Echo), seolah-olah mereka

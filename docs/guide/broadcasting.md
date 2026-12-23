@@ -560,6 +560,10 @@ its channel as well: after `pusher:error`, which names no channel, comes
 Echo.join('room').error((e) => { /* e.type === 'LimitReached' */ });
 ```
 
+Rate limiting is the exception: a message past it is refused unread, so a
+subscription among them gets `pusher:error` `4301` and nothing that names its
+channel.
+
 When a worker isolate crashes, the presence members whose every connection
 it held are announced to the remaining subscribers with
 `pusher_internal:member_removed` (Echo's `leaving`), as if they had left.

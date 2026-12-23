@@ -543,7 +543,7 @@ proses tidak cukup membedakannya. Load balancer tidak perlu sticky session:
 client tetap di server yang dijangkau WebSocket-nya.
 
 ## Origin dan batas
-<!-- sha256:24c8071eaefb -->
+<!-- sha256:b0e8fb935cd4 -->
 
 | Variabel | Default | Kegunaan |
 | :-- | :-- | :-- |
@@ -580,6 +580,10 @@ Echo meneruskannya ke `.error()`:
 ```js
 Echo.join('room').error((e) => { /* e.type === 'LimitReached' */ });
 ```
+
+Rate limiting adalah pengecualian: pesan yang melewati batasnya ditolak tanpa
+dibaca, sehingga subscription di antaranya hanya mendapat `pusher:error`
+`4301`, tanpa keterangan channel mana yang ditolak.
 
 Saat sebuah worker isolate crash, anggota presence yang semua koneksinya
 ada di isolate itu diumumkan ke subscriber lain dengan
