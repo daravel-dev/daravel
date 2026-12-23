@@ -64,7 +64,7 @@ unsafe fn slice<'a, T>(p: *const T, n: i64) -> &'a [T] {
 /// As [slice], writable and used by nobody else.
 unsafe fn slice_mut<'a>(p: *mut u8, n: i64) -> &'a mut [u8] {
     match usize::try_from(n) {
-        Ok(n) if n > 0 && !p.is_null() => unsafe { std::slice::from_raw_parts_mut(p, n) },
+        Ok(n) if n > 0 && !p.is_null() && n <= isize::MAX as usize => unsafe { std::slice::from_raw_parts_mut(p, n) },
         _ => &mut [],
     }
 }
@@ -307,7 +307,7 @@ pub unsafe extern "C" fn dn_listen(
     let Ok(port) = u16::try_from(port) else { return -22 };
     let ms = |v: i64| Duration::from_millis(v.clamp(1, 86_400_000) as u64);
     let limits = Limits {
-        head_bytes: head_bytes.max(1024) as usize,
+        head_bytes: usize::try_from(head_bytes.max(1024)).unwrap_or(usize::MAX),
         // A record counts them in 16 bits.
         head_fields: head_fields.clamp(1, u16::MAX as i64) as usize,
         inline: inline.max(0) as u64,
@@ -315,7 +315,7 @@ pub unsafe extern "C" fn dn_listen(
         head: ms(head_ms),
         body: ms(body_ms),
         stall: ms(stall_ms),
-        connections: if max_connections > 0 { max_connections as usize } else { usize::MAX },
+        connections: usize::try_from(max_connections).ok().filter(|n| *n > 0).unwrap_or(usize::MAX),
     };
     l.with(|core| match core.listen(SocketAddr::new(ip, port), shared, limits) {
         Ok(port) => port as i64,

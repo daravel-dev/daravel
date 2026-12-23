@@ -91,7 +91,14 @@ external void dnClose(Pointer<Void> core);
 final Pointer<NativeFinalizerFunction> dnCloser = Native.addressOf(dnClose);
 
 @Native<Pointer<Uint8> Function(Int64)>(symbol: 'dn_alloc', isLeaf: true)
-external Pointer<Uint8> dnAlloc(int size);
+external Pointer<Uint8> _dnAlloc(int size);
+
+/// Zeros, until [dnFree].
+Pointer<Uint8> dnAlloc(int size) {
+  final pointer = _dnAlloc(size);
+  if (pointer == nullptr) throw const OutOfMemoryError();
+  return pointer;
+}
 
 @Native<Void Function(Pointer<Uint8>)>(symbol: 'dn_free', isLeaf: true)
 external void dnFree(Pointer<Uint8> pointer);
@@ -105,7 +112,6 @@ final Pointer<NativeFinalizerFunction> _freer =
 final class DnBuffer {
   factory DnBuffer(int size) {
     final pointer = dnAlloc(size);
-    if (pointer == nullptr) throw const OutOfMemoryError();
     return DnBuffer._(pointer, pointer.asTypedList(size, finalizer: _freer));
   }
 

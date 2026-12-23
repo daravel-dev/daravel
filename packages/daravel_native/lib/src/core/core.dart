@@ -60,7 +60,7 @@ abstract interface class CoreHttpEvents {
 /// say (answers, bytes) collects in one buffer and goes over with the next
 /// turn; what is ready comes back in one batch.
 final class NativeCore implements Finalizable {
-  NativeCore._(this._core, this._port) {
+  NativeCore._(this._handle, this._port) {
     _useOut(DnBuffer(_outSize));
   }
 
@@ -106,8 +106,16 @@ final class NativeCore implements Finalizable {
     return core;
   }
 
-  final int _core;
+  final int _handle;
   final RawReceivePort _port;
+
+  /// The core for a call into the library, which frees it with [close]:
+  /// every call takes it from here.
+  int get _core {
+    if (_closed) throw StateError('The native core is closed');
+    return _handle;
+  }
+
   Pointer<Void> get _pointer => Pointer.fromAddress(_core);
 
   /// An isolate may end without [close], as a worker does: its connections
@@ -205,6 +213,7 @@ final class NativeCore implements Finalizable {
   void _bytes(int at, List<int> bytes, [int offset = 0, int? count]) {
     final length = count ?? bytes.length;
     try {
+      if (_length - at + length > _mostRecord) throw _tooLong();
       _ensure(length);
       _out.setRange(_length, _length + length, bytes, offset);
     } catch (_) {
@@ -213,6 +222,12 @@ final class NativeCore implements Finalizable {
     }
     _length += length;
   }
+
+  /// A record says its length in 32 bits.
+  static const int _mostRecord = 0xFFFFFFFF;
+
+  static RangeError _tooLong() =>
+      RangeError('More than 4 GB at once for the native core');
 
   int _begin(int op, int head) {
     _ensure(head);
@@ -223,6 +238,10 @@ final class NativeCore implements Finalizable {
   }
 
   void _end(int at) {
+    if (_length - at > _mostRecord) {
+      _length = at;
+      throw _tooLong();
+    }
     _outData.setUint32(at + 4, _length - at, Endian.little);
     _schedule();
   }
@@ -340,12 +359,13 @@ final class NativeCore implements Finalizable {
     Duration timeout,
     CoreSocketEvents events,
   ) {
+    _core; // Of a closed one nobody would hear.
     final id = _nextSocket++;
     final raw = address.rawAddress;
     final at = _begin(5, 24);
     _outData
       ..setUint64(at + 8, id, Endian.little)
-      ..setUint32(at + 16, timeout.inMilliseconds, Endian.little)
+      ..setUint32(at + 16, min(timeout.inMilliseconds, 1 << 31), Endian.little)
       ..setUint16(at + 20, port, Endian.little)
       ..setUint8(at + 22, raw.length)
       ..setUint8(at + 23, 0);
@@ -442,11 +462,12 @@ final class NativeCore implements Finalizable {
   }) {
     // The end of the server before this one, if it waits to be said.
     _say();
+    final core = _core;
     final raw = address.rawAddress;
     final at = dnAlloc(raw.length);
     at.asTypedList(raw.length).setAll(0, raw);
     final n = dnListen(
-      _core,
+      core,
       at,
       raw.length,
       port,
@@ -477,7 +498,7 @@ final class NativeCore implements Finalizable {
   }
 
   /// Connections of the server that are not idle.
-  int get connections => max(0, dnConnections(_core));
+  int get connections => _closed ? 0 : max(0, dnConnections(_core));
 
   // ---- faults of the core itself ----
 
@@ -512,6 +533,7 @@ final class NativeCore implements Finalizable {
     }
     _waiting = 0;
     _length = 0;
+    _generation++;
     _cutSockets();
     _keepAlive();
     http?.lost();
@@ -577,6 +599,10 @@ final class NativeCore implements Finalizable {
 
   bool _dispatching = false;
 
+  /// Counts the ends of what a batch may tell of: [close] and [_failed],
+  /// which a callback can bring about in the middle of one.
+  int _generation = 0;
+
   /// Turns that do not wait, after waits that brought nothing: a slow
   /// statement must not hold up timers at every turn.
   int _rest = 0;
@@ -619,25 +645,31 @@ final class NativeCore implements Finalizable {
     final b = _in.bytes;
     final d = _in.data;
     var at = 0;
+    final generation = _generation;
     _dispatching = true;
-    while (at < n) {
-      final record = at;
-      final kind = d.getUint32(record, Endian.little);
-      at += d.getUint32(record + 4, Endian.little);
-      try {
-        _record(kind, b, d, record);
-      } on Object catch (error, stackTrace) {
-        // One listener's error is not another's.
-        Zone.current.handleUncaughtError(error, stackTrace);
+    try {
+      while (at < n && generation == _generation) {
+        final record = at;
+        final kind = d.getUint32(record, Endian.little);
+        at += d.getUint32(record + 4, Endian.little);
+        try {
+          _record(kind, b, d, record);
+        } on Object catch (error, stackTrace) {
+          // One listener's error is not another's.
+          Zone.current.handleUncaughtError(error, stackTrace);
+        }
       }
+    } finally {
+      _dispatching = false;
     }
-    _dispatching = false;
   }
 
   void _record(int kind, Uint8List b, ByteData d, int at) {
     if (kind == 1) {
-      openRequests++;
-      http?.request(b, d, at);
+      if (http case final http?) {
+        openRequests++;
+        http.request(b, d, at);
+      }
       return;
     }
     final id = d.getUint64(at + 8, Endian.little);
@@ -686,10 +718,12 @@ final class NativeCore implements Finalizable {
   /// Ends the core, with all that is on it.
   void close() {
     if (_closed) return;
+    final pointer = _pointer;
     _closed = true;
+    _generation++;
     _port.close();
     _closer.detach(this);
-    dnClose(_pointer);
+    dnClose(pointer);
     if (isShared) _instance = null;
     _cutSockets();
   }

@@ -398,7 +398,8 @@ final class _Exchange implements daravel.ServerTransportUpgradable {
                 : null,
             close: close,
           );
-        } on FormatException {
+        } catch (_) {
+          // Nothing was sent: another answer may be.
           _responding = false;
           rethrow;
         }
@@ -407,7 +408,7 @@ final class _Exchange implements daravel.ServerTransportUpgradable {
       _server._settled(this);
       return _done;
     }
-    final stream = response.stream ?? Stream<List<int>>.value(bytes!);
+    final stream = response.stream ?? Stream<List<int>>.fromIterable([?bytes]);
     if (_isGone) {
       _letGo(stream);
       _server._settled(this);
@@ -423,7 +424,7 @@ final class _Exchange implements daravel.ServerTransportUpgradable {
         close: close,
         inParts: true,
       );
-    } on FormatException {
+    } catch (_) {
       _responding = false;
       rethrow;
     }
@@ -439,7 +440,7 @@ final class _Exchange implements daravel.ServerTransportUpgradable {
     if (_incoming != null && !_incoming.isReadToEnd) {
       throw const FormatException('A request to upgrade with a body');
     }
-    _responding = true;
+    if (_server._released) throw const SocketException.closed();
     final remote = InternetAddress(remoteAddress);
     final socket = CoreSocket.detached(
       _server._core,
@@ -450,6 +451,7 @@ final class _Exchange implements daravel.ServerTransportUpgradable {
       remoteAddress: remote,
       remotePort: _remotePort,
     );
+    _responding = true;
     _server._settled(this);
     return StreamSocket(socket);
   }
@@ -525,6 +527,11 @@ final class _Incoming {
 
   void add(int end, Uint8List bytes) {
     if (_controller.isClosed || _isLetGo) return;
+    // Before the listener hears the last of it, who may answer at once; also
+    // when what was read last is still being worked on.
+    if (end == 1 && _controller.hasListener && !_controller.isPaused) {
+      isReadToEnd = true;
+    }
     if (bytes.isNotEmpty) {
       _untold += bytes.length;
       _controller.add(bytes);
@@ -535,12 +542,7 @@ final class _Incoming {
         return;
       case 1:
         unawaited(_controller.close());
-        // Done with it: also when what was read last is still being worked
-        // on.
         unawaited(_controller.done.then((_) => isReadToEnd = true));
-        if (_controller.hasListener && !_controller.isPaused) {
-          isReadToEnd = true;
-        }
       case 408:
         _fail(const daravel.HttpException(408, 'Request Timeout'));
       default:
@@ -589,7 +591,12 @@ final class _Outgoing {
         onDone: _done,
         cancelOnError: true,
       );
-      if (_isEnded) unawaited(_subscription!.cancel());
+      // It may have delivered before there was a subscription.
+      if (_isEnded) {
+        unawaited(_subscription!.cancel());
+      } else if (_waits) {
+        _subscription!.pause();
+      }
     } on Object catch (error, stackTrace) {
       // A stream of one listener that something, such as a middleware that
       // inspects answers, read before.
@@ -611,7 +618,12 @@ final class _Outgoing {
     }
     _unflushed += chunk.length;
     final wait = _unflushed >= _most && !_waits;
-    _exchange._server._core.part(_exchange._id, chunk, tell: wait);
+    try {
+      _exchange._server._core.part(_exchange._id, chunk, tell: wait);
+    } on Object catch (error, stackTrace) {
+      // A chunk that is no bytes.
+      return _failed(error, stackTrace);
+    }
     if (wait) {
       _waits = true;
       _subscription?.pause();
