@@ -1770,6 +1770,7 @@ ctor PostgresDriver.new(queryTimeout:) optional Duration = const Duration(second
 ctor PostgresDriver.new(requireAuth:) optional Set<String>?
 ctor PostgresDriver.new(searchPath:) optional List<String> = const <String>[]
 ctor PostgresDriver.new(securityContext:) optional SecurityContext?
+ctor PostgresDriver.new(sharedReads:) optional int = 0
 ctor PostgresDriver.new(sslMode:) optional PostgresSslMode = .disable
 ctor PostgresDriver.new(statementCacheSize:) optional int = defaultStatementCacheSize
 ctor PostgresDriver.new(username:) optional String?
@@ -11562,6 +11563,9 @@ member PostgresDriver.select method -> Future<List<Map<String, Object?>>>
 member PostgresDriver.select(0) required String
 member PostgresDriver.select(1) optional List<Object?> = const []
 member PostgresDriver.sessionIds method -> List<String>
+member PostgresDriver.sharedReads field final int
+member PostgresDriver.sharedReadsOption static method -> int
+member PostgresDriver.sharedReadsOption(0) required Object?
 member PostgresDriver.sslMode field final PostgresSslMode
 member PostgresDriver.sslModeFor static method -> ({PostgresSslMode mode, String? warning})
 member PostgresDriver.sslModeFor(0) required ConnectionConfig
