@@ -95,6 +95,162 @@ void jsonColumnValueTests(DatabaseOpener open) {
     ]);
   });
 
+  group('whereJsonContains', () {
+    setUp(() async {
+      await db.table(table).insert([
+        {
+          'name': 'ana',
+          'meta': {
+            'roles': ['admin', 'editor'],
+            'address': {'city': 'Bandung', 'zip': 1},
+            'cards': [
+              {'id': 1, 'on': true},
+              {'id': 2, 'on': false},
+            ],
+            'lang': 'id',
+          },
+        },
+        {
+          'name': 'bo',
+          'meta': {
+            'roles': ['editor'],
+            'address': {'city': 'Medan', 'zip': 1},
+            'cards': <Object?>[],
+            'lang': 'en',
+          },
+        },
+        {'name': 'cy', 'meta': null},
+      ]);
+    });
+
+    Future<List<Object?>> names(Object? value, {bool not = false}) async =>
+        await db
+                .table(table)
+                .whereJsonContains('meta', value, not: not)
+                .orderBy('id')
+                .pluck('name')
+            as List<Object?>;
+
+    test('a part of an object, at any depth', () async {
+      expect(await names({'lang': 'id'}), ['ana']);
+      expect(
+        await names({
+          'address': {'zip': 1},
+        }),
+        ['ana', 'bo'],
+      );
+      expect(
+        await names({
+          'lang': 'id',
+          'address': {'city': 'Medan'},
+        }),
+        isEmpty,
+      );
+      expect(await names({'missing': 1}), isEmpty);
+      expect(await names(<String, Object?>{}), ['ana', 'bo']);
+    });
+
+    test('every element of a list, in any order', () async {
+      expect(
+        await names({
+          'roles': ['editor', 'admin'],
+        }),
+        ['ana'],
+      );
+      expect(
+        await names({
+          'roles': ['editor'],
+        }),
+        ['ana', 'bo'],
+      );
+      expect(await names({'roles': <Object?>[]}), ['ana', 'bo']);
+      expect(
+        await names({
+          'cards': [
+            {'id': 1, 'on': true},
+          ],
+        }),
+        ['ana'],
+      );
+      // Not across two elements.
+      expect(
+        await names({
+          'cards': [
+            {'id': 1, 'on': false},
+          ],
+        }),
+        isEmpty,
+      );
+    });
+
+    test('a plain value is an element of a list, not of an object, and of '
+        'its own type', () async {
+      await db.table(table).delete();
+      await db.table(table).insert([
+        {
+          'name': 'object',
+          'meta': {'theme': 'dark', 'on': true, 'n': 1},
+        },
+        {
+          'name': 'list',
+          'meta': {
+            'list': ['dark', true, 2],
+          },
+        },
+      ]);
+      expect(await names('dark'), isEmpty);
+      expect(await names('dark', not: true), ['object', 'list']);
+      Future<Object?> listed(Object? value) => db
+          .table(table)
+          .whereJsonContains('meta', {
+            'list': [value],
+          })
+          .pluck('name');
+      expect(await listed('dark'), ['list']);
+      expect(await listed(true), ['list']);
+      expect(await listed(false), isEmpty);
+      expect(await listed(2), ['list']);
+      expect(await listed(1), isEmpty);
+      expect(await listed('2'), isEmpty);
+    });
+
+    test('looks for a map or a list among plain values', () async {
+      if (db.dialectOf().isMySqlFamily) {
+        // MariaDB 11.4 finds an object in a list of strings.
+        return;
+      }
+      for (final value in [
+        {'id': 1},
+        ['admin'],
+      ]) {
+        expect(
+          await names({
+            'roles': [value],
+          }),
+          isEmpty,
+        );
+        expect(await names({'lang': value}), isEmpty);
+      }
+    });
+
+    test('not: true leaves out a row whose column is NULL', () async {
+      expect(await names({'lang': 'id'}, not: true), ['bo']);
+      expect(
+        await names({
+          'roles': ['admin'],
+        }, not: true),
+        ['bo'],
+      );
+      expect(
+        await db
+            .table(table)
+            .whereNot((q) => q.whereJsonContains('meta', {'lang': 'id'}))
+            .pluck('name'),
+        ['bo'],
+      );
+    });
+  });
+
   test('bytes stay bytes as a Uint8List', () async {
     final bytes = Uint8List.fromList([1, 2, 3]);
     await db.table(table).insert({'name': 'b', 'data': bytes});
