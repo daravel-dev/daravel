@@ -162,6 +162,23 @@ corrected, so the echoes are from the second.
 | open files 10 s after they left | 54 (91 before) | 38 (38 before) |
 | writes / jobs answered with success | 14,286 / 2,831: all there once | 14,102 / 2,808: all there once |
 
+### Scene 5
+
+30 minutes at 600 arrivals a second, both engines at the same time on the same
+four cores, which were 75 to 87 % busy before the start; the MySQL run below and a
+build ran beside the first nine minutes. All six promises held on both.
+
+| | native | dart:io |
+|---|---|---|
+| normal traffic | 600/s good, p50 0.91, p99 17.6, longest 1,598 ms; nothing refused, nothing without an answer | 600/s good, p50 0.85, p99 18.8, longest 1,733 ms; nothing refused, nothing without an answer |
+| memory by tenth, MB | 104 107 109 111 109 110 111 111 111 111 | 107 112 114 115 114 113 113 113 114 113 |
+| open files, minutes 5 to 15 / last third | 90 / 87 | 90 / 80 |
+| database connections, the same | 22 / 22 | 22 / 22 |
+| writes / jobs answered with success | 220,316 / 43,928: all there once | 220,316 / 43,928: all there once |
+
+The numbers of writes are equal because both generators draw the same requests
+from the same seed. Half an hour does not show a leak that needs a day.
+
 ### MySQL
 
 A short run of two faults of scene 3 with `--db mysql --rate 800` (400 arrivals
@@ -176,7 +193,9 @@ busy before native and 100 % before `dart:io`. 25 of 26 promises held.
 | | `/up/ready` | `200` again after 3.8 s | `200` again after **6.0 s** (limit 5 s) |
 | writes / jobs answered with success, both | | 7,035 / 1,409: all there once | 7,081 / 1,395: all there once |
 
-The late `/up/ready` was not run again on quiet cores, so it may be the machine.
+Run again after the soak, the server's cores 21 to 28 % busy, `/up/ready` of `dart:io` with the slow
+database came back after 4.9 s and all promises held: it is at the limit, not
+safely under it.
 Scenes 1, 2, 4 and 5 were not run on MySQL.
 
 ### What was run again
@@ -192,9 +211,9 @@ Scenes 1, 2, 4 and 5 were not run on MySQL.
 
 Every container shares the network of one container that was started with
 `--network none`: it has only `lo`, no published port, and its own
-connection table. While the scenes ran, the table of the host (production uses it)
-went from 22,320 to at most 25,308 entries; the storm's own namespace had
-none.
+connection table, which had no entry when it was read during the soak. The table of the
+host, which production uses, had 3,206 to 25,308 entries in scenes 1 to 4 and
+up to 40,169 during the soak; the difference is other work of the machine.
 
 ## Findings
 
