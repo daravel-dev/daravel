@@ -5,7 +5,7 @@
 
 ### Changed
 
-- `daravel_session`: a remember cookie made with a key that is in `APP_PREVIOUS_KEYS` now still logs its user in, so a new `APP_KEY` no longer ends every "remember me" from `COMPAT_LARAVEL_VERSION=12` on. `guard.logout()` removes `password_hash_<guard>` from the session too, and a login never leaves the one of another user there. A login with "remember me" that a logout of the same browser overtakes sends no remember cookie any more, which logged the user in again.
+- `daravel_session`: with `COMPAT_LARAVEL_VERSION` 12 or later, a new `APP_KEY` no longer ends every "remember me": a remember cookie made with a key in `APP_PREVIOUS_KEYS` still logs its user in. `guard.logout()` removes `password_hash_<guard>` from the session too, and a login never leaves the one of another user there. When a logout of the same browser overtakes a login with "remember me", that login sends no remember cookie. It did, and the cookie logged the user in again.
 
 ### Upgrade notes
 

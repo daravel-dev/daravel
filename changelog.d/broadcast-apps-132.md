@@ -4,4 +4,4 @@
 
 ### Upgrade notes
 
-- `withBroadcasting(apps: ListAppProvider([...]))` with an application listed twice, or two with one id or key, now stops the boot: give each its own (`ListAppProvider`).
+- Breaking: `withBroadcasting(apps: ListAppProvider([...]))` with an application listed twice, or two with one id or key, now stops the boot: give each its own.
