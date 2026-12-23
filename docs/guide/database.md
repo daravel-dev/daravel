@@ -69,6 +69,25 @@ it gets the value. Scope it to a transaction instead (`SET LOCAL` on
 PostgreSQL inside `DB.transaction`), or, on MySQL, set it on every
 connection with `DB_INIT_COMMANDS` or `onConnectionOpen`.
 
+MySQL and MariaDB have no `SET LOCAL` that ends with the transaction, and a
+rollback does not take a `SET` back. For what decides which writes the
+server checks (`foreign_key_checks`, `unique_checks`,
+`check_constraint_checks`, `sql_mode`) the driver does it: when a
+`DB.transaction` sets one, its connection is closed at the end, whether it
+commits, fails, times out or is cancelled, and the next query gets another
+one with the usual settings. A setting changed inside a stored procedure or
+by `PREPARE` and `EXECUTE` is not seen: put it back yourself.
+
+```dart
+await DB.transaction(() async {
+  await DB.statement('SET FOREIGN_KEY_CHECKS = 0');
+  await DB.table('categories').insert(rows); // Parents may come later.
+});
+```
+
+The server does not check afterwards what was written meanwhile, and a
+`SET` outside `DB.transaction` stays on its connection as before.
+
 ### Session time zone
 
 Daravel writes and reads every date as UTC. MySQL and MariaDB convert a
@@ -387,7 +406,7 @@ MySQL/MariaDB, with libpq's names:
 | `disable` (MySQL: `DISABLED`) | no TLS | no TLS |
 | `require` (MySQL: `REQUIRED`, `PREFERRED`) | TLS, certificate not checked | TLS, certificate not checked, unless a CA is given |
 | `verify-full`, `verify-ca` (MySQL: `VERIFY_IDENTITY`, `VERIFY_CA`) | TLS, certificate and host name checked (`verify-ca` too, with a warning at boot) | TLS, certificate and host name checked |
-| unset | no TLS | no TLS; with a CA, as `verify-full` |
+| unset | no TLS; with a CA, as `verify-full` | no TLS; with a CA, as `verify-full` |
 | `prefer`, `allow` | no TLS, with a warning at boot | as `require` |
 | another value | refused, naming the six modes (`required` used to mean no TLS): at boot for the default connection, at first use for another | in `DB_SSLMODE`, starting with `verify`: as `verify-full`; otherwise as `require`; both with a warning at boot. In `DB_URL`: refused |
 
@@ -405,8 +424,10 @@ PostgreSQL takes the CA that signed the server certificate from
 `DB_SSLROOTCERT` (`?sslrootcert=` in `DB_URL`), and a client certificate
 from `DB_SSLCERT` with its key in `DB_SSLKEY`, the names Laravel's
 `PostgresConnector` passes to libpq; a file that cannot be read fails the
-connection with an error that names the setting. `require` with `DB_SSLROOTCERT` is refused: libpq checks the chain for
-that pair (as `verify-ca`), and this driver cannot check it without the
+connection with an error that names the setting. A CA without `DB_SSLMODE`
+means the server is verified (`verify-full`); until 1.31 the connection
+then stayed without TLS. `require` with `DB_SSLROOTCERT` is refused: libpq
+checks the chain for that pair (as `verify-ca`), and this driver cannot check it without the
 host name. Use `verify-full` to check the certificate, or remove
 `DB_SSLROOTCERT` to encrypt without checking.
 

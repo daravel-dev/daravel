@@ -71,6 +71,12 @@ memakai apa yang disebutnya.
 - **Dengan `APP_PROCESSES` di atas 1, biarkan systemd atau restart policy
   menjalankan server lagi**: server kini berhenti dengan exit code 1 bila tidak
   satu pun prosesnya melayani dan lima start berturut-turut gagal.
+- **PostgreSQL: `DB_SSLROOTCERT` tanpa `DB_SSLMODE` kini memeriksa server**,
+  seperti `verify-full` (juga `?sslrootcert=` tanpa `sslmode` di URL).
+  Sebelumnya koneksi itu tanpa TLS. Bila kini gagal, server tidak punya TLS,
+  atau sertifikatnya bukan dari CA itu atau tidak menyebut `DB_HOST`: perbaiki
+  itu, atau isi `DB_SSLMODE=disable` untuk koneksi seperti sebelumnya
+  ([Database](database.md#tls-ke-server-database)).
 - **MySQL dan MariaDB: pakai `DB.transaction`** sebagai ganti
   `START TRANSACTION`, `BEGIN`, atau `SET autocommit = 0` dalam panggilan
   tersendiri
