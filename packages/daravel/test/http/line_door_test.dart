@@ -24,14 +24,26 @@ final class _Worker {
   bool _refuses(int before) =>
       before > 0 && door.isClosed && door.waitUs(before) > door.limitUs;
 
-  bool _wasEmpty = true;
+  /// Since when nobody is in line.
+  int? _emptyUs = 0;
+
+  void _tellEmpty() {
+    if (_emptyUs case final since?) {
+      door.wasEmpty(forUs: us - since, nowUs: us);
+      _emptyUs = us;
+    }
+  }
 
   void arrive(int count) {
     for (var n = 0; n < count; n++) {
       if (_refuses(line.length)) {
         refused++;
-        door.refused();
+        door.refused(forLine: true);
       } else {
+        if (line.isEmpty) {
+          _tellEmpty();
+          _emptyUs = null;
+        }
         line.add(us);
       }
     }
@@ -55,18 +67,17 @@ final class _Worker {
       }
       if (line.isEmpty) {
         _room = 0; // what it could have done while idle is gone
-        _wasEmpty = true;
+        _emptyUs ??= us;
       }
       if (us % 5000 == 0) {
+        _tellEmpty();
         door.sample(
           nowUs: us,
           line: line.length,
           freed: _freed,
           refused: refused,
-          wasEmpty: _wasEmpty,
           atWork: 1,
         );
-        _wasEmpty = line.isEmpty;
       }
     }
   }
@@ -177,7 +188,6 @@ void main() {
           line: ms,
           freed: 0,
           refused: 0,
-          wasEmpty: false,
           atWork: 1,
         );
       }

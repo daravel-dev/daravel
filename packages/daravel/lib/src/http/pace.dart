@@ -57,6 +57,19 @@ final class Pace {
     return fastest;
   }
 
+  /// The same as it was on the whole: of the last reading, and over two
+  /// windows at least. A line told by the faster of two gets too long after a
+  /// quick moment, and too short once that is noticed.
+  ({int ended, int us})? onAverage(int atWork) {
+    for (var first = _marks.length - 3; first >= 0; first--) {
+      final pace = _between(first, _marks.length - 1);
+      if (pace.ended > atWork) {
+        return pace;
+      }
+    }
+    return null;
+  }
+
   /// The same over all that was read, however few ended, or none.
   ({int ended, int us}) get whole =>
       _marks.isEmpty ? (ended: 0, us: 0) : _between(0, _marks.length - 1);
@@ -67,26 +80,28 @@ final class Pace {
     return (ended: ended - before, us: to - from);
   }
 
-  /// How long somebody waits who finds [line] others before, at [pace], in
-  /// microseconds, when [refused] others were sent away since that line
-  /// stands.
+  /// How long somebody waits who finds [line] others before, in microseconds,
+  /// when [refused] others were sent away since that line stands.
   ///
-  /// By the pace, and no longer than it would be at least if nobody had been
-  /// refused: of each of those at work, one end more may fall in the same
-  /// time, so the pace may be too slow by that; but all who were refused would
-  /// be in line as well. So the first are refused only when it is sure, and
+  /// By the [average] pace, and no longer than it would be at least, by the
+  /// [fastest], if nobody had been refused: of each of those at work, one end
+  /// more may fall in the same time, so the pace may be too slow by that; but
+  /// all who were refused would be in line as well. So the first are refused only when it is sure, and
   /// once some are, the line is as long as it may be, and not up to twice
   /// that.
   static int waitUs(
-    int line,
-    ({int ended, int us}) pace,
-    int atWork, {
+    int line, {
+    required ({int ended, int us}) fastest,
+    required ({int ended, int us}) average,
+    required int atWork,
     int refused = 0,
   }) {
     final atLeast =
-        (line + refused + 1) * pace.us ~/ math.max(1, pace.ended + atWork);
-    return pace.ended == 0
+        (line + refused + 1) *
+        fastest.us ~/
+        math.max(1, fastest.ended + atWork);
+    return average.ended == 0
         ? atLeast
-        : math.min(atLeast, (line + 1) * pace.us ~/ pace.ended);
+        : math.min(atLeast, (line + 1) * average.us ~/ average.ended);
   }
 }

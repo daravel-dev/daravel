@@ -343,7 +343,8 @@ Nothing in `packages/*/lib` was changed. Line numbers are those of 1cccc1556.
 
    **Mended** in storm-door-133, with `auto` and with a number: a request is
    judged by the line it finds (`line_door.dart`) once the line has grown for
-   two windows; in such a storm whoever has waited 750 ms in line is sent away;
+   two windows, until nobody is in line; in such a storm whoever has waited
+   750 ms in line is sent away;
    and `auto` sets its limit also while the worker is too busy starting
    handlers to use its pool. Without the last one up to 3,252 handlers were
    started in the first half second, and everybody waited behind the line.
@@ -360,8 +361,9 @@ Nothing in `packages/*/lib` was changed. Line numbers are those of 1cccc1556.
    without an answer). Proposal: count the age of the oldest wait still going on
    as a wait of the current window.
 
-   **Mended** in storm-door-133: when a pool has given nobody a connection for
-   700 ms, a request that asks for its first one gets the `503` at once. It is
+   **Mended** in storm-door-133: when the line for a pool has stood for 700 ms
+   and one more would wait that long too, by the connections given since, a
+   request that asks for its first one gets the `503` at once. It is
    not done while one request holds more than half of the pool (a report).
    Those that were waiting already wait for `DB_CONNECT_TIMEOUT` as before.
 

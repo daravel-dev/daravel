@@ -126,8 +126,15 @@ final class PoolUse {
     if (waiting < size || sinceUs == null || _nowUs - sinceUs < _longestUs) {
       return null;
     }
-    final pace = _pace!.of(size) ?? _pace!.whole;
-    final waitUs = Pace.waitUs(waiting, pace, size, refused: _refused);
+    final pace = _pace!;
+    final fastest = pace.of(size) ?? pace.whole;
+    final waitUs = Pace.waitUs(
+      waiting,
+      fastest: fastest,
+      average: pace.onAverage(size) ?? fastest,
+      atWork: size,
+      refused: _refused,
+    );
     return waitUs > _longestUs && !_heldByOne() ? _nowUs - sinceUs : null;
   }
 

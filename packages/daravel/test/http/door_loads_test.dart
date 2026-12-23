@@ -310,6 +310,61 @@ void main() {
     });
   }
 
+  test('a storm that runs the line dry for a moment is still one: no flood '
+      'gets in behind it', () async {
+    var now = 0;
+    final gate = HandlerGate(10, door: LineDoor(500000), clock: () => now);
+    var refused = 0;
+    var running = 0;
+    void arrive() {
+      if (gate.nextWaitUs() > 500000) {
+        refused++;
+        gate.refused();
+      } else if (gate.enter() case final turn?) {
+        turn.then((mine) => mine ? running++ : refused++).ignore();
+      } else {
+        running++;
+      }
+    }
+
+    // Ten handlers of 10 ms, and ten times what they can do.
+    Future<void> storm(int ms, {bool arrives = true}) async {
+      for (final end = now + ms * 1000; now < end; now += 1000) {
+        if (arrives) {
+          for (var n = 0; n < 10; n++) {
+            arrive();
+          }
+        }
+        if (running > 0) {
+          running--;
+          gate.leave();
+        }
+        await null;
+        await null;
+        if (now % 5000 == 0) {
+          gate.read(nowUs: now, refused: refused);
+        }
+      }
+    }
+
+    await storm(2000);
+    expect(gate.waiting, inInclusiveRange(400, 600));
+    // The worker gets through its line at a stroke.
+    while (gate.waiting > 0) {
+      running--;
+      gate.leave();
+      await null;
+      await null;
+    }
+    now += 1000;
+    await storm(100);
+    expect(gate.waiting, lessThan(650), reason: 'of 1,000 that came');
+    // Once nobody comes any more it is over.
+    await storm(1000, arrives: false);
+    expect(gate.waiting, 0);
+    expect(gate.door!.isClosed, isFalse);
+  });
+
   test('a pool refuses nobody either whom one that lets everybody ask would '
       'have given a connection within the limit', () {
     var refused = 0;

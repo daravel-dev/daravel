@@ -1057,7 +1057,7 @@ server butuh lebih banyak isolate atau instance, bukan batas yang lebih
 tinggi.
 
 ### Antrean yang ditemui request
-<!-- sha256:28bc610457a0 -->
+<!-- sha256:e9727e6fbd22 -->
 
 Di belakang [batas handler](#konkurensi-handler) request mengantre, dan saat
 badai di antrean itulah waktunya habis. Ditolak atau tidaknya sebuah request
@@ -1077,8 +1077,9 @@ kemampuan worker:
   juga akan begitu, sejauh kecepatannya diketahui. (Dengan `auto`: lebih
   lama daripada query-nya akan menunggu koneksi seandainya tidak ada antrean.)
 
-Dan itu berakhir begitu tidak ada lagi yang mengantre, atau setelah selama
-satu detik tidak ada yang perlu ditolak. Semua yang terbaca dari sebuah
+Dan itu berakhir begitu tidak ada lagi yang mengantre (saat badai antrean bisa
+kosong sesaat, karena yang lain baru saja ditolak: itu bukan akhirnya), atau
+setelah selama satu detik tidak ada yang perlu ditolak. Semua yang terbaca dari sebuah
 antrean hilang bersamanya: request yang menemukan handler kosong, atau tidak
 ada siapa pun di depannya, tidak pernah ditolak karena badai atau detik
 lambat sebelumnya.

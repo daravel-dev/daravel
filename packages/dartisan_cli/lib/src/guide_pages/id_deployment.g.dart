@@ -1061,8 +1061,9 @@ kemampuan worker:
   juga akan begitu, sejauh kecepatannya diketahui. (Dengan `auto`: lebih
   lama daripada query-nya akan menunggu koneksi seandainya tidak ada antrean.)
 
-Dan itu berakhir begitu tidak ada lagi yang mengantre, atau setelah selama
-satu detik tidak ada yang perlu ditolak. Semua yang terbaca dari sebuah
+Dan itu berakhir begitu tidak ada lagi yang mengantre (saat badai antrean bisa
+kosong sesaat, karena yang lain baru saja ditolak: itu bukan akhirnya), atau
+setelah selama satu detik tidak ada yang perlu ditolak. Semua yang terbaca dari sebuah
 antrean hilang bersamanya: request yang menemukan handler kosong, atau tidak
 ada siapa pun di depannya, tidak pernah ditolak karena badai atau detik
 lambat sebelumnya.

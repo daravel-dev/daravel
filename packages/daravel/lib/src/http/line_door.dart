@@ -21,7 +21,7 @@ import 'pace.dart';
 /// 1. **Open.** Nobody is refused here. It closes when the line was longer
 ///    in each of [growing] windows than in the one before, and the next
 ///    request would wait longer than [limitUs].
-/// 2. **Closed**, until nobody is in line or nobody was refused for [memory].
+/// 2. **Closed**, until the line has ended or nobody was refused for [memory].
 ///    A request is let in when it would wait for [limitUs] at most, and
 ///    refused otherwise: the line stays as long as it may be, and the worker
 ///    busy.
@@ -30,6 +30,12 @@ import 'pace.dart';
 /// which handlers made room while this line stood. Before, they made room as
 /// requests came, which says nothing of what they can do; so with an empty
 /// line all that was read is over, and the next line is judged by itself.
+///
+/// But a line can be empty for a moment only because the others were just
+/// refused. Without a door they would be in it, and the next ones would wait
+/// behind them: it has not ended while somebody was refused in the last
+/// two windows, and the worker has not had the time for all of them since
+/// ([wasEmpty]).
 ///
 /// It knows no socket and no clock.
 @internal
@@ -65,6 +71,7 @@ final class LineDoor {
   /// The pace at which handlers make room, and as it was read last.
   final Pace _pace = Pace();
   ({int ended, int us})? _last;
+  ({int ended, int us})? _average;
   int _atWork = 0;
 
   /// Whether requests are judged one by one.
@@ -80,15 +87,51 @@ final class LineDoor {
   bool get knowsPace => _last != null;
 
   /// How long a request that finds [line] others before it would wait, in
-  /// microseconds, when [refused] were sent away since that line stands
-  /// ([Pace.waitUs]); zero while the pace is not known.
-  int waitUs(int line, {int refused = 0}) => switch (_last) {
-    final pace? => Pace.waitUs(line, pace, _atWork, refused: refused),
+  /// microseconds ([Pace.waitUs]); zero while the pace is not known.
+  int waitUs(int line) => switch (_last) {
+    final pace? => Pace.waitUs(
+      line,
+      fastest: pace,
+      average: _average ?? pace,
+      atWork: _atWork,
+      refused: _owed,
+    ),
     null => 0,
   };
 
-  /// A request was refused for the line it found.
-  void refused() => _refusedUs = _nowUs;
+  /// The requests refused since the line stands, less those a worker without
+  /// a door would have come to while nobody was in it.
+  int _owed = 0;
+
+  /// For how many windows more the pace of before a moment without a line is
+  /// that of the line after it, which has none yet.
+  int _kept = 0;
+
+  /// A request was refused or sent away, for the line it found ([forLine]) or
+  /// for something else.
+  void refused({required bool forLine}) {
+    _owed++;
+    if (forLine) {
+      _refusedUs = _nowUs;
+    }
+  }
+
+  /// Nobody was in line for the last [forUs] microseconds, until [nowUs].
+  void wasEmpty({required int forUs, required int nowUs}) {
+    final pace = _last;
+    if (_closed &&
+        pace != null &&
+        nowUs - _refusedUs <= 2 * window.inMicroseconds) {
+      _owed -= (pace.ended + _atWork) * forUs ~/ pace.us + 1;
+      if (_owed > 0) {
+        // What ends without a line tells no pace.
+        _pace.clear();
+        _kept = 2;
+        return;
+      }
+    }
+    reset();
+  }
 
   /// Closes the door: something else found that requests wait too long.
   void close() {
@@ -102,22 +145,17 @@ final class LineDoor {
   /// has [refused] so many. A line that no longer grows because the others
   /// are refused is one that would: they count for its growth.
   ///
-  /// [wasEmpty] tells that nobody was in line at some moment since the last
-  /// reading, and [atWork] how many handlers are at work.
+  /// [atWork] is how many handlers are at work.
   void sample({
     required int nowUs,
     required int line,
     required int freed,
     required int refused,
-    required bool wasEmpty,
     required int atWork,
   }) {
     final came = line + refused;
     _atWork = atWork;
     _nowUs = nowUs;
-    if (wasEmpty) {
-      reset();
-    }
     final startUs = _startUs;
     if (startUs == null) {
       _previousLeast = refused; // a line of nobody
@@ -128,7 +166,12 @@ final class LineDoor {
     _least = math.min(_least, came);
     if (nowUs - startUs >= window.inMicroseconds) {
       _pace.read(nowUs, freed);
-      _last = _pace.of(atWork);
+      final last = _pace.of(atWork);
+      if (last != null || _kept-- <= 0) {
+        _kept = 0;
+        _last = last;
+        _average = _pace.onAverage(atWork);
+      }
       // Longer than ever in the window before, and still getting longer:
       // the window after a burst is the first, and not the second.
       _grew = _least > _previousLeast && came > _startCame ? _grew + 1 : 0;
@@ -159,6 +202,9 @@ final class LineDoor {
     _previousLeast = 0;
     _grew = 0;
     _last = null;
+    _average = null;
+    _owed = 0;
+    _kept = 0;
     _pace.clear();
   }
 }

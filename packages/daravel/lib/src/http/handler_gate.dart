@@ -79,7 +79,24 @@ final class HandlerGate {
       _line.removeFirst().$2.complete(true);
       onWaiting?.call(-1);
     }
-    _wasEmpty = _wasEmpty || _line.isEmpty;
+    _ended();
+  }
+
+  /// Since when nobody is in line; `null` while somebody is.
+  int? _emptyUs = 0;
+
+  void _ended() {
+    if (_line.isEmpty) {
+      _emptyUs ??= _clock();
+    }
+  }
+
+  /// Tells the [door] for how long nobody has been in line.
+  void _tellEmpty(int nowUs) {
+    if (_emptyUs case final since?) {
+      _emptyUs = nowUs;
+      door?.wasEmpty(forUs: nowUs - since, nowUs: nowUs);
+    }
   }
 
   /// Sends those away who have waited longer than [longestUs]: their turn is
@@ -89,6 +106,7 @@ final class HandlerGate {
       _line.removeFirst().$2.complete(false);
       onWaiting?.call(-1);
     }
+    _ended();
   }
 
   /// When each waiting request joined the line, by the clock, and what it
@@ -120,7 +138,7 @@ final class HandlerGate {
     if (door == null || !door.knowsPace) {
       return first;
     }
-    final next = door.waitUs(before, refused: _refused);
+    final next = door.waitUs(before);
     return door.isClosed ? next : math.min(first, next);
   }
 
@@ -132,17 +150,11 @@ final class HandlerGate {
     return door != null && door.isClosed && door.knowsPace;
   }
 
-  /// The requests refused since the line stands.
-  int _refused = 0;
-
   /// A request was refused or sent away, for whatever reason: a closed [door]
   /// stays closed for it if it was for the line.
   void refused() {
-    if (_line.isNotEmpty) {
-      _refused++;
-    }
-    if (doorDecides && nextWaitUs() > door!.limitUs) {
-      door!.refused();
+    if (door case final door?) {
+      door.refused(forLine: doorDecides && nextWaitUs() > door.limitUs);
     }
   }
 
@@ -154,15 +166,14 @@ final class HandlerGate {
   /// wavers.
   void read({required int nowUs, required int refused, int? heldUs}) {
     final door = this.door!;
+    _tellEmpty(nowUs);
     door.sample(
       nowUs: nowUs,
       line: before,
       freed: freed,
       refused: refused,
-      wasEmpty: _wasEmpty,
       atWork: math.min(_running, _limit),
     );
-    _wasEmpty = _line.isEmpty;
     if (!door.isClosed && nextWaitUs(heldUs: heldUs) > door.limitUs) {
       door.close();
     }
@@ -170,9 +181,6 @@ final class HandlerGate {
       _turnAway(door.limitUs * 3 ~/ 2);
     }
   }
-
-  /// Whether nobody was in line at some moment since the last [read].
-  bool _wasEmpty = true;
 
   /// Takes a handler for the caller: `null` when one was free, otherwise
   /// the caller's turn, which completes with `true` when a handler is its
@@ -183,11 +191,11 @@ final class HandlerGate {
       _running++;
       return null;
     }
-    if (_line.isEmpty) {
-      _refused = 0;
-    }
+    final now = _clock();
+    _tellEmpty(now);
+    _emptyUs = null;
     final turn = Completer<bool>();
-    _line.add((_clock(), turn));
+    _line.add((now, turn));
     onWaiting?.call(1);
     return turn.future;
   }

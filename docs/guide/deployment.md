@@ -986,8 +986,9 @@ That begins only when the line shows that more comes than the worker can do:
   would as well, as far as the pace is known. (With `auto`, longer
   than its queries would have waited for a connection without a line.)
 
-And it ends as soon as nobody is in line, or when nobody had to be refused
-for a second. What was read of a line goes with it: a request that finds a
+And it ends as soon as nobody is in line (in a storm the line can be empty
+for a moment, because the others were just refused: that is no end), or when
+nobody had to be refused for a second. What was read of a line goes with it: a request that finds a
 handler free, or nobody before it, is never refused for the storm or the
 slow second before. A burst makes the
 line long once, and from then on shorter, and a fixed number of clients that
