@@ -201,19 +201,26 @@ void main() {
           await own(driver, 1, sql);
         }
       }
-      for (var round = 0; round < 6; round++) {
+      for (var round = 0; round < 8; round++) {
         final sqls = round.isEven ? [named, other] : [other, named];
         // Of no name yet, so that the first of the two is the one kept.
         final head = '$read AND $round = $round';
         await own(driver, 1, head);
         await own(driver, 5, sqls.first);
+        if (round > 3) {
+          // Then it is prepared again, just before it has to go.
+          await driver.unprepared(
+            'ALTER TABLE $table ALTER COLUMN tenant SET STATISTICS 100',
+          );
+        }
         final first = own(driver, 3, head);
         await Future<void>.delayed(Duration.zero);
         final behind = [for (final sql in sqls) own(driver, 5, sql)];
         expect([await first, ...await Future.wait(behind)], [true, true, true]);
         for (final sql in sqls) {
           await driver.transaction((tx) async {
-            await tx.execute('UPDATE $table SET body = body WHERE false');
+            // Of no name either: it would take the place of one.
+            await tx.execute('UPDATE $table SET body = body WHERE $round = -1');
             expect(await own(tx, 5, sql), isTrue, reason: sql);
           });
         }
@@ -319,10 +326,13 @@ void main() {
     var killed = 0;
     int again() => driver.poolUsage()!.readsSentAgain!;
     final watch = Stopwatch()..start();
-    // A statement rests for a second when this process, still cold, holds it
-    // up: until it has shared for a while.
-    while (again() < 50 && watch.elapsed < const Duration(seconds: 20)) {
+    // A statement rests for a second when it is held up, as by the logins that
+    // follow, on a busy machine: only while they share does it say anything.
+    while (again() < 50 && watch.elapsed < const Duration(seconds: 25)) {
       await Future<void>.delayed(const Duration(milliseconds: 25));
+      if (driver.poolUsage()!.waiting > 30) {
+        continue; // Of the 40, more than 10 have a place when they share.
+      }
       final rows = await admin.select(
         'SELECT count(pg_terminate_backend(pid)) AS n FROM (SELECT pid FROM '
         "pg_stat_activity WHERE query LIKE 'SELECT run,%' LIMIT 1) AS one",
