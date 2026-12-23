@@ -434,9 +434,10 @@ const Map<String, (int, String)> _knownDotReaders = {
     'the exponent of a double written as an exponential',
   ),
   'php_date_format.dart: int.parse': (
-    3,
-    'the digits of a date and the hours and minutes of a time zone offset',
+    2,
+    'the hours and minutes of a time zone offset',
   ),
+  'php_date_format.dart: int.tryParse': (1, 'the digits of a date'),
   'php_email_filter.dart: int.parse': (
     1,
     'an octet of an IPv4 address literal',

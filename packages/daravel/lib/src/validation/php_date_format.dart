@@ -66,7 +66,8 @@ _Parsed? _parse(String value, String format) {
     if (j - i < min) {
       return null;
     }
-    final n = int.parse(value.substring(i, j));
+    // Null beyond 64 bits, which only `U` can reach: PHP refuses it too.
+    final n = int.tryParse(value.substring(i, j));
     i = j;
     return n;
   }
@@ -192,8 +193,19 @@ _Parsed? _parse(String value, String format) {
     if (p.hour < 1 || p.hour > 12) return null;
     p.hour = p.hour % 12 + (p.pm! ? 12 : 0);
   }
+  if (p.epoch case final epoch?) {
+    // A time beyond what a DateTime holds: refused, though PHP takes it.
+    if (epoch.abs() > _maxEpoch || (epoch + p.offset).abs() > _maxEpoch) {
+      return null;
+    }
+  }
   return p;
 }
+
+/// The most seconds from 1970 that are read: a [DateTime] ends at
+/// 8 640 000 000 000 (the year 275760), and formatting one also looks at
+/// the start of its year and the years beside it.
+const int _maxEpoch = 8600000000000;
 
 DateTime _wall(_Parsed p) {
   if (p.epoch case final epoch?) {
