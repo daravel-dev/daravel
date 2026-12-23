@@ -340,6 +340,10 @@ void main() {
       expect(s3.log.where((l) => l.contains('uploads')), isEmpty);
 
       s3.log.clear();
+      await small.putStream('exact.bin', Stream.value(List.filled(1024, 7)));
+      expect(s3.log, ['PUT /bucket/exact.bin']);
+
+      s3.log.clear();
       await small.putStream(
         'large.bin',
         Stream.fromIterable([for (var i = 0; i < 5; i++) List.filled(700, i)]),

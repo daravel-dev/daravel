@@ -170,7 +170,8 @@ final class S3Disk
     try {
       await for (final chunk in stream) {
         buffer.add(chunk);
-        while (buffer.length >= partSize) {
+        // Not at one whole part: it may be all there is, which is one PUT.
+        while (buffer.length > partSize) {
           final bytes = buffer.takeBytes();
           buffer = BytesBuilder(copy: false)
             ..add(Uint8List.sublistView(bytes, partSize));
