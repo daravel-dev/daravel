@@ -565,7 +565,8 @@ names the routes in production that have neither `throttle` nor `auth`.
 
 **When the store fails.** A record that cannot be read is a `503`, never a
 second run, also when only the values of Redis are gone and its locks still
-work. The stores of the framework report such an error. A store of your own
+work. The stores of the framework report such an error; only a row of the
+`database` store whose value is damaged counts as no record. A store of your own
 whose `get` takes an error for a missing key must implement
 `StrictReadCacheStore`: without it the middleware cannot see the failure, and
 a repeat runs the handler again.

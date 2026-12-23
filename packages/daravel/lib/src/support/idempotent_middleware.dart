@@ -149,7 +149,9 @@ final class IdempotentMiddleware implements Middleware {
       request.attributes[_bodyAttribute] = body;
 
   /// Stands for the record while [handle] asks, in a transaction around the
-  /// route, whether there is one. It never stays.
+  /// route, whether there is one, and is taken out again at once. A reader
+  /// takes it for no record, and [_write] replaces it. Servers of 1.32 know
+  /// it too.
   static const String _ended = 'ended';
 
   @override
@@ -214,7 +216,7 @@ final class IdempotentMiddleware implements Middleware {
     // Strictly, both times: a store may take an error for a miss (Redis
     // does), and here a miss runs the handler.
     final known = await reach(() => cache.getStrict<String>(record));
-    if (known != null) {
+    if (known != null && known != _ended) {
       return _replay(request, known, fingerprint);
     }
     // A name of its own: Redis keeps locks and values in one key space.
@@ -284,7 +286,7 @@ final class IdempotentMiddleware implements Middleware {
         // One that is damaged counts as outside a transaction.
         finished = value is String ? value : null;
       }
-      if (finished != null) {
+      if (finished != null && finished != _ended) {
         return await _replay(request, finished, fingerprint);
       }
       // After a slow read the lock may be gone all the same (the isolate
@@ -549,7 +551,19 @@ final class IdempotentMiddleware implements Middleware {
   }
 
   /// Writes the record, unless a request that ran after this one lost its
-  /// lock was first. Whether it is written; three tries, since the handler
+  /// lock was first. [_ended] is no record.
+  Future<void> _write(
+    CacheRepository cache,
+    String record,
+    String value,
+  ) async {
+    if (!await cache.add(record, value, ttl: ttl) &&
+        await cache.getStrict<String>(record) == _ended) {
+      await cache.put(record, value, ttl: ttl);
+    }
+  }
+
+  /// Calls [_write]. Whether it is written; three tries, since the handler
   /// is done and nothing else keeps it from running again.
   Future<bool> _store(
     CacheRepository cache,
@@ -560,7 +574,7 @@ final class IdempotentMiddleware implements Middleware {
   ) async {
     for (final wait in const [200, 1000, null]) {
       try {
-        await cache.add(record, value, ttl: ttl);
+        await _write(cache, record, value);
         return true;
       } on Object catch (error, stackTrace) {
         if (wait == null) {
@@ -600,7 +614,7 @@ final class IdempotentMiddleware implements Middleware {
       busy = true;
       try {
         await CancellationToken.uncancellable(
-          () => cache.add(record, value, ttl: ttl),
+          () => _write(cache, record, value),
         );
       } on Object catch (error, stackTrace) {
         busy = false;

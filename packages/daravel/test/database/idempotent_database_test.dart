@@ -473,6 +473,25 @@ void idempotentDatabaseTests(StoreServer server) {
       await expectReplay(app);
     });
 
+    test('the mark that stands for a record is none: the next one runs, and '
+        'its answer is kept', () async {
+      final app = await boot();
+      for (final (key, transaction) in [('key-1', true), ('key-2', false)]) {
+        around = (route) => transaction ? DB.transaction(route) : route();
+        final before = runs;
+        expect((await send(app, key: key)).status, 201);
+        await app.run(
+          () => DB.table('cache').update({
+            'value': jsonEncode({'v': 'ended'}),
+          }),
+        );
+        expect((await send(app, key: key)).status, 201);
+        expect(runs, before + 2);
+        expect(replayed(await send(app, key: key)), isTrue);
+        expect(runs, before + 2);
+      }
+    });
+
     test(
       'a row that is cut off counts as it does without a transaction',
       () async {

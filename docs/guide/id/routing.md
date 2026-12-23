@@ -436,7 +436,7 @@ yang dihitung sebelum upgrade tidak dibaca lagi, dan setiap batas mulai dari
 awal satu kali.
 
 ## Percobaan ulang yang aman
-<!-- sha256:1e88f234838e -->
+<!-- sha256:89d19b4e2ba6 -->
 
 Sebuah ponsel mengirim `POST /orders`, server menulis pesanannya, lalu
 jawabannya hilang di perjalanan pulang. Aplikasi tidak tahu bagian mana yang
@@ -614,7 +614,8 @@ yang tidak punya `throttle` maupun `auth`.
 **Bila store-nya gagal.** Catatan yang tidak bisa dibaca menghasilkan `503`,
 bukan eksekusi kedua, termasuk saat hanya data di Redis yang tidak terjangkau
 sementara lock-nya masih bekerja. Semua store bawaan framework melaporkan
-error seperti itu. Store buatan Anda sendiri yang `get`-nya menganggap error
+error seperti itu; hanya baris store `database` yang nilainya rusak dianggap
+bukan catatan. Store buatan Anda sendiri yang `get`-nya menganggap error
 sebagai key yang tidak ada harus mengimplementasikan `StrictReadCacheStore`:
 tanpa itu middleware tidak bisa melihat kegagalannya, dan pengulangan
 menjalankan handler lagi.
