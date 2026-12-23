@@ -460,7 +460,11 @@ const Map<String, (int, String)> _knownLongLived = {
     1,
     'the relay loop\'s notifications; the loop starts detached',
   ),
-  'broadcasting/pusher_server.dart': (1, 'per WebSocket connection'),
+  'broadcasting/pusher_server.dart': (
+    2,
+    'per WebSocket connection: what its client sends, and the messages of '
+        'each channel it subscribes to',
+  ),
   'concurrency/kept_timer.dart': (
     1,
     'at the entry of an isolate, where no request runs',
@@ -597,6 +601,12 @@ const Map<String, String> _knownFutureFields = {
       'the relay loop, awaited only by close() at shutdown',
   'broadcasting/cluster.dart:_wake': 'wakes the relay loop; one owner',
   'broadcasting/pusher_server.dart:_leaveFailed': 'completed with no error',
+  'broadcasting/pusher_server.dart:_ended':
+      'per connection, one zone; completed with no error',
+  'broadcasting/pusher_server.dart:_closing':
+      'per connection, one zone: awaited by the end of the same connection',
+  'broadcasting/pusher_server.dart:done':
+      'completed with no error, in the finally of its subscription',
   'broadcasting/pusher_server.dart:_serving':
       'each completed with no error, in the finally of its connection',
   'cache/cache.dart:_turn':
