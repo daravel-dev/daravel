@@ -359,9 +359,9 @@ final class ConnectionConfig {
 /// Database configuration section.
 final class DatabaseConfig implements ConfigSection {
   /// Boot check: `DB_CONNECTION` must name a configured connection, a
-  /// PostgreSQL default connection a known `DB_SSLMODE`, and a MySQL or
-  /// MariaDB one a valid `DB_STATEMENT_CACHE_SIZE`
-  /// ([statementCacheSizeOption]).
+  /// PostgreSQL default connection a known `DB_SSLMODE` and a
+  /// `DB_PGSQL_SHARED_READS` that does something, and a MySQL or MariaDB one a
+  /// valid `DB_STATEMENT_CACHE_SIZE` ([statementCacheSizeOption]).
   static Iterable<ConfigIssue> check(Env env, ConfigRepository config) {
     if (!config.hasSection<DatabaseConfig>()) {
       return const [];
@@ -395,6 +395,27 @@ final class DatabaseConfig implements ConfigSection {
     if (connection.driver == 'pgsql') {
       try {
         PostgresDriver.sslModeFor(connection);
+        final sharedReads = PostgresDriver.sharedReadsOption(
+          connection.options['shared_reads'],
+        );
+        final idle = switch (sharedReads) {
+          0 => null,
+          1 => 'one read on a connection is what 0 gives',
+          _
+              when PostgresDriver.clientOf(connection.options['client']) ==
+                  PostgresClient.package =>
+            'DB_PGSQL_CLIENT=package does not share connections',
+          _ => null,
+        };
+        if (idle != null) {
+          return [
+            ConfigIssue(
+              ConfigIssueLevel.warning,
+              'DB_PGSQL_SHARED_READS=$sharedReads does nothing: $idle. Use 8 '
+              'for many short reads at once, or remove it.',
+            ),
+          ];
+        }
       } on ConfigException catch (error) {
         return [ConfigIssue(ConfigIssueLevel.error, error.message)];
       }
@@ -647,6 +668,8 @@ final class DatabaseConfig implements ConfigSection {
           'idle_transaction_timeout': env.maybeString(
             'DB_IDLE_TRANSACTION_TIMEOUT',
           ),
+          // How many short reads may use one connection at once.
+          'shared_reads': env.maybeString('DB_PGSQL_SHARED_READS'),
           // `package` for the client of package:postgres.
           'client': env.maybeString('DB_PGSQL_CLIENT'),
           // How the server may ask for the password, as libpq's

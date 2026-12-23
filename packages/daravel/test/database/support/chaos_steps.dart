@@ -333,6 +333,53 @@ Future<void> _many(ChaosWorld world) => Future.wait([
   ],
 ]);
 
+const _sharedRead =
+    r'SELECT $1::bigint AS mark, count(*)::int AS n FROM shape WHERE id > $2';
+
+/// Short reads, so that they share connections when that is on.
+Future<void> _proveShort(ChaosWorld world) async {
+  for (var i = 0; i < 3; i++) {
+    await world.driver.select(_sharedRead, [0, 0]);
+  }
+}
+
+/// Many short reads at once, each with a mark of its own, in waves; and among
+/// them those that need a connection alone.
+Future<void> _shared(ChaosWorld world) async {
+  Future<void> read() {
+    final mark = world.mark();
+    final above = mark % 3;
+    return world.reading(
+      'short read',
+      () => world.driver.select(_sharedRead, [mark, above]),
+      (rows) =>
+          rows.length == 1 &&
+              rows.single['mark'] == mark &&
+              rows.single['n'] == 2 - above
+          ? null
+          : 'read $mark above $above got $rows',
+    );
+  }
+
+  final reads = [for (var i = 0; i < 24; i++) read()];
+  // Once they have come to the pool, and before the first answers.
+  await Future<void>.delayed(Duration.zero);
+  if (world.driver.poolUsage() case final usage?) {
+    world.count(
+      usage.waiting < reads.length - world.pool
+          ? 'short reads: they share'
+          : 'short reads: they wait',
+    );
+  }
+  await Future<void>.delayed(const Duration(milliseconds: 1));
+  await Future.wait([
+    ...reads,
+    _transactionOf(world, 1),
+    _settingAndSelect(world),
+    for (var i = 0; i < 12; i++) read(),
+  ]);
+}
+
 /// Changes the session, which the next user must not find.
 Future<void> _settingAndSelect(ChaosWorld world) async {
   final mark = world.mark();
@@ -382,5 +429,6 @@ const chaosSteps = [
   ChaosStep('deadline in a transaction', _deadlineInTransaction, isSlow: true),
   ChaosStep('given up', _cancelled, isSlow: true),
   ChaosStep('many at once', _many),
+  ChaosStep('short reads that share', _shared, before: _proveShort),
   ChaosStep('login', _login),
 ];

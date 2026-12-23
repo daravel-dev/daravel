@@ -61,6 +61,14 @@ base class PgServerError implements pg.ServerException {
   @override
   bool get willAbortConnection => endsConnection(this);
 
+  /// Whether these are the last words of a PostgreSQL process that was told to
+  /// end (`pg_terminate_backend`, a shutdown), and not those of a pooler, which
+  /// cannot say what became of the statements it had passed on.
+  bool get isEndOfSession =>
+      severity == pg.Severity.fatal &&
+      code == '57P01' &&
+      routineName == 'ProcessInterrupts';
+
   @override
   String get message => _fields[0x4D] ?? 'Server error.';
   @override

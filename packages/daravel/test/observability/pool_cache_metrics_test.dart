@@ -339,7 +339,7 @@ void main() {
       await cache.get<int>('b');
       await cache.get<int>('c');
       var pools = <String, PoolUsage>{
-        'pgsql': const PoolUsage(inUse: 2, waiting: 1),
+        'pgsql': const PoolUsage(inUse: 2, waiting: 1, readsSentAgain: 7),
         'mysql': const PoolUsage(inUse: 1, idle: 4, waiting: 0),
       };
       metrics.watchResources(
@@ -359,6 +359,7 @@ void main() {
         'db_pool_connections{connection="mysql",state="idle",'
             'worker="$worker"} 4',
         'db_pool_waiting{connection="mysql",worker="$worker"} 0',
+        'db_pool_reads_sent_again_total{connection="pgsql"} 7',
         'cache_operations_total{result="hit",store="redis"} 3',
         'cache_operations_total{result="miss",store="redis"} 2',
         'cache_operations_total{result="write",store="redis"} 1',
@@ -367,6 +368,8 @@ void main() {
         expect(text, contains(line));
       }
       expect(text, isNot(contains('connection="pgsql",state="idle"')));
+      // MySQL shares no connections.
+      expect(text, isNot(contains('sent_again_total{connection="mysql"')));
       // Read at render time.
       pools = {};
       for (var i = 0; i < 6; i++) {

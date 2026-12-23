@@ -1751,6 +1751,7 @@ ctor PoolReportingDriver.new generative
 ctor PoolUsage.new const generative
 ctor PoolUsage.new(idle:) optional int?
 ctor PoolUsage.new(inUse:) required int
+ctor PoolUsage.new(readsSentAgain:) optional int?
 ctor PoolUsage.new(waiting:) required int
 ctor PoolWaitProbe.new generative
 ctor PostgresDriver.fromConfig factory
@@ -1772,6 +1773,7 @@ ctor PostgresDriver.new(queryTimeout:) optional Duration = const Duration(second
 ctor PostgresDriver.new(requireAuth:) optional Set<String>?
 ctor PostgresDriver.new(searchPath:) optional List<String> = const <String>[]
 ctor PostgresDriver.new(securityContext:) optional SecurityContext?
+ctor PostgresDriver.new(sharedReads:) optional int = 0
 ctor PostgresDriver.new(sslMode:) optional PostgresSslMode = .disable
 ctor PostgresDriver.new(statementCacheSize:) optional int = defaultStatementCacheSize
 ctor PostgresDriver.new(username:) optional String?
@@ -11522,6 +11524,7 @@ member PoolExhaustedException.waited field final Duration
 member PoolReportingDriver.poolUsage abstract method -> PoolUsage?
 member PoolUsage.idle field final int?
 member PoolUsage.inUse field final int
+member PoolUsage.readsSentAgain field final int?
 member PoolUsage.waiting field final int
 member PoolWaitProbe.current static getter -> PoolWaitProbe?
 member PoolWaitProbe.measured getter -> bool
@@ -11603,6 +11606,9 @@ member PostgresDriver.select method -> Future<List<Map<String, Object?>>>
 member PostgresDriver.select(0) required String
 member PostgresDriver.select(1) optional List<Object?> = const []
 member PostgresDriver.sessionIds method -> List<String>
+member PostgresDriver.sharedReads field final int
+member PostgresDriver.sharedReadsOption static method -> int
+member PostgresDriver.sharedReadsOption(0) required Object?
 member PostgresDriver.sslMode field final PostgresSslMode
 member PostgresDriver.sslModeFor static method -> ({PostgresSslMode mode, String? warning})
 member PostgresDriver.sslModeFor(0) required ConnectionConfig

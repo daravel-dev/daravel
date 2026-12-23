@@ -940,6 +940,66 @@ that cannot be reached is an error before the body runs. What you may notice:
 An isolation level (`SET TRANSACTION ISOLATION LEVEL …`), `SET LOCAL` and an
 advisory lock work as the first statement, as before.
 
+### Short reads that share a connection
+
+When every connection of the pool is taken, a query waits until one is free.
+With `DB_PGSQL_SHARED_READS=8` a short read does not wait for that: up to eight
+of them use one connection. Those that come while the server is at work go out
+together in one write, and each still gets its own answer or its own error.
+It is off by default, and saves CPU and time only when many short reads come at
+once:
+
+| Your application | `DB_PGSQL_SHARED_READS=8` |
+|---|---|
+| More requests at once than the pool has connections (above some 16 in each isolate with a pool of 10), most of them short reads | gains. In our test with 64 requests at once, an isolate used 19 to 25 % less CPU, the median answer came 22 to 26 % sooner, and it served 24 to 32 % more requests; the slowest 1 % came no sooner. With 256 at once it was 13 to 20 % less CPU |
+| As many requests as connections, or a few more | stays the same: a free connection is always taken first |
+| Writes, transactions, long reports, large results | stay the same: they get a connection alone, as always |
+| `DB_PGSQL_CLIENT=package`, MySQL, MariaDB | stays the same: nothing is shared |
+
+Only a query that looks harmless shares: a single plain `SELECT` outside a
+transaction, without `FOR UPDATE` or `FOR SHARE`, `WITH` or a comment, and with
+no call but of well-known functions of PostgreSQL such as `count` or `lower`. It
+must also have been short: a query runs alone the first time, and again for a
+second after it took long (over 100 ms, or twice over 10 ms) or gave more than
+64 KB. All others run as if the setting were off. What the query builder makes
+of a plain read is understood; SQL written by hand is often not, such as an alias
+without `AS`, `CAST(a AS int)` (write `a::int`) or `date '2026-01-01'`, and then
+it runs alone. Row-level security with
+`set_config` is safe: a connection with a changed setting is never shared.
+
+Daravel reads only the text of the query. It does not see a function behind a
+view, an operator, a cast or `row.function`, nor that `lower(id)` is one of your
+own when you have made a `lower(integer)` beside the one of PostgreSQL. Leave
+the setting off when your queries reach a function of your own in one of these
+ways that writes, takes a lock or changes a setting (a `VOLATILE` one).
+
+What it costs is that a connection in trouble has more than one read on it:
+
+| What happens, with 64 readers | Off | `8` |
+|---|---|---|
+| The server ends a connection (`pg_terminate_backend`, a restart, a failover that shuts down cleanly), 125 times | 82 reads failed | 15 reads failed |
+| One connection freezes, or the network drops it without a word | 1 read fails | up to 8 reads fail |
+
+In the first case PostgreSQL says goodbye, and that tells which reads it had
+not begun to execute (it may have planned them). Those run once more, on a
+connection of their own and within the time they had;
+`db_pool_reads_sent_again_total` counts them. In the second case
+nothing tells whether a read has run, and a `SELECT` can write without showing it
+(through a view that calls a function, say). So Daravel does not send it again,
+and you get the error.
+
+Two more things to know:
+
+- A read may wait for the ones before it. If one of them turns out slow, such as
+  behind a lock, those sent with it wait too.
+- A read that passes its deadline is cancelled on the server only when it is
+  alone. Otherwise its caller gets the error at the deadline, the answer is
+  dropped, and the server finishes the query.
+
+A transaction does not wait longer because of it: as soon as one waits, a
+connection takes no new reads (another one as well, when a read on the first
+hangs on a lock) until the transaction has had it.
+
 ### How PostgreSQL may ask for the password
 
 The server chooses how the client logs in, so whoever answers in its place

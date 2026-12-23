@@ -189,6 +189,7 @@ final class ChaosWorld {
     this.queryTimeout,
     this.schema,
     this.tls,
+    this.sharedReads,
   );
 
   final Uri url;
@@ -202,6 +203,9 @@ final class ChaosWorld {
   final Duration queryTimeout;
   final String schema;
   final bool tls;
+
+  /// How many short reads may share a connection.
+  final int sharedReads;
 
   static int _worlds = 0;
   late final String app = 'chaos-$pid-${_worlds++}-';
@@ -235,6 +239,7 @@ final class ChaosWorld {
     Duration connectTimeout = const Duration(seconds: 3),
     Duration queryTimeout = const Duration(seconds: 3),
     bool tls = false,
+    int sharedReads = 8,
   }) async {
     final uri = Uri.parse(url);
     final user = uri.userInfo.split(':');
@@ -262,6 +267,7 @@ final class ChaosWorld {
       queryTimeout,
       schema,
       tls,
+      sharedReads,
     );
     await world.see('CREATE SCHEMA $schema');
     await world.see(
@@ -289,7 +295,8 @@ final class ChaosWorld {
       applicationName: app,
       searchPath: [schema],
       client: client,
-    );
+      sharedReads: sharedReads,
+    )..poolWaits = (_) {}; // So that poolUsage() counts.
   }
 
   Future<void> start() async {
@@ -553,6 +560,16 @@ final class ChaosWorld {
       }
     }
     await _probe();
+    final usage = driver.poolUsage();
+    if (usage != null && (usage.inUse != 0 || usage.waiting != 0)) {
+      violations.add(
+        Violation(
+          5,
+          'nobody uses the pool, and it counts ${usage.inUse} in use and '
+          '${usage.waiting} waiting',
+        ),
+      );
+    }
     await _until(
       () async => (await sessions()).length <= pool,
       () async => violations.add(

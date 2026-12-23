@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:collection';
+import 'dart:math';
 
 import 'package:postgres/postgres.dart' as pg;
 
@@ -29,7 +30,18 @@ final class PgWirePool implements PgPool {
   /// The connections that are open, opening, or promised to a waiter.
   int _taken = 0;
 
+  /// Those that wait for a connection of their own, and the reads that would
+  /// share one.
   final ListQueue<_Waiter> _waiters = ListQueue<_Waiter>();
+  final ListQueue<_Waiter> _readers = ListQueue<_Waiter>();
+
+  /// The connections that reads share now.
+  final List<PgLine> _lines = <PgLine>[];
+
+  /// How many connections reads share now, or have shared and are still to
+  /// be answered on.
+  int get lines => _lines.length + _ending;
+  int _ending = 0;
   late final PgAlarm _alarm = PgAlarm(_waitedTooLong);
   bool _isClosing = false;
 
@@ -131,19 +143,43 @@ final class PgWirePool implements PgPool {
   }
 
   void _release(PgWireConnection connection) {
-    if (_waiters.isEmpty) {
+    if (_waiters.isEmpty && _readers.isEmpty) {
+      _promised = 0;
       _free.add(connection);
     } else {
-      _waiters.removeFirst().turn.complete(connection);
+      _nextWaiter()!.turn.complete(connection);
     }
+  }
+
+  /// How many connections that become free are for [_waiters], because reads
+  /// were kept away from them for that: for whoever is first among these by
+  /// then, not for the one that waited when it was promised.
+  int _promised = 0;
+
+  /// Takes out the one whose turn it is: the one that has waited longest,
+  /// unless the place is [_promised].
+  _Waiter? _nextWaiter() {
+    if (_waiters.isEmpty) {
+      _promised = 0;
+      return _readers.isEmpty ? null : _readers.removeFirst();
+    }
+    if (_promised > 0) {
+      _promised--;
+    } else if (_readers.isNotEmpty &&
+        _readers.first.deadline < _waiters.first.deadline) {
+      return _readers.removeFirst();
+    }
+    final waiter = _waiters.removeFirst();
+    _reserve();
+    return waiter;
   }
 
   /// A connection less: a waiter may open another.
   void _giveUpPlace() {
-    if (_waiters.isEmpty) {
-      _taken--;
+    if (_nextWaiter() case final waiter?) {
+      waiter.turn.complete(null);
     } else {
-      _waiters.removeFirst().turn.complete(null);
+      _taken--;
     }
   }
 
@@ -160,16 +196,34 @@ final class PgWirePool implements PgPool {
       final waiter = _Waiter(deadline);
       _waiters.add(waiter);
       _alarm.by(deadline);
+      _reserve();
       connection = await waiter.turn.future;
       if (_isClosing) {
-        if (connection == null) {
-          _giveUpPlace();
-        } else {
-          await _drop(connection);
-        }
-        _checkOpen();
+        await _turnedAway(connection);
       }
     }
+    // No future more than needed: under load every query comes this way.
+    return connection != null && !connection.isDirty && _isUsable(connection)
+        ? connection
+        : _madeReady(connection, deadline);
+  }
+
+  /// The pool has closed before [connection], or a place, could be used.
+  Future<void> _turnedAway(PgWireConnection? connection) async {
+    if (connection == null) {
+      _giveUpPlace();
+    } else {
+      await _drop(connection);
+    }
+    _checkOpen();
+  }
+
+  /// [connection], or a new one in its place when there is none or it is not
+  /// good any more.
+  Future<PgWireConnection> _madeReady(
+    PgWireConnection? connection,
+    int deadline,
+  ) async {
     if (connection != null) {
       if (_isUsable(connection)) {
         if (!connection.isDirty) {
@@ -246,22 +300,223 @@ final class PgWirePool implements PgPool {
       pg.PgException('The pool is closing, cannot open a connection.');
 
   int _waitedTooLong(int now) {
-    while (_waiters.isNotEmpty && _waiters.first.deadline <= now) {
-      _waiters.removeFirst().turn.completeError(
-        TimeoutException(pgPoolTimeout, _settings.connectTimeout),
-        StackTrace.empty,
-      );
+    var next = never;
+    for (final waiting in [_waiters, _readers]) {
+      while (waiting.isNotEmpty && waiting.first.deadline <= now) {
+        waiting.removeFirst().turn.completeError(
+          TimeoutException(pgPoolTimeout, _settings.connectTimeout),
+          StackTrace.empty,
+        );
+      }
+      // All wait equally long, so the first is due first.
+      if (waiting.isNotEmpty) {
+        next = min(next, waiting.first.deadline);
+      }
     }
-    // All wait equally long, so the first is due first.
-    return _waiters.isEmpty ? never : _waiters.first.deadline;
+    // Whoever a place was promised to may have been one of them.
+    _promised = min(_promised, _waiters.length);
+    _reserve();
+    return next;
   }
+
+  // --- Reads that share a connection --------------------------------------
+
+  /// Whether the statement [sql] may share a connection with others: a plain
+  /// read that was short the last time.
+  bool mayShare(String sql) {
+    final statement = _statements.of(sql);
+    return statement.isRead && statement.history.isShort;
+  }
+
+  /// A connection for a read that shares it: a free one first, else the one
+  /// with the fewest reads. Null when [waitForLine] has to wait for one. Who
+  /// takes it gives it back with [leave].
+  PgLine? takeLine() {
+    final ready = takeReady();
+    if (ready != null) {
+      return _begin(ready);
+    }
+    if (_isClosing ||
+        _free.isNotEmpty ||
+        _taken < _settings.maxConnections ||
+        _readers.isNotEmpty) {
+      return null;
+    }
+    return _join();
+  }
+
+  /// [takeLine], once there is one, within the connect timeout.
+  Future<PgLine> waitForLine() async {
+    _checkOpen();
+    if (_free.isNotEmpty || _taken < _settings.maxConnections) {
+      return _begin(await acquire());
+    }
+    final deadline = pgDeadline(_settings.connectTimeout);
+    final waiter = _Waiter(deadline);
+    _readers.add(waiter);
+    _alarm.by(deadline);
+    final connection = await waiter.turn.future;
+    if (_isClosing && waiter.line == null) {
+      await _turnedAway(connection);
+    }
+    return waiter.line ?? _begin(await _madeReady(connection, deadline));
+  }
+
+  /// One read less in [line].
+  void leave(PgLine line) {
+    if (--line._users > 0) {
+      if (_waiters.isNotEmpty) {
+        // Perhaps this line, now that another does not move.
+        _reserve();
+      }
+      _fill();
+      return;
+    }
+    _lines.remove(line);
+    if (line.connection.isBusy) {
+      // Answers that nobody waits for any more are still to come.
+      _ending++;
+      unawaited(
+        line.connection.quiet.then((_) {
+          _ending--;
+          _end(line);
+        }),
+      );
+    } else {
+      _end(line);
+    }
+  }
+
+  void _end(PgLine line) {
+    // Whoever it was kept free for may have gone, or have another by now.
+    if (line._isReserved && _promised < _waiters.length) {
+      _promised++;
+    }
+    line.connection.endSharing();
+    giveBack(line.connection, line._since, null)?.ignore();
+  }
+
+  PgLine _begin(PgWireConnection connection) {
+    final line = PgLine._(connection..beginSharing(), pgNow());
+    _lines.add(line);
+    // Those first that have waited longer than who needs one alone.
+    if (_waiters.firstOrNull case final waiter?) {
+      _fill(before: waiter.deadline);
+      _reserve();
+    }
+    _fill();
+    return line;
+  }
+
+  /// The place of one more read, where the fewest are.
+  PgLine? _join() {
+    PgLine? best;
+    for (final line in _lines) {
+      if (!line._isReserved &&
+          line._users < (best?._users ?? _settings.sharedReads) &&
+          line.connection.takesReads &&
+          _isUsable(line.connection)) {
+        best = line;
+      }
+    }
+    best?._users++;
+    return best;
+  }
+
+  /// Lets reads that wait join, where there is room; only those that came
+  /// [before] somebody else, by the deadline of both.
+  void _fill({int before = never}) {
+    while (_readers.isNotEmpty && _readers.first.deadline < before) {
+      final line = _join();
+      if (line == null) {
+        return;
+      }
+      (_readers.removeFirst()..line = line).turn.complete(null);
+    }
+  }
+
+  /// Keeps one line free of new reads for each that waits for a connection of
+  /// its own: the one with the fewest. So nobody waits longer than the reads
+  /// that were there before.
+  ///
+  /// A line that does not move, because a read on it waits for a lock for one,
+  /// does not count: it stays reserved, and another is as well.
+  void _reserve() {
+    if (_lines.isEmpty) {
+      return;
+    }
+    if (_waiters.isEmpty) {
+      for (final line in _lines) {
+        line._isReserved = false;
+      }
+      _fill();
+      return;
+    }
+    final now = pgNow();
+    var reserved = 0;
+    var moving = 0;
+    for (final line in _lines) {
+      if (line._isReserved) {
+        reserved++;
+        if (line.connection.moves(now)) {
+          moving++;
+        }
+      }
+    }
+    while (moving < _waiters.length) {
+      if (_fewest(now) case final line?) {
+        line._isReserved = true;
+        reserved++;
+        moving++;
+      } else if (reserved < _waiters.length) {
+        // None that moves: then any, for whenever it does.
+        final line = _fewest(null);
+        if (line == null) {
+          return;
+        }
+        line._isReserved = true;
+        reserved++;
+      } else {
+        return;
+      }
+    }
+    if (moving > _waiters.length) {
+      for (final line in _lines) {
+        if (line._isReserved &&
+            moving > _waiters.length &&
+            line.connection.moves(now)) {
+          line._isReserved = false;
+          moving--;
+        }
+      }
+      _fill();
+    }
+  }
+
+  /// The line with the fewest reads that is not reserved yet, of those that
+  /// move at [now], or of all.
+  PgLine? _fewest(int? now) {
+    PgLine? best;
+    for (final line in _lines) {
+      if (!line._isReserved &&
+          line._users < (best?._users ?? _many) &&
+          (now == null || line.connection.moves(now))) {
+        best = line;
+      }
+    }
+    return best;
+  }
+
+  static const int _many = 1 << 30;
 
   @override
   Future<void> close({bool force = false}) async {
     _isClosing = true;
     _alarm.stop();
-    while (_waiters.isNotEmpty) {
-      _waiters.removeFirst().turn.completeError(_closing(), StackTrace.empty);
+    for (final waiting in [_waiters, _readers]) {
+      while (waiting.isNotEmpty) {
+        waiting.removeFirst().turn.completeError(_closing(), StackTrace.empty);
+      }
     }
     final free = _free.toList();
     _free.clear();
@@ -277,6 +532,19 @@ final class PgWirePool implements PgPool {
   }
 }
 
+/// A connection that several reads use at once, as one user of the pool.
+final class PgLine {
+  PgLine._(this.connection, this._since);
+
+  /// The connection.
+  final PgWireConnection connection;
+  final int _since;
+  int _users = 1;
+
+  /// Whether it takes no more: somebody waits for a connection.
+  bool _isReserved = false;
+}
+
 /// One that waits for a connection, or for the place to open one (null).
 final class _Waiter {
   _Waiter(this.deadline) {
@@ -284,5 +552,8 @@ final class _Waiter {
   }
 
   final int deadline;
+
+  /// The line it has joined, if that is what it waited for.
+  PgLine? line;
   final Completer<PgWireConnection?> turn = Completer<PgWireConnection?>();
 }

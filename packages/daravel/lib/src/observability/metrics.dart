@@ -1199,7 +1199,8 @@ final class AppMetrics {
   /// Shows the database pools and the cache stores on /metrics, read at
   /// render time from [pools] and [caches] (#689):
   /// `db_pool_connections{connection,state,worker}` (`in_use`, and `idle`
-  /// when the driver sees it), `db_pool_waiting{connection,worker}` and
+  /// when the driver sees it), `db_pool_waiting{connection,worker}`,
+  /// `db_pool_reads_sent_again_total{connection}` (with shared reads) and
   /// `cache_operations_total{store,result}` (`hit`, `miss`, `write`,
   /// `forget`). The pool gauges carry the worker isolate, since each one
   /// has its own pool; the cache counts are summed over the isolates.
@@ -1258,6 +1259,17 @@ final class AppMetrics {
               {'connection': connection, 'worker': _worker},
               usage.waiting.toDouble(),
             ),
+        ],
+      )
+      ..counter(
+        'db_pool_reads_sent_again_total',
+        'Reads sharing a connection (DB_PGSQL_SHARED_READS) that the server '
+            'ended before it came to them, and that were sent once more, by '
+            'connection.',
+        collectSeries: () => [
+          for (final MapEntry(key: connection, value: usage) in pools().entries)
+            if (usage.readsSentAgain case final count?)
+              ({'connection': connection}, count.toDouble()),
         ],
       )
       ..counter(

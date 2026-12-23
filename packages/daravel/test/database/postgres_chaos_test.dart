@@ -23,7 +23,8 @@ import 'support/chaos_steps.dart';
 /// Runs when `DARAVEL_TEST_PG` is set. `DARAVEL_CHAOS_SECONDS` adds a random
 /// run of that many seconds, `DARAVEL_CHAOS_WORLDS` of them at once (2);
 /// `DARAVEL_CHAOS_SEED` repeats one, `DARAVEL_CHAOS_CLIENT=package` hurts
-/// `package:postgres` instead.
+/// `package:postgres` instead. `DARAVEL_CHAOS_SHARED` says how many short reads
+/// share a connection in it; each application has a number of its own without.
 void main() {
   final environment = Platform.environment;
   final url = environment['DARAVEL_TEST_PG'];
@@ -327,6 +328,7 @@ void main() {
         environment['DARAVEL_CHAOS_CLIENT'],
       );
       final worlds = int.tryParse(environment['DARAVEL_CHAOS_WORLDS'] ?? '');
+      final shared = int.tryParse(environment['DARAVEL_CHAOS_SHARED'] ?? '');
       final broken = <String>[];
       final tally = <String, int>{};
       final watch = Stopwatch()..start();
@@ -338,6 +340,7 @@ void main() {
             url,
             client: client,
             pool: 1 + random.nextInt(4),
+            sharedReads: shared ?? const [0, 2, 8, 8][random.nextInt(4)],
             connectTimeout: patience,
             queryTimeout: const Duration(milliseconds: 500),
           );
@@ -361,7 +364,10 @@ void main() {
             }
             for (final text in found) {
               broken.add(text);
-              print('BROKEN (pool ${world.pool}) $text');
+              print(
+                'BROKEN (pool ${world.pool}, ${world.sharedReads} shared) '
+                '$text',
+              );
             }
           }
           world.violations.clear();

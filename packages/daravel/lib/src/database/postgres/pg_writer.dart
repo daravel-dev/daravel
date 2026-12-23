@@ -36,6 +36,12 @@ final class PgWriter {
     }
   }
 
+  /// How much is written, for [goBack].
+  int get length => _at;
+
+  /// Forgets what was written after [length].
+  void goBack(int length) => _at = length;
+
   /// What was written; valid until the next [clear].
   Uint8List get written => Uint8List.sublistView(_bytes, 0, _at);
 
@@ -253,20 +259,27 @@ final class PgWriter {
     ...[0x53, 0, 0, 0, 4],
   ]);
 
+  /// Closes the portal without a name, which need not be there: the server
+  /// says so, and does nothing.
+  void closePortal() => _raw(_closePortal);
+  static final Uint8List _closePortal = Uint8List.fromList(
+    const [0x43, 0, 0, 0, 6, 0x50, 0], //
+  );
+
   /// Terminate.
   void terminate() => _raw(Uint8List.fromList(const [0x58, 0, 0, 0, 4]));
 
   /// Whether code that is not ours may run when [bindings] are written: the
-  /// `toJson` of a value, or its way to go through what it holds.
+  /// `toJson` of a value, its way to go through what it holds, or what its
+  /// [pg.Type] makes of it.
   static bool hasCode(List<Object?> bindings) {
     for (final binding in bindings) {
-      final value = binding is pg.TypedValue ? binding.value : binding;
-      if (value != null &&
-          value is! String &&
-          value is! num &&
-          value is! bool &&
-          value is! DateTime &&
-          value is! Uint8List) {
+      if (binding != null &&
+          binding is! String &&
+          binding is! num &&
+          binding is! bool &&
+          binding is! DateTime &&
+          binding is! Uint8List) {
         return true;
       }
     }
