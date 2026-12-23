@@ -29,6 +29,12 @@ abstract class Migration {
   /// with false for a migration that rebuilds a SQLite table other tables
   /// reference with an `ON DELETE` action: SQLite cannot turn foreign keys
   /// off inside a transaction, so such a rebuild refuses to run there.
+  ///
+  /// MySQL and MariaDB commit at each statement that changes the schema, so
+  /// there the transaction takes back only what came after the last one. It
+  /// is kept all the same, unlike in Laravel: a migration of data alone is
+  /// whole or not there, and the second lock of [AdvisoryLock.join] is held on
+  /// its session.
   bool get withinTransaction => true;
 }
 

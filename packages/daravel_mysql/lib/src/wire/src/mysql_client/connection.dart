@@ -485,6 +485,16 @@ class MySQLConnection {
   /// which did not fail: an ERR packet carries none.
   int _statusFlags = mysqlServerFlagAutocommit;
 
+  /// Daravel: whether a command of [transactional] failed while a transaction
+  /// was open, and no answer since has said that one is.
+  bool _failedWhileOpen = false;
+
+  /// Daravel: whether the transaction of [transactional] ended without an
+  /// error, so by a statement that commits (`CREATE`, `ALTER`, `DROP`) or by a
+  /// `COMMIT` or `ROLLBACK` of the callback. False when it may have ended at
+  /// an error: the server rolls back at some of them.
+  bool get transactionEndedByStatement => !transactionOpen && !_failedWhileOpen;
+
   /// Whether the server said a transaction is open ([_statusFlags]).
   bool get transactionOpen => _statusFlags & mysqlServerFlagInTransaction != 0;
 
@@ -494,6 +504,11 @@ class MySQLConnection {
   /// Whether the session was in autocommit once its pool had opened it. When
   /// not, every statement opens a transaction, as the application asked.
   bool openedInAutocommit = false;
+
+  void _noteStatus(int flags) {
+    _statusFlags = flags;
+    if (transactionOpen) _failedWhileOpen = false;
+  }
 
   void _markConnectionEstablished() {
     _abortCommand = null;
@@ -1269,7 +1284,7 @@ class MySQLConnection {
                 // Another result follows (`INSERT ...; SELECT ...`, CALL).
                 return;
               }
-              _statusFlags = ok.statusFlags;
+              _noteStatus(ok.statusFlags);
               _markConnectionEstablished();
               if (iterable) {
                 closeStream();
@@ -1370,7 +1385,7 @@ class MySQLConnection {
                 }
                 state = 4;
 
-                _statusFlags = eofPayload.statusFlags;
+                _noteStatus(eofPayload.statusFlags);
                 _markConnectionEstablished();
                 closeStream();
                 return;
@@ -1429,7 +1444,7 @@ class MySQLConnection {
                 } else {
                   // there is no more results, just return
                   state = 4;
-                  _statusFlags = eofPayload.statusFlags;
+                  _noteStatus(eofPayload.statusFlags);
                   _markConnectionEstablished();
                   completer.complete(firstResultSet);
                   return;
@@ -1598,6 +1613,7 @@ class MySQLConnection {
       return await command();
     } on MySQLServerException catch (error) {
       if (_endsTransaction(error.errorCode)) _transactionEndedBy ??= error;
+      if (transactionOpen) _failedWhileOpen = true;
       rethrow;
     }
   }
@@ -1931,6 +1947,7 @@ class MySQLConnection {
       // transaction. The caller gets the timeout then, and
       // [_inTransactionOf] does not see that error.
       final answered = future.then<void>((_) {}, onError: (Object error) {
+        if (transactionOpen) _failedWhileOpen = true;
         if (error is MySQLServerException &&
             _endsTransaction(error.errorCode) &&
             _inOwnTransaction) {
@@ -2311,7 +2328,7 @@ class MySQLConnection {
         return;
       }
       state = 4;
-      _statusFlags = statusFlags;
+      _noteStatus(statusFlags);
       _markConnectionEstablished();
       if (iterable) {
         closeStream();
