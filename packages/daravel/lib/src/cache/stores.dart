@@ -1391,7 +1391,8 @@ final class FileStore
   /// gone", it let `forget` answer true and leave the entry (#617).
   ///
   /// Whether this call deleted [file]: of several at once, one alone did,
-  /// except on Windows ([_deleteInTurn]).
+  /// except on Windows ([_deleteInTurn]) and on macOS, where two deletes at
+  /// the same moment can both succeed.
   static Future<bool> _delete(File file) async {
     final waited = Stopwatch()..start();
     for (var wait = 1; ; wait = min(wait * 2, 20)) {
