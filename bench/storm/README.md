@@ -6,7 +6,7 @@ as in production (`dart build cli`), a database and Redis beside it, and a load
 generator that does not wait for the server.
 
 ```bash
-bench/storm/storm.sh                                  # scenes 1, 3, 4, 2 on both engines, about 40 minutes
+bench/storm/storm.sh                                  # scenes 1, 3, 4, 2 on both engines, about 35 minutes
 bench/storm/storm.sh --scenes 5 --soak-minutes 30     # half an hour of mixed load for each engine
 bench/storm/storm.sh --engine io --scenes 1 --server-cpus 0,1 --db-cpus 2 --load-cpus 3
 bench/storm/storm.sh --db mysql --rate 2000           # what the server can do is known: no capacity test
@@ -16,8 +16,8 @@ bench/storm/storm.sh --help
 It needs Docker and bash, nothing else: the server, the driver
 (`driver.py`) and the load generator (`storm.c`) run in one container, which is
 also where they are built. The first run downloads the images (`dart:3.14.2`
-with gcc and python3 added, `postgres:16` or `mysql:8.4`, `redis:7`) and the
-packages. Exit code 0: every promise held; 1: one did not; 2: the run says
+with gcc and python3 added, `postgres:16` or `mysql:8.4`, `redis:7`,
+`haproxy:3.2-alpine` for scene 4) and the packages. Exit code 0: every promise held; 1: one did not; 2: the run says
 nothing (it failed, or the generator could not keep up).
 
 All containers share a network namespace that has only a loopback
@@ -56,7 +56,7 @@ published.
 | 1 | arrivals at 1, 2, 5 and 10 times what the server can do, 20 s each | at 5x and 10x at least 80 % of the best throughput goes on as good answers; whatever is not answered well is a `503` with `Retry-After`, p99 under 1 s; p99 of the accepted under 2 s (four times the queue delay the server allows itself); memory under 1 GB; 10 s later half the load is served as before the storm |
 | 2 | 10,000 idle connections (5,000 of them WebSockets on `dart:io`), then 200 slow readers and 200 slow senders | normal traffic beside them is as before, all of them are still open after 35 s, every WebSocket echoes, the files are closed afterwards |
 | 3 | the database stopped for 20 s, frozen (`docker pause`) for 20 s, 500 ms slower for 20 s; Redis stopped, Redis frozen | no request hangs (none over 32 s: `HTTP_REQUEST_TIMEOUT` is 30 s), `/up/ready` says so while it lasts, `/up` stays `200`, within 5 s after it `/up/ready` is `200` again, and the load is served as before by the same process |
-| 4 | an isolate killed under load; a new process on the same port, then `SIGTERM` to the old one | no accepted request is lost; the old process ends with exit code 0 |
+| 4 | an isolate killed under load; a new process on the same port, then `SIGTERM` to the old one; the documented swap (`APP_PROCESSES`, `SIGHUP`) behind HAProxy | no accepted request is lost; the old process ends with exit code 0 |
 | 5 | 30 minutes of the mix | memory, open files and database connections do not grow |
 | 6 | after every scene | every write answered with success is in the database exactly once; every job answered with success ran |
 
@@ -119,3 +119,130 @@ Held: health tells the truth, everything comes back by itself, no write is
 wrong. **Broken**: with a database that is frozen or slow, the server holds
 every request for 10 s instead of refusing it, until the 20,000 connections the
 generator may open are all waiting (finding 3).
+
+### Scene 4
+
+2,000 arrivals a second for 30 s.
+
+| | | native | dart:io |
+|---|---|---|---|
+| an isolate killed | the server | ends with exit code 1 after 1.1 s, started again 2 s later | replaces the isolate, serves on |
+| | requests lost | **5,967** of 60,000: 1,690 on connections that were cut, 4,277 refused while nothing listened | **23** of 60,000, all on connections of that isolate |
+| new process on the same port | can it listen beside the old one | **no**, `AddressInUse` | **no**, `Address already in use` |
+| | requests lost in a stop and a start instead | **1,823**: 1,788 refused in the gap of 0.9 s, 35 accepted and cut | **1,794**, all refused in the gap of 0.9 s, none that was accepted |
+| | old process | exit code 0 after 1.1 s | exit code 0 after 0.9 s |
+| swap (`APP_PROCESSES=2`, `SIGHUP`) behind HAProxy | requests lost | none of 60,000; swapped in 3.1 s | none of 60,000; swapped in 2.9 s |
+| writes / jobs answered with success, all three | | 50,867 / 10,238: all there once | 51,697 / 10,443: all there once |
+
+"Lost" counts every request without a whole answer, also those that found no
+listening server; the promise is about the accepted ones, and is broken by the
+killed isolate on both engines and by the restart on native.
+
+### Scene 2
+
+2,000 arrivals a second beside 10,000 connections, opened at 1,000 a second.
+
+| | native | dart:io |
+|---|---|---|
+| what was held | 10,000 idle HTTP connections; a WebSocket handshake is answered `501` (documented) | 5,000 WebSockets and 5,000 idle HTTP connections |
+| still open after 35 s | 10,000 | 10,000 |
+| WebSockets that echo at the end | not served | WS_ECHO |
+| memory, before / with 10,000 open | 107 / 131 MB | 110 / 257 MB |
+| highest memory with 200 slow readers of 8 MB and 200 slow senders | 668 MB | **1,796 MB** |
+| normal traffic, before / beside all of them | p99 26 / 22 ms, nothing refused | p99 36 / **2,337 ms**, 26 of 40,000 **without an answer**; all of it in the first 3 s, while the 200 answers of 8 MB were made |
+| open files 10 s after they left | 54 (91 before) | 38 (38 before) |
+| writes / jobs answered with success | 14,286 / 2,831: all there once | 14,102 / 2,808: all there once |
+
+## Findings
+
+Nothing in `packages/*/lib` was changed. Line numbers are those of 1cccc1556.
+
+1. **`dart:io` drops new connections in the kernel: its listen queue holds 128.**
+   `packages/daravel/lib/src/http/graceful_server_socket.dart:36` binds without
+   `backlog:`, and Dart then listens with 128 (measured: the queue in
+   `/proc/net/tcp` stands at 128 while `net.core.somaxconn` is 4096). A SYN that
+   finds it full is dropped, and the client tries again after 1, 3 and 7 s:
+   no `503`, no log line, no metric. The native engine had an empty queue there.
+   Reproduction: `storm.sh --engine io --scenes 1 --storms 2 --rate 4000`.
+   Tried in a copy, the same build with `backlog: 4096`:
+
+   | 8,000 arrivals/s | as it is | `backlog: 4096` |
+   |---|---|---|
+   | connections dropped by the kernel | 162,413 | 1,791 |
+   | requests without an answer | 4,525 | 0 |
+   | p99 accepted / refused | 14.7 / 5.5 s | 4.4 / 2.4 s |
+
+   Proposal: pass `backlog: 4096` (the kernel caps it at `somaxconn`), and say in
+   the deployment guide that a proxy has to limit connections in front of
+   `dart:io`: at 20,000 arrivals/s the larger queue filled as well (268,833
+   without an answer), because two isolates answer some 4,500 to 7,000 requests a second,
+   refusals included.
+
+2. **The accepted wait for much longer than `HTTP_MAX_QUEUE_DELAY` (500 ms), and
+   longer the more arrive**: p99 0.8, 1.4, 2.6 and 9.4 s at 1x, 2x, 5x and 10x on
+   native. A request is let in or refused by what the line was, not by what it
+   is: `concurrency_controller.dart:229` takes the shortest line of a 50 ms
+   window, `:154` the smaller of the last two windows, and one connection for
+   each request in line, where the page needs three queries. With a number in
+   `HTTP_MAX_CONCURRENCY`, `server_engine.dart:2975` looks at how long the
+   *first* in line has waited, and at 10,000 arrivals a second for each
+   isolate some 5,000 can be behind it by then. That is read from the code and fits the
+   numbers; it is not proven by a changed build. Reproduction: `storm.sh --engine
+   native --scenes 1 --storms 5 --rate 4000`. Proposal: decide at the door with
+   the line of that moment, `(waiting + 1) / requests finished a second >
+   HTTP_MAX_QUEUE_DELAY`. Until then `HTTP_MAX_IN_FLIGHT` bounds the line:
+   EXP_E
+
+3. **A database that hands out no connection is not seen as a queue.**
+   `server_engine.dart:1361` (`recordPoolWait`) hears of a wait when it is
+   *over*; with a frozen database none ends, `:1381` reads fewer than two waits
+   as no queue, and every request waits for `DB_CONNECT_TIMEOUT` (10 s) before it
+   gets its `503`. At 2,000/s that is 20,000 requests held at once. The guide
+   says so for a slow pool ("below about 20 checkouts a second per worker the
+   signal is not used"), not that it holds for a frozen one. Reproduction:
+   `storm.sh --engine io --scenes 3 --faults db-frozen --rate 4000`. With
+   `--server-env HTTP_MAX_IN_FLIGHT=200` every promise of the scene held (0
+   without an answer). Proposal: count the age of the oldest wait still going on
+   as a wait of the current window.
+
+4. **A stopped database is answered `500`, and each answer writes a stack trace.**
+   41,041 and 42,960 requests in 20 s gave 204 MB (native) and 256 MB (`dart:io`)
+   of log, 10 to 13 MB a second: an hour of this fills a disk of 40 GB. Redis down is a `503` with
+   `Retry-After` and one line a second with `suppressed`:
+   `packages/daravel/lib/src/foundation/application.dart:169` registers only
+   `CacheUnreachableException` as `unavailable`, and
+   `exception_handler.dart:367` therefore treats a refused connection to the
+   database (`QueryException` around a `SocketException`, or `57P01`, `57P03`) as an error of
+   the application. Reproduction: `storm.sh --scenes 3 --faults db-stopped
+   --rate 4000`, then look at the size of `results/*-server-*.log`. Proposal: a
+   type for "the database cannot be reached", registered there too.
+
+5. **A second process cannot listen on the port of the first.** Both engines end
+   with `Address already in use`. `docs/guide/deployment.md:1635` says that `serve` binds
+   with `SO_REUSEPORT` and a new server starts beside the old one; Dart 3.14.2's
+   `shared: true` shares a socket inside one process only (two `dart` processes
+   with `ServerSocket.bind(..., shared: true)` show it). So a plain restart has a
+   gap. Proposal: correct the guide; for the new server use `APP_PROCESSES`
+   with `SIGHUP` behind a proxy, which lost nothing here.
+
+6. **A killed isolate takes its requests with it.** On `dart:io` 23 of 60,000 requests, on native 1,690 and the 4,277 that found nobody listening. No code can
+   answer for an isolate that is gone; a proxy that retries `GET` hides most of
+   it. On native the whole server ends (`supervisor.dart:856`, documented) and
+   every connection until the service manager has started it again is refused.
+   Proposal: on native run `APP_PROCESSES=2` or more, so that one process
+   stays.
+
+7. **At 5x and 10x 72 to 76 % of the best throughput remain, not 80 %.** Each
+   refusal costs CPU of the same two cores: on native 17,500 refusals a second
+   took the room of about 1,000 good answers. Proposal: limit the rate in the
+   proxy; there is nothing obviously wasteful to point at in the refusal itself.
+
+8. **200 slow readers of an 8 MB answer held 1.8 GB on `dart:io`** (668 MB on native):
+   `Response.text` keeps each body whole in memory until its client has read it.
+   While the 200 bodies were made, other requests waited up to 2.9 s. Without the
+   slow readers the memory was 317 MB. Large answers belong in a stream or a
+   file; the guide could say what a slow reader costs.
+
+Not explained: on `dart:io` at 2x and more, 500 to 1,300 uploads whose connection
+was cut without the `503` they were due (`_shedRequest`, `server_engine.dart:1621`);
+none was cut on native below 10x.

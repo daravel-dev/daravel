@@ -4,11 +4,11 @@ it is. Exit code 1 when a promise does not hold, 2 when the run is not valid."""
 import argparse, base64, http.client, json, os, signal, subprocess, sys, threading, time
 
 A = argparse.ArgumentParser()
-for name, kind in dict(engines=str, scenes=str, db=str, server_cpus=str, load_cpus=str, rate=float, storms=str, faults=str, soak_minutes=float,
+for name, kind in dict(engines=str, scenes=str, db=str, server_cpus=str, load_cpus=str, rate=float, storms=str, faults=str, idle=int, slow=int, soak_minutes=float,
                        server_env=str, accepted_p99_ms=float, refused_p99_ms=float, memory_mb=float).items():
     A.add_argument('--' + name.replace('_', '-'), type=kind, default=None)
 A = A.parse_args()
-W, PORT, BUNDLE = '/work', 8000, '/work/server/bundle/bin/server'
+W, PORT, PROXY, BUNDLE = '/work', 8000, 8080, '/work/server/bundle/bin/server'
 MAX_CONNS = 20000
 promises, notes = [], []
 
@@ -222,19 +222,19 @@ KEYED = {'write', 'upload', 'job'}
 
 
 def overflows():
-    """Connections the kernel dropped because the server's listen queue was full."""
+    """Connections the kernel dropped because a listen queue in here was full."""
     with open('/proc/net/netstat') as f:
         names, values = [x.split() for x in f if x.startswith('TcpExt')]
     return int(values[names.index('ListenOverflows')])
 
 
 class Load:
-    def __init__(self, seconds, rate=0, conns=MAX_CONNS, timeout=15, mix=MIX):
+    def __init__(self, seconds, rate=0, conns=MAX_CONNS, timeout=15, mix=MIX, port=PORT):
         global runs
         runs += 1
         self.name = f'{W}/results/{engine}-load-{runs}'
         ledgers.append(self.name + '.ledger')
-        lines = [f'port {PORT}', f'conns {conns}', f'rate {rate}', f'duration {seconds}', f'timeout {timeout}', 'sources 8',
+        lines = [f'port {port}', f'conns {conns}', f'rate {rate}', f'duration {seconds}', f'timeout {timeout}', 'sources 8',
                  f'key0 {(1000000 + int(time.time()) % 1000000 + runs) * 10**9}', f'ledger {self.name}.ledger']
         lines += [f'req {k} {w / sum(mix.values())} {requests[k][0]} {requests[k][1]} {int(k in KEYED)}' for k, w in mix.items()]
         with open(self.name + '.spec', 'w') as f:
@@ -485,18 +485,43 @@ def scene4():
     l = Load(30, rate)
     time.sleep(8)
     new = Server(STORM_KILL_ROUTE='true')
-    while 'server listening' not in new.text() and new.p.poll() is None and time.time() - l.began < 25:
+    while 'listening on http' not in new.text() and new.p.poll() is None and time.time() - l.began < 20:
         time.sleep(.05)
-    listening = 'server listening' in new.text()
+    listening = 'listening on http' in new.text()
     time.sleep(2)
     code, took = s.stop()
+    said = 'listened on the same port' if listening else 'COULD NOT listen beside the old one (' + new.text().strip().splitlines()[-1] + '), so it was started again when that had ended'
+    if not listening:
+        new.p.kill()
+        new.p.wait()
+        new = Server(STORM_KILL_ROUTE='true')
     r = l.end()
-    note('4 handover', f'new process {"listened" if listening else "DID NOT listen: " + new.text()[-300:]}; old one ended with {code} after {took:.1f} s')
+    note('4 handover', f'the new process {said}; the old one ended with {code} after {took:.1f} s')
+    promise('4 handover', 'the new process can listen beside the old one', listening, 'yes' if listening else 'no')
     promise('4 handover', 'no accepted request is lost', r['lost'] == 0 and r['http_5xx'] == 0, brief(r))
     promise('4 handover', 'the old process ends by itself with exit code 0', code == 0, f'{code}, {took:.1f} s')
     new.ready()
     check_writes('4 handover')
     new.stop()
+
+    say('a swap of releases behind a proxy')
+    s = Server(APP_PROCESSES='2', APP_ISOLATES=str(max(1, ISOLATES // 2)), SHUTDOWN_DRAIN_DELAY='2s').ready()
+    end = time.time() + 20
+    while get('/up/ready', PROXY)[0] != 200 and time.time() < end:
+        time.sleep(.2)
+    time.sleep(2)
+    before = load(10, rate, port=PROXY)
+    l = Load(30, rate, port=PROXY)
+    time.sleep(8)
+    s.p.send_signal(signal.SIGHUP)
+    r = l.end()
+    note('4 swap', 'the supervisor: ' + ' / '.join(x[11:19] + x[27:160] for x in s.text().splitlines() if 'wap' in x))
+    promise('4 swap', 'no accepted request is lost behind HAProxy when SIGHUP swaps the processes', r['lost'] == 0 and r['http_5xx'] == 0 and r['shed_without_retry_after'] == 0, brief(r))
+    promise('4 swap', 'the swap is done', s.p.poll() is None and any(get('/up/ready', p, 2)[0] == 200 for p in (8002, 8003)), f'ready ports {[p for p in range(8000, 8004) if get("/up/ready", p, 2)[0] == 200]}')
+    after = load(10, rate, port=PROXY)
+    promise('4 swap', 'afterwards everything is as before', as_before(before, after), f'before {brief(before)}, after {brief(after)}')
+    check_writes('4 swap')
+    s.stop()
 
 
 # ---- scene 2 --------------------------------------------------------------------
@@ -505,32 +530,33 @@ def scene2():
     rate = scene_rate()
     before = load(15, rate)
     base = s.look()
-    ws = 5000 if engine == 'io' else 0
+    n = A.idle
+    ws = n // 2 if engine == 'io' else 0
     if not ws:
         r = get('/api/echo', headers={'connection': 'Upgrade', 'upgrade': 'websocket', 'sec-websocket-version': '13', 'sec-websocket-key': 'dGhlIHNhbXBsZSBub25jZQ=='})
-        note('2', f'WebSockets are not served on this engine: the handshake is answered {r[0]} (documented); all 10,000 are idle HTTP connections')
+        note('2', f'WebSockets are not served on this engine: the handshake is answered {r[0]} (documented); all {n:,} are idle HTTP connections')
 
     def tool(verb, name, **k):
         path = f'{W}/results/{engine}-{name}.spec'
         with open(path, 'w') as f:
             f.write('\n'.join(f'{a} {b}' for a, b in dict(port=PORT, sources=8, **k).items()) + '\n')
         return subprocess.Popen(['taskset', '-c', A.load_cpus, f'{W}/storm', verb, path], stdout=subprocess.PIPE, text=True)
-    held = tool('hold', 'hold', count=10000, ws=ws, alive=10000 - ws, rate=1000, duration=35)
+    held = tool('hold', 'hold', count=n, ws=ws, alive=n - ws, rate=1000, duration=35)
     opened = json.loads(held.stdout.readline())
     look = s.look()
-    note('2', f'10,000 opened in {opened["seconds"]} s: {opened}; memory {base[1]:.0f} -> {look[1]:.0f} MB, open files {base[2]} -> {look[2]}')
-    slow = tool('slow', 'slow', count=200, duration=25)
+    note('2', f'{n:,} opened in {opened["seconds"]} s: {opened}; memory {base[1]:.0f} -> {look[1]:.0f} MB, open files {base[2]} -> {look[2]}')
+    slow = tool('slow', 'slow', count=A.slow, duration=25)
     time.sleep(2)
     t = time.time()
     during = load(20, rate)
     slow = json.loads(slow.communicate()[0])
     end = json.loads(held.communicate()[0].splitlines()[-1])
-    promise('2', 'all 10,000 connections are open after 35 s', end['held'] == 10000, str(end))
+    promise('2', f'all {n:,} connections are open after 35 s', end['held'] == n, str(end))
     if ws:
         promise('2', 'every WebSocket still echoes', end['echoed'] == ws, f'{end["echoed"]} of {ws} in {end["echo_ms"]} ms')
     promise('2', 'normal traffic beside them is as before', as_before(before, during), f'before {brief(before)}, beside them {brief(during)}')
     promise('2', f'memory under {A.memory_mb:.0f} MB', s.peak(t - 10) <= A.memory_mb, f'{s.peak(t - 10):.0f} MB')
-    note('2', f'200 slow readers and 200 slow senders: {slow}')
+    note('2', f'{A.slow} slow readers and {A.slow} slow senders: {slow}')
     time.sleep(10)
     gone = s.look()
     promise('2', 'the files are closed again 10 s later', gone[2] <= base[2] + 50, f'{base[2]} before, {gone[2]} after')
@@ -587,6 +613,7 @@ def beside():
 invalid, failed = [], False
 for engine in A.engines.split(','):
     cap = A.rate or 0
+    ledgers.clear()                         # those of an engine that failed are of another database
     say(f'==== {engine}, {A.db}, {ISOLATES} isolates')
     note('machine', beside())
     try:

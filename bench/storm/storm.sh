@@ -14,6 +14,8 @@ storm.sh [options]
   --rate N                skips the capacity test: N good answers a second is what the server can do
   --storms 1,2,5,10       scene 1: how many times what the server can do arrives
   --faults LIST           scene 3: of db-stopped,db-frozen,redis-stopped,redis-frozen,db-slow (all)
+  --idle N                scene 2: open connections, half of them WebSockets on dart:io (10000)
+  --slow N                scene 2: slow readers, and as many slow senders (200)
   --soak-minutes N        length of scene 5 (30)
   --server-env "A=b C=d"  more settings of the server
   --prefix NAME           names of the containers: NAME-net, NAME-db ... (storm)
@@ -25,12 +27,12 @@ Limits of the promises: --accepted-p99-ms 2000 --refused-p99-ms 1000 --memory-mb
 TXT
 }
 HERE=$(cd "$(dirname "$0")" && pwd); REPO=$(cd "$HERE/../.." && pwd)
-engines=native,io scenes=1,3,4,2 db=pgsql server_cpus=0,1 db_cpus=2 load_cpus=3 rate= storms=1,2,5,10 faults=db-stopped,db-frozen,redis-stopped,redis-frozen,db-slow soak=30 prefix=storm
+engines=native,io scenes=1,3,4,2 db=pgsql server_cpus=0,1 db_cpus=2 load_cpus=3 rate= storms=1,2,5,10 faults=db-stopped,db-frozen,redis-stopped,redis-frozen,db-slow idle=10000 slow=200 soak=30 prefix=storm
 work=$HERE/build/work cache='' skip='' keep='' env='' accepted=2000 refused=1000 memory=1024
 while [ $# -gt 0 ]; do
   case "$1" in
     --engine) engines=$2 ;; --scenes) scenes=$2 ;; --db) db=$2 ;; --server-cpus) server_cpus=$2 ;; --db-cpus) db_cpus=$2 ;;
-    --load-cpus) load_cpus=$2 ;; --rate) rate=$2 ;; --storms) storms=$2 ;; --faults) faults=$2 ;; --soak-minutes) soak=$2 ;; --server-env) env=$2 ;; --prefix) prefix=$2 ;;
+    --load-cpus) load_cpus=$2 ;; --rate) rate=$2 ;; --storms) storms=$2 ;; --faults) faults=$2 ;; --idle) idle=$2 ;; --slow) slow=$2 ;; --soak-minutes) soak=$2 ;; --server-env) env=$2 ;; --prefix) prefix=$2 ;;
     --work) work=$2 ;; --pub-cache) cache=$2 ;; --accepted-p99-ms) accepted=$2 ;; --refused-p99-ms) refused=$2 ;; --memory-mb) memory=$2 ;;
     --skip-build) skip=1; shift; continue ;; --keep) keep=1; shift; continue ;; -h|--help) usage; exit 0 ;;
     *) echo "storm: unknown option $1" >&2; usage >&2; exit 64 ;;
@@ -52,7 +54,7 @@ if [ -z "$skip" ]; then
       cd /work/src/bench/storm/app && dart pub get | tail -1 && dart build cli -t bin/server.dart -o /work/server | tail -1'
 fi
 
-down() { docker rm -fv "$prefix-run" "$prefix-db" "$prefix-redis" "$prefix-net" >/dev/null 2>&1 || true; }
+down() { docker rm -fv "$prefix-run" "$prefix-proxy" "$prefix-db" "$prefix-redis" "$prefix-net" >/dev/null 2>&1 || true; }
 [ -n "$keep" ] || trap down EXIT
 down; rm -f "$work"/ctl/*
 # No network but its own loopback: no connection of the storm reaches the
@@ -69,6 +71,9 @@ else
 fi
 docker run -d --name "$prefix-redis" $in_net --cpuset-cpus="$db_cpus" -m 512m redis:7 >/dev/null
 docker run -d --name "$prefix-run" $in_net --cpuset-cpus="$cpus" -m 6g -v "$work:/work" -v "$HERE:/kit:ro" -w /work $image sleep infinity >/dev/null
+case ,$scenes, in *,4,*)
+  docker run -d --name "$prefix-proxy" $in_net --cpuset-cpus="$db_cpus" -m 512m -v "$HERE/haproxy.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro" haproxy:3.2-alpine >/dev/null ;;
+esac
 sql() {
   if [ "$db" = pgsql ]; then docker exec -i "$prefix-db" psql -h 127.0.0.1 -U postgres -At -F ' ' storm -c "$1"
   else docker exec -i "$prefix-db" mysql -h 127.0.0.1 -uroot -psecret --protocol=tcp -N -B storm -e "$1" 2>/dev/null | tr '\t' ' '; fi
@@ -77,7 +82,7 @@ ready=; for _ in $(seq 120); do sql 'select 1' >/dev/null 2>&1 && ready=1 && bre
 [ -n "$ready" ] || { echo "storm: the database did not start" >&2; exit 2; }
 
 docker exec "$prefix-run" python3 -I /kit/driver.py --engines "$engines" --scenes "$scenes" --db "$db" --server-cpus "$server_cpus" \
-  --load-cpus "$load_cpus" --rate "${rate:-0}" --storms "$storms" --faults "$faults" --soak-minutes "$soak" --server-env "$env" \
+  --load-cpus "$load_cpus" --rate "${rate:-0}" --storms "$storms" --faults "$faults" --idle "$idle" --slow "$slow" --soak-minutes "$soak" --server-env "$env" \
   --accepted-p99-ms "$accepted" --refused-p99-ms "$refused" --memory-mb "$memory" & driver=$!
 # The driver has no access to Docker: it asks here for the few things the
 # scenes need of the two servers, by name.

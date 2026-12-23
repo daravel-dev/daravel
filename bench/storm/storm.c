@@ -286,8 +286,12 @@ static int hold(void) {
         ssize_t r = recv(c->fd, buf, sizeof buf, 0);
         if (r < 0 && errno == EAGAIN) continue;
         if (r <= 0) { if (c->state == WS_WAIT) bad++; else { closed++; ready--; } close(c->fd); c->state = DEAD; continue; }
-        if (c->state == WS_WAIT && feed(c, buf, r) == 1) { st = c->status; int ok = c->kind == 1 ? c->status == 101 : c->status == 200; if (ok) { ready++; c->state = c->kind == 1 ? WS_OPEN : IDLE; } else { bad++; close(c->fd); c->state = DEAD; } }
-        else if (c->state == WS_OPEN && asked && r >= 4 && !memcmp(buf, "\x81\x02hi", 4)) echoed++;
+        if (c->state == WS_WAIT && feed(c, buf, r) == 1) { st = c->status; int ok = c->kind == 1 ? c->status == 101 : c->status == 200; if (ok) { ready++; c->hn = 0; c->state = c->kind == 1 ? WS_OPEN : IDLE; } else { bad++; close(c->fd); c->state = DEAD; } }
+        else if (c->state == WS_OPEN && asked) {
+          // The frame may come in pieces: its head, then its text.
+          for (ssize_t j = 0; j < r && c->hn < 4; j++) c->head[c->hn++] = buf[j];
+          if (c->hn == 4 && !c->used && !memcmp(c->head, "\x81\x02hi", 4)) { c->used = 1; echoed++; }
+        }
       }
     }
   }
