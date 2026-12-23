@@ -2781,7 +2781,7 @@ final class ServerEngine {
                 if (kernel.needsTerminate(request)) {
                   await kernel.terminate(request, response);
                 }
-                if (options.accessLog) {
+                if (options.accessLog && logger.writes(.info)) {
                   logger.info(
                     '${request.methodText} ${request.path} '
                     '${response.status} '

@@ -148,6 +148,8 @@ import '../../daravel/test/http/live_doctor_shed_test.dart'
 import '../../daravel/test/http/load_shedding_test.dart' as http_load_shedding;
 import '../../daravel/test/http/max_concurrency_test.dart'
     as http_max_concurrency;
+import '../../daravel/test/http/request_path_socket_test.dart'
+    as http_request_path_socket;
 import '../../daravel/test/http/request_peer_test.dart' as http_request_peer;
 import '../../daravel/test/http/request_refused_body_events_test.dart'
     as http_request_refused_body_events;
@@ -378,6 +380,7 @@ void main() {
   group('http/live_doctor_shed_test.dart', http_live_doctor_shed.main);
   group('http/load_shedding_test.dart', http_load_shedding.main);
   group('http/max_concurrency_test.dart', http_max_concurrency.main);
+  group('http/request_path_socket_test.dart', http_request_path_socket.main);
   group('http/request_peer_test.dart', http_request_peer.main);
   group(
     'http/request_refused_body_events_test.dart',

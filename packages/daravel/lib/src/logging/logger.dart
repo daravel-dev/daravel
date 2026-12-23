@@ -1019,6 +1019,13 @@ final class Logger {
     context: context,
   );
 
+  /// Whether a record of [level] goes to a handler now. For a caller whose
+  /// message costs something to put together: asked each time, since
+  /// handlers come and go while the application runs.
+  @internal
+  bool writes(LogLevel level) =>
+      level.index >= minimumLevel.index && _handlers.isNotEmpty;
+
   /// Writes one record to every handler.
   void log(
     LogLevel level,
@@ -1027,7 +1034,7 @@ final class Logger {
     StackTrace? stackTrace,
     Map<String, Object?>? context,
   }) {
-    if (level.index < minimumLevel.index || _handlers.isEmpty) {
+    if (!writes(level)) {
       return;
     }
     final merged = <String, Object?>{
