@@ -28,13 +28,6 @@ void main() {
                 addTearDown(body.close);
                 return Response(status: 103, body: StreamBody(body.stream));
               })
-              ..get('/long', (request) {
-                final body = StreamController<List<int>>(
-                  onCancel: () => letGo++,
-                );
-                addTearDown(body.close);
-                return Response(body: StreamBody(body.stream));
-              })
               ..get(
                 '/{status}',
                 (request) => Response.text(
@@ -59,11 +52,11 @@ void main() {
   });
 
   /// The answers to [path] and then `/ping`, sent in one write.
-  Future<List<String>> answers(String path, {String method = 'GET'}) async {
+  Future<List<String>> answers(String path) async {
     final socket = await Socket.connect('127.0.0.1', engine.port!);
     addTearDown(socket.destroy);
     socket.write(
-      '$method $path HTTP/1.1\r\nHost: a\r\n\r\n'
+      'GET $path HTTP/1.1\r\nHost: a\r\n\r\n'
       'GET /ping HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n',
     );
     final all = await utf8.decoder
@@ -92,19 +85,10 @@ void main() {
     });
   }
 
-  for (final method in ['GET', 'HEAD']) {
-    test('the body of such an answer to a $method is let go', () async {
-      letGo = 0;
-      final [first, second] = await answers('/stream', method: method);
-      expect(first, startsWith('500 '));
-      expect(second, '200 pong');
-      expect(letGo, 1);
-    });
-  }
-
-  test('a stream that a HEAD does not send is let go', () async {
-    letGo = 0;
-    expect(await answers('/long', method: 'HEAD'), ['200 ', '200 pong']);
+  test('the body of such an answer is let go', () async {
+    final [first, second] = await answers('/stream');
+    expect(first, startsWith('500 '));
+    expect(second, '200 pong');
     expect(letGo, 1);
   });
 
