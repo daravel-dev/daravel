@@ -2081,6 +2081,7 @@ ctor RequiredWithoutAllRule.new const generative
 ctor RequiredWithoutAllRule.new(0) required List<String>
 ctor RequiredWithoutRule.new const generative
 ctor RequiredWithoutRule.new(0) required List<String>
+ctor ReservationQueueDriver.new generative
 ctor ReservingQueueDriver.new generative
 ctor ResourceCollection.new generative
 ctor ResourceCollection.new(0) required Object
@@ -3630,6 +3631,8 @@ lib daravel.dart RequiredWithAllRule
 lib daravel.dart RequiredWithRule
 lib daravel.dart RequiredWithoutAllRule
 lib daravel.dart RequiredWithoutRule
+lib daravel.dart ReservationQueueDriver
+lib daravel.dart ReservationState
 lib daravel.dart ReservingQueueDriver
 lib daravel.dart ResourceCollection
 lib daravel.dart ResourceController
@@ -7405,6 +7408,8 @@ member DatabaseQueue.reclaimReservation(attempts:) required int
 member DatabaseQueue.release method -> Future<void>
 member DatabaseQueue.release(0) required QueuedJob
 member DatabaseQueue.release(1) required Duration
+member DatabaseQueue.reservationOf method -> Future<ReservationState>
+member DatabaseQueue.reservationOf(0) required QueuedJob
 member DatabaseQueue.retryAfter field final Duration
 member DatabaseQueue.scope getter -> StateScope
 member DatabaseQueue.size method -> Future<int>
@@ -13420,6 +13425,12 @@ member RequiredWithoutRule.parametersFor method -> Map<String, Object?>
 member RequiredWithoutRule.parametersFor(0) required ValidationContext
 member RequiredWithoutRule.passes method -> String?
 member RequiredWithoutRule.passes(0) required ValidationContext
+member ReservationQueueDriver.reservationOf abstract method -> Future<ReservationState>
+member ReservationQueueDriver.reservationOf(0) required QueuedJob
+member ReservationState.ended value
+member ReservationState.gone value
+member ReservationState.held value
+member ReservationState.lost value
 member ReservingQueueDriver.retryAfter abstract getter -> Duration
 member ReservingQueueDriver.touch abstract method -> Future<void>
 member ReservingQueueDriver.touch(0) required QueuedJob
@@ -17382,7 +17393,7 @@ type DatabaseHealthCheck final class implements HealthCheck
 type DatabaseManager final class
 type DatabaseNotification final class
 type DatabaseObstacle typedef Future<void> Function(String, {required bool holdsConnection})
-type DatabaseQueue final class implements AttemptReclaimableQueueDriver, BrowsableQueueDriver, ExtendingQueueDriver, OwnershipQueueDriver, WakeableQueueDriver
+type DatabaseQueue final class implements AttemptReclaimableQueueDriver, BrowsableQueueDriver, ExtendingQueueDriver, ReservationQueueDriver, WakeableQueueDriver
 type DatabaseStore final class implements LockFlushingCacheStore, LockRefreshingCacheStore, PrunableCacheStore, ReplacingCacheStore, TouchableCacheStore, WindowCounterStore
 type DateCast final class extends Cast
 type DateCompareRule final class extends Rule
@@ -17845,6 +17856,8 @@ type RequiredWithAllRule final class extends Rule
 type RequiredWithRule final class extends Rule
 type RequiredWithoutAllRule final class extends Rule
 type RequiredWithoutRule final class extends Rule
+type ReservationQueueDriver abstract interface class implements OwnershipQueueDriver
+type ReservationState enum
 type ReservingQueueDriver abstract interface class implements QueueDriver
 type ResourceCollection <T> final class implements JsonSerializable, Responsable
 type ResourceController abstract interface class

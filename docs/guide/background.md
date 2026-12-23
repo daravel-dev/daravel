@@ -426,16 +426,20 @@ keep the isolate busy with microtasks, so a timer around that loop (a
   await) fails the attempt once the handler has returned, never while it
   still runs.
 - The database and Redis queues give a reserved job to another worker after
-  `QUEUE_RETRY_AFTER` (90 seconds). While a job runs, the worker extends its
-  reservation every half `retry_after`, so a long job is not run twice at
-  once; the job of a worker that stops responding waits `retry_after`. As in
+  `QUEUE_RETRY_AFTER` (90 seconds). From the moment it takes a job, the worker
+  extends its reservation every half `retry_after`, so a long job, or one that
+  waits for a slow `JobProcessing` listener, is not run twice at once. Before
+  the handler begins it does so for as long as the job's `timeout`, no longer.
+  The job of a worker that stops responding waits `retry_after`. As in
   Laravel, keep `QUEUE_RETRY_AFTER` above the longest job `timeout`: the
   worker warns when a job's timeout (or `--timeout`) is not below it.
   On Redis and the database queue, a worker that lost its reservation
   anyway (a handler that blocked its isolate past `retry_after`, so the
   extension could not run) no longer deletes or releases the job another
   worker has taken since: the call does nothing, and the worker logs one
-  warning per job ("ran past retry_after"). Raise `retry_after` above the
+  warning per job ("ran past retry_after"). It does not start such a job
+  either, sends no `JobProcessed` for it, and leaves its unique lock to the
+  worker that has the job. Raise `retry_after` above the
   longest job when you see it. Laravel's database queue checks only that
   the row exists.
 - The database queue reads past jobs a Laravel app pushed onto the same

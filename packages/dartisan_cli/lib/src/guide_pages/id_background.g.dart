@@ -468,10 +468,12 @@ membuat isolate sibuk dengan microtask, sehingga timer di sekitar loop itu
   tidak di-await) menggagalkan percobaan setelah handler selesai, tidak
   pernah selagi handler masih berjalan.
 - Queue database dan Redis menyerahkan job yang direservasi ke worker lain
-  setelah `QUEUE_RETRY_AFTER` (90 detik). Selama job berjalan, worker
+  setelah `QUEUE_RETRY_AFTER` (90 detik). Sejak mengambil sebuah job, worker
   memperpanjang reservasinya setiap setengah `retry_after`, sehingga job yang
-  lama tidak dijalankan dua kali sekaligus; job dari worker yang berhenti
-  merespons menunggu `retry_after`. Seperti di Laravel, jaga
+  lama, atau yang menunggu listener `JobProcessing` yang lambat, tidak
+  dijalankan dua kali sekaligus. Sebelum handler dimulai, perpanjangan itu
+  berlangsung paling lama selama `timeout` job tersebut. Job dari worker yang
+  berhenti merespons menunggu `retry_after`. Seperti di Laravel, jaga
   `QUEUE_RETRY_AFTER` di atas `timeout` job yang paling lama: worker
   memperingatkan bila timeout sebuah job (atau `--timeout`) tidak di
   bawahnya. Di Redis dan antrean database, worker yang tetap kehilangan
@@ -479,7 +481,9 @@ membuat isolate sibuk dengan microtask, sehingga timer di sekitar loop itu
   sehingga perpanjangan tidak sempat berjalan) tidak lagi menghapus atau
   me-release job yang sudah diambil worker lain: pemanggilannya tidak
   berbuat apa-apa, dan worker mencatat satu peringatan per job ("ran past
-  retry_after"). Naikkan `retry_after` di atas job terlama bila Anda
+  retry_after"). Worker itu juga tidak memulai job seperti ini, tidak mengirim
+  `JobProcessed` untuknya, dan membiarkan kunci uniknya dipegang worker yang
+  memegang job itu. Naikkan `retry_after` di atas job terlama bila Anda
   melihatnya. Antrean database Laravel hanya memeriksa bahwa barisnya ada.
 - Antrean database melewati job yang di-push aplikasi Laravel ke antrean
   yang sama dengan sebuah kursor, dan menemukan job di bawah kursor yang

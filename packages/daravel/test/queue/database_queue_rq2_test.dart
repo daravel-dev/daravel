@@ -594,6 +594,20 @@ void databaseQueueRq2Tests(DatabaseOpener open) {
       );
     }
 
+    test('reservationOf: held, ended, lost, gone', () async {
+      final q = queue();
+      await q.push(JobPayload.forJob(const Ping()), queue: 'default');
+      final a = (await q.pop('default'))!;
+      expect(await q.reservationOf(a), ReservationState.held);
+      await q.release(a, Duration.zero);
+      expect(await q.reservationOf(a), ReservationState.ended);
+      final b = (await q.pop('default'))!;
+      expect(await q.reservationOf(a), ReservationState.lost);
+      expect(await q.reservationOf(b), ReservationState.held);
+      await q.delete(b);
+      expect(await q.reservationOf(b), ReservationState.gone);
+    });
+
     test(
       'two reservations at 255 attempts: the second failure finds the '
       "uuid in failed_jobs and is not this worker's (no throw, no hook)",

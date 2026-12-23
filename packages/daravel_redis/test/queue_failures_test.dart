@@ -29,7 +29,32 @@ final class _Fails extends Job {
       _log.add('failed');
 }
 
+Future<void> Function(JobContext ctx)? _during;
+
+final class _Only extends Job {
+  const _Only();
+
+  @override
+  String get jobName => 'only';
+
+  @override
+  int get tries => 3;
+
+  @override
+  String get uniqueId => 'one';
+
+  @override
+  Map<String, Object?> toJson() => const {};
+
+  @override
+  Future<void> handle(JobContext ctx) async {
+    _log.add('ran ${ctx.attempt}');
+    await _during?.call(ctx);
+  }
+}
+
 final List<JobDefinition> _jobs = [
+  JobDefinition('only', (_) => const _Only()),
   JobDefinition('fails', (_) => const _Fails()),
 ];
 
@@ -43,7 +68,17 @@ void main() {
     return;
   }
 
-  setUp(_log.clear);
+  setUp(() {
+    _log.clear();
+    _during = null;
+  });
+
+  /// Blocks the isolate until the reservation has ended, as synchronous work
+  /// does: no timer can ask for more time.
+  void block() => sleep(
+    (Queue.connection() as RedisQueue).retryAfter +
+        const Duration(milliseconds: 100),
+  );
 
   Future<bool> workOne() =>
       QueueWorker(Queue.manager)
@@ -160,6 +195,101 @@ void main() {
           expect((await queue.pop('default'))?.payload.uuid, payload.uuid);
         });
       });
+
+      test('a JobProcessing listener slower than retry_after: no other worker '
+          'takes the job', () async {
+        final app = await bootRedisQueue(
+          url,
+          engine,
+          _jobs,
+          retryAfter: const Duration(seconds: 1),
+        );
+        await app.run(() async {
+          app.container.make<EventDispatcher>().listen<JobProcessing>((
+            _,
+          ) async {
+            for (var i = 0; i < 17; i++) {
+              await Future<void>.delayed(const Duration(milliseconds: 100));
+              if (await Queue.connection().pop('default') != null) {
+                _log.add('taken');
+              }
+            }
+          });
+          await Queue.push(const _Only());
+          await workOne();
+          expect(_log, ['ran 1']);
+          expect(await Queue.connection().size('default'), 0);
+        });
+      });
+
+      // Behind a backlog the job waits again, with nobody to run it yet.
+      for (final backlog in [false, true]) {
+        test('a job whose reservation ended before its handler began'
+            '${backlog ? ', and that waits behind others,' : ''} is not run '
+            'here', () async {
+          final app = await bootRedisQueue(url, engine, _jobs);
+          await app.run(() async {
+            QueuedJob? other;
+            app.container.make<EventDispatcher>().listen<JobProcessing>((
+              _,
+            ) async {
+              if (_log.isEmpty) {
+                _log.add('slow');
+                if (backlog) {
+                  await Queue.push(const _Fails());
+                }
+                block();
+                other = await Queue.connection().pop('default');
+              }
+            });
+            await Queue.push(const _Only());
+            await workOne();
+            if (backlog && engine == RedisQueueEngine.list) {
+              expect(other!.payload.jobName, 'fails');
+            } else {
+              expect(other!.payload.jobName, 'only');
+            }
+            expect(_log, ['slow']);
+          });
+        });
+      }
+
+      test('a job another worker took while it ran: its unique lock stays, and '
+          'only the other worker announces it', () async {
+        final app = await bootRedisQueue(url, engine, _jobs);
+        await app.run(() async {
+          app.container.make<EventDispatcher>().listen<JobProcessed>(
+            (e) => _log.add('processed ${e.attempt}'),
+          );
+          late QueuedJob other;
+          _during = (ctx) async {
+            if (ctx.attempt == 1) {
+              block();
+              other = (await Queue.connection().pop('default'))!;
+            }
+          };
+          await Queue.push(const _Only());
+          await workOne();
+          expect(_log, ['ran 1']);
+          expect(await Queue.push(const _Only()), isNull, reason: 'locked');
+          await Queue.manager.processor.process(Queue.connection(), other);
+          expect(_log, ['ran 1', 'ran 2', 'processed 2']);
+          expect(await Queue.push(const _Only()), isNotNull);
+        });
+      });
+
+      test(
+        'a job cleared while it ran is done: its unique lock is free',
+        () async {
+          final app = await bootRedisQueue(url, engine, _jobs);
+          await app.run(() async {
+            _during = (_) => Queue.connection().clear('default');
+            await Queue.push(const _Only());
+            await workOne();
+            expect(await Queue.push(const _Only()), isNotNull);
+          });
+        },
+      );
     });
   }
 }

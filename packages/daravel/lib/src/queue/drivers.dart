@@ -552,6 +552,31 @@ abstract interface class OwnershipQueueDriver implements QueueDriver {
   Future<bool> deleteOwned(QueuedJob job);
 }
 
+/// What became of a reservation ([ReservationQueueDriver.reservationOf]).
+enum ReservationState {
+  /// The job is reserved by the worker that asks.
+  held,
+
+  /// The reservation ran out, and no other worker has reserved the job since.
+  ended,
+
+  /// Another worker has reserved the job since: it runs, or ran, there.
+  lost,
+
+  /// The job is not in the queue any more: it is done, or was cleared.
+  gone,
+}
+
+/// An [OwnershipQueueDriver] that tells a job another worker took from one
+/// that is not there any more, such as after a `clear`: the database and
+/// Redis queues. The unique lock of the first is the other worker's to give
+/// back; that of the second is given back by the worker that ran it.
+abstract interface class ReservationQueueDriver
+    implements OwnershipQueueDriver {
+  /// What became of the reservation [job] is.
+  Future<ReservationState> reservationOf(QueuedJob job);
+}
+
 /// Clamps a page request to sane values.
 (int, int) _page(int limit, int offset) =>
     (limit < 0 ? 0 : limit, offset < 0 ? 0 : offset);
@@ -807,7 +832,7 @@ final class DatabaseQueue
         ExtendingQueueDriver,
         BrowsableQueueDriver,
         AttemptReclaimableQueueDriver,
-        OwnershipQueueDriver {
+        ReservationQueueDriver {
   /// A queue in the [table] (`jobs`) of [db], shared with Laravel's
   /// database queue.
   DatabaseQueue(
@@ -1400,6 +1425,21 @@ final class DatabaseQueue
 
   @override
   Future<bool> owns(QueuedJob job) => _unchanged(job).exists();
+
+  @override
+  Future<ReservationState> reservationOf(QueuedJob job) async {
+    final row = await _query()
+        .select(['attempts', 'reserved_at'])
+        .where('id', job.id)
+        .first();
+    return switch (row) {
+      null => .gone,
+      {'attempts': final num attempts} when attempts > job.attempts => .lost,
+      {'attempts': final num attempts} when attempts < job.attempts => .gone,
+      {'reserved_at': null} => .ended,
+      _ => .held,
+    };
+  }
 
   /// Runs [body] (the delete or release of a job this worker ran) again
   /// after a transient error (a deadlock, SQLite busy or locked), for at

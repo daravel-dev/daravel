@@ -595,6 +595,8 @@ member RedisQueue.reclaimReservation(attempts:) required int
 member RedisQueue.release method -> Future<void>
 member RedisQueue.release(0) required QueuedJob
 member RedisQueue.release(1) required Duration
+member RedisQueue.reservationOf method -> Future<ReservationState>
+member RedisQueue.reservationOf(0) required QueuedJob
 member RedisQueue.retryAfter field final Duration
 member RedisQueue.scope getter -> StateScope
 member RedisQueue.size method -> Future<int>
@@ -929,7 +931,7 @@ type RedisNode typedef ({String host, int port})
 type RedisNodeClient final class extends RedisClient
 type RedisOverloadedException final class extends RedisConnectionException
 type RedisPingCommand final class extends DaravelCommand
-type RedisQueue final class implements AttemptReclaimableQueueDriver, BrowsableQueueDriver, ExtendingQueueDriver, NonDatabaseQueueDriver, OwnershipQueueDriver, WakeableQueueDriver
+type RedisQueue final class implements AttemptReclaimableQueueDriver, BrowsableQueueDriver, ExtendingQueueDriver, NonDatabaseQueueDriver, ReservationQueueDriver, WakeableQueueDriver
 type RedisQueueEngine enum
 type RedisScript final class
 type RedisSerializer enum
