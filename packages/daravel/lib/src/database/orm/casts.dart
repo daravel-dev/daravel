@@ -6,6 +6,7 @@ import 'package:postgres/postgres.dart' as pg;
 import 'package:timezone/timezone.dart' as tz;
 
 import '../../foundation/clock.dart';
+import '../../foundation/wall_clock.dart';
 import '../postgres_infinity.dart';
 import '../query_executor.dart';
 
@@ -619,33 +620,6 @@ DateTime _wallClockOf(DateTime instant, tz.Location zone) {
   return utc.add(zone.timeZone(utc.millisecondsSinceEpoch).offset);
 }
 
-/// The instant the wall-clock time [wall] (its fields, in a UTC
-/// [DateTime]) names in [zone], as PHP's `new DateTime($wall, $zone)`
-/// reads it. A time the zone shows once is that instant. A time it shows
-/// twice takes the offset in effect at [wall] read as UTC: the first
-/// occurrence west of UTC, the second at or east of it. A time it skips
-/// takes the offset before the gap, so it moves forward by the gap.
-/// Checked against PHP 8.3 and 8.5 for every quarter hour around the
-/// transitions of fifteen zones in 2025 to 2027.
-DateTime _instantOfWallClock(DateTime wall, tz.Location zone) {
-  final ms = wall.millisecondsSinceEpoch;
-  Duration offsetAt(int instant) => zone.timeZone(instant).offset;
-  const day = Duration.millisecondsPerDay;
-  final before = offsetAt(ms - day);
-  final after = offsetAt(ms + day);
-  bool shows(Duration offset) =>
-      offsetAt(wall.subtract(offset).millisecondsSinceEpoch) == offset;
-  final Duration offset;
-  if (shows(before) && shows(after)) {
-    offset = offsetAt(ms) == after ? after : before;
-  } else if (shows(before) || shows(after)) {
-    offset = shows(before) ? before : after;
-  } else {
-    offset = before;
-  }
-  return wall.subtract(offset);
-}
-
 /// A time ending in an offset of whole hours: `10:00:00+00`.
 final RegExp _hoursOnly = RegExp(r':\d\d(?:\.\d+)?[+-]\d\d$');
 
@@ -668,9 +642,7 @@ DateTime? _readInZone(Object? raw, tz.Location zone) {
           : raw.trim();
       return switch (_readDateString(text)) {
         null => null,
-        (:final wall, offset: null) => _inRange(
-          _instantOfWallClock(wall, zone),
-        ),
+        (:final wall, offset: null) => _inRange(instantOfWallClock(wall, zone)),
         (:final wall, :final offset?) => _inRange(wall.subtract(offset)),
       };
     default:
@@ -775,7 +747,7 @@ final class ZonedDateCast extends Cast {
       return null;
     }
     final wall = _wallClockOf(instant, _location);
-    return _instantOfWallClock(
+    return instantOfWallClock(
       DateTime.utc(wall.year, wall.month, wall.day),
       _location,
     );
