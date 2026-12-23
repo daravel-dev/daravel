@@ -310,6 +310,17 @@ pub mod mio {
                     is_new.then(|| io::Error::from_raw_os_error(if s.stage == Stage::Refused { 111 } else { 104 }))
                 }))
             }
+            pub fn peek(&self, to: &mut [u8]) -> io::Result<usize> {
+                if self.on(|s| s.inbox.is_empty())
+                    && let Some(e) = self.take_error()?
+                {
+                    return Err(e);
+                }
+                match self.on(|s| (s.inbox.len().min(to.len()), s.fin || s.reset)) {
+                    (0, false) => Err(ErrorKind::WouldBlock.into()),
+                    (n, _) => Ok(n),
+                }
+            }
             pub fn shutdown(&self, how: Shutdown) -> io::Result<()> {
                 assert_eq!(how, Shutdown::Write);
                 self.on(|s| s.shut = true);

@@ -71,6 +71,26 @@ const BREAKS: &[(&str, &str, &str, &str)] = &[
         "            } else if self.waits(k) {",
     ),
     ("unserved", "http", "            } else if self.waits(k) {", "            } else if false {"),
+    // The same with a part of what it sent still unread, by one that left before
+    // it asked, and by one that there is no room to read.
+    (
+        "unserved-unread",
+        "http",
+        "            } else if self.waits(k) {",
+        "            } else if self.waits(k) && self.list[k].as_ref().is_some_and(|c| !c.unread) {",
+    ),
+    (
+        "left",
+        "http",
+        "                // What it sent may wait to be read.\n                self.read(k, true, cx);\n",
+        "",
+    ),
+    (
+        "no-room",
+        "http",
+        "            if self.is_idle(k) {",
+        "            if self.is_idle(k) && !cx.queue.has(Self::token(k).0) {",
+    ),
     // A part that takes the room its client made says nothing of it, so that
     // a client that reads is cut.
     ("taken", "http", "if moves || was_empty {", "if was_empty && (moves || true) {"),

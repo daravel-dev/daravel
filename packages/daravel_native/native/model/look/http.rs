@@ -34,6 +34,14 @@ impl Https {
         self.list.iter().flatten().find(|c| c.sock.0 == sock).map(|c| !c.out.is_empty())
     }
 
+    /// Whether what comes on this socket is, or goes on with, a request that
+    /// Dart gets. Not while the last answer ends the connection, nor behind
+    /// it, where a stop serves nothing more.
+    pub fn listens_to(&self, sock: u32) -> bool {
+        let is_it = |c: &&Conn| c.sock.0 == sock;
+        self.list.iter().flatten().find(is_it).is_some_and(|c| c.id != 0 || matches!(c.rx, Rx::Head(..)))
+    }
+
     /// Each slot is used or free, once; the tokens of those in use.
     pub fn check(&self) -> Result<Vec<usize>, String> {
         let used: Vec<usize> = (0..self.list.len()).filter(|k| self.list[*k].is_some()).collect();

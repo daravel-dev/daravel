@@ -163,6 +163,17 @@ pub const SCENES: &[Scene] = &[
         all: 1000,
         may: &["Asks", "Posts", "Ends", "Resets", "Answers", "Aborts", "Upgrades", "Closes", "Stops"],
     },
+    // So much comes at once that a stop has no room to read them all.
+    Scene {
+        name: "full",
+        clients: 4,
+        sockets: 0,
+        sends: 1,
+        room: 3,
+        body: 1000,
+        all: 1000,
+        may: &["Asks", "Answers", "Stops"],
+    },
     // Too large for that: up to a depth.
     Scene {
         name: "http",
@@ -856,23 +867,24 @@ impl Play {
 
     /// How many more clients the core may take. At a stop none is held by those
     /// to whom it has said all: they have only their last word to say, or are
-    /// idle, or sent a next request behind the answered one, which the core has
-    /// and does not serve.
+    /// idle, or have left, or sent a next request behind the answered one, read
+    /// or not, which the core does not serve.
     fn free(&self, at_a_stop: bool) -> usize {
         sim::with(|w| {
-            let is_owed = |i: usize, p: &Peer, s: &sim::Sock| {
-                let rest = &p.sent[p.seen..];
-                let is_unserved = s.inbox.is_empty() && rest.starts_with(b"GET") && rest.ends_with(b"\r\n\r\n");
+            let is_owed = |i: usize, p: &Peer| {
                 p.id != 0
-                    || p.reset // Of which the core may not know.
-                    || p.seen == 0
-                    || !rest.is_empty() && !is_unserved
                     || self.asked.iter().any(|r| r.peer == i)
                     || self.core.waits_to_send(p.sock) == Some(true)
+                    || if p.seen < p.sent.len() {
+                        self.core.listens_to(p.sock)
+                    } else {
+                        // It has just connected, and its request may be on the way.
+                        p.seen == 0 && !p.fin && !p.reset
+                    }
             };
             let is_in = |(i, p): &(usize, &Peer)| {
                 p.is_client
-                    && w.socks.get(&p.sock).is_some_and(|s| !at_a_stop || !s.shut && is_owed(*i, p, s))
+                    && w.socks.get(&p.sock).is_some_and(|s| !at_a_stop || !s.shut && is_owed(*i, p))
                     && !w.waiting.contains(&p.sock)
             };
             self.scene.room.saturating_sub(self.peers.iter().enumerate().filter(is_in).count())
