@@ -4,6 +4,8 @@ import 'dart:typed_data';
 
 import 'package:postgres/postgres.dart' as pg;
 
+import '../../support/client_sockets.dart';
+
 /// Opens the socket to [endpoint], with TLS as [sslMode] asks, without a
 /// listener. [opened] is told of the raw socket as soon as there is one:
 /// closing that ends whatever is under way, a TLS handshake too.
@@ -17,11 +19,13 @@ Future<RawSocket> openPgSocket(
   required Duration timeout,
   required void Function(RawSocket socket) opened,
 }) async {
-  final raw = await RawSocket.connect(
+  final raw = await ClientSockets.connect(
     endpoint.isUnixSocket
         ? InternetAddress(endpoint.host, type: InternetAddressType.unix)
         : endpoint.host,
     endpoint.port,
+    client: 'PostgreSQL',
+    secure: sslMode != pg.SslMode.disable,
     timeout: timeout,
   );
   opened(raw);
