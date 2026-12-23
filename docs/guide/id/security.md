@@ -168,14 +168,14 @@ Login yang gagal lewat `ModelUserProvider` memakan satu pemeriksaan password. Pe
 ---
 
 ## Suite Pengujian Keamanan Terotomatisasi
-<!-- sha256:d0ed92943cf1 -->
+<!-- sha256:09ff1716a6c3 -->
 
 Suite pengujian regresi keamanan Daravel dieksekusi pada setiap commit dan telah meraih **kelulusan 100% pada 38 vektor uji standar industri (OWASP API Security Top 10 & CWE Top 25)**:
 
 * **SQL Injection**: Payload SQLi OWASP ditolak dengan aman oleh layer validasi `FormRequest` dan *parameter binding*.
 * **HTTP Parameter Pollution**: Parameter URL duplikat dan injeksi *null-byte* (`%00`) ditangani bersih tanpa crash.
 * **Verb Tampering**: Verba HTTP berisiko (`TRACE`, `TRACK`, `CONNECT`, `DEBUG`, `PURGE`) ditolak dengan status `405 Method Not Allowed`.
-* **JSON Bomb & ReDoS**: Kedalaman JSON dibatasi maksimal 64 tingkat, payload dibatasi 2 MB, dan regex divalidasi berskala linear $O(n)$.
+* **JSON Bomb & ReDoS**: Kedalaman JSON dibatasi maksimal 64 tingkat dengan `BodyLimitsMiddleware`, body JSON dan form dibatasi 1 MiB dan body lain 50 MiB, dan regex divalidasi berskala linear $O(n)$.
 * **Isolasi Konkurensi**: Request paralel simultan berjalan terisolasi penuh di dalam lingkup Dart `Zone` tanpa kebocoran state.
 
 Jalankan suite uji keamanan secara lokal:
