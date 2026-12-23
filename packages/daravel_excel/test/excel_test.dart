@@ -331,6 +331,53 @@ void main() {
     });
   });
 
+  test(
+    'shared strings are read up to the limit, whatever their path',
+    () async {
+      final base = await Excel.raw(
+        ListExport([
+          [1],
+        ]),
+        ExcelType.xlsx,
+      );
+      final zip = await ZipReader.open(RandomAccessSource.bytes(base));
+      final writer = ZipStreamWriter.buffered();
+      for (final name in zip.entries.keys) {
+        final content = await utf8.decodeStream(zip.read(name));
+        writer.entry(name)
+          ..addString(
+            name == 'xl/_rels/workbook.xml.rels'
+                ? content.replaceFirst(
+                    '<Relationship ',
+                    '<Relationship Id="strings" Type="http://schemas.'
+                        'openxmlformats.org/officeDocument/2006/relationships/'
+                        'sharedStrings" Target="worksheets/strings.xml"/>'
+                        '<Relationship ',
+                  )
+                : content,
+          )
+          ..close();
+      }
+      final strings = writer.entry('xl/worksheets/strings.xml')
+        ..addString('<sst>');
+      final megabyte = '<a b="${'x' * (4096 - 9)}"/>' * 256;
+      for (var i = 0; i <= XlsxReader.maxPartBytes ~/ megabyte.length; i++) {
+        strings.addString(megabyte);
+      }
+      strings
+        ..addString('</sst>')
+        ..close();
+      writer.finish();
+      await expectLater(
+        XlsxReader.open(
+          RandomAccessSource.bytes([for (final part in writer.take()) ...part]),
+        ),
+        throwsA(isA<ZipFormatException>()),
+      );
+    },
+    timeout: const Timeout(Duration(minutes: 2)),
+  );
+
   group('CSV', () {
     test('every field enclosed, as PhpSpreadsheet writes', () async {
       final bytes = await Excel.raw(
