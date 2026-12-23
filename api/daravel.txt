@@ -12152,6 +12152,7 @@ member QueryBuilder.chunk(1) required FutureOr<Object?> Function(List<Map<String
 member QueryBuilder.chunkById method -> Future<void>
 member QueryBuilder.chunkById(0) required int
 member QueryBuilder.chunkById(1) required FutureOr<Object?> Function(List<Map<String, Object?>>)
+member QueryBuilder.chunkById(alias:) optional String?
 member QueryBuilder.chunkById(column:) optional String = 'id'
 member QueryBuilder.clone method -> QueryBuilder
 member QueryBuilder.count method -> Future<int>
@@ -16197,6 +16198,7 @@ member TransactionLevel.failed(0) required Object
 member TransactionLevel.failed(1) required StackTrace
 member TransactionLevel.hasFailed abstract getter -> bool
 member TransactionLevel.isLeftBehind abstract getter -> bool
+member TransactionLevel.throwIfGivenUp static method -> void
 member TransactionLevel.zoneKey field static const Symbol
 member TransactionRolledBack.connection field final String
 member TransactionRolledBack.depth field final int

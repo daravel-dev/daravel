@@ -51,6 +51,8 @@ import '../../daravel/test/database/paginate_totals_test.dart'
 import '../../daravel/test/database/pagination_cursor_values_test.dart'
     show cursorValueTests;
 import '../../daravel/test/database/plain_find_test.dart' show plainFindTests;
+import '../../daravel/test/database/query_findings_test.dart'
+    show queryFindingTests;
 import '../../daravel/test/database/query_path_test.dart' show queryPathTests;
 import '../../daravel/test/database/relation_without_key_test.dart'
     show relationWithoutKeyTests;
@@ -117,6 +119,7 @@ void main() {
   group('cache lock insert (LK-1)', () => cacheLockInsertTests(open));
   group('statements left behind', () => leftStatementTests(open));
   group('the way of a query', () => queryPathTests(open));
+  group('queries of an unusual shape', () => queryFindingTests(open));
   group('a plain find', () => plainFindTests(open));
   group('cache lock refresh (#565)', () => cacheLockRefreshTests(open));
   group(

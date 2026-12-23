@@ -13,6 +13,7 @@ import '../postgres_driver.dart' show PostgresDriver;
 import '../postgres_infinity.dart';
 import '../result_buffer.dart';
 import '../row_buffer.dart';
+import '../transaction_level.dart';
 import 'pg_alarm.dart';
 import 'pg_auth.dart';
 import 'pg_client.dart';
@@ -63,6 +64,11 @@ abstract final class _Call<T> {
   /// The work it belongs to, for one that shares its connection: cancelled
   /// before it is sent, it is not.
   CancellationToken? caller;
+
+  /// For one outside the transactions of its connection, where to ask whether
+  /// the `DB.transaction` on another connection it belongs to was given up:
+  /// it may be sent from another zone, and then it is not.
+  Zone? asker;
 
   /// When it is cancelled ([pgNow]).
   int deadline;
@@ -1053,10 +1059,20 @@ final class PgWireConnection implements PgConnection {
               ..size = 0;
             reads.waiting.insert(0, call);
             _nextRead(reads);
-          } else {
-            _send(call);
+            return;
           }
-          return;
+          try {
+            call.asker?.run(TransactionLevel.throwIfGivenUp);
+          } catch (error) {
+            // Nobody asks for it any more, so this is its answer.
+            call
+              ..error = error
+              ..answered = true;
+          }
+          if (call.error == null) {
+            _send(call);
+            return;
+          }
         }
       }
     } else if (call.asks && call.error == null) {
@@ -1236,6 +1252,9 @@ final class PgWireConnection implements PgConnection {
 
   Future<T> _enter<T>(_Call<T> call, {required bool isLate}) {
     queries++;
+    if (call.transaction == null) {
+      call.asker = TransactionLevel.zoneToAsk;
+    }
     if (_reads case final reads?) {
       if (isLate) {
         _tooLate(call);
@@ -1812,13 +1831,14 @@ final class PgWireConnection implements PgConnection {
         final before = writer.length;
         try {
           call.caller?.throwIfCancelled();
+          call.asker?.run(TransactionLevel.throwIfGivenUp);
           call
             ..closes = 0
             ..number = _number;
           _writeTo(writer, call);
           _number = (_number + 1) % _numbers;
         } catch (error) {
-          // A value that cannot be sent: nothing of this one is.
+          // Given up, or a value that cannot be sent: nothing of this one is.
           writer.goBack(before);
           call.error = error;
           unsent.add(call);

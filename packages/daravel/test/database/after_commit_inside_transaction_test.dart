@@ -81,11 +81,6 @@ void main() {
 }
 
 void _tests(String store, [String Function()? url]) {
-  // SQLite has one connection, and `legacy` is not in its transaction: a lock
-  // there cannot be taken before that ends.
-  final waits = url == null && store == 'database'
-      ? 'the lock would wait for the outer transaction'
-      : null;
   late Application app;
   late Directory dir;
   late MemoryHandler log;
@@ -158,7 +153,7 @@ void _tests(String store, [String Function()? url]) {
       await Queue.dispatch(const Only('a'));
       expect(await queued(), 1, reason: 'the lock was given back');
     });
-  }, skip: waits);
+  });
 
   test('a commit of the outer one keeps both', () async {
     await app.run(() async {
@@ -169,7 +164,7 @@ void _tests(String store, [String Function()? url]) {
       await Queue.dispatch(const Only('a'));
       expect(await queued(), 1, reason: 'the lock is still held');
     });
-  }, skip: waits);
+  });
 
   test('a savepoint of the outer one that rolls back gives it back', () async {
     await app.run(() async {
@@ -185,7 +180,7 @@ void _tests(String store, [String Function()? url]) {
       });
       expect(await queued(), 1);
     });
-  }, skip: waits);
+  });
 
   test('pushed with beforeCommit, a rollback gives the lock back', () async {
     await app.run(() async {
@@ -199,6 +194,39 @@ void _tests(String store, [String Function()? url]) {
       expect(await queued(), 0);
       await Queue.dispatch(const Only('a'));
       expect(await queued(), 1);
+    });
+  });
+
+  test('pushed with beforeCommit inside the inner one, the lock goes with the '
+      'row of the outer one', () async {
+    await app.run(() async {
+      Future<void> dispatch(String id) async =>
+          Queue.dispatch(Only(id)).beforeCommit();
+      // The inner one rolls back: the row and the lock stay.
+      await DB.transaction(() async {
+        await expectLater(
+          onLegacy(() async {
+            await dispatch('kept');
+            throw boom;
+          }),
+          throwsA(same(boom)),
+        );
+        expect(await queued(), 1);
+      });
+      await Queue.dispatch(const Only('kept'));
+      expect(await queued(), 1, reason: 'the lock is still held');
+
+      // The outer one does: both are gone.
+      await expectLater(
+        DB.transaction(() async {
+          await onLegacy(() => dispatch('gone'));
+          throw boom;
+        }),
+        throwsA(same(boom)),
+      );
+      expect(await queued(), 1);
+      await Queue.dispatch(const Only('gone'));
+      expect(await queued(), 2, reason: 'the lock was given back');
     });
   });
 
@@ -218,7 +246,7 @@ void _tests(String store, [String Function()? url]) {
       final due = await DB.table('jobs').value<int>('available_at');
       expect(due! - Clock.now().millisecondsSinceEpoch ~/ 1000, 30);
     });
-  }, skip: waits);
+  });
 
   test('a queue outside the database keeps the job, and its lock', () async {
     await app.run(() async {
@@ -233,9 +261,11 @@ void _tests(String store, [String Function()? url]) {
       );
       expect(await queued('memory'), 1);
       await dispatch();
-      expect(await queued('memory'), 1);
+      // A lock in the database is a row of the outer transaction, and gone
+      // with it, as in Laravel. A store outside the database keeps it.
+      expect(await queued('memory'), store == 'database' ? 2 : 1);
     });
-  }, skip: waits);
+  });
 
   /// A transaction whose timeout passes in the body of one on `legacy`, which
   /// runs [body] first and then commits.

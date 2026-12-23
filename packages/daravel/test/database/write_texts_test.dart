@@ -230,7 +230,7 @@ void main() {
       }
 
       expect(of(.sqlite), (
-        'INSERT INTO "t" ("a", "b") VALUES (?, ?) RETURNING "id"',
+        'INSERT INTO "t" ("a", "b") VALUES (?, ?) RETURNING "t"."id"',
         'UPDATE "t" SET "a" = ?, "b" = ? WHERE "id" = ?',
         'DELETE FROM "t" WHERE "id" = ?',
       ));
@@ -295,7 +295,10 @@ void main() {
         grammar.compileInsertGetId('t', {'a': 1}, 'id').sql;
     expect(insert(custom), 'INSERT INTO [t] ([a]) VALUES (@p1) RETURNING [id]');
     expect(WriteTexts.length, 0);
-    expect(insert(sqlite), 'INSERT INTO "t" ("a") VALUES (?) RETURNING "id"');
+    expect(
+      insert(sqlite),
+      'INSERT INTO "t" ("a") VALUES (?) RETURNING "t"."id"',
+    );
     expect(insert(custom), 'INSERT INTO [t] ([a]) VALUES (@p1) RETURNING [id]');
   });
 
