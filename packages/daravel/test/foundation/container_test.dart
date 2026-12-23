@@ -130,6 +130,59 @@ void main() {
       );
     });
 
+    group('a scope nobody waits for', () {
+      Future<List<String>> run(
+        FutureOr<void> Function(Scope scope) body,
+      ) async {
+        final events = <String>[];
+        final c = Container();
+        c.startScopedWith(
+          {#mine: 'mine'},
+          'test',
+          (scope) {
+            expect(c.currentScope, same(scope));
+            expect(Zone.current[#mine], 'mine');
+            scope.onDispose(() {
+              expect(Zone.current[#mine], 'mine');
+              events.add('disposed');
+            });
+            return body(scope);
+          },
+          onUncaughtError: (error, _) => events.add('uncaught $error'),
+          onFailure: (error, _) =>
+              events.add('failed $error, scope ${c.currentScope?.name}'),
+        );
+        events.add('returned');
+        await pumpEventQueue();
+        return events;
+      }
+
+      test('ends once its body has', () async {
+        expect(await run((_) {}), ['returned', 'disposed']);
+        expect(await run((_) async {}), ['returned', 'disposed']);
+        expect(await run((_) => Future<void>.delayed(Duration.zero)), [
+          'returned',
+          'disposed',
+        ]);
+      });
+
+      test('fails outside, once it has ended', () async {
+        const failed = ['returned', 'disposed', 'failed boom, scope null'];
+        expect(await run((_) => throw 'boom'), failed);
+        expect(await run((_) async => throw 'boom'), failed);
+      });
+
+      test('tells of stray errors and of a disposer that throws', () async {
+        expect(
+          await run((scope) {
+            unawaited(Future<void>.error('stray'));
+            scope.onDispose(() => throw 'disposer');
+          }),
+          ['returned', 'uncaught stray', 'disposed', startsWith('uncaught ')],
+        );
+      });
+    });
+
     test('an uncaught async error before completion fails the scope', () async {
       final c = Container();
       await expectLater(

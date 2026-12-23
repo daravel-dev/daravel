@@ -27,6 +27,7 @@ import 'postgres/pg_shared_reads.dart';
 import 'postgres/pg_writer.dart';
 import 'query_executor.dart';
 import 'savepoint_executor.dart';
+import 'transaction_level.dart';
 
 /// SSL modes exposed without leaking the `postgres` package type.
 enum PostgresSslMode {
@@ -1435,6 +1436,7 @@ final class PostgresDriver
       ended = ConnectionWaits.current?.begin(pool, maxConnections);
       _waitedFor(0, PoolWaitProbe.current, poolWaits);
       ended?.call(connected: true);
+      TransactionLevel.throwIfGivenUp();
       running = _limited(
         (timeout, work) => run(connection, bindings, timeout, work),
         limit,
@@ -1552,6 +1554,7 @@ final class PostgresDriver
             try {
               wait = pgNow() - asked;
               _connected(wait!, probe, poolWait);
+              TransactionLevel.throwIfGivenUp();
               final result = await _traced(
                 () => _limited(
                   (timeout, work) => run(connection, values, timeout, work),
@@ -1597,6 +1600,7 @@ final class PostgresDriver
       try {
         _connected(since - asked, probe, poolWait);
         ended?.call(connected: true);
+        TransactionLevel.throwIfGivenUp();
         final result = await _limited(
           (timeout, work) => run(connection, values, timeout, work),
           limit,
@@ -1714,6 +1718,7 @@ final class PostgresDriver
       if (left <= Duration.zero) {
         throw cause;
       }
+      TransactionLevel.throwIfGivenUp();
       _sentAgain++;
       final result = await _limited(
         _inTime(connection, run, values, since, left),

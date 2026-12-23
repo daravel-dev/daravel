@@ -15,7 +15,9 @@ final class ChaosProxy {
   final Process _process;
   final StreamIterator<String> _lines;
 
-  /// Where the client under test connects to.
+  /// Where the client under test connects to: on this machine, also when the
+  /// server behind it is somewhere else.
+  String get host => '127.0.0.1';
   final int port;
 
   /// Commands wait for the answer of the one before.

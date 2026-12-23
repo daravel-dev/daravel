@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:developer' show Timeline;
 import 'dart:isolate';
 
 import 'package:daravel/daravel.dart';
@@ -354,19 +355,13 @@ void main() {
     expect(c.state, CoordinatorState.lagging);
 
     // Six calls of 15 ms put off ahead of it: about 90 ms before it is
-    // reached, past its 30 ms deadline (the deadline is wall clock, as
-    // workers and the coordinator share no other).
+    // reached, past its 30 ms deadline (on the clock that workers and
+    // the coordinator share).
     final ahead = [
       for (var i = 0; i < 6; i++) raw.call('bulk', {'v': i}),
     ];
     unawaited(
-      raw.call(
-        'expiring',
-        const _Expiring(),
-        deadline: DateTime.now()
-            .add(const Duration(milliseconds: 30))
-            .microsecondsSinceEpoch,
-      ),
+      raw.call('expiring', const _Expiring(), deadline: Timeline.now + 30000),
     );
     await Future.wait(ahead);
     await pumpEventQueue();

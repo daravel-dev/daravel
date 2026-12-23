@@ -52,8 +52,32 @@ final class Compilation {
       return _numbered(sql, values);
     }
     // Sent as it is: the server finds its own `?`.
-    bindings.addAll(values.take('?'.allMatches(sql).length));
+    if (values.isEmpty) {
+      return sql;
+    }
+    final (count, inText) = SqlBindings.countPositional(
+      sql,
+      mysql: grammar.dialect.isMySqlFamily,
+    );
+    _checkCount(sql, count, values, inText: inText);
+    bindings.addAll(values.take(count));
     return sql;
+  }
+
+  static void _checkCount(
+    String sql,
+    int count,
+    List<Object?> values, {
+    required bool inText,
+  }) {
+    if (inText && count < values.length) {
+      throw ArgumentError.value(
+        sql,
+        'sql',
+        'It has $count placeholder(s) for ${values.length} binding(s): a ? '
+            'inside a string or a comment is text',
+      );
+    }
   }
 
   String _numbered(String sql, List<Object?> values) {
@@ -79,14 +103,7 @@ final class Compilation {
         buffer.write(index < values.length ? bind(values[index++]) : '?');
       }
     }
-    if (inText && index < values.length) {
-      throw ArgumentError.value(
-        sql,
-        'sql',
-        'It has $index placeholder(s) for ${values.length} binding(s): a ? '
-            'inside a string or a comment is text',
-      );
-    }
+    _checkCount(sql, index, values, inText: inText);
     return '$buffer';
   }
 }
@@ -538,7 +555,7 @@ abstract class QueryGrammar {
       final sql = match[1]!;
       final count = numbered
           ? SqlBindings.countNumbered(sql)
-          : '?'.allMatches(sql).length;
+          : SqlBindings.countPositional(sql, mysql: dialect.isMySqlFamily).$1;
       final end = bound + count > raw.bindings.length
           ? raw.bindings.length
           : bound + count;
@@ -815,6 +832,7 @@ abstract class QueryGrammar {
           idColumn,
           () => _returning(
             _compileInsert(table, [row], ignore: false),
+            table,
             idColumn,
           ).sql,
         ),
@@ -822,10 +840,10 @@ abstract class QueryGrammar {
       );
     }
     final base = compileInsert(table, [row]);
-    return supportsReturning ? _returning(base, idColumn) : base;
+    return supportsReturning ? _returning(base, table, idColumn) : base;
   }
 
-  CompiledQuery _returning(CompiledQuery insert, String column) =>
+  CompiledQuery _returning(CompiledQuery insert, String table, String column) =>
       CompiledQuery('${insert.sql} RETURNING ${wrap(column)}', insert.bindings);
 
   /// The texts this grammar keeps ([WriteTexts]). Only the framework's own
@@ -1197,6 +1215,20 @@ final class SqliteQueryGrammar extends QueryGrammar {
 
   @override
   WriteTexts? get _texts => WriteTexts.of(dialect);
+
+  /// With the table before the column: SQLite reads a quoted name alone that
+  /// is no column as a string, and would give back the name. Not its alias,
+  /// which SQLite does not know there.
+  @override
+  CompiledQuery _returning(CompiledQuery insert, String table, String column) =>
+      column.contains('.')
+      ? super._returning(insert, table, column)
+      : CompiledQuery(
+          '${insert.sql} RETURNING '
+          '${wrap(QueryAst.withoutAlias(table).split('.').last)}.'
+          '${wrap(column)}',
+          insert.bindings,
+        );
 
   /// `GLOB`, which compares by case where SQLite's `LIKE` does not.
   @internal

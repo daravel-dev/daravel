@@ -5,6 +5,7 @@ import 'package:crypto/crypto.dart';
 
 import '../server/coordinator.dart';
 import 'cache.dart';
+import 'stores.dart';
 
 /// A store whose entries can carry tags (Laravel's `TaggableStore`):
 /// `Cache.tags(['posts']).put(...)`, then `Cache.tags(['posts']).flush()`
@@ -72,12 +73,17 @@ final class TagSetCacheStore
   static Future<Object?> _strict(CacheStore store, String key) =>
       store is StrictReadCacheStore ? store.getStrict(key) : store.get(key);
 
-  Future<String> _resetTag(String name) async {
+  /// Gives tag [name] a new id; for a [flush] also when the store comes to
+  /// it after the call timed out, as it does to every other flush.
+  Future<String> _resetTag(String name, {bool flush = false}) async {
+    final store = this.store;
     final id = [
       for (var i = 0; i < 12; i++)
         _random.nextInt(256).toRadixString(16).padLeft(2, '0'),
     ].join();
-    await store.forever(_tagKey(name), id);
+    await (flush && store is ProcessStore
+        ? store.putHoweverLate(_tagKey(name), id)
+        : store.forever(_tagKey(name), id));
     return id;
   }
 
@@ -170,7 +176,7 @@ final class TagSetCacheStore
   @override
   Future<void> flush() async {
     for (final name in names) {
-      await _resetTag(name);
+      await _resetTag(name, flush: true);
     }
   }
 

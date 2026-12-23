@@ -102,7 +102,7 @@ void _suite(String url) {
   /// The heartbeat of [worker] expires.
   Future<void> silence(String worker) async {
     final keys = await client
-        .scan(match: '${prefix}daravel:broadcast:server:host:1/$worker')
+        .scan(match: '${prefix}daravel:broadcast:server:host:1/$worker*')
         .toList();
     expect(keys, hasLength(1));
     await client.del(keys);

@@ -886,15 +886,19 @@ final class BelongsToMany<R extends Model> extends Relation<R> {
   }
 
   /// Inserts pivot rows linking [parent] to [ids] (keys or models), with
-  /// the extra [pivot] columns. Many rows are inserted in batches the
-  /// database takes, together in one transaction.
+  /// the extra [pivot] columns; no ids, no query. Many rows are inserted in
+  /// batches the database takes, together in one transaction.
   Future<void> attach(
     Model parent,
     DatabaseManager db,
     Object ids,
     Map<String, Object?> pivot,
   ) async {
-    final batches = _attachBatches(_pivotRows(parent, _ids(ids), pivot));
+    final rows = _pivotRows(parent, _ids(ids), pivot);
+    if (rows.isEmpty) {
+      return;
+    }
+    final batches = _attachBatches(rows);
     if (batches.length == 1) {
       await _pivot(db).insert(batches.single);
     } else {

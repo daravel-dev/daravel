@@ -529,6 +529,83 @@ final class Container {
     return completer.future;
   }
 
+  /// [runScopedWith] for a [body] whose end nobody waits for: without a
+  /// future when it is done at once. The scope then ends a microtask later,
+  /// as it does after an `await`, so that what [body] left to one finds it.
+  ///
+  /// What [body] fails with goes to [onFailure], outside the scope and once
+  /// that has ended; everything else to [onUncaughtError].
+  @internal
+  void startScopedWith(
+    Map<Object?, Object?> zoneValues,
+    String scopeName,
+    FutureOr<void> Function(Scope scope) body, {
+    required void Function(Object error, StackTrace stackTrace) onUncaughtError,
+    required void Function(Object error, StackTrace stackTrace) onFailure,
+  }) {
+    final scope = Scope._(scopeName, this);
+    final outer = Zone.current;
+    runZonedGuarded<void>(
+      () {
+        FutureOr<void> pending;
+        try {
+          pending = body(scope);
+        } catch (error, stackTrace) {
+          pending = Future<void>.error(error, stackTrace);
+        }
+        if (pending is Future<void>) {
+          _end(scope, pending, outer, onUncaughtError, onFailure);
+          return;
+        }
+        // Only what the scope is to dispose of needs its zone.
+        final zone = Zone.current;
+        Zone.root.scheduleMicrotask(() {
+          if (!scope._disposeEmpty()) {
+            zone.run(
+              () => _end(scope, null, outer, onUncaughtError, onFailure),
+            );
+          }
+        });
+      },
+      onUncaughtError,
+      zoneValues: <Object?, Object?>{
+        _containerKey: this,
+        _scopeKey: scope,
+        ...zoneValues,
+      },
+    );
+  }
+
+  /// The end of a [scope] of [startScopedWith], once [pending] has come.
+  static Future<void> _end(
+    Scope scope,
+    Future<void>? pending,
+    Zone outer,
+    void Function(Object error, StackTrace stackTrace) onUncaughtError,
+    void Function(Object error, StackTrace stackTrace) onFailure,
+  ) async {
+    Object? failure;
+    StackTrace? failureTrace;
+    if (pending != null) {
+      try {
+        await pending;
+      } catch (error, stackTrace) {
+        failure = error;
+        failureTrace = stackTrace;
+      }
+    }
+    try {
+      if (!scope._disposeEmpty()) {
+        await scope.dispose();
+      }
+    } catch (error, stackTrace) {
+      onUncaughtError(error, stackTrace);
+    }
+    if (failure != null) {
+      outer.runBinaryGuarded(onFailure, failure, failureTrace!);
+    }
+  }
+
   /// A zone forked from [Zone.root] whose only value is this container: no
   /// scope, no cancellation token, no transaction, no query capture of
   /// whoever forks it. For [runDetached].

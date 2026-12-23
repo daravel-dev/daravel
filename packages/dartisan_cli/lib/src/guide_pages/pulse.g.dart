@@ -179,8 +179,8 @@ application: one asked for by a dashboard request inside a transaction
 runs on a connection of its own. Called directly inside such a
 transaction, or inside a transaction on another connection that itself
 runs inside one on the storage's connection, the database storage's
-`store` writes nothing and answers `false` rather than wait for that
-transaction (on SQLite, for ever); the next write has the data. The
+`store` writes nothing and answers `false` rather than become part of that
+transaction, whose rollback would lose the data; the next write has it. The
 dashboard's reads that use the transaction's connection (the database
 storage, any storage the application binds, the database queue's sizes
 and failed jobs) are a savepoint of that transaction, so one that fails

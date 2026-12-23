@@ -1,0 +1,3 @@
+### Fixed
+
+- `REVERB_SCALING_ENABLED` with the database: three events that were lost although they committed within the minute the guide promises. One in a transaction that was open as a server started, when it had been sent before every event that server found in the table. One that committed in the last second of the minute: a server gave it up without looking once more. And one whose own transaction took a minute: it was deleted by the time it was sent, before the other servers had read it. A relayed event is now deleted a minute after it could be read. While servers of 1.32 run beside those of 1.33, they still delete by the time an event was sent.
