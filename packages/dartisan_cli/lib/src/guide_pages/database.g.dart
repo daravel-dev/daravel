@@ -955,10 +955,10 @@ once:
 
 | Your application | `DB_PGSQL_SHARED_READS=8` |
 |---|---|
-| More requests at once than the pool has connections (above some 16 in each isolate with a pool of 10), most of them short reads | gains. In our test with 64 requests at once, an isolate used 19 to 25 % less CPU, the median answer came 22 to 26 % sooner, and it served 24 to 32 % more requests; the slowest 1 % came no sooner. With 256 at once it was 13 to 20 % less CPU |
+| More requests at once than the pool has connections (above some 16 in each isolate with a pool of 10), most of them short reads | gains. In our test with 64 requests at once, an isolate used 19 to 25 % less CPU, the median answer came 22 to 26 % sooner, and it served 24 to 32 % more requests; the slowest 1 % came no sooner, and for a page of 50 later (after 24 ms instead of 18). With 256 at once it was 13 to 20 % less CPU |
 | As many requests as connections, or a few more | stays the same: a free connection is always taken first |
 | Writes, transactions, long reports, large results | stay the same: they get a connection alone, as always |
-| `DB_PGSQL_CLIENT=package`, MySQL, MariaDB | stays the same: nothing is shared |
+| `DB_PGSQL_CLIENT=package` | stays the same: nothing is shared |
 
 Only a query that looks harmless shares: a single plain `SELECT` outside a
 transaction, without `FOR UPDATE` or `FOR SHARE`, `WITH` or a comment, and with
@@ -1003,6 +1003,62 @@ Two more things to know:
 A transaction does not wait longer because of it: as soon as one waits, a
 connection takes no new reads (another one as well, when a read on the first
 hangs on a lock) until the transaction has had it.
+
+MySQL and MariaDB have a setting of their own, which works differently:
+[Short reads in one write on MySQL and MariaDB](#short-reads-in-one-write-on-mysql-and-mariadb).
+
+### Short reads in one write on MySQL and MariaDB
+
+With `DB_MYSQL_SHARED_READS=8`, short reads that wait for a connection go out
+together: the read that gets one takes up to seven others along, in one write.
+Their results are given out when all the answers are there. It is off by
+default, and helps only when more short reads come at once than the pool has
+connections. While a connection is free, nothing changes. In our test with 64
+requests at once, a pool of 10 and MySQL 8.4, an isolate used 27 to 31 % less
+CPU for one record with its author and served 37 to 48 % more requests, and 12
+to 15 % less for a page of 50 with 13 to 18 % more. The slowest 1 % came no
+sooner, and for the page up to 2 ms later.
+
+As on PostgreSQL, only a single plain `SELECT` outside a transaction shares,
+without `FOR UPDATE`, `WITH` or a comment, with no call but of well-known
+functions, and only when it was short before: here a query runs alone when the
+server needs more than half a millisecond for it. It must have bindings too,
+and its statement must already be prepared on that connection: an application
+with more distinct statements than `DB_STATEMENT_CACHE_SIZE` gains less. All
+others run as if the setting were off. Daravel does not see a function behind a
+view: leave the setting off when your queries reach one of your own that
+writes, takes a lock or changes a setting.
+
+What it costs:
+
+- A connection that is lost fails every read on it, up to eight, and Daravel
+  sends none of them again. So does a restart or a failover of the server.
+- A migration that changes the columns of a table on a live server can fail
+  the reads that are on their way, once for each connection and up to eight
+  each time. The connection is closed, and the next read opens another.
+- A short read waits for the slowest one that was sent with it, and the next
+  ones wait too.
+- A database server that has no CPU to spare gets slower with it: leave it off
+  there. In our test on a server with two busy cores, beside five queries of
+  2 ms at a time, the slowest 5 % of the short reads came after 13 to 15 ms
+  instead of 6, and 12 % fewer were served. With cores to spare the slowest 5 %
+  came no later than without the setting.
+- A read that passes its deadline is stopped on the server only when it is
+  alone. Otherwise its caller gets the error at the deadline, and the server
+  finishes the query.
+
+It needs MySQL or MariaDB itself at the other end:
+
+| Between Daravel and the database | `DB_MYSQL_SHARED_READS` |
+|---|---|
+| ProxySQL, MaxScale | refused: they do not answer several commands in one write in order |
+| Amazon Aurora | refused: not tried |
+| Amazon RDS Proxy | not tried; leave the setting off |
+
+Daravel checks this on each new connection. If the first one does not pass, the
+connection fails with a `ConfigException` that names the reason. If a later one
+does not, after a failover for example, a warning is logged and each query has
+a connection to itself from then on.
 
 ### How PostgreSQL may ask for the password
 
@@ -1095,6 +1151,12 @@ procedure, a function or an event. The error comes wherever Daravel cannot tell
 that such a statement, and nothing else, ended the transaction. For a
 script, a procedure or a trigger, give the migration
 `bool get withinTransaction => false`.
+
+Outside a migration, a body of `DB.transaction` that sends `COMMIT` or
+`ROLLBACK` as SQL, also in a script, has ended its transaction on MySQL and
+MariaDB. Its next statement fails and is not sent, unless it is
+`START TRANSACTION` or `BEGIN`. Return from the body to commit, and throw to
+roll back.
 
 Only one process at a time migrates a database. `migrate`,
 `migrate:rollback`, `migrate:reset` and `migrate:fresh` hold a lock of the

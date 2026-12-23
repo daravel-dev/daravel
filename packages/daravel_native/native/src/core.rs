@@ -249,6 +249,7 @@ impl Core {
                     // One that left HTTP may have ended in the last turn: who
                     // waits for its place is taken in now or never.
                     self.http.upgraded = self.pipes.adopted();
+                    self.http.parting = self.pipes.parting();
                     self.http.stop(cx!(self));
                 }
                 5 => self.pipes.connect(rec, cx!(self))?,

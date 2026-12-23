@@ -10,7 +10,11 @@ import 'package:test/test.dart';
 // runs others. Not published (.pubignore): the imports reach into the
 // workspace.
 import '../../daravel/test/database/database_outage_test.dart'
-    show connectionLimitTests, databaseOutageTests, limitedUser;
+    show
+        connectionLimitTests,
+        databaseOutageTests,
+        limitedUser,
+        sharedReadTests;
 import '../../daravel/test/database/idempotent_database_test.dart'
     show idempotentDatabaseTests;
 import '../../daravel/test/database/jwt_denylist_database_test.dart'
@@ -42,16 +46,34 @@ void main() {
   group('JWT denylist', () => jwtDenylistDatabaseTests(server()));
   group('maintenance mode', () => maintenanceDatabaseTests(server()));
   group('a release that is lost', () => lostReleaseDatabaseTests(server()));
+  for (final shared in [false, true]) {
+    group(
+      'a server that is gone${shared ? ', shared reads' : ''}',
+      () => databaseOutageTests(
+        server(),
+        env: {if (shared) 'DB_MYSQL_SHARED_READS': '8'},
+        refusesAfterCommit: true,
+        sleep: 'SELECT SLEEP(5)',
+        slowWrite: "INSERT INTO orders (item) SELECT CONCAT('slow', SLEEP(5))",
+        // KILL takes no subquery, and a prepared one no user variable.
+        kill:
+            "SET @id = (SELECT id FROM information_schema.processlist "
+            "WHERE info LIKE '%SLEEP(5)%' AND id <> CONNECTION_ID() LIMIT 1); "
+            "SET @kill = IF(@id IS NULL, 'DO 0', CONCAT('KILL ', @id)); "
+            'PREPARE stop FROM @kill; EXECUTE stop; DEALLOCATE PREPARE stop',
+      ),
+    );
+  }
+
   group(
-    'a server that is gone',
-    () => databaseOutageTests(
+    'reads that share a connection',
+    () => sharedReadTests(
       server(),
-      sleep: 'SELECT SLEEP(5)',
-      slowWrite: "INSERT INTO orders (item) SELECT CONCAT('slow', SLEEP(5))",
-      // KILL takes no subquery, and a prepared one no user variable.
-      kill:
-          "SET @id = (SELECT id FROM information_schema.processlist "
-          "WHERE info LIKE '%SLEEP(5)%' AND id <> CONNECTION_ID() LIMIT 1); "
+      setting: 'DB_MYSQL_SHARED_READS',
+      // The newest is that of the application under test.
+      endSession:
+          'SET @id = (SELECT id FROM information_schema.processlist '
+          'WHERE id <> CONNECTION_ID() ORDER BY id DESC LIMIT 1); '
           "SET @kill = IF(@id IS NULL, 'DO 0', CONCAT('KILL ', @id)); "
           'PREPARE stop FROM @kill; EXECUTE stop; DEALLOCATE PREPARE stop',
     ),

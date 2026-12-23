@@ -62,7 +62,11 @@ void main() {
 
   group(
     'PostgreSQL, reads that share a connection',
-    () => sharedReadTests(StoreServer.postgres(url, 'outage_lines')),
+    () => sharedReadTests(
+      StoreServer.postgres(url, 'outage_lines'),
+      setting: 'DB_PGSQL_SHARED_READS',
+      endSession: endSessions,
+    ),
   );
   for (final client in ['daravel', 'package']) {
     group(
@@ -93,11 +97,17 @@ const String endSessions =
     'SELECT pg_terminate_backend(pid) FROM pg_stat_activity '
     'WHERE pid <> pg_backend_pid() AND datname = current_database()';
 
-/// Reads that share a connection (`DB_PGSQL_SHARED_READS`): all of them only
-/// read, so none of them is in doubt, whatever becomes of the connection.
-void sharedReadTests(StoreServer server) {
+/// Reads that share a connection ([setting]): all of them only read, so none
+/// of them is in doubt, whatever becomes of the connection. [endSession] ends
+/// it on the server. `daravel_mysql/test/database_stores_test.dart` runs this
+/// on MySQL and MariaDB.
+void sharedReadTests(
+  StoreServer server, {
+  required String setting,
+  required String endSession,
+}) {
   server.prepare();
-  const env = {'DB_PGSQL_SHARED_READS': '8', 'DB_POOL_SIZE': '1'};
+  final env = {setting: '8', 'DB_POOL_SIZE': '1'};
 
   Future<List<int>> statuses(Iterable<Future<TestResponse>> answers) async => [
     for (final answer in await Future.wait(answers))
@@ -151,7 +161,7 @@ void sharedReadTests(StoreServer server) {
       ];
       final writes = [for (var i = 0; i < 4; i++) outage.client.get('/insert')];
       await Future<void>.delayed(Duration(microseconds: 500 * round));
-      final ending = admin.run(() => DB.unprepared(endSessions));
+      final ending = admin.run(() => DB.unprepared(endSession));
       if (round.isOdd) {
         // Also what they are sent on next.
         proxy.away();
@@ -848,7 +858,8 @@ final class _Outage {
             (_) => DB.transaction(() async {
               await DB.table('orders').insert({'item': 'bench'});
               await DB.unprepared('COMMIT');
-              return DB.select('SELECT * from orders');
+              // With a value: MySQL has a text without one checked first.
+              return DB.select('SELECT * from orders WHERE id > ?', [0]);
             }),
           )
           ..get(

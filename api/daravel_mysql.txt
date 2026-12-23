@@ -33,6 +33,7 @@ ctor MySqlDriver.new(queryTimeout:) optional Duration? = const Duration(seconds:
 ctor MySqlDriver.new(secure:) optional bool = false
 ctor MySqlDriver.new(securityContext:) optional SecurityContext?
 ctor MySqlDriver.new(serverPublicKey:) optional String?
+ctor MySqlDriver.new(sharedReads:) optional int = 0
 ctor MySqlDriver.new(sslCa:) optional String?
 ctor MySqlDriver.new(statementCacheSize:) optional int = defaultStatementCacheSize
 ctor MySqlDriver.new(statementTimeoutMode:) optional StatementTimeoutMode = StatementTimeoutMode.server
@@ -151,6 +152,7 @@ member MySqlDriver.sessionTimeoutStatement static method -> String
 member MySqlDriver.sessionTimeoutStatement(0) required Duration
 member MySqlDriver.sessionTimeoutStatement(dialect:) optional SqlDialect = SqlDialect.mysql
 member MySqlDriver.sessionTimeoutStatement(version:) required String?
+member MySqlDriver.sharedReads field final int
 member MySqlDriver.singleStatementCacheSize field static const int
 member MySqlDriver.singleStatementMaxLength field static const int
 member MySqlDriver.sqlModeFor static method -> String?

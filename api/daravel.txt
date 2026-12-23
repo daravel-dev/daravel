@@ -1743,6 +1743,8 @@ ctor PersonalAccessToken.new(name:) required String
 ctor PersonalAccessToken.new(tokenHash:) required String
 ctor PersonalAccessToken.new(tokenableId:) required Object
 ctor PersonalAccessToken.new(tokenableType:) required String
+ctor PgReadHistory.new generative
+ctor PgRoundTrip.new generative
 ctor PhpJsonEncoder.new const generative
 ctor PhpJsonEncoder.new(emptyMapsAsArrays:) optional bool = true
 ctor PhpJsonEncoder.new(escapeSlashes:) optional bool = true
@@ -4190,6 +4192,8 @@ lib database_driver.dart ColumnRows
 lib database_driver.dart ColumnSelect
 lib database_driver.dart ColumnTable
 lib database_driver.dart OpenTransaction
+lib database_driver.dart PgReadHistory
+lib database_driver.dart PgRoundTrip
 lib database_driver.dart ResultBuffer
 lib database_driver.dart RowBuffer
 lib database_driver.dart RowBufferSize
@@ -7184,6 +7188,9 @@ member DatabaseConfig.connections field final Map<String, ConnectionConfig>
 member DatabaseConfig.defaultConnection field final String
 member DatabaseConfig.key getter -> String
 member DatabaseConfig.logConnections field final bool
+member DatabaseConfig.mysqlSharedReadsOption static method -> int
+member DatabaseConfig.mysqlSharedReadsOption(0) required Object?
+member DatabaseConfig.mysqlSharedReadsOption(connection:) required String
 member DatabaseConfig.poolSizeOption static method -> int?
 member DatabaseConfig.poolSizeOption(0) required Object?
 member DatabaseConfig.poolSizeOption(connection:) required String
@@ -11521,6 +11528,21 @@ member PersonalAccessToken.toJson method -> Map<String, Object?>
 member PersonalAccessToken.tokenHash field final String
 member PersonalAccessToken.tokenableId field final Object
 member PersonalAccessToken.tokenableType field final String
+member PgReadHistory.doubtfulTime field static const int
+member PgReadHistory.isShort field var bool
+member PgReadHistory.maxSize field static const int
+member PgReadHistory.maxTime field static const int
+member PgReadHistory.ran method -> void
+member PgReadHistory.ran(0) required int
+member PgReadHistory.ran(1) required int
+member PgReadHistory.ran(2) required int
+member PgReadHistory.ran(3) required int
+member PgReadHistory.restTime field static const int
+member PgReadHistory.wasLong method -> void
+member PgReadHistory.wasLong(0) required int
+member PgRoundTrip.time getter -> int
+member PgRoundTrip.without method -> int
+member PgRoundTrip.without(0) required int
 member PhpJsonEncoder.convert method -> String
 member PhpJsonEncoder.convert(0) required Object?
 member PhpJsonEncoder.emptyMapsAsArrays field final bool
@@ -17798,6 +17820,8 @@ type PendingDispatch final class implements Future<Object?>
 type PendingMail final class
 type PendingRequest final class
 type PersonalAccessToken final class
+type PgReadHistory final class
+type PgRoundTrip final class
 type PhpJsonEncoder final class
 type PhpObject final class
 type Policy <T extends Object> abstract class
