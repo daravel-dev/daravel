@@ -6,12 +6,16 @@
 // in packages/daravel_mysql/lib/src/wire/VENDORED.md.
 // @dart=3.6
 // ignore_for_file: close_sinks
+// ignore_for_file: experimental_member_use
 
 import 'dart:async';
 import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
+
+import 'package:daravel/daravel.dart' show ClientSockets;
+
 import '../../mysql_protocol.dart';
 import '../../exception.dart';
 import '../mysql_protocol/column_utils.dart';
@@ -291,10 +295,18 @@ class MySQLConnection {
     // logger.d("Establishing socket connection");
     // TLS goes through RawSocket, which the driver can close during a
     // handshake the server never answers (see RawSocketAdapter).
-    final Socket socket = secure
-        ? RawSocketAdapter(
-            await RawSocket.connect(host, port, timeout: socketTimeout))
-        : await Socket.connect(host, port, timeout: socketTimeout);
+    // Daravel: a plain connection may be the native engine's.
+    final opener = ClientSockets.openerFor(
+      host as Object,
+      client: 'MySQL',
+      secure: secure,
+    );
+    final Socket socket = opener != null
+        ? RawSocketAdapter(await opener(host, port, timeout: socketTimeout))
+        : secure
+            ? RawSocketAdapter(
+                await RawSocket.connect(host, port, timeout: socketTimeout))
+            : await Socket.connect(host, port, timeout: socketTimeout);
     // logger.d("Socket connection established");
     if (socket.address.type != InternetAddressType.unix) {
       // no support for extensions on sockets
