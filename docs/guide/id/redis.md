@@ -43,7 +43,7 @@ terhubung sampai sesuatu memakai Redis, jadi tidak ada biayanya selama
 `.env` tidak memintanya.
 
 ## Memilihnya di `.env`
-<!-- sha256:97887790d025 -->
+<!-- sha256:46e53cdb3244 -->
 
 ```dotenv
 REDIS_HOST=10.0.0.15

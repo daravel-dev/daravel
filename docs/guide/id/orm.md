@@ -237,7 +237,7 @@ timestamp (dan `deleted_at` dengan soft delete), serta relasi yang sudah
 dimuat: model terkait yang sama, dalam map milik salinan sendiri.
 
 ### Serialisasi
-<!-- sha256:77b0c8fe51e9 -->
+<!-- sha256:8281514ddb73 -->
 
 `hidden:` dan `visible:` menentukan apa yang ditulis `toJson`, seperti
 `$hidden` dan `$visible`, dan `appends:` menambahkan accessor ke dalamnya.

@@ -16,7 +16,7 @@ await Queue.dispatch(const PublishPost(1)).onQueue('posts');
 <!-- /include -->
 
 ## Cache
-<!-- sha256:1bcf3214d2da -->
+<!-- sha256:7224111fb10e -->
 
 Store: `process` (bawaan: dibagi semua isolate server melalui
 coordinator), `memory` (per isolate, LRU), `file`, dan `database` (tabel

@@ -63,7 +63,7 @@ mengembalikan query, untuk dilanjutkan dengan `.where(...)`, `.get()`, atau
 `.first()`.
 
 ## Request
-<!-- sha256:ef0ba4c93fa4 -->
+<!-- sha256:46c70e22dfaf -->
 
 | Parameter | Contoh | Efek |
 | :-- | :-- | :-- |

@@ -259,9 +259,11 @@ dan `makeVisible` tersedia pada `ModelCollection`, `append` tidak.
 `toJson` menulis key relasi dalam snake_case seperti Laravel: `tipeUjian`
 menjadi `tipe_ujian`. `Model.snakeAttributes = false` saat boot mempertahankan
 nama yang dideklarasikan untuk seluruh aplikasi, dan `snakeAttributes: false`
-pada `ModelDefinition` untuk satu model. Kolom tanggal PostgreSQL tanpa cast
-masuk ke JSON sebagai teks PDO (`2024-01-02 10:20:30`); `created_at`,
-`updated_at`, `deleted_at`, dan kolom yang di-cast memakai ISO-8601.
+pada `ModelDefinition` untuk satu model. Kolom tanggal tanpa cast masuk ke
+JSON sebagai teks, seperti yang diberikan PDO (`2024-01-02 10:20:30`); kolom
+yang di-cast serta `created_at`, `updated_at`, dan `deleted_at` yang ditulis
+model, di setiap database dan tanpa cast, memakai ISO-8601
+(`2024-01-02T10:20:30.000000Z`).
 
 ## Registry model
 
