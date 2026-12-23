@@ -181,6 +181,40 @@ void main() {
       }
     }
 
+    test('and whose text holds a NUL does the same', () async {
+      final failed = <Object>[];
+      await expectLater(
+        db.transaction((tx) async {
+          insert(tx, [1], failed);
+          unawaited(
+            tx
+                .execute("INSERT INTO unawaited_statement VALUES ('2\u0000')")
+                .then<void>((_) {}, onError: failed.add),
+          );
+        }),
+        throwsA(isA<NulInSqlException>()),
+      );
+      expect(failed, [isA<NulInSqlException>()]);
+      expect(await rows(), isEmpty);
+    });
+
+    test('and whose work was given up before does the same', () async {
+      final failed = <Object>[];
+      final work = CancellationToken();
+      await expectLater(
+        work.run(
+          () => db.transaction((tx) async {
+            await tx.execute('INSERT INTO unawaited_statement VALUES (1)');
+            work.cancel('the request timed out');
+            insert(tx, [2], failed);
+          }),
+        ),
+        throwsA(isA<OperationCancelledException>()),
+      );
+      expect(failed, [isA<OperationCancelledException>()]);
+      expect(await rows(), isEmpty);
+    });
+
     test('and whose value cannot be sent, of a SET, does the same', () async {
       final failed = <Object>[];
       await expectLater(

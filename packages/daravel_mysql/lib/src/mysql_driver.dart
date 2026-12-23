@@ -2228,8 +2228,8 @@ final class _MySqlExecutor implements ColumnSelect, UnpreparedExecutor {
     if (seen.touch(sql)) {
       return;
     }
+    final limit = _StatementLimit(this);
     try {
-      final limit = _StatementLimit(this);
       final statement = await (_limit() == null
           ? _bounded(_connection.prepare(sql))
           : _connection.prepareWithin(
@@ -2239,6 +2239,11 @@ final class _MySqlExecutor implements ColumnSelect, UnpreparedExecutor {
               more: limit.more,
             ));
       await statement.deallocate();
+    } on MySQLTimeoutException catch (error) {
+      if (limit.ofWork) {
+        rethrow;
+      }
+      throw StatementTimeoutException(error.message, timeout: _queryTimeout);
     } on MySQLServerException catch (error) {
       // Several statements fail here with 1064 (a syntax error), which
       // reaches the caller as a QueryException like any refused query.
@@ -2307,6 +2312,13 @@ final class _MySqlExecutor implements ColumnSelect, UnpreparedExecutor {
     return left == null || (bounded && left >= timeout) ? null : left;
   }
 
+  /// Fails with [error], for a statement that is not sent because of it. In a
+  /// transaction in its turn, so that it counts like the server's error when
+  /// the body does not wait for it.
+  Future<Never> _refuse(Object error, StackTrace stackTrace) => inTransaction
+      ? _connection.refuse(error, stackTrace)
+      : Future<Never>.error(error, stackTrace);
+
   Future<my.IResultSet> _run(
     String sql,
     List<Object?> bindings, {
@@ -2319,8 +2331,9 @@ final class _MySqlExecutor implements ColumnSelect, UnpreparedExecutor {
     // passed the prepare check, ran the first and then failed. Refused
     // before anything is sent, on every path.
     if (sql.contains(String.fromCharCode(0))) {
-      throw const NulInSqlException(
-        'MySQL refused SQL holding a NUL character.',
+      return _refuse(
+        const NulInSqlException('MySQL refused SQL holding a NUL character.'),
+        StackTrace.current,
       );
     }
     if (inTransaction && !own) {
@@ -2336,12 +2349,12 @@ final class _MySqlExecutor implements ColumnSelect, UnpreparedExecutor {
     // statement, which would come into it.
     final List<Object?>? values;
     try {
+      if (inTransaction) {
+        CancellationToken.current?.throwIfCancelled();
+      }
       values = mysqlBindings(bindings);
     } catch (error, stackTrace) {
-      if (!inTransaction) {
-        rethrow;
-      }
-      return _connection.refuse(error, stackTrace);
+      return _refuse(error, stackTrace);
     }
     // What was checked holds for this statement only when none that waits
     // for its turn can change that: else it is looked up in its own turn.

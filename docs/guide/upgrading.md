@@ -167,7 +167,8 @@ what it names.
   the next query, and nothing fails then: each query commits by itself.
 - **MySQL and MariaDB with `HTTP_CANCEL_ON_TIMEOUT=enforce`: do not leave a
   query behind in a handler.** One that the handler starts and answers without
-  waiting for can now be stopped at the request's timeout; it ran to its end. The lint
+  waiting for can now be stopped at the request's timeout; it ran to its end. Since
+  1.33 it runs on again, up to the query timeout. The lint
   `unawaited_futures` finds those in an `async` handler. Await the query, or start
   it in `request.defer`, a queued job or `CancellationToken.uncancellable`
   ([Operations](operations.md#requests-past-their-timeout)).

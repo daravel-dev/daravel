@@ -92,7 +92,7 @@ yang disebutnya.
   dan tanpa itu `dart pub upgrade` tidak menemukan solusi.
 
 ### Yang gagal saat berjalan
-<!-- sha256:34069a46ae4e -->
+<!-- sha256:46d8d8a539eb -->
 
 - **Apakah halaman error atau layout-nya membaca session?** Cari di tempat view dan
   `withExceptions` Anda berada:
@@ -183,7 +183,8 @@ yang disebutnya.
 - **MySQL dan MariaDB dengan `HTTP_CANCEL_ON_TIMEOUT=enforce`: jangan
   meninggalkan query di dalam handler.** Query yang dimulai handler dan tidak
   ditunggu sebelum menjawab kini bisa dihentikan pada timeout request; dulu berjalan
-  sampai selesai. Lint `unawaited_futures` menemukan yang ada di handler `async`.
+  sampai selesai. Sejak 1.33 query itu kembali terus berjalan, paling lama sampai
+  query timeout. Lint `unawaited_futures` menemukan yang ada di handler `async`.
   Await query itu, atau mulai di `request.defer`, job antrean, atau
   `CancellationToken.uncancellable`
   ([Operasional](operations.md#request-yang-melewati-timeout)).

@@ -433,36 +433,54 @@ void main() {
       expect(overruns(), 0);
     });
 
-    test('and not while it still waits to be prepared either', () async {
-      // A text without bindings is prepared first, which waits for the lock
-      // that the ALTER TABLE wants.
-      late Future<Object?> left;
-      app = await start(
-        routes: (router) {
-          router
-              .get('/leaves', (_) async {
-                left = DB
-                    .statement("UPDATE cancel_notes SET body = 'changed'")
-                    .then<Object?>(
-                      (_) => null,
-                      onError: (Object error) => error,
-                    );
-                await Future<void>.delayed(const Duration(milliseconds: 100));
-                return 'answered';
-              })
-              .timeout(const Duration(milliseconds: 400));
-        },
-      );
-      final altering = await _altering(_url!);
-      await altering.hold((tx) async {
-        await tx.execute("INSERT INTO cancel_notes (body) VALUES ('kept')");
-        await altering.alter();
-        expect(await status('/leaves'), 200);
-        await Future<void>.delayed(const Duration(milliseconds: 700));
+    for (final timeout in [null, 1]) {
+      test('and not while it still waits to be prepared either, '
+          'query timeout: $timeout', () async {
+        // A text without bindings is prepared first, which waits for the lock
+        // that the ALTER TABLE wants.
+        late Future<Object?> left;
+        app = await start(
+          queryTimeout: timeout,
+          routes: (router) {
+            router
+                .get('/leaves', (_) async {
+                  left = DB
+                      .statement("UPDATE cancel_notes SET body = 'changed'")
+                      .then<Object?>(
+                        (_) => null,
+                        onError: (Object error) => error,
+                      );
+                  await Future<void>.delayed(const Duration(milliseconds: 100));
+                  return 'answered';
+                })
+                .timeout(const Duration(milliseconds: 400));
+          },
+        );
+        final altering = await _altering(_url!);
+        await altering.hold((tx) async {
+          await tx.execute("INSERT INTO cancel_notes (body) VALUES ('kept')");
+          await altering.alter();
+          expect(await status('/leaves'), 200);
+          await Future<void>.delayed(
+            Duration(milliseconds: timeout == null ? 700 : 1300),
+          );
+        });
+        if (timeout == null) {
+          expect(await left, isNull);
+          expect(await notes(), ['changed']);
+        } else {
+          expect(
+            await left,
+            isA<QueryException>().having(
+              (error) => error.previous,
+              'previous',
+              isA<StatementTimeoutException>(),
+            ),
+          );
+          expect(await notes(), ['kept']);
+        }
       });
-      expect(await left, isNull);
-      expect(await notes(), ['changed']);
-    });
+    }
 
     for (final mode in ['client', 'server']) {
       test('and the query timeout still ends it, no earlier and no later: '
