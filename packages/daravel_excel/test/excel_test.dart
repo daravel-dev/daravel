@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -75,6 +76,12 @@ final class StudentsExport
 
   @override
   Map<String, String> columnFormats() => {'C': NumberFormat.number00};
+}
+
+/// Rows so wide that each fills a chunk of the CSV.
+final class WideExport extends StudentsExport {
+  @override
+  List<Object?> map(Object? row) => ['x' * 70000];
 }
 
 final class ListExport implements FromCollection, WithHeadings {
@@ -597,6 +604,56 @@ void main() {
         });
       },
     );
+  });
+
+  group('a cancelled export', () {
+    late List<String> queries;
+
+    Future<void> run(Future<void> Function() body) async {
+      await seed(12);
+      await app.run(() async {
+        queries = [];
+        DB.listen((query) {
+          if (query.sql.contains('students')) {
+            queries.add(query.sql);
+          }
+        });
+        await body().timeout(const Duration(seconds: 10));
+        final asked = queries.length;
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+        expect(queries, hasLength(asked), reason: 'no query after cancel()');
+        expect(asked, lessThanOrEqualTo(2), reason: 'of five');
+      });
+    }
+
+    for (final type in [ExcelType.csv, ExcelType.xlsx]) {
+      test('${type.label}: asks for no further rows', () async {
+        await run(() async {
+          // On the first query: SQLite answers so fast that a timer only
+          // fires once the export is done.
+          final cancelled = Completer<void>();
+          late final StreamSubscription<List<int>> subscription;
+          DB.listen((query) {
+            if (!cancelled.isCompleted && queries.isNotEmpty) {
+              cancelled.complete(subscription.cancel());
+            }
+          });
+          subscription = Excel.stream(StudentsExport(), type).listen((_) {});
+          await cancelled.future;
+        });
+      });
+    }
+
+    test('ends while its reader is paused', () async {
+      await run(() async {
+        final chunks = StreamIterator(
+          Excel.stream(WideExport(), ExcelType.csv),
+        );
+        expect(await chunks.moveNext(), isTrue);
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+        await chunks.cancel();
+      });
+    });
   });
 
   group('imports', () {
