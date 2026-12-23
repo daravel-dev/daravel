@@ -3205,7 +3205,7 @@ final class _HandlerGate {
   void _letIn() {
     while (_line.isNotEmpty && _hasTurn) {
       _running++;
-      _line.removeFirst().$2.complete(true);
+      _line.removeFirst().turn.complete(true);
       onWaiting?.call(-1);
     }
   }
@@ -3214,15 +3214,12 @@ final class _HandlerGate {
   /// not one.
   void turnAway(int longestUs) {
     while (waitedUs > longestUs) {
-      _line.removeFirst().$2.complete(false);
+      _line.removeFirst().turn.complete(false);
       onWaiting?.call(-1);
     }
   }
 
-  /// When each waiting request joined the line, by [_clock], and what it
-  /// waits for.
-  final ListQueue<(int, Completer<bool>)> _line =
-      ListQueue<(int, Completer<bool>)>();
+  final ListQueue<_InLine> _line = ListQueue<_InLine>();
   final Stopwatch _clock = Stopwatch()..start();
 
   /// Requests in line.
@@ -3231,7 +3228,7 @@ final class _HandlerGate {
   /// How long the first in line has waited, in microseconds: zero with no
   /// line.
   int get waitedUs =>
-      _line.isEmpty ? 0 : _clock.elapsedMicroseconds - _line.first.$1;
+      _line.isEmpty ? 0 : _clock.elapsedMicroseconds - _line.first.since;
 
   /// Takes a handler for the caller: `null` when one was free, otherwise
   /// the caller's turn, which completes with `true` when a handler is its
@@ -3242,10 +3239,10 @@ final class _HandlerGate {
       _running++;
       return null;
     }
-    final turn = Completer<bool>();
-    _line.add((_clock.elapsedMicroseconds, turn));
+    final waiting = _InLine(_clock.elapsedMicroseconds);
+    _line.add(waiting);
     onWaiting?.call(1);
-    return turn.future;
+    return waiting.turn.future;
   }
 
   /// The caller goes on without its turn, which the first in line gets.
@@ -3268,6 +3265,19 @@ final class _HandlerGate {
     }
     _letIn();
   }
+}
+
+/// A request that waits in line at a [_HandlerGate]. Not a record: a queue
+/// checks the type of what is added, and with a record that goes to the
+/// runtime each time, for thousands of instructions.
+final class _InLine {
+  _InLine(this.since);
+
+  /// When it joined the line, by the clock of the gate.
+  final int since;
+
+  /// Whether it gets a handler, once that is known.
+  final Completer<bool> turn = Completer<bool>();
 }
 
 /// A request body the server takes off the connection and throws away.
