@@ -327,8 +327,60 @@ final class LocalDisk implements Disk {
     try {
       await source.rename(target.path);
     } on FileSystemException {
-      await source.copy(target.path);
-      await source.delete();
+      await _moveByCopy(source, target);
+    }
+  }
+
+  /// Moves [source] to [target] where a rename cannot, as onto another file
+  /// system. On an error both are as they were; on Windows that is the end
+  /// of it while somebody has one of the two open.
+  ///
+  /// The source gets another name before the target is touched: where that
+  /// works it can be deleted as well, and where it does not, nothing has
+  /// happened yet. The copy is made beside the target, since `File.copy`
+  /// deletes a file it was to replace when it fails half way. A process
+  /// killed between the two renames leaves the source under its `.tmp`
+  /// name: accepted, since replacing the target first could lose the old
+  /// one when the source then cannot be deleted.
+  ///
+  /// The target is written in place, without that safety, only where its
+  /// directory takes no new file or does not let it be replaced, while the
+  /// file itself may be written.
+  static Future<void> _moveByCopy(File source, File target) async {
+    final copy = _temporary(target);
+    final aside = _temporary(source);
+    try {
+      var copied = true;
+      try {
+        await source.copy(copy.path);
+      } on PathAccessException {
+        // No write rights on the directory; the target may still have them.
+        copied = false;
+      }
+      await source.rename(aside.path);
+      try {
+        if (!copied || !await _replaced(target, copy)) {
+          await aside.copy(target.path);
+        }
+      } on Object {
+        await aside.rename(source.path);
+        rethrow;
+      }
+    } on Object {
+      await _discard(copy);
+      rethrow;
+    }
+    await _discard(copy);
+    await _discard(aside);
+  }
+
+  /// Renames [copy] over [target]; false where access is denied.
+  static Future<bool> _replaced(File target, File copy) async {
+    try {
+      await copy.rename(target.path);
+      return true;
+    } on PathAccessException {
+      return false;
     }
   }
 

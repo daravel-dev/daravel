@@ -1324,7 +1324,9 @@ void main() {
               return () async => watching--;
             },
             exitProcess: (code) {
-              goneAtExit = !File(SignalledMigration.ranIn!).existsSync();
+              // Its directory: Windows can delete the database and still
+              // refuse another file beside it.
+              goneAtExit = !File(SignalledMigration.ranIn!).parent.existsSync();
               SignalledMigration.exited.complete(code);
             },
           ),
@@ -1343,6 +1345,7 @@ void main() {
       appMigrations = const [...migrations, SignalledMigration()];
       SignalledMigration.signal = ProcessSignal.sigterm;
       SignalledMigration.exited = Completer<int>();
+      late List<String> files;
       String? temporary;
       String? errAtExit;
       await run(
@@ -1350,7 +1353,15 @@ void main() {
         command: () => SchemaDiffCommand(
           createApp,
           watchSignals: (onSignal) {
-            SignalledMigration.fire = onSignal;
+            SignalledMigration.fire = (signal) {
+              files = [
+                for (final file in File(
+                  SignalledMigration.ranIn!,
+                ).parent.listSync())
+                  p.basename(file.path),
+              ];
+              onSignal(signal);
+            };
             return () async {};
           },
           createTemporary: (target, config) async {
@@ -1372,6 +1383,11 @@ void main() {
         ),
       );
       expect(await SignalledMigration.exited.future, 143);
+      expect(
+        files,
+        isNot(contains(endsWith('-migrate'))),
+        reason: 'no lock, whose open file Windows would not delete',
+      );
       expect(errAtExit, contains('drop refused'));
       expect(errAtExit, contains('$temporary was left behind'));
     });
@@ -1383,7 +1399,7 @@ void main() {
       final (code, _, err) = await run(['schema:diff']);
       expect(code, 2);
       expect(err, contains('migration boom'));
-      expect(File(ThrowingMigration.ranIn!).existsSync(), isFalse);
+      expect(File(ThrowingMigration.ranIn!).parent.existsSync(), isFalse);
 
       final scratch = p.join(root.path, 'scratch.sqlite');
       final (given, _, givenErr) = await run([
@@ -1392,7 +1408,15 @@ void main() {
       ]);
       expect(given, 2);
       expect(givenErr, contains('migration boom'));
-      expect(File(scratch).existsSync(), isFalse);
+      expect(
+        [
+          for (final entity in root.listSync())
+            if (p.basename(entity.path).startsWith('scratch.sqlite'))
+              p.basename(entity.path),
+        ],
+        isEmpty,
+        reason: 'the files beside it as well',
+      );
     });
 
     test('a migration that throws: its application is shut down before the '

@@ -291,6 +291,13 @@ yang kelima dalam satu menit adalah crash loop: server berhenti, dan
 `Application.serveWith` mengembalikan exit code 1, yang dipasang
 `bin/server.dart` hasil generate sebagai exit code proses.
 
+Di Windows, jalankan beberapa proses berisi satu isolate (`APP_PROCESSES`
+dengan `APP_ISOLATES=1`, [di bawah](#beberapa-proses)). Dengan beberapa
+isolate dalam satu proses, jalankan ulang server setelah sebuah worker crash
+di sana, atau setelah rolling restart terpaksa mematikan worker yang
+terblokir: sejak itu sebagian koneksi baru tidak pernah dijawab, walaupun
+worker penggantinya sudah berjalan.
+
 ### Isolate yang berjalan pada saat yang sama
 
 Semua isolate dalam satu proses adalah satu grup bagi Dart VM: isolate
@@ -1159,6 +1166,24 @@ Belum dilayani oleh engine ini:
   `dartisan reverb:start` melayani dengan `dart:io`, apa pun isi
   `DARAVEL_ENGINE`.
 - `ServerEngine.acceptedConnections` tetap 0.
+
+Library native itu menulis barisnya sendiri ke stderr, sebagai teks biasa dan
+tidak lewat log Daravel: `warning(zio): unexpected error: .PIPE (32) - please
+file a bug report: ...` untuk sebagian klien yang memutus koneksinya. Baris
+itu bukan kesalahan aplikasi, dan tidak ada setting yang mematikannya. Dalam
+satu uji dengan 12 klien per detik yang memutus koneksi, tertulis sekitar
+3.000 baris per jam, jadi batasi log itu. Di systemd 253 atau yang lebih baru,
+`LogFilterPatterns=~^warning[(]zio[)]:` di bagian `[Service]` pada unit
+membuang hanya baris-baris ini; di versi yang lebih lama, `SystemMaxUse=` di
+`journald.conf` membatasi seluruh journal. Dengan driver `json-file` milik
+Docker, yang secara bawaan menyimpan semuanya, pasang
+`--log-opt max-size=10m --log-opt max-file=3` (`logging:` di Compose).
+
+Di engine ini heap Dart sebuah server di bawah beban tetap bisa naik selama
+sekitar setengah jam setelah start, sampai full collection pertamanya, lalu
+tetap rata: itu bukan memory leak. Dalam uji dua jam dengan dua isolate per
+proses, heap naik dari 42 ke 71 MB dalam 35 menit, lalu kembali ke 42 MB dan
+bertahan di sana.
 
 ### Yang dihemat
 

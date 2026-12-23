@@ -331,7 +331,12 @@ Future<(ConnectionConfig, Future<void> Function())> temporaryDatabase(
       ConnectionConfig(
         driver: 'sqlite',
         database: p.join(dir.path, 'scratch.sqlite'),
-        options: _scratchOptions(config.options),
+        options: {
+          ..._scratchOptions(config.options),
+          // Nobody else migrates it, and a signal drops it while the
+          // migrations still run: Windows deletes no file that is open.
+          'migration_lock_timeout': 'off',
+        },
       ),
       () async {
         if (dir.existsSync()) {

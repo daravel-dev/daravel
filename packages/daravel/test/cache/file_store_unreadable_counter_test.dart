@@ -1,3 +1,6 @@
+@OnPlatform({'windows': Skip('links need rights on Windows')})
+library;
+
 import 'dart:convert';
 import 'dart:io';
 
@@ -57,7 +60,7 @@ void main() {
     },
   );
 
-  test('a limit does not read as unused', () async {
+  test('a limit whose file cannot be read is counted beside it', () async {
     final errors = <Object>[];
     final limits = CacheRateLimitStore(() => store, onError: errors.add);
     const minute = Duration(minutes: 1);
@@ -66,18 +69,30 @@ void main() {
     }
     expect((await limits.attempt('login', 2, minute)).allowed, isFalse);
     final file = spoil('rate_limiter:login');
+    // As with a Redis that is down: told, and counted by itself, by the reads
+    // and the attempts together.
+    expect(await limits.attempts('login', minute), 0);
+    expect(errors, [isA<FileSystemException>()]);
+    for (var used = 1; used <= 2; used++) {
+      final counted = await limits.attempt('login', 2, minute);
+      expect((counted.allowed, counted.degraded), (true, true));
+      expect(await limits.attempts('login', minute), used);
+    }
+    expect((await limits.attempt('login', 2, minute)).allowed, isFalse);
+    expect(
+      await limits.availableIn('login', 2, minute),
+      greaterThan(Duration.zero),
+    );
+
+    final closed = CacheRateLimitStore(() => store, failClosed: true);
     await expectLater(
-      limits.attempts('login', minute),
+      closed.attempts('login', minute),
       throwsA(isA<FileSystemException>()),
     );
     await expectLater(
-      limits.availableIn('login', 2, minute),
+      closed.availableIn('login', 2, minute),
       throwsA(isA<FileSystemException>()),
     );
-    // As with a Redis that is down: let through uncounted, and told.
-    final uncounted = await limits.attempt('login', 2, minute);
-    expect(uncounted.degraded, isTrue);
-    expect(errors, hasLength(1));
 
     repair(file);
     expect(await limits.attempts('login', minute), 2);

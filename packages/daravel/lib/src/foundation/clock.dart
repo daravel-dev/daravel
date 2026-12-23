@@ -87,16 +87,23 @@ final class DatabaseDateTime extends DateTime {
   /// [value] as the driver returned it, with the [text] PDO would give.
   DatabaseDateTime(DateTime value, this.text)
     : _value = value.isUtc && value.runtimeType == DateTime ? value : null,
-      super.utc(
-        value.year,
-        value.month,
-        value.day,
-        value.hour,
-        value.minute,
-        value.second,
-        value.millisecond,
-        value.microsecond,
-      );
+      super.fromMicrosecondsSinceEpoch(_utcMicros(value), isUtc: true);
+
+  /// The moment at which UTC shows the calendar fields of [value]: its own
+  /// when it is a plain one in UTC, without working the fields out.
+  static int _utcMicros(DateTime value) =>
+      value.isUtc && value.runtimeType == DateTime
+      ? value.microsecondsSinceEpoch
+      : DateTime.utc(
+          value.year,
+          value.month,
+          value.day,
+          value.hour,
+          value.minute,
+          value.second,
+          value.millisecond,
+          value.microsecond,
+        ).microsecondsSinceEpoch;
 
   /// The date as PDO writes it (`2024-01-01 10:00:00`).
   final String text;
