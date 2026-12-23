@@ -16,8 +16,12 @@ final String testEngine = switch (Platform.environment['DARAVEL_ENGINE']) {
 /// The native engine on its own core (`HTTP_NATIVE_BACKEND=core`) is held to
 /// what only relic_native, its other backend, does otherwise.
 String? dartIoOnly(String why) =>
-    testEngine == 'io' ||
-        (why.startsWith('relic_native') &&
-            Platform.environment['HTTP_NATIVE_BACKEND'] == 'core')
+    testEngine == 'io' || (why.startsWith('relic_native') && onNativeCore)
     ? null
     : 'dart:io only ($testEngine engine): $why';
+
+/// The native engine on its own core, which refuses some requests that
+/// `dart:io` serves (the same list in the guide).
+final bool onNativeCore =
+    testEngine == 'native' &&
+    Platform.environment['HTTP_NATIVE_BACKEND'] == 'core';

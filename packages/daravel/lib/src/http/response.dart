@@ -695,7 +695,9 @@ final class Response {
       withCookie(name, '', path: path, domain: domain);
 
   /// Copy without a body (used for `HEAD`), keeping the advertised length.
+  /// A stream is let go of: it is cancelled, and cannot be sent any more.
   Response withoutBody() {
+    letGoOfBody();
     final length = switch (body) {
       BytesBody(:final bytes) => bytes.length,
       StreamBody(:final contentLength) => contentLength,
