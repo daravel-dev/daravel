@@ -151,6 +151,16 @@ const ACCEPTS: usize = 256;
 /// count requests, so a number comes again after 2^40 of them.
 const SLOT: u32 = 24;
 
+impl Conn {
+    /// The body of the request Dart works on makes no sense, or stopped: the
+    /// connection ends with the answer, and has until `end` for it.
+    fn broken(&mut self, end: Instant) {
+        self.keep_alive = false;
+        self.rx = Rx::Closing;
+        self.deadline = end;
+    }
+}
+
 impl Https {
     /// An empty one that goes on with the numbers of this: Dart may still
     /// answer a request from before, and that must meet no other request.
@@ -769,8 +779,7 @@ impl Https {
                     match decoder.feed(data, &mut body) {
                         Err(status) => {
                             cx.batch.told(BODY, c.id, status as u32, &[]);
-                            c.keep_alive = false;
-                            c.rx = Rx::Closing;
+                            c.broken(cx.now + limits.stall);
                             return;
                         }
                         Ok((n, done)) => {
@@ -825,6 +834,7 @@ impl Https {
     // ---- time ----
 
     pub fn tick(&mut self, cx: &mut Cx) {
+        let stall = self.limits.stall;
         for k in 0..self.list.len() {
             if self.list[k].as_ref().is_none_or(|c| cx.now < c.deadline) {
                 continue;
@@ -844,10 +854,11 @@ impl Https {
                     if *waiting < WINDOW && !c.expects {
                         // Whether that matters is Dart's to say.
                         cx.batch.told(BODY, c.id, 408, &[]);
-                        c.keep_alive = false;
-                        c.rx = Rx::Closing;
+                        c.broken(cx.now + stall);
                     }
                 }
+                // Its body broke, and Dart, which was told, says nothing.
+                Rx::Closing if c.id != 0 && c.tx == Tx::None => self.drop(k, cx.batch),
                 // A request Dart works on has Dart's own timeout.
                 Rx::Busy(_) | Rx::Closing if c.id != 0 => {}
                 Rx::Head(b, _) if !b.is_empty() && !self.draining => self.refuse(k, 408, cx),

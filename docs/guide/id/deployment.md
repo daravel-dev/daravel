@@ -1383,7 +1383,7 @@ celah, lihat "Start" di bawah). Berikut perbedaannya di jaringan, sebagaimana di
   ditindaklanjuti.
 
 ### Core milik Daravel sendiri
-<!-- sha256:e98db2a5c29f -->
+<!-- sha256:0b1f933d2785 -->
 
 `HTTP_NATIVE_BACKEND=core` melayani dengan core native yang ditulis Daravel
 sendiri, menggantikan `relic_native` (`HTTP_NATIVE_BACKEND=relic`, bawaan).
@@ -1413,7 +1413,9 @@ Yang sengaja berbeda:
   head yang jauh melewati batas tidak punya baris log dan tidak dihitung.
 - **Klien yang tidak mengirim apa pun dari body request** selama
   `HTTP_REQUEST_TIMEOUT` mendapat `408`, juga ketika timeout route-nya lebih
-  panjang atau tidak ada.
+  panjang atau tidak ada. Setelah itu, atau setelah chunk yang tidak masuk
+  akal, handler punya waktu selama `HTTP_NATIVE_SEND_TIMEOUT` untuk menjawab
+  sebelum koneksinya ditutup.
 - **Klien yang tidak mengambil apa pun dari jawabannya** selama
   `HTTP_NATIVE_SEND_TIMEOUT` (60 detik) diputus; yang membaca pelan tidak.
   `dart:io` menunggu tanpa batas, dengan jawaban itu di memori.

@@ -277,17 +277,20 @@ impl Pipes {
                 Err(e) if e.kind() == ErrorKind::NotConnected => return,
                 Err(e) => return self.lost(k, OPENED, code(&e), cx.batch),
             }
+            let local_addr = match p.sock.local_addr() {
+                Ok(a) => a,
+                // Gone again already.
+                Err(e) => return self.lost(k, OPENED, code(&e), cx.batch),
+            };
             p.state = State::Open;
             let _ = p.sock.set_nodelay(true);
             // A peer that vanished is found some day, as the system sets it.
             let _ = socket2::SockRef::from(&p.sock).set_keepalive(true);
             let mut local = Vec::with_capacity(18);
-            if let Ok(a) = p.sock.local_addr() {
-                local.extend_from_slice(&a.port().to_le_bytes());
-                match a.ip() {
-                    IpAddr::V4(ip) => local.extend_from_slice(&ip.octets()),
-                    IpAddr::V6(ip) => local.extend_from_slice(&ip.octets()),
-                }
+            local.extend_from_slice(&local_addr.port().to_le_bytes());
+            match local_addr.ip() {
+                IpAddr::V4(ip) => local.extend_from_slice(&ip.octets()),
+                IpAddr::V6(ip) => local.extend_from_slice(&ip.octets()),
             }
             cx.batch.told(OPENED, p.id, 0, &local);
         }

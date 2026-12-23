@@ -1309,7 +1309,9 @@ counts WebSockets too. What it does otherwise, on purpose:
   `408` for a head that does not arrive within `HTTP_REQUEST_TIMEOUT`, and the
   `431` for a head far over the limits have no log line and are not counted.
 - **A client that sends nothing of a request body** for `HTTP_REQUEST_TIMEOUT`
-  gets a `408`, also when the route has a longer timeout or none.
+  gets a `408`, also when the route has a longer timeout or none. After that,
+  or after a chunk that makes no sense, a handler has as long as
+  `HTTP_NATIVE_SEND_TIMEOUT` to answer before the connection closes.
 - **A client that takes nothing of its answer** for `HTTP_NATIVE_SEND_TIMEOUT`
   (60 seconds) is disconnected; one that reads slowly is not. `dart:io` waits
   for ever, with the answer in memory.

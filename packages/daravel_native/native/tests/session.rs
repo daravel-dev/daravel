@@ -881,3 +881,36 @@ fn a_client_that_takes_nothing_of_a_last_part_is_cut_at_its_limit() {
     pause(&mut lab, Duration::from_millis(1500));
     assert_eq!(lab.core.open_connections(), 0);
 }
+
+#[test]
+fn a_broken_body_waits_for_its_answer_as_long_as_a_client_may() {
+    const POST: &[u8] = b"POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n";
+    for late in [false, true] {
+        // Late: nothing comes of the body, and its time (500 ms) ends it.
+        let mut lab = Lab::new();
+        let mut c = lab.client();
+        c.write_all(POST).unwrap();
+        let id = lab.until(1).id;
+        lab.say = numbered(11, id, 0, None);
+        if !late {
+            c.write_all(b"no size\r\n").unwrap();
+        }
+        assert_eq!(lab.until(2).number, if late { 408 } else { 400 });
+        let began = Instant::now();
+        assert_eq!(lab.until(3).id, id);
+        assert!(began.elapsed() > Duration::from_millis(900), "{:?}", began.elapsed());
+        assert_eq!(lab.core.open_connections(), 0);
+    }
+    // An answer that began is not cut by it.
+    let mut lab = Lab::new();
+    let mut c = lab.client();
+    c.write_all(POST).unwrap();
+    let id = lab.until(1).id;
+    lab.say = [answer(id, 2 | 4, 0, b""), numbered(11, id, 0, None)].concat();
+    lab.turn();
+    c.write_all(b"no size\r\n").unwrap();
+    lab.until(2);
+    pause(&mut lab, Duration::from_millis(1500));
+    lab.say = numbered(2, id, 1, Some(b"end"));
+    assert!(lab.rest(&mut c).ends_with("3\r\nend\r\n0\r\n\r\n"));
+}
