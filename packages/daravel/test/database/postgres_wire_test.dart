@@ -959,37 +959,16 @@ void main() {
   });
 
   group('A transaction', () {
-    // Answers as a server does, and notes what it was sent.
     Future<(PgWireConnection, List<String>)> transacting({
       String? failing,
       String commit = 'COMMIT',
     }) async {
-      final seen = <String>[];
-      var status = 'I';
-      final (connection, _) = await open((session, last) {
-        final sql = String.fromCharCodes(
-          session.messages.lastWhere((m) => m.$1 == 'Q' || m.$1 == 'P').$2,
-        ).replaceAll('\x00', '').trim();
-        seen.add(sql);
-        if (sql == failing) {
-          status = 'E';
-          session.send([...Reply.error('23505', 'twice'), ...Reply.ready('E')]);
-          return;
-        }
-        final tag = switch (sql) {
-          'BEGIN;' => 'BEGIN',
-          'COMMIT;' => commit,
-          'ROLLBACK;' => 'ROLLBACK',
-          _ => 'SELECT 0',
-        };
-        status = switch (sql) {
-          'BEGIN;' || 'heal' => 'T',
-          'COMMIT;' || 'ROLLBACK;' => 'I',
-          _ => status,
-        };
-        session.send([...Reply.done(tag), ...Reply.ready(status)]);
-      });
-      return (connection, seen);
+      final server = FakeTransactions(
+        errors: {?failing: () => Reply.error('23505', 'twice')},
+        tags: {'COMMIT': commit},
+      );
+      final (connection, _) = await open(server.answer);
+      return (connection, server.seen);
     }
 
     test('commits what its body did, and is then over', () async {
@@ -1005,7 +984,7 @@ void main() {
         return 5;
       });
       expect(result, 5);
-      expect(seen, ['BEGIN;', 'one', 'COMMIT;']);
+      expect(seen, ['I BEGIN', 'T one', 'T COMMIT']);
       await expectLater(
         kept.execute('late', const []),
         throwsA(
@@ -1031,20 +1010,27 @@ void main() {
         }),
         throwsA(isA<pg.UniqueViolationException>()),
       );
-      expect(seen, ['BEGIN;', 'bad', 'ROLLBACK;']);
+      expect(seen, ['I BEGIN', 'T bad', 'E ROLLBACK']);
       expect(connection.isIdle, isTrue);
     });
 
     test('that a savepoint healed commits', () async {
       final (connection, seen) = await transacting(failing: 'bad');
       await connection.transaction((tx) async {
+        await tx.execute('SAVEPOINT a', const []);
         try {
           await tx.execute('bad', const []);
         } on pg.ServerException {
-          await tx.script('heal');
+          await tx.script('ROLLBACK TO SAVEPOINT a');
         }
       });
-      expect(seen, ['BEGIN;', 'bad', 'heal', 'COMMIT;']);
+      expect(seen, [
+        'I BEGIN',
+        'T SAVEPOINT a',
+        'T bad',
+        'E ROLLBACK TO SAVEPOINT a',
+        'T COMMIT',
+      ]);
     });
 
     test('that the server rolled back at COMMIT is an error', () async {
@@ -1076,10 +1062,13 @@ void main() {
     test('whose body throws rolls back and gives that error', () async {
       final (connection, seen) = await transacting();
       await expectLater(
-        connection.transaction<void>((tx) => throw StateError('mine')),
+        connection.transaction<void>((tx) async {
+          await tx.execute('one', const []);
+          throw StateError('mine');
+        }),
         throwsStateError,
       );
-      expect(seen, ['BEGIN;', 'ROLLBACK;']);
+      expect(seen, ['I BEGIN', 'T one', 'T ROLLBACK']);
     });
   });
 
@@ -1142,17 +1131,14 @@ void main() {
   });
 
   group('A transaction that fails sends nothing more of its body', () {
+    final states = Expando<FakeTransactions>();
     final seen = <String>[];
-    var status = 'I';
-    // Awaited before a statement of this name is answered; what it gives is an
-    // error to answer with.
-    late Map<String, Future<List<int>?> Function()> answers;
+    late Map<String, FutureOr<List<int>?> Function()> answers;
     final replies = <String, List<int>>{};
     late Completer<void> cancelled;
 
     setUp(() {
       seen.clear();
-      status = 'I';
       cancelled = Completer<void>();
       answers = {};
       replies.clear();
@@ -1160,28 +1146,11 @@ void main() {
 
     Future<PgWireConnection> server() async {
       final (connection, _) = await open((session, last) async {
-        final sql = String.fromCharCodes(
-          session.messages.lastWhere((m) => m.$1 == 'Q' || m.$1 == 'P').$2,
-        ).replaceAll(RegExp('[^A-Za-z;]'), '');
-        session.messages.clear();
-        seen.add('$status $sql');
-        status = switch (sql) {
-          'BEGIN;' => 'T',
-          'COMMIT;' || 'ROLLBACK;' => 'I',
-          _ => status,
-        };
-        final answer = await answers[sql]?.call();
-        if (answer != null) {
-          status = 'E';
-        }
-        if (replies[sql] case final reply?) {
-          session.send(reply);
-          return;
-        }
-        session.send([
-          ...answer ?? Reply.done(sql.replaceAll(';', '')),
-          ...Reply.ready(status),
-        ]);
+        final state = states[session] ??= FakeTransactions(replies: replies);
+        state.errors.addAll(answers);
+        final before = state.seen.length;
+        await state.answer(session, last);
+        seen.addAll(state.seen.skip(before));
       }, onCancel: (_) => cancelled.complete());
       return connection;
     }
@@ -1270,9 +1239,9 @@ void main() {
         await Future.wait(behind);
         await pumpEventQueue();
         expect(seen, [
-          'I BEGIN;',
+          'I BEGIN',
           ...sent,
-          '${sent.last.startsWith('E') ? 'E' : 'T'} ROLLBACK;',
+          '${sent.last.startsWith('E') ? 'E' : 'T'} ROLLBACK',
         ]);
         expect(connection.isIdle, isTrue);
         // And the connection is as good as new.
@@ -1298,7 +1267,7 @@ void main() {
         ),
         throwsA(isA<pg.PgException>()),
       );
-      expect(seen, ['I BEGIN;', 'T one', 'T ROLLBACK;']);
+      expect(seen, ['I BEGIN', 'T one', 'T ROLLBACK']);
       expect(connection.isIdle, isTrue);
     });
 
@@ -1316,7 +1285,7 @@ void main() {
         throwsStateError,
       );
       await Future.wait(left);
-      expect(seen, ['I BEGIN;', 'T one', 'T ROLLBACK;']);
+      expect(seen, ['I BEGIN', 'T one', 'T ROLLBACK']);
     });
 
     test('and one that is done has all of it, before COMMIT', () async {
@@ -1335,7 +1304,7 @@ void main() {
         throwsA(isA<pg.PgException>()),
       );
       await done;
-      expect(seen, ['I BEGIN;', 'T one', 'T two', 'T COMMIT;']);
+      expect(seen, ['I BEGIN', 'T one', 'T two', 'T COMMIT']);
     });
 
     test('also when that one failed in an error zone of its own', () async {
@@ -1358,7 +1327,7 @@ void main() {
         throwsA(isA<pg.UniqueViolationException>()),
       );
       expect(caught, [isA<pg.UniqueViolationException>()]);
-      expect(seen, ['I BEGIN;', 'T bad', 'E ROLLBACK;']);
+      expect(seen, ['I BEGIN', 'T bad', 'E ROLLBACK']);
       // And closing waits for a statement that fails elsewhere.
       runZonedGuarded(() {
         unawaited(connection.execute('bad', const []));
@@ -1370,15 +1339,15 @@ void main() {
     test('nor when its value cannot be read', () async {
       // The server is content, and only the client knows.
       final connection = await server();
-      replies['two'] = Reply.result(
+      final reply = Reply.result(
         {'v': 3614}, // tsvector
         [
           [
             [0, 0, 0, 9],
           ],
         ],
-        status: 'T',
       );
+      replies['two'] = reply.sublist(0, reply.length - Reply.ready().length);
       late Future<void> lost;
       await expectLater(
         connection.transaction((tx) async {
@@ -1392,7 +1361,7 @@ void main() {
         throwsA(isA<pg.PgException>()),
       );
       await lost;
-      expect(seen, ['I BEGIN;', 'T one', 'T two', 'T ROLLBACK;']);
+      expect(seen, ['I BEGIN', 'T one', 'T two', 'T ROLLBACK']);
     });
 
     test('or it is not committed', () async {
@@ -1410,7 +1379,7 @@ void main() {
         throwsA(isNot(isA<pg.ServerException>())),
       );
       await lost;
-      expect(seen, ['I BEGIN;', 'T one', 'T ROLLBACK;']);
+      expect(seen, ['I BEGIN', 'T one', 'T ROLLBACK']);
     });
 
     // They fail within the call, before the body can return.

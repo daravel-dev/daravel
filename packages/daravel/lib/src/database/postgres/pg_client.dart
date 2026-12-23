@@ -55,6 +55,19 @@ abstract interface class PgSession {
   Future<void> script(String sql, {Duration? timeout, CancellationToken? work});
 }
 
+/// A session inside a transaction that sets its savepoints in its own way: with
+/// the statement that comes next, where that is safe.
+abstract interface class PgSavepoints {
+  /// `SAVEPOINT` [name].
+  Future<void> savepoint(String name);
+
+  /// `RELEASE SAVEPOINT` [name].
+  Future<void> release(String name);
+
+  /// `ROLLBACK TO SAVEPOINT` [name], which is there as well after it.
+  Future<void> rollbackTo(String name);
+}
+
 /// One connection.
 abstract interface class PgConnection implements PgSession {
   /// Whether statements can still be sent.

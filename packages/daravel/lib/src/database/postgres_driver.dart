@@ -23,6 +23,7 @@ import 'postgres/pg_client.dart';
 import 'postgres/pg_connection.dart';
 import 'postgres/pg_pool.dart';
 import 'query_executor.dart';
+import 'savepoint_executor.dart';
 
 /// SSL modes exposed without leaking the `postgres` package type.
 enum PostgresSslMode {
@@ -1494,7 +1495,8 @@ final class _TxOutcome<T> {
   }
 }
 
-final class _PgExecutor implements ColumnSelect, UnpreparedExecutor {
+final class _PgExecutor
+    implements ColumnSelect, UnpreparedExecutor, SavepointExecutor {
   _PgExecutor(this._session, this._queryTimeout);
 
   final PgSession _session;
@@ -1547,6 +1549,24 @@ final class _PgExecutor implements ColumnSelect, UnpreparedExecutor {
     (timeout, work) =>
         _session.value(sql, bindings, timeout: timeout, work: work),
   );
+
+  @override
+  Future<void> savepoint(String name) => switch (_session) {
+    final PgSavepoints session => _traced(() => session.savepoint(name)),
+    _ => execute('SAVEPOINT $name'),
+  };
+
+  @override
+  Future<void> releaseSavepoint(String name) => switch (_session) {
+    final PgSavepoints session => _traced(() => session.release(name)),
+    _ => execute('RELEASE SAVEPOINT $name'),
+  };
+
+  @override
+  Future<void> rollbackToSavepoint(String name) => switch (_session) {
+    final PgSavepoints session => _traced(() => session.rollbackTo(name)),
+    _ => execute('ROLLBACK TO SAVEPOINT $name'),
+  };
 }
 
 /// `0000-00-00 00:00:00` and room for a fraction and `+00`.

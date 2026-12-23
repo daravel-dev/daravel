@@ -1153,14 +1153,14 @@ abstract base class Model extends _ModelHooks {
     if (exists && _unsureKeys != null) {
       await _requireRow();
     }
-    if (!await _fire(ModelEvent.saving)) {
+    if (!await _ask(ModelEvent.saving)) {
       return false;
     }
     if (!exists) {
       return _insert();
     }
     if (_hasUnsaved) {
-      if (!await _fire(ModelEvent.updating)) {
+      if (!await _ask(ModelEvent.updating)) {
         return false;
       }
       // Not when an observer put the values back or saved them itself.
@@ -1187,7 +1187,7 @@ abstract base class Model extends _ModelHooks {
 
   /// The insert of [save].
   Future<bool> _insert() async {
-    if (!await _fire(ModelEvent.creating)) {
+    if (!await _ask(ModelEvent.creating)) {
       return false;
     }
     if (modelDefinition.timestamps) {
@@ -1258,8 +1258,12 @@ abstract base class Model extends _ModelHooks {
     _dropUnwrittenGenerated();
     _writing++;
     try {
-      await _fire(event);
-      final saved = await _finishSave(wrote: true);
+      if (!_unheard) {
+        await _fire(event);
+      }
+      final saved = _unheard && modelDefinition.touches.isEmpty
+          ? _syncSaved()
+          : await _finishSave(wrote: true);
       _endWrite();
       return saved;
     } on Object {
@@ -1278,13 +1282,19 @@ abstract base class Model extends _ModelHooks {
     if (wrote) {
       await _touchOwners();
     }
+    _syncSaved();
+    return saved;
+  }
+
+  /// The original synced with what a save wrote.
+  bool _syncSaved() {
     // Again, for a value an observer set.
     _dropUnwrittenGenerated();
     if (_written case final row?) {
       _takeAsOriginal(row);
       _written = null;
     }
-    return saved;
+    return true;
   }
 
   /// Whether a save has something to write ([_changesToRow]).
@@ -1387,7 +1397,7 @@ abstract base class Model extends _ModelHooks {
     if (_unsureKeys != null) {
       modelDefinition.softDeletes ? await _requireRow() : await _findRow();
     }
-    if (!await _fire(ModelEvent.deleting)) {
+    if (!await _ask(ModelEvent.deleting)) {
       return false;
     }
     if (modelDefinition.softDeletes) {
@@ -1410,7 +1420,9 @@ abstract base class Model extends _ModelHooks {
       await _query().whereKey(keyForSaveQuery).builder.delete();
       exists = false;
     }
-    await _fire(ModelEvent.deleted);
+    if (!_unheard) {
+      await _fire(ModelEvent.deleted);
+    }
     return true;
   }
 
@@ -1423,12 +1435,14 @@ abstract base class Model extends _ModelHooks {
     if (_unsureKeys != null) {
       await _findRow();
     }
-    if (!await _fire(ModelEvent.forceDeleting)) {
+    if (!await _ask(ModelEvent.forceDeleting)) {
       return false;
     }
     await _query().withTrashed().whereKey(keyForSaveQuery).builder.delete();
     exists = false;
-    await _fire(ModelEvent.forceDeleted);
+    if (!_unheard) {
+      await _fire(ModelEvent.forceDeleted);
+    }
     return true;
   }
 
@@ -1440,12 +1454,14 @@ abstract base class Model extends _ModelHooks {
     if (exists && _unsureKeys != null) {
       await _requireRow();
     }
-    if (!await _fire(ModelEvent.restoring)) {
+    if (!await _ask(ModelEvent.restoring)) {
       return false;
     }
     setAttr(modelDefinition.deletedAt, null);
     final saved = await save();
-    await _fire(ModelEvent.restored);
+    if (!_unheard) {
+      await _fire(ModelEvent.restored);
+    }
     return saved;
   }
 
@@ -1658,7 +1674,7 @@ abstract base class Model extends _ModelHooks {
         for (final name in given.keys) name: _attributes[name],
       };
       final sum = _attributes[column];
-      if (!await _fire(ModelEvent.updating)) {
+      if (!await _ask(ModelEvent.updating)) {
         _endWrite();
         return 0;
       }
@@ -1728,7 +1744,9 @@ abstract base class Model extends _ModelHooks {
       if (!wasUnsaved || given.containsKey(column)) {
         _settle([column]);
       }
-      await _fire(ModelEvent.updated);
+      if (!_unheard) {
+        await _fire(ModelEvent.updated);
+      }
     } on Object {
       restoreSaved();
       // The row holds the sum, unless a transaction rolled back.
@@ -2158,6 +2176,17 @@ abstract base class Model extends _ModelHooks {
   // Events
   // ---------------------------------------------------------------------------
 
+  /// Whether nobody hears the events of this model now. Asked at each event:
+  /// an observer may turn them off for the next.
+  bool get _unheard => modelDefinition.observers.isEmpty || !_eventsEnabled;
+
+  /// Fires [event], which an observer can cancel. Without one it takes a turn
+  /// all the same: what the caller sets on the model while it waits is part of
+  /// the write, as with one.
+  Future<bool> _ask(ModelEvent event) =>
+      // Not one future for all: it would live in the zone that made it.
+      _unheard ? Future<bool>.value(true) : _fire(event);
+
   Future<bool> _fire(ModelEvent event) async {
     if (!_eventsEnabled) {
       return true;
@@ -2173,8 +2202,7 @@ abstract base class Model extends _ModelHooks {
 
   Future<bool> _fireEvent(ModelEvent event) {
     final allowed = _allowed;
-    if (allowed != null &&
-        (modelDefinition.observers.isEmpty || !_eventsEnabled)) {
+    if (allowed != null && _unheard) {
       return allowed;
     }
     return _fire(event);

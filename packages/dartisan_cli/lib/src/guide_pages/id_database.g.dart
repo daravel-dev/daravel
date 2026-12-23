@@ -936,6 +936,26 @@ PostgreSQL, batas waktu yang lewat di antrean) selagi body-nya masih berjalan.
 transaksinya, dan melakukan commit atas sisanya. (`DB.transaction` menolak
 query yang datang terlambat, lihat [Query](#query).)
 
+`BEGIN` dan `SAVEPOINT` dikirim ke server bersama statement pertama
+sesudahnya, dan `RELEASE SAVEPOINT` bersama statement berikutnya, jadi
+ketiganya tidak butuh perjalanan bolak-balik sendiri. `DB.transaction` tetap
+mengambil koneksinya di awal: server yang tidak bisa dihubungi menjadi error
+sebelum body-nya berjalan. Yang mungkin Anda lihat:
+
+- `now()` dan `CURRENT_TIMESTAMP` adalah waktu statement pertama, bukan waktu
+  `DB.transaction` dipanggil.
+- Transaksi tanpa statement tidak mengirim apa pun. Event-nya tetap dikirim
+  dan callback `afterCommit`-nya tetap berjalan seperti biasa.
+- Transaksi yang menunggu sebelum statement pertamanya belum dianggap idle
+  oleh server, jadi `idle_in_transaction_session_timeout` dihitung dari situ.
+- Bila server menolak salah satu dari ketiganya, statement yang dikirim
+  bersamanya melempar error itu. Tidak ada lagi dari transaksi itu yang
+  dikirim, semuanya di-rollback, dan `DB.transaction` terluar melempar error
+  walaupun sebuah body sudah menangkapnya.
+
+Isolation level (`SET TRANSACTION ISOLATION LEVEL …`), `SET LOCAL`, dan
+advisory lock tetap bisa menjadi statement pertama, seperti sebelumnya.
+
 ### Cara PostgreSQL boleh meminta password
 
 Server yang memilih cara client login, jadi siapa pun yang menjawab

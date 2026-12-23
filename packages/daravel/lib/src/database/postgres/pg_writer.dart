@@ -237,9 +237,17 @@ final class PgWriter {
   ]);
 
   /// Execute, every row, then Close of the portal: inside a transaction it
-  /// would keep its snapshot and memory until the next statement. Then Sync.
-  void executeAndSync() => _raw(_execute);
-  static final Uint8List _execute = Uint8List.fromList(const [
+  /// would keep its snapshot and memory until the next statement.
+  void execute() => _raw(_execute);
+  static final Uint8List _execute = Uint8List.sublistView(
+    _executeAndSync,
+    0,
+    _executeAndSync.length - 5,
+  );
+
+  /// [execute], then Sync.
+  void executeAndSync() => _raw(_executeAndSync);
+  static final Uint8List _executeAndSync = Uint8List.fromList(const [
     ...[0x45, 0, 0, 0, 9, 0, 0, 0, 0, 0],
     ...[0x43, 0, 0, 0, 6, 0x50, 0],
     ...[0x53, 0, 0, 0, 4],
