@@ -369,7 +369,7 @@ final class RouteExplanation {
   /// did not answer.
   final List<RouteCandidate> candidates;
 
-  /// Whether the application has a fallback route; it answers `GET` and
+  /// Whether a fallback route answers on the host; it answers `GET` and
   /// `HEAD` requests only.
   final bool fallbackRegistered;
 

@@ -49,4 +49,94 @@ void main() {
       expect(router.url(name, params: {'path': 'a/b c'}), '$prefix/a/b%20c');
     }
   });
+
+  group('a URL carries the value to the route', () {
+    test('an empty value is a missing one', () {
+      for (final (name, param) in [
+        ('posts.show', 'post'),
+        ('users.show', 'id'),
+        ('blog.show', 'post'),
+        ('files.show', 'path'),
+        ('assets.show', 'path'),
+      ]) {
+        expect(
+          () => router.url(name, params: {param: ''}),
+          throwsA(
+            isA<ArgumentError>().having(
+              (e) => '${e.message}',
+              'message',
+              'Missing required parameter [$param] for route [$name].',
+            ),
+          ),
+          reason: name,
+        );
+      }
+      expect(
+        () => router.url('files.show', params: {'path': '//'}),
+        throwsArgumentError,
+      );
+      expect(router.url('pages.show', params: {'slug': ''}), '/pages');
+    });
+
+    test('an empty value gets the default of the route', () {
+      final router = Router()
+        ..get(
+          '/archive/{year}',
+          (_) => null,
+        ).defaults({'year': 2026}).name('archive')
+        ..compile(MiddlewareRegistry());
+      expect(router.url('archive', params: {'year': ''}), '/archive/2026');
+      expect(router.url('archive', params: {'year': 2025}), '/archive/2025');
+    });
+
+    test('a wildcard leaves out empty segments, as the route does', () {
+      final router = Router()
+        ..get('/files/{path*}', (_) => null).name('files')
+        ..get('/{path*}', (_) => null).name('page')
+        ..compile(MiddlewareRegistry());
+      for (final (value, path) in [
+        ('/a/b', 'a/b'),
+        ('a//b/', 'a/b'),
+        ('//cdn.test/x', 'cdn.test/x'),
+        ('a b/c?d#e', 'a%20b/c%3Fd%23e'),
+      ]) {
+        expect(router.url('files', params: {'path': value}), '/files/$path');
+        expect(router.url('page', params: {'path': value}), '/$path');
+        // What the route receives is the same with and without them.
+        expect(
+          router.lookup('GET', '/files/$path')!.params,
+          router
+              .lookup(
+                'GET',
+                '/files/${value.split('/').map(Uri.encodeComponent).join('/')}',
+              )!
+              .params,
+        );
+      }
+    });
+
+    test('a "." or ".." segment is refused', () {
+      for (final (name, param, value) in [
+        ('posts.show', 'post', '..'),
+        ('posts.show', 'post', '.'),
+        ('files.show', 'path', '..'),
+        ('files.show', 'path', 'a/../b'),
+        ('files.show', 'path', './a'),
+      ]) {
+        expect(
+          () => router.url(name, params: {param: value}),
+          throwsA(isA<ArgumentError>().having((e) => e.name, 'name', param)),
+          reason: value,
+        );
+      }
+      for (final value in ['...', '.env', 'a..b', '%2e%2e']) {
+        expect(
+          Uri.parse(
+            'http://h${router.url('posts.show', params: {'post': value})}',
+          ).pathSegments,
+          ['posts', value],
+        );
+      }
+    });
+  });
 }
