@@ -54,6 +54,17 @@ abstract interface class ReplacingSessionHandler implements SessionHandler {
   Future<bool> remove(String id);
 }
 
+/// A [ReplacingSessionHandler] that can give a session its whole life again
+/// without its payload, for a request that changed nothing in it.
+abstract interface class RenewingSessionHandler
+    implements ReplacingSessionHandler {
+  /// Does for session [id] what [replace] with the payload it holds would do:
+  /// it lives for its lifetime from now, and the answer is whether the store
+  /// still held it. Null, and nothing done, when this store cannot: the
+  /// session is then written.
+  Future<bool?> renew(String id);
+}
+
 /// A [SessionHandler] whose [SessionHandler.gc] does a bounded part of the
 /// sweep per call and holds no database connection, so the session
 /// middleware runs it detached from the request ([SessionGarbageCollector])
@@ -396,10 +407,10 @@ final class DatabaseSessionHandler implements ReplacingSessionHandler {
 /// Sessions in a cache store, Laravel's `CacheBasedSessionHandler`: the
 /// payload is the value under the session id (after the store's and the
 /// repository's prefixes) and expires after [lifetime], renewed by every
-/// write. The `cache` driver uses the store `SESSION_STORE` names;
-/// `daravel_redis` builds the `redis` driver on it with Laravel's key
-/// layout.
-final class CacheSessionHandler implements ReplacingSessionHandler {
+/// write, and by [renew] for a request that changed nothing. The `cache`
+/// driver uses the store `SESSION_STORE` names; `daravel_redis` builds the
+/// `redis` driver on it with Laravel's key layout.
+final class CacheSessionHandler implements RenewingSessionHandler {
   /// Sessions in [cache], each kept for [lifetime] after its last write.
   CacheSessionHandler(this.cache, {required this.lifetime});
 
@@ -435,10 +446,50 @@ final class CacheSessionHandler implements ReplacingSessionHandler {
   /// As [write], where the cache still holds the session
   /// ([CacheRepository.replace]).
   @override
-  Future<bool> replace(String id, String payload, {Request? request}) =>
-      ServiceUnavailableHttpException.guard(
-        () => cache.replace(id, payload, ttl: lifetime),
+  Future<bool> replace(String id, String payload, {Request? request}) async {
+    final replaced = await ServiceUnavailableHttpException.guard(
+      () => cache.replace(id, payload, ttl: lifetime),
+    );
+    _writesOnly = _refused;
+    return replaced;
+  }
+
+  /// Whether [cache] refused the last [renew].
+  bool _refused = false;
+
+  /// Whether it took a write after that, so it is the renewal it refuses.
+  bool _writesOnly = false;
+
+  /// As [replace], with [CacheRepository.touch], in a store that other servers
+  /// share and that does it in one step (Redis): there it spares the payload
+  /// its way. The table of the `database` store has to be written either way,
+  /// and MySQL does not count a row that keeps its expiry of whole seconds.
+  @override
+  Future<bool?> renew(String id) async {
+    final store = cache.store;
+    if (_writesOnly ||
+        store is! TouchableCacheStore ||
+        store is DatabaseStore ||
+        store.scope != StateScope.cluster ||
+        lifetime <= Duration.zero) {
+      return null;
+    }
+    try {
+      final renewed = await cache.touch(id, lifetime);
+      _refused = false;
+      return renewed;
+    } on CacheUnreachableException catch (error, stack) {
+      Error.throwWithStackTrace(
+        ServiceUnavailableHttpException('Service Unavailable', error),
+        stack,
       );
+    } on Exception {
+      // A Redis user without `PEXPIRE`, which 1.32 did not need here. Not
+      // asked again once the write went through.
+      _refused = true;
+      return null;
+    }
+  }
 
   @override
   Future<void> destroy(String id) async {
@@ -456,7 +507,7 @@ final class CacheSessionHandler implements ReplacingSessionHandler {
 
 /// Sessions in this isolate's memory: tests and tools. Laravel's `array`
 /// driver, which likewise forgets everything when the process ends.
-final class ArraySessionHandler implements ReplacingSessionHandler {
+final class ArraySessionHandler implements RenewingSessionHandler {
   /// Sessions in memory, for tests.
   ArraySessionHandler({required this.lifetime});
 
@@ -493,6 +544,16 @@ final class ArraySessionHandler implements ReplacingSessionHandler {
       return false;
     }
     _sessions[id] = (payload, Clock.now());
+    return true;
+  }
+
+  @override
+  Future<bool> renew(String id) async {
+    final held = _sessions[id];
+    if (held == null) {
+      return false;
+    }
+    _sessions[id] = (held.$1, Clock.now());
     return true;
   }
 

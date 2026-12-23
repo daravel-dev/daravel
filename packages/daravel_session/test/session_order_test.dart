@@ -389,7 +389,7 @@ final class _Request {
 }
 
 /// [_store], with a wait before each access.
-final class _Steps implements ReplacingSessionHandler {
+final class _Steps implements RenewingSessionHandler {
   _Steps(this._store, this._wait);
 
   final ArraySessionHandler _store;
@@ -405,6 +405,12 @@ final class _Steps implements ReplacingSessionHandler {
   Future<void> write(String id, String payload, {Request? request}) async {
     await _wait();
     return _store.write(id, payload);
+  }
+
+  @override
+  Future<bool> renew(String id) async {
+    await _wait();
+    return _store.renew(id);
   }
 
   @override

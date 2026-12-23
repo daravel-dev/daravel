@@ -148,8 +148,10 @@ samping `withSession()`, dengan urutan mana pun. Driver ini sama dengan driver
 `redis` dari Laravel: sebuah session adalah key `REDIS_PREFIX` +
 `CACHE_PREFIX` + id session, berisi payload sebagaimana `serialize()` PHP
 menulis sebuah string, dan kedaluwarsa `SESSION_LIFETIME` menit setelah
-request terakhir yang menyimpannya. Redis yang menghapus session yang
-kedaluwarsa, jadi tidak ada garbage collection. Driver ini memakai koneksi
+request terakhir yang menyimpannya. Request yang membiarkan session seperti
+semula memperpanjangnya dengan `PEXPIRE` dan tidak menulisnya lagi; untuk
+pengguna Redis tanpa perintah itu, session tetap ditulis. Redis yang menghapus
+session yang kedaluwarsa, jadi tidak ada garbage collection. Driver ini memakai koneksi
 Redis `default`, seperti Laravel bila `SESSION_CONNECTION` tidak di-set;
 `SESSION_CONNECTION=cache` memilih koneksi cache (`REDIS_CACHE_DB`), dan nama
 yang bukan koneksi Redis menghentikan boot.
@@ -304,7 +306,9 @@ Semua driver milik framework melakukannya dalam satu langkah (`SET ... XX` di
 Redis, `UPDATE` di database), kecuali driver `file` dan cache store `file`:
 di sana tersisa jeda singkat antara pemeriksaan dan penulisan. `SessionHandler` buatan
 Anda melakukannya dengan mengimplementasikan `ReplacingSessionHandler`; tanpa
-itu, session dibaca lagi sebelum ditulis.
+itu, session dibaca lagi sebelum ditulis. Handler yang bisa memperpanjang umur
+session tanpa payload-nya mengimplementasikan `RenewingSessionHandler`, dan
+itulah yang diminta darinya bila tidak ada yang berubah di dalam session.
 
 Lakukan login, logout, dan `regenerate(destroy: true)` di luar
 `DB.transaction`. Dengan driver `database`, atau driver `cache` di atas store
@@ -317,7 +321,8 @@ tidak memasang cookie session.
 ### Session read-only untuk route polling
 
 Setiap request menulis kembali session-nya setelah respons, dan yang
-terakhir selesai yang menang. Route yang melakukan polling (htmx, fallback
+terakhir selesai yang menang (di Redis, setiap request yang mengubah sesuatu di
+dalamnya; URL sebelumnya dan penuaan data flash termasuk perubahan). Route yang melakukan polling (htmx, fallback
 SSE, hitung mundur) bisa membatalkan apa yang baru dilakukan sebuah form:
 poll yang memuat session sebelum suatu barang masuk ke keranjang menyimpan
 keranjang tanpa barang itu, dan poll yang datang sebelum halaman berikutnya
