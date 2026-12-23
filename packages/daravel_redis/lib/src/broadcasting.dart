@@ -70,8 +70,9 @@ final class RedisChannelState implements ChannelState {
   /// When the last heartbeat that arrived was sent (wall clock).
   DateTime? _leased;
 
-  /// The heartbeat on its way.
-  Future<void>? _leasing;
+  /// The heartbeat on its way, which a join of another connection may wait
+  /// for: in a zone of its own, where a failed future does not arrive.
+  SharedResult<void>? _leasing;
 
   /// The heartbeats in a row, none later than [liveness] after the one
   /// before it, and when the last one was (wall clock).
@@ -136,8 +137,9 @@ final class RedisChannelState implements ChannelState {
 
   /// Sends the heartbeat; when the last one had expired, others may have
   /// dropped the connections of this server.
-  Future<void> _lease() =>
-      _leasing ??= _renew().whenComplete(() => _leasing = null);
+  Future<void> _lease() => (_leasing ??= SharedResult(
+    () => _renew().whenComplete(() => _leasing = null),
+  )).value;
 
   Future<void> _renew() async {
     final last = _leased;

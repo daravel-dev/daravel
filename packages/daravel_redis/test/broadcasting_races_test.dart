@@ -282,6 +282,34 @@ void _suite(String url, {required bool cluster}) {
     });
 
     if (!cluster) {
+      test('a heartbeat that fails is told to whoever waits for it, also in '
+          'the zone of another connection', () async {
+        final (a, proxy) = await server('a');
+        final sent = proxy!.hold(RegExp('^EVAL.*server:'));
+        final first = expectLater(a.beat(), throwsA(anything));
+        await sent.reached;
+        final second = Completer<String>();
+        unawaited(
+          runZonedGuarded(() async {
+            try {
+              await a.beat();
+              second.complete('arrived');
+            } on Object {
+              second.complete('failed');
+            }
+          }, (_, _) {}),
+        );
+        proxy.drop();
+        await first;
+        expect(
+          await second.future.timeout(
+            const Duration(seconds: 3),
+            onTimeout: () => 'waits for ever',
+          ),
+          'failed',
+        );
+      });
+
       test('keeps a member who subscribes again as it is put back', () async {
         // So that Redis knows the scripts.
         final (c, _) = await server('c');
