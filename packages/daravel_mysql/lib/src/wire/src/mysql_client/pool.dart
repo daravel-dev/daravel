@@ -365,6 +365,12 @@ class MySQLConnectionPool {
       {bool hadError = false}) async {
     pooled.markReleased();
 
+    if (pooled.connection.closeOnRelease) {
+      await _retireConnection(pooled);
+      _wakeNextWaiter();
+      return;
+    }
+
     if (hadError) {
       pooled.errorCount++;
     }

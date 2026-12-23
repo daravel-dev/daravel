@@ -69,6 +69,24 @@ it gets the value. Scope it to a transaction instead (`SET LOCAL` on
 PostgreSQL inside `DB.transaction`), or, on MySQL, set it on every
 connection with `DB_INIT_COMMANDS` or `onConnectionOpen`.
 
+MySQL and MariaDB have no `SET LOCAL` that ends with the transaction, and a
+rollback does not take a `SET` back. For what decides which writes the
+server checks (`foreign_key_checks`, `unique_checks`,
+`check_constraint_checks`, `sql_mode`) the driver does it: when a
+`DB.transaction` sets one, its connection is closed at the end, whether it
+commits, fails, times out or is cancelled, and the next query gets another
+one with the usual settings.
+
+```dart
+await DB.transaction(() async {
+  await DB.statement('SET FOREIGN_KEY_CHECKS = 0');
+  await DB.table('categories').insert(rows); // Parents may come later.
+});
+```
+
+The server does not check afterwards what was written meanwhile, and a
+`SET` outside `DB.transaction` stays on its connection as before.
+
 ### Session time zone
 
 Daravel writes and reads every date as UTC. MySQL and MariaDB convert a

@@ -1828,6 +1828,26 @@ final class _MySqlExecutor implements QueryExecutor, UnpreparedExecutor {
     }
   }
 
+  /// The session settings that say what the server checks of a write.
+  static final RegExp _checks = RegExp(
+    r'\b(?:foreign_key_checks|unique_checks|check_constraint_checks|sql_mode)\b',
+    caseSensitive: false,
+  );
+
+  /// Whether [sql], a text [changesSplitting] or a [script], names one of
+  /// [_checks]. In a transaction its connection is then not lent again: a
+  /// `ROLLBACK` does not take a `SET` back, and after a deadlock, a timeout
+  /// or a cancel the body cannot either, so the writes of the next user
+  /// would go unchecked. Reading one in a script costs a connection, no
+  /// more. MariaDB's `SET STATEMENT ... FOR` ends with its statement.
+  static bool _setsChecks(String sql, {required bool script}) =>
+      _checks.hasMatch(sql) && (script || !_setStatement.hasMatch(sql));
+
+  static final RegExp _setStatement = RegExp(
+    r'^\s*SET\s+STATEMENT\s',
+    caseSensitive: false,
+  );
+
   /// Words that cannot be a label, unquoted: the common statements, where
   /// a hint after the first word is usual. Each was refused as one
   /// (`CREATE PROCEDURE p() w: BEGIN END w`, 1064) by MySQL 8.0.46 and
@@ -2098,6 +2118,10 @@ final class _MySqlExecutor implements QueryExecutor, UnpreparedExecutor {
     }
     final seen = _single[_connection] ??= _SingleStatements();
     final changes = !checked || changesSplitting(sql);
+    if (inTransaction && changes && _setsChecks(sql, script: !checked)) {
+      // Before it is sent: a cancel may come before its answer.
+      _connection.closeOnRelease = true;
+    }
     // What was checked holds for this statement only when none that waits
     // for its turn can change that: else it is looked up in its own turn.
     if (!changes &&

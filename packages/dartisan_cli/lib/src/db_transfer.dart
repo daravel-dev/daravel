@@ -196,22 +196,43 @@ final class DatabaseTransfer {
           // row (or a cycle) would fail between chunks.
           deferred = await _deferForeignKeys(executor, order.toSet());
       }
-      if (truncate) {
-        for (final table in order.reversed) {
-          await target.table(table).delete();
+      Future<void> copy() async {
+        if (truncate) {
+          for (final table in order.reversed) {
+            await target.table(table).delete();
+          }
+        }
+        for (final table in order) {
+          report.rows[table] = await _copy(
+            table,
+            sourceColumns[table]!,
+            columns[table]!,
+            dialect,
+          );
+          log?.call('$table: ${report.rows[table]} row(s)');
         }
       }
-      for (final table in order) {
-        report.rows[table] = await _copy(
-          table,
-          sourceColumns[table]!,
-          columns[table]!,
-          dialect,
-        );
-        log?.call('$table: ${report.rows[table]} row(s)');
-      }
+
       if (dialect.isMySqlFamily) {
+        // Also after an error: inside a transaction of the caller, which may
+        // go on, the checks would stay off for its next writes. Outside one
+        // the driver closes the connection with the transaction.
+        try {
+          await copy();
+        } catch (_) {
+          try {
+            await CancellationToken.uncancellable(
+              () => executor.execute('SET FOREIGN_KEY_CHECKS = 1'),
+            );
+          } on Object {
+            // The transaction has ended, or the connection is lost: the
+            // first error says why.
+          }
+          rethrow;
+        }
         await executor.execute('SET FOREIGN_KEY_CHECKS = 1');
+      } else {
+        await copy();
       }
       if (dialect == SqlDialect.postgres) {
         // Check every deferred key now, then restore the definitions.

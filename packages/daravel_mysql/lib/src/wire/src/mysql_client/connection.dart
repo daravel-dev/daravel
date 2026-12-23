@@ -493,6 +493,10 @@ class MySQLConnection {
   /// not, every statement opens a transaction, as the application asked.
   bool openedInAutocommit = false;
 
+  /// Daravel: whether the pool closes this connection when its user returns
+  /// it, instead of lending it again: its session is not as it was opened.
+  bool closeOnRelease = false;
+
   void _markConnectionEstablished() {
     _abortCommand = null;
     _resumeSocketForResultSet();

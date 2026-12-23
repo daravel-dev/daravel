@@ -77,6 +77,25 @@ meminjamnya mendapat nilai tersebut. Batasi ke transaksi (`SET LOCAL` di
 PostgreSQL di dalam `DB.transaction`), atau, di MySQL, pasang di setiap
 koneksi dengan `DB_INIT_COMMANDS` atau `onConnectionOpen`.
 
+MySQL dan MariaDB tidak punya `SET LOCAL` yang berakhir bersama transaksi,
+dan rollback tidak membatalkan sebuah `SET`. Untuk pengaturan yang
+menentukan penulisan mana yang diperiksa server (`foreign_key_checks`,
+`unique_checks`, `check_constraint_checks`, `sql_mode`), driver yang
+mengurusnya: jika sebuah `DB.transaction` mengubah salah satunya, koneksinya
+ditutup di akhir, baik transaksi itu commit, gagal, melewati timeout, maupun
+dibatalkan, dan query berikutnya mendapat koneksi lain dengan pengaturan
+biasa.
+
+```dart
+await DB.transaction(() async {
+  await DB.statement('SET FOREIGN_KEY_CHECKS = 0');
+  await DB.table('categories').insert(rows); // Parents may come later.
+});
+```
+
+Server tidak memeriksa belakangan apa yang ditulis selama itu, dan `SET` di
+luar `DB.transaction` tetap menempel pada koneksinya seperti sebelumnya.
+
 ### Zona waktu session
 
 Daravel menulis dan membaca setiap tanggal sebagai UTC. MySQL dan MariaDB
