@@ -71,6 +71,10 @@ with a load average of 28 to 63 from other work; the four cores themselves were
 2 to 7 % busy before the start. Read the numbers as "holds or not", not as a
 speed record.
 
+That run ended with exit code 2 ("not valid") although the generator was never
+more than 6 ms late: the check looked at the generator's processor time, and it
+spins. It now looks at how late requests were sent. No number was changed.
+
 ### Scene 1
 
 | Arrivals | native | dart:io |
@@ -157,6 +161,40 @@ corrected, so the echoes are from the second.
 | normal traffic, before / beside all of them | p99 26 / 22 ms, nothing refused | p99 36 / **2,337 ms**, 26 of 40,000 **without an answer**; all of it in the first 3 s, while the 200 answers of 8 MB were made |
 | open files 10 s after they left | 54 (91 before) | 38 (38 before) |
 | writes / jobs answered with success | 14,286 / 2,831: all there once | 14,102 / 2,808: all there once |
+
+### MySQL
+
+A short run of two faults of scene 3 with `--db mysql --rate 800` (400 arrivals
+a second), beside the soak of scene 5 and other work: the cores were 80 to 89 %
+busy before native and 100 % before `dart:io`. 25 of 26 promises held.
+
+| Fault | | native | dart:io |
+|---|---|---|---|
+| database stopped | answers | 5,991 good, 10,009 `500`; longest 0.4 s | 5,671 good, 10,329 `500`; longest 1.2 s |
+| | `/up/ready` | `503` in 84 of 84, `200` again after 1.7 s | `503` in 84 of 84, `200` again after 1.7 s |
+| each query 500 ms slower | answers | 9,376 good, 6,624 `503`; longest 21.3 s | 9,565 good, 6,435 `503`; longest 21.2 s |
+| | `/up/ready` | `200` again after 3.8 s | `200` again after **6.0 s** (limit 5 s) |
+| writes / jobs answered with success, both | | 7,035 / 1,409: all there once | 7,081 / 1,395: all there once |
+
+The late `/up/ready` was not run again on quiet cores, so it may be the machine.
+Scenes 1, 2, 4 and 5 were not run on MySQL.
+
+### What was run again
+
+- `dart:io` with the frozen database, on cores 12 to 20 % busy: the same result,
+  not chance. 448 without an answer (all of them found 20,000 clients
+  waiting), `/up/ready` `200` again after 6.7 s, and p99 5 s after the load 337 ms
+  against 164 ms before. So on `dart:io` "as before after 5 s" does not hold
+  after this fault; how much longer it takes was not measured.
+- Scene 2 on `dart:io`: see there.
+
+### Where it ran
+
+Every container shares the network of one container that was started with
+`--network none`: it has only `lo`, no published port, and its own
+connection table. While the scenes ran, the table of the host (production uses it)
+went from 22,320 to at most 25,308 entries; the storm's own namespace had
+none.
 
 ## Findings
 

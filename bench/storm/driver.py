@@ -42,15 +42,13 @@ def note(scene, text):
 asked = 0
 
 
-def ask(what, wait=True):
+def ask(what):
     global asked
     asked += 1
     base = f'{W}/ctl/{asked}'
     with open(base + '.part', 'w') as f:
         f.write(what + '\n')
     os.rename(base + '.part', base + '.req')
-    if not wait:
-        return None
     while not os.path.exists(base + '.out'):
         time.sleep(.02)
     with open(base + '.out') as f:
@@ -110,7 +108,7 @@ class Server:
             time.sleep(.5)
 
     def look(self):
-        """(time, resident MB, open files, sockets)"""
+        """(time, resident MB, open files, its connections among them)"""
         try:
             with open(f'/proc/{self.pid}/status') as f:
                 rss = next(int(x.split()[1]) for x in f if x.startswith('VmRSS')) / 1024
@@ -381,7 +379,7 @@ def scene_rate():
 
 
 # ---- scene 3 --------------------------------------------------------------------
-def fault(scene, begin, end, lasts=20, server=None, tells=True):
+def fault(scene, begin, end, server, lasts=20, tells=True):
     rate = scene_rate()
     before = load(10, rate)
     pid, health = server.pid, Health()
