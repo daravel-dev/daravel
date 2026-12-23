@@ -179,7 +179,7 @@ final class Response {
     bool phpCompatible = false,
   }) => Response(
     status: status,
-    headers: _headersWithType('application/json', headers),
+    headers: _headersWithOwnType('application/json', headers),
     body: BytesBody(
       phpCompatible
           ? encodePhpJsonUtf8(data, _phpEncoder)
@@ -205,7 +205,7 @@ final class Response {
     Map<String, String>? headers,
   }) => Response(
     status: status,
-    headers: _headersWithType('text/plain; charset=utf-8', headers),
+    headers: _headersWithOwnType('text/plain; charset=utf-8', headers),
     body: BytesBody(utf8.encode(body)),
   );
 
@@ -216,7 +216,7 @@ final class Response {
     Map<String, String>? headers,
   }) => Response(
     status: status,
-    headers: _headersWithType('text/html; charset=utf-8', headers),
+    headers: _headersWithOwnType('text/html; charset=utf-8', headers),
     body: BytesBody(utf8.encode(html)),
   );
 
@@ -624,11 +624,13 @@ final class Response {
   static Headers _headersWithType(
     String contentType,
     Map<String, String>? extra,
-  ) {
-    final headers = Headers(extra);
-    headers.set('content-type', contentType);
-    return headers;
-  }
+  ) => Headers(extra)..set('content-type', contentType);
+
+  /// [_headersWithType] for a constant of this file.
+  static Headers _headersWithOwnType(
+    String contentType,
+    Map<String, String>? extra,
+  ) => Headers(extra)..setOwn('content-type', contentType);
 
   /// Copy with [name] set to [value].
   Response withHeader(String name, String value) {

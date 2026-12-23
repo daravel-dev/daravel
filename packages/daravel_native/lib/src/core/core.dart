@@ -1,3 +1,6 @@
+// `Headers.forEachList` is the framework's own.
+// ignore_for_file: invalid_use_of_internal_member
+
 import 'dart:async';
 import 'dart:collection';
 import 'dart:ffi';
@@ -6,6 +9,7 @@ import 'dart:isolate';
 import 'dart:math';
 import 'dart:typed_data';
 
+import 'package:daravel/daravel.dart' show Headers;
 import 'package:meta/meta.dart';
 
 import 'bindings.dart';
@@ -60,12 +64,43 @@ abstract interface class CoreHttpEvents {
 /// an application's making may do anything while it is read (see
 /// [NativeCore.own]).
 final class CoreFields {
+  CoreFields() : _headers = null, _close = false;
+
+  /// Those of [headers], which are written as they are, without a list in
+  /// between, but for the length and the framing, which the core writes, and
+  /// `connection` when the answer is to [close]. Only for headers that are
+  /// `isChecked`: the lists in them are the framework's then, so nothing of
+  /// an application runs while they are read.
+  CoreFields.of(Headers headers, {required bool close})
+    : assert(headers.isChecked),
+      _headers = headers,
+      _close = close;
+
+  final Headers? _headers;
+  final bool _close;
+
   /// Names and values, in turn.
   final List<String> _all = <String>[];
 
   void add(String name, String value) => _all
     ..add(name)
     ..add(value);
+
+  void _forEach(void Function(String name, String value) each) {
+    _headers?.forEachList((name, values) {
+      if (name == 'content-length' ||
+          name == 'transfer-encoding' ||
+          (_close && name == 'connection')) {
+        return;
+      }
+      for (var i = 0; i < values.length; i++) {
+        each(name, values[i]);
+      }
+    });
+    for (var i = 0; i < _all.length; i += 2) {
+      each(_all[i], _all[i + 1]);
+    }
+  }
 }
 
 /// The native event loop of this isolate: HTTP and the plain sockets of its
@@ -294,21 +329,7 @@ final class NativeCore implements Finalizable {
     if (status < 100 || status > 999) throw ArgumentError.value(status);
     final at = _begin(1, 40);
     try {
-      final all = fields._all;
-      for (var i = 0; i < all.length; i += 2) {
-        final name = all[i];
-        if (_names[name] case final line?) {
-          _ensure(line.length);
-          _out.setRange(_length, _length + line.length, line);
-          _length += line.length;
-        } else {
-          _name(name);
-          _pair(0x3A, 0x20);
-          _names.keep(name);
-        }
-        _value(name, all[i + 1]);
-        _pair(0x0D, 0x0A);
-      }
+      fields._forEach(_field);
     } catch (_) {
       _length = at;
       rethrow;
@@ -329,6 +350,24 @@ final class NativeCore implements Finalizable {
       ..setUint32(at + 32, length, Endian.little)
       ..setUint32(at + 36, 0, Endian.little);
     _end(at);
+  }
+
+  void _field(String name, String value) {
+    final known = _names[name];
+    if (known == null) {
+      _name(name);
+      _pair(0x3A, 0x20);
+      _names.keep(name);
+    } else {
+      final line = known.line(value);
+      final bytes = line ?? known.bytes;
+      _ensure(bytes.length);
+      _out.setRange(_length, _length + bytes.length, bytes);
+      _length += bytes.length;
+      if (line != null) return;
+    }
+    _value(name, value);
+    _pair(0x0D, 0x0A);
   }
 
   void _pair(int a, int b) {
