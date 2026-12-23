@@ -161,6 +161,15 @@ that had served before: they were connections that the system had completed and
 the server had not accepted when it closed the port. So the "none that was
 accepted" of `dart:io` above was the luck of one stop.
 
+Scene 4 on the same machine, an isolate killed under 1,900 arrivals a second,
+requests without an answer of 57,000. Before 92cd77edb a lost isolate ended the
+server on both backends of `native`; since then only on relic:
+
+| | Own core before | Own core since | dart:io |
+|---|---|---|---|
+| the server | ends with exit code 1, started again 2 s later | replaces the isolate, serves on | replaces the isolate, serves on |
+| lost | 5,444: 2 cut, 5,442 refused while nothing listened | 1 and 5 in two runs, cut with the isolate's connections | 32, cut with the isolate's connections |
+
 ### Scene 2
 
 2,000 arrivals a second beside 10,000 connections, opened at 1,000 a second.
