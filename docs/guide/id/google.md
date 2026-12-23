@@ -140,7 +140,7 @@ mengambil tokennya sendiri, seperti cache APCu pada worker PHP-FPM.
 `GoogleServiceAccount.fromFile(path)` bisa dipakai tanpa facade.
 
 ## Event
-<!-- sha256:911966937ac1 -->
+<!-- sha256:d08d390e2610 -->
 
 <!-- include: packages/daravel_google/test/guide_examples_test.dart#google-event -->
 ```dart
@@ -167,6 +167,9 @@ ada juga `externalOnly` dan `none`). `DateTime` dalam UTC adalah sebuah
 instan, begitu pula waktu di sebuah zona (`Clock.nowIn('Asia/Tokyo')`), yang
 zonanya dipakai event kecuali Anda menyebut `timeZone`; selain itu adalah jam
 dinding di `timeZone` event atau kalender (`APP_TIMEZONE`); `EventTime.date(day)` adalah event sehari penuh.
+`from:` dan `to:` pada `list` dibaca dengan cara yang sama, jadi "mulai
+sekarang" ditulis `from: Clock.nowUtc()`: `DateTime.now()` adalah jam dinding
+servernya.
 
 | Pemanggilan | Fungsinya |
 | :-- | :-- |

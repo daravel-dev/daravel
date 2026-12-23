@@ -324,9 +324,28 @@ final class GoogleCalendar {
     (await _send('Get event $id', 'GET', _events(id))).jsonMap(),
   );
 
+  String _instant(DateTime time) {
+    final at = time.isUtc || time is tz.TZDateTime
+        ? time
+        : tz.TZDateTime(
+            Clock.timeZone(timeZone),
+            time.year,
+            time.month,
+            time.day,
+            time.hour,
+            time.minute,
+            time.second,
+            time.millisecond,
+          );
+    return at.toUtc().toIso8601String();
+  }
+
   /// Events from [from] to [to] (each occurrence of a recurring one), in
   /// order of their start, matching [query] when given: every one of them,
   /// or the first [max].
+  ///
+  /// As in an [EventTime], a UTC time and one in a zone (`Clock.nowIn`) is
+  /// an instant, and any other a wall clock time in [timeZone].
   Future<List<CalendarEvent>> list({
     DateTime? from,
     DateTime? to,
@@ -346,8 +365,8 @@ final class GoogleCalendar {
           // 2,500 is the most Google gives in a page.
           'maxResults':
               '${max == null ? 2500 : min(max - events.length, 2500)}',
-          if (from != null) 'timeMin': from.toUtc().toIso8601String(),
-          if (to != null) 'timeMax': to.toUtc().toIso8601String(),
+          if (from != null) 'timeMin': _instant(from),
+          if (to != null) 'timeMax': _instant(to),
           'q': ?query,
           'pageToken': ?page,
         },

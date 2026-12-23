@@ -761,6 +761,42 @@ void main() {
         expect(await large().list(max: 300), hasLength(300));
         expect(pages.recorded, hasLength(2));
       });
+
+      // Two zones: one of them at least is not the system's.
+      for (final (zone, from, to) in [
+        (
+          'Asia/Makassar',
+          '2026-10-27T23:30:00.000Z',
+          '2026-10-28T01:00:00.000Z',
+        ),
+        (
+          'America/New_York',
+          '2026-10-28T11:30:00.000Z',
+          '2026-10-28T13:00:00.000Z',
+        ),
+      ]) {
+        test('from and to are wall clock times in $zone', () async {
+          await large(timeZone: zone).list(
+            from: DateTime(2026, 10, 28, 7, 30),
+            to: DateTime(2026, 10, 28, 9),
+            max: 1,
+          );
+          final query = pages.recorded.single.url.queryParameters;
+          expect(query['timeMin'], from);
+          expect(query['timeMax'], to);
+        });
+      }
+
+      test('from and to in UTC or in a zone are instants', () async {
+        await large().list(
+          from: DateTime.utc(2026, 10, 28, 7, 30),
+          to: Clock.nowIn('Asia/Tokyo'),
+          max: 1,
+        );
+        final query = pages.recorded.single.url.queryParameters;
+        expect(query['timeMin'], '2026-10-28T07:30:00.000Z');
+        expect(query['timeMax'], now.toIso8601String());
+      });
     });
 
     test('a deleted event deletes fine; a missing one throws', () async {

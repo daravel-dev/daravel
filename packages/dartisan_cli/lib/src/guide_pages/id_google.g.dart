@@ -166,6 +166,9 @@ ada juga `externalOnly` dan `none`). `DateTime` dalam UTC adalah sebuah
 instan, begitu pula waktu di sebuah zona (`Clock.nowIn('Asia/Tokyo')`), yang
 zonanya dipakai event kecuali Anda menyebut `timeZone`; selain itu adalah jam
 dinding di `timeZone` event atau kalender (`APP_TIMEZONE`); `EventTime.date(day)` adalah event sehari penuh.
+`from:` dan `to:` pada `list` dibaca dengan cara yang sama, jadi "mulai
+sekarang" ditulis `from: Clock.nowUtc()`: `DateTime.now()` adalah jam dinding
+servernya.
 
 | Pemanggilan | Fungsinya |
 | :-- | :-- |

@@ -157,6 +157,8 @@ Google emails the guests (`sendUpdates: SendUpdates.all`, the default; also
 in a zone (`Clock.nowIn('Asia/Tokyo')`), whose zone the event gets unless you
 name a `timeZone`; any other is a wall clock time in the event's `timeZone`
 or the calendar's (`APP_TIMEZONE`); `EventTime.date(day)` is an all-day event.
+The `from:` and `to:` of `list` are read the same way, so "from now on" is
+`from: Clock.nowUtc()`: `DateTime.now()` is the wall clock of the server.
 
 | Call | Does |
 | :-- | :-- |
