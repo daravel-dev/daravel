@@ -38,10 +38,13 @@ cargo kani --lib
 | `wire`: a read stays inside, numbers are read back | any offset and any length over 12 bytes |
 | `ffi`: `slice`, `slice_mut` | any length a caller may give, over 16 bytes |
 | `ffi`: `dn_alloc`, `dn_free` | any size up to 32, below 0 and near `isize::MAX` |
-| `http1`: a step of the chunked decoder is that of RFC 9112 | any state that can be reached, any byte: by induction, a body of any length |
+| `http1`: a step of the chunked decoder is that of RFC 9112, with our limits and without trailers | any state that can be reached, any byte: by induction, a body of any length that comes byte by byte |
 | `http1`: a Content-Length is its digits | any 17 bytes |
 | `json`: numbers | that all of 64 bits fit; that they are right for 16 bits |
 | `json`: dates of MySQL | any 12 bytes |
+
+Bodies that come in larger pieces are for the tests and `fuzz/`: Kani did not
+finish with them.
 
 The proofs assume what the caller of an `unsafe` function has to promise. The
 calls that need a poll or a socket are not among them. What was too large for
@@ -59,14 +62,16 @@ cargo run --release -- all 7 4    # scene, depth, threads
 `model/` runs the loop as it is (`core.rs`, `http.rs`, `pipe.rs`, `batch.rs`,
 `http1.rs`, `wire.rs`) on a small system of its own (`src/sim.rs`), with small
 buffers, and goes through every order in which clients, servers, Dart and time
-may act. After each step everything runs out, and then:
+may act. After each step everything runs out, once with peers that read and
+finish what they began, and once with peers that do nothing more. Then:
 
 - every byte a peer sent has come to Dart, once, in order and under its own
   name, or that peer or Dart had ended it;
 - every answer that Dart gave has gone out whole to a client that is there, also
   to one that closed its side;
 - nothing comes for somebody before the word that it is open or after its end;
-- nobody is cut before a time is over, and every connection has an end;
+- nobody is cut before a time is over, and a client that does nothing more is
+  gone once every time is;
 - a stop takes in who had connected, as far as there is room;
 - who has left is gone, and what Dart closed leaves within its deadlines;
 - each slot is free or used, once, and only who has one waits in the queue.
@@ -76,7 +81,9 @@ Some scenes are small enough to be run to the end. The others go to a depth.
 that the core had, or would have without that line.
 
 Not in it: Windows and macOS, bodies in chunks, `100 Continue`, heads
-that come in pieces and their time, the helper thread, failures of the
+that come in pieces and their time, a part of an answer that is neither the
+first nor the last, the word that all is sent (`FLUSHED`), a socket that Dart
+shuts on one side or pauses for good, the helper thread, failures of the
 system such as no more descriptors, and more events in one poll in another
 order than they came. The flags of its poll are those we saw on Linux 6.8.
 

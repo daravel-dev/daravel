@@ -38,17 +38,21 @@ fn run(scene: &Scene, path: &[Move]) -> Result<(u128, Vec<Move>), String> {
     .unwrap_or_else(|_| Err("a panic".into()))
 }
 
-/// And whether all comes right from there when nothing more happens.
+/// And whether all comes right from there when nothing more happens: once with
+/// peers that read and finish what they began, once with peers that do not.
 fn run_out(scene: &Scene, path: &[Move]) -> Result<(), String> {
-    let path = path.to_vec();
-    std::panic::catch_unwind(move || {
-        let mut play = Play::new(scene)?;
-        for m in path {
-            play.step(m)?;
-        }
-        play.run_out()
-    })
-    .unwrap_or_else(|_| Err("a panic".into()))
+    for end in [Play::run_out, Play::fall_silent] {
+        let path = path.to_vec();
+        std::panic::catch_unwind(move || {
+            let mut play = Play::new(scene)?;
+            for m in path {
+                play.step(m)?;
+            }
+            end(&mut play)
+        })
+        .unwrap_or_else(|_| Err("a panic".into()))?;
+    }
+    Ok(())
 }
 
 /// Level by level, so that the first fault found is a shortest one.
