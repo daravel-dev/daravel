@@ -1411,20 +1411,20 @@ final class HorizonMaster {
       final exception = JobQuarantinedException(uuid, crashes);
       // One there is already is of a master that died after the record and
       // before the removal, or of a retry that did before it deleted it.
-      final recorded =
-          // ignore: invalid_use_of_internal_member (the framework's own)
-          await FailureRecord(
-            failed,
-            connection: plan.connection ?? defaultConnection ?? target.name,
-            queue: queue,
-            payload: found.payload,
-            exception: '$exception\n${StackTrace.current}',
-          ).write(
-            owned: switch (target) {
-              final OwnershipQueueDriver queued => () => queued.owns(job),
-              _ => null,
-            },
-          );
+      // ignore: invalid_use_of_internal_member (the framework's own)
+      final record = FailureRecord(
+        failed,
+        connection: plan.connection ?? defaultConnection ?? target.name,
+        queue: queue,
+        payload: found.payload,
+        exception: '$exception\n${StackTrace.current}',
+      );
+      final recorded = await record.write(
+        owned: switch (target) {
+          final OwnershipQueueDriver queued => () => queued.owns(job),
+          _ => null,
+        },
+      );
       if (recorded == null) {
         return; // A worker has taken it since, and may have recorded it.
       }
@@ -1435,7 +1435,24 @@ final class HorizonMaster {
         );
         return;
       }
-      await target.delete(job);
+      if (target case final OwnershipQueueDriver queued) {
+        if (!await queued.deleteOwned(job)) {
+          // A worker took it between the search and this.
+          await record.takeBack(
+            recorded,
+            // ignore: invalid_use_of_internal_member (the framework's own)
+            last: FailureRecord.exceedsTries(
+              job.payload,
+              job.attempts + 1,
+              plan.tries ?? job.payload.maxTries,
+              DateTime.now(),
+            ),
+          );
+          return;
+        }
+      } else {
+        await target.delete(job);
+      }
       logger.error('$exception; moved to failed_jobs.');
       onEvent?.call('JobQuarantined', {'job': uuid, 'crashes': crashes});
     } on Object catch (e) {

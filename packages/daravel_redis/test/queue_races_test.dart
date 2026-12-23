@@ -9,6 +9,7 @@ import 'package:daravel/daravel.dart';
 import 'package:daravel_redis/daravel_redis.dart';
 import 'package:test/test.dart';
 
+import 'support/queue_132.dart';
 import 'support/queue_app.dart';
 
 final List<String> _log = [];
@@ -35,13 +36,15 @@ final class _GivesUp extends Job {
 }
 
 /// The Redis queue as one worker sees it: [afterOwns] runs between the answer
-/// to `owns` and what the worker does with it. What the other workers do in
-/// there is what a slow network lets them do.
+/// to `owns` and what the worker does with it, [beforeDelete] before its job is
+/// removed. What the other workers do in there is what a slow network lets
+/// them do.
 final class _Worker implements ReservationQueueDriver {
-  _Worker(this._queue, {this.afterOwns});
+  _Worker(this._queue, {this.afterOwns, this.beforeDelete});
 
   final RedisQueue _queue;
   final Future<void> Function()? afterOwns;
+  final Future<void> Function()? beforeDelete;
 
   @override
   String get name => _queue.name;
@@ -57,6 +60,7 @@ final class _Worker implements ReservationQueueDriver {
 
   @override
   Future<bool> deleteOwned(QueuedJob job) async {
+    await beforeDelete?.call();
     return _queue.deleteOwned(job);
   }
 
@@ -201,6 +205,96 @@ void main() {
             await Queue.manager.database!.unprepared(statement);
           }
         }
+
+        for (final (outcome, ends) in [
+          ('has it still', false),
+          ('has done it meanwhile', true),
+        ]) {
+          test(
+            'a worker whose job another one took between its question and its '
+            'record takes the record back and tells nobody; the other '
+            '$outcome',
+            () => run((queue) async {
+              await Queue.push(const _GivesUp(5));
+              final a = (await queue.pop('default'))!;
+              late QueuedJob b;
+              final outcome = await work(
+                _Worker(
+                  queue,
+                  afterOwns: () async {
+                    await expired();
+                    b = (await queue.pop('default'))!;
+                    if (ends) {
+                      expect(await queue.deleteOwned(b), isTrue);
+                    }
+                  },
+                ),
+                a,
+              );
+              expect(outcome, JobOutcome.failed);
+              expect(await records(), isEmpty);
+              expect(_log, isEmpty);
+              expect(await queue.size('default'), ends ? 0 : 1);
+              if (!ends) {
+                expect(await queue.owns(b), isTrue);
+                // And fails it in its turn: once.
+                await work(queue, b);
+                expect(await records(), ['Bad state: boom']);
+                expect(_log, ['hook', 'failed']);
+              }
+            }),
+          );
+        }
+
+        test(
+          'a worker takes back its own record only, not the one that another '
+          'worker put in its place',
+          () => run((queue) async {
+            await Queue.push(const _GivesUp(5));
+            final a = (await queue.pop('default'))!;
+            late QueuedJob b;
+            await work(
+              _Worker(
+                queue,
+                afterOwns: () async {
+                  await expired();
+                  b = (await queue.pop('default'))!;
+                },
+                // Its record is there: the other worker fails too.
+                beforeDelete: () => work(queue, b),
+              ),
+              a,
+            );
+            expect(await queue.size('default'), 0);
+            expect(await records(), ['Bad state: boom'], reason: 'not lost');
+            expect(_log, ['hook', 'failed']);
+          }),
+        );
+
+        test(
+          'on the last try the record stays: the worker that has the job now '
+          'can only fail it, and one of 1.32 counts on the record it finds',
+          () => run((queue) async {
+            await Queue.push(const _GivesUp());
+            final a = (await queue.pop('default'))!;
+            final old = Queue132(queue);
+            await work(
+              _Worker(
+                queue,
+                afterOwns: () async {
+                  await expired();
+                  // Attempt 2 of 1. It finds the record of the first, keeps it
+                  // and removes the job, sooner or later.
+                  expect((await old.pop())!.$3, 2);
+                },
+              ),
+              a,
+            );
+            expect(await old.delete('${a.id}', 2), isTrue);
+            expect(await records(), ['Bad state: boom'], reason: 'not lost');
+            expect(_log, isEmpty, reason: 'the other worker tells');
+          }),
+        );
 
         test(
           'a worker that goes on from an earlier record after another one did, '

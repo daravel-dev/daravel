@@ -52,14 +52,39 @@ final class Holds extends Job {
       Future<void>.delayed(const Duration(seconds: 50));
 }
 
-/// The Redis queue as the master sees it: before the master hands a job back,
-/// [meanwhile] runs, as what other processes did just before.
+/// The Redis queue as the master sees it: [beforeReclaim] runs before the
+/// master hands a job back, [beforeDelete] before it removes one, as what other
+/// processes did just before.
 final class _Racing
-    implements ReservingQueueDriver, ReservationReclaimableQueueDriver {
-  _Racing(this._queue, this.meanwhile);
+    implements
+        ReservingQueueDriver,
+        ReservationReclaimableQueueDriver,
+        BrowsableQueueDriver,
+        OwnershipQueueDriver {
+  _Racing(this._queue, {this.beforeReclaim, this.beforeDelete});
 
   final RedisQueue _queue;
-  final Future<void> Function() meanwhile;
+  final Future<void> Function()? beforeReclaim;
+  final Future<void> Function()? beforeDelete;
+
+  @override
+  Future<bool> owns(QueuedJob job) => _queue.owns(job);
+
+  @override
+  Future<bool> deleteOwned(QueuedJob job) async {
+    await beforeDelete?.call();
+    return _queue.deleteOwned(job);
+  }
+
+  @override
+  Future<void> delete(QueuedJob job) => deleteOwned(job);
+
+  @override
+  Future<List<QueuedJobView>> pending(
+    String queue, {
+    int limit = 50,
+    int offset = 0,
+  }) => _queue.pending(queue, limit: limit, offset: offset);
 
   @override
   Future<bool> reclaimReservation(
@@ -68,7 +93,7 @@ final class _Racing
     required int attempts,
     String? reservation,
   }) async {
-    await meanwhile();
+    await beforeReclaim?.call();
     return _queue.reclaimReservation(
       queue,
       jobId,
@@ -120,7 +145,8 @@ Application redisApp() =>
 /// it while it waits (after the reclaim): on a real Redis queue, the job
 /// leaves the queue, list and stream engines alike. And the master hands back
 /// the reservation of the worker it killed only, not a later one of the same
-/// job. With `DARAVEL_TEST_REDIS`.
+/// job. A job that a worker takes before the master could remove it is not
+/// quarantined. With `DARAVEL_TEST_REDIS`.
 void main() {
   final url = Platform.environment['DARAVEL_TEST_REDIS'];
   if (url == null || url.isEmpty) {
@@ -174,19 +200,22 @@ void main() {
           final queue = await app.run(() => Queue.connection() as RedisQueue);
           final payload = (await queue.pending('a')).single;
           QueuedJob? later;
-          final racing = _Racing(queue, () async {
-            await queue.delete(
-              QueuedJob(
-                id: payload.id,
-                queue: 'a',
-                payload: JobPayload.decode(payload.payload),
-                attempts: 1,
-                raw: payload.payload,
-              ),
-            );
-            await queue.push(JobPayload.decode(payload.payload), queue: 'a');
-            later = await queue.pop('a');
-          });
+          final racing = _Racing(
+            queue,
+            beforeReclaim: () async {
+              await queue.delete(
+                QueuedJob(
+                  id: payload.id,
+                  queue: 'a',
+                  payload: JobPayload.decode(payload.payload),
+                  attempts: 1,
+                  raw: payload.payload,
+                ),
+              );
+              await queue.push(JobPayload.decode(payload.payload), queue: 'a');
+              later = await queue.pop('a');
+            },
+          );
           final m = HorizonMaster(
             redisApp,
             HorizonConfig(
@@ -220,6 +249,68 @@ void main() {
           expect(later?.attempts, 1, reason: 'the first attempt of both');
           expect(await queue.reservationOf(later!), ReservationState.held);
           expect(await queue.pop('a'), isNull, reason: 'no third worker');
+        },
+      );
+
+      test(
+        'a job that a worker takes just before the master removes it is that '
+        'worker\'s: no record of a quarantine stays, and none is announced',
+        timeout: const Timeout(Duration(minutes: 2)),
+        () async {
+          await app.run(() => Queue.push(const Boom(), queue: 'a'));
+          final queue = await app.run(() => Queue.connection() as RedisQueue);
+          final failedJobs = app.container
+              .make<QueueManager>()
+              .processor
+              .failedJobs;
+          final taken = Completer<QueuedJob?>();
+          var recorded = 0;
+          final m = HorizonMaster(
+            redisApp,
+            HorizonConfig(
+              plans: const [
+                SupervisorPlan(
+                  name: SupervisorName('s'),
+                  connection: 'redis',
+                  queues: [QueueName('a')],
+                  balance: BalanceStrategy.off,
+                  maxProcesses: 1,
+                  sleep: Duration(milliseconds: 50),
+                ),
+              ],
+              heartbeat: const Duration(milliseconds: 100),
+            ),
+            driver: (_) => _Racing(
+              queue,
+              beforeDelete: () async {
+                recorded = (await app.run(failedJobs.all)).length;
+                taken.complete(await queue.pop('a'));
+              },
+            ),
+            logger: Logger(minimumLevel: LogLevel.critical),
+            coordinator: coordinator.listen(),
+            store: LocalCoordinatorChannel(coordinator),
+            failedJobs: failedJobs,
+            onEvent: (event, data) => events.add((event, data)),
+            // The second crash starts no worker that could take the job first.
+            crashDelay: (crashes) => crashes < 2
+                ? const Duration(milliseconds: 50)
+                : const Duration(seconds: 30),
+          );
+          addTearDown(() => m.stop(timeout: const Duration(seconds: 20)));
+          await m.start();
+          final job = await taken.future.timeout(const Duration(seconds: 60));
+          expect(job?.attempts, 3, reason: 'the third and last try');
+          expect(recorded, 1, reason: 'the master had recorded it');
+          final deadline = DateTime.now().add(const Duration(seconds: 5));
+          while ((await app.run(failedJobs.all)).isNotEmpty &&
+              DateTime.now().isBefore(deadline)) {
+            await Future<void>.delayed(const Duration(milliseconds: 20));
+          }
+          await m.stop(timeout: const Duration(seconds: 20));
+          expect(await app.run(failedJobs.all), isEmpty);
+          expect(events.map((e) => e.$1), isNot(contains('JobQuarantined')));
+          expect(await queue.reservationOf(job!), ReservationState.held);
         },
       );
 

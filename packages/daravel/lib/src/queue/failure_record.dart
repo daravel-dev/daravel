@@ -117,4 +117,31 @@ final class FailureRecord {
   }
 
   static const int _rounds = 3;
+
+  /// Deletes the record [id], which [write] gave, when the job turned out to
+  /// be another worker's, or gone, as it was to be removed: this failure is
+  /// not the end of it. False when it stays, because [last]: the next
+  /// reservation of the job ends it without running it ([exceedsTries]), for
+  /// the reason that stands here. A worker of 1.32 counts on this very record
+  /// then; those of this version write one of their own ([insteadOf]).
+  ///
+  /// It stays as well in a provider that cannot replace a record: there every
+  /// worker counts on the one it finds.
+  Future<bool> takeBack(Object id, {required bool last}) async =>
+      !last &&
+      _provider is ReplacingFailedJobProvider &&
+      await _provider.forget(id);
+
+  /// Whether a job that is reserved for the time number [attempts] at [now]
+  /// fails without running: past `retryUntil`, or more often than [maxTries]
+  /// (0: any number) allows.
+  static bool exceedsTries(
+    JobPayload payload,
+    int attempts,
+    int maxTries,
+    DateTime now,
+  ) => switch (payload.retryUntil) {
+    final int retryUntil => now.millisecondsSinceEpoch ~/ 1000 > retryUntil,
+    null => maxTries > 0 && attempts > maxTries,
+  };
 }

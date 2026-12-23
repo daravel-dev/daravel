@@ -494,7 +494,14 @@ final class JobProcessor {
       // written by another release): retrying cannot help, and letting it
       // escape ended the worker with the row re-reserved for the next one.
       reservation.end();
-      await _fail(driver, queued, error, stackTrace, job: null);
+      await _fail(
+        driver,
+        queued,
+        error,
+        stackTrace,
+        job: null,
+        maxTries: tries ?? payload.maxTries,
+      );
       return .failed;
     }
     unawaited(_releaseAgain()); // Also where no worker loop runs (`sync`).
@@ -577,6 +584,7 @@ final class JobProcessor {
         ),
         StackTrace.current,
         job: job,
+        maxTries: maxTries,
       );
       return .failed;
     }
@@ -802,7 +810,14 @@ final class JobProcessor {
     );
     if (exhausted) {
       final removed = await orStillReserved(
-        _fail(driver, queued, error, trace ?? StackTrace.current, job: job),
+        _fail(
+          driver,
+          queued,
+          error,
+          trace ?? StackTrace.current,
+          job: job,
+          maxTries: maxTries,
+        ),
       );
       if (!removed) {
         stillReserved();
@@ -874,13 +889,8 @@ final class JobProcessor {
 
   /// Laravel's `markJobAsFailedIfAlreadyExceedsMaxAttempts`: past
   /// `retryUntil`, or reserved more times than [maxTries] allows.
-  bool _alreadyExceeded(JobPayload payload, int attempts, int maxTries) {
-    final retryUntil = payload.retryUntil;
-    if (retryUntil != null) {
-      return _clock().millisecondsSinceEpoch ~/ 1000 > retryUntil;
-    }
-    return maxTries > 0 && attempts > maxTries;
-  }
+  bool _alreadyExceeded(JobPayload payload, int attempts, int maxTries) =>
+      FailureRecord.exceedsTries(payload, attempts, maxTries, _clock());
 
   /// Whether a job that ran past its timeout on attempt [attempts] fails
   /// now rather than being tried again: Laravel's timeout handler, in its
@@ -929,6 +939,7 @@ final class JobProcessor {
       error,
       stackTrace ?? StackTrace.current,
       job: job,
+      maxTries: payload.maxTries,
     );
   }
 
@@ -1064,26 +1075,36 @@ final class JobProcessor {
     QueueDriver driver,
     QueuedJob queued,
     JobPayload payload,
+  ) async => await _remove(driver, queued, payload) != .lost;
+
+  /// [_finish], telling a job that this call removed from one that was not
+  /// there any more.
+  Future<_Removal> _remove(
+    QueueDriver driver,
+    QueuedJob queued,
+    JobPayload payload,
   ) async {
     if (payload.uniqueKey != null &&
         driver is DatabaseQueue &&
         _locksIn(driver)) {
       try {
-        await driver.db.transaction(
+        return await driver.db.transaction(
           () async {
             // In the order of a dispatch, against deadlocks.
             await _giveBack(payload);
-            if (!await driver.deleteOwned(queued) &&
-                await _isLost(driver, queued)) {
+            if (await driver.deleteOwned(queued)) {
+              return .removed;
+            }
+            if (await _isLost(driver, queued)) {
               throw const _NotOwner(); // The driver warned.
             }
+            return .gone;
           },
           connection: driver.connection,
           attempts: _failAttempts,
         );
-        return true;
       } on _NotOwner {
-        return false;
+        return .lost;
       } on Object catch (error) {
         // One by one: the removal goes on trying for longer than this did.
         logger?.debug(
@@ -1095,15 +1116,18 @@ final class JobProcessor {
     if (payload.uniqueKey != null) {
       if (await _isLost(driver, queued)) {
         await driver.delete(queued); // Does nothing, and warns.
-        return false;
+        return .lost;
       }
       await _releaseUnique(payload);
     }
     if (driver is! OwnershipQueueDriver) {
       await driver.delete(queued);
-      return true;
+      return .removed;
     }
-    return await driver.deleteOwned(queued) || !await _isLost(driver, queued);
+    if (await driver.deleteOwned(queued)) {
+      return .removed;
+    }
+    return await _isLost(driver, queued) ? .lost : .gone;
   }
 
   /// Whether another worker has reserved [queued] since this one did.
@@ -1243,7 +1267,9 @@ final class JobProcessor {
   /// reserved the job since ([OwnershipQueueDriver]): this worker ran past
   /// `retry_after` and the job runs elsewhere, so it is not failed here.
   /// In the transaction the removal decides (and the record is rolled
-  /// back); otherwise the driver is asked before the record.
+  /// back). Otherwise the driver is asked before the record, and when the
+  /// removal is refused all the same, because another worker took the job in
+  /// between, the record is taken back ([FailureRecord.takeBack]).
   ///
   /// A record refused because `failed_jobs` holds the job's uuid already
   /// does not decide by itself: ownership does. When the job is no longer
@@ -1265,8 +1291,9 @@ final class JobProcessor {
     QueueDriver driver,
     QueuedJob queued,
     Object error,
-    StackTrace stackTrace,
-  ) async {
+    StackTrace stackTrace, {
+    required int maxTries,
+  }) async {
     final record = FailureRecord(
       failedJobs,
       connection: _nameOf(driver),
@@ -1343,7 +1370,25 @@ final class JobProcessor {
     }
     var removed = true;
     try {
-      await _finish(driver, queued, queued.payload);
+      if (await _remove(driver, queued, queued.payload) != .removed) {
+        try {
+          await record.takeBack(
+            id,
+            last:
+                queued.attemptsExhausted ||
+                _alreadyExceeded(queued.payload, queued.attempts + 1, maxTries),
+          );
+        } on Object catch (error, trace) {
+          logger?.error(
+            'Job ${queued.id} on queue [${queued.queue}] is in failed_jobs '
+            'with the id $id, but another worker has it, or had',
+            error: error,
+            stackTrace: trace,
+            context: <String, Object?>{'job_id': queued.id},
+          );
+        }
+        return null; // The driver warned.
+      }
     } on Object catch (removeError, removeTrace) {
       removed = false;
       logger?.error(
@@ -1365,8 +1410,15 @@ final class JobProcessor {
     Object error,
     StackTrace stackTrace, {
     required Job? job,
+    required int maxTries,
   }) async {
-    final recorded = await _recordThenFinish(driver, queued, error, stackTrace);
+    final recorded = await _recordThenFinish(
+      driver,
+      queued,
+      error,
+      stackTrace,
+      maxTries: maxTries,
+    );
     if (recorded == null) {
       // Another worker runs it, or it was cleared: no record, no hook, no event.
       await _giveBackIfGone(driver, queued);
@@ -3362,6 +3414,19 @@ final class _LockTake {
   /// Completes when the store has answered, and the lock of a transaction
   /// that rolled back meanwhile is given back.
   final Completer<void> settled = Completer<void>();
+}
+
+/// What became of a job that a worker was done with.
+enum _Removal {
+  /// The worker removed it.
+  removed,
+
+  /// Another worker has reserved it since.
+  lost,
+
+  /// It was not there any more: another worker was done with it, or it was
+  /// cleared.
+  gone,
 }
 
 /// Thrown inside the failed-job transaction to roll the record back when
