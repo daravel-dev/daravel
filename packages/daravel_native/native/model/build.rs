@@ -60,6 +60,11 @@ const BREAKS: &[(&str, &str, &str, &str)] = &[
         "                    self.http.upgraded = self.pipes.adopted();\n                    self.http.stop",
         "                    self.http.stop",
     ),
+    // A part that takes the room its client made says nothing of it, so that
+    // a client that reads is cut.
+    ("taken", "http", "if moves || was_empty {", "if was_empty && (moves || true) {"),
+    // The time to ask again, from the end of the answer.
+    ("idle", "http", "        c.deadline = cx.now + idle;\n", "        let _ = idle;\n"),
 ];
 
 fn main() {

@@ -29,6 +29,11 @@ impl Https {
         self.list.iter().flatten().any(|c| c.id == id)
     }
 
+    /// Whether something waits to be sent on this socket, if it is here.
+    pub fn waits_to_send(&self, sock: u32) -> Option<bool> {
+        self.list.iter().flatten().find(|c| c.sock.0 == sock).map(|c| !c.out.is_empty())
+    }
+
     /// Each slot is used or free, once; the tokens of those in use.
     pub fn check(&self) -> Result<Vec<usize>, String> {
         let used: Vec<usize> = (0..self.list.len()).filter(|k| self.list[*k].is_some()).collect();

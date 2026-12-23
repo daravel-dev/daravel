@@ -6,7 +6,7 @@ cd "$(dirname "$0")"
 log=$(mktemp)
 trap 'rm -f "$log"' EXIT
 for pair in place:two-sockets unread:one-client ended:one-client pause:one-socket \
-  adopt:client-and-socket half:parts times:slow place-of-upgraded:limit; do
+  adopt:client-and-socket half:parts times:slow place-of-upgraded:limit taken:times idle:times; do
   name=${pair%:*}
   BREAK=$name cargo build --release --locked --quiet
   if OUTSIDE=1 "${CARGO_TARGET_DIR:-target}/release/daravel_native_model" "${pair#*:}" 12 "${1:-1}" > "$log"; then

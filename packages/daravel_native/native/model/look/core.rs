@@ -16,6 +16,10 @@ impl Core {
         self.http.holds(id)
     }
 
+    pub fn waits_to_send(&self, sock: u32) -> Option<bool> {
+        self.http.waits_to_send(sock)
+    }
+
     /// Slots, and that only who is there waits in the queue.
     pub fn check(&self) -> Result<(), String> {
         let mut there = self.http.check()?;
