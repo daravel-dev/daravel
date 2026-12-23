@@ -973,6 +973,24 @@ void main() {
       }
     });
 
+    test('runs no code of a value any more once it is closed', () async {
+      final connection = await connect(_Server());
+      var ran = 0;
+      final got = await all([
+        connection.select(read, [
+          pg.TypedValue(
+            pg.Type.jsonb,
+            _Closes(() => connection.close(force: true)),
+          ),
+        ]),
+        connection.select(read, [
+          pg.TypedValue(pg.Type.jsonb, _Closes(() async => ran++)),
+        ]),
+      ]);
+      expect(got, everyElement(isA<PgNotRun>()));
+      expect(ran, 0);
+    });
+
     test('closes once the answers that nobody waits for have come', () async {
       final server = _Server();
       final connection = await connect(

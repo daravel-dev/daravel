@@ -152,7 +152,8 @@ final class PgWirePool implements PgPool {
   }
 
   /// How many connections that become free are for [_waiters], because reads
-  /// were kept away from them for that.
+  /// were kept away from them for that: for whoever is first among these by
+  /// then, not for the one that waited when it was promised.
   int _promised = 0;
 
   /// Takes out the one whose turn it is: the one that has waited longest,

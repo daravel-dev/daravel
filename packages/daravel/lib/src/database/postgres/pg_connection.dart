@@ -1741,6 +1741,14 @@ final class PgWireConnection implements PgConnection {
     }
   }
 
+  /// The code of a value, of this read or of one before it in the batch, may
+  /// close the connection.
+  void _checkSendable() {
+    if (_isClosed) {
+      throw PgNotRun(_whyClosed);
+    }
+  }
+
   void _sendReads(_Reads reads) {
     reads.isPlanned = false;
     if (_active != null || _isClosed || reads.waiting.isEmpty) {
@@ -1765,15 +1773,13 @@ final class PgWireConnection implements PgConnection {
         }
         final before = writer.length;
         try {
+          _checkSendable();
           call.caller?.throwIfCancelled();
           call
             ..closes = 0
             ..number = _number;
           _writeTo(writer, call);
-          if (_isClosed) {
-            // By the code of a value, of this one or of one before it.
-            throw PgNotRun(_whyClosed);
-          }
+          _checkSendable();
           _number = (_number + 1) % _numbers;
         } catch (error) {
           // A value that cannot be sent: nothing of this one is.
@@ -1951,6 +1957,9 @@ final class PgWireConnection implements PgConnection {
       if (reads.waiting.remove(call)) {
         _tooLate(call);
       }
+    }
+    if (late.isNotEmpty) {
+      _tellQuiet(reads);
     }
     final active = _active;
     if (active == null || reads.sent.isEmpty) {
