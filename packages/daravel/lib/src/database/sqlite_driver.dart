@@ -13,6 +13,7 @@ import 'column_rows.dart';
 import 'database_config.dart';
 import 'orm/casts.dart' show formatDateTime;
 import 'query_executor.dart';
+import 'statement_cache.dart';
 
 /// SQLite driver backed by `package:sqlite3` (synchronous FFI).
 ///
@@ -367,11 +368,30 @@ final class SqliteDriver
       () => _database.select(sql, _normalize(bindings)),
     );
     final names = result.columnNames;
+    final kept = _tables[sql];
+    if (kept != null && _sameNames(kept.names, names)) {
+      return ColumnRows.of(kept, result.rows);
+    }
     // For duplicate labels keep normal map semantics: last value wins.
     if (names.toSet().length != names.length) {
       return [for (final row in result) Map<String, Object?>.of(row)];
     }
-    return ColumnRows(names, result.rows);
+    return ColumnRows.of(_tables[sql] = ColumnTable(names), result.rows);
+  }
+
+  /// The columns of the statements run last, the same object for each run.
+  final StatementCache<ColumnTable> _tables = StatementCache();
+
+  static bool _sameNames(List<String> a, List<String> b) {
+    if (a.length != b.length) {
+      return false;
+    }
+    for (var i = 0; i < a.length; i++) {
+      if (a[i] != b[i]) {
+        return false;
+      }
+    }
+    return true;
   }
 
   @override

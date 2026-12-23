@@ -122,6 +122,9 @@ member MySqlDriver.securityContext field final SecurityContext?
 member MySqlDriver.select method -> Future<List<Map<String, Object?>>>
 member MySqlDriver.select(0) required String
 member MySqlDriver.select(1) optional List<Object?> = const []
+member MySqlDriver.selectColumns method -> Future<List<Map<String, Object?>>>
+member MySqlDriver.selectColumns(0) required String
+member MySqlDriver.selectColumns(1) required List<Object?>
 member MySqlDriver.serverPublicKey field final String?
 member MySqlDriver.serverSideTimeouts getter -> bool
 member MySqlDriver.sessionIds method -> List<String>
@@ -193,6 +196,6 @@ type MySQLClientException class extends MySQLException
 type MySQLException abstract class implements Exception
 type MySQLProtocolException class extends MySQLClientException
 type MySQLServerException class extends MySQLException
-type MySqlDriver final class implements AdvisoryLockingDriver, DataExceptionErrors, PoolReportingDriver, QueryErrors, RefusedValueErrors, RetryableErrors, SessionTerminatingDriver, UnpreparedExecutor
+type MySqlDriver final class implements AdvisoryLockingDriver, ColumnSelect, DataExceptionErrors, PoolReportingDriver, QueryErrors, RefusedValueErrors, RetryableErrors, SessionTerminatingDriver, UnpreparedExecutor
 type StatementTimeoutException final class implements Exception
 type StatementTimeoutMode enum
