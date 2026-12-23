@@ -899,6 +899,7 @@ final class DatabaseManager {
               depthKey: 1,
               afterCommitKey: scope.commits,
               afterRollbackKey: scope.rollbacks,
+              if (timeout != null) CancellationToken.limitKey: true,
             },
           ),
           timeout,
@@ -1490,6 +1491,8 @@ final class DatabaseManager {
               depthKey: depth,
               afterCommitKey: scope.commits,
               afterRollbackKey: scope.rollbacks,
+              if (timeout != null || inside != null || scope.inCallback)
+                CancellationToken.limitKey: true,
             },
           ),
           timeout,
