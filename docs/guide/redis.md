@@ -88,7 +88,7 @@ Daravel (`dartisan cache:clear`) rather than from Laravel.
 
 | Variable | Default | Purpose |
 | :-- | :-- | :-- |
-| `REDIS_URL` | none | `redis://` or `rediss://` (TLS), `user:password@host:port/database`; `redis+sentinel://` and `redis+cluster://` list several hosts ([below](#sentinel-and-cluster)). Replaces the variables below |
+| `REDIS_URL` | none | `redis://` or `rediss://` (TLS), `user:password@host:port/database`; `redis+sentinel://` and `redis+cluster://` list several hosts ([below](#sentinel-and-cluster)). Replaces `REDIS_HOST`, `REDIS_PORT`, `REDIS_USERNAME`, `REDIS_PASSWORD`, `REDIS_TLS`, `REDIS_MODE`, `REDIS_NODES`, `REDIS_SENTINEL_SERVICE` and `REDIS_DB`, not the other variables below: the cache keeps `REDIS_CACHE_DB` (1), also with a database in the URL. In Laravel that database is the cache's too, so to share the cache set `REDIS_CACHE_DB` to it |
 | `REDIS_HOST`, `REDIS_PORT` | `127.0.0.1`, `6379` | The server |
 | `REDIS_USERNAME`, `REDIS_PASSWORD` | none | ACL user (Redis 6+) and password |
 | `REDIS_DB`, `REDIS_CACHE_DB` | `0`, `1` | Databases of the `default` and `cache` connections, as in Laravel |

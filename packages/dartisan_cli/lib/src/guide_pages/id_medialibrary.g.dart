@@ -489,7 +489,8 @@ masing-masing pada hasil manipulasi sebelumnya, seperti di Spatie:
 | `fit(Fit.stretch, w, h)` | Tepat seukuran kotak, rasio aspek diabaikan |
 | `crop(w, h, CropPosition.top)` | Potongan di posisi tertentu |
 | `quality(85)` | Kualitas JPEG (default 75, seperti GD) |
-| `format(ImageFormat.png)`, `keepOriginalImageFormat()` | PNG, GIF, BMP, atau TIFF sebagai ganti JPEG |
+| `format(ImageFormat.png)` | PNG, GIF, BMP, atau TIFF sebagai ganti JPEG |
+| `keepOriginalImageFormat()` | PNG dari PNG dan GIF dari GIF; dari file lain, `format` milik konversinya |
 | `greyscale()`, `blur(10)` | Filter |
 
 File JPEG, PNG, GIF, WebP, BMP, dan TIFF bisa dikonversi, setelah rotasi

@@ -178,7 +178,7 @@ final class PendingDispatch implements Future<Object?> {
   /// A dispatch of [job], pushed in a microtask.
   PendingDispatch(this._manager, this.job) {
     final db = _manager.database;
-    if (db == null || !db.inTransaction) {
+    if (db == null || !db.callbacksWait) {
       scheduleMicrotask(_start);
       return;
     }
@@ -189,7 +189,7 @@ final class PendingDispatch implements Future<Object?> {
       _start();
       started.complete();
     });
-    unawaited(db.holdOpen(() => started.future));
+    unawaited(db.holdOpen(() => started.future, innermost: true));
   }
 
   final QueueManager _manager;
@@ -1715,7 +1715,7 @@ final class QueueManager {
     }
     final db = database;
     if ((afterCommit ?? config.afterCommit) && db != null) {
-      if (!db.inTransaction) {
+      if (!db.callbacksWait) {
         if (db.transactionLost) {
           // Cancelled work that goes on hears of it, as at a query.
           CancellationToken.current?.throwIfCancelled();
@@ -1755,6 +1755,7 @@ final class QueueManager {
           ? await _takeLocks(job, delay)
           : await db.holdOpen(
               () => _takeLocks(job, delay, take),
+              innermost: true,
               orFail:
                   'The transaction was rolled back: its body returned while '
                   'the unique lock of the job ${job.displayName} was being '
@@ -1768,7 +1769,7 @@ final class QueueManager {
         }
         return null;
       }
-      await db.afterCommit(() async {
+      await db.afterCommitTo('pushing the job ${job.displayName}', () async {
         try {
           await _pushHeld(job, targetQueue, targetConnection, locks);
         } on Object catch (error, stackTrace) {
@@ -1989,7 +1990,7 @@ final class QueueManager {
       }
     } catch (_) {
       // The store may have the key, and only its answer is lost.
-      if (take == null || database!.inTransaction) {
+      if (take == null || database!.callbacksWait) {
         await locks.release();
       } else if (take.rolledBack) {
         // Not waited for, here or by the next push: on a database of one
@@ -2036,7 +2037,10 @@ final class QueueManager {
   }
 
   /// Pushes [job] holding [locks], and makes a debounced one the newest once
-  /// it is queued; a failed push gives back what was taken.
+  /// it is queued; a failed push gives back what was taken, and so does the
+  /// rollback of a transaction the row lands in. That need not be the one the
+  /// job waited for: an after-commit callback runs in the transaction around
+  /// it.
   Future<Object?> _pushHeld(
     Job job,
     String queue,
@@ -2056,6 +2060,10 @@ final class QueueManager {
         delay: locks.wait,
       );
       final debounce = job.debounceFor;
+      if (driver is DatabaseQueue &&
+          (locks.unique != null || debounce != null)) {
+        driver.db.afterRollbackOn(driver.connection, locks.release);
+      }
       if (debounce != null) {
         CancellationToken.current?.throwIfCancelled();
         final store = lockStore;
@@ -2077,12 +2085,17 @@ final class QueueManager {
           ..owner = token
           ..replaced = replaced
           ..undoDebounce = undo;
+        // Now: the body of the transaction may end while the push runs.
+        final inTransaction =
+            driver is DatabaseQueue &&
+                driver.db.inTransactionOn(driver.connection) ||
+            keys.isInTransaction;
         // The sync queue runs the job here, and a cancel must reach it.
         final id = driver is SyncQueue
             ? await pushed()
             : await CancellationToken.uncancellable(pushed);
         final db = database;
-        if (db != null && (driver is DatabaseQueue || keys.isInTransaction)) {
+        if (db != null && inTransaction) {
           // The row is there once the transaction around it commits, and a
           // statement that fails in one would end it.
           await db.afterCommit(() => _own(keys, locks));
@@ -2098,8 +2111,11 @@ final class QueueManager {
     } catch (_) {
       // Nothing was queued: a unique lock left behind would skip every
       // dispatch of this id for `uniqueFor` (a year by default), and the
-      // burst of a debounced one would be counted from this dispatch.
-      await locks.release();
+      // burst of a debounced one would be counted from this dispatch. The
+      // transaction around this may have ended, and with it its queries.
+      await DatabaseManager.afterwards(
+        () => CancellationToken.uncancellable(locks.release),
+      );
       rethrow;
     }
   }
@@ -2836,6 +2852,26 @@ final class _Debounce {
     ttl: _grace * 2,
   );
 
+  /// Takes back the [start] of a burst that the dispatch of [moment] wrote,
+  /// unless there was another dispatch since: it counts from this start, or
+  /// from one of its own (the database took ours away with the transaction).
+  ///
+  /// No store deletes a value under a condition on another, so it looks again
+  /// afterwards. A dispatch takes its moment before it reads the start: one
+  /// that read ours before it went is seen here, and gets it back.
+  Future<void> _undoStart(int start, int moment, Duration ttl) async {
+    // The `database` store keeps a counter as a plain number, as Laravel does.
+    Future<bool> isLast() async =>
+        await store.getIntact(_countKey, foreign: int.tryParse) == moment;
+    if (await store.get<int>(_firstKey) != start || !await isLast()) {
+      return;
+    }
+    await store.forget(_firstKey);
+    if (!await isLast()) {
+      await store.add(_firstKey, start, ttl: ttl);
+    }
+  }
+
   /// The job runs: a dispatch from now on is the first of a new burst.
   Future<void> endBurst() => store.forget(_firstKey);
 
@@ -2882,8 +2918,9 @@ final class _Debounce {
     final ttl = _lifeAfter(wait);
     final first = await store.get<int>(_firstKey);
     if (first == null) {
-      await store.put(_firstKey, _now, ttl: ttl);
-      return (owner, current, false, () => store.forget(_firstKey));
+      final start = _now;
+      await store.put(_firstKey, start, ttl: ttl);
+      return (owner, current, false, () => _undoStart(start, moment, ttl));
     }
     if (_now - first >= maxWait.inMilliseconds) {
       await store.forget(_firstKey);

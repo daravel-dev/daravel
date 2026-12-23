@@ -156,8 +156,10 @@ ctor McpSessionStore.new(ttl:) required Duration
 ctor McpStdioRunner.new generative
 ctor McpStdioRunner.new(0) required McpServerDefinition
 ctor McpStdioRunner.new(actingAs:) optional FutureOr<Authenticatable?> Function()?
+ctor McpStdioRunner.new(maxBatchSize:) optional int?
 ctor McpStdioRunner.new(maxConcurrency:) optional int = 16
-ctor McpStdioRunner.new(maxLineBytes:) optional int = 4 << 20
+ctor McpStdioRunner.new(maxJsonDepth:) optional int?
+ctor McpStdioRunner.new(maxLineBytes:) optional int?
 ctor McpTestClient.new generative
 ctor McpTestClient.new(0) required TestClient
 ctor McpTestClient.new(path:) optional String = '/mcp'
@@ -502,7 +504,9 @@ member McpSessionStore.streamOwner method -> Future<String?>
 member McpSessionStore.streamOwner(0) required String
 member McpSessionStore.ttl field final Duration
 member McpStdioRunner.actingAs field final FutureOr<Authenticatable?> Function()?
+member McpStdioRunner.maxBatchSize field final int
 member McpStdioRunner.maxConcurrency field final int
+member McpStdioRunner.maxJsonDepth field final int
 member McpStdioRunner.maxLineBytes field final int
 member McpStdioRunner.serve method -> Future<void>
 member McpStdioRunner.serve(0) required Stream<List<int>>

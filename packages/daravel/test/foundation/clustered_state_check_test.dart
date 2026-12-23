@@ -264,7 +264,7 @@ void main() {
         (const <String, String>{}, 2),
       ]) {
         for (final (setting, named) in [
-          (const {'CACHE_STORE': 'array'}, 'CACHE_STORE=memory'),
+          (const {'CACHE_STORE': 'array'}, 'CACHE_STORE=array'),
           (const {'CACHE_LIMITER': 'array'}, 'CACHE_LIMITER=array'),
           (
             const {'QUEUE_UNIQUE_LOCK_STORE': 'array'},

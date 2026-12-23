@@ -5,6 +5,7 @@ import 'dart:typed_data';
 
 import 'package:daravel/daravel.dart';
 
+import 'config.dart';
 import 'protocol.dart';
 import 'server.dart';
 
@@ -24,17 +25,30 @@ final class McpStdioRunner {
   /// A runner of [server].
   McpStdioRunner(
     this.server, {
-    this.maxLineBytes = 4 << 20,
+    int? maxLineBytes,
+    int? maxBatchSize,
+    int? maxJsonDepth,
     this.maxConcurrency = 16,
     this.actingAs,
-  }) : assert(maxConcurrency > 0, 'maxConcurrency is positive');
+  }) : maxLineBytes = maxLineBytes ?? McpConfig.current.maxBodyBytes,
+       maxBatchSize = maxBatchSize ?? McpConfig.current.maxBatchSize,
+       maxJsonDepth = maxJsonDepth ?? McpConfig.current.maxJsonDepth,
+       assert(maxConcurrency > 0, 'maxConcurrency is positive');
 
   /// The server.
   final McpServerDefinition server;
 
   /// The longest message line; a longer one is answered with a parse
-  /// error and skipped, without being held whole.
+  /// error and skipped, without being held whole ([McpConfig.maxBodyBytes]
+  /// unless given).
   final int maxLineBytes;
+
+  /// The most messages of a batch ([McpConfig.maxBatchSize] unless given).
+  final int maxBatchSize;
+
+  /// The deepest JSON that is decoded ([McpConfig.maxJsonDepth] unless
+  /// given).
+  final int maxJsonDepth;
 
   /// Requests handled at once; more wait (stdin is not read meanwhile).
   final int maxConcurrency;
@@ -62,7 +76,9 @@ final class McpStdioRunner {
 
     Future<void> handle(Object? payload) async {
       if (payload is List<Object?> &&
-          (payload.isEmpty || !mcpAllowsBatches(session.protocolVersion))) {
+          (payload.isEmpty ||
+              payload.length > maxBatchSize ||
+              !mcpAllowsBatches(session.protocolVersion))) {
         // The batch as a whole is refused: one error, as for an empty one.
         write(
           jsonRpcError(
@@ -70,8 +86,10 @@ final class McpStdioRunner {
             McpErrorCode.invalidRequest,
             payload.isEmpty
                 ? 'Empty batch'
-                : 'Batches are not supported in MCP '
-                      '${session.protocolVersion}.',
+                : !mcpAllowsBatches(session.protocolVersion)
+                ? 'Batches are not supported in MCP '
+                      '${session.protocolVersion}.'
+                : 'A batch holds 1 to $maxBatchSize messages.',
           ),
         );
         return;
@@ -113,6 +131,16 @@ final class McpStdioRunner {
         continue;
       }
       if (line.every((byte) => byte == 0x20 || byte == 0x09 || byte == 0x0D)) {
+        continue;
+      }
+      if (jsonNestingOf(line, limit: maxJsonDepth) > maxJsonDepth) {
+        write(
+          jsonRpcError(
+            null,
+            McpErrorCode.invalidRequest,
+            'The JSON nests deeper than $maxJsonDepth levels.',
+          ),
+        );
         continue;
       }
       final Object? payload;

@@ -91,11 +91,11 @@ atau Redis Cluster, yang hanya punya database 0. Dalam keadaan itu, kosongkan
 cache dari Daravel (`dartisan cache:clear`), bukan dari Laravel.
 
 ## Konfigurasi
-<!-- sha256:97dbe4cdc60c -->
+<!-- sha256:e30b7cc217c1 -->
 
 | Variabel | Default | Kegunaan |
 | :-- | :-- | :-- |
-| `REDIS_URL` | tidak ada | `redis://` atau `rediss://` (TLS), `user:password@host:port/database`; `redis+sentinel://` dan `redis+cluster://` mendaftar beberapa host ([di bawah](#sentinel-dan-cluster)). Menggantikan variabel di bawah |
+| `REDIS_URL` | tidak ada | `redis://` atau `rediss://` (TLS), `user:password@host:port/database`; `redis+sentinel://` dan `redis+cluster://` mendaftar beberapa host ([di bawah](#sentinel-dan-cluster)). Menggantikan `REDIS_HOST`, `REDIS_PORT`, `REDIS_USERNAME`, `REDIS_PASSWORD`, `REDIS_TLS`, `REDIS_MODE`, `REDIS_NODES`, `REDIS_SENTINEL_SERVICE`, dan `REDIS_DB`, bukan variabel lain di bawah: cache tetap memakai `REDIS_CACHE_DB` (1), juga jika URL-nya menyebut database. Di Laravel database itu juga milik cache, jadi untuk berbagi cache isi `REDIS_CACHE_DB` dengan nomor yang sama |
 | `REDIS_HOST`, `REDIS_PORT` | `127.0.0.1`, `6379` | Server |
 | `REDIS_USERNAME`, `REDIS_PASSWORD` | tidak ada | User ACL (Redis 6+) dan password |
 | `REDIS_DB`, `REDIS_CACHE_DB` | `0`, `1` | Database koneksi `default` dan `cache`, seperti di Laravel |

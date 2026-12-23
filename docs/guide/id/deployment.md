@@ -672,7 +672,7 @@ bukan `LocalDisk` dianggap dibagi. `APP_CLUSTERED=false` dan
 `APP_PROCESSES_ALLOW_UNSHARED_STATE=true` membungkam peringatannya.
 
 ## Konkurensi handler
-<!-- sha256:937fd1e3e412 -->
+<!-- sha256:187b98ffb22e -->
 
 Tanpa batas, worker memulai handler setiap request begitu `dart:io`
 menyerahkannya.
@@ -745,8 +745,10 @@ antrean bergerak selambat itu; peringatannya lalu menyebut
 sana: hanya `HTTP_MAX_IN_FLIGHT` yang membatasi panjangnya, dan batas itu
 mati kecuali diset: tanpanya tidak ada yang membatasinya selain koneksi
 yang terbuka, dan di luar production batas delay pun mati.
-`HTTP_REQUEST_TIMEOUT` mulai dihitung ketika handler mulai, dan sebuah request menunggu selama handler
-di depannya berjalan, juga selagi server melakukan drain. Handler yang
+`HTTP_REQUEST_TIMEOUT` mulai dihitung ketika handler mulai, dan sebuah
+request menunggu selama handler di depannya berjalan. Dengan sebuah angka,
+itu juga berlaku selagi server melakukan drain; dengan `auto`, seluruh
+antrean dimulai saat itu, karena tidak ada lagi yang menyusul. Handler yang
 dihentikan timeout mengembalikan gilirannya sementara pekerjaannya masih
 berlanjut, sehingga di belakang layanan yang tidak menjawab, lebih dari N
 bisa sedang bekerja. Klien yang menyerah selagi request-nya menunggu tidak
