@@ -1,0 +1,659 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:daravel/daravel.dart';
+import 'package:test/test.dart';
+
+import 'support/test_databases.dart';
+
+/// Opens a manager with the connections `a`, the default one, and `b`.
+typedef TwoConnections = DatabaseManager Function();
+
+/// Transactions on two connections, one inside the other: each connection
+/// knows its own, so what names `a` inside one on `b` that is itself inside
+/// one on `a` is part of that one, as in Laravel.
+void nestedConnectionTests(TwoConnections open) {
+  late DatabaseManager db;
+  // Two names may be one database: a table for each.
+  const tables = {'a': 'nested_rows_a', 'b': 'nested_rows_b'};
+
+  setUp(() async {
+    db = open();
+    addTearDown(db.closeAll);
+    for (final MapEntry(key: name, value: table) in tables.entries) {
+      final release = await holdTables(
+        db.forConnection(name, db.config.connections[name]!),
+        db.dialectOf(name) == SqlDialect.postgres ? [table] : const [],
+      );
+      addTearDown(release);
+      Future<void> drop() =>
+          db.statement('DROP TABLE IF EXISTS $table', null, name);
+      await drop();
+      addTearDown(drop);
+      await db.statement(
+        'CREATE TABLE $table (id INTEGER PRIMARY KEY)',
+        null,
+        name,
+      );
+    }
+  });
+
+  Future<int> insert(String on, int id) =>
+      db.table(tables[on]!, connection: on).insert({'id': id});
+  Future<List<Object?>> ids(String on) async =>
+      await db.table(tables[on]!, connection: on).orderBy('id').pluck('id')
+          as List<Object?>;
+  Future<List<Object?>> rows() async => [await ids('a'), await ids('b')];
+  Future<T> on<T>(
+    String name,
+    Future<T> Function() body, {
+    Duration? timeout,
+  }) => db.transaction(body, connection: name, timeout: timeout);
+
+  /// What the readers say of `a` and of `b`, which have to agree.
+  (int, int) levels() {
+    for (final name in ['a', 'b']) {
+      final level = db.transactionLevel(connection: name);
+      expect(db.applicationTransactionLevel(connection: name), level);
+      expect(db.inTransactionOn(name), level > 0, reason: name);
+      expect(db.transactionUsableOn(name), level > 0, reason: name);
+      expect(db.holdsTransactionOn(name), level > 0, reason: name);
+    }
+    expect(db.inTransaction, db.transactionLevel() > 0);
+    return (
+      db.transactionLevel(connection: 'a'),
+      db.transactionLevel(connection: 'b'),
+    );
+  }
+
+  test('a query on a inside b is part of a', () async {
+    await expectLater(
+      on('a', () async {
+        await insert('a', 1);
+        await on('b', () async {
+          expect(await ids('a'), [1]);
+          await insert('a', 2);
+          await insert('b', 1);
+        });
+        expect(await ids('a'), [1, 2]);
+        throw const FormatException('a rolls back');
+      }),
+      throwsFormatException,
+    );
+    expect(await ids('a'), isEmpty);
+    // b has committed by itself, as ever.
+    expect(await ids('b'), [1]);
+  });
+
+  test('a transaction on a inside b is a savepoint of a', () async {
+    final events = <String>[];
+    db.listenTransactions((event) {
+      if (event is DbTransactionBeginning) {
+        events.add('${event.connectionName}${event.depth}');
+      }
+    });
+    await on('a', () async {
+      await insert('a', 1);
+      await on('b', () async {
+        await on('a', () => insert('a', 2));
+        await expectLater(
+          on('a', () async {
+            await insert('a', 3);
+            throw const FormatException('only this one');
+          }),
+          throwsFormatException,
+        );
+        await insert('b', 1);
+      });
+      await insert('a', 4);
+    });
+    expect(await ids('a'), [1, 2, 4]);
+    expect(await ids('b'), [1]);
+    expect(events, ['a1', 'b1', 'a2', 'a2']);
+  });
+
+  test('a listener of a query on a inside b is inside both', () async {
+    final seen = <(int, int)>{};
+    db.listen((_) => seen.add(levels()));
+    await on('a', () => on('b', () => insert('a', 1)));
+    expect(seen, {(1, 1)});
+  });
+
+  test('the levels of a > b > a > b, and what each rolls back', () async {
+    Future<void> run(String? failing) => on('a', () async {
+      Future<void> step(String name, String on, int id) async {
+        await insert(on, id);
+        if (name == failing) {
+          throw FormatException(name);
+        }
+      }
+
+      expect(levels(), (1, 0));
+      await on('b', () async {
+        expect(levels(), (1, 1));
+        await on('a', () async {
+          expect(levels(), (2, 1));
+          await on('b', () async {
+            expect(levels(), (2, 2));
+            await insert('a', 40);
+            await step('b2', 'b', 41);
+          });
+          expect(levels(), (2, 1));
+          await step('a2', 'a', 30);
+        });
+        expect(levels(), (1, 1));
+        await step('b1', 'b', 20);
+      });
+      expect(levels(), (1, 0));
+      await step('a1', 'a', 10);
+    });
+
+    final kept = <String?, (List<int>, List<int>)>{
+      null: ([10, 30, 40], [20, 41]),
+      'b2': (<int>[], <int>[]),
+      'a2': (<int>[], <int>[]),
+      'b1': (<int>[], <int>[]),
+      'a1': (<int>[], [20, 41]),
+    };
+    for (final MapEntry(key: failing, value: (a, b)) in kept.entries) {
+      failing == null
+          ? await run(null)
+          : await expectLater(run(failing), throwsFormatException);
+      expect(await rows(), [a, b], reason: '$failing');
+      for (final name in ['a', 'b']) {
+        await db.table(tables[name]!, connection: name).delete();
+      }
+    }
+    expect(levels(), (0, 0));
+  });
+
+  test('savepoints on a at every depth have names of their own', () async {
+    await on('a', () async {
+      await on('a', () async {
+        await insert('a', 1);
+        await on('b', () async {
+          await expectLater(
+            on('a', () async {
+              await insert('a', 2);
+              throw const FormatException('inner');
+            }),
+            throwsFormatException,
+          );
+          await on('a', () => insert('a', 3));
+        });
+        await insert('a', 4);
+      });
+    });
+    expect(await ids('a'), [1, 3, 4]);
+  });
+
+  group('callbacks', () {
+    test(
+      'belong to the innermost transaction, whatever its connection',
+      () async {
+        final ran = <String>[];
+        Future<void> run({String? failing}) => on('a', () async {
+          await on('b', () async {
+            await db.afterCommit(() => ran.add('b committed'));
+            db.afterRollback(() => ran.add('b rolled back'));
+            await on('a', () async {
+              await db.afterCommit(() => ran.add('a committed'));
+              db.afterRollback(() => ran.add('a rolled back'));
+            });
+            ran.add('b ends');
+            if (failing == 'b') {
+              throw const FormatException('b');
+            }
+          }).catchError((Object _) {}, test: (_) => failing == 'b');
+          ran.add('a ends');
+          if (failing == 'a') {
+            throw const FormatException('a');
+          }
+        });
+
+        await run();
+        expect(ran, ['b ends', 'b committed', 'a ends', 'a committed']);
+        ran.clear();
+        await run(failing: 'b');
+        expect(ran, ['b ends', 'b rolled back', 'a ends', 'a committed']);
+        ran.clear();
+        await expectLater(run(failing: 'a'), throwsFormatException);
+        expect(ran, ['b ends', 'b committed', 'a ends', 'a rolled back']);
+      },
+    );
+
+    test('what a callback of b does on a is part of a', () async {
+      await expectLater(
+        on('a', () async {
+          await on('b', () async {
+            await insert('b', 1);
+            await db.afterCommit(() => insert('a', 1));
+          });
+          expect(await ids('a'), [1]);
+          throw const FormatException('a');
+        }),
+        throwsFormatException,
+      );
+      expect(await ids('a'), isEmpty);
+    });
+
+    test('afterOutcome waits for every transaction around, once', () async {
+      for (final failing in [null, 'a2', 'b', 'a']) {
+        final told = <String>[];
+        void fail(String name) =>
+            name == failing ? throw FormatException(name) : null;
+        await on('a', () async {
+          await on('b', () async {
+            await on('a', () async {
+              await DatabaseManager.afterOutcome(
+                committed: () async => told.add('committed'),
+                rolledBack: () async => told.add('rolled back'),
+              );
+              fail('a2');
+            }).catchError((Object _) {}, test: (_) => failing == 'a2');
+            fail('b');
+          }).catchError((Object _) {}, test: (_) => failing == 'b');
+          expect(told, isNot(contains('committed')), reason: '$failing');
+          fail('a');
+        }).catchError((Object _) {}, test: (_) => failing == 'a');
+        expect(told, [failing == null ? 'committed' : 'rolled back']);
+      }
+    });
+  });
+
+  group('when a has ended and b goes on', () {
+    test('by its timeout: b stays its own, and a takes nothing more', () async {
+      final wait = Completer<void>();
+      final refused = <Object>[];
+      late Future<void> inner;
+      await expectLater(
+        on('a', () async {
+          await insert('a', 1);
+          inner = on('b', () async {
+            await insert('b', 1);
+            await wait.future;
+            for (final work in <Future<Object?> Function()>[
+              () => insert('a', 2),
+              () => on('a', () => insert('a', 3)),
+            ]) {
+              try {
+                await work();
+              } on Object catch (error) {
+                refused.add(error);
+              }
+            }
+            expect(levels(), (0, 1));
+            await insert('b', 2);
+          });
+          await inner;
+        }, timeout: const Duration(milliseconds: 150)),
+        throwsA(isA<TransactionTimeoutException>()),
+      );
+      wait.complete();
+      await inner;
+      expect(refused, everyElement(isA<TransactionTimeoutException>()));
+      expect(refused, hasLength(2));
+      expect(await ids('a'), isEmpty);
+      expect(await ids('b'), [1, 2]);
+    });
+
+    test('by returning without it: a commits, and is over for b', () async {
+      final wait = Completer<void>();
+      late Future<void> inner;
+      await on('a', () async {
+        await insert('a', 1);
+        final begun = Completer<void>();
+        inner = on('b', () async {
+          begun.complete();
+          await wait.future;
+          await expectLater(insert('a', 2), throwsStateError);
+          await expectLater(on('a', () => insert('a', 3)), throwsStateError);
+          await insert('b', 1);
+        });
+        await begun.future;
+      });
+      wait.complete();
+      await inner;
+      expect(await ids('a'), [1]);
+      expect(await ids('b'), [1]);
+    });
+
+    test('with its savepoint inside b still open: a rolls back', () async {
+      final wait = Completer<void>();
+      late Future<void> inner;
+      await expectLater(
+        on('a', () async {
+          final begun = Completer<void>();
+          inner = on(
+            'b',
+            () => on('a', () async {
+              await insert('a', 1);
+              begun.complete();
+              await wait.future;
+            }),
+          );
+          await begun.future;
+        }),
+        throwsStateError,
+      );
+      wait.complete();
+      await expectLater(inner, throwsStateError);
+      expect(await ids('a'), isEmpty);
+    });
+  });
+
+  group('work on a that b leaves behind', () {
+    test('is waited for by a, not by b', () async {
+      await on('a', () async {
+        await on('b', () async {
+          unawaited(insert('a', 1));
+          unawaited(insert('b', 1));
+        });
+      });
+      expect(await rows(), [
+        [1],
+        [1],
+      ]);
+    });
+
+    test('and that fails rolls a back; b has committed', () async {
+      await expectLater(
+        on('a', () async {
+          await insert('a', 1);
+          await on('b', () => insert('b', 1));
+          await on('b', () async {
+            await insert('b', 2);
+            insert('a', 1).ignore();
+          });
+        }),
+        throwsA(isA<UniqueConstraintViolationException>()),
+      );
+      expect(await rows(), [
+        <Object?>[],
+        [1, 2],
+      ]);
+    });
+
+    test('and that fails while the body of a goes on is told there', () async {
+      await expectLater(
+        on('a', () async {
+          await insert('a', 1);
+          await on('b', () async => insert('a', 1).ignore());
+          // Time for the answer, which nobody awaits.
+          await Future<void>.delayed(const Duration(milliseconds: 100));
+          await on('a', () => insert('a', 2));
+        }),
+        throwsA(isA<UniqueConstraintViolationException>()),
+      );
+      expect(await rows(), [isEmpty, isEmpty]);
+    });
+
+    test('but one the body of b awaited and caught is no failure', () async {
+      await on('a', () async {
+        await insert('a', 1);
+        await on('b', () async {
+          await expectLater(
+            on('a', () => insert('a', 1)),
+            throwsA(isA<UniqueConstraintViolationException>()),
+          );
+        });
+        await insert('a', 2);
+      });
+      expect(await rows(), [
+        [1, 2],
+        isEmpty,
+      ]);
+    });
+
+    test('and one on b that fails is no failure of a', () async {
+      await on('a', () async {
+        await insert('a', 1);
+        await expectLater(
+          on('b', () async {
+            await insert('a', 2);
+            await insert('b', 1);
+            insert('b', 1).ignore();
+            unawaited(insert('a', 3));
+          }),
+          throwsA(isA<UniqueConstraintViolationException>()),
+        );
+        await insert('a', 4);
+      });
+      expect(await rows(), [
+        [1, 2, 3, 4],
+        <Object?>[],
+      ]);
+    });
+
+    test('held open for a, a waits for it', () async {
+      final wait = Completer<void>();
+      var ended = false;
+      final whole = on('a', () async {
+        await on('b', () async {
+          unawaited(
+            db.holdOpen(() async {
+              await wait.future;
+              await insert('a', 1);
+            }, connection: 'a'),
+          );
+        });
+      }).whenComplete(() => ended = true);
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      expect(ended, isFalse);
+      wait.complete();
+      await whole;
+      expect(await ids('a'), [1]);
+    });
+  });
+
+  test('a time limit for the savepoint on a inside b', () async {
+    await on('a', () async {
+      await insert('a', 1);
+      await on('b', () async {
+        await insert('b', 1);
+        await expectLater(
+          on('a', () async {
+            await insert('a', 2);
+            await Completer<void>().future;
+          }, timeout: const Duration(milliseconds: 50)),
+          throwsA(isA<TransactionTimeoutException>()),
+        );
+        await insert('a', 3);
+      });
+    });
+    expect(await rows(), [
+      [1, 3],
+      [1],
+    ]);
+  });
+
+  test('a lock in a database store on a is part of a', () async {
+    await db.statement('DROP TABLE IF EXISTS nested_locks', null, 'a');
+    await db.statement(
+      'CREATE TABLE nested_locks '
+          '(${db.dialectOf('a').isMySqlFamily ? '`key`' : '"key"'} '
+          'VARCHAR(190) PRIMARY KEY, owner VARCHAR(190), expiration INTEGER)',
+      null,
+      'a',
+    );
+    addTearDown(
+      () => db.statement('DROP TABLE IF EXISTS nested_locks', null, 'a'),
+    );
+    final store = DatabaseStore(db, connection: 'a', lockTable: 'nested_locks');
+    await expectLater(
+      on('a', () async {
+        await on('b', () async {
+          const ttl = Duration(seconds: 60);
+          expect(await store.acquireLock('one', 'x', ttl), isTrue);
+          expect(await store.acquireLock('one', 'y', ttl), isFalse);
+        });
+        throw const FormatException('a');
+      }),
+      throwsFormatException,
+    );
+    expect(
+      await store.acquireLock('one', 'y', const Duration(seconds: 60)),
+      isTrue,
+    );
+  });
+
+  test('inside the wrapper of a test on a', () async {
+    final ran = <String>[];
+    await db.rollbackAfter(() async {
+      await insert('a', 1);
+      await on('b', () async {
+        await insert('a', 2);
+        expect(db.transactionLevel(), 1);
+        expect(db.inApplicationTransaction, isFalse);
+        await on('a', () async {
+          expect(db.transactionLevel(), 2);
+          expect(db.applicationTransactionLevel(), 1);
+          await insert('a', 3);
+          await db.afterCommit(() => ran.add('a'));
+        });
+        expect(ran, ['a']);
+        await db.afterCommit(() => ran.add('b'));
+        expect(ran, ['a']);
+      });
+      expect(ran, ['a', 'b']);
+      expect(await ids('a'), [1, 2, 3]);
+    });
+    expect(await ids('a'), isEmpty);
+  });
+
+  test('a wrapper on each connection', () async {
+    await db.rollbackAfter(
+      () => db.rollbackAfter(() async {
+        await on('a', () => insert('a', 1));
+        await on('b', () => on('a', () => insert('a', 2)));
+        await on('b', () => insert('b', 1));
+        expect(await rows(), [
+          [1, 2],
+          [1],
+        ]);
+        await expectLater(
+          db.rollbackAfter(() async {}, connection: 'a'),
+          throwsStateError,
+        );
+      }, connection: 'b'),
+      connection: 'a',
+    );
+    expect(await rows(), [isEmpty, isEmpty]);
+  });
+
+  test('branches that run at once keep to their own levels', () async {
+    await on('a', () async {
+      await Future.wait([
+        on('b', () async {
+          expect(levels(), (1, 1));
+          await insert('a', 1);
+          await on('a', () async {
+            expect(levels(), (2, 1));
+            await insert('a', 2);
+            await Future<void>.delayed(const Duration(milliseconds: 5));
+            await insert('b', 1);
+          });
+          expect(levels(), (1, 1));
+        }),
+        on('a', () async {
+          expect(levels(), (2, 0));
+          await insert('a', 3);
+          await Future<void>.delayed(const Duration(milliseconds: 5));
+          throw const FormatException('this branch');
+        }).then<void>((_) {}, onError: (Object _) {}),
+        insert('a', 4),
+        on('b', () async {
+          await insert('b', 2);
+          await insert('a', 5);
+        }),
+      ]);
+      expect(levels(), (1, 0));
+    });
+    expect(await rows(), [
+      [1, 2, 4, 5],
+      [1, 2],
+    ]);
+  });
+
+  test('late work of b finds a that is still open', () async {
+    await on('a', () async {
+      final wait = Completer<void>();
+      late Future<void> late;
+      await on('b', () async {
+        late = wait.future.then((_) async {
+          expect(levels(), (1, 0));
+          await expectLater(insert('b', 1), throwsStateError);
+          await insert('a', 1);
+        });
+      });
+      wait.complete();
+      await late;
+    });
+    expect(await rows(), [
+      [1],
+      <Object?>[],
+    ]);
+  });
+}
+
+ConnectionConfig sqliteFile(String path) =>
+    ConnectionConfig(driver: 'sqlite', database: path);
+
+ConnectionConfig postgresAt(String url, {required int pool}) {
+  final config = postgresFromUrl(url, pool: pool).config;
+  return config.connections[config.defaultConnection]!;
+}
+
+DatabaseManager twoConnections(
+  ConnectionConfig a,
+  ConnectionConfig b, {
+  Map<String, DatabaseDriverFactory> drivers = const {},
+}) => DatabaseManager(
+  DatabaseConfig(defaultConnection: 'a', connections: {'a': a, 'b': b}),
+  drivers: drivers,
+);
+
+/// A new SQLite file, deleted after the test.
+ConnectionConfig newSqliteFile() {
+  final dir = Directory.systemTemp.createTempSync('nested_');
+  addTearDown(() => dir.delete(recursive: true));
+  return sqliteFile('${dir.path}/db.sqlite');
+}
+
+void main() {
+  group(
+    'two SQLite files',
+    () => nestedConnectionTests(
+      () => twoConnections(newSqliteFile(), newSqliteFile()),
+    ),
+  );
+  final url = Platform.environment['DARAVEL_TEST_PG'];
+  if (url != null && url.isNotEmpty) {
+    for (final pool in [1, 3]) {
+      group(
+        'two PostgreSQL connections, pools of $pool',
+        () => nestedConnectionTests(
+          () => twoConnections(
+            postgresAt(url, pool: pool),
+            postgresAt(url, pool: pool),
+          ),
+        ),
+        tags: 'integration',
+      );
+    }
+    group(
+      'PostgreSQL and SQLite',
+      () => nestedConnectionTests(
+        () => twoConnections(postgresAt(url, pool: 1), newSqliteFile()),
+      ),
+      tags: 'integration',
+    );
+    group(
+      'SQLite and PostgreSQL',
+      () => nestedConnectionTests(
+        () => twoConnections(newSqliteFile(), postgresAt(url, pool: 1)),
+      ),
+      tags: 'integration',
+    );
+  }
+}

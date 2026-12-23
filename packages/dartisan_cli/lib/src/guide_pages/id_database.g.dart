@@ -586,7 +586,39 @@ final class LegacyOrder extends Model {
 Transaksi berlaku per koneksi, seperti di Laravel. Query di koneksi lain di
 dalam `DB.transaction(...)` tidak ikut bergabung, jadi tetap ter-commit
 meskipun transaksinya di-rollback. `DB.transaction(..., connection:
-'legacy')` memulai transaksinya sendiri di koneksi itu.
+'legacy')` memulai transaksinya sendiri di koneksi itu. Di dalamnya, koneksi
+default tetap mengenal transaksinya sendiri: query di koneksi itu menjadi
+bagian dari transaksi luar, `DB.transaction` di koneksi itu menjadi savepoint
+di sana, dan `DB.inTransaction` bernilai true.
+
+```dart
+await DB.transaction(() async {
+  final order = await Order.create({'total': 100});
+  await DB.transaction(() async {
+    await DB.table('orders', connection: 'legacy').insert({'id': order.id});
+    // Part of the outer transaction, as a query on the default connection.
+    await order.update({'exported': true});
+  }, connection: 'legacy');
+});
+```
+
+Dua database tidak di-commit bersamaan, jadi perhatikan urutannya:
+
+- Transaksi dalam di-commit saat body-nya selesai. Sesudah itu transaksi luar
+  masih bisa di-rollback, bersama semua yang dilakukan di koneksinya.
+- `attempts:` mengulang transaksi, bukan savepoint. Saat transaksi dalam
+  diulang, body-nya berjalan lagi, dan apa yang ditulis percobaan yang gagal di
+  koneksi luar tetap ada. Tulislah di sana setelah transaksi dalam selesai.
+- Jika transaksi luar berakhir lebih dulu (`timeout:`-nya terlampaui, atau
+  body-nya tidak meng-`await` transaksi dalam), transaksi dalam tetap berjalan
+  dan di-commit atau di-rollback sendiri. Apa pun di sana yang menyebut koneksi
+  luar akan melempar `TransactionTimeoutException` atau `StateError`.
+- Transaksi luar menunggu query di koneksinya yang tidak di-`await` oleh body
+  transaksi dalam. Jika query itu gagal, transaksi luar di-rollback, sedangkan
+  transaksi dalam mungkin sudah di-commit.
+- Pakai urutan koneksi yang sama di cabang-cabang yang berjalan bersamaan
+  (`Future.wait`). Dengan SQLite atau pool berisi satu koneksi, dua cabang yang
+  mulai dengan urutan terbalik saling menunggu koneksi yang dipegang yang lain.
 
 ### Membandingkan migrasi dengan database
 

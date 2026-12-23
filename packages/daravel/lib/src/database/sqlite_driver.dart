@@ -108,9 +108,9 @@ final class SqliteDriver
   Database? _db;
   Future<void> _transactionQueue = Future<void>.value();
 
-  /// Zone key holding the token of the transaction a zone runs in.
-  @internal
-  static final Object transactionZoneKey = Object();
+  /// Zone key holding the token of the transaction a zone runs in. One of
+  /// this driver: a transaction on another SQLite file may be open inside.
+  final Object _zoneKey = Object();
 
   /// Token and completion of the open transaction, if any.
   Object? _activeToken;
@@ -123,8 +123,7 @@ final class SqliteDriver
     final token = CancellationToken.current;
     while (true) {
       final done = _activeDone;
-      if (done == null ||
-          identical(Zone.current[transactionZoneKey], _activeToken)) {
+      if (done == null || identical(Zone.current[_zoneKey], _activeToken)) {
         return;
       }
       try {
@@ -145,8 +144,7 @@ final class SqliteDriver
   }
 
   bool get _mustWait =>
-      _activeDone != null &&
-      !identical(Zone.current[transactionZoneKey], _activeToken);
+      _activeDone != null && !identical(Zone.current[_zoneKey], _activeToken);
 
   @override
   SqlDialect get dialect => SqlDialect.sqlite;
@@ -533,7 +531,7 @@ final class SqliteDriver
             try {
               final result = await runZoned(
                 () => body(this),
-                zoneValues: <Object?, Object?>{transactionZoneKey: token},
+                zoneValues: <Object?, Object?>{_zoneKey: token},
               );
               _database.execute('COMMIT');
               return result;

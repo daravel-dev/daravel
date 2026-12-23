@@ -558,7 +558,39 @@ final class LegacyOrder extends Model {
 Transactions are per connection, as in Laravel. Queries on another
 connection inside `DB.transaction(...)` do not join it, so they commit even
 when it rolls back. `DB.transaction(..., connection: 'legacy')` starts a
-transaction of its own on that connection.
+transaction of its own on that connection. Inside it, the default connection
+still knows its own transaction: queries on it are part of the outer one,
+`DB.transaction` on it is a savepoint there, and `DB.inTransaction` is true.
+
+```dart
+await DB.transaction(() async {
+  final order = await Order.create({'total': 100});
+  await DB.transaction(() async {
+    await DB.table('orders', connection: 'legacy').insert({'id': order.id});
+    // Part of the outer transaction, as a query on the default connection.
+    await order.update({'exported': true});
+  }, connection: 'legacy');
+});
+```
+
+Two databases do not commit together, so mind the order:
+
+- The inner transaction commits when its body ends. The outer one can still
+  roll back after that, with everything done on its connection.
+- `attempts:` retries a transaction, not a savepoint. When the inner
+  transaction is retried, its body runs again, and what the failed attempt
+  wrote on the outer connection stays. Write there after the inner one has
+  returned.
+- When the outer transaction ends first (its `timeout:` passed, or its body
+  did not `await` the inner one), the inner one goes on and commits or rolls
+  back by itself. Whatever names the outer connection there throws: a
+  `TransactionTimeoutException`, or a `StateError`.
+- The outer transaction waits for a query on its connection that the inner
+  body did not `await`. If that query fails, the outer one rolls back, while
+  the inner one may have committed.
+- Give branches that run at once (`Future.wait`) the same order of
+  connections. With SQLite or a pool of one, two that begin in opposite order
+  each wait for the connection the other holds.
 
 ### Comparing the migrations with a database
 

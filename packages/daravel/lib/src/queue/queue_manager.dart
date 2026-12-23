@@ -1747,8 +1747,8 @@ final class QueueManager {
       // The hook comes first: the transaction can roll back while the store
       // has not answered yet, and a later push must know that this lock is
       // on its way back ([_rolledBackTakes]).
-      final take = _LockTake();
-      db.afterRollback(take.rollBack);
+      final take = _LockTake(db);
+      take.afterRollback(take.rollBack);
       // Nobody has to await a dispatch, and a lock store in the database
       // takes its locks inside this transaction: its end waits for them.
       final locks = job.uniqueId == null
@@ -1801,15 +1801,12 @@ final class QueueManager {
     if (driver is DatabaseQueue &&
         driver.db.inTransactionOn(driver.connection)) {
       _LockTake? take;
-      if (job.uniqueId != null &&
-          identical(driver.db, db) &&
-          (driver.connection ?? db!.config.defaultConnection) ==
-              db!.config.defaultConnection) {
+      if (job.uniqueId != null) {
         // A rollback takes the row away, so it gives the lock back: a retry
-        // of the transaction would be skipped as a duplicate of nothing.
-        // Callbacks know the default connection only.
-        take = _LockTake();
-        db.afterRollback(take.rollBack);
+        // of the transaction would be skipped as a duplicate of nothing. That
+        // of the transaction the row is in, which need not be the innermost.
+        take = _LockTake.withRows(driver.db, driver.connection);
+        take.afterRollback(take.rollBack);
       }
       // Nobody has to await a dispatch, and its row belongs to what commits:
       // the whole of it, the lock that comes first included.
@@ -1902,7 +1899,7 @@ final class QueueManager {
       );
       if (take.rolledBack) {
         if (locks != null) {
-          await _releaseAfterRollback(locks);
+          await _releaseAfterRollback(take, locks);
         }
         return null;
       }
@@ -1921,11 +1918,9 @@ final class QueueManager {
   /// (a lock store in the database), at once or when the transaction around
   /// the failed one has ended. A push that waits for the lock waits for that
   /// too.
-  Future<void> _releaseAfterRollback(_DispatchLocks locks) {
+  Future<void> _releaseAfterRollback(_LockTake take, _DispatchLocks locks) {
     final released = Completer<void>();
-    database!.afterRollback(
-      () => locks.release().whenComplete(released.complete),
-    );
+    take.afterRollback(() => locks.release().whenComplete(released.complete));
     return released.future;
   }
 
@@ -1986,16 +1981,22 @@ final class QueueManager {
     final locks = _DispatchLocks(uniqueKey, unique, delay, job, logger);
     try {
       if (await unique.acquire()) {
+        if (store.store case DatabaseStore(:final db, :final connection)) {
+          // Its row may be in another transaction than the push waits for.
+          db.afterRollbackOn(connection, () {
+            locks.isLost = true;
+          });
+        }
         return locks;
       }
     } catch (_) {
       // The store may have the key, and only its answer is lost.
-      if (take == null || database!.callbacksWait) {
+      if (take == null || take.isOpen) {
         await locks.release();
       } else if (take.rolledBack) {
         // Not waited for, here or by the next push: on a database of one
         // connection that push may hold the one this needs.
-        unawaited(_releaseAfterRollback(locks));
+        unawaited(_releaseAfterRollback(take, locks));
       } else {
         // The transaction can only roll back now, which gives it back. Not
         // waited for: its body may still run, and wait for this push.
@@ -2048,6 +2049,15 @@ final class QueueManager {
     _DispatchLocks locks,
   ) async {
     try {
+      if (locks.isLost) {
+        final unique = locks.unique!;
+        if (!await unique.acquire()) {
+          // Another dispatch took it meanwhile, and its job is the one.
+          _logSkipped(job, job.uniqueId!, locks.uniqueKey!, unique.ttl);
+          return null;
+        }
+        locks.isLost = false;
+      }
       final driver = this.connection(connection);
       Future<Object?> pushed() => driver.push(
         JobPayload.forJob(
@@ -2088,16 +2098,21 @@ final class QueueManager {
         // Now: the body of the transaction may end while the push runs.
         final inTransaction =
             driver is DatabaseQueue &&
-                driver.db.inTransactionOn(driver.connection) ||
-            keys.isInTransaction;
+            driver.db.inTransactionOn(driver.connection);
+        final keysInTransaction = keys.isInTransaction;
         // The sync queue runs the job here, and a cancel must reach it.
         final id = driver is SyncQueue
             ? await pushed()
             : await CancellationToken.uncancellable(pushed);
         final db = database;
-        if (db != null && inTransaction) {
-          // The row is there once the transaction around it commits, and a
+        if (inTransaction) {
+          // The row is there once the transaction it is in commits, and a
           // statement that fails in one would end it.
+          await driver.db.afterCommitOn(
+            driver.connection,
+            () => _own(keys, locks),
+          );
+        } else if (db != null && keysInTransaction) {
           await db.afterCommit(() => _own(keys, locks));
         } else {
           await _own(keys, locks);
@@ -2995,6 +3010,10 @@ final class _DispatchLocks {
   String? replaced;
   Future<void> Function()? undoDebounce;
 
+  /// Whether a rollback took the unique lock away, in a database store, from
+  /// a job that is still to be pushed.
+  bool isLost = false;
+
   bool _released = false;
 
   /// Gives back the one it holds, once.
@@ -3020,6 +3039,23 @@ final class _DispatchLocks {
 
 /// The unique lock a push inside a transaction is taking.
 final class _LockTake {
+  /// For a push that waits for the innermost transaction.
+  _LockTake(DatabaseManager db)
+    : afterRollback = db.afterRollback,
+      _isOpen = (() => db.callbacksWait);
+
+  /// For a push that puts its row in the transaction on [connection].
+  _LockTake.withRows(DatabaseManager db, String? connection)
+    : afterRollback = ((callback) => db.afterRollbackOn(connection, callback)),
+      _isOpen = (() => db.inTransactionOn(connection));
+
+  /// Runs a callback when the transaction of the push rolls back.
+  final void Function(FutureOr<void> Function() callback) afterRollback;
+  final bool Function() _isOpen;
+
+  /// Whether the body of that transaction still runs.
+  bool get isOpen => _isOpen();
+
   bool rolledBack = false;
 
   /// The lock, once the store gave it, or failed, before a rollback.
