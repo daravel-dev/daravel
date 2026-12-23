@@ -666,6 +666,7 @@ impl Https {
     fn read(&mut self, k: usize, closed: bool, cx: &mut Cx) {
         let mut scratch = std::mem::take(cx.scratch);
         let mut total = 0;
+        let body = self.limits.body;
         if let Some(c) = self.conn(k) {
             c.unread = false;
         }
@@ -696,6 +697,12 @@ impl Https {
                         _ => false,
                     } {
                         c.ended = true;
+                    } else if matches!(c.rx, Rx::Stream(..)) && c.tx != Tx::None {
+                        // The rest of its body never comes, and it still
+                        // reads the answer that began.
+                        c.ended = true;
+                        cx.batch.told(BODY, c.id, 400, &[]);
+                        c.broken(cx.now + body);
                     } else {
                         self.drop(k, cx);
                     }

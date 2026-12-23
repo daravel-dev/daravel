@@ -1815,3 +1815,23 @@ fn a_client_that_takes_nothing_has_no_more_time_for_what_it_sends() {
     }
     assert!(began.elapsed() > Duration::from_millis(900));
 }
+
+#[test]
+fn a_client_that_stops_its_body_half_way_gets_the_answer_that_began() {
+    let mut lab = Lab::new();
+    let mut c = lab.client();
+    c.write_all(b"POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 2000\r\n\r\nsome").unwrap();
+    let id = lab.until(1).id;
+    lab.say = [answer(id, 2 | 4, 0, b""), numbered(2, id, 0, Some(b"first")), numbered(11, id, 0, None)].concat();
+    lab.read(&mut c, |b| b.ends_with(b"first\r\n"));
+    c.shutdown(Shutdown::Write).unwrap();
+    // Dart hears that the rest never comes, not that the client left.
+    let mut heard = lab.until(2);
+    while heard.number == 0 {
+        heard = lab.until(2);
+    }
+    assert_eq!((heard.id, heard.number), (id, 400));
+    lab.say = numbered(2, id, 1, Some(b"last"));
+    assert_eq!(lab.rest(&mut c), "4\r\nlast\r\n0\r\n\r\n");
+    assert_eq!(lab.core.open_connections(), 0);
+}
