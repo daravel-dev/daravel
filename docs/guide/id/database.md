@@ -995,7 +995,7 @@ Isolation level (`SET TRANSACTION ISOLATION LEVEL …`), `SET LOCAL`, dan
 advisory lock tetap bisa menjadi statement pertama, seperti sebelumnya.
 
 ### Query baca pendek yang berbagi koneksi
-<!-- sha256:6e05eec67880 -->
+<!-- sha256:7170f42f5e13 -->
 
 Saat semua koneksi di pool terpakai, sebuah query menunggu sampai ada yang
 bebas. Dengan `DB_PGSQL_SHARED_READS=8`, query baca yang pendek tidak perlu
@@ -1007,7 +1007,7 @@ bersamaan:
 
 | Aplikasi Anda | `DB_PGSQL_SHARED_READS=8` |
 |---|---|
-| Request bersamaan lebih banyak dari koneksi di pool (di atas sekitar 16 per isolate dengan pool 10), kebanyakan query baca pendek | untung. Dalam pengujian kami dengan 64 request bersamaan, satu isolate memakai CPU 19 sampai 25 % lebih sedikit, waktu jawab median 22 sampai 26 % lebih singkat, dan 24 sampai 32 % lebih banyak request terlayani; 1 % yang paling lambat tidak menjadi lebih cepat. Dengan 256 request bersamaan, CPU-nya 13 sampai 20 % lebih sedikit |
+| Request bersamaan lebih banyak dari koneksi di pool (di atas sekitar 16 per isolate dengan pool 10), kebanyakan query baca pendek | untung. Dalam pengujian kami dengan 64 request bersamaan, satu isolate memakai CPU 19 sampai 25 % lebih sedikit, waktu jawab median 22 sampai 26 % lebih singkat, dan 24 sampai 32 % lebih banyak request terlayani; 1 % yang paling lambat tidak menjadi lebih cepat, dan untuk halaman berisi 50 malah lebih lama (setelah 24 ms, bukan 18). Dengan 256 request bersamaan, CPU-nya 13 sampai 20 % lebih sedikit |
 | Request bersamaan sebanyak koneksi, atau sedikit lebih | tetap sama: koneksi yang bebas selalu dipakai lebih dulu |
 | Penulisan, transaksi, laporan panjang, hasil yang besar | tetap sama: masing-masing mendapat koneksi sendiri, seperti biasa |
 | `DB_PGSQL_CLIENT=package` | tetap sama: tidak ada yang berbagi |
@@ -1062,7 +1062,7 @@ MySQL dan MariaDB punya setelan sendiri yang cara kerjanya berbeda:
 [Query baca pendek dalam satu write di MySQL dan MariaDB](#query-baca-pendek-dalam-satu-write-di-mysql-dan-mariadb).
 
 ### Query baca pendek dalam satu write di MySQL dan MariaDB
-<!-- sha256:9599d071d0a0 -->
+<!-- sha256:0cc923e1d756 -->
 
 Dengan `DB_MYSQL_SHARED_READS=8`, query baca pendek yang menunggu koneksi
 dikirim bersama: query yang mendapat koneksi membawa sampai tujuh query lain
@@ -1073,7 +1073,8 @@ tidak ada yang berubah. Dalam pengujian kami dengan 64 request sekaligus, pool
 berisi 10, dan MySQL 8.4, satu isolate memakai CPU 27 sampai 31 % lebih sedikit
 untuk satu record beserta penulisnya dan melayani 37 sampai 48 % lebih banyak
 request, dan 12 sampai 15 % lebih sedikit untuk satu halaman berisi 50 dengan
-13 sampai 18 % lebih banyak.
+13 sampai 18 % lebih banyak. 1 % yang paling lambat tidak menjadi lebih cepat,
+dan untuk halaman itu sampai 2 ms lebih lama.
 
 Seperti di PostgreSQL, yang berbagi hanya satu `SELECT` biasa di luar
 transaksi, tanpa `FOR UPDATE`, `WITH`, atau komentar, tanpa memanggil fungsi

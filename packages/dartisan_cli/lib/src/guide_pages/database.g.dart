@@ -943,7 +943,7 @@ once:
 
 | Your application | `DB_PGSQL_SHARED_READS=8` |
 |---|---|
-| More requests at once than the pool has connections (above some 16 in each isolate with a pool of 10), most of them short reads | gains. In our test with 64 requests at once, an isolate used 19 to 25 % less CPU, the median answer came 22 to 26 % sooner, and it served 24 to 32 % more requests; the slowest 1 % came no sooner. With 256 at once it was 13 to 20 % less CPU |
+| More requests at once than the pool has connections (above some 16 in each isolate with a pool of 10), most of them short reads | gains. In our test with 64 requests at once, an isolate used 19 to 25 % less CPU, the median answer came 22 to 26 % sooner, and it served 24 to 32 % more requests; the slowest 1 % came no sooner, and for a page of 50 later (after 24 ms instead of 18). With 256 at once it was 13 to 20 % less CPU |
 | As many requests as connections, or a few more | stays the same: a free connection is always taken first |
 | Writes, transactions, long reports, large results | stay the same: they get a connection alone, as always |
 | `DB_PGSQL_CLIENT=package` | stays the same: nothing is shared |
@@ -1004,7 +1004,8 @@ default, and helps only when more short reads come at once than the pool has
 connections. While a connection is free, nothing changes. In our test with 64
 requests at once, a pool of 10 and MySQL 8.4, an isolate used 27 to 31 % less
 CPU for one record with its author and served 37 to 48 % more requests, and 12
-to 15 % less for a page of 50 with 13 to 18 % more.
+to 15 % less for a page of 50 with 13 to 18 % more. The slowest 1 % came no
+sooner, and for the page up to 2 ms later.
 
 As on PostgreSQL, only a single plain `SELECT` outside a transaction shares,
 without `FOR UPDATE`, `WITH` or a comment, with no call but of well-known
