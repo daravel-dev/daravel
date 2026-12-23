@@ -83,6 +83,9 @@ void main() {
             router.get('/defaulted/{author}/{post:slug?}', show).defaults({
               'post': 'mine',
             });
+            router.get('/of-one/{post}', show).defaults({
+              'author': 1,
+            }).scopeBindings();
             router.group((r) {
               r.get('/in-group/{author}/{post}', show);
             }, scopeBindings: true);
@@ -147,6 +150,11 @@ void main() {
     expect((await client.get('/defaulted/2/theirs')).jsonMap['id'], 20);
     expect(await status('/defaulted/2'), 404);
     expect(await status('/defaulted/1/theirs'), 404);
+  });
+
+  test('a default the path does not name comes before the path', () async {
+    expect((await client.get('/of-one/10')).jsonMap['id'], 10);
+    expect(await status('/of-one/20'), 404);
   });
 
   test('the primary key binds', () async {
