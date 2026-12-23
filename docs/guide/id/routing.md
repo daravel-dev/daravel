@@ -457,7 +457,7 @@ yang dihitung sebelum upgrade tidak dibaca lagi, dan setiap batas mulai dari
 awal satu kali.
 
 ## Percobaan ulang yang aman
-<!-- sha256:840c22b942de -->
+<!-- sha256:88843922c131 -->
 
 Sebuah ponsel mengirim `POST /orders`, server menulis pesanannya, lalu
 jawabannya hilang di perjalanan pulang. Aplikasi tidak tahu bagian mana yang
@@ -708,7 +708,10 @@ MariaDB 11.6 ke atas). Sebelum handler mulai, jawabannya `503` dengan
 mencobanya lagi sendiri. Di PostgreSQL pada `REPEATABLE READ` atau
 `SERIALIZABLE`, pengulangan yang transaksinya dimulai sebelum request pertama
 selesai tidak bisa membaca jawabannya: hasilnya `503` yang sama, dan percobaan
-berikutnya mendapatkannya.
+berikutnya mendapatkannya. Pada `SERIALIZABLE`, PostgreSQL juga bisa menolak
+commit transaksi itu (error `40001`) saat route sudah menjawab: beri ia
+`attempts`, kalau tidak, request-nya berakhir dengan `500` dan tidak ada
+apa pun darinya yang disimpan.
 
 **Kapan ia dianggap request lain.** Yang dibandingkan adalah path, query,
 media type, dan body (untuk form dengan file: field-nya serta nama, tipe, dan

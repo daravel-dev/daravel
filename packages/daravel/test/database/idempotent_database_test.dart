@@ -470,7 +470,17 @@ void idempotentDatabaseTests(StoreServer server) {
                   .then((_) => send(apps[j % 2], key: 'order-$i')),
           ]);
           expect(runs, i);
+          expect([for (final a in answers) a.status], contains(201));
           for (final a in answers) {
+            // At SERIALIZABLE PostgreSQL may refuse the COMMIT of the
+            // transaction around the route, when the middleware is done: that
+            // is the application's error, which has no `attempts` here.
+            if (a.status == 500 &&
+                level == 'SERIALIZABLE' &&
+                server.connection == 'pgsql') {
+              expect('${a.exception}', contains(' 40001: '));
+              continue;
+            }
             // A 503 where the database gave the transaction up (a deadlock).
             expect(a.status, anyOf(201, 409, 503), reason: '${a.exception}');
             if (a.status != 201) {

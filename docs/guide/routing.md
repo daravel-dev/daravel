@@ -647,7 +647,10 @@ or MariaDB may end one of the transactions (a deadlock, or error 1020 of MariaDB
 with `DB.transaction(attempts: 3)` in the middleware it is tried again on the
 server instead. On PostgreSQL at `REPEATABLE READ` or `SERIALIZABLE` a repeat
 whose transaction began before the first request ended cannot read its answer:
-that is the same `503`, and the next try gets it.
+that is the same `503`, and the next try gets it. At `SERIALIZABLE` PostgreSQL
+may also refuse the commit of that transaction (error `40001`), when the route
+has already answered: give it `attempts`, or the request ends in a `500` with
+nothing of it stored.
 
 **What makes it another request.** The path, the query, the media type and
 the body (of a form with files: its fields and the name, type and content of
