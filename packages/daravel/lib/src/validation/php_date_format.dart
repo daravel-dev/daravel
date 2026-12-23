@@ -212,7 +212,7 @@ DateTime _wall(_Parsed p) {
     return DateTime.fromMillisecondsSinceEpoch(
       epoch * 1000,
       isUtc: true,
-    ).add(Duration(seconds: p.offset));
+    ).add(Duration(seconds: p.offset, microseconds: p.microsecond));
   }
   if (p.dayOfYear case final day?) {
     return DateTime.utc(
@@ -253,7 +253,7 @@ String _format(_Parsed p, String format) {
     'e': p.zoneText ?? 'UTC',
     'T': p.zoneText ?? 'UTC',
     'Z': '${p.offset}',
-    'U': '${(wall.millisecondsSinceEpoch ~/ 1000) - p.offset}',
+    'U': '${(wall.millisecondsSinceEpoch / 1000).floor() - p.offset}',
   };
   final out = StringBuffer();
   for (var f = 0; f < format.length; f++) {
