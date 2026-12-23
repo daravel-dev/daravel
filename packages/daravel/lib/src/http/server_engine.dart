@@ -7,6 +7,7 @@ import 'dart:math';
 import 'package:meta/meta.dart';
 
 import '../database/connection_waits.dart';
+import '../database/connection_waits_slot.dart';
 import '../foundation/application.dart';
 import '../foundation/env.dart';
 import '../foundation/processors.dart';
@@ -27,6 +28,7 @@ import 'request.dart';
 import 'request_framing.dart';
 import 'realtime.dart';
 import 'response.dart';
+import 'serve_clock.dart';
 import 'server_transport.dart';
 import 'transport_handshake.dart';
 import 'websocket_guard.dart';
@@ -1104,10 +1106,16 @@ final class ServerEngine {
   int _loggedLimit = 0;
   int _loggedLimitMs = 0;
   Timer? _lagTimer;
-  final Stopwatch _lagClock = Stopwatch();
   int _lagExpectedUs = 0;
   int _lagUs = 0;
+
+  /// When a request last took its slot or gave it back: [lagIdleStop]
+  /// counts from then.
   int _lagBusyUs = 0;
+
+  /// Whether a request gave its slot back since the last tick, also one
+  /// that came since: the tick moves [_lagBusyUs] on.
+  bool _lagReleased = false;
   int _poolWindowStartUs = 0;
   int _poolWindowMinUs = -1;
   int _poolWindowWaits = 0;
@@ -1208,14 +1216,15 @@ final class ServerEngine {
   /// set below its upper bound, the line counts as the wait for a
   /// connection it takes the place of: how long a query would wait if
   /// everybody in line had been let in.
-  Duration get queueDelay => Duration(microseconds: _queueDelayUs());
+  Duration get queueDelay =>
+      Duration(microseconds: _queueDelayUs(ServeClock.read()));
 
-  int _queueDelayUs() {
+  int _queueDelayUs(int nowUs) {
     if (options.maxQueueDelay == null) {
       // Measured for [HandlerConcurrency.auto] alone: nothing is refused.
       return 0;
     }
-    final lag = _currentLagUs();
+    final lag = _currentLagUs(nowUs);
     final delay = _poolStandingUs > lag && _lagTimer != null
         ? _poolStandingUs
         : lag;
@@ -1245,28 +1254,26 @@ final class ServerEngine {
   /// Requests queued behind synchronous work reach [_handle] before the late
   /// tick has run and updated the average, so a tick overdue right now
   /// counts as lag already.
-  int _currentLagUs() {
+  int _currentLagUs(int nowUs) {
     if (_lagTimer == null) {
       // Stopped, by idleness or by stop(): nothing is measured, and the
       // next start measures from zero.
       return 0;
     }
-    final overdue = _lagClock.elapsedMicroseconds - _lagExpectedUs;
+    final overdue = nowUs - _lagExpectedUs;
     return overdue > _lagUs ? overdue : _lagUs;
   }
 
-  void _startLagTimer() {
+  void _startLagTimer(int start) {
     if ((options.maxQueueDelay == null && _controller == null) ||
         _lagTimer != null ||
         _stopping) {
       return;
     }
-    _lagClock.start();
-    // The stopwatch may have run for a long time: an idle gap is not lag.
-    final start = _lagClock.elapsedMicroseconds;
     _lagUs = 0;
     _lagExpectedUs = start + lagTick.inMicroseconds;
     _lagBusyUs = start;
+    _lagReleased = false;
     _poolWindowStartUs = start;
     _poolWindowMinUs = -1;
     _poolWindowWaits = 0;
@@ -1275,7 +1282,11 @@ final class ServerEngine {
     final limitUs = options.maxQueueDelay?.inMicroseconds;
     final controller = _controller;
     _lagTimer = Timer.periodic(lagTick, (timer) {
-      final now = _lagClock.elapsedMicroseconds;
+      final now = ServeClock.read();
+      if (_lagReleased) {
+        _lagReleased = false;
+        _lagBusyUs = now;
+      }
       final late = (now - _lagExpectedUs).clamp(0, 1 << 40);
       // A short moving average: a single late tick (a GC pause) does not
       // shed, a saturated loop does within a few ticks.
@@ -1369,7 +1380,7 @@ final class ServerEngine {
     if (_lagTimer == null) {
       return;
     }
-    _rollPoolWindow(_lagClock.elapsedMicroseconds);
+    _rollPoolWindow(ServeClock.read());
     final us = waited.inMicroseconds;
     if (_poolWindowMinUs < 0 || us < _poolWindowMinUs) {
       _poolWindowMinUs = us;
@@ -1391,15 +1402,6 @@ final class ServerEngine {
     _poolWindowMinUs = -1;
     _poolWindowWaits = 0;
     _poolWindowStartUs = nowUs;
-  }
-
-  /// A request took or gave back its slot: [lagIdleStop] counts from the
-  /// last such moment, also for a request that comes and goes between two
-  /// ticks.
-  void _markLagBusy() {
-    if (_lagTimer != null) {
-      _lagBusyUs = _lagClock.elapsedMicroseconds;
-    }
   }
 
   /// Completes once the server has stopped.
@@ -1455,8 +1457,8 @@ final class ServerEngine {
   /// path is not a health probe (a liveness probe that fails under load
   /// would get the worker restarted, which is the opposite of help) or
   /// `/metrics`.
-  bool _mustShed(HttpRequest httpRequest) {
-    if (!_overloaded) {
+  bool _mustShed(HttpRequest httpRequest, int nowUs) {
+    if (!_overloadedAt(nowUs)) {
       return false;
     }
     final path = httpRequest.uri.path;
@@ -1467,11 +1469,11 @@ final class ServerEngine {
 
   /// Whether [ServeOptions.maxInFlight] or [ServeOptions.maxQueueDelay] is
   /// reached.
-  bool get _overloaded {
+  bool _overloadedAt(int nowUs) {
     final limit = options.maxInFlight;
     final delay = options.maxQueueDelay;
     return (limit != null && _inFlight >= limit) ||
-        (delay != null && _queueDelayUs() > delay.inMicroseconds);
+        (delay != null && _queueDelayUs(nowUs) > delay.inMicroseconds);
   }
 
   /// A broadcast another server is publishing through this one
@@ -1675,7 +1677,7 @@ final class ServerEngine {
         reason = '$limit requests in flight (HTTP_MAX_IN_FLIGHT=$limit)';
       } else {
         String ms(int us) => (us / 1000).toStringAsFixed(0);
-        final lag = _currentLagUs();
+        final lag = _currentLagUs(ServeClock.read());
         final waited = _handlerWaitUs();
         // As [_queueDelayUs] reads it: not a wait left from before the
         // lag timer stopped.
@@ -2547,6 +2549,7 @@ final class ServerEngine {
   }
 
   void _handle(HttpRequest httpRequest) {
+    final arrived = ServeClock.read();
     if (RequestFraming.isRefused(httpRequest)) {
       // Its body framing is ambiguous (a `Transfer-Encoding: chunked`
       // next to a `Content-Length`, or `chunked` named twice) and was
@@ -2566,7 +2569,7 @@ final class ServerEngine {
       );
       return;
     }
-    if (_mustShed(httpRequest)) {
+    if (_mustShed(httpRequest, arrived)) {
       _shedRequest(httpRequest);
       return;
     }
@@ -2579,8 +2582,8 @@ final class ServerEngine {
     // WebSocket upgrade: a session can last hours and holds a socket, not a
     // slot (see [openWebSockets]). Released exactly once on every path.
     _inFlight++;
-    _startLagTimer();
-    _markLagBusy();
+    _startLagTimer(arrived);
+    _lagBusyUs = arrived;
     var released = false;
     Zone? zone;
     void release() {
@@ -2588,7 +2591,7 @@ final class ServerEngine {
         released = true;
         _requestZones.remove(zone);
         _inFlight--;
-        _markLagBusy();
+        _lagReleased = true;
         if (_inFlight == 0) {
           _idle?.complete();
           _idle = null;
@@ -2596,7 +2599,6 @@ final class ServerEngine {
       }
     }
 
-    final stopwatch = Stopwatch()..start();
     final id = RequestId.generate();
     final Request request;
     try {
@@ -2635,9 +2637,16 @@ final class ServerEngine {
     // the HTTP request once the socket has taken over.
     HttpRequest? raw = httpRequest;
 
+    // The handler's turn is in the zone of its request, not in one of its
+    // own.
+    final slot = gate == null || _controller == null
+        ? null
+        : ConnectionWaitsSlot();
+
     unawaited(
       app.container
-          .runScoped<void>(
+          .runScopedWith<void>(
+            {ConnectionWaitsSlot.key: ?slot},
             'request',
             (scope) async {
               var bodyDetached = false;
@@ -2659,21 +2668,11 @@ final class ServerEngine {
                     }
                     holdsHandler = true;
                   }
-                  if (gate != null && _controller != null) {
-                    turn = _Turn(_pools, gate);
-                    final answer = ConnectionWaits.run(
-                      turn,
-                      () => _respond(request),
-                    );
-                    response = answer is Future<Response>
-                        ? await answer
-                        : answer;
-                  } else {
-                    final answer = _respond(request);
-                    response = answer is Future<Response>
-                        ? await answer
-                        : answer;
+                  if (slot != null) {
+                    slot.waits = turn = _Turn(_pools, gate!);
                   }
+                  final answer = _respond(request);
+                  response = answer is Future<Response> ? await answer : answer;
                   _warnUntrustedForwarding(request);
                 } catch (error, stackTrace) {
                   logger.error(
@@ -2689,6 +2688,8 @@ final class ServerEngine {
                 } finally {
                   if (turn != null) {
                     turn.end();
+                    // A body or a session may keep the rest for hours.
+                    slot!.waits = turn = null;
                   } else if (holdsHandler) {
                     gate?.leave();
                   }
@@ -2777,11 +2778,14 @@ final class ServerEngine {
                   raw?.response.deadline = Duration.zero;
                 }
                 // Time to response, without terminate() and deferred work.
-                final elapsed = stopwatch.elapsedMicroseconds / 1000;
+                int? answered;
                 if (kernel.needsTerminate(request)) {
+                  answered = ServeClock.read();
                   await kernel.terminate(request, response);
                 }
-                if (options.accessLog) {
+                if (options.accessLog && logger.writes(.info)) {
+                  answered ??= ServeClock.read();
+                  final elapsed = (answered - arrived) / 1000;
                   logger.info(
                     '${request.methodText} ${request.path} '
                     '${response.status} '

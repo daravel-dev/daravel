@@ -1,6 +1,8 @@
 // The engine implements Daravel's transport interface, experimental
 // while this package is (#762).
 // ignore_for_file: experimental_member_use
+// The headers are read as they are, without a copy of each list.
+// ignore_for_file: invalid_use_of_internal_member
 
 import 'dart:async';
 import 'dart:collection';
@@ -404,17 +406,20 @@ final class _Exchange implements daravel.ServerTransportUpgradable {
         response.close ||
         response.status == 413 ||
         (_incoming != null && !_incoming.isReadToEnd);
-    final fields = response.headers.entries.where((field) {
-      switch (field.key) {
+    final fields = <MapEntry<String, List<String>>>[];
+    response.headers.forEachList((name, values) {
+      switch (name) {
         case 'connection':
-          if (!field.value.any(_saysClose)) return !close;
-          close = true;
-          return false;
+          if (values.any(_saysClose)) {
+            close = true;
+            return;
+          }
+          if (close) return;
         case 'content-length' || 'transfer-encoding':
-          return false;
+          return;
       }
-      return true;
-    }).toList();
+      fields.add(MapEntry(name, values));
+    });
     final bytes = response.bytes;
     if (!response.hasBody ||
         method == 'HEAD' ||

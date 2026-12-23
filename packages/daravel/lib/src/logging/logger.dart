@@ -762,10 +762,20 @@ final class MemoryHandler implements LogHandler {
 final class LogContext {
   /// A context of [values].
   LogContext([Map<String, Object?>? values])
-    : values = <String, Object?>{...?values};
+    : _values = <String, Object?>{...?values},
+      _make = null;
+
+  /// The entries [make] gives, called once and only when somebody asks for
+  /// them, which for most requests is nobody. It has to give what they were
+  /// when this was made.
+  @internal
+  LogContext.lazy(Map<String, Object?> Function() this._make);
+
+  final Map<String, Object?> Function()? _make;
+  Map<String, Object?>? _values;
 
   /// The context entries.
-  final Map<String, Object?> values;
+  Map<String, Object?> get values => _values ??= _make!();
 }
 
 /// `LOG_*` configuration (`config/logging.php`).
@@ -1019,6 +1029,13 @@ final class Logger {
     context: context,
   );
 
+  /// Whether a record of [level] goes to a handler now. For a caller whose
+  /// message costs something to put together: asked each time, since
+  /// handlers come and go while the application runs.
+  @internal
+  bool writes(LogLevel level) =>
+      level.index >= minimumLevel.index && _handlers.isNotEmpty;
+
   /// Writes one record to every handler.
   void log(
     LogLevel level,
@@ -1027,7 +1044,7 @@ final class Logger {
     StackTrace? stackTrace,
     Map<String, Object?>? context,
   }) {
-    if (level.index < minimumLevel.index || _handlers.isEmpty) {
+    if (!writes(level)) {
       return;
     }
     final merged = <String, Object?>{
