@@ -92,7 +92,7 @@ yang disebutnya.
   dan tanpa itu `dart pub upgrade` tidak menemukan solusi.
 
 ### Yang gagal saat berjalan
-<!-- sha256:5acc47acdf17 -->
+<!-- sha256:886aed397973 -->
 
 - **Apakah halaman error atau layout-nya membaca session?** Cari di tempat view dan
   `withExceptions` Anda berada:
@@ -235,6 +235,11 @@ yang disebutnya.
   `schedule:work`. Worker dengan job yang melewati timeout kini berhenti di
   lebih banyak keadaan, dan dengan nilai bawaan systemd, setelah berhenti lima
   kali dalam 10 detik worker tidak dijalankan lagi.
+- **Insert dan upsert lewat query tanpa kondisi**
+  (`git grep -nE "\.(insert|insertOrIgnore|insertGetId|upsert)\("`, lalu cari
+  `where`, join, atau limit di depannya, juga builder sebuah relasi). Keempatnya
+  melempar `UnsupportedError`; dulu kondisinya diabaikan. Isikan nilainya ke
+  barisnya, atau pakai `update()`.
 - **Baca model beserta key-nya bila hendak menulisnya**
   (`git grep -n "select(\["`). `save()` yang membawa perubahan, `delete()`,
   `forceDelete()`, `restore()`, `refresh()`, `fresh()`, dan `increment()` melempar

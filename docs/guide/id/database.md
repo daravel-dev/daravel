@@ -1691,7 +1691,7 @@ lagi yang perlu diketahui:
   product.refresh()` membaca nilai yang baru.
 
 ### Mengubah atau menghapus sebagian baris
-<!-- sha256:fa2e1eda83a9 -->
+<!-- sha256:ce657e391898 -->
 
 `update`, `increment`, `decrement`, dan `delete` pada sebuah query menulis
 baris dari tabelnya sendiri yang akan dikembalikan `get()`: `limit` beserta
@@ -1759,6 +1759,17 @@ di atas tabel remote yang dipartisi punya alamat yang sama untuk baris dari
 partisi yang berbeda. Dan fungsi yang di-select dan mengembalikan beberapa
 baris (`unnest`) tidak dihitung: limit menghitung baris tabelnya. Dalam kasus
 ini pun, tulis barisnya menurut key.
+
+`insert`, `insertOrIgnore`, `insertGetId`, dan `upsert` menulis baris yang Anda
+berikan. Kondisi pada query-nya tidak ikut menentukan, jadi query yang punya
+`where`, `join`, `having`, `limit`, `offset`, `union`, atau `fromSub` ditolak
+dengan `UnsupportedError`, sedangkan Laravel mengabaikannya. Isikan nilainya ke
+barisnya, atau pakai `update()`:
+
+```dart
+await DB.table('items').upsert({'shop_id': 1, 'sku': 'a', 'stock': 3}, ['shop_id', 'sku']);
+await DB.table('items').where('shop_id', 1).where('id', 7).update({'stock': 3});
+```
 
 ## Mencocokkan pola
 <!-- sha256:1a7dfbba4330 -->

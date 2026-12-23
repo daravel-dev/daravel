@@ -1958,9 +1958,43 @@ final class QueryBuilder {
   // Writes
   // ---------------------------------------------------------------------------
 
+  /// Refuses [method], which writes the rows it is given, on a query that
+  /// holds a condition: nothing would come of it. What a model's scopes add
+  /// is not on this builder.
+  void _refuseConditions(String method) {
+    final held = switch (_ast) {
+      QueryAst(fromSubQuery: _?) => 'fromSub',
+      QueryAst(joins: [_, ...]) => 'join',
+      QueryAst(wheres: [_, ...]) => 'where',
+      QueryAst(havings: [_, ...]) => 'having',
+      QueryAst(unions: [_, ...]) => 'union',
+      QueryAst(limit: _?) => 'limit',
+      QueryAst(offset: _?) => 'offset',
+      _ => null,
+    };
+    if (held != null) {
+      throw UnsupportedError(
+        '$method() on [${_ast.table}] writes the rows it is given, whatever '
+        "the query's $held says. Put the value into the row, or use update().",
+      );
+    }
+  }
+
   /// Inserts one row (a map) or many (a list of maps) and returns the
   /// number of rows inserted.
+  ///
+  /// This, [insertOrIgnore], [insertGetId] and [upsert] write the rows they
+  /// are given. On a query with a condition ([where], [join], [having],
+  /// [limit], [offset], [union] or [fromSub]) they throw an
+  /// [UnsupportedError] before anything is written, where Laravel leaves the
+  /// condition out. The global scopes of a model are no such condition: they
+  /// hold for what is read, updated and deleted.
   Future<int> insert(Object rows) async {
+    _refuseConditions('insert');
+    return _insert(rows);
+  }
+
+  Future<int> _insert(Object rows) async {
     final list = _rows(rows);
     final executor = await _db.executor(_connection);
     final compiled = QueryGrammar.forDialect(executor.dialect)
@@ -1971,6 +2005,7 @@ final class QueryBuilder {
   /// Inserts [rows], skipping those that break a unique constraint
   /// (`INSERT OR IGNORE`, `ON CONFLICT DO NOTHING`, `INSERT IGNORE`).
   Future<int> insertOrIgnore(Object rows) async {
+    _refuseConditions('insertOrIgnore');
     final executor = await _db.executor(_connection);
     final compiled = QueryGrammar.forDialect(executor.dialect)
         .compileInsert(_ast.table, _rows(rows), ignore: true);
@@ -1982,6 +2017,7 @@ final class QueryBuilder {
     Map<String, Object?> row, {
     String idColumn = 'id',
   }) async {
+    _refuseConditions('insertGetId');
     final executor = await _db.executor(_connection);
     final grammar = QueryGrammar.forDialect(executor.dialect);
     final compiled = grammar.compileInsertGetId(_ast.table, row, idColumn);
@@ -1993,12 +2029,13 @@ final class QueryBuilder {
   }
 
   /// Insert or update on conflict of [uniqueBy]; [update] defaults to every
-  /// non-unique column.
+  /// non-unique column. A query with a condition is refused, as [insert].
   Future<int> upsert(
     Object rows,
     List<String> uniqueBy, [
     List<String>? update,
   ]) async {
+    _refuseConditions('upsert');
     final list = _rows(rows);
     final columns =
         update ?? list.first.keys.where((k) => !uniqueBy.contains(k)).toList();
@@ -2083,7 +2120,7 @@ final class QueryBuilder {
       }
       return true;
     }
-    await insert({...attributes, ...values});
+    await _insert({...attributes, ...values});
     return true;
   }
 

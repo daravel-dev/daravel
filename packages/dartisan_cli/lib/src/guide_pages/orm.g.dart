@@ -782,6 +782,9 @@ listed types, where Laravel reads the distinct types from the table.
   written: hexadecimal, `NaN`, `1_000`, a no-break space around the digits,
   and text that only starts as a number (`"5abc"`, which PHP adds to with
   a warning).
+- A global scope limits what is read, updated and deleted, not what is
+  inserted or upserted through the builder (`Post.query().builder.upsert(...)`),
+  as in Laravel: give the column yourself.
 - A global scope limits which rows a bulk write of a model query touches
   (`update`, `increment`, `decrement`, `delete`, `forceDelete`, `restore`),
   not what it writes, and a bulk write fires no model events, as in

@@ -717,7 +717,7 @@ harus dicantumkan di `types:` atau di morph map. Karena alasan yang sama,
 Laravel membaca tipe yang berbeda-beda dari tabelnya.
 
 ## Scope, soft delete, dan event
-<!-- sha256:a269e397c4fd -->
+<!-- sha256:f439125f0bfd -->
 
 - Local scope (`scopes:`) dipanggil dengan `query.scope('published')`;
   `globalScopes:` dan `namedGlobalScopes:` berlaku untuk setiap query.
@@ -833,6 +833,9 @@ Laravel membaca tipe yang berbeda-beda dari tabelnya.
   melempar `ArgumentError` sebelum apa pun ditulis: heksadesimal, `NaN`,
   `1_000`, spasi no-break di sekitar digit, dan teks yang hanya diawali
   angka (`"5abc"`, yang di PHP ditambah dengan peringatan).
+- Global scope membatasi apa yang dibaca, diperbarui, dan dihapus, bukan apa
+  yang di-insert atau di-upsert lewat builder
+  (`Post.query().builder.upsert(...)`), seperti di Laravel: isi sendiri kolomnya.
 - Global scope membatasi baris mana yang disentuh penulisan massal dari
   query model (`update`, `increment`, `decrement`, `delete`,
   `forceDelete`, `restore`), bukan apa yang ditulisnya, dan penulisan

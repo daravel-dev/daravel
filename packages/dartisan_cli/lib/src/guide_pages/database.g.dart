@@ -1651,6 +1651,17 @@ partitions. And a selected function that returns several rows (`unnest`) does
 not count: a limit counts the rows of the table. Write by key in these cases
 too.
 
+`insert`, `insertOrIgnore`, `insertGetId` and `upsert` write the rows you give
+them. A condition of the query has no say in it, so a query with a `where`,
+`join`, `having`, `limit`, `offset`, `union` or `fromSub` is refused with an
+`UnsupportedError`, where Laravel leaves the condition out. Put the value into
+the row, or use `update()`:
+
+```dart
+await DB.table('items').upsert({'shop_id': 1, 'sku': 'a', 'stock': 3}, ['shop_id', 'sku']);
+await DB.table('items').where('shop_id', 1).where('id', 7).update({'stock': 3});
+```
+
 ## Matching a pattern
 
 `whereLike(column, pattern)` keeps the rows whose column matches a `LIKE`

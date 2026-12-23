@@ -216,6 +216,11 @@ what it names.
 - **Add `RestartSec=2` to your systemd units** for `queue:work` and
   `schedule:work`. A worker with a job past its timeout now ends in more cases,
   and with systemd's default five ends within 10 seconds are the last.
+- **Insert and upsert on a query without conditions**
+  (`git grep -nE "\.(insert|insertOrIgnore|insertGetId|upsert)\("`, then look for a
+  `where`, a join or a limit before it, a relation's builder too). They throw an
+  `UnsupportedError`; the condition was left out before. Put the value into the
+  row, or use `update()`.
 - **Read a model with its key to write it** (`git grep -n "select(\["`). `save()`
   with a change, `delete()`, `forceDelete()`, `restore()`, `refresh()`, `fresh()`
   and `increment()` throw a `MissingAttributeException` when the `select` left the
