@@ -1835,3 +1835,25 @@ fn a_client_that_stops_its_body_half_way_gets_the_answer_that_began() {
     assert_eq!(lab.rest(&mut c), "4\r\nlast\r\n0\r\n\r\n");
     assert_eq!(lab.core.open_connections(), 0);
 }
+
+#[test]
+fn a_stop_takes_in_who_waited_for_the_place_of_a_connection_that_left_http() {
+    let mut lab = Lab::with(|l| l.connections = 1);
+    let mut first = lab.client();
+    first.write_all(GET).unwrap();
+    let request = lab.until(1).id;
+    lab.say = record(13, &[&request.to_le_bytes()[..], &7u64.to_le_bytes(), &[0; 8]].concat());
+    lab.turn();
+    let mut second = lab.client();
+    second.write_all(GET).unwrap();
+    pause(&mut lab, Duration::from_millis(50));
+    assert_eq!(lab.core.open_connections(), 0, "one at a time");
+    drop(first);
+    // The turn that tells of it, and the stop at once.
+    assert_eq!(lab.until(6).id, 7);
+    lab.say = record(7, &7u64.to_le_bytes());
+    lab.say.extend(record(4, &[]));
+    let id = lab.until(1).id;
+    lab.say = answer(id, 0, 2, b"ok");
+    assert!(lab.rest(&mut second).ends_with("ok"));
+}
