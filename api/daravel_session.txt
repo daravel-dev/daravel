@@ -144,11 +144,7 @@ member CookieValuePrefix.validate static method -> String?
 member CookieValuePrefix.validate(0) required String
 member CookieValuePrefix.validate(1) required String
 member CookieValuePrefix.validate(2) required Iterable<List<int>>
-member CreateSessionsTable.down method -> Future<void>
-member CreateSessionsTable.down(0) required SchemaBuilder
 member CreateSessionsTable.name getter -> String
-member CreateSessionsTable.up method -> Future<void>
-member CreateSessionsTable.up(0) required SchemaBuilder
 member DatabaseSessionHandler.connection field final String?
 member DatabaseSessionHandler.destroy method -> Future<void>
 member DatabaseSessionHandler.destroy(0) required String
@@ -388,7 +384,7 @@ type ArraySessionHandler final class implements RenewingSessionHandler
 type AuthenticateSessionMiddleware final class implements RunsBeforeBindings
 type CacheSessionHandler final class implements RenewingSessionHandler
 type CookieValuePrefix abstract final class
-type CreateSessionsTable final class extends Migration
+type CreateSessionsTable final class extends Migration with ConnectionTables
 type DatabaseSessionHandler final class implements ReplacingSessionHandler
 type EncryptCookiesMiddleware final class implements RunsBeforeBindings
 type FileSessionHandler final class implements ReplacingSessionHandler, SweepsInRounds

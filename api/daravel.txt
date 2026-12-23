@@ -1533,6 +1533,7 @@ ctor MimetypesRule.new(0) required List<String>
 ctor MinRule.new const generative
 ctor MinRule.new(0) required num
 ctor MissingRule.new const generative
+ctor MissingTableErrors.new generative
 ctor Model.new generative
 ctor ModelCollection.new generative
 ctor ModelCollection.new(0) optional List<T>?
@@ -3459,6 +3460,7 @@ lib daravel.dart MimesRule
 lib daravel.dart MimetypesRule
 lib daravel.dart MinRule
 lib daravel.dart MissingRule
+lib daravel.dart MissingTableErrors
 lib daravel.dart MissingValue
 lib daravel.dart Model
 lib daravel.dart ModelCollection
@@ -4044,6 +4046,7 @@ lib database.dart Migration
 lib database.dart MigrationLockException
 lib database.dart MigrationStatus
 lib database.dart Migrator
+lib database.dart MissingTableErrors
 lib database.dart Model
 lib database.dart ModelCollection
 lib database.dart ModelColumn
@@ -6718,6 +6721,7 @@ member CreateBroadcastingTables.down(0) required SchemaBuilder
 member CreateBroadcastingTables.name getter -> String
 member CreateBroadcastingTables.up method -> Future<void>
 member CreateBroadcastingTables.up(0) required SchemaBuilder
+member CreateBroadcastingTables.withinTransaction getter -> bool
 member CreateCacheTable.down method -> Future<void>
 member CreateCacheTable.down(0) required SchemaBuilder
 member CreateCacheTable.name getter -> String
@@ -10199,6 +10203,9 @@ member MissingRule.implicit getter -> bool
 member MissingRule.name getter -> String
 member MissingRule.passes method -> String?
 member MissingRule.passes(0) required ValidationContext
+member MissingTableErrors.isMissingTableError abstract method -> bool
+member MissingTableErrors.isMissingTableError(0) required Object
+member MissingTableErrors.isMissingTableError(1) required String
 member Model.[] operator -> Object?
 member Model.[](0) required String
 member Model.[]= operator -> void
@@ -11557,6 +11564,9 @@ member PostgresDriver.insertGetId(1) optional List<Object?> = const []
 member PostgresDriver.isConnected getter -> bool
 member PostgresDriver.isDataException static method -> bool
 member PostgresDriver.isDataException(0) required Object
+member PostgresDriver.isMissingTableError method -> bool
+member PostgresDriver.isMissingTableError(0) required Object
+member PostgresDriver.isMissingTableError(1) required String
 member PostgresDriver.isRefusedValue static method -> bool
 member PostgresDriver.isRefusedValue(0) required Object
 member PostgresDriver.isRetryable static method -> bool
@@ -12000,6 +12010,7 @@ member PusherServer.connect method -> Future<void>
 member PusherServer.connect(0) required WebSocket
 member PusherServer.connect(1) required Request
 member PusherServer.connect(2) required String
+member PusherServer.connect(lookup:) optional FutureOr<BroadcastApp?> Function()?
 member PusherServer.events method -> Future<Response>
 member PusherServer.events(0) required Request
 member PusherServer.events(1) required String
@@ -15509,6 +15520,9 @@ member SqliteDriver.insertGetId method -> Future<Object?>
 member SqliteDriver.insertGetId(0) required String
 member SqliteDriver.insertGetId(1) optional List<Object?> = const <Object?>[]
 member SqliteDriver.isConnected getter -> bool
+member SqliteDriver.isMissingTableError method -> bool
+member SqliteDriver.isMissingTableError(0) required Object
+member SqliteDriver.isMissingTableError(1) required String
 member SqliteDriver.isRetryableError method -> bool
 member SqliteDriver.isRetryableError(0) required Object
 member SqliteDriver.isUniqueConstraintError method -> bool
@@ -17643,6 +17657,7 @@ type MimesRule final class extends Rule
 type MimetypesRule final class extends Rule
 type MinRule final class extends Rule
 type MissingRule final class extends Rule
+type MissingTableErrors abstract interface class
 type MissingValue final class
 type Model abstract base class implements JsonSerializable, Responsable
 type ModelCollection <T extends Model> final class extends DelegatingList<T> implements JsonSerializable, Responsable
@@ -17714,7 +17729,7 @@ type PoolReportingDriver abstract interface class implements DatabaseDriver
 type PoolUsage final class
 type PoolWaitProbe final class
 type PostgresClient enum
-type PostgresDriver final class implements AdvisoryLockingDriver, ColumnSelect, NotifyingDriver, PoolReportingDriver, QueryErrors, SessionTerminatingDriver, UnpreparedExecutor
+type PostgresDriver final class implements AdvisoryLockingDriver, ColumnSelect, MissingTableErrors, NotifyingDriver, PoolReportingDriver, QueryErrors, SessionTerminatingDriver, UnpreparedExecutor
 type PostgresQueryGrammar final class extends QueryGrammar
 type PostgresSchemaGrammar final class extends SchemaGrammar
 type PostgresSslMode enum
@@ -17921,7 +17936,7 @@ type SqlDialect enum
 type SqlFragment extension type (String) implements String
 type SqlIdentifier extension type (String) implements String
 type SqlTextException sealed class implements Exception
-type SqliteDriver final class implements AdvisoryLockingDriver, ColumnSelect, DatabaseDriver, QueryErrors, RetryableErrors, UnpreparedExecutor
+type SqliteDriver final class implements AdvisoryLockingDriver, ColumnSelect, DatabaseDriver, MissingTableErrors, QueryErrors, RetryableErrors, UnpreparedExecutor
 type SqliteQueryGrammar final class extends QueryGrammar
 type SqliteReplicator final class
 type SqliteSchemaGrammar final class extends SchemaGrammar

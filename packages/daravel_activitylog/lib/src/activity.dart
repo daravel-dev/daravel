@@ -6,13 +6,18 @@ import 'config.dart';
 /// A row of `activity_log` (Spatie's `Activity` model), in the table and
 /// connection of [ActivityLogConfig].
 final class Activity extends Model {
-  static final Map<String, ModelDefinition<Activity>> _definitions = {};
+  /// By the [ModelRegistry] of an application, whose models the relations
+  /// keep: with the next one in the isolate (a test's) they are read again.
+  static final Expando<Map<String, ModelDefinition<Activity>>> _definitions =
+      Expando();
 
   /// The definition for the current [ActivityLogConfig]'s table and
   /// connection.
   static ModelDefinition<Activity> get definition {
     final config = ActivityLog.config;
-    return _definitions.putIfAbsent(
+    final container = Container.current;
+    final application = container.tryMake<ModelRegistry>() ?? container;
+    return (_definitions[application] ??= {}).putIfAbsent(
       '${config.connection}|${config.tableName}',
       () => ModelDefinition<Activity>(
         table: config.tableName,

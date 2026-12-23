@@ -3,12 +3,17 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
+import 'package:meta/meta.dart';
+
 import '../database/database_manager.dart';
 import '../database/query/query_builder.dart';
+import '../database/schema/connection_tables.dart';
 import '../database/schema/migration.dart';
 import '../database/schema/schema_builder.dart';
 import '../foundation/clock.dart';
+import '../foundation/config.dart';
 import '../server/coordinator_ops.dart';
+import 'broadcast_config.dart';
 
 /// Where a [PusherServer] keeps who is on which channel, the members of
 /// presence channels and the last event of cache channels: the
@@ -456,7 +461,7 @@ final class DatabaseBroadcastRelay implements BroadcastRelay {
         },
       );
     } catch (error) {
-      onError?.call(error);
+      onError?.call(_explained(error));
     } finally {
       ready.complete();
     }
@@ -482,6 +487,17 @@ final class DatabaseBroadcastRelay implements BroadcastRelay {
       await _sleep(wakeups == null ? _wait : const Duration(seconds: 1));
     }
     await wakeups?.cancel();
+  }
+
+  /// [error], and what to do when it is a table missing on a [connection] of
+  /// its own.
+  Object _explained(Object error) {
+    final advice = const CreateBroadcastingTables().whenMissing(
+      error,
+      db,
+      connection,
+    );
+    return advice == null ? error : '$error $advice';
   }
 
   Future<void> _sleep(Duration duration) async {
@@ -541,23 +557,53 @@ final class DatabaseBroadcastRelay implements BroadcastRelay {
 
 /// The tables of `REVERB_SCALING_ENABLED`: relayed frames, channel
 /// members, server heartbeats and cache channels.
-final class CreateBroadcastingTables extends Migration {
+///
+/// They are made on `REVERB_SCALING_CONNECTION`, where the servers read and
+/// write them, else on the connection of the migrations.
+final class CreateBroadcastingTables extends Migration with ConnectionTables {
   /// The migration creating the broadcasting relay tables.
   const CreateBroadcastingTables();
 
   @override
   String get name => '0001_01_01_000003_create_broadcasting_tables';
 
+  @internal
   @override
-  Future<void> up(SchemaBuilder schema) async {
-    await schema.create('broadcast_messages', (table) {
+  String get connectionSetting => 'REVERB_SCALING_CONNECTION';
+
+  /// That of another scaling driver is no database connection.
+  @internal
+  @override
+  String? configuredConnection(ConfigRepository config) {
+    if (!config.hasSection<BroadcastConfig>()) {
+      return null;
+    }
+    final scaling = config.section<BroadcastConfig>();
+    return scaling.scalingDriver == 'database'
+        ? scaling.scalingConnection
+        : null;
+  }
+
+  @internal
+  @override
+  List<String> get connectionTables => const [
+    'broadcast_messages',
+    'broadcast_members',
+    'broadcast_servers',
+    'broadcast_cache',
+  ];
+
+  @internal
+  @override
+  Future<void> createTables(SchemaBuilder schema) async {
+    await schema.createIfNotExists('broadcast_messages', (table) {
       table.id();
       table.string('origin');
       table.string('channel');
       table.longText('frame');
       table.unsignedInteger('created_at').index();
     });
-    await schema.create('broadcast_members', (table) {
+    await schema.createIfNotExists('broadcast_members', (table) {
       table.id();
       table.string('server').index();
       table.string('socket');
@@ -566,22 +612,14 @@ final class CreateBroadcastingTables extends Migration {
       table.text('user_info').nullable();
       table.unsignedInteger('created_at');
     });
-    await schema.create('broadcast_servers', (table) {
+    await schema.createIfNotExists('broadcast_servers', (table) {
       table.string('server').primary();
       table.unsignedInteger('seen_at');
     });
-    await schema.create('broadcast_cache', (table) {
+    await schema.createIfNotExists('broadcast_cache', (table) {
       table.string('channel').primary();
       table.longText('frame');
       table.unsignedInteger('expires_at');
     });
-  }
-
-  @override
-  Future<void> down(SchemaBuilder schema) async {
-    await schema.dropIfExists('broadcast_cache');
-    await schema.dropIfExists('broadcast_servers');
-    await schema.dropIfExists('broadcast_members');
-    await schema.dropIfExists('broadcast_messages');
   }
 }

@@ -46,14 +46,9 @@ lib daravel_pulse.dart PulseStorage
 lib daravel_pulse.dart PulseTransactionEndedException
 lib daravel_pulse.dart QueryTally
 member CreatePulseTables.connection field final String?
-member CreatePulseTables.down method -> Future<void>
-member CreatePulseTables.down(0) required SchemaBuilder
 member CreatePulseTables.instanceLength field static const int
 member CreatePulseTables.name getter -> String
 member CreatePulseTables.tables field static const List<String>
-member CreatePulseTables.up method -> Future<void>
-member CreatePulseTables.up(0) required SchemaBuilder
-member CreatePulseTables.withinTransaction getter -> bool
 member DatabasePulseStorage.connection field final String?
 member DatabasePulseStorage.db field final DatabaseManager
 member DatabasePulseStorage.maxEntriesPerKind field static const int
@@ -178,7 +173,7 @@ member QueryTally.run(0) required Future<T> Function()
 member QueryTally.time field var Duration
 member QueryTally.total field var int
 member QueryTally.worst getter -> (String, int)?
-type CreatePulseTables final class extends Migration
+type CreatePulseTables final class extends Migration with ConnectionTables
 type DatabasePulseStorage final class implements PulseStorage
 type Pulse abstract final class
 type PulseApplicationBuilder extension on ApplicationBuilder

@@ -487,7 +487,8 @@ final class DatabaseManager {
     String connectionName,
   ) => executor is QueryExceptionExecutor
       ? executor
-      : QueryExceptionExecutor(
+      : QueryExceptionExecutor.of(
+          this,
           executor,
           connectionName,
           switch (_connections[connectionName]) {
@@ -1827,6 +1828,24 @@ final class DatabaseManager {
           final RefusedValueErrors errors => errors.isRefusedValue(cause),
           _ => false,
         };
+  }
+
+  /// The first of [tables] that [error], thrown by a query of this manager,
+  /// says does not exist (a driver's [MissingTableErrors]); null when it says
+  /// anything else.
+  @internal
+  String? missingTable(Object? error, Iterable<String> tables) {
+    final cause = error is TransactionFailure ? error.cause : error;
+    if (cause is! QueryException) {
+      return null;
+    }
+    return switch (_connections[cause.connectionName]) {
+      final MissingTableErrors errors =>
+        tables
+            .where((table) => errors.isMissingTableError(cause.previous, table))
+            .firstOrNull,
+      _ => null,
+    };
   }
 
   /// Logs, as a warning, that `cursorPaginate()` answered the first page

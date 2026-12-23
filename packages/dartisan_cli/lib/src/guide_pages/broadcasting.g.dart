@@ -473,6 +473,16 @@ query ten times a second each. The applications of `REVERB_APPS`, of the
 `reverb_apps` table and of `withBroadcasting(apps:)` are shared between the
 servers in the same way ([Several applications](#several-applications)).
 
+`CreateBroadcastingTables` makes its tables on `REVERB_SCALING_CONNECTION`;
+the `migrations` table stays on the default connection. A rollback drops there
+only the tables that are empty. One with rows stays, and the log names it, the
+connection and the statement that drops it. An application that ran the
+migration before it chose the connection has the tables on the default one and
+the migration recorded as run, so `migrate` has nothing to do, and the log
+says that the tables are missing. Run `delete from migrations where migration
+= '0001_01_01_000003_create_broadcasting_tables'` on the default connection,
+then `dartisan migrate`. The old tables stay until you drop them.
+
 Presence members are shared too, unlike Reverb, whose `here` lists only
 the members on the same server: `here`, `member_added` (once per user,
 whichever server the user's tabs are on) and the HTTP API's `channels`,
@@ -595,7 +605,11 @@ and warns of secrets under 32 bytes.
 Each entry or row is read with the rules Reverb's settings imply. Numbers
 are whole numbers (`60`, or `60.0` as PHP writes a float), or their text
 (`"60"`); `max_message_size` and `activity_timeout` are at least 1;
-`max_connections` of 0 or less is no quota. `rate_limiting.enabled` is
+`max_connections` of 0 or less is no quota. An application's
+`max_message_size` may be above `REVERB_APP_MAX_MESSAGE_SIZE`. A message
+above its application's limit is answered with `pusher:error` `4200`; one
+above the setting as well closes the connection with `1009` (with
+`REVERB_APPS`, one above the largest limit of all). `rate_limiting.enabled` is
 `true` or `false`, or what the environment's booleans accept (`1`, `0`,
 `"true"`, `"yes"`, `"on"`, `"false"`, `"no"`, `"off"`), and so is
 `terminate_on_limit`; when it is on, `max_attempts` and `decay_seconds` are

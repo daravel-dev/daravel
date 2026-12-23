@@ -30,6 +30,18 @@ exists, so a database that ran Spatie's migrations keeps it. Spatie v5
 changed the table (`attribute_changes`, no `batch_uuid`); this package
 follows v4 (4.x), which Laravel 12 supports alongside v5.
 
+With `ACTIVITY_LOGGER_DB_CONNECTION` the table is made on that connection; the
+`migrations` table stays on the default connection. A rollback drops the table
+there only when it is empty. One with rows stays, since that database may be
+another application's too, and the log names it, the connection and the
+statement that drops it. An application that ran the migration before it chose
+the connection has the table on the default one and the migration recorded as
+run, so `migrate` has nothing to do: logging an activity then fails, and the
+log says what to run. Run `delete from migrations where migration =
+'2026_10_28_000000_create_activity_log_table'` on the default connection, then
+`dartisan migrate`. The old table stays, with its activities, until you move
+or drop it.
+
 ## Logging model changes
 
 A model mixes in `LogsActivity`, says what to record, and lists
@@ -107,7 +119,7 @@ serializes them (`2026-10-28T07:30:00.000000Z`), enums as stored.
 | `dontLogIfAttributesChangedOnly([...])` | nothing when only these changed (`updated_at`, a counter) |
 | `useLogName('...')` | the `log_name` (the default log otherwise) |
 | `setDescriptionForEvent((event) => ...)` | the description; an empty one logs nothing |
-| `useAttributeRawValues([...])` | these as stored, without casts or accessors |
+| `useAttributeRawValues([...])` | these as stored, without casts or accessors; a timestamp or a column with a `date` or `dateTime` cast is still written as `2026-10-28T07:30:00.000000Z`, as Spatie does, and a JSON column as its text (`{"floor":2}`) |
 
 `ActivityLogObserver(recordEvents: [...], doNotRecordEvents: [...])`
 replaces or trims the events (Spatie's `$recordEvents` and
@@ -238,7 +250,7 @@ confirmation.
 | :-- | :-- | :-- |
 | `ACTIVITY_LOGGER_ENABLED` | `true` | `false` writes nothing |
 | `ACTIVITY_LOGGER_TABLE_NAME` | `activity_log` | |
-| `ACTIVITY_LOGGER_DB_CONNECTION` | the default | |
+| `ACTIVITY_LOGGER_DB_CONNECTION` | the default | The connection of the table, and of `CreateActivityLogTable` |
 | `ACTIVITY_LOGGER_DEFAULT_LOG_NAME` | `default` | |
 | `ACTIVITY_LOGGER_DELETE_RECORDS_OLDER_THAN_DAYS` | `365` | for `activitylog:clean` |
 | `ACTIVITY_LOGGER_AUTH_GUARD` | the request's guard | Spatie's `default_auth_driver` |

@@ -161,6 +161,44 @@ Future<void> main() async {
         expect(await count(), 4);
       });
 
+      if (name == 'sqlite') {
+        test('a long statement is stopped at the timeout, and the connection '
+            'serves the next one', () async {
+          // About ten seconds when nothing stops it.
+          const counted =
+              'WITH RECURSIVE c(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM c '
+              'WHERE n < 40000000) SELECT COUNT(*) AS n FROM c';
+          for (final sql in [counted, 'EXPLAIN QUERY PLAN SELECT 1']) {
+            final watch = Stopwatch()..start();
+            final result = readOnlySelect(
+              db,
+              sql,
+              timeout: const Duration(milliseconds: 300),
+            );
+            if (sql == counted) {
+              await expectLater(
+                result,
+                throwsA(predicate((Object e) => '$e'.contains('interrupted'))),
+              );
+            } else {
+              expect((await result).rows, isNotEmpty);
+            }
+            expect(watch.elapsed, lessThan(const Duration(seconds: 3)));
+          }
+          await db.table('mcp_q').insert({'id': 6, 'name': 'f'});
+          expect(await count(), 4);
+          // The limit of a statement that ended does not reach a later one.
+          await readOnlySelect(
+            db,
+            'SELECT 1',
+            timeout: const Duration(milliseconds: 100),
+          );
+          expect(await db.select(counted.replaceFirst('40000000', '2000000')), [
+            {'n': 2000000},
+          ]);
+        });
+      }
+
       if (name == 'mysql' || name == 'mariadb') {
         test('the transaction is read-only on the server', () async {
           await db.statement(

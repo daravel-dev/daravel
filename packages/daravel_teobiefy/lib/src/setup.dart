@@ -230,6 +230,25 @@ extension TeobiefyProfilesApplicationBuilder on ApplicationBuilder {
     TeobiefyZstdEncoder? zstdEncoder,
   }) => withConfig<TeobiefyProfilesConfig>(TeobiefyProfilesConfig.fromEnv)
       .withConfigCheck(TeobiefyProfilesConfig.check)
+      .withConfigCheck((env, config) {
+        final profiles = config.section<TeobiefyProfilesConfig>();
+        return [
+          ?_activeKeyIssue(
+            'keys',
+            keys,
+            'TEOBIEFY_ENCRYPTION',
+            activeKid: profiles.encryptionKid,
+            singleKey: profiles.encryptionKey,
+          ),
+          ?_activeKeyIssue(
+            'signingKeys',
+            signingKeys,
+            'TEOBIEFY_SIGNING',
+            activeKid: profiles.signingKid,
+            singleKey: profiles.signingKey,
+          ),
+        ];
+      })
       .withBindings(
         (container) => container.singleton<TeobiefyProfiles>((c) {
           final config = c
@@ -274,6 +293,34 @@ extension TeobiefyProfilesApplicationBuilder on ApplicationBuilder {
           );
         }),
       );
+}
+
+/// What keeps [keys], given to `withTeobiefyProfiles` as [argument], from
+/// writing a body ([TeobiefyKeyRing.active] throws then); null when nothing
+/// does. A warning: an application that only reads bodies works without.
+ConfigIssue? _activeKeyIssue(
+  String argument,
+  Map<String, String> keys,
+  String variable, {
+  required String? activeKid,
+  required String? singleKey,
+}) {
+  final ids = [
+    for (final MapEntry(:key, :value) in keys.entries)
+      if (value.isNotEmpty) key,
+  ];
+  final hasSingle = singleKey != null && singleKey.isNotEmpty;
+  if (ids.isEmpty ||
+      (activeKid == null ? hasSingle : ids.contains(activeKid))) {
+    return null;
+  }
+  return ConfigIssue(
+    ConfigIssueLevel.warning,
+    '${activeKid == null ? '${variable}_ACTIVE_KID is not set' : '${variable}_ACTIVE_KID=$activeKid is not one of the $argument'}'
+    ': a response of such a profile is a 500. Set it to the id of the key '
+    'new ones are written with (withTeobiefyProfiles($argument:) has '
+    '${ids.join(', ')}).',
+  );
 }
 
 /// teobiefy from anywhere in a request.

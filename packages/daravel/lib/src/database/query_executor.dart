@@ -433,6 +433,17 @@ abstract interface class RefusedValueErrors {
   String? errorCode(Object error);
 }
 
+/// A driver that recognises its database reporting that a table is not
+/// there, so that a log line can say how to make it. The built-in drivers go
+/// by the database's own code, not by the wording of its message.
+abstract interface class MissingTableErrors {
+  /// Whether [error] says that [table] itself does not exist, and not a
+  /// column, a schema, or another table a view or a trigger uses. Always
+  /// false for a [table] of another schema or database (`audit.log`): some
+  /// databases report a schema that is not there with the same code.
+  bool isMissingTableError(Object error, String table);
+}
+
 /// An executor that runs SQL as it is, unprepared (`DB.unprepared`,
 /// Laravel's `DB::unprepared`): several statements in one call, and
 /// statements a server cannot prepare. `select`, `statement` and
@@ -586,7 +597,21 @@ final class PoolExhaustedException extends QueryException {
 final class QueryExceptionExecutor
     implements ColumnSelect, UnpreparedExecutor, SavepointExecutor {
   /// Wraps [inner], recognising unique violations through [errors].
-  QueryExceptionExecutor(this.inner, this.connectionName, this.errors);
+  QueryExceptionExecutor(this.inner, this.connectionName, this.errors)
+    : manager = null;
+
+  /// The executor of a connection of [manager].
+  @internal
+  QueryExceptionExecutor.of(
+    this.manager,
+    this.inner,
+    this.connectionName,
+    this.errors,
+  );
+
+  /// The `DatabaseManager` whose connection this is, when one made it.
+  @internal
+  final Object? manager;
 
   /// The wrapped executor.
   final QueryExecutor inner;

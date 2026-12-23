@@ -296,11 +296,7 @@ member BalanceStrategy.auto value
 member BalanceStrategy.off value
 member BalanceStrategy.simple value
 member BufferedHorizonStore.close abstract method -> Future<void>
-member CreateHorizonTables.down method -> Future<void>
-member CreateHorizonTables.down(0) required SchemaBuilder
 member CreateHorizonTables.name getter -> String
-member CreateHorizonTables.up method -> Future<void>
-member CreateHorizonTables.up(0) required SchemaBuilder
 member DatabaseHorizonStore.appMetrics field final AppMetrics?
 member DatabaseHorizonStore.batchSize field final int
 member DatabaseHorizonStore.close method -> Future<void>
@@ -789,7 +785,7 @@ type Assign final class implements WorkerCommand
 type AutoScalingStrategy enum
 type BalanceStrategy enum
 type BufferedHorizonStore abstract interface class implements HorizonStore
-type CreateHorizonTables final class extends Migration
+type CreateHorizonTables final class extends Migration with ConnectionTables
 type DatabaseHorizonStore final class implements BufferedHorizonStore
 type Exited final class implements WorkerReport
 type Heartbeat final class implements WorkerReport

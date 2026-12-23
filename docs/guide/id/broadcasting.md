@@ -462,7 +462,7 @@ Laravel (dengan `encryption_master_key_base64`) dan Daravel mengenkripsi
 dengan cara yang sama.
 
 ## Beberapa server
-<!-- sha256:fface24accaf -->
+<!-- sha256:9773ebb3edca -->
 
 ```dotenv
 REVERB_SCALING_ENABLED=true
@@ -482,6 +482,17 @@ yang menganggur tidak melakukan query sepuluh kali per detik masing-masing.
 Aplikasi dari `REVERB_APPS`, dari tabel `reverb_apps`, dan dari
 `withBroadcasting(apps:)` dibagi antarserver dengan cara yang sama
 ([Beberapa aplikasi](#beberapa-aplikasi)).
+
+`CreateBroadcastingTables` membuat tabelnya di `REVERB_SCALING_CONNECTION`;
+tabel `migrations` tetap di koneksi default. Di sana rollback hanya menghapus
+tabel yang kosong. Tabel yang berisi baris dibiarkan, dan log menyebut nama
+tabel, koneksinya, dan perintah untuk menghapusnya. Aplikasi yang menjalankan
+migrasi ini sebelum memilih koneksi tersebut punya tabelnya di koneksi default
+dan migrasinya sudah tercatat, sehingga `migrate` tidak mengerjakan apa pun,
+dan log menyebut bahwa tabelnya tidak ada. Jalankan `delete from migrations
+where migration = '0001_01_01_000003_create_broadcasting_tables'` di koneksi
+default, lalu `dartisan migrate`. Tabel lama tetap ada sampai Anda
+menghapusnya.
 
 Anggota presence juga dibagi, berbeda dengan Reverb yang `here`-nya hanya
 memuat anggota di server yang sama: `here`, `member_added` (sekali per
@@ -563,7 +574,7 @@ Relay yang gagal dijalankan (Redis mati) dijalankan lagi oleh client
 berikutnya.
 
 ## Beberapa aplikasi
-<!-- sha256:65a599d2a4c6 -->
+<!-- sha256:9a3c25b2dde1 -->
 
 Satu server dapat melayani beberapa aplikasi Pusher, seperti
 `reverb.apps.apps` di Reverb: masing-masing punya key, secret, origin yang
@@ -612,6 +623,11 @@ Setiap entri atau baris dibaca dengan aturan yang tersirat dari pengaturan
 Reverb. Angka berupa bilangan bulat (`60`, atau `60.0` seperti PHP menulis
 float), atau teksnya (`"60"`); `max_message_size` dan `activity_timeout`
 minimal 1; `max_connections` bernilai 0 atau kurang berarti tanpa kuota.
+`max_message_size` sebuah aplikasi boleh melebihi
+`REVERB_APP_MAX_MESSAGE_SIZE`. Pesan di atas batas aplikasinya dijawab
+dengan `pusher:error` `4200`; yang juga melebihi pengaturan itu menutup
+koneksi dengan `1009` (dengan `REVERB_APPS`: yang melebihi batas terbesar
+dari semua aplikasi).
 `rate_limiting.enabled` bernilai `true` atau `false`, atau yang diterima
 boolean environment (`1`, `0`, `"true"`, `"yes"`, `"on"`, `"false"`, `"no"`,
 `"off"`), begitu pula `terminate_on_limit`; bila menyala, `max_attempts` dan

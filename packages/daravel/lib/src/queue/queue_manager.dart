@@ -63,7 +63,10 @@ final class QueueConfig implements ConfigSection {
           _ => 'process',
         },
       ),
-      signalStore: env.maybeString('QUEUE_SIGNAL_STORE'),
+      signalStore: switch (env.maybeString('QUEUE_SIGNAL_STORE')) {
+        null || '' => null,
+        final name => name,
+      },
     );
   }
 

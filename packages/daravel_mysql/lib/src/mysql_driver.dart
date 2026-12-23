@@ -47,6 +47,7 @@ final class MySqlDriver
         AdvisoryLockingDriver,
         RetryableErrors,
         QueryErrors,
+        MissingTableErrors,
         DataExceptionErrors,
         RefusedValueErrors,
         ColumnSelect,
@@ -1165,6 +1166,16 @@ final class MySqlDriver
   @override
   bool isUniqueConstraintError(Object error) =>
       error is MySQLServerException && error.errorCode == 1062;
+
+  /// `ER_NO_SUCH_TABLE` (1146) that names [table] of [database]. The words
+  /// around the name depend on the server's language, and the server may
+  /// write names in lower case (`lower_case_table_names`).
+  @override
+  bool isMissingTableError(Object error, String table) =>
+      error is MySQLServerException &&
+      error.errorCode == 1146 &&
+      !table.contains('.') &&
+      error.message.toLowerCase().contains("'$database.$table'".toLowerCase());
 
   /// The server refusing a value as its column's or expression's type:
   /// out of range (1264, 1690), a truncated incorrect value (1292, a

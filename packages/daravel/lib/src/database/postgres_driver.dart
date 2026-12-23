@@ -72,11 +72,24 @@ final class PostgresDriver
         AdvisoryLockingDriver,
         QueryErrors,
         ColumnSelect,
+        MissingTableErrors,
         UnpreparedExecutor {
   /// SQLSTATE 23505 (`unique_violation`), as Laravel checks it.
   @override
   bool isUniqueConstraintError(Object error) =>
       error is pg.ServerException && error.code == '23505';
+
+  /// SQLSTATE 42P01 (`undefined_table`) that names [table]. The words around
+  /// the name depend on the server's language. A query that names a table its
+  /// `FROM` does not have gets the same code from another routine.
+  @override
+  bool isMissingTableError(Object error, String table) =>
+      error is pg.ServerException &&
+      error.code == '42P01' &&
+      error.routineName != 'errorMissingRTE' &&
+      !table.contains('.') &&
+      RegExp('(?<![\\w.\$])${RegExp.escape(table)}(?![\\w.\$])')
+          .hasMatch(error.message);
 
   /// A pooled PostgreSQL connection; usually made by [PostgresDriver.fromConfig]
   /// from the `DB_*` settings.
