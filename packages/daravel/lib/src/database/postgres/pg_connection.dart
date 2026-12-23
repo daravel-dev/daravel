@@ -1759,12 +1759,6 @@ final class PgWireConnection implements PgConnection {
     _isWriting = true;
     try {
       for (final call in calls) {
-        if (_isClosed) {
-          // By the code of a value before it.
-          call.error = PgNotRun(_whyClosed);
-          unsent.add(call);
-          continue;
-        }
         if (call.deadline <= now && !call.hasMoreTime(now)) {
           unsent.add(call);
           continue;
@@ -1777,6 +1771,7 @@ final class PgWireConnection implements PgConnection {
             ..number = _number;
           _writeTo(writer, call);
           if (_isClosed) {
+            // By the code of a value, of this one or of one before it.
             throw PgNotRun(_whyClosed);
           }
           _number = (_number + 1) % _numbers;

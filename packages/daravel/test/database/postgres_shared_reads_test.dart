@@ -90,6 +90,14 @@ void main() {
       'SELECT a::my_type FROM t',
       'SELECT CAST(a AS int) FROM t',
       'SELECT a b FROM t',
+      "SELECT date '2026-01-01'",
+      "SELECT a 'x' FROM t",
+      'SELECT a OVER (ORDER BY b) FROM t',
+      'SELECT 1 .a FROM t',
+      'SELECT 1.5.5',
+      'SELECT a.lower (b) FROM t',
+      'SELECT',
+      'SELECT a =',
       'SELECTED',
       // A number ends where the server says, not at the next space.
       'SELECT 42 AS id, 1. INTO TEMP t',
@@ -880,6 +888,27 @@ void main() {
     expect(await alone.timeout(const Duration(seconds: 2)), isTrue);
     server.open();
     expect(await later, 2);
+  });
+
+  test('Reads that came before who needs the connection alone go before it, '
+      'together', () async {
+    final server = _Server();
+    final driver = await open(server);
+    await ask(driver, 0);
+    final end = Completer<void>();
+    final before = driver.transaction((_) => end.future);
+    await Future<void>.delayed(const Duration(milliseconds: 5));
+    final reads = [for (var i = 1; i < 4; i++) ask(driver, i)];
+    await Future<void>.delayed(const Duration(milliseconds: 5));
+    final order = <String>[];
+    final all = [
+      for (final read in reads) read.then((n) => order.add('$n')),
+      driver.transaction((tx) async => order.add('alone')),
+    ];
+    end.complete();
+    await before;
+    await Future.wait(all).timeout(const Duration(seconds: 2));
+    expect(order, ['1', '2', '3', 'alone']);
   });
 
   group('A connection that reads share', () {

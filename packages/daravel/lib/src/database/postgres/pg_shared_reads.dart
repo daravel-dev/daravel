@@ -352,7 +352,6 @@ final class _PlainRead {
     }
     _nextWord();
     return !(_at < _length && (_code == _quote || _code == _doubleQuote)) &&
-        !_opens() &&
         _ended(_Last.name);
   }
 
