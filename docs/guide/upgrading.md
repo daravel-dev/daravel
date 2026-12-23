@@ -875,6 +875,15 @@ server answers without a change to your code, and with some settings of the
 next two a server no longer starts. An application still on 1.28 does
 [Upgrading to 1.29](#upgrading-to-129) below first.
 
+`dartisan upgrade` moves all Daravel packages. If you move only some, coming
+from 1.29.2 or older: upgrade `daravel_mysql` together with `daravel`, also
+when you do not use MySQL, since `dartisan_cli` needs it. `daravel_mysql`
+1.29.2 and older do not compile beside `daravel` 1.30 or later:
+
+```bash
+dart pub upgrade daravel daravel_mysql
+```
+
 ### Before you deploy 1.30
 
 These changes of default behaviour reach a production server without a
