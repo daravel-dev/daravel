@@ -228,27 +228,35 @@ void main() {
     return made.id;
   }
 
-  test('the file cache store has one winner too', () async {
-    final base = Directory.systemTemp.createTempSync('daravel_order');
-    addTearDown(() => base.deleteSync(recursive: true));
-    final handler = CacheSessionHandler(
-      CacheRepository(FileStore(base.path)),
-      lifetime: lifetime,
-    );
-    for (var i = 0; i < 200; i++) {
-      final id = await loggedInAt(handler);
-      final [moving, leaving] = [
-        for (var i = 0; i < 2; i++)
-          Session(name: 's', handler: handler, id: id),
-      ];
-      await moving.start();
-      await leaving.start();
-      // Not the save: there this store looks and writes in two steps.
-      await Future.wait([moving.regenerate(destroy: true), logout(leaving)]);
-      final kept = await handler.read(moving.id) ?? '';
-      expect(kept, isNot(contains(login)), reason: 'round $i');
-    }
-  });
+  for (final (name, make) in <(String, SessionHandler Function(String))>[
+    (
+      'cache store',
+      (path) => CacheSessionHandler(
+        CacheRepository(FileStore(path)),
+        lifetime: lifetime,
+      ),
+    ),
+    ('driver', (path) => FileSessionHandler(path, lifetime: lifetime)),
+  ]) {
+    test('the file $name has one winner too', () async {
+      final base = Directory.systemTemp.createTempSync('daravel_order');
+      addTearDown(() => base.deleteSync(recursive: true));
+      final handler = make(base.path);
+      for (var i = 0; i < 200; i++) {
+        final id = await loggedInAt(handler);
+        final [moving, leaving] = [
+          for (var i = 0; i < 2; i++)
+            Session(name: 's', handler: handler, id: id),
+        ];
+        await moving.start();
+        await leaving.start();
+        // Not the save: there this store looks and writes in two steps.
+        await Future.wait([moving.regenerate(destroy: true), logout(leaving)]);
+        final kept = await handler.read(moving.id) ?? '';
+        expect(kept, isNot(contains(login)), reason: 'round $i');
+      }
+    }, timeout: const Timeout(Duration(minutes: 2)));
+  }
 
   test('a mark that cannot be read is not a missing one', () async {
     final store = _Dropping(MemoryStore());
