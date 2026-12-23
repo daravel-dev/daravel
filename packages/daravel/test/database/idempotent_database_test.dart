@@ -437,11 +437,20 @@ void idempotentDatabaseTests(StoreServer server) {
         ended.complete();
         final answer = await repeat;
         expect(runs, 1);
-        // A 503 where that transaction cannot see the answer.
-        expect((
-          answer.status,
-          replayed(answer),
-        ), anyOf((201, true), (503, false)));
+        // A 503 where that transaction cannot see the answer: on PostgreSQL
+        // at these levels, and MariaDB 11.6 and later may end it (1020).
+        final version = await apps.first.run(
+          () => DB.select('SELECT version() AS version'),
+        );
+        final pg = server.connection == 'pgsql';
+        expect(
+          (answer.status, replayed(answer)),
+          '${version.single['version']}'.contains('MariaDB')
+              ? anyOf((201, true), (503, false))
+              : pg && level != null
+              ? (503, false)
+              : (201, true),
+        );
         if (answer.status == 503) {
           expect(answer.headers.has('retry-after'), isTrue);
         }
@@ -484,6 +493,19 @@ void idempotentDatabaseTests(StoreServer server) {
       };
       expect(((await send(app)).status, rows), (201, 0));
       await expectReplay(app);
+    });
+
+    test('the mark of a damaged row that ended is no answer: the next one '
+        'runs', () async {
+      final app = await boot();
+      expect((await send(app)).status, 201);
+      await app.run(
+        () => DB.table('cache').update({
+          'value': jsonEncode({'v': 'ended'}),
+        }),
+      );
+      expect(((await send(app)).status, runs), (201, 2));
+      await expectReplay(app, run: 2);
     });
 
     // Two connections that wait for each other. PostgreSQL ends the one that
@@ -554,6 +576,7 @@ void idempotentDatabaseTests(StoreServer server) {
     test('a store that fails refuses', () async {
       final app = await boot();
       around = (route) => DB.transaction(() async {
+        await DB.statement('DROP TABLE IF EXISTS locks_away');
         await DB.statement('ALTER TABLE cache_locks RENAME TO locks_away');
         return route();
       });

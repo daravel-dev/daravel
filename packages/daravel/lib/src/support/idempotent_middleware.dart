@@ -216,15 +216,15 @@ final class IdempotentMiddleware implements Middleware {
 
     // Strictly, both times: a store may take an error for a miss (Redis
     // does), and here a miss runs the handler. What is there and is no
-    // record is `damage`: it was written after a run.
-    Future<({Map<String, Object?>? stored, String? damage})> look({
+    // record is `damage`: it was written after a run. `empty`: no row.
+    Future<({Map<String, Object?>? stored, String? damage, bool empty})> look({
       bool lock = false,
     }) => reach(() async {
       final Object? value;
       try {
         value = await cache.getIntact(record, lock: lock);
       } on DamagedCacheEntryException catch (error) {
-        return (stored: null, damage: '$error');
+        return (stored: null, damage: '$error', empty: false);
       }
       final stored = _decode(value);
       return (
@@ -232,6 +232,7 @@ final class IdempotentMiddleware implements Middleware {
         damage: value != null && value != _ended && stored == null
             ? 'it is no record of an answer'
             : null,
+        empty: value == null,
       );
     });
 
@@ -288,13 +289,13 @@ final class IdempotentMiddleware implements Middleware {
             }
             return free;
           });
-      final (:stored, :damage) = free
-          ? (stored: null, damage: null)
+      final (:stored, :damage, :empty) = free
+          ? (stored: null, damage: null, empty: true)
           : await look(lock: within);
       if (stored != null) {
         return await _replay(request, stored, fingerprint);
       }
-      if (within && !free && damage == null) {
+      if (within && !free && empty) {
         // There is a record, and this transaction cannot see it (PostgreSQL
         // at REPEATABLE READ). The next one does.
         throw const HttpException(
