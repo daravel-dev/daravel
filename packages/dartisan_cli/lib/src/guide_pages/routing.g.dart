@@ -437,7 +437,7 @@ Laravel has no such option in its core. The header follows the IETF draft
 | the same key after a 4xx (also a validation or authorization error rendered as a redirect), or after a 5xx from before the handler (maintenance, `throttle`, the declared validation) | runs again |
 | the same key after the handler answered below 400 and something after it failed (a middleware, the save of the session, the timeout of the route) | the answer of the handler |
 | the same key after a transaction that a middleware opened around the route rolled back | runs again |
-| the cache store cannot be reached, or was too slow to keep the key locked | `503` with `Retry-After`; the handler does not run |
+| the cache store cannot be reached, was too slow to keep the key locked, or lost the transaction around the route before the handler began | `503` with `Retry-After`; the handler does not run |
 
 **Who asks.** An answer belongs to one route, method, host and user, so a key
 another user happens to send, or guesses, never shows it. The user is the
@@ -565,7 +565,8 @@ names the routes in production that have neither `throttle` nor `auth`.
 
 **When the store fails.** A record that cannot be read is a `503`, never a
 second run, also when only the values of Redis are gone and its locks still
-work. The stores of the framework report such an error. A store of your own
+work. The stores of the framework report such an error; only a row of the
+`database` store whose value is damaged counts as no record. A store of your own
 whose `get` takes an error for a missing key must implement
 `StrictReadCacheStore`: without it the middleware cannot see the failure, and
 a repeat runs the handler again.
@@ -606,7 +607,13 @@ stays locked until then. After a rollback, a failed commit or a request
 cancelled before the commit nothing is stored, and a repeat runs the handler
 again, with whatever it did outside the database. With the `database` store open
 the transaction in the handler instead: the lock would be part of it, unseen by
-others until the commit.
+others until the commit. Repeats that meet there wait for each other, and MySQL
+or MariaDB may end one of the transactions (a deadlock, or error 1020 of MariaDB
+11.6 and later). Before the handler began that is a `503` with `Retry-After`;
+with `DB.transaction(attempts: 3)` in the middleware it is tried again on the
+server instead. On PostgreSQL at `REPEATABLE READ` or `SERIALIZABLE` a repeat
+whose transaction began before the first request ended cannot read its answer:
+that is the same `503`, and the next try gets it.
 
 **What makes it another request.** The path, the query, the media type and
 the body (of a form with files: its fields and the name, type and content of

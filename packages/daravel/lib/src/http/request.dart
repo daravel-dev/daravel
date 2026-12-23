@@ -816,6 +816,14 @@ final class Request {
   @internal
   bool handlerBegan = false;
 
+  /// Whether `RouteEntry.idempotent()` refused this request before its
+  /// handler, since its cache store failed inside a transaction around the
+  /// route. That transaction can be lost with it (a deadlock), and then
+  /// fails for itself once the refusal is on its way: what it throws is
+  /// answered as the refusal, a `503`.
+  @internal
+  bool refusedInTransaction = false;
+
   /// First value of header [name].
   String? header(String name) => headers.first(name);
 
