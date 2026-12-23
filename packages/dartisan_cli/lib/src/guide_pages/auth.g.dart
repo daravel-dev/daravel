@@ -148,7 +148,8 @@ writes `exp`, `iat`, `sub` and `jti` into its own tokens, and `nbf` and
 does not write. `Auth.jwtGuard().invalidate()` revokes a token until it expires (plus
 the leeway): the denylist lives in the default cache store, so with
 `CACHE_STORE=database` (or Redis) every machine refuses the token. When
-the cache store is in memory (`memory` or `process`), the revoked ids get
+the cache store is `process` or one that each isolate keeps (`memory`, or one
+of your own whose scope is the isolate), the revoked ids get
 a store of their own on the coordinator, so every worker isolate refuses
 the token and keys the application caches cannot evict it. That store
 keeps `JWT_DENYLIST_MAX_ENTRIES` ids (100 000): expired ones go first,

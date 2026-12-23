@@ -575,6 +575,33 @@ void main() {
       }
     });
 
+    test('a password that is taken away ends no session, a random one '
+        'does', () async {
+      await boot();
+      final other = await login();
+      await get(changes.first, await login());
+      final before = other.copy();
+      Future<void> store(String? hash) => app.run(
+        () => DB.table('users').where('id', 1).update({'password': hash}),
+      );
+      await store(null);
+      expect(await body('/who', other), 'web 1');
+      final without = await login();
+      await store(await Hash.make(Str.random(40)));
+      expect((await get('/who', before)).status, 401);
+      // It had nothing to compare, as the guide says.
+      expect(await body('/who', without), 'web 1');
+    });
+
+    test('a user that is not saved yet, set for the request, is not '
+        'compared', () async {
+      await boot();
+      for (final jar in [_Jar(), await login()]) {
+        final response = await get('/unsaved', jar);
+        expect((response.status, _text(response)), (200, 'unsaved'));
+      }
+    });
+
     test('the remember cookies end also when another guard cannot say who '
         'its user is', () async {
       await boot();
@@ -759,6 +786,11 @@ Application _app(
           ..get('/logout-guard-only', (_) async {
             await guard().logout();
             return 'out';
+          })
+          ..get('/unsaved', (_) async {
+            // As `actingAs` of a factory's `make()` does.
+            guard().setUser(_User()..setAttr('password', 'hash'));
+            return 'unsaved';
           })
           ..get('/others', others)
           ..get('/others-plain', others).withoutMiddleware(['auth.session'])

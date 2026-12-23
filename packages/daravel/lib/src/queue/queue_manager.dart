@@ -17,7 +17,6 @@ import '../database/query_executor.dart';
 import '../database/orm/model.dart';
 import '../events/events.dart';
 import '../foundation/config.dart';
-import '../foundation/config_validator.dart';
 import '../foundation/container.dart';
 import '../foundation/retryable_job.dart';
 import '../foundation/env.dart';
@@ -66,31 +65,6 @@ final class QueueConfig implements ConfigSection {
       ),
       signalStore: env.maybeString('QUEUE_SIGNAL_STORE'),
     );
-  }
-
-  /// Warns when the database queue keeps unique-job locks where separate
-  /// `queue:work` processes cannot release them.
-  static Iterable<ConfigIssue> check(Env env, ConfigRepository config) {
-    final queue = config.section<QueueConfig>();
-    if (queue.defaultConnection != 'database' ||
-        !const {
-          'memory',
-          CacheManager.arrayStore,
-          'process',
-          'file',
-        }.contains(queue.uniqueLockStore)) {
-      return const [];
-    }
-    return [
-      ConfigIssue(
-        ConfigIssueLevel.warning,
-        'QUEUE_UNIQUE_LOCK_STORE=${queue.uniqueLockStore} with '
-        'QUEUE_CONNECTION=database: a `dartisan queue:work` process cannot '
-        'release unique-job locks taken by the server, so a unique job is not '
-        'dispatched again until its lock expires. Use the database store '
-        '(the default), or run the worker with `serve --embed-queue`.',
-      ),
-    ];
   }
 
   /// `sync` | `database` | `memory`.

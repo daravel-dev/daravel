@@ -53,13 +53,14 @@ final class IsolateStateQuery {
 
   /// Where the cache store [store] (the default store, `CACHE_STORE`, when
   /// null) keeps its values, or with [locks] the narrower of its values
-  /// and its locks: [StateScope.isolate], [StateScope.process] or
-  /// [StateScope.cluster]. Before boot: the built-in `memory` and `array`
+  /// and its locks. Before boot: the built-in `memory` and `array`
   /// stores are the isolate's and `process` the process's, unless
   /// [ApplicationBuilder.withCacheStore] registers a store of that name;
   /// any other store is null (not known). Once booted: as the
   /// [StateScope] of the store built for it says (and of its lock store,
-  /// for [locks]). Null for a store that cannot be built.
+  /// for [locks]). Null for a store that cannot be built, and for a
+  /// [MachineCacheStore] (`file`), whose values, or with [locks] its locks
+  /// too, no process keeps for itself.
   StateScope? cacheStoreScope(String? store, {bool locks = false}) =>
       _storeScope(store, locks);
 }
@@ -87,8 +88,7 @@ Set<String> _idempotencyStores(Iterable<RouteEntry> routes) => {
   for (final route in routes) ?route.idempotency?.store,
 };
 
-/// `idempotent(store:)` on a store of one isolate or one process. The
-/// `file` store counts as neither: the processes of a machine share it.
+/// `idempotent(store:)` on a store of one isolate or one process.
 Iterable<IsolateScopedSetting> _idempotentRoutes(
   IsolateStateQuery query,
 ) sync* {
@@ -96,7 +96,7 @@ Iterable<IsolateScopedSetting> _idempotentRoutes(
     final scope = query.cacheStoreScope(store, locks: true);
     final instead = switch (scope) {
       StateScope.isolate => 'process on one machine, or database or redis',
-      StateScope.process when store != 'file' => 'database or redis',
+      StateScope.process => 'database or redis',
       _ => null,
     };
     if (scope != null && instead != null) {

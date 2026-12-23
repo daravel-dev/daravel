@@ -570,6 +570,13 @@ pengunjung dikirim ke halaman login seperti guest (`401` untuk JSON).
 - Setiap guard session yang punya user di session ikut dibandingkan. Bila
   password salah satunya berganti, seluruh session berakhir. User yang login
   lewat dua guard tetap login di keduanya.
+- User tanpa password tidak dibandingkan. Jadi menghapus password (akun yang
+  dikunci, atau yang mulai sekarang login lewat tempat lain) tidak mengakhiri
+  session mana pun, juga tepat sesudah `logoutOtherDevices`. Simpan password acak
+  sebagai gantinya, `await Hash.make(Str.random(40))`: ini mengakhiri setiap
+  session yang login saat user masih punya password. Session dari login tanpa
+  password (single sign-on) tetap berlanjut, jadi tolak akun yang dikunci di kode
+  Anda sendiri juga.
 - Session dari sebelum fitur ini dinyalakan belum punya nilai itu: nilainya
   ditambahkan dan session berlanjut. Session dengan nilai lama berakhir, jadi
   user yang mengganti password sejak login terakhirnya perlu login sekali lagi.

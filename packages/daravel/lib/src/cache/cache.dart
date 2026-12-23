@@ -71,6 +71,13 @@ abstract interface class CacheStore {
   Future<String?> lockOwner(String name);
 }
 
+/// A store of [StateScope.process] whose values and locks the other processes
+/// of this machine share, and that keeps them when the process ends: files on
+/// its disk (the `file` store). `APP_PROCESSES` above 1 then accepts it, and
+/// `APP_CLUSTERED=true` does not. It adds no member; a store that wraps such a
+/// store implements it too.
+abstract interface class MachineCacheStore implements CacheStore {}
+
 /// A store that can change how long a key lives without rewriting its value
 /// (Laravel's `Cache::touch`), so a concurrent `increment` is never lost.
 abstract interface class TouchableCacheStore implements CacheStore {
@@ -660,6 +667,18 @@ final class CacheRepository {
 
   /// The store's scope.
   StateScope get scope => store.scope;
+
+  /// Whether the processes of this machine share the values, and with [locks]
+  /// the locks, or with [instances] every instance of the application does.
+  @internal
+  bool isShared({required bool instances, bool locks = false}) =>
+      [store, if (locks) ?lockStore].every(
+        (store) =>
+            store.scope == StateScope.cluster ||
+            !instances &&
+                store.scope == StateScope.process &&
+                store is MachineCacheStore,
+      );
 
   /// This cache without the near copy a store keeps in each isolate (the
   /// `process` store with `CACHE_PROCESS_L1_TTL`): every read asks the
@@ -1752,12 +1771,16 @@ final class CacheManager {
   CacheEventSink? events;
 
   /// Registers a store factory under [name]. [lockStore] overrides where
-  /// its locks live (file stores delegate to the process store).
+  /// its locks live (file stores delegate to the process store). A store
+  /// built before under [name] is not used again by [store].
   void extend(
     String name,
     CacheStore Function() factory, {
     CacheStore? lockStore,
-  }) => _factories[name] = (factory: factory, lockStore: lockStore);
+  }) {
+    _factories[name] = (factory: factory, lockStore: lockStore);
+    _stores.remove(name);
+  }
 
   /// The names of the configured stores.
   Iterable<String> get storeNames => _factories.keys;

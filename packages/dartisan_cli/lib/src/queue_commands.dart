@@ -809,12 +809,12 @@ final class ScheduleInterruptCommand extends DaravelCommand {
   @override
   Future<int> run() => withApp((app) async {
     // The signal goes through the default cache store, which the scheduler
-    // must read from another process: a cluster-wide store, or the file
-    // store (its files are shared by the processes of a machine). A store
-    // in a process's memory never reaches the scheduler, whatever its name.
+    // must read from another process. A store in a process's memory never
+    // reaches the scheduler.
     final cache = App.make<CacheManager>();
     final store = cache.store();
-    if (store.scope != .cluster && store.store is! FileStore) {
+    // ignore: invalid_use_of_internal_member (the rule of the server)
+    if (!store.isShared(instances: false)) {
       stderr.writeln(
         'schedule:interrupt needs a cache store the scheduler shares: the '
         '[${cache.config.defaultStore}] store lives in each process. Set '

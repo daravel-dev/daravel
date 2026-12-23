@@ -410,7 +410,7 @@ Agar tetap dalam batas itu:
   berjalan.
 
 ### Beberapa proses
-<!-- sha256:e312e3194af2 -->
+<!-- sha256:b28fb060bf83 -->
 
 Isolate berbagi satu heap, sehingga endpoint yang banyak melakukan alokasi
 per request (seribu baris lebar yang di-decode dan di-encode menjadi JSON)
@@ -446,11 +446,11 @@ proses punya penyimpanan cache `process`, rate limit, dan lock sendiri, sehingga
 server menolak start sampai `CACHE_STORE`, `CACHE_LIMITER`, dan
 `QUEUE_UNIQUE_LOCK_STORE` menunjuk ke `database` atau Redis
 (`APP_PROCESSES_ALLOW_UNSHARED_STATE=true` menerima state per proses).
-Penyimpanan buatan sendiri (`withCacheStore`) bernama `memory`, `array`, atau
-`process` dinilai menurut scope-nya: diterima bila `StateScope.cluster`
-(`CACHE_LIMITER=process`, juga bila tidak diset, selalu berarti penyimpanan
-bawaan). Yang bernama `file` diterima seperti penyimpanan bawaannya, dengan peringatan di
-log bila scope-nya isolate.
+Penyimpanan dinilai menurut `scope` nilai dan lock-nya, apa pun namanya, juga
+yang buatan sendiri (`withCacheStore`, `CacheManager.extend`): proses-proses
+berbagi yang ber-scope `StateScope.cluster`, dan yang ada di disk dan
+mengimplementasikan `MachineCacheStore`, seperti penyimpanan `file`. `CACHE_LIMITER=process`, juga bila tidak diset, selalu
+berarti penyimpanan bawaan.
 Gabungkan dengan `APP_ISOLATES` untuk endpoint yang terikat I/O: empat
 proses berisi dua isolate di mesin delapan core. Platform container
 melakukan hal yang sama dengan replika; pakai satu proses per replika di
@@ -568,7 +568,7 @@ yang tidak dibagi antarproses, atau yang ditolak `APP_CLUSTERED=true`,
 di-rollback, sama seperti server dengan pengaturan itu menolak start.
 
 ### Beberapa replika
-<!-- sha256:ff4f91cb2d80 -->
+<!-- sha256:22d5eb29e1ef -->
 
 Replika dari satu server di belakang load balancer (Kubernetes, ECS, Cloud
 Run, beberapa VM) sering masing-masing berjalan dengan `APP_PROCESSES=1`,
@@ -589,10 +589,8 @@ satu mesin: replika jarang berbagi direktorinya, sehingga
 menerimanya, karena proses-proses di satu mesin berbagi direktori itu).
 Replika yang penyimpanan `file`-nya ada di storage bersama butuh
 `APP_PROCESSES_ALLOW_UNSHARED_STATE=true`, yang juga mematikan pemeriksaan
-dua setelan lainnya. Penyimpanan buatan sendiri (`withCacheStore`) dengan
-salah satu nama ini ditolak kecuali scope-nya `StateScope.cluster`; yang
-ditambahkan `CacheManager.extend` dengan nama itu selalu ditolak. Penyimpanan
-dengan nama lain tidak diperiksa. Mode maintenance
+dua setelan lainnya. Penyimpanan buatan sendiri ditolak
+kecuali scope-nya `StateScope.cluster`, apa pun namanya. Mode maintenance
 adalah state lain yang akan disimpan setiap replika untuk dirinya sendiri:
 simpan di penyimpanan bersama dengan `APP_MAINTENANCE_DRIVER=cache`
 ([Beberapa server](#beberapa-server)).
@@ -1890,7 +1888,7 @@ bila deploy yang rusak menggagalkan boot, hapus `storage/framework/down`
 secara manual (driver file).
 
 ### Beberapa server
-<!-- sha256:8b7c9c9cf2c0 -->
+<!-- sha256:72b58479a925 -->
 
 File itu ada di disk satu mesin. Dengan beberapa server (container,
 instance yang di-autoscale), simpan mode maintenance di cache store yang
@@ -1912,7 +1910,8 @@ menghapus key itu. Setiap isolate server membaca store paling banyak
 sekali per detik; setelah pembacaan pertamanya ia membaca di latar
 belakang, sehingga request tidak menunggu. Store itu harus dipakai
 bersama oleh server-server (`redis`, `database`, store `file` di storage
-bersama): `down` dan `up` menolak store `memory` dan `process`, yang hidup
+bersama): `down` dan `up` menolak store milik satu isolate atau satu proses
+(`memory`, `process`), yang hidup
 di proses command itu sendiri, dan boot di luar `APP_ENV=testing`
 mencatat peringatan untuk keduanya. Nama store yang tidak dikenal
 menggagalkan boot.
