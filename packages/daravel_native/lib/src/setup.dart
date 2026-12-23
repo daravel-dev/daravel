@@ -17,8 +17,9 @@ extension NativeEngineApplicationBuilder on ApplicationBuilder {
   /// once and serves with `dart:io`.
   ///
   /// Its settings come from the application's environment:
-  /// `HTTP_NATIVE_CHUNKED_BODIES`, `HTTP_NATIVE_INLINE_BODY` and
-  /// `HTTP_NATIVE_MAX_CONNECTIONS`.
+  /// `HTTP_NATIVE_INLINE_BODY`, `HTTP_NATIVE_MAX_CONNECTIONS`, for `relic`
+  /// alone `HTTP_NATIVE_CHUNKED_BODIES`, and for `core` alone
+  /// `HTTP_NATIVE_SEND_TIMEOUT`.
   ///
   /// `HTTP_NATIVE_BACKEND` chooses the library: `relic` (the default),
   /// that of Serverpod's `relic_native`, or `core`, Daravel's own. With the

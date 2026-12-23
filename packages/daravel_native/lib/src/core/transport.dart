@@ -23,19 +23,30 @@ import 'stream_socket.dart';
 final class CoreTransport implements daravel.ServerTransport {
   /// [inlineBody] is the largest body that is read before the request is
   /// handed over, [maxConnections] the most open connections of an isolate
-  /// (0 for no cap).
-  CoreTransport({this.inlineBody = defaultInlineBody, this.maxConnections = 0});
+  /// (0 for no cap), [sendTimeout] how long a client may take nothing of its
+  /// answer (0 for no limit).
+  CoreTransport({
+    this.inlineBody = defaultInlineBody,
+    this.maxConnections = 0,
+    this.sendTimeout = defaultSendTimeout,
+  });
 
-  /// From `HTTP_NATIVE_INLINE_BODY` and `HTTP_NATIVE_MAX_CONNECTIONS`.
+  /// From `HTTP_NATIVE_INLINE_BODY`, `HTTP_NATIVE_MAX_CONNECTIONS` and
+  /// `HTTP_NATIVE_SEND_TIMEOUT`.
+  /// `HTTP_NATIVE_CHUNKED_BODIES` is relic's: the core reads the chunks as
+  /// strictly as `dart:io`, and takes such a body as that does.
   factory CoreTransport.fromEnv(daravel.Env env) => CoreTransport(
     inlineBody: env.integer('HTTP_NATIVE_INLINE_BODY', defaultInlineBody),
     maxConnections: env.integer('HTTP_NATIVE_MAX_CONNECTIONS', 0),
+    sendTimeout: env.duration('HTTP_NATIVE_SEND_TIMEOUT', defaultSendTimeout),
   );
 
   static const int defaultInlineBody = 1 << 20;
+  static const Duration defaultSendTimeout = Duration(seconds: 60);
 
   final int inlineBody;
   final int maxConnections;
+  final Duration sendTimeout;
 
   static const String _missing =
       'this build has no library of the native core for the platform; build '
@@ -46,16 +57,25 @@ final class CoreTransport implements daravel.ServerTransport {
   static void useForClients({void Function(String message)? log}) {
     if (NativeCore.instance == null) return;
     daravel.ClientSockets.use(
-      (host, port, {timeout}) => CoreSocket.connect(
-        NativeCore.instance!,
-        host,
-        port,
-        timeout: timeout,
-      ),
+      (host, port, {timeout}) => _isLinkLocal(host)
+          ? RawSocket.connect(host, port, timeout: timeout)
+          : CoreSocket.connect(
+              NativeCore.instance!,
+              host,
+              port,
+              timeout: timeout,
+            ),
       log: log,
     );
     daravel.JsonCells.current = const NativeJsonCells();
   }
+
+  /// Such an address is one of an interface (`fe80::1%eth0`), which only
+  /// `dart:io` can name to the system.
+  static bool _isLinkLocal(Object host) =>
+      (host is InternetAddress ? host : InternetAddress.tryParse('$host'))
+          ?.isLinkLocal ??
+      false;
 
   @override
   Future<daravel.ServerTransportListener> bind(
@@ -97,6 +117,7 @@ final class CoreTransport implements daravel.ServerTransport {
       idle: options.idleTimeout,
       head: timeout,
       body: timeout,
+      stall: sendTimeout,
     );
     server._listen = listen;
     try {
@@ -180,7 +201,8 @@ final class _Server implements daravel.ServerTransportListener, CoreHttpEvents {
   @override
   void lost() {
     _open.values.toList().forEach(_gone);
-    if (!_isStopping) _listen(port);
+    // One that fails as it begins to listen has no port yet, and no server.
+    if (!_isStopping && port != 0) _listen(port);
   }
 
   void _settled(_Exchange exchange) {
@@ -194,14 +216,23 @@ final class _Server implements daravel.ServerTransportListener, CoreHttpEvents {
     while (!_released && (_open.isNotEmpty || _core.connections > 0)) {
       await Future<void>.delayed(const Duration(milliseconds: 5));
     }
+    if (_released) return;
+    // Nothing is left of it, so it keeps neither the isolate alive nor the
+    // core from the next server.
+    _core.end();
+    _release();
   }
 
   bool _released = false;
+  bool _isForced = false;
 
   @override
   Future<void> forceClose() async {
-    if (_released) return;
-    _isStopping = true;
+    if (_released) {
+      if (!_core.isShared) _core.close();
+      return;
+    }
+    _isStopping = _isForced = true;
     // Told one by one that their client is gone.
     _core.end();
     _open.values.toList().forEach(_gone);
@@ -212,11 +243,9 @@ final class _Server implements daravel.ServerTransportListener, CoreHttpEvents {
 
   void _release() {
     _released = true;
-    if (_core.isShared) {
-      _core.http = null;
-    } else {
-      _core.close();
-    }
+    _core.http = null;
+    // One of its own ends with it, but for connections that it upgraded.
+    if (!_core.isShared && (_isForced || !_core.hasSockets)) _core.close();
   }
 }
 
@@ -377,7 +406,8 @@ final class _Exchange implements daravel.ServerTransportUpgradable {
                 : null,
             close: close,
           );
-        } on FormatException {
+        } catch (_) {
+          // Nothing was sent: another answer may be.
           _responding = false;
           rethrow;
         }
@@ -386,7 +416,7 @@ final class _Exchange implements daravel.ServerTransportUpgradable {
       _server._settled(this);
       return _done;
     }
-    final stream = response.stream ?? Stream<List<int>>.value(bytes!);
+    final stream = response.stream ?? Stream<List<int>>.fromIterable([?bytes]);
     if (_isGone) {
       _letGo(stream);
       _server._settled(this);
@@ -402,7 +432,7 @@ final class _Exchange implements daravel.ServerTransportUpgradable {
         close: close,
         inParts: true,
       );
-    } on FormatException {
+    } catch (_) {
       _responding = false;
       rethrow;
     }
@@ -418,7 +448,7 @@ final class _Exchange implements daravel.ServerTransportUpgradable {
     if (_incoming != null && !_incoming.isReadToEnd) {
       throw const FormatException('A request to upgrade with a body');
     }
-    _responding = true;
+    if (_server._released) throw const SocketException.closed();
     final remote = InternetAddress(remoteAddress);
     final socket = CoreSocket.detached(
       _server._core,
@@ -429,6 +459,7 @@ final class _Exchange implements daravel.ServerTransportUpgradable {
       remoteAddress: remote,
       remotePort: _remotePort,
     );
+    _responding = true;
     _server._settled(this);
     return StreamSocket(socket);
   }
@@ -504,6 +535,11 @@ final class _Incoming {
 
   void add(int end, Uint8List bytes) {
     if (_controller.isClosed || _isLetGo) return;
+    // Before the listener hears the last of it, who may answer at once; also
+    // when what was read last is still being worked on.
+    if (end == 1 && _controller.hasListener && !_controller.isPaused) {
+      isReadToEnd = true;
+    }
     if (bytes.isNotEmpty) {
       _untold += bytes.length;
       _controller.add(bytes);
@@ -514,12 +550,7 @@ final class _Incoming {
         return;
       case 1:
         unawaited(_controller.close());
-        // Done with it: also when what was read last is still being worked
-        // on.
         unawaited(_controller.done.then((_) => isReadToEnd = true));
-        if (_controller.hasListener && !_controller.isPaused) {
-          isReadToEnd = true;
-        }
       case 408:
         _fail(const daravel.HttpException(408, 'Request Timeout'));
       default:
@@ -568,7 +599,12 @@ final class _Outgoing {
         onDone: _done,
         cancelOnError: true,
       );
-      if (_isEnded) unawaited(_subscription!.cancel());
+      // It may have delivered before there was a subscription.
+      if (_isEnded) {
+        unawaited(_subscription!.cancel());
+      } else if (_waits) {
+        _subscription!.pause();
+      }
     } on Object catch (error, stackTrace) {
       // A stream of one listener that something, such as a middleware that
       // inspects answers, read before.
@@ -577,20 +613,32 @@ final class _Outgoing {
   }
 
   void _add(List<int> chunk) {
-    if (_isEnded || chunk.isEmpty) return;
-    _sent += chunk.length;
-    if (_declared case final length? when _sent > length) {
+    if (_isEnded) return;
+    final int length;
+    try {
+      length = chunk.length;
+    } on Object catch (error, stackTrace) {
+      return _failed(error, stackTrace);
+    }
+    if (length == 0) return;
+    _sent += length;
+    if (_declared case final declared? when _sent > declared) {
       return _failed(
         HttpException(
           'Content size exceeds specified contentLength. '
-          '$_sent bytes written while expected $length.',
+          '$_sent bytes written while expected $declared.',
         ),
         StackTrace.current,
       );
     }
-    _unflushed += chunk.length;
+    _unflushed += length;
     final wait = _unflushed >= _most && !_waits;
-    _exchange._server._core.part(_exchange._id, chunk, tell: wait);
+    try {
+      _exchange._server._core.part(_exchange._id, chunk, tell: wait);
+    } on Object catch (error, stackTrace) {
+      // A chunk that is no bytes.
+      return _failed(error, stackTrace);
+    }
     if (wait) {
       _waits = true;
       _subscription?.pause();

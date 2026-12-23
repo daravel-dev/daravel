@@ -192,7 +192,8 @@ fn iso([y, mo, d, h, mi, s, us]: [u32; 7], out: &mut To) -> Option<()> {
         4 | 6 | 9 | 11 => 30,
         _ => 31,
     };
-    let is_date = y <= 9999 && (1..=12).contains(&mo) && (1..=days).contains(&d);
+    // The year 0 of a database is Dart's.
+    let is_date = (1..=9999).contains(&y) && (1..=12).contains(&mo) && (1..=days).contains(&d);
     if !is_date || h > 23 || mi > 59 || s > 59 || us > 999_999 {
         return None;
     }
@@ -242,6 +243,9 @@ fn is_escaped(c: u8) -> bool {
 /// Text that is not UTF-8 is Dart's (it replaces the broken bytes), and so
 /// is one with a byte order mark, which its value is without.
 fn string(b: &[u8], out: &mut To) -> Option<()> {
+    if out.b.len() - out.at < b.len() + 2 {
+        return None;
+    }
     if !b.is_ascii() && (b.starts_with(b"\xef\xbb\xbf") || std::str::from_utf8(b).is_err()) {
         return None;
     }
@@ -296,7 +300,7 @@ mod tests {
         }
         assert_eq!(one(DATE_TEXT, b"2026-01-02 03:04:05.12").unwrap(), "\"2026-01-02T03:04:05.120000Z\"");
         assert_eq!(one(DATE_TEXT, b"2026-01-02").unwrap(), "\"2026-01-02T00:00:00.000000Z\"");
-        for no in [&b"0000-00-00 00:00:00"[..], b"2026-02-29", b"2026-01-02 03:04:05.", b"2026-01-02 0"] {
+        for no in [&b"0000-00-00 00:00:00"[..], b"0000-01-01", b"2026-02-29", b"2026-01-02 03:04:05.", b"2026-01-02 0"] {
             assert_eq!(one(DATE_TEXT, no), None);
         }
         assert_eq!(one(DATE_MYSQL, &[0xea, 7, 1, 2]).unwrap(), "\"2026-01-02T00:00:00.000000Z\"");

@@ -1088,9 +1088,11 @@ one, the server stays down.
 
 | Variable | Default | |
 |---|---|---|
-| `HTTP_NATIVE_CHUNKED_BODIES` | `false` | Takes request bodies in chunked transfer coding. Off, such a request is answered `411 Length Required` and its connection closed. Turn it on only behind a proxy that frames request bodies again (above), never with direct client access. |
-| `HTTP_NATIVE_INLINE_BODY` | `1048576` | The largest request body read before the request reaches the route (never more than `HTTP_MAX_BODY`); `0` streams every body to the route. |
+| `HTTP_NATIVE_BACKEND` | `relic` | The native library: `relic` is `relic_native`; `core` is [Daravel's own](#daravels-own-core). |
+| `HTTP_NATIVE_CHUNKED_BODIES` | `false` | For `relic` only. Takes request bodies in chunked transfer coding. Off, such a request is answered `411 Length Required` and its connection closed. Turn it on only behind a proxy that frames request bodies again (above), never with direct client access. |
+| `HTTP_NATIVE_INLINE_BODY` | `1048576` | The largest request body read before the request reaches the route (never more than `HTTP_MAX_BODY`); `0` streams every body to the route. `core` reads ahead only what arrives with the head, and streams the rest of a body. |
 | `HTTP_NATIVE_MAX_CONNECTIONS` | `0` | The most connections the engine keeps open at once; `0` sets no cap. |
+| `HTTP_NATIVE_SEND_TIMEOUT` | `60` | For `core` only. How long, in seconds, a client may take nothing of its answer before it is disconnected. `0` = no limit. |
 
 Not served on this engine yet:
 
@@ -1276,11 +1278,56 @@ and probes of both engines found them:
   that resets its connection can leave a line such as `warning(zio):
   unexpected error: .PIPE (32)`, which asks for nothing.
 
+### Daravel's own core
+
+`HTTP_NATIVE_BACKEND=core` serves with a native core that Daravel writes
+itself, in place of `relic_native` (`HTTP_NATIVE_BACKEND=relic`, the default).
+It reads and writes HTTP/1.1 and carries the plain TCP connections of the
+MySQL, MariaDB, PostgreSQL and Redis clients on the same event loop;
+connections with TLS and over unix sockets stay with `dart:io`. WebSockets
+work on it. A build without its library warns once and serves with `dart:io`.
+
+The sections above describe `relic`. The core is closer to `dart:io`:
+`Expect`, request bodies, unusual methods and the `HTTP_MAX_*` limits behave
+as there, and like `dart:io` it refuses a trailer after a chunked body and an
+empty line before a request. `HTTP_NATIVE_CHUNKED_BODIES` does not apply to
+it: it takes a chunked body as `dart:io` does. `HTTP_NATIVE_MAX_CONNECTIONS`
+counts WebSockets too. What it does otherwise, on purpose:
+
+- **It refuses more requests.** `400`, and the connection closes, where
+  `dart:io` serves the request: no `Host` field on HTTP/1.1; a field continued
+  on the next line; a line of the head, or of the chunks of a body, that ends
+  with LF alone; a control character in a chunk's extension, or a chunk size
+  line over 1 KB; a target that is a whole URL (`GET http://a/ HTTP/1.1`) of
+  another host or port than `Host` names, with a user in it, or of another
+  scheme than `http` and `https`. Two readers of such a request can disagree on
+  what it says, which is how a request is smuggled past a proxy. A health check
+  that speaks HTTP/1.1 has to send `Host`.
+- **What it refuses itself does not reach the application**: such a `400`, the
+  `408` for a head that does not arrive within `HTTP_REQUEST_TIMEOUT`, and the
+  `431` for a head far over the limits have no log line and are not counted.
+- **A client that sends nothing of a request body** for `HTTP_REQUEST_TIMEOUT`
+  gets a `408`, also when the route has a longer timeout or none. After that,
+  or after a chunk that makes no sense, a handler has as long as
+  `HTTP_NATIVE_SEND_TIMEOUT` to answer before the connection closes.
+- **A client that takes nothing of its answer** for `HTTP_NATIVE_SEND_TIMEOUT`
+  (60 seconds) is disconnected; one that reads slowly is not. `dart:io` waits
+  for ever, with the answer in memory.
+- **After a `413` the connection closes**, always.
+- **A response held in memory counts as sent** once the core has it, so a
+  client that leaves before it read the answer is not a failed write.
+- **A burst that is read in one go is admitted together**, so
+  `HTTP_MAX_QUEUE_DELAY` refuses only what comes after it.
+- **If the core itself fails**, its isolate loses the connections it had, logs
+  that, and serves on; at the fourth time within a minute the process ends
+  with exit code 70. Run it under something that starts it again (above).
+
 ### What is inside
 
-`daravel_native` holds no native code of Daravel's own. The library is that of
+The library of `relic` is that of
 [`relic_native`](https://pub.dev/packages/relic_native), part of Serverpod's
-Relic, whose version `dartisan doctor` prints. The package,
+Relic, whose version `dartisan doctor` prints; that of `core` is Daravel's own,
+written in Rust. The package,
 `withNativeEngine()` and the settings are named after their role, so they stay
 as they are should another library take its place; what differs from `dart:io`
 (above) may change then, which the changelog says.

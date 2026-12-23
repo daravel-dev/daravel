@@ -59,8 +59,10 @@ abstract interface class CoreHttpEvents {
 /// clients on one poll, worked on this thread in [_turn]. What Dart has to
 /// say (answers, bytes) collects in one buffer and goes over with the next
 /// turn; what is ready comes back in one batch.
-final class NativeCore {
-  NativeCore._(this._core, this._port);
+final class NativeCore implements Finalizable {
+  NativeCore._(this._handle, this._port) {
+    _useOut(DnBuffer(_outSize));
+  }
 
   static NativeCore? _instance;
   static bool? _loaded;
@@ -99,12 +101,26 @@ final class NativeCore {
       return null;
     }
     core = NativeCore._(handle, port);
+    _closer.attach(core, core._pointer, detach: core);
     port.keepIsolateAlive = false;
     return core;
   }
 
-  final int _core;
+  final int _handle;
   final RawReceivePort _port;
+
+  /// The core for a call into the library, which frees it with [close]:
+  /// every call takes it from here.
+  int get _core {
+    if (_closed) throw StateError('The native core is closed');
+    return _handle;
+  }
+
+  Pointer<Void> get _pointer => Pointer.fromAddress(_core);
+
+  /// An isolate may end without [close], as a worker does: its connections
+  /// close with it, as those of `dart:io`.
+  static final NativeFinalizer _closer = NativeFinalizer(dnCloser);
 
   /// The server of this isolate, while there is one.
   CoreHttpEvents? http;
@@ -123,32 +139,30 @@ final class NativeCore {
   static const int _outSize = 1 << 17;
   static const int _inSize = 1 << 18;
 
-  int _outCapacity = _outSize;
-  late Pointer<Uint8> _outPointer = dnAlloc(_outSize);
-  late Uint8List _out = _outPointer.asTypedList(_outSize);
-  late ByteData _outData = ByteData.sublistView(_out);
+  /// The most room kept once a large answer has gone over.
+  static const int _outKept = 1 << 20;
+
+  late Pointer<Uint8> _outPointer;
+  late Uint8List _out;
+  late ByteData _outData;
   int _length = 0;
 
-  int _inCapacity = _inSize;
-  late Pointer<Uint8> _inPointer = dnAlloc(_inSize);
-  late Uint8List _in = _inPointer.asTypedList(_inSize);
-  late ByteData _inData = ByteData.sublistView(_in);
+  void _useOut(DnBuffer buffer) {
+    _outPointer = buffer.pointer;
+    _out = buffer.bytes;
+    _outData = buffer.data;
+  }
+
+  DnBuffer _in = DnBuffer(_inSize);
 
   void _ensure(int more) {
     final need = _length + more;
-    if (need <= _outCapacity) return;
-    var size = _outCapacity * 2;
+    if (need <= _out.length) return;
+    var size = _out.length * 2;
     while (size < need) {
       size *= 2;
     }
-    final pointer = dnAlloc(size);
-    if (pointer == nullptr) throw const OutOfMemoryError();
-    final grown = pointer.asTypedList(size)..setRange(0, _length, _out);
-    dnFree(_outPointer, _outCapacity);
-    _outCapacity = size;
-    _outPointer = pointer;
-    _out = grown;
-    _outData = ByteData.sublistView(grown);
+    _useOut(DnBuffer(size)..bytes.setRange(0, _length, _out));
   }
 
   /// The characters of a field name (RFC 9110, `tchar`).
@@ -193,11 +207,30 @@ final class NativeCore {
     _length = at;
   }
 
-  void _bytes(List<int> bytes) {
-    _ensure(bytes.length);
-    _out.setRange(_length, _length + bytes.length, bytes);
-    _length += bytes.length;
+  /// Adds [count] of [bytes] to the record that began at [at]: how many. They
+  /// may be a list of an application's making, which throws when it is asked
+  /// for its length, or at the first element that is no `int`: then there is
+  /// no record.
+  int _bytes(int at, List<int> bytes, [int offset = 0, int? count]) {
+    final int length;
+    try {
+      length = count ?? bytes.length;
+      if (_length - at + length > _mostRecord) throw _tooLong();
+      _ensure(length);
+      _out.setRange(_length, _length + length, bytes, offset);
+    } catch (_) {
+      _length = at;
+      rethrow;
+    }
+    _length += length;
+    return length;
   }
+
+  /// A record says its length in 32 bits.
+  static const int _mostRecord = 0xFFFFFFFF;
+
+  static RangeError _tooLong() =>
+      RangeError('More than 4 GB at once for the native core');
 
   int _begin(int op, int head) {
     _ensure(head);
@@ -208,6 +241,10 @@ final class NativeCore {
   }
 
   void _end(int at) {
+    if (_length - at > _mostRecord) {
+      _length = at;
+      throw _tooLong();
+    }
     _outData.setUint32(at + 4, _length - at, Endian.little);
     _schedule();
   }
@@ -240,7 +277,7 @@ final class NativeCore {
       rethrow;
     }
     final lines = _length - at - 40;
-    _bytes(body);
+    final length = _bytes(at, body);
     _outData
       ..setUint64(at + 8, id, Endian.little)
       ..setUint16(at + 16, status, Endian.little)
@@ -251,7 +288,7 @@ final class NativeCore {
       )
       ..setUint32(at + 20, lines, Endian.little)
       ..setUint64(at + 24, contentLength ?? 0, Endian.little)
-      ..setUint32(at + 32, body.length, Endian.little)
+      ..setUint32(at + 32, length, Endian.little)
       ..setUint32(at + 36, 0, Endian.little);
     _end(at);
   }
@@ -266,11 +303,11 @@ final class NativeCore {
   /// [CoreHttpEvents.flushed].
   void part(int id, List<int> bytes, {bool last = false, bool tell = false}) {
     final at = _begin(2, 24);
-    _bytes(bytes);
+    final length = _bytes(at, bytes);
     _outData
       ..setUint64(at + 8, id, Endian.little)
       ..setUint32(at + 16, (last ? 1 : 0) | (tell ? 2 : 0), Endian.little)
-      ..setUint32(at + 20, bytes.length, Endian.little);
+      ..setUint32(at + 20, length, Endian.little);
     _end(at);
   }
 
@@ -315,6 +352,7 @@ final class NativeCore {
 
   final Map<int, CoreSocketEvents> _sockets = HashMap<int, CoreSocketEvents>();
   int _nextSocket = 1;
+  bool get hasSockets => _sockets.isNotEmpty;
 
   /// Sockets with something written and no answer yet.
   int _waiting = 0;
@@ -325,16 +363,17 @@ final class NativeCore {
     Duration timeout,
     CoreSocketEvents events,
   ) {
+    _core; // Of a closed one nobody would hear.
     final id = _nextSocket++;
     final raw = address.rawAddress;
     final at = _begin(5, 24);
     _outData
       ..setUint64(at + 8, id, Endian.little)
-      ..setUint32(at + 16, timeout.inMilliseconds, Endian.little)
+      ..setUint32(at + 16, min(timeout.inMilliseconds, 1 << 31), Endian.little)
       ..setUint16(at + 20, port, Endian.little)
       ..setUint8(at + 22, raw.length)
       ..setUint8(at + 23, 0);
-    _bytes(raw);
+    _bytes(at, raw);
     _sockets[id] = events;
     _keepAlive();
     _end(at);
@@ -346,11 +385,11 @@ final class NativeCore {
   int detach(int request, List<int> bytes, CoreSocketEvents events) {
     final id = _nextSocket++;
     final at = _begin(13, 32);
-    _bytes(bytes);
+    final length = _bytes(at, bytes);
     _outData
       ..setUint64(at + 8, request, Endian.little)
       ..setUint64(at + 16, id, Endian.little)
-      ..setUint32(at + 24, bytes.length, Endian.little)
+      ..setUint32(at + 24, length, Endian.little)
       ..setUint32(at + 28, 0, Endian.little);
     _sockets[id] = events.._isOpen = true;
     _keepAlive();
@@ -362,9 +401,7 @@ final class NativeCore {
     final events = _sockets[id];
     if (events == null) return;
     final at = _begin(6, 24);
-    _ensure(count);
-    _out.setRange(_length, _length + count, bytes, offset);
-    _length += count;
+    _bytes(at, bytes, offset, count);
     _outData
       ..setUint64(at + 8, id, Endian.little)
       ..setUint32(at + 16, count, Endian.little)
@@ -382,6 +419,9 @@ final class NativeCore {
     _answered(events);
     _keepAlive();
     _id(7, id);
+    // Not with the next turn: the isolate may end before (`Isolate.exit`),
+    // and the goodbye of a driver and the close must be out by then.
+    _say();
   }
 
   /// Ends what this side sends.
@@ -422,12 +462,16 @@ final class NativeCore {
     required Duration idle,
     required Duration head,
     required Duration body,
+    required Duration stall,
   }) {
+    // The end of the server before this one, if it waits to be said.
+    _say();
+    final core = _core;
     final raw = address.rawAddress;
     final at = dnAlloc(raw.length);
     at.asTypedList(raw.length).setAll(0, raw);
     final n = dnListen(
-      _core,
+      core,
       at,
       raw.length,
       port,
@@ -439,9 +483,13 @@ final class NativeCore {
       idle.inMilliseconds,
       head.inMilliseconds,
       body.inMilliseconds,
+      stall.inMilliseconds,
     );
-    dnFree(at, raw.length);
-    if (n == _broken) throw StateError('The native core failed to listen');
+    dnFree(at);
+    if (n == _broken) {
+      _failed();
+      throw StateError('The native core failed to listen');
+    }
     if (n < 0) {
       throw SocketException(
         'Failed to create server socket',
@@ -457,7 +505,12 @@ final class NativeCore {
   }
 
   /// Connections of the server that are not idle.
-  int get connections => max(0, dnConnections(_core));
+  int get connections {
+    if (_closed) return 0;
+    final n = dnConnections(_core);
+    if (n == _broken) _failed();
+    return max(0, n);
+  }
 
   // ---- faults of the core itself ----
 
@@ -492,6 +545,7 @@ final class NativeCore {
     }
     _waiting = 0;
     _length = 0;
+    _generation++;
     _cutSockets();
     _keepAlive();
     http?.lost();
@@ -516,6 +570,22 @@ final class NativeCore {
   @visibleForTesting
   void fail() => _end(_begin(0xDEAD, 8));
 
+  /// As [fail], in the call that listens.
+  @visibleForTesting
+  void failToListen() => listen(
+    InternetAddress.loopbackIPv4,
+    -0xDEAD,
+    shared: false,
+    headBytes: 0,
+    headFields: 0,
+    inlineBody: 0,
+    maxConnections: 0,
+    idle: Duration.zero,
+    head: Duration.zero,
+    body: Duration.zero,
+    stall: Duration.zero,
+  );
+
   // ---- turns ----
 
   bool _scheduled = false;
@@ -536,13 +606,30 @@ final class NativeCore {
     _turn();
   }
 
-  /// What was said takes effect before this returns, unless it is said in
-  /// answer to a batch, whose buffer a turn would write over.
-  void _now() {
-    if (!_dispatching) _turn();
+  /// What was said takes effect before this returns. In answer to a batch,
+  /// whose buffer a turn would write over, nothing is fetched.
+  void _now() => _dispatching ? _say() : _turn();
+
+  /// Hands over what was said and fetches nothing, so no listener hears of
+  /// anything meanwhile: what is ready waits for the turn that is scheduled.
+  void _say() {
+    if (_closed || _length == 0) return;
+    if (_cross(0, 0) == _broken) _failed();
+  }
+
+  int _cross(int capacity, int budget) {
+    final said = _length;
+    _length = 0;
+    final n = dnTurn(_core, _outPointer, said, _in.pointer, capacity, budget);
+    if (_out.length > _outKept) _useOut(DnBuffer(_outSize));
+    return n;
   }
 
   bool _dispatching = false;
+
+  /// Counts the ends of what a batch may tell of: [close] and [_failed],
+  /// which a callback can bring about in the middle of one.
+  int _generation = 0;
 
   /// Turns that do not wait, after waits that brought nothing: a slow
   /// statement must not hold up timers at every turn.
@@ -551,20 +638,18 @@ final class NativeCore {
 
   void _turn() {
     if (_closed) return;
-    final said = _length;
-    _length = 0;
     // Nothing in Dart can go on before a reply or a request comes: a short
     // wait here saves two thread switches. A timer or another port waits at
     // most as long.
     var budget = 0;
-    if (said > 0 && _waiting > 0 && openRequests <= _waiting) {
+    if (_length > 0 && _waiting > 0 && openRequests <= _waiting) {
       if (_resting > 0) {
         _resting--;
       } else {
         budget = _budgetUs;
       }
     }
-    final n = dnTurn(_core, _outPointer, said, _inPointer, _inCapacity, budget);
+    final n = _cross(_in.bytes.length, budget);
     if (budget > 0) {
       if (n == 0) {
         _rest = _rest == 0 ? 1 : (_rest < 64 ? _rest * 2 : 64);
@@ -580,39 +665,46 @@ final class NativeCore {
     if (n == 0) return; // The helper posts to the port.
     if (n == _broken) return _failed();
     if (n < 0) {
-      final pointer = dnAlloc(-n);
-      if (pointer == nullptr) throw const OutOfMemoryError();
-      dnFree(_inPointer, _inCapacity);
-      _inCapacity = -n;
-      _inPointer = pointer;
-      _in = pointer.asTypedList(-n);
-      _inData = ByteData.sublistView(_in);
-      return _dispatch(dnMore(_core, pointer, -n));
+      _in = DnBuffer(-n);
+      return _dispatch(dnMore(_core, _in.pointer, -n));
     }
     // Before the callbacks, so that one that throws loses no turn.
     _schedule();
-    final b = _in;
-    final d = _inData;
+    final b = _in.bytes;
+    final d = _in.data;
     var at = 0;
+    final generation = _generation;
+    final server = http;
     _dispatching = true;
-    while (at < n) {
-      final record = at;
-      final kind = d.getUint32(record, Endian.little);
-      at += d.getUint32(record + 4, Endian.little);
-      try {
-        _record(kind, b, d, record);
-      } on Object catch (error, stackTrace) {
-        // One listener's error is not another's.
-        Zone.current.handleUncaughtError(error, stackTrace);
+    try {
+      while (at < n && generation == _generation) {
+        final record = at;
+        final kind = d.getUint32(record, Endian.little);
+        at += d.getUint32(record + 4, Endian.little);
+        try {
+          _record(kind, identical(server, http) ? http : null, b, d, record);
+        } on Object catch (error, stackTrace) {
+          // One listener's error is not another's.
+          Zone.current.handleUncaughtError(error, stackTrace);
+        }
       }
+    } finally {
+      _dispatching = false;
     }
-    _dispatching = false;
   }
 
-  void _record(int kind, Uint8List b, ByteData d, int at) {
+  /// [http] is `null` when the server that the record is for has ended.
+  void _record(
+    int kind,
+    CoreHttpEvents? http,
+    Uint8List b,
+    ByteData d,
+    int at,
+  ) {
     if (kind == 1) {
+      if (http == null) return;
       openRequests++;
-      http?.request(b, d, at);
+      http.request(b, d, at);
       return;
     }
     final id = d.getUint64(at + 8, Endian.little);
@@ -661,9 +753,12 @@ final class NativeCore {
   /// Ends the core, with all that is on it.
   void close() {
     if (_closed) return;
+    final pointer = _pointer;
     _closed = true;
+    _generation++;
     _port.close();
-    dnClose(_core);
+    _closer.detach(this);
+    dnClose(pointer);
     if (isShared) _instance = null;
     _cutSockets();
   }

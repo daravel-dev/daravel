@@ -25,7 +25,7 @@ fn lab() -> Lab {
     let mut core = Core::new().unwrap();
     let s = Duration::from_secs(5);
     let limits =
-        Limits { head_bytes: 2048, head_fields: 10, inline: 100, idle: s, head: s, body: s, connections: 10 };
+        Limits { head_bytes: 2048, head_fields: 10, inline: 100, idle: s, head: s, body: s, connections: 10, stall: s };
     let port = core.listen(([127, 0, 0, 1], 0).into(), false, limits).unwrap();
     Lab { core, addr: ([127, 0, 0, 1], port).into() }
 }

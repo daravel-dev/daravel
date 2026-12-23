@@ -6,7 +6,7 @@ use libfuzzer_sys::fuzz_target;
 
 fuzz_target!(|b: &[u8]| {
     let Some((&cut, b)) = b.split_first() else { return };
-    if let Some(end) = head_end(b, 0) {
+    if let Ok(Some(end)) = head_end(b, 0) {
         assert!(end <= b.len());
         if let Ok(h) = head(&b[..end], 100) {
             assert!(h.len <= end && h.headers.len() <= 100);

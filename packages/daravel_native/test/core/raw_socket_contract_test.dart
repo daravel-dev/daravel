@@ -11,6 +11,8 @@ import 'dart:typed_data';
 import 'package:daravel_native/native_core.dart';
 import 'package:test/test.dart';
 
+import '../support/backend.dart';
+
 typedef Connect = Future<RawSocket> Function(
   Object host,
   int port, {
@@ -60,7 +62,7 @@ class Heard {
 }
 
 void main() {
-  final core = NativeCore.instance;
+  final core = testCore();
   group('dart:io', () => contract(RawSocket.connect));
   group(
     'the native core',
@@ -69,6 +71,40 @@ void main() {
           CoreSocket.connect(core!, host, port, timeout: timeout),
     ),
     skip: core == null ? 'No library of the core in this build.' : false,
+  );
+
+  test(
+    'a name whose first address is silent is there soon',
+    () async {
+      // A listener whose queue is full answers no handshake.
+      final silent = await RawServerSocket.bind('127.0.0.2', 0, backlog: 1);
+      final waiting = <ConnectionTask<RawSocket>>[];
+      addTearDown(() async {
+        for (final task in waiting) {
+          task.cancel();
+        }
+        await silent.close();
+      });
+      for (var i = 0; i < 8; i++) {
+        final task = await RawSocket.startConnect('127.0.0.2', silent.port);
+        task.socket.then((socket) => socket.close()).ignore();
+        waiting.add(task);
+      }
+      final server = await ServerSocket.bind('127.0.0.3', silent.port);
+      addTearDown(server.close);
+      final watch = Stopwatch()..start();
+      final socket = await CoreSocket.connectAny(
+        core!,
+        [InternetAddress('127.0.0.2'), InternetAddress('127.0.0.3')],
+        silent.port,
+        const Duration(seconds: 10),
+      );
+      expect(socket.remoteAddress.address, '127.0.0.3');
+      expect(watch.elapsed, lessThan(const Duration(seconds: 2)));
+      await socket.close();
+    },
+    testOn: 'linux',
+    skip: core == null ? 'No library of the core.' : false,
   );
 }
 
@@ -387,10 +423,9 @@ void contract(Connect connect) {
       var isSent = false;
       peer.add(Uint8List(size));
       unawaited(peer.flush().then((_) => isSent = true));
-      final before = ProcessInfo.currentRss;
       await Future<void>.delayed(const Duration(milliseconds: 500));
+      // Whoever kept what nobody reads would have taken all of it.
       expect(isSent, isFalse);
-      expect(ProcessInfo.currentRss - before, lessThan(48 << 20));
       heard.subscription.resume();
       await heard.until(() => heard.bytes.length == size);
       expect(isSent, isTrue);

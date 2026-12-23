@@ -522,7 +522,11 @@ void main() {
       // Headers out, the body still coming: now the drain.
       final stopping = engine.stop();
       expect(await body, [for (var i = 0; i < 10; i++) 'chunk $i\n'].join());
+      // The connection ends with the answer: it said nothing of closing, and
+      // must not count as one that waits for its next request.
+      final rest = Stopwatch()..start();
       await stopping;
+      expect(rest.elapsed, lessThan(const Duration(seconds: 2)));
     });
 
     for (final force in [false, true]) {

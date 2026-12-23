@@ -7,7 +7,7 @@ use std::sync::Mutex;
 use socket2::{Domain, Protocol, Socket, Type};
 
 /// The connections that may wait to be accepted.
-const BACKLOG: i32 = 1024;
+pub const BACKLOG: i32 = 1024;
 
 /// Where the kernel does not spread connections over the sockets of one
 /// port, the isolates of a process accept from one socket: a copy of it for

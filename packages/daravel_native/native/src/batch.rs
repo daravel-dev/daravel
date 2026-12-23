@@ -1,6 +1,7 @@
 //! What goes over to Dart in one crossing, and the bytes every connection
 //! waits to send.
-use std::collections::VecDeque;
+use std::collections::hash_map::Entry;
+use std::collections::{HashMap, VecDeque};
 use std::io::{ErrorKind, IoSlice, Write};
 use std::time::Instant;
 
@@ -13,10 +14,92 @@ pub struct Cx<'a> {
     pub batch: &'a mut Batch,
     /// A buffer of [SCRATCH] bytes to read into.
     pub scratch: &'a mut Vec<u8>,
+    /// What may still be read in this turn, by all together.
+    pub budget: &'a mut usize,
+    pub queue: &'a mut Queue,
     pub now: Instant,
 }
 
+impl Cx<'_> {
+    /// Whether any socket may be read: the one condition for all of them.
+    pub fn has_room(&self) -> bool {
+        *self.budget > 0 && self.batch.left() < BACKLOG
+    }
+}
+
+/// The kinds of connection, which take turns, so that no number of one keeps
+/// another waiting.
+#[derive(Clone, Copy)]
+pub enum Lane {
+    Http,
+    /// Sockets that Dart opened: databases, Redis.
+    Client,
+    /// Connections that left HTTP: WebSockets.
+    Upgraded,
+}
+
+/// The connections with something to read that no event will tell of, by
+/// their tokens: each once, in the order they came.
+///
+/// A place belongs to one life of a slot. Who leaves the slot leaves the
+/// queue ([Queue::remove]); what it leaves behind in the lane has an old
+/// number, and is passed over.
+#[derive(Default)]
+pub struct Queue {
+    lanes: [VecDeque<(usize, u64)>; 3],
+    /// Who waits, and the number of its place.
+    within: HashMap<usize, u64>,
+    places: u64,
+    /// The lane that is served next.
+    next: usize,
+}
+
+impl Queue {
+    pub fn push(&mut self, lane: Lane, token: usize) {
+        if let Entry::Vacant(place) = self.within.entry(token) {
+            self.places += 1;
+            place.insert(self.places);
+            self.lanes[lane as usize].push_back((token, self.places));
+        }
+    }
+    pub fn remove(&mut self, token: usize) {
+        if !self.within.is_empty() {
+            self.within.remove(&token);
+        }
+    }
+    pub fn has(&self, token: usize) -> bool {
+        self.within.contains_key(&token)
+    }
+    pub fn is_empty(&self) -> bool {
+        self.within.is_empty()
+    }
+    /// How many places each lane has: a round serves so many of it.
+    pub fn round(&self) -> [usize; 3] {
+        [0, 1, 2].map(|lane| self.lanes[lane].len())
+    }
+    /// The next one of `round`.
+    pub fn pop(&mut self, round: &mut [usize; 3]) -> Option<usize> {
+        loop {
+            let lane = (0..3).map(|i| (self.next + i) % 3).find(|lane| round[*lane] > 0)?;
+            round[lane] -= 1;
+            let (token, place) = self.lanes[lane].pop_front()?;
+            if self.within.get(&token) == Some(&place) {
+                self.within.remove(&token);
+                self.next = (lane + 1) % 3;
+                return Some(token);
+            }
+        }
+    }
+}
+
+/// What one connection is read for at a go, before the others have theirs.
 pub const SCRATCH: usize = 64 * 1024;
+/// How often a turn goes through the [Queue].
+pub const ROUNDS: usize = 4;
+/// What all connections together may be read for in a turn.
+pub const TURN: usize = 32 * SCRATCH;
+/// Above this much for Dart, no socket is read further.
+pub const BACKLOG: usize = 8 * SCRATCH;
 
 /// The records that wait for Dart, each a multiple of 8 bytes long and
 /// starting with its kind and its length.
@@ -30,6 +113,10 @@ pub struct Batch {
 impl Batch {
     pub fn is_empty(&self) -> bool {
         self.ends.is_empty()
+    }
+    /// Bytes that Dart has not taken.
+    pub fn left(&self) -> usize {
+        self.b.len() - self.taken
     }
     pub fn begin(&mut self, kind: u32, head: usize) -> usize {
         let at = self.b.len();
@@ -60,6 +147,19 @@ impl Batch {
         self.b.extend_from_slice(bytes);
         self.end(at);
     }
+    /// Takes back the records of these kinds.
+    pub fn forget(&mut self, kinds: &[u32]) {
+        let old = std::mem::take(self);
+        let mut from = old.taken;
+        for end in old.ends {
+            let record = &old.b[from..end];
+            if !kinds.iter().any(|kind| record.starts_with(&kind.to_le_bytes())) {
+                self.b.extend_from_slice(record);
+                self.ends.push_back(self.b.len());
+            }
+            from = end;
+        }
+    }
     /// Copies the whole records that fit in `to`: how many bytes, or minus
     /// the size of the first when not even that one fits.
     pub fn take(&mut self, to: &mut [u8]) -> i64 {
@@ -83,6 +183,10 @@ impl Batch {
             if self.b.capacity() > 1 << 20 {
                 self.b = Vec::new();
             }
+        } else if self.taken >= BACKLOG {
+            self.b.drain(..self.taken);
+            self.ends.iter_mut().for_each(|end| *end -= self.taken);
+            self.taken = 0;
         }
         n as i64
     }
@@ -118,6 +222,11 @@ impl Out {
                 Ok(n) if n > 0 => self.sent += n,
                 Err(e) if e.kind() == ErrorKind::Interrupted => {}
                 _ => {
+                    // Room for what comes, once half of it is sent.
+                    if self.sent > self.b.len() / 2 {
+                        self.b.drain(..self.sent);
+                        self.sent = 0;
+                    }
                     parts.iter().for_each(|p| self.b.extend_from_slice(p));
                     return;
                 }
