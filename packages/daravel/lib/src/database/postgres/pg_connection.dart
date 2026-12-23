@@ -1172,9 +1172,13 @@ final class PgWireConnection implements PgConnection {
       if (call.simple && call.paying.isEmpty && transaction.owed.isNotEmpty) {
         // A script is parsed as a whole: a mistake in it would also stop a
         // BEGIN in front of it. So what is owed goes alone, and it is next.
-        _queue.addFirst(call);
         // A script may run without a limit; what goes in front of it may not.
         final latest = pgDeadline(_settings.queryTimeout);
+        if (latest <= pgNow()) {
+          _tooLate(call);
+          return;
+        }
+        _queue.addFirst(call);
         call = call.payer =
             _ScriptCall(
                 _statements.of('${transaction.owed.join(';')};'),

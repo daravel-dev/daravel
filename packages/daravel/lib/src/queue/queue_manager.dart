@@ -1793,15 +1793,24 @@ final class QueueManager {
       });
       return null;
     }
-    Future<Object?> pushed() =>
-        _pushNow(job, targetQueue, targetConnection, delay);
     final driver = this.connection(targetConnection);
     if (driver is DatabaseQueue &&
         driver.db.inTransactionOn(driver.connection)) {
+      _LockTake? take;
+      if (job.uniqueId != null &&
+          identical(driver.db, db) &&
+          (driver.connection ?? db!.config.defaultConnection) ==
+              db!.config.defaultConnection) {
+        // A rollback takes the row away, so it gives the lock back: a retry
+        // of the transaction would be skipped as a duplicate of nothing.
+        // Callbacks know the default connection only.
+        take = _LockTake();
+        db.afterRollback(take.rollBack);
+      }
       // Nobody has to await a dispatch, and its row belongs to what commits:
       // the whole of it, the lock that comes first included.
       return driver.db.holdOpen(
-        pushed,
+        () => _pushNow(job, targetQueue, targetConnection, delay, take),
         connection: driver.connection,
         orFail:
             'The transaction was rolled back: its body returned while the job '
@@ -1810,7 +1819,7 @@ final class QueueManager {
         unheard: unheard,
       );
     }
-    return pushed();
+    return _pushNow(job, targetQueue, targetConnection, delay);
   }
 
   /// Says why a push of late work (a timer or an un-awaited future started
@@ -1826,10 +1835,14 @@ final class QueueManager {
     Job job,
     String queue,
     String connection,
-    Duration? delay,
-  ) async {
-    final locks = await _takeLocks(job, delay);
+    Duration? delay, [
+    _LockTake? take,
+  ]) async {
+    final locks = await _takeLocks(job, delay, take);
     if (locks == null) {
+      if (take?.rolledBack ?? false) {
+        _logDropped(job);
+      }
       return null;
     }
     return _pushHeld(job, queue, connection, locks);

@@ -581,10 +581,21 @@ void main() {
             throwsStateError,
           );
           expect(await Queue.size(), nested ? 1 : 0);
-          await flaky.inner.flush();
+          // The rollback gave the lock back.
           await DB.transaction(() => nested ? DB.transaction(body) : body());
           expect(await Queue.size(), nested ? 2 : 1);
         }
+
+        // So a retry is not skipped as a duplicate of what was rolled back.
+        var runs = 0;
+        await DB.transaction(() async {
+          await Queue.dispatch(const Plain('unique again')).beforeCommit();
+          if (++runs == 1) {
+            throw SqliteException(extendedResultCode: 5, message: 'busy');
+          }
+        }, attempts: 2);
+        expect(runs, 2);
+        expect(await Queue.size(), 3);
       });
     });
 

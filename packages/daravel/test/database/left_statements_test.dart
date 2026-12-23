@@ -226,6 +226,27 @@ void leftStatementTests(DatabaseOpener open) {
     expect(await ids(), [9]);
   });
 
+  test('one that fails while the level waits for work of the framework counts '
+      'too', () async {
+    for (final nested in [false, true]) {
+      Future<void> body() async {
+        leave([1, 1], []);
+        // The lock of a unique job, say.
+        unawaited(
+          db.holdOpen(
+            () => Future<void>.delayed(const Duration(milliseconds: 60)),
+          ),
+        );
+      }
+
+      await expectLater(
+        db.transaction(() => nested ? db.transaction(body) : body()),
+        throwsA(isA<UniqueConstraintViolationException>()),
+      );
+      expect(await ids(), isEmpty);
+    }
+  });
+
   test('but one that never ends fails the transaction', () async {
     final limit = DatabaseManager.callbackWaitLimit;
     DatabaseManager.callbackWaitLimit = const Duration(milliseconds: 200);
