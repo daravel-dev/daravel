@@ -10,7 +10,6 @@ import 'package:path/path.dart' as p;
 import '../foundation/config.dart';
 import 'context.dart';
 import '../foundation/container.dart';
-import '../support/trace_context.dart';
 import '../foundation/env.dart';
 import '../foundation/exceptions.dart';
 import '../foundation/loggable.dart';
@@ -764,30 +763,19 @@ final class LogContext {
   /// A context of [values].
   LogContext([Map<String, Object?>? values])
     : _values = <String, Object?>{...?values},
-      _requestId = null,
-      _trace = null;
+      _make = null;
 
-  /// That of a request: its id and trace as they are now. The entries are
-  /// put together for the first who asks for them, which for most requests
-  /// is nobody.
+  /// The entries [make] gives, called once and only when somebody asks for
+  /// them, which for most requests is nobody. It has to give what they were
+  /// when this was made.
   @internal
-  LogContext.ofRequest(String this._requestId, this._trace);
+  LogContext.lazy(Map<String, Object?> Function() this._make);
 
-  final String? _requestId;
-  final TraceContext? _trace;
+  final Map<String, Object?> Function()? _make;
   Map<String, Object?>? _values;
 
   /// The context entries.
-  Map<String, Object?> get values => _values ??= <String, Object?>{
-    'request_id': ?_requestId,
-    // The W3C trace context, under OpenTelemetry's names; never the
-    // tracestate.
-    if (_trace case final trace?) ...<String, Object?>{
-      'trace_id': trace.traceId,
-      'span_id': trace.spanId,
-      'parent_span_id': trace.parentId,
-    },
-  };
+  Map<String, Object?> get values => _values ??= _make!();
 }
 
 /// `LOG_*` configuration (`config/logging.php`).

@@ -811,8 +811,21 @@ final class HttpKernel {
       if (scope != null && scope.get<LogContext>() == null) {
         // Read now, also for the application: the request may have other
         // headers by the time it asks.
+        final id = request.id;
+        final trace = request.traceContext;
         scope.put<LogContext>(
-          LogContext.ofRequest(request.id, request.traceContext),
+          LogContext.lazy(
+            () => <String, Object?>{
+              'request_id': id,
+              // The W3C trace context, under OpenTelemetry's names; never
+              // the tracestate.
+              if (trace != null) ...<String, Object?>{
+                'trace_id': trace.traceId,
+                'span_id': trace.spanId,
+                'parent_span_id': trace.parentId,
+              },
+            },
+          ),
         );
       }
     } on StateError {
