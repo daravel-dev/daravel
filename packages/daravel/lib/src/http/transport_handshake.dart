@@ -83,6 +83,7 @@ final class _HandshakeResponse implements HttpResponse {
 
   @override
   Future<Socket> detachSocket({bool writeHeaders = true}) async {
+    if (!writeHeaders) return _exchange.detach(const <int>[]);
     final head = StringBuffer()
       ..write('HTTP/1.1 $statusCode ${reasonPhrases[statusCode] ?? ''}\r\n');
     headers.forEach((name, values) {
