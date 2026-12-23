@@ -56,14 +56,21 @@ void main() {
   /// a scene proves nothing and is played again, five times at most: a lock
   /// that is never extended still fails. The repeat can take the expired lock
   /// before the first request has noticed: the line gets a second to come.
-  Future<void> whileLocked(Future<void> Function() scene) async {
+  /// The middleware logs nothing once the handler has ended: [lost] says then
+  /// whether the lock was gone when it was to be extended.
+  Future<void> whileLocked(
+    Future<void> Function() scene, {
+    bool Function()? lost,
+  }) async {
     for (var left = 4; ; left--) {
       try {
         return await scene();
       } on TestFailure {
-        bool expired() => log.records.any(
-          (record) => record.message.contains('request expired; a repeat'),
-        );
+        bool expired() =>
+            (lost?.call() ?? false) ||
+            log.records.any(
+              (record) => record.message.contains('request expired; a repeat'),
+            );
         for (var turn = 0; turn < 50 && !expired(); turn++) {
           await Future<void>.delayed(const Duration(milliseconds: 20));
         }
@@ -187,7 +194,7 @@ void main() {
           await Future<void>.delayed(const Duration(milliseconds: 50));
           expect(await order(), (201, '{"order":1}', true));
           expect(runs, 1);
-        }),
+        }, lost: () => store.lockLost),
       );
     }
 
@@ -224,7 +231,7 @@ void main() {
         await Future<void>.delayed(const Duration(milliseconds: 50));
         store.ended = false;
         expect(await order(), (201, '{"order":2}', true));
-      }),
+      }, lost: () => store.lockLost),
     );
   });
 }
@@ -243,6 +250,9 @@ final class _HangingStore
 
   /// Whether each value is there and cannot be read, until the next [put].
   bool damaged = false;
+
+  /// Whether a lock was gone when it was to be extended.
+  bool lockLost = false;
 
   void letGo() {
     _held.complete();
@@ -287,8 +297,11 @@ final class _HangingStore
       _memory.acquireLock(name, owner, ttl);
 
   @override
-  Future<bool> refreshLock(String name, String owner, Duration ttl) =>
-      _memory.refreshLock(name, owner, ttl);
+  Future<bool> refreshLock(String name, String owner, Duration ttl) async {
+    final extended = await _memory.refreshLock(name, owner, ttl);
+    lockLost |= !extended;
+    return extended;
+  }
 
   @override
   Future<bool> releaseLock(String name, String owner) =>
