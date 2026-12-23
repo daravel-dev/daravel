@@ -97,6 +97,79 @@ void main() {
     }
   });
 
+  /// What a server gets that greets with what [greet] writes.
+  Future<Object?> greeted(
+    void Function(Socket client) greet, {
+    Duration timeout = const Duration(seconds: 30),
+  }) async {
+    final server = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(server.close);
+    server.listen((client) {
+      client.done.ignore();
+      client.listen((_) {}, onError: (Object _) {});
+      greet(client);
+    });
+    final (error, escaped) = await run(
+      () => SmtpTransport(
+        MailConfig(
+          mailer: 'smtp',
+          from: MailAddress('noreply@daravel.dev'),
+          port: server.port,
+          timeout: timeout,
+        ),
+      ).send(message, mime).timeout(const Duration(seconds: 15)),
+    );
+    expect(escaped, isEmpty);
+    return error;
+  }
+
+  test('a reply has to be complete within the timeout', () async {
+    for (final part in ['2', '220-still busy\r\n']) {
+      final error = await greeted((client) {
+        final timer = Timer.periodic(
+          const Duration(milliseconds: 100),
+          (_) => client.write(part),
+        );
+        addTearDown(timer.cancel);
+      }, timeout: const Duration(milliseconds: 500));
+      expect(
+        error,
+        isA<SmtpException>().having(
+          (e) => e.message,
+          'message',
+          startsWith('No complete reply'),
+        ),
+        reason: part,
+      );
+    }
+  });
+
+  test('a reply without an end is given up at 64 KiB', () async {
+    for (final part in ['2' * 1000, '220-more\r\n' * 100]) {
+      final error = await greeted((client) => client.write(part * 200));
+      expect(
+        error,
+        isA<SmtpException>().having(
+          (e) => e.message,
+          'message',
+          contains('64 KiB'),
+        ),
+      );
+    }
+  });
+
+  test('a long greeting of many lines in small parts is read', () async {
+    final error = await greeted((client) async {
+      for (var i = 0; i < 100; i++) {
+        client.write('220-line $i of the terms of use\r');
+        await client.flush();
+        client.write('\n');
+      }
+      client.write('554 5.7.1 no service\r\n');
+    });
+    expect(error, isA<SmtpException>().having((e) => e.code, 'code', 554));
+  });
+
   test(
     'a failed STARTTLS handshake is an SmtpException with the TLS error',
     () async {

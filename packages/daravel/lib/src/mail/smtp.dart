@@ -108,6 +108,14 @@ final class _SmtpSession {
   StreamSubscription<List<int>>? _subscription;
   final StringBuffer _buffer = StringBuffer();
   final List<String> _lines = [];
+
+  /// What the server sent since its last complete reply, in bytes.
+  int _received = 0;
+
+  /// The most one reply may hold: RFC 5321 allows 512 bytes a line, and
+  /// the longest reply, to EHLO, has a line per extension.
+  static const int _maxReply = 64 * 1024;
+
   Completer<void>? _waiting;
   Object? _error;
   bool _done = false;
@@ -130,17 +138,31 @@ final class _SmtpSession {
     );
     _subscription = _socket.listen(
       (bytes) {
+        _received += bytes.length;
+        if (_received > _maxReply) {
+          _error ??= const SmtpException(
+            'The server sent more than 64 KiB in one reply.',
+          );
+          _lines.clear();
+          _buffer.clear();
+          unawaited(_subscription?.cancel());
+          _wake();
+          return;
+        }
         _buffer.write(latin1.decode(bytes));
-        var text = _buffer.toString();
-        var newline = text.indexOf('\n');
-        while (newline >= 0) {
-          _lines.add(text.substring(0, newline).replaceAll('\r', ''));
-          text = text.substring(newline + 1);
-          newline = text.indexOf('\n');
+        final text = _buffer.toString();
+        var start = 0;
+        for (
+          var newline = text.indexOf('\n');
+          newline >= 0;
+          newline = text.indexOf('\n', start)
+        ) {
+          _lines.add(text.substring(start, newline).replaceAll('\r', ''));
+          start = newline + 1;
         }
         _buffer
           ..clear()
-          ..write(text);
+          ..write(text.substring(start));
         _wake();
       },
       onError: (Object error) {
@@ -160,12 +182,17 @@ final class _SmtpSession {
     waiting?.complete();
   }
 
-  /// The next complete reply: its code and its lines' text.
+  /// The next complete reply: its code and its lines' text. All of it has
+  /// to arrive within the timeout, not each part of it.
   Future<({int code, List<String> lines})> _reply() async {
+    final started = Stopwatch()..start();
     final text = <String>[];
     while (true) {
       while (_lines.isEmpty) {
         if (_error case final error?) {
+          if (error is SmtpException) {
+            throw error;
+          }
           throw SmtpException.connection('Connection failed: $error', error);
         }
         if (_done) {
@@ -173,9 +200,9 @@ final class _SmtpSession {
         }
         final waiting = _waiting = Completer<void>();
         await waiting.future.timeout(
-          _config.timeout,
+          _config.timeout - started.elapsed,
           onTimeout: () => throw SmtpException(
-            'No reply from ${_config.host}:${_config.port} within '
+            'No complete reply from ${_config.host}:${_config.port} within '
             '${_config.timeout.inSeconds}s.',
           ),
         );
@@ -188,6 +215,7 @@ final class _SmtpSession {
       text.add(line.length > 4 ? line.substring(4) : '');
       // "250-..." continues, "250 ..." ends the reply.
       if (line.length < 4 || line[3] != '-') {
+        _received = 0;
         return (code: code, lines: text);
       }
     }
@@ -254,6 +282,7 @@ final class _SmtpSession {
       }
       _lines.clear();
       _buffer.clear();
+      _received = 0;
       _listen();
       extensions = await _ehlo();
     } else if (!secure && _config.requireTls) {
