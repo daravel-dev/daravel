@@ -136,7 +136,19 @@ final class CoreTransport implements daravel.ServerTransport {
       server._release();
       rethrow;
     }
+    if (core.isBeside) {
+      _warn(
+        'Port ${server.port}: another process of this user serves on it too, '
+        'and the two share the requests from now on. That is right only '
+        'during a handover, until the old one has been stopped (SIGTERM).',
+      );
+    }
     return server;
+  }
+
+  static void _warn(String message) {
+    final logger = daravel.Container.currentOrNull?.tryMake<daravel.Logger>();
+    logger == null ? stderr.writeln(message) : logger.warning(message);
   }
 
   @override
@@ -146,6 +158,9 @@ final class CoreTransport implements daravel.ServerTransport {
     backend: 'its own core',
     backendVersion: daravelNativeVersion,
     platform: platformText(),
+    // The finalizer of [NativeCore] ends the loop with the isolate, and its
+    // part of the port with that.
+    closesWithIsolate: true,
   );
 
   @override

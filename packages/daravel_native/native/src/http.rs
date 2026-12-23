@@ -125,6 +125,8 @@ struct Conn {
 
 pub struct Https {
     listener: Option<(TcpListener, Lease)>,
+    /// Whether another process listened on the port before.
+    pub beside: bool,
     limits: Limits,
     list: Vec<Option<Conn>>,
     free: Vec<usize>,
@@ -170,6 +172,7 @@ impl Default for Https {
         let none = Duration::ZERO;
         Https {
             listener: None,
+            beside: false,
             limits: Limits {
                 head_bytes: 0,
                 head_fields: 0,
@@ -203,10 +206,11 @@ impl Https {
     }
 
     pub fn listen(&mut self, addr: SocketAddr, shared: bool, limits: Limits, cx: &mut Cx) -> io::Result<u16> {
-        let (mut l, lease) = listener::bind(addr, shared)?;
+        let (mut l, lease, beside) = listener::bind(addr, shared)?;
         cx.registry.register(&mut l, LISTENER, Interest::READABLE)?;
         let port = l.local_addr()?.port();
         self.listener = Some((l, lease));
+        self.beside = beside;
         self.limits = limits;
         self.draining = false;
         Ok(port)
@@ -546,16 +550,14 @@ impl Https {
         self.accepting = true;
         if let Some((mut l, _lease)) = self.listener.take() {
             let _ = cx.registry.deregister(&mut l);
+            drop(l); // Before the lease.
         }
         for k in 0..self.list.len() {
             if self.between(k) {
                 // What it sent may wait to be read.
                 self.read(k, true, cx);
             }
-            if self.between(k)
-                && self.list[k].as_ref().is_some_and(|c| c.served)
-                && !cx.queue.has(Self::token(k).0)
-            {
+            if self.between(k) && self.list[k].as_ref().is_some_and(|c| c.served) && !cx.queue.has(Self::token(k).0) {
                 self.drop(k, cx);
                 continue;
             }
@@ -579,6 +581,7 @@ impl Https {
     pub fn end(&mut self, cx: &mut Cx) {
         if let Some((mut l, _lease)) = self.listener.take() {
             let _ = cx.registry.deregister(&mut l);
+            drop(l); // Before the lease.
         }
         self.accepting = true;
         self.more = false;

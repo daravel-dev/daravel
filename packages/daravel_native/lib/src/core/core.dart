@@ -524,8 +524,15 @@ final class NativeCore implements Finalizable {
     _listening = true;
     _keepAlive();
     _schedule();
-    return n;
+    _isBeside = n >> 16 != 0;
+    return n & 0xFFFF;
   }
+
+  /// Whether another process listened on the port of [listen] before, and
+  /// has its part of the new connections since. True for the first isolate
+  /// of this process on that port only.
+  bool get isBeside => _isBeside;
+  bool _isBeside = false;
 
   /// Connections of the server that are not idle.
   int get connections => _connections & 0xFFFFFFFF;

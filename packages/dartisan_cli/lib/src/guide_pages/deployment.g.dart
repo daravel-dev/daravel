@@ -1078,13 +1078,14 @@ A fall back is a note: it does not fail `doctor --production`. Run it on the
 machine that serves, in the build bundle: the machine that builds can have
 another C library or CPU.
 
-`APP_ISOLATES` isolates (up to 1024) share one native server on the port. That
-server is not told when an isolate ends without closing (an
+With `relic`, `APP_ISOLATES` isolates (up to 1024) share one native server on
+the port. That server is not told when an isolate ends without closing (an
 `OutOfMemoryError`, a stack overflow, a worker killed because its loop hung):
 it goes on handing the lost worker its share of the new connections, which
-nobody answers. So a server that loses a worker on this engine says so at
-`error`, drains the others and ends with exit code 1, where on `dart:io` the
-supervisor replaces the worker. Run it under something that starts it again
+nobody answers. So a server that loses a worker on `relic` says so at `error`,
+drains the others and ends with exit code 1, where on `dart:io` and on
+[Daravel's own core](#daravels-own-core) the supervisor replaces the worker
+alone. Run it under something that starts it again
 after a failure: systemd's `Restart=on-failure` (or `always`, as in the units
 below), Docker's `--restart on-failure` or `unless-stopped` (`restart:` in
 Compose), Kubernetes' `restartPolicy: Always`, or `APP_PROCESSES`. Without
@@ -1322,8 +1323,10 @@ The sections above describe `relic`. The core is closer to `dart:io`:
 `Expect`, request bodies, unusual methods and the `HTTP_MAX_*` limits behave
 as there, and like `dart:io` it refuses a trailer after a chunked body and an
 empty line before a request. `HTTP_NATIVE_CHUNKED_BODIES` does not apply to
-it: it takes a chunked body as `dart:io` does. `HTTP_NATIVE_MAX_CONNECTIONS`
-counts WebSockets too. What it does otherwise, on purpose:
+it: it takes a chunked body as `dart:io` does. A worker isolate that is lost
+is replaced as there: its connections close, and the others serve on, on the
+same port. `HTTP_NATIVE_MAX_CONNECTIONS` counts WebSockets too. What it does
+otherwise, on purpose:
 
 - **It refuses more requests.** `400`, and the connection closes, where
   `dart:io` serves the request: no `Host` field on HTTP/1.1; a field continued
@@ -1358,6 +1361,10 @@ counts WebSockets too. What it does otherwise, on purpose:
   client that leaves before it read the answer is not a failed write.
 - **A burst that is read in one go is admitted together**, so
   `HTTP_MAX_QUEUE_DELAY` refuses only what comes after it.
+- **Two servers of one user can listen on one port** (Linux), and then share
+  its requests: that is for a handover to a new process. One started beside
+  another by mistake does not fail with `Address already in use`; it logs a
+  `warning` with the port.
 - **If the core itself fails**, its isolate loses the connections it had, logs
   that, and serves on; at the fourth time within a minute the process ends
   with exit code 70. Run it under something that starts it again (above).

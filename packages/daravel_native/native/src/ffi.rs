@@ -18,7 +18,7 @@ use crate::http::Limits;
 use crate::json;
 
 /// Changes with every change of a signature or a record.
-pub const ABI: i32 = 4;
+pub const ABI: i32 = 5;
 
 type Post = unsafe extern "C" fn(i64, i64) -> bool;
 static POST: OnceLock<Post> = OnceLock::new();
@@ -286,7 +286,8 @@ pub unsafe extern "C" fn dn_more(l: i64, to: *mut u8, cap: i64) -> i64 {
     l.with(|core| core.more(to))
 }
 
-/// Listens; the port, or minus the error number of the system.
+/// Listens; the port in the lower 16 bits, and in the next whether another
+/// process listened on it before; or minus the error number of the system.
 ///
 /// # Safety
 /// `ip` points to `ip_len` (4 or 16) bytes.
@@ -333,7 +334,7 @@ pub unsafe extern "C" fn dn_listen(
         connections: usize::try_from(max_connections).ok().filter(|n| *n > 0).unwrap_or(usize::MAX),
     };
     l.with(|core| match core.listen(SocketAddr::new(ip, port), shared, limits) {
-        Ok(port) => port as i64,
+        Ok(port) => port as i64 | (core.beside() as i64) << 16,
         Err(e) => -(e.raw_os_error().unwrap_or(5) as i64),
     })
 }
