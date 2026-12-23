@@ -396,8 +396,13 @@ Nothing in `packages/*/lib` was changed. Line numbers are those of 1cccc1556.
    refusal costs CPU of the same two cores: on native 17,500 refusals a second
    took the room of about 1,000 good answers. Proposal: limit the rate in the
    proxy; there is nothing obviously wasteful to point at in the refusal itself.
-   Open: `dart:io` spends about 50 µs of processor time on each refusal, native
-   about 25, and storm-door-133 answers those the kernel dropped before.
+   storm-door-133 answers those the kernel dropped before. A refusal costs 47 µs
+   of processor time through `dart:io` and 21 µs as bytes before its parser, of
+   which three quarters are the kernel's (one read, one write, the event queue)
+   and a tenth is Dart code: there is no second half to save. At first one in ten
+   still went through `dart:io`, the first after each request that was served;
+   without that, four storms in turns gave 2,279 and 2,037 good answers a second
+   before and 2,636 and 2,379 after, of 4,000.
 
 8. **200 slow readers of an 8 MB answer held 1.8 GB on `dart:io`** (668 MB on native):
    `Response.text` keeps each body whole in memory until its client has read it.

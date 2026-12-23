@@ -831,11 +831,15 @@ final class RequestFramingSocket extends Stream<Uint8List> implements Socket {
   /// Half of its idle timeout, or `null` when it has none.
   final int? _unseenUs;
 
-  /// When `dart:io` was last given a request, on [_clock]; [_unknown] when
-  /// that was while none was refused, and nobody looked at the clock. The
-  /// next one is then left to `dart:io`.
+  /// When `dart:io` was last given a request, on [_clock], or a while before
+  /// that: see [tick].
   int _seenUs = _clock.elapsedMicroseconds;
-  static const int _unknown = -1;
+
+  /// Reads the clock for all connections, every few milliseconds while there
+  /// are requests: a look at it for each request that is served would cost
+  /// more than the rest of what is done here.
+  static void tick() => _lastTickUs = _clock.elapsedMicroseconds;
+  static int _lastTickUs = _clock.elapsedMicroseconds;
   static final Stopwatch _clock = Stopwatch()..start();
 
   /// How many requests were refused since then. `dart:io` reads no request
@@ -852,9 +856,7 @@ final class RequestFramingSocket extends Stream<Uint8List> implements Socket {
     final unseenUs = _unseenUs;
     return _unseen < _mostUnseen &&
         !_ending &&
-        (unseenUs == null ||
-            (_seenUs != _unknown &&
-                _clock.elapsedMicroseconds - _seenUs < unseenUs));
+        (unseenUs == null || _clock.elapsedMicroseconds - _seenUs < unseenUs);
   }
 
   /// The writes under way, failed by [_failPending].
@@ -988,7 +990,8 @@ final class RequestFramingSocket extends Stream<Uint8List> implements Socket {
           handleData: (bytes, sink) {
             final refusal = _refusal;
             if (refusal == null || !(_refuses?.call() ?? true)) {
-              _seenUs = _unknown;
+              _unseen = 0;
+              _seenUs = _lastTickUs;
               if (_framing.take(bytes) case final handed?) {
                 sink.add(handed);
               }

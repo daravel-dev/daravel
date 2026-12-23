@@ -1314,7 +1314,9 @@ final class ServerEngine {
     _poolStandingUs = 0;
     final limitUs = options.maxQueueDelay?.inMicroseconds;
     final controller = _controller;
+    RequestFramingSocket.tick();
     _lagTimer = Timer.periodic(lagTick, (timer) {
+      RequestFramingSocket.tick();
       final now = _lagClock.elapsedMicroseconds;
       final late = (now - _lagExpectedUs).clamp(0, 1 << 40);
       // Up by a short moving average: a single late tick (a GC pause) does

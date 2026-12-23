@@ -230,4 +230,36 @@ void main() {
       expect(refused, 97);
     },
   );
+
+  test('a request right after one that was served is refused as well, without '
+      'dart:io', () async {
+    final server = await ServerSocket.bind('127.0.0.1', 0);
+    addTearDown(server.close);
+    final answer = utf8.encode('no');
+    var isRefusing = false;
+    var handed = 0;
+    server.listen((connection) {
+      // Closed with its connection.
+      // ignore: close_sinks
+      final socket = RequestFramingSocket(
+        connection,
+        refusal: (_) => answer,
+        refuses: () => isRefusing,
+        idleTimeout: const Duration(minutes: 1),
+      );
+      socket.listen((_) {
+        handed++;
+        socket.add(answer);
+      });
+    });
+    final one = await Socket.connect('127.0.0.1', server.port);
+    addTearDown(one.destroy);
+    final taken = StreamIterator(one);
+    for (var i = 0; i < 20; i++) {
+      isRefusing = i.isOdd;
+      one.write('GET / HTTP/1.1\r\nHost: a\r\n\r\n');
+      expect(await taken.moveNext(), isTrue);
+    }
+    expect(handed, 10);
+  });
 }
