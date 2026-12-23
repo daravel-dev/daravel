@@ -270,16 +270,16 @@ final class PgWriter {
   void terminate() => _raw(Uint8List.fromList(const [0x58, 0, 0, 0, 4]));
 
   /// Whether code that is not ours may run when [bindings] are written: the
-  /// `toJson` of a value, or its way to go through what it holds.
+  /// `toJson` of a value, its way to go through what it holds, or what its
+  /// [pg.Type] makes of it.
   static bool hasCode(List<Object?> bindings) {
     for (final binding in bindings) {
-      final value = binding is pg.TypedValue ? binding.value : binding;
-      if (value != null &&
-          value is! String &&
-          value is! num &&
-          value is! bool &&
-          value is! DateTime &&
-          value is! Uint8List) {
+      if (binding != null &&
+          binding is! String &&
+          binding is! num &&
+          binding is! bool &&
+          binding is! DateTime &&
+          binding is! Uint8List) {
         return true;
       }
     }
