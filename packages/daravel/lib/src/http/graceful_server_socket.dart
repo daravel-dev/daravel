@@ -1,7 +1,9 @@
 import 'dart:async';
 import 'dart:collection';
 import 'dart:io';
+import 'dart:math' as math;
 
+import 'open_files.dart';
 import 'server_engine.dart';
 
 /// A [ServerSocket] whose stream of connections ends only when [finish] is
@@ -52,10 +54,16 @@ final class GracefulServerSocket extends StreamView<Socket>
   static const Duration _pace = Duration(milliseconds: 1);
 
   /// How many connections wait at most to be handed on: with more, it is no
-  /// burst, and all are, for the server to refuse what it cannot do. On the
-  /// last call of [stopAccepting] no more than these are taken in: each holds
-  /// a file.
+  /// burst, and all are, for the server to refuse what it cannot do.
   static const int mostWaiting = 512;
+
+  /// How many connections the last call of [stopAccepting] takes in at most.
+  ///
+  /// What bounds it first is the files the process may still open
+  /// ([OpenFiles.room]). This is the bound for the memory: a connection that
+  /// waits holds about 3 KB, and as much again in the kernel. The time is no
+  /// bound: to refuse as many takes a fraction of a second.
+  static const int mostTakenIn = 8192;
 
   /// Binds [address]:[port] ([ServerSocket.bind], [shared] as there, and
   /// then [listeners] times); each connection accepted is handed on through
@@ -147,10 +155,13 @@ final class GracefulServerSocket extends StreamView<Socket>
   void _arrived(Socket connection) {
     if (_isLastCall) {
       _waiting.add(connection);
-      if (_waiting.length >= mostWaiting && !_isFull.isCompleted) {
-        _isFull.complete();
-        // Now, before the next one is accepted.
-        unawaited(_closeListeners());
+      if (_waiting.length >= _roomUntil && !_isFull.isCompleted) {
+        _lookForRoom();
+        if (_waiting.length >= _roomUntil) {
+          _isFull.complete();
+          // Now, before the next one is accepted.
+          unawaited(_closeListeners());
+        }
       }
       return;
     }
@@ -199,8 +210,10 @@ final class GracefulServerSocket extends StreamView<Socket>
   static const Duration lastCall = Duration(seconds: 2);
 
   /// Accepts who has connected already, for [lastCall] or half of [within]
-  /// and [mostWaiting] of them at most, and then no more; those accepted stay
-  /// with the server listening on this stream. Idempotent: every caller gets
+  /// and [mostTakenIn] of them at most, or as many as there are files for
+  /// ([room], asked again and again: the other workers take from the same),
+  /// and then no more; those accepted stay with the server listening on this
+  /// stream. Idempotent: every caller gets
   /// the same future, which completes once the listening sockets are closed
   /// and all are handed on, or [within] has passed: whoever is left then is
   /// let go without an answer.
@@ -209,21 +222,52 @@ final class GracefulServerSocket extends StreamView<Socket>
   /// request, and closing the listening socket resets it.
   /// They are handed on once the listening sockets are closed: a request
   /// served in between lets others connect behind it.
-  Future<void> stopAccepting({Duration within = const Duration(seconds: 4)}) =>
-      _stopping ??= _stopAccepting(within);
+  Future<void> stopAccepting({
+    Duration within = const Duration(seconds: 4),
+    Duration? longestWait,
+    int? Function() room = OpenFiles.room,
+  }) => _stopping ??= _stopAccepting(within, longestWait, room);
+
+  /// Whether those of the last call that are handed on have waited for too
+  /// long to be served, and are better refused: longer than `longestWait`
+  /// since it ended, or than three quarters of the time that was left then.
+  /// The last quarter is for the answers, to them and to those before them.
+  bool get isLate => _isLate;
+  bool _isLate = false;
 
   Future<void>? _stopping;
   bool _isLastCall = false;
 
-  /// Completes when [mostWaiting] have come on the last call.
+  /// Completes when no more can be taken in on the last call.
   final Completer<void> _isFull = Completer<void>();
 
-  Future<void> _stopAccepting(Duration within) async {
+  int? Function() _room = OpenFiles.room;
+
+  /// How many may wait until the files are looked at again.
+  int _roomUntil = 0;
+
+  /// Half of the room at a time, for the other workers take from it as well;
+  /// what is left once that is little is not worth a look for each.
+  void _lookForRoom() {
+    final room = _room() ?? mostWaiting - _waiting.length;
+    _roomUntil = math.min(
+      mostTakenIn,
+      _waiting.length + (room < 32 ? 0 : math.min(room ~/ 2, 512)),
+    );
+  }
+
+  Future<void> _stopAccepting(
+    Duration within,
+    Duration? longestWait,
+    int? Function() room,
+  ) async {
     final watch = Stopwatch()..start();
     _accepting = false;
     _portion?.cancel();
     _portion = null;
     _handOnAll();
+    _room = room;
+    _lookForRoom();
     _isLastCall = true;
     final half = within ~/ 2;
     await _takeIn(half < lastCall ? half : lastCall);
@@ -231,7 +275,13 @@ final class GracefulServerSocket extends StreamView<Socket>
     _isLastCall = false;
     // A few at a time, so that what else there is to do is done as well: the
     // answers to those before them, and the timers of the stop.
+    final ended = watch.elapsed;
+    final most = (within - ended) * 0.75;
+    final late =
+        ended +
+        (longestWait != null && longestWait < most ? longestWait : most);
     while (_waiting.isNotEmpty) {
+      _isLate = watch.elapsed > late;
       if (watch.elapsed >= within) {
         for (final connection in _waiting) {
           connection.destroy();
@@ -246,8 +296,8 @@ final class GracefulServerSocket extends StreamView<Socket>
     }
   }
 
-  /// Accepts until nobody waits, or [atMost] has passed, or as many have come
-  /// as it keeps ([mostWaiting]), or somebody else closes the listeners.
+  /// Accepts until nobody waits, or [atMost] has passed, or there is no room
+  /// for more, or somebody else closes the listeners.
   ///
   /// Nothing tells how many wait. But `dart:io` reports connections as they
   /// come, up to [_reported] to each of the [listeners] that the isolate

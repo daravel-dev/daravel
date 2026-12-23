@@ -736,7 +736,8 @@ terbuka.
 `HTTP_REQUEST_TIMEOUT` mulai dihitung ketika handler mulai, dan sebuah
 request menunggu selama handler di depannya berjalan. Dengan sebuah angka,
 itu juga berlaku selagi server melakukan drain; dengan `auto`, seluruh
-antrean dimulai saat itu, karena tidak ada lagi yang menyusul. Handler yang
+antrean dimulai saat itu, karena tidak ada lagi yang menyusul, kecuali bila
+server berhenti di tengah badai. Handler yang
 dihentikan timeout mengembalikan gilirannya sementara pekerjaannya masih
 berlanjut, sehingga di belakang layanan yang tidak menjawab, lebih dari N
 bisa sedang bekerja. Klien yang menyerah selagi request-nya menunggu tidak
@@ -1134,10 +1135,14 @@ server menguras koneksinya dengan urutan berikut:
 
 1. `/up` dan `/up/ready` menjawab `503`, sehingga load balancer atau
    platform berhenti mengirim trafik baru ke sini.
-2. Server menerima koneksi yang sudah menunggu di kernel, 512 untuk setiap
-   worker dan paling lama dua detik (separuh `SHUTDOWN_TIMEOUT` bila itu
-   lebih singkat), lalu berhenti menerima. Saat badai bisa lebih banyak yang
-   menunggu: sisanya di-reset. Koneksi yang baru saja diterima
+2. Server menerima koneksi yang sudah menunggu di kernel, paling lama dua
+   detik (separuh `SHUTDOWN_TIMEOUT` bila itu lebih singkat), lalu berhenti
+   menerima. Satu worker menerima sampai 8.192 koneksi, dan tidak lebih dari
+   file yang masih bisa dibuka: seperempat batasnya (`ulimit -n`) tetap
+   kosong untuk aplikasi. Sisanya di-reset. Saat badai jumlahnya bisa ribuan
+   request: semuanya dinilai seperti sebelum berhenti
+   (`HTTP_MAX_QUEUE_DELAY`, `HTTP_MAX_IN_FLIGHT`), dan yang tidak kebagian
+   waktu mendapat `503` dengan `Retry-After`. Koneksi yang baru saja diterima
    dan request-nya masih dalam perjalanan tetap dipertahankan dan
    dijawab, paling lama `ServeOptions.drainGrace` (bawaan 250 ms, dibatasi
    `SHUTDOWN_TIMEOUT`).

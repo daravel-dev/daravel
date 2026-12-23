@@ -804,6 +804,7 @@ final class RequestFramingSocket extends Stream<Uint8List> implements Socket {
     this.stallCheck = defaultStallCheck,
     this._refusal,
     this._refuses,
+    this._closes,
     Duration? idleTimeout,
   }) : _peer = _peerOf(_inner),
        _unseenUs = idleTimeout == null ? null : idleTimeout.inMicroseconds ~/ 2;
@@ -825,6 +826,10 @@ final class RequestFramingSocket extends Stream<Uint8List> implements Socket {
   /// asked first, so that a request costs next to nothing more while none
   /// is.
   final bool Function()? _refuses;
+
+  /// Whether a connection ends with the refusal, whose bytes say so: while the
+  /// server stops.
+  final bool Function()? _closes;
 
   /// For how long `dart:io` may be shown nothing of a connection in use: it
   /// closes one that it takes for idle, and knows only of what it reads.
@@ -886,6 +891,9 @@ final class RequestFramingSocket extends Stream<Uint8List> implements Socket {
 
   /// Whether [close] or [destroy] was called: nothing is written any more.
   bool _ending = false;
+
+  /// Whether the last request was refused, and the connection closed with it.
+  bool _isRefusedForGood = false;
 
   bool get _mayRefuse {
     final unseenUs = _unseenUs;
@@ -1023,6 +1031,9 @@ final class RequestFramingSocket extends Stream<Uint8List> implements Socket {
       .transform(
         StreamTransformer<Uint8List, Uint8List>.fromHandlers(
           handleData: (bytes, sink) {
+            if (_isRefusedForGood) {
+              return; // Sent before the client read that it was the last.
+            }
             final refusal = _refusal;
             if (refusal == null || !(_refuses?.call() ?? true)) {
               _unseen = 0;
@@ -1042,6 +1053,10 @@ final class RequestFramingSocket extends Stream<Uint8List> implements Socket {
                   // Client gone.
                   _inner.done.ignore();
                   _inner.add(answer);
+                  if (_closes?.call() ?? false) {
+                    _isRefusedForGood = true;
+                    close().ignore();
+                  }
                   return;
                 }
               }

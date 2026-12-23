@@ -690,8 +690,8 @@ Outside production the delay limit is off, and `HTTP_MAX_IN_FLIGHT` is off
 unless set: then nothing bounds the line but the open connections. `HTTP_REQUEST_TIMEOUT`
 starts when the handler does, and a request waits for as long as the
 handlers before it take. With a number that also holds while the server
-drains; with `auto` the whole line starts then, for nothing is behind it. A
-handler the timeout cuts off gives its turn back while
+drains; with `auto` the whole line starts then, for nothing is behind it,
+unless the server stops in a storm. A handler the timeout cuts off gives its turn back while
 what it was doing goes on, so behind a service that does not answer more
 than N can be at work. A client that gives up while its request waits is
 not noticed: the handler still runs when its turn comes, as it would have
@@ -1059,10 +1059,14 @@ drains in this order:
 
 1. `/up` and `/up/ready` answer `503`, so the load balancer or the
    platform stops sending new traffic here.
-2. It takes in the connections that already wait in the kernel, 512 for
-   each worker and for two seconds at most (half of `SHUTDOWN_TIMEOUT` if
-   that is less), and stops accepting. In a storm more may wait: those are
-   reset. The connections accepted just
+2. It takes in the connections that already wait in the kernel, for two
+   seconds at most (half of `SHUTDOWN_TIMEOUT` if that is less), and stops
+   accepting. A worker takes in up to 8,192, and no more than there are
+   files for: a quarter of the limit (`ulimit -n`) stays free for the
+   application. Whoever is left is reset. In a storm that can be thousands
+   of requests: they are judged as before the stop (`HTTP_MAX_QUEUE_DELAY`,
+   `HTTP_MAX_IN_FLIGHT`), and those there is no time for get their `503`
+   with `Retry-After`. The connections accepted just
    before, whose request is still on its way, are kept and answered, for
    up to `ServeOptions.drainGrace` (250 ms by default, bounded by
    `SHUTDOWN_TIMEOUT`).

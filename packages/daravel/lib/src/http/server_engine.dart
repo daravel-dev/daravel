@@ -1306,7 +1306,7 @@ final class ServerEngine {
   void _startLagTimer(int start) {
     if ((options.maxQueueDelay == null && _controller == null) ||
         _lagTimer != null ||
-        _stopping) {
+        _done.isCompleted) {
       return;
     }
     _lagUs = 0;
@@ -1536,10 +1536,11 @@ final class ServerEngine {
   }
 
   /// Whether [ServeOptions.maxInFlight] or [ServeOptions.maxQueueDelay] is
-  /// reached.
+  /// reached, or a stop has more to answer than it has time for
+  /// ([GracefulServerSocket.isLate]).
   bool _overloadedAt(int nowUs) {
     final limit = options.maxInFlight;
-    if (limit != null && _inFlight >= limit) {
+    if (limit != null && _inFlight >= limit || (_socket?.isLate ?? false)) {
       return true;
     }
     final delay = options.maxQueueDelay;
@@ -1777,9 +1778,16 @@ final class ServerEngine {
         path == _doctorPath) {
       return null;
     }
+    if (_stopping && _asksForUpgrade(request)) {
+      return null; // [_mustShed] looks whether it is a handshake.
+    }
     _countShed(method, path);
-    return _refusals[RetryAfterSpread.next()];
+    return (_stopping ? _lastRefusals : _refusals)[RetryAfterSpread.next()];
   }
+
+  /// Whether the head of [request], given whole, may have an `Upgrade` field.
+  static bool _asksForUpgrade(Uint8List request) =>
+      latin1.decode(request).toLowerCase().contains('\nupgrade');
 
   /// The answer to a request that is not let in, where [Response]s are
   /// written.
@@ -1796,10 +1804,18 @@ final class ServerEngine {
   static const String _refusalBody = '{"message":"Service Unavailable"}';
 
   /// The answer of [_refuseUnread] for each `Retry-After`.
-  static final Map<String, Uint8List> _refusals = {
+  static final Map<String, Uint8List> _refusals = _refusalsWith('');
+
+  /// The same while the server stops: the connection closes behind it.
+  static final Map<String, Uint8List> _lastRefusals = _refusalsWith(
+    'connection: close\r\n',
+  );
+
+  static Map<String, Uint8List> _refusalsWith(String header) => {
     for (final seconds in const ['1', '2', '3'])
       seconds: utf8.encode(
         'HTTP/1.1 503 Service Unavailable\r\n'
+        '$header'
         'content-type: application/json; charset=utf-8\r\n'
         'cache-control: no-store\r\n'
         'retry-after: $seconds\r\n'
@@ -1822,6 +1838,8 @@ final class ServerEngine {
       final String reason;
       if (limit != null && _inFlight >= limit) {
         reason = '$limit requests in flight (HTTP_MAX_IN_FLIGHT=$limit)';
+      } else if (_socket?.isLate ?? false) {
+        reason = 'more had connected before the stop than it has time for';
       } else {
         String ms(int us) => (us / 1000).toStringAsFixed(0);
         final lag = _currentLagUs(ServeClock.read());
@@ -1978,7 +1996,8 @@ final class ServerEngine {
       wrap: (connection) => RequestFramingSocket(
         connection,
         refusal: _refuseUnread,
-        refuses: () => !_stopping && _overloadedAt(ServeClock.read()),
+        refuses: () => _overloadedAt(ServeClock.read()),
+        closes: () => _stopping,
         idleTimeout: options.idleTimeout,
       ),
     );
@@ -2390,13 +2409,10 @@ final class ServerEngine {
     // listener's end no longer does it), so also when a step below throws.
     try {
       app.serverStopping(options.shutdownTimeout);
-      _lagTimer?.cancel();
-      _lagTimer = null;
-      // Nor does anybody read the line any more: the first in it tells.
-      _door?.reset();
-      if (_controller case final controller?) {
-        // Nobody moves the limit from here on: the requests in line are
-        // the last, and all start now.
+      // Until the last answer who comes is judged as before, by the lag
+      // timer, the door and the limit: a stop in a storm has thousands left
+      // to answer. Outside of one the requests in line all start now.
+      if (_controller case final controller? when !(_door?.isClosed ?? false)) {
         _applyLimit(controller.reset());
       }
       for (final subscription in _signals) {
@@ -2439,6 +2455,7 @@ final class ServerEngine {
           // what is left goes by meanwhile.
           await socket.stopAccepting(
             within: options.shutdownTimeout - drainWatch.elapsed,
+            longestWait: options.maxQueueDelay,
           );
           final rest = options.shutdownTimeout - drainWatch.elapsed;
           final grace = options.drainGrace < rest ? options.drainGrace : rest;
@@ -2502,6 +2519,8 @@ final class ServerEngine {
         stackTrace: stackTrace,
       );
     } finally {
+      _lagTimer?.cancel();
+      _lagTimer = null;
       if (!_closed.isCompleted) {
         _closed.complete();
       }
