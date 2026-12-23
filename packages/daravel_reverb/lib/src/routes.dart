@@ -2,9 +2,11 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
+import 'dart:typed_data';
 
 import 'package:daravel/daravel.dart';
 
+import 'apps.dart';
 import 'config.dart';
 import 'report.dart';
 import 'server.dart';
@@ -86,6 +88,10 @@ abstract final class ReverbDashboard {
   /// How long the dashboard waits for `REVERB_METRICS_URL`.
   static const Duration metricsTimeout = Duration(seconds: 2);
 
+  /// The most bytes of `REVERB_METRICS_URL` it keeps: far above the series
+  /// of a server with thousands of applications.
+  static const int _maxMetrics = 16 << 20;
+
   /// The report the dashboard shows: of `REVERB_METRICS_URL` when set,
   /// else of this process. A server that cannot be read is a
   /// [MetricsUnreachable], whose message names neither the URL nor the
@@ -128,89 +134,122 @@ abstract final class ReverbDashboard {
     // dart:io directly, redirects not followed: the token goes to the
     // host named, and to no other one a redirect points at.
     final client = HttpClient()..connectionTimeout = metricsTimeout;
+    final String body;
     try {
-      final int status;
-      final String body;
-      try {
-        final request = await client.getUrl(uri).timeout(metricsTimeout);
-        request.followRedirects = false;
-        if (token != null && token.isNotEmpty) {
-          request.headers.set(HttpHeaders.authorizationHeader, 'Bearer $token');
-        }
-        final response = await request.close().timeout(metricsTimeout);
-        status = response.statusCode;
-        body = await utf8.decodeStream(response).timeout(metricsTimeout);
-      } on Object {
-        throw const MetricsUnreachable('no answer from REVERB_METRICS_URL');
+      final request = await client.getUrl(uri).timeout(metricsTimeout);
+      request.followRedirects = false;
+      if (token != null && token.isNotEmpty) {
+        request.headers.set(HttpHeaders.authorizationHeader, 'Bearer $token');
       }
+      final response = await request.close().timeout(metricsTimeout);
+      final status = response.statusCode;
       if (status < 200 || status >= 300) {
         throw MetricsUnreachable('REVERB_METRICS_URL answered $status');
       }
-      return ReverbReport.parse(body);
+      final bytes = BytesBuilder(copy: false);
+      await response
+          .forEach((chunk) {
+            bytes.add(chunk);
+            if (bytes.length > _maxMetrics) {
+              throw const MetricsUnreachable('REVERB_METRICS_URL is too long');
+            }
+          })
+          .timeout(metricsTimeout);
+      body = utf8.decode(bytes.takeBytes());
+    } on MetricsUnreachable {
+      rethrow;
+    } on Object {
+      throw const MetricsUnreachable('no answer from REVERB_METRICS_URL');
     } finally {
       client.close(force: true);
     }
+    return ReverbReport.parse(body);
   }
 
-  /// The applications served, without their secrets: those of
-  /// `REVERB_APP_*` and `REVERB_APPS`, or of the `reverb_apps` table. A row
-  /// whose settings are refused is listed by its id and key with the
-  /// reason (`refused`), and the others still are.
+  /// The most rows of the `reverb_apps` table [apps] lists.
+  static const int _maxRows = 500;
+
+  /// The applications of the provider the Pusher server asks, without
+  /// their secrets: those of `REVERB_APP_*` and `REVERB_APPS`, or of the
+  /// `reverb_apps` table. A row whose settings are refused is listed by its
+  /// id and key with the reason (`refused`), and the others still are.
+  /// `note` says when there are more, or when the provider is the
+  /// application's own, which finds applications but cannot list them.
   static Future<Map<String, Object?>> apps() async {
     final config = _container.make<ConfigRepository>();
-    final reverb = config.section<ReverbConfig>();
+    final listed = config.section<ReverbConfig>().apps;
     final settings = config.section<BroadcastConfig>();
-    final own = settings.serves ? BroadcastApp.fromConfig(settings) : null;
-    final listed = <Map<String, Object?>>[];
-    if (reverb.source == ReverbAppsSource.database) {
-      final rows = await _container
-          .make<DatabaseManager>()
-          .table('reverb_apps')
-          .orderBy('app_id')
-          .limit(500)
-          .get();
-      for (final row in rows) {
-        final where = 'reverb_apps row ${row['app_id']}';
-        String? refused;
-        try {
-          final app = ReverbConfig.appFromMap({
-            for (final MapEntry(:key, :value) in row.entries)
-              key:
-                  (key == 'allowed_origins' || key == 'rate_limiting') &&
-                      value is String &&
-                      value.isNotEmpty
-                  ? jsonDecode(value)
-                  : value,
-          }, where);
-          if (app.id != own?.id) {
-            listed.add(app.toPublicMap());
-          }
-        } on ConfigException catch (error) {
-          refused = error.message;
-        } on FormatException catch (error) {
-          refused = '$where: a JSON column is not JSON: ${error.message}.';
-        }
-        if (refused != null) {
-          listed.add({
-            'id': '${row['app_id']}',
-            'key': '${row['key']}',
-            'refused': refused,
-          });
-        }
-      }
-    } else {
-      for (final app in reverb.apps) {
-        if (app.id != own?.id) {
+    Map<String, Object?> public(BroadcastApp app) => {
+      ...app.toPublicMap(),
+      if (settings.serves &&
+          app.id == settings.appId &&
+          !listed.any((other) => identical(other, app)))
+        'settings': true,
+    };
+    final provider = _container.make<BroadcastManager>().server?.apps;
+    if (provider is DatabaseAppProvider) {
+      return _table(provider, public);
+    }
+    final served = switch (provider) {
+      ListAppProvider(:final apps) => apps,
+      SingleAppProvider(:final app) => [?app],
+      null => const <BroadcastApp>[],
+      _ => null,
+    };
+    return {
+      'provider': served == null ? 'custom' : 'config',
+      'apps': [...?served?.map(public)],
+      if (served == null)
+        'note': "The application's own provider cannot list its applications.",
+    };
+  }
+
+  static Future<Map<String, Object?>> _table(
+    DatabaseAppProvider provider,
+    Map<String, Object?> Function(BroadcastApp app) public,
+  ) async {
+    final own = provider.settings;
+    final rows = await provider.database
+        .table(provider.table, connection: provider.connection)
+        .orderBy('app_id')
+        .limit(_maxRows + 1)
+        .get();
+    final listed = <Map<String, Object?>>[if (own != null) public(own)];
+    for (final row in rows.take(_maxRows)) {
+      final where = '${provider.table} row ${row['app_id']}';
+      String refused;
+      try {
+        final app = ReverbConfig.appFromMap({
+          for (final MapEntry(:key, :value) in row.entries)
+            key:
+                (key == 'allowed_origins' || key == 'rate_limiting') &&
+                    value is String &&
+                    value.isNotEmpty
+                ? jsonDecode(value)
+                : value,
+        }, where);
+        // A row with only the id, or the key, of the settings app is still
+        // found by the other.
+        if (app.id != own?.id || app.key != own?.key) {
           listed.add(app.toPublicMap());
         }
+        continue;
+      } on ConfigException catch (error) {
+        refused = error.message;
+      } on FormatException catch (error) {
+        refused = '$where: a JSON column is not JSON: ${error.message}.';
       }
+      listed.add({
+        'id': '${row['app_id']}',
+        'key': '${row['key']}',
+        'refused': refused,
+      });
     }
     return {
-      'provider': reverb.source.name,
-      'apps': [
-        if (own != null) {...own.toPublicMap(), 'settings': true},
-        ...listed,
-      ],
+      'provider': 'database',
+      'apps': listed,
+      if (rows.length > _maxRows)
+        'note': 'The first $_maxRows rows of the table; it has more.',
     };
   }
 

@@ -58,7 +58,9 @@ another name.
 | Google Cloud Storage | `https://storage.googleapis.com` | `auto` | `true` |
 
 Path-style addressing (`endpoint/bucket/key`) is also the way to reach a
-bucket whose name contains dots over HTTPS.
+bucket whose name contains dots over HTTPS. Requests are signed with the
+access key: user info in `AWS_ENDPOINT` (`http://user:password@host`) is not
+used, and is in no URL of the disk.
 
 ## Using the disk
 
