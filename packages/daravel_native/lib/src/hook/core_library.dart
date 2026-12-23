@@ -76,6 +76,10 @@ Future<void> buildCore(
     );
   }
   var library = input.userDefines.path('core_lib');
+  // Another file there runs the hook again. Not said of the fetched one: it
+  // is newer than this run of the hook, for which `dart build` would say
+  // that the build must be rerun; and it looks after what is bundled itself.
+  if (library != null) output.dependencies.add(library);
   if (library == null && (wanted ?? false) && pins != null) {
     final code = input.config.code;
     final target = '${code.targetOS.name}-${code.targetArchitecture.name}';
@@ -89,8 +93,6 @@ Future<void> buildCore(
     }
   }
   if (library == null) return;
-  // A file that changes after this runs the hook, and its check, again.
-  output.dependencies.add(library);
   output.assets.code.add(
     CodeAsset(
       package: input.packageName,
@@ -103,13 +105,15 @@ Future<void> buildCore(
 
 /// The file at [url] with the SHA-256 [sum], from [directory] when a build
 /// before kept it there. Bytes with another sum are never written to a
-/// file, so nothing can load them.
+/// file, so nothing can load them. [environment] (for tests) is where the
+/// proxy is looked for.
 @visibleForTesting
 Future<Uri> releasedLibrary(
   Uri url,
   String sum,
   Uri directory, {
   Duration timeout = const Duration(minutes: 2),
+  Map<String, String>? environment,
 }) async {
   final kept = File.fromUri(
     directory.resolve('core-$sum/${url.pathSegments.last}'),
@@ -122,7 +126,7 @@ Future<Uri> releasedLibrary(
   } on PathNotFoundException {
     // The first build.
   }
-  final bytes = await _fetch(url, timeout);
+  final bytes = await _fetch(url, timeout, environment ?? Platform.environment);
   final got = sha256.convert(bytes).toString();
   if (got != sum) {
     throw BuildError(
@@ -152,17 +156,24 @@ Future<Uri> releasedLibrary(
 }
 
 /// The body of [url]; tried again when the network or the server fails.
-Future<List<int>> _fetch(Uri url, Duration timeout) async {
+Future<List<int>> _fetch(
+  Uri url,
+  Duration timeout,
+  Map<String, String> environment,
+) async {
+  final proxy = _Proxy(environment);
   for (var attempt = 1; ; attempt++) {
     // Closed after each attempt, also after one that took too long: what is
     // still open would keep this process alive.
-    // It takes the proxy of the environment by itself.
     final client = HttpClient()
-      ..connectionTimeout = const Duration(seconds: 30);
+      ..connectionTimeout = const Duration(seconds: 30)
+      ..findProxy = proxy.find;
     try {
       return await _fetchOnce(client, url).timeout(timeout);
-    } on Exception catch (error, stack) {
+    } on Exception catch (caught, stack) {
+      final error = proxy.withoutSetting(caught);
       final refused =
+          error is _ProxySettingException ||
           error is HttpException && error.message.startsWith('status 4');
       if (attempt == _attempts || refused) {
         throw InfraError(
@@ -181,6 +192,77 @@ Future<List<int>> _fetch(Uri url, Duration timeout) async {
     }
     await Future<void>.delayed(Duration(seconds: attempt));
   }
+}
+
+/// The proxy of the environment, which an [HttpClient] would take by itself.
+/// But the errors of `dart:io` quote its setting, which may hold a password,
+/// and a build log is read by many: here they name the variable alone.
+final class _Proxy {
+  _Proxy(this._environment);
+
+  final Map<String, String> _environment;
+
+  /// The variable that names the proxy of the last connection, if it has one.
+  String? _variable;
+
+  String find(Uri url) {
+    final proxy = HttpClient.findProxyFromEnvironment(
+      url,
+      environment: _environment,
+    );
+    if (proxy == 'DIRECT') {
+      _variable = null;
+      return proxy;
+    }
+    // In the order of findProxyFromEnvironment.
+    var name = '${url.scheme}_proxy';
+    if (!_environment.containsKey(name)) name = name.toUpperCase();
+    _variable = name;
+    // What HttpClient makes no host and port of. It also cuts the setting at
+    // the first `/`: with one in the password, half of that is the host.
+    final parts = _usable.firstMatch(proxy);
+    final port = int.parse(parts?[1] ?? '0');
+    if (port < 1 ||
+        port > 65535 ||
+        '@'.allMatches(proxy).length !=
+            '@'.allMatches(_environment[name]!).length) {
+      throw _ProxySettingException(
+        '$name is not usable: it has to be `http://host:port` or '
+        '`http://user:password@host:port`, with no `/`, `;` or space in the '
+        'password. (Its value is not shown.)',
+      );
+    }
+    return proxy;
+  }
+
+  static final RegExp _usable = RegExp(
+    r'^PROXY (?:[^\s:;]+:[^\s;]+@)?(?:\[[^\s;@\]]+\]|[^\s:;@]+):(\d{1,5})$',
+  );
+
+  /// [error], or what may be shown of it: a [SocketException] names the host
+  /// it was for, which is the proxy.
+  Exception withoutSetting(Exception error) {
+    if (_variable == null || error is! SocketException) return error;
+    final system = error.osError?.message ?? '';
+    return _ProxyConnectionException(
+      'the connection to the proxy of $_variable failed'
+      '${system.isEmpty ? '' : ' ($system)'}',
+    );
+  }
+}
+
+/// A proxy setting that cannot be used: to try again changes nothing.
+final class _ProxySettingException extends _ProxyConnectionException {
+  const _ProxySettingException(super.message);
+}
+
+final class _ProxyConnectionException implements Exception {
+  const _ProxyConnectionException(this.message);
+
+  final String message;
+
+  @override
+  String toString() => message;
 }
 
 Future<List<int>> _fetchOnce(HttpClient client, Uri url) async {

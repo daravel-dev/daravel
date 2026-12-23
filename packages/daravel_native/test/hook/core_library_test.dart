@@ -1,5 +1,6 @@
 // What the build hook bundles, and that a library with another SHA-256 than
 // the pinned one stops the build and is never written to a file.
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -24,16 +25,21 @@ void main() {
   /// How often the server goes silent in the middle of the file.
   late int stalls;
 
+  /// Called with every request, before it is answered.
+  late void Function() onAsked;
+
   setUp(() async {
     body = library;
     statuses = [];
     asked = [];
     stalls = 0;
+    onAsked = () {};
     final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     addTearDown(() => server.close(force: true));
     source = Uri.parse('http://127.0.0.1:${server.port}/release/');
     server.listen((request) async {
       asked.add(request.uri.path);
+      onAsked();
       // As GitHub does: the file is behind a redirect.
       if (request.uri.path.startsWith('/release/')) {
         request.response.headers.set('location', '/assets/file');
@@ -88,9 +94,13 @@ void main() {
         assets = output.assets.code;
         // Read here: the directory goes when the check is over.
         for (final asset in assets) {
-          expect(output.dependencies, contains(asset.file));
           if (defines['core_lib'] == null) {
             expect(File.fromUri(asset.file!).readAsBytesSync(), library);
+            // A dependency that is newer than the start of the hook makes
+            // `dart build` say "Build must be rerun", and run it again.
+            expect(output.dependencies, isNot(contains(asset.file)));
+          } else {
+            expect(output.dependencies, contains(asset.file));
           }
         }
       },
@@ -301,8 +311,121 @@ void main() {
     expect(proxied.single.host, 'release.invalid');
   }, testOn: 'posix');
 
-  test('two builds at once, over a damaged file: both have the library, and '
-      'nothing else is left', () async {
+  group('a proxy setting is never shown:', () {
+    /// All that a build prints of the error of a fetch in [environment].
+    Future<String> shown(Map<String, String> environment, {Uri? from}) async {
+      final shared = Directory.systemTemp.createTempSync('native_proxy_');
+      addTearDown(() => shared.deleteSync(recursive: true));
+      try {
+        await releasedLibrary(
+          (from ?? source).resolve(CorePins.fileName('linux-x64')),
+          sum,
+          shared.uri,
+          environment: environment,
+        );
+      } on InfraError catch (error) {
+        expect(shared.listSync(), isEmpty);
+        expect(error.message, contains('set `core: false`'));
+        return '${error.message}\n${error.wrappedException}\n'
+            '${error.wrappedTrace}';
+      }
+      fail('It was fetched');
+    }
+
+    void hides(String text, List<String> settings) {
+      for (final setting in settings) {
+        expect(text, isNot(contains(setting)));
+      }
+    }
+
+    // Dart quotes each of these in its error, or takes a part for a host.
+    for (final (what, value) in const [
+      ('a user without a password', 'http://sesame@localhost:3128'),
+      ('a slash in the password', 'http://alibaba:se/same@localhost:3128'),
+      ('a slash after digits', 'http://alibaba:12/sesame@localhost:3128'),
+      ('a semicolon in the password', 'http://alibaba:se;same@localhost:3128'),
+      ('an empty password', 'http://alibaba: @localhost:3128'),
+      ('no port behind a password', 'http://alibaba:sesame@localhost'),
+      ('no host', 'http://alibaba:sesame@'),
+      ('a port that is no number', 'localhost:sesame'),
+      ('a port that is none', 'localhost:312800'),
+    ]) {
+      test('$what: the variable is named', () async {
+        for (final name in ['http_proxy', 'HTTP_PROXY']) {
+          final text = await shown({name: value});
+          expect(text, contains('$name is not usable'));
+          hides(text, ['alibaba', 'sesame', 'same@', 'localhost', '3128']);
+        }
+        expect(asked, isEmpty);
+      });
+    }
+
+    test('nothing listens there: named, with what the system said', () async {
+      final gone = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+      final port = gone.port;
+      await gone.close();
+      final text = await shown({
+        'http_proxy': 'http://alibaba:sesame@localhost:$port',
+      });
+      expect(text, contains('the connection to the proxy of http_proxy'));
+      expect(text, contains('refused'));
+      hides(text, ['alibaba', 'sesame', 'localhost', '$port']);
+    });
+
+    test('it refuses: its status', () async {
+      statuses = [407];
+      final text = await shown({
+        'http_proxy': 'http://alibaba:sesame@localhost:${source.port}',
+      }, from: Uri.parse('http://release.invalid/assets/'));
+      expect(text, contains('status 407'));
+      hides(text, ['alibaba', 'sesame', 'localhost', '${source.port}']);
+    });
+
+    test('nor by the process of the hook', () async {
+      final (code, errors, output, files) = await process(
+        environment: {
+          'http_proxy': 'http://sesame@localhost:3128',
+          'no_proxy': '',
+        },
+      );
+      expect(code, isNot(0));
+      expect(output['failure_details'], {'type': 'infra'});
+      expect(errors, contains('http_proxy is not usable'));
+      hides(errors, ['sesame', 'localhost', '3128']);
+      expect(files, isEmpty);
+    }, testOn: 'posix');
+
+    test('one with a password works, also without a port', () async {
+      final shared = Directory.systemTemp.createTempSync('native_proxy_');
+      addTearDown(() => shared.deleteSync(recursive: true));
+      await releasedLibrary(
+        Uri.parse('http://release.invalid/assets/library'),
+        sum,
+        shared.uri,
+        environment: {
+          'http_proxy': 'http://ali:s@sa:me@127.0.0.1:${source.port}/',
+        },
+      );
+      expect(asked, ['/assets/library']);
+      // Not a setting that is refused: Dart's own port for a proxy.
+      final text = await shown({'http_proxy': 'http://[::1]'});
+      expect(text, contains('the connection to the proxy of http_proxy'));
+    });
+  });
+
+  /// A build in a process of its own that gets the library into [shared]:
+  /// test/fixtures/library_build.dart says what [how] is.
+  Future<Process> getsInto(Directory shared, String how) =>
+      Process.start(Platform.resolvedExecutable, [
+        'test/fixtures/library_build.dart',
+        '${source.resolve(CorePins.fileName('linux-x64'))}',
+        sum,
+        shared.path,
+        how,
+      ]);
+
+  /// The shared directory of two builds, with a kept library that is damaged.
+  (Directory, File) damaged() {
     final shared = Directory.systemTemp.createTempSync('native_shared_');
     addTearDown(() => shared.deleteSync(recursive: true));
     final kept = File(
@@ -310,18 +433,55 @@ void main() {
     );
     kept.parent.createSync();
     kept.writeAsStringSync('damaged');
-    final results = await Future.wait([
-      for (var i = 0; i < 8; i++)
-        releasedLibrary(
-          source.resolve(CorePins.fileName('linux-x64')),
-          sum,
-          shared.uri,
-        ),
-    ]);
-    expect(results.toSet(), {kept.uri});
+    return (shared, kept);
+  }
+
+  test('two builds at once: the library that one of them has is never gone '
+      'while the other one fetches', () async {
+    final (shared, kept) = damaged();
+    // The first one has read the damaged file, and does nothing yet.
+    final first = await getsInto(shared, 'wait');
+    final said = StreamIterator(
+      first.stdout.transform(utf8.decoder).transform(const LineSplitter()),
+    );
+    final errors = first.stderr.transform(utf8.decoder).join();
+    expect(await said.moveNext(), isTrue, reason: 'it did not start');
+    expect(said.current, 'read');
+
+    final second = await getsInto(shared, 'run');
+    expect(await second.exitCode, 0);
+    expect(kept.readAsBytesSync(), library);
+
+    // Now the first one goes on, with what it read before.
+    final seen = <Object>[];
+    onAsked = () =>
+        seen.add(kept.existsSync() ? kept.readAsBytesSync() : 'no file');
+    first.stdin.writeln();
+    expect(await first.exitCode, 0, reason: await errors);
+    expect(seen, isNotEmpty, reason: 'it fetched');
+    expect(seen, everyElement(library));
+    expect(await said.moveNext(), isTrue);
+    expect(said.current, kept.path);
     expect(kept.readAsBytesSync(), library);
     expect(kept.parent.listSync().map((entry) => entry.path), [kept.path]);
-  });
+  }, testOn: 'posix');
+
+  test('a build that is stopped while it writes leaves the kept file as it '
+      'was, and the next one has the library', () async {
+    final (shared, kept) = damaged();
+    final stopped = await getsInto(shared, 'stop');
+    expect(await stopped.exitCode, 9, reason: 'it was to stop halfway');
+    expect(kept.existsSync(), isTrue);
+    expect(kept.readAsStringSync(), 'damaged');
+
+    // The same where no library was kept.
+    kept.deleteSync();
+    expect(await (await getsInto(shared, 'stop')).exitCode, 9);
+    expect(kept.existsSync(), isFalse);
+
+    expect(await (await getsInto(shared, 'run')).exitCode, 0);
+    expect(kept.readAsBytesSync(), library);
+  }, testOn: 'posix');
 
   test('core: something else than true or false stops the build', () async {
     final (code, errors, _, _) = await process(core: 'yes');
