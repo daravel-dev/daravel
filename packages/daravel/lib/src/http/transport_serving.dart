@@ -363,7 +363,9 @@ extension _TransportServing on ServerEngine {
                 }
                 // Time to response, without terminate() and deferred work.
                 final elapsed = stopwatch.elapsedMicroseconds / 1000;
-                await kernel.terminate(request, response);
+                if (kernel.needsTerminate(request)) {
+                  await kernel.terminate(request, response);
+                }
                 if (options.accessLog) {
                   logger.info(
                     '${request.methodText} ${request.path} '
@@ -374,7 +376,9 @@ extension _TransportServing on ServerEngine {
                 }
               } finally {
                 try {
-                  await request.releaseRefusedBody();
+                  if (request.bodyRefusedWhileReading) {
+                    await request.releaseRefusedBody();
+                  }
                 } finally {
                   release();
                 }

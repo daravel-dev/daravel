@@ -25,7 +25,7 @@ final class BindingKey {
       other is BindingKey && other.type == type && other.name == name;
 
   @override
-  int get hashCode => Object.hash(type, name);
+  int get hashCode => name == null ? type.hashCode : Object.hash(type, name);
 
   @override
   String toString() => name == null ? '$type' : '$type(name: $name)';
@@ -390,7 +390,9 @@ final class Container {
           // Dispose before releasing the caller so that per-scope resources are
           // gone by the time `await runScoped(...)` resumes.
           try {
-            await scope.dispose();
+            if (!scope._disposeEmpty()) {
+              await scope.dispose();
+            }
           } catch (error, stackTrace) {
             reportUncaught(error, stackTrace);
           }
@@ -521,6 +523,17 @@ final class Scope {
   void onDispose(FutureOr<void> Function() callback) {
     _ensureActive();
     _disposers.add(callback);
+  }
+
+  /// [dispose], done at once: only for a scope nothing registered a
+  /// callback with, else `false`.
+  bool _disposeEmpty() {
+    if (_disposers.isNotEmpty) {
+      return false;
+    }
+    _disposed = true;
+    _instances.clear();
+    return true;
   }
 
   /// Runs all dispose callbacks in reverse order. A failing callback does not

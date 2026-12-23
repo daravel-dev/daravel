@@ -247,10 +247,35 @@ final class HttpKernel {
     return response;
   }
 
+  /// Whether [terminate] has anything to do for [request].
+  @internal
+  bool needsTerminate(Request request) {
+    if (request.hasDeferred) {
+      return true;
+    }
+    for (final layer in middleware.orderedGlobal) {
+      if (layer is TerminableMiddleware) {
+        return true;
+      }
+    }
+    final route = request.route;
+    if (route != null) {
+      for (final layer in route.resolvedMiddleware) {
+        if (layer is TerminableMiddleware) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
   /// Runs `terminate()` of every terminable middleware that applied to the
   /// request plus the callbacks registered with [Request.defer]. Errors are
   /// reported and never propagate.
   Future<void> terminate(Request request, Response response) async {
+    if (!needsTerminate(request)) {
+      return;
+    }
     final layers = <Middleware>[
       // The same order as the request went through them.
       ...middleware.orderedGlobal,

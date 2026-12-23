@@ -2752,7 +2752,9 @@ final class ServerEngine {
                 }
                 // Time to response, without terminate() and deferred work.
                 final elapsed = stopwatch.elapsedMicroseconds / 1000;
-                await kernel.terminate(request, response);
+                if (kernel.needsTerminate(request)) {
+                  await kernel.terminate(request, response);
+                }
                 if (options.accessLog) {
                   logger.info(
                     '${request.methodText} ${request.path} '
@@ -2763,7 +2765,7 @@ final class ServerEngine {
                 }
               } finally {
                 try {
-                  if (!bodyDetached) {
+                  if (!bodyDetached && request.bodyRefusedWhileReading) {
                     await request.releaseRefusedBody();
                   }
                 } finally {
