@@ -536,6 +536,7 @@ ctor CorsConfig.new(maxAge:) optional Duration = const Duration(hours: 1)
 ctor CorsConfig.new(supportsCredentials:) optional bool = false
 ctor CorsMiddleware.new generative
 ctor CorsMiddleware.new(0) optional CorsConfig = const CorsConfig()
+ctor CounterForgettingCacheStore.new generative
 ctor CreateBroadcastingTables.new const generative
 ctor CreateCacheTable.new const generative
 ctor CreateFeaturesTable.new const generative
@@ -3090,6 +3091,7 @@ lib daravel.dart CorruptPayloadException
 lib daravel.dart CorsConfig
 lib daravel.dart CorsMiddleware
 lib daravel.dart Counter
+lib daravel.dart CounterForgettingCacheStore
 lib daravel.dart CreateBroadcastingTables
 lib daravel.dart CreateCacheTable
 lib daravel.dart CreateFeaturesTable
@@ -6584,6 +6586,8 @@ member Counter.inc(1) optional double = 1
 member Counter.name field final String
 member Counter.value method -> double
 member Counter.value(0) optional Map<String, String> = const {}
+member CounterForgettingCacheStore.forgetCounter abstract method -> Future<void>
+member CounterForgettingCacheStore.forgetCounter(0) required String
 member CreateBroadcastingTables.down method -> Future<void>
 member CreateBroadcastingTables.down(0) required SchemaBuilder
 member CreateBroadcastingTables.name getter -> String
@@ -17063,6 +17067,7 @@ type CorruptPayloadException final class extends DaravelException
 type CorsConfig final class
 type CorsMiddleware final class implements Middleware
 type Counter final class
+type CounterForgettingCacheStore abstract interface class implements CacheStore
 type CreateBroadcastingTables final class extends Migration
 type CreateCacheTable final class extends Migration
 type CreateFeaturesTable final class extends Migration

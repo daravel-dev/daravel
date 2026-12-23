@@ -360,7 +360,7 @@ didaftarkan paket (`role`, `permission`, `session`, `csrf`, `teobiefy`, ...)
 ditulis sebagai string: paket-paket itu belum punya token.
 
 ## Rate limiting
-<!-- sha256:9c4c1878aed6 -->
+<!-- sha256:839e9691a296 -->
 
 Limiter bernama didefinisikan di `withRateLimits` dan diterapkan dengan
 `Mw.throttle('<name>')` (`throttle:<name>`):
@@ -413,7 +413,11 @@ terakhirnya begitu store kembali. Satu penghitung yang isinya bukan angka
 (program lain menulis di bawah key-nya) dihitung di server dengan cara yang
 sama sampai entrinya berakhir, juga untuk `limiter.tooManyAttempts` dan
 `limiter.availableIn`; di SQLite, percobaan berikutnya memulainya dari awal.
-Selama store tidak bisa dijangkau, keduanya melempar error.
+Selama store tidak bisa dijangkau, keduanya melempar error; selama
+coordinator yang tidak menjawab, keduanya membaca hitungan milik isolate.
+`limiter.clear` tidak melempar error dalam kedua keadaan itu: yang dihapus
+adalah hitungan milik server sendiri, sedangkan hitungan di store tetap ada
+sampai window-nya berakhir.
 
 Batas yang harus berlaku di semua server apa pun yang terjadi bisa
 fail-closed: selama store-nya tidak bisa menghitung, setiap request mendapat

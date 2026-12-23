@@ -278,6 +278,12 @@ exit within a minute is a crash loop: the server shuts down, and
 `Application.serveWith` returns exit code 1, which the generated
 `bin/server.dart` sets as the exit code of the process.
 
+On Windows, run several processes of one isolate each (`APP_PROCESSES` with
+`APP_ISOLATES=1`, [below](#several-processes)). With several isolates in one
+process, restart the server after a worker crashed there, or after a rolling
+restart had to kill one that was blocked: some new connections are never
+answered from then on, although the worker was replaced.
+
 ### Isolates that run at the same time
 
 The isolates of one process are one group for the Dart VM: the main

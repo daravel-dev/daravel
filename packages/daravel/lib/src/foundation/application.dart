@@ -1224,8 +1224,9 @@ final class Application {
     // (`coordinator_call_timeouts_total` counts them all).
     final limiterWarning = ThrottledReporter(
       (error, skipped) => logger.warning(
-        'Rate limiter could not count an attempt in its store (this server '
-        'counts it by itself, unless its limit fails closed): $error'
+        'Rate limiter could not count an attempt, or read or clear a count, '
+        'in its store (this server counts by itself meanwhile; a limit that '
+        'fails closed refuses): $error'
         '${skipped == 0 ? '' : ' ($skipped more since the last warning)'}',
       ),
     );
