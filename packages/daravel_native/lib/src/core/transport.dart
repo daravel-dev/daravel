@@ -440,22 +440,6 @@ final class _Exchange implements daravel.ServerTransportUpgradable {
         response.close ||
         response.status == 413 ||
         (_incoming != null && !_incoming.isReadToEnd);
-    final fields = CoreFields();
-    response.headers.forEachList((name, values) {
-      switch (name) {
-        case 'connection':
-          if (values.any(_saysClose)) {
-            close = true;
-            return;
-          }
-          if (close) return;
-        case 'content-length' || 'transfer-encoding':
-          return;
-      }
-      for (final value in values) {
-        fields.add(name, value);
-      }
-    });
     final whole = response.hasBody && method != 'HEAD';
     final Uint8List? bytes;
     final int length;
@@ -466,6 +450,29 @@ final class _Exchange implements daravel.ServerTransportUpgradable {
     } catch (_) {
       _responding = false;
       rethrow;
+    }
+    // After the body, which may be a list of an application's making: nothing
+    // of it runs from here until the core has the answer.
+    final headers = response.headers;
+    if (!close && (headers.valuesOf('connection')?.any(_saysClose) ?? false)) {
+      close = true;
+    }
+    final CoreFields fields;
+    if (headers.isChecked) {
+      fields = CoreFields.of(headers, close: close);
+    } else {
+      // An application may have changed the lists in it since.
+      fields = CoreFields();
+      headers.forEachList((name, values) {
+        if (name == 'content-length' ||
+            name == 'transfer-encoding' ||
+            (close && name == 'connection')) {
+          return;
+        }
+        for (final value in values) {
+          fields.add(name, value);
+        }
+      });
     }
     if (!whole ||
         (response.stream == null && (declared == null || declared == length))) {
