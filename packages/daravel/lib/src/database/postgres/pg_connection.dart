@@ -1727,7 +1727,8 @@ final class PgWireConnection implements PgConnection {
           }
           socket = raw;
         });
-        if (_isClosed || call.answered) {
+        if (_isClosed || call.answered || !identical(call, _active)) {
+          // Not even when it is to be sent again: that would hit another.
           return;
         }
         final request = Uint8List(8 + key.length);
@@ -2042,7 +2043,10 @@ final class PgWireConnection implements PgConnection {
         reads.sent.isEmpty && reads.waiting.isEmpty) {
       return never;
     }
-    final due = active.begun + active.statement.history.patience;
+    final due =
+        active.begun +
+        active.statement.history.patience +
+        _statements.roundTrip.time;
     if (now < due) {
       return due;
     }

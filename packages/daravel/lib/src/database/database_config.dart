@@ -290,6 +290,7 @@ final class ConnectionConfig {
           null => null,
           final text => int.tryParse(text) ?? text,
         },
+        'shared_reads': ?query['shared_reads'],
         if (driver == 'pgsql') ...{
           'sslcert': ?switch (query['sslcert']) {
             null => null,
@@ -412,7 +413,7 @@ final class DatabaseConfig implements ConfigSection {
             ConfigIssue(
               ConfigIssueLevel.warning,
               'DB_PGSQL_SHARED_READS=$sharedReads does nothing: $idle. Use 8 '
-              'for many short reads at once, or remove it.',
+              'for many short reads at once, or 0.',
             ),
           ];
         }
@@ -443,8 +444,7 @@ final class DatabaseConfig implements ConfigSection {
             ConfigIssue(
               ConfigIssueLevel.warning,
               'DB_MYSQL_SHARED_READS=1 does nothing: one read on a connection '
-              'is what 0 gives. Use 8 for many short reads at once, or remove '
-              'it.',
+              'is what 0 gives. Use 8 for many short reads at once, or 0.',
             ),
           ];
         }
@@ -521,17 +521,29 @@ final class DatabaseConfig implements ConfigSection {
     return size;
   }
 
-  /// How many short reads may use one connection at once when neither
-  /// `DB_PGSQL_SHARED_READS` nor `DB_MYSQL_SHARED_READS` says: 8 where [env],
-  /// or else the environment of the process, has `DARAVEL_ENGINE=native`, and
-  /// 0, none, with `dart:io`. The setting decides, in every process that has
-  /// it: also in a worker, and where the native engine cannot run and
-  /// `dart:io` serves in its place.
-  static int defaultSharedReads(Env? env) {
-    final engine =
-        env?.maybeString('DARAVEL_ENGINE') ??
-        Platform.environment['DARAVEL_ENGINE'];
-    return engine?.trim() == 'native' ? 8 : 0;
+  /// How many short reads may use one connection at once when its options do
+  /// not say, as those of a connection an application makes itself. 0, none,
+  /// with `dart:io`; with `DARAVEL_ENGINE=native` what [setting] says
+  /// (`DB_PGSQL_SHARED_READS` or `DB_MYSQL_SHARED_READS`), and 8 without it.
+  /// Both are read from [env], or else from the environment of the process. The
+  /// engine that is set decides, in every process that has it: also in a
+  /// worker, and where the native engine cannot run and `dart:io` serves in its
+  /// place.
+  static int defaultSharedReads(Env? env, {required String setting}) {
+    String? read(String name) =>
+        env?.maybeString(name) ?? Platform.environment[name];
+    if (read('DARAVEL_ENGINE')?.trim() != 'native') {
+      return 0;
+    }
+    final text = read(setting)?.trim() ?? '';
+    final reads = text.isEmpty ? 8 : int.tryParse(text);
+    if (reads == null || reads < 0) {
+      throw ConfigException(
+        '$setting must be a whole number, or 0 to give each query a '
+        'connection to itself, got "$text".',
+      );
+    }
+    return reads;
   }
 
   /// The `shared_reads` option of a MySQL or MariaDB connection

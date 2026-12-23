@@ -8,6 +8,7 @@ import 'pg_alarm.dart';
 import 'pg_client.dart';
 import 'pg_connection.dart';
 import 'pg_errors.dart';
+import 'pg_shared_reads.dart' show PgReadHistory;
 import 'pg_statement.dart';
 
 /// A pool of [PgWireConnection]s with the rules of the pool of
@@ -162,9 +163,13 @@ final class PgWirePool implements PgPool {
       _promised = 0;
       _free.add(connection);
     } else {
+      _passedOn = pgNow();
       _nextWaiter()!.turn.complete(connection);
     }
   }
+
+  /// When a connection last went from one user to the next.
+  int _passedOn = -PgReadHistory.longPatience;
 
   /// How many connections that become free are for [_waiters], because reads
   /// were kept away from them for that: for whoever is first among these by
@@ -501,12 +506,13 @@ final class PgWirePool implements PgPool {
   }
 
   /// Whether a read would get on at [now] on another connection than [stuck].
-  /// When no other moves either it is the server that is slow, and to cancel
-  /// would only give it more to do.
+  /// When no other moves either, nor goes from one user to the next, it is the
+  /// server that is slow, and to cancel would only give it more to do.
   bool _hasRoom(PgWireConnection stuck, int now) =>
       !_isClosing &&
       (_free.isNotEmpty ||
           _taken < _room ||
+          now - _passedOn < PgReadHistory.longPatience ||
           _lines.any(
             (line) =>
                 !identical(line.connection, stuck) &&

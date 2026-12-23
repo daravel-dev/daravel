@@ -997,8 +997,10 @@ together in one write, and each still gets its own answer or its own error.
 With the [native engine](deployment.md#native-http-engine-experimental)
 (`DARAVEL_ENGINE=native`) `8` is the default, in every process with that
 setting, queue workers too. A number of your own wins, and `0` gives each query
-a connection to itself. With `dart:io` it is off until you set a number.
-`dartisan doctor` says which it is. It saves CPU and time only when many short
+a connection to itself. That also holds for a connection you make yourself with
+`ConnectionConfig.fromUrl`, unless its URL has a number of its own
+(`?shared_reads=0`). With `dart:io` it is off until you set a number.
+`dartisan doctor` says which it is for the default connection. It saves CPU and time only when many short
 reads come at once:
 
 | Your application | `DB_PGSQL_SHARED_READS=8` |
@@ -1117,7 +1119,8 @@ It needs MySQL or MariaDB itself at the other end:
 Daravel checks this on each new connection. If the first one does not pass and
 you have set a number, the connection fails with a `ConfigException` that names
 the reason. If a later one does not, after a failover for example, a warning is
-logged and each query has a connection to itself from then on. The default of
+logged and each query has a connection to itself from then on; no query fails
+for the check. The default of
 the native engine gives way without an error or a warning; ProxySQL notes one
 `Unexpected packet from client` in its log for each pool that opens.
 

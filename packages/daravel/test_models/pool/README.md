@@ -38,6 +38,7 @@ What that does not prove:
 Not in it:
 
 - The connection itself. What a cancel, a reset or a lost server does in `pg_connection.dart` is written down again in `sim.dart`, and how the driver uses the pool in `play.dart`: a change there has to be made here by hand.
+- A slow read that is stopped for those behind it: nobody asks whether there is room elsewhere (`_hasRoom`).
 - A read that is sent again on a connection of its own, and one whose time is over while it waits for a line.
 - The age and the use of a connection as reasons to replace it.
 - More than two connections, and so many callers as a real pool has.

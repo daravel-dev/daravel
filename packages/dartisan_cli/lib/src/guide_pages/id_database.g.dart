@@ -1052,8 +1052,11 @@ mendapat jawabannya sendiri atau error-nya sendiri.
 Dengan [engine native](deployment.md#engine-http-native-eksperimental)
 (`DARAVEL_ENGINE=native`), default-nya `8`, di setiap proses yang memakai
 setelan itu, termasuk queue worker. Angka yang Anda isi sendiri selalu menang,
-dan `0` memberi setiap query koneksinya sendiri. Dengan `dart:io` fitur ini mati
-sampai Anda mengisi angkanya. `dartisan doctor` menunjukkan mana yang berlaku.
+dan `0` memberi setiap query koneksinya sendiri. Ini juga berlaku untuk koneksi
+yang Anda buat sendiri dengan `ConnectionConfig.fromUrl`, kecuali URL-nya
+menyebut angkanya sendiri (`?shared_reads=0`). Dengan `dart:io` fitur ini mati
+sampai Anda mengisi angkanya. `dartisan doctor` menunjukkan mana yang berlaku
+untuk koneksi default.
 CPU dan waktu hanya dihemat bila banyak query baca pendek datang bersamaan:
 
 | Aplikasi Anda | `DB_PGSQL_SHARED_READS=8` |
@@ -1185,7 +1188,7 @@ Daravel memeriksanya di setiap koneksi baru. Bila koneksi pertama tidak lolos
 dan angkanya Anda isi sendiri, koneksi gagal dengan `ConfigException` yang
 menyebut alasannya. Bila koneksi berikutnya yang tidak lolos, misalnya setelah
 failover, sebuah peringatan dicatat dan sejak itu setiap query mendapat koneksi
-sendiri. Default dari engine native mengalah tanpa error dan tanpa peringatan;
+sendiri; tidak ada query yang gagal karena pemeriksaan ini. Default dari engine native mengalah tanpa error dan tanpa peringatan;
 ProxySQL mencatat satu `Unexpected packet from client` di log-nya untuk setiap
 pool yang dibuka.
 

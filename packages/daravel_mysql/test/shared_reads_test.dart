@@ -4,6 +4,7 @@ import 'package:daravel/daravel.dart';
 import 'package:daravel_mysql/daravel_mysql.dart';
 import 'package:test/test.dart';
 
+import '../../daravel/test/support/far_away.dart';
 import 'support/fake_mysql.dart';
 import 'support/given_up.dart';
 
@@ -393,6 +394,34 @@ void main() {
       expect(server.asked.where((value) => value == 2), hasLength(1));
     });
 
+    test('and is only far away is left alone', () async {
+      const trip = Duration(milliseconds: 80);
+      driver = MySqlDriver(
+        host: '127.0.0.1',
+        port: await farAway(server.port, trip),
+        database: 'd',
+        username: 'u',
+        password: 'p',
+        maxConnections: 2,
+        sharedReads: 8,
+        statementTimeoutMode: StatementTimeoutMode.client,
+      );
+      await driver.connect();
+      for (var i = 0; i < 3; i++) {
+        await Future.wait([read(1), read(2)]);
+      }
+      server.asked.clear();
+      final watch = Stopwatch()..start();
+      expect(await Future.wait([for (var i = 0; i < 40; i++) read(i)]), [
+        for (var i = 0; i < 40; i++) i,
+      ]);
+      expect(server.asked.nonNulls, hasLength(40));
+      expect(server.kills, 0);
+      expect(server.connections, 2);
+      // Alone they would take 20 trips.
+      expect(watch.elapsed, lessThan(trip * 10));
+    });
+
     test('and whose KILL comes too late keeps its answer', () async {
       final (got, all, free) = await run(heeds: false);
       while (server.kills == 0) {
@@ -592,10 +621,7 @@ void main() {
           };
       server.drop();
       await expectLater(read(1), throwsA(anything));
-      if (answer == null) {
-        // It also ended the connection that was to find out.
-        await expectLater(read(1), throwsA(anything));
-      }
+      // Though it may also have ended the connection that was to find out.
       expect(await read(1), 1);
       server.asked.clear();
       final held = hold();
@@ -683,7 +709,44 @@ void main() {
         expect(server.asked, [0, 1, 2, 3], reason: 'no PING behind any');
         expect(warnings, isEmpty);
       }, timeout: const Timeout(Duration(seconds: 20)));
+
+      test('and after a failover to $what no query fails for it', () async {
+        await open(from());
+        server.drop();
+        await expectLater(read(1), throwsA(anything));
+        server
+          ..other = other
+          ..answer = (value, right) =>
+              value == null && what.startsWith('one') ? [] : right;
+        expect(await read(1), 1);
+        expect(warnings, isEmpty);
+      }, timeout: const Timeout(Duration(seconds: 20)));
     }
+
+    test('zero, or a number, in the environment also holds for a connection '
+        'that the application makes itself, from a URL', () {
+      int reads(Map<String, String> values, [String more = '']) {
+        final env = Env.fromMap({'DARAVEL_ENGINE': 'native', ...values});
+        Container.setRoot(
+          Container()
+            ..instance<Env>(env)
+            ..instance<AppMetrics>(AppMetrics(MetricsRegistry())),
+        );
+        addTearDown(() => Container.setRoot(null));
+        return MySqlDriver.fromConfig(
+          'legacy',
+          ConnectionConfig.fromUrl('mysql://u:p@localhost/d$more'),
+        ).sharedReads;
+      }
+
+      driver = make();
+      expect(reads({}), 8);
+      expect(reads({'DB_MYSQL_SHARED_READS': '0'}), 0);
+      expect(reads({'DB_MYSQL_SHARED_READS': '3'}), 3);
+      expect(reads({'DB_PGSQL_SHARED_READS': '0'}), 8);
+      expect(reads({}, '?shared_reads=0'), 0);
+      expect(reads({'DARAVEL_ENGINE': 'io'}), 0);
+    });
   });
 
   test('the setting', () {

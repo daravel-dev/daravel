@@ -361,6 +361,7 @@ final class PostgresDriver
               clientOf(connection.options['client']) == PostgresClient.daravel
               ? DatabaseConfig.defaultSharedReads(
                   Container.currentOrNull?.tryMake<Env>(),
+                  setting: 'DB_PGSQL_SHARED_READS',
                 )
               : 0,
         ),

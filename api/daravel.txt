@@ -7189,6 +7189,7 @@ member DatabaseConfig.connections field final Map<String, ConnectionConfig>
 member DatabaseConfig.defaultConnection field final String
 member DatabaseConfig.defaultSharedReads static method -> int
 member DatabaseConfig.defaultSharedReads(0) required Env?
+member DatabaseConfig.defaultSharedReads(setting:) required String
 member DatabaseConfig.key getter -> String
 member DatabaseConfig.logConnections field final bool
 member DatabaseConfig.mysqlSharedReadsOption static method -> int

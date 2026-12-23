@@ -224,6 +224,7 @@ final class MySqlDriver
           connection: name,
           orElse: DatabaseConfig.defaultSharedReads(
             Container.currentOrNull?.tryMake<Env>(),
+            setting: 'DB_MYSQL_SHARED_READS',
           ),
         ),
         metrics: Container.currentOrNull?.tryMake<AppMetrics>()?.registry,
@@ -922,7 +923,8 @@ final class MySqlDriver
       warn('$setting Each query has a connection to itself from now on.');
     }
     if (!connection.connected) {
-      throw const MySQLClientException('Connection closed');
+      // The question ended it. Whoever needs it did not ask that.
+      throw const OpenAnotherException();
     }
   }
 
@@ -1337,24 +1339,6 @@ final class MySqlDriver
     if (_pool != null) {
       return;
     }
-    final shared = _mayShare;
-    try {
-      await _open();
-    } catch (_) {
-      // The question whether reads can share ended the connection. Nobody
-      // asked for that, so another is opened, without it.
-      if (!shared || !_isSharingRefused || _wasClosed) {
-        rethrow;
-      }
-      await _open();
-    }
-  }
-
-  /// Whether [close] came while the last [_open] was under way.
-  bool _wasClosed = false;
-
-  Future<void> _open() async {
-    _wasClosed = false;
     _statementLimitChecked = false;
     final pool = my.MySQLConnectionPool(
       host: host,
@@ -1398,8 +1382,7 @@ final class MySqlDriver
         stack,
       );
     } finally {
-      _wasClosed = !identical(_opening, pool);
-      if (!_wasClosed) _opening = null;
+      if (identical(_opening, pool)) _opening = null;
     }
     _pool = pool;
     await _reportSessionOffset(pool);
@@ -1654,6 +1637,7 @@ final class MySqlDriver
       await Future<void>.delayed(const Duration(milliseconds: 10));
     }
     await pool.close();
+    _looks.stop();
     if (_waits.isEmpty) {
       _waitTimer?.cancel();
       _waitTimer = null;
@@ -2105,7 +2089,11 @@ final class MySqlDriver
         continue; // The answer to its PING is on its way.
       }
       final history = sent.reads[turn].history;
-      final left = batch.turnBegan + history.patience - my.ReadBatch.now;
+      final left =
+          batch.turnBegan +
+          history.patience +
+          _roundTrip.time -
+          my.ReadBatch.now;
       if (left > 0) {
         next = min(next, now + left);
       } else if (sent.suspect != turn) {

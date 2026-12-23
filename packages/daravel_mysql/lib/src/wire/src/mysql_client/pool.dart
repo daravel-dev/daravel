@@ -400,6 +400,54 @@ class MySQLConnectionPool {
     _pendingConnections++;
     var created = false;
     final closes = _closes;
+    try {
+      MySQLConnection conn;
+      try {
+        conn = await _open(closes);
+      } on OpenAnotherException {
+        if (closes != _closes) rethrow;
+        conn = await _open(closes);
+      }
+      _connecting.remove(conn);
+      if (closes != _closes) {
+        await conn.close();
+        throw MySQLClientException('Connection closed');
+      }
+
+      conn.openedInAutocommit = conn.autocommit;
+      final pooled = _PooledConnection(conn)..markBorrowed();
+      _activeConnections.add(pooled);
+
+      conn.onClose(() {
+        // Closed by the server: its slot is free for a waiting task.
+        final wasIdle = _idleConnections.remove(pooled);
+        final wasActive = _activeConnections.remove(pooled);
+        if (wasIdle || wasActive) _wakeNextWaiter();
+      });
+
+      created = true;
+      return pooled;
+    } on MySQLServerException catch (error, stackTrace) {
+      if (!hasNoConnectionLeft(error)) rethrow;
+      _refusedSince = Stopwatch()..start();
+      // Before the next task tries: two that count each other's attempt would
+      // wait in turn, and ask the server without a pause.
+      final others = allConnectionsQty + _pendingConnections - 1;
+      if (others == 0) rethrow;
+      _askAgainLater();
+      onFull?.call(others, error);
+      throw _RefusedBesideOthers(error, stackTrace);
+    } finally {
+      _pendingConnections--;
+      // A failed attempt frees its slot without returning a connection; a
+      // task waiting for a slot waited forever (after a server restart).
+      if (!created) _wakeNextWaiter();
+    }
+  }
+
+  /// Daravel: a new connection, ready for its first task. It stays among those
+  /// that [close] ends until the caller has it.
+  Future<MySQLConnection> _open(int closes) async {
     MySQLConnection? opening;
     try {
       final conn = await MySQLConnection.createConnection(
@@ -442,36 +490,10 @@ class MySQLConnectionPool {
             'The first statements of a new connection were not answered in time',
             Duration(milliseconds: timeoutMs));
       });
-
-      conn.openedInAutocommit = conn.autocommit;
-      final pooled = _PooledConnection(conn)..markBorrowed();
-      _activeConnections.add(pooled);
-
-      conn.onClose(() {
-        // Closed by the server: its slot is free for a waiting task.
-        final wasIdle = _idleConnections.remove(pooled);
-        final wasActive = _activeConnections.remove(pooled);
-        if (wasIdle || wasActive) _wakeNextWaiter();
-      });
-
-      created = true;
-      return pooled;
-    } on MySQLServerException catch (error, stackTrace) {
-      if (!hasNoConnectionLeft(error)) rethrow;
-      _refusedSince = Stopwatch()..start();
-      // Before the next task tries: two that count each other's attempt would
-      // wait in turn, and ask the server without a pause.
-      final others = allConnectionsQty + _pendingConnections - 1;
-      if (others == 0) rethrow;
-      _askAgainLater();
-      onFull?.call(others, error);
-      throw _RefusedBesideOthers(error, stackTrace);
-    } finally {
+      return conn;
+    } catch (_) {
       if (opening != null) _connecting.remove(opening);
-      _pendingConnections--;
-      // A failed attempt frees its slot without returning a connection; a
-      // task waiting for a slot waited forever (after a server restart).
-      if (!created) _wakeNextWaiter();
+      rethrow;
     }
   }
 

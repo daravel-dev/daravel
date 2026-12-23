@@ -476,7 +476,7 @@ DoctorCheck? sharedReadsCheck(ConnectionConfig? connection, Env env) {
   final isSet = '${value ?? ''}'.trim().isNotEmpty;
   final reads = isSet
       ? PostgresDriver.sharedReadsOption(value)
-      : DatabaseConfig.defaultSharedReads(env);
+      : DatabaseConfig.defaultSharedReads(env, setting: setting);
   if (reads < 2) {
     return isSet
         ? DoctorCheck(

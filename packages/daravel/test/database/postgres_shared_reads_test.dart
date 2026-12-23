@@ -13,7 +13,9 @@ import 'package:daravel/src/database/query/sql_tokens.dart';
 import 'package:postgres/postgres.dart' as pg;
 import 'package:test/test.dart';
 
+import '../support/far_away.dart';
 import 'support/fake_postgres.dart';
+import 'support/fake_tls_postgres.dart';
 
 /// Short reads that share a connection (`DB_PGSQL_SHARED_READS`), against a
 /// server that answers when and what a test says.
@@ -255,9 +257,10 @@ void main() {
     int shared = 8,
     Duration queryTimeout = const Duration(seconds: 5),
     Duration connectTimeout = const Duration(seconds: 5),
+    bool tls = false,
   }) async {
     for (var attempt = 1; ; attempt++) {
-      await server.start();
+      await server.start(tls: tls);
       final driver = PostgresDriver(
         host: '127.0.0.1',
         port: server.port,
@@ -268,6 +271,7 @@ void main() {
         queryTimeout: queryTimeout,
         connectTimeout: connectTimeout,
         client: PostgresClient.daravel,
+        sslMode: tls ? PostgresSslMode.require : PostgresSslMode.disable,
       )..poolWaits = (_) {};
       await driver.connect();
       final watch = Stopwatch()..start();
@@ -595,6 +599,104 @@ void main() {
       server.open();
       expect(await all(batch), [10, 11, 12]);
       expect(server.asked, hasLength(4));
+    });
+
+    test('is cancelled as well when the other connections are never free, but '
+        'go from one to the next', () async {
+      final server = _Server();
+      final driver = await open(server, pool: 2);
+      server.hold();
+      final heads = [ask(driver, 0), ask(driver, 1)];
+      await until(() => server.asked.length == 2);
+      // More than there are connections, and each needs one alone.
+      var goesOn = true;
+      Future<void> busy() async {
+        while (goesOn) {
+          await driver.select('$read FOR UPDATE', [1000]);
+        }
+      }
+
+      final batch = [for (var i = 0; i < 4; i++) ask(driver, 10 + i)];
+      final others = [for (var i = 0; i < 4; i++) busy()];
+      server.holdOnly({10});
+      await all(heads);
+      expect(await all(batch.skip(1)).timeout(const Duration(seconds: 3)), [
+        for (var i = 1; i < 4; i++) 10 + i,
+      ]);
+      server.open();
+      expect(await batch.first, 10);
+      goesOn = false;
+      await Future.wait(others);
+    });
+
+    test('and is to be run again when the cancel could go out: that would hit '
+        'the next', () async {
+      final server = _Server();
+      final driver = await open(server, pool: 2, tls: true);
+      // Both connections keep the statement.
+      for (var i = 0; i < 4; i++) {
+        await all([ask(driver, 0), ask(driver, 1)]);
+      }
+      server.asked.clear();
+      server.hold();
+      final heads = [ask(driver, 0), ask(driver, 1)];
+      await until(() => server.asked.length == 2);
+      final batch = [for (var i = 0; i < 4; i++) ask(driver, 10 + i)];
+      server.release();
+      await all(heads);
+      await until(() => server.asked.length == 6);
+      final ready = server.holdLogins();
+      // They went to the lines in turn.
+      const slow = 10, next = 12;
+      server.holdOnly({slow, next});
+      await until(() => ready.waiting == 1);
+      // Its table has changed: it is prepared again, behind the next.
+      server
+        ..answers[slow] = ((right) {
+          server.answers.remove(slow);
+          return [
+            // What it closes comes before anything can fail.
+            ...right.takeWhile((byte) => byte != 0x32),
+            ...Reply.error('0A000', 'cached plan must not change result type'),
+            ...Reply.ready(),
+          ];
+        })
+        ..holdOnly({next});
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      ready.goOn();
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+      expect(server.cancels, 0);
+      server.open();
+      expect(await all(batch), [10, 11, 12, 13]);
+    });
+
+    test('and is only far away is left alone', () async {
+      const trip = Duration(milliseconds: 80);
+      final server = _Server();
+      await open(server);
+      final driver = PostgresDriver(
+        host: '127.0.0.1',
+        port: await farAway(server.port, trip),
+        database: 'd',
+        username: 'u',
+        maxConnections: 2,
+        sharedReads: 8,
+        client: PostgresClient.daravel,
+      );
+      addTearDown(driver.close);
+      await driver.connect();
+      for (var i = 0; i < 2; i++) {
+        await all([ask(driver, 1), ask(driver, 2)]);
+      }
+      server.asked.clear();
+      final watch = Stopwatch()..start();
+      expect(await all([for (var i = 0; i < 40; i++) ask(driver, i)]), [
+        for (var i = 0; i < 40; i++) i,
+      ]);
+      expect(server.asked, hasLength(40));
+      expect(server.cancels, 0);
+      // Alone they would take 20 trips.
+      expect(watch.elapsed, lessThan(trip * 10));
     });
 
     test('is left alone when the server has no other connection to give: there '
@@ -1443,6 +1545,32 @@ void main() {
     expect(reads({...io, 'DB_PGSQL_SHARED_READS': '3'}), 3);
   });
 
+  test('Zero, or a number, in the environment also holds for a connection that '
+      'the application makes itself, from a URL', () {
+    int reads(Map<String, String> values, [String more = '']) {
+      final env = Env.fromMap({'DARAVEL_ENGINE': 'native', ...values});
+      Container.setRoot(Container()..instance<Env>(env));
+      addTearDown(() => Container.setRoot(null));
+      return PostgresDriver.fromConfig(
+        'legacy',
+        ConnectionConfig.fromUrl('pgsql://u:p@localhost/d$more'),
+      ).sharedReads;
+    }
+
+    expect(reads({}), 8);
+    expect(reads({'DB_PGSQL_SHARED_READS': '0'}), 0);
+    expect(reads({'DB_PGSQL_SHARED_READS': '3'}), 3);
+    expect(reads({'DB_MYSQL_SHARED_READS': '0'}), 8);
+    expect(reads({}, '?shared_reads=0'), 0);
+    expect(reads({'DB_PGSQL_SHARED_READS': '0'}, '?shared_reads=4'), 4);
+    expect(reads({'DARAVEL_ENGINE': 'io'}), 0);
+    expect(reads({'DARAVEL_ENGINE': 'io'}, '?shared_reads=4'), 4);
+    expect(
+      () => reads({}, '?shared_reads=many'),
+      throwsA(isA<ConfigException>()),
+    );
+  });
+
   test('The setting is a whole number', () {
     expect(PostgresDriver.sharedReadsOption(null), 0);
     expect(PostgresDriver.sharedReadsOption(' 8 '), 8);
@@ -1493,6 +1621,7 @@ List<List<int>> _split(List<int> answer) {
 /// allowed to, in the order it was asked.
 final class _Server {
   late FakePostgres _fake;
+  FakeTlsPostgres? _tls;
 
   /// The values asked for, in the order they came.
   final List<int> asked = [];
@@ -1518,7 +1647,10 @@ final class _Server {
   final Set<int> _dropped = {};
   final List<FakeSession> _open = [];
 
-  int get port => _fake.port;
+  int get port => _tls?.port ?? _fake.port;
+
+  /// With TLS: lets nobody more in until told to.
+  FakeTlsGate holdLogins() => _tls!.gate = FakeTlsGate();
 
   /// Sessions, without the cancel requests.
   int get sessions => _fake.sessions - cancels;
@@ -1580,167 +1712,170 @@ final class _Server {
     changed.complete();
   }
 
-  Future<void> start() async {
+  Future<void> start({bool tls = false}) async {
     // Each session answers one after the other, and reads on meanwhile.
     final last = Expando<Future<void>>();
     final cancelled = <int>{};
     final under = Expando<Set<int>>();
     final known = Expando<Map<String, String>>();
     final tags = Expando<Uint8List>();
-    _fake = await FakePostgres.start(
-      onCancel: (request) {
-        cancels++;
-        if (!heedsCancel) {
+    void onCancel(Uint8List request) {
+      cancels++;
+      if (!heedsCancel) {
+        return;
+      }
+      final session = _open[ByteData.sublistView(request).getInt32(12)];
+      final held = under[session]!.where(_isHeld).toList();
+      final hit = cancelsAll ? held : held.take(1).toList();
+      under[session]!.removeAll(hit);
+      cancelled.addAll(hit);
+      _set(_isHeld);
+    }
+
+    void onBatch(FakeSession session, String type) {
+      if (type == '') {
+        session.messages.clear();
+        if (_open.length >= room) {
+          refused++;
+          session.send(
+            Reply.error('53300', 'too many clients', severity: 'FATAL'),
+          );
+          unawaited(session.socket.close());
           return;
         }
-        final session = _open[ByteData.sublistView(request).getInt32(12)];
-        final held = under[session]!.where(_isHeld).toList();
-        final hit = cancelsAll ? held : held.take(1).toList();
-        under[session]!.removeAll(hit);
-        cancelled.addAll(hit);
-        _set(_isHeld);
-      },
-      onBatch: (session, type) {
-        if (type == '') {
-          session.messages.clear();
-          if (_open.length >= room) {
-            refused++;
-            session.send(
-              Reply.error('53300', 'too many clients', severity: 'FATAL'),
-            );
-            unawaited(session.socket.close());
+        final welcome = Reply.trustedWith(_open.length);
+        _open.add(session);
+        under[session] = {};
+        unawaited(session.socket.done.then((_) {}, onError: (_) {}));
+        if (login?.future case final login?) {
+          unawaited(login.then((_) => session.send(welcome)));
+        } else {
+          session.send(welcome);
+        }
+        return;
+      }
+      final messages = [...session.messages];
+      session.messages.clear();
+      if (type == 'Q') {
+        final sql = latin1.decode(messages.last.$2).split('\x00').first;
+        session.send([
+          ...Reply.done(sql.split(RegExp('[ ;]')).first),
+          ...Reply.ready(sql.startsWith('BEGIN') ? 'T' : 'I'),
+        ]);
+        return;
+      }
+      final names = known[session] ??= <String, String>{};
+      for (final (type, body) in messages) {
+        if (type == 'P') {
+          final [name, sql, ...] = latin1.decode(body).split('\x00');
+          names[name] = sql;
+        }
+      }
+      final (:name, :first) = _read(messages.lastWhere((m) => m.$1 == 'B').$2);
+      final sql = names[name]!;
+      if (sql.contains("set_config('application_name'")) {
+        tags[session] = first;
+      } else if (sql.startsWith('SELECT pid')) {
+        // So that the client keeps statements by name.
+        session.send([
+          ...Reply.message('1'),
+          ...Reply.message('2'),
+          ...Reply.columns({'pid': 23, 'started': 25, 'name': 25}),
+          ...Reply.row([
+            Reply.int32(4711),
+            latin1.encode('1.0'),
+            tags[session],
+          ]),
+          ...Reply.done('SELECT 1'),
+          ...Reply.message('3'),
+          ...Reply.ready(),
+        ]);
+        return;
+      }
+      if (!sql.startsWith(r'SELECT $1::int8')) {
+        final isFirst = sql == 'SELECT 1';
+        session.send([
+          for (final (type, _) in messages)
+            if (type == 'P')
+              ...Reply.message('1')
+            else if (type == 'B')
+              ...Reply.message('2')
+            else if (type == 'D')
+              ...Reply.message('n')
+            else if (type == 'E')
+              ...Reply.done(isFirst ? 'SELECT 1' : sql.split(' ').first),
+          ...Reply.message('3'),
+          ...Reply.ready(
+            messages.any((m) => m.$1 == 'B') &&
+                    latin1.decode(messages.first.$2).contains('BEGIN')
+                ? 'T'
+                : 'I',
+          ),
+        ]);
+        return;
+      }
+      final value = first!.length == 8
+          ? ByteData.sublistView(first).getInt64(0)
+          : int.parse(latin1.decode(first));
+      asked.add(value);
+      under[session]!.add(value);
+      final turn = last[session] ?? Future<void>.value();
+      last[session] = turn.then((_) async {
+        while (_isHeld(value)) {
+          if (cancelled.remove(value)) {
+            await Future<void>.delayed(cancelTakes);
+            session.send([
+              // What it closes comes before anything can be cancelled.
+              for (final _ in messages.takeWhile((m) => m.$1 == 'C'))
+                ...Reply.message('3'),
+              ...Reply.error('57014', 'canceling statement'),
+              ...Reply.ready(),
+            ]);
             return;
           }
-          final welcome = Reply.trustedWith(_open.length);
-          _open.add(session);
-          under[session] = {};
-          unawaited(session.socket.done.then((_) {}, onError: (_) {}));
-          if (login?.future case final login?) {
-            unawaited(login.then((_) => session.send(welcome)));
-          } else {
-            session.send(welcome);
-          }
-          return;
-        }
-        final messages = [...session.messages];
-        session.messages.clear();
-        if (type == 'Q') {
-          final sql = latin1.decode(messages.last.$2).split('\x00').first;
-          session.send([
-            ...Reply.done(sql.split(RegExp('[ ;]')).first),
-            ...Reply.ready(sql.startsWith('BEGIN') ? 'T' : 'I'),
-          ]);
-          return;
-        }
-        final names = known[session] ??= <String, String>{};
-        for (final (type, body) in messages) {
-          if (type == 'P') {
-            final [name, sql, ...] = latin1.decode(body).split('\x00');
-            names[name] = sql;
-          }
-        }
-        final (:name, :first) = _read(
-          messages.lastWhere((m) => m.$1 == 'B').$2,
-        );
-        final sql = names[name]!;
-        if (sql.contains("set_config('application_name'")) {
-          tags[session] = first;
-        } else if (sql.startsWith('SELECT pid')) {
-          // So that the client keeps statements by name.
-          session.send([
-            ...Reply.message('1'),
-            ...Reply.message('2'),
-            ...Reply.columns({'pid': 23, 'started': 25, 'name': 25}),
-            ...Reply.row([
-              Reply.int32(4711),
-              latin1.encode('1.0'),
-              tags[session],
-            ]),
-            ...Reply.done('SELECT 1'),
-            ...Reply.message('3'),
-            ...Reply.ready(),
-          ]);
-          return;
-        }
-        if (!sql.startsWith(r'SELECT $1::int8')) {
-          final isFirst = sql == 'SELECT 1';
-          session.send([
-            for (final (type, _) in messages)
-              if (type == 'P')
-                ...Reply.message('1')
-              else if (type == 'B')
-                ...Reply.message('2')
-              else if (type == 'D')
-                ...Reply.message('n')
-              else if (type == 'E')
-                ...Reply.done(isFirst ? 'SELECT 1' : sql.split(' ').first),
-            ...Reply.message('3'),
-            ...Reply.ready(
-              messages.any((m) => m.$1 == 'B') &&
-                      latin1.decode(messages.first.$2).contains('BEGIN')
-                  ? 'T'
-                  : 'I',
-            ),
-          ]);
-          return;
-        }
-        final value = first!.length == 8
-            ? ByteData.sublistView(first).getInt64(0)
-            : int.parse(latin1.decode(first));
-        asked.add(value);
-        under[session]!.add(value);
-        final turn = last[session] ?? Future<void>.value();
-        last[session] = turn.then((_) async {
-          while (_isHeld(value)) {
-            if (cancelled.remove(value)) {
-              await Future<void>.delayed(cancelTakes);
-              session.send([
-                // What it closes comes before anything can be cancelled.
-                for (final _ in messages.takeWhile((m) => m.$1 == 'C'))
-                  ...Reply.message('3'),
-                ...Reply.error('57014', 'canceling statement'),
-                ...Reply.ready(),
-              ]);
-              return;
-            }
-            await _changed.future;
-            if (_ended.contains(session)) {
-              return;
-            }
-            if (_dropped.contains(value)) {
-              return;
-            }
-          }
-          final right = [
-            for (final (type, _) in messages)
-              ...switch (type) {
-                'C' => Reply.message('3'),
-                'P' => Reply.message('1'),
-                'B' => Reply.message('2'),
-                'D' => Reply.columns({'n': 20}),
-                'E' => [
-                  ...Reply.row([Reply.int64(value)]),
-                  ...Reply.done('SELECT 1'),
-                ],
-                _ => Reply.ready(),
-              },
-          ];
+          await _changed.future;
           if (_ended.contains(session)) {
             return;
           }
-          under[session]!.remove(value);
-          if (ends[value] case (final words, final times) when times > 0) {
-            ends[value] = (words, times - 1);
-            _ended.add(session);
-            session.send(words(right));
-            await session.socket.flush();
-            session.socket.destroy();
+          if (_dropped.contains(value)) {
             return;
           }
-          session.send(answers[value]?.call(right) ?? right);
-        });
-      },
-    );
+        }
+        final right = [
+          for (final (type, _) in messages)
+            ...switch (type) {
+              'C' => Reply.message('3'),
+              'P' => Reply.message('1'),
+              'B' => Reply.message('2'),
+              'D' => Reply.columns({'n': 20}),
+              'E' => [
+                ...Reply.row([Reply.int64(value)]),
+                ...Reply.done('SELECT 1'),
+              ],
+              _ => Reply.ready(),
+            },
+        ];
+        if (_ended.contains(session)) {
+          return;
+        }
+        under[session]!.remove(value);
+        if (ends[value] case (final words, final times) when times > 0) {
+          ends[value] = (words, times - 1);
+          _ended.add(session);
+          session.send(words(right));
+          await session.socket.flush();
+          session.socket.destroy();
+          return;
+        }
+        session.send(answers[value]?.call(right) ?? right);
+      });
+    }
+
+    if (tls) {
+      _tls = await FakeTlsPostgres.start(onBatch: onBatch, onCancel: onCancel);
+    } else {
+      _fake = await FakePostgres.start(onBatch: onBatch, onCancel: onCancel);
+    }
   }
 
   /// The statement of a Bind message, and its first value.
@@ -1758,7 +1893,7 @@ final class _Server {
     );
   }
 
-  Future<void> stop() => _fake.stop();
+  Future<void> stop() => _tls?.stop() ?? _fake.stop();
 }
 
 /// A value whose code does something else first.
