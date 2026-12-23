@@ -729,7 +729,8 @@ Request yang menunggu giliran dihitung sebagai in-flight, sehingga
 baru ditolak bila [antrean yang ditemuinya](#antrean-yang-ditemui-request)
 akan membuatnya menunggu lebih lama dari itu; peringatannya lalu menyebut
 `HTTP_MAX_CONCURRENCY`. Request yang sudah berada di antrean tetap di sana,
-kecuali saat badai setelah menunggu dua kali selama itu. Di luar production batas delay mati, dan `HTTP_MAX_IN_FLIGHT` mati kecuali
+kecuali saat badai setelah menunggu satu setengah kali selama itu.
+Di luar production batas delay mati, dan `HTTP_MAX_IN_FLIGHT` mati kecuali
 diset: saat itu tidak ada yang membatasi antrean selain koneksi yang
 terbuka.
 `HTTP_REQUEST_TIMEOUT` mulai dihitung ketika handler mulai, dan sebuah request menunggu selama handler
@@ -757,7 +758,8 @@ untuk koneksi pool database yang sibuk. Worker melihat tiap 5 ms berapa
 handler yang menunggu koneksi, dan memutuskan tiap 50 ms.
 
 - **Batas turun** ketika sebuah pool sibuk (menyerahkan paling sedikit 1 000
-  koneksi per detik, dan tetap dianggap sibuk sampai turun di bawah 500) dan
+  koneksi per detik, atau diminta sebanyak itu selama tiap koneksi kembali
+  dalam 100 ms, dan tetap dianggap sibuk sampai turun di bawah 500) dan
   lebih dari dua handler menunggunya pada setiap pengamatan. Handler yang
   menunggu saat itu hanya menahan apa yang sudah dimuatnya. Dalam satu
   langkah batas menjadi jumlah handler yang tidak menunggu pool itu, atau
@@ -1065,8 +1067,8 @@ yang tidak terus memanjang.
 Sebelum dikenali, badai sudah memasukkan lebih banyak request ke antrean
 daripada yang bisa dikerjakan worker selama batas itu. Karena itu, selama
 antrean terus memanjang dan sampai request kembali diterima tanpa syarat,
-request yang sudah menunggu gilirannya dua kali `HTTP_MAX_QUEUE_DELAY` juga
-mendapat `503`. Handler-nya belum berjalan.
+request yang sudah menunggu gilirannya satu setengah kali
+`HTTP_MAX_QUEUE_DELAY` juga mendapat `503`. Handler-nya belum berjalan.
 
 ### Pool yang tidak memberi koneksi sama sekali
 

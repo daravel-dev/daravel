@@ -672,7 +672,7 @@ bukan `LocalDisk` dianggap dibagi. `APP_CLUSTERED=false` dan
 `APP_PROCESSES_ALLOW_UNSHARED_STATE=true` membungkam peringatannya.
 
 ## Konkurensi handler
-<!-- sha256:b6dbe5ece8b7 -->
+<!-- sha256:5282d9e2e87b -->
 
 Tanpa batas, worker memulai handler setiap request begitu `dart:io`
 menyerahkannya.
@@ -742,7 +742,8 @@ Request yang menunggu giliran dihitung sebagai in-flight, sehingga
 baru ditolak bila [antrean yang ditemuinya](#antrean-yang-ditemui-request)
 akan membuatnya menunggu lebih lama dari itu; peringatannya lalu menyebut
 `HTTP_MAX_CONCURRENCY`. Request yang sudah berada di antrean tetap di sana,
-kecuali saat badai setelah menunggu dua kali selama itu. Di luar production batas delay mati, dan `HTTP_MAX_IN_FLIGHT` mati kecuali
+kecuali saat badai setelah menunggu satu setengah kali selama itu.
+Di luar production batas delay mati, dan `HTTP_MAX_IN_FLIGHT` mati kecuali
 diset: saat itu tidak ada yang membatasi antrean selain koneksi yang
 terbuka.
 `HTTP_REQUEST_TIMEOUT` mulai dihitung ketika handler mulai, dan sebuah request menunggu selama handler
@@ -762,7 +763,7 @@ tidak ada yang ditahan); worker
 tanpa batas tidak memiliki kedua series itu.
 
 ### Membiarkan worker memilih: `auto`
-<!-- sha256:8d0274a1e1a6 -->
+<!-- sha256:ed6baa85a503 -->
 
 `HTTP_MAX_CONCURRENCY=auto` (`serve --max-concurrency=auto`), default-nya,
 membuat tiap worker menentukan N sendiri. Worker mulai tanpa batas yang berlaku, dan
@@ -771,7 +772,8 @@ untuk koneksi pool database yang sibuk. Worker melihat tiap 5 ms berapa
 handler yang menunggu koneksi, dan memutuskan tiap 50 ms.
 
 - **Batas turun** ketika sebuah pool sibuk (menyerahkan paling sedikit 1 000
-  koneksi per detik, dan tetap dianggap sibuk sampai turun di bawah 500) dan
+  koneksi per detik, atau diminta sebanyak itu selama tiap koneksi kembali
+  dalam 100 ms, dan tetap dianggap sibuk sampai turun di bawah 500) dan
   lebih dari dua handler menunggunya pada setiap pengamatan. Handler yang
   menunggu saat itu hanya menahan apa yang sudah dimuatnya. Dalam satu
   langkah batas menjadi jumlah handler yang tidak menunggu pool itu, atau
@@ -1053,7 +1055,7 @@ server butuh lebih banyak isolate atau instance, bukan batas yang lebih
 tinggi.
 
 ### Antrean yang ditemui request
-<!-- sha256:0267732c54e0 -->
+<!-- sha256:05b9ae426d58 -->
 
 Di belakang [batas handler](#konkurensi-handler) request mengantre, dan saat
 badai di antrean itulah waktunya habis. Ditolak atau tidaknya sebuah request
@@ -1081,8 +1083,8 @@ yang tidak terus memanjang.
 Sebelum dikenali, badai sudah memasukkan lebih banyak request ke antrean
 daripada yang bisa dikerjakan worker selama batas itu. Karena itu, selama
 antrean terus memanjang dan sampai request kembali diterima tanpa syarat,
-request yang sudah menunggu gilirannya dua kali `HTTP_MAX_QUEUE_DELAY` juga
-mendapat `503`. Handler-nya belum berjalan.
+request yang sudah menunggu gilirannya satu setengah kali
+`HTTP_MAX_QUEUE_DELAY` juga mendapat `503`. Handler-nya belum berjalan.
 
 ### Pool yang tidak memberi koneksi sama sekali
 <!-- sha256:05938f9542c3 -->

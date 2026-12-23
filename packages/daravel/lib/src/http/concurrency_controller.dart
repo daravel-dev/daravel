@@ -26,6 +26,8 @@ final class PoolUse {
   int _mostWaiting = 0;
   int _startCount = 0;
   int _previousStartCount = 0;
+  int _startAsked = 0;
+  int _previousStartAsked = 0;
   bool _busy = false;
 
   /// The connections asked for, and the waits for one that ended, with a
@@ -137,7 +139,8 @@ final class PoolUse {
 /// The readings are judged over a [window]:
 ///
 /// 1. **A busy pool has a queue**: it hands out at least [busyPool]
-///    connections a second, and more than [reserve] handlers waited for
+///    connections a second, or is asked for as many while they come back
+///    quickly ([quickConnection]), and more than [reserve] handlers waited for
 ///    one in every reading. The limit comes down, in one step, to the most
 ///    handlers that did not wait, or the size of the pool when that is
 ///    more, and [reserve].
@@ -177,14 +180,22 @@ final class ConcurrencyController {
   /// whenever a connection is given back.
   static const int reserve = 2;
 
-  /// The connections a pool hands out a second, over the last two windows,
-  /// from which it is busy: its queue is worth keeping requests in line
+  /// The connections a pool hands out a second, or is asked for (see
+  /// [quickConnection]), over the last two windows, from which it is busy: its queue is worth keeping requests in line
   /// for.
   static const int busyPool = 1000;
 
   /// A busy pool is one until it hands out fewer than this: a load near
   /// [busyPool] would otherwise open and close the limit all the time.
   static const int quietPool = 500;
+
+  /// How often a second each connection of a pool is handed out at least,
+  /// for what is *asked* of the pool to count as well as what it gives. In
+  /// the first moments of a storm the event loop is busy starting handlers,
+  /// thousands of them, and hands out few connections; judged by those, the
+  /// pool looks quiet. One whose queries are slow gives fewer, and is
+  /// judged by what it gives alone.
+  static const int quickConnection = 10;
 
   /// How long after a busy pool last had a queue the limit only doubles.
   static const Duration poolMemory = Duration(seconds: 1);
@@ -301,8 +312,16 @@ final class ConcurrencyController {
           pool.handedOut -
           (previousUs == null ? pool._startCount : pool._previousStartCount);
       final perSecond = pool._busy ? quietPool : busyPool;
+      var demand = given;
+      if (given * Duration.microsecondsPerSecond >=
+          pool.size * quickConnection * elapsedUs) {
+        final asked =
+            pool.asked -
+            (previousUs == null ? pool._startAsked : pool._previousStartAsked);
+        demand = math.max(given, asked);
+      }
       pool._busy =
-          given * Duration.microsecondsPerSecond >= perSecond * elapsedUs;
+          demand * Duration.microsecondsPerSecond >= perSecond * elapsedUs;
       // A pool first used in this window was not read from its start.
       final least = pool._readings < _samples ? 0 : pool._leastWaiting;
       if (!pool._busy) {
@@ -348,6 +367,8 @@ final class ConcurrencyController {
       pool
         .._previousStartCount = pool._startCount
         .._startCount = pool.handedOut
+        .._previousStartAsked = pool._startAsked
+        .._startAsked = pool.asked
         .._readings = 0
         .._mostWaiting = 0;
     }

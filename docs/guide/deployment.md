@@ -681,9 +681,9 @@ A request that waits for its turn counts as in flight, so
 (500 ms in production) for how long: a new request is refused when [the line
 it finds](#the-line-a-request-finds) would keep it waiting longer than that;
 the warning then names `HTTP_MAX_CONCURRENCY`. The requests already in line
-stay there, except in a storm once they have waited twice as long. Outside production the delay limit is off, and
-`HTTP_MAX_IN_FLIGHT` is off unless set: then nothing bounds the line but the
-open connections. `HTTP_REQUEST_TIMEOUT`
+stay there, except in a storm once they have waited half as long again.
+Outside production the delay limit is off, and `HTTP_MAX_IN_FLIGHT` is off
+unless set: then nothing bounds the line but the open connections. `HTTP_REQUEST_TIMEOUT`
 starts when the handler does, and a request waits for as long as the
 handlers before it take, also while the server drains. A handler the timeout cuts off gives its turn back while
 what it was doing goes on, so behind a service that does not answer more
@@ -707,7 +707,8 @@ connections of a busy database pool. The worker looks every 5 ms at how many
 handlers wait for a connection, and decides every 50 ms.
 
 - **The limit comes down** when a pool is busy (it hands out at least 1 000
-  connections a second, and stays busy until that falls below 500) and more
+  connections a second, or is asked for as many while each comes back within
+  100 ms, and stays busy until that falls below 500) and more
   than two handlers waited for it at every look. The handlers that wait then
   only hold what they loaded. In one step the limit becomes the number of
   handlers that did not wait for that pool, or its size when that is more,
@@ -989,8 +990,8 @@ refused for a line that does not grow.
 
 A storm has put more in line before it is known for one than the worker does
 in the limit. So while the line keeps growing, and until the door opens
-again, a request that has waited twice `HTTP_MAX_QUEUE_DELAY` for its turn
-gets the `503` as well. Its handler has not run.
+again, a request that has waited one and a half times
+`HTTP_MAX_QUEUE_DELAY` for its turn gets the `503` as well. Its handler has not run.
 
 ### A pool that hands out nothing
 
