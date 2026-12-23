@@ -539,6 +539,44 @@ void _tests(Map<String, String> env) {
     expect(await notify(PaymentStatus.paid), PaymentOutcome.applied);
   });
 
+  test('PostgreSQL: payment:check does not end an attempt that began while '
+      'it judged the one before', () async {
+    Clock.fake(DateTime.utc(2026, 12, 23, 8));
+    answer = (_, _) => null;
+    await expectLater(checkout(), throwsA(anything));
+    Clock.fake(DateTime.utc(2026, 12, 24, 10));
+    final outcome = await app.run(() async {
+      final locked = Completer<void>();
+      final free = Completer<void>();
+      // As another checkout: a new attempt, here with its answer at once.
+      final again = DB.transaction(() async {
+        await DB.table(PaymentManager.transactionsTable).update({
+          'gateway_reference': 'cs_9',
+          'metadata': jsonEncode({
+            '_checkout': {
+              'key': 'another',
+              'at': Clock.now().toIso8601String(),
+              'url': 'https://checkout.stripe.com/c/9',
+            },
+          }),
+          'updated_at': Clock.now().toUtc(),
+        });
+        locked.complete();
+        await free.future;
+      });
+      await locked.future;
+      // Reads the old attempt, and waits for the row.
+      final judged = reconcile();
+      await Future<void>.delayed(const Duration(milliseconds: 400));
+      free.complete();
+      await again;
+      return judged;
+    });
+    expect(outcome, PaymentOutcome.unchanged);
+    expect((await find())!.status, PaymentStatus.pending);
+    expect(events, isEmpty);
+  }, skip: env['DB_CONNECTION'] == 'pgsql' ? null : 'PostgreSQL only');
+
   test('Xendit: an invoice it made and could not tell of is found, not '
       'made again', () async {
     answer = (_, request) =>

@@ -1002,6 +1002,7 @@ final class PaymentManager {
     return _apply(
       // Another gateway has the payment: the order did not fail.
       announce: elsewhere == null || elsewhere._noAnswer,
+      judged: attempt,
       PaymentEvent(
         gateway: record.gateway,
         eventId: 'start:${attempt.key}:failed',
@@ -1049,8 +1050,14 @@ final class PaymentManager {
   /// [PaymentEvent.raw] remains intact.
   Future<PaymentOutcome> apply(PaymentEvent event) => _apply(event);
 
-  /// [apply]; without [announce] no event is dispatched.
-  Future<PaymentOutcome> _apply(PaymentEvent event, {bool announce = true}) {
+  /// [apply]; without [announce] no event is dispatched. An event that is not
+  /// the gateway's but follows from the attempt [judged] changes nothing when
+  /// that has an answer by now, or another attempt has taken its place.
+  Future<PaymentOutcome> _apply(
+    PaymentEvent event, {
+    bool announce = true,
+    _Attempt? judged,
+  }) {
     if (!_identifiersFit(event)) {
       throw ArgumentError(
         'Payment identifiers must not exceed 255 characters.',
@@ -1103,6 +1110,10 @@ final class PaymentManager {
         return PaymentOutcome.unknownOrder;
       }
       final payment = PaymentRecord.fromRow(row);
+      if (judged != null &&
+          (!payment.starting || _Attempt.of(row)?.key != judged.key)) {
+        return PaymentOutcome.unchanged;
+      }
       final next = event.status;
       if (next == null) {
         return PaymentOutcome.ignored;
