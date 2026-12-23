@@ -463,6 +463,12 @@ abstract interface class UnreachableErrors {
   /// doubt it is false.
   bool hasEnded(Object error);
 
+  /// Whether the statement that ended with [error] may still run on the
+  /// server, or have run: it was given up when its time was over, and the
+  /// server did not answer that either. Asked only of an error that is not
+  /// [isUnreachable].
+  bool mayStillRun(Object error);
+
   /// [isUnreachable] for what the socket says, the same for every server.
   ///
   /// [wasReached] says whether this driver has been connected before. A name
@@ -804,7 +810,7 @@ final class QueryExceptionExecutor
       : errors?.isUniqueConstraintError(error) ?? false
       ? UniqueConstraintViolationException(connectionName, sql, bindings, error)
       : !(unreachable?.isUnreachable(error) ?? false)
-      ? QueryException(connectionName, sql, bindings, error)
+      ? _refused(sql, bindings, error)
       : _leftNothing(sql, error)
       ? DatabaseUnreachableException(
           connectionName,
@@ -813,6 +819,15 @@ final class QueryExceptionExecutor
           bindings: bindings,
         )
       : _unknown(sql, bindings, error);
+
+  QueryException _refused(String sql, List<Object?> bindings, Object error) {
+    if (unreachable != null &&
+        unreachable!.mayStillRun(error) &&
+        !_leftNothing(sql, error)) {
+      _onUnknown?.call(sql);
+    }
+    return QueryException(connectionName, sql, bindings, error);
+  }
 
   UnknownWriteException _unknown(
     String sql,

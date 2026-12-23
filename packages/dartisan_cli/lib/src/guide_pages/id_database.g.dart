@@ -2525,7 +2525,9 @@ dihentikan ikut membawa namanya.
 - **Sesuatu yang tersimpan di koneksi lain di dalam sebuah transaksi**, lewat
   satu penulisan di sana atau transaksi tersendiri yang sudah di-commit, tidak
   ikut di-rollback. Gangguan pada transaksi yang membungkusnya lalu menjadi
-  `500`. Penulisan ke tabel cache `database` tidak dihitung.
+  `500`. Begitu juga setelah penulisan di sana yang melewati batas waktu
+  (`DB_QUERY_TIMEOUT`) dan server tidak menyatakan sudah menghentikannya.
+  Penulisan ke tabel cache `database` tidak dihitung.
 - **View yang memanggil function yang menulis** tidak terlihat: `SELECT` dari
   view itu di luar transaksi dianggap hanya membaca, dan koneksinya yang
   terputus menjadi `503`. `SELECT` yang memanggil function seperti itu secara

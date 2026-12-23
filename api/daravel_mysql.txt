@@ -44,6 +44,7 @@ ctor MySqlDriver.new(verifyServerCertificate:) optional bool = true
 ctor StatementTimeoutException.new const generative
 ctor StatementTimeoutException.new(0) required String
 ctor StatementTimeoutException.new(code:) optional int?
+ctor StatementTimeoutException.new(isUnanswered:) optional bool = false
 ctor StatementTimeoutException.new(timeout:) optional Duration?
 lib daravel_mysql.dart MySQLClientException
 lib daravel_mysql.dart MySQLException
@@ -112,6 +113,8 @@ member MySqlDriver.lockWaitStatement(0) required Duration
 member MySqlDriver.lockWaitStatement(serverTimeouts:) optional bool = false
 member MySqlDriver.maxConnections field final int
 member MySqlDriver.maxPreparedStatementsQuery field static const String
+member MySqlDriver.mayStillRun method -> bool
+member MySqlDriver.mayStillRun(0) required Object
 member MySqlDriver.metrics field final MetricsRegistry?
 member MySqlDriver.modes field final List<String>?
 member MySqlDriver.name field final String
@@ -198,6 +201,7 @@ member MySqlDriver.warnOfStatementLimit(onWarning:) optional void Function(Strin
 member MySqlDriver.warnOfStatementLimit(poolSize:) required int
 member MySqlDriver.warnOfStatementLimit(timeout:) optional Duration = probeGrace
 member StatementTimeoutException.code field final int?
+member StatementTimeoutException.isUnanswered field final bool
 member StatementTimeoutException.message field final String
 member StatementTimeoutException.timeout field final Duration?
 member StatementTimeoutException.toString method -> String

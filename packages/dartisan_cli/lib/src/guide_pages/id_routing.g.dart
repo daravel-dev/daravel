@@ -715,7 +715,8 @@ tetap terkunci sampai saat itu. Setelah rollback, commit yang gagal, atau
 request yang dibatalkan sebelum commit, tidak ada yang disimpan dan
 pengulangannya menjalankan handler lagi, termasuk apa pun yang dilakukannya di
 luar database. Yang disimpannya di koneksi database lain tidak ikut
-di-rollback, jadi key-nya tetap terpakai dan pengulangannya mendapat `409`.
+di-rollback, jadi key-nya tetap terpakai dan pengulangannya mendapat `409`;
+hanya `attempts:` dari transaksi itu yang menjalankannya lagi.
 Dengan store `database`, buka transaksinya di dalam handler:
 kalau tidak, lock-nya ikut transaksi itu dan tidak terlihat oleh yang lain
 sampai commit. Pengulangan yang bertemu di sana saling menunggu, dan MySQL atau

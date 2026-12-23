@@ -2337,6 +2337,7 @@ class MySQLConnection {
     // transaction. The caller gets the timeout then, and
     // [_inTransactionOf] does not see that error.
     T? confirmed;
+    var isUnanswered = false;
     final answered = future.then<void>((value) {
       if (value is IResultSet && _hasNoRows(value)) {
         confirmed = value;
@@ -2361,12 +2362,16 @@ class MySQLConnection {
       // Before the next command's turn.
       await answered.timeout(_stopGrace);
     } catch (_) {
+      isUnanswered = true;
       _forceClose();
     }
     if (confirmed case final result?) {
       return result;
     }
-    throw MySQLTimeoutException("Query timed out after $queryTimeout");
+    throw MySQLTimeoutException(
+      "Query timed out after $queryTimeout",
+      isUnanswered: isUnanswered,
+    );
   }
 
   /// Daravel: whether [result], and with a script each one after it, is an OK.

@@ -188,7 +188,8 @@ void main() {
         'WITH hot AS (SELECT no key FROM a) UPDATE a SET b = 1',
         'select 1; delete from a',
         r"select 'a\'; delete from a; select '",
-        r'select $$a$$',
+        r'select $$a$$; delete from a',
+        r'select $$a',
         'select 1 /* a /* b */ ; delete from a; -- */',
         "select 'open",
         'EXPLAIN ANALYZE DELETE FROM a',
@@ -299,6 +300,9 @@ final class _Always implements UnreachableErrors {
   bool isUnreachable(Object error) => true;
   @override
   bool hasEnded(Object error) => error is FormatException;
+
+  @override
+  bool mayStillRun(Object error) => false;
 }
 
 final class _Nothing implements QueryExecutor {

@@ -159,6 +159,10 @@ final class PgSettings {
   final Future<void> Function(PgConnection connection) onOpen;
 }
 
+/// The message of the [TimeoutException] of a statement whose time was over
+/// and whose cancel the server did not answer either: it may still run.
+const String pgNotCancelled = 'Query timed out and could not be canceled.';
+
 /// The message of the [TimeoutException] when no connection became free
 /// within the connect timeout, in both clients.
 const String pgPoolTimeout = 'Failed to acquire pool lock.';

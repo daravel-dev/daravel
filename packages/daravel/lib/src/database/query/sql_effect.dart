@@ -21,9 +21,11 @@ abstract final class SqlEffect {
     for (final (i, word) in words.indexed) {
       if (word.isCalled &&
           !_reading.contains(word.text) &&
-          !(dialect.isMySqlFamily ? _readingMySql : _readingPostgres).contains(
-            word.text,
-          )) {
+          !(switch (dialect) {
+            SqlDialect.sqlite => _readingSqlite,
+            SqlDialect.postgres => _readingPostgres,
+            SqlDialect.mysql || SqlDialect.mariadb => _readingMySql,
+          }).contains(word.text)) {
         return false;
       }
       if (_writing.contains(word.text)) {
@@ -34,6 +36,25 @@ abstract final class SqlEffect {
       }
     }
     return true;
+  }
+
+  /// Whether [sql], which ran in no transaction or in one that commits, saved
+  /// something as far as its text says. Not so for a savepoint, or a setting of
+  /// the session.
+  static bool saves(String sql, SqlDialect dialect) {
+    final statements = _statements(sql, dialect);
+    if (statements == null || statements.length != 1) {
+      return true;
+    }
+    final words = statements.single;
+    return switch (words.first.text) {
+      'savepoint' || 'release' || 'rollback' => false,
+      'set' =>
+        words.skip(1).firstOrNull?.text == 'statement' ||
+            words.any((word) => word.isCalled) ||
+            onTransaction(sql, dialect, isScript: false).maySave,
+      _ => !onlyReads(sql, dialect),
+    };
   }
 
   /// Whether the `UPDATE` at [at] is the lock of a read: `FOR UPDATE` or
@@ -134,9 +155,22 @@ abstract final class SqlEffect {
           ? TransactionEffect.mayCommit
           : TransactionEffect.none;
     }
-    if (first == 'set') {
+    if (first == 'set' &&
+        words.length > 1 &&
+        words[1].text == 'statement' &&
+        isCertain) {
       // MariaDB's `SET STATEMENT … FOR` runs another statement.
-      return names('statement') || names('autocommit')
+      final at = words.indexWhere((word) => word.text == 'for');
+      return at < 0 ||
+              at + 1 >= words.length ||
+              words.take(at).any((word) => word.text == 'select')
+          ? TransactionEffect.unknown
+          : _effectOf(words.sublist(at + 1), sql, dialect, isCertain: true);
+    }
+    if (first == 'set') {
+      return !isCertain && names('statement')
+          ? TransactionEffect.unknown
+          : names('autocommit')
           ? TransactionEffect.mayReplace
           : names('password')
           ? TransactionEffect.mayCommit
@@ -220,6 +254,18 @@ abstract final class SqlEffect {
   };
 
   /// Those of PostgreSQL.
+  static const Set<String> _readingSqlite = {
+    'materialized', 'group_concat', 'string_agg', 'total', 'ifnull', 'iif', //
+    'if', 'typeof', 'instr', 'printf', 'format', 'hex', 'unhex', 'quote', //
+    'random', 'randomblob', 'zeroblob', 'unicode', 'char', 'likely', //
+    'unlikely', 'glob', 'changes', 'total_changes', 'last_insert_rowid', //
+    'date', 'time', 'datetime', 'julianday', 'unixepoch', 'strftime', //
+    'timediff', 'json', 'jsonb', 'json_array', 'json_array_length', //
+    'json_each', 'json_tree', 'json_extract', 'json_object', 'json_patch', //
+    'json_quote', 'json_remove', 'json_replace', 'json_set', 'json_type', //
+    'json_valid', 'json_group_array', 'json_group_object', //
+  };
+
   static const Set<String> _readingPostgres = {
     'ilike', 'within', 'materialized', 'array', 'similar', 'to', //
     'character', 'varying', 'timestamptz', //

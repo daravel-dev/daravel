@@ -54,7 +54,11 @@ class MySQLClientException extends MySQLException {
 
 /// Daravel: a command that ran past the time limit given to it.
 class MySQLTimeoutException extends MySQLClientException {
-  const MySQLTimeoutException(super.message);
+  const MySQLTimeoutException(super.message, {this.isUnanswered = false});
+
+  /// Whether the server did not answer the KILL either, or was not asked: the
+  /// statement may still run.
+  final bool isUnanswered;
 
   // As before it had a class of its own.
   @override

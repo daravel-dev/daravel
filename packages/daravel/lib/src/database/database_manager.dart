@@ -620,18 +620,27 @@ final class DatabaseManager {
   static void mayRepeatWritesTo(Set<String> tables) =>
       _repeatable.addAll(tables);
 
+  /// The one table a statement writes to, of the few shapes that a cache store
+  /// has: no script, no join, and no rows of a query.
   static final RegExp _target = RegExp(
-    r'^\s*(?:insert\s+(?:ignore\s+)?into|replace\s+into|update|delete\s+from)'
-    r'\s+([^\s(]+)',
+    r'^\s*(?:'
+    r'(?:insert(?:\s+or)?(?:\s+ignore)?|replace)\s+into\s+([^\s(;,]+)\s*'
+    r'\([^()]*\)\s*values\b'
+    r'|update\s+([^\s(;,]+)\s+set\b'
+    r'|delete\s+from\s+([^\s(;,]+)(?:\s+where\b|\s*$)'
+    r')[^;]*$',
     caseSensitive: false,
   );
   static final RegExp _quotes = RegExp('["`]');
 
-  static bool _isRepeatable(String sql) =>
-      _repeatable.isNotEmpty &&
-      _repeatable.contains(
-        _target.firstMatch(sql)?[1]?.replaceAll(_quotes, ''),
-      );
+  static bool _isRepeatable(String sql) {
+    if (_repeatable.isEmpty) {
+      return false;
+    }
+    final match = _target.firstMatch(sql);
+    final table = match?[1] ?? match?[2] ?? match?[3];
+    return _repeatable.contains(table?.replaceAll(_quotes, ''));
+  }
 
   /// Notes that [sql] may have run without an answer.
   static void _noteUnknown(String sql) {
@@ -659,7 +668,7 @@ final class DatabaseManager {
   }
 
   static bool _writes(String sql, SqlDialect dialect) =>
-      !SqlEffect.onlyReads(sql, dialect) && !_isRepeatable(sql);
+      SqlEffect.saves(sql, dialect) && !_isRepeatable(sql);
 
   /// Notes with [note] in the transactions from [level] out, and in the
   /// request or job.

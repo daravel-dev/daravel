@@ -81,6 +81,9 @@ void main() {
       r"INSERT INTO orders VALUES ('it\'s')",
       '(SELECT 1) UNION (SELECT 2)',
       'SET @a = 1',
+      'SET SESSION max_statement_time = 5',
+      'SET STATEMENT max_statement_time = 5 FOR SELECT 1',
+      'SET STATEMENT max_statement_time = 5 FOR SELECT 1 FOR UPDATE',
       'SAVEPOINT a',
       'ROLLBACK TO a',
       'DO SLEEP(0)',
@@ -101,6 +104,7 @@ void main() {
       'START TRANSACTION',
       'SET autocommit = 1',
       'SET STATEMENT max_statement_time = 1 FOR COMMIT',
+      'SET STATEMENT max_statement_time = 1, b = 2 FOR BEGIN',
       'XA START 1',
     ]);
     check(TransactionEffect.unknown, my, [
@@ -110,6 +114,8 @@ void main() {
       '/*!40000 COMMIT */',
       'l: BEGIN NOT ATOMIC COMMIT; END',
       "SIGNAL SQLSTATE '40001'",
+      'SET STATEMENT max_statement_time = 1 FOR CALL work()',
+      'SET STATEMENT max_statement_time = 1 /*!40000 FOR COMMIT */',
     ]);
     check(TransactionEffect.rollsBack, my, ['ROLLBACK']);
   });

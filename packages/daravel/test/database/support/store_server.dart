@@ -168,6 +168,10 @@ final class ServerProxy {
   /// the server gets it, and its answer never arrives.
   String? cutAfter;
 
+  /// Makes it [silent] once a client has sent this text (in any case), which
+  /// the server still gets.
+  String? silentAfter;
+
   /// How often [cutAfter] passes before: MySQL has a statement without values
   /// checked first, with its text.
   int passes = 0;
@@ -256,6 +260,12 @@ final class ServerProxy {
         return;
       }
       to.add(bytes);
+      if (silentAfter case final text?
+          when toServer &&
+              latin1.decode(bytes).toLowerCase().contains(text.toLowerCase())) {
+        silentAfter = null;
+        silent = true;
+      }
       final text = cutAfter;
       if (toServer &&
           text != null &&

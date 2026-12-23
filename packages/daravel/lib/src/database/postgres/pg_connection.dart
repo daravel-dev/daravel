@@ -769,7 +769,10 @@ final class PgWireConnection implements PgConnection {
       case 0x45: // E, ErrorResponse
         final error = PgServerError.read(_bytes, start, end);
         if (call == null || endsConnection(error)) {
-          if (call != null && call.transaction == null && call.tag.isNotEmpty) {
+          if (call != null &&
+              call.transaction == null &&
+              call.tag.isNotEmpty &&
+              !call.statement.isRead) {
             // It was done when the server went, and may have been saved: that
             // word of the server is none about this statement.
             call.error ??= pg.PgException(
@@ -1722,11 +1725,9 @@ final class PgWireConnection implements PgConnection {
       // The server did not answer the cancel either, or must not be asked.
       // A COMMIT that was refused stays refused.
       if (call.cancellable || call.error == null && !call.hasCommitted) {
-        call.error = TimeoutException(
-          'Query timed out and could not be canceled.',
-        );
+        call.error = TimeoutException(pgNotCancelled);
       }
-      _shut(pg.PgException('Query timed out and could not be canceled.'));
+      _shut(pg.PgException(pgNotCancelled));
       return never;
     }
     if (!call.cancelled) {

@@ -10,7 +10,7 @@
 - The one line a second of an outage (a full pool, a cache or a database that is gone) has the stack trace once a minute while the outage lasts, not in each line, and there is one for each database connection.
 
 - `DB.transaction(attempts:)` does not run its body again when its work may be saved already: after a `COMMIT` in it (on MySQL and MariaDB also a change of the schema), after a write or a `COMMIT` in it whose answer was lost, on any connection and also when the body caught the error, and for an error of work after a commit.
-- `.idempotent()`: the rollback of a transaction that a middleware opened around the route gives the key back only when nothing was saved on another connection. Otherwise a repeat gets a `409` and the handler does not run again.
+- `.idempotent()`: the rollback of a transaction that a middleware opened around the route gives the key back only when nothing was saved on another connection. Otherwise a repeat gets a `409` and the handler does not run again; `attempts:` of that transaction still run it again.
 
 ### Upgrade notes
 
@@ -19,4 +19,4 @@
 - An error that means "gone for now" (a full pool, a cache registered with `e.unavailable`) and comes out of work after a commit is a `500` without `Retry-After`, where it was a `503`: the transaction is saved, and a client that repeats the request would write it twice.
 - An alert that counts log lines sees fewer: add `suppressed` to the count. The `request_id` of a request that was only counted is in the access log, not in the error log.
 - An error page of your own (`e.render<Object>`) should take its status and headers from the new `e.statusOf(error, request)`, not from the type of the error (guide: Responses, "An error page of your own"). One that answers `500` to every error it does not know hides the outage; one that answers `503` to every `PoolExhaustedException`, as the guide showed until now, asks a client to repeat a request whose transaction is saved.
-- New public names: `DatabaseUnreachableException`, `UnknownWriteException`, `TransactionEffect`, `UnreachableErrors`, `ExceptionHandler.hasRunAttribute`, `ExceptionHandler.statusOf`, `OpenTransaction` (`database_driver.dart`), `PostgresDriver.unreachableCodes`, `PostgresDriver.isUnreachable`, `PostgresDriver.hasEnded`, `MySqlDriver.unreachableCodes`, `MySqlDriver.isUnreachable`, `MySqlDriver.hasEnded`, `QueryExceptionExecutor.unreachable`.
+- New public names: `DatabaseUnreachableException`, `UnknownWriteException`, `TransactionEffect`, `UnreachableErrors` (`isUnreachable`, `hasEnded`, `mayStillRun`), `StatementTimeoutException.isUnanswered`, `ExceptionHandler.hasRunAttribute`, `ExceptionHandler.statusOf`, `OpenTransaction` (`database_driver.dart`), `PostgresDriver.unreachableCodes`, `PostgresDriver.isUnreachable`, `PostgresDriver.hasEnded`, `MySqlDriver.unreachableCodes`, `MySqlDriver.isUnreachable`, `MySqlDriver.hasEnded`, `QueryExceptionExecutor.unreachable`.

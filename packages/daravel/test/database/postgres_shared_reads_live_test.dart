@@ -365,7 +365,10 @@ void main() {
           final cause = error is DatabaseUnreachableException
               ? error.previous
               : error;
-          expect((cause as pg.ServerException).code, '57P01');
+          expect(
+            cause,
+            isA<pg.ServerException>().having((e) => e.code, 'code', '57P01'),
+          );
           failed++;
         }
       }

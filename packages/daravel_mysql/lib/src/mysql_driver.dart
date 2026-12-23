@@ -1280,6 +1280,13 @@ final class MySqlDriver
       error is MySQLServerException &&
       const {1040, 1053, 1203, 1226}.contains(error.errorCode);
 
+  @override
+  bool mayStillRun(Object error) => switch (error) {
+    StatementTimeoutException(:final isUnanswered) => isUnanswered,
+    MySQLTimeoutException(:final isUnanswered) => isUnanswered,
+    _ => false,
+  };
+
   /// `ER_DUP_ENTRY` (1062), as Laravel matches "Integrity constraint
   /// violation: 1062".
   @override
@@ -3159,6 +3166,7 @@ final class _MySqlExecutor
           'Statement still running $backstop after it started; the '
           'connection was closed.',
           timeout: timeout,
+          isUnanswered: true,
         ),
         numbers: true,
         rows: rows,
@@ -3175,8 +3183,13 @@ final class _MySqlExecutor
               code: errorCode,
               timeout: timeout,
             ),
-          MySQLTimeoutException(:final message) when !limit.ofWork =>
-            StatementTimeoutException(message, timeout: timeout),
+          MySQLTimeoutException(:final message, :final isUnanswered)
+              when !limit.ofWork =>
+            StatementTimeoutException(
+              message,
+              timeout: timeout,
+              isUnanswered: isUnanswered,
+            ),
           _ => error,
         };
         Error.throwWithStackTrace(told, stack);
@@ -3464,7 +3477,12 @@ enum StatementTimeoutMode {
 /// [QueryException.previous] of the failed query, and is never retried.
 final class StatementTimeoutException implements Exception {
   /// A statement that ran past [timeout].
-  const StatementTimeoutException(this.message, {this.code, this.timeout});
+  const StatementTimeoutException(
+    this.message, {
+    this.code,
+    this.timeout,
+    this.isUnanswered = false,
+  });
 
   /// What the server (or the client) said.
   final String message;
@@ -3474,6 +3492,10 @@ final class StatementTimeoutException implements Exception {
 
   /// The configured `DB_QUERY_TIMEOUT`.
   final Duration? timeout;
+
+  /// Whether the server never said that it stopped the statement: it may still
+  /// run, and a write outside a transaction may be saved.
+  final bool isUnanswered;
 
   @override
   String toString() =>

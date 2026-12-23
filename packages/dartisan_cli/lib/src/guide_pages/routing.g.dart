@@ -663,7 +663,7 @@ stays locked until then. After a rollback, a failed commit or a request
 cancelled before the commit nothing is stored, and a repeat runs the handler
 again, with whatever it did outside the database. What it saved on another
 database connection is not rolled back, so then the key stays taken and a
-repeat gets a `409`. With the `database` store open
+repeat gets a `409`; only the `attempts:` of that transaction run it again. With the `database` store open
 the transaction in the handler instead: the lock would be part of it, unseen by
 others until the commit. Repeats that meet there wait for each other, and MySQL
 or MariaDB may end one of the transactions (a deadlock, or error 1020 of MariaDB

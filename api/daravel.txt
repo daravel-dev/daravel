@@ -11668,6 +11668,8 @@ member PostgresDriver.isUnreachable(0) required Object
 member PostgresDriver.listen method -> Stream<String>
 member PostgresDriver.listen(0) required String
 member PostgresDriver.maxConnections field final int
+member PostgresDriver.mayStillRun method -> bool
+member PostgresDriver.mayStillRun(0) required Object
 member PostgresDriver.name field final String
 member PostgresDriver.noTimeout field static const Duration
 member PostgresDriver.parseSearchPath static method -> List<String>
@@ -16348,6 +16350,8 @@ member UnreachableErrors.hasEnded abstract method -> bool
 member UnreachableErrors.hasEnded(0) required Object
 member UnreachableErrors.isUnreachable abstract method -> bool
 member UnreachableErrors.isUnreachable(0) required Object
+member UnreachableErrors.mayStillRun abstract method -> bool
+member UnreachableErrors.mayStillRun(0) required Object
 member UnreachableErrors.ofSocket static method -> bool
 member UnreachableErrors.ofSocket(0) required Object
 member UnreachableErrors.ofSocket(wasReached:) required bool

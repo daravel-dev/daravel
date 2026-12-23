@@ -807,6 +807,19 @@ final class PostgresDriver
   @override
   bool hasEnded(Object error) => error is pg.ServerException;
 
+  @override
+  bool mayStillRun(Object error) => switch (error) {
+    pg.ServerException() || UnknownCommitException() => false,
+    TimeoutException(:final message) =>
+      message == pgNotCancelled ||
+          // Of `Future.timeout`, by which `package:postgres` gives up.
+          (message?.startsWith('Future not completed') ?? false),
+    pg.PgException(:final message) => message.startsWith(
+      'Query cancellation failed',
+    ),
+    _ => false,
+  };
+
   /// Whether [error] is a data exception (SQLSTATE class 22): a value the
   /// server could not read as its column's type (`'abc'` for a uuid, a
   /// date or a boolean, a number out of range).

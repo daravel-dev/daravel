@@ -51,7 +51,8 @@ void unknownOutcomeTests(
   late int status;
   late Future<Response> Function(Future<Response> Function() route) around;
 
-  Future<Application> boot() async {
+  /// [options] are those of the other connection.
+  Future<Application> boot({Map<String, String> options = const {}}) async {
     runs = 0;
     status = 200;
     around = (route) => route();
@@ -61,12 +62,20 @@ void unknownOutcomeTests(
       proxy: proxy,
       env: {...env, 'DB_POOL_SIZE': '2'},
       build: (builder) => builder
-          .withDatabaseConnection(
-            'other',
-            (_) => ConnectionConfig.fromUrl(
+          .withDatabaseConnection('other', (_) {
+            final at = ConnectionConfig.fromUrl(
               '${Uri.parse(server.address).replace(host: '127.0.0.1', port: otherProxy.port)}',
-            ),
-          )
+            );
+            return ConnectionConfig(
+              driver: at.driver,
+              host: at.host,
+              port: at.port,
+              database: at.database,
+              username: at.username,
+              password: at.password,
+              options: {...at.options, ...options},
+            );
+          })
           .withExceptions((handler) => handler.unavailable<Busy>())
           .withRouting(
             apiPrefix: '',
@@ -240,15 +249,95 @@ void unknownOutcomeTests(
     expect(await count('charge'), 2);
   });
 
-  test('a loss with something kept in the cache there is one', () async {
+  test('a loss with something kept in the cache there is one, or with nothing '
+      'written there', () async {
+    final app = await boot();
+    for (final (key, work) in <(String, Future<void> Function())>[
+      (
+        'cache',
+        () async {
+          final store = DatabaseStore(DB.manager, connection: 'other');
+          await store.put('a', 'b');
+          await store.add('c', 'd', ttl: const Duration(minutes: 1));
+          await store.increment('e');
+          await store.increment('e');
+          await store.forget('a');
+        },
+      ),
+      (
+        'reads',
+        () => DB.transaction(() async {
+          await DB.table('orders', connection: 'other').count();
+          await DB.transaction(
+            () => DB.table('orders', connection: 'other').get(),
+            connection: 'other',
+          );
+        }, connection: 'other'),
+      ),
+      (
+        'session',
+        () => DB.manager.unprepared(
+          isPostgres ? "SET lock_timeout = '9s'" : 'SET lock_wait_timeout = 9',
+          'other',
+        ),
+      ),
+    ]) {
+      body = () => DB.transaction(() async {
+        await work();
+        proxy.cutAfter = 'stool';
+        await insert('stool');
+      });
+      expect((await send(app, key: key)).status, 503, reason: key);
+    }
+  });
+
+  test('but not with a script there that begins with the cache', () async {
     final app = await boot();
     body = () => DB.transaction(() async {
-      await DatabaseStore(DB.manager, connection: 'other').put('a', 'b');
+      await DB.manager.unprepared(
+        "DELETE FROM cache WHERE 1 = 0; INSERT INTO orders (item) VALUES ('charge')",
+        'other',
+      );
       proxy.cutAfter = 'stool';
       await insert('stool');
     });
-    expect((await send(app)).status, 503);
+    expect((await send(app)).status, 500);
+    expect(await count('charge'), 1);
   });
+
+  test(
+    'a write that was given up without an answer may have happened',
+    () async {
+      final app = await boot(
+        options: {'query_timeout': '1', 'connect_timeout': '1'},
+      );
+      Future<void> lateInsert() async {
+        otherProxy.silentAfter = 'charge';
+        await expectLater(
+          insert('charge', 'other'),
+          throwsA(isA<QueryException>()),
+        );
+        otherProxy.silent = false;
+      }
+
+      body = () => DB.transaction(() async {
+        await lateInsert();
+        proxy.cutAfter = 'stool';
+        await insert('stool');
+      });
+      expect((await send(app)).status, 500);
+      body = () async {
+        await lateInsert();
+        status = 422;
+      };
+      runs = 0;
+      expect((await send(app, key: 'refused')).status, 422);
+      expect((await send(app, key: 'refused')).status, 422);
+      expect(runs, 1);
+      expect(await count('charge'), 2);
+    },
+    timeout: const Timeout(Duration(seconds: 60)),
+  );
 
   test('an error of the application around a write that may have happened is '
       'no 503, whether it tells its cause or not', () async {
@@ -360,6 +449,41 @@ void unknownOutcomeTests(
     }
     expect(await count('desk'), 0);
     expect(await count('charge'), 2);
+  });
+
+  test('a transaction around it that is tried again runs it again, also when '
+      'something was saved on another connection', () async {
+    final app = await boot();
+    body = () async {
+      await insert('desk');
+      await insert('charge', 'other');
+    };
+    around = (route) => DB.transaction(() async {
+      final answer = await route();
+      if (runs == 1) {
+        await deadlock();
+      }
+      return answer;
+    }, attempts: 3);
+    expect((await send(app)).status, 200);
+    expect((await send(app)).headers['idempotency-replayed'], 'true');
+    expect(runs, 2);
+    expect(await count('desk'), 1);
+
+    // The try after it does not come to the handler.
+    runs = 0;
+    around = (route) => DB.transaction(() async {
+      if (runs == 1) {
+        throw const FormatException('of the middleware');
+      }
+      await route();
+      await deadlock();
+      return Response.noContent();
+    }, attempts: 3);
+    expect((await send(app, key: 'lost')).status, 500);
+    around = (route) => route();
+    expect((await send(app, key: 'lost')).status, 409);
+    expect(runs, 1);
   });
 
   test('but it does when nothing was', () async {
