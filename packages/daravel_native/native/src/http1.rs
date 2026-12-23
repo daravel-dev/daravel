@@ -196,7 +196,8 @@ impl Chunked {
                     self.line += 1;
                     match c {
                         b'\r' => Part::SizeLf(n),
-                        b';' | b' ' | b'\t' => Part::Extension(n),
+                        b';' => Part::Extension(n),
+                        _ if self.line > MAX_CHUNK_LINE => return Err(400),
                         // 2^60 and more: no body is that long.
                         _ if n >> 56 != 0 => return Err(400),
                         _ => Part::Size(n << 4 | digit(c).ok_or(400u16)?),
@@ -313,6 +314,17 @@ pub fn reason(status: u16) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_chunk_size_is_digits_and_short() {
+        let read = |b: &[u8]| Chunked::default().feed(b, &mut Vec::new()).map(|(n, _)| n);
+        for bad in ["5 5\r\n", "5 \r\n", "5\t;a\r\n", "+5\r\n", "0x5\r\n", "5\n"] {
+            assert_eq!(read(bad.as_bytes()), Err(400), "{bad:?}");
+        }
+        let zeros = |n: usize| format!("{}5\r\nhello\r\n", "0".repeat(n));
+        assert!(read(zeros(MAX_CHUNK_LINE - 1).as_bytes()).is_ok());
+        assert_eq!(read(zeros(MAX_CHUNK_LINE).as_bytes()), Err(400));
+    }
 
     #[test]
     fn many_fields() {

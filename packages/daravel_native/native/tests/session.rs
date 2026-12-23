@@ -51,9 +51,13 @@ struct Lab {
 
 impl Lab {
     fn new() -> Lab {
+        Lab::with(|_| {})
+    }
+
+    fn with(change: impl Fn(&mut Limits)) -> Lab {
         let mut core = Core::new().unwrap();
         let s = Duration::from_secs;
-        let limits = Limits {
+        let mut limits = Limits {
             head_bytes: 4096,
             head_fields: 20,
             inline: 1000,
@@ -61,7 +65,9 @@ impl Lab {
             head: Duration::from_millis(500),
             body: Duration::from_millis(500),
             connections: 100,
+            stall: s(1),
         };
+        change(&mut limits);
         let port = core.listen(([127, 0, 0, 1], 0).into(), false, limits).unwrap();
         Lab { core, say: Vec::new(), addr: ([127, 0, 0, 1], port).into() }
     }
@@ -116,7 +122,7 @@ impl Lab {
     fn read(&mut self, c: &mut TcpStream, whole: impl Fn(&[u8]) -> bool) -> String {
         let end = Instant::now() + Duration::from_secs(5);
         let mut got = Vec::new();
-        let mut b = [0; 4096];
+        let mut b = [0; 65536];
         while !whole(&got) && Instant::now() < end {
             self.turn();
             match c.read(&mut b) {
@@ -449,4 +455,156 @@ fn a_connection_leaves_http() {
     lab.say.extend(detach(a.id, 8, b"x"));
     let gone = lab.until(6);
     assert_eq!((gone.id, gone.number != 0), (8, true));
+}
+
+const GET: &[u8] = b"GET / HTTP/1.1\r\nHost: a\r\n\r\n";
+
+fn pause(lab: &mut Lab, time: Duration) {
+    let end = Instant::now() + time;
+    while Instant::now() < end {
+        lab.turn();
+    }
+}
+
+fn is_whole(got: &str, body: usize) -> bool {
+    got.find("\r\n\r\n").is_some_and(|at| got.len() - at - 4 == body)
+}
+
+#[test]
+fn a_last_answer_waits_for_a_client_that_pauses() {
+    let mut lab = Lab::with(|l| l.stall = Duration::from_secs(30));
+    let mut c = lab.client();
+    c.write_all(GET).unwrap();
+    let id = lab.until(1).id;
+    let body = vec![b'x'; 12 << 20];
+    lab.say = answer(id, 1, body.len() as u64, &body);
+    pause(&mut lab, Duration::from_millis(3000));
+    let got = lab.rest(&mut c);
+    assert!(is_whole(&got, body.len()), "{}", got.len());
+}
+
+#[test]
+fn a_client_that_reads_slowly_is_not_idle() {
+    for flags in [0, 1] {
+        let mut lab = Lab::new();
+        let mut c = lab.client();
+        c.write_all(GET).unwrap();
+        let id = lab.until(1).id;
+        let body = vec![b'x'; 12 << 20];
+        lab.say = answer(id, flags, body.len() as u64, &body);
+        let mut got = Vec::new();
+        let mut b = vec![0; 150_000];
+        // Far less in all than an event of the system waits for.
+        for _ in 0..12 {
+            pause(&mut lab, Duration::from_millis(250));
+            let n = c.read(&mut b).unwrap();
+            got.extend_from_slice(&b[..n]);
+        }
+        let head = String::from_utf8_lossy(&got).into_owned();
+        let more = lab.read(&mut c, |g| g.len() + head.len() > body.len() + 100);
+        assert!(is_whole(&(head + &more), body.len()), "{}", more.len());
+    }
+}
+
+#[test]
+fn a_client_that_takes_nothing_is_dropped() {
+    let mut lab = Lab::with(|l| l.idle = Duration::from_secs(30));
+    let mut c = lab.client();
+    c.write_all(GET).unwrap();
+    let id = lab.until(1).id;
+    let body = vec![b'x'; 12 << 20];
+    lab.say = answer(id, 0, body.len() as u64, &body);
+    pause(&mut lab, Duration::from_millis(800));
+    assert_eq!(lab.core.open_connections(), 1);
+    pause(&mut lab, Duration::from_millis(1700));
+    assert_eq!(lab.core.open_connections(), 0);
+}
+
+#[test]
+fn an_answer_that_began_before_the_stop_ends_its_connection() {
+    let mut lab = Lab::with(|l| l.idle = Duration::from_secs(30));
+    let mut c = lab.client();
+    c.write_all(GET).unwrap();
+    let id = lab.until(1).id;
+    lab.say = answer(id, 4, 4, b"ab");
+    lab.read(&mut c, |g| g.ends_with(b"ab"));
+    lab.say = record(4, &[]);
+    lab.turn();
+    lab.say = numbered(2, id, 1, Some(b"cd"));
+    let start = Instant::now();
+    assert_eq!(lab.rest(&mut c), "cd");
+    assert!(start.elapsed() < Duration::from_secs(1));
+    drop(c);
+    pause(&mut lab, Duration::from_millis(50));
+    assert_eq!(lab.core.open_connections(), 0);
+}
+
+#[test]
+fn half_a_head_does_not_hold_up_a_stop() {
+    let long = Duration::from_secs(30);
+    let mut lab = Lab::with(|l| (l.idle, l.head) = (long, long));
+    let mut half = lab.client();
+    half.write_all(b"GET / HT").unwrap();
+    let mut slow = lab.client();
+    slow.write_all(b"GET / HT").unwrap();
+    pause(&mut lab, Duration::from_millis(50));
+    lab.say = record(4, &[]);
+    lab.turn();
+    slow.write_all(b"TP/1.1\r\nHost: a\r\n\r\n").unwrap();
+    let id = lab.until(1).id;
+    lab.say = answer(id, 0, 2, b"ok");
+    assert!(lab.rest(&mut slow).ends_with("connection: close\r\n\r\nok"));
+    let start = Instant::now();
+    assert_eq!(lab.rest(&mut half), "");
+    assert!(start.elapsed() < Duration::from_secs(1));
+}
+
+#[test]
+fn a_client_that_ended_gets_all_its_answers() {
+    let mut lab = Lab::new();
+    let mut c = lab.client();
+    c.write_all(&[GET, GET].concat()).unwrap();
+    c.shutdown(Shutdown::Write).unwrap();
+    let first = lab.until(1).id;
+    pause(&mut lab, Duration::from_millis(20));
+    lab.say = answer(first, 0, 1, b"1");
+    let second = lab.until(1).id;
+    assert_ne!(first, second);
+    lab.say = answer(second, 0, 1, b"2");
+    let got = lab.rest(&mut c);
+    assert!(got.contains("\r\n\r\n1HTTP/1.1"), "{got}");
+    assert!(got.ends_with("connection: close\r\n\r\n2"), "{got}");
+}
+
+#[test]
+fn a_request_that_the_end_cut_off_is_none() {
+    for rest in ["GET / HT", "POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 5\r\n\r\nabc"] {
+        let mut lab = Lab::with(|l| l.idle = Duration::from_secs(30));
+        let mut c = lab.client();
+        c.write_all(&[GET, rest.as_bytes()].concat()).unwrap();
+        c.shutdown(Shutdown::Write).unwrap();
+        let first = lab.until(1).id;
+        pause(&mut lab, Duration::from_millis(20));
+        lab.say = answer(first, 0, 1, b"1");
+        let start = Instant::now();
+        assert!(lab.rest(&mut c).ends_with("\r\n\r\n1"));
+        assert!(start.elapsed() < Duration::from_secs(1));
+        assert_eq!(lab.core.open_connections(), 0);
+    }
+}
+
+#[test]
+fn a_client_that_waits_for_continue_owes_nothing() {
+    let mut lab = Lab::new();
+    let mut c = lab.client();
+    c.write_all(b"POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 5\r\nExpect: 100-continue\r\n\r\n").unwrap();
+    let id = lab.until(1).id;
+    let end = Instant::now() + Duration::from_millis(1200);
+    while Instant::now() < end {
+        assert!(lab.turn().is_empty());
+    }
+    // From here on it does.
+    lab.say = numbered(11, id, 0, None);
+    let end = lab.until(2);
+    assert_eq!((end.id, end.number), (id, 408));
 }

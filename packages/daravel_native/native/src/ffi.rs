@@ -3,6 +3,7 @@
 //!
 //! Every function takes what Dart got from [dn_open]; Dart calls from one
 //! isolate at a time and never again after [dn_close].
+use std::alloc::Layout;
 use std::ffi::{CStr, c_char, c_int, c_void};
 use std::net::{IpAddr, SocketAddr};
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -15,7 +16,11 @@ use crate::http::Limits;
 use crate::json;
 
 /// Changes with every change of a signature or a record.
-pub const ABI: i32 = 2;
+pub const ABI: i32 = 3;
+
+/// How long a client may take nothing of its answer. `dart:io` waits for
+/// ever, with the whole answer in memory.
+const STALL: Duration = Duration::from_secs(60);
 
 type Post = unsafe extern "C" fn(i64, i64) -> bool;
 static POST: OnceLock<Post> = OnceLock::new();
@@ -290,6 +295,7 @@ pub unsafe extern "C" fn dn_listen(
         idle: ms(idle_ms),
         head: ms(head_ms),
         body: ms(body_ms),
+        stall: STALL,
         connections: if max_connections > 0 { max_connections as usize } else { usize::MAX },
     };
     l.with(|core| match core.listen(SocketAddr::new(ip, port as u16), shared, limits) {
@@ -324,34 +330,63 @@ pub unsafe extern "C" fn dn_connections(l: i64) -> i64 {
     l.with(|core| core.open_connections() as i64)
 }
 
-/// Ends everything the core holds. `l` is not valid any more.
+/// Ends everything the core holds. `l` is not valid any more. Also what
+/// Dart runs when the isolate ends, on whatever thread that is.
 ///
 /// # Safety
 /// `l` as [link], once.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn dn_close(l: i64) {
+pub unsafe extern "C" fn dn_close(l: *const c_void) {
     let l = unsafe { Arc::from_raw(l as *const Link) };
+    // The sockets now, not when the helper looks up.
+    l.with(|core| {
+        core.reset();
+        0
+    });
     l.closed.store(true, Ordering::Release);
     l.arm(Some(l.base));
 }
 
+/// What lies before the bytes of [dn_alloc]: the size of the whole.
+const BEFORE: usize = 16;
+
+fn layout(size: usize) -> Option<Layout> {
+    Layout::from_size_align(size, BEFORE).ok()
+}
+
+/// `n` zeros at an address that is a multiple of 16, or null.
 #[unsafe(no_mangle)]
 pub extern "C" fn dn_alloc(n: i64) -> *mut u8 {
-    match std::alloc::Layout::from_size_align(n.max(1) as usize, 16) {
-        // SAFETY: the size is not 0.
-        Ok(l) => unsafe { std::alloc::alloc_zeroed(l) },
-        Err(_) => std::ptr::null_mut(),
+    let size = usize::try_from(n).ok().and_then(|n| n.checked_add(BEFORE));
+    let Some((size, layout)) = size.and_then(|s| Some((s, layout(s)?))) else {
+        return std::ptr::null_mut();
+    };
+    // SAFETY: the size is not 0, and has room for itself before the bytes.
+    unsafe {
+        let p = std::alloc::alloc_zeroed(layout);
+        if p.is_null() {
+            return p;
+        }
+        p.cast::<usize>().write(size);
+        p.add(BEFORE)
     }
 }
 
+/// Takes the pointer alone, as a finalizer of Dart does.
+///
 /// # Safety
-/// `p` came from [dn_alloc] with the same `n`.
+/// `p` came from [dn_alloc], and nobody uses it any more.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn dn_free(p: *mut u8, n: i64) {
-    if let Ok(l) = std::alloc::Layout::from_size_align(n.max(1) as usize, 16)
-        && !p.is_null()
-    {
-        unsafe { std::alloc::dealloc(p, l) };
+pub unsafe extern "C" fn dn_free(p: *mut u8) {
+    if p.is_null() {
+        return;
+    }
+    // SAFETY: as [dn_alloc] left it.
+    unsafe {
+        let p = p.sub(BEFORE);
+        if let Some(layout) = layout(p.cast::<usize>().read()) {
+            std::alloc::dealloc(p, layout);
+        }
     }
 }
 

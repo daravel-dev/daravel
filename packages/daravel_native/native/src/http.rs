@@ -44,6 +44,8 @@ pub struct Limits {
     /// that streams.
     pub body: Duration,
     pub connections: usize,
+    /// How long a client may take nothing of its answer.
+    pub stall: Duration,
 }
 
 enum Decoder {
@@ -116,6 +118,8 @@ struct Conn {
     expects: bool,
     /// Whether a request ever came.
     served: bool,
+    /// The client sends no more. What it sent before is still answered.
+    ended: bool,
     deadline: Instant,
 }
 
@@ -151,6 +155,7 @@ impl Default for Https {
                 idle: none,
                 head: none,
                 body: none,
+                stall: none,
                 connections: 0,
             },
             list: Vec::new(),
@@ -225,6 +230,7 @@ impl Https {
                         tell: false,
                         expects: false,
                         served: false,
+                        ended: false,
                         deadline: cx.now + self.limits.idle,
                     });
                 }
@@ -293,7 +299,7 @@ impl Https {
         let lines = r.take(head_len)?;
         let body = r.take(body_len)?;
         let (no_length, parts) = (flags & 2 != 0, flags & 4 != 0);
-        let (draining, idle) = (self.draining, self.limits.idle);
+        let (draining, stall) = (self.draining, self.limits.stall);
         // The client may be gone.
         let Some((k, c)) = self.find(id) else { return Some(()) };
         if c.tx != Tx::None {
@@ -302,7 +308,11 @@ impl Https {
         // The rest of a body that Dart did not read is not worth waiting
         // for; and without chunks, only the end tells where a body ends.
         let endless = parts && no_length && c.http10;
-        if flags & 1 != 0 || draining || endless || matches!(c.rx, Rx::Stream(..)) {
+        let last = match &c.rx {
+            Rx::Busy(ahead) => c.ended && ahead.is_empty(),
+            _ => true,
+        };
+        if flags & 1 != 0 || draining || endless || last {
             c.keep_alive = false;
         }
         let mut head = [0u8; 256];
@@ -330,7 +340,7 @@ impl Https {
             w(b"connection: keep-alive\r\n");
         }
         c.out.send(&mut c.sock, &[&head[..n], lines, b"\r\n", body]);
-        c.deadline = cx.now + idle;
+        c.deadline = cx.now + stall;
         if !parts {
             self.answered(k, cx);
         } else if let Some(c) = self.conn(k) {
@@ -347,11 +357,11 @@ impl Https {
         let flags = r.u32()?;
         let n = r.u32()? as usize;
         let b = r.take(n)?;
-        let idle = self.limits.idle;
+        let stall = self.limits.stall;
         let Some((k, c)) = self.find(id) else { return Some(()) };
         let last = flags & 1 != 0;
         if c.out.is_empty() {
-            c.deadline = cx.now + idle;
+            c.deadline = cx.now + stall;
         }
         match c.tx {
             Tx::None => return None,
@@ -394,6 +404,10 @@ impl Https {
     /// The answer is out: reads on with what the client sent ahead. While
     /// an answer waits for the client to read, its next request waits too.
     fn next_request(&mut self, k: usize, cx: &mut Cx) {
+        if self.draining {
+            // The answer began before the stop, and could not say so.
+            return self.linger(k, cx.now);
+        }
         let idle = self.limits.idle;
         let Some(c) = self.conn(k) else { return };
         let ahead = match std::mem::replace(&mut c.rx, Rx::Head(Vec::new(), 0)) {
@@ -410,6 +424,12 @@ impl Https {
         }
         if unread {
             self.read(k, true, cx);
+        } else if let Some(c) = self.conn(k)
+            && c.ended
+            && !matches!(c.rx, Rx::Busy(_) | Rx::Closing)
+        {
+            // The rest of that request never comes.
+            self.drop(k, cx.batch);
         }
     }
 
@@ -472,14 +492,17 @@ impl Https {
                 self.read(k, true, cx);
             }
             if self.between(k)
-                && let Some(c) = self.conn(k)
+                && self.list[k].as_ref().is_some_and(|c| c.served)
             {
-                if c.served {
-                    self.drop(k, cx.batch);
-                } else {
-                    // It has just connected, and its request is on the way.
-                    c.deadline = c.deadline.min(cx.now + FIRST);
-                }
+                self.drop(k, cx.batch);
+                continue;
+            }
+            // It has just connected, or sent half a head: the rest is on the
+            // way, or never comes.
+            if let Some(c) = self.conn(k)
+                && matches!(c.rx, Rx::Head(..))
+            {
+                c.deadline = c.deadline.min(cx.now + FIRST);
             }
         }
     }
@@ -503,11 +526,15 @@ impl Https {
     /// Closes after what waits was sent: the client reads the answer before
     /// it sees the end.
     fn linger(&mut self, k: usize, now: Instant) {
+        let stall = self.limits.stall;
         if let Some(c) = self.conn(k) {
             c.rx = Rx::Closing;
-            c.deadline = now + LINGER;
             if c.out.is_empty() {
                 let _ = c.sock.shutdown(Shutdown::Write);
+                c.deadline = now + LINGER;
+            } else {
+                // As long as the client reads on.
+                c.deadline = now + stall;
             }
         }
     }
@@ -525,7 +552,7 @@ impl Https {
     }
 
     fn write(&mut self, k: usize, cx: &mut Cx) {
-        let idle = self.limits.idle;
+        let stall = self.limits.stall;
         let Some(c) = self.conn(k) else { return };
         let before = c.out.left();
         if before == 0 {
@@ -533,7 +560,7 @@ impl Https {
         }
         c.out.send(&mut c.sock, &[]);
         if c.out.left() < before {
-            c.deadline = cx.now + idle;
+            c.deadline = cx.now + stall;
         }
         if c.out.is_empty() {
             if std::mem::take(&mut c.tell) {
@@ -542,6 +569,7 @@ impl Https {
             match c.rx {
                 Rx::Closing => {
                     let _ = c.sock.shutdown(Shutdown::Write);
+                    c.deadline = cx.now + LINGER;
                 }
                 Rx::Busy(_) if c.id == 0 => self.next_request(k, cx),
                 _ => {}
@@ -569,7 +597,7 @@ impl Https {
                 Ok(0) => {
                     // It may wait for its answer with its side closed.
                     if matches!(c.rx, Rx::Busy(_) | Rx::Closing) && (c.id != 0 || !c.out.is_empty()) {
-                        c.keep_alive = false;
+                        c.ended = true;
                     } else {
                         self.drop(k, cx.batch);
                     }
@@ -618,7 +646,7 @@ impl Https {
                     }
                     let before = have.len();
                     if before == 0 {
-                        c.deadline = cx.now + limits.head;
+                        c.deadline = cx.now + if self.draining { FIRST.min(limits.head) } else { limits.head };
                     }
                     let whole: &[u8] = if before == 0 {
                         data
@@ -736,6 +764,12 @@ impl Https {
 
     pub fn tick(&mut self, cx: &mut Cx) {
         for k in 0..self.list.len() {
+            if self.list[k].as_ref().is_none_or(|c| cx.now < c.deadline) {
+                continue;
+            }
+            // An event tells of room only once a good part of the system's
+            // buffer is free; a slow client may have read a little.
+            self.write(k, cx);
             let Some(c) = self.list[k].as_mut() else { continue };
             if cx.now < c.deadline {
                 continue;
@@ -744,7 +778,8 @@ impl Https {
                 // The client does not read its answer.
                 _ if !c.out.is_empty() => self.drop(k, cx.batch),
                 Rx::Stream(_, waiting) => {
-                    if *waiting < WINDOW {
+                    // A client that waits for our `100` owes nothing.
+                    if *waiting < WINDOW && !c.expects {
                         // Whether that matters is Dart's to say.
                         cx.batch.told(BODY, c.id, 408, &[]);
                         c.keep_alive = false;
@@ -753,7 +788,7 @@ impl Https {
                 }
                 // A request Dart works on has Dart's own timeout.
                 Rx::Busy(_) | Rx::Closing if c.id != 0 => {}
-                Rx::Head(b, _) if !b.is_empty() => self.refuse(k, 408, cx),
+                Rx::Head(b, _) if !b.is_empty() && !self.draining => self.refuse(k, 408, cx),
                 _ => self.drop(k, cx.batch),
             }
         }
