@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:meta/meta.dart';
 
 import '../query_executor.dart';
+import '../sql_bindings.dart';
 import 'group_limit.dart';
 import 'query_ast.dart';
 import 'sql_tokens.dart';
@@ -40,22 +41,52 @@ final class Compilation {
   }
 
   /// Inlines a raw expression, appending its bindings in order.
+  ///
+  /// Where placeholders are numbered (PostgreSQL), its `?` are written
+  /// `$n`, except in strings, quoted names and comments, and `??` is written
+  /// as the operator `?`, as [SqlBindings.expand] reads them.
   String raw(RawExpression expression) {
-    if (expression.bindings.isEmpty) {
-      return expression.sql;
+    final RawExpression(:sql, bindings: values) = expression;
+    if (grammar.parameter(1) != '?') {
+      return _numbered(sql, values);
     }
-    // Raw fragments use `?`; renumber for dialects with indexed placeholders.
+    // Sent as it is: the server finds its own `?`.
+    bindings.addAll(values.take('?'.allMatches(sql).length));
+    return sql;
+  }
+
+  String _numbered(String sql, List<Object?> values) {
+    if (!sql.contains('?')) {
+      return sql;
+    }
     final buffer = StringBuffer();
     var index = 0;
-    for (var i = 0; i < expression.sql.length; i++) {
-      final char = expression.sql[i];
-      if (char == '?' && index < expression.bindings.length) {
-        buffer.write(bind(expression.bindings[index++]));
+    var inText = false;
+    for (var i = 0; i < sql.length; i++) {
+      final end = SqlBindings.skipText(sql, i);
+      if (end > i) {
+        final text = sql.substring(i, end);
+        inText = inText || text.contains('?');
+        buffer.write(text);
+        i = end - 1;
+      } else if (sql[i] != '?') {
+        buffer.write(sql[i]);
+      } else if (sql.startsWith('?', i + 1)) {
+        buffer.write('?');
+        i++;
       } else {
-        buffer.write(char);
+        buffer.write(index < values.length ? bind(values[index++]) : '?');
       }
     }
-    return buffer.toString();
+    if (inText && index < values.length) {
+      throw ArgumentError.value(
+        sql,
+        'sql',
+        'It has $index placeholder(s) for ${values.length} binding(s): a ? '
+            'inside a string or a comment is text',
+      );
+    }
+    return '$buffer';
   }
 }
 

@@ -1951,7 +1951,7 @@ berjalan di test, tetapi query jarak melempar error di sana. Di MySQL, `vector` 
 menambah kolom: index dan query jarak tidak didukung.
 
 ## Satu statement per panggilan, dan skrip
-<!-- sha256:3fda2ded8238 -->
+<!-- sha256:5f2d7fd609a8 -->
 
 `DB.select`, `DB.statement`, dan `DB.insertGetId` menjalankan tepat satu
 statement, dengan atau tanpa binding, di setiap driver. SQL yang memuat
@@ -1989,6 +1989,13 @@ Placeholder di SQL mentah yang memakai binding (`?`, `:name`) dicari dengan
 pemindaian yang mengenal tanda kutip, tetapi tidak mengenal escape backslash
 MySQL (`'it\'s'`) atau komentar: di SQL seperti itu, jangan menulis literal
 ber-`\'` atau `:name` di dalam komentar, dan kirim nilai sebagai binding.
+
+Di PostgreSQL `?` juga operator milik `jsonb`. Tulis sebagai `??` di SQL mentah,
+seperti dengan PDO di Laravel; `??|` dan `??&` adalah `?|` dan `?&`:
+
+```dart
+await DB.table('users').whereRaw("meta ?? 'admin' AND id = ?", [42]).get();
+```
 
 - MySQL dan MariaDB memeriksa setiap teks statement baru yang dikirim tanpa
   binding dengan sebuah prepare yang langsung ditutup, lalu mengingat teks

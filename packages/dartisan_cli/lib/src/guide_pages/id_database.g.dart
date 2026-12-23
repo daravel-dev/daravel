@@ -1960,6 +1960,13 @@ pemindaian yang mengenal tanda kutip, tetapi tidak mengenal escape backslash
 MySQL (`'it\'s'`) atau komentar: di SQL seperti itu, jangan menulis literal
 ber-`\'` atau `:name` di dalam komentar, dan kirim nilai sebagai binding.
 
+Di PostgreSQL `?` juga operator milik `jsonb`. Tulis sebagai `??` di SQL mentah,
+seperti dengan PDO di Laravel; `??|` dan `??&` adalah `?|` dan `?&`:
+
+```dart
+await DB.table('users').whereRaw("meta ?? 'admin' AND id = ?", [42]).get();
+```
+
 - MySQL dan MariaDB memeriksa setiap teks statement baru yang dikirim tanpa
   binding dengan sebuah prepare yang langsung ditutup, lalu mengingat teks
   yang sudah diperiksa sebuah koneksi (256 per koneksi, masing-masing
