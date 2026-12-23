@@ -338,6 +338,47 @@ void main() {
       }
     });
 
+    test('normalize: a port and the root dot go, an IPv6 address stays', () {
+      for (final (host, name) in [
+        ('App.Test:8080', 'app.test'),
+        ('app.test.', 'app.test'),
+        ('app.test.:80', 'app.test'),
+        ('10.0.0.1:80', '10.0.0.1'),
+        ('[::1]:8080', '::1'),
+        ('[FE80::1]', 'fe80::1'),
+        ('fe80::1', 'fe80::1'),
+        ('::1', '::1'),
+        ('', ''),
+      ]) {
+        expect(DomainPattern.normalize(host), name, reason: host);
+      }
+    });
+
+    test('an IPv6 address is no parameter', () {
+      final pattern = DomainPattern('{site}');
+      expect(pattern.match(DomainPattern.normalize('localhost')), {
+        'site': 'localhost',
+      });
+      for (final host in ['[::1]:80', '::1', 'fe80::1']) {
+        expect(pattern.match(DomainPattern.normalize(host)), isNull);
+      }
+    });
+
+    test('several parameters in one label', () {
+      final pattern = DomainPattern('{app}-{team}.example.test');
+      expect(pattern.match('shop-one.example.test'), {
+        'app': 'shop',
+        'team': 'one',
+      });
+      expect(pattern.match('${'a-' * 31}b.example.test'), isNotNull);
+      expect(pattern.match('${'a-' * 32}b.example.test'), isNull);
+      // A label with one parameter is matched whatever its length.
+      expect(
+        DomainPattern('{app}.example.test').match('${'a' * 100}.example.test'),
+        isNotNull,
+      );
+    });
+
     test('a dot is a dot', () {
       expect(DomainPattern('a.test').match('axtest'), isNull);
     });
