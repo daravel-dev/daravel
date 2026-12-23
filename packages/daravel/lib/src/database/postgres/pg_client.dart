@@ -9,6 +9,7 @@ import '../../foundation/clock.dart';
 import '../column_rows.dart';
 import '../postgres_infinity.dart';
 import '../statement_cache.dart';
+import 'pg_errors.dart' show unknownCommit;
 
 /// Runs statements on one PostgreSQL session: what the driver needs of a
 /// client. [PackagePool] gives it over `package:postgres`, `PgWirePool` over
@@ -499,8 +500,24 @@ final class PackageConnection extends _PackageSession implements PgConnection {
   bool get keepsStatements => false;
 
   @override
-  Future<T> transaction<T>(Future<T> Function(PgSession tx) body) => _connection
-      .runTx((session) => body(_PackageSession(session, _dateText, _columns)));
+  Future<T> transaction<T>(Future<T> Function(PgSession tx) body) async {
+    var commits = false;
+    try {
+      return await _connection.runTx((session) async {
+        final result = await body(
+          _PackageSession(session, _dateText, _columns),
+        );
+        commits = isOpen;
+        return result;
+      });
+    } catch (error) {
+      // A refusal of the server, and a ROLLBACK, leave the connection open.
+      if (commits && !isOpen) {
+        throw unknownCommit(error);
+      }
+      rethrow;
+    }
+  }
 
   @override
   bool operator ==(Object other) =>
