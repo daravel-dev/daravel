@@ -143,6 +143,7 @@ member CreateSessionsTable.down(0) required SchemaBuilder
 member CreateSessionsTable.name getter -> String
 member CreateSessionsTable.up method -> Future<void>
 member CreateSessionsTable.up(0) required SchemaBuilder
+member CreateSessionsTable.withinTransaction getter -> bool
 member DatabaseSessionHandler.connection field final String?
 member DatabaseSessionHandler.destroy method -> Future<void>
 member DatabaseSessionHandler.destroy(0) required String

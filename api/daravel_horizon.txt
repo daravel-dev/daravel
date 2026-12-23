@@ -301,6 +301,7 @@ member CreateHorizonTables.down(0) required SchemaBuilder
 member CreateHorizonTables.name getter -> String
 member CreateHorizonTables.up method -> Future<void>
 member CreateHorizonTables.up(0) required SchemaBuilder
+member CreateHorizonTables.withinTransaction getter -> bool
 member DatabaseHorizonStore.appMetrics field final AppMetrics?
 member DatabaseHorizonStore.batchSize field final int
 member DatabaseHorizonStore.close method -> Future<void>

@@ -150,6 +150,7 @@ member CreateActivityLogTable.down(0) required SchemaBuilder
 member CreateActivityLogTable.name getter -> String
 member CreateActivityLogTable.up method -> Future<void>
 member CreateActivityLogTable.up(0) required SchemaBuilder
+member CreateActivityLogTable.withinTransaction getter -> bool
 member LogBatch.isOpen static getter -> bool
 member LogBatch.using static method <R> -> Future<R>
 member LogBatch.using(0) required String

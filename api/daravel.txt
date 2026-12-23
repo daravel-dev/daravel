@@ -6600,6 +6600,7 @@ member CreateBroadcastingTables.down(0) required SchemaBuilder
 member CreateBroadcastingTables.name getter -> String
 member CreateBroadcastingTables.up method -> Future<void>
 member CreateBroadcastingTables.up(0) required SchemaBuilder
+member CreateBroadcastingTables.withinTransaction getter -> bool
 member CreateCacheTable.down method -> Future<void>
 member CreateCacheTable.down(0) required SchemaBuilder
 member CreateCacheTable.name getter -> String
