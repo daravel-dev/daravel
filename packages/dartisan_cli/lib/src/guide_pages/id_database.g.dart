@@ -882,6 +882,100 @@ batas menandakan cache yang lebih besar akan membantu.
 `MySqlDriver(statementCacheSize:, metrics:)` mengatur keduanya bila Anda
 membuat driver sendiri.
 
+### Client PostgreSQL
+
+Query dan transaksi mencapai PostgreSQL lewat client yang menjadi bagian
+dari Daravel. Client itu mengirim satu query utuh dalam satu write dan
+membaca jawabannya sekali jalan, dengan CPU kira-kira setengah dari
+`package:postgres`, client di 1.32 dan sebelumnya. Nilai, error
+(`ServerException` dan subclass-nya), dan aturan pool-nya sama.
+`package:postgres` tetap melayani `LISTEN` dan lock migrasi.
+
+`DB_PGSQL_CLIENT=package` kembali ke `package:postgres` untuk semuanya
+(`client` di opsi koneksi). Pakai bila Anda menemukan perbedaan, dan mohon
+laporkan.
+
+Koneksi me-prepare sebuah statement dengan nama setelah statement itu
+berjalan beberapa kali, dan sejak itu server tidak mem-parse atau
+mendeskripsikannya lagi. Setiap koneksi menyimpan paling banyak
+`DB_STATEMENT_CACHE_SIZE` statement (default 100); lewat dari itu, yang
+paling lama tidak dipakai ditutup. `0` berarti tidak menyimpan apa pun:
+setiap query di-parse saat datang, seperti sebelum 1.33. Kasus berikut tidak
+perlu Anda pikirkan:
+
+- **PgBouncer dan pooler lain.** Query berikutnya bisa sampai ke proses
+  server yang lain, jadi di sana tidak ada yang disimpan. Daravel
+  mengetahuinya sendiri: proses yang menjawab bukan proses yang membuka
+  koneksinya.
+- **Migrasi yang mengubah tabel selagi aplikasi berjalan.** Query pertama
+  yang menemui perubahan itu di-prepare lagi lalu dijawab. Di dalam
+  transaksi hal itu tidak mungkin, jadi query dengan `*` (kebanyakan query ORM
+  memilikinya) tidak dijalankan dengan nama di sana. Kolom yang berubah
+  *tipe* masih bisa menggagalkan satu transaksi per koneksi, dengan `0A000`
+  atau error tentang tipenya; transaksi berikutnya berjalan.
+- **`DISCARD ALL`, `DEALLOCATE ALL`.** Koneksi me-prepare lagi.
+
+PostgreSQL sendiri beralih ke satu rencana untuk semua nilai (*generic plan*)
+setelah statement yang disimpan berjalan lima kali, dan untuk nilai yang
+jarang di tabelnya rencana seperti itu bisa seratus kali lebih lama. Karena
+itu koneksi yang menyimpan statement mengatur `plan_cache_mode` ke
+`force_custom_plan` untuk session-nya (PostgreSQL 12 ke atas): setiap kali
+berjalan, statement direncanakan untuk nilai yang sedang dipakai, sama seperti
+tanpa statement yang disimpan. `plan_cache_mode` yang Anda atur untuk role
+atau database-nya tetap berlaku.
+
+Transaksi driver yang body-nya selesai saat masih ada statement yang berjalan
+tetap utuh: yang berhasil memiliki semuanya, yang gagal tidak memiliki apa
+pun. Statement itu berjalan menurut urutannya sebelum `COMMIT`; bila satu
+gagal, yang di belakangnya tidak dikirim, semuanya di-rollback, dan
+transaksinya melempar error. Ada satu error yang hanya disampaikan kepada
+yang menunggu statement-nya, jadi pakai `await` pada setiap statement: error
+dari statement yang gagal sebelum dikirim (nilai yang tidak punya tipe di
+PostgreSQL, batas waktu yang lewat di antrean) selagi body-nya masih berjalan.
+`DB_PGSQL_CLIENT=package` tidak menyampaikan error seperti itu kepada
+transaksinya, dan melakukan commit atas sisanya. (`DB.transaction` menolak
+query yang datang terlambat, lihat [Query](#query).)
+
+### Cara PostgreSQL boleh meminta password
+
+Server yang memilih cara client login, jadi siapa pun yang menjawab
+menggantikannya ikut memilih. Karena itu Daravel mengirim password apa
+adanya (clear text) hanya lewat TLS, ke alamat loopback (`localhost`,
+`127.0.0.1`, `::1`), atau lewat Unix socket. Di tempat lain koneksinya
+berakhir dengan error yang menyebut dua jalan keluar: TLS, atau
+`DB_REQUIRE_AUTH=password` untuk jaringan yang Anda percaya.
+
+Aturan itu menjaga password dari orang yang menyadap jaringan.
+`DB_SSLMODE=require` tidak menjaganya dari orang yang berada di antara Anda
+dan server lalu menjawab menggantikannya: mode itu mengenkripsi tanpa
+memeriksa sertifikat, jadi server palsu bisa meminta password apa adanya dan
+mendapatkannya. `DB_SSLMODE=verify-full` melindungi dari hal itu, begitu juga
+`DB_REQUIRE_AUTH=scram-sha-256`, tetapi hanya untuk password-nya.
+
+`DB_REQUIRE_AUTH` (atau `?require_auth=` di `DB_URL`) menyebut cara login
+yang Anda terima, dipisahkan koma, seperti `require_auth` milik libpq:
+
+```ini
+DB_REQUIRE_AUTH=scram-sha-256
+```
+
+| Nama | Server |
+|---|---|
+| `scram-sha-256` | membuktikan bahwa ia juga tahu password-nya, dan tidak dikirimi password itu. Default PostgreSQL sejak 14 |
+| `md5` | menerima sebuah digest, tidak membuktikan apa pun, dan siapa pun yang membaca digest itu bisa mencoba banyak password terhadapnya dengan cepat. PostgreSQL sendiri tidak menganjurkannya |
+| `password` | menerima password itu sendiri |
+| `none` | tidak meminta apa pun (`trust`, atau sertifikat client) |
+
+Cara lain mengakhiri koneksi sebelum password dipakai. Bila tidak diisi,
+`md5` masih diterima, jadi sebutkan `scram-sha-256` di mana pun server Anda
+memilikinya. Semua ini tidak menyembunyikan query dan barisnya; TLS yang
+melakukannya.
+
+Aturan ini berlaku untuk setiap koneksi ke PostgreSQL, termasuk milik
+`LISTEN` dan lock migrasi. `DB_PGSQL_CLIENT=package` tidak memiliki satu pun:
+ia menjawab apa saja yang diminta, dan tidak mau dijalankan bersama
+`DB_REQUIRE_AUTH`.
+
 ## Migrasi
 
 <!-- include: packages/daravel/test/docs/guide_examples_test.dart#migration -->
@@ -1070,6 +1164,14 @@ membantu database baru. Bila sebuah daftar dihapus tanpa pengganti, atau daftar
 kedua pada kolom itu ikut terhapus bersama daftar yang diganti, `migrate`
 mencetak constraint itu beserta statement untuk mengembalikannya.
 Selengkapnya di [Upgrade](upgrading.md#postgresql).
+
+Migrasi yang berjalan selagi aplikasi melayani request: di PostgreSQL, kolom
+yang ditambahkan atau dihapus tidak mengganggu statement yang disimpan
+koneksinya ([Client PostgreSQL](#client-postgresql)). Kolom yang berubah tipe
+bisa menggagalkan satu transaksi per koneksi. Bila itu tidak boleh terjadi,
+tambahkan kolom dengan tipe baru, isi, biarkan aplikasi memakainya, lalu hapus
+kolom lama di deploy berikutnya; atau jalankan dengan
+`DB_STATEMENT_CACHE_SIZE=0` selama perubahan itu.
 
 ### Kolom generated
 

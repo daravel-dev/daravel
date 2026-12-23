@@ -11,16 +11,16 @@ import 'package:postgres/postgres.dart' as pg;
 import 'package:stack_trace/stack_trace.dart' show Chain, Trace;
 
 import '../foundation/cancellation.dart';
-import '../foundation/clock.dart';
 import '../foundation/container.dart';
 import '../foundation/exceptions.dart';
 import 'advisory_lock.dart';
 import 'column_rows.dart';
 import 'connection_waits.dart';
 import 'database_config.dart';
-import 'postgres_infinity.dart';
+import 'postgres/pg_auth.dart';
+import 'postgres/pg_client.dart';
+import 'postgres/pg_pool.dart';
 import 'query_executor.dart';
-import 'statement_cache.dart';
 
 /// SSL modes exposed without leaking the `postgres` package type.
 enum PostgresSslMode {
@@ -34,7 +34,20 @@ enum PostgresSslMode {
   verifyFull,
 }
 
-/// PostgreSQL driver backed by `package:postgres` (pure Dart, pooled).
+/// Which code speaks to PostgreSQL for the queries of a [PostgresDriver].
+enum PostgresClient {
+  /// Daravel's own (`DB_PGSQL_CLIENT=daravel`).
+  daravel,
+
+  /// `package:postgres` (`DB_PGSQL_CLIENT=package`).
+  package,
+}
+
+/// PostgreSQL driver (pure Dart, pooled).
+///
+/// Queries and transactions go through a connection of Daravel's own, or
+/// through `package:postgres` when [client] says so; `listen` and the
+/// migration lock always use the package.
 ///
 /// SQL handed to this driver must already use `$n` placeholders (the query
 /// grammar emits them; raw SQL is expanded by `SqlBindings`). Transactions
@@ -79,7 +92,103 @@ final class PostgresDriver
     this.searchPath = const <String>[],
     this.idleTransactionTimeout,
     this.securityContext,
-  });
+    PostgresClient? client,
+    this.statementCacheSize = defaultStatementCacheSize,
+    this.requireAuth,
+  }) : client = client ?? clientOf(Platform.environment['DB_PGSQL_CLIENT']) {
+    if (requireAuth != null && this.client == PostgresClient.package) {
+      throw const ConfigException(
+        'DB_REQUIRE_AUTH needs the client of Daravel, and '
+        'DB_PGSQL_CLIENT=package turns that off: package:postgres answers '
+        'whatever the server asks for. Remove one of the two.',
+      );
+    }
+  }
+
+  /// How the server may ask for the password (`DB_REQUIRE_AUTH`), by the names
+  /// of libpq's `require_auth`: `scram-sha-256`, `md5`, `password` (in clear
+  /// text), `none` (it asks for nothing). Another way ends the connection
+  /// before the password is used.
+  ///
+  /// Null for `scram-sha-256`, `md5` and `none`, and `password` only over TLS,
+  /// to a loopback address or through a Unix socket. [PostgresClient.package]
+  /// checks none of this: with it, a list is a [ConfigException].
+  final Set<String>? requireAuth;
+
+  /// Reads `DB_REQUIRE_AUTH`, names separated by commas; unset or empty is
+  /// null. A name it does not know, or no name, is a [ConfigException].
+  static Set<String>? requireAuthOption(Object? value) {
+    final text = '${value ?? ''}'.trim();
+    if (text.isEmpty) {
+      return null;
+    }
+    final names = {
+      for (final name in text.split(','))
+        if (name.trim() case final name when name.isNotEmpty)
+          name.toLowerCase(),
+    };
+    for (final name in names) {
+      if (!PgAuthPolicy.methods.contains(name)) {
+        throw ConfigException(
+          'DB_REQUIRE_AUTH "$name" is not a login this driver knows: use one '
+          'or more of ${PgAuthPolicy.methods.join(', ')}, separated by commas.',
+        );
+      }
+    }
+    if (names.isEmpty) {
+      throw ConfigException(
+        'DB_REQUIRE_AUTH "$value" names no login: use one or more of '
+        '${PgAuthPolicy.methods.join(', ')}, or leave it unset.',
+      );
+    }
+    return names;
+  }
+
+  /// What a connection of `package:postgres` that Daravel opens beside the
+  /// pool asks of the server's login: the same as the pool.
+  PgAuthPolicy? get _loginPolicy => client == PostgresClient.package
+      ? null
+      : PgAuthPolicy.of(_endpoint, _pgSslMode, requireAuth);
+
+  /// The code its queries go through. Without one given, `DB_PGSQL_CLIENT` of
+  /// the environment, else [PostgresClient.daravel].
+  final PostgresClient client;
+
+  /// [statementCacheSize] when nothing else is set.
+  static const int defaultStatementCacheSize = 100;
+
+  /// How many prepared statements each connection keeps on the server
+  /// (`DB_STATEMENT_CACHE_SIZE`), 0 for none. Only [PostgresClient.daravel]
+  /// keeps any, and only on a connection that has its backend to itself: none
+  /// behind a pooler such as PgBouncer.
+  final int statementCacheSize;
+
+  /// Reads `DB_STATEMENT_CACHE_SIZE`: unset or empty is
+  /// [defaultStatementCacheSize]. What is not a whole number from 0 on throws
+  /// a [ConfigException].
+  static int statementCacheSizeOption(Object? value) {
+    final text = '${value ?? ''}'.trim();
+    final size = text.isEmpty ? defaultStatementCacheSize : int.tryParse(text);
+    if (size == null || size < 0) {
+      throw ConfigException(
+        'DB_STATEMENT_CACHE_SIZE "$value" is not a number of statements: use a '
+        'whole number, or 0 to keep none.',
+      );
+    }
+    return size;
+  }
+
+  /// Reads `DB_PGSQL_CLIENT`. Another value than the two throws a
+  /// [ConfigException].
+  static PostgresClient clientOf(Object? value) =>
+      switch ('${value ?? ''}'.trim().toLowerCase()) {
+        '' || 'daravel' => PostgresClient.daravel,
+        'package' => PostgresClient.package,
+        _ => throw ConfigException(
+          'DB_PGSQL_CLIENT "$value" is not a PostgreSQL client: use daravel '
+          'or package.',
+        ),
+      };
 
   bool _caAlone = false;
 
@@ -171,6 +280,14 @@ final class PostgresDriver
         idleTransactionTimeout: idleTransactionTimeoutOption(
           connection.options['idle_transaction_timeout'],
         ),
+        client: switch (connection.options['client']) {
+          null => null,
+          final value => clientOf(value),
+        },
+        statementCacheSize: statementCacheSizeOption(
+          connection.options['statement_cache_size'],
+        ),
+        requireAuth: requireAuthOption(connection.options['require_auth']),
       )
       .._warn = warn
       .._caAlone = _checksForCaAlone(connection)
@@ -419,7 +536,7 @@ final class PostgresDriver
 
   /// The session ids of the open connections, the pool's and the LISTEN
   /// ones, for [sessionIds].
-  final Map<pg.Connection, String> _backends = <pg.Connection, String>{};
+  final Map<PgConnection, String> _backends = <PgConnection, String>{};
 
   static final Random _tags = Random.secure();
 
@@ -458,13 +575,13 @@ final class PostgresDriver
   /// role without the privilege, a proxy, a statement cancelled in time),
   /// leaves the session unlisted, and so never ended; the connection is
   /// used all the same, and [_tellRefusal] says so.
-  Future<void> _identify(pg.Connection connection) async {
+  Future<void> _identify(PgConnection connection) async {
     try {
       await _tagAndRead(connection);
     } on pg.ServerException catch (error) {
       if (error.severity != pg.Severity.error ||
           !connection.isOpen ||
-          connection.transactionStatus != pg.TransactionStatus.idle) {
+          !connection.isIdle) {
         // Closed, or left inside a transaction: not one to use.
         rethrow;
       }
@@ -503,18 +620,20 @@ final class PostgresDriver
     }
   }
 
-  Future<void> _tagAndRead(pg.Connection connection) async {
-    final tagged = _names[connection] ??= _taggedName();
+  Future<void> _tagAndRead(PgConnection connection) async {
+    final tagged = _names[connection.identity] ??= _taggedName();
     await connection.execute(
-      pg.Sql(r"SELECT set_config('application_name', $1, false)"),
-      parameters: [tagged],
+      r"SELECT set_config('application_name', $1, false)",
+      [tagged],
     );
-    await debugAfterNaming?.call((sql) => connection.execute(sql).then((_) {}));
-    final row = (await connection.execute(
-      'SELECT pid, extract(epoch from backend_start)::text, application_name '
-      'FROM pg_stat_activity WHERE pid = pg_backend_pid()',
+    await debugAfterNaming?.call((sql) => connection.execute(sql, const []));
+    final row = (await connection.select(
+      'SELECT pid, extract(epoch from backend_start)::text AS started, '
+      'application_name AS name FROM pg_stat_activity '
+      'WHERE pid = pg_backend_pid()',
+      const [],
     )).firstOrNull;
-    if (row == null || row.length < 3 || row[2] != tagged) {
+    if (row == null || row.length < 3 || row['name'] != tagged) {
       // A server that does not show its own backend (a compatible server,
       // a proxy), or a backend read back under another name than the tag
       // just set (a transaction pooler handed the read to another
@@ -522,8 +641,11 @@ final class PostgresDriver
       _backends.remove(connection);
       return;
     }
+    if (row['pid'] case final int pid) {
+      connection.backendIs(pid);
+    }
     final known = _backends.containsKey(connection);
-    _backends[connection] = '${row[0]}:${row[1]}:${row[2]}';
+    _backends[connection] = '${row['pid']}:${row['started']}:$tagged';
     if (!known) {
       unawaited(
         connection.closed.whenComplete(() => _backends.remove(connection)),
@@ -534,11 +656,11 @@ final class PostgresDriver
   @override
   final String name;
 
-  pg.Pool<Object?>? _pool;
+  PgPool? _pool;
 
   /// The pool [connect] is opening; [close] lets it go, and [connect]
   /// closes it when it arrives.
-  pg.Pool<Object?>? _opening;
+  PgPool? _opening;
 
   /// The socket file when [host] is a path (`/cloudsql/project:region:db`),
   /// as libpq and Laravel read it: a directory gets `.s.PGSQL.<port>`
@@ -615,15 +737,41 @@ final class PostgresDriver
   static String? errorCode(Object error) =>
       error is pg.ServerException ? error.code : null;
 
-  Future<void> _configure(pg.Connection connection) async {
+  Future<void> _configure(PgConnection connection) async {
     if (searchPath.isNotEmpty) {
-      await connection.execute(searchPathStatement(searchPath));
+      await connection.execute(searchPathStatement(searchPath), const []);
     }
     final idle = idleTransactionTimeout;
     if (idle != null) {
-      await connection.execute(idleTransactionStatement(idle));
+      await connection.execute(idleTransactionStatement(idle), const []);
     }
     await _identify(connection);
+    if (connection.keepsStatements) {
+      await _planEachTime(connection);
+    }
+  }
+
+  /// Has the server plan a statement that is kept for the values at hand, as
+  /// it does one that is not. By itself it goes over to a plan for any value
+  /// after five runs; with a value that is rare in the table that plan can
+  /// take a hundred times as long. A role or a database with a setting of its
+  /// own keeps it. PostgreSQL before 12 has no such setting.
+  Future<void> _planEachTime(PgConnection connection) async {
+    try {
+      await connection.execute(
+        "SELECT set_config('plan_cache_mode', 'force_custom_plan', false) "
+        "WHERE current_setting('plan_cache_mode', true) = 'auto'",
+        const [],
+      );
+    } on pg.ServerException catch (error) {
+      if (error.severity != pg.Severity.error ||
+          !connection.isOpen ||
+          !connection.isIdle) {
+        rethrow;
+      }
+      // Not PostgreSQL itself: keep no statement there.
+      connection.backendIs(-1);
+    }
   }
 
   /// The sessions of the open connections: `<pid>:<backend start>:<name>`,
@@ -681,7 +829,7 @@ final class PostgresDriver
         if (proceed != null && !proceed()) {
           return (ended: false, reassigned: false);
         }
-        final executor = _PgExecutor(connection, queryTimeout, _columns);
+        final executor = _PgExecutor(connection, queryTimeout);
         var sent = 0;
         // Each statement of the ending; nothing awaited before the first.
         Future<List<Map<String, Object?>>> run(
@@ -720,25 +868,28 @@ final class PostgresDriver
     if (_pool != null) {
       return;
     }
-    final pool = pg.Pool<Object?>.withEndpoints(
-      [_endpoint],
-      settings: pg.PoolSettings(
-        maxConnectionCount: maxConnections,
-        sslMode: _pgSslMode,
-        securityContext: securityContext,
-        connectTimeout: connectTimeout,
-        queryTimeout: queryTimeout,
-        applicationName: applicationName,
-        // Taken by [_traced] when a statement fails, not on every one.
-        ignoreStackTraces: true,
-        typeRegistry: postgresTypes,
-        onOpen: _configure,
-      ),
+    final settings = PgSettings(
+      endpoint: _endpoint,
+      sslMode: _pgSslMode,
+      securityContext: securityContext,
+      connectTimeout: connectTimeout,
+      queryTimeout: queryTimeout,
+      applicationName: applicationName,
+      maxConnections: maxConnections,
+      keptStatements: statementCacheSize,
+      requireAuth: requireAuth,
+      onOpen: _configure,
     );
+    final pool = switch (client) {
+      .daravel => PgWirePool(settings),
+      .package => PackagePool(settings, dateText),
+    };
     _opening = pool;
     // Fail fast on bad credentials/hosts instead of at the first query.
     try {
-      await _traced(() => pool.execute(pg.Sql('SELECT 1')));
+      await _traced(
+        () => pool.withConnection((c) => c.execute('SELECT 1', const [])),
+      );
       if (!identical(_opening, pool)) {
         // close() came while it connected: package:postgres cannot end a
         // connect under way, so the pool is closed now it has arrived.
@@ -809,6 +960,7 @@ final class PostgresDriver
               securityContext: securityContext,
               connectTimeout: connectTimeout,
               applicationName: applicationName,
+              transformer: _loginPolicy?.guard,
             ),
           );
           if (cancelled) {
@@ -821,7 +973,7 @@ final class PostgresDriver
           }
           // Listed with the pool's, so that a killed worker's LISTEN
           // session is ended too.
-          await _identify(opened);
+          await _identify(PackageConnection(opened, dateText));
           unawaited(
             opened.closed.whenComplete(() {
               if (!out.isClosed) {
@@ -887,6 +1039,7 @@ final class PostgresDriver
         connectTimeout: connectTimeout,
         queryTimeout: queryTimeout,
         applicationName: applicationName,
+        transformer: _loginPolicy?.guard,
       ),
     );
     // The simple protocol: no prepared statement for a pooler to lose.
@@ -973,7 +1126,7 @@ final class PostgresDriver
       .take(7)
       .fold(0, (key, byte) => key << 8 | byte);
 
-  pg.Pool<Object?> get _session {
+  PgPool get _session {
     final pool = _pool;
     if (pool == null) {
       throw StateError(
@@ -988,9 +1141,6 @@ final class PostgresDriver
     String sql, [
     List<Object?> bindings = const [],
   ]) => _measured(sql, bindings, (e) => e.select(sql, bindings));
-
-  /// The columns of the statements run last.
-  final StatementCache<_PgColumns> _columns = StatementCache();
 
   @internal
   @override
@@ -1024,8 +1174,8 @@ final class PostgresDriver
   static String dateText(DateTime date, int oid) {
     final utc = date.toUtc();
     final year = utc.year;
-    final isDate = oid == _PgExecutor._date;
-    final isZoned = oid == _PgExecutor._timestamptz;
+    final isDate = oid == PgOid.date;
+    final isZoned = oid == PgOid.timestamptz;
     final micros = utc.millisecond * 1000 + utc.microsecond;
     if (year < 1 || year > 9999) {
       // A year of five or six digits, or one before the year 1: PostgreSQL has
@@ -1073,10 +1223,6 @@ final class PostgresDriver
     return String.fromCharCodes(out, 0, end);
   }
 
-  /// What `package:postgres` says when no connection became free within
-  /// [connectTimeout].
-  static const String _poolTimeout = 'Failed to acquire pool lock.';
-
   /// [run], with the pool's wait for a connection reported as a
   /// [PoolExhaustedException] rather than an anonymous `TimeoutException`
   /// that reads like a slow query.
@@ -1088,7 +1234,7 @@ final class PostgresDriver
     try {
       return await run();
     } on TimeoutException catch (error, stack) {
-      if (error.message != _poolTimeout) {
+      if (error.message != pgPoolTimeout) {
         rethrow;
       }
       Error.throwWithStackTrace(
@@ -1115,14 +1261,6 @@ final class PostgresDriver
     final probe = PoolWaitProbe.current;
     final waits = ConnectionWaits.current;
     final poolWait = poolWaits;
-    final token = CancellationToken.current;
-    if (probe == null && waits == null && poolWait == null && token == null) {
-      return _acquiring(
-        () => run(_PgExecutor(pool, queryTimeout, _columns)),
-        sql: sql,
-        bindings: bindings,
-      );
-    }
     final ended = waits?.begin(pool, maxConnections);
     final watch = Stopwatch()..start();
     _inFlight++;
@@ -1132,13 +1270,11 @@ final class PostgresDriver
         try {
           _connected(watch.elapsed, probe, poolWait);
           // Work given up while it waited runs nothing: see [_PgExecutor].
-          final result = await run(
-            _PgExecutor(connection, queryTimeout, _columns),
-          );
+          final result = await run(_PgExecutor(connection, queryTimeout));
           // As the pool's own `execute` does: a statement that leaves a
           // transaction open is an error, not something to drop quietly
           // (`withConnection` then closes the connection, rolling it back).
-          if (connection.transactionStatus != pg.TransactionStatus.idle) {
+          if (connection.isOpen && !connection.isIdle) {
             throw pg.PgException(_leftOpen);
           }
           return result;
@@ -1201,9 +1337,8 @@ final class PostgresDriver
                 _connected(watch?.elapsed ?? Duration.zero, probe, poolWait);
                 token?.throwIfCancelled();
                 return _TxOutcome<T>.value(
-                  await connection.runTx<T>(
-                    (session) =>
-                        body(_PgExecutor(session, queryTimeout, _columns)),
+                  await connection.transaction<T>(
+                    (session) => body(_PgExecutor(session, queryTimeout)),
                   ),
                 );
               } on pg.PgException {
@@ -1262,54 +1397,11 @@ final class _TxOutcome<T> {
   }
 }
 
-/// The columns of a statement's result as `package:postgres` gives them, and
-/// what follows from them.
-final class _PgColumns {
-  _PgColumns(List<pg.ResultSchemaColumn> columns)
-    : names = [
-        for (final (i, column) in columns.indexed) column.columnName ?? '[$i]',
-      ],
-      types = [for (final column in columns) column.typeOid];
-
-  final List<String> names;
-  final List<int> types;
-
-  /// The type of each column that is read further ([_PgExecutor._textTypes]),
-  /// 0 for the others; null when there is none.
-  late final List<int>? texts = types.any(_PgExecutor._textTypes.contains)
-      ? [
-          for (final type in types)
-            _PgExecutor._textTypes.contains(type) ? type : 0,
-        ]
-      : null;
-
-  /// The names, or null when two of them are the same.
-  late final ColumnTable? table = names.toSet().length == names.length
-      ? ColumnTable(names)
-      : null;
-
-  /// Whether a result with [columns] has these.
-  bool fits(List<pg.ResultSchemaColumn> columns) {
-    if (columns.length != names.length) {
-      return false;
-    }
-    for (var i = 0; i < columns.length; i++) {
-      final column = columns[i];
-      if (column.typeOid != types[i] ||
-          (column.columnName ?? '[$i]') != names[i]) {
-        return false;
-      }
-    }
-    return true;
-  }
-}
-
 final class _PgExecutor implements ColumnSelect, UnpreparedExecutor {
-  _PgExecutor(this._session, this._queryTimeout, this._columns);
+  _PgExecutor(this._session, this._queryTimeout);
 
-  final pg.Session _session;
+  final PgSession _session;
   final Duration _queryTimeout;
-  final StatementCache<_PgColumns> _columns;
 
   /// The limit of the next statement when the work it belongs to has less
   /// time left than [_queryTimeout]; null keeps that one. The package
@@ -1331,258 +1423,33 @@ final class _PgExecutor implements ColumnSelect, UnpreparedExecutor {
   @override
   SqlDialect get dialect => SqlDialect.postgres;
 
-  Future<pg.Result> _execute(
-    Object sql, {
-    Object? parameters,
-    pg.QueryMode? queryMode,
-    bool ignoreRows = false,
-    Duration? timeout,
-  }) => _traced(
-    () => _session.execute(
-      sql,
-      parameters: parameters,
-      queryMode: queryMode,
-      ignoreRows: ignoreRows,
-      timeout: timeout,
-    ),
-  );
-
-  static List<Object?> _normalize(List<Object?> bindings) => [
-    for (final value in bindings)
-      switch (value) {
-        // As text: package:postgres puts quotes around a single date, which a
-        // date type reads past and a text column kept.
-        DateTime() => dateParameter(value),
-        Enum() => value.name,
-        // A typed float8 goes out in binary, where Infinity and NaN are plain
-        // values; untyped, package:postgres sends them as text.
-        double() when !value.isFinite => pg.TypedValue(pg.Type.double, value),
-        // Only a Uint8List means bytes. Untyped, package:postgres sends it as
-        // `\x...` text, which is a bytea only where the server infers one
-        // from a column; typed, it goes out as a bytea everywhere. A plain
-        // List<int> stays an array, for int[] columns and `= ANY(?)`.
-        Uint8List() => pg.TypedValue(pg.Type.byteArray, value),
-        List<Object?>() => _utcDates(value) ?? value,
-        _ => value,
-      },
-  ];
-
-  /// A list of dates as an array of what each would be alone, in UTC; null
-  /// when [list] is another one, or goes out like that by itself.
-  ///
-  /// `package:postgres` writes a local [DateTime] in a list with its wall
-  /// clock and offset, and a `timestamp` or `date` ignores the offset. It
-  /// refuses a list of another class, such as the [DatabaseDateTime]s of rows,
-  /// and one of several, such as `[date, 'infinity']` read from an array.
-  static List<Object?>? _utcDates(List<Object?> list) {
-    if (list is List<String?> || list is List<num?>) {
-      return null;
-    }
-    var dates = false;
-    var plain = true;
-    var texts = false;
-    for (final item in list) {
-      switch (item) {
-        case null:
-          break;
-        case DateTime():
-          dates = true;
-          plain &= item.isUtc && item.runtimeType == DateTime;
-        case final String text when isOutsideDateTime(text):
-          texts = true;
-        default:
-          return null;
-      }
-    }
-    if (!dates || plain && !texts) {
-      return null;
-    }
-    return [
-      for (final item in list)
-        if (item is! DateTime)
-          item
-        else if (texts)
-          dateParameter(item)
-        else
-          DateTime.fromMicrosecondsSinceEpoch(
-            item.microsecondsSinceEpoch,
-            isUtc: true,
-          ),
-    ];
-  }
-
   @override
   Future<List<Map<String, Object?>>> select(
     String sql, [
     List<Object?> bindings = const [],
-  ]) async {
-    final result = await _execute(
-      pg.Sql(sql),
-      parameters: _normalize(bindings),
-      timeout: _limit,
-    );
-    return _maps(result);
-  }
+  ]) => _traced(() => _session.select(sql, bindings, timeout: _limit));
 
   @override
   Future<List<Map<String, Object?>>> selectColumns(
     String sql,
     List<Object?> bindings,
-  ) async {
-    final result = await _execute(
-      pg.Sql(sql),
-      parameters: _normalize(bindings),
-      timeout: _limit,
-    );
-    final schema = result.schema.columns;
-    var columns = _columns[sql];
-    if (columns == null || !columns.fits(schema)) {
-      _columns[sql] = columns = _PgColumns(schema);
-    }
-    final table = columns.table;
-    // For duplicate labels keep normal map semantics: last value wins.
-    if (table == null) {
-      return _maps(result);
-    }
-    final texts = columns.texts;
-    return ColumnRows.of(table, [for (final row in result) _cells(row, texts)]);
-  }
-
-  /// The values of [row] as [select] gives them; [texts] is
-  /// [_PgColumns.texts].
-  static List<Object?> _cells(pg.ResultRow row, List<int>? texts) {
-    final cells = List<Object?>.of(row, growable: false);
-    if (texts != null) {
-      for (var i = 0; i < cells.length; i++) {
-        final type = texts[i];
-        if (type != 0) {
-          cells[i] = _readText(cells[i], type);
-        }
-      }
-    }
-    return cells;
-  }
-
-  static List<Map<String, Object?>> _maps(pg.Result result) {
-    final text = <String, int>{
-      for (final column in result.schema.columns)
-        if (_textTypes.contains(column.typeOid))
-          column.columnName ?? '': column.typeOid,
-    };
-    // `ResultRow.toColumnMap` for the first row; a later one starts as a
-    // copy of it, in one block, and every value is written over, so no
-    // hash table grows (#750).
-    final names = [
-      for (final (i, column) in result.schema.columns.indexed)
-        column.columnName ?? '[$i]',
-    ];
-    Map<String, Object?>? first;
-    final rows = <Map<String, Object?>>[];
-    for (final row in result) {
-      final map = first == null
-          ? <String, Object?>{}
-          : Map<String, Object?>.of(first);
-      for (var i = 0; i < names.length; i++) {
-        map[names[i]] = row[i];
-      }
-      _readTexts(map, text);
-      first ??= map;
-      rows.add(map);
-    }
-    return rows;
-  }
-
-  // pg_type: date, timestamp, timestamptz.
-  static const int _date = 1082;
-  static const int _timestamp = 1114;
-  static const int _timestamptz = 1184;
-  // pg_type: cidr, inet, macaddr. package:postgres leaves them undecoded.
-  static const int _cidr = 650;
-  static const int _inet = 869;
-  static const int _macaddr = 829;
-  static const int _macaddr8 = 774;
-  static const Set<int> _textTypes = {
-    _date,
-    _timestamp,
-    _timestamptz,
-    _cidr,
-    _inet,
-    _macaddr,
-    _macaddr8,
-  };
-
-  static void _readTexts(Map<String, Object?> map, Map<String, int> columns) {
-    for (final MapEntry(:key, :value) in columns.entries) {
-      map[key] = _readText(map[key], value);
-    }
-  }
-
-  /// [value] of the type [oid], one of [_textTypes], as the application gets
-  /// it.
-  static Object? _readText(Object? value, int oid) => switch (value) {
-    final DateTime date => DatabaseDateTime(
-      date,
-      PostgresDriver.dateText(date, oid),
-    ),
-    // A network type. A date that is no DateTime is a text already
-    // ([postgresTypes]).
-    final pg.UndecodedBytes raw =>
-      raw.isBinary ? networkText(raw.bytes, oid) : raw.asString,
-    _ => value,
-  };
-
-  /// A binary `inet`, `cidr` or `macaddr[8]` value as PostgreSQL prints it:
-  /// `10.0.0.1`, `2001:db8::1/64`, `10.0.0.0/8`, `08:00:2b:01:02:03`.
-  static String networkText(List<int> bytes, int oid) {
-    if (oid == _macaddr || oid == _macaddr8) {
-      return [for (final byte in bytes) byte.toRadixString(16).padLeft(2, '0')]
-          .join(':');
-    }
-    // family, netmask bits, is_cidr, address length, address.
-    final raw = Uint8List.fromList(bytes.sublist(4));
-    final bits = bytes[1];
-    final address = InternetAddress.fromRawAddress(raw).address;
-    return oid == _cidr || bits != raw.length * 8 ? '$address/$bits' : address;
-  }
+  ) => _traced(() => _session.selectColumns(sql, bindings, timeout: _limit));
 
   @override
-  Future<void> unprepared(String sql) async {
-    // A String, not pg.Sql: no placeholder parsing, sent as it is. The
-    // package does not hold a simple query to [_queryTimeout], so all the
-    // time left is given to it.
-    await _execute(
-      sql,
-      queryMode: pg.QueryMode.simple,
-      ignoreRows: true,
-      timeout: _left,
-    );
-  }
+  Future<void> unprepared(String sql) =>
+      // `package:postgres` does not hold a simple query to [_queryTimeout], so
+      // all the time left is given to it.
+      _traced(() => _session.script(sql, timeout: _left));
 
   @override
-  Future<int> execute(String sql, [List<Object?> bindings = const []]) async {
-    final result = await _execute(
-      pg.Sql(sql),
-      parameters: _normalize(bindings),
-      timeout: _limit,
-    );
-    return result.affectedRows;
-  }
+  Future<int> execute(String sql, [List<Object?> bindings = const []]) =>
+      _traced(() => _session.execute(sql, bindings, timeout: _limit));
 
   @override
   Future<Object?> insertGetId(
     String sql, [
     List<Object?> bindings = const [],
-  ]) async {
-    final result = await _execute(
-      pg.Sql(sql),
-      parameters: _normalize(bindings),
-      timeout: _limit,
-    );
-    if (result.isEmpty || result.first.isEmpty) {
-      return null;
-    }
-    return result.first.first;
-  }
+  ]) => _traced(() => _session.value(sql, bindings, timeout: _limit));
 }
 
 /// `0000-00-00 00:00:00` and room for a fraction and `+00`.

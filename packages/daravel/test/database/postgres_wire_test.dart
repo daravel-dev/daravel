@@ -1,0 +1,1392 @@
+import 'dart:async';
+import 'dart:io';
+import 'dart:math';
+import 'dart:typed_data';
+
+import 'package:daravel/daravel.dart';
+import 'package:daravel/src/database/postgres/pg_client.dart';
+import 'package:daravel/src/database/postgres/pg_connection.dart';
+import 'package:daravel/src/database/postgres/pg_errors.dart';
+import 'package:daravel/src/database/postgres/pg_pool.dart';
+import 'package:daravel/src/database/postgres/pg_statement.dart';
+import 'package:postgres/postgres.dart' as pg;
+import 'package:test/test.dart';
+
+import 'support/fake_postgres.dart';
+
+/// Daravel's own PostgreSQL connection against a server that a test writes:
+/// what a real one never does, or does once in a while.
+void main() {
+  PgSettings settings(
+    FakePostgres server, {
+    Duration connectTimeout = const Duration(seconds: 2),
+    Duration queryTimeout = const Duration(seconds: 5),
+    String? password,
+    int maxConnections = 2,
+    int keptStatements = 0,
+    Future<void> Function(PgConnection connection)? onOpen,
+  }) => PgSettings(
+    endpoint: pg.Endpoint(
+      host: '127.0.0.1',
+      port: server.port,
+      database: 'd',
+      username: 'u',
+      password: password,
+    ),
+    sslMode: pg.SslMode.disable,
+    securityContext: null,
+    connectTimeout: connectTimeout,
+    queryTimeout: queryTimeout,
+    applicationName: 'test',
+    maxConnections: maxConnections,
+    keptStatements: keptStatements,
+    onOpen: onOpen ?? (_) async {},
+  );
+
+  /// A connection to a server that trusts everybody and answers each batch
+  /// with [answer].
+  Future<(PgWireConnection, FakePostgres)> open(
+    FutureOr<void> Function(FakeSession session, String last) answer, {
+    void Function(Uint8List request)? onCancel,
+    Duration connectTimeout = const Duration(seconds: 2),
+    Duration queryTimeout = const Duration(seconds: 5),
+    int keptStatements = 0,
+    PgStatements? statements,
+  }) async {
+    final server = await FakePostgres.start(
+      onBatch: (session, last) =>
+          last == '' ? session.send(Reply.trusted) : answer(session, last),
+      onCancel: onCancel,
+    );
+    addTearDown(server.stop);
+    final connection = PgWireConnection(
+      settings(
+        server,
+        connectTimeout: connectTimeout,
+        queryTimeout: queryTimeout,
+        keptStatements: keptStatements,
+      ),
+      statements ?? PgStatements(),
+    );
+    await connection.connect();
+    addTearDown(() => connection.close(force: true));
+    return (connection, server);
+  }
+
+  const types = {'id': 20, 'name': 25, 'ok': 16, 'price': 701, 'at': 1114};
+  final reply = Reply.result(types, [
+    [
+      Reply.int64(9007199254740993),
+      'Zoë "x"'.codeUnits.length == 7 ? [90, 111, 195, 171] : [],
+      [1],
+      (ByteData(8)..setFloat64(0, 2.5)).buffer.asUint8List(),
+      Reply.int64(0),
+    ],
+    [
+      Reply.int64(-1),
+      null,
+      [0],
+      null,
+      null,
+    ],
+  ]);
+  void isTheReply(List<Map<String, Object?>> rows) {
+    expect(rows, hasLength(2));
+    expect(rows[0]['id'], 9007199254740993);
+    expect(rows[0]['name'], 'Zoë');
+    expect(rows[0]['ok'], isTrue);
+    expect(rows[0]['price'], 2.5);
+    expect('${rows[0]['at']}', contains('2000-01-01 00:00:00'));
+    expect(rows[1], {
+      'id': -1,
+      'name': null,
+      'ok': false,
+      'price': null,
+      'at': null,
+    });
+  }
+
+  test(
+    'The plain socket comes from ClientSockets, one with TLS does not',
+    () async {
+      final asked = <String>[];
+      final told = <String>[];
+      ClientSockets.use((host, port, {timeout}) {
+        asked.add('$host');
+        return RawSocket.connect(host, port, timeout: timeout);
+      }, log: told.add);
+      addTearDown(() => ClientSockets.use(null));
+      final (connection, server) = await open(
+        (session, _) => session.send(reply),
+      );
+      isTheReply(await connection.select('select', const []));
+      expect(asked, ['127.0.0.1']);
+      expect(told, isEmpty);
+      final secure = PgWireConnection(
+        PgSettings(
+          endpoint: pg.Endpoint(
+            host: '127.0.0.1',
+            port: server.port,
+            database: 'd',
+          ),
+          sslMode: pg.SslMode.require,
+          securityContext: null,
+          connectTimeout: const Duration(seconds: 2),
+          queryTimeout: const Duration(seconds: 2),
+          applicationName: 'test',
+          maxConnections: 1,
+          onOpen: (_) async {},
+        ),
+        PgStatements(),
+      );
+      await expectLater(secure.connect(), throwsA(anything));
+      expect(asked, hasLength(1));
+      expect(told.single, contains('PostgreSQL'));
+    },
+  );
+
+  group('A server that is asked for TLS', () {
+    // What it answers to the SSLRequest, and nothing after that.
+    Future<List<int>> connectTo(List<int> answer, Matcher error) async {
+      final received = <int>[];
+      final server = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(server.close);
+      server.listen((socket) {
+        addTearDown(socket.destroy);
+        socket.listen((data) {
+          final first = received.isEmpty;
+          received.addAll(data);
+          if (first) socket.add(answer);
+        }, onError: (_) {});
+      });
+      final connection = PgWireConnection(
+        PgSettings(
+          endpoint: pg.Endpoint(
+            host: '127.0.0.1',
+            port: server.port,
+            database: 'd',
+            username: 'u',
+            password: 'secret',
+          ),
+          sslMode: pg.SslMode.require,
+          securityContext: null,
+          connectTimeout: const Duration(seconds: 2),
+          queryTimeout: const Duration(seconds: 2),
+          applicationName: 'test',
+          maxConnections: 1,
+          onOpen: (_) async {},
+        ),
+        PgStatements(),
+      );
+      await expectLater(connection.connect(), throwsA(error));
+      expect(connection.isOpen, isFalse);
+      return received;
+    }
+
+    Matcher says(String why) => isA<pg.PgException>().having(
+      (e) => e.message,
+      'message',
+      contains(why),
+    );
+
+    test('and has none gets no more than the question', () async {
+      expect(
+        await connectTo([0x4E], says('does not support SSL')),
+        hasLength(8),
+      );
+    });
+
+    test('and says something else does not either', () async {
+      expect(
+        await connectTo([0x45], says('does not support SSL')),
+        hasLength(8),
+      );
+    });
+
+    test('and sends more than one byte in the clear is refused', () async {
+      // It would be read as if TLS had protected it (CVE-2021-23222).
+      expect(
+        await connectTo([0x53, ...Reply.trusted], says('unknown byte stream')),
+        hasLength(8),
+      );
+    });
+  });
+
+  group('A reply', () {
+    test('cut in two at every byte', () async {
+      var cut = 0;
+      final (connection, _) = await open((session, _) async {
+        session.send(reply.sublist(0, cut));
+        await session.socket.flush();
+        await Future<void>.delayed(const Duration(milliseconds: 1));
+        session.send(reply.sublist(cut));
+      });
+      for (cut = 1; cut < reply.length; cut++) {
+        isTheReply(await connection.select('select', const []));
+        isTheReply(await connection.selectColumns('select', const []));
+      }
+    });
+
+    test('byte by byte', () async {
+      final (connection, _) = await open((session, _) async {
+        for (final byte in reply) {
+          session.send([byte]);
+          await session.socket.flush();
+        }
+      });
+      isTheReply(await connection.select('select', const []));
+      isTheReply(await connection.select('select', const []));
+    });
+
+    test('with a row of 40 MB, and small ones around it', () async {
+      final big = Uint8List(40 * 1024 * 1024)..fillRange(0, 40 << 20, 0x61);
+      final (connection, _) = await open(
+        (session, _) => session.send(
+          Reply.result(
+            {'a': 25},
+            [
+              [
+                [98],
+              ],
+              [big],
+              [
+                [99],
+              ],
+            ],
+          ),
+        ),
+      );
+      final rows = await connection.select('select', const []);
+      expect(rows.first['a'], 'b');
+      expect((rows[1]['a']! as String).length, big.length);
+      expect(rows.last['a'], 'c');
+    });
+
+    test('with notices, settings and messages between', () async {
+      final noise = [
+        ...Reply.message('N', [...'SNOTICE'.codeUnits, 0, 0]),
+        ...Reply.message('S', [...Reply.text('a'), ...Reply.text('b')]),
+        ...Reply.message('A', [
+          ...Reply.int32(1),
+          ...Reply.text('c'),
+          ...Reply.text('d'),
+        ]),
+      ];
+      final (connection, _) = await open(
+        (session, _) => session.send([
+          ...noise,
+          ...Reply.message('1'),
+          ...noise,
+          ...reply.sublist(5),
+          ...noise,
+        ]),
+      );
+      isTheReply(await connection.select('select', const []));
+      isTheReply(await connection.select('select', const []));
+    });
+
+    test('names the same columns as long as they are the same', () async {
+      var columns = {'a': 23};
+      final (connection, _) = await open(
+        (session, _) => session.send(
+          Reply.result(columns, [
+            [Reply.int32(7)],
+          ]),
+        ),
+      );
+      expect(await connection.select('q', const []), [
+        {'a': 7},
+      ]);
+      columns = {'b': 23};
+      expect(await connection.select('q', const []), [
+        {'b': 7},
+      ]);
+      columns = {'b': 25};
+      expect(await connection.select('q', const []), [
+        {'b': '\x00\x00\x00\x07'},
+      ]);
+    });
+  });
+
+  group('An error', () {
+    for (final (stage, before) in [
+      ('of Parse', <int>[]),
+      ('of Bind', Reply.message('1')),
+      ('after two rows', reply.sublist(0, reply.length - 25)),
+    ]) {
+      test('$stage is thrown, and the connection goes on', () async {
+        var fails = true;
+        final (connection, _) = await open(
+          (session, _) => session.send(
+            fails
+                ? [...before, ...Reply.error('42P01', 'no'), ...Reply.ready()]
+                : reply,
+          ),
+        );
+        await expectLater(
+          connection.select('select', const []),
+          throwsA(
+            isA<pg.ServerException>()
+                .having((e) => e.code, 'code', '42P01')
+                .having((e) => e.message, 'message', 'no'),
+          ),
+        );
+        fails = false;
+        isTheReply(await connection.select('select', const []));
+      });
+    }
+
+    test('that is fatal closes it, and the next to use it is told', () async {
+      final (connection, _) = await open((session, _) {
+        session.send(Reply.error('57P01', 'terminating', severity: 'FATAL'));
+        session.socket.destroy();
+      });
+      final isTheError = throwsA(
+        isA<pg.ServerException>().having((e) => e.code, 'code', '57P01'),
+      );
+      await expectLater(connection.select('select', const []), isTheError);
+      expect(connection.isOpen, isFalse);
+      await expectLater(connection.select('select', const []), isTheError);
+    });
+
+    test('of a value that cannot be sent sends nothing', () async {
+      final (connection, _) = await open((session, _) => session.send(reply));
+      await expectLater(
+        connection.select('select', [Object()]),
+        throwsA(isA<pg.PgException>()),
+      );
+      await expectLater(
+        connection.select('select', List.filled(65536, 1)),
+        throwsA(isA<pg.PgException>()),
+      );
+      await expectLater(
+        connection.select('sel\x00ect', const []),
+        throwsA(isA<pg.PgException>()),
+      );
+      isTheReply(await connection.select('select', const []));
+    });
+  });
+
+  group('A connection that ends', () {
+    test(
+      'at any byte of a reply fails the statement, and those that wait',
+      () async {
+        for (var cut = 0; cut < reply.length; cut += 7) {
+          final (connection, _) = await open((session, _) async {
+            session.send(reply.sublist(0, cut));
+            await session.socket.flush();
+            session.socket.destroy();
+          });
+          final first = connection.select('one', const []);
+          final second = connection.select('two', const []);
+          await expectLater(first, throwsA(isA<pg.PgException>()));
+          await expectLater(second, throwsA(isA<pg.PgException>()));
+          expect(connection.isOpen, isFalse);
+          await connection.closed;
+        }
+      },
+    );
+
+    test('inside a transaction fails it with that', () async {
+      final (connection, _) = await open((session, last) {
+        if (last == 'Q') {
+          session.send([...Reply.done('BEGIN'), ...Reply.ready('T')]);
+        } else {
+          session.socket.destroy();
+        }
+      });
+      await expectLater(
+        connection.transaction((tx) => tx.select('select', const [])),
+        throwsA(
+          isA<pg.PgException>().having(
+            (e) => e.message,
+            'message',
+            contains('closed unexpectedly'),
+          ),
+        ),
+      );
+    });
+  });
+
+  group('What is not the protocol closes the connection:', () {
+    for (final (what, bytes) in [
+      ('a length below 4', [0x44, 0, 0, 0, 3]),
+      ('a negative length', [0x44, 255, 255, 255, 255]),
+      ('an unknown message', Reply.message('?')),
+      (
+        'a row before its description',
+        Reply.row([
+          [1],
+        ]),
+      ),
+      (
+        'a row with another number of values',
+        [
+          ...Reply.columns({'a': 23}),
+          ...Reply.row([null, null]),
+        ],
+      ),
+      (
+        'a value longer than its row',
+        [
+          ...Reply.columns({'a': 25}),
+          ...Reply.message('D', [0, 1, 0, 0, 0, 9, 65]),
+        ],
+      ),
+      (
+        'a value of -2 bytes',
+        [
+          ...Reply.columns({'a': 25}),
+          ...Reply.message('D', [0, 1, 255, 255, 255, 254]),
+        ],
+      ),
+      (
+        'an integer of three bytes',
+        [
+          ...Reply.columns({'a': 23}),
+          ...Reply.row([
+            [1, 2, 3],
+          ]),
+        ],
+      ),
+      (
+        'a row longer than its values',
+        [
+          ...Reply.columns({'a': 23}),
+          ...Reply.message('D', [0, 1, 255, 255, 255, 255, 0]),
+        ],
+      ),
+      ('a description cut short', Reply.message('T', [0, 2, 65, 0])),
+      ('a state that does not exist', Reply.message('Z', [0x58])),
+      ('a COPY', Reply.message('G', [0, 0, 0])),
+    ]) {
+      test(what, () async {
+        final (connection, _) = await open((session, _) => session.send(bytes));
+        await expectLater(
+          connection.select('select', const []),
+          throwsA(isA<pg.PgException>()),
+        );
+        expect(connection.isOpen, isFalse);
+      });
+    }
+
+    test('a message out of nowhere', () async {
+      late FakeSession session;
+      final (connection, _) = await open((s, _) {
+        session = s;
+        s.send(reply);
+      });
+      await connection.select('select', const []);
+      session.send(reply);
+      await connection.closed;
+      expect(connection.isOpen, isFalse);
+    });
+
+    test('a claim of 1 GB takes no memory before it comes', () async {
+      const chunk = 10000;
+      final (connection, _) = await open(
+        (session, _) async {
+          session.send([
+            ...reply.take(5),
+            ...reply.skip(5).take(5), // Parsed and bound.
+            0x44, 0x3f, 0xff, 0xff, 0xff, 0, 1, //
+          ]);
+          for (var i = 0; i < 5; i++) {
+            await Future<void>.delayed(const Duration(milliseconds: 20));
+            session.send(Uint8List(chunk));
+          }
+        },
+        queryTimeout: const Duration(milliseconds: 400),
+        connectTimeout: const Duration(milliseconds: 200),
+      );
+      var room = 0;
+      final watch = Timer.periodic(
+        const Duration(milliseconds: 5),
+        (_) => room = max(room, connection.room),
+      );
+      addTearDown(watch.cancel);
+      await expectLater(
+        connection.select('select', const []),
+        throwsA(isA<Exception>()),
+      );
+      expect(room, inInclusiveRange(5 * chunk, 20 * chunk));
+    });
+  });
+
+  test(
+    'Broken replies end in rows or an exception, never in silence',
+    () async {
+      final random = Random(20261223);
+      final uncaught = <Object>[];
+      List<int> broken() {
+        final bytes = [...reply];
+        for (var i = random.nextInt(3); i >= 0; i--) {
+          final at = random.nextInt(bytes.length);
+          switch (random.nextInt(4)) {
+            case 0:
+              bytes[at] = random.nextInt(256);
+            case 1:
+              bytes[at] ^= 1 << random.nextInt(8);
+            case 2:
+              bytes.removeAt(at);
+            case 3:
+              bytes.insert(at, random.nextInt(256));
+          }
+        }
+        return bytes;
+      }
+
+      var rows = 0;
+      var errors = 0;
+      await runZonedGuarded(() async {
+        final server = await FakePostgres.start(
+          onBatch: (session, last) =>
+              session.send(last == '' ? Reply.trusted : broken()),
+        );
+        addTearDown(server.stop);
+        Future<void> round() async {
+          final connection = PgWireConnection(
+            settings(
+              server,
+              connectTimeout: const Duration(seconds: 1),
+              queryTimeout: const Duration(milliseconds: 100),
+            ),
+            PgStatements(),
+          );
+          await connection.connect();
+          try {
+            final reads = rows.isEven
+                ? connection.select('select', const [])
+                : connection.selectColumns('select', const []);
+            '${await reads.timeout(const Duration(seconds: 10))}';
+            rows++;
+          } on TimeoutException catch (error) {
+            expect(error.duration, isNull, reason: 'it hung');
+            errors++;
+          } on Exception {
+            errors++;
+          }
+          await connection.close(force: true);
+        }
+
+        for (var batch = 0; batch < 20; batch++) {
+          await Future.wait([for (var i = 0; i < 100; i++) round()]);
+        }
+      }, (error, _) => uncaught.add(error));
+      expect(uncaught, isEmpty);
+      expect(rows + errors, 2000);
+      expect(rows, greaterThan(100));
+      expect(errors, greaterThan(100));
+    },
+    timeout: const Timeout(Duration(minutes: 2)),
+  );
+
+  group('Past its time', () {
+    test('a statement is cancelled, and the connection goes on', () async {
+      late FakeSession running;
+      Uint8List? request;
+      var hangs = true;
+      final (connection, server) = await open(
+        (session, _) {
+          running = session;
+          if (!hangs) {
+            session.send(reply);
+          }
+        },
+        onCancel: (bytes) {
+          request = bytes;
+          running.send([
+            ...Reply.error('57014', 'canceling statement'),
+            ...Reply.ready(),
+          ]);
+        },
+        queryTimeout: const Duration(milliseconds: 60),
+      );
+      await expectLater(
+        connection.select('select', const []),
+        throwsA(isA<PgStatementCancelled>()),
+      );
+      expect(request, [
+        ...Reply.int32(16),
+        ...Reply.int32(80877102),
+        ...Reply.int32(4711),
+        ...Reply.int32(42),
+      ]);
+      hangs = false;
+      isTheReply(await connection.select('select', const []));
+      expect(server.sessions, 2);
+    });
+
+    test('without an answer to the cancel the connection is closed', () async {
+      final (connection, _) = await open(
+        (_, _) {},
+        queryTimeout: const Duration(milliseconds: 40),
+        connectTimeout: const Duration(milliseconds: 80),
+      );
+      await expectLater(
+        connection.select('select', const []),
+        throwsA(isA<TimeoutException>()),
+      );
+      expect(connection.isOpen, isFalse);
+    });
+
+    test('a statement that waits for another is not sent', () async {
+      final batches = <String>[];
+      final (connection, _) = await open((session, last) async {
+        batches.add(last);
+        await Future<void>.delayed(const Duration(milliseconds: 150));
+        session.send(reply);
+      });
+      final first = connection.select('one', const []);
+      await expectLater(
+        connection.select(
+          'two',
+          const [],
+          timeout: const Duration(milliseconds: 30),
+        ),
+        throwsA(
+          isA<pg.PgException>().having(
+            (e) => e.message,
+            'message',
+            contains('while waiting for the connection'),
+          ),
+        ),
+      );
+      isTheReply(await first);
+      isTheReply(await connection.select('three', const []));
+      expect(batches, ['S', 'S']);
+    });
+  });
+
+  group('A kept statement', () {
+    // The server knows it by name after two runs; then it answers a use of
+    // the name with [error], before it is bound.
+    Future<(PgWireConnection, List<String>)> failing(String error) async {
+      final batches = <String>[];
+      final (connection, _) = await open((session, _) {
+        final batch = session.messages.map((m) => m.$1).join();
+        session.messages.clear();
+        batches.add(batch);
+        session.send(
+          batch == 'BECS'
+              ? [...Reply.error(error, 'no'), ...Reply.ready()]
+              : reply,
+        );
+      }, keptStatements: 5);
+      connection.backendIs(4711);
+      for (var i = 0; i < 3; i++) {
+        isTheReply(await connection.select('select', const []));
+      }
+      expect(batches.last, 'CPBDECS');
+      batches.clear();
+      return (connection, batches);
+    }
+
+    for (final code in ['0A000', '26000', '42883', '22003']) {
+      test('that is stale ($code) is prepared and run again', () async {
+        final (connection, batches) = await failing(code);
+        isTheReply(await connection.select('select', const []));
+        expect(batches, ['BECS', 'CPBDECS']);
+      });
+    }
+
+    for (final code in ['57014', '40P01', '55P03']) {
+      test('that was stopped ($code) does not run again', () async {
+        final (connection, batches) = await failing(code);
+        await expectLater(
+          connection.select('select', const []),
+          throwsA(isA<pg.ServerException>()),
+        );
+        expect(batches, ['BECS']);
+      });
+    }
+
+    test('stays the one the server has when the pool has forgotten its '
+        'text', () async {
+      // The server: which names it has, and a use of another is an error.
+      final names = <String>{};
+      var errors = 0;
+      final (connection, _) = await open(
+        (session, _) {
+          var broken = false;
+          for (final (type, body) in session.messages) {
+            String name(int from) =>
+                String.fromCharCodes(body.skip(from).takeWhile((b) => b != 0));
+            switch (type) {
+              case 'P':
+                if (name(0).isNotEmpty) expect(names.add(name(0)), isTrue);
+              case 'C':
+                names.remove(name(1));
+              case 'B':
+                final used = name(1);
+                broken |= used.isNotEmpty && !names.contains(used);
+            }
+          }
+          session.messages.clear();
+          errors += broken ? 1 : 0;
+          session.send(
+            broken
+                ? [...Reply.error('26000', 'none'), ...Reply.ready()]
+                : reply,
+          );
+        },
+        keptStatements: 2,
+        statements: PgStatements(2),
+      );
+      connection.backendIs(4711);
+      final random = Random(1);
+      for (var i = 0; i < 3000; i++) {
+        // Some often, many once: both limits are passed again and again.
+        final which = random.nextInt(3) == 0
+            ? random.nextInt(40)
+            : random.nextInt(3);
+        isTheReply(await connection.select('select $which', const []));
+        expect(names.length, lessThanOrEqualTo(2));
+      }
+      expect(errors, 0);
+    });
+
+    test('is not forgotten when a failed transaction refuses it', () async {
+      final batches = <String>[];
+      var refuse = false;
+      final (connection, _) = await open((session, _) {
+        batches.add(session.messages.map((m) => m.$1).join());
+        session.messages.clear();
+        session.send(
+          refuse
+              ? [...Reply.error('25P02', 'aborted'), ...Reply.ready()]
+              : reply,
+        );
+      }, keptStatements: 5);
+      connection.backendIs(4711);
+      for (var i = 0; i < 3; i++) {
+        await connection.select('kept', const []);
+      }
+      refuse = true;
+      await expectLater(
+        connection.select('kept', const []),
+        throwsA(isA<pg.ServerException>()),
+      );
+      refuse = false;
+      batches.clear();
+      await connection.select('kept', const []);
+      expect(batches, ['BECS']);
+    });
+
+    test('that was parsed and then refused is closed', () async {
+      final batches = <String>[];
+      var refuse = false;
+      final (connection, _) = await open((session, _) {
+        batches.add(
+          [
+            for (final (type, body) in session.messages)
+              type == 'C' && body.length > 2
+                  ? 'C(${String.fromCharCodes(body, 9, 14)})'
+                  : type,
+          ].join(),
+        );
+        session.messages.clear();
+        session.send(
+          refuse
+              ? [
+                  ...Reply.message('3'),
+                  ...Reply.message('1'),
+                  ...Reply.error('22P02', 'no int'),
+                  ...Reply.ready(),
+                ]
+              : reply,
+        );
+      }, keptStatements: 5);
+      connection.backendIs(4711);
+      await connection.select('one', const []);
+      await connection.select('one', const []);
+      refuse = true;
+      await expectLater(
+        connection.select('one', const []),
+        throwsA(isA<pg.ServerException>()),
+      );
+      final closed = batches.last.split('P').first;
+      expect(closed, startsWith('C('));
+      refuse = false;
+      batches.clear();
+      await connection.select('other', const []);
+      await connection.select('other', const []);
+      expect(batches, ['${closed}PBDECS', 'PBDECS']);
+    });
+
+    test('is not forgotten for one that could not be sent', () async {
+      final batches = <String>[];
+      final (connection, _) = await open((session, _) {
+        batches.add(session.messages.map((m) => m.$1).join());
+        session.messages.clear();
+        session.send(reply);
+      }, keptStatements: 1);
+      connection.backendIs(4711);
+      for (final sql in ['kept', 'other']) {
+        for (var i = 0; i < (sql == 'kept' ? 3 : 2); i++) {
+          await connection.select(sql, const []);
+        }
+      }
+      await expectLater(
+        connection.select('other', [_Unsendable()]),
+        throwsA(anything),
+      );
+      batches.clear();
+      await connection.select('kept', const []);
+      expect(batches, ['BECS']);
+    });
+
+    test('is none on a connection that shares its backend', () async {
+      final batches = <String>[];
+      final (connection, _) = await open((session, _) {
+        batches.add(session.messages.map((m) => m.$1).join());
+        session.messages.clear();
+        session.send(reply);
+      }, keptStatements: 5);
+      connection.backendIs(4712);
+      for (var i = 0; i < 6; i++) {
+        await connection.select('select', const []);
+      }
+      expect(batches.skip(1).toSet(), {'PBDECS'});
+    });
+  });
+
+  group('A transaction', () {
+    // Answers as a server does, and notes what it was sent.
+    Future<(PgWireConnection, List<String>)> transacting({
+      String? failing,
+      String commit = 'COMMIT',
+    }) async {
+      final seen = <String>[];
+      var status = 'I';
+      final (connection, _) = await open((session, last) {
+        final sql = String.fromCharCodes(
+          session.messages.lastWhere((m) => m.$1 == 'Q' || m.$1 == 'P').$2,
+        ).replaceAll('\x00', '').trim();
+        seen.add(sql);
+        if (sql == failing) {
+          status = 'E';
+          session.send([...Reply.error('23505', 'twice'), ...Reply.ready('E')]);
+          return;
+        }
+        final tag = switch (sql) {
+          'BEGIN;' => 'BEGIN',
+          'COMMIT;' => commit,
+          'ROLLBACK;' => 'ROLLBACK',
+          _ => 'SELECT 0',
+        };
+        status = switch (sql) {
+          'BEGIN;' || 'heal' => 'T',
+          'COMMIT;' || 'ROLLBACK;' => 'I',
+          _ => status,
+        };
+        session.send([...Reply.done(tag), ...Reply.ready(status)]);
+      });
+      return (connection, seen);
+    }
+
+    test('commits what its body did, and is then over', () async {
+      final (connection, seen) = await transacting();
+      late PgSession kept;
+      final result = await connection.transaction((tx) async {
+        kept = tx;
+        await tx.execute('one', const []);
+        await expectLater(
+          connection.execute('outside', const []),
+          throwsA(isA<pg.PgException>()),
+        );
+        return 5;
+      });
+      expect(result, 5);
+      expect(seen, ['BEGIN;', 'one', 'COMMIT;']);
+      await expectLater(
+        kept.execute('late', const []),
+        throwsA(
+          isA<pg.PgException>().having(
+            (e) => e.message,
+            'message',
+            contains('has already finished'),
+          ),
+        ),
+      );
+      expect(seen, hasLength(3));
+    });
+
+    test('that failed rolls back, though its body caught the error', () async {
+      final (connection, seen) = await transacting(failing: 'bad');
+      await expectLater(
+        connection.transaction((tx) async {
+          try {
+            await tx.execute('bad', const []);
+          } on pg.ServerException {
+            // As if nothing had happened.
+          }
+        }),
+        throwsA(isA<pg.UniqueViolationException>()),
+      );
+      expect(seen, ['BEGIN;', 'bad', 'ROLLBACK;']);
+      expect(connection.isIdle, isTrue);
+    });
+
+    test('that a savepoint healed commits', () async {
+      final (connection, seen) = await transacting(failing: 'bad');
+      await connection.transaction((tx) async {
+        try {
+          await tx.execute('bad', const []);
+        } on pg.ServerException {
+          await tx.script('heal');
+        }
+      });
+      expect(seen, ['BEGIN;', 'bad', 'heal', 'COMMIT;']);
+    });
+
+    test('that the server rolled back at COMMIT is an error', () async {
+      final (connection, _) = await transacting(commit: 'ROLLBACK');
+      await expectLater(
+        connection.transaction((tx) => tx.execute('one', const [])),
+        throwsA(
+          isA<pg.PgException>().having(
+            (e) => e.message,
+            'message',
+            contains('failed state'),
+          ),
+        ),
+      );
+    });
+
+    test('fails with a statement that nobody waited for', () async {
+      final (connection, _) = await transacting(failing: 'bad');
+      await expectLater(
+        connection.transaction((tx) async {
+          unawaited(
+            tx.execute('bad', const []).then<void>((_) {}, onError: (_) {}),
+          );
+        }),
+        throwsA(isA<pg.UniqueViolationException>()),
+      );
+    });
+
+    test('whose body throws rolls back and gives that error', () async {
+      final (connection, seen) = await transacting();
+      await expectLater(
+        connection.transaction<void>((tx) => throw StateError('mine')),
+        throwsStateError,
+      );
+      expect(seen, ['BEGIN;', 'ROLLBACK;']);
+    });
+  });
+
+  group('A transaction that fails sends nothing more of its body', () {
+    final seen = <String>[];
+    var status = 'I';
+    // Awaited before a statement of this name is answered; what it gives is an
+    // error to answer with.
+    late Map<String, Future<List<int>?> Function()> answers;
+    final replies = <String, List<int>>{};
+    late Completer<void> cancelled;
+
+    setUp(() {
+      seen.clear();
+      status = 'I';
+      cancelled = Completer<void>();
+      answers = {};
+      replies.clear();
+    });
+
+    Future<PgWireConnection> server() async {
+      final (connection, _) = await open((session, last) async {
+        final sql = String.fromCharCodes(
+          session.messages.lastWhere((m) => m.$1 == 'Q' || m.$1 == 'P').$2,
+        ).replaceAll(RegExp('[^A-Za-z;]'), '');
+        session.messages.clear();
+        seen.add('$status $sql');
+        status = switch (sql) {
+          'BEGIN;' => 'T',
+          'COMMIT;' || 'ROLLBACK;' => 'I',
+          _ => status,
+        };
+        final answer = await answers[sql]?.call();
+        if (answer != null) {
+          status = 'E';
+        }
+        if (replies[sql] case final reply?) {
+          session.send(reply);
+          return;
+        }
+        session.send([
+          ...answer ?? Reply.done(sql.replaceAll(';', '')),
+          ...Reply.ready(status),
+        ]);
+      }, onCancel: (_) => cancelled.complete());
+      return connection;
+    }
+
+    Future<List<int>?> slowly() async {
+      await Future<void>.delayed(const Duration(milliseconds: 60));
+      return null;
+    }
+
+    final never = throwsA(
+      isA<pg.PgException>().having(
+        (e) => e.message,
+        'message',
+        contains('was never sent'),
+      ),
+    );
+
+    // The body leaves at the error of one statement, with others behind it.
+    final cases =
+        <String, (Future<int> Function(PgSession), List<String>, Matcher)>{
+          'at a value that cannot be sent': (
+            (tx) => tx.execute('two', [_Unsendable()]),
+            ['T one'],
+            throwsA(isNot(isA<pg.ServerException>())),
+          ),
+          'at a deadline that passes in the queue': (
+            (tx) => tx.execute(
+              'two',
+              const [],
+              timeout: const Duration(milliseconds: 20),
+            ),
+            ['T one'],
+            throwsA(
+              isA<pg.PgException>().having(
+                (e) => e.message,
+                'message',
+                contains('timed out while waiting'),
+              ),
+            ),
+          ),
+          'at an error of the server': (
+            (tx) => tx.execute('bad', const []),
+            // The next one went before the body could know, and the server
+            // refuses it.
+            ['T one', 'T bad', 'E three'],
+            throwsA(isA<pg.UniqueViolationException>()),
+          ),
+          'at a cancel': (
+            (tx) => tx.execute(
+              'stuck',
+              const [],
+              timeout: const Duration(milliseconds: 100),
+            ),
+            ['T one', 'T stuck', 'E three'],
+            throwsA(isA<Exception>()),
+          ),
+        };
+    for (final MapEntry(key: name, value: (fails, sent, error))
+        in cases.entries) {
+      test(name, () async {
+        final connection = await server();
+        answers = {
+          'one': slowly,
+          'bad': () async => Reply.error('23505', 'twice'),
+          'three': () async => Reply.error('25P02', 'aborted'),
+          'stuck': () async {
+            await cancelled.future;
+            return Reply.error('57014', 'canceled');
+          },
+        };
+        final behind = <Future<void>>[];
+        await expectLater(
+          connection.transaction((tx) {
+            final all = <Future<void>>[
+              tx.execute('one', const []),
+              fails(tx),
+              tx.execute('three', const []),
+              tx.execute('four', const []),
+              tx.script('five'),
+            ];
+            behind.addAll([for (final f in all.skip(3)) expectLater(f, never)]);
+            return Future.wait(all, eagerError: true);
+          }),
+          error,
+        );
+        await Future.wait(behind);
+        await pumpEventQueue();
+        expect(seen, [
+          'I BEGIN;',
+          ...sent,
+          '${sent.last.startsWith('E') ? 'E' : 'T'} ROLLBACK;',
+        ]);
+        expect(connection.isIdle, isTrue);
+        // And the connection is as good as new.
+        await connection.execute('next', const []);
+        expect(seen.last, 'I next');
+      });
+    }
+
+    test('when several deadlines pass at once', () async {
+      final connection = await server();
+      answers = {'one': slowly};
+      await expectLater(
+        connection.transaction(
+          (tx) => Future.wait([
+            tx.execute('one', const []),
+            for (var i = 0; i < 4; i++)
+              tx.execute(
+                'two',
+                const [],
+                timeout: const Duration(milliseconds: 20),
+              ),
+          ], eagerError: true),
+        ),
+        throwsA(isA<pg.PgException>()),
+      );
+      expect(seen, ['I BEGIN;', 'T one', 'T ROLLBACK;']);
+      expect(connection.isIdle, isTrue);
+    });
+
+    test('when its body throws', () async {
+      final connection = await server();
+      late List<Future<void>> left;
+      await expectLater(
+        connection.transaction<void>((tx) async {
+          left = [
+            tx.execute('one', const []),
+            expectLater(tx.execute('two', const []), never),
+          ];
+          throw StateError('mine');
+        }),
+        throwsStateError,
+      );
+      await Future.wait(left);
+      expect(seen, ['I BEGIN;', 'T one', 'T ROLLBACK;']);
+    });
+
+    test('and one that is done has all of it, before COMMIT', () async {
+      final connection = await server();
+      answers = {'one': slowly};
+      late PgSession session;
+      final done = connection.transaction((tx) async {
+        session = tx;
+        unawaited(tx.execute('one', const []));
+        unawaited(tx.execute('two', const []));
+      });
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      // Begun after the body: refused.
+      await expectLater(
+        session.execute('late', const []),
+        throwsA(isA<pg.PgException>()),
+      );
+      await done;
+      expect(seen, ['I BEGIN;', 'T one', 'T two', 'T COMMIT;']);
+    });
+
+    test('also when that one failed in an error zone of its own', () async {
+      final connection = await server();
+      answers = {
+        'bad': () async {
+          await slowly();
+          return Reply.error('23505', 'twice');
+        },
+      };
+      final caught = <Object>[];
+      await expectLater(
+        connection
+            .transaction((tx) async {
+              runZonedGuarded(() {
+                unawaited(tx.execute('bad', const []));
+              }, (error, _) => caught.add(error));
+            })
+            .timeout(const Duration(seconds: 2)),
+        throwsA(isA<pg.UniqueViolationException>()),
+      );
+      expect(caught, [isA<pg.UniqueViolationException>()]);
+      expect(seen, ['I BEGIN;', 'T bad', 'E ROLLBACK;']);
+      // And closing waits for a statement that fails elsewhere.
+      runZonedGuarded(() {
+        unawaited(connection.execute('bad', const []));
+      }, (error, _) => caught.add(error));
+      await connection.close().timeout(const Duration(seconds: 2));
+      expect(caught, hasLength(2));
+    });
+
+    test('nor when its value cannot be read', () async {
+      // The server is content, and only the client knows.
+      final connection = await server();
+      replies['two'] = Reply.result(
+        {'v': 3614}, // tsvector
+        [
+          [
+            [0, 0, 0, 9],
+          ],
+        ],
+        status: 'T',
+      );
+      late Future<void> lost;
+      await expectLater(
+        connection.transaction((tx) async {
+          unawaited(tx.execute('one', const []));
+          lost = expectLater(
+            tx.select('two', const []),
+            throwsA(isA<pg.PgException>()),
+          );
+          unawaited(expectLater(tx.execute('three', const []), never));
+        }),
+        throwsA(isA<pg.PgException>()),
+      );
+      await lost;
+      expect(seen, ['I BEGIN;', 'T one', 'T two', 'T ROLLBACK;']);
+    });
+
+    test('or it is not committed', () async {
+      final connection = await server();
+      late Future<void> lost;
+      await expectLater(
+        connection.transaction((tx) async {
+          unawaited(tx.execute('one', const []));
+          lost = expectLater(
+            tx.execute('two', [_Unsendable()]),
+            throwsA(anything),
+          );
+          unawaited(expectLater(tx.execute('three', const []), never));
+        }),
+        throwsA(isNot(isA<pg.ServerException>())),
+      );
+      await lost;
+      expect(seen, ['I BEGIN;', 'T one', 'T ROLLBACK;']);
+    });
+  });
+
+  group('A pool', () {
+    test('gives each its turn, and the connection that is free', () async {
+      final server = await FakePostgres.start(
+        onBatch: (session, last) async {
+          await Future<void>.delayed(const Duration(milliseconds: 2));
+          session.send(last == '' ? Reply.trusted : reply);
+        },
+      );
+      addTearDown(server.stop);
+      final pool = PgWirePool(settings(server));
+      final order = <int>[];
+      await Future.wait([
+        for (var i = 0; i < 20; i++)
+          pool.withConnection((c) async {
+            order.add(i);
+            isTheReply(await c.select('select', const []));
+          }),
+      ]);
+      expect(order, List.generate(20, (i) => i));
+      expect(server.sessions, 2);
+      await pool.close();
+      await expectLater(
+        pool.withConnection((c) async {}),
+        throwsA(isA<pg.PgException>()),
+      );
+    });
+
+    test('says so when none becomes free', () async {
+      final server = await FakePostgres.start(
+        onBatch: (session, _) => session.send(Reply.trusted),
+      );
+      addTearDown(server.stop);
+      final pool = PgWirePool(
+        settings(
+          server,
+          maxConnections: 1,
+          connectTimeout: const Duration(milliseconds: 150),
+        ),
+      );
+      final leave = Completer<void>();
+      final holder = pool.withConnection((_) => leave.future);
+      await expectLater(
+        pool.withConnection((_) async {}),
+        throwsA(
+          isA<TimeoutException>().having(
+            (e) => e.message,
+            'message',
+            pgPoolTimeout,
+          ),
+        ),
+      );
+      leave.complete();
+      await holder;
+      await pool.withConnection((_) async {});
+      await pool.close();
+    });
+
+    test('opens another for one whose server went away, also for one that '
+        'waits', () async {
+      var kills = 1;
+      final server = await FakePostgres.start(
+        onBatch: (session, last) {
+          if (last != '' && kills-- > 0) {
+            session.socket.destroy();
+          } else {
+            session.send(last == '' ? Reply.trusted : reply);
+          }
+        },
+      );
+      addTearDown(server.stop);
+      final pool = PgWirePool(settings(server, maxConnections: 1));
+      final first = pool.withConnection((c) => c.select('a', const []));
+      final second = pool.withConnection((c) => c.select('b', const []));
+      await expectLater(first, throwsA(isA<pg.PgException>()));
+      isTheReply(await second);
+      expect(server.sessions, 2);
+      await pool.close();
+    });
+
+    test('that cannot connect tells every one of them', () async {
+      final server = await FakePostgres.start(onBatch: (_, _) {});
+      final config = settings(server, maxConnections: 1);
+      await server.stop();
+      final pool = PgWirePool(config);
+      for (final attempt in [
+        for (var i = 0; i < 3; i++) pool.withConnection((_) async {}),
+      ]) {
+        await expectLater(attempt, throwsA(isA<SocketException>()));
+      }
+      await pool.close();
+    });
+
+    test('that is closed by force ends what runs and what connects', () async {
+      final server = await FakePostgres.start(
+        onBatch: (session, last) {
+          if (last == '' && session.messages.length == 1) {
+            session.send(Reply.trusted);
+          }
+        },
+      );
+      addTearDown(server.stop);
+      final pool = PgWirePool(settings(server));
+      final running = pool.withConnection((c) => c.select('a', const []));
+      final expected = expectLater(running, throwsA(isA<pg.PgException>()));
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+      final connecting = pool.withConnection((c) async => 1);
+      final other = expectLater(connecting, throwsA(isA<pg.PgException>()));
+      await pool.close(force: true);
+      await expected;
+      await other;
+    });
+  });
+
+  test('A driver takes the client its setting names', () {
+    PostgresDriver driver(String? name) => PostgresDriver.fromConfig(
+      'pgsql',
+      ConnectionConfig(
+        driver: 'pgsql',
+        database: 'd',
+        options: {'client': ?name},
+      ),
+    );
+    expect(driver('package').client, PostgresClient.package);
+    expect(driver('Daravel').client, PostgresClient.daravel);
+    expect(() => driver('libpq'), throwsA(isA<ConfigException>()));
+    expect(PostgresDriver.statementCacheSizeOption(null), 100);
+    expect(PostgresDriver.statementCacheSizeOption('0'), 0);
+    for (final value in ['-1', '1.5', 'many']) {
+      expect(
+        () => PostgresDriver.statementCacheSizeOption(value),
+        throwsA(isA<ConfigException>()),
+      );
+    }
+  });
+}
+
+/// A value that no type of PostgreSQL takes.
+final class _Unsendable {
+  @override
+  String toString() => throw StateError('not sent');
+}

@@ -1756,6 +1756,7 @@ ctor PostgresDriver.fromConfig(1) required ConnectionConfig
 ctor PostgresDriver.fromConfig(onWarning:) optional void Function(String)?
 ctor PostgresDriver.new generative
 ctor PostgresDriver.new(applicationName:) optional String = 'daravel'
+ctor PostgresDriver.new(client:) optional PostgresClient?
 ctor PostgresDriver.new(connectTimeout:) optional Duration = const Duration(seconds: 10)
 ctor PostgresDriver.new(database:) required String
 ctor PostgresDriver.new(host:) required String
@@ -1765,9 +1766,11 @@ ctor PostgresDriver.new(name:) optional String = 'pgsql'
 ctor PostgresDriver.new(password:) optional String?
 ctor PostgresDriver.new(port:) optional int = 5432
 ctor PostgresDriver.new(queryTimeout:) optional Duration = const Duration(seconds: 30)
+ctor PostgresDriver.new(requireAuth:) optional Set<String>?
 ctor PostgresDriver.new(searchPath:) optional List<String> = const <String>[]
 ctor PostgresDriver.new(securityContext:) optional SecurityContext?
 ctor PostgresDriver.new(sslMode:) optional PostgresSslMode = .disable
+ctor PostgresDriver.new(statementCacheSize:) optional int = defaultStatementCacheSize
 ctor PostgresDriver.new(username:) optional String?
 ctor PostgresQueryGrammar.new const generative
 ctor PostgresSchemaGrammar.new const generative
@@ -3508,6 +3511,7 @@ lib daravel.dart PoolExhaustedException
 lib daravel.dart PoolReportingDriver
 lib daravel.dart PoolUsage
 lib daravel.dart PoolWaitProbe
+lib daravel.dart PostgresClient
 lib daravel.dart PostgresDriver
 lib daravel.dart PostgresQueryGrammar
 lib daravel.dart PostgresSchemaGrammar
@@ -4055,6 +4059,7 @@ lib database.dart PoolExhaustedException
 lib database.dart PoolReportingDriver
 lib database.dart PoolUsage
 lib database.dart PoolWaitProbe
+lib database.dart PostgresClient
 lib database.dart PostgresDriver
 lib database.dart PostgresQueryGrammar
 lib database.dart PostgresSchemaGrammar
@@ -11439,6 +11444,8 @@ member PoolWaitProbe.run method <T> -> Future<T>
 member PoolWaitProbe.run(0) required Future<T> Function()
 member PoolWaitProbe.waited getter -> Duration
 member PoolWaitProbe.waited= setter Duration
+member PostgresClient.daravel value
+member PostgresClient.package value
 member PostgresDriver.advisoryKey static method -> int
 member PostgresDriver.advisoryKey(0) required String
 member PostgresDriver.advisoryKey(1) required String
@@ -11447,11 +11454,15 @@ member PostgresDriver.advisoryLock(0) required String
 member PostgresDriver.advisoryLock(onWait:) optional void Function()?
 member PostgresDriver.advisoryLock(wait:) required Duration
 member PostgresDriver.applicationName field final String
+member PostgresDriver.client field final PostgresClient
+member PostgresDriver.clientOf static method -> PostgresClient
+member PostgresDriver.clientOf(0) required Object?
 member PostgresDriver.close method -> Future<void>
 member PostgresDriver.closeTimeout field static const Duration
 member PostgresDriver.connect method -> Future<void>
 member PostgresDriver.connectTimeout field final Duration
 member PostgresDriver.database field final String
+member PostgresDriver.defaultStatementCacheSize field static const int
 member PostgresDriver.dialect getter -> SqlDialect
 member PostgresDriver.errorCode static method -> String?
 member PostgresDriver.errorCode(0) required Object
@@ -11488,6 +11499,9 @@ member PostgresDriver.poolUsage method -> PoolUsage?
 member PostgresDriver.port field final int
 member PostgresDriver.queryTimeout field final Duration
 member PostgresDriver.refusedValueCodes field static const Set<String>
+member PostgresDriver.requireAuth field final Set<String>?
+member PostgresDriver.requireAuthOption static method -> Set<String>?
+member PostgresDriver.requireAuthOption(0) required Object?
 member PostgresDriver.retryableCodes field static const Set<String>
 member PostgresDriver.searchPath field final List<String>
 member PostgresDriver.searchPathStatement static method -> String
@@ -11506,6 +11520,9 @@ member PostgresDriver.sslModeFor static method -> ({PostgresSslMode mode, String
 member PostgresDriver.sslModeFor(0) required ConnectionConfig
 member PostgresDriver.sslModeOf static method -> ({PostgresSslMode mode, String? warning})
 member PostgresDriver.sslModeOf(0) required Object?
+member PostgresDriver.statementCacheSize field final int
+member PostgresDriver.statementCacheSizeOption static method -> int
+member PostgresDriver.statementCacheSizeOption(0) required Object?
 member PostgresDriver.terminateSession method -> Future<bool>
 member PostgresDriver.terminateSession(0) required String
 member PostgresDriver.terminateSession(proceed:) optional bool Function()?
@@ -17549,6 +17566,7 @@ type PoolExhaustedException final class extends QueryException
 type PoolReportingDriver abstract interface class implements DatabaseDriver
 type PoolUsage final class
 type PoolWaitProbe final class
+type PostgresClient enum
 type PostgresDriver final class implements AdvisoryLockingDriver, ColumnSelect, NotifyingDriver, PoolReportingDriver, QueryErrors, SessionTerminatingDriver, UnpreparedExecutor
 type PostgresQueryGrammar final class extends QueryGrammar
 type PostgresSchemaGrammar final class extends SchemaGrammar
