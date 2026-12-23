@@ -564,13 +564,20 @@ final class DatabaseManager {
   bool get inApplicationTransaction => applicationTransactionLevel() > 0;
 
   /// [inApplicationTransaction] on any connection: for work outside the
-  /// database that no rollback undoes, whichever of them it comes from.
+  /// database that no rollback undoes, whichever of them it comes from. Also
+  /// true in work that outlives a transaction which did not commit (its
+  /// timeout passed, it was cancelled), or whose commit is not known yet:
+  /// what it did before is gone, or may be.
   @internal
   bool get inAnyApplicationTransaction {
     var scope = Zone.current[_scopeKey] as _TransactionScope?;
     while (scope != null) {
-      if (!scope.isBaseline && !scope.isClosed) {
-        return true;
+      if (!scope.isBaseline) {
+        // A released savepoint has the outcome of its parent, the next one.
+        final outcome = scope.isClosed ? scope.outcome : null;
+        if (outcome != .committed && outcome != .released) {
+          return true;
+        }
       }
       scope = scope._parent ?? scope.enclosing;
     }
