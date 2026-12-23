@@ -1343,6 +1343,7 @@ void main() {
       appMigrations = const [...migrations, SignalledMigration()];
       SignalledMigration.signal = ProcessSignal.sigterm;
       SignalledMigration.exited = Completer<int>();
+      late List<String> files;
       String? temporary;
       String? errAtExit;
       await run(
@@ -1350,7 +1351,15 @@ void main() {
         command: () => SchemaDiffCommand(
           createApp,
           watchSignals: (onSignal) {
-            SignalledMigration.fire = onSignal;
+            SignalledMigration.fire = (signal) {
+              files = [
+                for (final file in File(
+                  SignalledMigration.ranIn!,
+                ).parent.listSync())
+                  p.basename(file.path),
+              ];
+              onSignal(signal);
+            };
             return () async {};
           },
           createTemporary: (target, config) async {
@@ -1372,6 +1381,11 @@ void main() {
         ),
       );
       expect(await SignalledMigration.exited.future, 143);
+      expect(
+        files,
+        isNot(contains(endsWith('-migrate'))),
+        reason: 'no lock, whose open file Windows would not delete',
+      );
       expect(errAtExit, contains('drop refused'));
       expect(errAtExit, contains('$temporary was left behind'));
     });
