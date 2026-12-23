@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
 
+import 'package:meta/meta.dart' show visibleForTesting;
 import 'package:postgres/postgres.dart' as pg;
 
 import '../postgres_infinity.dart';
@@ -131,8 +132,10 @@ final class PgWireConnection implements PgConnection {
 
   final SessionStateTracker _session = SessionStateTracker();
 
-  /// The statements this connection keeps on the server, with their columns.
-  final Map<PgStatement, _Kept> _prepared = <PgStatement, _Kept>{};
+  /// The statements this connection keeps on the server, by their text, as
+  /// their names are: the pool may forget a [PgStatement] and make another one
+  /// for the same text.
+  final Map<String, _Kept> _prepared = <String, _Kept>{};
 
   /// The runs of a statement, on any connection of the pool, before it is
   /// prepared by name: one that comes once is not worth it.
@@ -140,6 +143,10 @@ final class PgWireConnection implements PgConnection {
   bool _isDirect = false;
 
   late final PgAlarm _alarm = PgAlarm(_deadlinePassed);
+
+  /// The size of the buffer what arrives is read from.
+  @visibleForTesting
+  int get room => _bytes.length;
 
   /// How long it has been in use, in microseconds.
   int used = 0;
@@ -268,12 +275,15 @@ final class PgWireConnection implements PgConnection {
   void _loginMessage(int type, int start, int end) {
     switch (type) {
       case 0x52: // R, Authentication
-        final answer = _login!.answer(_bytes, start, end);
-        if (answer != null) {
-          _writer
-            ..clear()
-            ..password(answer);
-          _flush();
+        switch (_login!.answer(_bytes, start, end)) {
+          case null:
+            break;
+          case final Uint8List answer:
+            _sendPassword(answer);
+          case final Future<Uint8List> answer:
+            unawaited(
+              answer.then(_sendPassword, onError: (Object e) => _shut(e)),
+            );
         }
       case 0x4B: // K, BackendKeyData
         if (end - start < 8) {
@@ -296,6 +306,16 @@ final class PgWireConnection implements PgConnection {
       default:
         throw FormatException('Message $type during the login.');
     }
+  }
+
+  void _sendPassword(Uint8List answer) {
+    if (_isClosed) {
+      return;
+    }
+    _writer
+      ..clear()
+      ..password(answer);
+    _flush();
   }
 
   // --- The socket ---------------------------------------------------------
@@ -617,9 +637,13 @@ final class PgWireConnection implements PgConnection {
     }
     if (call.named) {
       if (call.error == null) {
-        _prepared[call.statement] = _Kept(call.columns, _statements.generation);
+        _prepared[call.statement.sql] = _Kept(
+          call.statement.name,
+          call.columns,
+          _statements.generation,
+        );
       } else if (!call.bound) {
-        _prepared.remove(call.statement);
+        _prepared.remove(call.statement.sql);
         final code = _staleCode(call);
         if (code != null && !code.startsWith('22')) {
           // Its table has changed, or the server no longer has it: then what
@@ -704,7 +728,10 @@ final class PgWireConnection implements PgConnection {
   Future<void> _run(_Call call) {
     _check(call);
     queries++;
-    if (_active == null) {
+    // Not ahead of those that wait: one that fails before it is sent tells its
+    // caller at once, with the others still in the queue. A ROLLBACK that
+    // overtook them would leave them to run outside the transaction.
+    if (_active == null && _queue.isEmpty) {
       _start(call);
     } else {
       _queue.add(call);
@@ -774,11 +801,13 @@ final class PgWireConnection implements PgConnection {
     final parameters = PgWriter.parametersOf(call.parameters);
     if (_keeps(call, parameters)) {
       call.named = true;
-      final kept = _prepared[statement];
+      String? oldest;
+      final kept = _prepared[statement.sql];
       if (kept != null && kept.generation == _statements.generation) {
         if (_prepared.length >= _settings.keptStatements) {
           // The one used longest ago goes first when another needs room.
-          _prepared[statement] = _prepared.remove(statement)!;
+          _prepared.remove(statement.sql);
+          _prepared[statement.sql] = kept;
         }
         call
           ..reused = true
@@ -791,15 +820,17 @@ final class PgWireConnection implements PgConnection {
         return;
       }
       if (kept == null && _prepared.length >= _settings.keptStatements) {
-        final oldest = _prepared.keys.first;
-        _prepared.remove(oldest);
-        writer.closeStatement(oldest.name);
+        // Forgotten only once the values are written too: one that cannot be
+        // sent throws, and then the server is told nothing.
+        oldest = _prepared.keys.first;
+        writer.closeStatement(_prepared[oldest]!.name);
       }
       writer
         // One with this name whose table has changed.
         ..closeStatement(statement.name)
         ..parse(statement.name, statement.text, parameters)
         ..bind(statement.name, parameters);
+      _prepared.remove(oldest);
     } else {
       writer
         ..parse('', statement.text, parameters)
@@ -1257,11 +1288,12 @@ final class _WireTransaction implements PgSession {
   }
 }
 
-/// A statement that the server keeps for a connection: its columns, and the
-/// [PgStatements.generation] in which it was prepared.
+/// A statement that the server keeps for a connection: its name there, its
+/// columns, and the [PgStatements.generation] in which it was prepared.
 final class _Kept {
-  _Kept(this.columns, this.generation);
+  _Kept(this.name, this.columns, this.generation);
 
+  final String name;
   final PgColumns? columns;
   final int generation;
 }

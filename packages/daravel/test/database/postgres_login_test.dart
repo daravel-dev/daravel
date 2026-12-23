@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -21,13 +22,20 @@ void main() {
     nonce: nonce,
   );
 
-  Uint8List? ask(PgLogin login, int kind, [Object body = const <int>[]]) {
+  FutureOr<Uint8List>? asked(
+    PgLogin login,
+    int kind, [
+    Object body = const <int>[],
+  ]) {
     final message = Reply.authentication(
       kind,
       body is String ? utf8.encode(body) : body as List<int>,
     );
     return login.answer(message, 5, message.length);
   }
+
+  Uint8List? ask(PgLogin login, int kind, [Object body = const <int>[]]) =>
+      asked(login, kind, body) as Uint8List?;
 
   Matcher refuses(String why) => throwsA(
     isA<pg.PgException>()
@@ -108,6 +116,26 @@ void main() {
           reason: rounds,
         );
       }
+    });
+
+    test('asks for many rounds holds nothing up', () async {
+      final it = login();
+      ask(it, 10, offer);
+      final watch = Stopwatch()..start();
+      final answer = asked(
+        it,
+        11,
+        'r=rOprNGfwEbeRWgbNEkqOx,s=W22ZaJ0SNY7soEsUEjb6gQ==,i=300000',
+      );
+      expect(watch.elapsedMilliseconds, lessThan(100));
+      expect(answer, isA<Future<Uint8List>>());
+      // Nor may it go on while that is worked out.
+      expect(() => ask(it, 12, 'v='), refuses('out of turn'));
+      expect(() => ask(it, 0), refuses('without proving'));
+      expect(
+        utf8.decode(await answer!),
+        startsWith('c=biws,r=rOprNGfwEbeRWgbNEkqOx,p='),
+      );
     });
 
     test('goes out of turn', () {

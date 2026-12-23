@@ -1,4 +1,6 @@
+import 'dart:async';
 import 'dart:convert';
+import 'dart:isolate';
 import 'dart:math';
 import 'dart:typed_data';
 
@@ -40,9 +42,13 @@ final class PgLogin {
       base64.encode([for (var i = 0; i < 24; i++) _random.nextInt(256)]);
 
   /// The most rounds of PBKDF2 a server may ask for. PostgreSQL uses 4096
-  /// unless `scram_iterations` says otherwise; this many take seconds, in
-  /// which the isolate does nothing else.
+  /// unless `scram_iterations` says otherwise; this many take about two
+  /// seconds.
   static const int maxIterations = 1000000;
+
+  /// The most rounds worked out at once (about 40 ms): more go to an isolate
+  /// of their own, as nothing else would be served meanwhile.
+  static const int _roundsHere = 20000;
 
   _Scram? _scram;
   bool _answered = false;
@@ -50,8 +56,8 @@ final class PgLogin {
   /// The body of the PasswordMessage that answers the Authentication message
   /// with the body `bytes[start..end)`, or null when none is due. Throws a
   /// [pg.PgException] when the login cannot go on; [isDone] is true once the
-  /// server has let the client in.
-  Uint8List? answer(Uint8List bytes, int start, int end) {
+  /// server has let the client in. A future when the answer is much work.
+  FutureOr<Uint8List>? answer(Uint8List bytes, int start, int end) {
     if (end - start < 4) {
       throw _failed('The server sent a broken authentication request.');
     }
@@ -106,7 +112,10 @@ final class PgLogin {
           ...first,
         ]);
       case 11: // AuthenticationSASLContinue
-        return utf8.encode(_started.answer(_text(body)));
+        final answer = _started.answer(_text(body));
+        return answer is Future<String>
+            ? answer.then(utf8.encode)
+            : utf8.encode(answer);
       case 12: // AuthenticationSASLFinal
         _started.verify(_text(body));
         return null;
@@ -170,6 +179,7 @@ final class _Scram {
   final String _nonce;
   final String _firstBare;
   List<int>? _serverSignature;
+  bool _challenged = false;
 
   /// Whether the server has shown the signature that only the password gives.
   bool verified = false;
@@ -178,10 +188,11 @@ final class _Scram {
   String get first => 'n,,$_firstBare';
 
   /// The client-final-message for the server-first-message [challenge].
-  String answer(String challenge) {
-    if (_serverSignature != null) {
+  FutureOr<String> answer(String challenge) {
+    if (_challenged) {
       throw _failed('The server sent a second SCRAM challenge.');
     }
+    _challenged = true;
     final fields = _fields(challenge);
     final nonce = fields['r'];
     if (nonce == null ||
@@ -199,7 +210,19 @@ final class _Scram {
         '${PgLogin.maxIterations} this client does.',
       );
     }
-    final salted = _salted(_bytes(fields['s']), iterations);
+    final password = _password;
+    final salt = _bytes(fields['s']);
+    if (iterations <= PgLogin._roundsHere) {
+      return _proved(_salted(password, salt, iterations), challenge, nonce);
+    }
+    return _saltedApart(
+      password,
+      salt,
+      iterations,
+    ).then((salted) => _proved(salted, challenge, nonce));
+  }
+
+  String _proved(List<int> salted, String challenge, String nonce) {
     // `c=` is the GS2 header `n,,`.
     final withoutProof = 'c=biws,r=$nonce';
     final signed = utf8.encode('$_firstBare,$challenge,$withoutProof');
@@ -234,10 +257,17 @@ final class _Scram {
     verified = true;
   }
 
+  // A function of its own, so that the isolate gets these three and no more.
+  static Future<List<int>> _saltedApart(
+    String password,
+    List<int> salt,
+    int iterations,
+  ) => Isolate.run(() => _salted(password, salt, iterations));
+
   /// PBKDF2 with HMAC-SHA-256, one block long.
-  List<int> _salted(List<int> salt, int iterations) {
+  static List<int> _salted(String password, List<int> salt, int iterations) {
     // One Hmac for all rounds: they have the same key.
-    final hmac = Hmac(sha256, utf8.encode(_password));
+    final hmac = Hmac(sha256, utf8.encode(password));
     var round = hmac.convert([...salt, 0, 0, 0, 1]).bytes;
     final out = Uint8List.fromList(round);
     for (var i = 1; i < iterations; i++) {
