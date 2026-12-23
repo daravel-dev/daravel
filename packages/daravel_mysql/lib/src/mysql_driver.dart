@@ -1537,6 +1537,13 @@ final class MySqlDriver
     bool ownTransaction = false,
     bool isQuery = true,
   }) {
+    try {
+      // Before a connection is taken: nothing is waited for between this and
+      // the statement. One that has to wait for a connection asks again.
+      TransactionLevel.throwIfGivenUp();
+    } on Object catch (error, stack) {
+      return Future<T>.error(error, stack);
+    }
     if (_pool case final pool?
         when CancellationToken.current?.isCancelled != true) {
       if (pool.takeReady() case final lent?) {
@@ -1661,7 +1668,6 @@ final class MySqlDriver
     // Before a connection is asked for: this work was given up. One that has
     // to wait for the connection asks again after that.
     CancellationToken.current?.throwIfCancelled();
-    TransactionLevel.throwIfGivenUp();
     _inFlight++;
     try {
       var waited = Duration.zero;
