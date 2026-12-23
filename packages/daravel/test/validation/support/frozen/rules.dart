@@ -751,7 +751,8 @@ final class RequiredIfRule extends Rule {
     if (!c.has(other)) {
       return null;
     }
-    return _dependentMatches(c, other, values) && isEmptyValue(c.value)
+    // FROZEN: `'false'` under a `boolean` rule is false (1.32), as below.
+    return _otherMatches(c, other, values) && isEmptyValue(c.value)
         ? 'required_if'
         : null;
   }
@@ -806,7 +807,8 @@ final class RequiredUnlessRule extends Rule {
   @override
   String? passes(ValidationContext c) =>
       // 13.x ValidatesAttributes::validateRequiredUnless (2413-2424).
-      !_dependentMatches(c, other, values) && isEmptyValue(c.value)
+      // FROZEN: `'false'` under a `boolean` rule is false (1.32).
+      !_otherMatches(c, other, values) && isEmptyValue(c.value)
       ? 'required_unless'
       : null;
 }

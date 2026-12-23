@@ -755,7 +755,7 @@ final class RequiredIfRule extends Rule {
     if (!c.has(other)) {
       return null;
     }
-    return _dependentMatches(c, other, values) && isEmptyValue(c.value)
+    return _otherMatches(c, other, values) && isEmptyValue(c.value)
         ? 'required_if'
         : null;
   }
@@ -810,7 +810,7 @@ final class RequiredUnlessRule extends Rule {
   @override
   String? passes(ValidationContext c) =>
       // 13.x ValidatesAttributes::validateRequiredUnless (2413-2424).
-      !_dependentMatches(c, other, values) && isEmptyValue(c.value)
+      !_otherMatches(c, other, values) && isEmptyValue(c.value)
       ? 'required_unless'
       : null;
 }
@@ -890,8 +890,8 @@ bool _phpLooseEquals(Object a, PhpLooseString? text, Object? b) {
       : phpNumberString(a) == b;
 }
 
-/// Whether [other]'s input is one of [values] for the rules that Laravel
-/// 13.x decides as it decides `required_if` (`accepted_if`, `declined_if`,
+/// Whether [other]'s input is one of [values] for `required_if` and the
+/// rules that Laravel 13.x decides as it does (`accepted_if`, `declined_if`,
 /// `prohibited_if`, `missing_if`, `present_if`, `exclude_if` and their
 /// `unless` forms): [_dependentMatches], so `1.0`, `'1.0'` and `'01'` match
 /// `1` by PHP's loose `==`.
