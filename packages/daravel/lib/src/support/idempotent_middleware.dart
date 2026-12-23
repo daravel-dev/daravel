@@ -551,14 +551,18 @@ final class IdempotentMiddleware implements Middleware {
   }
 
   /// Writes the record, unless a request that ran after this one lost its
-  /// lock was first. [_ended] is no record.
+  /// lock was first. [_ended] is no record, and neither is a row whose value
+  /// is damaged: left there, it would let every repeat run the handler.
   Future<void> _write(
     CacheRepository cache,
     String record,
     String value,
   ) async {
-    if (!await cache.add(record, value, ttl: ttl) &&
-        await cache.getStrict<String>(record) == _ended) {
+    if (await cache.add(record, value, ttl: ttl)) {
+      return;
+    }
+    final kept = await cache.getStrict<String>(record);
+    if (kept == null || kept == _ended) {
       await cache.put(record, value, ttl: ttl);
     }
   }
