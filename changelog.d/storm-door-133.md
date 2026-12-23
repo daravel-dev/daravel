@@ -8,6 +8,7 @@
 
 ### Changed
 
+- `dart:io`: a server that stops first accepts the connections that already wait in the kernel, for two seconds at most, and answers them with `Connection: close`. They were reset: above its capacity some 60 at each stop. Such a stop takes a second or two longer, as it serves them.
 - `dart:io`: each worker accepts up to 64 new connections in a turn of its event loop, 16 before, so that in a storm a refusal reaches the clients that waited in the kernel until they timed out.
 - `dart:io`: a request that arrives whole while the worker is overloaded is refused before `dart:io` reads it, which costs a fraction of the processor time.
 - `HTTP_MAX_CONCURRENCY=auto` also limits the handlers when a pool is asked for 1,000 connections a second or more and hands out fewer because the worker is busy starting handlers: in the first half second of a storm thousands were started at once. A pool whose queries are slow is judged as before.

@@ -143,7 +143,11 @@ final class GracefulServerSocket extends StreamView<Socket>
   }
 
   void _arrived(Socket connection) {
-    if (_isHurried || !_accepting) {
+    if (_isLastCall) {
+      _waiting.add(connection);
+      return;
+    }
+    if (_isHurried) {
       _connections.add(connection);
       return;
     }
@@ -184,13 +188,69 @@ final class GracefulServerSocket extends StreamView<Socket>
   /// Whether new connections are accepted.
   bool get accepting => _accepting;
 
-  /// Stops accepting new connections; those accepted stay with the server
-  /// listening on this stream. Idempotent: every caller gets the same
-  /// future, which completes once the listening sockets are closed.
-  Future<void> stopAccepting() {
+  /// How long [stopAccepting] takes in connections at most.
+  static const Duration lastCall = Duration(seconds: 2);
+
+  /// Accepts who has connected already, for [atMost], and then no more;
+  /// those accepted stay with the server listening on this stream.
+  /// Idempotent: every caller gets the same future, which completes once
+  /// the listening sockets are closed.
+  ///
+  /// The kernel completes a connection by itself: its client has sent a
+  /// request, and closing the listening socket resets it.
+  /// They are handed on once the listening sockets are closed: a request
+  /// served in between lets others connect behind it.
+  Future<void> stopAccepting({Duration atMost = lastCall}) =>
+      _stopping ??= _stopAccepting(atMost);
+
+  Future<void>? _stopping;
+  bool _isLastCall = false;
+
+  Future<void> _stopAccepting(Duration atMost) async {
     _accepting = false;
+    _portion?.cancel();
+    _portion = null;
     _handOnAll();
-    return _stopping ??=
+    _isLastCall = true;
+    await _takeIn(atMost);
+    await _closeListeners();
+    _isLastCall = false;
+    _handOnAll();
+  }
+
+  /// Accepts until nobody waits, or [atMost] has passed, or somebody else
+  /// closes the listeners.
+  ///
+  /// Nothing tells how many wait. But `dart:io` reports connections as they
+  /// come, up to [_reported] to each of the [listeners] that the isolate
+  /// has not accepted. So where fewer came in a [_turn], nobody was left:
+  /// if the turn was on time. The thread that reports them runs the timers
+  /// as well, and one that is late was late with both. [_turns] in a row,
+  /// since it reports a few sockets at a time, in turn. A turn is short, so
+  /// that those who come meanwhile are fewer still: up to 16,000 a second.
+  Future<void> _takeIn(Duration atMost) async {
+    final watch = Stopwatch()..start();
+    for (var short = 0; short < _turns && watch.elapsed < atMost;) {
+      final before = _accepted;
+      final began = watch.elapsed;
+      await Future<void>.delayed(_turn);
+      if (_closing != null) {
+        return;
+      }
+      final onTime = watch.elapsed - began < _late;
+      short = onTime && _accepted - before < _reported ? short + 1 : 0;
+    }
+  }
+
+  static const Duration _turn = Duration(milliseconds: 1);
+  static const int _turns = 4;
+
+  /// A timer of 1 ms fires within the next one, too.
+  static const Duration _late = Duration(milliseconds: 3);
+  static const int _reported = 16;
+
+  Future<void> _closeListeners() {
+    return _closing ??=
         Future.wait([
           _inner.close(),
           for (final socket in _more) socket.close(),
@@ -202,10 +262,11 @@ final class GracefulServerSocket extends StreamView<Socket>
         );
   }
 
-  Future<void>? _stopping;
+  Future<void>? _closing;
 
-  /// Ends the stream of connections (after [stopAccepting]): the server
-  /// then closes its idle connections. Idempotent: every caller, also one
+  /// Closes the listening sockets, without the last call of
+  /// [stopAccepting] unless that has been, and ends the stream of
+  /// connections: the server then closes its idle connections. Idempotent: every caller, also one
   /// that calls while another's [finish] is under way, gets the same
   /// future, which completes once it is all done.
   Future<void> finish() => _finishing ??= _finish().then<void>(
@@ -221,7 +282,9 @@ final class GracefulServerSocket extends StreamView<Socket>
   Future<void>? _finishing;
 
   Future<void> _finish() async {
-    await stopAccepting();
+    _accepting = false;
+    await _closeListeners();
+    _handOnAll();
     _portion?.cancel();
     for (final subscription in _subscriptions) {
       await subscription.cancel();
@@ -244,9 +307,9 @@ final class GracefulServerSocket extends StreamView<Socket>
   @override
   int get port => _inner.port;
 
-  /// [stopAccepting] and [finish] at once. `ServerEngine.stop` calls
-  /// [finish] itself on every path, as [HttpServer.close] need not close a
-  /// socket given to [HttpServer.listenOn].
+  /// [finish]. `ServerEngine.stop` calls that itself on every path, as
+  /// [HttpServer.close] need not close a socket given to
+  /// [HttpServer.listenOn].
   @override
   Future<ServerSocket> close() async {
     await finish();

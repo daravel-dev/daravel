@@ -2352,6 +2352,7 @@ final class ServerEngine {
     } else if (force) {
       // The drain under way stops waiting, and closes what is left.
       _forced = true;
+      unawaited(_socket?.finish()); // also when it still takes some in
       _grace?.complete();
       _grace = null;
       _idle?.complete();
@@ -2431,7 +2432,14 @@ final class ServerEngine {
             await waited.future;
             timer.cancel();
           }
-          await socket.stopAccepting();
+          // Of what is left of the shutdown timeout, half at most: those
+          // it takes in are to be answered as well.
+          final half = (options.shutdownTimeout - drainWatch.elapsed) ~/ 2;
+          await socket.stopAccepting(
+            atMost: half < GracefulServerSocket.lastCall
+                ? half
+                : GracefulServerSocket.lastCall,
+          );
           final rest = options.shutdownTimeout - drainWatch.elapsed;
           final grace = options.drainGrace < rest ? options.drainGrace : rest;
           if (grace > Duration.zero && !_forced) {

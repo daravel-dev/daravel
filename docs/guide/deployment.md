@@ -1046,7 +1046,8 @@ drains in this order:
 
 1. `/up` and `/up/ready` answer `503`, so the load balancer or the
    platform stops sending new traffic here.
-2. It stops accepting new connections. The connections accepted just
+2. It takes in the connections that already wait in the kernel, for two
+   seconds at most, and stops accepting. The connections accepted just
    before, whose request is still on its way, are kept and answered, for
    up to `ServeOptions.drainGrace` (250 ms by default, bounded by
    `SHUTDOWN_TIMEOUT`).
@@ -1071,8 +1072,8 @@ and the process ends with exit code 0. A boot that hangs is given
 `SHUTDOWN_TIMEOUT` as well; then the process exits, with a warning. A
 second signal ends it at once.
 
-A connection that is still in the kernel's accept queue when step 2
-begins is refused: point the load balancer's health check at `/up/ready`
+A connection made in the moment in which the listening socket closes is
+reset, and a later one is refused: point the load balancer's health check at `/up/ready`
 and give it time to take the server out of rotation before the signal
 (Kubernetes: a short `preStop` sleep; systemd and Caddy: Caddy's active
 health check). The server speaks plain HTTP; TLS is ended in front of it.

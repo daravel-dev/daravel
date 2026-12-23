@@ -1125,7 +1125,8 @@ server menguras koneksinya dengan urutan berikut:
 
 1. `/up` dan `/up/ready` menjawab `503`, sehingga load balancer atau
    platform berhenti mengirim trafik baru ke sini.
-2. Server berhenti menerima koneksi baru. Koneksi yang baru saja diterima
+2. Server menerima koneksi yang sudah menunggu di kernel, paling lama dua
+   detik, lalu berhenti menerima. Koneksi yang baru saja diterima
    dan request-nya masih dalam perjalanan tetap dipertahankan dan
    dijawab, paling lama `ServeOptions.drainGrace` (bawaan 250 ms, dibatasi
    `SHUTDOWN_TIMEOUT`).
@@ -1149,8 +1150,8 @@ penghentian biasa, dan proses berakhir dengan exit code 0. Boot yang
 menggantung juga diberi waktu `SHUTDOWN_TIMEOUT`; setelah itu proses keluar
 dengan sebuah peringatan. Sinyal kedua langsung mengakhiri proses.
 
-Koneksi yang masih berada di antrean accept kernel saat langkah 2 dimulai
-ditolak. Karena itu arahkan health check load balancer ke `/up/ready` dan
+Koneksi yang dibuat tepat saat socket pendengar ditutup akan di-reset, dan
+yang datang sesudahnya ditolak. Karena itu arahkan health check load balancer ke `/up/ready` dan
 beri waktu untuk mengeluarkan server dari rotasi sebelum sinyal dikirim
 (Kubernetes: `preStop` dengan jeda singkat; systemd dan Caddy: active
 health check milik Caddy). Server berbicara HTTP biasa; TLS diakhiri di
