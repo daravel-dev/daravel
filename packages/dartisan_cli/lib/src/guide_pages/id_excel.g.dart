@@ -458,7 +458,9 @@ dengan cara yang sama; shared strings sebuah XLSX (teks yang disimpan Excel
 sekali per workbook) disimpan di memori selama workbook dibaca. XML-nya paling
 banyak 256 MiB (`XlsxReader.maxPartBytes`), begitu juga XML satu baris sheet;
 lebih dari itu menjadi `ZipFormatException`. Ukuran sheet sendiri tidak dibatasi.
-`.xls` tidak di-stream: lihat [Format](#format).
+Satu baris CSV paling banyak 268.435.456 karakter; lebih dari itu, misalnya
+karena tanda kutip yang tidak pernah ditutup, menjadi `FormatException`. `.xls`
+tidak di-stream: lihat [Format](#format).
 
 ## File Laravel Excel
 

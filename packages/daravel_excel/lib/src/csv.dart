@@ -57,13 +57,19 @@ String escapeCsvFormula(String text) =>
 final RegExp _formulaStart = RegExp('^[=+\\-@\t\r]');
 final RegExp _plainNumber = RegExp(r'^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$');
 
+/// The most characters of a CSV row: as many as an XLSX row may have bytes.
+const int maxCsvRow = 256 * 1024 * 1024;
+
 /// Parses CSV text arriving in chunks into rows of strings: quoted fields
 /// with doubled quotes, line breaks inside quotes, `\r\n`, `\n` or `\r`
-/// endings, and a leading byte order mark.
+/// endings, and a leading byte order mark. A row of more than [maxRow]
+/// characters, such as after a quote that is never closed, is a
+/// [FormatException].
 Stream<List<String>> parseCsv(
   Stream<List<int>> bytes,
-  CsvSettings settings,
-) async* {
+  CsvSettings settings, {
+  int maxRow = maxCsvRow,
+}) async* {
   final decoder = settings.inputEncoding.toUpperCase() == 'UTF-8'
       ? const Utf8Decoder(allowMalformed: true)
       : const Latin1Decoder(allowInvalid: true);
@@ -76,6 +82,8 @@ Stream<List<String>> parseCsv(
   var first = true;
   var pendingCr = false;
   final rows = <List<String>>[];
+  // The characters of this row in the parts before.
+  var held = 0;
 
   void endField() {
     row.add(field.toString());
@@ -132,10 +140,16 @@ Stream<List<String>> parseCsv(
         field.writeCharCode(c);
       }
     }
+    held = rows.isEmpty ? held + text.length : 0;
     for (final done in rows) {
       yield done;
     }
     rows.clear();
+    if (held > maxRow) {
+      throw FormatException(
+        'A CSV row has more than $maxRow characters. Is a quote not closed?',
+      );
+    }
   }
   if (field.isNotEmpty || row.isNotEmpty || afterQuote) {
     endRow();

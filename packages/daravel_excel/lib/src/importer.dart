@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:daravel/daravel.dart';
 
@@ -7,8 +8,10 @@ import 'concerns.dart';
 import 'csv.dart';
 import 'exporter.dart';
 import 'failure.dart';
+import 'row_values.dart';
 import 'xls_reader.dart';
 import 'sheet_rows.dart';
+import 'sparse_cells.dart';
 import 'xlsx_reader.dart';
 import 'zip.dart';
 
@@ -31,9 +34,18 @@ final class ImportSource {
       ? await RandomAccessSource.file(path!)
       : RandomAccessSource.bytes(bytes!);
 
-  /// The file's bytes as a stream.
-  Stream<List<int>> read() =>
-      path != null ? File(path!).openRead() : Stream.value(bytes!);
+  /// The file's bytes as a stream, a part at a time: the rows of a CSV are
+  /// made of one part before the first of them is handed on.
+  Stream<List<int>> read() => path != null
+      ? File(path!).openRead()
+      : Stream.fromIterable(_parts(bytes!));
+
+  static Iterable<List<int>> _parts(List<int> bytes) sync* {
+    const size = 64 * 1024;
+    for (var at = 0; at < bytes.length; at += size) {
+      yield bytes.sublist(at, math.min(bytes.length, at + size));
+    }
+  }
 }
 
 /// A workbook's sheets and their rows, of an `.xlsx` or an `.xls`.
@@ -250,15 +262,13 @@ Future<void> _importRows(
       : import is WithBatchInserts
       ? import.batchSize
       : 1000;
-  List<String>? headings;
+  var headings = Headings.none;
   var taken = 0;
   var chunk = <ExcelRow>[];
 
   await for (final (number, cells) in rows) {
     if (number == headingRow) {
-      headings = [
-        for (var i = 0; i < cells.length; i++) _headingKey(cells[i], i),
-      ];
+      headings = Headings(cells, _headingKey);
       continue;
     }
     if (number < startRow) {
@@ -268,27 +278,13 @@ Future<void> _importRows(
       break;
     }
     if (import is SkipsEmptyRows &&
-        cells.every(
-          (cell) => cell == null || (cell is String && cell.trim().isEmpty),
-        )) {
+        filledCells(
+          cells,
+        ).every((cell) => cell.$2 is String && '${cell.$2}'.trim().isEmpty)) {
       continue;
     }
-    final values = <String, Object?>{};
-    final keys = headings;
-    if (keys != null) {
-      for (var i = 0; i < keys.length; i++) {
-        values[keys[i]] = i < cells.length ? cells[i] : null;
-      }
-      for (var i = keys.length; i < cells.length; i++) {
-        values['$i'] = cells[i];
-      }
-    } else {
-      for (var i = 0; i < cells.length; i++) {
-        values['$i'] = cells[i];
-      }
-    }
     taken++;
-    chunk.add(ExcelRow(number, values));
+    chunk.add(ExcelRow(number, RowValues(headings, cells)));
     if (chunkSize != null && chunk.length >= chunkSize) {
       await _handle(import, chunk);
       chunk = [];

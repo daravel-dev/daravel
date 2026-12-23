@@ -1,6 +1,7 @@
 import 'package:xml/xml_events.dart';
 
 import 'cells.dart';
+import 'sparse_cells.dart';
 import 'xml_chunks.dart';
 import 'zip.dart';
 
@@ -41,7 +42,7 @@ final class SheetRows {
   /// How many `<row>` are open.
   int _depth = 0;
   int _number = 0;
-  List<Object?> _cells = [];
+  final CellsBuilder _cells = CellsBuilder();
   int _column = 0;
   String? _type;
   StringBuffer _value = StringBuffer();
@@ -170,13 +171,7 @@ final class SheetRows {
           // coordinate: a reference given twice, or going back, sets
           // that cell again (the last one wins) instead of growing the
           // row, which so never passes maxColumns.
-          if (_column < _cells.length) {
-            _cells[_column] = cell;
-          } else {
-            // At once: a row may have one cell, in its last column.
-            _cells.length = _column + 1;
-            _cells[_column] = cell;
-          }
+          _cells.put(_column, cell);
         }
         _column++;
     }
@@ -185,8 +180,7 @@ final class SheetRows {
   /// The row that has ended. Nothing of it stays here, neither its cells nor
   /// the text of one that was not closed.
   SheetRow _endRow() {
-    final row = SheetRow(_number, _cells);
-    _cells = [];
+    final row = SheetRow(_number, _cells.take());
     _column = 0;
     _type = null;
     _value = StringBuffer();

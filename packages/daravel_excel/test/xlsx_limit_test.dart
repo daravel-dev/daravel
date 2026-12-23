@@ -230,6 +230,30 @@ void main() {
     );
   });
 
+  test('a workbook has no more than 65,536 relationships', () async {
+    Future<XlsxReader> open(int count) async => XlsxReader.open(
+      RandomAccessSource.bytes(
+        await _workbookOf({
+          _relationships: _relationshipsOf({
+            for (var i = 1; i < count; i++) 'x$i': 'externalLinks/$i.xml',
+            'rId1': 'worksheets/sheet1.xml',
+          }),
+        }),
+      ),
+    );
+    expect((await open(65536)).sheets, hasLength(1));
+    await expectLater(
+      open(65536 + 1),
+      throwsA(
+        isA<ZipFormatException>().having(
+          (e) => e.message,
+          'message',
+          contains('more than 65536 relationships'),
+        ),
+      ),
+    );
+  });
+
   test('entries of the ZIP that share their data are refused', () async {
     final writer = ZipStreamWriter.buffered();
     for (final name in ['a', 'b']) {
