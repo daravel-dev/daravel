@@ -107,13 +107,16 @@ jobs:
 
       # Also: every `uses:` of every workflow and composite action pinned to
       # a commit SHA, and no cycle in the publish jobs' needs; and what the
-      # shell of release.yml does (on Linux, where it runs).
+      # shell of release.yml does (on Linux, where it runs). The notices of
+      # the native core are checked where cargo is (native-crates.yml), and
+      # the check itself here.
       - name: Every package has an example and a publish job after its dependencies
         if: env.DARAVEL_CI_SHARD == '1'
         run: |
           dart run tool/publish_checks_selftest.dart
           dart run tool/publish_checks.dart
           dart run tool/release_workflows_selftest.dart
+          dart run tool/native_notices_selftest.dart
 
       # The gates themselves run before a release, by hand (CONTRIBUTING.md).
       - name: Self-test of the release gates

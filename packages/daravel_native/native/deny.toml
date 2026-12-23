@@ -19,7 +19,7 @@ yanked = "deny"
 ignore = []
 
 # None of these is copyleft or asks for more than its text in
-# THIRD_PARTY_NOTICES.md, which tool/core_notices.dart checks. Another
+# THIRD_PARTY_NOTICES.md, which tool/native_notices.dart checks. Another
 # licence is a decision, not a line to add in passing.
 [licenses]
 allow = ["MIT", "Apache-2.0"]

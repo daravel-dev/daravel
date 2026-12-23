@@ -854,8 +854,12 @@ The library of `HTTP_NATIVE_BACKEND=core` (`libdaravel_native-*.so` or
 `.dylib`), which the build hook bundles when `core: true` or `core_lib:` is
 in the application's pubspec.yaml. It is Daravel's own code, under this
 package's licence, with the crates below and Rust's standard library
-statically linked. `dart run tool/core_notices.dart` checks in CI that a
-section is here for each of them.
+statically linked. `dart run tool/native_notices.dart` checks in CI that a
+section is here for each of them. The libraries for Windows and for musl,
+which are built but not released, are covered too.
+
+In Cargo.lock, but linked into no library:
+`wasi 0.11.1+wasi-snapshot-preview1` (WebAssembly only).
 
 | Component | Version | Licence |
 |---|---|---|
@@ -866,6 +870,8 @@ section is here for each of them.
 | memchr | 2.8.4 | MIT |
 | mio | 1.2.6 | MIT |
 | socket2 | 0.6.7 | MIT |
+| windows-link (Windows) | 0.2.1 | MIT |
+| windows-sys (Windows) | 0.61.2 | MIT |
 | addr2line (in the standard library) | 0.27.1 | MIT |
 | adler2 (in the standard library) | 2.0.1 | MIT |
 | cfg-if (in the standard library) | 1.0.4 | MIT |
@@ -877,7 +883,7 @@ section is here for each of them.
 | object (in the standard library) | 0.39.1 | MIT |
 | rustc-demangle (in the standard library) | 0.1.28 | MIT |
 | glibc `libc_nonshared` and start objects (Linux) | 2.28 | LGPL-2.1-or-later with the glibc linking exception |
-| GCC start objects (Linux) | 14 | GPL-3.0-or-later with the GCC Runtime Library Exception, which asks for no notice |
+| GCC start objects, `libgcc` and `libgcc_eh` (Linux) | 14 | GPL-3.0-or-later with the GCC Runtime Library Exception, which asks for no notice |
 
 ### httparse 1.10.1
 
@@ -1053,6 +1059,62 @@ CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
 OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
+~~~~
+
+### windows-link 0.2.1
+
+MIT OR Apache-2.0; taken under MIT. Source: <https://crates.io/crates/windows-link/0.2.1>
+
+~~~~text
+    MIT License
+
+    Copyright (c) Microsoft Corporation.
+
+    Permission is hereby granted, free of charge, to any person obtaining a copy
+    of this software and associated documentation files (the "Software"), to deal
+    in the Software without restriction, including without limitation the rights
+    to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+    copies of the Software, and to permit persons to whom the Software is
+    furnished to do so, subject to the following conditions:
+
+    The above copyright notice and this permission notice shall be included in all
+    copies or substantial portions of the Software.
+
+    THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+    IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+    FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+    AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+    LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+    OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+    SOFTWARE
+~~~~
+
+### windows-sys 0.61.2
+
+MIT OR Apache-2.0; taken under MIT. Source: <https://crates.io/crates/windows-sys/0.61.2>
+
+~~~~text
+    MIT License
+
+    Copyright (c) Microsoft Corporation.
+
+    Permission is hereby granted, free of charge, to any person obtaining a copy
+    of this software and associated documentation files (the "Software"), to deal
+    in the Software without restriction, including without limitation the rights
+    to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+    copies of the Software, and to permit persons to whom the Software is
+    furnished to do so, subject to the following conditions:
+
+    The above copyright notice and this permission notice shall be included in all
+    copies or substantial portions of the Software.
+
+    THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+    IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+    FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+    AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+    LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+    OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+    SOFTWARE
 ~~~~
 
 ### Rust standard library 1.99.1

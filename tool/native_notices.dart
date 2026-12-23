@@ -1,77 +1,116 @@
 import 'dart:convert';
 import 'dart:io';
 
-/// Checks that THIRD_PARTY_NOTICES.md is complete for the libraries of the
-/// native core: whatever Rust links into them has its section there.
+/// Checks that packages/daravel_native/THIRD_PARTY_NOTICES.md is complete
+/// for the libraries of the native core: whatever Rust links into them has
+/// its section there.
 ///
-///     dart run tool/core_notices.dart
+/// ```bash
+/// dart run tool/native_notices.dart
+/// ```
 ///
-/// in this directory, with the `cargo` and `rustc` of
-/// native/rust-toolchain.toml on the PATH. The list comes from them, not
-/// from this program:
+/// with the `cargo` and `rustc` of native/rust-toolchain.toml on the PATH,
+/// after `cargo fetch --locked` in native/: it asks the network nothing. The
+/// list comes from them, not from this program:
 ///
-/// - the crates of native/Cargo.lock that a released target is built from,
-///   each with the licence text its own package holds, word for word;
+/// - the crates of native/Cargo.lock that a target of [coreTriples] is built
+///   from, each with the licence text its own package holds, word for word;
+/// - every other crate of Cargo.lock, by its name in the line that starts
+///   with [notLinked], so that no crate comes in without somebody deciding
+///   which of the two it is;
 /// - the crates inside Rust's standard library, which is linked into every
-///   library too. The compiler ships them compiled, without their licence
-///   files, so that the text is there is checked, not which.
+///   library too, of the targets rustc has installed. The compiler ships
+///   them compiled, without their licence files, so that the text is there
+///   is checked, not which.
 ///
 /// A section for something that is linked no more is a problem as well: a
 /// version that moved leaves one behind.
 Future<void> main() async {
-  final native = Directory('native').path;
-  final required = <Component>[];
+  const package = 'packages/daravel_native';
+  const native = '$package/native';
   final version = RegExp(
     r'^channel = "(.*)"$',
     multiLine: true,
   ).firstMatch(File('$native/rust-toolchain.toml').readAsStringSync())![1]!;
-  required.add(Component('Rust standard library', version));
 
-  final crates = <String, Component>{};
-  for (final target in releasedTriples) {
-    final metadata = await _run('cargo', [
+  Future<Map<String, Object?>> metadata([String? triple]) async {
+    final json = await _run('cargo', [
       'metadata',
       '--locked',
+      '--offline',
       '--format-version=1',
-      '--filter-platform=$target',
+      if (triple != null) '--filter-platform=$triple',
     ], native);
-    for (final crate in linkedCrates(
-      jsonDecode(metadata) as Map<String, Object?>,
-    )) {
+    return jsonDecode(json) as Map<String, Object?>;
+  }
+
+  final crates = <String, Component>{};
+  for (final triple in coreTriples) {
+    for (final crate in linkedCrates(await metadata(triple))) {
       crates['$crate'] = crate;
     }
   }
-  required.addAll(crates.values);
 
   final root = (await _run('rustc', ['--print', 'sysroot'], native)).trim();
-  required.addAll(standardLibraryCrates(root));
+  final standard = <String, Component>{};
+  for (final triple in coreTriples) {
+    final libraries = Directory('$root/lib/rustlib/$triple/lib');
+    if (!libraries.existsSync()) {
+      stdout.writeln('Not looked at: the standard library of $triple.');
+      continue;
+    }
+    for (final crate in standardLibraryCrates(libraries)) {
+      standard['$crate'] = crate;
+    }
+  }
+  if (standard.isEmpty) {
+    throw StateError('$root has no compiled standard library.');
+  }
 
+  final required = [
+    Component('Rust standard library', version),
+    ...crates.values,
+    ...standard.values,
+  ];
   final problems = noticeProblems(
-    File('THIRD_PARTY_NOTICES.md').readAsStringSync(),
+    File('$package/THIRD_PARTY_NOTICES.md').readAsStringSync(),
     required,
+    unlinked: {
+      for (final crate in lockedCrates(await metadata()))
+        if (!crates.containsKey(crate)) crate,
+    },
   );
   if (problems.isEmpty) {
     stdout.writeln(
-      'THIRD_PARTY_NOTICES.md has every one of: ${required.join(', ')}.',
+      '$package/THIRD_PARTY_NOTICES.md has every one of: '
+      '${required.join(', ')}.',
     );
     return;
   }
   for (final problem in problems) {
-    stderr.writeln('THIRD_PARTY_NOTICES.md: $problem');
+    stderr.writeln('$package/THIRD_PARTY_NOTICES.md: $problem');
   }
   exitCode = 1;
 }
 
-/// The Rust names of `CorePins.targets`.
-const List<String> releasedTriples = [
+/// The Rust names of the targets native-core.yml builds, also of those that
+/// are not released: whoever builds one of them has the notices with it.
+const List<String> coreTriples = [
   'x86_64-unknown-linux-gnu',
   'aarch64-unknown-linux-gnu',
   'aarch64-apple-darwin',
   'x86_64-apple-darwin',
+  'x86_64-unknown-linux-musl',
+  'aarch64-unknown-linux-musl',
+  'x86_64-pc-windows-msvc',
 ];
 
 /// The heading under which the sections are.
 const String coreHeading = "## Daravel's own native core";
+
+/// The start of the line, under [coreHeading], that names the crates of
+/// Cargo.lock no library is built from, each as `` `name version` ``.
+const String notLinked = 'In Cargo.lock, but linked into no library:';
 
 /// Something that is linked into the library.
 final class Component {
@@ -129,6 +168,17 @@ List<Component> linkedCrates(Map<String, Object?> metadata) {
   ];
 }
 
+/// Every crate of cargo's [metadata] but its own root: with no platform
+/// asked for, all that Cargo.lock names.
+Set<String> lockedCrates(Map<String, Object?> metadata) {
+  final root = (metadata['resolve']! as Map<String, Object?>)['root'];
+  return {
+    for (final package
+        in (metadata['packages']! as List).cast<Map<String, Object?>>())
+      if (package['id'] != root) '${package['name']} ${package['version']}',
+  };
+}
+
 Map<String, String> _licenceFiles(Directory directory) => {
   for (final file in directory.listSync().whereType<File>())
     if (RegExp(
@@ -160,28 +210,21 @@ const Set<String> _rustItself = {
   'unwind',
 };
 
-/// The crates of others in the standard library of the compiler at
-/// [sysroot], with the versions its debug paths name.
-List<Component> standardLibraryCrates(String sysroot) {
+/// The crates of others in the compiled standard library in [libraries],
+/// with the versions its debug paths name.
+List<Component> standardLibraryCrates(Directory libraries) {
   final names = <String>{};
   final versions = <String, String>{};
-  for (final target in Directory('$sysroot/lib/rustlib').listSync()) {
-    final libraries = Directory('${target.path}/lib');
-    if (!libraries.existsSync()) continue;
-    for (final file in libraries.listSync().whereType<File>()) {
-      final name = RegExp(r'^lib(.+)-[0-9a-f]{16}\.rlib$')
-          .firstMatch(file.uri.pathSegments.last)?[1];
-      if (name == null) continue;
-      if (!_rustItself.contains(name)) names.add(name);
-      for (final match in RegExp(
-        r'/rust/deps/([a-z0-9_-]+?)-(\d+\.\d+\.\d+)',
-      ).allMatches(latin1.decode(file.readAsBytesSync()))) {
-        versions[match[1]!.replaceAll('-', '_')] = match[2]!;
-      }
+  for (final file in libraries.listSync().whereType<File>()) {
+    final name = RegExp(r'^lib(.+)-[0-9a-f]{16}\.rlib$')
+        .firstMatch(file.uri.pathSegments.last)?[1];
+    if (name == null) continue;
+    if (!_rustItself.contains(name)) names.add(name);
+    for (final match in RegExp(
+      r'[/\\]rust[/\\]deps[/\\]([a-z0-9_-]+?)-(\d+\.\d+\.\d+)',
+    ).allMatches(latin1.decode(file.readAsBytesSync()))) {
+      versions[match[1]!.replaceAll('-', '_')] = match[2]!;
     }
-  }
-  if (names.isEmpty) {
-    throw StateError('$sysroot has no compiled standard library.');
   }
   return [
     for (final name in names.toList()..sort())
@@ -190,23 +233,39 @@ List<Component> standardLibraryCrates(String sysroot) {
 }
 
 /// What [notices] lack for [required], and what they have too much, in the
-/// sections (`### <name> <version>`) under [coreHeading].
-List<String> noticeProblems(String notices, List<Component> required) {
+/// sections (`### <name> <version>`) under [coreHeading]; and which crates
+/// of [unlinked] the line [notLinked] does not name.
+List<String> noticeProblems(
+  String notices,
+  List<Component> required, {
+  Set<String> unlinked = const {},
+}) {
   final text = notices.replaceAll('\r\n', '\n');
   final start = text.indexOf('$coreHeading\n');
   if (start < 0) return ['no part "$coreHeading"'];
   final end = text.indexOf('\n## ', start + 1);
   final sections = <String, String>{};
-  for (final part
-      in text
-          .substring(start, end < 0 ? text.length : end)
-          .split('\n### ')
-          .skip(1)) {
+  final parts = text
+      .substring(start, end < 0 ? text.length : end)
+      .split('\n### ');
+  for (final part in parts.skip(1)) {
     final line = part.indexOf('\n');
     sections[_key(part.substring(0, line))] = part.substring(line);
   }
 
   final problems = <String>[];
+  final paragraph = parts.first
+      .split('\n\n')
+      .firstWhere((text) => text.startsWith(notLinked), orElse: () => '');
+  final named = {
+    for (final match in RegExp('`([^`]+)`').allMatches(paragraph)) match[1]!,
+  };
+  for (final crate in unlinked.difference(named)) {
+    problems.add('"$notLinked" does not name `$crate`');
+  }
+  for (final crate in named.difference(unlinked)) {
+    problems.add('"$notLinked" names `$crate`, which is linked or gone');
+  }
   final used = <String>{};
   for (final component in required) {
     final key = component.version != null
@@ -237,7 +296,7 @@ List<String> noticeProblems(String notices, List<Component> required) {
   }
   for (final key in sections.keys) {
     if (!used.contains(key)) {
-      problems.add('"### $key" is linked into no released library');
+      problems.add('"### $key" is linked into no library');
     }
   }
   return problems;
