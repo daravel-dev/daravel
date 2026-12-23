@@ -103,6 +103,7 @@ void main() {
     });
   });
 
+  // Windows deletes no directory with an open file in it.
   group('the log of a process whose release a deploy deleted', () {
     final today = DateTime.utc(2026, 11, 6, 12);
     final tomorrow = DateTime.utc(2026, 11, 7, 12);
@@ -133,7 +134,6 @@ void main() {
       }, stderr: () => _Stderr(err));
     }
 
-    // Windows deletes no directory with an open file in it.
     setUp(() => release = Directory(p.join(dir.path, 'r1'))..createSync());
 
     test('it goes to stderr, and the directory is not made again', () async {
@@ -218,8 +218,8 @@ void main() {
       expect(messagesIn(File(p.join(logs, 'daravel-2026-11-07.log'))), [
         'swapped',
       ]);
-    }, testOn: '!windows');
-  });
+    });
+  }, testOn: '!windows');
 
   test('LogLineQueue keeps order per target and flushes', () async {
     final written = <(Object?, String)>[];
