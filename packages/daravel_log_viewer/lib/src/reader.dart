@@ -227,71 +227,111 @@ final class ReverseLogReader {
     return limit;
   }
 
-  /// Entries appended to the file after byte [from], as they come,
-  /// checking every [interval]. A file that shrinks (rotated or cleared)
-  /// is read again from its start. Cancel the subscription to stop.
+  /// Where the line that holds the byte at [offset] starts, or null when
+  /// that is further away than a line may be long.
+  Future<int?> _lineStart(RandomAccessFile file, int offset) async {
+    final limit = math.max(0, offset - maxLineBytes);
+    for (var at = offset; at > limit;) {
+      final from = math.max(limit, at - blockSize);
+      await file.setPosition(from);
+      final newline = (await file.read(at - from)).lastIndexOf(0x0A);
+      if (newline >= 0) {
+        return from + newline + 1;
+      }
+      at = from;
+    }
+    return limit == 0 ? 0 : null;
+  }
+
+  /// Entries appended to the file after byte [from] (in the middle of a
+  /// line, from that line's start), as they come, checking every
+  /// [interval]. A file that shrinks (rotated or cleared) is read again from
+  /// its start. Cancel the subscription to stop.
   Stream<LogEntry> tail({
     required int from,
     Duration interval = const Duration(seconds: 1),
   }) async* {
-    var offset = from;
-    final buffer = BytesBuilder(copy: false);
+    // Up to where the file is read; null until the line at [from] is found.
+    int? position;
+    // The line being read: where it starts, what is kept of it, and whether
+    // it is dropped, because the stream began far inside it.
+    var lineOffset = 0;
+    final line = BytesBuilder();
+    var skipping = false;
     int? entryOffset;
     var entryLines = <String>[];
-    var entryLength = 0;
+    var entryBytes = 0;
+    var entryEnd = 0;
 
     LogEntry? flush() {
-      if (entryOffset == null) {
+      final offset = entryOffset;
+      if (offset == null) {
         return null;
       }
       final entry = LogEntry.parse(
         entryLines.join('\n'),
-        entryOffset!,
-        entryLength,
+        offset,
+        entryEnd - offset,
       );
       entryOffset = null;
       entryLines = [];
-      entryLength = 0;
+      entryBytes = 0;
       return entry;
     }
 
     while (true) {
       final file = File(path);
       final length = await file.exists() ? await file.length() : 0;
-      if (length < offset) {
-        offset = 0;
-        buffer.clear();
+      if (length < (position ?? from)) {
+        final done = flush();
+        if (done != null) {
+          yield done;
+        }
+        position = lineOffset = 0;
+        line.clear();
+        skipping = false;
       }
-      var read = false;
-      if (length > offset) {
+      var block = Uint8List(0);
+      if (position == null || length > position) {
         final handle = await file.open();
         try {
-          await handle.setPosition(offset);
-          buffer.add(
-            await handle.read(math.min(length - offset, 8 * 1024 * 1024)),
+          if (position == null) {
+            position = math.max(0, from);
+            final lineStart = await _lineStart(handle, position);
+            skipping = lineStart == null;
+            position = lineOffset = lineStart ?? position;
+          }
+          await handle.setPosition(position);
+          block = await handle.read(
+            math.min(length - position, 8 * 1024 * 1024),
           );
         } finally {
           await handle.close();
         }
-        final bytes = buffer.takeBytes();
-        final lastNewline = bytes.lastIndexOf(0x0A);
-        final complete = lastNewline < 0 ? 0 : lastNewline + 1;
-        buffer.add(Uint8List.sublistView(bytes, complete));
-        var lineStart = 0;
-        for (var i = 0; i < complete; i++) {
-          if (bytes[i] != 0x0A) {
-            continue;
+      }
+      var at = 0;
+      while (at < block.length) {
+        final newline = block.indexOf(0x0A, at);
+        final end = newline < 0 ? block.length : newline;
+        if (!skipping) {
+          final room = math.max(0, maxLineBytes - line.length);
+          line.add(Uint8List.sublistView(block, at, math.min(end, at + room)));
+        }
+        if (newline < 0) {
+          // The rest of the line has not been written yet, or read.
+          break;
+        }
+        at = newline + 1;
+        final lineEnd = position + at;
+        if (!skipping) {
+          var bytes = line.takeBytes();
+          if (bytes.isNotEmpty && bytes.last == 0x0D) {
+            bytes = Uint8List.sublistView(bytes, 0, bytes.length - 1);
           }
-          var lineEnd = i;
-          if (lineEnd > lineStart && bytes[lineEnd - 1] == 0x0D) {
-            lineEnd--;
-          }
-          final text = utf8.decode(
-            Uint8List.sublistView(bytes, lineStart, lineEnd),
-            allowMalformed: true,
-          );
-          final lineOffset = offset + lineStart;
-          if (LogEntry.startsEntry(text) || entryOffset == null) {
+          final text = utf8.decode(bytes, allowMalformed: true);
+          if (entryOffset == null ||
+              entryBytes >= maxEntryBytes ||
+              LogEntry.startsEntry(text)) {
             final done = flush();
             if (done != null) {
               yield done;
@@ -299,14 +339,15 @@ final class ReverseLogReader {
             entryOffset = lineOffset;
           }
           entryLines.add(text);
-          entryLength += i + 1 - lineStart;
-          lineStart = i + 1;
+          entryBytes += bytes.length + 64;
+          entryEnd = lineEnd;
         }
-        offset += complete;
-        read = complete > 0;
+        skipping = false;
+        lineOffset = lineEnd;
       }
-      if (!read) {
-        // Nothing new: the entry being gathered is complete.
+      position += block.length;
+      if (at == 0) {
+        // No new line: the entry being gathered is complete.
         final done = flush();
         if (done != null) {
           yield done;

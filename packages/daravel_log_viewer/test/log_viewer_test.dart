@@ -252,6 +252,71 @@ void main() {
       );
     });
 
+    test('tail: a line that is written in parts comes once, whole', () async {
+      final file = write('parts.log', '');
+      final entries = StreamIterator(
+        ReverseLogReader(file.path)
+            .tail(from: 0, interval: const Duration(milliseconds: 10)),
+      );
+      final line = jsonLine(1);
+      final next = entries.moveNext();
+      file.writeAsStringSync(line.substring(0, 20), mode: FileMode.append);
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      file.writeAsStringSync('${line.substring(20)}\n', mode: FileMode.append);
+      expect(await next, isTrue);
+      expect(entries.current.raw, line);
+      expect(entries.current.length, line.length + 1);
+      await entries.cancel();
+    });
+
+    test('tail: a line longer than one read is cut, and the next one '
+        'follows', () async {
+      final long = 'z' * (9 * 1024 * 1024);
+      final file = write('long.log', 'START$long\n${jsonLine(2)}\n');
+      final entries = await ReverseLogReader(file.path)
+          .tail(from: 0, interval: const Duration(milliseconds: 5))
+          .take(2)
+          .toList()
+          .timeout(const Duration(seconds: 20));
+      expect(entries.first.raw, startsWith('STARTzzz'));
+      expect(entries.first.raw, hasLength(ReverseLogReader.maxLineBytes));
+      expect(entries.first.length, file.lengthSync() - jsonLine(2).length - 1);
+      expect(entries.last.message, 'message 2');
+    });
+
+    test(
+      'tail: an offset within a line means the start of that line',
+      () async {
+        final first = jsonLine(1);
+        final file = write('a.log', '$first\n${jsonLine(2)}\n');
+        final entry = await ReverseLogReader(file.path)
+            .tail(
+              from: first.length + 20,
+              interval: const Duration(milliseconds: 5),
+            )
+            .first;
+        expect(entry.message, 'message 2');
+        expect(entry.offset, first.length + 1);
+      },
+    );
+
+    test('tail: lines without an entry come in parts', () async {
+      final file = write(
+        'plain.log',
+        [for (var i = 0; i < 40000; i++) 'plain line $i ${'x' * 40}\n'].join(),
+      );
+      final entries = await ReverseLogReader(file.path)
+          .tail(from: 0, interval: const Duration(milliseconds: 5))
+          .take(2)
+          .toList();
+      expect(entries.first.raw, startsWith('plain line 0 '));
+      expect(
+        entries.first.raw.length,
+        lessThanOrEqualTo(ReverseLogReader.maxEntryBytes + 100),
+      );
+      expect(entries.last.offset, entries.first.offset + entries.first.length);
+    });
+
     test('tail: appended entries, then a cleared file', () async {
       final file = write('daravel-2026-10-28.log', '${jsonLine(1)}\n');
       final entries = StreamIterator(
