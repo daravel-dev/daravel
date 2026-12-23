@@ -512,10 +512,11 @@ final class _Exchange implements daravel.ServerTransportUpgradable {
       _responding = false;
       rethrow;
     }
-    return (_outgoing = _Outgoing(
-      this,
-      declared,
-    )..start(stream))._written.future;
+    // Known before it starts: the source may end the exchange as it is
+    // listened to.
+    final outgoing = _outgoing = _Outgoing(this, declared);
+    outgoing.start(stream);
+    return outgoing._written.future;
   }
 
   @override

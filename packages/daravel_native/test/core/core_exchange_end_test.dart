@@ -183,6 +183,23 @@ Future<void> _vanish((String, SendPort) what) async {
   Isolate.exit();
 }
 
+/// Begins a stream by ending the exchange that it is the answer to.
+Stream<List<int>> _thatEnds(
+  void Function() end, {
+  required void Function() onCancel,
+}) {
+  // ignore: close_sinks
+  late final StreamController<List<int>> parts;
+  return (parts = StreamController<List<int>>(
+    sync: true,
+    onListen: () {
+      end();
+      parts.add(Uint8List(64 << 10)); // Enough to wait for the client.
+    },
+    onCancel: onCancel,
+  )).stream;
+}
+
 void main() {
   final core = testCore();
   if (core == null) {
@@ -322,6 +339,36 @@ void main() {
         await Isolate.spawn(_vanish, (open.name, told.sendPort));
         final client = await ask(await told.first as int, open.request);
         await rest(client);
+      });
+    }
+  });
+
+  group('an answer whose source ends the exchange as it is listened to is '
+      'over:', () {
+    for (final (name, end) in <(String, void Function(_Server))>[
+      ('abort', (one) => one.exchange.abort()),
+      ('forceClose', (one) => unawaited(one.server.forceClose())),
+    ]) {
+      test(name, () async {
+        final over = Completer<void>();
+        final source = Completer<void>();
+        late final ServerTransportListener server;
+        server = await serve((exchange) {
+          exchange
+              .respond(
+                _parts(
+                  _thatEnds(
+                    () => end((exchange: exchange, server: server)),
+                    onCancel: source.complete,
+                  ),
+                ),
+              )
+              .then((_) => over.complete(), onError: (_) => over.complete());
+        });
+        await rest(await ask(server.port, _get));
+        await over.future.timeout(_soon);
+        await source.future.timeout(_soon);
+        expect(core.openRequests, 0);
       });
     }
   });
@@ -473,6 +520,11 @@ void main() {
     );
   });
 }
+
+typedef _Server = ({
+  ServerTransportExchange exchange,
+  ServerTransportListener server,
+});
 
 /// A stream that says one thing, and whose subscription cannot be cancelled.
 final class _Stubborn extends Stream<List<int>> {
