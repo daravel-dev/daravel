@@ -867,8 +867,11 @@ the rules of the pool are the same. `package:postgres` still serves
 `LISTEN` and the migration lock.
 
 `DB_PGSQL_CLIENT=package` goes back to `package:postgres` for everything
-(`client` in a connection's options). Use it if you find a difference, and
-please report it.
+(`client` in a connection's options). Use it to compare when you find a
+difference, and please report it. It is not meant to stay: it lacks some of the
+time limits of Daravel's client. When a connection stops answering at the
+`BEGIN` of a transaction, it waits for that without end, and `DB_QUERY_TIMEOUT`
+does not help.
 
 A connection prepares a statement by name once it has run a few times, and
 the server then neither parses nor describes it again. Each connection
