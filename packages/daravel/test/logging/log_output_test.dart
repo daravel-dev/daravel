@@ -261,14 +261,22 @@ void main() {
     ]);
     // stdout is not read until the child says logging returned: with a
     // blocking write the pipe fills after a few KB and the child hangs.
-    final stderrLines = child.stderr
-        .transform(utf8.decoder)
-        .transform(const LineSplitter())
-        .asBroadcastStream();
-    final logged = await stderrLines
-        .firstWhere((line) => line.startsWith('logged '))
-        .timeout(const Duration(seconds: 60));
-    expect(logged, 'logged 0');
+    final stderrLines = StreamIterator(
+      child.stderr.transform(utf8.decoder).transform(const LineSplitter()),
+    );
+    Future<String> next(String start, Duration within) => () async {
+      while (await stderrLines.moveNext()) {
+        if (stderrLines.current.startsWith(start)) {
+          return stderrLines.current;
+        }
+      }
+      fail('the child ended without a line "$start"');
+    }().timeout(within);
+    // It compiles Daravel first, a minute on a busy machine: that is not
+    // the time in which logging has to return.
+    await next('started', const Duration(minutes: 3));
+    expect(await next('logged ', const Duration(seconds: 60)), 'logged 0');
+    await stderrLines.cancel();
     final out = await child.stdout
         .transform(utf8.decoder)
         .transform(const LineSplitter())
@@ -276,7 +284,7 @@ void main() {
         .length;
     expect(await child.exitCode, 0);
     expect(out, lines);
-  }, timeout: const Timeout(Duration(minutes: 2)));
+  }, timeout: const Timeout(Duration(minutes: 5)));
 }
 
 /// Keeps the lines written to standard error.

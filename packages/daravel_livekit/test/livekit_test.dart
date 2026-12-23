@@ -639,6 +639,14 @@ void twirpRetryTests() {
         final far = rooms.backoff(20);
         expect(far.inMilliseconds, inInclusiveRange(2500, 5000));
       }
+      // Doubled this often it no longer fits an int.
+      for (final attempt in [40, 62, 63, 64, 100]) {
+        expect(
+          rooms.backoff(attempt).inMilliseconds,
+          inInclusiveRange(2500, 5000),
+          reason: 'attempt $attempt',
+        );
+      }
     });
   });
 }

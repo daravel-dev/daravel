@@ -2,7 +2,8 @@
 
 - An `Http` request that times out, or is cancelled, after it followed a redirect closes the connection it waits on. That connection stayed open and kept its place under `maxConnectionsPerHost`, and the one the redirect had come on was closed instead, even when another request was using it by then.
 - The `User-Agent` of an `Http` request is the one it was given (`Daravel` by default), not `Dart/3.14 (dart:io), Daravel`. An `Accept-Encoding` of the caller's own replaces the `gzip` of `dart:io` too, and the `Authorization` of `withToken` or `withBasicAuth` the login in a URL; both were sent before, in one header. After a redirect the caller's `User-Agent` and `Accept-Encoding` were lost, and now go along.
-- A `GET` or `HEAD` that is redirected to an address that cannot be used (malformed, without a host, or neither `http` nor `https`) is a `ConnectionException`, which `retry` and `breaker` count as a failure of the service. It was a `FormatException` or an `ArgumentError`, as if the caller's URL were wrong; it still is after a `POST`, which the server has answered and `retry` must not send again.
+- A request that is redirected to an address that cannot be used (malformed, without a host, or neither `http` nor `https`) is a `ConnectionException`, which `retry` and `breaker` count as a failure of the service. It was a `FormatException` or an `ArgumentError`, as if the caller's URL were wrong.
+- `retry` no longer sends a `POST` again that the server has answered with a `303`, when the redirect cannot be followed (no usable `Location`, a loop, more than five) or the `GET` that follows fails: with a connection error, a timeout, or a `4xx` or `5xx`. The caller gets that error or that response. A `when:` of your own cannot ask for it either.
 - An `Http` request with a header value that cannot be sent (a character outside of ASCII) no longer leaves a connection open, which kept its place under `maxConnectionsPerHost`.
 
 ### Upgrade notes

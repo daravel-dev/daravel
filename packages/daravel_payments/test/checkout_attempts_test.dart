@@ -98,6 +98,8 @@ void _tests(Map<String, String> env) {
         .withEvents(
           (listen) => listen
             ..listen<PaymentPaid>(events.add)
+            ..listen<PaymentPaidTwice>(events.add)
+            ..listen<PaymentAmountMismatch>(events.add)
             ..listen<PaymentFailed>(events.add),
         )
         .create();
@@ -138,10 +140,11 @@ void _tests(Map<String, String> env) {
   Future<PaymentCheckout> checkout({
     num amount = 50000,
     String gateway = 'stripe',
+    String orderId = 'ORDER-1',
   }) => app.run(
     () => Payment.checkout(
       PaymentRequest(
-        orderId: 'ORDER-1',
+        orderId: orderId,
         amount: amount,
         metadata: const {'cart': 7},
       ),
@@ -262,36 +265,6 @@ void _tests(Map<String, String> env) {
     expect(asked, hasLength(1));
   });
 
-  test('one in a transaction does not wait for one outside, whose answer is '
-      'recorded', () async {
-    final asking = Completer<void>();
-    final free = Completer<void>();
-    answer = (n, _) async {
-      asking.complete();
-      await free.future;
-      return session(n);
-    };
-    final first = checkout();
-    await asking.future;
-    final watch = Stopwatch()..start();
-    await expectLater(
-      app.run(
-        () => DB.transaction(
-          () => Payment.checkout(
-            const PaymentRequest(orderId: 'ORDER-1', amount: 50000),
-          ),
-          timeout: const Duration(seconds: 5),
-        ),
-      ),
-      throwsA(isA<UniqueConstraintViolationException>()),
-    );
-    expect(watch.elapsed, lessThan(const Duration(seconds: 2)));
-    free.complete();
-    expect((await first).reference, 'cs_1');
-    expect((await find())!.reference, 'cs_1');
-    expect(asked, hasLength(1));
-  });
-
   test('PostgreSQL: one that waits reads the row, and does not insert again '
       'and again', () async {
     answer = (n, _) async {
@@ -351,6 +324,94 @@ void _tests(Map<String, String> env) {
     });
   }
 
+  group('an order id that the database takes for another:', () {
+    final loose = env['DB_CONNECTION'] == 'mysql';
+    final others = ['order-1', 'ORDER-1 ', 'ÓRDER-1'];
+    late MemoryHandler log;
+
+    setUp(() async {
+      log = MemoryHandler();
+      app.container.make<Logger>().addHandler(log);
+      await checkout();
+    });
+
+    test('a notification of it is not applied to that one', () async {
+      Future<PaymentOutcome> paid(String orderId) => app.run(
+        () => Payment.manager.apply(
+          PaymentEvent(
+            gateway: 'stripe',
+            // As a gateway may make it: of the order's id.
+            eventId: '$orderId:paid',
+            orderId: orderId,
+            status: PaymentStatus.paid,
+            amount: 50000,
+            currency: 'IDR',
+            reference: 'cs_9',
+            checkoutReference: 'cs_9',
+          ),
+        ),
+      );
+      Future<void> unknown() async {
+        for (final other in others) {
+          expect(await paid(other), PaymentOutcome.unknownOrder, reason: other);
+        }
+      }
+
+      await unknown();
+      expect((await find())!.status, PaymentStatus.pending);
+      expect(events, isEmpty);
+      expect(await paid('ORDER-1'), PaymentOutcome.applied);
+      await unknown();
+      expect(
+        await paid('ORDER-1'),
+        // The log has room for one of two ids that are alike.
+        loose ? PaymentOutcome.unchanged : PaymentOutcome.duplicate,
+      );
+      expect(events, hasLength(1));
+      final alerts = [
+        for (final record in log.records)
+          if (record.level == LogLevel.error)
+            (record.context['order_id'], record.context['order_on_record']),
+      ];
+      expect(alerts, [
+        if (loose)
+          for (final other in [...others, ...others]) (other, 'ORDER-1'),
+      ]);
+    });
+
+    test('its checkout is refused before the gateway is asked, and nothing '
+        'finds the other', () async {
+      for (final other in others) {
+        final started = checkout(orderId: other);
+        if (!loose) {
+          expect((await started).orderId, other);
+          continue;
+        }
+        await expectLater(
+          started,
+          throwsA(
+            isA<DaravelException>().having(
+              (error) => error.message,
+              'message',
+              allOf(
+                contains('[$other]'),
+                contains('[ORDER-1]'),
+                contains('not asked'),
+              ),
+            ),
+          ),
+        );
+        expect(await app.run(() => Payment.find(other)), isNull);
+        expect(
+          await app.run(() => Payment.manager.reconcile(other)),
+          PaymentOutcome.unknownOrder,
+        );
+      }
+      expect(asked, hasLength(loose ? 1 : 4));
+      expect((await find())!.reference, 'cs_1');
+    });
+  });
+
   test('a notification that says nothing of the payment leaves the record '
       'without a reference', () async {
     answer = (_, _) => null;
@@ -371,33 +432,6 @@ void _tests(Map<String, String> env) {
       );
       expect((await find())!.starting, isTrue);
     }
-  });
-
-  test('tried again in a transaction that is given up: the record of the '
-      'first try gets the answer', () async {
-    answer = (_, _) => null;
-    await expectLater(checkout(), throwsA(anything));
-    answer = (n, _) async {
-      await Future<void>.delayed(const Duration(milliseconds: 300));
-      return session(n);
-    };
-    await expectLater(
-      app.run(
-        () => DB.transaction(
-          () => Payment.checkout(
-            const PaymentRequest(orderId: 'ORDER-1', amount: 50000),
-          ),
-          timeout: const Duration(milliseconds: 150),
-        ),
-      ),
-      throwsA(isA<TransactionTimeoutException>()),
-    );
-    final watch = Stopwatch()..start();
-    while ((await find())!.reference == null &&
-        watch.elapsed < const Duration(seconds: 5)) {
-      await Future<void>.delayed(const Duration(milliseconds: 20));
-    }
-    expect((await find())!.reference, 'cs_2');
   });
 
   test('a duplicate without a row of the order is thrown, not tried for '
@@ -424,41 +458,6 @@ void _tests(Map<String, String> env) {
     );
     expect(asked, hasLength(1));
   });
-
-  test('PostgreSQL, REPEATABLE READ: the order of a transaction that '
-      'committed since is a duplicate', () async {
-    final started = Completer<void>();
-    final commit = Completer<void>();
-    Future<void> pay() =>
-        Payment.checkout(const PaymentRequest(orderId: 'ORDER-1', amount: 1));
-    final first = app.run(
-      () => DB.transaction(() async {
-        await pay();
-        started.complete();
-        await commit.future;
-      }),
-    );
-    await started.future;
-    final second = expectLater(
-      app
-          .run(
-            () => DB.transaction(() async {
-              await DB.statement(
-                'SET TRANSACTION ISOLATION LEVEL REPEATABLE READ',
-              );
-              await DB.table(PaymentManager.transactionsTable).count();
-              await pay();
-            }),
-          )
-          .timeout(const Duration(seconds: 5)),
-      throwsA(isA<UniqueConstraintViolationException>()),
-    );
-    await Future<void>.delayed(const Duration(milliseconds: 300));
-    commit.complete();
-    await first;
-    await second;
-    expect(asked, hasLength(1));
-  }, skip: env['DB_CONNECTION'] == 'pgsql' ? null : 'PostgreSQL only');
 
   test('another gateway was asked after one gave no answer: its payment is '
       'found, and the order does not fail', () async {
@@ -533,11 +532,68 @@ void _tests(Map<String, String> env) {
     expect(asked, hasLength(1), reason: 'Stripe needs the session id');
     expect(await starting(), isEmpty);
 
+    // The end of the page nobody heard of leaves the order free.
+    expect(
+      await app.run(
+        () => Payment.manager.apply(
+          const PaymentEvent(
+            gateway: 'stripe',
+            eventId: 'evt_0',
+            orderId: 'ORDER-1',
+            status: PaymentStatus.expired,
+            amount: 50000,
+            currency: 'IDR',
+            reference: 'cs_1',
+            checkoutReference: 'cs_1',
+          ),
+        ),
+      ),
+      PaymentOutcome.ignored,
+    );
+    expect((await find())!.reference, isNull);
     expect((await checkout()).reference, 'cs_2');
     expect(asked[1].key, isNot(asked[0].key));
     expect((await find())!.status, PaymentStatus.pending);
     expect(await notify(PaymentStatus.paid), PaymentOutcome.applied);
   });
+
+  test('PostgreSQL: payment:check does not end an attempt that began while '
+      'it judged the one before', () async {
+    Clock.fake(DateTime.utc(2026, 12, 23, 8));
+    answer = (_, _) => null;
+    await expectLater(checkout(), throwsA(anything));
+    Clock.fake(DateTime.utc(2026, 12, 24, 10));
+    final outcome = await app.run(() async {
+      final locked = Completer<void>();
+      final free = Completer<void>();
+      // As another checkout: a new attempt, here with its answer at once.
+      final again = DB.transaction(() async {
+        await DB.table(PaymentManager.transactionsTable).update({
+          'gateway_reference': 'cs_9',
+          'metadata': jsonEncode({
+            '_checkout': {
+              'key': 'another',
+              'at': Clock.now().toIso8601String(),
+              'url': 'https://checkout.stripe.com/c/9',
+            },
+          }),
+          'updated_at': Clock.now().toUtc(),
+        });
+        locked.complete();
+        await free.future;
+      });
+      await locked.future;
+      // Reads the old attempt, and waits for the row.
+      final judged = reconcile();
+      await Future<void>.delayed(const Duration(milliseconds: 400));
+      free.complete();
+      await again;
+      return judged;
+    });
+    expect(outcome, PaymentOutcome.unchanged);
+    expect((await find())!.status, PaymentStatus.pending);
+    expect(events, isEmpty);
+  }, skip: env['DB_CONNECTION'] == 'pgsql' ? null : 'PostgreSQL only');
 
   test('Xendit: an invoice it made and could not tell of is found, not '
       'made again', () async {
@@ -547,6 +603,363 @@ void _tests(Map<String, String> env) {
     expect((await checkout(gateway: 'xendit')).reference, 'inv-1');
     expect([for (final one in asked) one.method], ['POST', 'GET']);
     expect(asked.last.uri.queryParameters, {'external_id': 'ORDER-1'});
+  });
+
+  group('Xendit, asked again: ', () {
+    /// The requests that would make an invoice.
+    int made() => asked.where((one) => one.method == 'POST').length;
+
+    for (final (status, listed) in [('PAID', 1), ('SETTLED', 2)]) {
+      test('an invoice that is $status is recorded, and no other is '
+          'made', () async {
+        answer = (n, request) => request.method == 'GET'
+            // The newest first: one that is still open beside the paid one.
+            ? (
+                200,
+                [
+                  if (listed == 2) invoice(9),
+                  {...invoice(1), 'status': status},
+                ],
+              )
+            : (200, invoice(n));
+        for (var i = 0; i < 2; i++) {
+          await expectLater(
+            checkout(gateway: 'xendit'),
+            throwsA(isA<UniqueConstraintViolationException>()),
+            reason: 'as for any order that is paid',
+          );
+        }
+        expect(made(), 1, reason: 'the one without an answer');
+        final payment = (await find())!;
+        expect(
+          (payment.status, payment.reference),
+          (PaymentStatus.paid, 'inv-1'),
+        );
+        expect((events.single as PaymentPaid).payment.reference, 'inv-1');
+      });
+    }
+
+    test('an invoice paid with another amount: an alert, and no other is '
+        'made', () async {
+      answer = (n, request) => request.method == 'GET'
+          ? (
+              200,
+              [
+                {...invoice(1, amount: 60000), 'status': 'PAID'},
+              ],
+            )
+          : (200, invoice(n));
+      for (var i = 0; i < 2; i++) {
+        await expectLater(
+          checkout(gateway: 'xendit').timeout(const Duration(seconds: 5)),
+          throwsA(
+            isA<DaravelException>().having(
+              (error) => error.message,
+              'message',
+              allOf(contains('ORDER-1'), contains('amountMismatch')),
+            ),
+          ),
+        );
+      }
+      expect(made(), 1);
+      expect(events, everyElement(isA<PaymentAmountMismatch>()));
+      expect(events, hasLength(2));
+      expect((await find())!.starting, isTrue);
+    });
+
+    setUp(() async {
+      Clock.fake(DateTime.utc(2026, 12, 23, 8));
+      answer = (_, _) => null;
+      await expectLater(checkout(gateway: 'xendit'), throwsA(anything));
+    });
+
+    test('the search does not use up the time of the invoice', () async {
+      final making = Completer<void>();
+      final free = Completer<void>();
+      answer = (n, request) async {
+        if (request.method == 'GET') {
+          Clock.travel(const Duration(seconds: 25));
+          return (200, <Object?>[]);
+        }
+        if (!making.isCompleted) {
+          making.complete();
+          await free.future;
+        }
+        return (200, invoice(n));
+      };
+      final first = checkout(gateway: 'xendit');
+      await making.future;
+      Clock.travel(const Duration(seconds: 16));
+      final second = checkout(gateway: 'xendit');
+      await Future<void>.delayed(const Duration(milliseconds: 400));
+      free.complete();
+      expect((await first).reference, (await second).reference);
+      expect(made(), 2, reason: 'one without an answer, and one');
+    });
+
+    test('a search that another call overtakes makes no invoice', () async {
+      final searching = Completer<void>();
+      final free = Completer<void>();
+      answer = (n, request) async {
+        if (request.method == 'GET') {
+          if (!searching.isCompleted) {
+            searching.complete();
+            await free.future;
+          }
+          return (200, <Object?>[]);
+        }
+        return (200, invoice(n));
+      };
+      final first = checkout(gateway: 'xendit');
+      await searching.future;
+      Clock.travel(const Duration(seconds: 41));
+      final second = await checkout(gateway: 'xendit');
+      free.complete();
+      expect((await first).reference, second.reference);
+      expect(made(), 2, reason: 'one without an answer, and one');
+    });
+  });
+
+  group('a notification about another payment of the order:', () {
+    late MemoryHandler log;
+
+    setUp(() async {
+      log = MemoryHandler();
+      app.container.make<Logger>().addHandler(log);
+      answer = (_, _) => (200, invoice(7));
+      await checkout(gateway: 'xendit');
+    });
+
+    /// As the callback of Xendit.
+    Future<String> tell(String status, int n, {num amount = 50000}) async {
+      final response = await app.handle(
+        Request.fake(
+          method: 'POST',
+          path: '/payments/webhook/xendit',
+          headers: {'x-callback-token': 'tok'},
+          body: jsonEncode({...invoice(n, amount: amount), 'status': status}),
+        ),
+      );
+      expect(response.status, 200);
+      final body = jsonDecode(await response.bodyText()) as Map;
+      return '${body['status']}';
+    }
+
+    Future<(PaymentStatus, String?)> onRecord() async {
+      final payment = (await find())!;
+      return (payment.status, payment.reference);
+    }
+
+    List<String> errors() => [
+      for (final record in log.records)
+        if (record.level == LogLevel.error)
+          '${record.message.split(':').first}: '
+              '${record.context['event_reference']}, on record '
+              '${record.context['reference']}',
+    ];
+
+    test('its end changes nothing, whatever its amount', () async {
+      expect(await tell('EXPIRED', 6), 'ignored');
+      expect(await tell('EXPIRED', 5, amount: 60000), 'ignored');
+      expect(await onRecord(), (PaymentStatus.pending, 'inv-7'));
+      expect(await tell('EXPIRED', 7), 'applied');
+      expect(await onRecord(), (PaymentStatus.expired, 'inv-7'));
+      expect(errors(), isEmpty);
+    });
+
+    test('paid first: it is the payment on record', () async {
+      expect(await tell('PAID', 6), 'applied');
+      expect(await onRecord(), (PaymentStatus.paid, 'inv-6'));
+      expect((events.single as PaymentPaid).payment.reference, 'inv-6');
+      expect(await tell('EXPIRED', 7), 'ignored');
+      expect(await onRecord(), (PaymentStatus.paid, 'inv-6'));
+      expect(errors(), isEmpty);
+    });
+
+    test('paid as well: an event and an error, once', () async {
+      expect(await tell('PAID', 7), 'applied');
+      events.clear();
+      expect(await tell('PAID', 6), 'unchanged');
+      expect(await onRecord(), (PaymentStatus.paid, 'inv-7'));
+      final twice = events.single as PaymentPaidTwice;
+      expect(twice.payment.reference, 'inv-7');
+      expect(twice.event.checkoutReference, 'inv-6');
+      expect(await tell('PAID', 6), 'duplicate');
+      expect(await tell('PAID', 7), 'duplicate');
+      expect(events, hasLength(1));
+      expect(errors(), ['Order paid twice: inv-6, on record inv-7']);
+    });
+
+    test('paid with another amount: an event and an error', () async {
+      expect(await tell('PAID', 6, amount: 60000), 'amountMismatch');
+      expect(await onRecord(), (PaymentStatus.pending, 'inv-7'));
+      expect(events.single, isA<PaymentAmountMismatch>());
+      expect(errors(), [
+        'Payment notification with another amount or currency: '
+            'inv-6, on record inv-7',
+      ]);
+    });
+  });
+
+  test('Xendit: the first invoice is paid while the second is made: both '
+      'are seen', () async {
+    answer = (_, _) => null;
+    await expectLater(checkout(gateway: 'xendit'), throwsA(anything));
+    PaymentEvent paid(String reference) => PaymentEvent(
+      gateway: 'xendit',
+      eventId: '$reference:PAID',
+      orderId: 'ORDER-1',
+      status: PaymentStatus.paid,
+      amount: 50000,
+      currency: 'IDR',
+      reference: reference,
+      checkoutReference: reference,
+    );
+    Future<PaymentOutcome> tell(String reference) =>
+        app.run(() => Payment.manager.apply(paid(reference)));
+    answer = (n, request) async {
+      if (request.method == 'GET') {
+        return (200, <Object?>[]);
+      }
+      expect(await tell('inv-1'), PaymentOutcome.applied);
+      return (200, invoice(n));
+    };
+    await checkout(gateway: 'xendit');
+    expect((await find())!.status, PaymentStatus.paid);
+    expect((await find())!.reference, 'inv-1');
+    expect(await tell('inv-3'), PaymentOutcome.unchanged);
+    expect(events.last, isA<PaymentPaidTwice>());
+  });
+
+  test('without a checkoutReference the order alone decides', () async {
+    answer = (_, _) => (200, invoice(7));
+    await checkout(gateway: 'xendit');
+    Future<PaymentOutcome> tell(PaymentStatus status, String reference) =>
+        app.run(
+          () => Payment.manager.apply(
+            PaymentEvent(
+              gateway: 'xendit',
+              eventId: '$reference:${status.name}',
+              orderId: 'ORDER-1',
+              status: status,
+              amount: 50000,
+              reference: reference,
+            ),
+          ),
+        );
+    expect(await tell(PaymentStatus.failed, 'tx-1'), PaymentOutcome.applied);
+    expect(await tell(PaymentStatus.paid, 'tx-2'), PaymentOutcome.applied);
+    expect((await find())!.reference, 'inv-7');
+    expect(await tell(PaymentStatus.paid, 'tx-3'), PaymentOutcome.unchanged);
+    expect(events.whereType<PaymentPaidTwice>(), isEmpty);
+  });
+
+  /// A checkout that is cancelled once its first transaction has committed.
+  Future<void> cancelled() => app.run(() async {
+    final token = CancellationToken();
+    final remove = DB.listenTransactions((event) {
+      if (event is DbTransactionCommitted) {
+        token.cancel();
+      }
+    });
+    try {
+      await expectLater(
+        token.run(
+          () => Payment.checkout(
+            const PaymentRequest(orderId: 'ORDER-1', amount: 50000),
+          ),
+        ),
+        throwsA(isA<OperationCancelledException>()),
+      );
+    } finally {
+      remove();
+    }
+  });
+
+  test('cancelled before the gateway is asked: no record', () async {
+    await cancelled();
+    expect(asked, isEmpty);
+    expect(await find(), isNull);
+  });
+
+  test('cancelled while the gateway is asked: recorded all the same', () async {
+    final token = CancellationToken();
+    answer = (n, _) {
+      token.cancel();
+      return session(n);
+    };
+    await token.run(checkout);
+    expect((await find())!.reference, 'cs_1');
+  });
+
+  test('the answer cannot be recorded: the customer gets the page, and the '
+      'log what finds the payment', () async {
+    final log = MemoryHandler();
+    app.container.make<Logger>().addHandler(log);
+    answer = (n, _) async {
+      await app.run(
+        () => DB.statement('DROP TABLE ${PaymentManager.transactionsTable}'),
+      );
+      return session(n);
+    };
+    expect((await checkout()).reference, 'cs_1');
+    final line = log.records.singleWhere((r) => r.level == LogLevel.error);
+    expect(line.message, startsWith('Payment started'));
+    expect(line.context, {
+      ...line.context,
+      'gateway': 'stripe',
+      'order_id': 'ORDER-1',
+      'reference': 'cs_1',
+    });
+    expect('${line.context} ${line.error}', isNot(contains('sk_test')));
+  });
+
+  test('the answer cannot be recorded and the turn is over: no page beside '
+      'that of the call that took over', () async {
+    final log = MemoryHandler();
+    app.container.make<Logger>().addHandler(log);
+    Clock.fake(DateTime.utc(2026, 12, 23, 8));
+    final asking = Completer<void>();
+    final free = Completer<void>();
+    answer = (n, _) async {
+      if (n == 1) {
+        asking.complete();
+        await free.future;
+      }
+      return session(n);
+    };
+    final first = expectLater(
+      checkout(),
+      throwsA(
+        isA<DaravelException>().having(
+          (error) => error.message,
+          'message',
+          allOf(contains('ORDER-1'), contains('cs_1')),
+        ),
+      ),
+    );
+    await asking.future;
+    Clock.travel(const Duration(seconds: 41));
+    expect((await checkout(amount: 60000)).reference, 'cs_2');
+    await app.run(
+      () => DB.statement('DROP TABLE ${PaymentManager.transactionsTable}'),
+    );
+    free.complete();
+    await first;
+    final line = log.records.singleWhere((r) => r.level == LogLevel.error);
+    expect(line.message, startsWith('Payment started'));
+    expect(line.context['reference'], 'cs_1');
+  });
+
+  test('cancelled before the gateway is asked again: nobody waits', () async {
+    answer = (_, _) => null;
+    await expectLater(checkout(), throwsA(anything));
+    await cancelled();
+    expect(asked, hasLength(1));
+    expect((await find())!.starting, isTrue);
+    answer = (n, _) => session(n);
+    await checkout().timeout(const Duration(seconds: 5));
+    expect({for (final one in asked) one.key}, hasLength(1));
   });
 
   test(

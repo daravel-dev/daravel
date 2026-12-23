@@ -270,7 +270,7 @@ dihasilkan men-set `PORT=8080` sebagai default yang bisa ditimpa platform.
 `SIGTERM` menuntaskan request yang sedang berjalan dalam `SHUTDOWN_TIMEOUT`.
 
 ## Konkurensi
-<!-- sha256:7debd414b799 -->
+<!-- sha256:4ba3dc768207 -->
 
 `APP_ISOLATES=N` (atau `serve --isolates=N`) menjalankan supervisor dan N
 worker isolate yang berbagi satu port. State per proses (rate limit,
@@ -298,6 +298,13 @@ seiring bertambahnya henti seperti itu dalam satu menit. Henti tak terduga
 yang kelima dalam satu menit adalah crash loop: server berhenti, dan
 `Application.serveWith` mengembalikan exit code 1, yang dipasang
 `bin/server.dart` hasil generate sebagai exit code proses.
+
+Di Windows, jalankan beberapa proses berisi satu isolate (`APP_PROCESSES`
+dengan `APP_ISOLATES=1`, [di bawah](#beberapa-proses)). Dengan beberapa
+isolate dalam satu proses, jalankan ulang server setelah sebuah worker crash
+di sana, atau setelah rolling restart terpaksa mematikan worker yang
+terblokir: sejak itu sebagian koneksi baru tidak pernah dijawab, walaupun
+worker penggantinya sudah berjalan.
 
 ### Isolate yang berjalan pada saat yang sama
 <!-- sha256:8f2c6b69b8f3 -->
@@ -1066,7 +1073,7 @@ health check milik Caddy). Server berbicara HTTP biasa; TLS diakhiri di
 depannya.
 
 ## Engine HTTP native (eksperimental)
-<!-- sha256:01aadf4d7b29 -->
+<!-- sha256:9f9829edc9c5 -->
 
 Daravel melayani HTTP dengan `dart:io`. Mulai 1.31, package `daravel_native`
 menambahkan engine kedua, masih eksperimental: sebuah library native menerima
@@ -1176,6 +1183,24 @@ Belum dilayani oleh engine ini:
   `dartisan reverb:start` melayani dengan `dart:io`, apa pun isi
   `DARAVEL_ENGINE`.
 - `ServerEngine.acceptedConnections` tetap 0.
+
+Library native itu menulis barisnya sendiri ke stderr, sebagai teks biasa dan
+tidak lewat log Daravel: `warning(zio): unexpected error: .PIPE (32) - please
+file a bug report: ...` untuk sebagian klien yang memutus koneksinya. Baris
+itu bukan kesalahan aplikasi, dan tidak ada setting yang mematikannya. Dalam
+satu uji dengan 12 klien per detik yang memutus koneksi, tertulis sekitar
+3.000 baris per jam, jadi batasi log itu. Di systemd 253 atau yang lebih baru,
+`LogFilterPatterns=~^warning[(]zio[)]:` di bagian `[Service]` pada unit
+membuang hanya baris-baris ini; di versi yang lebih lama, `SystemMaxUse=` di
+`journald.conf` membatasi seluruh journal. Dengan driver `json-file` milik
+Docker, yang secara bawaan menyimpan semuanya, pasang
+`--log-opt max-size=10m --log-opt max-file=3` (`logging:` di Compose).
+
+Di engine ini heap Dart sebuah server di bawah beban tetap bisa naik selama
+sekitar setengah jam setelah start, sampai full collection pertamanya, lalu
+tetap rata: itu bukan memory leak. Dalam uji dua jam dengan dua isolate per
+proses, heap naik dari 42 ke 71 MB dalam 35 menit, lalu kembali ke 42 MB dan
+bertahan di sana.
 
 ### Yang dihemat
 <!-- sha256:25eefbddf191 -->
@@ -1509,7 +1534,7 @@ respons seperti itu;
 punya batasnya sendiri.
 
 ## Secret: file environment terenkripsi
-<!-- sha256:eb8776242d64 -->
+<!-- sha256:9e52beda094f -->
 
 `dartisan env:encrypt` menulis `.env.encrypted` (atau
 `.env.production.encrypted` dengan `--env=production`) dalam format
@@ -1527,7 +1552,8 @@ Saat runtime, set `DARAVEL_ENV_ENCRYPTION_KEY` (atau
 `LARAVEL_ENV_ENCRYPTION_KEY`) dan aplikasi mendekripsi `.env.encrypted` dan
 `.env.{APP_ENV}.encrypted` di memori saat boot; tidak ada `.env` biasa yang
 ditulis ke disk. `.dockerignore` yang dihasilkan meloloskan file terenkripsi
-ke dalam image. Kunci yang salah menghentikan boot dengan error yang jelas,
+ke dalam image. Kunci yang salah atau file yang
+rusak, juga yang kosong, menghentikan boot dengan error yang jelas,
 dan `dartisan doctor` memperingatkan bila sebuah file terenkripsi tidak
 punya kunci.
 

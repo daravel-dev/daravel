@@ -185,7 +185,9 @@ abstract interface class WindowCounterStore implements CacheStore {
     Duration window,
   );
 
-  /// Hits counted in the current window of [key], or null without one.
+  /// Hits counted in the current window of [key], or null without one. A
+  /// [DamagedCacheEntryException] when what is there is no number and
+  /// [hitWindow] fails on it; null when [hitWindow] starts it over.
   Future<({int hits, DateTime resetAt})?> currentWindow(String key);
 }
 
@@ -201,6 +203,14 @@ abstract interface class RateCounterStore implements CacheStore {
   /// Counts a hit of [key] with the generic cell rate algorithm.
   Future<({bool allowed, int remaining, Duration resetIn, Duration retryAfter})>
   hitGcra(String key, int maxHits, Duration window);
+}
+
+/// A store that counts rate limits apart from its values (the `tiered` store
+/// of daravel_redis), so that `forget` does not reach them: [forgetCounter]
+/// does, for what [WindowCounterStore] and [RateCounterStore] count.
+abstract interface class CounterForgettingCacheStore implements CacheStore {
+  /// Deletes the count of [key], and leaves the value under [key] alone.
+  Future<void> forgetCounter(String key);
 }
 
 /// Raised by [Lock.block] when the lock cannot be obtained in time.
@@ -646,10 +656,18 @@ final class CacheRepository {
       Expando<Map<String, _Miss>>('flexible miss');
 
   /// Per isolate and store: the keys whose [flexible] refresh is running
-  /// in this isolate, which skips the lock round trip for them.
-  static final Expando<Set<String>> _refreshing = Expando<Set<String>>(
-    'flexible',
-  );
+  /// in this isolate, which skips the lock round trip for them, and for how
+  /// long it has.
+  static final Expando<Map<String, Stopwatch>> _refreshing =
+      Expando<Map<String, Stopwatch>>('flexible');
+
+  /// How long the lock of a [flexible] refresh lasts, unless extended.
+  static const Duration _refreshLock = Duration(seconds: 30);
+
+  /// Replaces the longest time a [flexible] refresh keeps others from its
+  /// key, in tests.
+  @visibleForTesting
+  static Duration? debugRefreshLimit;
 
   /// The store holding the values.
   final CacheStore store;
@@ -1185,7 +1203,10 @@ final class CacheRepository {
     late final _Miss mine;
     mine = _Miss(
       miss,
-      limit: lockTimeout * _maxExtension,
+      // Zero is no wait for others, not a computation without a bound.
+      limit:
+          (lockTimeout > Duration.zero ? lockTimeout : _defaultLockTimeout) *
+          _maxExtension,
       keepsObject: (value) => _keepsObject(store, value),
       onEnd: () {
         if (identical(inFlight[full], mine)) {
@@ -1290,6 +1311,8 @@ final class CacheRepository {
     }
   }
 
+  static const Duration _defaultLockTimeout = Duration(seconds: 10);
+
   /// How many times its TTL a lock is held at most by [_extend].
   static const int _maxExtension = 30;
 
@@ -1371,7 +1394,7 @@ final class CacheRepository {
     final age = _flexibleAge<T>(raw);
     if (age != null && age < stale) {
       if (age >= fresh) {
-        _scheduleRefresh(key, stale, compute);
+        _scheduleRefresh(key, window, compute);
       }
       return (raw! as Map<String, Object?>)['v'] as T;
     }
@@ -1437,23 +1460,32 @@ final class CacheRepository {
 
   void _scheduleRefresh<T>(
     String key,
-    Duration stale,
+    (Duration fresh, Duration stale) window,
     FutureOr<T> Function() compute,
   ) {
     final (store, namespace) = _taggedOn ?? (this.store, prefix);
-    final refreshing = _refreshing[store] ??= <String>{};
+    final refreshing = _refreshing[store] ??= <String, Stopwatch>{};
     final full = '$namespace$key';
-    if (!refreshing.add(full)) {
+    final running = refreshing[full];
+    if (running != null &&
+        running.elapsed < (debugRefreshLimit ?? _refreshLock * _maxExtension)) {
       return; // Already refreshing in this isolate.
     }
+    // The first, or one that may never end: its lock is no longer extended
+    // either, so it is for the lock to say whose turn it is.
+    final mine = refreshing[full] = Stopwatch()..start();
     // No part of a transaction the caller is in: that one would end without
     // waiting for it, or roll back over a transaction [compute] still runs.
     // Nor cancelled with the caller, which got its value already. In this
     // order: the zone outside the transaction has the caller's token again.
     DatabaseManager.outsideTransactions.run(
       () => unawaited(
-        CancellationToken.uncancellable(() => _refresh(key, stale, compute))
-            .whenComplete(() => refreshing.remove(full)),
+        CancellationToken.uncancellable(() => _refresh(key, window, compute))
+            .whenComplete(() {
+              if (identical(refreshing[full], mine)) {
+                refreshing.remove(full);
+              }
+            }),
       ),
     );
   }
@@ -1461,10 +1493,11 @@ final class CacheRepository {
   /// Never throws: every error goes to [onRefreshError].
   Future<void> _refresh<T>(
     String key,
-    Duration stale,
+    (Duration fresh, Duration stale) window,
     FutureOr<T> Function() compute,
   ) async {
-    final guard = lock('flexible:$key', ttl: const Duration(seconds: 30));
+    final (fresh, stale) = window;
+    final guard = lock('flexible:$key', ttl: _refreshLock);
     try {
       if (!await guard.acquire()) {
         return;
@@ -1476,6 +1509,11 @@ final class CacheRepository {
     final extending = _extend(guard);
     var failed = false;
     try {
+      // Refreshed elsewhere between the caller's read and the lock.
+      final age = _flexibleAge<T>(await store.get(_key(key)));
+      if (age != null && age < fresh) {
+        return;
+      }
       final value = await compute();
       await store.put(_key(key), <String, Object?>{
         'v': value,
@@ -1557,7 +1595,7 @@ final class _Miss {
     });
   }
 
-  /// For how long others may join, [Duration.zero] for as long as it runs.
+  /// For how long others may join.
   final Duration limit;
   final Stopwatch _running = Stopwatch()..start();
   late final SharedResult<Object?> _result;
@@ -1574,7 +1612,7 @@ final class _Miss {
 
   /// Whether a caller may still [join]: one that never ends would hold up
   /// every later caller for good.
-  bool get isOpen => limit == Duration.zero || _running.elapsed < limit;
+  bool get isOpen => _running.elapsed < limit;
 
   /// The value, for the caller that started it.
   Future<Object?> get value => _result.value;

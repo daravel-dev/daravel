@@ -58,6 +58,9 @@ void main() {
   /// How many `/work` and `/many` have answered.
   late int worked;
 
+  /// The turn of `/aside`, which it has given up.
+  late ConnectionWaits asideTurn;
+
   /// What one query of `/query/{name}` waits for.
   late Future<void> Function() query;
 
@@ -175,6 +178,15 @@ void main() {
               atOnce--;
               worked++;
               return 'work';
+            });
+            // Gives up its turn with its 100th connection, and stays.
+            router.get('/aside', (_) async {
+              final turn = asideTurn = ConnectionWaits.current!;
+              for (var n = 0; n < 100; n++) {
+                turn.begin(pool, 4)(connected: true);
+              }
+              await (holds['aside'] = Completer<void>()).future;
+              return 'aside';
             });
             // A page with many queries, and done.
             router.get('/many', (_) async {
@@ -471,15 +483,56 @@ void main() {
         await Future<void>(() {});
       } while (watch.elapsedMicroseconds < 1000);
     };
-    await serve(auto);
+    // How many connections a second the pool hands out must not depend on
+    // the machine: from 1000 it is busy, and a slow one gives fewer. So a
+    // handler that has given up its turn, and counts for nothing else,
+    // takes 4000 a second, right before each reading of the engine.
+    ConnectionWaits? aside;
+    final clock = Stopwatch()..start();
+    var given = 0;
+    void hand() {
+      final due = clock.elapsedMicroseconds * 4000 ~/ 1000000;
+      for (; aside != null && given < due; given++) {
+        aside.begin(pool, 4)(connected: true);
+      }
+    }
+
+    await runZoned(
+      () => serve(auto),
+      zoneSpecification: ZoneSpecification(
+        createPeriodicTimer: (self, parent, zone, period, tick) =>
+            parent.createPeriodicTimer(
+              zone,
+              period,
+              period == ServerEngine.lagTick
+                  ? (timer) {
+                      hand();
+                      tick(timer);
+                    }
+                  : tick,
+            ),
+      ),
+    );
+    final held = get('/aside');
+    await waitFor(() => holds.containsKey('aside'));
+    aside = asideTurn;
+    expect(engine.handlersWithoutTurn, 1);
+
     final stop = work(40, path: '/many');
-    await waitFor(() => engine.handlerLimit! < 100);
+    // Both are counted in pages, which a slow machine only answers later.
+    while (engine.handlerLimit! >= 100) {
+      expect(worked, lessThan(400), reason: 'the limit has not come down');
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+    }
+    final before = worked;
     final watch = Stopwatch()..start();
-    while (watch.elapsedMilliseconds < 1500) {
+    while (watch.elapsedMilliseconds < 1500 || worked < before + 40) {
       expect(engine.handlerLimit, lessThan(1000));
+      expect(engine.handlersWithoutTurn, 1, reason: 'no page gives up its own');
       await Future<void>.delayed(const Duration(milliseconds: 5));
     }
     await stop();
+    await finish([held]);
   });
 
   test('a handler gives up its turn with the 100th connection it is given, '

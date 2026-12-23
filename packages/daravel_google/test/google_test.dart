@@ -664,6 +664,26 @@ void main() {
       });
     });
 
+    test('a time in a zone is an instant, in its own zone', () {
+      // 09:30 in Tokyo; the calendar's zone is an hour behind.
+      Clock.travelTo(DateTime.utc(2026, 10, 28, 0, 30));
+      addTearDown(Clock.restore);
+      final body = CalendarEvent(
+        start: EventTime(Clock.nowIn('Asia/Tokyo')),
+        end: EventTime(Clock.nowIn('Asia/Tokyo'), timeZone: 'Asia/Makassar'),
+      ).toJson('Asia/Makassar');
+      expect(body, {
+        'start': {
+          'dateTime': '2026-10-28T00:30:00.000Z',
+          'timeZone': 'Asia/Tokyo',
+        },
+        'end': {
+          'dateTime': '2026-10-28T00:30:00.000Z',
+          'timeZone': 'Asia/Makassar',
+        },
+      });
+    });
+
     test('patch sends only what changes', () async {
       await calendar.patch(
         'evt1',

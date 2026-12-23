@@ -63,7 +63,7 @@ mengembalikan query, untuk dilanjutkan dengan `.where(...)`, `.get()`, atau
 `.first()`.
 
 ## Request
-<!-- sha256:75b8b219fae3 -->
+<!-- sha256:5cde717caa42 -->
 
 | Parameter | Contoh | Efek |
 | :-- | :-- | :-- |
@@ -76,7 +76,7 @@ mengembalikan query, untuk dilanjutkan dengan `.where(...)`, `.get()`, atau
 | `withAggregates` | `?withAggregates[comments][sum][]=score` | `comments_sum_score` (juga `avg`, `min`, `max`, `count`) |
 | `sort` | `?sort=-created_at,title` | `-` untuk menurun |
 | `order[N]`, `order_by` | `?order_by=title&order_direction=desc` | Format lama |
-| `order_null_bottoms[]` | `?order_null_bottoms[]=published_at` | NULL di akhir |
+| `order_null_bottoms[]` | `?order_null_bottoms[]=published_at` | Baris yang nilainya NULL di kolom itu berada di akhir, apa pun sort lainnya; tidak bisa dengan `pagination=cursor` |
 | `is_paginate`, `per_page` | `?is_paginate=1&per_page=20` | Satu halaman (`LengthAwarePaginator`), bukan semua baris |
 | `pagination=cursor`, `cursor` | `?pagination=cursor&per_page=20` | `CursorPaginator` |
 | `max_results` | `?max_results=5` | Paling banyak sejumlah itu, tanpa paging |
@@ -84,10 +84,29 @@ mengembalikan query, untuk dilanjutkan dengan `.where(...)`, `.get()`, atau
 | `visibles[]`, `hiddens[]` | `?hiddens[]=email` | Menyembunyikan atribut, atau menampilkan atribut tersembunyi yang Anda daftar di `allowedVisibles` |
 
 Tanpa `is_paginate` atau `pagination`, semua baris yang cocok dikembalikan,
-seperti di laravel-teorion (10 per halaman secara default saat paging,
-`TEORION_DEFAULT_PER_PAGE`). `per_page` dan `max_results` dibatasi
-`TEORION_MAX_PER_PAGE` (100, sama dengan `max:100` pada aturan validasi);
-nilai di bawah 1 berarti default.
+seperti di laravel-teorion, kecuali request berisi `per_page` atau `max_results`:
+maka paling banyak sejumlah itu. Bila keduanya ada, `max_results` yang berlaku.
+Keduanya dibatasi `TEORION_MAX_PER_PAGE` (100, sama dengan `max:100` pada aturan
+validasi). Nilai di bawah 1 atau yang bukan angka, dan halaman tanpa keduanya,
+memakai default (`TEORION_DEFAULT_PER_PAGE`, 10).
+
+`pagination=cursor` memerlukan sort menurut kolom yang ada di barisnya; tanpa sort
+sama sekali, daftarnya diurutkan menurut key model. Yang tidak bisa diikuti cursor
+dijawab 400 dengan menyebut parameternya (`Sort column [comments_count] cannot be
+used with cursor pagination.`):
+
+- `order_null_bottoms[]`;
+- sort dari `customSorts` atau `sortScope` yang memakai ekspresi (`orderByRaw`),
+  atau kolom tabel yang di-join tetapi tidak dipilih;
+- sort menurut nilai yang dihitung query, misalnya `comments_count`, kecuali di
+  SQLite;
+- sort menurut kolom yang berisi byte atau list.
+
+Bila urutan seperti itu berasal dari Anda sendiri (`defaultSort`, sebuah scope),
+yang ditolak adalah `pagination`. `cursor` yang bukan milik daftar itu memberikan
+halaman pertama. Semua baris hanya terbaca bila sort-nya unik, jadi akhiri dengan
+key (`?sort=title,id`), dan baris yang berisi `NULL` di kolom sort bisa tidak ikut
+([Database](database.md#paginasi)).
 
 Kolom sort atau scope di luar whitelist dijawab 400 dengan pesan dari
 laravel-teorion (`Sort column [password] is not in the allowed sorts
@@ -140,7 +159,7 @@ Masing-masing menerima `.alias('q')`, `.withDefault(value)`, dan
 keyword Dart.
 
 ### Scope dan sort di model
-<!-- sha256:de32b57bf392 -->
+<!-- sha256:a0dd5e4a857b -->
 
 Agar query listing tetap berada di model, sebagai scope Laravel yang
 menerima argumennya, petakan parameter URL ke scope tersebut:
@@ -177,7 +196,9 @@ Sebuah sort lebih dulu menuju entri `customSorts`-nya, lalu ke `sortScope`,
 lalu ke `ORDER BY column`; sort default menempuh jalur yang sama, dan hanya
 `allowedSorts` yang sampai ke salah satunya. `Filter.scope` tetap mengikuti
 perilaku laravel-teorion dan meneruskan request. Scope yang tidak
-didefinisikan model dilewati, kecuali `TEORION_STRICT` menolaknya.
+didefinisikan model dilewati. Dengan `TEORION_STRICT`, `Filter.scopeValue`
+melempar error, sedangkan `Filter.scope` tetap melewatinya. `sortScope` yang tidak
+didefinisikan model selalu melempar error, pada sort pertama.
 
 ## Validasi, dokumentasi, dan audit
 <!-- sha256:bc6e5bd5d7e4 -->

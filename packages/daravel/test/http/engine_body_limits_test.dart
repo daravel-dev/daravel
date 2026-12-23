@@ -102,6 +102,50 @@ void main() {
       (await post('/echo', 'a' * (2 * mib), 'text/plain')).assertOk();
     });
 
+    test('a parameter of the content type does not make a body JSON or a '
+        'form', () async {
+      await start();
+      const boundary = 'my-json-boundary';
+      final upload =
+          '--$boundary\r\n'
+          'Content-Disposition: form-data; name="name"\r\n\r\n'
+          'x\r\n'
+          '--$boundary\r\n'
+          'Content-Disposition: form-data; name="doc"; filename="a.txt"\r\n'
+          'Content-Type: text/plain\r\n\r\n'
+          '${'a' * (2 * mib)}\r\n'
+          '--$boundary--\r\n';
+      const multipart = 'multipart/form-data; boundary=$boundary';
+      const text = 'text/plain; note=json';
+      const formNote = 'text/plain; note="application/x-www-form-urlencoded"';
+      for (final (path, body, type) in [
+        ('/input', upload, multipart),
+        ('/echo', 'a' * (2 * mib), text),
+        ('/echo', 'a' * (2 * mib), formNote),
+      ]) {
+        expect((await post(path, body, type)).status, 200, reason: type);
+      }
+      await app.shutdown();
+      await start(global: const [BodyLimitsMiddleware()]);
+      expect((await post('/input', upload, multipart)).status, 200);
+      // With parameters of its own, JSON is JSON as before.
+      expect(
+        (await post(
+          '/echo',
+          jsonOf(mib + 1),
+          'application/json; charset=utf-8',
+        )).status,
+        413,
+      );
+      final request = Request.fake(
+        method: 'POST',
+        headers: {'content-type': text},
+        body: 'plain words',
+      );
+      expect(request.isJson, isFalse);
+      expect(await request.body(), 'plain words');
+    });
+
     test('a 413 raised by reading the input is a 413, not a 500', () async {
       await start();
       for (final path in ['/input', '/validated', '/form-request']) {

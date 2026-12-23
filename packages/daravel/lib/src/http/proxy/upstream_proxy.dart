@@ -257,11 +257,18 @@ final class UpstreamProxy {
         ..set(HttpHeaders.acceptEncodingHeader, 'identity');
       final answer = await sending.close().timeout(_left(deadline));
       final body = BytesBuilder(copy: false);
-      await for (final chunk in answer.timeout(_left(deadline))) {
-        body.add(chunk);
-        if (body.length > maxBytes) {
-          return null;
+      // One deadline for the whole answer: a timeout of the stream would
+      // start anew with every chunk.
+      final chunks = StreamIterator(answer);
+      try {
+        while (await chunks.moveNext().timeout(_left(deadline))) {
+          body.add(chunks.current);
+          if (body.length > maxBytes) {
+            return null;
+          }
         }
+      } finally {
+        await chunks.cancel();
       }
       complete = true;
       final headers = <String, List<String>>{};

@@ -1,5 +1,5 @@
 <!-- source: validation.md -->
-<!-- sha256:7931bff662ad -->
+<!-- sha256:4f136d7284f4 -->
 # Validasi
 
 Validasi request secara inline dengan string rule Laravel, atau dengan rule
@@ -30,10 +30,10 @@ nama yang sama, dan rangkaian memvalidasi, melaporkan, serta
 mendokumentasikan (OpenAPI) persis seperti string padanannya. String, objek
 rule, dan rangkaian bisa dicampur bebas dalam satu list.
 
-String rule di-parse saat route atau request didefinisikan, jadi salah ketik
-gagal saat boot atau di test pertama; `dartisan lint`
-(`invalid_validation_rule`) melaporkannya lebih awal beserta barisnya,
-termasuk argumen yang hilang seperti `max` tanpa nilai. Keduanya menyarankan
+String rule di-parse saat sebuah request divalidasi, seperti di Laravel. Karena
+itu salah ketik tidak ketahuan saat boot: setiap request yang sampai ke rule itu
+dijawab 500, di test maupun di produksi. `dartisan lint`
+(`invalid_validation_rule`) melaporkannya sebelum itu beserta barisnya, termasuk argumen yang hilang seperti `max` tanpa nilai. Keduanya menyarankan
 rule terdekat: `Unknown validation rule "emial" (did you mean "email"?)`.
 
 Kegagalan melempar `ValidationException`, yang dirender sebagai body 422
@@ -442,7 +442,7 @@ menyebut nama request, dan rule yang gagal atau field yang salah tipe,
 tidak pernah nilai input-nya.
 
 ## Upload file
-<!-- sha256:f222e161cb2b -->
+<!-- sha256:2136f12e9a85 -->
 
 Body `multipart/form-data` di-parse saat datang: field menjadi input seperti
 form, dan setiap file dialirkan ke file sementara (dihapus setelah respons)
@@ -516,7 +516,9 @@ router.post('/avatar', (request) async {
   (sebagian build PHP menyebut dua yang terakhir CSV), dan `mimes:txt` saja
   menolak CSV, seperti di Laravel: `mimes:csv,txt` menerima keduanya.
 - Batas ukuran body dari `BodyLimitsMiddleware` (default 50 MiB) mencakup
-  upload; sebuah request juga menerima paling banyak 1 000 field dan 20 file.
+  upload; sebuah request juga menerima paling banyak 1 000 bagian, field dan file
+  dihitung bersama, dan 20 file di antaranya (`HTTP_MULTIPART_MAX_PARTS`,
+  `HTTP_MULTIPART_MAX_FILES`).
 
 Di test, kirim file dengan `client.post(uri, files: {...})` (atau
 `Request.fake(files: ...)`) dan buat file-nya dengan `UploadedFile.fake`:

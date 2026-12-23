@@ -9,13 +9,17 @@ import 'dart:math';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
+import '../support/compiled_program.dart';
 import '../support/temp_directory.dart';
 
 /// The deploy of the deployment guide with real processes: releases beside
 /// each other, `current` a link to one of them, the server started as
 /// `current/bin/server` in `current`, and `SIGHUP` for a swap. Each process
-/// tells the directory it runs in.
+/// tells the directory it runs in. The programs are compiled first: from
+/// source each process compiles Daravel anew, and its start is not what is
+/// tested.
 void main() {
+  late String child;
   late Directory root;
   late int port;
   late List<String> output;
@@ -30,7 +34,7 @@ void main() {
         '#!/bin/sh\n'
         "exec '${Platform.resolvedExecutable}' "
         "--packages='${p.absolute('..', '..', '.dart_tool', 'package_config.json')}' "
-        "'${p.absolute('test', 'server', 'fixtures', 'child_server.dart')}'\n",
+        "'$child'\n",
       );
     Process.runSync('chmod', ['+x', program.path]);
   }
@@ -85,6 +89,13 @@ void main() {
   }
 
   setUp(() async {
+    final programs = Directory.systemTemp.createTempSync('daravel_programs');
+    addTearDown(() => deleteTempDirectory(programs));
+    final [supervisor, compiledChild] = await Future.wait([
+      for (final name in ['release_supervisor.dart', 'child_server.dart'])
+        compileProgram(p.join('test', 'server', 'fixtures', name), programs),
+    ]);
+    child = compiledChild;
     final temporary = Directory.systemTemp.createTempSync('daravel_release');
     addTearDown(() => deleteTempDirectory(temporary));
     root = Directory(temporary.resolveSymbolicLinksSync());
@@ -97,7 +108,7 @@ void main() {
     port = 20000 + Random().nextInt(12000);
     server = await Process.start(Platform.resolvedExecutable, [
       '--packages=${p.absolute('..', '..', '.dart_tool', 'package_config.json')}',
-      p.absolute('test', 'server', 'fixtures', 'release_supervisor.dart'),
+      supervisor,
       '$port',
       p.join(root.path, 'current', 'bin', 'server'),
     ], workingDirectory: p.join(root.path, 'current'));

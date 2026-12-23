@@ -6,8 +6,11 @@ import 'package:daravel/daravel.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
+import '../support/temp_directory.dart';
+
 void main() {
   atomicStreamTests();
+  moveTests();
   controlCharacterTests();
   test('normalizeDiskPath rejects traversal and absolute paths', () {
     expect(normalizeDiskPath('a/./b/../c.txt'), 'a/c.txt');
@@ -92,7 +95,9 @@ void main() {
       );
       expect(() => disk.deleteDirectory(''), throwsA(isA<StorageException>()));
       expect(await disk.deleteDirectory('a'), isTrue);
-      expect(await disk.allFiles(), ['top.txt']);
+      expect(root.listSync(recursive: true).map((e) => p.basename(e.path)), [
+        'top.txt',
+      ], reason: 'the directories in it as well');
       expect(
         () => LocalDisk('private', root.path).url('x'),
         throwsA(isA<StorageException>()),
@@ -170,7 +175,10 @@ void main() {
         );
         expect(await Storage.manager.link(), isEmpty);
       } on FileSystemException catch (e) {
-        // Windows without Developer Mode cannot create symlinks.
+        // Windows without Developer Mode: a privilege is not held.
+        if (!Platform.isWindows || e.osError?.errorCode != 1314) {
+          rethrow;
+        }
         markTestSkipped('Symlinks unavailable: ${e.message}');
       }
     });
@@ -374,6 +382,241 @@ void atomicStreamTests() {
       expect(left(), isEmpty);
     });
   });
+}
+
+/// `LocalDisk.move` where a plain rename does not do: an error leaves both
+/// files as they were.
+void moveTests() {
+  group('LocalDisk.move without a rename', () {
+    late Directory dir;
+    late LocalDisk disk;
+    setUp(() {
+      dir = Directory.systemTemp.createTempSync('daravel_move');
+      disk = LocalDisk('local', dir.path);
+      for (final (path, text) in [('in/a.txt', 'new'), ('out/b.txt', 'old')]) {
+        File(p.join(dir.path, path))
+          ..createSync(recursive: true)
+          ..writeAsStringSync(text);
+      }
+    });
+    tearDown(() => deleteTempDirectory(dir));
+
+    /// Every file of the disk, temporary ones too, with its text.
+    Map<String, String> all() => {
+      for (final file in dir.listSync(recursive: true).whereType<File>())
+        p.posix.joinAll(p.split(p.relative(file.path, from: dir.path))): file
+            .readAsStringSync(),
+    };
+    const before = {'in/a.txt': 'new', 'out/b.txt': 'old'};
+
+    /// Moves `in/a.txt` to [to], with [refuse] asked before each step.
+    Future<void> move(String to, _Refuse refuse) {
+      final outside = Zone.current;
+      return IOOverrides.runZoned(
+        () => disk.move('in/a.txt', to),
+        createFile: (path) =>
+            _RefusingFile(outside.run(() => File(path)), refuse, dir.path),
+      );
+    }
+
+    const denied = PathAccessException('', OSError('denied', 13), 'denied');
+    const elsewhere = FileSystemException('', '', OSError('other device', 18));
+    const full = FileSystemException('', '', OSError('no space left', 28));
+
+    for (final to in ['out/b.txt', 'out/none.txt']) {
+      test('to another file system, onto $to: moved', () async {
+        await move(
+          to,
+          (step, from, onto) =>
+              step == 'rename' && p.dirname(from) != p.dirname(onto)
+              ? elsewhere
+              : null,
+        );
+        expect(all(), {...before, to: 'new'}..remove('in/a.txt'));
+      });
+
+      test('a source that can be read and not deleted, onto $to: the error, '
+          'and both as they were', () async {
+        await expectLater(
+          move(
+            to,
+            (step, from, _) =>
+                step != 'copy' && from == 'in/a.txt' ? denied : null,
+          ),
+          throwsA(same(denied)),
+        );
+        expect(all(), before);
+      });
+
+      test('a disk that is full, onto $to: the error, and both as they '
+          'were', () async {
+        await expectLater(
+          move(
+            to,
+            (step, from, onto) => step == 'copy'
+                ? full
+                : p.dirname(from) != p.dirname(onto)
+                ? elsewhere
+                : null,
+          ),
+          throwsA(same(full)),
+        );
+        expect(all(), before);
+      });
+    }
+
+    test('a target that can be written and not replaced, as that of '
+        'another user in a sticky directory: written', () async {
+      await move(
+        'out/b.txt',
+        (step, _, onto) =>
+            step == 'rename' && onto == 'out/b.txt' ? denied : null,
+      );
+      expect(all(), {'out/b.txt': 'new'});
+    });
+
+    test('a target beside which no file can be made: written', () async {
+      await move(
+        'out/b.txt',
+        (step, _, onto) =>
+            step == 'rename' && onto == 'out/b.txt' ||
+                step == 'copy' && onto != 'out/b.txt'
+            ? denied
+            : null,
+      );
+      expect(all(), {'out/b.txt': 'new'});
+    });
+
+    test('a target that can be neither replaced nor written: the error, and '
+        'both as they were', () async {
+      await expectLater(
+        move(
+          'out/b.txt',
+          (step, _, onto) =>
+              step != 'delete' && onto == 'out/b.txt' ? denied : null,
+        ),
+        throwsA(same(denied)),
+      );
+      expect(all(), before);
+    });
+
+    test('a directory as the target: the error, and both as they '
+        'were', () async {
+      await expectLater(
+        disk.move('in/a.txt', 'out'),
+        throwsA(isA<FileSystemException>()),
+      );
+      expect(all(), before);
+    });
+
+    test('between two real file systems', () async {
+      final other = Directory('/dev/shm').createTempSync('daravel_move');
+      addTearDown(() => deleteTempDirectory(other));
+      Link(p.join(dir.path, 'far')).createSync(other.path);
+      final far = File(p.join(other.path, 'c.txt'))..writeAsStringSync('old');
+      try {
+        File(p.join(dir.path, 'probe'))
+          ..createSync()
+          ..renameSync(p.join(other.path, 'probe'));
+        markTestSkipped('/dev/shm and ${dir.path} are one file system');
+        return;
+      } on FileSystemException {
+        File(p.join(dir.path, 'probe')).deleteSync();
+      }
+      await disk.move('in/a.txt', 'far/c.txt');
+      expect(far.readAsStringSync(), 'new');
+      expect(other.listSync(), hasLength(1), reason: 'nothing temporary');
+      expect(all(), {'out/b.txt': 'old', 'far/c.txt': 'new'});
+    }, testOn: 'linux');
+
+    test('a source that is open: the error, and both as they were', () async {
+      final open = File(p.join(dir.path, 'in', 'a.txt')).openSync();
+      addTearDown(open.closeSync);
+      for (final to in ['out/b.txt', 'out/none.txt']) {
+        await expectLater(
+          disk.move('in/a.txt', to),
+          throwsA(isA<FileSystemException>()),
+        );
+        expect(all(), before);
+      }
+    }, testOn: 'windows');
+
+    test('onto a file that is open: the error, and both as they '
+        'were', () async {
+      final open = File(p.join(dir.path, 'out', 'b.txt')).openSync();
+      addTearDown(open.closeSync);
+      await expectLater(
+        disk.move('in/a.txt', 'out/b.txt'),
+        throwsA(isA<FileSystemException>()),
+      );
+      expect(all(), before);
+    }, testOn: 'windows');
+  });
+}
+
+/// The error of [step] (`rename`, `copy` or `delete`) of [from], onto [onto]
+/// for the first two; null lets it happen. Paths are those on the disk.
+typedef _Refuse = FileSystemException? Function(
+  String step,
+  String from,
+  String onto,
+);
+
+/// A file of the disk in [root] some of whose steps fail, as [refuse] says.
+final class _RefusingFile implements File {
+  _RefusingFile(this.file, this.refuse, this.root);
+
+  final File file;
+  final _Refuse refuse;
+  final String root;
+
+  FileSystemException? _error(String step, [String? onto]) =>
+      refuse(step, _onDisk(path), onto == null ? '' : _onDisk(onto));
+
+  String _onDisk(String path) =>
+      p.posix.joinAll(p.split(p.relative(path, from: root)));
+
+  @override
+  String get path => file.path;
+
+  @override
+  Directory get parent => file.parent;
+
+  @override
+  Future<bool> exists() => file.exists();
+
+  @override
+  Future<File> rename(String newPath) async =>
+      switch (_error('rename', newPath)) {
+        final error? => throw error,
+        null => await file.rename(newPath),
+      };
+
+  @override
+  Future<File> copy(String newPath) async {
+    final error = _error('copy', newPath);
+    if (error == null) {
+      return file.copy(newPath);
+    }
+    if (error is! PathAccessException) {
+      // As `File.copy` does when it fails half way.
+      final half = Zone.root.run(() => File(newPath));
+      if (half.existsSync()) {
+        half.deleteSync();
+      }
+    }
+    throw error;
+  }
+
+  @override
+  Future<FileSystemEntity> delete({bool recursive = false}) async =>
+      switch (_error('delete')) {
+        final error? => throw error,
+        null => await file.delete(recursive: recursive),
+      };
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
 /// A temporary file that another handle holds: it cannot be deleted while

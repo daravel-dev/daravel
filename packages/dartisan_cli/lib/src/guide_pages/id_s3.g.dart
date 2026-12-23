@@ -59,7 +59,10 @@ mendaftarkannya dengan nama lain.
 | Google Cloud Storage | `https://storage.googleapis.com` | `auto` | `true` |
 
 Pengalamatan path-style (`endpoint/bucket/key`) juga merupakan cara
-menjangkau bucket yang namanya mengandung titik lewat HTTPS.
+menjangkau bucket yang namanya mengandung titik lewat HTTPS. Request
+ditandatangani dengan access key: info pengguna di `AWS_ENDPOINT`
+(`http://user:password@host`) tidak dipakai, dan tidak ada di URL mana pun
+dari disk ini.
 
 ## Memakai disk
 

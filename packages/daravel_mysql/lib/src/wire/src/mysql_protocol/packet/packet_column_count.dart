@@ -20,6 +20,11 @@ import '../../../mysql_protocol_extension.dart';
 /// Essa classe é utilizada durante a leitura inicial de um result set para determinar quantas
 /// colunas serão processadas posteriormente.
 class MySQLPacketColumnCount extends MySQLPacketPayload {
+  /// More than any server has (4096 columns a table, and COM_STMT_PREPARE
+  /// counts them in two bytes): a broken server that announces more would
+  /// have the client collect definitions without end.
+  static final BigInt _maxColumns = BigInt.from(0xffff);
+
   /// Número de colunas presentes no result set.
   final BigInt columnCount;
 
@@ -38,6 +43,11 @@ class MySQLPacketColumnCount extends MySQLPacketPayload {
     if (columnCount.$1 < BigInt.one) {
       throw MySQLProtocolException(
         'Invalid column count in MySQLPacketColumnCount: ${columnCount.$1}',
+      );
+    }
+    if (columnCount.$1 > _maxColumns) {
+      throw MySQLProtocolException(
+        'Too many columns in MySQLPacketColumnCount: ${columnCount.$1}',
       );
     }
 

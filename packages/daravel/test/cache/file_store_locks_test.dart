@@ -18,6 +18,7 @@ void main() {
 
   setUpAll(() async {
     final build = await Directory.systemTemp.createTemp('daravel_lock_kernel_');
+    addTearDown(() => deleteTempDirectory(build));
     kernel = p.join(build.path, 'file_lock_worker.dill');
     final compiled = await Process.run(Platform.resolvedExecutable, [
       'compile',

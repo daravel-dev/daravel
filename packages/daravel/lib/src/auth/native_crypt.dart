@@ -71,7 +71,9 @@ abstract final class NativeCrypt {
       // libxcrypt's failure tokens start with '*'.
       return text.startsWith('*') ? null : text;
     } finally {
-      // The buffer holds state derived from the password.
+      // One holds the password, the other state derived from it.
+      final length = phrasePointer.length;
+      phrasePointer.cast<Uint8>().asTypedList(length).fillRange(0, length, 0);
       data.asTypedList(_dataSize).fillRange(0, _dataSize, 0);
       calloc
         ..free(phrasePointer)

@@ -1706,10 +1706,13 @@ final class QueryBuilder {
   }) async {
     final base = path ?? Pagination.resolvePath();
     final size = Pagination.pageSize(perPage);
-    if (_ast.orders.isEmpty ||
-        _ast.orders.any((o) => o.raw != null || o.column is! String)) {
-      throw StateError(
+    final expression = _ast.orders
+        .where((o) => o.raw != null || o.column is! String)
+        .firstOrNull;
+    if (_ast.orders.isEmpty || expression != null) {
+      throw CursorOrderError(
         'cursorPaginate() requires orderBy() on unique columns.',
+        expression,
       );
     }
     final columns = [for (final o in _ast.orders) o.column as String];
@@ -1741,7 +1744,7 @@ final class QueryBuilder {
     // page. Only the keys of the row are looked at, not what they hold.
     final keys = rows.isEmpty
         ? const <String>[]
-        : [for (final column in columns) _cursorKey(rows.first, column)];
+        : [for (final order in _ast.orders) _cursorKey(rows.first, order)];
     final forward = from?.pointsToNext ?? true;
     final hasMore = rows.length > size;
     if (hasMore) {
@@ -1775,7 +1778,7 @@ final class QueryBuilder {
     );
   }
 
-  /// The key of [row] that holds the ordered column [column]: that name,
+  /// The key of [row] that holds the ordered column of [order]: that name,
   /// or its part after the last dot (`posts.id` is read from `id`).
   ///
   /// A row without such a key gives no cursor, and is a [StateError]: the
@@ -1783,7 +1786,8 @@ final class QueryBuilder {
   /// in another case than the database returns it, or is a path into a
   /// JSON column. What the entry holds is not looked at: `null` and any
   /// other value are the row's value of the column.
-  static String _cursorKey(Map<String, Object?> row, String column) {
+  static String _cursorKey(Map<String, Object?> row, OrderClause order) {
+    final column = order.column as String;
     if (row.containsKey(column)) {
       return column;
     }
@@ -1791,11 +1795,12 @@ final class QueryBuilder {
     if (row.containsKey(name)) {
       return name;
     }
-    throw StateError(
+    throw CursorOrderError(
       'cursorPaginate() needs each ordered column in the rows under its own '
       'name, and [$column] is not one of their columns '
       '(${row.keys.join(', ')}). Select it, without an alias, and order by '
       'the name as the database returns it.',
+      order,
     );
   }
 
