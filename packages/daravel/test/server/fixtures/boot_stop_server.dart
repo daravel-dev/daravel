@@ -16,24 +16,72 @@ import 'package:daravel/daravel.dart';
 /// for the HTTP isolates and the processes of `APP_PROCESSES`). The process
 /// prints `served` once serveWith returned, or `Application.serve` with
 /// `BOOT_SERVE=alone`. With `BOOT_LEAVES_TIMER` the first provider leaves a
-/// timer running. The environment gives
+/// timer running. `BOOT_LOG` adds a log handler that keeps its lines and
+/// prints them, with the name of the application, when it closes; its value
+/// says what else it does then ([_KeptLog]). The environment gives
 /// `APP_ISOLATES`, `APP_PROCESSES`, `APP_PORT` and `SHUTDOWN_TIMEOUT`.
 Application createApp() {
   final environment = Platform.environment;
   return Application.configure(basePath: environment['SERVED_DIRECTORY']!)
       .withEnv({
         'APP_ENV': 'local',
+        'APP_NAME': 'Boot stop',
         'APP_KEY': 'base64:AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=',
         'LOG_CHANNEL': 'console',
         'APP_PROCESSES_ALLOW_UNSHARED_STATE': 'true',
       })
-      .withProviders([_Traced(), _Slow()])
+      .withProviders([_Logs(), _Traced(), _Slow()])
       .create();
 }
 
 String get _name {
   final index = Platform.environment['DARAVEL_PROCESS_INDEX'];
   return index == null ? '${Isolate.current.debugName}' : 'process-$index';
+}
+
+final class _Logs extends ServiceProvider {
+  @override
+  void boot(Container container) {
+    if (Platform.environment['BOOT_LOG'] case final then?) {
+      container.make<Logger>().addHandler(_KeptLog(then));
+    }
+  }
+}
+
+/// Made in the zone of the boot, which guards the server against errors
+/// that nothing caught.
+final class _KeptLog implements LogHandler {
+  _KeptLog(this.then);
+
+  /// What `close()` does: `fails`, `hangs`, `strays` (an error that nothing
+  /// waits for, and then it hangs), `fails elsewhere` (it waits for work
+  /// that fails in the zone of the boot), or nothing more.
+  final String then;
+
+  final List<String> _lines = [];
+  final Completer<void> _work = Completer<void>();
+
+  @override
+  void handle(LogRecord record) => _lines.add(record.message);
+
+  @override
+  Future<void> close() async {
+    // A facade, as a handler that writes to the database uses.
+    final name = Config.get<String>('app.name');
+    stdout.writeln('kept for $name: ${_lines.join(' | ')}');
+    switch (then) {
+      case 'fails':
+        throw StateError('the log handler failed');
+      case 'hangs':
+        await Completer<void>().future;
+      case 'strays':
+        unawaited(Future<void>.error(StateError('nothing waits for this')));
+        await Completer<void>().future;
+      case 'fails elsewhere':
+        _work.completeError(StateError('the work of the handler failed'));
+        await _work.future;
+    }
+  }
 }
 
 final class _Traced extends ServiceProvider {
