@@ -570,6 +570,14 @@ list encrypted here is an array in Laravel and the other way round (a PHP
 object arrives as `PhpObject`). Payloads made by Daravel 1.17 or earlier,
 which held JSON, still decrypt.
 
+On Linux, the system's `libcrypto` (OpenSSL 3, `libcrypto.so.3`) does the
+encrypting and the HMACs, those of `HS256` tokens too: the same payloads, and
+about 20 µs less for a request with an encrypted session cookie. Where the
+library is missing (`debian:bookworm-slim` has it only with `ca-certificates`
+or `libssl3` installed), on other systems, or with `DARAVEL_NATIVE_CRYPT=false`
+in the environment of the process (it is not read from `.env`), the Dart
+implementation does it.
+
 ## Authorization
 
 <!-- include: packages/daravel/test/docs/security_examples_test.dart#auth-policy -->

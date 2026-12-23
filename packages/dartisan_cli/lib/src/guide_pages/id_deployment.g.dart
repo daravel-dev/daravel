@@ -1400,6 +1400,12 @@ TRUSTED_HEADERS=for,proto
 
 Tanpa itu, header `X-Forwarded-*` diabaikan.
 
+Proxy itu juga menjauhkan klien yang lambat dari aplikasi. Tanpa proxy, pada
+`dart:io`, klien yang tidak pernah menyelesaikan bagian awal request-nya
+(baris request dan header) menahan koneksinya selama 1 sampai 2 kali
+`HTTP_IDLE_TIMEOUT` (default 60 detik): turunkan nilainya bila tidak ada apa
+pun di depan aplikasi.
+
 Pada [engine native](#engine-http-native-eksperimental) proxy itu bukan
 pilihan: proxy itu harus membingkai ulang body request (buffering request
 bawaan nginx, Caddy, HAProxy), dan tidak ada klien yang menjangkau engine

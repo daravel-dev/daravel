@@ -136,7 +136,9 @@ files.
 `withSession()`, in either order. It is Laravel's `redis` driver: a session is
 the key `REDIS_PREFIX` + `CACHE_PREFIX` + session id, holding the payload as
 PHP's `serialize()` writes a string, and it expires `SESSION_LIFETIME` minutes
-after the last request that saved it. Redis expires sessions, so no garbage
+after the last request that saved it. A request that leaves the session as it
+found it renews it with `PEXPIRE` and does not write it again; a Redis user
+without that command gets it written. Redis expires sessions, so no garbage
 collection runs. It uses the `default` Redis connection, as Laravel does when
 `SESSION_CONNECTION` is unset; `SESSION_CONNECTION=cache` picks the cache's
 (`REDIS_CACHE_DB`), and a name that is not a Redis connection stops the boot.
@@ -282,7 +284,9 @@ Every driver of the framework does this in one step (`SET ... XX` in Redis, an
 `UPDATE` in the database), except the `file` driver and the `file` cache store:
 there a moment is left between the look and the write. A `SessionHandler` of
 your own does it by implementing `ReplacingSessionHandler`; for one that does
-not, the session is read again before it is written.
+not, the session is read again before it is written. One that can extend the
+life of a session without its payload implements `RenewingSessionHandler`, and
+is asked for that when nothing in the session has changed.
 
 Log in, log out and call `regenerate(destroy: true)` outside `DB.transaction`.
 With the `database` driver, or the `cache` driver on a `database` store, a
@@ -295,7 +299,8 @@ session cookie.
 ### Read-only sessions for polling routes
 
 Every request writes its session back after the response, the last one to
-end winning. A route that polls (htmx, an SSE fallback, a countdown) can
+end winning (in Redis, every request that changed something in it; the
+previous URL and the ageing of flash data are changes). A route that polls (htmx, an SSE fallback, a countdown) can
 undo what a form did meanwhile: a poll that loaded the session before an
 item went into the cart saves the cart without it, and one that comes
 before the next page uses up the flash message. Give such a route a

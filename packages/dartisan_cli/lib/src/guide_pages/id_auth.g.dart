@@ -606,6 +606,14 @@ list yang dienkripsi di sini menjadi array di Laravel, dan sebaliknya (objek
 PHP tiba sebagai `PhpObject`). Payload buatan Daravel 1.17 atau sebelumnya,
 yang berisi JSON, tetap bisa didekripsi.
 
+Di Linux, `libcrypto` milik sistem (OpenSSL 3, `libcrypto.so.3`) yang
+mengerjakan enkripsi dan HMAC, termasuk HMAC token `HS256`: payload-nya sama,
+dan request dengan cookie session terenkripsi lebih hemat sekitar 20 µs. Bila
+pustaka itu tidak ada (`debian:bookworm-slim` baru memilikinya bila
+`ca-certificates` atau `libssl3` dipasang), di sistem lain, atau dengan
+`DARAVEL_NATIVE_CRYPT=false` di environment proses (tidak dibaca dari `.env`),
+implementasi Dart yang mengerjakannya.
+
 ## Otorisasi
 
 <!-- include: packages/daravel/test/docs/security_examples_test.dart#auth-policy -->

@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:typed_data';
 
 /// How [RedisStore] writes values that are not numbers
 /// (`REDIS_SERIALIZER`). Both are always read.
@@ -21,6 +22,9 @@ abstract final class PhpSerializer {
   /// [value] as `serialize($value)` writes it; anything that is not JSON
   /// is first turned into JSON's values (`toJson()`).
   static String encode(Object? value) {
+    if (value is String) {
+      return 's:${_utf8Length(value)}:"$value";';
+    }
     final out = StringBuffer();
     _write(out, _plain(value));
     return out.toString();
@@ -46,7 +50,7 @@ abstract final class PhpSerializer {
       case final double number:
         out.write('d:${_double(number)};');
       case final String text:
-        out.write('s:${utf8.encode(text).length}:"$text";');
+        out.write('s:${_utf8Length(text)}:"$text";');
       case final List<Object?> list:
         out.write('a:${list.length}:{');
         for (var i = 0; i < list.length; i++) {
@@ -64,6 +68,16 @@ abstract final class PhpSerializer {
       default:
         throw ArgumentError.value(value, 'value', 'cannot be serialized');
     }
+  }
+
+  static int _utf8Length(String text) {
+    final units = text.length;
+    for (var i = 0; i < units; i++) {
+      if (text.codeUnitAt(i) >= 0x80) {
+        return utf8.encode(text).length;
+      }
+    }
+    return units;
   }
 
   static String _double(double number) {
@@ -86,11 +100,25 @@ abstract final class PhpSerializer {
 
   /// Whether [raw] starts as `serialize()` output does.
   static bool looksSerialized(String raw) =>
-      raw == 'N;' || RegExp(r'^[bidsaOE]:').hasMatch(raw);
+      raw.length >= 2 &&
+      switch (raw.codeUnitAt(0)) {
+        0x62 ||
+        0x69 ||
+        0x64 ||
+        0x73 ||
+        0x61 ||
+        0x4F ||
+        0x45 => raw.codeUnitAt(1) == 0x3A,
+        0x4E => raw == 'N;',
+        _ => false,
+      };
 
   /// The value `serialize()` wrote in [raw]; [FormatException] when it is
   /// not one (or uses what Daravel cannot read: references, `C:` classes).
   static Object? decode(String raw) {
+    if (_text(raw) case final text?) {
+      return text;
+    }
     final reader = _Reader(utf8.encode(raw));
     final value = reader.value();
     if (reader.offset != reader.bytes.length) {
@@ -100,10 +128,37 @@ abstract final class PhpSerializer {
   }
 }
 
+/// The text in [raw] when that is `s:<length>:"<text>";` and nothing else,
+/// as a session is.
+String? _text(String raw) {
+  final end = raw.length - 2;
+  if (end < 5 || raw.codeUnitAt(0) != 0x73 || raw.codeUnitAt(1) != 0x3A) {
+    return null;
+  }
+  var at = 2;
+  var length = 0;
+  for (; at < end && at < 14; at++) {
+    final digit = raw.codeUnitAt(at) - 0x30;
+    if (digit < 0 || digit > 9) {
+      break;
+    }
+    length = length * 10 + digit;
+  }
+  if (at == 2 || !raw.startsWith(':"', at) || !raw.startsWith('";', end)) {
+    return null;
+  }
+  at += 2;
+  if (at > end) {
+    return null;
+  }
+  final text = raw.substring(at, end);
+  return PhpSerializer._utf8Length(text) == length ? text : null;
+}
+
 final class _Reader {
   _Reader(this.bytes);
 
-  final List<int> bytes;
+  final Uint8List bytes;
   int offset = 0;
 
   Never _fail(String message) => throw FormatException(message, null, offset);
@@ -126,7 +181,7 @@ final class _Reader {
     if (offset >= bytes.length) {
       _fail('Unexpected end.');
     }
-    return utf8.decode(bytes.sublist(start, offset++));
+    return utf8.decode(Uint8List.sublistView(bytes, start, offset++));
   }
 
   int _int(int end) =>
@@ -135,10 +190,10 @@ final class _Reader {
   String _string() {
     final length = _int(0x3a); // s:<length>:"...";
     _expect(0x22);
-    if (offset + length > bytes.length) {
+    if (length < 0 || length > bytes.length - offset) {
       _fail('String longer than the value.');
     }
-    final text = utf8.decode(bytes.sublist(offset, offset + length));
+    final text = const Utf8Decoder().convert(bytes, offset, offset + length);
     offset += length;
     _expect(0x22);
     return text;
@@ -199,9 +254,8 @@ final class _Reader {
       entries[key is String ? _property(key) : key] = value();
     }
     _expect(0x7d);
-    final keys = entries.keys.toList();
-    final isList = [for (var i = 0; i < keys.length; i++) i]
-        .every((i) => keys[i] == i);
+    var next = 0;
+    final isList = entries.keys.every((key) => key == next++);
     return isList
         ? entries.values.toList()
         : {for (final MapEntry(:key, :value) in entries.entries) '$key': value};

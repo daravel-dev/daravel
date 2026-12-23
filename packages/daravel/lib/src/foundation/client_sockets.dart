@@ -40,14 +40,16 @@ abstract final class ClientSockets {
 
   /// What opens the connection of [client] (its name in the log) to [host],
   /// or null when it is `dart:io`: nothing else was given to [use], the
-  /// connection is [secure], or [host] is a unix socket.
+  /// connection is [secure], [host] is a unix socket, or the zone has
+  /// [IOOverrides].
   static RawSocketOpener? openerFor(
     Object host, {
     required String client,
     bool secure = false,
   }) {
     final opener = _opener;
-    if (opener == null) return null;
+    // Who overrides the sockets of a zone wants those.
+    if (opener == null || IOOverrides.current != null) return null;
     final unix =
         host is InternetAddress && host.type == InternetAddressType.unix;
     if (!secure && !unix) return opener;

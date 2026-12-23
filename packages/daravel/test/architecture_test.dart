@@ -518,8 +518,9 @@ const Map<String, (int, String)> _knownLongLived = {
   'http/graceful_server_socket.dart': (1, 'the server socket, at start'),
   'http/multipart.dart': (2, 'per request body'),
   'http/request_framing.dart': (
-    1,
-    'per connection: dart:io reads it through the framing check',
+    2,
+    'per connection: dart:io reads it through the framing check; per '
+        'response held in memory: its head, kept until its body comes',
   ),
   'http/realtime.dart': (
     2,
@@ -527,9 +528,9 @@ const Map<String, (int, String)> _knownLongLived = {
         'with the response',
   ),
   'http/request.dart': (
-    1,
-    'per request body read; one refused while reading is left to the '
-        'server, which answers and closes the connection',
+    2,
+    'per request body read, whole or as a stream; one refused while reading '
+        'is left to the server, which answers and closes the connection',
   ),
   'http/response.dart': (
     1,

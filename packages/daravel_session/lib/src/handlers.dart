@@ -54,6 +54,17 @@ abstract interface class ReplacingSessionHandler implements SessionHandler {
   Future<bool> remove(String id);
 }
 
+/// A [ReplacingSessionHandler] that can give a session its whole life again
+/// without its payload, for a request that changed nothing in it.
+abstract interface class RenewingSessionHandler
+    implements ReplacingSessionHandler {
+  /// Does for session [id] what [replace] with the payload it holds would do:
+  /// it lives for its lifetime from now, and the answer is whether the store
+  /// still held it. Null, and nothing done, when this store cannot: the
+  /// session is then written.
+  Future<bool?> renew(String id);
+}
+
 /// A [SessionHandler] whose [SessionHandler.gc] does a bounded part of the
 /// sweep per call and holds no database connection, so the session
 /// middleware runs it detached from the request ([SessionGarbageCollector])
@@ -396,10 +407,10 @@ final class DatabaseSessionHandler implements ReplacingSessionHandler {
 /// Sessions in a cache store, Laravel's `CacheBasedSessionHandler`: the
 /// payload is the value under the session id (after the store's and the
 /// repository's prefixes) and expires after [lifetime], renewed by every
-/// write. The `cache` driver uses the store `SESSION_STORE` names;
-/// `daravel_redis` builds the `redis` driver on it with Laravel's key
-/// layout.
-final class CacheSessionHandler implements ReplacingSessionHandler {
+/// write, and by [renew] for a request that changed nothing. The `cache`
+/// driver uses the store `SESSION_STORE` names; `daravel_redis` builds the
+/// `redis` driver on it with Laravel's key layout.
+final class CacheSessionHandler implements RenewingSessionHandler {
   /// Sessions in [cache], each kept for [lifetime] after its last write.
   CacheSessionHandler(this.cache, {required this.lifetime});
 
@@ -415,14 +426,24 @@ final class CacheSessionHandler implements ReplacingSessionHandler {
   /// error would refuse its visitor for as long as the cookie lives. The
   /// visitor gets a session with a new id.
   @override
-  Future<String?> read(String id) =>
-      ServiceUnavailableHttpException.guard(() async {
-        try {
-          return await cache.getStrict<String>(id);
-        } on DamagedCacheEntryException {
-          return null;
-        }
-      });
+  Future<String?> read(String id) async {
+    try {
+      return await cache.getStrict<String>(id);
+    } on DamagedCacheEntryException {
+      return null;
+    } on ServiceUnavailableHttpException {
+      rethrow;
+    } on Exception catch (error, stack) {
+      _unavailable(error, stack);
+    }
+  }
+
+  /// What [ServiceUnavailableHttpException.guard] makes of [error].
+  static Never _unavailable(Exception error, StackTrace stack) =>
+      Error.throwWithStackTrace(
+        ServiceUnavailableHttpException('Service Unavailable', error),
+        stack,
+      );
 
   /// Stores the session; a [ServiceUnavailableHttpException] when the cache
   /// does not take it, as from [destroy].
@@ -440,6 +461,41 @@ final class CacheSessionHandler implements ReplacingSessionHandler {
         () => cache.replace(id, payload, ttl: lifetime),
       );
 
+  /// Whether [cache] may not extend the life of an entry ([_forbidden]).
+  bool _writesOnly = false;
+
+  /// What Redis answers when the user may not run a command, or it has none
+  /// of that name. Any other error (`BUSY`, `MISCONF`) passes.
+  static final RegExp _forbidden = RegExp(r'\bNOPERM\b|unknown command');
+
+  /// As [replace], with [CacheRepository.touch], in a store that other servers
+  /// share and that does it in one step (Redis): there it spares the payload
+  /// its way. The table of the `database` store has to be written either way,
+  /// and MySQL does not count a row that keeps its expiry of whole seconds.
+  @override
+  Future<bool?> renew(String id) async {
+    final store = cache.store;
+    if (_writesOnly ||
+        store is! TouchableCacheStore ||
+        store is DatabaseStore ||
+        store.scope != StateScope.cluster ||
+        lifetime <= Duration.zero) {
+      return null;
+    }
+    try {
+      return await cache.touch(id, lifetime);
+    } on CacheUnreachableException catch (error, stack) {
+      _unavailable(error, stack);
+    } on Exception catch (error) {
+      // 1.32 did not need `PEXPIRE` here: a user without it gets the session
+      // written, from now on without asking first.
+      if (_forbidden.hasMatch('$error')) {
+        _writesOnly = true;
+      }
+      return null;
+    }
+  }
+
   @override
   Future<void> destroy(String id) async {
     await remove(id);
@@ -456,7 +512,7 @@ final class CacheSessionHandler implements ReplacingSessionHandler {
 
 /// Sessions in this isolate's memory: tests and tools. Laravel's `array`
 /// driver, which likewise forgets everything when the process ends.
-final class ArraySessionHandler implements ReplacingSessionHandler {
+final class ArraySessionHandler implements RenewingSessionHandler {
   /// Sessions in memory, for tests.
   ArraySessionHandler({required this.lifetime});
 
@@ -493,6 +549,16 @@ final class ArraySessionHandler implements ReplacingSessionHandler {
       return false;
     }
     _sessions[id] = (payload, Clock.now());
+    return true;
+  }
+
+  @override
+  Future<bool> renew(String id) async {
+    final held = _sessions[id];
+    if (held == null) {
+      return false;
+    }
+    _sessions[id] = (held.$1, Clock.now());
     return true;
   }
 
