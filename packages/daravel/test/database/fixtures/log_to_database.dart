@@ -50,9 +50,10 @@ final class _Fails extends ServiceProvider {
 }
 
 /// An application with a log handler that writes to its database, which is
-/// used, logs and shuts down, or serves until a signal. Prints how that
-/// ended.
+/// used, logs and shuts down, or serves until a signal. Prints a line when
+/// it begins, and how that ended.
 Future<void> main(List<String> args) async {
+  stdout.writeln('begun');
   final [env, then, provider, how] = args;
   Application create() =>
       Application.configure(basePath: Directory.systemTemp.path)
