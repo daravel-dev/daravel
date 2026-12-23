@@ -1,20 +1,29 @@
+// ClientSockets, as the native engine, is experimental (#762).
+// ignore_for_file: experimental_member_use
+
 import 'dart:async';
 import 'dart:collection';
 import 'dart:io';
-import 'dart:typed_data';
+
+import 'package:daravel/daravel.dart' show ClientSockets;
+import 'package:meta/meta.dart';
 
 import 'config.dart';
 import 'resp.dart';
+import 'wire.dart';
 
 /// One socket to Redis or Valkey (RESP2).
 ///
 /// Commands are written as they come and replies matched in order, so
 /// commands sent without awaiting each other share round trips
-/// (pipelining); writes made in the same microtask leave in one packet. A
-/// command that times out closes the connection, since the replies after
-/// it could no longer be matched. The server may still run a command that
-/// was written and got no reply: one sent with an `undo` ([send]) is
-/// followed by that command when the connection is closed this way.
+/// (pipelining). A command that finds the connection idle is written at the
+/// end of its microtask; while replies are on their way, commands wait for
+/// the event loop to come round, so that those of concurrent requests leave
+/// in one write. A command that times out closes the connection, since the
+/// replies after it could no longer be matched. The server may still run a
+/// command that was written and got no reply: one sent with an `undo`
+/// ([send]) is followed by that command when the connection is closed this
+/// way.
 ///
 /// A connection in subscriber mode ([subscriber]) hands every message to
 /// [onMessage] instead.
@@ -22,28 +31,12 @@ final class RedisConnection {
   RedisConnection._(this._socket, this.config, {this.onMessage}) {
     _decoder = RespDecoder(_onValue);
     _subscription = _socket.listen(
-      (chunk) {
-        try {
-          _decoder.add(chunk);
-        } on FormatException catch (error) {
-          _fail(RedisConnectionException('Malformed reply: ${error.message}'));
-          unawaited(close());
-        }
-      },
-      // The server closed the connection, or it failed: this side is
-      // closed too, or its socket keeps the process alive after the client
-      // has opened another one (#622). What waited has failed by then, so
-      // [close] has no undo to write.
-      onError: (Object error) {
-        _fail(RedisConnectionException('Connection failed: $error'));
-        unawaited(close());
-      },
-      onDone: () {
-        _fail(const RedisConnectionException('Connection closed.'));
-        unawaited(close());
-      },
+      _onEvent,
+      onError: (Object error) => _ended('Connection failed: $error'),
+      onDone: () => _ended('Connection closed.'),
       cancelOnError: true,
     );
+    _socket.setOption(SocketOption.tcpNoDelay, true);
   }
 
   /// Opens a connection and authenticates (`AUTH`), then selects the
@@ -96,9 +89,10 @@ final class RedisConnection {
     return connection;
   }
 
-  /// Opens the socket: a TLS one is read and written raw, since a
-  /// [SecureSocket] handshake under way cannot be ended (#854).
-  static Future<_Transport> _connect(
+  /// Opens the socket: raw, since a [SecureSocket] handshake under way cannot
+  /// be ended (#854), and since a plain one may be an engine's
+  /// ([ClientSockets]).
+  static Future<RawSocket> _connect(
     RedisConnectionConfig config,
     Future<void>? cancel,
   ) async {
@@ -126,15 +120,18 @@ final class RedisConnection {
       }),
     );
     try {
-      if (!config.tls) {
-        final task = await Socket.startConnect(config.host, config.port);
-        return _SocketTransport(
-          await _unless(
-            task.socket,
-            givenUp.future,
-            end: task.cancel,
-            discard: (socket) => socket.destroy(),
-          ),
+      final opener = ClientSockets.openerFor(
+        config.host,
+        client: 'Redis',
+        secure: config.tls,
+      );
+      if (opener != null) {
+        // It cannot be ended: a socket that comes too late is closed.
+        return await _unless(
+          opener(config.host, config.port, timeout: config.connectTimeout),
+          givenUp.future,
+          end: () {},
+          discard: (raw) => raw.close(),
         );
       }
       final task = await RawSocket.startConnect(config.host, config.port);
@@ -144,17 +141,18 @@ final class RedisConnection {
         end: task.cancel,
         discard: (raw) => raw.close(),
       );
+      if (!config.tls) {
+        return raw;
+      }
       step = 'TLS handshake';
       // A handshake that fails closes the socket itself.
-      return _SecureTransport(
-        await _unless(
-          RawSecureSocket.secure(raw, host: config.host),
-          givenUp.future,
-          // Ends the handshake: the TLS layer holds this socket and reports
-          // nothing more once it is closed.
-          end: raw.close,
-          discard: (secure) => secure.close(),
-        ),
+      return await _unless<RawSocket>(
+        RawSecureSocket.secure(raw, host: config.host),
+        givenUp.future,
+        // Ends the handshake: the TLS layer holds this socket and reports
+        // nothing more once it is closed.
+        end: raw.close,
+        discard: (secure) => secure.close(),
       );
     } on RedisConnectionException {
       rethrow;
@@ -167,14 +165,24 @@ final class RedisConnection {
     }
   }
 
-  final _Transport _socket;
+  final RawSocket _socket;
 
   /// The connection settings.
   final RedisConnectionConfig config;
   late final RespDecoder _decoder;
-  late final StreamSubscription<Uint8List> _subscription;
-  final Queue<_Pending> _pending = Queue<_Pending>();
-  final BytesBuilder _out = BytesBuilder(copy: false);
+  late final StreamSubscription<RawSocketEvent> _subscription;
+
+  /// Where the timers and the writes of this connection run, whichever
+  /// request they serve.
+  final Zone _zone = Zone.current;
+  final ListQueue<RedisCommand<Object?>> _pending =
+      ListQueue<RedisCommand<Object?>>();
+
+  final CommandBuffer _out = CommandBuffer();
+
+  /// How many bytes of [_out] are ready to be written: up to the command
+  /// that was the last at the last [_flush].
+  int _ready = 0;
 
   /// How many commands at the end of [_pending] are not written yet.
   int _unwritten = 0;
@@ -221,58 +229,170 @@ final class RedisConnection {
     Duration? timeout,
     RedisUndo? undo,
   }) {
+    final command = RedisCommand<Object?>(
+      args,
+      _asItIs,
+      limit: timeout ?? config.commandTimeout,
+      undo: undo,
+    );
+    enqueue(command);
+    return command.future;
+  }
+
+  static Object? _asItIs(Object? reply) => reply;
+
+  /// Sends [command] behind those sent before; what goes wrong is its result.
+  @internal
+  void enqueue(RedisCommand<Object?> command) {
     if (_closed) {
-      return Future<Object?>.error(
+      command.fail(
         const RedisConnectionException('Connection closed.'),
+        StackTrace.current,
       );
+      return;
     }
     if (_pending.length >= config.maxInFlight) {
-      return Future<Object?>.error(
+      command.fail(
         RedisOverloadedException(
           '${_pending.length} commands are waiting on ${config.redacted}.',
         ),
+        StackTrace.current,
       );
+      return;
     }
-    final reply = Completer<Object?>();
-    _pending.add(_Pending(reply, undo, _clock.elapsed));
+    try {
+      _out.add(command.args);
+    } on Object catch (error, stack) {
+      command.fail(error, stack);
+      return;
+    }
+    final now = _clock.elapsedMicroseconds;
+    command._sent = now;
+    _pending.add(command);
     _unwritten++;
-    _write(encodeCommand(args));
-    final limit = timeout ?? config.commandTimeout;
-    if (limit == Duration.zero) {
-      return reply.future;
+    _scheduleFlush();
+    final limit = command.limit.inMicroseconds;
+    if (limit > 0) {
+      final deadline = command._deadline = now + limit;
+      if (_timer == null || deadline < _wakeAt) {
+        _wake(deadline, now);
+      }
     }
-    return reply.future.timeout(
-      limit,
-      onTimeout: () {
-        // The replies after this one could no longer be matched.
-        unawaited(close());
-        throw RedisConnectionException(
-          '${args.first} timed out after ${limit.inMilliseconds}ms.',
-        );
-      },
-    );
   }
 
   /// Writes [args] without waiting for a reply (`SUBSCRIBE` on a
   /// subscriber connection).
   void write(List<Object?> args) {
     if (!_closed) {
-      _write(encodeCommand(args));
+      _out.add(args);
+      _scheduleFlush();
     }
   }
 
-  void _write(Uint8List bytes) {
-    _out.add(bytes);
-    if (!_flushScheduled) {
-      _flushScheduled = true;
-      scheduleMicrotask(() {
-        _flushScheduled = false;
-        if (!_closed && _out.isNotEmpty) {
-          _socket.add(_out.takeBytes());
-          _unwritten = 0;
-        }
-      });
+  // ---- writing ----
+
+  /// So much is written without waiting for the event loop.
+  static const int _batch = 64 * 1024;
+
+  void _scheduleFlush() {
+    if (_flushScheduled) {
+      return;
     }
+    _flushScheduled = true;
+    // Replies are on their way when more commands wait than were just
+    // added. Commands that come within a turn of the loop, from requests
+    // that go on one after the other, then leave together: a write costs
+    // more than all else a command does. The turn is over at once when
+    // nothing else is to be done.
+    if (_pending.length > _unwritten && _out.length - _ready < _batch) {
+      _zone.createTimer(Duration.zero, _flush);
+    } else {
+      _zone.scheduleMicrotask(_flush);
+    }
+  }
+
+  void _flush() {
+    _flushScheduled = false;
+    if (_closed) {
+      return;
+    }
+    if (_unwritten > 0) {
+      final now = _clock.elapsedMicroseconds;
+      final first = _pending.length - _unwritten;
+      if (now - _pending.elementAt(first)._sent > _late) {
+        // This isolate was busy in between. Their time begins now: the server
+        // has not heard of them yet.
+        for (final command in _pending.skip(first)) {
+          if (command._deadline != 0) {
+            command._deadline = now + command.limit.inMicroseconds;
+          }
+        }
+      }
+    }
+    _ready = _out.length;
+    _unwritten = 0;
+    _writeReady();
+  }
+
+  /// Writes what is ready, as far as the socket takes it; the rest when it
+  /// has room.
+  void _writeReady() {
+    var at = 0;
+    while (at < _ready) {
+      final written = _socket.write(_out.bytes, at, _ready - at);
+      if (written == 0) {
+        _socket.writeEventsEnabled = true;
+        break;
+      }
+      at += written;
+    }
+    if (at > 0) {
+      _out.discard(at);
+      _ready -= at;
+    }
+    if (_ready == 0 && _undoing != null) {
+      // The undo commands are out: this side has no more to say.
+      _socket.shutdown(SocketDirection.send);
+    }
+  }
+
+  // ---- reading ----
+
+  void _onEvent(RawSocketEvent event) {
+    switch (event) {
+      case RawSocketEvent.read:
+        final chunk = _socket.read();
+        if (chunk == null || _undoing != null) {
+          return;
+        }
+        try {
+          _decoder.add(chunk);
+        } on FormatException catch (error) {
+          _ended('Malformed reply: ${error.message}');
+        }
+      case RawSocketEvent.write:
+        if (_ready > 0) {
+          _writeReady();
+        }
+      case RawSocketEvent.readClosed:
+      case RawSocketEvent.closed:
+        _ended('Connection closed.');
+    }
+  }
+
+  /// The server closed the connection, it failed, or its replies cannot be
+  /// read: this side is closed too, or its socket keeps the process alive
+  /// after the client has opened another one (#622). What waited has failed
+  /// by then, so [close] has no undo to write.
+  void _ended(String message) {
+    if (_undoing case final undoing?) {
+      if (!undoing.isCompleted) {
+        undoing.complete();
+      }
+      return;
+    }
+    _fail(RedisConnectionException(message));
+    unawaited(close());
   }
 
   void _onValue(Object? value) {
@@ -288,21 +408,102 @@ final class RedisConnection {
     if (_pending.isEmpty) {
       return;
     }
-    final reply = _pending.removeFirst().reply;
+    final command = _pending.removeFirst();
     if (value is RespError) {
-      reply.completeError(RedisUnavailableException.ofReply(value.message));
+      final error = RedisUnavailableException.ofReply(value.message);
+      if (command.refused?.call(this, command, error) ?? false) {
+        return;
+      }
+      command.fail(error);
     } else {
-      reply.complete(value);
+      command.answer(value);
     }
   }
 
+  // ---- timeouts ----
+
+  /// One timer for all commands: set for the first deadline when a command
+  /// needs it, and looked at again only when it fires, so a command that is
+  /// answered in time costs none.
+  Timer? _timer;
+
+  /// When [_timer] fires, on [_clock].
+  int _wakeAt = 0;
+
+  void _wake(int deadline, int now) {
+    _timer?.cancel();
+    _wakeAt = deadline;
+    // Timers count in whole milliseconds, and may fire within the last one.
+    final wait = deadline - now + 999;
+    _timer = _zone.createTimer(
+      Duration(microseconds: wait < 1000 ? 1000 : wait),
+      _expire,
+    );
+  }
+
+  /// Gives the connection up when a command has waited too long.
+  void _expire() {
+    _timer = null;
+    if (_closed) {
+      return;
+    }
+    if (_flushScheduled) {
+      _flush();
+    }
+    final now = _clock.elapsedMicroseconds;
+    var next = 0;
+    var expired = false;
+    for (final command in _pending) {
+      final deadline = command._deadline;
+      if (deadline == 0) {
+        continue;
+      }
+      if (deadline <= now) {
+        expired = true;
+      } else if (next == 0 || deadline < next) {
+        next = deadline;
+      }
+    }
+    if (!expired) {
+      _looked = false;
+      if (next != 0) {
+        _wake(next, now);
+      }
+      return;
+    }
+    if (now - _wakeAt > _late && !_looked) {
+      // This isolate was busy, and what the server answered meanwhile waits
+      // to be read: that comes first.
+      _looked = true;
+      _wakeAt = now;
+      _timer = _zone.createTimer(Duration.zero, _expire);
+      return;
+    }
+    for (final command in _pending) {
+      if (command._deadline != 0 && command._deadline <= now) {
+        command._failure = RedisConnectionException(
+          '${command.args.first} timed out after '
+          '${command.limit.inMilliseconds}ms.',
+        );
+      }
+    }
+    // The replies after these could no longer be matched.
+    unawaited(close());
+  }
+
+  /// A timer that fires so many microseconds late found the isolate busy.
+  static const int _late = 5000;
+  bool _looked = false;
+
+  // ---- the end ----
+
   void _fail(RedisConnectionException error) {
     _closed = true;
+    _timer?.cancel();
+    _timer = null;
     while (_pending.isNotEmpty) {
-      final reply = _pending.removeFirst().reply;
-      if (!reply.isCompleted) {
-        reply.completeError(error);
-      }
+      final command = _pending.removeFirst();
+      command.fail(command._failure ?? error);
     }
     if (!_done.isCompleted) {
       _done.complete();
@@ -317,10 +518,11 @@ final class RedisConnection {
       return;
     }
     _destroyed = true;
+    // What was not written yet is not written any more.
+    _out.truncate(_ready);
     // The written commands still waiting: the server may run them after
     // this side has given up. (None when the server closed the connection:
     // they have failed already.)
-    final undo = BytesBuilder(copy: false);
     var written = _pending.length - _unwritten;
     for (final command in _pending) {
       if (written-- <= 0) {
@@ -328,46 +530,39 @@ final class RedisConnection {
       }
       if (command.undo case final build?) {
         try {
-          undo.add(encodeCommand(build(_clock.elapsed - command.sent)));
+          final waited = _clock.elapsedMicroseconds - command._sent;
+          _out.add(build(Duration(microseconds: waited)));
         } on Object {
           // No command to undo with: the connection is closed all the
           // same.
         }
       }
     }
+    final undoes = _out.length > _ready;
     _fail(const RedisConnectionException('Connection closed.'));
-    if (undo.isEmpty) {
-      await _subscription.cancel();
-      _socket.destroy();
-      return;
-    }
-    // The undo commands go out, then this side says it has finished
-    // writing. What the server still sends is read and dropped until it
-    // closes its side: a socket destroyed with replies it has not read
-    // resets the connection, and a reset can take the bytes on their way
-    // to the server with it.
-    final ended = Completer<void>();
-    void end() {
-      if (!ended.isCompleted) {
-        ended.complete();
+    if (undoes) {
+      // The undo commands go out, then this side says it has finished
+      // writing. What the server still sends is read and dropped until it
+      // closes its side: a socket destroyed with replies it has not read
+      // resets the connection, and a reset can take the bytes on their way
+      // to the server with it.
+      final undoing = _undoing = Completer<void>();
+      _ready = _out.length;
+      try {
+        _writeReady();
+      } on Object {
+        // The socket takes no more bytes: nothing to undo with.
+        _ended('');
       }
+      await undoing.future.timeout(undoCloseTimeout, onTimeout: () {});
     }
-
-    _subscription
-      ..onData((_) {})
-      ..onError((Object _) => end())
-      ..onDone(end);
-    try {
-      _socket.add(undo.takeBytes());
-      unawaited(_socket.close().then<void>((_) {}, onError: (Object _) {}));
-    } on Object {
-      // The socket takes no more bytes: nothing to undo with.
-      end();
-    }
-    await ended.future.timeout(undoCloseTimeout, onTimeout: () {});
-    await _subscription.cancel();
-    _socket.destroy();
+    unawaited(_subscription.cancel());
+    unawaited(_socket.close().then<void>((_) {}, onError: (Object _) {}));
   }
+
+  /// Completes when the server has closed its side, or the socket has
+  /// failed, after [close] wrote undo commands; null before that.
+  Completer<void>? _undoing;
 
   /// How long [close] waits for the server to close its side after the
   /// undo commands of the commands that were waiting ([send]) went out.
@@ -375,7 +570,7 @@ final class RedisConnection {
 
   bool _destroyed = false;
 
-  /// Measures how long a command has waited ([_Pending.sent]).
+  /// Measures how long a command has waited ([RedisCommand]).
   static final Stopwatch _clock = Stopwatch()..start();
 }
 
@@ -384,18 +579,73 @@ final class RedisConnection {
 /// [waited] since it was sent.
 typedef RedisUndo = List<Object?> Function(Duration waited);
 
-/// A command waiting for its reply.
-final class _Pending {
-  _Pending(this.reply, this.undo, this.sent);
+/// Told that the server has refused [command] on [connection] with [error]:
+/// whether it is taken over, to be sent again ([RedisConnection.enqueue]) or
+/// ended ([RedisCommand.fail], [RedisCommand.answer]).
+@internal
+typedef RedisRefused = bool Function(
+  RedisConnection connection,
+  RedisCommand<Object?> command,
+  RedisCommandException error,
+);
 
-  final Completer<Object?> reply;
+/// A command on its way to its reply ([RedisConnection.enqueue]).
+@internal
+final class RedisCommand<T> {
+  /// The command [args], whose result is what [read] makes of the reply.
+  RedisCommand(
+    this.args,
+    this._read, {
+    required this.limit,
+    this.undo,
+    this.refused,
+  });
+
+  /// What is sent. Each time it is sent again it is what this holds then.
+  final List<Object?> args;
+
+  /// Makes the result of the reply, as soon as that is read and in the zone
+  /// of the connection: it must not ask for the current request.
+  final T Function(Object? reply) _read;
+
+  final Completer<T> _reply = Completer<T>();
+
+  /// The result, or why there is none.
+  Future<T> get future => _reply.future;
+
+  /// How long the reply may take; zero is without limit.
+  final Duration limit;
 
   /// Gives what is sent behind the command when the connection is given
   /// up first.
   final RedisUndo? undo;
 
-  /// When the command was sent, on [RedisConnection._clock].
-  final Duration sent;
+  /// Asked about an error reply before it is the result.
+  RedisRefused? refused;
+
+  /// When the command was sent and when its time is up (0: never), on
+  /// [RedisConnection._clock].
+  int _sent = 0;
+  int _deadline = 0;
+
+  /// The command's own error when the connection is given up for it.
+  RedisConnectionException? _failure;
+
+  /// Ends the command with [reply].
+  void answer(Object? reply) {
+    final T result;
+    try {
+      result = _read(reply);
+    } on Object catch (error, stack) {
+      _reply.completeError(error, stack);
+      return;
+    }
+    _reply.complete(result);
+  }
+
+  /// Ends the command with [error].
+  void fail(Object error, [StackTrace? stack]) =>
+      _reply.completeError(error, stack);
 }
 
 /// What [step] gives, unless [givenUp] completes first: then [end] ends the
@@ -423,176 +673,4 @@ Future<T> _unless<T>(
     }
   });
   return result.future;
-}
-
-/// The socket a [RedisConnection] reads and writes.
-sealed class _Transport {
-  /// Listens to what the server sends.
-  StreamSubscription<Uint8List> listen(
-    void Function(Uint8List chunk) onData, {
-    required void Function(Object error) onError,
-    required void Function() onDone,
-    required bool cancelOnError,
-  });
-
-  /// Writes [bytes] after what was added before.
-  void add(Uint8List bytes);
-
-  /// Ends the writing side once what was added is written; the server
-  /// still sends what it has to.
-  Future<void> close();
-
-  /// Closes the socket at once.
-  void destroy();
-}
-
-final class _SocketTransport implements _Transport {
-  _SocketTransport(this._socket) {
-    _socket.setOption(SocketOption.tcpNoDelay, true);
-    // Once the socket has written, a reset or a failed write completes its
-    // `done` with the error, while the listener is told of it too (or of
-    // the end of the socket that failed to write): what waited fails
-    // there. Unheard, `done` would carry the error out of the zone as an
-    // uncaught one (#893).
-    unawaited(_socket.done.then<void>((_) {}, onError: (Object _) {}));
-  }
-
-  final Socket _socket;
-
-  @override
-  StreamSubscription<Uint8List> listen(
-    void Function(Uint8List chunk) onData, {
-    required void Function(Object error) onError,
-    required void Function() onDone,
-    required bool cancelOnError,
-  }) => _socket.listen(
-    onData,
-    onError: onError,
-    onDone: onDone,
-    cancelOnError: cancelOnError,
-  );
-
-  @override
-  void add(Uint8List bytes) => _socket.add(bytes);
-
-  @override
-  Future<void> close() => _socket.close();
-
-  @override
-  void destroy() => _socket.destroy();
-}
-
-/// A TLS socket, read and written as [Socket] would do it over the raw
-/// socket. (`dart:io` makes no [Socket] of a [RawSecureSocket], and a
-/// [SecureSocket] handshake cannot be ended, #854.)
-final class _SecureTransport implements _Transport {
-  _SecureTransport(this._socket) {
-    _socket.setOption(SocketOption.tcpNoDelay, true);
-    _events = _socket.listen(
-      _onEvent,
-      onError: (Object error, StackTrace stack) {
-        if (!_input.isClosed) {
-          _input
-            ..addError(error, stack)
-            ..close();
-        }
-      },
-      onDone: _endInput,
-      cancelOnError: true,
-    );
-  }
-
-  final RawSecureSocket _socket;
-  late final StreamSubscription<RawSocketEvent> _events;
-  final StreamController<Uint8List> _input = StreamController(sync: true);
-
-  /// What is added and not written yet; [_offset] bytes of the first are.
-  final Queue<Uint8List> _output = Queue<Uint8List>();
-  int _offset = 0;
-  bool _closing = false;
-  bool _destroyed = false;
-
-  void _onEvent(RawSocketEvent event) {
-    switch (event) {
-      case RawSocketEvent.read:
-        if (_socket.read() case final chunk? when !_input.isClosed) {
-          _input.add(chunk);
-        }
-      case RawSocketEvent.write:
-        _flush();
-      case RawSocketEvent.readClosed:
-      case RawSocketEvent.closed:
-        _endInput();
-    }
-  }
-
-  void _endInput() {
-    if (!_input.isClosed) {
-      unawaited(_input.close());
-    }
-  }
-
-  void _flush() {
-    while (_output.isNotEmpty) {
-      final chunk = _output.first;
-      _offset += _socket.write(chunk, _offset);
-      if (_offset < chunk.length) {
-        // The rest when the TLS layer has room.
-        _socket.writeEventsEnabled = true;
-        return;
-      }
-      _output.removeFirst();
-      _offset = 0;
-    }
-    if (_closing) {
-      _socket.shutdown(SocketDirection.send);
-    }
-  }
-
-  @override
-  StreamSubscription<Uint8List> listen(
-    void Function(Uint8List chunk) onData, {
-    required void Function(Object error) onError,
-    required void Function() onDone,
-    required bool cancelOnError,
-  }) => _input.stream.listen(
-    onData,
-    onError: onError,
-    onDone: onDone,
-    cancelOnError: cancelOnError,
-  );
-
-  @override
-  void add(Uint8List bytes) {
-    if (_closing || _destroyed) {
-      return;
-    }
-    _output.add(bytes);
-    if (_output.length == 1) {
-      _flush();
-    }
-  }
-
-  @override
-  Future<void> close() async {
-    if (_closing || _destroyed) {
-      return;
-    }
-    _closing = true;
-    if (_output.isEmpty) {
-      _flush();
-    }
-  }
-
-  @override
-  void destroy() {
-    if (_destroyed) {
-      return;
-    }
-    _destroyed = true;
-    _output.clear();
-    unawaited(_events.cancel());
-    unawaited(_socket.close().then<void>((_) {}, onError: (Object _) {}));
-    _endInput();
-  }
 }
