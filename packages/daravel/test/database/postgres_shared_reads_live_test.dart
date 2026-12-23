@@ -259,6 +259,53 @@ void main() {
     expect(ofTenants, 60);
   });
 
+  test('A read behind a lock is stopped by the server\'s own time limit: the '
+      'others with it are answered, and none is lost', () async {
+    const role = 'shared_reads_limited';
+    await admin.unprepared(
+      'DROP ROLE IF EXISTS $role; '
+      "CREATE ROLE $role LOGIN PASSWORD '${Uri.decodeComponent(secret)}'; "
+      "ALTER ROLE $role SET statement_timeout = '300ms'; "
+      'GRANT SELECT ON $table TO $role; '
+      'CREATE TABLE ${table}_locked (id bigint); '
+      'GRANT SELECT ON ${table}_locked TO $role;',
+    );
+    addTearDown(
+      () => admin.unprepared(
+        'DROP TABLE ${table}_locked; '
+        'REVOKE ALL ON $table FROM $role; DROP ROLE $role;',
+      ),
+    );
+    final driver = await open(pool: 1, as: role);
+    const locked = 'SELECT id FROM ${table}_locked WHERE id > \$1';
+    await many(driver, 10);
+    await driver.select(locked, [0]);
+    await admin.transaction((tx) async {
+      await tx.execute('LOCK TABLE ${table}_locked');
+      final before = many(driver, 4);
+      final stopped = driver
+          .select(locked, [0])
+          .then<Object>((rows) => rows, onError: (Object e) => e);
+      final behind = many(driver, 5, from: 100);
+      expect(await before, everyElement(true));
+      expect(
+        await stopped,
+        isA<pg.ServerException>().having((e) => e.code, 'code', '57014'),
+      );
+      expect(await behind, everyElement(true));
+      // It was long: from now on it has its connection alone, and is stopped
+      // there.
+      expect(
+        await driver
+            .select(locked, [0])
+            .then<Object>((rows) => rows, onError: (Object e) => e),
+        isA<pg.ServerException>(),
+      );
+    });
+    expect(await driver.select(locked, [0]), isEmpty);
+    expect(await many(driver, 20), everyElement(true));
+  });
+
   test('A big answer that nobody looks at holds up no other read', () async {
     final driver = await open(pool: 1);
     await many(driver, 20);
