@@ -7,7 +7,7 @@ import 'package:test/test.dart';
 import '../support/temp_directory.dart';
 
 /// What happens to a request that takes the place of an ended entry.
-enum _Trouble { lockLost, refreshFails, forgetFails, none }
+enum _Trouble { lockLost, refreshFails, late, none }
 
 /// Holds a damaged entry that is past its time, and gives the request that
 /// takes its place [trouble] once.
@@ -20,16 +20,13 @@ final class _EndedStore
   bool _damaged = true;
   String? _lock;
 
-  /// What the request put in the place of the entry.
-  late (String, Object?) placed;
-
   Never _fail() {
     trouble = _Trouble.none;
     throw const SocketException('cache unreachable');
   }
 
-  /// Puts it there again, as another request that stood still would.
-  Future<bool> placeAgain() => _memory.add(placed.$1, placed.$2);
+  /// Another request with the key, while the first one stands still.
+  Future<void> Function()? meanwhile;
 
   @override
   StateScope get scope => StateScope.cluster;
@@ -46,7 +43,6 @@ final class _EndedStore
   Future<bool> add(String key, Object? value, {Duration? ttl}) async {
     if (_damaged) {
       _damaged = false;
-      placed = (key, value);
     }
     if (trouble == _Trouble.lockLost) {
       trouble = _Trouble.none;
@@ -60,18 +56,28 @@ final class _EndedStore
       _memory.put(key, value, ttl: ttl);
 
   @override
-  Future<bool> forget(String key) async =>
-      trouble == _Trouble.forgetFails ? _fail() : await _memory.forget(key);
+  Future<bool> forget(String key) => _memory.forget(key);
 
   @override
   Future<bool> acquireLock(String name, String owner, Duration ttl) =>
       _memory.acquireLock(_lock = name, owner, ttl);
 
   @override
-  Future<bool> refreshLock(String name, String owner, Duration ttl) async =>
-      trouble == _Trouble.refreshFails
-      ? _fail()
-      : await _memory.refreshLock(name, owner, ttl);
+  Future<bool> refreshLock(String name, String owner, Duration ttl) async {
+    if (trouble == _Trouble.refreshFails) {
+      _fail();
+    }
+    final held = await _memory.refreshLock(name, owner, ttl);
+    if (trouble == _Trouble.late) {
+      // Its answer comes after the lock has ended.
+      trouble = _Trouble.none;
+      await Future<void>.delayed(ttl ~/ 2);
+      // No beat extends it in a process that stands still.
+      await _memory.forceReleaseLock(name);
+      await meanwhile!();
+    }
+    return held;
+  }
 
   @override
   Future<bool> releaseLock(String name, String owner) =>
@@ -89,16 +95,18 @@ void main() {
   late MemoryHandler log;
   late int runs;
   late _EndedStore ended;
-  Future<void> Function()? during;
 
   setUp(() async {
     dir = await Directory.systemTemp.createTemp('idempotent_damaged_');
   });
   tearDown(() => deleteTempDirectory(dir));
 
-  Future<void> boot(String store, [_Trouble trouble = _Trouble.none]) async {
+  Future<void> boot(
+    String store, [
+    _Trouble trouble = _Trouble.none,
+    Duration lockFor = const Duration(seconds: 30),
+  ]) async {
     runs = 0;
-    during = null;
     ended = _EndedStore(trouble);
     app = Application.configure(basePath: dir.path)
         .withEnv({
@@ -110,13 +118,15 @@ void main() {
         .withCacheStore('ended', (_) => ended)
         .withRouting(
           apiPrefix: '',
-          api: (r) => r.post('/orders', (_) async {
-            await during?.call();
-            return Response.json({
-              'order': ++runs,
-              'card': 'ends in 4242',
-            }, status: 201);
-          }).idempotent(),
+          api: (r) => r
+              .post(
+                '/orders',
+                (_) => Response.json({
+                  'order': ++runs,
+                  'card': 'ends in 4242',
+                }, status: 201),
+              )
+              .idempotent(lockFor: lockFor),
         )
         .create();
     await app.boot();
@@ -219,36 +229,32 @@ void main() {
     expect(repeat.headers['idempotency-replayed'], 'true');
   });
 
-  test('a request that lost its lock at a damaged entry past its time does '
-      'not run, and leaves the key taken', () async {
-    await boot('ended', _Trouble.lockLost);
-    expect(((await send()).status, runs), (503, 0));
-    expect(((await send()).status, runs), (409, 0));
-  });
+  /// The key ran once, and a repeat gets that answer.
+  Future<void> expectReplay() async {
+    final repeat = await send();
+    expect((repeat.status, runs), (201, 1));
+    expect(repeat.headers['idempotency-replayed'], 'true');
+  }
 
-  for (final trouble in [_Trouble.refreshFails, _Trouble.forgetFails]) {
-    test('a request that could not reach the store at a damaged entry past '
-        'its time leaves the key free (${trouble.name})', () async {
+  for (final trouble in [_Trouble.lockLost, _Trouble.refreshFails]) {
+    test('a request that is refused at a damaged entry past its time leaves '
+        'the key free (${trouble.name})', () async {
       await boot('ended', trouble);
       final refused = await send();
       expect((refused.status, runs), (503, 0));
       expect(refused.headers['retry-after'], '1');
       expect(((await send()).status, runs), (201, 1));
-      final repeat = await send();
-      expect((repeat.status, runs), (201, 1));
-      expect(repeat.headers['idempotency-replayed'], 'true');
+      await expectReplay();
     });
   }
 
-  test('what takes the place of an ended entry does not keep the answer of a '
-      'request that runs from being stored', () async {
-    await boot('ended');
-    // Another request that found the ended entry too, and stood still.
-    during = () async => expect(await ended.placeAgain(), isTrue);
-    expect(((await send()).status, runs), (201, 1));
-    final repeat = await send();
-    expect((repeat.status, runs), (201, 1));
-    expect(repeat.headers['idempotency-replayed'], 'true');
+  test('a request that stood still at a damaged entry past its time leaves '
+      'the answer of the one that ran meanwhile', () async {
+    await boot('ended', _Trouble.late, const Duration(seconds: 2));
+    ended.meanwhile = () async =>
+        expect(((await send()).status, runs), (201, 1));
+    expect(((await send()).status, runs), (503, 1));
+    await expectReplay();
   });
 
   test('a damaged row ends with the lifetime of the key', () async {

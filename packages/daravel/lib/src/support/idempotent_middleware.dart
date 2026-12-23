@@ -285,18 +285,16 @@ final class IdempotentMiddleware implements Middleware {
             headers: {replayedHeader: 'true'},
           );
         }
-        // Not without the lock: another request may have run meanwhile, so
-        // the key stays taken. When the store cannot say, the key is free,
-        // and a request that did run still writes its record.
+        // Not without the lock: another request may be running. [_ended]
+        // stays in each case. A delete that comes late would take the answer
+        // of the request that ran meanwhile.
         if (!await reach(lock.refresh)) {
-          await reach(() => cache.put(record, '', ttl: ttl));
           throw const HttpException(
             503,
             'Service Unavailable',
             headers: {'retry-after': '1'},
           );
         }
-        await reach(() => cache.forget(record));
       }
       // After a slow read the lock may be gone all the same (the isolate
       // stood still, or the locks could not be reached). Nothing has run
@@ -570,7 +568,12 @@ final class IdempotentMiddleware implements Middleware {
     if (await cache.add(record, value, ttl: ttl)) {
       return;
     }
-    final there = await cache.get<Object>(record);
+    final Object? there;
+    try {
+      there = await cache.getIntact(record);
+    } on DamagedCacheEntryException {
+      return; // Of a run too.
+    }
     if (there == null || there == _ended) {
       await cache.put(record, value, ttl: ttl);
     }

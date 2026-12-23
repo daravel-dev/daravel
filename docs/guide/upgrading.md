@@ -42,9 +42,9 @@ The most common first. Each concerns you only when you use what it names.
   below](#postgresql-dates-in-arrays-and-in-text-columns), and write a day in a
   list as `DateTime.utc(2024, 7, 2)`.
 - **PostgreSQL: check code that reads raw values**
-  (`git grep -n UndecodedBytes`): `numeric[]`, `oid`, `regclass` and a range
-  that ends at `infinity` are no longer `UndecodedBytes`, and a `numeric` reads
-  `-0.50`, not `-.50`.
+  (`git grep -nE "UndecodedBytes|'-\.[0-9]"`): `numeric[]`, `oid`, `regclass`
+  and a range with the bound `infinity` or `-infinity` are no longer
+  `UndecodedBytes`, and a `numeric` reads `-0.50`, not `-.50`.
 - **Schedule `payment:check --starting` every hour** if you call
   `Payment.checkout`:
   `schedule.command('payment:check', ['--starting']).hourly()`. A checkout whose
@@ -58,10 +58,11 @@ The most common first. Each concerns you only when you use what it names.
 - **With `APP_PROCESSES` above 1, let systemd or a restart policy start the
   server again**: it now ends with exit code 1 when none of its processes serves
   and five starts in a row failed.
-- **MySQL and MariaDB: use `DB.transaction`** in place of `START TRANSACTION` or
-  `SET autocommit = 0` in a call of its own
-  (`git grep -niE "start transaction|autocommit"`). The first is now a
-  `QueryException`; the second no longer reaches the next query.
+- **MySQL and MariaDB: use `DB.transaction`** in place of `START TRANSACTION`,
+  `BEGIN` or `SET autocommit = 0` in a call of its own
+  (`git grep -niE "start transaction|begin['; ]|autocommit|call " -- '*.dart'`
+  finds more than these). A call that leaves a transaction open, a procedure
+  too, is now a `QueryException`; `autocommit` no longer reaches the next query.
 - **Teobiefy: let `encryptResponse` decide on the route**, not on what the
   handler sets: it is asked before the handler too. A write without an object as
   its body and with an unknown `X-Session-Id` now gets its `409` before the

@@ -24,7 +24,7 @@ Bagian ini untuk aplikasi yang berjalan di Daravel 1.31.x. Yang masih di
 1.30 mengerjakan bagian lain halaman ini lebih dulu.
 
 ### Yang perlu diubah atau diperiksa
-<!-- sha256:147a9a734b3a -->
+<!-- sha256:560b763c9889 -->
 
 Yang paling umum lebih dulu. Setiap butir berlaku untuk Anda hanya bila Anda
 memakai apa yang disebutnya.
@@ -50,9 +50,9 @@ memakai apa yang disebutnya.
   [seperti di bawah](#postgresql-tanggal-di-array-dan-di-kolom-teks), dan tulis
   sebuah hari di dalam list sebagai `DateTime.utc(2024, 7, 2)`.
 - **PostgreSQL: periksa kode yang membaca nilai mentah**
-  (`git grep -n UndecodedBytes`): `numeric[]`, `oid`, `regclass`, dan range yang
-  berakhir di `infinity` bukan lagi `UndecodedBytes`, dan `numeric` terbaca
-  `-0.50`, bukan `-.50`.
+  (`git grep -nE "UndecodedBytes|'-\.[0-9]"`): `numeric[]`, `oid`, `regclass`,
+  dan range dengan batas `infinity` atau `-infinity` bukan lagi
+  `UndecodedBytes`, dan `numeric` terbaca `-0.50`, bukan `-.50`.
 - **Jadwalkan `payment:check --starting` setiap jam** bila Anda memanggil
   `Payment.checkout`:
   `schedule.command('payment:check', ['--starting']).hourly()`. Checkout yang
@@ -67,9 +67,12 @@ memakai apa yang disebutnya.
   menjalankan server lagi**: server kini berhenti dengan exit code 1 bila tidak
   satu pun prosesnya melayani dan lima start berturut-turut gagal.
 - **MySQL dan MariaDB: pakai `DB.transaction`** sebagai ganti
-  `START TRANSACTION` atau `SET autocommit = 0` dalam panggilan tersendiri
-  (`git grep -niE "start transaction|autocommit"`). Yang pertama kini
-  `QueryException`; yang kedua tidak lagi berlaku untuk query berikutnya.
+  `START TRANSACTION`, `BEGIN`, atau `SET autocommit = 0` dalam panggilan
+  tersendiri
+  (`git grep -niE "start transaction|begin['; ]|autocommit|call " -- '*.dart'`
+  menemukan lebih dari ini). Panggilan yang meninggalkan transaksi terbuka, juga
+  sebuah procedure, kini menjadi `QueryException`; `autocommit` tidak lagi
+  berlaku untuk query berikutnya.
 - **Teobiefy: biarkan `encryptResponse` memutuskan berdasarkan route**, bukan
   dari apa yang diatur handler: fungsi itu kini juga ditanya sebelum handler.
   Request tulis yang body-nya bukan objek dan membawa `X-Session-Id` yang tidak
