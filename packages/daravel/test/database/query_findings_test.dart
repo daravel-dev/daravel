@@ -499,6 +499,38 @@ void main() {
     );
   });
 
+  test(
+    'insertGetId gives a column named with the alias of the table',
+    () async {
+      final db = sqliteInMemory();
+      addTearDown(db.closeAll);
+      await db.statement(
+        'CREATE TABLE items (uid INTEGER PRIMARY KEY, '
+        "token TEXT DEFAULT 'abc', name TEXT)",
+      );
+      Future<Object?> insert(String table, String idColumn, {String? alias}) =>
+          db.table(table).from(table, alias: alias).insertGetId({
+            'name': 'x',
+          }, idColumn: idColumn);
+      expect(await insert('items as i', 'i.token'), 'abc');
+      expect(await insert('main.items as i', 'i.token'), 'abc');
+      expect(await insert('items as i', 'items.token'), 'abc');
+      expect(await insert('items', 'i.token', alias: 'i'), 'abc');
+      expect(await insert('main.items', 'main.items.token'), 'abc');
+      // The column of another table is refused, not given as the key of this.
+      for (final table in ['items', 'items as i']) {
+        await expectLater(
+          insert(table, 'other.token'),
+          throwsA(isA<QueryException>()),
+        );
+      }
+      expect(await db.table('items').count(), 5);
+      // One that is not there at all gives the number of the row, as ever.
+      expect(await insert('items as i', 'i.id'), 6);
+      expect(await insert('items as i', 'id'), 7);
+    },
+  );
+
   group('a statement at which SQLite ends the transaction', () {
     late DatabaseManager db;
     setUp(() async {

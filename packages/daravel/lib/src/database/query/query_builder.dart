@@ -2034,6 +2034,7 @@ final class QueryBuilder {
   }) async {
     // As they are now: the caller may change both while this waits.
     final table = _ast.table;
+    final id = _ast.ownColumn(idColumn);
     var values = row;
     var executor = _db.readyExecutor(_connection);
     if (executor == null) {
@@ -2041,7 +2042,7 @@ final class QueryBuilder {
       executor = await _db.executor(_connection);
     }
     final grammar = QueryGrammar.forDialect(executor.dialect);
-    final compiled = grammar.compileInsertGetId(table, values, idColumn);
+    final compiled = grammar.compileInsertGetId(table, values, id);
     if (!grammar.supportsReturning) {
       return executor.insertGetId(compiled.sql, compiled.bindings);
     }
@@ -2051,7 +2052,7 @@ final class QueryBuilder {
       return rows.firstOrNull?.values.first;
     }
 
-    if (executor.dialect != SqlDialect.sqlite || values.containsKey(idColumn)) {
+    if (executor.dialect != SqlDialect.sqlite || values.containsKey(id)) {
       return insert(compiled);
     }
     values = {...values};
@@ -2059,11 +2060,13 @@ final class QueryBuilder {
       try {
         return await insert(compiled);
       } on QueryException catch (error) {
-        if (!SqliteDriver.isMissingColumn(error.previous)) {
+        // One of another table is not this table's to give: it may well be
+        // there, and the key is no answer to it.
+        if (id.contains('.') || !SqliteDriver.isMissingColumn(error.previous)) {
           rethrow;
         }
         final key = await _rowNumberColumn(on, table);
-        if (key == null || key == idColumn) {
+        if (key == null || key == id) {
           rethrow;
         }
         return insert(grammar.compileInsertGetId(table, values, key));

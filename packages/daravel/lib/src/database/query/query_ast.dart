@@ -433,6 +433,22 @@ final class QueryAst {
   static String withoutAlias(String table) =>
       table.split(_asAlias).first.trim();
 
+  /// [column] without the name of this query's own table before it, or the
+  /// alias of that: what an insert returns has no other, and not every
+  /// database knows the alias there.
+  @internal
+  String ownColumn(String column) {
+    final dot = column.lastIndexOf('.');
+    if (dot < 0) {
+      return column;
+    }
+    final of = column.substring(0, dot);
+    final plain = withoutAlias(table);
+    return of == tableName || of == plain || of == plain.split('.').last
+        ? column.substring(dot + 1)
+        : column;
+  }
+
   /// A subquery used as the table (`fromSub`), when there is one.
   QueryAst? fromSubQuery;
 
