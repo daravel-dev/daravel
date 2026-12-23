@@ -1795,6 +1795,9 @@ Map<String, Object?> parseQueryString(
       throw error;
     }
   }
+  if (query.isEmpty) {
+    return <String, Object?>{};
+  }
   final pairs = <(String, Object)>[];
   var start = 0;
   while (start < query.length) {

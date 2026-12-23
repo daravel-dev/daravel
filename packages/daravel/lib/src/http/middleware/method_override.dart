@@ -69,13 +69,21 @@ final class MethodOverrideMiddleware implements MiddlewareStep {
   Future<Response> handle(Request request, Next next) =>
       runStep(this, request, next);
 
+  /// Waits only for the body of a form: any other `POST` goes on at once.
   @internal
   @override
-  FutureOr<Response?> before(Request request) =>
-      request.method == 'POST' ? _override(request) : null;
+  FutureOr<Response?> before(Request request) {
+    if (request.method != 'POST') {
+      return null;
+    }
+    final target = _target(request);
+    if (target is Future<String?>) {
+      return target.then((target) => _override(request, target));
+    }
+    return _override(request, target);
+  }
 
-  Future<Response?> _override(Request request) async {
-    final target = await _target(request);
+  static Response? _override(Request request, String? target) {
     if (allowed.contains(target)) {
       request.overrideMethod(target!);
     }
@@ -86,7 +94,7 @@ final class MethodOverrideMiddleware implements MiddlewareStep {
   @override
   Response after(Request request, Response response) => response;
 
-  Future<String?> _target(Request request) async {
+  FutureOr<String?> _target(Request request) {
     final header = request.headers.first('x-http-method-override');
     if (header != null && header.isNotEmpty) {
       return header.toUpperCase();
@@ -120,6 +128,15 @@ final class MethodOverrideMiddleware implements MiddlewareStep {
         ?routes.lookup('POST', request.path, host: request.host)?.value,
       ];
     }
+    return _fromBody(request, reachable, query);
+  }
+
+  /// The `_method` of the form in the body of [request], else [query].
+  Future<String?> _fromBody(
+    Request request,
+    List<RouteEntry> reachable,
+    String? query,
+  ) async {
     final before = request.maxBodyBytes;
     try {
       final timeout = _loosest(request, reachable);
