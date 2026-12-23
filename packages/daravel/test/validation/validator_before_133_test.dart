@@ -132,6 +132,20 @@ void main() {
     }
   });
 
+  test('more rule keys than are kept answer the same, also again', () async {
+    final data = {
+      for (var i = 0; i < 1200; i++) 'k$i': i.isEven ? {'id': i} : null,
+    };
+    final rules = {
+      for (var i = 0; i < 1200; i++) 'k$i.${i % 3 == 0 ? '*' : 'id'}': 'string',
+    };
+    final was = await before.Validator(data, rules).run();
+    expect(was, hasLength(600));
+    for (var i = 0; i < 2; i++) {
+      expect(await Validator(data, rules).run(), was);
+    }
+  });
+
   test('a string is as long as its runes', () {
     final random = Random(133);
     const units = [0x61, 0xE9, 0x4E2D, 0xD83D, 0xDE00, 0xDBFF, 0xDFFF, 0xE000];
@@ -170,6 +184,9 @@ final Map<String, Pattern> _marks = {
   'two runs at once': RegExp(r'^at once'),
   'a change while it runs': RegExp(r'^changed at once'),
   'an error added by a callback': RegExp(r'^adds: '),
+  'an answer as a request gets it': RegExp(r'^answer: '),
+  'a rule that asks the database': RegExp(r'^asked: '),
+  'a map of numbers and texts as keys': RegExp(r'^input: .*N#\d+\{.*\('),
 };
 
 Iterable<String> _features(List<String> outcome) => [
@@ -192,6 +209,8 @@ String _firstDifference(List<String> was, List<String> now) {
 typedef _Subject = ({
   Future<Map<String, List<String>>> Function() run,
   Future<ValidatedData> Function() validate,
+  Future<ValidatedData> Function() answer,
+  List<String> Function(Object? data, String pattern) expand,
   ValidatedData Function() validated,
   Map<String, List<String>> Function() errors,
   Map<String, List<String>> Function() failed,
@@ -202,6 +221,7 @@ typedef _Subject = ({
 
 _Subject _now(_Case c) {
   final v = Validator(
+    locale: c.locale,
     c.data,
     c.rules,
     messages: c.messages,
@@ -212,6 +232,9 @@ _Subject _now(_Case c) {
   return (
     run: v.run,
     validate: v.validate,
+    // How Request.validate and FormRequest ask, which `validate` answered.
+    answer: () async => v.validateNow(),
+    expand: Validator.expandPattern,
     validated: v.validated,
     errors: () => v.errors,
     failed: v.failed,
@@ -223,6 +246,7 @@ _Subject _now(_Case c) {
 
 _Subject _before(_Case c) {
   final v = before.Validator(
+    locale: c.locale,
     c.data,
     c.rules,
     messages: c.messages,
@@ -233,6 +257,8 @@ _Subject _before(_Case c) {
   return (
     run: v.run,
     validate: v.validate,
+    answer: v.validate,
+    expand: before.Validator.expandPattern,
     validated: v.validated,
     errors: () => v.errors,
     failed: v.failed,
@@ -284,10 +310,15 @@ Future<List<String>> _outcome(_Case c, _Subject Function(_Case) make) async {
   if (random.nextInt(4) == 0) {
     final adds = random.nextBool();
     final waits = random.nextBool();
+    final throws = random.nextInt(6) == 0;
     subject.after(() {
       out.add('hook: ${show(subject.errors())} ${show(subject.failed())}');
       if (adds) {
         subject.addError('hooked', 'by the hook');
+      }
+      if (throws) {
+        final error = StateError('by the hook');
+        return waits ? Future<void>.error(error) : throw error;
       }
       return waits ? Future<void>.delayed(Duration.zero) : null;
     });
@@ -313,6 +344,8 @@ Future<List<String>> _outcome(_Case c, _Subject Function(_Case) make) async {
         }
       } on UnsupportedError {
         // An input that cannot be changed stays as it is.
+      } on TypeError {
+        // So does a list of numbers.
       }
       subject.rules['items.*']?.add(Rules.string());
       subject.rules['c']?.insert(0, Rules.nullable());
@@ -326,8 +359,17 @@ Future<List<String>> _outcome(_Case c, _Subject Function(_Case) make) async {
       await after();
     case 3:
       out.add('at once');
-      await Future.wait([step('run', subject.run), step('run', subject.run)]);
+      await Future.wait([
+        step('run', subject.run),
+        random.nextBool()
+            ? step('run', subject.run)
+            : step('validate', subject.validate),
+      ]);
       await after();
+    case 4 || 5:
+      await step('answer', subject.answer);
+      await after();
+      await step('answer', subject.answer);
     default:
       await step('validate', subject.validate);
       await after();
@@ -339,6 +381,9 @@ Future<List<String>> _outcome(_Case c, _Subject Function(_Case) make) async {
       for (final MapEntry(:key, :value) in subject.rules.entries) key: [for (final rule in value) '${rule.name} ${rule.implicit}'],
     }}',
   );
+  for (final pattern in c.patterns) {
+    await step('expand $pattern', () => subject.expand(c.data, pattern));
+  }
   await step('input', () => c.data);
   return out;
 }
@@ -400,6 +445,8 @@ final class _Case {
       };
     }
     stopOnFirstFailure = _random.nextInt(8) == 0;
+    locale = _random.nextInt(5) == 0 ? 'id' : 'en';
+    patterns = _some(_keys, 2);
     if (_random.nextInt(12) == 0) {
       data = Map.unmodifiable(data);
     }
@@ -416,6 +463,8 @@ final class _Case {
   Map<String, String> messages = const {};
   Map<String, String> attributes = const {};
   bool stopOnFirstFailure = false;
+  late final String locale;
+  late final List<String> patterns;
 
   /// `addError` of the validator the case is given to: a callback or a rule
   /// of an application can hold it.
@@ -475,7 +524,12 @@ final class _Case {
         for (var i = 0; i < length; i++)
           _value(key == 'items' ? 'meta' : 'leaf', depth + 1),
       ];
-      return _one(6) ? List<Object?>.unmodifiable(list) : list;
+      return switch (_random.nextInt(18)) {
+        0 || 1 || 2 => List<Object?>.unmodifiable(list),
+        3 => List<Object?>.of(list, growable: false),
+        4 => <int>[for (var i = 0; i < length; i++) i],
+        _ => list,
+      };
     }
     const keys = ['id', 'b', 'meta', 'tags', 'name', 'x.y', '0', '1', '*', ''];
     final inner = _some(keys, 5);
@@ -483,7 +537,13 @@ final class _Case {
       return <Object?, Object?>{
         for (final key in inner) key: _value(key, depth + 1),
         if (_one(3)) 7: _value('leaf', depth + 1),
+        // Written as `0` and `null`, the first as a key above is.
+        if (_one(4)) 0: _value('meta', depth + 1),
+        if (_one(6)) null: _value('leaf', depth + 1),
       };
+    }
+    if (_one(12)) {
+      return <String, int>{for (final key in inner) key: _random.nextInt(4)};
     }
     final map = <String, Object?>{
       for (final key in inner) key: _value(key, depth + 1),
@@ -523,6 +583,15 @@ final class _Case {
       case 3:
         return Rules.custom((c) => c.value == 'x' ? 'is x' : null);
       case 4:
+        if (_one(3)) {
+          // Not asked once another rule of the attribute has failed.
+          final name = _one(2) ? 'unique' : 'exists';
+          final late = _one(2);
+          return ClosureRule(name: name, (c) {
+            log.add('asked: $name ${c.attribute}');
+            return late ? Future.value(name) : name;
+          });
+        }
         return _one(3)
             ? Rules.custom((c) => throw StateError('rule on ${c.attribute}'))
             : Rules.custom((c) => Future<String?>.value('was late'));

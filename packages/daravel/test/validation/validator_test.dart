@@ -674,6 +674,26 @@ void main() {
       expect(await ok.bodyText(), '{"email":"new@x.test","name":"Ana"}');
     });
 
+    test('request.validate gives what its rules saw, not a change made while '
+        'the answer is waited for', () async {
+      final data = await app.run(() async {
+        final request = Request.fake(
+          method: 'POST',
+          path: '/',
+          json: {
+            'user': {'name': 'Ana'},
+          },
+        );
+        final input = await request.all();
+        final answer = request.validate({'user.name': 'required|string'});
+        (input['user']! as Map<String, Object?>)['name'] = 5;
+        return answer;
+      });
+      expect(data.toMap(), {
+        'user': {'name': 'Ana'},
+      });
+    });
+
     test('FormRequest authorizes, prepares and validates', () async {
       final forbidden = await app.handle(
         Request.fake(method: 'POST', path: '/api/form', json: {'deny': true}),
