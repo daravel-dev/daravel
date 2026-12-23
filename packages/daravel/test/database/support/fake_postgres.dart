@@ -200,6 +200,10 @@ final class FakeTransactions {
   /// Everything up to the ReadyForQuery, in place of a plain reply.
   final Map<String, List<int>> replies;
 
+  /// What the server says on its own right after a batch that ends with this
+  /// statement, in the same write.
+  final Map<String, List<int>> after = {};
+
   /// `I`, `T` or `E`.
   String status = 'I';
 
@@ -297,7 +301,7 @@ final class FakeTransactions {
         status = 'T';
       }
     }
-    session.send([...reply, ...Reply.ready(status)]);
+    session.send([...reply, ...Reply.ready(status), ...?after[batch.last]]);
   }
 
   void _end() {

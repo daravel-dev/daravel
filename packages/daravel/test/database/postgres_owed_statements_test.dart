@@ -111,6 +111,36 @@ void main() {
       await isAsNew(connection);
     });
 
+    test('a COMMIT that the server answered has committed, though the session '
+        'ends in the same breath', () async {
+      final connection = await open();
+      server.after['COMMIT'] = Reply.error(
+        '57P01',
+        'shutting down',
+        severity: 'FATAL',
+      );
+      final result = await connection.transaction((tx) async {
+        await tx.execute('INSERT 1', const []);
+        return 'kept';
+      });
+      expect(result, 'kept');
+      expect(server.committed, [1]);
+      expect(connection.isOpen, isFalse);
+
+      // An answer before it is no COMMIT.
+      final other = await open();
+      server.after['INSERT 1'] = Reply.error(
+        '57P01',
+        'shutting down',
+        severity: 'FATAL',
+      );
+      await expectLater(
+        other.transaction((tx) => tx.execute('INSERT 1', const [])),
+        code('57P01'),
+      );
+      expect(server.committed, isEmpty);
+    });
+
     test('nothing for a transaction without a statement', () async {
       final connection = await open();
       expect(await connection.transaction((tx) async => 5), 5);

@@ -969,6 +969,11 @@ final class PgWireConnection implements PgConnection {
     _active = null;
     // Before the next one is sent.
     _noteLost(call);
+    if (!call.cancellable && call.transaction != null && call.error == null) {
+      // It is over as its caller is about to be told: committed stays
+      // committed, though the server ends the session in the same breath.
+      _transaction = null;
+    }
     if (_at == _end && _bytes.length > _largeChunk) {
       _bytes = Uint8List(0);
       _data = ByteData.sublistView(_bytes);
