@@ -6,6 +6,7 @@ import 'dart:io';
 
 import 'package:daravel/daravel.dart';
 import 'package:daravel/src/database/savepoint_executor.dart';
+import 'package:postgres/postgres.dart' as pg;
 import 'package:test/test.dart';
 
 /// `DARAVEL_TEST_PG=postgres://daravel:secret@127.0.0.1:5432/daravel_test`;
@@ -160,6 +161,92 @@ void main() {
         await savepoints.rollbackToSavepoint('s');
       });
       expect(await ids(), isEmpty);
+    });
+
+    group('a body that ends its transaction itself sends nothing more:', () {
+      for (final end in [
+        'ROLLBACK',
+        'COMMIT',
+        'END',
+        'ABORT',
+        "PREPARE TRANSACTION 'rules'",
+      ]) {
+        for (final isScript in [true, false]) {
+          test('$end as a ${isScript ? 'script' : 'statement'}', () async {
+            final db = await open();
+            addTearDown(
+              () => eye
+                  .execute("ROLLBACK PREPARED 'rules'")
+                  .then((_) {}, onError: (_) {}),
+            );
+            Object? met;
+            await expectLater(
+              db.transaction((tx) async {
+                await insert(tx, 1);
+                await (isScript
+                    ? (tx as UnpreparedExecutor).unprepared(end)
+                    : tx.execute(end));
+                try {
+                  await insert(tx, 2);
+                } catch (error) {
+                  met = error;
+                }
+              }),
+              throwsA(isA<pg.PgException>()),
+              reason: 'as after a deadlock on MySQL, though it was caught',
+            );
+            expect('$met', contains('nothing more of it is sent'));
+            expect(
+              await ids(),
+              ['COMMIT', 'END'].contains(end) ? [1] : isEmpty,
+            );
+          });
+        }
+      }
+
+      test('one that waits behind the end, a script and a savepoint', () async {
+        final db = await open();
+        for (final then in <Future<void> Function(QueryExecutor tx)>[
+          (tx) => insert(tx, 2),
+          (tx) => (tx as UnpreparedExecutor).unprepared(
+            'INSERT INTO $table VALUES (3)',
+          ),
+          (tx) async {
+            await (tx as SavepointExecutor).savepoint('s');
+            await insert(tx, 4);
+          },
+        ]) {
+          await expectLater(
+            db.transaction((tx) async {
+              await insert(tx, 1);
+              final ended = (tx as UnpreparedExecutor).unprepared('ROLLBACK');
+              final late = then(tx);
+              await Future.wait([ended, late]);
+            }),
+            throwsA(isA<pg.PgException>()),
+          );
+          expect(await ids(), isEmpty);
+        }
+      });
+
+      test('but one that begins another goes on', () async {
+        final db = await open();
+        await db.transaction((tx) async {
+          await insert(tx, 1);
+          await (tx as UnpreparedExecutor).unprepared('COMMIT; BEGIN');
+          await insert(tx, 2);
+        });
+        expect(await ids(), [1, 2]);
+      });
+
+      test('and one that ends with it has succeeded', () async {
+        final db = await open();
+        await db.transaction((tx) async {
+          await insert(tx, 1);
+          await tx.execute('COMMIT');
+        });
+        expect(await ids(), [1]);
+      });
     });
   });
 }

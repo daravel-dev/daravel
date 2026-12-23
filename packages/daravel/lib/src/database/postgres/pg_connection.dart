@@ -1267,6 +1267,12 @@ final class PgWireConnection implements PgConnection {
       'Session or transaction has already finished, did you forget to await a '
       'statement?';
 
+  static const String _endedItself =
+      'The body of the transaction has ended it with a statement of its own '
+      '(COMMIT, ROLLBACK or the like), and nothing more of it is sent: that '
+      'would be saved alone. A migration with such a script needs '
+      '`withinTransaction` false.';
+
   void _next() {
     while (_active == null && _queue.isNotEmpty) {
       final call = _queue.removeFirst();
@@ -1291,6 +1297,13 @@ final class PgWireConnection implements PgConnection {
     if (transaction != null && call.cancellable) {
       if (call.payer?.error ?? transaction.refused case final error?) {
         call.error = error;
+        _unsentOf(call);
+        return;
+      }
+      if (transaction.begun && _status == _idle) {
+        // Asked here, for it may have waited behind the one that ended it. The
+        // transaction fails too, though its body catches this.
+        call.error = transaction.lost ??= pg.PgException(_endedItself);
         _unsentOf(call);
         return;
       }
@@ -2402,7 +2415,8 @@ final class _WireTransaction implements PgSession, PgSavepoints {
 
   /// The error of a statement that failed after the body had returned, also
   /// one that the server knows nothing of: a value that cannot be sent or
-  /// read.
+  /// read. Or that a statement came after the body had ended the transaction
+  /// itself.
   Object? lost;
 
   /// Completes once it is known whether the body waits for the statements that
