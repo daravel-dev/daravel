@@ -473,19 +473,24 @@ final class HttpKernel {
   }
 
   /// The parameters a request matched to [route] is bound with: the
-  /// captured [params] over the route's non-null default values.
+  /// captured [params], then the route's non-null default values for those
+  /// left out, in the order of the path. Bindings are resolved in this
+  /// order, and one may be looked up through the one before it.
   static Map<String, String> _boundParameters(
     RouteEntry route,
     Map<String, String> params,
   ) {
     final defaults = route.defaultValues;
-    return defaults.isEmpty
-        ? params
-        : <String, String>{
-            for (final entry in defaults.entries)
-              if (entry.value != null) entry.key: '${entry.value}',
-            ...params,
-          };
+    if (defaults.isEmpty) {
+      return params;
+    }
+    final bound = Map<String, String>.of(params);
+    for (final name in route.parameterNames.followedBy(defaults.keys)) {
+      if (defaults[name] case final value?) {
+        bound.putIfAbsent(name, () => '$value');
+      }
+    }
+    return bound;
   }
 
   /// What the kernel answers a request no route matches, of [method]

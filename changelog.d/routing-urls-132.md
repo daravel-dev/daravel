@@ -14,3 +14,4 @@
 ### Fixed
 
 - A route whose domain has a parameter does not match a request whose host is an IPv6 address. `fe80::1` was read as the host `fe80`. A domain with several parameters in one label (`{app}-{team}.example.com`) no longer matches a label of more than 63 characters, which DNS does not have.
+- Route model binding looks a parameter with a default value (`.defaults({...})`) up after those that stand before it in the path, so `scopeBindings()` and a custom column (`{post:slug?}`) apply to it, whether the request gives it or not. It was looked up first, on its own.
