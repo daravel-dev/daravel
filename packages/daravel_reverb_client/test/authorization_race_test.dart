@@ -6,6 +6,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:daravel_reverb_client/daravel_reverb_client.dart';
+import 'package:daravel_reverb_client/src/secretbox.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/io_client.dart';
 import 'package:http/testing.dart';
@@ -303,6 +304,103 @@ void main() {
       });
     }
   });
+
+  test('an encrypted channel keeps the key of its subscription when the '
+      'authorization of an earlier connection answers late', () async {
+    const name = 'private-encrypted-x';
+    final keys = {'1.1001': List.filled(32, 1), '2.1002': List.filled(32, 2)};
+    final asked = <String, Completer<Map<String, Object?>>>{};
+    void answer(String socketId) => asked[socketId]!.complete({
+      'auth': 'k:$socketId',
+      'shared_secret': base64.encode(keys[socketId]!),
+    });
+    final echo = Echo.reverb(
+      key: 'k',
+      host: server.host,
+      auth: EchoAuth.custom(
+        (socketId, _) => (asked[socketId] = Completer()).future,
+      ),
+      reconnectBase: const Duration(milliseconds: 5),
+      reconnectMax: const Duration(milliseconds: 10),
+    );
+    addTearDown(echo.disconnect);
+    final errors = <Map<String, Object?>>[];
+    echo.onError.listen(errors.add);
+    final events = <Map<String, Object?>>[];
+    final channel = echo.encryptedPrivate('x')..listen('.secret', events.add);
+    await until(() => asked.containsKey('1.1001'), 'the first authorization');
+    await server.drop(4200);
+    await until(() => asked.containsKey('2.1002'), 'the second one');
+    answer('2.1002');
+    await until(() => channel.subscribed, 'subscribed');
+
+    answer('1.1001');
+    await pumpEventQueue();
+    final nonce = List.filled(24, 7);
+    server.event(name, 'secret', {
+      'ciphertext': base64.encode(
+        Secretbox.seal(utf8.encode('{"code":"4821"}'), nonce, keys['2.1002']!),
+      ),
+      'nonce': base64.encode(nonce),
+    });
+    await until(() => events.isNotEmpty || errors.isNotEmpty, 'the event');
+    expect(errors, isEmpty);
+    expect(events, [
+      {'code': '4821'},
+    ]);
+  });
+
+  test('connect() right after disconnect(), without waiting for it, opens '
+      'a new connection that stays', () async {
+    final echo = Echo.reverb(key: 'k', host: server.host);
+    addTearDown(echo.disconnect);
+    final news = echo.channel('news');
+    await until(() => news.subscribed, 'subscribed');
+    final states = <EchoConnectionState>[];
+    echo.onConnectionStateChange.listen(states.add);
+
+    final closing = echo.disconnect();
+    expect(echo.connectionState, EchoConnectionState.disconnected);
+    echo.connect();
+    await closing;
+    await until(() => news.subscribed, 'subscribed again');
+    expect(states, [
+      EchoConnectionState.disconnected,
+      EchoConnectionState.connecting,
+      EchoConnectionState.connected,
+    ]);
+    expect(echo.socketId, '2.1002');
+    // disconnect() still finds the new connection to close.
+    await echo.disconnect();
+    await until(() => server.sockets.isEmpty, 'closed');
+  });
+
+  for (final again in [false, true]) {
+    test('disconnect() ${again ? 'and connect() ' : ''}from a listener of '
+        '`connecting`: ${again ? 'one connection' : 'none'}', () async {
+      final echo = Echo.reverb(key: 'k', host: server.host, autoConnect: false);
+      addTearDown(echo.disconnect);
+      var first = true;
+      echo.onConnectionStateChange.listen((state) {
+        if (first && state == EchoConnectionState.connecting) {
+          first = false;
+          echo.disconnect();
+          if (again) {
+            echo.connect();
+          }
+        }
+      });
+      echo.connect();
+      await settle();
+      expect(server.connections, hasLength(again ? 1 : 0));
+      expect(
+        echo.connectionState,
+        again
+            ? EchoConnectionState.connected
+            : EchoConnectionState.disconnected,
+      );
+    });
+  }
 
   test('disconnect() leaves no channel subscribed or pending', () async {
     final echo = Echo.reverb(key: 'k', host: server.host);

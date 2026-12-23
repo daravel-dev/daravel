@@ -429,7 +429,8 @@ perlu dimigrasi. Yang perlu diperhatikan:
   `DB_POOL_SIZE`. User database yang dibatasi pada satu koneksi tidak bisa
   menjalankan migration.
 - **PgBouncer** harus memberi dua koneksi server untuk setiap rilis yang
-  bermigrasi, dan satu untuk setiap rilis yang menunggu. Dengan
+  bermigrasi, dan satu untuk setiap rilis yang menunggu (dua dalam mode
+  session). Dengan
   `default_pool_size=1`, `migrate` gagal dengan `MigrationLockException` yang
   menyebutkan sebabnya.
 - **SQLite** mendapat file kosong di sebelah database,
