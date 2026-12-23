@@ -128,6 +128,14 @@ What becomes of a checkout that does not end well:
   `UniqueConstraintViolationException` is thrown before the gateway is asked:
   use a new order id then. An attempt without an answer takes another amount; if
   the first page was made and is paid, that is a `PaymentAmountMismatch`.
+- **The route's timeout ends first.** `HTTP_REQUEST_TIMEOUT` is 30 seconds by
+  default, so a click that waits longer gets a `503`, the first as well as the
+  second. The first call goes on all the same and records the gateway's answer.
+  Tell the customer to try again in a moment, with the same order: once the
+  gateway has answered, they get the page of the first call. On a route with
+  `.idempotent()` that try needs a new key, as above. To let a click wait, give
+  the route more time, `.timeout(const Duration(seconds: 90))`, and the proxy in
+  front of it as well.
 - **You ask another gateway** after one that did not answer: each has its own
   record, and `Payment.find` gives the one with an answer.
 - **The database fails once the gateway has answered.** Unless more than 40
