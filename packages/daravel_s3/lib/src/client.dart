@@ -64,7 +64,7 @@ final class S3Client {
   /// The bucket.
   final String bucket;
 
-  /// The S3 endpoint.
+  /// The S3 endpoint, without user info.
   final Uri endpoint;
 
   /// `endpoint/bucket/key` rather than `bucket.endpoint/key`.
@@ -555,18 +555,22 @@ final class S3Client {
 }
 
 /// The endpoint URL parsed, with malformed values reported through the
-/// shared URL redactor.
+/// shared URL redactor. User info is left out: requests are signed, so S3
+/// never got it, and the URLs made from the endpoint are given to clients.
 Uri _endpoint(String url) {
   try {
-    return Uri.parse(url);
+    final endpoint = Uri.parse(url);
+    return endpoint.userInfo.isEmpty
+        ? endpoint
+        : endpoint.replace(userInfo: '');
   } on FormatException {
     throw ConfigException('Malformed S3 endpoint: "${redactUrl(url)}".');
   }
 }
 
-/// [target] as an error message shows it: the user-info password and the
-/// values of sensitive query parameters (`X-Amz-Security-Token`,
-/// `X-Amz-Signature`, `token`, ...) masked.
+/// [target] as an error message shows it: the values of sensitive query
+/// parameters (`X-Amz-Security-Token`, `X-Amz-Signature`, `token`, ...)
+/// masked.
 String _shown(Uri target) => redactUrl('$target');
 
 /// [duration] for a message: milliseconds below a second, seconds
