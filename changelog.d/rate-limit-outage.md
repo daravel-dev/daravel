@@ -4,5 +4,5 @@
 
 ### Upgrade notes
 
-- A client over its limit gets the 429 during an outage of the limiter's store too. `slidingWindow()` and `gcra()` limits are counted in fixed windows meanwhile, as on every store that does not know them.
+- Breaking: a client over its limit gets the 429 during an outage of the limiter's store too. `slidingWindow()` and `gcra()` limits are counted in fixed windows meanwhile, as on every store that does not know them.
 - New public names: `CacheRateLimitStore(fallback:)`, `RateLimitResult.asDegraded`.

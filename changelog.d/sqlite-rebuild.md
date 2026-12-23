@@ -7,7 +7,7 @@
 - Breaking: SQLite: a migration that creates a trigger again after a change that rebuilds its table now fails with "trigger already exists", since the rebuild keeps it. Take that statement out, or put `DROP TRIGGER IF EXISTS` before it.
 - Breaking: SQLite: a rebuild that drops a column which an index reads in its `WHERE` or an expression, or which a trigger or a view reads, fails and names the object, and so does one that drops a column of a composite primary key. `ALTER TABLE ... DROP COLUMN` already refused these. Before, the view or trigger was left broken, or was gone. Drop the object before the change and create it again after it.
 - Breaking: SQLite: a table that an earlier version rebuilt has already lost its `CHECK`s, triggers and the `WHERE` of its partial indexes, and an upgrade does not bring them back: compare `sqlite_master` with your migrations. A database migrated from nothing with this version has them, so a test that inserted a value outside an `enumeration` can fail now.
-- SQLite: a `renameColumn` in the same change as a rebuild is made by SQLite itself (3.25 or newer), which also renames the column in triggers, views and the foreign keys of other tables, and refuses it when a view or trigger would break.
+- Breaking: SQLite: a `renameColumn` in the same change as a rebuild is made by SQLite itself (3.25 or newer), which also renames the column in triggers, views and the foreign keys of other tables, and refuses it when a view or trigger would break.
 
 ### Fixed
 
