@@ -1,17 +1,21 @@
 #!/usr/bin/env python3
 """seeds.py <dir>: a small corpus by hand, so that the fuzzers start with whole requests."""
 import os, struct, sys
-def put(target, name, data):
+def put(target, name, data, first=b'\x02'):
     d = os.path.join(sys.argv[1], target); os.makedirs(d, exist_ok=True)
-    open(os.path.join(d, name), 'wb').write(b'\x02' + data)
+    open(os.path.join(d, name), 'wb').write(first + data)
 put('http', 'get', b'GET /api/v1/chirps?page=2 HTTP/1.1\r\nHost: localhost\r\nAccept: */*\r\n\r\n')
 put('http', 'post', b'POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 3\r\nConnection: close\r\nExpect: 100-continue\r\n\r\nabc')
 put('http', 'chunked', b'POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n')
 put('http', 'chunks', b'5;a=b\r\nhello\r\n0\r\nX: y\r\n\r\n')
 def key(s): return struct.pack('<I', len(s)) + s
-plan = b'\x01\0\0\0' + struct.pack('<I', 0) + key(b'{"id":') + b'\x03\0\0\0' + key(b',"a":') + key(b'\x02\0\0\0' + key(b'{}')) + b'\x02\0\0\0' + key(b'}')
-cells = struct.pack('<8i', 0, 5, 5, 8, -1, 0, 8, 9)
-for f in range(10): put('json', f'form{f}', bytes([len(plan), len(cells)]) + plan[:2] + bytes([f]) + plan[3:] + cells + b'hello"\\\n\xc3\xa9 2026-01-01')
+# One column of each form of json.rs, then the same again and a NULL.
+values = {2: b'hello"\\\n\xc3\xa9 and more than sixteen', 3: b'-120', 14: b'2026-01-02 03:04:05.12', 17: b'\xea\x07\x01\x02\x03\x04\x05\x01\x00\x00\x00'}
+for f in range(18):
+    v = values.get(f, bytes([1] * {4: 1, 5: 1, 6: 2, 7: 2, 8: 2, 9: 4, 10: 4, 11: 4, 15: 4}.get(f, 8)))
+    plan = struct.pack('<BBH', f, 0, 5) + b',"a":'
+    cells = struct.pack('<6i', 0, len(v), 0, len(v), -1, 0)
+    put('json', f'form{f}', bytes([0, 60, 3 * len(plan), len(cells)]) + 3 * plan + cells + v, b'')
 def rec(op, b): return struct.pack('<II', op, len(b) + 8) + b
 put('records', 'answer', rec(1, struct.pack('<QHHIQII', 1, 200, 0, 6, 2, 2, 0) + b'a: b\r\nhi'))
 put('records', 'part', rec(2, struct.pack('<QII', 1, 1, 2) + b'hi') + rec(11, struct.pack('<QI', 1, 9)))
