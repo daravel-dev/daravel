@@ -8,6 +8,7 @@ import 'package:daravel/src/database/postgres/pg_client.dart';
 import 'package:daravel/src/database/postgres/pg_connection.dart';
 import 'package:daravel/src/database/postgres/pg_shared_reads.dart';
 import 'package:daravel/src/database/postgres/pg_statement.dart';
+import 'package:daravel/src/database/query/sql_tokens.dart';
 import 'package:postgres/postgres.dart' as pg;
 import 'package:test/test.dart';
 
@@ -95,6 +96,9 @@ void main() {
       'SELECT a OVER (ORDER BY b) FROM t',
       'SELECT 1 .a FROM t',
       'SELECT 1.5.5',
+      'SELECT a @>-1 FROM t',
+      'SELECT a --1 FROM t',
+      'SELECT a ---1 FROM t',
       'SELECT a.lower (b) FROM t',
       'SELECT',
       'SELECT a =',
@@ -170,6 +174,7 @@ void main() {
       'not': a().whereNot((q) => q.where('a', 1).orWhere('b', 2)),
       'exists': a().whereExists(b()).whereNotExists(b()),
       'JSON': a().where('meta->a->b', 'x').whereJsonContains('meta->c', 1),
+      'JSON, from the end': a().where('meta->-1', 'x').where('meta->a->-2', 1),
       'JSON length': a().whereJsonLength('meta->c', '>', 1),
       'join': a()
           .join('b', 'a.id', '=', 'b.a_id')
@@ -189,6 +194,11 @@ void main() {
         [1, 2],
       ),
     };
+    for (final sign in SqlTokens.operators.difference(const {
+      ...{'LIKE', 'NOT LIKE', 'ILIKE', 'IN', 'IS', 'IS NOT', 'REGEXP'},
+    })) {
+      reads[sign] = a().where('b', sign, 1);
+    }
     for (final MapEntry(:key, value: query) in reads.entries) {
       final sql = query.toSql();
       expect(isPlainRead(sql), isTrue, reason: '$key: $sql');
@@ -974,9 +984,35 @@ void main() {
         for (var i = 0; i < 3; i++) connection.select(read, [i]),
       ]);
       expect(got, everyElement(isA<TimeoutException>()));
-      final closing = connection.close();
+      var isClosed = false;
+      final closing = connection.close().then((_) => isClosed = true);
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      expect(isClosed, isFalse);
       server.open();
       await closing.timeout(const Duration(seconds: 2));
+    });
+
+    test('closes also when a read that waits has to go elsewhere', () async {
+      final server = _Server()..heedsCancel = false;
+      final connection = await connect(
+        server,
+        queryTimeout: const Duration(milliseconds: 200),
+      );
+      server.hold();
+      unawaited(
+        all([
+          connection.select(read, [1]),
+        ]),
+      );
+      await until(() => server.cancels == 1);
+      // It is answered before the cancel comes, which may hit the next.
+      final closing = connection.close();
+      final second = all([
+        connection.select(read, [2]),
+      ]);
+      server.open();
+      await closing.timeout(const Duration(seconds: 2));
+      expect(await second, everyElement(isA<PgNotRun>()));
     });
   });
 
@@ -1108,6 +1144,7 @@ final class _Server {
   /// The values asked for, in the order they came.
   final List<int> asked = [];
   int cancels = 0;
+  bool heedsCancel = true;
 
   /// Answers other than the right one, by the value.
   final Map<int, List<int> Function(List<int> right)> answers = {};
@@ -1169,11 +1206,15 @@ final class _Server {
     _fake = await FakePostgres.start(
       onCancel: (_) {
         cancels++;
+        if (!heedsCancel) {
+          return;
+        }
         cancelled.addAll(asked.where(_isHeld));
         _set(_isHeld);
       },
       onBatch: (session, type) {
         if (type == '') {
+          session.messages.clear();
           _open.add(session);
           unawaited(session.socket.done.then((_) {}, onError: (_) {}));
           session.send(Reply.trusted);

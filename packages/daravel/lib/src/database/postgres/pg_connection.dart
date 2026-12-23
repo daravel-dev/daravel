@@ -1909,6 +1909,10 @@ final class PgWireConnection implements PgConnection {
       reads.takesNoMore = false;
       _planReads(reads);
     }
+    _tellQuiet(reads);
+  }
+
+  void _tellQuiet(_Reads reads) {
     if (!isBusy) {
       reads.quiet?.complete();
       reads.quiet = null;
@@ -1925,6 +1929,7 @@ final class PgWireConnection implements PgConnection {
         ..error = PgNotRun(pg.PgException(why))
         ..complete();
     }
+    _tellQuiet(reads);
   }
 
   /// Tells those whose time is up, and gives the next deadline.

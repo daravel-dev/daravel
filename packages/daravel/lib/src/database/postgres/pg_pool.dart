@@ -312,6 +312,8 @@ final class PgWirePool implements PgPool {
         next = min(next, waiting.first.deadline);
       }
     }
+    // Whoever a place was promised to may have been one of them.
+    _promised = min(_promised, _waiters.length);
     _reserve();
     return next;
   }

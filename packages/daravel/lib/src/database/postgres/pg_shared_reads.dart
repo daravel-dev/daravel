@@ -200,7 +200,8 @@ final class _PlainRead {
   }
 
   bool _isKnown(String word) {
-    if (_at < _length && (_code == _quote || _code == _doubleQuote)) {
+    if (_at < _length && (_code == _quote || _code == _doubleQuote) ||
+        word == 'u' && _sql.startsWith('&', _at)) {
       return false; // E'..', U&'..', a type in front of its text.
     }
     final before = _word;
@@ -375,7 +376,15 @@ final class _PlainRead {
     while (_at < _length && _signs.contains(_sql[_at])) {
       _at++;
     }
-    final sign = _sql.substring(start, _at);
+    var sign = _sql.substring(start, _at);
+    if (sign.contains('--')) {
+      return false; // A comment.
+    }
+    // `->>-1` is `->>` and `-1`; but `@>-1` is an operator `@>-`.
+    if (sign.length > 1 && sign.endsWith('-') && !sign.contains(_noMinus)) {
+      sign = sign.substring(0, sign.length - 1);
+      _at--;
+    }
     if (!_isValue) {
       return sign == '*' ? _ended(_Last.other) : sign == '-' && _goesOn('');
     }
@@ -420,10 +429,13 @@ const Set<String> _values = {
 
 const String _signs = '+-*/<>=~!@#%^&|?`';
 
+/// With one of these in it, an operator may end in a minus.
+final RegExp _noMinus = RegExp(r'[~!@#%^&|`?]');
+
 const Set<String> _operators = {
   '+', '-', '*', '/', '%', '||', '=', '<>', '!=', '<', '>', '<=', '>=', //
   '~', '~*', '!~', '!~*', '->', '->>', '#>', '#>>', '@>', '<@', '?', '?|',
-  '?&', '&&', '@@', '<->', '<=>', '<#>',
+  '?&', '&&', '@@', '<->', '<=>', '<#>', '&', '|', '<<', '>>',
 };
 
 /// The types a value may be cast to.
