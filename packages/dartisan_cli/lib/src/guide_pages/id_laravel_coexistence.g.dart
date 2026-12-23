@@ -125,13 +125,16 @@ bertipe statis. Daravel mempertahankan tujuannya dan mengubah mekanismenya:
 
 **Nilai cache.** Kedua framework bisa memakai satu tabel `cache`, tetapi Laravel
 menyimpan teks `serialize()` dan Daravel menyimpan JSON. Nilai tulisan pihak lain
-dibaca sebagai cache miss di sini, dan dengan key yang sama keduanya akan saling
-menimpa. Lock job di queue (job unik, `WithoutOverlapping`, debounce) juga entri
-cache, dengan nama key Laravel (`laravel_unique_job:<job>:<id>` sesudah awalan),
-dan kedua aplikasi hanya melihat lock satu sama lain bila `CACHE_PREFIX`-nya sama.
-Jadi untuk saat ini awalan adalah pilihan. Awalan berbeda memisahkan nilai, tetapi
-job unik yang sama lalu bisa tertunda di kedua aplikasi sekaligus. Awalan yang sama
-membagi lock, dan kedua aplikasi lalu saling menimpa nilai pada key yang sama.
+dibaca sebagai cache miss di sini (di bawah key denylist JWT atau `.idempotent()`,
+yang hanya ditulis Daravel, request-nya ditolak; entri maintenance mode
+[dibaca](deployment.md#beberapa-server)), dan dengan key yang sama keduanya
+akan saling menimpa. Lock job di queue (job unik, `WithoutOverlapping`, debounce)
+juga entri cache, dengan nama key Laravel (`laravel_unique_job:<job>:<id>` sesudah
+awalan), dan kedua aplikasi hanya melihat lock satu sama lain bila
+`CACHE_PREFIX`-nya sama. Jadi untuk saat ini awalan adalah pilihan. Awalan berbeda
+memisahkan nilai, tetapi job unik yang sama lalu bisa tertunda di kedua aplikasi
+sekaligus. Awalan yang sama membagi lock, dan kedua aplikasi lalu saling menimpa
+nilai pada key yang sama.
 
 Key lock sesudah awalan adalah milik Laravel:
 `laravel_unique_job:<displayName>:<uniqueId>` untuk job unik,
@@ -156,7 +159,9 @@ dan job yang di-debounce bisa berjalan dua kali atau tidak sama sekali. Dari
 1.31.0 atau yang lebih lama menjalankan setiap dispatch dari satu burst
 debounced yang dibuat rilis setelahnya, bukan hanya yang terbaru, sampai
 worker itu ikut di-upgrade, dan burst yang di-dispatch oleh keduanya bisa
-berjalan satu kali untuk masing-masing.
+berjalan satu kali untuk masing-masing; dalam kasus yang jarang, pada
+penyimpanan lock selain `database`, hanya yang lebih lama dari dua dispatch
+yang dibuat bersamaan yang berjalan.
 
 **Queue.** Kedua framework bisa memakai satu tabel `jobs`, tetapi
 masing-masing hanya menjalankan job miliknya sendiri: payload Laravel

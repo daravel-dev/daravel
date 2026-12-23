@@ -33,7 +33,6 @@ void main() {
           'DB_DATABASE': ':memory:',
           'SESSION_DRIVER': 'cache',
           'SESSION_STORE': 'shared',
-          'SESSION_LOTTERY': '0,100',
           'PENNANT_STORE': 'database',
           ...env,
         })

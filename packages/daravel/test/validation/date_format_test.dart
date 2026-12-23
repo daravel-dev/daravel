@@ -54,7 +54,35 @@ void main() {
     });
   });
 
+  test('a number of U that is no time fails, near the limits passes', () {
+    for (final text in [
+      '9223372036854775808', // beyond 64 bits
+      '9999999999999999999',
+      '-9999999999999999999',
+      '9223372036854775807',
+      '-9223372036854775807',
+      '10000000000000', // beyond what a DateTime holds
+      '-8640000000001',
+      '8640000000000',
+      '18446744073709552', // times 1000 it wraps round to a small number
+    ]) {
+      expect(phpDateMatchesFormat(text, 'U'), isFalse, reason: text);
+    }
+    for (final text in ['0', '-1', '8600000000000', '-8600000000000']) {
+      expect(phpDateMatchesFormat(text, 'U'), isTrue, reason: text);
+    }
+    // The zone counts too.
+    expect(phpDateMatchesFormat('8600000000000 +07:00', 'U P'), isFalse);
+  });
+
   group('the date_format rule', () {
+    test('a number that is no time is an error of the field', () async {
+      for (final text in ['9999999999999999999', '10000000000000']) {
+        expect(await errors(text, 'date_format:U'), contains('day'));
+        expect(await errors(text, 'date_format:U,Y-m-d'), contains('day'));
+      }
+    });
+
     test('passes, fails, and reads several formats', () async {
       expect(await errors('2026-10-30', 'date_format:Y-m-d'), isEmpty);
       expect(await errors('30/10/2026', 'date_format:Y-m-d,d/m/Y'), isEmpty);

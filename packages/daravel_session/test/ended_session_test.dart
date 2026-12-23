@@ -825,7 +825,6 @@ Application _app(
       'AUTH_GUARD': 'web',
       'APP_KEY': 'base64:AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=',
       'DB_DATABASE': ':memory:',
-      'SESSION_LOTTERY': '0,100',
       ...env,
     })
     .withLogLevel(LogLevel.emergency)

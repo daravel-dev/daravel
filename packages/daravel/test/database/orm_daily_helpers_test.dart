@@ -205,7 +205,7 @@ void main() {
         DB.listen((event) => sql.add(event.sql));
         await members.load('latest');
         expect(sql, hasLength(1));
-        expect(sql.single.toUpperCase(), contains('MAX('));
+        expect(sql.single.toUpperCase(), contains('LIMIT'));
       }),
     );
 

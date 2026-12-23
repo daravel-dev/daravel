@@ -872,7 +872,7 @@ batas menandakan cache yang lebih besar akan membantu.
 membuat driver sendiri.
 
 ## Migrasi
-<!-- sha256:3ac34cbc8ef5 -->
+<!-- sha256:1ee95e6b59f9 -->
 
 <!-- include: packages/daravel/test/docs/guide_examples_test.dart#migration -->
 ```dart
@@ -942,7 +942,12 @@ beberapa langkah. Seeding (`--seed`) berjalan setelah lock dilepas.
   30 detik. Migrasi yang menghitung selama lima menit tanpa meng-await apa
   pun juga dianggap diam: command lalu berhenti sebelum migrasi berikutnya.
 - Bila koneksi lock putus di tengah migrasi, migrasi itu diselesaikan dan
-  command berhenti sebelum migrasi berikutnya.
+  command berhenti sebelum migrasi berikutnya. Rilis lain yang mendapat lock
+  itu sementara migrasi masih berjalan akan menunggu sampai selesai, paling
+  lama `DB_MIGRATION_LOCK_TIMEOUT` detik, lalu melewatinya dan mencetak
+  `Skipped:` beserta namanya. Ini tidak berlaku untuk migrasi dengan
+  `withinTransaction` false: rilis lain bisa menjalankannya untuk kedua
+  kalinya, jadi tulislah agar aman dijalankan dua kali (`IF NOT EXISTS`).
 - PgBouncer dalam mode transaction aman, karena lock-nya milik transaksi,
   bukan milik sesi; `idle_transaction_timeout`-nya, bila diisi, harus lebih
   lama dari migrasi Anda. Pool-nya perlu dua koneksi server untuk setiap
@@ -1412,7 +1417,7 @@ input yang masuk ke SQL tetap dijaga oleh binding dan lint
 `no_sql_string_interpolation`.
 
 ## Query
-<!-- sha256:b0a714b904f6 -->
+<!-- sha256:9ad934d4c347 -->
 
 <!-- include: packages/daravel/test/docs/guide_examples_test.dart#query -->
 ```dart
@@ -1433,9 +1438,11 @@ await DB.transaction(() async {
 <!-- /include -->
 
 Transaksi mengikuti zone: pemanggilan bersarang menjadi savepoint, dan
-callback after-commit (`App.make<DatabaseManager>().afterCommit(...)`, yang
-dipakai job di queue dan `Event.dispatchAfterCommit`) hanya berjalan saat
-transaksi terluar di-commit.
+callback after-commit (`DB.afterCommit(callback)`, yang dipakai job di queue
+dan `Event.dispatchAfterCommit`) hanya berjalan saat transaksi terluar
+di-commit, dan langsung berjalan di luar transaksi. `DB.afterRollback(callback)`
+adalah kebalikannya: membatalkan pekerjaan di luar database saat level-nya
+di-rollback.
 
 `DB.transactionLevel()` menyebutkan berapa level yang sedang terbuka
 (`DB::transactionLevel()` dari Laravel: 0 di luar, 1 di dalam transaksi,
@@ -1637,6 +1644,72 @@ lagi yang perlu diketahui:
   itu.
 - `product.stock` masih berisi nilai yang dibaca sebelumnya; `await
   product.refresh()` membaca nilai yang baru.
+
+### Mengubah atau menghapus sebagian baris
+<!-- sha256:c06504b511b5 -->
+
+`update`, `increment`, `decrement`, dan `delete` pada sebuah query menulis
+baris dari tabelnya sendiri yang akan dikembalikan `get()`: `limit` beserta
+urutannya, `offset`, dan join ikut dihitung, pada `DB.table(...)`, pada query
+model (termasuk soft delete, `restore`, dan `forceDelete`), dan pada query
+relasi.
+
+<!-- include: packages/daravel/test/docs/database_examples_test.dart#some-of-the-rows -->
+```dart
+// The oldest draft, and no other.
+final deleted = await Post.query()
+    .where(Post.cols.published.eq(false))
+    .orderBy(Post.cols.id)
+    .limit(1)
+    .delete();
+// The posts of one author, found through another table.
+final published = await Post.query()
+    .join('users', 'users.id', '=', 'posts.user_id')
+    .where(User.cols.email.eq('budi@example.com'))
+    .update({'published': true});
+```
+<!-- /include -->
+
+| Database | Dengan limit | Dengan join |
+| :-- | :-- | :-- |
+| MySQL, MariaDB | `DELETE ... ORDER BY ... LIMIT` | `DELETE posts FROM posts INNER JOIN ...` |
+| SQLite | baris menurut `_rowid_`-nya, dari sebuah subquery | sama |
+| PostgreSQL | baris menurut `tableoid` dan `ctid`, dari subquery yang menguncinya | sama |
+
+Yang tidak bisa dipenuhi oleh pernyataan SQL-nya melempar `UnsupportedError`,
+dan tidak ada yang ditulis:
+
+- `groupBy`, `having`, `union`, `fromSub`, `distinct` dengan limit atau
+  offset, serta `lockForUpdate` atau `sharedLock` dengan join;
+- limit atau offset dengan urutan menurut nomor kolom yang di-select
+  (`orderByRaw('1')`), atau menurut alias yang di-select di samping sebuah
+  agregat;
+- pada join, nilai untuk kolom milik tabel lain
+  (`update({'users.name': 'x'})`): hanya tabel milik query itu sendiri yang
+  ditulis;
+- di MySQL dan MariaDB, `offset`, limit dengan join, dan limit dengan urutan
+  menurut alias yang di-select (`withCount`);
+- di PostgreSQL, `rightJoin`.
+
+Untuk kasus-kasus itu, baca dulu key-nya (`pluck('id')`), lalu tulis barisnya
+dengan `whereIn('id', keys)`. Tabel SQLite yang dibuat `WITHOUT ROWID` tidak
+punya `_rowid_`: limit atau join padanya menghasilkan `QueryException` yang
+menyebut kolom itu. Urutan tanpa limit atau offset diabaikan, dan kolom yang
+di-select hanya dibaca bila urutannya menyebut salah satunya.
+
+Beberapa worker yang mengambil baris dengan `where(...).limit(10).update(...)`
+pada saat yang sama mendapat baris yang berbeda. PostgreSQL memerlukan dua
+pernyataan untuk penulisan dengan limit, offset, atau join, dalam satu
+transaksi: yang pertama mengunci barisnya, yang kedua menulisnya. Di dalam
+`DB.transaction`, keduanya berjalan dalam sebuah savepoint.
+
+Tiga hal tidak terlihat oleh query builder. Tabel SQLite yang mendeklarasikan
+kolomnya sendiri bernama `_rowid_` menutupi alamat barisnya: limit atau join
+menulis semua baris yang nilainya sama di kolom itu. Foreign table PostgreSQL
+di atas tabel remote yang dipartisi punya alamat yang sama untuk baris dari
+partisi yang berbeda. Dan fungsi yang di-select dan mengembalikan beberapa
+baris (`unnest`) tidak dihitung: limit menghitung baris tabelnya. Dalam kasus
+ini pun, tulis barisnya menurut key.
 
 ## Mencocokkan pola
 <!-- sha256:1a7dfbba4330 -->
@@ -2254,7 +2327,7 @@ body itu di-rollback, sama seperti
 [transaksi bersarang lain yang dibiarkan terbuka](#query).
 
 ## Tanggal dalam query
-<!-- sha256:837316869397 -->
+<!-- sha256:7f1c864a3b83 -->
 
 `whereDate`, `whereYear`, `whereMonth`, dan `whereDay` membandingkan bagian
 dari kolom tanggal. Shortcut dari Laravel 11 membandingkan dengan waktu saat
@@ -2276,11 +2349,14 @@ model.
 mentah) dikirim dalam UTC, begitu juga setiap `DateTime` di dalam list untuk
 array PostgreSQL. Di kolom `date` yang tersimpan adalah harinya dalam UTC: di
 mesin sebelah timur UTC, `DateTime(2024, 1, 2)` menjadi 1 Januari, jadi tulis
-sebuah hari sebagai `DateTime.utc(2024, 1, 2)`. Di SQLite dan MySQL sebuah
-`DateTime` ditulis seperti `Grammar::getDateFormat()` dari Laravel menulisnya,
-`Y-m-d H:i:s` tanpa pecahan detik, sama dengan yang disimpan oleh cast model
-dan timestamp: SQLite membandingkan tanggal sebagai teks, sehingga satu format
-menjaga `where('ends_at', '>=', now)` tetap benar. Daravel 1.26 dan sebelumnya
+sebuah hari sebagai `DateTime.utc(2024, 1, 2)`. Kolom teks PostgreSQL
+menyimpan ISO 8601, `2024-07-01T17:30:00.000Z`.
+
+Di SQLite dan MySQL sebuah `DateTime` ditulis seperti
+`Grammar::getDateFormat()` dari Laravel menulisnya, `Y-m-d H:i:s` tanpa
+pecahan detik, sama dengan yang disimpan oleh cast model dan timestamp: SQLite
+membandingkan tanggal sebagai teks, sehingga satu format menjaga
+`where('ends_at', '>=', now)` tetap benar. Daravel 1.26 dan sebelumnya
 mem-bind ISO 8601 di SQLite (`2026-11-05T17:40:36.052371Z`), yang terurut
 setelah nilai mana pun di hari yang sama. Nilai seperti itu tetap terbaca
 sebagai tanggal; agar perbandingannya benar, tulis ulang sekali per kolom:
@@ -2356,7 +2432,7 @@ time atau timestamp tanpa presisi menyimpan 6 digit), dan untuk kolom
 `time(p)`, yang tidak ditulis cast tanggal mana pun.
 
 ## Paginasi
-<!-- sha256:d69c48ae1b38 -->
+<!-- sha256:661f24422d50 -->
 
 `paginate()`, `simplePaginate()`, dan `cursorPaginate()` membaca halaman
 (atau cursor) dan path absolut dari request saat ini, seperti Laravel, dan
@@ -2393,10 +2469,11 @@ setiap baris yang dihitung, seperti di Laravel.
 `count()` dan agregat lainnya membaca union, atau query dengan `having`,
 dengan cara yang sama: `sum('total')` menjumlahkan kolom `total` dari
 baris-barisnya, dan `limit`-nya berlaku. SQL mentah (`sum(DB.raw('n * 2'))`)
-juga membaca baris-baris itu, dan pada join tanpa `select()` isinya hanya
-kolom dari tabel query itu sendiri: tulis `sum('item_id')`, atau pilih apa
-yang dijumlahkan. `distinct().count()` adalah jumlah
-baris yang berbeda. Laravel mengabaikan `distinct()` di sana dan di total
+juga membaca baris-baris itu. Pada join tanpa `select()`, nama kolom,
+`sum('item_id')` atau `sum(DB.raw('item_id'))`, boleh berasal dari tabel mana
+pun, asalkan hanya ada di satu tabel; SQL mentah lainnya hanya menemukan kolom
+dari tabel query itu sendiri, jadi pilih apa yang dijumlahkan.
+`distinct().count()` adalah jumlah baris yang berbeda. Laravel mengabaikan `distinct()` di sana dan di total
 `paginate()`. Setelah `groupBy()` saja, `count()` adalah hitungan grup
 pertama, seperti di Laravel; jumlah grupnya adalah
 `(await query.get()).length`, atau total sebuah halaman.

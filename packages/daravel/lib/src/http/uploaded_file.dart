@@ -174,7 +174,11 @@ final class UploadedFile {
   Future<void> delete() async {
     final file = path == null ? null : File(path!);
     if (file != null && await file.exists()) {
-      await file.delete();
+      try {
+        await file.delete();
+      } on PathNotFoundException {
+        // Moved or deleted by something else in the meantime.
+      }
     }
   }
 

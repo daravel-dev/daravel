@@ -36,6 +36,10 @@ Future<Object?> createCharge(String apiKey) async {
   limit), `withoutRedirecting()` (a redirect is returned as the response;
   by default up to five are followed, to any host: those of `get` and
   `head`, and the `303` of a `post`, with a `GET`).
+- When a redirect leads to another origin, `Authorization` and `Cookie` stay
+  behind. Every other header goes along, as in Laravel, also one that holds a
+  secret, such as `X-Api-Key`: send such a request with
+  `withoutRedirecting()`. The body of a request is never sent on.
 - A request belongs to the work that sends it: when a job passes its
   `timeout`, or an HTTP request its own with `HTTP_CANCEL_ON_TIMEOUT=enforce`
   ([operations](operations.md)), the connection is closed and the call throws
@@ -69,7 +73,9 @@ Future<Object?> createCharge(String apiKey) async {
   `OPTIONS`, `TRACE`, `PUT`, `DELETE`; RFC 9110): sending a `POST` or `PATCH`
   again could act twice. A 429 or 5xx is a response, so
   `retryOnConnectionOr5xx` retries it for every method; selecting that
-  predicate opts into retrying a `POST` answered with 5xx. `honorRetryAfter: true`
+  predicate opts into retrying a `POST` answered with 5xx. A `POST` that was
+  answered with a `303` is never sent again, also when the `GET` that follows
+  fails: you get that error or response. `honorRetryAfter: true`
   waits what a
   `429` or `503` asks in `Retry-After`, at most `maxRetryAfter` (10 s):
 
@@ -288,7 +294,9 @@ Without stubs, every request answers an empty 200.
 `Http.fake` reads every part of a multipart request into
 `request.parts` (`ClientPart`: `name`, `filename`, `contentType`,
 `bytes`, `text`). `request.hasFile(name, contents:, filename:)` works like
-Laravel's `hasFile`, and `request.data()` gives each text field's value:
+Laravel's `hasFile`: it looks at every part, so a text field of that name counts
+too unless `filename:` is given. `request.data()` gives each text field's value,
+and each file as its `ClientPart`:
 
 ```dart
 http.assertSent(

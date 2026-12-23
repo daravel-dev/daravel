@@ -137,7 +137,7 @@ schema.toArray();
 `enumValues`.
 
 ## HTML
-<!-- sha256:96354170e966 -->
+<!-- sha256:8b43e82d872d -->
 
 `package:daravel/html.dart` membangun halaman dari fungsi Dart, bukan dari
 template Blade. Teks dan nilai atribut selalu di-escape; markup yang harus
@@ -168,7 +168,8 @@ helper untuk elemen umum (`div`, `span`, `p`, `h1`–`h3`, `a`,
 `link`, `br`, `hr`, …), `el(tag, ...)` untuk elemen lain, dan atribut dengan
 `true` menulis atribut tanpa nilai (`required`) serta `false`/`null`
 menghilangkannya. Setiap helper elemen menerima `id`, `classes`, dan
-`attributes`, dan `attributes` ditulis paling akhir, sehingga
+`attributes` dengan nama (`el()` menerimanya menurut urutan:
+`el('details', [...], null, null, {'open': true})`), dan `attributes` ditulis paling akhir, sehingga
 `link(rel: 'stylesheet', href: ..., attributes: {'integrity': ...})` atau
 `tbody(id: 'rows', [...])` tidak perlu `el()`. Import-nya terpisah karena
 nama seperti `a`, `p`, dan `text` akan bentrok dengan variabel biasa.
@@ -415,7 +416,7 @@ terlalu besar untuk ditahan, atau yang perlu mulai dibaca klien sebelum
 query halaman terakhir berjalan; gunakan paginasi bila memungkinkan.
 
 ## Server-sent events dan WebSocket
-<!-- sha256:143b9e453f2a -->
+<!-- sha256:7041f4dd8a27 -->
 
 `Response.sse` adalah `response()->eventStream()` dari Laravel: setiap item
 stream dikirim begitu dihasilkan. Nilai biasa menjadi event `update` (JSON,
@@ -452,7 +453,9 @@ yang ditulis untuk salah satu backend bekerja dengan keduanya. Selain itu:
   tidak diantrekan tanpa batas: sumber dibaca secepat ia menghasilkan, dan
   begitu lebih dari `maxBufferedBytes` (1 MiB) menunggu client, stream
   diakhiri dengan `retry: 1000` alih-alih event penutupnya dan sumber
-  dibatalkan, sehingga `EventSource` tersambung ulang sedetik kemudian. Beri
+  dibatalkan, sehingga `EventSource` tersambung ulang sedetik kemudian. Satu
+  event yang lebih besar dari itu, atau beberapa yang dikirim sekaligus,
+  tetap sampai ke client yang membaca. Beri
   `maxBufferedBytes: null` untuk mem-pause sumber selama client tertinggal,
   untuk generator yang menghormati pause.
 
@@ -614,7 +617,7 @@ Untuk client Laravel Echo, event dikirim melalui protokol Pusher
 ini.
 
 ### State channel
-<!-- sha256:a9dcc69500a6 -->
+<!-- sha256:5ffbf5160201 -->
 
 Tampilan live (leaderboard, dashboard, sesi permainan) punya state yang
 berubah sebagian demi sebagian. Menerbitkan seluruhnya ke setiap stream
@@ -694,7 +697,11 @@ void sessionRoutes(Router router) {
 
 Client yang berhenti membaca hanya memakan satu frame per nama event.
 Dengan `maxBufferedBytes` bawaan `Response.sse`, client itu diputus
-setelah 1 MiB dan keluar dari channel. Dengan `maxBufferedBytes: null`,
+setelah 1 MiB dan keluar dari channel. Kalau semua event sebuah channel
+bersama-sama bisa lebih besar dari itu, beri `maxBufferedBytes` yang lebih
+besar; kalau tidak, client di jaringan lambat diputus lagi setiap kali
+tersambung ulang, oleh state yang pertama ia terima.
+Dengan `maxBufferedBytes: null`,
 channel menyimpan frame terakhir setiap nama untuknya, dan client itu
 menerima state terkini saat membaca lagi, bukan setiap perubahan yang
 terlewat. Tidak ada heartbeat yang ditambahkan di belakangnya selama ia

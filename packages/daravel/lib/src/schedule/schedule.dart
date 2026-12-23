@@ -709,13 +709,14 @@ final class Scheduler {
     return restartWithin;
   }
 
-  /// After a [restart] whose job could not be released: it is reserved for a
-  /// while only, so the tasks under way are not waited for.
+  /// After a [restart] whose job could not be released or failed: it is
+  /// reserved for a while only, so the tasks under way are not waited for.
   @internal
   void restartNow() {
     logger?.warning(
-      'That job could not be released and another worker takes it once its '
-      'reservation ends: the scheduler ends now, with the tasks under way.',
+      'That job could not be released or failed, and another worker takes it '
+      'once its reservation ends: the scheduler ends now, with the tasks '
+      'under way.',
     );
     _endForRestart();
   }

@@ -1449,6 +1449,8 @@ Future<void> main() async {
     final names = RegExp(r'between them: (.*?)\. Point them');
     final own = <String, CacheStore Function(Container c)>{
       'shared': (c) => DatabaseStore(c.make<DatabaseManager>()),
+      'of the machine': (_) => FileStore(p.join(root.path, 'own')),
+      'of each process': (c) => ProcessStore(c.make<CoordinatorChannel>()),
       'of each isolate': (_) => MemoryStore(),
     };
 
@@ -1515,11 +1517,14 @@ Future<void> main() async {
           'APP_CLUSTERED=true with state other instances would not see: ',
         ),
       ]) {
-        for (final name in ['memory', 'array', 'process', 'file']) {
+        for (final name in ['memory', 'array', 'process', 'file', 'mine']) {
           for (final MapEntry(key: kind, value: make) in {
             'built in': null,
             ...own,
           }.entries) {
+            if (name == 'mine' && make == null) {
+              continue;
+            }
             for (final setting in [...shared.keys, 'idempotent']) {
               final env = {
                 ...mode,
@@ -1556,41 +1561,13 @@ Future<void> main() async {
       expect(wrong, isEmpty);
       expect(
         seen,
-        containsAll(['built in: true', 'built in: false', 'shared: false']),
-      );
-    });
-
-    test('a store of your own called file that each isolate keeps is noted, '
-        'as serve warns', () async {
-      Future<List<String>> noted(
-        CacheStore Function(Container c)? make, [
-        Map<String, String> env = const {},
-      ]) async => notices(
-        await inProject(
-          () => DoctorCommand(
-            app(
-              {'APP_PROCESSES': '2', ...shared, 'CACHE_STORE': 'file', ...env},
-              stores: {'file': ?make},
-            ),
-          ).diagnose(production: true),
-        ),
-      ).where((title) => title.startsWith('APP_PROCESSES=2')).toList();
-
-      expect(await noted(own['of each isolate']), [
-        'APP_PROCESSES=2 with a cache store of your own called file',
-      ]);
-      expect(await noted(own['shared']), isEmpty);
-      expect(await noted(null), isEmpty);
-      expect(
-        await noted(own['of each isolate'], {
-          'APP_PROCESSES_ALLOW_UNSHARED_STATE': 'true',
-        }),
-        isEmpty,
-      );
-      expect(
-        await noted(own['of each isolate'], {'CACHE_LIMITER': 'process'}),
-        isEmpty,
-        reason: 'serve refuses, and does not come to the warning',
+        containsAll([
+          'built in: true',
+          'built in: false',
+          'shared: false',
+          'of the machine: false',
+          'of each process: true',
+        ]),
       );
     });
 
@@ -1623,9 +1600,12 @@ Future<void> main() async {
       expect(check.detail, contains('Unknown embedded worker [nobody]'));
     });
 
-    test('a shared store of your own called memory keeps what a JWT guard '
-        'and an idempotent route need', () async {
-      for (final MapEntry(key: kind, value: make) in own.entries) {
+    test('a store of your own that outlives the process keeps what a JWT '
+        'guard and an idempotent route need, whatever its name', () async {
+      for (final (name, MapEntry(key: kind, value: make)) in [
+        for (final name in ['memory', 'mine'])
+          for (final entry in own.entries) (name, entry),
+      ]) {
         final checks = await inProject(
           () => DoctorCommand(
             () => Application.configure(basePath: root.path)
@@ -1634,9 +1614,9 @@ Future<void> main() async {
                   'APP_KEY': 'base64:${base64.encode(List<int>.filled(32, 7))}',
                   'APP_PORT': '0',
                   'DB_DATABASE': p.join(root.path, 'database.sqlite'),
-                  'CACHE_STORE': 'memory',
+                  'CACHE_STORE': name,
                 })
-                .withCacheStore('memory', make)
+                .withCacheStore(name, make)
                 .withAuth(
                   (auth) => auth.jwt<DoctorUser>(
                     'jwt',
@@ -1655,9 +1635,9 @@ Future<void> main() async {
           titled(
             checks,
             CheckStatus.warning,
-          ).where((title) => title.contains('memory cache store')),
-          hasLength(kind == 'shared' ? 0 : 2),
-          reason: kind,
+          ).where((title) => title.contains('$name cache store')),
+          hasLength(kind.startsWith('of each') ? 2 : 0),
+          reason: '$name $kind',
         );
       }
     });

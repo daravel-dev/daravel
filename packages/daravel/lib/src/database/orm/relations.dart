@@ -299,6 +299,10 @@ class HasMany<R extends Model> extends Relation<R> {
   ModelQuery<R> queryFor(Model parent, DatabaseManager db) =>
       related.query(db: db).where(foreignKey, parent.attributes[localKey]);
 
+  /// The query an eager load reads the rows of the parents [keys] with.
+  ModelQuery<R> _batchQuery(List<Object?> keys, DatabaseManager db) =>
+      related.query(db: db).whereIn(foreignKey, keys);
+
   @override
   List<String> get matchColumns => [foreignKey];
 
@@ -315,7 +319,7 @@ class HasMany<R extends Model> extends Relation<R> {
       ..remove(null);
     final grouped = <Object?, List<R>>{};
     for (final batch in Relation.chunk(keys.toList(), 500)) {
-      final query = related.query(db: db).whereIn(foreignKey, batch);
+      final query = _batchQuery(batch, db);
       constraint?.call(query as ModelQuery<Model>);
       for (final model in await query.getPerParent(
         partition: foreignKey,
@@ -380,8 +384,19 @@ final class HasOne<R extends Model> extends HasMany<R> {
   /// `oldestOfMany()`: the row with the smallest [column].
   HasOne<R> oldestOfMany([String column = 'id']) => ofMany(column, 'min');
 
-  /// `ofMany('score', 'max')`. Eager loading reads one row per parent, with a
-  /// correlated subquery. Rows with the same [column] go by the primary key.
+  /// `ofMany('score', 'max')`: of the parent's rows, the one with the
+  /// largest (`'min'`: smallest) [column]. Rows with the same value go by
+  /// the primary key, in the same direction; a row without a value (`NULL`)
+  /// is never picked.
+  ///
+  /// The relation holds that row only, as in Laravel: `relatedQuery` reads,
+  /// counts, updates and deletes it, `whereHas` and the aggregates see it,
+  /// and eager loading reads it for every parent in one query. It is picked
+  /// among the rows the related model's global scopes let through (so not
+  /// among soft deleted ones) before any other condition, which then filters
+  /// the picked row: `where('status', 'paid')` finds nothing when the picked
+  /// row is not paid. `withTrashed()` and `withoutGlobalScopes()` on the
+  /// query do not change the pick.
   HasOne<R> ofMany(String column, String aggregate) {
     if (aggregate != 'max' && aggregate != 'min') {
       throw ArgumentError.value(aggregate, 'aggregate', "'max' or 'min'");
@@ -391,39 +406,110 @@ final class HasOne<R extends Model> extends HasMany<R> {
     return this;
   }
 
-  void _order(ModelQuery<Model> query) {
+  /// The key of the picked one of [rows], all of one parent: one row, or
+  /// none.
+  ///
+  /// By an order and a limit rather than `MAX`, which PostgreSQL has for
+  /// neither `uuid` nor `boolean`. The scopes of [rows] are applied first:
+  /// they may select, order or limit, and here that does not count.
+  QueryBuilder _picked(ModelQuery<R> rows, String column) {
+    final table = rows.tableName;
     final direction = _ofAggregate == 'max' ? 'desc' : 'asc';
-    query
-      ..orderBy(_ofColumn!, direction)
-      ..orderBy(related.primaryKey, direction);
+    rows
+      ..whereNotNull('$table.$column')
+      ..orderBy('$table.$column', direction)
+      ..orderBy('$table.${related.primaryKey}', direction);
+    final picked = rows.prepared()
+      ..select(['$table.${related.primaryKey}'])
+      ..limit(1);
+    picked.ast
+      ..distinct = false
+      ..offset = null;
+    return picked;
   }
 
   @override
   ModelQuery<R> queryFor(Model parent, DatabaseManager db) {
     final query = super.queryFor(parent, db);
-    if (_ofColumn != null) {
-      _order(query as ModelQuery<Model>);
+    if (_ofColumn case final column?) {
+      final key = related.primaryKey;
+      // In a derived table: MySQL refuses a write that reads its own table
+      // in a subquery (error 1093), unless the rows are read first.
+      query.holdOnly(
+        () => BasicWhere(
+          '${query.tableName}.$key',
+          '=',
+          db
+              .table(related.table, connection: related.connection)
+              .fromSub(
+                _picked(
+                  super.queryFor(parent, db).whereNotNull(foreignKey),
+                  column,
+                ),
+                _pickAlias,
+              )
+              .select(['$_pickAlias.$key'])
+              .ast,
+        ),
+      );
     }
     return query;
   }
 
-  /// The rows holding the aggregate of their parent.
-  void _onlyAggregate(ModelQuery<Model> query, DatabaseManager db) {
-    final column = _ofColumn!;
-    final table = query.tableName;
-    final grammar = db.grammarFor(related.connection);
-    const alias = 'of_many';
-    final live = related.softDeletes
-        ? ' AND ${grammar.wrap('$alias.${related.deletedAt}')} IS NULL'
-        : '';
-    query.whereRaw(
-      '${grammar.wrap('$table.$column')} = (SELECT '
-      '${_ofAggregate.toUpperCase()}(${grammar.wrap('$alias.$column')}) '
-      'FROM ${grammar.wrap(table)} ${grammar.wrap(alias)} WHERE '
-      '${grammar.wrap('$alias.$foreignKey')} = '
-      '${grammar.wrap('$table.$foreignKey')}$live)',
-    );
-    _order(query);
+  static const String _pickAlias = '__daravel_one';
+
+  /// The picked row of each parent: the subquery runs once per foreign key
+  /// of the batch, which it reads from the related table under an alias. The
+  /// table keeps its name where the scopes apply, so a scope that writes
+  /// `orders.tenant_id` means the row it filters.
+  @override
+  ModelQuery<R> _batchQuery(List<Object?> keys, DatabaseManager db) {
+    final query = super._batchQuery(keys, db);
+    if (_ofColumn case final column?) {
+      query.holdOnly(() {
+        final rows = related.query(db: db);
+        final parents = '$_pickAlias.$foreignKey';
+        rows.whereColumn('${rows.tableName}.$foreignKey', '=', parents);
+        QueryBuilder table() =>
+            db.table(related.table, connection: related.connection);
+        final picked = table()
+          ..from(related.table, alias: _pickAlias)
+          ..selectSub(_picked(rows, column), 'picked')
+          ..whereIn(parents, keys)
+          ..groupBy([parents]);
+        // Its rows as a derived table: MariaDB 11.4 crashes on the subquery
+        // in the select list of an `IN` that is not one.
+        return InWhere(
+          '${query.tableName}.${related.primaryKey}',
+          const [],
+          subQuery: table().fromSub(picked, '${_pickAlias}_each').select([
+            'picked',
+          ]).ast,
+        );
+      });
+    }
+    return query;
+  }
+
+  @override
+  ModelQuery<R> existenceQuery(
+    ModelDefinition<Model> parent,
+    DatabaseManager db, {
+    required String parentTable,
+  }) {
+    ModelQuery<R> rows() =>
+        super.existenceQuery(parent, db, parentTable: parentTable);
+    final query = rows();
+    if (_ofColumn case final column?) {
+      query.holdOnly(
+        () => BasicWhere(
+          '${query.tableName}.${related.primaryKey}',
+          '=',
+          _picked(rows(), column).ast,
+        ),
+      );
+    }
+    return query;
   }
 
   @override
@@ -432,16 +518,7 @@ final class HasOne<R extends Model> extends HasMany<R> {
     DatabaseManager db, [
     RelationConstraint? constraint,
   ]) async {
-    await super.eagerLoad(
-      parents,
-      db,
-      _ofColumn == null
-          ? constraint
-          : (query) {
-              constraint?.call(query);
-              _onlyAggregate(query, db);
-            },
-    );
+    await super.eagerLoad(parents, db, constraint);
     for (final parent in parents) {
       final list = parent.relations[name] as List<Model>;
       parent.setRelation(name, list.isEmpty ? null : list.first);

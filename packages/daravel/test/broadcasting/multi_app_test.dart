@@ -275,6 +275,22 @@ void main() {
     await b.close();
     expect(stats.connections, 0);
   });
+
+  test('ListAppProvider takes each id and each key once', () {
+    BroadcastApp app(String id, String key) =>
+        BroadcastApp(id: id, key: key, secret: 'secret');
+    for (final apps in [
+      [app('1', 'a'), app('1', 'a')],
+      [app('1', 'a'), app('1', 'b')],
+      [app('1', 'a'), app('2', 'a')],
+      [app('1', 'a'), app('1', 'b'), app('2', 'a')],
+    ]) {
+      expect(() => ListAppProvider(apps), throwsArgumentError);
+    }
+    final two = ListAppProvider([app('1', 'a'), app('2', 'b')]);
+    expect(two.apps, hasLength(2));
+    expect(ListAppProvider(const []).apps, isEmpty);
+  });
 }
 
 final class _Client {

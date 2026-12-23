@@ -89,6 +89,8 @@ void main() {
       Clock.travel(const Duration(seconds: 2));
       final gate = Completer<int>();
       await cache.flexible<int>('k', window, () => gate.future);
+      // Its own calls: the lock, and a look at the entry.
+      await _settle();
       final before = coordinator.stats()['messages']! as int;
       for (var i = 0; i < 10; i++) {
         await cache.flexible<int>('k', window, () => 3);

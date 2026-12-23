@@ -8,8 +8,9 @@ import 'one_pass.dart';
 
 /// An email address with an optional display name: `Teo <teo@example.com>`.
 final class MailAddress {
-  /// Throws [ArgumentError] for an address that is not `local@domain` or
-  /// that contains line breaks (header injection).
+  /// Throws [ArgumentError] for an address that is not `local@domain`, or
+  /// that contains a line break (header injection) or another control
+  /// character.
   MailAddress(String email, [this.name]) : email = email.trim() {
     if (!_valid.hasMatch(this.email)) {
       throw ArgumentError.value(email, 'email', 'Not an email address');
@@ -34,7 +35,9 @@ final class MailAddress {
     return MailAddress(address, name.isEmpty ? null : name);
   }
 
-  static final RegExp _valid = RegExp(r'^[^\s@<>()",;:\\]+@[^\s@<>()",;:\\]+$');
+  static final RegExp _valid = RegExp(
+    r'^[^\s\x00-\x1f\x7f@<>()",;:\\]+@[^\s\x00-\x1f\x7f@<>()",;:\\]+$',
+  );
   static final RegExp _breaks = RegExp('[\r\n\u0000]');
 
   /// The address (`ana@example.com`).

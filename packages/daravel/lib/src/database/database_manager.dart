@@ -563,6 +563,27 @@ final class DatabaseManager {
   /// [rollbackAfter], false in the body of a refreshDatabase test.
   bool get inApplicationTransaction => applicationTransactionLevel() > 0;
 
+  /// [inApplicationTransaction] on any connection: for work outside the
+  /// database that no rollback undoes, whichever of them it comes from. Also
+  /// true in work that outlives a transaction which did not commit (its
+  /// timeout passed, it was cancelled), or whose commit is not known yet:
+  /// what it did before is gone, or may be.
+  @internal
+  bool get inAnyApplicationTransaction {
+    var scope = Zone.current[_scopeKey] as _TransactionScope?;
+    while (scope != null) {
+      if (!scope.isBaseline) {
+        // A released savepoint has the outcome of its parent, the next one.
+        final outcome = scope.isClosed ? scope.outcome : null;
+        if (outcome != .committed && outcome != .released) {
+          return true;
+        }
+      }
+      scope = scope._parent ?? scope.enclosing;
+    }
+    return false;
+  }
+
   int _countLevels(String name, {bool omitWrapper = false}) {
     final wrapper = omitWrapper ? Zone.current[(_wrapperKey, name)] : null;
     var scope = Zone.current[(_levelKey, name)] as _TransactionScope?;
@@ -806,9 +827,13 @@ final class DatabaseManager {
         // unique lock taken at dispatch), before any retry runs the body
         // again. Their errors are logged; the transaction's is the one the
         // caller sees.
+        final again = attempt < attempts && _isRetryable(driver, error);
         if (attemptScope case final scope?) {
           scope.rolledBack();
           await scope.finish();
+          if (again) {
+            await _undone(scope.traffic);
+          }
         }
         // No connection, no BEGIN: nothing to pair a rollback with.
         if (begun) {
@@ -816,7 +841,7 @@ final class DatabaseManager {
             DbTransactionRolledBack(connectionName, 1, watch.elapsed, error),
           );
         }
-        if (attempt >= attempts || !_isRetryable(driver, error)) {
+        if (!again) {
           rethrow;
         }
         _logger?.warning(
@@ -856,6 +881,25 @@ final class DatabaseManager {
       return result;
     }
   }
+
+  /// Waits for the savepoints of a failed attempt whose rollback, callbacks
+  /// included, has not ended: a body can end before them when it does not wait
+  /// for them all, and the next attempt needs what they give back (the lock of
+  /// a unique job). Not for ever: a callback may wait for that attempt.
+  Future<void> _undone(_Traffic traffic) => traffic.rollbacks.isEmpty
+      ? Future<void>.value()
+      : Future.wait([for (final one in traffic.rollbacks) one.future])
+            .timeout(
+              callbackWaitLimit,
+              onTimeout: () {
+                _logger?.warning(
+                  'A transaction is tried again while rollback callbacks of '
+                  'its last attempt still run; what they give back is missing.',
+                );
+                return const [];
+              },
+            )
+            .then<void>((_) {});
 
   /// A savepoint under the current level. Savepoints on one connection form
   /// a stack, so siblings started together (`Future.wait`) run one after
@@ -1055,6 +1099,22 @@ final class DatabaseManager {
     });
   }
 
+  /// Runs [work] that is not a query and ends by itself (files deleted on a
+  /// disk), as work of the transaction around it: that one is not idle
+  /// meanwhile ([callbackWaitLimit]).
+  @internal
+  Future<T> asActivity<T>(
+    Future<T> Function() work, {
+    String? connection,
+  }) async {
+    final traffic = _activeScope(connection)?.traffic?..begin();
+    try {
+      return await work();
+    } finally {
+      traffic?.end();
+    }
+  }
+
   /// How long an idle transaction of a callback may hold up other work
   /// ([_CallbackTurn]). Set by tests only.
   @internal
@@ -1066,6 +1126,7 @@ final class DatabaseManager {
     final caller = Zone.current;
     final parent = caller[_scopeKey]! as _TransactionScope;
     _TransactionScope? child;
+    Completer<void>? undone;
     Future<T> run(_SavepointQueue queue) async {
       // The level this savepoint would live in has ended (timed out, or its
       // body returned without awaiting this call): a SAVEPOINT now would
@@ -1136,6 +1197,7 @@ final class DatabaseManager {
         return result;
       } catch (error) {
         scope.rolledBack();
+        parent.traffic.rollbacks.add(undone = Completer<void>());
         // A parent that ended took the savepoint with it.
         if (!parent.isClosed) {
           try {
@@ -1180,6 +1242,10 @@ final class DatabaseManager {
           await callbacks(child.finish);
         } else {
           child?.endedIn = Zone.current;
+        }
+        if (undone case final undone?) {
+          parent.traffic.rollbacks.remove(undone);
+          undone.complete();
         }
       }
       if (child?.outcome == _Outcome.committed && child!.commits.isNotEmpty) {
@@ -2007,8 +2073,12 @@ final class _TransactionScope {
   }
 }
 
-/// The queries of a transaction and its savepoints: how long none has run.
+/// The queries of a transaction and its savepoints, and what counts as one
+/// ([DatabaseManager.asActivity]): how long none has run.
 final class _Traffic {
+  /// The savepoints that roll back, until their callbacks have run.
+  final Set<Completer<void>> rollbacks = {};
+
   int _running = 0;
   final Stopwatch _since = Stopwatch()..start();
 

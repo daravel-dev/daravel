@@ -1,3 +1,5 @@
+// ignore_for_file: invalid_use_of_internal_member (the limit of a wait)
+import 'dart:async';
 import 'dart:io';
 
 import 'package:daravel/daravel.dart';
@@ -45,15 +47,25 @@ final class _RetryingSqlite implements DatabaseDriver, RetryableErrors {
       _inner.transaction(body);
 }
 
+/// The warnings that an attempt began over running callbacks.
+List<String> _stillRunning(MemoryHandler log) => [
+  for (final record in log.records)
+    if (record.level == LogLevel.warning &&
+        record.message.contains('still run'))
+      record.message,
+];
+
 /// `DB.transaction(attempts: n)` retries the body on a deadlock. An
 /// after-commit callback that fails with one must not: the body committed,
 /// and running it again would commit its writes twice.
 void main() {
   late Directory dir;
   late DatabaseManager db;
+  late MemoryHandler log;
 
   setUp(() async {
     dir = await Directory.systemTemp.createTemp('after_commit_retry_');
+    log = MemoryHandler();
     db = DatabaseManager(
       DatabaseConfig(
         defaultConnection: 'main',
@@ -64,6 +76,7 @@ void main() {
           ),
         },
       ),
+      logger: Logger(handlers: [log]),
       drivers: {
         'retrying': (name, connection) =>
             _RetryingSqlite(SqliteDriver.fromConfig(name, connection)),
@@ -79,6 +92,51 @@ void main() {
     } on FileSystemException {
       // Windows may still hold a file.
     }
+  });
+
+  group('a savepoint the failed body did not wait for:', () {
+    /// Two attempts; the first ends while [callback] runs, for a savepoint
+    /// that rolled back.
+    Future<void> run(Future<void> Function() callback, void Function() second) {
+      var runs = 0;
+      return db.transaction(attempts: 2, () async {
+        if (++runs == 2) {
+          return second();
+        }
+        final child = db.transaction<void>(() async {
+          db.afterRollback(callback);
+          throw const FormatException();
+        });
+        final query = db
+            .statement("INSERT INTO items VALUES ('row')")
+            .then<void>((_) => throw StateError('deadlock'));
+        await Future.wait([child, query], eagerError: true);
+      });
+    }
+
+    test('the next attempt begins after its rollback callbacks', () async {
+      final order = <String>[];
+      await run(() async {
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+        order.add('given back');
+      }, () => order.add('second attempt'));
+      expect(order, ['given back', 'second attempt']);
+      expect(_stillRunning(log), isEmpty);
+    });
+
+    test('but not after one that waits for the next attempt itself: the '
+        'limit ends that, with a warning', () async {
+      final limit = DatabaseManager.callbackWaitLimit;
+      addTearDown(() => DatabaseManager.callbackWaitLimit = limit);
+      DatabaseManager.callbackWaitLimit = const Duration(milliseconds: 100);
+      final second = Completer<void>();
+      await run(
+        () => second.future,
+        second.complete,
+      ).timeout(const Duration(seconds: 4));
+      expect(second.isCompleted, isTrue);
+      expect(_stillRunning(log), hasLength(1));
+    });
   });
 
   test('a retryable error in the body retries it', () async {

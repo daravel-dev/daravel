@@ -152,7 +152,12 @@ String? registerDriver(String source, DriverPackage driver) {
   var result = source;
   final missing = [
     for (final call in driver.registration)
-      if (!result.contains(call)) call,
+      // Whatever its other arguments are now: two of `.withSession` undo each
+      // other. A database driver goes by the name it registers.
+      if (!result.contains(
+        RegExp(r"^\.\w+\(('[^']*')?").stringMatch(call) ?? call,
+      ))
+        call,
   ];
   if (missing.isNotEmpty) {
     final start = result.indexOf('Application.configure(');

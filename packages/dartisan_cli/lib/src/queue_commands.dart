@@ -121,9 +121,10 @@ final class QueueWorkCommand extends DaravelCommand {
         scheduler == null &&
         !CommandRun.endsProcess) {
       app.logger.warning(
-        'queue:work released a job whose handler still runs in this process, '
-        'which goes on: the retry may run beside it. Run queue:work in a '
-        'process of its own when its jobs can time out.',
+        'A job of queue:work timed out and can run again, but its handler '
+        'still runs in this process, which goes on: the retry may run beside '
+        'it. Run queue:work in a process of its own when its jobs can time '
+        'out.',
       );
     }
     stdout.writeln('Processed ${worker.processed} job(s).');
@@ -808,12 +809,12 @@ final class ScheduleInterruptCommand extends DaravelCommand {
   @override
   Future<int> run() => withApp((app) async {
     // The signal goes through the default cache store, which the scheduler
-    // must read from another process: a cluster-wide store, or the file
-    // store (its files are shared by the processes of a machine). A store
-    // in a process's memory never reaches the scheduler, whatever its name.
+    // must read from another process. A store in a process's memory never
+    // reaches the scheduler.
     final cache = App.make<CacheManager>();
     final store = cache.store();
-    if (store.scope != .cluster && store.store is! FileStore) {
+    // ignore: invalid_use_of_internal_member (the rule of the server)
+    if (!store.isShared(instances: false)) {
       stderr.writeln(
         'schedule:interrupt needs a cache store the scheduler shares: the '
         '[${cache.config.defaultStore}] store lives in each process. Set '

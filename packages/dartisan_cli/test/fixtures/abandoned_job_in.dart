@@ -52,10 +52,32 @@ Future<int> _execute(String folder, String job, List<String> command) {
         'CACHE_STORE': 'array',
         'QUEUE_UNIQUE_LOCK_STORE': 'file',
         'QUEUE_CONNECTION': _once(job) ? 'shared' : 'memory',
+        if (job == 'queries') 'SHUTDOWN_TIMEOUT': '10m',
       })
+      .withDatabaseDriver('fake', (name, _) => _Connection(name))
+      .withDatabaseConnection(
+        'quick',
+        (_) => const ConnectionConfig(driver: 'fake', database: 'x'),
+      )
+      .withDatabaseConnection(
+        'stuck-1',
+        (_) => const ConnectionConfig(driver: 'fake', database: 'x'),
+      )
+      .withDatabaseConnection(
+        'stuck-2',
+        (_) => const ConnectionConfig(driver: 'fake', database: 'x'),
+      )
+      .withDatabaseConnection(
+        'stuck-3',
+        (_) => const ConnectionConfig(driver: 'fake', database: 'x'),
+      )
       .withQueueDriver(
         'shared',
-        (_) => job == 'unreleased' ? _Unreleased(_shared) : _shared,
+        (_) => switch (job) {
+          'unreleased' => _Unreleased(_shared),
+          'queries' => _Told(_shared),
+          _ => _shared,
+        },
       )
       .withLogLevel(LogLevel.warning)
       .withJobs([
@@ -67,6 +89,7 @@ Future<int> _execute(String folder, String job, List<String> command) {
           'locked',
           'background',
           'unreleased',
+          'queries',
         ])
           JobDefinition(name, (_) => _Job(name)),
       ])
@@ -94,6 +117,7 @@ Future<int> _execute(String folder, String job, List<String> command) {
       })
       .withShutdown((_) async {
         stdout.writeln('closed');
+        _closed = true;
         if (job == 'throws') {
           throw StateError('no shutdown');
         }
@@ -106,8 +130,68 @@ Future<int> _execute(String folder, String job, List<String> command) {
   ).execute(command);
 }
 
+/// Whether the shutdown has come as far as its hooks.
+bool _closed = false;
+
+/// A connection that never closes when its [name] says so.
+final class _Connection implements DatabaseDriver {
+  _Connection(this.name);
+
+  @override
+  final String name;
+
+  @override
+  bool get isConnected => false;
+
+  @override
+  Future<void> connect() async {}
+
+  @override
+  Future<void> close() =>
+      name.startsWith('stuck') ? Completer<void>().future : Future.value();
+
+  @override
+  Object? noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+/// A log that opens connections when it closes: the last step of the
+/// shutdown closes them.
+final class _OpensAtTheEnd implements LogHandler {
+  _OpensAtTheEnd(this.database);
+
+  final DatabaseManager database;
+
+  @override
+  void handle(LogRecord record) {}
+
+  @override
+  Future<void> close() async {
+    for (var i = 1; i <= 3; i++) {
+      await database.connection('stuck-$i');
+    }
+    stdout.writeln('the last step begins');
+  }
+}
+
+/// A queue that tells what becomes of a job.
+final class _Told extends _Unreleased {
+  _Told(super.jobs);
+
+  @override
+  Future<void> release(QueuedJob job, Duration delay) {
+    stdout.writeln('job released');
+    return jobs.release(job, delay);
+  }
+
+  @override
+  Future<void> delete(QueuedJob job) {
+    stdout.writeln('job deleted');
+    return jobs.delete(job);
+  }
+}
+
 /// [_shared] when its store is down: a release fails.
-final class _Unreleased implements QueueDriver {
+class _Unreleased implements QueueDriver {
   _Unreleased(this.jobs);
 
   final MemoryQueue jobs;
@@ -148,6 +232,18 @@ final class _Pushes extends ServiceProvider {
 
   @override
   Future<void> boot(Container container) async {
+    if (job == 'queries') {
+      if (!_pushed) {
+        // The scheduler's application, not that of its worker, which is one
+        // of the tasks the scheduler gives until the minute is over.
+        container.make<Logger>().addHandler(
+          _OpensAtTheEnd(container.make<DatabaseManager>()),
+        );
+      }
+      container.make<EventDispatcher>()
+        ..listen<JobExceptionOccurred>((_) => stdout.writeln('attempt failed'))
+        ..listen<JobFailed>((_) => stdout.writeln('job failed'));
+    }
     if (job != 'none' && !(_once(job) && _pushed)) {
       _pushed = true;
       await Queue.dispatch(_Job(job));
@@ -173,6 +269,20 @@ final class _Job extends Job {
   @override
   Future<void> handle(JobContext ctx) async {
     stdout.writeln('handling');
+    if (jobName == 'queries') {
+      final database = App.make<DatabaseManager>();
+      try {
+        while (true) {
+          await Future<void>.delayed(const Duration(milliseconds: 100));
+          if (_closed) {
+            await database.connection('quick');
+          }
+        }
+      } on Object catch (error) {
+        stdout.writeln('the handler got $error');
+        rethrow;
+      }
+    }
     await Future<void>.delayed(const Duration(hours: 1));
   }
 }

@@ -1,6 +1,7 @@
 import '../../foundation/env.dart';
 import '../body_limit_refusal.dart';
 import '../middleware.dart';
+import '../multipart.dart';
 import '../request.dart';
 import '../response.dart';
 
@@ -26,12 +27,14 @@ abstract final class BodyLimits {
   static const int jsonDepth = 64;
 
   /// Whether [contentType] (lowercase) is a JSON body: `application/json`
-  /// and the `+json` types.
-  static bool isJson(String contentType) => contentType.contains('json');
+  /// and the `+json` types. Its parameters do not count: the boundary of an
+  /// upload may hold any text.
+  static bool isJson(String contentType) =>
+      mediaTypeOf(contentType).contains('json');
 
   /// Whether [contentType] (lowercase) is a form body.
   static bool isForm(String contentType) =>
-      contentType.contains('application/x-www-form-urlencoded');
+      mediaTypeOf(contentType).contains('application/x-www-form-urlencoded');
 
   /// The engine's JSON limit from `HTTP_MAX_JSON_BODY` (bytes): unset means
   /// [json], `0` no limit of its own (only `HTTP_MAX_BODY` applies, as

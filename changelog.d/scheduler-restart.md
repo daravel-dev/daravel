@@ -1,6 +1,6 @@
 ### Changed
 
-- A job of a scheduled `queue:work` that ran past its timeout, with its handler still running, waits at least two minutes for its next try (its backoff when that is longer). The process or isolate that handler runs in has ended by then, so no worker runs the job beside it, in another process either.
+- A job of a scheduled `queue:work` that ran past its timeout, with its handler still running, waits at least two minutes for its next try (its backoff when that is longer). The process or isolate that handler runs in has ended by then, so no worker runs the job beside it, in another process either. The wait counts towards the job's `retryUntil`: when that passes meanwhile, the job fails with `MaxAttemptsExceededException` without another try, so leave more than two minutes after the timeout, or use `tries`.
 
 ### Fixed
 

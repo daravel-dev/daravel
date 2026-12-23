@@ -349,6 +349,16 @@ void main() {
     }
   }
 
+  test('a delete keeps to its limit, an update to its join', () async {
+    await app.run(() async {
+      await seed();
+      expect(await someOfTheRows(), (1, 1));
+      final posts = await Post.query().orderBy('id').get();
+      expect(posts.map((post) => post.title), ['Hello', 'Budi draft']);
+      expect(await Post.query().where(Post.cols.published.eq(true)).count(), 2);
+    });
+  });
+
   test('a unique index the rule did not see answers 422', () async {
     final client = TestClient(app);
     (await client.post(
@@ -545,6 +555,24 @@ Future<Order> placeOrder(User user, Product product, int quantity) =>
       });
     });
 // #endregion conditional-decrement
+
+/// database.md, "Updating or deleting some of the rows".
+Future<(int, int)> someOfTheRows() async {
+  // #region some-of-the-rows
+  // The oldest draft, and no other.
+  final deleted = await Post.query()
+      .where(Post.cols.published.eq(false))
+      .orderBy(Post.cols.id)
+      .limit(1)
+      .delete();
+  // The posts of one author, found through another table.
+  final published = await Post.query()
+      .join('users', 'users.id', '=', 'posts.user_id')
+      .where(User.cols.email.eq('budi@example.com'))
+      .update({'published': true});
+  // #endregion some-of-the-rows
+  return (deleted, published);
+}
 
 /// database.md, "Nested conditions".
 Future<(ModelCollection<Post>, ModelCollection<Post>, String?, String?)>

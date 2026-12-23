@@ -3,6 +3,8 @@ import 'dart:io';
 import 'package:daravel/daravel.dart';
 import 'package:test/test.dart';
 
+import '../support/growth.dart';
+
 /// Shared URL redaction supports database, Redis, and upstream messages
 /// without requiring a valid URL.
 void main() {
@@ -821,48 +823,56 @@ void main() {
       }
     });
 
-    test('1 MiB of each shape takes one pass', () {
-      const mib = 1024 * 1024;
-      for (final url in [
-        'https://h/p?${'a=b&' * (mib ~/ 4)}',
-        'https://h/p?${'a=b;' * (mib ~/ 4)}token=$secret',
-        'https://${'u' * mib}:$secret@h/db',
-        'https://h/${'a@' * (mib ~/ 2)}',
-        'pgsql://u:${'/' * mib}$secret@h',
-        'https://h/p#${'x=1&' * (mib ~/ 4)}',
-        'https://h/p?${'%ZZ' * (mib ~/ 3)}token=$secret',
-      ]) {
-        final watch = Stopwatch()..start();
-        final masked = redactUrl(url);
-        expect(watch.elapsed, lessThan(const Duration(seconds: 2)));
-        expect(masked, isNot(contains(secret)), reason: url.substring(0, 40));
-      }
-    });
+    group('one pass up to 1 MiB of', () {
+      void onePass(
+        String name,
+        String Function(int n) build,
+        String Function(String text) redact,
+      ) => test(name, () async {
+        const mib = 1 << 20;
+        // How the processor time of this isolate grows with the text: an
+        // eighth first, where quadratic work ends soon.
+        for (final size in [mib ~/ 8, mib]) {
+          await expectLinear(size, within: const Duration(seconds: 2), (n) {
+            final text = build(n);
+            return () => redact(text);
+          });
+        }
+        expect(redact(build(mib)), isNot(contains(secret)));
+      }, timeout: const Timeout(Duration(minutes: 2)));
 
-    test('1 MiB of URLs side by side or nested takes one pass', () {
-      const mib = 1024 * 1024;
-      for (final text in [
-        '${'a://' * (mib ~/ 4)}u:$secret@h',
-        'pgsql://u:$secret@h' * (mib ~/ 20),
-        '${'x://h:1/' * (mib ~/ 8)}u:$secret@h',
-        '${'a://b/' * (mib ~/ 6)}c:$secret@h',
-        'https://h/p?next=${'a://' * (mib ~/ 4)}&token=$secret',
-        '${'x://a/b:c@d;' * (mib ~/ 12)}x://a/app:$secret@h',
-      ]) {
-        final watch = Stopwatch()..start();
-        final masked = redactUrlInText(text);
-        expect(watch.elapsed, lessThan(const Duration(seconds: 2)));
-        expect(masked, isNot(contains(secret)), reason: text.substring(0, 40));
-      }
-      for (final url in [
-        'https://h:1/${'a://' * (mib ~/ 4)}u:$secret@h',
-        'https://h/r/${'x://a/b:c@d/' * (mib ~/ 12)}x://u:$secret@h',
-      ]) {
-        final watch = Stopwatch()..start();
-        final masked = redactUrl(url);
-        expect(watch.elapsed, lessThan(const Duration(seconds: 2)));
-        expect(masked, isNot(contains(secret)), reason: url.substring(0, 40));
-      }
+      final urls = <String, String Function(int)>{
+        'pairs': (n) => 'https://h/p?${'a=b&' * (n ~/ 4)}',
+        'pairs split by `;`, a token last': (n) =>
+            'https://h/p?${'a=b;' * (n ~/ 4)}token=$secret',
+        'a user name': (n) => 'https://${'u' * n}:$secret@h/db',
+        '@ in a path': (n) => 'https://h/${'a@' * (n ~/ 2)}',
+        'slashes in a password': (n) => 'pgsql://u:${'/' * n}$secret@h',
+        'pairs in a fragment': (n) => 'https://h/p#${'x=1&' * (n ~/ 4)}',
+        'broken escapes, a token last': (n) =>
+            'https://h/p?${'%ZZ' * (n ~/ 3)}token=$secret',
+        'schemes in a path': (n) =>
+            'https://h:1/${'a://' * (n ~/ 4)}u:$secret@h',
+        'nested URLs with user info': (n) =>
+            'https://h/r/${'x://a/b:c@d/' * (n ~/ 12)}x://u:$secret@h',
+      };
+      final texts = <String, String Function(int)>{
+        'schemes before one authority': (n) =>
+            '${'a://' * (n ~/ 4)}u:$secret@h',
+        'URLs side by side': (n) => 'pgsql://u:$secret@h' * (n ~/ 20),
+        'URLs with a port, a password last': (n) =>
+            '${'x://h:1/' * (n ~/ 8)}u:$secret@h',
+        'URLs with a path, a password last': (n) =>
+            '${'a://b/' * (n ~/ 6)}c:$secret@h',
+        'schemes in a pair': (n) =>
+            'https://h/p?next=${'a://' * (n ~/ 4)}&token=$secret',
+        'URLs split by `;`': (n) =>
+            '${'x://a/b:c@d;' * (n ~/ 12)}x://a/app:$secret@h',
+      };
+      urls.forEach((name, build) => onePass(name, build, redactUrl));
+      texts.forEach(
+        (name, build) => onePass('$name, in text', build, redactUrlInText),
+      );
     });
   });
 

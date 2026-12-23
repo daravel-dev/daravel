@@ -52,6 +52,16 @@ void main() {
       expect(await manager.store('memory').get<String>('k'), 'v');
     });
 
+    test('extend replaces a store that was built already', () {
+      final manager = CacheManager(
+        config: const CacheConfig(defaultStore: 'mine'),
+        prefix: '',
+      )..extend('mine', MemoryStore.new);
+      expect(manager.store().store, isNot(isA<_Own>()));
+      manager.extend('mine', _Own.new);
+      expect(manager.store().store, isA<_Own>());
+    });
+
     test('a store registered as array is kept', () {
       final own = MemoryStore();
       final manager = CacheManager(config: const CacheConfig(), prefix: 'p_')
@@ -63,4 +73,9 @@ void main() {
       );
     });
   });
+}
+
+final class _Own implements CacheStore {
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }

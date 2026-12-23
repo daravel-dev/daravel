@@ -110,6 +110,14 @@ final class MultipartLimits {
   final int maxPartHeaders;
 }
 
+/// [contentType] without its parameters: `application/json` of
+/// `application/json; charset=utf-8`.
+@internal
+String mediaTypeOf(String contentType) {
+  final end = contentType.indexOf(';');
+  return end < 0 ? contentType : contentType.substring(0, end);
+}
+
 /// The boundary of a `multipart/form-data` content type, or `null`.
 String? multipartBoundary(String? contentType) {
   if (contentType == null) {
@@ -609,9 +617,30 @@ Future<UploadedFile> _writeFile(
   );
 }
 
+/// After a failed parse, whose own error is the one to report.
 Future<void> _deleteAll(List<UploadedFile> files) async {
+  try {
+    await deleteUploadedFiles(files);
+  } on FileSystemException {
+    // Every other file is deleted all the same.
+  }
+}
+
+/// Deletes the temporary file of each of [files]. One that cannot be
+/// deleted does not keep the others: the first such error is thrown once
+/// all were tried.
+@internal
+Future<void> deleteUploadedFiles(List<UploadedFile> files) async {
+  (Object, StackTrace)? failure;
   for (final file in files) {
-    await file.delete();
+    try {
+      await file.delete();
+    } on FileSystemException catch (error, stack) {
+      failure ??= (error, stack);
+    }
+  }
+  if (failure case (final error, final stack)) {
+    Error.throwWithStackTrace(error, stack);
   }
 }
 

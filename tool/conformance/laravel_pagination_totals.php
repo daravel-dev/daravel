@@ -15,7 +15,7 @@
 // - calls: the calls on `DB::table('items')`, [method, argument...] each;
 //   the query of a `union` or `unionAll` is a list of such calls;
 // - end: the call that runs the query. `paginate` is given the page size
-//   and the page;
+//   and the page, and an aggregate the column, or {"raw": sql} for raw SQL;
 // - sql: per grammar, the statements that ran, [sql, bindings] each;
 // - outcome: {"total": n, "data": rows} of a page, {"value": v} of an
 //   aggregate, or {"error": class} of what SQLite or Laravel refused.
@@ -24,6 +24,7 @@
 // it is written here. No case holds a single quote or a backslash.
 
 use Illuminate\Database\Connection;
+use Illuminate\Database\Query\Expression;
 use Illuminate\Database\Query\Grammars\MySqlGrammar;
 use Illuminate\Database\Query\Grammars\PostgresGrammar;
 use Illuminate\Database\Query\Processors\Processor;
@@ -93,6 +94,9 @@ $cases = [
     '["sum-having-unselected",[["selectRaw","kind, count(*) as items"],["groupBy",["kind"]],["havingRaw","sum(n) > ?",[5]]],["sum","items.n"]]',
 
     '["sum-having-join",[["join","parts","parts.item_id","=","items.id"],["groupBy",["items.id","parts.id"]],["havingRaw","count(*) > ?",[0]]],["sum","item_id"]]',
+    '["sum-having-join-raw",[["join","parts","parts.item_id","=","items.id"],["groupBy",["items.id","parts.id"]],["havingRaw","count(*) > ?",[0]]],["sum",{"raw":"item_id"}]]',
+    '["sum-having-join-raw-ambiguous",[["join","parts","parts.item_id","=","items.id"],["groupBy",["items.id","parts.id"]],["havingRaw","count(*) > ?",[0]]],["sum",{"raw":"id"}]]',
+    '["sum-having-join-raw-expression",[["join","parts","parts.item_id","=","items.id"],["groupBy",["items.id","parts.id"]],["havingRaw","count(*) > ?",[0]]],["sum",{"raw":"n * 2"}]]',
     '["count-having-join",[["join","parts","parts.item_id","=","items.id"],["groupBy",["items.id","parts.id"]],["havingRaw","count(*) > ?",[0]]],["count"]]',
 
     // The aggregates of a distinct query.
@@ -133,7 +137,9 @@ function finish($builder, array $end): array
         return ['total' => $page->total(), 'data' => $page->items()];
     }
 
-    return ['value' => $builder->{$method}(...$end)];
+    $columns = array_map(fn ($column) => is_array($column) ? new Expression($column['raw']) : $column, $end);
+
+    return ['value' => $builder->{$method}(...$columns)];
 }
 
 $sqlite = new SQLiteConnection(new PDO('sqlite::memory:', options: [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]));

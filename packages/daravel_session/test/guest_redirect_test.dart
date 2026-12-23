@@ -43,11 +43,16 @@ void main() {
   late Directory base;
   late Application app;
 
-  Future<void> boot({bool loginRoute = true, bool proxied = false}) async {
+  Future<void> boot({
+    bool loginRoute = true,
+    bool proxied = false,
+    bool debug = false,
+  }) async {
     app = Application.configure(basePath: base.path)
         .withEnv({
           'APP_ENV': 'testing',
           'APP_NAME': 'My App',
+          'APP_DEBUG': '$debug',
           'APP_KEY': 'base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=',
           'DB_DATABASE': ':memory:',
           'SESSION_DRIVER': 'array',
@@ -75,6 +80,10 @@ void main() {
         .withRouting(
           web: (router) {
             router.get('/dashboard', (_) => 'dashboard').middleware([
+              'auth:web',
+            ]);
+            router.get('/poll', (_) => 'poll').middleware([
+              'session.read',
               'auth:web',
             ]);
             router.post('/posts', (_) => 'saved').middleware(['auth:web']);
@@ -143,6 +152,16 @@ void main() {
     // Pulled: the next login goes to the fallback.
     expect(await intended(browser), isNull);
     expect((await browser.post('/login')).headers.first('location'), '/home');
+  });
+
+  test('a page that only reads its session keeps no URL', () async {
+    // In debug mode, where a write to a read-only session throws.
+    await boot(debug: true);
+    final browser = TestClient(app).browser();
+    final refused = await browser.get('/poll');
+    refused.assertStatus(302);
+    expect(refused.headers.first('location'), '/login');
+    expect(await intended(browser), isNull);
   });
 
   test('a request that expects JSON gets the 401 and keeps no URL', () async {

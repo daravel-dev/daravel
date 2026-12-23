@@ -13,6 +13,7 @@ import 'package:path/path.dart' as p;
 
 import '../database/database_manager.dart';
 import '../database/query/query_builder.dart';
+import '../database/query/query_grammar.dart';
 import '../database/query_executor.dart';
 import '../server/coordinator.dart';
 import '../server/coordinator_ops.dart';
@@ -975,18 +976,19 @@ final class ProcessStore
       await _lock(LockMessage(LockOwner.op, name)) as String?;
 }
 
-/// JSON files under a directory (scope `cluster` on a shared disk, otherwise
-/// `process`). Writes go to a temp file then `rename` (atomic on POSIX and
-/// NTFS). `add`, `increment`, `decrement` and `touch` hold an OS lock per key,
-/// so one caller at a time reads and writes it, whichever isolate or process
-/// it is in. A lock is a file in `locks/`, taken and released under the same
-/// kind of mutex, so two of them never both hold it.
+/// JSON files under a directory, which the processes of the machine share
+/// ([MachineCacheStore]). Writes go to a temp file then `rename` (atomic on
+/// POSIX and NTFS). `add`, `increment`, `decrement` and `touch` hold an OS lock
+/// per key, so one caller at a time reads and writes it, whichever isolate or
+/// process it is in. A lock is a file in `locks/`, taken and released under the
+/// same kind of mutex, so two of them never both hold it.
 ///
 /// An expired entry is deleted when read, by [pruneExpired]
 /// (`dartisan cache:prune-expired`), and by a background prune that a write
 /// starts at most once per [pruneInterval]. [flush] keeps the locks.
 final class FileStore
     implements
+        MachineCacheStore,
         TouchableCacheStore,
         ReplacingCacheStore,
         LockFlushingCacheStore,
@@ -2136,6 +2138,22 @@ final class DatabaseStore
   @override
   Future<Object?> get(String key) async => _decode((await _row(key))?['value']);
 
+  /// See [CacheRepository.getIntact].
+  @internal
+  Future<Object?> getIntact(
+    String key, {
+    Object? Function(String text)? foreign,
+  }) async {
+    final row = await _row(key);
+    if (row == null) {
+      return null;
+    }
+    final raw = row['value'];
+    return _decode(raw) ??
+        (raw is String ? foreign?.call(raw) : null) ??
+        (throw DamagedCacheEntryException('in the table [$table]'));
+  }
+
   @override
   Future<Map<String, Object?>> many(List<String> keys) async {
     if (keys.length < 2) {
@@ -2386,6 +2404,96 @@ final class DatabaseStore
   @override
   Future<int> decrement(String key, [int by = 1]) => increment(key, -by);
 
+  /// Raises the counter [key] by one, or to [floor] when that is more, and
+  /// answers what it is then. A missing one begins at [floor].
+  ///
+  /// The first statement writes, as [put] does, and so takes the lock that
+  /// it needs at once: transactions that raise one counter wait for each
+  /// other. [add] and [increment] in a transaction do not: on MySQL the
+  /// refused insert leaves a shared lock, and two that hold one, and both
+  /// want to write, are a deadlock.
+  @internal
+  Future<int> raise(String key, int floor, {required Duration ttl}) async {
+    _checkKey(key, table);
+    final executor = await db.executor(connection);
+    final grammar = QueryGrammar.forDialect(executor.dialect);
+    final insert = grammar.compileUpsert(
+      table,
+      [
+        {'key': key, 'value': '$floor', 'expiration': _expiration(ttl)},
+      ],
+      const ['key'],
+      const ['expiration'],
+    );
+    final value = grammar.wrap('value');
+    final now = grammar.wrap('$table.value');
+    final least = grammar.excludedValue('value');
+    switch (executor.dialect) {
+      case SqlDialect.postgres:
+        final rows = await executor.select(
+          '${insert.sql}, $value = '
+          'GREATEST(CAST($now AS BIGINT) + 1, CAST($least AS BIGINT)) '
+          'RETURNING $value',
+          insert.bindings,
+        );
+        return int.parse('${rows.single['value']}');
+      case SqlDialect.mysql || SqlDialect.mariadb:
+        // The one value MySQL answers a write with. None: it was inserted.
+        final raised = await executor.insertGetId(
+          '${insert.sql}, $value = '
+          'LAST_INSERT_ID(GREATEST(CAST($now AS SIGNED) + 1, '
+          'CAST($least AS SIGNED)))',
+          insert.bindings,
+        );
+        return raised as int? ?? floor;
+      case SqlDialect.sqlite:
+        Future<int> raised() async {
+          final executor = await db.executor(connection);
+          await executor.execute(
+            '${insert.sql}, $value = '
+            'MAX(CAST($now AS INTEGER) + 1, CAST($least AS INTEGER))',
+            insert.bindings,
+          );
+          final row = await db
+              .table(table, connection: connection)
+              .where('key', key)
+              .first();
+          return int.parse('${row!['value']}');
+        }
+        return db.inTransactionOn(connection)
+            ? raised()
+            : db.transaction(raised, connection: connection);
+    }
+  }
+
+  /// Stores [value] under [key] where [current] is what it holds (null:
+  /// nothing), and answers whether it did. In a transaction it always does:
+  /// that may read an older value than the one it would write over.
+  @internal
+  Future<bool> putOver(
+    String key,
+    Object? current,
+    Object? value, {
+    required Duration ttl,
+  }) async {
+    if (db.inTransactionOn(connection)) {
+      await put(key, value, ttl: ttl);
+      return true;
+    }
+    if (current == null) {
+      return add(key, value, ttl: ttl);
+    }
+    return await db
+            .table(table, connection: connection)
+            .where('key', key)
+            .where('value', _encode(current))
+            .update(<String, Object?>{
+              'value': _encode(value),
+              'expiration': _expiration(ttl),
+            }) >
+        0;
+  }
+
   /// A stored value as a counter: a whole number, or a string of decimal
   /// digits, that fits in an int; otherwise null. Narrower than PHP's
   /// `is_numeric` (which takes `3.7` and `1e3`): a counter is whole. A value
@@ -2437,14 +2545,19 @@ final class DatabaseStore
     final oldValue = grammar.wrap('$table.value');
     final oldEnd = grammar.wrap('$table.expiration');
     final hits = 'CAST($oldValue AS $number)';
+    // SQLite casts any text (to 0, or its leading digits), where the others
+    // refuse the statement: what is no number starts over, as an ended row.
+    final ended = dialect == .sqlite
+        ? "($oldEnd <= ? OR $oldValue GLOB '*[^0-9-]*')"
+        : '$oldEnd <= ?';
     // MySQL assigns left to right: the value reads the old expiration
     // before the expiration is assigned, as in the other dialects.
     final sets =
-        "$v = CASE WHEN $oldEnd <= ? THEN '1' "
+        "$v = CASE WHEN $ended THEN '1' "
         'WHEN $hits < 0 THEN $oldValue '
         'WHEN $hits < ? THEN CAST($hits + 1 AS $text) '
         'ELSE CAST(-$hits AS $text) END, '
-        '$e = CASE WHEN $oldEnd <= ? THEN ? ELSE $oldEnd END';
+        '$e = CASE WHEN $ended THEN ? ELSE $oldEnd END';
     final insert = "INSERT INTO $t ($k, $v, $e) VALUES (?, '1', ?)";
     final upsert = dialect.isMySqlFamily
         ? '$insert ON DUPLICATE KEY UPDATE $sets'
@@ -2480,8 +2593,15 @@ final class DatabaseStore
     if (row == null) {
       return null;
     }
+    final hits = _counter(row['value']);
+    if (hits == null) {
+      if (db.dialectOf(connection) == .sqlite) {
+        return null; // The next hit starts over in the row: [hitWindow].
+      }
+      throw DamagedCacheEntryException('in the table [$table]');
+    }
     return (
-      hits: (int.tryParse('${row['value']}') ?? 0).abs(),
+      hits: hits.abs(),
       resetAt: _time((row['expiration']! as num).toInt()),
     );
   }

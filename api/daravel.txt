@@ -12,6 +12,7 @@ ctor AcceptanceRule.new(values:) optional List<String> = const <String>[]
 ctor ActiveUrlRule.new const generative
 ctor AdvisoryLock.new generative
 ctor AdvisoryLock.new(check:) required Future<bool> Function()
+ctor AdvisoryLock.new(join:) optional Future<bool> Function(QueryExecutor)?
 ctor AdvisoryLock.new(keepAlive:) optional Duration? = const Duration(seconds: 30)
 ctor AdvisoryLock.new(release:) required Future<void> Function()
 ctor AdvisoryLockingDriver.new generative
@@ -535,6 +536,7 @@ ctor CorsConfig.new(maxAge:) optional Duration = const Duration(hours: 1)
 ctor CorsConfig.new(supportsCredentials:) optional bool = false
 ctor CorsMiddleware.new generative
 ctor CorsMiddleware.new(0) optional CorsConfig = const CorsConfig()
+ctor CounterForgettingCacheStore.new generative
 ctor CreateBroadcastingTables.new const generative
 ctor CreateCacheTable.new const generative
 ctor CreateFeaturesTable.new const generative
@@ -556,6 +558,9 @@ ctor CurrentPasswordVerifier.new generative
 ctor Cursor.new const generative
 ctor Cursor.new(0) required Map<String, Object?>
 ctor Cursor.new(pointsToNext:) optional bool = true
+ctor CursorOrderError.new generative
+ctor CursorOrderError.new(0) required String
+ctor CursorOrderError.new(1) optional OrderClause?
 ctor CursorPaginator.new generative
 ctor CursorPaginator.new(cursorName:) optional String = 'cursor'
 ctor CursorPaginator.new(items:) required List<T>
@@ -1352,6 +1357,7 @@ ctor LoggingConfig.new(redact:) optional List<String> = defaultRedactedKeys
 ctor LoggingConfig.new(stack:) optional List<String> = const <String>['console']
 ctor LowercaseRule.new const generative
 ctor MacAddressRule.new const generative
+ctor MachineCacheStore.new generative
 ctor Mail.new generative
 ctor MailAddress.new generative
 ctor MailAddress.new(0) required String
@@ -1701,6 +1707,7 @@ ctor PendingDispatch.new(1) required Job
 ctor PendingMail.new generative
 ctor PendingMail.new(0) required Mailer
 ctor PendingMail.new(1) required List<MailAddress>
+ctor PendingMail.new(addresses:) optional List<MailAddress> Function(Object) = Mailer.addresses
 ctor PersonalAccessToken.fromRow factory
 ctor PersonalAccessToken.fromRow(0) required Map<String, Object?>
 ctor PersonalAccessToken.new const generative
@@ -1805,6 +1812,7 @@ ctor ProcessStore.new(service:) optional String = ProcessCacheService.serviceNam
 ctor ProcessStore.new(timeout:) optional Duration = const Duration(seconds: 1)
 ctor ProcessSupervisor.new generative
 ctor ProcessSupervisor.new(arguments:) required List<String>
+ctor ProcessSupervisor.new(elapsed:) optional Duration Function()?
 ctor ProcessSupervisor.new(environment:) optional Map<String, String> = const <String, String>{}
 ctor ProcessSupervisor.new(executable:) required String
 ctor ProcessSupervisor.new(handleSignals:) optional bool = true
@@ -3086,6 +3094,7 @@ lib daravel.dart CorruptPayloadException
 lib daravel.dart CorsConfig
 lib daravel.dart CorsMiddleware
 lib daravel.dart Counter
+lib daravel.dart CounterForgettingCacheStore
 lib daravel.dart CreateBroadcastingTables
 lib daravel.dart CreateCacheTable
 lib daravel.dart CreateFeaturesTable
@@ -3099,6 +3108,7 @@ lib daravel.dart Csp
 lib daravel.dart CurrentPasswordRule
 lib daravel.dart CurrentPasswordVerifier
 lib daravel.dart Cursor
+lib daravel.dart CursorOrderError
 lib daravel.dart CursorPaginator
 lib daravel.dart CustomCast
 lib daravel.dart DB
@@ -3360,6 +3370,7 @@ lib daravel.dart Logger
 lib daravel.dart LoggingConfig
 lib daravel.dart LowercaseRule
 lib daravel.dart MacAddressRule
+lib daravel.dart MachineCacheStore
 lib daravel.dart Mail
 lib daravel.dart MailAddress
 lib daravel.dart MailAttachment
@@ -3940,6 +3951,7 @@ lib database.dart CompiledQuery
 lib database.dart ConnectionConfig
 lib database.dart ConnectionWaits
 lib database.dart Cursor
+lib database.dart CursorOrderError
 lib database.dart CursorPaginator
 lib database.dart CustomCast
 lib database.dart DaravelQueryException
@@ -4582,6 +4594,8 @@ member ActiveUrlRule.schemaHint getter -> Map<String, Object?>
 member AdvisoryLock.checkedName static method -> String
 member AdvisoryLock.checkedName(0) required String
 member AdvisoryLock.isHeld method -> Future<bool>
+member AdvisoryLock.join method -> Future<bool>
+member AdvisoryLock.join(0) required QueryExecutor
 member AdvisoryLock.poll static method -> Future<bool>
 member AdvisoryLock.poll(0) required Future<bool> Function()
 member AdvisoryLock.poll(onWait:) optional void Function()?
@@ -6577,6 +6591,8 @@ member Counter.inc(1) optional double = 1
 member Counter.name field final String
 member Counter.value method -> double
 member Counter.value(0) optional Map<String, String> = const {}
+member CounterForgettingCacheStore.forgetCounter abstract method -> Future<void>
+member CounterForgettingCacheStore.forgetCounter(0) required String
 member CreateBroadcastingTables.down method -> Future<void>
 member CreateBroadcastingTables.down(0) required SchemaBuilder
 member CreateBroadcastingTables.name getter -> String
@@ -6681,6 +6697,7 @@ member Cursor.decode(0) required String?
 member Cursor.encode method -> String
 member Cursor.pointsToNext field final bool
 member Cursor.values field final Map<String, Object?>
+member CursorOrderError.order field final OrderClause?
 member CursorPaginator.cursorName field final String
 member CursorPaginator.items field final List<T>
 member CursorPaginator.nextCursor field final Cursor?
@@ -6697,6 +6714,8 @@ member CustomCast.get method -> Object?
 member CustomCast.get(0) required Object?
 member CustomCast.set method -> Object?
 member CustomCast.set(0) required Object?
+member DB.afterCommit static method -> Future<void>
+member DB.afterCommit(0) required FutureOr<void> Function()
 member DB.afterRollback static method -> void
 member DB.afterRollback(0) required FutureOr<void> Function()
 member DB.applicationTransactionLevel static method -> int
@@ -8234,6 +8253,10 @@ member HasOne.eagerLoad method -> Future<void>
 member HasOne.eagerLoad(0) required List<Model>
 member HasOne.eagerLoad(1) required DatabaseManager
 member HasOne.eagerLoad(2) optional void Function(ModelQuery<Model>)?
+member HasOne.existenceQuery method -> ModelQuery<R>
+member HasOne.existenceQuery(0) required ModelDefinition<Model>
+member HasOne.existenceQuery(1) required DatabaseManager
+member HasOne.existenceQuery(parentTable:) required String
 member HasOne.latestOfMany method -> HasOne<R>
 member HasOne.latestOfMany(0) optional String = 'id'
 member HasOne.ofMany method -> HasOne<R>
@@ -10005,6 +10028,7 @@ member Migrator.fresh method -> Future<List<String>>
 member Migrator.install method -> Future<void>
 member Migrator.locked method <T> -> Future<T>
 member Migrator.locked(0) required Future<T> Function()
+member Migrator.locked(onSkipped:) optional void Function(String)?
 member Migrator.locked(onWait:) optional void Function()?
 member Migrator.migrations field final List<Migration>
 member Migrator.reset method -> Future<List<String>>
@@ -12463,9 +12487,6 @@ member Queue.size static method -> Future<int>
 member Queue.size(0) optional String?
 member Queue.size(1) optional String?
 member QueueConfig.afterCommit field final bool
-member QueueConfig.check static method -> Iterable<ConfigIssue>
-member QueueConfig.check(0) required Env
-member QueueConfig.check(1) required ConfigRepository
 member QueueConfig.defaultConnection field final String
 member QueueConfig.defaultQueue field final String
 member QueueConfig.failedTable field final String
@@ -17052,6 +17073,7 @@ type CorruptPayloadException final class extends DaravelException
 type CorsConfig final class
 type CorsMiddleware final class implements Middleware
 type Counter final class
+type CounterForgettingCacheStore abstract interface class implements CacheStore
 type CreateBroadcastingTables final class extends Migration
 type CreateCacheTable final class extends Migration
 type CreateFeaturesTable final class extends Migration
@@ -17065,6 +17087,7 @@ type Csp final class
 type CurrentPasswordRule final class extends Rule
 type CurrentPasswordVerifier abstract interface class
 type Cursor final class
+type CursorOrderError final class extends StateError
 type CursorPaginator <T> final class implements JsonSerializable, Responsable
 type CustomCast <T> final class extends Cast
 type DB abstract final class
@@ -17187,7 +17210,7 @@ type FeatureStore abstract interface class
 type Field <T> extension type (String) implements String
 type FileBasedMaintenanceMode final class implements MaintenanceModeDriver
 type FileRule final class extends Rule
-type FileStore final class implements LockFlushingCacheStore, LockRefreshingCacheStore, PrunableCacheStore, ReplacingCacheStore, StrictReadCacheStore, TouchableCacheStore
+type FileStore final class implements LockFlushingCacheStore, LockRefreshingCacheStore, MachineCacheStore, PrunableCacheStore, ReplacingCacheStore, StrictReadCacheStore, TouchableCacheStore
 type FilledRule final class extends Rule
 type ForEachItem typedef ({String attribute, Map<String, Object?> input, Object? parent, Object? value})
 type ForEachRule final class extends ExpandingRule
@@ -17331,6 +17354,7 @@ type Logger final class
 type LoggingConfig final class implements ConfigSection
 type LowercaseRule final class extends Rule
 type MacAddressRule final class extends Rule
+type MachineCacheStore abstract interface class implements CacheStore
 type Mail abstract final class
 type MailAddress final class
 type MailAttachment final class

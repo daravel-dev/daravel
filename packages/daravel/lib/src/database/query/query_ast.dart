@@ -147,7 +147,8 @@ final class BasicWhere extends WhereClause {
   /// The comparison operator, such as `=`, `<>` or `LIKE`.
   final String operator;
 
-  /// The bound value.
+  /// The bound value; or a [QueryAst], the subquery whose one value it is
+  /// compared with.
   final Object? value;
 
   /// Whether [value] is a `LIKE` pattern escaped with [likeEscape], so the
@@ -347,6 +348,17 @@ final class OrderClause {
   final RawExpression? raw;
 }
 
+/// `cursorPaginate()` cannot follow the order of its query: [order] is a raw
+/// expression or is not in the rows, or there is none (null). Catch it where a
+/// client chooses the order, to answer 400.
+final class CursorOrderError extends StateError {
+  /// [order] cannot be followed, for the reason in the message.
+  CursorOrderError(super.message, [this.order]);
+
+  /// The entry of `ORDER BY` at fault.
+  final OrderClause? order;
+}
+
 /// `HAVING` entry.
 final class HavingClause {
   /// A `HAVING` condition, or a [raw] one.
@@ -408,6 +420,13 @@ final class QueryAst {
 
   /// The alias of [table], when there is one.
   String? tableAlias;
+
+  static final RegExp _asAlias = RegExp(r'\s+as\s+', caseSensitive: false);
+
+  /// The name the query's columns are qualified with: the alias, which may
+  /// be in the table's name (`posts as p`), or the table.
+  @internal
+  String get tableName => tableAlias ?? table.split(_asAlias).last.trim();
 
   /// A subquery used as the table (`fromSub`), when there is one.
   QueryAst? fromSubQuery;

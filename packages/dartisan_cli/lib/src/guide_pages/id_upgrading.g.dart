@@ -2,7 +2,7 @@
 // Do not edit; run `dart run tool/docs/generate.dart`.
 
 /// `docs/guide/id/upgrading.md`.
-const String pageIdUpgrading = r'''# Upgrade ke 1.31
+const String pageIdUpgrading = r"""# Upgrade ke 1.31
 
 Halaman ini untuk aplikasi yang berjalan di Daravel 1.30.x dan akan pindah
 ke 1.31. Isinya apa yang harus Anda kerjakan, dimulai dari perubahan yang
@@ -12,11 +12,252 @@ kembalinya. Ini bukan daftar lengkap: daftar lengkapnya ada di
 [changelog](https://github.com/daravel-dev/daravel/blob/main/CHANGELOG.md).
 1.31 mensyaratkan Dart 3.14 atau lebih baru, sama seperti 1.30. Aplikasi
 yang masih di 1.29 mengerjakan [Upgrade ke 1.30](#upgrade-ke-130) di bawah
-lebih dulu.
+lebih dulu, dan yang lanjut ke 1.32 mengerjakan
+[Upgrade ke 1.32](#upgrade-ke-132) sesudahnya.
 
 Pencariannya memakai `git grep`, yang bekerja sama di semua shell dan
 membaca file yang dilacak git. Bila pencarian tidak menemukan apa-apa,
 butir itu tidak berlaku untuk Anda, kecuali disebutkan lain.
+
+## Upgrade ke 1.32
+
+Bagian ini untuk aplikasi yang berjalan di Daravel 1.31.x. Yang masih di
+1.30 mengerjakan bagian lain halaman ini lebih dulu.
+
+### Yang perlu diubah atau diperiksa
+
+Yang paling umum lebih dulu. Setiap butir berlaku untuk Anda hanya bila Anda
+memakai apa yang disebutnya.
+
+- **Jangan memakai `DB`, model, atau `Redis` sesudah `app.shutdown()`**
+  (`git grep -n "shutdown()" -- test`): kini hasilnya `StateError`, sebelumnya
+  koneksi baru dibuka. Di test, jalankan query lebih dulu. Hook `withShutdown`
+  yang memakai Redis tempatnya di `ShutdownPhase.flush`, nilai bawaannya.
+- **Panggil `Payment.checkout` sesudah transaksi, bukan di dalamnya**
+  (`git grep -n "Payment.checkout"`): di dalam `DB.transaction`, di koneksi mana
+  pun, kini hasilnya `StateError`, sebelum gateway dihubungi. Pindahkan ke
+  sesudah `await DB.transaction(...)`, atau ke `DB.afterCommit`
+  ([Pembayaran](payments.md#menerima-pembayaran)).
+- **Await setiap `Queue.dispatch` untuk unique job di dalam transaksi.** Bila
+  store lock mati, transaksi kini di-rollback juga ketika dispatch itu tidak
+  di-await. Untuk commit tanpa job itu, tulis `Queue.dispatch(job).ignore()`.
+- **Jangan memulai transaksi di listener database**
+  (`git grep -nE "DB\.(listen|whenQueryingForLongerThan)|Transaction(Beginning|Committed|RolledBack)"`)
+  kecuali transaksi itu sudah selesai saat body di sekelilingnya kembali: body
+  itu kini selalu di-rollback. Jangan pula melakukan panggilan lambat di dalam
+  transaksi yang dimulai `DB.afterRollback`: sesudah sepuluh detik tanpa query,
+  transaksi itu di-rollback bila ada pekerjaan lain yang menunggunya.
+- **Tambahkan `RestartSec=2` ke unit systemd Anda** untuk `queue:work` dan
+  `schedule:work`. Worker dengan job yang melewati timeout kini berhenti di
+  lebih banyak keadaan, dan dengan nilai bawaan systemd, setelah berhenti lima
+  kali dalam 10 detik worker tidak dijalankan lagi.
+- **PostgreSQL: perbaiki tanggal yang tersimpan** di array dan kolom teks,
+  [seperti di bawah](#postgresql-tanggal-di-array-dan-di-kolom-teks), dan tulis
+  sebuah hari di dalam list sebagai `DateTime.utc(2024, 7, 2)`.
+- **PostgreSQL: periksa kode yang membaca nilai mentah**
+  (`git grep -nE "UndecodedBytes|'-\.[0-9]"`): `numeric[]`, `oid`, `regclass`,
+  dan range dengan batas `infinity` atau `-infinity` bukan lagi
+  `UndecodedBytes`, dan `numeric` terbaca `-0.50`, bukan `-.50`.
+- **Jadwalkan `payment:check --starting` setiap jam** bila Anda memanggil
+  `Payment.checkout`:
+  `schedule.command('payment:check', ['--starting']).hourly()`. Checkout yang
+  gateway-nya tidak menjawab kini meninggalkan baris `pending`, yang oleh
+  perintah ini diperbarui atau diakhiri ([Payments](payments.md)).
+- **Lengkapi `HttpClient` yang Anda tulis sendiri** untuk
+  `HttpClientFactory(clientFactory:)`, misalnya di test. `Http` kini mengikuti
+  redirect sendiri, jadi request-nya memerlukan setter `followRedirects` dan
+  `headers.set`, dan response-nya `isRedirect`; tanpa itu setiap request
+  berakhir dengan `NoSuchMethodError`.
+- **Dengan `APP_PROCESSES` di atas 1, biarkan systemd atau restart policy
+  menjalankan server lagi**: server kini berhenti dengan exit code 1 bila tidak
+  satu pun prosesnya melayani dan lima start berturut-turut gagal.
+- **MySQL dan MariaDB: pakai `DB.transaction`** sebagai ganti
+  `START TRANSACTION`, `BEGIN`, atau `SET autocommit = 0` dalam panggilan
+  tersendiri
+  (`git grep -niE "start transaction|begin['; ]|autocommit|call " -- '*.dart'`
+  menemukan lebih dari ini). Panggilan yang meninggalkan transaksi terbuka, juga
+  sebuah procedure, kini menjadi `QueryException`; `autocommit` tidak lagi
+  berlaku untuk query berikutnya.
+- **Teobiefy: biarkan `encryptResponse` memutuskan berdasarkan route**, bukan
+  dari apa yang diatur handler: fungsi itu kini juga ditanya sebelum handler.
+  Request tulis yang body-nya bukan objek dan membawa `X-Session-Id` yang tidak
+  dikenal kini mendapat `409` sebelum handler, juga bila jawabannya tidak memuat
+  apa pun untuk dienkripsi. Klien yang melakukan handshake saat mendapat `409`
+  tidak perlu diubah.
+- **Bersama Laravel, cari entri maintenance lama sebelum upgrade** bila keduanya
+  menyimpan maintenance mode di satu tabel `cache`
+  (`APP_MAINTENANCE_DRIVER=cache`, `CACHE_PREFIX` yang sama): Daravel kini ikut
+  down saat Laravel down. Bila Laravel dulu dibiarkan down seterusnya, hapus
+  baris dengan key `<CACHE_PREFIX>illuminate:foundation:down`, atau jalankan
+  `dartisan up` sesudah upgrade: di 1.31 perintah itu tidak melihat baris
+  tersebut ([Beberapa server](deployment.md#beberapa-server)).
+- **Pilih kolom untuk agregat mentah** pada query dengan `having` dan join:
+  `sum(DB.raw('id'))` ditolak sebagai ambigu bila dua tabel memiliki kolom itu.
+  Sebutkan yang dimaksud dengan `select(['orders.id'])`. Dengan `distinct()`,
+  yang dibaca adalah nilai yang berbeda-beda.
+- **Ganti nama atau sembunyikan kelas Anda** yang bernama `PaymentFound`, `PaymentLookup`,
+  `PaymentPaidTwice`, atau `AuthenticateSessionMiddleware`, bila `dart analyze`
+  melaporkan bentrok.
+
+### Bersama Laravel 8 sampai 11: password lama tidak berlaku lagi
+
+Berlaku untuk Anda hanya bila `COMPAT_LARAVEL_VERSION` bernilai 8, 9, 10, atau
+11 (`git grep -n COMPAT_LARAVEL_VERSION`; `dartisan adopt` menulisnya ke `.env`,
+yang tidak dilacak git). Mulai 12, nilai bawaannya, keduanya sudah berlaku.
+Sekarang pengaturan itu menentukan bentuk hash password yang ditulis, bukan
+apakah hash itu dibandingkan:
+
+- Remember cookie yang dibuat dengan password lama tidak me-login siapa pun. User
+  yang mencentang "remember me" di dua perangkat lalu mengganti password di salah
+  satunya mendapat halaman login di perangkat lain begitu session-nya habis,
+  sama seperti di Laravel 12. Di Laravel 11 cookie itu tetap berlaku di setiap
+  route tanpa `AuthenticateSession`.
+- Login menyimpan `password_hash_<guard>` di session. Isinya hash password itu
+  sendiri, bentuk yang ditulis dan dibandingkan oleh `AuthenticateSession` di
+  Laravel 8 sampai 11, jadi aplikasi Laravel yang memakai session yang sama
+  menganggapnya miliknya sendiri. Bila aplikasi itu menjalankan middleware
+  tersebut dan password sudah berganti sejak login, session kini berakhir pada
+  request pertamanya; sebelumnya hash baru ditulis ke session dan user tetap
+  login.
+
+Tidak ada pengaturan untuk kembali ke perilaku lama.
+
+### Password baru bisa me-logout perangkat lain milik user
+
+Berlaku untuk Anda bila user login dengan session:
+`git grep -n "withSession("` menemukan pemanggilannya.
+
+Tidak ada yang berubah sebelum Anda mengaktifkannya. Saat ini password baru
+tidak mengakhiri session mana pun: siapa pun yang memegangnya tetap login
+sampai logout atau masa berlakunya habis. Untuk mengakhirinya, seperti
+`AuthenticateSession` milik Laravel:
+
+```dart
+.withSession(authenticateSessions: true)
+```
+
+Project baru mendapatkannya dari `dartisan install session`. Sejak itu:
+
+- Setiap request web dengan session yang login membaca user-nya, juga untuk
+  halaman yang tidak memintanya. Selama data user tidak bisa dibaca, jawabannya
+  `503`.
+- Session dari sebelum deploy tetap berlaku. Hanya user yang mengganti password
+  sejak login terakhirnya yang perlu login sekali lagi.
+- Route yang menyimpan password baru membiarkan perangkat yang memanggilnya
+  tetap login bila yang disimpan adalah user dari `guard.user()`. Cara lain ikut
+  mengakhiri session itu: lihat
+  [Setelah password diganti](sessions.md#setelah-password-diganti).
+- Hapus `auth.session` dari route web yang menyebutnya sendiri: group `web`
+  sudah memuatnya.
+- Aplikasi Laravel yang berbagi session juga memerlukan
+  `$middleware->authenticateSessions()`. Atur `COMPAT_LARAVEL_VERSION` di sini ke
+  versinya, dan ke 11 bila itu 12 sebelum 12.45.
+
+Jalan kembalinya: hapus lagi argumen itu.
+
+Tiga hal ini berlaku juga tanpa argumen tersebut, di semua versi:
+
+- `withSession()` mendaftarkan alias middleware `auth.session`. Bila Anda punya
+  alias dengan nama itu (`git grep -n "auth\.session'"`), daftarkan setelah
+  `withSession()`, atau beri nama lain.
+- Remember cookie yang dibuat dengan key yang kini ada di `APP_PREVIOUS_KEYS`
+  tetap bisa me-login user-nya. Untuk mengakhiri semuanya, hapus key lama dari
+  daftar itu.
+- Login dengan "remember me" yang didahului logout dari browser yang sama tidak
+  lagi mengirim remember cookie. Sebelumnya cookie itu me-login user kembali.
+
+### Nama session guard tidak boleh memuat titik
+
+Berlaku untuk Anda hanya bila `withAuth` mendaftarkan session guard dengan titik
+di namanya, seperti `my.app`:
+`git grep -nE "\.session(<.*>)?\(|SessionGuard(<.*>)?\("` menemukannya. Session membaca
+titik itu sebagai path dan menyimpan user guard tersebut di tempat yang berbeda
+dari user guard lain. Kini boot berhenti dengan `ConfigException` yang menyebut
+nama guard itu.
+
+Beri nama tanpa titik, serentak di semua tempat. `git grep -nF "my.app"`
+menemukan tempatnya; periksa juga `.env`, yang tidak dilacak git:
+
+- `withAuth`, `AUTH_GUARD`, `ACTIVITY_LOGGER_AUTH_GUARD`.
+- Middleware yang menerima nama guard: `auth:`, `role:`, `permission:`,
+  `role_or_permission:`.
+- `Auth.guard(...)`, `auth.shouldUse(...)`, dan setiap argumen `guard:`, juga di
+  dalam test.
+- Aplikasi Laravel yang berbagi session. Dengan spatie/laravel-permission, kolom
+  `guard_name` di sana juga memuat nama itu. `PERMISSION_GUARD` di sini mengikuti
+  isi kolom tersebut, bukan nama di `withAuth`.
+
+User guard itu perlu login sekali lagi, termasuk yang memakai "remember me",
+karena keduanya disimpan dengan nama guard. Jalan kembali ke 1.31 adalah nama
+lama: session dan cookie yang tersimpan dengan nama itu lalu berlaku lagi.
+
+### PostgreSQL: tanggal di array dan di kolom teks
+
+Menyangkut Anda bila aplikasi mengikat `DateTime` ke kolom `text` atau
+`varchar`, atau list-nya ke `timestamp[]`, `text[]`, atau `varchar[]`. Catatan
+upgrade di changelog menjelaskan cara mendaftar kolom-kolomnya dan apa isi
+masing-masing. Perbaiki baris lama selagi aplikasi dihentikan, sebelum versi
+baru dijalankan, semua tabel dan kolom dalam satu transaksi:
+
+```sql
+BEGIN;
+CREATE TABLE dates_corrected_132 AS SELECT now() AS corrected_at;
+UPDATE shifts SET starts = ARRAY(
+  SELECT d AT TIME ZONE 'Europe/Berlin' AT TIME ZONE 'UTC'
+  FROM unnest(starts) WITH ORDINALITY AS u(d, n) ORDER BY n)
+WHERE array_ndims(starts) = 1;
+UPDATE shifts SET notes = ARRAY(
+  SELECT CASE
+    WHEN d ~ '^[1-9]\d{3}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3,6}[+-]\d\d:\d\d$'
+    THEN to_char(d::timestamptz AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS')
+      || substring(d FROM '\.\d+') || 'Z'
+    ELSE d END
+  FROM unnest(notes) WITH ORDINALITY AS u(d, n) ORDER BY n)
+WHERE array_ndims(notes) = 1
+  AND notes::text ~ 'T\d\d:\d\d:\d\d\.\d{3,6}[+-]\d\d:\d\d';
+UPDATE shifts SET note = btrim(note::text, '''')
+WHERE note::text ~
+  '^''\d{4,6}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3,6}Z( BC)?''$';
+COMMIT;
+```
+
+- `UPDATE` yang pertama harus mengubah sebuah baris satu kali saja, dan tidak
+  boleh mengenai baris yang ditulis versi baru: keduanya akan membuat waktunya
+  bergeser. Karena itu script ini diawali dengan membuat tabelnya sendiri. Bila
+  script dijalankan lagi, tabel itu sudah ada, sehingga script gagal dan tidak
+  mengubah apa pun. Hapus tabel itu setelah upgrade selesai.
+- `starts` adalah `timestamp[]` dari proses yang tidak berjalan di UTC: ganti
+  `Europe/Berlin` dengan zona proses itu, dan ulangi statement-nya untuk setiap
+  kolom seperti itu. Lewati untuk proses di UTC, dan kecualikan baris yang
+  list-nya memang sudah UTC.
+- `notes` adalah `text[]` atau `varchar[]`, `note` kolom teks: juga satu
+  statement untuk setiap kolom. Tanggal dikenali dari bentuk yang ditulis versi
+  lama. Di dalam list bentuk itu adalah ISO 8601 dengan offset, jadi teks Anda
+  sendiri yang bentuknya persis sama ikut menjadi waktu yang sama dalam UTC.
+  Tahun sebelum 1000 atau sesudah 9999 di dalam list dibiarkan apa adanya.
+- `date[]` tetap menyimpan harinya. Tanggal yang dimasukkan SQL Anda sendiri ke
+  JSON atau ke teks yang lebih panjang (`jsonb_build_object('at', ?::text)`)
+  tetap bertanda kutip: perbaiki di tempatnya.
+
+### `latestOfMany` berisi satu baris, di setiap query
+
+Berlaku untuk Anda bila sebuah model punya relasi seperti itu:
+`git grep -nE "(latest|oldest)OfMany|\.ofMany\("`.
+
+Eager loading selalu memberi satu baris. Query relasinya tidak: query itu
+membaca, mengubah dan menghapus semua baris milik parent, secara berurutan.
+Sekarang isinya hanya baris terpilih, seperti di Laravel, begitu juga `whereHas`,
+`withCount` dan agregat lain:
+
+- `user.relatedQuery<Order>('latestOrder').delete()` menghapus satu order;
+  sebelumnya semuanya terhapus.
+- Kondisi yang Anda tambahkan menyaring baris terpilih. `.where('status', 'paid')`
+  tidak menemukan apa pun bila order terakhir belum dibayar; sebelumnya `first()`
+  memberi order terakhir yang sudah dibayar. Untuk hasil yang sama, pakai relasi
+  `HasMany`:
+  `user.relatedQuery<Order>('orders').where('status', 'paid').orderBy('id', 'desc').first()`.
+
+Lihat [Tambahan untuk relasi](orm.md#tambahan-untuk-relasi).
 
 ## Sebelum deploy
 
@@ -208,7 +449,8 @@ perlu dimigrasi. Yang perlu diperhatikan:
   `DB_POOL_SIZE`. User database yang dibatasi pada satu koneksi tidak bisa
   menjalankan migration.
 - **PgBouncer** harus memberi dua koneksi server untuk setiap rilis yang
-  bermigrasi, dan satu untuk setiap rilis yang menunggu. Dengan
+  bermigrasi, dan satu untuk setiap rilis yang menunggu (dua dalam mode
+  session). Dengan
   `default_pool_size=1`, `migrate` gagal dengan `MigrationLockException` yang
   menyebutkan sebabnya.
 - **SQLite** mendapat file kosong di sebelah database,
@@ -797,6 +1039,16 @@ sebelum deploy: tiga yang pertama mengubah jawaban server tanpa perubahan
 pada kode Anda, dan dengan sebagian pengaturan pada dua butir berikutnya
 server tidak lagi bisa start. Aplikasi yang masih di 1.28 mengerjakan
 [Upgrade ke 1.29](#upgrade-ke-129) di bawah lebih dulu.
+
+`dartisan upgrade` memindahkan semua package Daravel. Bila Anda hanya
+memindahkan sebagian, dari 1.29.2 atau yang lebih lama: upgrade
+`daravel_mysql` bersama `daravel`, juga bila Anda tidak memakai MySQL, karena
+`dartisan_cli` membutuhkannya. `daravel_mysql` 1.29.2 dan yang lebih lama
+tidak bisa dikompilasi di samping `daravel` 1.30 atau yang lebih baru:
+
+```bash
+dart pub upgrade daravel daravel_mysql
+```
 
 ### Sebelum deploy 1.30
 
@@ -2076,4 +2328,4 @@ milik framework, yang dipakai bersama dengan task aplikasi.
 
 Selebihnya, termasuk perbaikan keamanan, ada di
 [changelog di GitHub](https://github.com/daravel-dev/daravel/blob/main/CHANGELOG.md).
-''';
+""";

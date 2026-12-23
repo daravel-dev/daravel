@@ -1452,6 +1452,8 @@ final class QueryBuilder {
 
   static final RegExp _asAlias = RegExp(r'\s+as\s+', caseSensitive: false);
 
+  static final RegExp _bareName = RegExp(r'^[A-Za-z_][A-Za-z0-9_]*$');
+
   /// [aggregate] over the rows that [rows] returns, as a subquery.
   static QueryAst _over(QueryAst rows, AggregateClause aggregate) {
     var column = aggregate.column;
@@ -1464,7 +1466,10 @@ final class QueryBuilder {
         // The value of a JSON path has no name of its own to be read by.
         rows.columns.add('$column as aggregate_value');
         column = 'aggregate_value';
-      } else if (column is String && column != '*') {
+      } else if ((column is String && column != '*') ||
+          (column is RawExpression && _bareName.hasMatch(column.sql))) {
+        // Raw SQL other than a name has none to be read by: it reads the
+        // columns below. Laravel selects it as well, and fails.
         rows.columns.add(column);
       } else if (rows.joins.isNotEmpty && !rows.distinct) {
         // The alias may be in the table's name: `posts as p`.
@@ -1701,10 +1706,13 @@ final class QueryBuilder {
   }) async {
     final base = path ?? Pagination.resolvePath();
     final size = Pagination.pageSize(perPage);
-    if (_ast.orders.isEmpty ||
-        _ast.orders.any((o) => o.raw != null || o.column is! String)) {
-      throw StateError(
+    final expression = _ast.orders
+        .where((o) => o.raw != null || o.column is! String)
+        .firstOrNull;
+    if (_ast.orders.isEmpty || expression != null) {
+      throw CursorOrderError(
         'cursorPaginate() requires orderBy() on unique columns.',
+        expression,
       );
     }
     final columns = [for (final o in _ast.orders) o.column as String];
@@ -1736,7 +1744,7 @@ final class QueryBuilder {
     // page. Only the keys of the row are looked at, not what they hold.
     final keys = rows.isEmpty
         ? const <String>[]
-        : [for (final column in columns) _cursorKey(rows.first, column)];
+        : [for (final order in _ast.orders) _cursorKey(rows.first, order)];
     final forward = from?.pointsToNext ?? true;
     final hasMore = rows.length > size;
     if (hasMore) {
@@ -1770,7 +1778,7 @@ final class QueryBuilder {
     );
   }
 
-  /// The key of [row] that holds the ordered column [column]: that name,
+  /// The key of [row] that holds the ordered column of [order]: that name,
   /// or its part after the last dot (`posts.id` is read from `id`).
   ///
   /// A row without such a key gives no cursor, and is a [StateError]: the
@@ -1778,7 +1786,8 @@ final class QueryBuilder {
   /// in another case than the database returns it, or is a path into a
   /// JSON column. What the entry holds is not looked at: `null` and any
   /// other value are the row's value of the column.
-  static String _cursorKey(Map<String, Object?> row, String column) {
+  static String _cursorKey(Map<String, Object?> row, OrderClause order) {
+    final column = order.column as String;
     if (row.containsKey(column)) {
       return column;
     }
@@ -1786,11 +1795,12 @@ final class QueryBuilder {
     if (row.containsKey(name)) {
       return name;
     }
-    throw StateError(
+    throw CursorOrderError(
       'cursorPaginate() needs each ordered column in the rows under its own '
       'name, and [$column] is not one of their columns '
       '(${row.keys.join(', ')}). Select it, without an alias, and order by '
       'the name as the database returns it.',
+      order,
     );
   }
 
@@ -1999,12 +2009,63 @@ final class QueryBuilder {
   }
 
   /// Updates the matching rows with [values] and returns how many changed.
-  Future<int> update(Map<String, Object?> values) async {
-    final executor = await _db.executor(_connection);
-    final compiled = QueryGrammar.forDialect(executor.dialect)
-        .compileUpdate(_ast, values);
-    return executor.execute(compiled.sql, compiled.bindings);
+  ///
+  /// This, [increment], [decrement] and [delete] write the rows of the
+  /// query's own table that [get] would return: its joins, [limit] and
+  /// [offset] count, and so does the order with a limit. What the statement
+  /// cannot honour is an [UnsupportedError] before anything is written:
+  /// [groupBy], [having], [union], [fromSub], [distinct] with a limit, a
+  /// row lock with a join, [rightJoin] on PostgreSQL and, on MySQL and
+  /// MariaDB, [offset], a limit with a join and an order by a selected
+  /// alias.
+  ///
+  /// Over a join a value for a column of another table is one too.
+  ///
+  /// On PostgreSQL such a write is two statements in a transaction (inside
+  /// an open one, a savepoint): the first locks the rows, the second writes
+  /// them.
+  Future<int> update(Map<String, Object?> values) {
+    final query = _ast.clone();
+    final written = {...values};
+    return _write(
+      query,
+      (grammar, locked) => grammar.compileUpdateOf(locked, query, written),
+    );
   }
+
+  /// Runs the write of [query] that [compile] gives, after the statement
+  /// that locks its rows where there is one. [query] is a copy: the caller's
+  /// may change while this waits.
+  Future<int> _write(
+    QueryAst query,
+    CompiledQuery Function(QueryGrammar grammar, List<Object?>? locked)
+    compile, {
+    bool delete = false,
+  }) async {
+    final executor = await _db.executor(_connection);
+    final grammar = QueryGrammar.forDialect(executor.dialect);
+    // Compiled first: what it refuses is refused before a row is locked.
+    final write = compile(grammar, null);
+    final lock = grammar.compileWriteLock(query, delete: delete);
+    if (lock == null) {
+      return executor.execute(write.sql, write.bindings);
+    }
+    // In an open transaction too, as a savepoint: the other queries of its
+    // level wait for one, so none moves the rows between the statements.
+    return _db.transaction(() async {
+      final executor = await _db.executor(_connection);
+      final rows = await executor.select(lock.sql, lock.bindings);
+      // Sent without a row too: a mistake in it is told as ever.
+      final write = compile(grammar, [...rows.single.values]);
+      return executor.execute(write.sql, write.bindings);
+    }, connection: _connection);
+  }
+
+  /// [column] as one of the query's own table: over a join a bare name may
+  /// be ambiguous.
+  String _own(String column) => _ast.joins.isEmpty || column.contains('.')
+      ? column
+      : '${_ast.tableName}.$column';
 
   /// Updates the row matching [attributes] with [values], or inserts both
   /// when none matches.
@@ -2031,7 +2092,7 @@ final class QueryBuilder {
     Map<String, Object?> extra = const {},
   ]) {
     final name = columnName(column, 'column');
-    final wrapped = _db.grammarFor(_connection).wrap(name);
+    final wrapped = _db.grammarFor(_connection).wrap(_own(name));
     return update({
       name: RawExpression('$wrapped + ?', [amount]),
       ...extra,
@@ -2046,21 +2107,29 @@ final class QueryBuilder {
     Map<String, Object?> extra = const {},
   ]) {
     final name = columnName(column, 'column');
-    final wrapped = _db.grammarFor(_connection).wrap(name);
+    final wrapped = _db.grammarFor(_connection).wrap(_own(name));
     return update({
       name: RawExpression('$wrapped - ?', [amount]),
       ...extra,
     });
   }
 
-  /// Deletes the matching rows, or the row with `id` [id], and returns how
-  /// many were deleted.
+  /// Deletes the matching rows, or of these the row with `id` [id], and
+  /// returns how many were deleted. Which rows match, and what is refused:
+  /// as [update].
   Future<int> delete([Object? id]) async {
-    final q = id == null ? this : clone().where('id', id);
-    final executor = await _db.executor(_connection);
-    final compiled = QueryGrammar.forDialect(executor.dialect)
-        .compileDelete(q._ast);
-    return executor.execute(compiled.sql, compiled.bindings);
+    final q = clone();
+    if (id != null) {
+      q
+        .._nestWheresHoldingOr()
+        ..where(_own('id'), id);
+    }
+    final query = q._ast;
+    return _write(
+      query,
+      (grammar, locked) => grammar.compileDeleteOf(locked, query),
+      delete: true,
+    );
   }
 
   /// Empties the table (`DELETE FROM` on SQLite, `TRUNCATE` elsewhere).

@@ -418,8 +418,7 @@ final class UpgradeCommand extends Command<int> {
       stderr.writeln(
         'Not on pub.dev at $target yet: ${missing.join(', ')}. A release '
         'reaches pub.dev package by package; try again later. Nothing '
-        'changed. `dart pub upgrade daravel` takes what is there now, within '
-        "the project's constraints.",
+        'changed.',
       );
       return 1;
     }
