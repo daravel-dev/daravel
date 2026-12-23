@@ -139,7 +139,7 @@ final class LogOptions {
 
   /// These attributes as stored, without casts or accessors. A timestamp or
   /// a column with a date cast is still written as Laravel's JSON has it, as
-  /// Spatie does.
+  /// Spatie does, and a JSON column as its text.
   LogOptions useAttributeRawValues(List<String> attributes) {
     _attributeRawValues = List.of(attributes);
     return this;

@@ -126,7 +126,7 @@ tercatat; tanggal ditulis dengan format serialisasi Laravel
 | `dontLogIfAttributesChangedOnly([...])` | tidak mencatat bila hanya atribut ini yang berubah (`updated_at`, sebuah counter) |
 | `useLogName('...')` | `log_name` (selain itu log default) |
 | `setDescriptionForEvent((event) => ...)` | deskripsinya; deskripsi kosong tidak mencatat apa pun |
-| `useAttributeRawValues([...])` | atribut ini apa adanya, tanpa cast atau accessor; timestamp dan kolom dengan cast `date` atau `dateTime` tetap ditulis sebagai `2026-10-28T07:30:00.000000Z`, seperti di Spatie |
+| `useAttributeRawValues([...])` | atribut ini apa adanya, tanpa cast atau accessor; timestamp dan kolom dengan cast `date` atau `dateTime` tetap ditulis sebagai `2026-10-28T07:30:00.000000Z`, seperti di Spatie, dan kolom JSON sebagai teksnya (`{"floor":2}`) |
 
 `ActivityLogObserver(recordEvents: [...], doNotRecordEvents: [...])`
 mengganti atau mengurangi daftar event (`$recordEvents` dan

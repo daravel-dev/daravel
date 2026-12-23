@@ -426,11 +426,63 @@ void activitylogTests({String? databaseUrl}) {
         final [created] = await activities();
         expect(created.properties['attributes'], {
           'created_at': '2026-10-28T07:30:00.000000Z',
-          'meta': '{"floor":2}',
+          // Text, whatever the driver gives; the database spaces it.
+          'meta': isA<String>().having(jsonDecode, 'decoded', {'floor': 2}),
         });
       });
     },
   );
+
+  test('a raw value of a JSON column is its text, as Spatie logs it', () async {
+    final app = await migrated();
+    await app.run(() async {
+      final previous = Assessment.options;
+      addTearDown(() => Assessment.options = previous);
+      Assessment.options = LogOptions.defaults()
+          .logOnly(['meta'])
+          .useAttributeRawValues(['meta'])
+          .logOnlyDirty();
+      Future<void> logged(Object? value, Object? text) async {
+        await Activity.query().delete();
+        await assessment({'title': 'Exam', 'meta': value});
+        final [created] = await activities();
+        expect(created.properties['attributes'], {'meta': text});
+      }
+
+      Matcher json(Object? value) =>
+          isA<String>().having(jsonDecode, 'decoded', value);
+      await logged([1, 'two'], json([1, 'two']));
+      await logged('hello', '"hello"');
+      await logged(5, '5');
+      await logged(true, 'true');
+      await logged(null, null);
+
+      // The values before a change are text too.
+      final exam = await assessment({
+        'title': 'Exam',
+        'meta': {'floor': 2},
+      });
+      await Activity.query().delete();
+      await exam.update({
+        'meta': {'floor': 3},
+      });
+      final [updated] = await activities();
+      expect(updated.properties, {
+        'attributes': {
+          'meta': json({'floor': 3}),
+        },
+        'old': {
+          'meta': json({'floor': 2}),
+        },
+      });
+      // Another attribute alone changes no raw value.
+      await Activity.query().delete();
+      final read = (await Assessment.definition.query().find(exam.id))!;
+      await read.update({'title': 'Other'});
+      final [other] = await activities();
+      expect(other.properties['attributes'], isEmpty);
+    });
+  });
 
   test('soft deletes and restores, every attribute but the excluded', () async {
     final app = await migrated();
