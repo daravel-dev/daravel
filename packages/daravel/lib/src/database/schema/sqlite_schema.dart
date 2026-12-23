@@ -275,6 +275,11 @@ final class SqliteTableRebuilder {
   /// The grammar writing the new table.
   final SqliteSchemaGrammar grammar;
 
+  /// What to tell the person who runs the migration once [rebuild] is done:
+  /// a line for each list of an `enumeration` that went with none in its
+  /// place.
+  final List<String> notices = [];
+
   /// Applies [blueprint]'s changes by copying the table into a new one,
   /// as SQLite cannot alter most columns in place.
   Future<void> rebuild(Blueprint blueprint) async {
@@ -876,7 +881,17 @@ final class SqliteTableRebuilder {
       if (at == -1) {
         throw StateError('Column [${change.name}] does not exist on [$table].');
       }
-      sql.columns[at] = _define(change, sql, old: sql.columns[at]);
+      final old = sql.columns[at];
+      if (change.type != .enumeration) {
+        if (sqliteEnumCheck(old, strict: sql.isStrict) case final list?) {
+          notices.add(
+            'SQLite: change() of $table.${change.name} dropped '
+            '${list.text.trim()}, the list of an enumeration. A list of '
+            'your own stays when it has a name (CONSTRAINT ... CHECK).',
+          );
+        }
+      }
+      sql.columns[at] = _define(change, sql, old: old);
       if (change.isUnique &&
           !indexes.any(
             (i) =>
@@ -961,7 +976,7 @@ final class SqliteTableRebuilder {
   /// default and `AUTOINCREMENT` anew. What a blueprint has no word for, or
   /// states apart from the column, stays: the primary key, `UNIQUE`,
   /// foreign keys, the collation and `CHECK`s, but for the list of values
-  /// of an enum column.
+  /// of an enum column ([sqliteEnumCheck]).
   SqliteColumnSql _define(
     ColumnDefinition column,
     SqliteTableSql sql, {
@@ -971,12 +986,15 @@ final class SqliteTableRebuilder {
     final name = grammar.wrap(column.name);
     final type = grammar.typeFor(column);
     final key = column.isPrimary || column.isAutoIncrement;
+    final list = old == null
+        ? null
+        : sqliteEnumCheck(old, strict: sql.isStrict);
     final kept = <SqliteClause>[
       if (old != null)
         for (final clause in old.clauses)
           if (clause.kind != SqliteClauseKind.nullOrDefault &&
               clause.kind != SqliteClauseKind.generated &&
-              !sqliteIsEnumCheck(clause, old.name))
+              !identical(clause, list))
             clause.kind == SqliteClauseKind.primaryKey
                 ? clause.without('AUTOINCREMENT')
                 : clause,

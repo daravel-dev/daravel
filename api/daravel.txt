@@ -15388,6 +15388,7 @@ member SqliteSchemaGrammar.skipsVectorIndex getter -> bool
 member SqliteSchemaGrammar.typeFor method -> String
 member SqliteSchemaGrammar.typeFor(0) required ColumnDefinition
 member SqliteTableRebuilder.grammar field final SqliteSchemaGrammar
+member SqliteTableRebuilder.notices field final List<String>
 member SqliteTableRebuilder.rebuild method -> Future<void>
 member SqliteTableRebuilder.rebuild(0) required Blueprint
 member SqliteVersion.atLeast method -> bool

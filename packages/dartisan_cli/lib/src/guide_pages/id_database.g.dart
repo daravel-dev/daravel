@@ -1036,7 +1036,11 @@ primary key, foreign key, dan kolom-kolom di dalam index:
 - `change()` menyatakan ulang tipe, `nullable()`, default, dan
   `autoIncrement` sebuah kolom, seperti di Laravel. Primary key, `UNIQUE`,
   foreign key, collation, dan `CHECK` kolom itu tetap ada; hanya daftar
-  nilai `enumeration` yang diganti.
+  nilai `enumeration` yang diganti. Daravel mengenali daftarnya sendiri dari tipe
+  (`VARCHAR(255)`) dan bentuknya, `CHECK ("status" IN ('a', 'b'))` tanpa nama.
+  Bila daftar itu hilang tanpa pengganti, `migrate` memberitahukannya. Daftar yang
+  Anda tulis sendiri aman bila diberi nama:
+  `CONSTRAINT known_status CHECK (...)`.
 - `renameColumn` ikut mengganti nama kolom di index, trigger, view, dan
   foreign key tabel lain. Di dalam rebuild, ini butuh SQLite 3.25.
 - `dropColumn` menghapus index, `UNIQUE`, dan foreign key yang memuat kolom

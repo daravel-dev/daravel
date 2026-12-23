@@ -613,9 +613,32 @@ int sqliteIndexColumnsStart(String sql) {
   return tokens.firstWhere((t) => t.isSymbol('(')).start;
 }
 
-/// Whether the `CHECK` [clause] is the one an `enum` column gets: that
-/// [column] is `IN` a list of literals, and nothing else.
-bool sqliteIsEnumCheck(SqliteClause clause, String column) {
+/// The `CHECK` of [column] that the schema builder wrote for an
+/// `enumeration`, or Laravel's for an `enum`: null when there is none. It is
+/// told by all of these together, for any other is the application's: the
+/// column has the type of an `enumeration` (Laravel's is `varchar`; in a
+/// [strict] table `TEXT`), and the check has no name and says that the
+/// column, in double quotes as both write it, is one of a list of strings,
+/// and nothing else. Of two such lists it is the last, for the builder writes
+/// its own behind those it finds.
+SqliteClause? sqliteEnumCheck(SqliteColumnSql column, {bool strict = false}) {
+  final type = sqliteTokens(column.head)
+      .skip(1)
+      .map((t) => t.text.toUpperCase())
+      .join();
+  if (!(strict ? const ['TEXT'] : const ['VARCHAR(255)', 'VARCHAR']).contains(
+    type,
+  )) {
+    return null;
+  }
+  return column.clauses
+      .where((c) => c.name == null && _listsStrings(c, column.name))
+      .lastOrNull;
+}
+
+/// Whether the `CHECK` [clause] says no more than that [column] is one of a
+/// list of strings.
+bool _listsStrings(SqliteClause clause, String column) {
   final tokens = sqliteTokens(clause.text);
   final open = tokens.indexWhere((t) => t.isSymbol('('));
   if (clause.kind != SqliteClauseKind.check || open < 0) {
@@ -623,18 +646,12 @@ bool sqliteIsEnumCheck(SqliteClause clause, String column) {
   }
   final inside = tokens.sublist(open + 1, _closing(tokens, open));
   return inside.length > 4 &&
+      inside[0].text.startsWith('"') &&
       sqliteSameName(inside[0].name, column) &&
       inside[1].isWord('IN') &&
       inside[2].isSymbol('(') &&
       _closing(inside, 2) == inside.length - 1 &&
       inside
           .sublist(3, inside.length - 1)
-          .every(
-            (t) =>
-                t.kind == SqliteTokenKind.string ||
-                t.kind == SqliteTokenKind.number ||
-                t.isSymbol(',') ||
-                t.isSymbol('-') ||
-                t.isWord('NULL'),
-          );
+          .every((t) => t.text.startsWith("'") || t.isSymbol(','));
 }

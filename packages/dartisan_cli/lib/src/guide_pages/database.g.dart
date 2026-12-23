@@ -989,7 +989,11 @@ foreign keys and the columns of the indexes:
 - `change()` states the type, `nullable()`, the default and
   `autoIncrement` of a column again, as in Laravel. Its primary key,
   `UNIQUE`, foreign key, collation and `CHECK`s stay; only the list of an
-  `enumeration` is replaced.
+  `enumeration` is replaced. Daravel knows its own by the type
+  (`VARCHAR(255)`) and the form, `CHECK ("status" IN ('a', 'b'))` without a
+  name. When that list goes and none takes its place, `migrate` says so. A
+  list you write yourself is safe with a name:
+  `CONSTRAINT known_status CHECK (...)`.
 - `renameColumn` renames the column in indexes, triggers, views and the
   foreign keys of other tables. In a rebuild it needs SQLite 3.25.
 - `dropColumn` drops the indexes, `UNIQUE`s and foreign keys that have the
