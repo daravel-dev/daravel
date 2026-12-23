@@ -39,10 +39,10 @@ final class TimeLimit {
   bool get isRunning => _passed != null;
 
   /// Calls [passed] once, in this zone, when [limit] has passed, unless
-  /// [end] is called before. One limit at a time: a command has the
-  /// connection to itself.
+  /// [end] is called with it before. One limit at a time, the last: a command
+  /// has the connection to itself, so one that begins has seen the one before
+  /// answered.
   void begin(Duration limit, void Function() passed) {
-    assert(_passed == null, 'a command has a time limit already');
     final now = _clock.elapsedMicroseconds;
     _deadline = now + limit.inMicroseconds;
     _passed = passed;
@@ -53,8 +53,12 @@ final class TimeLimit {
     }
   }
 
-  /// The command has ended.
-  void end() => _passed = null;
+  /// The command that began with [passed] has ended.
+  void end(void Function() passed) {
+    if (identical(_passed, passed)) {
+      _passed = null;
+    }
+  }
 
   /// Stops the timer: the connection is closed. A limit that runs keeps its
   /// command's end, which is an error then.

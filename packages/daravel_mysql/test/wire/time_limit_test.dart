@@ -22,9 +22,10 @@ void main() {
     var second = 0;
     final watch = Stopwatch()..start();
     final done = Completer<int>();
-    limit.begin(const Duration(milliseconds: 60), () => first++);
+    void passed() => first++;
+    limit.begin(const Duration(milliseconds: 60), passed);
     await wait(30);
-    limit.end();
+    limit.end(passed);
     expect(limit.isRunning, isFalse);
     // Begins before the timer of the first one fires, and ends after it.
     final began = watch.elapsedMilliseconds;
@@ -41,9 +42,10 @@ void main() {
 
   test('a shorter limit than the one before is not late', () async {
     final limit = make();
+    void passed() {}
     limit
-      ..begin(const Duration(minutes: 5), () {})
-      ..end();
+      ..begin(const Duration(minutes: 5), passed)
+      ..end(passed);
     final done = Completer<void>();
     limit.begin(const Duration(milliseconds: 20), done.complete);
     await done.future.timeout(const Duration(seconds: 20));
@@ -72,14 +74,15 @@ void main() {
     final sender = await peer;
     addTearDown(sender.destroy);
     var late = false;
+    void passed() => late = true;
     final answered = Completer<void>();
     socket.listen((event) {
       if (event == RawSocketEvent.read && socket.read() != null) {
-        limit.end();
+        limit.end(passed);
         answered.complete();
       }
     });
-    limit.begin(const Duration(milliseconds: 100), () => late = true);
+    limit.begin(const Duration(milliseconds: 100), passed);
     sender.add([1]);
     await sender.flush();
     // The answer is there; this isolate has no time to read it.
@@ -87,6 +90,17 @@ void main() {
     await answered.future;
     await wait(50);
     expect(late, isFalse);
+  });
+
+  test('the end of a command does not end the limit of the next', () async {
+    final limit = make();
+    void first() {}
+    final done = Completer<void>();
+    limit
+      ..begin(const Duration(milliseconds: 5), first)
+      ..begin(const Duration(milliseconds: 10), done.complete)
+      ..end(first);
+    await done.future.timeout(const Duration(seconds: 20));
   });
 
   test('nothing is called once it is stopped', () async {

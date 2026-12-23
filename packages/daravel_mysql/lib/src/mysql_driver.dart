@@ -2272,7 +2272,7 @@ final class _MySqlExecutor implements ColumnSelect, UnpreparedExecutor {
         numbers: true,
         rows: rows,
       );
-    } else {
+    } else if (inTransaction) {
       running = _connection.execute(
         sql,
         mysqlBindings(bindings),
@@ -2281,21 +2281,23 @@ final class _MySqlExecutor implements ColumnSelect, UnpreparedExecutor {
         true,
         rows,
       );
-    }
-    if (!limited && serverSide && !inTransaction) {
+    } else {
+      // Past the backstop the server did not stop it (an UPDATE on MySQL,
+      // which bounds only SELECT, or a connection that stopped answering):
+      // close this connection, which the pool then replaces, rather than a
+      // KILL through a second one.
       final limit = timeout! + MySqlDriver.backstopGrace;
-      // Past it the server did not stop it (an UPDATE on MySQL, which bounds
-      // only SELECT, or a connection that stopped answering): close this
-      // connection, which the pool then replaces, rather than a KILL through
-      // a second one.
-      running = _connection.closingAfter(
-        running,
+      running = _connection.executeClosingAfter(
+        sql,
+        mysqlBindings(bindings),
         limit,
         () => StatementTimeoutException(
           'Statement still running $limit after it started; the '
           'connection was closed.',
           timeout: timeout,
         ),
+        numbers: true,
+        rows: rows,
       );
     }
     try {
