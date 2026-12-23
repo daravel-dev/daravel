@@ -1180,6 +1180,11 @@ final class QueryBuilder {
   /// called: what is added to the builder afterwards is for its next query.
   Future<List<Map<String, Object?>>> get() => clone()._get();
 
+  /// [get] of a builder that nobody else holds, such as the one a model
+  /// query has just made: without the copy.
+  @internal
+  Future<List<Map<String, Object?>>> getOwned() => _get();
+
   /// [get] of a builder no caller holds.
   Future<List<Map<String, Object?>>> _get({bool positional = false}) async {
     final executor = await _db.executor(_connection);

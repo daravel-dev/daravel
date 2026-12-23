@@ -1381,7 +1381,7 @@ final class ModelQuery<T extends Model> {
   /// `withCount` values.
   Future<ModelCollection<T>> get() async {
     final scoped = _applyScopes();
-    return scoped._hydrateAll(await scoped._compiled().get());
+    return scoped._hydrateAll(await scoped._compiled().getOwned());
   }
 
   /// [get] for an eager-load batch of many parents. [keep] adds the
@@ -1422,7 +1422,7 @@ final class ModelQuery<T extends Model> {
         ..limit = null
         ..offset = null;
     }
-    return scoped._hydrateAll(await query.get());
+    return scoped._hydrateAll(await query.getOwned());
   }
 
   /// Selects every column of the table at most once in [ast], ahead of a
@@ -1467,7 +1467,7 @@ final class ModelQuery<T extends Model> {
   /// The first model, or null.
   Future<T?> first() async {
     final scoped = _applyScopes();
-    final rows = await scoped._compiled().limit(1).get();
+    final rows = await scoped._compiled().limit(1).getOwned();
     if (rows.isEmpty) {
       return null;
     }
@@ -1482,7 +1482,7 @@ final class ModelQuery<T extends Model> {
   /// and `MultipleRecordsFoundException` with more.
   Future<T> sole() async {
     final scoped = _applyScopes();
-    final rows = await scoped._compiled().limit(2).get();
+    final rows = await scoped._compiled().limit(2).getOwned();
     if (rows.isEmpty) {
       throw ModelNotFoundException(definition.morphClass);
     }
