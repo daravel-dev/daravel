@@ -1390,13 +1390,37 @@ final class HorizonMaster {
       if (_stopped) {
         return; // It stays queued, and is judged again after a crash.
       }
+      final job = QueuedJob(
+        id: found.id,
+        queue: queue,
+        payload: JobPayload.decode(found.payload),
+        attempts: found.attempts,
+        raw: found.payload,
+      );
       final exception = JobQuarantinedException(uuid, crashes);
-      await failed.log(
+      Future<Object> record() => failed.log(
         connection: plan.connection ?? defaultConnection ?? target.name,
         queue: queue,
         payload: found.payload,
         exception: '$exception\n${StackTrace.current}',
       );
+      try {
+        await record();
+      } on UniqueConstraintViolationException {
+        // A master died after the record and before the removal, or a retry
+        // before it deleted the record. Refused for that row, the job would
+        // go on to crash workers for ever.
+        if (target case final OwnershipQueueDriver queued
+            when !await queued.owns(job)) {
+          return; // A worker has taken it since, and may have recorded it.
+        }
+        final earlier = await failed.find(uuid);
+        if (earlier == null || earlier.uuid != uuid) {
+          rethrow;
+        }
+        await failed.forget(earlier.id);
+        await record();
+      }
       if (_stopped) {
         logger.error(
           'Job $uuid is in failed_jobs, and stays in [$queue] too: Horizon '
@@ -1404,15 +1428,7 @@ final class HorizonMaster {
         );
         return;
       }
-      await target.delete(
-        QueuedJob(
-          id: found.id,
-          queue: queue,
-          payload: JobPayload.decode(found.payload),
-          attempts: found.attempts,
-          raw: found.payload,
-        ),
-      );
+      await target.delete(job);
       logger.error('$exception; moved to failed_jobs.');
       onEvent?.call('JobQuarantined', {'job': uuid, 'crashes': crashes});
     } on Object catch (e) {
