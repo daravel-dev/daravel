@@ -29,9 +29,15 @@ void main() {
       'SELECT "a".*, (SELECT count(*) FROM "b" WHERE "b"."a_id" = "a"."id") '
           'AS "b_count" FROM "a"',
       "SELECT 'it''s for you; -- /* nextval(1) */' AS x, a - b, a / b",
-      'SELECT CAST("a" AS numeric(10, 2)), COALESCE(SUM("b"), 0) FROM "c"',
+      'SELECT "a"::numeric, COALESCE(SUM("b"), 0) FROM "c"',
       r'SELECT "for", "a"."update", t.delete FROM t WHERE "j"->>$1 = $2',
       'SELECT date_trunc(\'day\', "a") FROM "b" GROUP BY 1 HAVING count(*) > 1',
+      'SELECT 1, 1.5, a.b, "a".b, a."b", a . b, t.* FROM t',
+      'SELECT t.for, "t".into FROM t',
+      'SELECT count(*) FILTER (WHERE "a" > 1) FROM "t" GROUP BY ("b")',
+      'SELECT row_number() OVER (PARTITION BY ("a") ORDER BY ("b")) FROM "t"',
+      'SELECT * FROM "a" INNER JOIN (SELECT 1 AS "id") AS "b" ON ("b"."id" = 1)',
+      'SELECT * FROM "a" LEFT JOIN (SELECT 1 AS "id") AS "b" ON true',
     ]) {
       expect(isPlainRead(sql), isTrue, reason: sql);
     }
@@ -73,19 +79,114 @@ void main() {
       'INSERT INTO a VALUES (1) RETURNING id',
       'UPDATE a SET b = 1',
       'TABLE a',
-      '(SELECT 1)',
+      '(SELECT 1',
+      '(SELECT 1))',
+      '(SELECT 1 INTO t)',
+      '(SELECT 1) FOR SHARE',
+      '(UPDATE a SET b = 1)',
+      '()',
       'SHOW a',
+      // Not proved, for no list has the type or the form.
+      'SELECT a::my_type FROM t',
+      'SELECT CAST(a AS int) FROM t',
+      'SELECT a b FROM t',
       'SELECTED',
+      // A number ends where the server says, not at the next space.
+      'SELECT 42 AS id, 1. INTO TEMP t',
+      'SELECT 1.INTO t',
+      'SELECT * FROM t WHERE id = 1. FOR SHARE',
+      'SELECT * FROM t WHERE id = 1.5 FOR SHARE',
+      'SELECT * FROM t WHERE id = .5 FOR SHARE',
+      'SELECT * FROM t WHERE id = 1e5 FOR SHARE',
+      'SELECT * FROM t WHERE id = 1FOR SHARE',
+      'SELECT 1INTO t',
+      'SELECT 1.5INTO t',
+      'SELECT 1e5INTO t',
+      'SELECT 1_0INTO t',
+      r'SELECT $1INTO t',
+      r'SELECT $1. INTO t',
+      "SELECT 'a'. INTO t",
+      'SELECT (a). INTO t',
+      'SELECT a . . INTO t',
+      'SELECT t.* . INTO u',
+      'SELECT a.1 INTO t',
+      // Words that may be the name of a function.
+      'SELECT by(1)',
+      'SELECT filter(1)',
+      'SELECT over (1)',
+      'SELECT is(1, 2)',
+      'SELECT join(1)',
+      'SELECT like(a, b) FROM t',
+      'SELECT NOT ilike(a, b) FROM t',
+      'SELECT DISTINCT ON (a) over(1) FROM t',
+      'SELECT a FROM t ORDER BY by(1)',
+      'SELECT a FROM t GROUP BY a, by(1)',
+      'SELECT a, by(1) FROM t',
+      'SELECT a FROM t WHERE filter(1)',
+      'SELECT a FROM t WHERE b BETWEEN SYMMETRIC like(a, b) AND 1',
     ]) {
       expect(isPlainRead(sql), isFalse, reason: sql);
     }
     // The known limit: the text does not show that these may call a function.
     for (final sql in [
       'SELECT t.my_function FROM t',
-      'SELECT a::my_type FROM t',
       'SELECT * FROM my_view',
+      'SELECT lower(1)',
     ]) {
       expect(isPlainRead(sql), isTrue, reason: sql);
+    }
+  });
+
+  test('What the query builder makes of a read is plain, or it locks', () {
+    final db = DatabaseManager(
+      const DatabaseConfig(
+        defaultConnection: 'main',
+        connections: {'main': ConnectionConfig(driver: 'pgsql', database: 'a')},
+      ),
+    );
+    QueryBuilder a() => db.table('a');
+    QueryBuilder b() => db.table('b').where('id', 1);
+    final reads = {
+      'where': a().where('id', 1).orWhere('n', '>', 2).limit(1).offset(2),
+      'in': a().whereIn('id', [1, 2]).whereNotIn('id', [3]),
+      'none': a().whereIn('id', <int>[]),
+      'null': a().whereNull('a').orWhereNotNull('b'),
+      'between': a().whereBetween('n', 1, 2).whereNotBetween('n', 3, 4),
+      'column': a().whereColumn('a', '<', 'b'),
+      'like': a().whereLike('a', 'x%').whereNotLike('b', 'y'),
+      'like, as it is written': a().whereLike('a', 'x%', caseSensitive: true),
+      'date': a().whereDate('at', '2026-12-23').whereYear('at', 2026),
+      'month': a().whereMonth('at', 12).whereDay('at', 23),
+      'now': a().wherePast('at').orWhereToday('at'),
+      'any': a().whereAny(['a', 'b'], 'like', 'x').whereNone(['c'], '=', 1),
+      'not': a().whereNot((q) => q.where('a', 1).orWhere('b', 2)),
+      'exists': a().whereExists(b()).whereNotExists(b()),
+      'JSON': a().where('meta->a->b', 'x').whereJsonContains('meta->c', 1),
+      'JSON length': a().whereJsonLength('meta->c', '>', 1),
+      'join': a()
+          .join('b', 'a.id', '=', 'b.a_id')
+          .leftJoin('c', 'a.id', '=', 'c.a_id')
+          .rightJoin('d', 'a.id', '=', 'd.a_id')
+          .crossJoin('e'),
+      'joinSub': a().joinSub(b(), 'x', 'x.id', '=', 'a.id'),
+      'fromSub': a().fromSub(b(), 'x'),
+      'selectSub': a().selectSub(b().select(['n']), 'x'),
+      'group': a().select(['n']).groupBy(['n']).having('n', '>', 1),
+      'distinct': a().distinct().orderBy('a').orderByDesc('b'),
+      'random': a().inRandomOrder(),
+      'union': a().union(b()).unionAll(b()).orderBy('id').limit(3),
+      'alias': db.table('a as x').select(['x.id as y']),
+      'vector': a().selectVectorDistance('v', [1, 2]).whereVectorSimilarTo(
+        'v',
+        [1, 2],
+      ),
+    };
+    for (final MapEntry(:key, value: query) in reads.entries) {
+      final sql = query.toSql();
+      expect(isPlainRead(sql), isTrue, reason: '$key: $sql');
+    }
+    for (final query in [a().lockForUpdate(), a().sharedLock()]) {
+      expect(isPlainRead(query.toSql()), isFalse, reason: query.toSql());
     }
   });
 

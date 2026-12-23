@@ -192,7 +192,8 @@ final class PostgresDriver
   /// Shared is only what looks harmless: one plain `SELECT` outside a
   /// transaction, without a lock and with no call but of well-known functions
   /// of PostgreSQL, that was short the last time it ran. Functions behind a
-  /// view, an operator, a cast or `row.function` are not seen: leave this off
+  /// view, an operator, a cast or `row.function` are not seen, nor one of your
+  /// own with the name of a well-known one (`lower(integer)`): leave this off
   /// when volatile ones are there.
   final int sharedReads;
 

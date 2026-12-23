@@ -949,13 +949,17 @@ transaction, without `FOR UPDATE` or `FOR SHARE`, `WITH` or a comment, and with
 no call but of well-known functions of PostgreSQL such as `count` or `lower`. It
 must also have been short: a query runs alone the first time, and again for a
 second after it took long (over 100 ms, or twice over 10 ms) or gave more than
-64 KB. All others run as if the setting were off. Row-level security with
+64 KB. All others run as if the setting were off. What the query builder makes
+of a plain read is understood; SQL written by hand is often not, such as an alias
+without `AS`, `CAST(a AS int)` (write `a::int`) or `date '2026-01-01'`, and then
+it runs alone. Row-level security with
 `set_config` is safe: a connection with a changed setting is never shared.
 
 Daravel reads only the text of the query. It does not see a function behind a
-view, an operator, a cast or `row.function`. Leave the setting off when your
-queries reach a function of your own there that writes, takes a lock or changes
-a setting (a `VOLATILE` one).
+view, an operator, a cast or `row.function`, nor that `lower(id)` is one of your
+own when you have made a `lower(integer)` beside the one of PostgreSQL. Leave
+the setting off when your queries reach a function of your own in one of these
+ways that writes, takes a lock or changes a setting (a `VOLATILE` one).
 
 What it costs is that a connection in trouble has more than one read on it:
 

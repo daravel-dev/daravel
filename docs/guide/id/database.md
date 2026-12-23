@@ -995,7 +995,7 @@ Isolation level (`SET TRANSACTION ISOLATION LEVEL …`), `SET LOCAL`, dan
 advisory lock tetap bisa menjadi statement pertama, seperti sebelumnya.
 
 ### Query baca pendek yang berbagi koneksi
-<!-- sha256:5971713643b8 -->
+<!-- sha256:74c58ba27586 -->
 
 Saat semua koneksi di pool terpakai, sebuah query menunggu sampai ada yang
 bebas. Dengan `DB_PGSQL_SHARED_READS=8`, query baca yang pendek tidak perlu
@@ -1018,13 +1018,17 @@ tanpa memanggil fungsi selain fungsi PostgreSQL yang sudah dikenal seperti `coun
 `lower`. Query itu juga harus terbukti pendek: pertama kali ia berjalan
 sendiri, dan sendiri lagi selama satu detik setelah ia berjalan lama (lebih
 dari 100 ms, atau dua kali lebih dari 10 ms) atau memberi lebih dari 64 KB.
-Yang lain berjalan seolah setelan ini mati. Row-level security dengan
-`set_config` aman: koneksi yang setelannya berubah tidak pernah dibagi.
+Yang lain berjalan seolah setelan ini mati. Query baca biasa buatan query
+builder selalu dipahami; SQL yang ditulis sendiri sering tidak, misalnya alias
+tanpa `AS`, `CAST(a AS int)` (tulis `a::int`), atau `date '2026-01-01'`, dan
+query seperti itu berjalan sendiri. Row-level security dengan `set_config` aman: koneksi yang setelannya berubah tidak pernah dibagi.
 
 Daravel hanya membaca teks query-nya. Fungsi di balik view, operator, cast,
-atau `row.function` tidak terlihat olehnya. Biarkan setelan ini mati bila lewat
-situ query Anda mencapai fungsi buatan sendiri yang menulis, mengambil lock,
-atau mengubah setelan (fungsi `VOLATILE`).
+atau `row.function` tidak terlihat olehnya. Ia juga tidak tahu bahwa `lower(id)`
+adalah fungsi Anda sendiri bila Anda membuat `lower(integer)` di samping milik
+PostgreSQL. Biarkan setelan ini mati bila lewat salah satu jalan itu query Anda
+mencapai fungsi buatan sendiri yang menulis, mengambil lock, atau mengubah
+setelan (fungsi `VOLATILE`).
 
 Harganya: koneksi yang bermasalah membawa lebih dari satu query baca:
 
