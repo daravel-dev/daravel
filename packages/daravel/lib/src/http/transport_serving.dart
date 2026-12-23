@@ -197,7 +197,15 @@ extension _TransportServing on ServerEngine {
         _neverShed.contains(path) ||
         _isPublish(path) ||
         _doctorAskedOf(exchange, path, headers);
-    if (!exempt && _overloadedAt(arrived)) {
+    // Nor is a WebSocket handshake while the server stops: see [_mustShed].
+    if (!exempt &&
+        _overloadedAt(arrived) &&
+        !(_stopping &&
+            asksForWebSocket(
+              exchange.method,
+              exchange.protocolVersion,
+              headers,
+            ))) {
       _countShed(exchange.method, path);
       _answerEarly(
         exchange,

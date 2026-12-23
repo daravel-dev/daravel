@@ -1513,14 +1513,25 @@ final class ServerEngine {
   /// path is not a health probe (a liveness probe that fails under load
   /// would get the worker restarted, which is the opposite of help) or
   /// `/metrics`.
+  ///
+  /// Nor a WebSocket handshake while the server stops, which is upgraded and
+  /// told to go away: its client then connects elsewhere ([_upgrade]).
   bool _mustShed(HttpRequest httpRequest, int nowUs) {
-    if (!_overloadedAt(nowUs)) {
+    if (!_overloadedAt(nowUs) || _stopping && _isHandshake(httpRequest)) {
       return false;
     }
     final path = httpRequest.uri.path;
     return !_neverShed.contains(path) &&
         !_isPublish(path) &&
         !_doctorAsked(httpRequest);
+  }
+
+  static bool _isHandshake(HttpRequest httpRequest) {
+    try {
+      return WebSocketTransformer.isUpgradeRequest(httpRequest);
+    } on Object {
+      return false; // Its headers do not read as one.
+    }
   }
 
   /// Whether [ServeOptions.maxInFlight] or [ServeOptions.maxQueueDelay] is
@@ -2372,6 +2383,8 @@ final class ServerEngine {
   }
 
   Future<void> _drain(bool force) async {
+    // One deadline for all of it.
+    final drainWatch = Stopwatch()..start();
     // [done] is completed here and nowhere else once a stop has begun (the
     // listener's end no longer does it), so also when a step below throws.
     try {
@@ -2404,7 +2417,6 @@ final class ServerEngine {
         // their requests are read and answered (with `Connection: close`)
         // instead of the connection closing on them; then the idle ones go.
         final socket = _socket;
-        final drainWatch = Stopwatch()..start();
         if (socket != null && !force) {
           final delay = _drainDelay;
           if (delay > Duration.zero && !_forced) {
@@ -2420,13 +2432,10 @@ final class ServerEngine {
             await waited.future;
             timer.cancel();
           }
-          // Of what is left of the shutdown timeout, half at most: those
-          // it takes in are to be answered as well.
-          final half = (options.shutdownTimeout - drainWatch.elapsed) ~/ 2;
+          // Those it takes in are to be answered as well: at most half of
+          // what is left goes by meanwhile.
           await socket.stopAccepting(
-            atMost: half < GracefulServerSocket.lastCall
-                ? half
-                : GracefulServerSocket.lastCall,
+            within: options.shutdownTimeout - drainWatch.elapsed,
           );
           final rest = options.shutdownTimeout - drainWatch.elapsed;
           final grace = options.drainGrace < rest ? options.drainGrace : rest;
