@@ -19,6 +19,17 @@ const List<int> _lengths = [
   8175, 8176, 8177, 8191, 8192, 8193, 16384, 20000,
 ];
 
+Future<String> _elsewhere(
+  Encrypter encrypter,
+  String payload,
+  JwtCodec codec,
+  String token,
+) => Isolate.run(
+  () async =>
+      '${await encrypter.decryptString(payload)} '
+      '${(await codec.verify(token)).subject}',
+);
+
 void main() {
   final random = Random(133);
   Uint8List bytes(int length) => Uint8List.fromList([
@@ -45,10 +56,18 @@ void main() {
           final key = bytes(32);
           final iv = bytes(16);
           final clear = bytes(length);
-          final native = await aesCbcEncrypt(library, key, iv, clear);
+          // The library's own answer, with no way back to Dart in between.
+          final padding = 16 - length % 16;
+          final blocks = Uint8List.fromList([
+            ...clear,
+            ...List.filled(padding, padding),
+          ]);
+          final native = library!.cbc(key, iv, blocks, encrypt: true)!;
+          expect(library.cbc(key, iv, native, encrypt: false), blocks);
+          expect(aesCbcEncrypt(library, key, iv, clear), native);
           final dart = await aesCbcEncrypt(null, key, iv, clear);
           expect(native, dart, reason: '$length');
-          expect(await aesCbcDecrypt(library, key, iv, dart), clear);
+          expect(aesCbcDecrypt(library, key, iv, dart), clear);
           expect(await aesCbcDecrypt(null, key, iv, native), clear);
           // What the package makes with its own padding, as before.
           final box = await cg.AesCbc.with256bits(
@@ -102,16 +121,20 @@ void main() {
           final key = bytes(32);
           final iv = bytes(12);
           final clear = bytes(length);
-          final native = await aesGcmEncrypt(library, key, iv, clear);
+          final native = library!.gcmEncrypt(key, iv, clear)!;
           final dart = await aesGcmEncrypt(null, key, iv, clear);
           expect(native.cipherText, dart.cipherText, reason: '$length');
           expect(native.tag, dart.tag, reason: '$length');
-          for (final by in [library, null]) {
-            expect(
-              await aesGcmDecrypt(by, key, iv, native.cipherText, native.tag),
-              clear,
-            );
-          }
+          final opened = Uint8List(length);
+          expect(
+            library.gcmDecrypt(key, iv, dart.cipherText, dart.tag, opened),
+            isTrue,
+          );
+          expect(opened, clear);
+          expect(
+            await aesGcmDecrypt(null, key, iv, native.cipherText, native.tag),
+            clear,
+          );
         }
       },
     );
@@ -183,7 +206,7 @@ void main() {
     for (final keyLength in [0, 1, 32, 63, 64, 65, 200]) {
       final key = bytes(keyLength);
       final native = HmacSha256(key);
-      final dart = HmacSha256.by(null, key);
+      final dart = HmacSha256.inDart(key);
       final reference = Hmac(sha256, key);
       for (final length in _lengths) {
         final message = bytes(length);
@@ -191,6 +214,17 @@ void main() {
         for (final mac in [native, dart]) {
           expect(mac.convert(message), expected.bytes);
           expect(mac.hex(message), '$expected');
+        }
+        if (library != null && keyLength <= 64) {
+          Uint8List pad(int by) => Uint8List.fromList([
+            for (var i = 0; i < 64; i++) (i < keyLength ? key[i] : 0) ^ by,
+          ]);
+          final result = Uint8List(32);
+          expect(
+            library.hmacSha256(pad(0x36), pad(0x5c), message, result),
+            isTrue,
+          );
+          expect(result, expected.bytes);
         }
       }
     }
@@ -260,6 +294,15 @@ void main() {
 
     String payload(Map<String, String> parts) =>
         base64.encode(utf8.encode(jsonEncode(parts)));
+
+    test('one that was used, and a key of a token, can be sent to another '
+        'isolate', () async {
+      final encrypter = Encrypter(key);
+      final codec = JwtCodec.hs256('k' * 32);
+      final payload = await encrypter.encryptString('text');
+      final token = await codec.sign({'sub': '7'});
+      expect(await _elsewhere(encrypter, payload, codec, token), 'text 7');
+    });
 
     test('a truncated GCM tag is refused, of whatever length', () async {
       final encrypter = Encrypter(key, cipher: .aes256gcm);

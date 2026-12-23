@@ -16,11 +16,14 @@ import 'native_cipher.dart';
 /// notice: the message is read before a call returns.
 final class HmacSha256 {
   /// The HMAC under [key], a copy of which is kept: see [isFor].
-  HmacSha256(List<int> key) : this.by(NativeCipher.instance, key);
+  HmacSha256(List<int> key) : this._(key, inDart: false);
 
-  /// The HMAC under [key] by [library], in Dart when that is null.
+  /// The HMAC under [key] in Dart, also where the library is.
   @visibleForTesting
-  HmacSha256.by(this._library, List<int> key) : _key = Uint8List.fromList(key) {
+  HmacSha256.inDart(List<int> key) : this._(key, inDart: true);
+
+  HmacSha256._(List<int> key, {required this._inDart})
+    : _key = Uint8List.fromList(key) {
     _innerPad.setAll(
       0,
       key.length > _blockBytes ? sha256.convert(key).bytes : key,
@@ -33,7 +36,10 @@ final class HmacSha256 {
 
   static const int _blockBytes = 64;
 
-  final NativeCipher? _library;
+  // Not the library itself: whoever holds this, an `Encrypter`, a key of a
+  // token, could then no longer be sent to another isolate. Each isolate
+  // asks for its own.
+  final bool _inDart;
   final Uint8List _key;
   final Uint8List _innerPad = Uint8List(_blockBytes);
   final Uint8List _outerPad = Uint8List(_blockBytes);
@@ -78,7 +84,14 @@ final class HmacSha256 {
 
   /// Puts the HMAC of [message] into the first 32 bytes of [result].
   void _run(Uint8List message, Uint8List result) {
-    if (_library?.hmacSha256(_innerPad, _outerPad, message, result) ?? false) {
+    if (!_inDart &&
+        (NativeCipher.instance?.hmacSha256(
+              _innerPad,
+              _outerPad,
+              message,
+              result,
+            ) ??
+            false)) {
       return;
     }
     _state.setAll(0, _inner);
