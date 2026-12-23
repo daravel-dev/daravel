@@ -7,21 +7,21 @@ use std::alloc::Layout;
 use std::ffi::{CStr, c_char, c_int, c_void};
 use std::net::{IpAddr, SocketAddr};
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex, OnceLock};
-use std::time::{Duration, Instant};
+use std::sync::OnceLock;
+use std::time::Duration;
 
-use mio::Waker;
-
-use crate::core::{BROKEN, Core, PANIC, WAKE};
+use crate::core::{BROKEN, PANIC, WAKE};
 use crate::http::Limits;
 use crate::json;
+#[cfg(unix)]
+use crate::sync::libc;
+use crate::sync::{Arc, AtomicBool, Condvar, Core, Instant, Mutex, Ordering, Waker, thread};
 
 /// Changes with every change of a signature or a record.
 pub const ABI: i32 = 5;
 
 type Post = unsafe extern "C" fn(i64, i64) -> bool;
-static POST: OnceLock<Post> = OnceLock::new();
+pub(crate) static POST: OnceLock<Post> = OnceLock::new();
 
 pub struct Link {
     core: Mutex<Core>,
@@ -142,7 +142,7 @@ pub extern "C" fn dn_open(port: i64) -> i64 {
             cv: Condvar::new(),
         });
         let helper = link.clone();
-        std::thread::Builder::new()
+        thread::Builder::new()
             .name("daravel-idle".into())
             .stack_size(128 * 1024)
             .spawn(move || helper.wait_for_dart())
@@ -240,7 +240,7 @@ impl Link {
     /// the port to Windows: the helper takes the core for short waits.
     #[cfg(not(unix))]
     fn ready(&self, wait: Option<Duration>) -> bool {
-        std::thread::sleep(wait.unwrap_or(Duration::from_millis(1)).min(Duration::from_millis(1)));
+        thread::sleep(wait.unwrap_or(Duration::from_millis(1)).min(Duration::from_millis(1)));
         true
     }
 
@@ -471,7 +471,7 @@ pub unsafe extern "C" fn dn_json(
     (i as i64) << 40 | n as i64
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(loom)))]
 mod tests {
     use super::*;
     use std::sync::Weak;
@@ -531,7 +531,7 @@ mod tests {
     }
 
     /// The isolate may be gone once the close returns, and Dart's side of the
-    /// port with it.
+    /// port with it. The order of the two threads is for Loom (VERIFYING.md).
     #[test]
     fn a_close_waits_for_a_post_that_began() {
         let _ = POST.set(post);
