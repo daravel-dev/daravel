@@ -3,6 +3,7 @@ import 'dart:convert';
 
 import 'package:daravel/daravel.dart';
 
+import '../config.dart';
 import 'horizon_store.dart';
 import 'process_store.dart';
 
@@ -11,18 +12,56 @@ import 'process_store.dart';
 /// `daravel_session`. Laravel Horizon keeps everything in Redis and
 /// creates no table, so a database shared with Laravel has no `horizon_*`
 /// table of its own to collide with.
+///
+/// With `HORIZON_STORE=database` they are made on `HORIZON_STORE_CONNECTION`,
+/// where the store reads and writes them, else on the connection of the
+/// migrations.
 final class CreateHorizonTables extends Migration {
   /// The migration creating `horizon_jobs`, `horizon_job_counts`,
   /// `horizon_job_tags`,
   /// `horizon_monitored_tags` and `horizon_snapshots`.
   const CreateHorizonTables();
 
-  @override
-  String get name => '0001_01_01_000010_create_horizon_tables';
+  static const String _name = '0001_01_01_000010_create_horizon_tables';
 
   @override
-  Future<void> up(SchemaBuilder schema) async {
-    await schema.create('horizon_jobs', (table) {
+  String get name => _name;
+
+  /// Tables on another connection than the migrations' are not in their
+  /// transaction.
+  @override
+  bool get withinTransaction => _connection == null;
+
+  /// The connection of the tables when it is not the migrations'. That of
+  /// a store other than `database` is no database connection.
+  static String? get _connection {
+    final container = Container.current;
+    final config = container.tryMake<ConfigRepository>();
+    if (config == null || !config.hasSection<HorizonConfig>()) {
+      return null;
+    }
+    final horizon = config.section<HorizonConfig>();
+    final name = horizon.store == 'database' ? horizon.storeConnection : null;
+    final db = container.tryMake<DatabaseManager>();
+    return name == db?.config.defaultConnection ? null : name;
+  }
+
+  static Future<SchemaBuilder> _schema(SchemaBuilder given) async {
+    final name = _connection;
+    return name == null
+        ? given
+        : SchemaBuilder(
+            await Container.current.make<DatabaseManager>().executor(name),
+          );
+  }
+
+  /// Only the tables not there yet: on a connection of their own,
+  /// `migrate:fresh` (which empties the migrations' connection) leaves
+  /// them, and runs this again.
+  @override
+  Future<void> up(SchemaBuilder given) async {
+    final schema = await _schema(given);
+    await schema.createIfNotExists('horizon_jobs', (table) {
       table.id();
       table.string('uuid').unique();
       table.string('name');
@@ -38,7 +77,7 @@ final class CreateHorizonTables extends Migration {
     });
     // What the counts read (rates, summary, snapshots): every job that
     // finished, once per uuid and status, never replaced by a later record.
-    await schema.create('horizon_job_counts', (table) {
+    await schema.createIfNotExists('horizon_job_counts', (table) {
       table.id();
       table.string('uuid');
       table.string('status', length: 16);
@@ -52,7 +91,7 @@ final class CreateHorizonTables extends Migration {
       // index alone: without duration_ms, MySQL scanned the whole table.
       table.index(['queue', 'at', 'duration_ms']);
     });
-    await schema.create('horizon_job_tags', (table) {
+    await schema.createIfNotExists('horizon_job_tags', (table) {
       table.id();
       table.string('tag');
       table.string('job_uuid');
@@ -61,10 +100,10 @@ final class CreateHorizonTables extends Migration {
       table.unique(['tag', 'job_uuid']);
       table.index(['tag', 'at']);
     });
-    await schema.create('horizon_monitored_tags', (table) {
+    await schema.createIfNotExists('horizon_monitored_tags', (table) {
       table.string('tag').primary();
     });
-    await schema.create('horizon_snapshots', (table) {
+    await schema.createIfNotExists('horizon_snapshots', (table) {
       table.id();
       table.string('kind', length: 8);
       table.string('key');
@@ -76,7 +115,8 @@ final class CreateHorizonTables extends Migration {
   }
 
   @override
-  Future<void> down(SchemaBuilder schema) async {
+  Future<void> down(SchemaBuilder given) async {
+    final schema = await _schema(given);
     for (final table in const [
       'horizon_snapshots',
       'horizon_monitored_tags',
@@ -525,9 +565,34 @@ final class DatabaseHorizonStore implements BufferedHorizonStore {
       _lastDropLog = now;
       logger?.warning(
         'Horizon dropped $count record(s) of its database store '
-        '(${reason.name})${error == null ? '' : ': $error'}.',
+        '(${reason.name})${error == null ? '' : ': $error'}.'
+        '${_missingTables(error)}',
       );
     }
+  }
+
+  static final RegExp _missingTable = RegExp(
+    "no such table|doesn't exist|does not exist",
+    caseSensitive: false,
+  );
+
+  /// What to do when [error] is a table missing on a [connection] of the
+  /// store's own: `migrate` leaves out a migration it has recorded, also one
+  /// that made the tables on the default connection, as it once did.
+  String _missingTables(Object? error) {
+    final name = connection;
+    if (name == null ||
+        name == database.config.defaultConnection ||
+        !_missingTable.hasMatch('$error')) {
+      return '';
+    }
+    return " Horizon's tables are missing on the connection [$name] "
+        '(HORIZON_STORE_CONNECTION): list CreateHorizonTables in the '
+        'migrations and run `dartisan migrate`. If it says there is nothing '
+        'to migrate, an earlier release made them on the default connection: '
+        'run `delete from migrations where migration = '
+        "'${CreateHorizonTables._name}'` there, then `dartisan migrate`. "
+        'The old tables stay until you drop them.';
   }
 
   // -- reads ----------------------------------------------------------------

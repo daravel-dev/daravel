@@ -401,6 +401,16 @@ pending dibaca dari queue, payload dan exception job yang gagal dari
 | `database` | Tabel `horizon_jobs`, `horizon_job_counts`, `horizon_job_tags`, `horizon_monitored_tags`, dan `horizon_snapshots`, pada `HORIZON_STORE_CONNECTION` | `CreateHorizonTables()` di `withMigrations` | Tanpa batas jumlah job |
 | `redis` | Key yang diawali `REDIS_PREFIX` dan hash tag `{daravel:horizon}`, pada `HORIZON_STORE_CONNECTION` | `daravel_redis` dan `withRedis()`; tanpa itu boot berhenti | Paling banyak `HORIZON_STORE_MAX_PER_STATUS` job per status; hitungannya disimpan terpisah dan tidak terpotong batas itu |
 
+`CreateHorizonTables` membuat tabelnya di `HORIZON_STORE_CONNECTION` bila
+`HORIZON_STORE` bernilai `database`, hanya yang belum ada, dan rollback
+menghapusnya di sana. Tabel `migrations` tetap di koneksi default. Aplikasi
+yang menjalankan migrasi ini sebelum memilih koneksi tersebut punya
+tabelnya di koneksi default dan migrasinya sudah tercatat, sehingga
+`migrate` tidak mengerjakan apa pun: log lalu menyebut koneksi mana yang
+tidak punya tabel. Jalankan `delete from migrations where migration =
+'0001_01_01_000010_create_horizon_tables'` di koneksi default, lalu
+`dartisan migrate`. Tabel lama tetap ada sampai Anda menghapusnya.
+
 Setiap store menyimpan job yang selesai dan yang di-silence selama 60
 menit, job yang gagal dan job dari tag yang dipantau selama 7 hari, serta
 24 snapshot terakhir per nama job dan per queue. `withHorizon` tidak punya
