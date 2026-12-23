@@ -894,7 +894,7 @@ batas menandakan cache yang lebih besar akan membantu.
 membuat driver sendiri.
 
 ## Migrasi
-<!-- sha256:1ee95e6b59f9 -->
+<!-- sha256:5a181890b08b -->
 
 <!-- include: packages/daravel/test/docs/guide_examples_test.dart#migration -->
 ```dart
@@ -927,6 +927,29 @@ Laravel dan aplikasi Daravel bisa berbagi satu catatan. Command: `migrate`,
 `migrations`-nya, kecuali migrasi itu meng-override
 `bool get withinTransaction` dengan false (`$withinTransaction` dari
 Laravel).
+
+Di PostgreSQL dan SQLite, migrasi yang gagal tidak meninggalkan apa pun. MySQL
+dan MariaDB melakukan commit pada setiap `CREATE`, `ALTER`, `DROP`, dan
+`TRUNCATE`, dan sesudahnya tidak ada transaksi yang terbuka. Migrasi yang gagal
+setelah itu meninggalkan tabelnya dan tidak tercatat, sehingga `migrate`
+berikutnya berhenti di tabel yang sudah ada: batalkan perubahan itu dengan
+tangan, dan isi setiap migrasi dengan satu perubahan skema saja. Baris yang
+ditulis setelah statement itu juga tetap ada, sampai `DB.transaction`
+berikutnya: transaksi dibuka kembali di sana, dan kegagalan membatalkan semua
+yang terjadi sejak titik itu. Jadi, tulis baris milik tabel baru di dalam
+`DB.transaction`. Migrasi yang hanya mengubah data tetap dibatalkan seluruhnya
+di sana, sedangkan Laravel, yang tidak membuka transaksi untuk migrasi di
+MySQL, menyimpan separuh pertamanya.
+
+`DB.transaction` masih gagal dengan `SAVEPOINT ... does not exist` (1305) di
+MySQL dan MariaDB bila didahului salah satu dari ini: skrip `DB.unprepared`,
+`CALL`, `LOCK TABLES` atau `FLUSH`, `COMMIT` atau `ROLLBACK` yang Anda tulis
+sendiri, `SET autocommit`, atau `CREATE`, `ALTER`, atau `DROP` yang gagal dan
+error-nya Anda tangkap; di MySQL juga `CREATE` atau `DROP` untuk trigger,
+procedure, function, atau event. Error itu muncul setiap kali Daravel tidak bisa
+memastikan bahwa hanya statement seperti itu yang mengakhiri transaksinya. Untuk
+skrip, procedure, atau trigger,
+beri migrasinya `bool get withinTransaction => false`.
 
 Hanya satu proses pada satu waktu yang memigrasi sebuah database. `migrate`,
 `migrate:rollback`, `migrate:reset`, dan `migrate:fresh` memegang lock
@@ -2111,7 +2134,7 @@ try {
 <!-- /include -->
 
 ## Mengulang transaksi
-<!-- sha256:745c9f109425 -->
+<!-- sha256:ae3253a7a4e5 -->
 
 ```dart
 await DB.transaction(() async {
@@ -2133,8 +2156,9 @@ setelah percobaan pertama, sehingga pada percobaan kedua `save()` tidak menemuka
 apa pun untuk ditulis dan transaksi di-commit tanpa perubahan itu, sedangkan
 `n = n + 1` terhitung dua kali.
 
-Di MySQL dan MariaDB, deadlock (dan error 1020 di MariaDB 11.6 ke atas, saat baris
-sudah berubah sejak transaksi pertama kali membaca) membatalkan seluruh transaksi.
+Di MySQL dan MariaDB, deadlock (juga error 1206, tabel lock yang penuh, dan error
+1020 di MariaDB 11.6 ke atas, saat baris sudah berubah sejak transaksi pertama
+kali membaca) membatalkan seluruh transaksi.
 Karena itu, tangkap error-nya di luar `DB.transaction`, bukan di dalamnya: setelah
 error itu, semua statement berikutnya di dalam callback gagal, begitu juga
 commit-nya.

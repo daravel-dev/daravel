@@ -528,6 +528,11 @@ final class SqliteDriver
         .whenComplete(release.complete);
   }
 
+  /// Whether SQLite has no transaction open: asked inside [transaction], it
+  /// has rolled that one back ([_rollbackQuietly]).
+  @internal
+  bool get rolledBackItself => _db?.autocommit ?? true;
+
   /// Rolls back what is still open. SQLite ends the transaction itself on
   /// some errors (`SQLITE_FULL`, `SQLITE_IOERR`, `SQLITE_NOMEM`), and a body
   /// may have ended it (a SQL dump's `COMMIT`), where a `ROLLBACK` would
