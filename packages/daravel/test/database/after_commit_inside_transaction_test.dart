@@ -277,6 +277,31 @@ void _tests(String store, [String Function()? url]) {
     });
   });
 
+  test('the inner one rolls back after the timeout of the outer one: the lock '
+      'is given back', () async {
+    await app.run(() async {
+      final ended = Completer<void>();
+      await expectLater(
+        DB.transaction(() async {
+          try {
+            await onLegacy(() async {
+              await Queue.dispatch(const Only('a'));
+              await Future<void>.delayed(const Duration(milliseconds: 300));
+              throw boom;
+            });
+          } on StateError {
+            ended.complete();
+          }
+        }, timeout: const Duration(milliseconds: 100)),
+        throwsA(isA<TransactionTimeoutException>()),
+      );
+      await ended.future;
+      expect(await queued(), 0);
+      await Queue.dispatch(const Only('a'));
+      expect(await queued(), 1);
+    });
+  });
+
   test('a push that fails once the outer one is over gives the lock back, '
       'and the log names the job', () async {
     await app.run(() async {

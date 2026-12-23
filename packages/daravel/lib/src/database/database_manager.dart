@@ -1356,9 +1356,9 @@ final class DatabaseManager {
   /// What the callbacks of [afterCommitTo] do.
   static final Expando<String> _tasks = Expando();
 
-  /// Runs an after-commit [callback]: the transaction around the committed one
-  /// can be over (its timeout passed), and no query would work in its zone.
-  static Future<void> _committed(FutureOr<void> Function() callback) async {
+  /// Runs a [callback] of a transaction that has ended: the one around it can
+  /// be over too (its timeout passed), and no query would work in its zone.
+  static Future<void> _afterwards(FutureOr<void> Function() callback) async {
     final zone = outsideClosedTransactions;
     if (identical(zone, Zone.current)) {
       return await callback();
@@ -1386,11 +1386,11 @@ final class DatabaseManager {
       // Settle the error in that zone too, then raise it in the
       // awaiter's zone (which may have its own runZonedGuarded).
       final result = scope.endedIn!.run(
-        () => SharedResult<void>(() => _committed(callback)),
+        () => SharedResult<void>(() => _afterwards(callback)),
       );
       await result.value;
     } else if (scope.outcome != _Outcome.rolledBack) {
-      Future<void> run() => _committed(callback);
+      Future<void> run() => _afterwards(callback);
       _tasks[run] = what;
       scope.commits.add(run);
     } else {
@@ -1415,7 +1415,10 @@ final class DatabaseManager {
   /// [rollbackAfter] it does nothing. Callback errors are logged and the
   /// remaining callbacks still run. The original rollback error is preserved.
   ///
-  /// So a callback that waits for the next savepoint of the level never ends.
+  /// When the transaction around this one, on another connection, is over by
+  /// then (its timeout passed), the callback runs outside it.
+  ///
+  /// A callback that waits for the next savepoint of the level never ends.
   /// A query of the level does not wait for callbacks, but it does wait for a
   /// savepoint called before it. A transaction that a callback started, and
   /// that is still open but has run no query for ten seconds while work
@@ -1480,7 +1483,7 @@ final class DatabaseManager {
   ) async {
     for (final callback in callbacks) {
       try {
-        await CancellationToken.uncancellable(callback);
+        await CancellationToken.uncancellable(() => _afterwards(callback));
       } on Object catch (error, stackTrace) {
         _logger?.error(
           'A transaction rollback callback failed',
