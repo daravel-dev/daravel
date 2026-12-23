@@ -327,8 +327,10 @@ void main() {
 
   test('a rollback tells what the readiness answered, not that the last try '
       'was cut short', () async {
+    // Windows does not refuse a connection to a port that nobody listens on
+    // yet: it tries again after 500 ms.
     final manager = await started(
-      readyTimeout: const Duration(milliseconds: 300),
+      readyTimeout: Duration(milliseconds: Platform.isWindows ? 1500 : 300),
     );
     // Each round: refused at first, then an answer that the end of the time
     // cuts off.
