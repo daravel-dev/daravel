@@ -1158,12 +1158,12 @@ final class JobProcessor {
   /// back); otherwise the driver is asked before the record.
   ///
   /// A record refused because `failed_jobs` holds the job's uuid already
-  /// does not decide by itself (a retry whose old row is still there, a row
-  /// restored from a backup, another app sharing the table): ownership
-  /// does. When the job is no longer this worker's (another worker failed
-  /// it: two reservations at 255 attempts, or a failure between asking and
-  /// recording), it is not failed here; when it still is, or the driver
-  /// cannot tell (`sync`, `memory`), the error is thrown, as before.
+  /// does not decide by itself: ownership does. When the job is no longer
+  /// this worker's (another worker failed it: two reservations at 255
+  /// attempts, or a failure between asking and recording), it is not failed
+  /// here; when it still is, or the driver cannot tell (`sync`, `memory`),
+  /// the row there is of an earlier failure, and [_recordAgain] goes on
+  /// from it.
   ///
   /// A deadlock ends the whole transaction (PostgreSQL refuses its other
   /// statements, MySQL and MariaDB have rolled it back), so it is run again
@@ -1185,6 +1185,7 @@ final class JobProcessor {
       payload: queued.raw,
       exception: '$error\n$stackTrace',
     );
+    final ran = error is! MaxAttemptsExceededException;
     void notOwner() => logger?.warning(
       'Job ${queued.id} on queue [${queued.queue}] ran past retry_after: '
       'another worker took it, so it is not failed here. Raise '
@@ -1218,9 +1219,10 @@ final class JobProcessor {
               throw const _NotOwner(); // The driver warned.
             }
             if (recorded != null) {
-              // Still this worker's job: the uuid was there before. Rolled
-              // back, and thrown as it was before.
-              Error.throwWithStackTrace(recorded, recordedTrace!);
+              // Still this worker's job: the uuid was there before.
+              id =
+                  await _recordAgain(queued.raw, record, ran: ran) ??
+                  Error.throwWithStackTrace(recorded, recordedTrace!);
             }
             // Of another store: once, however often this runs.
             if (_locksIn(driver)) {
@@ -1242,7 +1244,7 @@ final class JobProcessor {
       notOwner();
       return null;
     }
-    final Object id;
+    Object? id;
     try {
       id = await record();
     } on UniqueConstraintViolationException {
@@ -1250,7 +1252,10 @@ final class JobProcessor {
         notOwner();
         return null;
       }
-      rethrow;
+      id = await _recordAgain(queued.raw, record, ran: ran);
+      if (id == null) {
+        rethrow;
+      }
     }
     var removed = true;
     try {
@@ -1266,6 +1271,45 @@ final class JobProcessor {
       );
     }
     return (id: id, removed: removed);
+  }
+
+  /// Records the failure of [payload], whose uuid `failed_jobs` holds
+  /// already, with [record]; answers the id of the record.
+  ///
+  /// A worker died after it recorded the job and before it removed it, or
+  /// whoever retried the job before it forgot the record. Refused for that
+  /// row, the job would come back each time its reservation ends, for ever.
+  /// One that has not [ran] since keeps the row, which says why it failed;
+  /// for one that has, a row of this failure takes its place. Null when the
+  /// provider does not find the row.
+  Future<Object?> _recordAgain(
+    String payload,
+    Future<Object> Function() record, {
+    required bool ran,
+  }) async {
+    final uuid = switch (_decoded(payload)) {
+      {'uuid': final String uuid} => uuid,
+      _ => null,
+    };
+    final earlier = uuid == null ? null : await failedJobs.find(uuid);
+    if (earlier == null || earlier.uuid != uuid) {
+      return null;
+    }
+    if (!ran) {
+      return earlier.id;
+    }
+    // Not in one step everywhere: the job is still reserved, so a worker that
+    // dies in between fails it once more.
+    await failedJobs.forget(earlier.id);
+    return record();
+  }
+
+  static Object? _decoded(String payload) {
+    try {
+      return jsonDecode(payload);
+    } on FormatException {
+      return null;
+    }
   }
 
   /// Fails [queued] for good; false when it is still in the queue all the
@@ -2751,13 +2795,21 @@ final class QueueWorker {
           error: error,
           stackTrace: stackTrace,
         );
+        Future<Object> record() => processor.failedJobs.log(
+          connection: driver.name,
+          queue: error.queue,
+          payload: error.raw,
+          exception: '$error\n$stackTrace',
+        );
         try {
-          await processor.failedJobs.log(
-            connection: driver.name,
-            queue: error.queue,
-            payload: error.raw,
-            exception: '$error\n$stackTrace',
-          );
+          try {
+            await record();
+          } on UniqueConstraintViolationException {
+            if (await processor._recordAgain(error.raw, record, ran: false) ==
+                null) {
+              rethrow;
+            }
+          }
         } on Object catch (logError, logTrace) {
           _failed(
             'Could not record failed job ${error.id}; it stays in the queue '

@@ -74,8 +74,11 @@ final class _FailingProvider implements FailedJobProvider {
 }
 
 /// A provider (another connection) that finds the job's uuid already in
-/// `failed_jobs`: another worker recorded it.
+/// `failed_jobs`, and does not find the row: another worker recorded it.
 final class _RecordedElsewhere implements FailedJobProvider {
+  @override
+  Future<FailedJob?> find(Object id) async => null;
+
   @override
   Future<Object> log({
     required String connection,
@@ -635,7 +638,8 @@ void databaseQueueRq2Tests(DatabaseOpener open) {
     );
 
     test('a record refused for its uuid while the job is still this '
-        "worker's: the error is thrown (another provider)", () async {
+        "worker's, and no row to find: the error is thrown (another "
+        'provider)', () async {
       Fails.hooks = 0;
       final q = queue();
       await q.push(JobPayload.forJob(const Fails()), queue: 'default');
@@ -648,8 +652,9 @@ void databaseQueueRq2Tests(DatabaseOpener open) {
       expect(await rows(), 1, reason: 'left for the next try');
     });
 
-    test('failed_jobs holds the uuid of the job this worker runs: the error '
-        "is thrown, not read as another worker's (one transaction)", () async {
+    test('failed_jobs holds the uuid of the job this worker runs: the record '
+        "of this failure takes its place, and it is not read as another "
+        "worker's (one transaction)", () async {
       Fails.hooks = 0;
       final q = queue();
       final failed = DatabaseFailedJobProvider(db, table: failedTable);
@@ -663,13 +668,10 @@ void databaseQueueRq2Tests(DatabaseOpener open) {
         exception: 'earlier',
       );
       final job = (await q.pop('default'))!;
-      await expectLater(
-        processor(failed).process(q, job),
-        throwsA(isA<UniqueConstraintViolationException>()),
-      );
-      expect(await rows(), 1, reason: 'rolled back: the job stays');
-      expect(await db.table(failedTable).count(), 1);
-      expect(Fails.hooks, 0);
+      expect(await processor(failed).process(q, job), JobOutcome.failed);
+      expect(await rows(), 0);
+      expect((await failed.all()).single.exception, isNot('earlier'));
+      expect(Fails.hooks, 1);
       expect(warnings(), 0, reason: 'not "ran past retry_after"');
     });
   });
@@ -737,7 +739,7 @@ void main() {
   forEachDatabase(databaseQueueRq2Tests);
 
   test('sync connection and database failed_jobs: retrying a job that '
-      'fails again keeps a failed_jobs row, and the error shows', () async {
+      'fails again leaves a failed_jobs row of the new failure', () async {
     final dir = Directory.systemTemp.createTempSync('rq2_sync_retry_');
     final app = Application.configure(basePath: dir.path)
         .withEnv({
@@ -773,15 +775,11 @@ void main() {
       }
       final first = await manager.processor.failedJobs.all();
       expect(first, hasLength(1));
-      Object? thrown;
-      try {
-        await manager.retryFailed(first.single.id);
-      } on Object catch (error) {
-        thrown = error;
-      }
+      await manager.retryFailed(first.single.id);
       final after = await manager.processor.failedJobs.all();
-      expect(after, isNotEmpty, reason: 'never 0 rows: the job is not lost');
-      expect(thrown, isNotNull, reason: 'the error shows');
+      expect(after, hasLength(1), reason: 'never 0 rows: the job is not lost');
+      expect(after.single.id, isNot(first.single.id));
+      expect(after.single.uuid, first.single.uuid);
     });
   });
 }
