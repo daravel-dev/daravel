@@ -656,6 +656,113 @@ void main() {
       isTheReply(await connection.select('three', const []));
       expect(batches, ['S', 'S']);
     });
+
+    // What a request leaves behind: its time was that of the request.
+    for (final (name, waits) in [('that runs', false), ('that waits', true)]) {
+      group('a statement $name, of work with a time limit,', () {
+        Future<(PgWireConnection, List<String>)> slow() async {
+          final cancels = <String>[];
+          final (connection, _) = await open((session, last) async {
+            await Future<void>.delayed(const Duration(milliseconds: 120));
+            session.send(
+              cancels.isEmpty
+                  ? reply
+                  : [...Reply.error('57014', 'canceled'), ...Reply.ready()],
+            );
+          }, onCancel: (_) => cancels.add('cancel'));
+          if (waits) {
+            connection.select('before', const []).ignore();
+          }
+          return (connection, cancels);
+        }
+
+        test('goes on when the work ended in time', () async {
+          final (connection, cancels) = await slow();
+          final work = CancellationToken()
+            ..expireIn(const Duration(milliseconds: 60), 'late');
+          final rows = connection.select(
+            'left behind',
+            const [],
+            timeout: work.remaining,
+            work: work,
+          );
+          work.disarm();
+          isTheReply(await rows);
+          expect(cancels, isEmpty);
+        });
+
+        test('ends when the work was given up', () async {
+          final (connection, cancels) = await slow();
+          final work = CancellationToken()
+            ..expireIn(const Duration(milliseconds: 60), 'late');
+          final rows = connection.select(
+            'given up',
+            const [],
+            timeout: work.remaining,
+            work: work,
+          );
+          work
+            ..cancel('late')
+            ..disarm();
+          await expectLater(rows, throwsA(isA<pg.PgException>()));
+          expect(cancels, waits ? isEmpty : ['cancel']);
+        });
+
+        test('has the query timeout as its limit still', () async {
+          final (connection, _) = await open(
+            (_, _) {},
+            queryTimeout: const Duration(milliseconds: 80),
+            connectTimeout: const Duration(milliseconds: 80),
+          );
+          final work = CancellationToken()
+            ..expireIn(const Duration(milliseconds: 20), 'late');
+          final watch = Stopwatch()..start();
+          final rows = connection.select(
+            'stuck',
+            const [],
+            timeout: work.remaining,
+            work: work,
+          );
+          work.disarm();
+          await expectLater(rows, throwsA(isA<TimeoutException>()));
+          expect(watch.elapsedMilliseconds, inInclusiveRange(75, 1000));
+        });
+      });
+    }
+
+    test(
+      'an error nobody listens for is uncaught, and a refusal is told',
+      () async {
+        final (connection, _) = await open(
+          (session, last) => session.send([
+            ...Reply.error('42601', 'syntax'),
+            ...Reply.ready(),
+          ]),
+        );
+        final caught = <Object>[];
+        final done = Completer<void>();
+        runZonedGuarded(
+          () {
+            unawaited(connection.execute('bad', const []));
+          },
+          (error, _) {
+            caught.add(error);
+            done.complete();
+          },
+        );
+        await done.future;
+        expect(caught, [isA<pg.ServerException>()]);
+        // These fail within the call.
+        await expectLater(
+          connection.execute('late', const [], timeout: Duration.zero),
+          throwsA(isA<pg.PgException>()),
+        );
+        await expectLater(
+          connection.execute('a\x00b', const []),
+          throwsA(isA<pg.PgException>()),
+        );
+      },
+    );
   });
 
   group('A kept statement', () {

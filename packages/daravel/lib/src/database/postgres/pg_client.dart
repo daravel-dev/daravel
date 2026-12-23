@@ -4,6 +4,7 @@ import 'dart:typed_data';
 
 import 'package:postgres/postgres.dart' as pg;
 
+import '../../foundation/cancellation.dart';
 import '../../foundation/clock.dart';
 import '../column_rows.dart';
 import '../postgres_infinity.dart';
@@ -14,13 +15,16 @@ import '../statement_cache.dart';
 /// Daravel's own connection.
 ///
 /// A `timeout` counts from the call; past it the statement is cancelled on
-/// the server, and it fails with a [TimeoutException].
+/// the server, and it fails with a [TimeoutException]. A `timeout` that is the
+/// time a `work` had left comes with it: past it `PgWirePool` asks again, for
+/// what a request leaves behind when it has answered in time has no limit.
 abstract interface class PgSession {
   /// The rows of [sql], each value as the driver gives it.
   Future<List<Map<String, Object?>>> select(
     String sql,
     List<Object?> parameters, {
     Duration? timeout,
+    CancellationToken? work,
   });
 
   /// The rows of [sql] as `ColumnSelect.selectColumns` gives them.
@@ -28,6 +32,7 @@ abstract interface class PgSession {
     String sql,
     List<Object?> parameters, {
     Duration? timeout,
+    CancellationToken? work,
   });
 
   /// Runs [sql] and gives the number of rows its command tag names.
@@ -35,6 +40,7 @@ abstract interface class PgSession {
     String sql,
     List<Object?> parameters, {
     Duration? timeout,
+    CancellationToken? work,
   });
 
   /// The first value of the first row of [sql], null without one.
@@ -42,10 +48,11 @@ abstract interface class PgSession {
     String sql,
     List<Object?> parameters, {
     Duration? timeout,
+    CancellationToken? work,
   });
 
   /// Runs [sql] with the simple protocol, several statements included.
-  Future<void> script(String sql, {Duration? timeout});
+  Future<void> script(String sql, {Duration? timeout, CancellationToken? work});
 }
 
 /// One connection.
@@ -315,6 +322,7 @@ final class _PackageSession implements PgSession {
     String sql,
     List<Object?> parameters, {
     Duration? timeout,
+    CancellationToken? work,
   }) async => _maps(await _run(sql, parameters, timeout));
 
   @override
@@ -322,6 +330,7 @@ final class _PackageSession implements PgSession {
     String sql,
     List<Object?> parameters, {
     Duration? timeout,
+    CancellationToken? work,
   }) async {
     final result = await _run(sql, parameters, timeout);
     final schema = result.schema.columns;
@@ -414,6 +423,7 @@ final class _PackageSession implements PgSession {
     String sql,
     List<Object?> parameters, {
     Duration? timeout,
+    CancellationToken? work,
   }) async => (await _run(sql, parameters, timeout)).affectedRows;
 
   @override
@@ -421,13 +431,18 @@ final class _PackageSession implements PgSession {
     String sql,
     List<Object?> parameters, {
     Duration? timeout,
+    CancellationToken? work,
   }) async {
     final result = await _run(sql, parameters, timeout);
     return result.isEmpty || result.first.isEmpty ? null : result.first.first;
   }
 
   @override
-  Future<void> script(String sql, {Duration? timeout}) async {
+  Future<void> script(
+    String sql, {
+    Duration? timeout,
+    CancellationToken? work,
+  }) async {
     // A String, not pg.Sql: no placeholder parsing, sent as it is.
     await _session.execute(
       sql,

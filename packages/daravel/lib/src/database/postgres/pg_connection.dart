@@ -7,6 +7,7 @@ import 'dart:typed_data';
 import 'package:meta/meta.dart' show visibleForTesting;
 import 'package:postgres/postgres.dart' as pg;
 
+import '../../foundation/cancellation.dart';
 import '../column_rows.dart';
 import '../postgres_infinity.dart';
 import '../result_buffer.dart';
@@ -26,26 +27,41 @@ import 'pg_writer.dart';
 enum _Want { rows, cells, value, count, nothing }
 
 /// One statement on its way: queued, sent, or being answered.
-final class _Call {
+abstract final class _Call<T> {
   _Call(
     this.statement,
     this.parameters,
-    this.want, {
-    required this.deadline,
-    this.transaction,
+    this.want,
+    this.deadline,
+    this.transaction, {
     this.simple = false,
     this.cancellable = true,
-  }) {
-    // Told to whoever awaits it, who may come only after it has failed.
-    done.future.ignore();
-  }
+  });
 
   final PgStatement statement;
   final List<Object?> parameters;
   final _Want want;
 
   /// When it is cancelled ([pgNow]).
-  final int deadline;
+  int deadline;
+
+  /// The work whose time [deadline] is, and when the statement is cancelled at
+  /// the latest, whatever that work has left.
+  CancellationToken? work;
+  int latest = never;
+
+  /// Whether the time is not up at [now] after all: the work has ended in time
+  /// meanwhile, and what it left behind runs on as any statement does.
+  bool hasMoreTime(int now) {
+    final work = this.work;
+    if (work == null || work.isCancelled || cancelled) {
+      return false;
+    }
+    final left = work.remaining;
+    deadline = left == null ? latest : min(latest, now + left.inMicroseconds);
+    return deadline > now;
+  }
+
   final _WireTransaction? transaction;
 
   /// Whether it goes out with the simple protocol.
@@ -57,7 +73,10 @@ final class _Call {
 
   // Completes as the last thing done with a reply, so nothing it wakes can
   // come between two messages of one.
-  final Completer<void> done = Completer<void>.sync();
+  final Completer<T> done = Completer<T>.sync();
+
+  /// What its caller gets, once the reply is read without an error.
+  T get result;
 
   /// Completes with [done], never with an error, for others than its caller:
   /// an error does not reach a listener in another error zone, who would wait
@@ -84,15 +103,113 @@ final class _Call {
   Object? error;
   PgColumns? columns;
   Map<String, Object?>? firstRow;
-  List<Map<String, Object?>> rows = <Map<String, Object?>>[];
+  List<Map<String, Object?>>? rows;
 
   /// The rows of [_Want.cells]: [buffer], or [cells] once that is too big.
   _RowBuffer? buffer;
-  List<List<Object?>> cells = <List<Object?>>[];
+  List<List<Object?>>? cells;
   Object? value;
   bool hasValue = false;
   int affected = 0;
   String tag = '';
+
+  /// Whether its caller has [done]'s future. One that fails before is told by
+  /// another: an error of this one that nobody listens to yet is uncaught.
+  bool hasCaller = false;
+
+  /// Tells the caller, and those of [over].
+  void complete() {
+    final error = this.error;
+    if (!hasCaller) {
+      // `_enter` tells it.
+    } else if (error != null) {
+      done.completeError(error, StackTrace.empty);
+    } else {
+      done.complete(result);
+    }
+    _over?.complete();
+  }
+}
+
+/// The rows as maps.
+final class _RowsCall extends _Call<List<Map<String, Object?>>> {
+  _RowsCall(
+    PgStatement statement,
+    List<Object?> parameters,
+    int deadline,
+    _WireTransaction? transaction,
+  ) : super(statement, parameters, _Want.rows, deadline, transaction);
+
+  @override
+  List<Map<String, Object?>> get result => rows ?? <Map<String, Object?>>[];
+}
+
+/// The rows as `ColumnSelect.selectColumns` gives them.
+final class _CellsCall extends _Call<List<Map<String, Object?>>> {
+  _CellsCall(
+    PgStatement statement,
+    List<Object?> parameters,
+    int deadline,
+    _WireTransaction? transaction,
+  ) : super(statement, parameters, _Want.cells, deadline, transaction);
+
+  @override
+  List<Map<String, Object?>> get result {
+    final table = columns?.table;
+    if (table == null) {
+      return rows ?? <Map<String, Object?>>[];
+    }
+    return switch (cells) {
+      final cells? => ColumnRows.of(table, cells),
+      null => (buffer ?? _RowBuffer(statement)).result(table),
+    };
+  }
+}
+
+/// The first value of the first row.
+final class _ValueCall extends _Call<Object?> {
+  _ValueCall(
+    PgStatement statement,
+    List<Object?> parameters,
+    int deadline,
+    _WireTransaction? transaction,
+  ) : super(statement, parameters, _Want.value, deadline, transaction);
+
+  @override
+  Object? get result => value;
+}
+
+/// The number of rows the command tag names.
+final class _CountCall extends _Call<int> {
+  _CountCall(
+    PgStatement statement,
+    List<Object?> parameters,
+    int deadline,
+    _WireTransaction? transaction,
+  ) : super(statement, parameters, _Want.count, deadline, transaction);
+
+  @override
+  int get result => affected;
+}
+
+/// A script in the simple protocol: the tag of its last statement.
+final class _ScriptCall extends _Call<String> {
+  _ScriptCall(
+    PgStatement statement,
+    int deadline,
+    _WireTransaction? transaction, {
+    super.cancellable,
+  }) : super(
+         statement,
+         const <Object?>[],
+         _Want.nothing,
+         deadline,
+         transaction,
+         simple: true,
+       );
+
+  @override
+  String get result => tag;
 }
 
 /// The rows of a reply on their way to a [ResultBuffer].
@@ -193,8 +310,8 @@ final class PgWireConnection implements PgConnection {
   int _status = _idle;
   static const int _idle = 0x49, _failed = 0x45, _inTransaction = 0x54;
 
-  _Call? _active;
-  final ListQueue<_Call> _queue = ListQueue<_Call>();
+  _Call<Object?>? _active;
+  final ListQueue<_Call<Object?>> _queue = ListQueue<_Call<Object?>>();
   _WireTransaction? _transaction;
   Future<void>? _cancelling;
 
@@ -563,10 +680,10 @@ final class PgWireConnection implements PgConnection {
     }
   }
 
-  static _Call _expected(_Call? call) =>
+  static _Call<Object?> _expected(_Call<Object?>? call) =>
       call ?? (throw const FormatException('A reply to no statement.'));
 
-  PgColumns _described(_Call call, int start, int end) {
+  PgColumns _described(_Call<Object?> call, int start, int end) {
     final known = call.statement.columns;
     if (known != null && known.isSame(_bytes, start, end)) {
       return known;
@@ -578,7 +695,7 @@ final class PgWireConnection implements PgConnection {
     return read;
   }
 
-  void _row(_Call call, int start, int end) {
+  void _row(_Call<Object?> call, int start, int end) {
     if (call.want.index > _Want.value.index || call.hasValue) {
       return;
     }
@@ -588,7 +705,7 @@ final class PgWireConnection implements PgConnection {
         _data.getUint16(start) != columns.kinds.length) {
       throw const FormatException('A row that is not as it was described.');
     }
-    if (call.want == _Want.cells && call.cells.isEmpty) {
+    if (call.want == _Want.cells && call.cells == null) {
       if (columns.table case final table?) {
         final rows = call.buffer ??= _RowBuffer(call.statement);
         if (rows.size + end - start <= ResultBuffer.mostBytes) {
@@ -660,16 +777,16 @@ final class PgWireConnection implements PgConnection {
       return;
     }
     if (cells != null) {
-      call.cells.add(cells);
+      (call.cells ??= <List<Object?>>[]).add(cells);
       return;
     }
     call.firstRow ??= map;
-    call.rows.add(map);
+    (call.rows ??= <Map<String, Object?>>[]).add(map);
   }
 
   /// Copies the values of a row and notes where each is.
   void _copyRow(
-    _Call call,
+    _Call<Object?> call,
     PgColumns columns,
     _RowBuffer rows,
     int start,
@@ -722,7 +839,7 @@ final class PgWireConnection implements PgConnection {
   }
 
   /// A value of a type that is not read in place.
-  Object? _decoded(_Call call, int oid, int start, int end) {
+  Object? _decoded(_Call<Object?> call, int oid, int start, int end) {
     final bytes = Uint8List.fromList(Uint8List.sublistView(_bytes, start, end));
     try {
       switch (oid) {
@@ -747,7 +864,7 @@ final class PgWireConnection implements PgConnection {
     }
   }
 
-  void _commandComplete(_Call call, int start, int end) {
+  void _commandComplete(_Call<Object?> call, int start, int end) {
     var stop = start;
     while (stop < end && _bytes[stop] != 0) {
       stop++;
@@ -776,7 +893,7 @@ final class PgWireConnection implements PgConnection {
     _session.commandComplete(tag, call.statement.hints);
   }
 
-  void _ready(_Call call, int status) {
+  void _ready(_Call<Object?> call, int status) {
     if (status != _idle && status != _inTransaction && status != _failed) {
       throw FormatException('It is ready in a state $status.');
     }
@@ -843,7 +960,7 @@ final class PgWireConnection implements PgConnection {
   /// prepared its statement before: gone (26000), of a table that has changed
   /// (0A000, class 42), or with a parameter of the type from then (class 22).
   /// Not one that was cancelled, or refused for a lock.
-  static String? _staleCode(_Call call) {
+  static String? _staleCode(_Call<Object?> call) {
     final error = call.error;
     if (!call.reused || call.cancelled || error is! PgServerError) {
       return null;
@@ -857,7 +974,7 @@ final class PgWireConnection implements PgConnection {
         : null;
   }
 
-  void _finished(_Call call) {
+  void _finished(_Call<Object?> call) {
     _active = null;
     // Before the next one is sent.
     _noteLost(call);
@@ -867,44 +984,73 @@ final class PgWireConnection implements PgConnection {
       _at = _end = 0;
     }
     _next();
-    _complete(call);
+    call.complete();
   }
 
   /// What is not kept while the connection waits.
   static const int _largeChunk = 256 * 1024;
 
-  static void _complete(_Call call) {
-    final error = call.error;
-    if (error != null) {
-      call.done.completeError(error, StackTrace.empty);
-    } else {
-      call.done.complete();
-    }
-    call._over?.complete();
-  }
-
   // --- Sending ------------------------------------------------------------
 
-  Future<void> _run(_Call call) {
-    _check(call);
+  /// Sends a statement when its turn comes: what [make] makes of [sql]. An
+  /// error of any kind is that of the future.
+  Future<T> _run<T>(
+    _Call<T> Function(PgStatement, List<Object?>, int, _WireTransaction?) make,
+    String sql,
+    List<Object?> parameters,
+    Duration? timeout,
+    CancellationToken? work,
+    _WireTransaction? transaction,
+  ) {
+    try {
+      _check(transaction, isLast: false);
+      final limit = timeout ?? _settings.queryTimeout;
+      final now = pgNow();
+      final call = make(
+        _statements.of(sql),
+        parameters,
+        now + limit.inMicroseconds,
+        transaction,
+      );
+      if (work != null) {
+        call
+          ..work = work
+          ..latest = now + _settings.queryTimeout.inMicroseconds;
+      }
+      return _enter(call, isLate: limit <= Duration.zero);
+    } catch (error, stack) {
+      return Future<T>.error(error, stack);
+    }
+  }
+
+  Future<T> _enter<T>(_Call<T> call, {required bool isLate}) {
     queries++;
     // Not ahead of those that wait: one that fails before it is sent tells its
     // caller at once, with the others still in the queue. A ROLLBACK that
     // overtook them would leave them to run outside the transaction.
     if (_active == null && _queue.isEmpty) {
-      _start(call);
+      isLate ? _tooLate(call) : _start(call);
     } else {
       _queue.add(call);
       _alarm.by(call.deadline);
     }
+    if (call.error case final error?) {
+      // It was never sent.
+      return Future<T>.error(error, StackTrace.empty);
+    }
+    call.hasCaller = true;
     return call.done.future;
   }
 
-  void _check(_Call call) {
+  /// Refuses a statement that is not for the connection as it is now;
+  /// [isLast] for the COMMIT or ROLLBACK of [transaction].
+  void _check(_WireTransaction? transaction, {required bool isLast}) {
+    if (transaction != null && transaction.isOver && !isLast) {
+      throw _closeError ?? pg.PgException(_transactionOver);
+    }
     if (_isClosed) {
       throw _closeError ?? pg.PgException('Connection is closing down');
     }
-    final transaction = call.transaction;
     if (!identical(transaction, _transaction)) {
       throw pg.PgException(
         transaction == null
@@ -928,17 +1074,15 @@ final class PgWireConnection implements PgConnection {
               (transaction.failure ?? transaction.lost) != null) {
         // One of those the body left behind has failed: ROLLBACK is next.
         _refuse(call);
+      } else if (call.deadline != never && _isLate(call)) {
+        _tooLate(call);
       } else {
         _start(call);
       }
     }
   }
 
-  void _start(_Call call) {
-    if (call.deadline != never && call.deadline <= pgNow()) {
-      _tooLate(call);
-      return;
-    }
+  void _start(_Call<Object?> call) {
     _active = call;
     try {
       _send(call);
@@ -952,7 +1096,12 @@ final class PgWireConnection implements PgConnection {
     _alarm.by(call.deadline);
   }
 
-  static void _tooLate(_Call call) {
+  static bool _isLate(_Call<Object?> call) {
+    final now = pgNow();
+    return call.deadline <= now && !call.hasMoreTime(now);
+  }
+
+  static void _tooLate(_Call<Object?> call) {
     call.error = pg.PgException(
       'Query timed out while waiting for the connection to become available.',
     );
@@ -960,29 +1109,29 @@ final class PgWireConnection implements PgConnection {
   }
 
   /// Completes [call], whose transaction has failed while it waited.
-  static void _refuse(_Call call) {
+  static void _refuse(_Call<Object?> call) {
     call.error = pg.PgException(
       'The transaction has ended, and this statement of it, which waited for '
       'the one before, was never sent.',
     );
-    _complete(call);
+    call.complete();
   }
 
   /// Completes [call], which failed before it was sent.
-  static void _unsentOf(_Call call) {
+  static void _unsentOf(_Call<Object?> call) {
     _noteLost(call);
-    _complete(call);
+    call.complete();
   }
 
   /// When [call] has failed after the body of its transaction returned, then
   /// that can no longer do something about it: the transaction has failed.
-  static void _noteLost(_Call call) {
+  static void _noteLost(_Call<Object?> call) {
     if (call.transaction case final transaction? when transaction.isOver) {
       transaction.lost ??= call.error;
     }
   }
 
-  void _send(_Call call) {
+  void _send(_Call<Object?> call) {
     final statement = call.statement;
     final writer = _writer..clear();
     if (call.simple) {
@@ -1012,9 +1161,8 @@ final class PgWireConnection implements PgConnection {
           ..reused = true
           ..columns = kept.columns;
         writer
-          ..bind(statement.name, parameters)
-          ..execute()
-          ..sync();
+          ..bind(statement.nameText, parameters)
+          ..executeAndSync();
         _leftOver.clear();
         _flush();
         return;
@@ -1029,24 +1177,25 @@ final class PgWireConnection implements PgConnection {
         // One with this name whose table has changed.
         ..closeStatement(statement.name)
         ..parse(statement.name, statement.text, parameters)
-        ..bind(statement.name, parameters);
+        ..bind(statement.nameText, parameters);
       _prepared.remove(oldest);
     } else {
       writer
         ..parse('', statement.text, parameters)
-        ..bind('', parameters);
+        ..bind(_unnamed, parameters);
     }
     writer
       ..describe()
-      ..execute()
-      ..sync();
+      ..executeAndSync();
     _leftOver.clear();
     _flush();
   }
 
+  static final Uint8List _unnamed = Uint8List(1);
+
   /// Whether the statement of [call] is prepared by name: one that comes
   /// again and again, on a connection that has its backend to itself.
-  bool _keeps(_Call call, List<Object?> parameters) {
+  bool _keeps(_Call<Object?> call, List<Object?> parameters) {
     if (!keepsStatements) {
       return false;
     }
@@ -1086,9 +1235,9 @@ final class PgWireConnection implements PgConnection {
     var next = never;
     void consider(int deadline) => next = min(next, deadline);
 
-    final late = <_Call>[];
+    final late = <_Call<Object?>>[];
     for (final call in _queue) {
-      if (call.deadline <= now) {
+      if (call.deadline <= now && !call.hasMoreTime(now)) {
         late.add(call);
       } else {
         consider(call.deadline);
@@ -1104,7 +1253,7 @@ final class PgWireConnection implements PgConnection {
     if (call == null || call.deadline == never) {
       return next;
     }
-    if (now < call.deadline) {
+    if (now < call.deadline || call.hasMoreTime(now)) {
       consider(call.deadline);
       return next;
     }
@@ -1128,7 +1277,7 @@ final class PgWireConnection implements PgConnection {
   }
 
   /// Asks the server to cancel [call], on a connection of its own.
-  Future<void> _cancel(_Call call) => Zone.root.run(() async {
+  Future<void> _cancel(_Call<Object?> call) => Zone.root.run(() async {
     final key = _cancelKey;
     RawSocket? socket;
     var gaveUp = false;
@@ -1236,11 +1385,11 @@ final class PgWireConnection implements PgConnection {
     _queue.clear();
     if (active != null) {
       active.error ??= cause;
-      _complete(active);
+      active.complete();
     }
     for (final call in waiting) {
       call.error = cause;
-      _complete(call);
+      call.complete();
     }
   }
 
@@ -1254,127 +1403,67 @@ final class PgWireConnection implements PgConnection {
     String sql,
     List<Object?> parameters, {
     Duration? timeout,
-  }) => _select(sql, parameters, timeout, null);
+    CancellationToken? work,
+  }) => _run(_RowsCall.new, sql, parameters, timeout, work, null);
 
   @override
   Future<List<Map<String, Object?>>> selectColumns(
     String sql,
     List<Object?> parameters, {
     Duration? timeout,
-  }) => _selectColumns(sql, parameters, timeout, null);
-
-  Future<List<Map<String, Object?>>> _selectColumns(
-    String sql,
-    List<Object?> parameters,
-    Duration? timeout,
-    _WireTransaction? transaction,
-  ) async {
-    final call = _call(sql, parameters, _Want.cells, timeout, transaction);
-    await _run(call);
-    final table = call.columns?.table;
-    if (table == null) {
-      return call.rows;
-    }
-    if (call.cells.isNotEmpty) {
-      return ColumnRows.of(table, call.cells);
-    }
-    return (call.buffer ?? _RowBuffer(call.statement)).result(table);
-  }
-
-  Future<List<Map<String, Object?>>> _select(
-    String sql,
-    List<Object?> parameters,
-    Duration? timeout,
-    _WireTransaction? transaction,
-  ) async {
-    final call = _call(sql, parameters, _Want.rows, timeout, transaction);
-    await _run(call);
-    return call.rows;
-  }
-
-  _Call _call(
-    String sql,
-    List<Object?> parameters,
-    _Want want,
-    Duration? timeout,
-    _WireTransaction? transaction,
-  ) => _Call(
-    _statementOf(sql),
-    parameters,
-    want,
-    deadline: pgDeadline(timeout ?? _settings.queryTimeout),
-    transaction: transaction,
-  );
-
-  PgStatement _statementOf(String sql) {
-    if (sql.contains('\x00')) {
-      throw pg.PgException('The statement holds a NUL character.');
-    }
-    return _statements.of(sql);
-  }
+    CancellationToken? work,
+  }) => _run(_CellsCall.new, sql, parameters, timeout, work, null);
 
   @override
   Future<int> execute(
     String sql,
     List<Object?> parameters, {
     Duration? timeout,
-  }) => _execute(sql, parameters, timeout, null);
-
-  Future<int> _execute(
-    String sql,
-    List<Object?> parameters,
-    Duration? timeout,
-    _WireTransaction? transaction,
-  ) async {
-    final call = _call(sql, parameters, _Want.count, timeout, transaction);
-    await _run(call);
-    return call.affected;
-  }
+    CancellationToken? work,
+  }) => _run(_CountCall.new, sql, parameters, timeout, work, null);
 
   @override
   Future<Object?> value(
     String sql,
     List<Object?> parameters, {
     Duration? timeout,
-  }) => _value(sql, parameters, timeout, null);
-
-  Future<Object?> _value(
-    String sql,
-    List<Object?> parameters,
-    Duration? timeout,
-    _WireTransaction? transaction,
-  ) async {
-    final call = _call(sql, parameters, _Want.value, timeout, transaction);
-    await _run(call);
-    return call.value;
-  }
+    CancellationToken? work,
+  }) => _run(_ValueCall.new, sql, parameters, timeout, work, null);
 
   @override
-  Future<void> script(String sql, {Duration? timeout}) =>
-      _script(sql, pgDeadline(timeout), null);
+  Future<void> script(
+    String sql, {
+    Duration? timeout,
+    CancellationToken? work,
+  }) => _script(sql, timeout, null, work: work);
 
-  Future<_Call> _script(
+  /// The tag of the last statement of [sql].
+  Future<String> _script(
     String sql,
-    int deadline,
+    Duration? timeout,
     _WireTransaction? transaction, {
-    bool cancellable = true,
-  }) async {
-    final call = _Call(
-      _statementOf(sql),
-      const <Object?>[],
-      _Want.nothing,
-      deadline: deadline,
-      transaction: transaction,
-      simple: true,
-      cancellable: cancellable,
-    );
-    await _run(call);
-    return call;
+    bool isLast = false,
+    CancellationToken? work,
+  }) {
+    try {
+      _check(transaction, isLast: isLast);
+      return _enter(
+        _ScriptCall(
+          _statements.of(sql),
+          pgDeadline(timeout),
+          transaction,
+          cancellable: !isLast,
+        )..work = work,
+        isLate: timeout != null && timeout <= Duration.zero,
+      );
+    } catch (error, stack) {
+      return Future<String>.error(error, stack);
+    }
   }
 
   /// Puts the session back to what it was when it opened.
   Future<void> reset() async {
-    await _script('DISCARD ALL', pgDeadline(_settings.connectTimeout), null);
+    await _script('DISCARD ALL', _settings.connectTimeout, null);
     _session.clear();
     await _settings.onOpen(this);
     _session.clear();
@@ -1393,17 +1482,16 @@ final class PgWireConnection implements PgConnection {
     final transaction = _transaction = _WireTransaction(this);
     // The end of a transaction is not cancelled halfway: past this the
     // connection is closed.
-    int limit() =>
-        pgDeadline(_settings.queryTimeout + _settings.connectTimeout);
+    final limit = _settings.queryTimeout + _settings.connectTimeout;
     var ended = false;
-    Future<_Call> end(String sql) {
+    Future<String> end(String sql) {
       ended = true;
       transaction.isOver = true;
-      return _script(sql, limit(), transaction, cancellable: false);
+      return _script(sql, limit, transaction, isLast: true);
     }
 
     try {
-      await _script('BEGIN;', pgDeadline(_settings.queryTimeout), transaction);
+      await _script('BEGIN;', _settings.queryTimeout, transaction);
       final result = await body(transaction);
       // Success has everything, failure has nothing: what the body did not
       // wait for runs first, and more is refused.
@@ -1420,7 +1508,7 @@ final class PgWireConnection implements PgConnection {
       if (transaction.failure case final failure?) {
         throw failure;
       }
-      if (commit.tag == 'ROLLBACK') {
+      if (commit == 'ROLLBACK') {
         throw _failedState();
       }
       return result;
@@ -1448,7 +1536,7 @@ final class PgWireConnection implements PgConnection {
 
   /// Rolls back, or closes the connection when that fails: nobody knows then
   /// what the server has. What still waits for its turn is not sent.
-  Future<void> _rollback(Future<_Call> Function(String sql) end) async {
+  Future<void> _rollback(Future<String> Function(String sql) end) async {
     final waiting = _queue.toList();
     _queue.clear();
     try {
@@ -1490,58 +1578,44 @@ final class _WireTransaction implements PgSession {
   /// ROLLBACK is on its way.
   bool isOver = false;
 
-  void _check() {
-    if (isOver) {
-      throw _connection._closeError ??
-          pg.PgException(PgWireConnection._transactionOver);
-    }
-  }
-
   @override
   Future<List<Map<String, Object?>>> select(
     String sql,
     List<Object?> parameters, {
     Duration? timeout,
-  }) async {
-    _check();
-    return _connection._select(sql, parameters, timeout, this);
-  }
+    CancellationToken? work,
+  }) => _connection._run(_RowsCall.new, sql, parameters, timeout, work, this);
 
   @override
   Future<List<Map<String, Object?>>> selectColumns(
     String sql,
     List<Object?> parameters, {
     Duration? timeout,
-  }) async {
-    _check();
-    return _connection._selectColumns(sql, parameters, timeout, this);
-  }
+    CancellationToken? work,
+  }) => _connection._run(_CellsCall.new, sql, parameters, timeout, work, this);
 
   @override
   Future<int> execute(
     String sql,
     List<Object?> parameters, {
     Duration? timeout,
-  }) async {
-    _check();
-    return _connection._execute(sql, parameters, timeout, this);
-  }
+    CancellationToken? work,
+  }) => _connection._run(_CountCall.new, sql, parameters, timeout, work, this);
 
   @override
   Future<Object?> value(
     String sql,
     List<Object?> parameters, {
     Duration? timeout,
-  }) async {
-    _check();
-    return _connection._value(sql, parameters, timeout, this);
-  }
+    CancellationToken? work,
+  }) => _connection._run(_ValueCall.new, sql, parameters, timeout, work, this);
 
   @override
-  Future<void> script(String sql, {Duration? timeout}) async {
-    _check();
-    await _connection._script(sql, pgDeadline(timeout), this);
-  }
+  Future<void> script(
+    String sql, {
+    Duration? timeout,
+    CancellationToken? work,
+  }) => _connection._script(sql, timeout, this, work: work);
 }
 
 /// A statement that the server keeps for a connection: its name there, its

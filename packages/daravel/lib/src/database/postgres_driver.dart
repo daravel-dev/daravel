@@ -17,8 +17,10 @@ import 'advisory_lock.dart';
 import 'column_rows.dart';
 import 'connection_waits.dart';
 import 'database_config.dart';
+import 'postgres/pg_alarm.dart';
 import 'postgres/pg_auth.dart';
 import 'postgres/pg_client.dart';
+import 'postgres/pg_connection.dart';
 import 'postgres/pg_pool.dart';
 import 'query_executor.dart';
 
@@ -1140,31 +1142,53 @@ final class PostgresDriver
   Future<List<Map<String, Object?>>> select(
     String sql, [
     List<Object?> bindings = const [],
-  ]) => _measured(sql, bindings, (e) => e.select(sql, bindings));
+  ]) => _measured(
+    sql,
+    bindings,
+    (s, timeout, work) => s.select(sql, bindings, timeout: timeout, work: work),
+  );
 
   @internal
   @override
   Future<List<Map<String, Object?>>> selectColumns(
     String sql,
     List<Object?> bindings,
-  ) => _measured(sql, bindings, (e) => e.selectColumns(sql, bindings));
+  ) => _measured(
+    sql,
+    bindings,
+    (s, timeout, work) =>
+        s.selectColumns(sql, bindings, timeout: timeout, work: work),
+  );
 
   @override
   Future<int> execute(String sql, [List<Object?> bindings = const []]) =>
-      _measured(sql, bindings, (e) => e.execute(sql, bindings));
+      _measured(
+        sql,
+        bindings,
+        (s, timeout, work) =>
+            s.execute(sql, bindings, timeout: timeout, work: work),
+      );
 
   @override
   Future<Object?> insertGetId(
     String sql, [
     List<Object?> bindings = const [],
-  ]) => _measured(sql, bindings, (e) => e.insertGetId(sql, bindings));
+  ]) => _measured(
+    sql,
+    bindings,
+    (s, timeout, work) => s.value(sql, bindings, timeout: timeout, work: work),
+  );
 
   /// Runs [sql] with the simple query protocol, several statements
   /// included (`DB.unprepared`); `select`, `execute` and `insertGetId` use
   /// the extended protocol, where PostgreSQL refuses a second statement.
   @override
-  Future<void> unprepared(String sql) =>
-      _measured(sql, const <Object?>[], (e) => e.unprepared(sql));
+  Future<void> unprepared(String sql) => _measured(
+    sql,
+    const <Object?>[],
+    (s, timeout, work) => s.script(sql, timeout: timeout, work: work),
+    isScript: true,
+  );
 
   /// [date] as PostgreSQL's text output for the type [oid] (what PDO gives
   /// Laravel): `2024-01-01`, `2024-01-01 10:00:00.5`, `...+00` for a
@@ -1249,45 +1273,94 @@ final class PostgresDriver
     }
   }
 
-  /// Asks for the connection itself when a listener or the handler limit
-  /// wants the wait, or a [CancellationToken] may end the work during it;
-  /// the pool's own `execute` hides it.
+  /// [run], one statement, on a connection of the pool. It asks for the
+  /// connection itself, for a listener or the handler limit may want the
+  /// wait, and a [CancellationToken] may end the work during it.
   Future<T> _measured<T>(
     String sql,
     List<Object?> bindings,
-    Future<T> Function(_PgExecutor executor) run,
-  ) {
+    Future<T> Function(
+      PgSession session,
+      Duration? timeout,
+      CancellationToken? work,
+    )
+    run, {
+    bool isScript = false,
+  }) async {
     final pool = _session;
+    final limit = isScript ? null : queryTimeout;
     final probe = PoolWaitProbe.current;
-    final waits = ConnectionWaits.current;
     final poolWait = poolWaits;
-    final ended = waits?.begin(pool, maxConnections);
-    final watch = Stopwatch()..start();
+    final ended = ConnectionWaits.current?.begin(pool, maxConnections);
+    final asked = pgNow();
     _inFlight++;
-    return _acquiring(
-      () => pool.withConnection((connection) async {
+    try {
+      if (pool is! PgWirePool) {
+        return await _acquiring(
+          () => pool.withConnection((connection) async {
+            ended?.call(connected: true);
+            _connected(pgNow() - asked, probe, poolWait);
+            try {
+              final result = await _traced(
+                () => _limited(
+                  (timeout, work) => run(connection, timeout, work),
+                  limit,
+                ),
+              );
+              _checkIdle(connection);
+              return result;
+            } finally {
+              _lent--;
+            }
+          }),
+          sql: sql,
+          bindings: bindings,
+        );
+      }
+      // The same without a future for every step: this is each query of an
+      // application.
+      final ready = pool.takeReady();
+      final connection =
+          ready ??
+          await _acquiring<PgWireConnection>(
+            pool.acquire,
+            sql: sql,
+            bindings: bindings,
+          );
+      final since = ready != null ? asked : pgNow();
+      Object? failure;
+      try {
+        _connected(since - asked, probe, poolWait);
         ended?.call(connected: true);
-        try {
-          _connected(watch.elapsed, probe, poolWait);
-          // Work given up while it waited runs nothing: see [_PgExecutor].
-          final result = await run(_PgExecutor(connection, queryTimeout));
-          // As the pool's own `execute` does: a statement that leaves a
-          // transaction open is an error, not something to drop quietly
-          // (`withConnection` then closes the connection, rolling it back).
-          if (connection.isOpen && !connection.isIdle) {
-            throw pg.PgException(_leftOpen);
-          }
-          return result;
-        } finally {
-          _lent--;
+        final result = await _limited(
+          (timeout, work) => run(connection, timeout, work),
+          limit,
+        );
+        _checkIdle(connection);
+        return result;
+      } on Exception catch (error, stack) {
+        failure = error;
+        Error.throwWithStackTrace(error, _withCaller(stack));
+      } finally {
+        _lent--;
+        final retiring = pool.giveBack(connection, since, failure);
+        if (retiring != null) {
+          await retiring;
         }
-      }),
-      sql: sql,
-      bindings: bindings,
-    ).whenComplete(() {
+      }
+    } finally {
       _inFlight--;
       ended?.call(connected: false);
-    });
+    }
+  }
+
+  /// As the pool's own `execute` does: a statement that leaves a transaction
+  /// open is an error, not something to drop quietly (the pool then closes
+  /// the connection, rolling it back).
+  static void _checkIdle(PgConnection connection) {
+    if (connection.isOpen && !connection.isIdle) {
+      throw pg.PgException(_leftOpen);
+    }
   }
 
   /// The error of a statement that leaves a transaction open, word for word
@@ -1297,15 +1370,18 @@ final class PostgresDriver
       'which was closed and rolled back. Use `runTx` or `withConnection` '
       'for multi-statement transactions.';
 
-  /// A query or a transaction got its connection after [waited].
+  /// A query or a transaction got its connection after [waited] microseconds.
   void _connected(
-    Duration waited,
+    int waited,
     PoolWaitProbe? probe,
     void Function(Duration waited)? poolWait,
   ) {
     _lent++;
-    probe?.waited = waited;
-    poolWait?.call(waited);
+    if (probe != null || poolWait != null) {
+      final time = Duration(microseconds: waited);
+      probe?.waited = time;
+      poolWait?.call(time);
+    }
   }
 
   /// Runs [body] in a transaction on a pooled connection.
@@ -1322,9 +1398,7 @@ final class PostgresDriver
     final pool = _session;
     final probe = PoolWaitProbe.current;
     final poolWait = poolWaits;
-    final watch = probe == null && poolWait == null
-        ? null
-        : (Stopwatch()..start());
+    final asked = pgNow();
     final ended = ConnectionWaits.current?.begin(pool, maxConnections);
     final token = CancellationToken.current;
     _inFlight++;
@@ -1334,7 +1408,7 @@ final class PostgresDriver
             () => pool.withConnection((connection) async {
               ended?.call(connected: true);
               try {
-                _connected(watch?.elapsed ?? Duration.zero, probe, poolWait);
+                _connected(pgNow() - asked, probe, poolWait);
                 token?.throwIfCancelled();
                 return _TxOutcome<T>.value(
                   await connection.transaction<T>(
@@ -1363,6 +1437,28 @@ final class PostgresDriver
   }
 }
 
+/// One statement, with its `timeout` and `work` as [PgSession] has them.
+typedef _Statement<T> = Future<T> Function(
+  Duration? timeout,
+  CancellationToken? work,
+);
+
+/// Calls [run] with the limit of the next statement when the work it belongs
+/// to has less time left than [queryTimeout]; null keeps that one. The client
+/// cancels the statement on the server (CancelRequest) once it passes, and
+/// gives the connection to the next one only when that is done.
+///
+/// `package:postgres` does not hold a script to a query timeout, so there all
+/// the time left is given to it: [queryTimeout] is null then. Throws when the
+/// work was given up.
+Future<T> _limited<T>(_Statement<T> run, Duration? queryTimeout) {
+  final work = CancellationToken.current?..throwIfCancelled();
+  final left = work?.remaining;
+  return left == null || queryTimeout != null && left >= queryTimeout
+      ? run(null, null)
+      : run(left, work);
+}
+
 /// Runs [run] and, when it fails, adds the trace of the code awaiting it to
 /// the error's, which begins at the socket. package:postgres adds one too,
 /// but takes it before every statement; it is told not to
@@ -1371,12 +1467,13 @@ Future<T> _traced<T>(Future<T> Function() run) async {
   try {
     return await run();
   } on Exception catch (error, stack) {
-    Error.throwWithStackTrace(
-      error,
-      Chain([Trace.from(stack), Trace.current()]),
-    );
+    Error.throwWithStackTrace(error, _withCaller(stack));
   }
 }
+
+/// [stack], which begins at the socket, with that of the code awaiting it.
+Chain _withCaller(StackTrace stack) =>
+    Chain([Trace.from(stack), Trace.current(1)]);
 
 /// What a transaction body ended with, carried out of the pool's
 /// `withConnection` so that an error does not cost the connection.
@@ -1403,22 +1500,8 @@ final class _PgExecutor implements ColumnSelect, UnpreparedExecutor {
   final PgSession _session;
   final Duration _queryTimeout;
 
-  /// The limit of the next statement when the work it belongs to has less
-  /// time left than [_queryTimeout]; null keeps that one. The package
-  /// cancels the statement on the server (CancelRequest) once it passes,
-  /// and gives the connection to the next one only when that is done.
-  Duration? get _limit {
-    final left = _left;
-    return left == null || left >= _queryTimeout ? null : left;
-  }
-
-  /// The time the work of the next statement has left; null for no limit.
-  /// Throws when that work was given up.
-  static Duration? get _left {
-    final token = CancellationToken.current;
-    token?.throwIfCancelled();
-    return token?.remaining;
-  }
+  Future<T> _run<T>(_Statement<T> run, {bool isScript = false}) =>
+      _traced(() => _limited(run, isScript ? null : _queryTimeout));
 
   @override
   SqlDialect get dialect => SqlDialect.postgres;
@@ -1427,29 +1510,43 @@ final class _PgExecutor implements ColumnSelect, UnpreparedExecutor {
   Future<List<Map<String, Object?>>> select(
     String sql, [
     List<Object?> bindings = const [],
-  ]) => _traced(() => _session.select(sql, bindings, timeout: _limit));
+  ]) => _run(
+    (timeout, work) =>
+        _session.select(sql, bindings, timeout: timeout, work: work),
+  );
 
   @override
   Future<List<Map<String, Object?>>> selectColumns(
     String sql,
     List<Object?> bindings,
-  ) => _traced(() => _session.selectColumns(sql, bindings, timeout: _limit));
+  ) => _run(
+    (timeout, work) =>
+        _session.selectColumns(sql, bindings, timeout: timeout, work: work),
+  );
 
   @override
   Future<void> unprepared(String sql) =>
       // `package:postgres` does not hold a simple query to [_queryTimeout], so
       // all the time left is given to it.
-      _traced(() => _session.script(sql, timeout: _left));
+      _run(
+        (timeout, work) => _session.script(sql, timeout: timeout, work: work),
+        isScript: true,
+      );
 
   @override
-  Future<int> execute(String sql, [List<Object?> bindings = const []]) =>
-      _traced(() => _session.execute(sql, bindings, timeout: _limit));
+  Future<int> execute(String sql, [List<Object?> bindings = const []]) => _run(
+    (timeout, work) =>
+        _session.execute(sql, bindings, timeout: timeout, work: work),
+  );
 
   @override
   Future<Object?> insertGetId(
     String sql, [
     List<Object?> bindings = const [],
-  ]) => _traced(() => _session.value(sql, bindings, timeout: _limit));
+  ]) => _run(
+    (timeout, work) =>
+        _session.value(sql, bindings, timeout: timeout, work: work),
+  );
 }
 
 /// `0000-00-00 00:00:00` and room for a fraction and `+00`.

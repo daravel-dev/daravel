@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart' show sha256;
+import 'package:postgres/postgres.dart' as pg;
 
 import '../column_rows.dart';
 import '../result_buffer.dart';
@@ -111,7 +112,11 @@ final class PgStatement {
   /// For [sql].
   PgStatement(this.sql)
     : hints = scanSessionHints(sql),
-      hasStar = sql.contains('*');
+      hasStar = sql.contains('*') {
+    if (sql.contains('\x00')) {
+      throw pg.PgException('The statement holds a NUL character.');
+    }
+  }
 
   /// The text.
   final String sql;
@@ -120,6 +125,10 @@ final class PgStatement {
   /// text, so that one name never stands for two statements, whoever else
   /// prepares on the same backend.
   late final String name = 'daravel_${sha256.convert(text)}'.substring(0, 48);
+
+  /// [name] with a zero after it.
+  late final Uint8List nameText = Uint8List(name.length + 1)
+    ..setAll(0, name.codeUnits);
 
   /// What it may do to the session.
   final SqlSessionHints hints;

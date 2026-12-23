@@ -6,7 +6,7 @@
 
 ### Changed
 
-- PostgreSQL: queries and transactions go through a client of Daravel's own, which sends a query in one write and reads its reply in one pass. A page of 50 rows with its count and its relation costs about 40 % less CPU, its three queries alone about half. Values, errors, transactions and the pool behave as before, but for a transaction whose body returns with a statement still running that then cannot be sent: it is rolled back and throws, where the others were committed. `LISTEN` and the migration lock stay with `package:postgres`.
+- PostgreSQL: queries and transactions go through a client of Daravel's own, which sends a query in one write and reads its reply in one pass. A page of 50 rows with its count and its relation costs about half the CPU. A query that a request or a job leaves running when it has ended in time now has the query timeout as its limit, however late it was started. Values, errors, transactions and the pool behave as before, but for a transaction whose body returns with a statement still running that then cannot be sent: it is rolled back and throws, where the others were committed. `LISTEN` and the migration lock stay with `package:postgres`.
 
 ### Upgrade notes
 
