@@ -16937,7 +16937,7 @@ type AuthScope abstract final class
 type AuthState final class
 type Authenticatable abstract interface class
 type AuthenticatableModel base mixin on Model implements Authenticatable
-type AuthenticateMiddleware final class implements RunsBeforeBindings
+type AuthenticateMiddleware final class implements Middleware, RunsBeforeBindings
 type AuthenticationException final class extends HttpException
 type AuthorizationException final class extends HttpException
 type AuthorizationGate final class
