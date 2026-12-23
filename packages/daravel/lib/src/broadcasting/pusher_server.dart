@@ -398,13 +398,28 @@ final class PusherServer {
     if (app.allowedOrigins.contains('*')) {
       return true;
     }
-    final host = origin == null ? null : Uri.tryParse(origin)?.host;
-    if (host == null || host.isEmpty) {
+    final uri = origin == null ? null : Uri.tryParse(origin);
+    if (uri == null || uri.host.isEmpty) {
       return false;
     }
-    // Linear: the host comes from the handshake's Origin header.
-    return app.allowedOrigins.any((pattern) => globMatches(pattern, host));
+    return app.allowedOrigins.any((pattern) {
+      final withPort = _originPort.firstMatch(pattern);
+      if (withPort != null && int.parse(withPort[3]!) != uri.port) {
+        return false;
+      }
+      // Linear: the host comes from the handshake's Origin header.
+      return globMatches(
+        withPort == null ? pattern : withPort[1] ?? withPort[2]!,
+        uri.host,
+        caseSensitive: false,
+      );
+    });
   }
+
+  /// An allowed origin with a port: `app.example.com:8443`, `[::1]:3000`.
+  static final RegExp _originPort = RegExp(
+    r'^(?:\[([^\]]*)\]|([^:]*)):([0-9]{1,5})$',
+  );
 
   static String _error(int code, String message) => jsonEncode({
     'event': 'pusher:error',
