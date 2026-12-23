@@ -138,11 +138,12 @@ void main() {
           await limiter.clear('login');
         }
       }
-      // The same key in the two stores is two values.
-      await store.put('user', 1);
-      await tiered.put('user', 2);
-      await tiered.forget('user');
-      expect(await store.get('user'), 1);
+      // A value of the redis store under the key without its suffix.
+      final beside = 'rate_limiter:${RateLimiter.storeKey('login')}';
+      await store.put(beside, 1);
+      await RateLimiter(store: CacheRateLimitStore(() => tiered))
+          .clear('login');
+      expect(await store.get(beside), 1);
     });
 
     test('flush takes the keys of its prefix only', () async {

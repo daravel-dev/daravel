@@ -607,10 +607,10 @@ final class _Lease {
 /// Process-wide counters via the coordinator. An attempt the coordinator
 /// cannot count (an error, a timeout) is counted in this isolate's memory and
 /// [onError] is notified, so an overloaded coordinator neither takes the site
-/// down nor lifts a limit (§5.2); [failClosed] refuses it instead. [attempts]
-/// and [availableIn] ask there too then, and throw with [failClosed]. Either way
+/// down nor lifts a limit (§5.2); [failClosed] refuses it instead. Either way
 /// the result is [RateLimitResult.degraded], so a [Limit.failClosed] limit
-/// refuses it too.
+/// refuses it too. [attempts], [availableIn] and [clear] use this isolate's
+/// memory as well then, and throw with [failClosed].
 ///
 /// Across isolates, hot keys with generous limits are served from local
 /// leases: a worker takes a batch of hits in one round trip and spends them
@@ -1009,13 +1009,24 @@ final class ProcessRateLimitStore implements RateLimitStore {
     ),
   );
 
+  /// Forgets the attempts of [key]. When the coordinator does not answer in
+  /// time, [onError] is told and only what this isolate counted is surely
+  /// forgotten: the coordinator's count may stay until its window ends.
+  /// Throws instead when [failClosed].
   @override
-  Future<void> clear(String key) {
+  Future<void> clear(String key) async {
     _leases.remove(key);
     _batch.remove(key);
     _blocked.remove(key);
     _own._buckets.remove(key);
-    return _call(RateLimitMessage('clear', key));
+    try {
+      await _call(RateLimitMessage('clear', key));
+    } on CoordinatorException catch (error) {
+      if (failClosed) {
+        rethrow;
+      }
+      onError?.call(error);
+    }
   }
 
   @override
@@ -1127,7 +1138,9 @@ final class RateLimiter {
   Future<Duration> availableIn(String key, int maxAttempts, Duration decay) =>
       store.availableIn(storeKey(key), maxAttempts, decay);
 
-  /// Forgets the attempts of [key] (after a successful login, say).
+  /// Forgets the attempts of [key] (after a successful login, say). While
+  /// the store cannot be reached this does not throw, unless the store fails
+  /// closed: the count there then stays until its window ends.
   Future<void> clear(String key) => store.clear(storeKey(key));
 
   /// Forgets every attempt.

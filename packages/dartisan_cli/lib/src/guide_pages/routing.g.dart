@@ -380,6 +380,8 @@ counted on the server in the same way until its entry ends, also for
 `limiter.tooManyAttempts` and `limiter.availableIn`; on SQLite the next attempt
 starts it over. While the store is away, those two throw; while it is the
 coordinator that does not answer, they read what the isolate has counted.
+`limiter.clear` does not throw in either case: it clears what the server
+counted by itself, and the count in the store stays until its window ends.
 
 A limit that must hold over all servers whatever happens can fail closed:
 while its store cannot count, every request gets the `429` with
