@@ -1699,6 +1699,7 @@ ctor NumberSchema.new generative
 ctor NumericRule.new const generative
 ctor ObjectSchema.new generative
 ctor ObjectSchema.new(0) required Map<String, SchemaType>
+ctor OpenTransaction.new generative
 ctor OperationCancelledException.new generative
 ctor OperationCancelledException.new(0) required Object?
 ctor OrderClause.new const generative
@@ -1888,6 +1889,7 @@ ctor QueryExceptionExecutor.new generative
 ctor QueryExceptionExecutor.new(0) required QueryExecutor
 ctor QueryExceptionExecutor.new(1) required String
 ctor QueryExceptionExecutor.new(2) required QueryErrors?
+ctor QueryExceptionExecutor.new(isInTransaction:) optional bool Function()?
 ctor QueryExceptionExecutor.new(unreachable:) optional UnreachableErrors?
 ctor QueryExecuted.new const generative
 ctor QueryExecuted.new(bindings:) required List<Object?>
@@ -2735,6 +2737,11 @@ ctor UniqueRule.new(ignore:) optional Object?
 ctor UniqueRule.new(ignoreFrom:) optional String?
 ctor UnknownJobException.new generative
 ctor UnknownJobException.new(0) required String
+ctor UnknownWriteException.new generative
+ctor UnknownWriteException.new(0) required String
+ctor UnknownWriteException.new(1) required String
+ctor UnknownWriteException.new(2) required List<Object?>
+ctor UnknownWriteException.new(3) required Object
 ctor UnpreparedExecutor.new generative
 ctor UnreachableErrors.new generative
 ctor UploadedFile.fromBytes factory
@@ -3804,6 +3811,7 @@ lib daravel.dart UnionSchema
 lib daravel.dart UniqueConstraintViolationException
 lib daravel.dart UniqueRule
 lib daravel.dart UnknownJobException
+lib daravel.dart UnknownWriteException
 lib daravel.dart UnpreparedExecutor
 lib daravel.dart UnreachableErrors
 lib daravel.dart UploadedFile
@@ -4138,6 +4146,7 @@ lib database.dart TransactionFailure
 lib database.dart TransactionTimeoutException
 lib database.dart UnionClause
 lib database.dart UniqueConstraintViolationException
+lib database.dart UnknownWriteException
 lib database.dart UnpreparedExecutor
 lib database.dart UnreachableErrors
 lib database.dart VectorCast
@@ -4160,6 +4169,7 @@ lib database_driver.dart CellKind
 lib database_driver.dart ColumnRows
 lib database_driver.dart ColumnSelect
 lib database_driver.dart ColumnTable
+lib database_driver.dart OpenTransaction
 lib database_driver.dart ResultBuffer
 lib database_driver.dart RowBuffer
 lib database_driver.dart RowBufferSize
@@ -11313,6 +11323,7 @@ member NumericRule.passes(0) required ValidationContext
 member NumericRule.schemaHint getter -> Map<String, Object?>
 member ObjectSchema.properties field final Map<String, SchemaType>
 member ObjectSchema.withoutAdditionalProperties method -> ObjectSchema
+member OpenTransaction.isStillOpen abstract getter -> bool
 member OperationCancelledException.reason field final Object?
 member OrderClause.column field final Object
 member OrderClause.direction field final String
@@ -11554,6 +11565,8 @@ member PostgresDriver.errorCode(0) required Object
 member PostgresDriver.execute method -> Future<int>
 member PostgresDriver.execute(0) required String
 member PostgresDriver.execute(1) optional List<Object?> = const []
+member PostgresDriver.hasEnded method -> bool
+member PostgresDriver.hasEnded(0) required Object
 member PostgresDriver.host field final String
 member PostgresDriver.idleTransactionStatement static method -> String
 member PostgresDriver.idleTransactionStatement(0) required Duration
@@ -16208,11 +16221,14 @@ member UniqueRule.skippedKey(0) required Object?
 member UniqueRule.table field final String
 member UniqueRule.where method -> UniqueRule
 member UniqueRule.where(0) required Object? Function(QueryBuilder)
+member UnknownWriteException.message getter -> String
 member UnpreparedExecutor.run static method -> Future<void>
 member UnpreparedExecutor.run(0) required QueryExecutor
 member UnpreparedExecutor.run(1) required String
 member UnpreparedExecutor.unprepared abstract method -> Future<void>
 member UnpreparedExecutor.unprepared(0) required String
+member UnreachableErrors.hasEnded abstract method -> bool
+member UnreachableErrors.hasEnded(0) required Object
 member UnreachableErrors.isUnreachable abstract method -> bool
 member UnreachableErrors.isUnreachable(0) required Object
 member UnreachableErrors.ofSocket static method -> bool
@@ -17712,6 +17728,7 @@ type Number abstract final class
 type NumberSchema final class extends SchemaType
 type NumericRule final class extends Rule
 type ObjectSchema final class extends SchemaType
+type OpenTransaction abstract interface class
 type OperationCancelledException final class extends DaravelException
 type OrderClause final class
 type OwnershipQueueDriver abstract interface class implements QueueDriver
@@ -18013,6 +18030,7 @@ type UnionSchema final class extends SchemaType
 type UniqueConstraintViolationException final class extends QueryException
 type UniqueRule final class extends Rule
 type UnknownJobException final class extends DaravelException
+type UnknownWriteException final class extends QueryException
 type UnpreparedExecutor abstract interface class
 type UnreachableErrors abstract interface class
 type UploadedFile final class

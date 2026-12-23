@@ -33,3 +33,11 @@ abstract interface class SavepointExecutor {
       ? (executor as SavepointExecutor).rollbackToSavepoint(name)
       : executor.execute('ROLLBACK TO SAVEPOINT $name');
 }
+
+/// The executor of a transaction whose driver knows whether the server still
+/// has that transaction: on MySQL a change of the schema commits it, and what
+/// follows is saved at once.
+abstract interface class OpenTransaction {
+  /// Whether it was open after the last answer of the server.
+  bool get isStillOpen;
+}

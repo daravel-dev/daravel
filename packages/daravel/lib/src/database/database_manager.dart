@@ -480,11 +480,15 @@ final class DatabaseManager {
   @internal
   QueryExecutor? readyExecutor([String? name]) {
     final connectionName = name ?? config.defaultConnection;
-    final executor =
-        _activeScope(name)?.executor ?? _connections[connectionName];
+    final scope = _activeScope(name);
+    final executor = scope?.executor ?? _connections[connectionName];
     return executor == null
         ? null
-        : _guarded(_observed(executor, connectionName), connectionName);
+        : _guarded(
+            _observed(executor, connectionName),
+            connectionName,
+            scope?.connection,
+          );
   }
 
   /// [error] of [driver] on the way to a connection, before anything was sent
@@ -496,11 +500,13 @@ final class DatabaseManager {
       ? DatabaseUnreachableException(name, error)
       : error;
 
-  /// [executor] turning driver errors into [QueryException]s.
+  /// [executor] turning driver errors into [QueryException]s; [transaction] is
+  /// the driver's executor of the transaction it runs in, if any.
   QueryExceptionExecutor _guarded(
     QueryExecutor executor,
-    String connectionName,
-  ) => executor is QueryExceptionExecutor
+    String connectionName, [
+    QueryExecutor? transaction,
+  ]) => executor is QueryExceptionExecutor
       ? executor
       : QueryExceptionExecutor(
           executor,
@@ -512,6 +518,11 @@ final class DatabaseManager {
           unreachable: switch (_connections[connectionName]) {
             final UnreachableErrors errors => errors,
             _ => null,
+          },
+          isInTransaction: switch (transaction) {
+            null => null,
+            final OpenTransaction open => () => open.isStillOpen,
+            _ => () => true,
           },
         );
 
@@ -1300,7 +1311,7 @@ final class DatabaseManager {
       parent.ensureOpen('SAVEPOINT');
       CancellationToken.current?.throwIfCancelled();
       final tx = parent.connection;
-      final guarded = _guarded(tx, parent.connectionName);
+      final guarded = _guarded(tx, parent.connectionName, tx);
       final depth = transactionDepth + 1;
       final name = _savepointName(depth);
       final scope = _TransactionScope(tx, this, parent.connectionName, parent)
@@ -1378,11 +1389,14 @@ final class DatabaseManager {
               _TransactionGone(
                 'The transaction can no longer be used: rolling back '
                 'savepoint $name failed ($rollbackError) after: $error',
-                guarded.explain(
-                  'ROLLBACK TO SAVEPOINT $name',
-                  const [],
-                  rollbackError,
-                ),
+                // That a write may be there outweighs that all is gone.
+                error is UnknownWriteException
+                    ? error
+                    : guarded.explain(
+                        'ROLLBACK TO SAVEPOINT $name',
+                        const [],
+                        rollbackError,
+                      ),
               ),
             );
           }
@@ -1649,7 +1663,8 @@ final class DatabaseManager {
   /// class 22: PostgreSQL's, or a driver's [DataExceptionErrors]). Route
   /// model binding answers `404` for it.
   Future<bool> isDataException(Object error, {String? connection}) async {
-    if (error is DatabaseUnreachableException) {
+    if (error is DatabaseUnreachableException ||
+        error is UnknownWriteException) {
       // It read no value, and asking its driver may be one more try to connect.
       return false;
     }
@@ -1668,7 +1683,8 @@ final class DatabaseManager {
   /// error the query's own expressions raise on a row is none.
   /// `cursorPaginate()` reads a cursor refused this way as no cursor.
   Future<bool> isRefusedValue(Object error, {String? connection}) async {
-    if (error is DatabaseUnreachableException) {
+    if (error is DatabaseUnreachableException ||
+        error is UnknownWriteException) {
       return false; // As above.
     }
     final cause = error is QueryException ? error.previous : error;
@@ -2304,7 +2320,7 @@ final class _TransactionScope implements TransactionLevel {
       if (!_isHeldWork) {
         await _noteLost(
           () => owner
-              ._guarded(connection, connectionName)
+              ._guarded(connection, connectionName, connection)
               .explain(sql, bindings, error),
           stack,
         );

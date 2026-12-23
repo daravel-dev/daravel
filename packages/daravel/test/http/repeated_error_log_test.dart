@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:daravel/daravel.dart';
@@ -12,6 +13,12 @@ void main() {
   late TestClient client;
   var database = 'main';
   var text = 'boom';
+  Exception unknown() => UnknownWriteException(
+    database,
+    'insert into orders (email) values (?)',
+    const ['someone@example.com'],
+    const SocketException('Connection reset'),
+  );
 
   setUp(() async {
     log = MemoryHandler();
@@ -43,6 +50,14 @@ void main() {
                 const SocketException('Connection reset'),
                 sql: 'select * from users where email = ?',
                 bindings: const ['someone@example.com'],
+              ),
+            )
+            ..get('/write', (_) => throw unknown())
+            ..get(
+              '/write-within',
+              (_) => throw ServiceUnavailableHttpException(
+                'Service Unavailable',
+                unknown(),
               ),
             ),
         )
@@ -139,6 +154,30 @@ void main() {
     expect(log.records, hasLength(3));
     expect(log.records.last.context['suppressed'], 9);
     expect(log.records.last.stackTrace, isNull);
+  });
+
+  test('a write that may have happened is a 500 that does not ask for another '
+      'try, one line a second, beside those of the outage', () async {
+    for (final path in ['/write', '/write-within']) {
+      final answer = await client.get(path);
+      expect(answer.status, 500, reason: path);
+      expect(answer.headers['retry-after'], isNull, reason: path);
+      expect(jsonDecode(answer.body), {'message': 'Server Error'});
+    }
+    await send('/write', 10);
+    await send('/lost', 10, status: 503);
+    await send('/bug', 1);
+    expect(log.records.map((r) => r.error.runtimeType), [
+      UnknownWriteException,
+      DatabaseUnreachableException,
+      FormatException,
+    ]);
+    expect(log.records.first.stackTrace, isNotNull);
+    await nextSecond();
+    await send('/write', 1);
+    expect(log.records.last.context['suppressed'], 11);
+    expect(log.records.last.stackTrace, isNull);
+    expect(reported, hasLength(24));
   });
 
   test('the exception names the connection, and the SQL when there is one, '

@@ -108,39 +108,169 @@ void main() {
     });
   }
 
-  group('a statement that may have committed is no outage:', () {
-    Object explained(String sql) => QueryExceptionExecutor(
-      _Nothing(),
+  group('a statement whose answer was lost', () {
+    const mysql = SqlDialect.mysql, postgres = SqlDialect.postgres;
+    final lost = const SocketException('Connection reset');
+
+    Object explained(
+      String sql, {
+      SqlDialect dialect = postgres,
+      Object? error,
+      bool? inTransaction,
+    }) => QueryExceptionExecutor(
+      _Nothing(dialect),
       'main',
       null,
       unreachable: _Always(),
-    ).explain(sql, const [], const SocketException('Connection reset'));
+      isInTransaction: inTransaction == null ? null : () => inTransaction,
+    ).explain(sql, const [], error ?? lost);
 
-    for (final sql in [
-      'COMMIT',
-      'begin; insert into a values (1); commit',
-      'INSERT INTO a VALUES (1);\n END',
-      'COMMIT PREPARED \'x\'',
-      '/* last */ commit',
-    ]) {
-      test(sql, () {
-        expect(explained(sql), isA<QueryException>());
-        expect(explained(sql), isNot(isA<DatabaseUnreachableException>()));
-      });
-    }
+    final isOutage = isA<DatabaseUnreachableException>();
+    final mayHaveRun = isA<UnknownWriteException>();
 
-    test('others are', () {
+    test('that only reads is an outage', () {
       for (final sql in [
         'select 1',
-        'select case when a then 1 end from commit_log',
-        'rollback',
+        ' SELECT * FROM "orders" WHERE "item" = \$1 AND "id" IN (\$2, \$3)',
+        'select count(*) as aggregate from "update_log" where "a" = \'; x\'',
+        "select 'it''s; delete from a' as text;",
+        'select case when a then 1 end from commit_log -- insert into a\n',
+        '/* a page */ (select "a" from "b") union (select "a" from "c")',
+        'select * from "jobs" where id = 1 for update skip locked',
+        'select * from "jobs" for no key update',
+        'WITH RECURSIVE t AS (SELECT 1 UNION ALL SELECT n + 1 FROM t) '
+            'SELECT max(n) FROM t',
+        'select lower("name"), "data"->>\'a\', coalesce(sum(x), 0) '
+            'over (partition by y)::numeric(10, 2) from t',
+        'SHOW server_version',
+        'SELECT pg_sleep(5)',
       ]) {
-        expect(
-          explained(sql),
-          isA<DatabaseUnreachableException>(),
-          reason: sql,
-        );
+        expect(explained(sql), isOutage, reason: sql);
       }
+      for (final sql in [
+        'SELECT `a`, REPLACE(`b`, "x", "y") FROM `c` WHERE `d` = ?',
+        'select * from `a` where json_contains(`b`, ?) lock in share mode',
+        'SHOW TABLES',
+      ]) {
+        expect(explained(sql, dialect: mysql), isOutage, reason: sql);
+      }
+    });
+
+    test('and is, or may be, no read may have run', () {
+      for (final sql in [
+        'INSERT INTO "orders" ("item") VALUES (\$1)',
+        'update a set b = 1',
+        'delete from a',
+        'WITH gone AS (DELETE FROM a RETURNING *) SELECT * FROM gone',
+        'WITH x AS (UPDATE a SET b = 1 RETURNING *) SELECT * FROM x',
+        'SELECT * INTO copy FROM a',
+        'SELECT place_order(\$1)',
+        'SELECT place_order (1)',
+        'SELECT place_order/* now */(1)',
+        'SELECT "Place Order"(1)',
+        'SELECT app.count(1)',
+        "SELECT nextval('ids')",
+        'select 1; delete from a',
+        r"select 'a\'; delete from a; select '",
+        r'select $$a$$',
+        'select 1 /* a /* b */ ; delete from a; -- */',
+        "select 'open",
+        'EXPLAIN ANALYZE DELETE FROM a',
+        'CALL refund(1)',
+        'TRUNCATE a',
+        'COMMIT',
+        'begin; insert into a values (1); commit',
+        'INSERT INTO a VALUES (1);\n END',
+        "COMMIT PREPARED 'x'",
+        '/* last */ commit',
+        '',
+      ]) {
+        expect(explained(sql), mayHaveRun, reason: sql);
+      }
+      for (final sql in [
+        'select 1 /*! into outfile "x" */',
+        'select 1 /*M! , f() */',
+        'select 1 # it\'s\n',
+        'select 1--f()',
+        r"select 'a\' or f() or 'b'",
+      ]) {
+        expect(explained(sql, dialect: mysql), mayHaveRun, reason: sql);
+      }
+    });
+
+    test('in a transaction is an outage, unless it may have committed', () {
+      Object within(String sql, [SqlDialect dialect = postgres]) =>
+          explained(sql, dialect: dialect, inTransaction: true);
+      for (final sql in [
+        'insert into a values (1)',
+        'create table a (id int)',
+        'select place_order(1)',
+        'insert into a values (1); insert into a values (2);',
+        'ROLLBACK TO SAVEPOINT daravel_sp_1',
+      ]) {
+        expect(within(sql), isOutage, reason: sql);
+      }
+      for (final sql in [
+        'COMMIT',
+        'insert into a values (1); commit',
+        'end',
+        "prepare transaction 'x'",
+        'rollback; insert into a values (1)',
+      ]) {
+        expect(within(sql), mayHaveRun, reason: sql);
+      }
+      for (final sql in [
+        'insert into a values (1)',
+        'SAVEPOINT daravel_sp_1',
+        'set @a = 1',
+        'replace into a values (1)',
+      ]) {
+        expect(within(sql, mysql), isOutage, reason: sql);
+      }
+      for (final sql in [
+        'create table a (id int)',
+        'truncate a',
+        'call refund()',
+        'start transaction',
+        'set @@session.autocommit = 1',
+        'set statement max_statement_time = 1 for truncate a',
+      ]) {
+        expect(within(sql, mysql), mayHaveRun, reason: sql);
+      }
+      // MySQL committed it at a change of the schema before.
+      expect(
+        explained('insert into a values (1)', inTransaction: false),
+        mayHaveRun,
+      );
+    });
+
+    test('and that the server says it ended is an outage, if it is one', () {
+      const ended = FormatException('ended');
+      expect(explained('insert into a values (1)', error: ended), isOutage);
+      expect(explained('select place_order(1)', error: ended), isOutage);
+      for (final sql in [
+        'insert into a values (1); insert into a values (2)',
+        'call refund()',
+        'commit',
+        'vacuum a',
+      ]) {
+        expect(explained(sql, error: ended), mayHaveRun, reason: sql);
+      }
+    });
+
+    test('says so, without the values', () {
+      final error =
+          QueryExceptionExecutor(
+                _Nothing(postgres),
+                'main',
+                null,
+                unreachable: _Always(),
+              ).explain('update a set b = ?', const ['secret'], lost)
+              as UnknownWriteException;
+      expect('$error', contains('may have run'));
+      expect('$error', contains('Connection: main, SQL: update a set b = ?'));
+      expect('$error', isNot(contains('secret')));
+      expect(error.previous, same(lost));
     });
   });
 }
@@ -148,9 +278,16 @@ void main() {
 final class _Always implements UnreachableErrors {
   @override
   bool isUnreachable(Object error) => true;
+  @override
+  bool hasEnded(Object error) => error is FormatException;
 }
 
 final class _Nothing implements QueryExecutor {
+  _Nothing(this.dialect);
+
+  @override
+  final SqlDialect dialect;
+
   @override
   Object? noSuchMethod(Invocation invocation) => throw UnimplementedError();
 }

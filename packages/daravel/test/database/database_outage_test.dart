@@ -42,9 +42,11 @@ void main() {
         StoreServer.postgres(url, 'outage_$client'),
         env: {'DB_PGSQL_CLIENT': client},
         sleep: 'SELECT pg_sleep(5)',
+        slowWrite: "INSERT INTO orders (item) SELECT 'slow' FROM pg_sleep(5)",
+        endsWithWord: true,
         kill:
             'SELECT pg_terminate_backend(pid) FROM pg_stat_activity '
-            "WHERE query LIKE 'SELECT pg_sleep%' "
+            "WHERE query LIKE '%pg_sleep(5)' "
             'AND datname = current_database()',
       ),
     );
@@ -97,13 +99,16 @@ void connectionLimitTests(
   });
 }
 
-/// The suite, for each server; [kill] ends the session that runs [sleep].
+/// The suite, for each server; [kill] ends the session that runs [sleep] or
+/// [slowWrite], with an error of its own when it [endsWithWord].
 /// `daravel_mysql/test/database_stores_test.dart` runs it on MySQL and
 /// MariaDB.
 void databaseOutageTests(
   StoreServer server, {
   required String sleep,
+  required String slowWrite,
   required String kill,
+  bool endsWithWord = false,
   Map<String, String> env = const {},
 }) {
   server.prepare(migrations: const [CreateCacheTable(), CreateJobsTable()]);
@@ -202,19 +207,149 @@ void databaseOutageTests(
     }
   });
 
-  test('a COMMIT without an answer is no 503: it may have happened', () async {
+  test('a write whose answer is lost is no 503: it may have happened, and a '
+      'proxy that sends it again would write twice', () async {
+    final proxy = await server.proxy();
+    final outage = await _Outage.boot(server, proxy: proxy, env: env);
+    for (final (path, item, cutAfter) in [
+      // The value: it goes with the statement, not with its preparation.
+      ('/insert', 'lamp', 'lamp'),
+      ('/insert-id', 'desk', 'desk'),
+      ('/statement', 'chair', 'chair'),
+      ('/script', 'shelf', 'shelf'),
+      ('/write', 'book', 'commit'),
+      ('/own-commit', 'pen', 'commit'),
+    ]) {
+      await outage.expectBack();
+      proxy.cutAfter = cutAfter;
+      await outage.expectMayHaveRun(path);
+      expect(proxy.cutAfter, isNull, reason: '$path was not cut');
+      // The server got it, so here it did happen.
+      expect(await outage.countOf(server, item), 1, reason: path);
+    }
+  });
+
+  test('its error says so, and is no outage', () async {
+    final proxy = await server.proxy();
+    final app = await server.boot(proxy: proxy, env: env);
+    await app.run(() async {
+      await DB.select('SELECT 1');
+      proxy.cutAfter = 'insert into';
+      await expectLater(
+        DB.table('orders').insert({'item': 'lamp'}),
+        throwsA(
+          isA<UnknownWriteException>()
+              .having((e) => e.sql, 'sql', contains('orders'))
+              .having((e) => e.message, 'message', contains('may have run')),
+        ),
+      );
+    });
+  });
+
+  test('every 503 to a write is one that did not happen', () async {
     final proxy = await server.proxy();
     final outage = await _Outage.boot(server, proxy: proxy, env: env);
     await outage.expectBack();
-    proxy.cutAfter = 'commit';
-    final answer = await outage.client.get('/write');
-    expect(answer.status, 500);
-    expect(answer.headers['retry-after'], isNull);
-    proxy.cutAfter = 'commit';
-    // The same written by hand.
-    final own = await outage.client.get('/own-commit');
-    expect(own.status, 500);
-    expect(own.headers['retry-after'], isNull);
+    var saved = 0, inDoubt = 0;
+    for (var round = 0; round < 12; round++) {
+      // While some are on their way: before, in and after the statement.
+      final answers = [
+        for (var i = 0; i < 6; i++)
+          outage.client.get(i.isEven ? '/insert' : '/insert-two'),
+      ];
+      await Future<void>.delayed(Duration(microseconds: 700 * round));
+      proxy.away();
+      for (final (i, answer) in (await Future.wait(answers)).indexed) {
+        switch (answer.status) {
+          case 200:
+            saved += i.isEven ? 1 : 2;
+          case 500:
+            expect(answer.headers['retry-after'], isNull);
+            inDoubt += i.isEven ? 1 : 2;
+          case final status:
+            expect(status, 503);
+        }
+      }
+      proxy.back();
+      await outage.expectBack();
+    }
+    expect(
+      await outage.countOf(server, 'lamp'),
+      inInclusiveRange(saved, saved + inDoubt),
+    );
+  });
+
+  test('a read whose answer is lost is a 503', () async {
+    final proxy = await server.proxy();
+    final outage = await _Outage.boot(server, proxy: proxy, env: env);
+    for (final path in ['/orders', '/count', '/with']) {
+      await outage.expectBack();
+      proxy.cutAfter = 'orders';
+      await outage.expectUnavailable(path);
+      expect(proxy.cutAfter, isNull, reason: '$path was not cut');
+    }
+  });
+
+  test('a write lost before the COMMIT, or never sent, is a 503 and is not '
+      'there', () async {
+    final proxy = await server.proxy();
+    final outage = await _Outage.boot(server, proxy: proxy, env: env);
+    for (final path in ['/write', '/write-nested']) {
+      await outage.expectBack();
+      proxy.cutAfter = 'book';
+      await outage.expectUnavailable(path);
+      expect(proxy.cutAfter, isNull, reason: '$path was not cut');
+    }
+    await outage.expectBack();
+    proxy.away();
+    // Until the pool knows that its connections are closed.
+    for (var i = 0; i < 6; i++) {
+      await outage.expectUnavailable('/read');
+    }
+    for (var i = 0; i < 6; i++) {
+      for (final path in ['/insert', '/insert-id', '/script', '/write']) {
+        await outage.expectUnavailable(path);
+      }
+    }
+    expect(await outage.countOf(server, null), 0);
+  });
+
+  test('a write in a transaction that a change of the schema has committed is '
+      'on its own', () async {
+    final proxy = await server.proxy();
+    final outage = await _Outage.boot(server, proxy: proxy, env: env);
+    await outage.expectBack();
+    proxy.cutAfter = 'stool';
+    if (server.connection == 'pgsql') {
+      await outage.expectUnavailable('/after-schema');
+    } else {
+      await outage.expectMayHaveRun('/after-schema');
+    }
+    expect(proxy.cutAfter, isNull);
+    expect(
+      await outage.countOf(server, 'stool'),
+      server.connection == 'pgsql' ? 0 : 1,
+    );
+  });
+
+  test('a write the server ends is a 503 when it says so', () async {
+    final outage = await _Outage.boot(server, env: env, sleep: slowWrite);
+    final admin = await server.boot();
+    final answer = outage.client.get('/slow-write');
+    var ended = false;
+    unawaited(answer.then((_) => ended = true));
+    while (!ended) {
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      await admin.run(() => DB.unprepared(kill));
+    }
+    final status = (await answer).status;
+    if (endsWithWord) {
+      expect(status, 503);
+      expect(await outage.countOf(server, null), 0);
+    } else {
+      // The connection is closed without a word, and MySQL has saved the row.
+      expect(status, 500);
+    }
   });
 
   group('a mistake of the configuration stays a 500 that the log names:', () {
@@ -309,6 +444,51 @@ final class _Outage {
         web: (router) => router
           ..get('/read', (_) => DB.select('SELECT 1 AS one'))
           ..get('/sleep', (_) => DB.select(sleep))
+          ..get('/slow-write', (_) async {
+            await DB.statement(sleep);
+            return 'done';
+          })
+          ..get('/orders', (_) => DB.table('orders').get())
+          ..get('/count', (_) async => '${await DB.table('orders').count()}')
+          ..get(
+            '/with',
+            (_) =>
+                DB.select('WITH o AS (SELECT * FROM orders) SELECT * FROM o'),
+          )
+          ..get('/insert', (_) async {
+            await DB.table('orders').insert({'item': 'lamp'});
+            return 'done';
+          })
+          ..get('/insert-two', (_) async {
+            await DB.table('orders').insert([
+              {'item': 'lamp'},
+              {'item': 'lamp'},
+            ]);
+            return 'done';
+          })
+          ..get(
+            '/insert-id',
+            (_) async =>
+                '${await DB.table('orders').insertGetId({'item': 'desk'})}',
+          )
+          ..get('/statement', (_) async {
+            await DB.statement('INSERT INTO orders (item) VALUES (?)', [
+              'chair',
+            ]);
+            return 'done';
+          })
+          ..get('/script', (_) async {
+            await DB.unprepared("INSERT INTO orders (item) VALUES ('shelf')");
+            return 'done';
+          })
+          ..get(
+            '/write-nested',
+            (_) => DB.transaction(
+              () => DB.transaction(
+                () => DB.table('orders').insert({'item': 'book'}),
+              ),
+            ),
+          )
           ..get(
             '/transaction',
             (_) => DB.transaction(() => DB.select('SELECT 1 AS one')),
@@ -349,6 +529,13 @@ final class _Outage {
               () => DB.table('orders').insert({'item': 'book'}),
             ),
           )
+          ..get(
+            '/after-schema',
+            (_) => DB.transaction(() async {
+              await DB.unprepared('CREATE INDEX by_item ON orders (item)');
+              return DB.table('orders').insert({'item': 'stool'});
+            }),
+          )
           ..get('/own-commit', (_) async {
             await DB.unprepared(
               "BEGIN; INSERT INTO orders (item) VALUES ('pen'); COMMIT",
@@ -372,6 +559,27 @@ final class _Outage {
     expect(jsonDecode(answer.body), {'message': 'Service Unavailable'});
     expect(answer.headers['retry-after'], anyOf('1', '2', '3'));
     expect(answer.headers['cache-control'], contains('no-store'));
+  }
+
+  /// A `500` that does not ask for another try, named in the log.
+  Future<void> expectMayHaveRun(String path) async {
+    final answer = await client.get(path);
+    expect(answer.status, 500, reason: path);
+    expect(answer.headers['retry-after'], isNull, reason: path);
+    expect(jsonDecode(answer.body), {'message': 'Server Error'});
+  }
+
+  /// The orders of [item], or all, as the server has them.
+  Future<int> countOf(StoreServer server, String? item) async {
+    final admin = await server.boot();
+    // The server may still be at a statement whose client has gone.
+    await Future<void>.delayed(const Duration(milliseconds: 150));
+    final counted = await admin.run(() {
+      final orders = DB.table('orders');
+      return (item == null ? orders : orders.where('item', item)).count();
+    });
+    await admin.shutdown();
+    return counted;
   }
 
   /// Within a few requests: connections that are gone leave the pool.

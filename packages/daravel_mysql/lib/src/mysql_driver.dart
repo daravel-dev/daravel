@@ -1186,6 +1186,14 @@ final class MySqlDriver
     _ => UnreachableErrors.ofSocket(error, wasReached: _pool != null),
   };
 
+  /// 1040, 1053 and 1203: the server refused the session, or it stops. Not the
+  /// errors of a session that was killed or was idle, which say nothing about
+  /// the statement.
+  @override
+  bool hasEnded(Object error) =>
+      error is MySQLServerException &&
+      const {1040, 1053, 1203, 1226}.contains(error.errorCode);
+
   /// `ER_DUP_ENTRY` (1062), as Laravel matches "Integrity constraint
   /// violation: 1062".
   @override
@@ -1545,6 +1553,7 @@ final class MySqlDriver
     final pool = _session;
     // Before a connection is asked for: this work was given up.
     CancellationToken.current?.throwIfCancelled();
+    var isLent = false;
     _inFlight++;
     try {
       final ready = pool.takeReady();
@@ -1554,6 +1563,7 @@ final class MySqlDriver
         _poolWait?.observe(0);
       }
       final lent = ready ?? await _whenFree(pool, sql, bindings);
+      isLent = true;
       final connection = lent.connection;
       final T value;
       var leftOpen = false;
@@ -1575,10 +1585,29 @@ final class MySqlDriver
         throw _leftOpen;
       }
       return value;
+    } on Exception catch (error, stack) {
+      if (ownTransaction ||
+          error is QueryException ||
+          !isUnreachable(error) ||
+          isLent && !_isBeforeSending(error)) {
+        rethrow;
+      }
+      // Only here is it known that the server never got the statement.
+      Error.throwWithStackTrace(
+        DatabaseUnreachableException(name, error, sql: sql, bindings: bindings),
+        stack,
+      );
     } finally {
       _inFlight--;
     }
   }
+
+  /// Whether the client says with [error] that it found its connection closed
+  /// when it was to send the statement.
+  static bool _isBeforeSending(Exception error) =>
+      error is MySQLClientException &&
+      error.message.startsWith('Can not ') &&
+      error.message.endsWith(': connection closed');
 
   /// Ends a use of [connection]: whether it left a transaction open, for
   /// which the pool closes the connection.
@@ -1923,7 +1952,8 @@ final class _StatementCounts {
 }
 
 /// Runs statements on one connection (a pooled one, or a transaction's).
-final class _MySqlExecutor implements ColumnSelect, UnpreparedExecutor {
+final class _MySqlExecutor
+    implements ColumnSelect, UnpreparedExecutor, OpenTransaction {
   _MySqlExecutor(
     this._connection,
     this._queryTimeout,
@@ -2598,6 +2628,14 @@ final class _MySqlExecutor implements ColumnSelect, UnpreparedExecutor {
   /// Whether the server has said that this transaction, which has just begun,
   /// is open: a proxy that does not pass that on says nothing by its silence.
   final bool _told;
+
+  @override
+  bool get isStillOpen =>
+      inTransaction &&
+      (_connection.transactionOpen ||
+          // A proxy that never says it, or a session whose statements open one.
+          !_told && !_unknown ||
+          !_connection.autocommit);
 
   /// The savepoints the server took inside a transaction.
   final Set<String> _savepoints = <String>{};

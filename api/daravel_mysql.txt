@@ -77,6 +77,8 @@ member MySqlDriver.errorCode(0) required Object
 member MySqlDriver.execute method -> Future<int>
 member MySqlDriver.execute(0) required String
 member MySqlDriver.execute(1) optional List<Object?> = const []
+member MySqlDriver.hasEnded method -> bool
+member MySqlDriver.hasEnded(0) required Object
 member MySqlDriver.host field final String
 member MySqlDriver.idleTransactionTimeout field final Duration?
 member MySqlDriver.inFlight getter -> int

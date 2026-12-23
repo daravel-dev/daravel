@@ -73,6 +73,10 @@ final class _SolutionProvider<T extends Object> {
 /// wrong with the request. They are answered as load shedding answers,
 /// `503` with `Retry-After` and `{"message": "Service Unavailable"}`.
 ///
+/// A write that may have happened ([UnknownWriteException]) is none of them,
+/// whatever error is around it: it is a `500` that does not ask the client for
+/// another try, for that would write twice.
+///
 /// With [debug] (`APP_DEBUG`), everything but an [HttpException] gets the
 /// error page (Ignition's). So do those errors, also as the cause of a
 /// [ServiceUnavailableHttpException] (a session, a denylist), and stay a
@@ -99,11 +103,12 @@ final class _SolutionProvider<T extends Object> {
 /// [ValidationException] has chosen another answer, and gets it.
 ///
 /// The log is not written once for each request of a flood, which fills the
-/// disk of a small server within hours. An error answered `503` is one line a
-/// second. Any other is a line each up to five times a second (the same type
-/// and text from the same place), and beyond that one line a second as well.
-/// The line after some that were left out says how many (`suppressed`), and
-/// carries the stack trace once a minute. A reporter hears of each.
+/// disk of a small server within hours. An error answered `503`, or of a write
+/// that may have happened, is one line a second. Any other is a line each up to
+/// five times a second (the same type and text from the same place), and beyond
+/// that one line a second as well. The line after some that were left out says
+/// how many (`suppressed`), and carries the stack trace once a minute. A
+/// reporter hears of each.
 final class ExceptionHandler {
   /// Request attribute that makes [handle] rethrow instead of rendering
   /// (`withoutExceptionHandling()` in tests).
@@ -336,7 +341,7 @@ final class ExceptionHandler {
     // Every request of a spike or an outage fails alike, and a log line with a
     // trace for each is work the worker does not have to spare, and hundreds
     // of megabytes in minutes.
-    final cause = _unavailableCause(error);
+    final cause = _lostWrite(error) ?? _unavailableCause(error);
     final line = cause == null
         ? _admit(_placeOf(error, stackTrace), atOnce: _atOnce)
         : _admit((
@@ -427,15 +432,27 @@ final class ExceptionHandler {
   /// The error that means [unavailable]: [error], or what a package's error
   /// or a 503 of the framework (a session, a denylist) is around.
   Object? _unavailableCause(Object error) {
-    final cause = switch (error) {
-      TransactionFailure(:final cause) => cause,
-      ServiceUnavailableHttpException(:final cause?) => cause,
-      // A body went on after its transaction was lost.
-      LostTransaction(:final cause) => cause,
-      _ => error,
-    };
+    final cause = _causeOf(error);
     return _unavailable.any((means) => means(cause)) ? cause : null;
   }
+
+  /// The write that may have happened and that [error] is, or is around.
+  static UnknownWriteException? _lostWrite(Object error) {
+    // A lost transaction may be within the error of a session.
+    var one = error;
+    for (var depth = 0; depth < 4 && one is! UnknownWriteException; depth++) {
+      one = _causeOf(one);
+    }
+    return one is UnknownWriteException ? one : null;
+  }
+
+  static Object _causeOf(Object error) => switch (error) {
+    TransactionFailure(:final cause) => cause,
+    ServiceUnavailableHttpException(:final cause?) => cause,
+    // A body went on after its transaction was lost.
+    LostTransaction(:final cause) => cause,
+    _ => error,
+  };
 
   static Map<String, String> _busyHeaders() => <String, String>{
     'retry-after': RetryAfterSpread.next(),
@@ -451,7 +468,9 @@ final class ExceptionHandler {
     if (error is ValidationException) {
       return Response.json(error.toJson(), status: 422);
     }
-    final http = error is HttpException ? error : null;
+    // A session or a denylist that could not be written says 503 around it.
+    final lostWrite = _lostWrite(error) != null;
+    final http = error is HttpException && !lostWrite ? error : null;
     // Laravel's renderable exceptions: one that renders itself.
     if (selfRender) {
       if (http?.render(request) case final response?) {
@@ -459,11 +478,12 @@ final class ExceptionHandler {
       }
     }
     final busy =
-        _unavailableCause(error) != null ||
-        // The transaction around it failed after a refusal for now: that is
-        // still the answer.
-        (request.lostWithRefusal?.call(error) ?? false);
-    if (error is HttpException && !(busy && debug)) {
+        !lostWrite &&
+        (_unavailableCause(error) != null ||
+            // The transaction around it failed after a refusal for now: that
+            // is still the answer.
+            (request.lostWithRefusal?.call(error) ?? false));
+    if (error is HttpException && !lostWrite && !(busy && debug)) {
       final body = <String, Object?>{'message': error.message};
       final headers = busy
           ? {..._busyHeaders(), ...error.headers}

@@ -47,10 +47,11 @@ void main() {
     () => databaseOutageTests(
       server(),
       sleep: 'SELECT SLEEP(5)',
+      slowWrite: "INSERT INTO orders (item) SELECT CONCAT('slow', SLEEP(5))",
       // KILL takes no subquery, and a prepared one no user variable.
       kill:
           "SET @id = (SELECT id FROM information_schema.processlist "
-          "WHERE info = 'SELECT SLEEP(5)' LIMIT 1); "
+          "WHERE info LIKE '%SLEEP(5)%' AND id <> CONNECTION_ID() LIMIT 1); "
           "SET @kill = IF(@id IS NULL, 'DO 0', CONCAT('KILL ', @id)); "
           'PREPARE stop FROM @kill; EXECUTE stop; DEALLOCATE PREPARE stop',
     ),

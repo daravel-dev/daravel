@@ -711,7 +711,7 @@ final class PostgresDriver
     'Socket error: ',
     'Connection is closing down',
     'Unable to send message: the connection is closing or already closed',
-    'Unable to send message: connection was closed unexpectedly',
+    'Unable to send message: the connection to the server was closed ',
     'Attempting to execute query, but connection is not open',
     'Could not initialize SSL connection, connection closed during handshake',
   ];
@@ -724,6 +724,19 @@ final class PostgresDriver
     TimeoutException(:final message) => message == pgConnectTimeout,
     _ => UnreachableErrors.ofSocket(error, wasReached: _pool != null),
   };
+
+  /// What a client says before it sends a statement: its connection had been
+  /// closed by then.
+  static const List<String> _notSent = [
+    'Connection is closing down',
+    'Unable to send message: ',
+    'Attempting to execute query, but connection is not open',
+  ];
+
+  /// Every one of [unreachableCodes]: the server rolls the statement back
+  /// before it says so.
+  @override
+  bool hasEnded(Object error) => error is pg.ServerException;
 
   /// Whether [error] is a data exception (SQLSTATE class 22): a value the
   /// server could not read as its column's type (`'abc'` for a uuid, a
@@ -1327,11 +1340,13 @@ final class PostgresDriver
     final poolWait = poolWaits;
     final ended = ConnectionWaits.current?.begin(pool, maxConnections);
     final asked = pgNow();
+    var isLent = false;
     _inFlight++;
     try {
       if (pool is! PgWirePool) {
         return await _acquiring(
           () => pool.withConnection((connection) async {
+            isLent = true;
             ended?.call(connected: true);
             try {
               _connected(pgNow() - asked, probe, poolWait);
@@ -1361,6 +1376,7 @@ final class PostgresDriver
             sql: sql,
             bindings: bindings,
           );
+      isLent = true;
       final since = ready != null ? asked : pgNow();
       Object? failure;
       try {
@@ -1382,11 +1398,29 @@ final class PostgresDriver
           await retiring;
         }
       }
+    } on Exception catch (error, stack) {
+      if (error is QueryException ||
+          !isUnreachable(error) ||
+          isLent && !_isBeforeSending(error)) {
+        rethrow;
+      }
+      // Only here is it known that the server never got the statement.
+      Error.throwWithStackTrace(
+        DatabaseUnreachableException(name, error, sql: sql, bindings: bindings),
+        stack,
+      );
     } finally {
       _inFlight--;
       ended?.call(connected: false);
     }
   }
+
+  /// Whether a client says with [error] that it found its connection closed
+  /// when it was to send the statement.
+  static bool _isBeforeSending(Exception error) =>
+      error is pg.PgException &&
+      error is! pg.ServerException &&
+      _notSent.any(error.message.startsWith);
 
   /// As the pool's own `execute` does: a statement that leaves a transaction
   /// open is an error, not something to drop quietly (the pool then closes

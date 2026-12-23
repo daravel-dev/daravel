@@ -2281,16 +2281,14 @@ dikenal, user tanpa hak akses, nama host yang tidak ada. Nama host yang berhenti
 dikenali setelah aplikasi pernah terhubung dianggap mati: container yang
 dihentikan ikut membawa namanya.
 
-- **Di luar transaksi, penulisan yang koneksinya terputus bisa saja sudah
-  tersimpan.** Server mungkin sudah menjalankannya sebelum jawabannya hilang, dan
-  klien yang mengulang `503` menulisnya sekali lagi. Taruh penulisan di dalam
-  transaksi, yang akan di-rollback saat itu, dan beri
-  [`.idempotent()`](routing.md#percobaan-ulang-yang-aman) pada route yang diulang oleh
-  klien.
-- **`COMMIT` tanpa jawaban bukan `503`.** Tidak ada yang tahu apakah commit itu
-  terjadi, jadi klien tidak diajak mencoba lagi: error asli dari driver keluar
-  dari `DB.transaction`, dan request itu menjadi `500`. Hal yang sama berlaku
-  untuk `COMMIT` di SQL yang Anda tulis sendiri.
+- **Setelah `503`, tidak ada yang tersimpan dari statement yang gagal atau dari
+  transaksinya; penulisan di luar transaksi yang koneksinya terputus setelah
+  dikirim, atau `COMMIT` tanpa jawaban, mungkin sudah terjadi dan menjadi `500`
+  tanpa `Retry-After`.** Yang pertama melempar `UnknownWriteException` dan
+  `COMMIT` dari `DB.transaction` melempar error asli dari driver: periksa dulu
+  apakah datanya sudah ada sebelum mengulang, dan taruh semua penulisan sebuah
+  request dalam satu transaksi, karena di sana hanya `COMMIT` yang bisa
+  diragukan.
 - **Job** yang mengalaminya gagal pada percobaan itu, seperti dengan error lain.
   Worker yang tidak bisa mengambil job akan menunggu dan tidak menghitung apa pun.
 

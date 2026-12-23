@@ -2166,15 +2166,13 @@ without rights, a host name that does not exist. A host name that stops
 resolving after the application was connected counts as gone: a stopped container
 takes its name with it.
 
-- **Outside a transaction, a write whose connection was lost may be there.** The
-  server can have run it before the answer was lost, and a client that repeats
-  the `503` writes it again. Put writes into a transaction, which is rolled back
-  then, and give a route that clients repeat
-  [`.idempotent()`](routing.md#safe-retries).
-- **A `COMMIT` without an answer is no `503`.** Nobody knows whether it
-  happened, so nothing invites the client to try again: the driver's own error
-  comes out of `DB.transaction`, and the request is a `500`. The same holds for a
-  `COMMIT` in SQL of your own.
+- **After a `503` nothing of the failed statement, or of its transaction, is
+  saved; a write whose connection was lost after it was sent outside a
+  transaction, or a `COMMIT` without an answer, may have happened and is a `500`
+  without `Retry-After`.** The first throws `UnknownWriteException` and the
+  `COMMIT` of `DB.transaction` the driver's own error: look whether the write is
+  there before you repeat it, and keep the writes of a request in one
+  transaction, where only the `COMMIT` can be in doubt.
 - **A job** that meets it fails its attempt like with any other error. A worker
   that cannot fetch a job waits and counts nothing.
 
