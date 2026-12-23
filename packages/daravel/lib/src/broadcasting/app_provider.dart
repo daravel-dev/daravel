@@ -143,11 +143,13 @@ final class SingleAppProvider implements BroadcastAppProvider {
 /// Several applications given in code: `withBroadcasting(apps:
 /// ListAppProvider([...]))`.
 final class ListAppProvider implements BroadcastAppProvider {
-  /// The provider of [apps]; keys and ids must be unique.
+  /// The provider of [apps]; throws an [ArgumentError] when two of them have
+  /// the same id or the same key.
   ListAppProvider(Iterable<BroadcastApp> apps)
     : _byKey = {for (final app in apps) app.key: app},
       _byId = {for (final app in apps) app.id: app} {
-    if (_byKey.length != _byId.length) {
+    final count = apps.length;
+    if (_byKey.length != count || _byId.length != count) {
       throw ArgumentError('Broadcast apps need unique ids and keys.');
     }
   }

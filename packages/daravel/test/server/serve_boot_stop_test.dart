@@ -1,4 +1,6 @@
 @TestOn('!windows')
+// The program is compiled once, half a minute on a busy machine.
+@Timeout(Duration(minutes: 3))
 library;
 
 import 'dart:async';
@@ -8,6 +10,8 @@ import 'dart:io';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
+import '../support/compiled_program.dart';
+import '../support/temp_directory.dart';
 import 'support/free_port.dart';
 
 /// A stop asked for while the server still boots (#1037): what had booted is
@@ -18,24 +22,37 @@ void main() => stopWhileBooting(
 );
 
 /// The tests, of the server [script] runs with [environment] added, for
-/// the engine `package:daravel_native` runs them on (#762).
+/// the engine `package:daravel_native` runs them on (#762), whose program is
+/// not [compiled]: a kernel file has no native library.
 void stopWhileBooting(
   String script, {
   Map<String, String> environment = const {},
+  bool compiled = true,
 }) {
   final added = environment;
+  late Directory programs;
+  late String program;
+
+  setUpAll(() async {
+    programs = await Directory.systemTemp.createTemp('daravel_boot_stop_');
+    program = compiled ? await compileProgram(script, programs) : script;
+  });
+  tearDownAll(() => deleteTempDirectory(programs));
+
   Future<_Booting> start(Map<String, String> environment) async {
     final directory = await Directory.systemTemp.createTemp('daravel_boot_');
     addTearDown(() => directory.delete(recursive: true));
     final process = await Process.start(
       Platform.resolvedExecutable,
-      [script],
+      [program],
       environment: {
         'SERVED_DIRECTORY': directory.path,
         'APP_HOST': '127.0.0.1',
         'APP_PORT': '${await freePort()}',
         'APP_ISOLATES': '1',
         'BOOT_TAKES': '1500',
+        // The children of APP_PROCESSES may take long to start.
+        'SERVER_READY_TIMEOUT': '180s',
         ...added,
         ...environment,
       },

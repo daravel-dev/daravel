@@ -106,6 +106,16 @@ void main() {
     expect(await disk.exists('old.txt'), isFalse);
   });
 
+  test('deleteDirectory answers for either disk', () async {
+    await fallback.put('dir/a.txt', 'a');
+    expect(await disk.deleteDirectory('dir'), isTrue);
+    expect(await disk.exists('dir/a.txt'), isFalse);
+    await primary.put('dir/b.txt', 'b');
+    expect(await disk.deleteDirectory('dir'), isTrue);
+    expect(await disk.exists('dir/b.txt'), isFalse);
+    expect(await disk.deleteDirectory('dir'), isFalse);
+  });
+
   test('move leaves nothing on the fallback', () async {
     await disk.move('old.txt', 'moved.txt');
     expect(await disk.exists('old.txt'), isFalse);

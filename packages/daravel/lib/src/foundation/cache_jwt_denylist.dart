@@ -4,14 +4,15 @@ part of 'application.dart';
 /// isolate (a coordinator store) or every machine (`database`, Redis).
 ///
 /// The default denylist of `auth.jwt(...)`: the default cache store
-/// (`CACHE_STORE`), or, when that one is in memory (`memory`, `process`),
+/// (`CACHE_STORE`), or, for `process` and any store that each isolate keeps,
 /// the coordinator's `jwtDenylist` store: a token revoked on one isolate
 /// must be refused on all of them, and the ids must not share an LRU with
 /// application keys that could evict them (#169). A store that fails makes
 /// the guard fail, never admit: [contains] reads strictly
 /// ([StrictReadCacheStore]) and answers a store it cannot read with a
 /// [ServiceUnavailableHttpException]. An entry that is damaged
-/// ([DamagedCacheEntryException]) is a revocation all the same, since only
+/// ([DamagedCacheEntryException]), a file or the value of a database row
+/// ([DatabaseStore.getIntact]), is a revocation all the same, since only
 /// [add] writes one. A `file` store writes a revocation to the disk before
 /// [add] returns ([FileStore.putDurably]), so that a power failure seldom
 /// takes it back.
@@ -79,14 +80,16 @@ final class CacheJwtDenylist implements JwtDenylist {
     final store = this.store;
     return ServiceUnavailableHttpException.guard(() async {
       try {
-        final revoked = store is StrictReadCacheStore
-            ? await store.getStrict(key)
-            : await store.get(key);
+        final revoked = switch (store) {
+          DatabaseStore() => await store.getIntact(key),
+          StrictReadCacheStore() => await store.getStrict(key),
+          _ => await store.get(key),
+        };
         return revoked != null;
       } on DamagedCacheEntryException {
         // A store around it (tags) may keep entries of its own there, which
         // say nothing about this token.
-        if (store is! FileStore) {
+        if (store is! FileStore && store is! DatabaseStore) {
           rethrow;
         }
         return true;

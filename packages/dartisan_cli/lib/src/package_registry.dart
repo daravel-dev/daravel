@@ -142,7 +142,7 @@ const List<PackageManifest> officialPackages = [
     description:
         "Laravel's sessions (file or database), EncryptCookies and CSRF",
     aliases: ['session', 'sessions', 'csrf', 'cookies'],
-    registration: ['.withSession()'],
+    registration: ['.withSession(authenticateSessions: true)'],
     migrations: ['CreateSessionsTable'],
     env: [
       'SESSION_DRIVER=database',

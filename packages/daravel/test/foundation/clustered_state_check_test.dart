@@ -17,6 +17,31 @@ final class _SpyProvider extends ServiceProvider {
       container.make<Logger>().addHandler(handler);
 }
 
+/// A store of the application on the disk of the machine.
+final class _OnDisk implements MachineCacheStore {
+  _OnDisk(this.scope);
+
+  @override
+  final StateScope scope;
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+/// Adds the store `mine` with locks of each isolate.
+final class _LocksOfTheirOwn extends ServiceProvider {
+  const _LocksOfTheirOwn(this.make);
+
+  final CacheStore Function() make;
+
+  @override
+  void boot(Container container) => container.make<CacheManager>().extend(
+    'mine',
+    make,
+    lockStore: MemoryStore(),
+  );
+}
+
 /// Stores kept in one process (or, for `file`, on one machine).
 const Map<String, String> _unshared = {
   'CACHE_STORE': 'memory',
@@ -341,47 +366,99 @@ void main() {
       }
     });
 
-    test('APP_PROCESSES warns about a store of the application called `file` '
-        'that each isolate keeps for itself', () async {
-      Future<List<String>> warnings(
-        CacheStore Function(Container c)? own, [
-        Map<String, String> env = const {},
-      ]) async {
-        final outcome = await _serve(
-          {
-            ..._shared,
-            'CACHE_STORE': 'file',
-            'QUEUE_UNIQUE_LOCK_STORE': 'file',
-            ...env,
-          },
-          processes: 2,
-          configure: (builder) =>
-              own == null ? builder : builder.withCacheStore('file', own),
-          warnedOf: 'APP_PROCESSES',
-        );
-        // It starts, as it did before the warning.
-        expect(outcome.refused, isNull);
-        return outcome.warnings;
-      }
+    test('a store of the application counts by its scope and that of its '
+        'locks, whatever its name', () async {
+      final stores = <(int, CacheStore Function(Container c))>[
+        // How far each is shared: by none, the processes, the instances.
+        (0, (_) => MemoryStore()),
+        (0, (c) => ProcessStore(c.make<CoordinatorChannel>())),
+        (0, (_) => _OnDisk(StateScope.isolate)),
+        (1, (_) => FileStore('${_base.path}/own')),
+        (1, (_) => _OnDisk(StateScope.process)),
+        (2, (c) => DatabaseStore(c.make<DatabaseManager>())),
+      ];
+      for (final (env, processes, needed) in [
+        (const {'APP_CLUSTERED': 'true'}, null, 2),
+        (const <String, String>{}, 2, 1),
+      ]) {
+        for (final name in ['mine', 'file', 'database']) {
+          for (final (shared, make) in stores) {
+            Future<ConfigException?> refused([
+              Map<String, String> more = const {},
+            ]) async => (await _serve(
+              {
+                ...env,
+                'CACHE_STORE': name,
+                'CACHE_LIMITER': name,
+                'QUEUE_UNIQUE_LOCK_STORE': name,
+                ...more,
+              },
+              processes: processes,
+              configure: (builder) => builder
+                  .withCacheStore(name, make)
+                  .withRouting(
+                    api: (r) =>
+                        r.post('/a', (_) => 'a').idempotent(store: name),
+                  ),
+            )).refused;
 
-      expect(await warnings((_) => MemoryStore()), [
-        allOf(
-          startsWith('APP_PROCESSES=2'),
-          contains('CACHE_STORE=file, QUEUE_UNIQUE_LOCK_STORE=file'),
-        ),
-      ]);
-      expect(
-        await warnings((_) => MemoryStore(), {
-          'APP_PROCESSES_ALLOW_UNSHARED_STATE': 'true',
-        }),
-        isEmpty,
-      );
-      expect(await warnings(null), isEmpty);
-      expect(await warnings((_) => FileStore('${_base.path}/own')), isEmpty);
-      expect(
-        await warnings((c) => DatabaseStore(c.make<DatabaseManager>())),
-        isEmpty,
-      );
+            expect(
+              (await refused())?.message,
+              shared >= needed
+                  ? isNull
+                  : contains(
+                      'between them: CACHE_STORE=$name, CACHE_LIMITER=$name, '
+                      'QUEUE_UNIQUE_LOCK_STORE=$name, '
+                      'idempotent(store: $name).',
+                    ),
+              reason: '$env $name $shared',
+            );
+            if (name == 'mine') {
+              expect(
+                await refused({'APP_PROCESSES_ALLOW_UNSHARED_STATE': 'true'}),
+                isNull,
+                reason: '$env $shared',
+              );
+            }
+          }
+        }
+        // Values that every server sees, and locks of one isolate; and a
+        // store that nothing can say anything about.
+        for (final (make, message) in [
+          (
+            () => DatabaseStore(App.make<DatabaseManager>()),
+            contains(
+              'between them: CACHE_STORE=mine, QUEUE_UNIQUE_LOCK_STORE=mine.',
+            ),
+          ),
+          (() => throw StateError('no store'), isNull),
+        ]) {
+          final outcome = await _serve(
+            {
+              ...env,
+              'CACHE_STORE': 'mine',
+              'CACHE_LIMITER': 'mine',
+              'QUEUE_UNIQUE_LOCK_STORE': 'mine',
+            },
+            processes: processes,
+            configure: (builder) =>
+                builder.withProviders([_LocksOfTheirOwn(make)]),
+          );
+          expect(outcome.refused?.message, message, reason: '$env');
+        }
+      }
+    });
+
+    test('what the doctor of 1.31 calls is there', () async {
+      final app = Application.configure(basePath: _base.path)
+          .withEnv({'APP_ENV': 'testing', 'DB_DATABASE': ':memory:'})
+          .withCacheStore('process', (_) => FileStore('${_base.path}/own'))
+          .create();
+      await app.boot();
+      addTearDown(app.shutdown);
+      expect(app.isOwnSharedStore('memory'), isFalse);
+      expect(app.isOwnSharedStore('process'), isTrue);
+      expect(app.ownFileStoreAdvice(2), isNull);
     });
 
     test('refuses with several isolates too, before they start', () async {
@@ -641,6 +718,7 @@ void main() {
           'DB_DATABASE': '${_base.path}/app.sqlite',
           'QUEUE_UNIQUE_LOCK_STORE': 'shared',
           'APP_ISOLATES': '3',
+          'APP_PROCESSES_ALLOW_UNSHARED_STATE': 'true',
         },
         processes: 2,
         configure: (builder) => builder.withBindings(

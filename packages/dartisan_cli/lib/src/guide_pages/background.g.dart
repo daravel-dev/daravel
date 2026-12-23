@@ -38,8 +38,10 @@ a turn: an `increment` or a `touch` at the same moment can write the value
 it had read over theirs.
 `increment` on the `database` store counts only a whole number
 (digits, or a whole number stored as one) and otherwise leaves the value
-alone and throws, where Laravel's answers `false`; the `memory` and `file`
-stores count anything else as 0, as Laravel's array and file stores do.
+alone and throws, where Laravel's answers `false`; the `memory`, `process`
+and `file` stores cut a fraction off (3.7 counts as 3) and count a value that is
+no number as 0. That includes the string `'5'`, which Laravel's array and file
+stores count as 5.
 The `database` store's `key` and lock `owner` columns hold 255 characters:
 `acquireLock`, `add` and `increment` refuse a longer key with an
 `ArgumentError`, other writes fail with a `QueryException`. Cache values
@@ -115,7 +117,8 @@ key runs. When that refresh fails, the error is logged (the caller already
 has its value) and the key is not refreshed again for 5 seconds, so a
 failing loader does not run on every request; once the stale window is
 over, or with nothing stored, the value is computed inline and its error
-reaches the caller.
+reaches the caller. A refresh that never ends keeps the next one from its key
+for 15 minutes.
 `Cache.remember` lets one caller compute a missing value: concurrent
 misses in one isolate share that computation, and callers elsewhere poll
 for the value (every 10 ms at first, up to every 100 ms) until it is
@@ -307,7 +310,11 @@ keep the isolate busy with microtasks, so a timer around that loop (a
   `token.remaining` is the time left, for a client with a timeout of its own.
   `WithoutOverlapping` keeps its lock until `expiresAfter`. A worker whose job
   timed out and was released stops with exit code 1, so the process manager
-  starts a fresh one. A worker that ends for any other reason (`--max-time`,
+  starts a fresh one. It does so too when the queue's store is down and the
+  job can be neither released nor failed: the job stays reserved
+  until `retry_after`, and runs again then if it has tries left. The process
+  manager also sets the wait between two starts (see the units in
+  [Deployment](deployment.md)). A worker that ends for any other reason (`--max-time`,
   a stop signal) does not wait for such a handler either: once its
   application has shut down, the process ends, with whatever the handler
   still did. The same goes for any command whose jobs ran past their
@@ -478,7 +485,9 @@ does not stop:
 - A push that fails releases the unique-job lock it took, so the next dispatch
   of the unique job is not skipped. A debounced dispatch replaces the ones
   before it only once it is queued, so when its push fails they still run; when
-  the store fails just after the push, that is logged, and both may run. When the
+  the store fails just after the push, that is logged, and both may run; inside
+  a transaction on the connection of the cache table, when that is not the
+  default connection, it is thrown, so that the transaction rolls back. When the
   lock store is down at that moment too (the queue and the locks in one
   database that goes away just after the commit), the order is stored, its
   job is not queued, and its unique lock stays until `uniqueFor` has passed:
@@ -532,6 +541,13 @@ on):
   a debounced job must be safe to run twice. While that store is down, its jobs
   wait between tries as those of `WithoutOverlapping` do, and one on its last
   try runs, replaced or not: with `tries: 1`, the default, that is at once.
+  On MariaDB 11.6 or newer, with the locks in the `cache` table, a debounced
+  dispatch that does not wait for the commit (`beforeCommit()`,
+  `QUEUE_AFTER_COMMIT=false`) can undo the transaction it is in: when that has
+  read before, and the same job was dispatched elsewhere since, the server
+  refuses with error 1020. Let the dispatch wait for the commit, as it does by
+  default, give the transaction `attempts:`, or put the locks on Redis
+  (`QUEUE_UNIQUE_LOCK_STORE`).
 
 ### Pruning failed jobs and batches
 
@@ -871,7 +887,10 @@ run beside the first:
   which serves on.
 - The job waits two minutes for its next try, or its backoff when that is
   longer. By then the first handler has ended, so a worker in another process
-  does not run beside it either.
+  does not run beside it either. The wait counts towards `retryUntil`: a job
+  whose `retryUntil` passes meanwhile fails with `MaxAttemptsExceededException`
+  without another try. Leave more than two minutes after the timeout there, or
+  use `tries`.
 
 One warning in the log says so. A task that runs longer than those 30 seconds is
 cut off, as on `SIGTERM`. When the queue does not take the job back (its store is

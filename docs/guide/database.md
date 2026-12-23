@@ -886,7 +886,12 @@ several steps. Seeding (`--seed`) runs after the lock is released.
   that computes for five minutes without awaiting anything is silent too:
   the command then stops before the next migration.
 - When the lock's connection breaks during a migration, that migration
-  finishes and the command stops before the next one.
+  finishes and the command stops before the next one. Another release that
+  gets the lock meanwhile waits until the migration has finished, for
+  `DB_MIGRATION_LOCK_TIMEOUT` seconds at most, then leaves it out and prints
+  `Skipped:` with its name. This does not cover a migration whose
+  `withinTransaction` is false: the other release can start it a second time,
+  so write it in a way that bears that (`IF NOT EXISTS`).
 - PgBouncer in transaction mode is safe, because the lock belongs to a
   transaction and not to a session; its `idle_transaction_timeout`, when set,
   has to be longer than your migrations. Its pool needs two server
@@ -1343,9 +1348,10 @@ await DB.transaction(() async {
 <!-- /include -->
 
 Transactions follow the zone: nested calls become savepoints, and
-after-commit callbacks (`App.make<DatabaseManager>().afterCommit(...)`, used
-by queued jobs and `Event.dispatchAfterCommit`) run only when the outer
-transaction commits.
+after-commit callbacks (`DB.afterCommit(callback)`, used by queued jobs and
+`Event.dispatchAfterCommit`) run only when the outer transaction commits, and
+at once outside a transaction. `DB.afterRollback(callback)` is the other way
+round: it undoes work outside the database when its level rolls back.
 
 `DB.transactionLevel()` says how many levels are open (Laravel's
 `DB::transactionLevel()`: 0 outside, 1 in a transaction, one more per
@@ -1533,6 +1539,67 @@ back and no order is written. Three more things to know:
 - `product.decrement('stock')` on a model has no such condition.
 - `product.stock` still holds the value read before; `await
   product.refresh()` reads the new one.
+
+### Updating or deleting some of the rows
+
+`update`, `increment`, `decrement` and `delete` on a query write the rows of
+its own table that `get()` would return: a `limit` with its order, an
+`offset` and the joins count, on `DB.table(...)`, on model queries (soft
+deletes, `restore` and `forceDelete` too) and on relation queries.
+
+<!-- include: packages/daravel/test/docs/database_examples_test.dart#some-of-the-rows -->
+```dart
+// The oldest draft, and no other.
+final deleted = await Post.query()
+    .where(Post.cols.published.eq(false))
+    .orderBy(Post.cols.id)
+    .limit(1)
+    .delete();
+// The posts of one author, found through another table.
+final published = await Post.query()
+    .join('users', 'users.id', '=', 'posts.user_id')
+    .where(User.cols.email.eq('budi@example.com'))
+    .update({'published': true});
+```
+<!-- /include -->
+
+| Database | With a limit | With a join |
+| :-- | :-- | :-- |
+| MySQL, MariaDB | `DELETE ... ORDER BY ... LIMIT` | `DELETE posts FROM posts INNER JOIN ...` |
+| SQLite | the rows by their `_rowid_`, from a subquery | the same |
+| PostgreSQL | the rows by `tableoid` and `ctid`, from a subquery that locks them | the same |
+
+What the statement cannot honour throws an `UnsupportedError`, and nothing is
+written:
+
+- `groupBy`, `having`, `union`, `fromSub`, `distinct` with a limit or an
+  offset, and `lockForUpdate` or `sharedLock` with a join;
+- a limit or an offset with an order by the number of a selected column
+  (`orderByRaw('1')`), or by a selected alias beside an aggregate;
+- over a join, a value for a column of another table
+  (`update({'users.name': 'x'})`): only the query's own table is written;
+- on MySQL and MariaDB, `offset`, a limit with a join, and a limit with an
+  order by a selected alias (`withCount`);
+- on PostgreSQL, `rightJoin`.
+
+Read the keys first in these cases (`pluck('id')`), and write the rows with
+`whereIn('id', keys)`. A SQLite table made `WITHOUT ROWID` has no `_rowid_`: a
+limit or a join on it is a `QueryException` that names that column. An order
+without a limit or an offset is left out, and the selected columns are only
+read when the order names one.
+
+Workers that claim rows with `where(...).limit(10).update(...)` at the same
+time take different rows. PostgreSQL needs two statements for a write with a
+limit, an offset or a join, in one transaction: the first locks the rows, the
+second writes them. Inside `DB.transaction` they run in a savepoint.
+
+Three things the query builder cannot see. A SQLite table that declares a
+column of its own named `_rowid_` hides the row's address: a limit or a join
+writes every row with the same value there. A PostgreSQL foreign table over a
+partitioned remote table has the same address for rows of different
+partitions. And a selected function that returns several rows (`unnest`) does
+not count: a limit counts the rows of the table. Write by key in these cases
+too.
 
 ## Matching a pattern
 
@@ -2121,19 +2188,21 @@ date column. Laravel 11's shortcuts compare with the current time, read from
 
 Each has an `orWhere…` form, on `DB.table(...)` and on model queries.
 
-A `DateTime` bound to a query (in `where`, `insert`, `update` or raw SQL)
-is sent in UTC, and so is each one in a list for a PostgreSQL array. In a
-`date` column that is the day in UTC: on a machine east of UTC,
+A `DateTime` bound to a query (in `where`, `insert`, `update` or raw SQL) is
+sent in UTC, and so is each one in a list for a PostgreSQL array. In a `date`
+column that is the day in UTC: on a machine east of UTC,
 `DateTime(2024, 1, 2)` is January 1st, so write a day as
-`DateTime.utc(2024, 1, 2)`. On SQLite and MySQL a `DateTime` is written as
-Laravel's `Grammar::getDateFormat()` writes it, `Y-m-d H:i:s` without
-fractions of a second, which is also what model casts and timestamps store:
-SQLite compares dates as text, so one format keeps
-`where('ends_at', '>=', now)` right. Daravel 1.26 and earlier bound ISO 8601
-on SQLite
+`DateTime.utc(2024, 1, 2)`. A PostgreSQL text column stores ISO 8601,
+`2024-07-01T17:30:00.000Z`.
+
+On SQLite and MySQL a `DateTime` is written as Laravel's
+`Grammar::getDateFormat()` writes it, `Y-m-d H:i:s` without fractions of a
+second, which is also what model casts and timestamps store: SQLite compares
+dates as text, so one format keeps `where('ends_at', '>=', now)` right.
+Daravel 1.26 and earlier bound ISO 8601 on SQLite
 (`2026-11-05T17:40:36.052371Z`), which sorts after any value of the same day.
-Such values still read back as dates; to make them compare correctly,
-rewrite them once per column:
+Such values still read back as dates; to make them compare correctly, rewrite
+them once per column:
 
 ```sql
 UPDATE attempts SET submitted_at = strftime('%Y-%m-%d %H:%M:%S', submitted_at)
@@ -2234,9 +2303,11 @@ only; MySQL and MariaDB lock every row they count, as in Laravel.
 
 `count()` and the other aggregates read a union, or a query with `having`,
 the same way: `sum('total')` adds up the `total` column of its rows, and
-its `limit` holds. Raw SQL (`sum(DB.raw('n * 2'))`) reads those rows too, and
-over a join without a `select()` they hold the columns of the query's own
-table alone: write `sum('item_id')`, or select what is summed. `distinct().count()` is the number of distinct rows.
+its `limit` holds. Raw SQL (`sum(DB.raw('n * 2'))`) reads those rows too.
+Over a join without a `select()` a column name, `sum('item_id')` or
+`sum(DB.raw('item_id'))`, may be one of any table, and must be in only one of
+them; other raw SQL finds the columns of the query's own table alone, so select
+what is summed. `distinct().count()` is the number of distinct rows.
 Laravel ignores the `distinct()` there and in the total of `paginate()`.
 After `groupBy()` alone, `count()` is the count of the first group, as in
 Laravel; the number of groups is `(await query.get()).length`, or the total

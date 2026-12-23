@@ -291,6 +291,13 @@ yang kelima dalam satu menit adalah crash loop: server berhenti, dan
 `Application.serveWith` mengembalikan exit code 1, yang dipasang
 `bin/server.dart` hasil generate sebagai exit code proses.
 
+Di Windows, jalankan beberapa proses berisi satu isolate (`APP_PROCESSES`
+dengan `APP_ISOLATES=1`, [di bawah](#beberapa-proses)). Dengan beberapa
+isolate dalam satu proses, jalankan ulang server setelah sebuah worker crash
+di sana, atau setelah rolling restart terpaksa mematikan worker yang
+terblokir: sejak itu sebagian koneksi baru tidak pernah dijawab, walaupun
+worker penggantinya sudah berjalan.
+
 ### Isolate yang berjalan pada saat yang sama
 
 Semua isolate dalam satu proses adalah satu grup bagi Dart VM: isolate
@@ -421,16 +428,26 @@ Proses yang dijalankan lagi tetapi tidak listen dalam `SERVER_READY_TIMEOUT`
 masih berjalan setelah `SHUTDOWN_TIMEOUT` (di Windows langsung dimatikan
 paksa). Itu juga dihitung sebagai henti seperti itu, dan jeda sebelum percobaan
 berikutnya makin panjang bila start macet berturut-turut, paling lama 32 detik. Proses lain tetap melayani, dan
-[swap](#berganti-ke-rilis-baru) bisa mengambil alih kapan saja. Setiap
+[swap](#berganti-ke-rilis-baru) bisa mengambil alih kapan saja. Bila tidak ada
+yang melayani, lima start berturut-turut yang tidak sampai listen juga
+menghentikan server dengan exit code 1, berapa pun lamanya: dengan dua proses
+dan timeout bawaan setelah kira-kira tiga menit. Process manager lalu
+menjalankannya dari awal. Selama program lain memakai port milik proses yang
+berhenti, proses itu tidak dijalankan: galat di log menyebut port-nya, dan tiap
+percobaan dihitung sebagai satu henti lagi dan sebagai start seperti itu.
+Database yang mati bukan alasan untuk berhenti: proses-prosesnya tetap listen
+tanpanya, dan `/up/ready` menjawab 503 sampai database itu kembali. Hanya
+aplikasi yang menunggu database di boot-nya sendiri (service provider yang
+menjalankan query) yang tidak sampai ke sana. Setiap
 proses punya penyimpanan cache `process`, rate limit, dan lock sendiri, sehingga
 server menolak start sampai `CACHE_STORE`, `CACHE_LIMITER`, dan
 `QUEUE_UNIQUE_LOCK_STORE` menunjuk ke `database` atau Redis
 (`APP_PROCESSES_ALLOW_UNSHARED_STATE=true` menerima state per proses).
-Penyimpanan buatan sendiri (`withCacheStore`) bernama `memory`, `array`, atau
-`process` dinilai menurut scope-nya: diterima bila `StateScope.cluster`
-(`CACHE_LIMITER=process`, juga bila tidak diset, selalu berarti penyimpanan
-bawaan). Yang bernama `file` diterima seperti penyimpanan bawaannya, dengan peringatan di
-log bila scope-nya isolate.
+Penyimpanan dinilai menurut `scope` nilai dan lock-nya, apa pun namanya, juga
+yang buatan sendiri (`withCacheStore`, `CacheManager.extend`): proses-proses
+berbagi yang ber-scope `StateScope.cluster`, dan yang ada di disk dan
+mengimplementasikan `MachineCacheStore`, seperti penyimpanan `file`. `CACHE_LIMITER=process`, juga bila tidak diset, selalu
+berarti penyimpanan bawaan.
 Gabungkan dengan `APP_ISOLATES` untuk endpoint yang terikat I/O: empat
 proses berisi dua isolate di mesin delapan core. Platform container
 melakukan hal yang sama dengan replika; pakai satu proses per replika di
@@ -567,10 +584,8 @@ satu mesin: replika jarang berbagi direktorinya, sehingga
 menerimanya, karena proses-proses di satu mesin berbagi direktori itu).
 Replika yang penyimpanan `file`-nya ada di storage bersama butuh
 `APP_PROCESSES_ALLOW_UNSHARED_STATE=true`, yang juga mematikan pemeriksaan
-dua setelan lainnya. Penyimpanan buatan sendiri (`withCacheStore`) dengan
-salah satu nama ini ditolak kecuali scope-nya `StateScope.cluster`; yang
-ditambahkan `CacheManager.extend` dengan nama itu selalu ditolak. Penyimpanan
-dengan nama lain tidak diperiksa. Mode maintenance
+dua setelan lainnya. Penyimpanan buatan sendiri ditolak
+kecuali scope-nya `StateScope.cluster`, apa pun namanya. Mode maintenance
 adalah state lain yang akan disimpan setiap replika untuk dirinya sendiri:
 simpan di penyimpanan bersama dengan `APP_MAINTENANCE_DRIVER=cache`
 ([Beberapa server](#beberapa-server)).
@@ -1152,6 +1167,24 @@ Belum dilayani oleh engine ini:
   `DARAVEL_ENGINE`.
 - `ServerEngine.acceptedConnections` tetap 0.
 
+Library native itu menulis barisnya sendiri ke stderr, sebagai teks biasa dan
+tidak lewat log Daravel: `warning(zio): unexpected error: .PIPE (32) - please
+file a bug report: ...` untuk sebagian klien yang memutus koneksinya. Baris
+itu bukan kesalahan aplikasi, dan tidak ada setting yang mematikannya. Dalam
+satu uji dengan 12 klien per detik yang memutus koneksi, tertulis sekitar
+3.000 baris per jam, jadi batasi log itu. Di systemd 253 atau yang lebih baru,
+`LogFilterPatterns=~^warning[(]zio[)]:` di bagian `[Service]` pada unit
+membuang hanya baris-baris ini; di versi yang lebih lama, `SystemMaxUse=` di
+`journald.conf` membatasi seluruh journal. Dengan driver `json-file` milik
+Docker, yang secara bawaan menyimpan semuanya, pasang
+`--log-opt max-size=10m --log-opt max-file=3` (`logging:` di Compose).
+
+Di engine ini heap Dart sebuah server di bawah beban tetap bisa naik selama
+sekitar setengah jam setelah start, sampai full collection pertamanya, lalu
+tetap rata: itu bukan memory leak. Dalam uji dua jam dengan dua isolate per
+proses, heap naik dari 42 ke 71 MB dalam 35 menit, lalu kembali ke 42 MB dan
+bertahan di sana.
+
 ### Yang dihemat
 
 Waktu CPU proses server per request, untuk build AOT yang sama di kedua
@@ -1496,7 +1529,8 @@ Saat runtime, set `DARAVEL_ENV_ENCRYPTION_KEY` (atau
 `LARAVEL_ENV_ENCRYPTION_KEY`) dan aplikasi mendekripsi `.env.encrypted` dan
 `.env.{APP_ENV}.encrypted` di memori saat boot; tidak ada `.env` biasa yang
 ditulis ke disk. `.dockerignore` yang dihasilkan meloloskan file terenkripsi
-ke dalam image. Kunci yang salah menghentikan boot dengan error yang jelas,
+ke dalam image. Kunci yang salah atau file yang
+rusak, juga yang kosong, menghentikan boot dengan error yang jelas,
 dan `dartisan doctor` memperingatkan bila sebuah file terenkripsi tidak
 punya kunci.
 
@@ -1754,6 +1788,7 @@ User=daravel
 WorkingDirectory=/srv/api/current
 ExecStart=/srv/api/current/bin/dartisan queue:work --max-time=3600
 Restart=always
+RestartSec=2
 TimeoutStopSec=90
 
 # /etc/systemd/system/api-schedule.service
@@ -1762,11 +1797,24 @@ User=daravel
 WorkingDirectory=/srv/api/current
 ExecStart=/srv/api/current/bin/dartisan schedule:work
 Restart=always
+RestartSec=2
 ```
 
 `--max-time` me-restart queue worker setiap jam, dan `dartisan queue:restart`
 meminta worker yang sedang berjalan keluar setelah job-nya selesai (misalnya
 di akhir deploy). Set `TimeoutStopSec` di atas durasi job terlama.
+
+Worker juga berakhir, dengan exit code 1, bila sebuah job melewati `timeout`
+dan masih bisa dijalankan lagi. Worker tidak menunggu dulu sebelum berakhir:
+jeda antara dua start adalah urusan process manager. Pertahankan
+`RestartSec=2`: dengan bawaan systemd yang 100 ms, worker yang berakhir lima
+kali dalam 10 detik (misalnya karena job dengan timeout satu detik) tidak
+dijalankan lagi sama sekali (`StartLimitBurst`). Di container pakai
+`restart: unless-stopped` (Docker menunggu makin lama setiap kali worker cepat
+berakhir) atau `restartPolicy: Always` di Kubernetes; `on-failure` tidak
+menjalankan lagi worker yang berakhir karena `--max-time`, yang exit code-nya
+0. Worker yang dijalankan saat store antreannya mati tidak berakhir: ia
+bertanya lagi dengan jeda yang makin panjang.
 
 Caddy mengakhiri TLS (sertifikat otomatis) dan mengompresi respons.
 `/etc/caddy/Caddyfile`:
@@ -1859,7 +1907,8 @@ menghapus key itu. Setiap isolate server membaca store paling banyak
 sekali per detik; setelah pembacaan pertamanya ia membaca di latar
 belakang, sehingga request tidak menunggu. Store itu harus dipakai
 bersama oleh server-server (`redis`, `database`, store `file` di storage
-bersama): `down` dan `up` menolak store `memory` dan `process`, yang hidup
+bersama): `down` dan `up` menolak store milik satu isolate atau satu proses
+(`memory`, `process`), yang hidup
 di proses command itu sendiri, dan boot di luar `APP_ENV=testing`
 mencatat peringatan untuk keduanya. Nama store yang tidak dikenal
 menggagalkan boot.
@@ -1877,14 +1926,31 @@ keluar dengan kode 1 bila store gagal, seperti command Laravel.
 
 Aplikasi Laravel melihat state yang sama bila keduanya memakai satu Redis
 dengan `REDIS_PREFIX` dan `CACHE_PREFIX` yang sama (`cache.prefix` Laravel,
-`laravel-cache-` untuk `APP_NAME` Laravel), dan `REDIS_SERIALIZER=php`
-agar keduanya bisa membaca payload itu
-([Redis](redis.md#bersama-laravel-di-redis-yang-sama)). Jangan berbagi
-tabel cache `database` dan prefix dengan Laravel untuk ini: Daravel
-membaca teks `serialize()` Laravel di sana sebagai miss, dan `unserialize`
-Laravel gagal pada JSON yang ditulis Daravel, sehingga setelah `down` dari
-Daravel setiap request Laravel gagal. Pakai `CACHE_PREFIX` yang berbeda
-untuk masing-masing pada tabel bersama.
+`laravel-cache-` untuk `APP_NAME` Laravel), dan `REDIS_SERIALIZER=php` agar
+keduanya bisa membaca payload itu
+([Redis](redis.md#bersama-laravel-di-redis-yang-sama)).
+
+Pada store `database` yang berbagi tabel `cache` dan `CACHE_PREFIX` dengan
+Laravel, dengan `APP_MAINTENANCE_DRIVER=cache` di kedua sisi, hanya satu arah
+yang berfungsi. Daravel membaca apa yang ditulis `php artisan down`: ia ikut
+down dengan opsi yang sama, sampai ada `up` di salah satu sisi. Secret-nya
+satu untuk keduanya, cookie bypass-nya milik masing-masing aplikasi. Path yang
+dikecualikan middleware Laravel dari maintenance mode (misalnya `api/*`)
+termasuk dalam yang ditulisnya, jadi path itu tetap terbuka di Daravel juga.
+
+Laravel tidak bisa membaca apa yang ditulis `dartisan down` di sana. Sampai
+`dartisan up` dijalankan, semua yang menanyakan ke Laravel apakah ia sedang
+down akan gagal: request, queue worker, dan tugas terjadwalnya, juga
+`php artisan down` dan `php artisan up`. Jadi matikan keduanya dengan
+`php artisan down`, atau pisahkan keduanya: store lain di
+`APP_MAINTENANCE_STORE`, atau `CACHE_PREFIX` yang berbeda untuk masing-masing.
+Dengan prefix saja, `cache:clear` di salah satu sisi tetap mengosongkan
+seluruh tabel dan mengakhiri maintenance keduanya.
+
+Entri yang ada tetapi tidak bisa dibaca, misalnya karena rusak, berarti down
+tanpa opsi: tidak ada yang bisa melewatinya, hanya route health yang menjawab,
+dan setiap isolate server mencatat satu peringatan di log. `dartisan up`
+menghapusnya.
 
 ## Daftar periksa produksi
 

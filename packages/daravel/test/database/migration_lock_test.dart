@@ -5,6 +5,7 @@ import 'package:daravel/daravel.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
+import '../support/temp_directory.dart';
 import 'support/test_databases.dart';
 
 /// Two releases that migrate at once: the second waits for the first and
@@ -61,7 +62,7 @@ void main() {
 
       setUp(() async {
         base = Directory.systemTemp.createTempSync('daravel_migration_lock');
-        addTearDown(() => base.deleteSync(recursive: true));
+        addTearDown(() => deleteTempDirectory(base));
         await SchemaBuilder(await release().executor()).dropAllTables();
       });
 
@@ -162,6 +163,35 @@ void main() {
         },
       );
 
+      test('a migration recorded meanwhile is left out, and named', () async {
+        final db = release();
+        final log = <String>[];
+        final skipped = <String>[];
+        // What a process that lost its lock does, in the place of one.
+        final migrator = Migrator(db, [
+          _Records(db, 'b'),
+          _Slow('b', log),
+          _Slow('c', log),
+        ]);
+        Future<List<String>> locked(Future<List<String>> Function() work) =>
+            migrator.locked(work, onSkipped: skipped.add);
+        expect(await locked(migrator.run), ['records', 'c']);
+        expect(skipped, ['b']);
+        expect(log, ['c up']);
+
+        // Back: `records` comes first here, and takes the row of `b` away.
+        log.clear();
+        skipped.clear();
+        await db.table('migrations').where('migration', 'records').delete();
+        await db.table('migrations').insert({
+          'migration': 'records',
+          'batch': 1,
+        });
+        expect(await locked(migrator.reset), ['records', 'c']);
+        expect(skipped, ['b']);
+        expect(log, ['c down']);
+      });
+
       test('off takes no lock', () async {
         final gate = Completer<void>();
         final db = release();
@@ -198,7 +228,7 @@ void main() {
 
   test('a killed process leaves no lock behind', () async {
     final base = Directory.systemTemp.createTempSync('daravel_migration_kill');
-    addTearDown(() => base.deleteSync(recursive: true));
+    addTearDown(() => deleteTempDirectory(base));
     final path = p.join(base.path, 'app.sqlite');
     // Not `dart run`, which takes the SQLite library from the tests beside
     // this one (#1002).
@@ -208,9 +238,11 @@ void main() {
     ]);
     addTearDown(process.kill);
     unawaited(process.stderr.drain<void>());
+    // It compiles Daravel first, a minute on a busy machine.
     await process.stdout
         .transform(const SystemEncoding().decoder)
-        .firstWhere((text) => text.contains('held'));
+        .firstWhere((text) => text.contains('held'))
+        .timeout(const Duration(minutes: 3));
 
     DatabaseManager db(String wait) {
       final manager = DatabaseManager(
@@ -236,7 +268,7 @@ void main() {
     process.kill(ProcessSignal.sigkill);
     await process.exitCode;
     expect(await Migrator(db('5'), [_Slow('a', [])]).run(), ['a']);
-  });
+  }, timeout: const Timeout(Duration(minutes: 4)));
 
   test('an in-memory database has nobody to wait for', () async {
     DatabaseManager memory() {
@@ -305,7 +337,7 @@ void main() {
 
   test('a lock file that cannot be written is named', () async {
     final base = Directory.systemTemp.createTempSync('daravel_lock_file');
-    addTearDown(() => base.deleteSync(recursive: true));
+    addTearDown(() => deleteTempDirectory(base));
     final path = p.join(base.path, 'app.sqlite');
     // As a directory this user may not write to, for root too.
     Directory('$path-migrate').createSync();
@@ -326,7 +358,7 @@ void main() {
 
   test('a lock file of another user is no lock, and says so', () async {
     final base = Directory.systemTemp.createTempSync('daravel_lock_user');
-    addTearDown(() => base.deleteSync(recursive: true));
+    addTearDown(() => deleteTempDirectory(base));
     final path = p.join(base.path, 'app.sqlite');
     final lock = File('$path-migrate')..createSync();
     Process.runSync('chmod', ['444', lock.path]);
@@ -417,6 +449,25 @@ final class _Slow extends Migration {
     await _work();
     await schema.dropIfExists(name);
   }
+}
+
+/// Records the migration [other] as run, and its `down` as not run.
+final class _Records extends Migration {
+  const _Records(this.db, this.other);
+
+  final DatabaseManager db;
+  final String other;
+
+  @override
+  String get name => 'records';
+
+  @override
+  Future<void> up(SchemaBuilder schema) =>
+      db.table('migrations').insert({'migration': other, 'batch': 1});
+
+  @override
+  Future<void> down(SchemaBuilder schema) =>
+      db.table('migrations').where('migration', other).delete();
 }
 
 final class _Broken extends Migration {

@@ -148,6 +148,7 @@ final class TieredStore
         ReplacingCacheStore,
         WindowCounterStore,
         RateCounterStore,
+        CounterForgettingCacheStore,
         TaggableCacheStore,
         LockRefreshingCacheStore,
         StrictReadCacheStore {
@@ -397,6 +398,9 @@ final class TieredStore
   @override
   Future<({int hits, DateTime resetAt})?> currentWindow(String key) =>
       shared.currentWindow(key);
+
+  @override
+  Future<void> forgetCounter(String key) => shared.forget(key);
 
   @override
   Future<({bool allowed, int remaining, Duration resetIn, Duration retryAfter})>

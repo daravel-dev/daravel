@@ -24,6 +24,9 @@ const _orderedForNothing =
 const _joinedColumns =
     'Laravel selects `*` here, two columns named `id`, which MySQL refuses; '
     'Daravel the columns of the table alone, as both do to count a page';
+const _rawExpression =
+    'Laravel selects the expression, which has no name to be read by, and '
+    'fails; Daravel reads the columns of the table';
 const _orderedGroups =
     'Laravel reads the first group in the order of the query; Daravel '
     'reads the first one the database gives, as it leaves the order out';
@@ -36,6 +39,7 @@ const _differences = <String, (String, Set<String>)>{
   'locked': (_postgresLock, {'pgsql'}),
   'locked-shared': (_postgresLock, {'pgsql'}),
   'locked-grouped': (_postgresLock, {'pgsql'}),
+  'sum-having-join-raw-expression': (_rawExpression, {'mysql', 'pgsql'}),
   'count-having-join': (_joinedColumns, {'mysql', 'pgsql', 'sqlite'}),
   'count-union-ordered': (_orderedForNothing, {'mysql', 'pgsql', 'sqlite'}),
   'count-grouped-ordered': (_orderedGroups, {'mysql', 'pgsql', 'sqlite'}),
@@ -51,6 +55,7 @@ const _outcomes = <String, Object?>{
     ],
   },
   'count-distinct': {'value': 3},
+  'sum-having-join-raw-expression': {'value': 28},
 };
 
 /// Records each statement, and answers an aggregate with 9 and a page with
@@ -161,13 +166,17 @@ Future<Map<String, Object?>> _finish(
     );
     return {'total': page.total, 'data': page.items};
   }
+  final column = switch (args.firstOrNull) {
+    {'raw': final String sql} => RawExpression(sql),
+    final name => name ?? '*',
+  };
   return {
     'value': switch (method) {
-      'count' => await query.count(args.firstOrNull ?? '*'),
-      'sum' => await query.sum(args.single!),
-      'avg' => await query.avg(args.single!),
-      'min' => await query.min(args.single!),
-      'max' => await query.max(args.single!),
+      'count' => await query.count(column),
+      'sum' => await query.sum(column),
+      'avg' => await query.avg(column),
+      'min' => await query.min(column),
+      'max' => await query.max(column),
       _ => throw UnsupportedError('$method'),
     },
   };
@@ -231,7 +240,7 @@ void main() {
         if (RegExp(r"^    '(\[.*\])',$").firstMatch(line) case final match?)
           jsonDecode(match.group(1)!),
     ];
-    expect(cases, hasLength(42));
+    expect(cases, hasLength(45));
     expect([for (final row in rows) row.sublist(0, 3)], cases);
     expect({for (final row in rows) row[0]}, hasLength(rows.length));
     expect({for (final row in rows) row[0]}, containsAll(_differences.keys));

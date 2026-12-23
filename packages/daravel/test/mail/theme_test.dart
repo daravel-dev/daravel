@@ -35,6 +35,17 @@ final class Reset extends Notification {
 void main() {
   const theme = MailTheme(appName: 'Shop', appUrl: 'https://shop.test');
 
+  test('the color of a button is escaped like its label and URL', () {
+    const color = 'a"b<c>&d';
+    for (final html in [
+      theme.button('Pay', 'https://x.test', color: color),
+      theme.render(mailButton('Pay', 'https://x.test', color: color)),
+    ]) {
+      expect(html, contains('class="button button-a&quot;b&lt;c&gt;&amp;d"'));
+      expect(html, contains('background-color: #18181b'));
+    }
+  });
+
   test('components render as Laravel\'s, with escaped content', () {
     final html = theme.render(
       '${mailButton('Pay <now>', 'https://x.test/?a=1&b="2"', color: 'error')}\n\n'

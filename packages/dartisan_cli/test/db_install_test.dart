@@ -48,6 +48,28 @@ void main() {
       );
     });
 
+    test('a call that is there with other arguments is not added again', () {
+      final session = officialPackages.firstWhere(
+        (manifest) => manifest.package == 'daravel_session',
+      );
+      final driver = DriverPackage(
+        package: session.package,
+        title: session.title,
+        connection: session.id,
+        registration: session.registration,
+        env: session.env,
+      );
+      final fresh = registerDriver(newBootstrap(), driver)!;
+      expect(fresh, contains('.withSession(authenticateSessions: true)'));
+      for (final call in [
+        '.withSession()',
+        ".withSession(csrfExcept: ['*'])",
+      ]) {
+        final given = fresh.replaceFirst(session.registration.single, call);
+        expect(registerDriver(given, driver), given);
+      }
+    });
+
     test('is idempotent and leaves registered drivers alone', () {
       final once = registerDriver(newBootstrap(), driverPackages['sqlite']!)!;
       expect(registerDriver(once, driverPackages['sqlite']!), once);

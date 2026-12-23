@@ -62,6 +62,14 @@ void main() {
     await Future.wait(<Future<void>>[
       for (var i = 0; i < 100; i++) ...[store.put('k$i', i), store.flush()],
     ]);
+    final cache = Directory(p.join(temp.path, 'cache'));
+    expect([
+      if (cache.existsSync())
+        for (final entity in cache.listSync(recursive: true))
+          if (entity.path.endsWith('.tmp')) entity.path,
+    ], isEmpty);
+    await store.put('after', 1);
+    expect(await store.get('after'), 1);
   });
 
   test(

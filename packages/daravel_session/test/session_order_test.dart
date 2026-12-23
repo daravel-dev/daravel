@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:crypto/crypto.dart';
 import 'package:daravel/daravel.dart';
 import 'package:daravel_session/daravel_session.dart';
+import 'package:daravel_session/src/session.dart' show SessionOutage;
 import 'package:test/test.dart';
 
 /// Requests of one session that give it a new id, or end it: every order
@@ -165,6 +166,33 @@ void main() {
         both: true,
         interruptions: 2,
       );
+    }
+  });
+
+  test('a session with an old password ends, and not where it moved', () async {
+    Future<void> stale(Session session) async {
+      await session.endHere();
+      await session.save();
+    }
+
+    var stayed = 0;
+    await inEveryOrder([move, stale], (store, ended) {
+      for (final request in ended) {
+        if (request.body == stale) {
+          expect(holds(store, request.session.id), isFalse);
+        } else if (!request.session.isGone) {
+          // The request that changed the password: its session goes on.
+          expect(holds(store, request.session.id), isTrue);
+          stayed++;
+        }
+      }
+    });
+    expect(stayed, isPositive);
+    for (final other in [logout, (Session session) => session.save()]) {
+      await inEveryOrder([
+        other,
+        stale,
+      ], (store, _) => expect(holds(store), isFalse));
     }
   });
 

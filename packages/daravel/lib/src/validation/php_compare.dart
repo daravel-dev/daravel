@@ -350,7 +350,8 @@ bool _isObject(Object? value) =>
 /// - a bool against anything compares truthiness;
 /// - null against a string is `'' == string`, against anything else
 ///   truthiness;
-/// - numbers and numeric strings compare as numbers;
+/// - numbers and numeric strings compare as numbers, two strings whose
+///   numbers are too large to tell them apart as text ([PhpLooseString]);
 /// - a number against a non-numeric string compares the number's string;
 /// - two other strings compare as text;
 /// - two arrays compare key by key, loosely; an array against a number or
@@ -373,8 +374,7 @@ bool phpLooseEquals(Object? a, Object? b) {
     return phpNumbersEqual(a, b);
   }
   if (a is String && b is String) {
-    final (x, y) = (phpNumeric(a), phpNumeric(b));
-    return x != null && y != null ? phpNumbersEqual(x, y) : a == b;
+    return PhpLooseString(a).equals(b);
   }
   if (a is num && b is String) {
     final y = phpNumeric(b);
@@ -608,6 +608,11 @@ final class PhpValueIndex {
   int _emptyArrays = 0;
   final _NumberCounts _numbers = _NumberCounts();
   final _NumberCounts _numericStrings = _NumberCounts();
+  // The numeric strings again, by what [PhpLooseString] compares two of
+  // them by: those within reach, and the floats of those marked as
+  // overflowed.
+  final _NumberCounts _exactStrings = _NumberCounts();
+  final Map<double, int> _beyondStrings = {};
   final Map<String, int> _otherStrings = {};
   final Map<String, int> _numberForms = {};
   final List<Object?> _arrays = [];
@@ -634,6 +639,13 @@ final class PhpValueIndex {
       case final String s:
         if (phpNumeric(s) case final n?) {
           _numericStrings.add(n);
+          final loose = PhpLooseString(s);
+          final number = loose.number!;
+          if (loose._beyond) {
+            _count(_beyondStrings, number.toDouble());
+          } else {
+            _exactStrings.add(number);
+          }
         } else {
           _count(_otherStrings, s);
         }
@@ -689,7 +701,7 @@ final class PhpValueIndex {
       final n? =>
         (phpTruthy(s) ? _trueBools : _falseBools) +
             _numbers.equal(n) +
-            _numericStrings.equal(n),
+            _stringsEqual(PhpLooseString(s)),
       null =>
         (phpTruthy(s) ? _trueBools : _falseBools) +
             (s.isEmpty ? _nulls : 0) +
@@ -705,6 +717,21 @@ final class PhpValueIndex {
     // `true`, as `true` equals it), and nothing else.
     _ => _trueBools,
   };
+
+  // How many of the numeric strings `==` the numeric string [value], as
+  // [PhpLooseString.equalsLoose] decides for each.
+  int _stringsEqual(PhpLooseString value) {
+    final number = value.number!;
+    if (number is double && number.isInfinite) {
+      return _identical[('string', value.text)] ?? 0;
+    }
+    if (!value._beyond) {
+      return _exactStrings.equal(number) +
+          (number is double ? _beyondStrings[number] ?? 0 : 0);
+    }
+    return (_exactStrings._doubles[number] ?? 0) +
+        (_identical[('string', value.text)] ?? 0);
+  }
 
   /// How many of the values `===` [value].
   int identical(Object? value) => switch (_identityKey(value)) {

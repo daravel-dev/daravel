@@ -8,11 +8,16 @@ import 'package:test/test.dart';
 
 import '../auth/auth_test.dart' show CreateUsers, TestUser;
 
-/// `CACHE_STORE=file`, over the guard: what a request with a token gets
-/// when the file of its revocation is damaged.
+/// `CACHE_STORE=file` and `database`, over the guard: what a request with a
+/// token gets when the entry of its revocation is damaged.
 void main() {
-  test('a token whose revocation is damaged is refused with 401, others '
-      'work', () async {
+  /// The answers to a revoked token and to a good one while the store holds
+  /// each of [damages].
+  Future<void> check(
+    String store,
+    Future<List<Future<void> Function()>> Function(Application, Directory)
+    damages,
+  ) async {
     final dir = Directory.systemTemp.createTempSync('daravel_jwt_damaged');
     addTearDown(() => dir.deleteSync(recursive: true));
     final app = Application.configure(basePath: dir.path)
@@ -20,10 +25,10 @@ void main() {
           'APP_ENV': 'testing',
           'DB_DATABASE': '${dir.path}/app.sqlite',
           'APP_KEY': 'base64:AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=',
-          'CACHE_STORE': 'file',
+          'CACHE_STORE': store,
         })
         .withLogLevel(LogLevel.emergency)
-        .withMigrations(const [CreateUsers()])
+        .withMigrations(const [CreateUsers(), CreateCacheTable()])
         .withAuth(
           (auth) => auth.jwt<TestUser>(
             'jwt',
@@ -58,19 +63,41 @@ void main() {
     await app.run(() => Auth.jwtGuard().invalidate(revoked));
     expect(await status(revoked), 401);
 
-    final entry = dir
-        .listSync(recursive: true)
-        .whereType<File>()
-        .singleWhere((file) => file.path.endsWith('.json'));
-    final whole = entry.readAsBytesSync();
-    for (final damaged in [
-      const <int>[],
-      List.filled(whole.length, 0),
-      whole.sublist(0, whole.length ~/ 2),
-    ]) {
-      entry.writeAsBytesSync(damaged);
-      expect(await status(revoked), 401, reason: '${damaged.length} bytes');
+    for (final (i, damage) in (await damages(app, dir)).indexed) {
+      await damage();
+      expect(await status(revoked), 401, reason: 'damage $i');
       expect(await status(good), 200);
     }
+  }
+
+  test('a token whose revocation is a damaged file is refused with 401, '
+      'others work', () {
+    return check('file', (app, dir) async {
+      final entry = dir
+          .listSync(recursive: true)
+          .whereType<File>()
+          .singleWhere((file) => file.path.endsWith('.json'));
+      final whole = entry.readAsBytesSync();
+      return [
+        for (final damaged in [
+          const <int>[],
+          List.filled(whole.length, 0),
+          whole.sublist(0, whole.length ~/ 2),
+        ])
+          () async => entry.writeAsBytesSync(damaged),
+      ];
+    });
+  });
+
+  test('and so is one whose revocation is a damaged row', () {
+    return check('database', (app, _) async {
+      final whole = await app.run(
+        () async => (await DB.table('cache').first())!['value']! as String,
+      );
+      return [
+        for (final damaged in ['', whole.substring(0, whole.length ~/ 2), '5'])
+          () => app.run(() => DB.table('cache').update({'value': damaged})),
+      ];
+    });
   });
 }

@@ -598,13 +598,31 @@ final class FileAdder {
   }
 
   /// Deletes the files of [media], whose row a rollback took away, unless
-  /// SQLite has given its number to another row since. In a transaction, so
-  /// that none gets it while the files go.
-  static Future<void> _forgetFiles(Media media) => DB.transaction(() async {
-    if (!await Media.query().whereKey(media.id).exists()) {
-      await media.removeFiles();
+  /// its number belongs to a row. SQLite gives a number again: there it
+  /// happens in a transaction, so that no other row gets it while the files
+  /// go. The other databases do not, and a slow disk would hold a connection.
+  static Future<void> _forgetFiles(Media media) async {
+    final db = DB.manager;
+    final connection = Media.definition.connection;
+    Future<void> forget(Future<void> Function() remove) async {
+      if (!await Media.query().whereKey(media.id).exists()) {
+        await remove();
+      }
     }
-  });
+
+    if ((await db.executor(connection)).dialect != SqlDialect.sqlite) {
+      return forget(media.removeFiles);
+    }
+    await db.transaction(
+      () => forget(
+        // Not idle while the disk is slow, or the transaction would be given
+        // up with the files half gone.
+        // ignore: invalid_use_of_internal_member (asked for these files)
+        () => db.asActivity(media.removeFiles, connection: connection),
+      ),
+      connection: connection,
+    );
+  }
 
   /// Adds the file of a presigned upload: on its own disk only, once while
   /// its media exists (the media takes the upload's UUID, which the

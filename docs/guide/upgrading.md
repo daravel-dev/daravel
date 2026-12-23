@@ -6,11 +6,235 @@ applications first. Each item says how to find out whether it concerns
 you, what changes, and the way back. It is not the complete list: that is
 the [changelog](https://github.com/daravel-dev/daravel/blob/main/CHANGELOG.md).
 1.31 requires Dart 3.14 or later, as 1.30 does. An application still on
-1.29 does [Upgrading to 1.30](#upgrading-to-130) below first.
+1.29 does [Upgrading to 1.30](#upgrading-to-130) below first, and one that
+goes on to 1.32 does [Upgrading to 1.32](#upgrading-to-132) after it.
 
 The searches are `git grep`, which works the same in every shell and looks
 at the files git tracks. A search that finds nothing means the item does
 not concern you, unless the item says otherwise.
+
+## Upgrading to 1.32
+
+This part is for an application that runs on Daravel 1.31.x. One still on
+1.30 does the rest of this page first.
+
+### What to change or check
+
+The most common first. Each concerns you only when you use what it names.
+
+- **Do not use `DB`, a model or `Redis` after `app.shutdown()`**
+  (`git grep -n "shutdown()" -- test`): it is a `StateError` now, where a new
+  connection opened. In a test, query first. A `withShutdown` hook that uses
+  Redis belongs in `ShutdownPhase.flush`, the default.
+- **Call `Payment.checkout` after the transaction, not inside it**
+  (`git grep -n "Payment.checkout"`): inside a `DB.transaction`, on any
+  connection, it is a `StateError` now, before the gateway is asked. Move it
+  behind the `await DB.transaction(...)`, or into `DB.afterCommit`
+  ([Payments](payments.md#taking-a-payment)).
+- **Await each `Queue.dispatch` of a unique job inside a transaction.** When the
+  lock store is down, the transaction now rolls back also when nothing awaits the
+  dispatch. To commit without the job, write `Queue.dispatch(job).ignore()`.
+- **Do not start a transaction in a database listener**
+  (`git grep -nE "DB\.(listen|whenQueryingForLongerThan)|Transaction(Beginning|Committed|RolledBack)"`)
+  unless it has ended when the body around it returns: that body now always
+  rolls back. Nor make a slow call inside a transaction that `DB.afterRollback`
+  starts: after ten seconds without a query it rolls back when other work waits
+  for it.
+- **Add `RestartSec=2` to your systemd units** for `queue:work` and
+  `schedule:work`. A worker with a job past its timeout now ends in more cases,
+  and with systemd's default five ends within 10 seconds are the last.
+- **PostgreSQL: correct stored dates** in arrays and text columns, [as
+  below](#postgresql-dates-in-arrays-and-in-text-columns), and write a day in a
+  list as `DateTime.utc(2024, 7, 2)`.
+- **PostgreSQL: check code that reads raw values**
+  (`git grep -nE "UndecodedBytes|'-\.[0-9]"`): `numeric[]`, `oid`, `regclass`
+  and a range with the bound `infinity` or `-infinity` are no longer
+  `UndecodedBytes`, and a `numeric` reads `-0.50`, not `-.50`.
+- **Schedule `payment:check --starting` every hour** if you call
+  `Payment.checkout`:
+  `schedule.command('payment:check', ['--starting']).hourly()`. A checkout whose
+  gateway did not answer now leaves a `pending` row, which this brings up to
+  date or ends ([Payments](payments.md)).
+- **Extend an `HttpClient` you wrote by hand** for
+  `HttpClientFactory(clientFactory:)`, as in a test. `Http` follows redirects
+  itself, so its requests need the setter `followRedirects` and `headers.set`,
+  its responses `isRedirect`; without them every request is a
+  `NoSuchMethodError`.
+- **With `APP_PROCESSES` above 1, let systemd or a restart policy start the
+  server again**: it now ends with exit code 1 when none of its processes serves
+  and five starts in a row failed.
+- **MySQL and MariaDB: use `DB.transaction`** in place of `START TRANSACTION`,
+  `BEGIN` or `SET autocommit = 0` in a call of its own
+  (`git grep -niE "start transaction|begin['; ]|autocommit|call " -- '*.dart'`
+  finds more than these). A call that leaves a transaction open, a procedure
+  too, is now a `QueryException`; `autocommit` no longer reaches the next query.
+- **Teobiefy: let `encryptResponse` decide on the route**, not on what the
+  handler sets: it is asked before the handler too. A write without an object as
+  its body and with an unknown `X-Session-Id` now gets its `409` before the
+  handler, also when the answer would have had nothing to encrypt. A client that
+  shakes hands on a `409` needs no change.
+- **Beside Laravel, look for an old maintenance entry before the upgrade** if
+  both keep maintenance mode in one `cache` table
+  (`APP_MAINTENANCE_DRIVER=cache`, the same `CACHE_PREFIX`): Daravel is now down
+  when Laravel is. If Laravel was left down for good, delete the row with the
+  key `<CACHE_PREFIX>illuminate:foundation:down`, or run `dartisan up` after the
+  upgrade: on 1.31 that command does not see the row
+  ([Several servers](deployment.md#several-servers)).
+- **Select the column of a raw aggregate** on a query with `having` and a join:
+  `sum(DB.raw('id'))` is refused as ambiguous when two tables have the column.
+  Say which one is meant with `select(['orders.id'])`. With `distinct()` it
+  reads the distinct values.
+- **Rename or hide a class of yours** called `PaymentFound`, `PaymentLookup`,
+  `PaymentPaidTwice` or `AuthenticateSessionMiddleware`, where `dart analyze` reports a clash.
+
+### Beside Laravel 8 to 11: an old password counts no more
+
+Concerns you only when `COMPAT_LARAVEL_VERSION` is 8, 9, 10 or 11
+(`git grep -n COMPAT_LARAVEL_VERSION`; `dartisan adopt` writes it to `.env`,
+which git does not track). From 12 on, the default, both held already. The
+setting now says how a password hash is written, not whether it is compared:
+
+- A remember cookie made with an old password logs nobody in. Who ticked
+  "remember me" on two devices and changes the password on one gets the login
+  page on the other once its session is over, as with Laravel 12. In Laravel 11
+  the cookie kept working on every route without `AuthenticateSession`.
+- A login puts `password_hash_<guard>` into the session. It is the bare password
+  hash, the form in which `AuthenticateSession` of Laravel 8 to 11 writes and
+  compares it, so a Laravel application on the same sessions takes it for its
+  own. If it runs that middleware and the password has changed since the login,
+  it now ends the session at its first request; before, it wrote the new hash
+  into it and let the user on.
+
+There is no setting to go back.
+
+### A new password can log the user's other devices out
+
+Concerns you when users log in with a session:
+`git grep -n "withSession("` finds the call.
+
+Nothing changes until you turn it on. Today a new password ends no session:
+whoever holds one stays logged in until they log out or it runs out. To end
+them, as Laravel's `AuthenticateSession` does:
+
+```dart
+.withSession(authenticateSessions: true)
+```
+
+A new project has this from `dartisan install session`. From then on:
+
+- Every web request with a logged-in session reads its user, also for a page
+  that does not ask for them. While the users cannot be read, it gets a `503`.
+- A session from before the deploy goes on. Only a user who changed the
+  password since their last login has to log in once more.
+- A route that stores a new password keeps the device it runs for logged in when
+  it saves the user that `guard.user()` gave it. Any other way ends that session
+  too: see [After a password change](sessions.md#after-a-password-change).
+- Take `auth.session` off web routes that name it themselves: the `web` group
+  has it.
+- A Laravel application that shares the sessions needs
+  `$middleware->authenticateSessions()` too. Set `COMPAT_LARAVEL_VERSION` here to
+  its version, and to 11 when it is 12 before 12.45.
+
+The way back is to take the argument out again.
+
+These three reach you without it, with every version:
+
+- `withSession()` registers the middleware alias `auth.session`. If you have an
+  alias with that name (`git grep -n "auth\.session'"`), register it after
+  `withSession()`, or give it another name.
+- A remember cookie made with a key that is now in `APP_PREVIOUS_KEYS` still logs
+  its user in. To end them all, take the old key out of that list.
+- A login with "remember me" that a logout of the same browser overtakes sends no
+  remember cookie any more. The cookie logged the user in again.
+
+### A session guard's name cannot hold a dot
+
+Concerns you only when `withAuth` registers a session guard with a dot in its
+name, such as `my.app`: `git grep -nE "\.session(<.*>)?\(|SessionGuard(<.*>)?\("` finds
+them. The session takes the dot for a path and kept the user of such a guard in
+another place than those of the others. The boot now stops with a
+`ConfigException` that names the guard.
+
+Give it a name without a dot, everywhere at once. `git grep -nF "my.app"` finds
+the places; look into `.env` too, which git does not track:
+
+- `withAuth`, `AUTH_GUARD`, `ACTIVITY_LOGGER_AUTH_GUARD`.
+- The middleware that take a guard: `auth:`, `role:`, `permission:`,
+  `role_or_permission:`.
+- `Auth.guard(...)`, `auth.shouldUse(...)` and every `guard:` argument, also in
+  tests.
+- A Laravel application that shares the sessions. With spatie/laravel-permission
+  its `guard_name` columns hold the name as well. `PERMISSION_GUARD` here follows
+  those rows, not the name in `withAuth`.
+
+The users of that guard log in once more, also those with "remember me", since
+both are kept under its name. The way back to 1.31 is the old name: what was kept
+under it, sessions and cookies, then counts again.
+
+### PostgreSQL: dates in arrays and in text columns
+
+Concerns you when the application binds a `DateTime` to a `text` or `varchar`
+column, or a list of them to a `timestamp[]`, `text[]` or `varchar[]`. The
+upgrade notes in the changelog say how to list the columns and what each of
+them holds. Correct the old rows while the application is stopped, before the
+new version starts, all tables and columns in one transaction:
+
+```sql
+BEGIN;
+CREATE TABLE dates_corrected_132 AS SELECT now() AS corrected_at;
+UPDATE shifts SET starts = ARRAY(
+  SELECT d AT TIME ZONE 'Europe/Berlin' AT TIME ZONE 'UTC'
+  FROM unnest(starts) WITH ORDINALITY AS u(d, n) ORDER BY n)
+WHERE array_ndims(starts) = 1;
+UPDATE shifts SET notes = ARRAY(
+  SELECT CASE
+    WHEN d ~ '^[1-9]\d{3}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3,6}[+-]\d\d:\d\d$'
+    THEN to_char(d::timestamptz AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS')
+      || substring(d FROM '\.\d+') || 'Z'
+    ELSE d END
+  FROM unnest(notes) WITH ORDINALITY AS u(d, n) ORDER BY n)
+WHERE array_ndims(notes) = 1
+  AND notes::text ~ 'T\d\d:\d\d:\d\d\.\d{3,6}[+-]\d\d:\d\d';
+UPDATE shifts SET note = btrim(note::text, '''')
+WHERE note::text ~
+  '^''\d{4,6}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3,6}Z( BC)?''$';
+COMMIT;
+```
+
+- The first `UPDATE` must change a row once, and must not see one that the new
+  version wrote: either would be shifted by the offset. So the script begins with
+  a table of its own. It exists when the script is run again, which then fails
+  and changes nothing. Drop the table when the upgrade is behind you.
+- `starts` is a `timestamp[]` of a process that did not run in UTC: put its own
+  zone in place of `Europe/Berlin`, and repeat the statement for each such
+  column. Leave it out for a process in UTC, and leave out the rows whose list
+  was in UTC already.
+- `notes` is a `text[]` or `varchar[]`, `note` a text column: again one statement
+  for each. They find a date by the form in which the old version wrote it. In a
+  list that is ISO 8601 with an offset, so a text of your own in that very form
+  becomes the same time in UTC too. A year before 1000 or after 9999 in a list
+  is left as it is.
+- A `date[]` keeps the day it has. A date that your own SQL put into JSON or into
+  a longer text (`jsonb_build_object('at', ?::text)`) keeps its quotes: correct it
+  at its place.
+
+### `latestOfMany` holds one row, in every query
+
+Concerns you when a model has such a relation:
+`git grep -nE "(latest|oldest)OfMany|\.ofMany\("`.
+
+Eager loading always gave one row. The relation query did not: it read, updated
+and deleted all rows of the parent, in order. Now it holds the picked row alone,
+as in Laravel, and so do `whereHas`, `withCount` and the other aggregates:
+
+- `user.relatedQuery<Order>('latestOrder').delete()` deletes one order, where it
+  deleted them all.
+- A condition you add filters the picked row. `.where('status', 'paid')` finds
+  nothing when the latest order is not paid; before, `first()` gave the latest
+  paid order. To keep that, ask the `HasMany` relation:
+  `user.relatedQuery<Order>('orders').where('status', 'paid').orderBy('id', 'desc').first()`.
+
+See [More on relations](orm.md#more-on-relations).
 
 ## Before you deploy
 
@@ -187,7 +411,7 @@ nothing to migrate. What to look at:
   `DB_POOL_SIZE`. A database user limited to a single connection cannot
   migrate.
 - **PgBouncer** has to give two server connections to each release that
-  migrates, and one to each that waits. With `default_pool_size=1` `migrate`
+  migrates, and one to each that waits (two in session mode). With `default_pool_size=1` `migrate`
   fails with a `MigrationLockException` that says so.
 - **SQLite** gets an empty file beside the database,
   `database.sqlite-migrate`, which stays there. The user that migrates must
@@ -737,6 +961,15 @@ Read its items 1 to 5 before you deploy: the first three change what a
 server answers without a change to your code, and with some settings of the
 next two a server no longer starts. An application still on 1.28 does
 [Upgrading to 1.29](#upgrading-to-129) below first.
+
+`dartisan upgrade` moves all Daravel packages. If you move only some, coming
+from 1.29.2 or older: upgrade `daravel_mysql` together with `daravel`, also
+when you do not use MySQL, since `dartisan_cli` needs it. `daravel_mysql`
+1.29.2 and older do not compile beside `daravel` 1.30 or later:
+
+```bash
+dart pub upgrade daravel daravel_mysql
+```
 
 ### Before you deploy 1.30
 

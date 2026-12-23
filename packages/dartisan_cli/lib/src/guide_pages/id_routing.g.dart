@@ -7,7 +7,8 @@ const String pageIdRouting = r'''# Routing
 Route didaftarkan di `routes/api.dart` (di-mount di bawah `/api`) dan
 `routes/web.dart`. Handler menerima `Request` dan mengembalikan sebuah nilai:
 `Response`, resource, model, map atau list (JSON), string (teks), atau
-`null` (204).
+`null` (200 dengan body kosong, seperti di Laravel; `Response.noContent()` menjawab
+204).
 
 <!-- include: packages/daravel/test/docs/guide_examples_test.dart#routing -->
 ```dart
@@ -93,7 +94,10 @@ dalam rantai pemanggilannya (sebuah helper, sebuah observer), seperti
   dengan nama `photos.index` dan seterusnya, persis seperti Laravel.
 - `router.url('posts.show', params: {'post': 1})` membangun URL dari nama
   route; URL bertanda tangan (signed URL) tersedia untuk middleware
-  `signed`.
+  `signed`. Parameter wajib yang tidak diisi atau kosong menghasilkan
+  `ArgumentError`, seperti di Laravel. Begitu juga segmen `.` atau `..`, karena
+  browser mengubahnya menjadi path lain. Segmen kosong dalam nilai wildcard
+  dihilangkan: `/a//b` untuk `/files/{path*}` menjadi `/files/a/b`.
 - `dart run bin/dartisan.dart route:list` mencetak tabelnya, dan
   `route:explain GET /posts/42` mengapa satu request cocok, meleset, atau
   menjalankan middleware-nya
@@ -400,7 +404,13 @@ setiap isolate. Setiap proses punya coordinator sendiri: dengan
 `APP_PROCESSES=4`, batas 5 itu menjadi sampai 20 per menit di server tersebut
 selama gangguan. Sebuah peringatan dicatat di log, paling banyak sekali per
 detik, beserta jumlah yang dilewati. Hitungan bersama berlanjut dari angka
-terakhirnya begitu store kembali.
+terakhirnya begitu store kembali. Satu penghitung yang isinya bukan angka
+(program lain menulis di bawah key-nya) dihitung di server dengan cara yang
+sama sampai entrinya berakhir, juga untuk `limiter.tooManyAttempts` dan
+`limiter.availableIn`; di SQLite, percobaan berikutnya memulainya dari awal.
+Selama gangguan, keduanya membaca hitungan milik server sendiri, sehingga login
+yang bertanya dulu sebelum menghitung juga dihentikan. `limiter.clear`
+menghapus hitungan itu; hitungan di store tetap ada sampai window-nya berakhir.
 
 Batas yang harus berlaku di semua server apa pun yang terjadi bisa
 fail-closed: selama store-nya tidak bisa menghitung, setiap request mendapat
@@ -415,7 +425,11 @@ limiter.define(
 
 `ThrottleMiddleware(failClosed: true)` melakukan hal yang sama untuk setiap
 batas pada satu middleware, dan `ProcessRateLimitStore(failClosed: true)`
-untuk seluruh store.
+untuk seluruh store. Dengan store seperti itu, `limiter.tooManyAttempts`,
+`limiter.availableIn`, dan `limiter.clear` melempar error selama gangguan.
+Ketiganya tidak mengenal `failsClosed()` milik sebuah batas: untuk batas yang
+dihitung sendiri di kode, `limiter.attempt(..., failClosed: true)` yang
+menolaknya.
 
 Key sering berisi apa yang dikirim klien
 (`Limit.by('$email|${request.ip}')`), sehingga panjangnya ditentukan klien,
@@ -465,6 +479,7 @@ Header-nya mengikuti draft IETF `draft-ietf-httpapi-idempotency-key-header`.
 | key yang sama setelah handler menjawab di bawah 400, lalu sesuatu sesudahnya gagal (middleware, penyimpanan session, timeout route) | jawaban dari handler |
 | key yang sama setelah transaksi yang dibuka middleware di sekeliling route di-rollback | dijalankan lagi |
 | cache store tidak bisa dihubungi, atau terlalu lambat untuk menjaga key tetap terkunci | `503` dengan `Retry-After`; handler tidak dijalankan |
+| key yang sama, tetapi catatan jawabannya rusak | `409` dengan `Idempotency-Replayed: true` dan tanpa `Retry-After`; handler tidak dijalankan |
 
 **Siapa yang meminta.** Sebuah jawaban milik satu route, method, host, dan user,
 jadi key yang kebetulan sama atau ditebak oleh user lain tidak pernah
@@ -605,7 +620,7 @@ route yang boleh dipanggil tamu. Ia berjalan lebih dulu, jadi yang ditolaknya
 tidak menyimpan apa pun. Di production, `dartisan doctor` menyebutkan route
 yang tidak punya `throttle` maupun `auth`.
 
-**Bila store-nya gagal.** Catatan yang tidak bisa dibaca menghasilkan `503`,
+**Bila store-nya gagal.** Store yang tidak bisa dibaca menghasilkan `503`,
 bukan eksekusi kedua, termasuk saat hanya data di Redis yang tidak terjangkau
 sementara lock-nya masih bekerja. Semua store bawaan framework melaporkan
 error seperti itu. Store buatan Anda sendiri yang `get`-nya menganggap error
@@ -633,6 +648,23 @@ mati lebih lama daripada percobaan tadi; atau lock-nya tidak bertahan
 kosong) dan pengulangan datang sebelum percobaan pertama yang berhasil: dalam
 satu detik, atau, bila sebuah percobaan masih menggantung di koneksi lama,
 setelah batas waktu di atas mengakhirinya.
+
+**Catatan yang rusak.** Listrik padam bisa meninggalkan file store `file` yang
+terpotong, dan program lain bisa menimpa sebuah baris atau key Redis. Catatan
+seperti itu masih menunjukkan bahwa key-nya pernah dipakai, tetapi tidak lagi
+apa jawabannya. Server tidak bisa tahu apakah pesanannya jadi dibuat, jadi
+pengulangan mendapat `409` yang final dan tidak dijalankan. Client harus
+memastikannya dulu sebelum mengirim pesanan itu lagi dengan key baru: cari
+pesanannya, atau tanyakan ke orang. Key itu bebas lagi setelah `ttl:`-nya
+habis (key Redis yang ditulis program lain tanpa batas waktu tetap ada sampai
+Anda menghapusnya). Untuk setiap pengulangan seperti itu log mencatat sebuah error berisi
+route, store, dan nama entrinya, tanpa key dan jawabannya. Bila Anda tahu
+request pertama tidak melakukan apa pun, hapus entri itu, dan key yang sama
+akan dijalankan:
+
+```dart
+await Cache.store('redis').forget('idempotency:5f0c…');
+```
 
 **Ini bukan exactly-once.** Yang dicegah adalah request yang diulang. Jawaban
 disimpan setelah handler selesai, bukan di dalam transaksi penulisan
@@ -712,9 +744,18 @@ router.get('/health', health).domain('api.example.com');
 Parameter hanya satu label dan masuk ke `request.routeParams` sebelum parameter
 path, sehingga `{tenant}` yang di-bind menjadi cakupan model sesudahnya. Route
 dengan domain dicoba lebih dulu, dan host dicocokkan tanpa port serta tanpa
-membedakan huruf besar. `router.url()` menghasilkan URL absolut pada host itu,
-dengan skema dari base URL. Di belakang proxy, `TrustProxies` menentukan host
-yang dipakai.
+membedakan huruf besar. Alamat IPv6 tidak cocok dengan domain mana pun. Di
+belakang proxy, `TrustProxies` menentukan host yang dipakai.
+
+`router.url()` menghasilkan URL absolut pada host itu, dengan skema dari base
+URL. Parameter host harus berupa nilai yang memang dilayani route: 1 sampai 63
+huruf, angka, `-`, dan `_`, tanpa titik, dan memenuhi `where`-nya. Nilai lain
+menghasilkan `ArgumentError`, juga pada `router.signedUrl()`. Tulis nama
+internasional dalam bentuk ASCII-nya (`xn--bcher-kva`). Parameter di ujung
+domain boleh membawa port, misalnya `localhost:8000` untuk `{host}`.
+
+`router.fallback()` di dalam group dengan domain hanya menjawab pada host
+domain itu, dan di sana didahulukan dari fallback tanpa domain.
 
 ## Signed URL
 
@@ -742,6 +783,13 @@ middleware `signed:relative`-nya, dan Daravel menerima URL relatif yang
 ditandatangani Laravel. Tanda tangan absolut, bawaan Laravel, mencakup skema
 dan host sehingga tidak lolos di sini; begitu juga URL dari route dengan
 domain, yang host-nya ditandatangani Daravel dengan bentuknya sendiri.
+
+Signed URL berlaku untuk path dan query yang ditandatangani: bila route-nya
+punya domain, hanya pada host tersebut; bila tidak, pada semua host. Path yang
+diawali `//` tidak termasuk: pada route tanpa domain, path seperti itu tidak
+ditandatangani dan tidak diterima. Di `query:`, nama `signature` dan `expires`
+sudah dipakai, seperti di Laravel. Tambahkan `#fragment` setelah URL
+ditandatangani, karena browser tidak mengirimkannya.
 
 Setelah rotasi kunci, URL yang ditandatangani dengan kunci di
 `APP_PREVIOUS_KEYS` tetap lolos selama kunci itu tercantum (dan sampai URL

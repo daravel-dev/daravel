@@ -16,7 +16,7 @@ await Queue.dispatch(const PublishPost(1)).onQueue('posts');
 <!-- /include -->
 
 ## Cache
-<!-- sha256:452bd47faa8c -->
+<!-- sha256:1bcf3214d2da -->
 
 Store: `process` (bawaan: dibagi semua isolate server melalui
 coordinator), `memory` (per isolate, LRU), `file`, dan `database` (tabel
@@ -39,8 +39,10 @@ milidetik lagi, jadi key yang dihitung di setiap request lebih cepat di
 yang sudah dibacanya. `increment` pada store
 `database` hanya menghitung bilangan bulat (digit, atau bilangan bulat yang
 tersimpan sebagai angka) dan selebihnya tidak menyentuh nilai lalu melempar
-galat, sedangkan Laravel menjawab `false`; store `memory` dan `file`
-menghitung nilai lain sebagai 0, seperti store array dan file Laravel.
+galat, sedangkan Laravel menjawab `false`; store `memory`,
+`process`, dan `file` membuang pecahan (3.7 dihitung 3) dan menghitung nilai yang
+bukan angka sebagai 0. Itu termasuk string `'5'`, yang dihitung 5 oleh store
+array dan file Laravel.
 Kolom `key` dan `owner` lock pada store `database` menampung 255 karakter:
 `acquireLock`, `add`, dan `increment` menolak kunci yang lebih panjang
 dengan `ArgumentError`, penulisan lain gagal dengan `QueryException`. Nilai
@@ -125,6 +127,8 @@ belakang per key berjalan. Jika refresh itu gagal, error-nya dicatat di log
 selama 5 detik, sehingga loader yang gagal tidak dijalankan di setiap
 request; setelah jendela stale berakhir, atau bila belum ada yang
 tersimpan, nilainya dihitung inline dan error-nya sampai ke pemanggil.
+Refresh yang tidak pernah selesai menahan refresh berikutnya untuk key itu
+selama 15 menit.
 `Cache.remember` membiarkan satu pemanggil
 menghitung nilai yang hilang: miss yang bersamaan dalam satu isolate
 berbagi perhitungan itu, dan pemanggil di tempat lain mengecek nilainya
@@ -285,7 +289,7 @@ membuat isolate sibuk dengan microtask, sehingga timer di sekitar loop itu
 (`timeout`, batas waktu) baru menyala setelah loop selesai.
 
 ### Percobaan, timeout, dan `retry_after`
-<!-- sha256:a68f1b5b5984 -->
+<!-- sha256:b2c61cf5eeca -->
 
 - Queue database menjalankan setiap job paling sedikit sekali, seperti di
   Laravel, bukan tepat sekali: worker yang kehilangan koneksi setelah job
@@ -368,7 +372,12 @@ membuat isolate sibuk dengan microtask, sehingga timer di sekitar loop itu
   `Http`-nya ditutup. `token.remaining` adalah sisa waktunya, untuk klien
   yang punya timeout sendiri. `WithoutOverlapping` menahan lock-nya sampai
   `expiresAfter`. Worker yang job-nya timeout lalu di-release berhenti dengan
-  exit code 1, sehingga process manager menjalankan worker baru. Worker yang
+  exit code 1, sehingga process manager menjalankan worker baru. Begitu juga
+  bila store antreannya sedang mati sehingga job itu tidak bisa di-release
+  maupun digagalkan: job-nya tetap direservasi sampai
+  `retry_after`, lalu dijalankan lagi bila masih punya sisa percobaan. Jeda
+  antara dua start juga diatur process manager (lihat unit-unitnya di
+  [Deployment](deployment.md)). Worker yang
   berakhir karena alasan lain (`--max-time`, sinyal stop) juga tidak menunggu
   handler seperti itu: setelah aplikasinya ditutup, prosesnya berakhir,
   beserta apa pun yang masih dikerjakan handler itu. Hal yang sama berlaku
@@ -522,7 +531,9 @@ berhenti:
   berikutnya dari unique job tidak dilewati. Dispatch debounced baru
   menggantikan dispatch sebelumnya setelah ia sendiri masuk queue: bila
   push-nya gagal, yang sebelumnya tetap berjalan; bila store gagal tepat
-  setelah push, hal itu dicatat di log dan keduanya bisa berjalan. Bila penyimpanan lock saat itu juga mati (queue dan lock
+  setelah push, hal itu dicatat di log dan keduanya bisa berjalan; di dalam
+  transaction pada koneksi tabel cache, bila itu bukan koneksi default, error-nya
+  dilempar sehingga transaction itu di-rollback. Bila penyimpanan lock saat itu juga mati (queue dan lock
   berada di satu database yang hilang tepat setelah commit), order-nya
   tersimpan, job-nya tidak masuk queue, dan unique lock-nya tetap ada sampai
   `uniqueFor` lewat: dispatch berikutnya untuk order itu dilewati sampai saat
@@ -579,6 +590,13 @@ Horizon):
   menunggu di antara percobaan seperti job `WithoutOverlapping`, dan job pada
   percobaan terakhirnya dijalankan, sudah digantikan atau belum: dengan
   `tries: 1`, nilai default, itu berarti langsung.
+  Di MariaDB 11.6 atau lebih baru, dengan lock di tabel `cache`, dispatch
+  debounced yang tidak menunggu commit (`beforeCommit()`,
+  `QUEUE_AFTER_COMMIT=false`) bisa membatalkan transaction tempat ia berada:
+  bila transaction itu sudah membaca sesuatu, dan job yang sama di-dispatch di
+  tempat lain sejak itu, server menolak dengan error 1020. Biarkan dispatch
+  menunggu commit seperti bawaannya, beri transaction itu `attempts:`, atau
+  taruh lock-nya di Redis (`QUEUE_UNIQUE_LOCK_STORE`).
 
 ### Memangkas job gagal dan batch
 <!-- sha256:3a9d378141a4 -->
@@ -819,7 +837,7 @@ melempar exception saat boot, dan `dartisan lint` melaporkannya
 (`invalid_timezone`).
 
 ### Task sub-menit
-<!-- sha256:0aefe41d1a89 -->
+<!-- sha256:a6c0b13bb4b3 -->
 
 Seperti di Laravel 10.x ke atas, sebuah task bisa berjalan lebih dari sekali
 per menit: `everySecond()`, `everyTwoSeconds()`, `everyFiveSeconds()`,
@@ -956,7 +974,10 @@ berjalan di samping yang pertama:
   dijalankan lagi oleh server, yang tetap melayani.
 - Job itu menunggu dua menit sebelum percobaan berikutnya, atau selama
   backoff-nya bila itu lebih lama. Saat itu handler pertama sudah berakhir,
-  jadi worker di proses lain pun tidak berjalan di sampingnya.
+  jadi worker di proses lain pun tidak berjalan di sampingnya. Waktu tunggu itu
+  ikut dihitung dalam `retryUntil`: job yang `retryUntil`-nya lewat selama
+  menunggu gagal dengan `MaxAttemptsExceededException` tanpa percobaan lagi.
+  Sisakan lebih dari dua menit setelah timeout di sana, atau pakai `tries`.
 
 Satu peringatan di log menjelaskan hal ini. Task yang berjalan lebih lama dari
 30 detik itu dipotong, seperti pada `SIGTERM`. Bila queue tidak menerima job itu

@@ -1,3 +1,4 @@
+// ignore_for_file: invalid_use_of_internal_member (the limit of a callback)
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -26,6 +27,20 @@ void main() {
     () => _tests((_) => _mysql(mysql!), server: true),
     skip: mysql == null ? 'no MySQL server given' : false,
   );
+  const one = {'DB_POOL_SIZE': '1'};
+  group(
+    'PostgreSQL, one connection',
+    () => _tests(
+      (_) => {'DB_CONNECTION': 'pgsql', 'DB_URL': pg!, ...one},
+      single: true,
+    ),
+    skip: pg == null ? 'no PostgreSQL server given' : false,
+  );
+  group(
+    'MySQL, one connection',
+    () => _tests((_) => {..._mysql(mysql!), ...one}, single: true),
+    skip: mysql == null ? 'no MySQL server given' : false,
+  );
 }
 
 Map<String, String> _mysql(String url) {
@@ -42,10 +57,12 @@ Map<String, String> _mysql(String url) {
 }
 
 /// With [server], also the tests of a write beside an open transaction,
-/// which on SQLite waits for that transaction.
+/// which on SQLite waits for that transaction. With [single], only the test
+/// of a pool of one connection.
 void _tests(
   Map<String, String> Function(String dir) env, {
   bool server = false,
+  bool single = false,
 }) {
   late Directory dir;
   late Application app;
@@ -93,6 +110,60 @@ void _tests(
 
   Future<Object> names() =>
       Media.query().builder.orderBy('id').pluck('file_name');
+
+  if (single) {
+    test('files that go slowly after a rollback hold no connection', () async {
+      await app.run(() async {
+        disk.holdDeletes();
+        final rolledBack = expectLater(
+          DB.transaction(() async {
+            await add('1.txt');
+            throw StateError('no');
+          }),
+          throwsStateError,
+        );
+        await disk.deleting;
+        // Another request.
+        expect(await names().timeout(const Duration(seconds: 5)), isEmpty);
+        disk.releaseDeletes();
+        await rolledBack;
+        expect(await disk.files('', true), isEmpty);
+      });
+    });
+    return;
+  }
+
+  test('files that go slowly after a rollback leave those of a media added '
+      'beside it', () async {
+    final limit = DatabaseManager.callbackWaitLimit;
+    DatabaseManager.callbackWaitLimit = const Duration(milliseconds: 200);
+    addTearDown(() => DatabaseManager.callbackWaitLimit = limit);
+    await app.run(() async {
+      final spy = Log.spy();
+      disk.holdDeletes();
+      late Media kept;
+      final done = DB.transaction(() async {
+        final failing = DB.transaction<void>(() async {
+          await add('1.txt');
+          throw StateError('no');
+        });
+        final other = DB.transaction<void>(
+          () async => kept = await add('2.txt') as Media,
+        );
+        await (expectLater(failing, throwsStateError), other).wait;
+      });
+      await disk.deleting;
+      // Several times the limit for a transaction that does nothing.
+      await Future<void>.delayed(const Duration(seconds: 1));
+      disk.releaseDeletes();
+      await done;
+      // What a deletion that was left behind would do by then.
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      expect(await names(), ['2.txt']);
+      expect(await disk.files('', true), [kept.path()]);
+      expect(spy.matching(LogLevel.error), isEmpty);
+    });
+  });
 
   for (final olderEndsFirst in [true, false]) {
     for (final otherFails in [true, false]) {
@@ -251,8 +322,33 @@ final class _HeldDisk implements Disk {
   Future<List<String>> files([String directory = '', bool recursive = false]) =>
       _inner.files(directory, recursive);
 
+  (Completer<void>, Completer<void>)? _deletes;
+
+  /// Until [releaseDeletes], a deletion waits.
+  void holdDeletes() {
+    _deletes = (Completer<void>(), Completer<void>());
+    addTearDown(releaseDeletes);
+  }
+
+  /// Until a deletion waits.
+  Future<void> get deleting => _deletes!.$1.future;
+
+  void releaseDeletes() {
+    if (_deletes case (_, final released)? when !released.isCompleted) {
+      released.complete();
+    }
+  }
+
   @override
-  Future<bool> deleteDirectory(String path) => _inner.deleteDirectory(path);
+  Future<bool> deleteDirectory(String path) async {
+    if (_deletes case (final reached, final released)?) {
+      if (!reached.isCompleted) {
+        reached.complete();
+      }
+      await released.future;
+    }
+    return _inner.deleteDirectory(path);
+  }
 
   @override
   Object? noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);

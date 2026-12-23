@@ -282,6 +282,12 @@ exit within a minute is a crash loop: the server shuts down, and
 `Application.serveWith` returns exit code 1, which the generated
 `bin/server.dart` sets as the exit code of the process.
 
+On Windows, run several processes of one isolate each (`APP_PROCESSES` with
+`APP_ISOLATES=1`, [below](#several-processes)). With several isolates in one
+process, restart the server after a worker crashed there, or after a rolling
+restart had to kill one that was blocked: some new connections are never
+answered from then on, although the worker was replaced.
+
 ### Isolates that run at the same time
 
 The isolates of one process are one group for the Dart VM: the main
@@ -400,15 +406,26 @@ and does not listen within `SERVER_READY_TIMEOUT` (its boot hangs) is stopped
 as by `SIGTERM`, and killed when it still runs after `SHUTDOWN_TIMEOUT` (on
 Windows it is killed at once). That is one more such exit, and the wait before
 the next try grows with such starts in a row, up to 32 seconds. The others serve on, and a
-[swap](#swapping-to-a-new-release) takes over at any time. Each process keeps its
+[swap](#swapping-to-a-new-release) takes over at any time. When none serves,
+five starts in a row that did not come to listen stop the server with exit
+code 1 too, however long they took: with two processes and the default
+timeouts after about three minutes. The process manager then starts it anew.
+While another program listens on the port of a process that exited, that
+process is not started: an error in the log names the port, and each try
+counts as one more exit and as such a start.
+A database that is down is no reason to stop: the processes listen without
+it, and `/up/ready` answers 503 until it is back. Only an application that
+waits for its database in its own boot (a service provider that runs a query)
+does not get that far. Each process keeps its
 own `process` cache store, rate limits and locks, so the server refuses to
 start until `CACHE_STORE`, `CACHE_LIMITER` and `QUEUE_UNIQUE_LOCK_STORE`
 point at `database` or Redis (`APP_PROCESSES_ALLOW_UNSHARED_STATE=true`
-accepts per-process state). A store of your own (`withCacheStore`) called
-`memory`, `array` or `process` counts by its scope: it is accepted when it is
-`StateScope.cluster` (`CACHE_LIMITER=process`, also when unset, is always the
-built-in store). One called `file` is accepted as the built-in store is,
-with a warning in the log when its scope is the isolate. Combine with `APP_ISOLATES` for I/O-bound
+accepts per-process state). A store counts by the `scope` of its
+values and its locks, whatever its name, also one of your own
+(`withCacheStore`, `CacheManager.extend`): the processes share one of
+`StateScope.cluster`, and one on the disk that implements
+`MachineCacheStore`, as the `file` store does.
+`CACHE_LIMITER=process`, also when unset, is always the built-in store. Combine with `APP_ISOLATES` for I/O-bound
 endpoints: four processes of two isolates on an eight-core machine.
 Container platforms do the same with replicas; use one process per
 replica there ([Several replicas](#several-replicas)).
@@ -536,10 +553,8 @@ machine: replicas seldom share its directory, so `APP_CLUSTERED=true`
 refuses it too (the `APP_PROCESSES` check alone accepts it, since processes
 of one machine share it). Replicas whose `file` store is on shared storage
 need `APP_PROCESSES_ALLOW_UNSHARED_STATE=true`, which also turns off the
-check of the other two settings. A store of your own (`withCacheStore`) that
-has one of these names is refused unless its scope is `StateScope.cluster`;
-one that `CacheManager.extend` adds under them is always refused. A store
-under another name is not checked. Maintenance mode is another piece of
+check of the other two settings. A store of your own is refused
+unless its scope is `StateScope.cluster`, whatever its name. Maintenance mode is another piece of
 state each replica would keep for itself: keep it in a shared store with
 `APP_MAINTENANCE_DRIVER=cache` ([Several servers](#several-servers)).
 
@@ -1082,6 +1097,23 @@ Not served on this engine yet:
   says.
 - `ServerEngine.acceptedConnections` stays 0.
 
+The native library writes lines of its own to stderr, as plain text and not
+through Daravel's log: `warning(zio): unexpected error: .PIPE (32) - please
+file a bug report: ...` for some of the clients that break off their
+connection. They are no fault of the application, and no setting turns them
+off. In a run where 12 clients a second broke off it wrote about 3,000 an
+hour, so limit that log. Under systemd 253 or newer,
+`LogFilterPatterns=~^warning[(]zio[)]:` in the unit's `[Service]` section
+drops only these lines; on an older one, `SystemMaxUse=` in `journald.conf`
+bounds the whole journal. With Docker's `json-file` driver, which keeps
+everything by default, set `--log-opt max-size=10m --log-opt max-file=3`
+(`logging:` in Compose).
+
+On this engine the Dart heap of a server under steady load can climb for about
+half an hour after the start, until its first full collection, and then stays
+level: that is not a leak. In a run of two hours with two isolates per process
+it went from 42 to 71 MB in 35 minutes, then back to 42 MB, where it stayed.
+
 ### What it saves
 
 The CPU time of the server process per request, for the same AOT build on
@@ -1407,8 +1439,8 @@ dart run bin/dartisan.dart env:decrypt --key=base64:...   # back to .env
 At runtime, set `DARAVEL_ENV_ENCRYPTION_KEY` (or `LARAVEL_ENV_ENCRYPTION_KEY`)
 and the application decrypts `.env.encrypted` and `.env.{APP_ENV}.encrypted`
 in memory at boot; no plain `.env` is written to disk. The generated
-`.dockerignore` lets encrypted files into the image. A wrong key stops the
-boot with a clear error, and `dartisan doctor` warns when an encrypted file
+`.dockerignore` lets encrypted files into the image. A wrong key or a
+damaged file, an empty one too, stops the boot with a clear error, and `dartisan doctor` warns when an encrypted file
 has no key.
 
 `dartisan env:obfuscate --only=API_TOKEN` writes a Dart class whose values are
@@ -1646,6 +1678,7 @@ User=daravel
 WorkingDirectory=/srv/api/current
 ExecStart=/srv/api/current/bin/dartisan queue:work --max-time=3600
 Restart=always
+RestartSec=2
 TimeoutStopSec=90
 
 # /etc/systemd/system/api-schedule.service
@@ -1654,11 +1687,23 @@ User=daravel
 WorkingDirectory=/srv/api/current
 ExecStart=/srv/api/current/bin/dartisan schedule:work
 Restart=always
+RestartSec=2
 ```
 
 `--max-time` restarts the queue worker every hour, and `dartisan
 queue:restart` asks running workers to exit after their current job (for
 example at the end of a deploy). Set `TimeoutStopSec` above the longest job.
+
+A worker also ends, with exit code 1, when a job ran past its `timeout` and
+can run again. It does not wait before it ends: the wait between two starts
+is the process manager's. Keep `RestartSec=2`: with systemd's default of
+100 ms, a worker that ends five times within 10 seconds (jobs with a timeout
+of a second, say) is not started again at all (`StartLimitBurst`). In a
+container use `restart: unless-stopped` (Docker waits longer after each quick
+end) or Kubernetes' `restartPolicy: Always`; `on-failure` does not start a
+worker again that ended for `--max-time`, which is exit code 0. A worker
+started while the queue's store is down does not end: it asks again, with a
+growing wait.
 
 Caddy terminates TLS (certificates are automatic) and compresses responses.
 `/etc/caddy/Caddyfile`:
@@ -1748,8 +1793,8 @@ expiry, and every server answers 503 within a second; `up` deletes the
 key. Each server isolate reads the store at most once a second; after
 its first read it reads in the background, so requests do not wait. The
 store must be one the servers share (`redis`, `database`, a `file` store
-on shared storage): `down` and `up` refuse the `memory` and `process`
-stores, which live in the command's own process, and a boot outside
+on shared storage): `down` and `up` refuse a store of one isolate or
+one process (`memory`, `process`), which lives in the command's own process, and a boot outside
 `APP_ENV=testing` logs a warning for them. An unknown store name fails the
 boot.
 
@@ -1765,13 +1810,30 @@ instead. `down` and `up` print `Failed to enter maintenance mode: ...`
 
 A Laravel application sees the same state when both use one Redis with
 the same `REDIS_PREFIX` and `CACHE_PREFIX` (Laravel's `cache.prefix`,
-`laravel-cache-` for an `APP_NAME` of Laravel), and `REDIS_SERIALIZER=php`
-so both read the payload
-([Redis](redis.md#with-laravel-on-the-same-redis)). Do not share a
-`database` cache table and prefix with Laravel for this: Daravel reads
-Laravel's `serialize()` text there as a miss, and Laravel's `unserialize`
-fails on the JSON Daravel writes, so after a Daravel `down` every Laravel
-request fails. Keep a different `CACHE_PREFIX` for each on a shared table.
+`laravel-cache-` for an `APP_NAME` of Laravel), and
+`REDIS_SERIALIZER=php` so both read the payload
+([Redis](redis.md#with-laravel-on-the-same-redis)).
+
+On a `database` store that shares the `cache` table and the
+`CACHE_PREFIX` with Laravel, and with `APP_MAINTENANCE_DRIVER=cache` on
+both sides, only one direction works. Daravel reads what
+`php artisan down` wrote: it is down with the same options, until `up`
+on either side. The secret is one for both, the bypass cookie each
+application's own. The paths that Laravel's middleware excepts from
+maintenance mode (`api/*`, say) are part of what it wrote, so they stay
+open in Daravel too.
+
+Laravel cannot read what `dartisan down` writes there. Until
+`dartisan up`, whatever asks Laravel whether it is down fails: its
+requests, its queue workers and scheduled tasks, `php artisan down` and
+`php artisan up`. So take both down with `php artisan down`, or keep
+them apart: another store in `APP_MAINTENANCE_STORE`, or a different
+`CACHE_PREFIX` for each. With a prefix alone, a `cache:clear` on either
+side still empties the whole table and ends the maintenance of both.
+
+An entry that is there and cannot be read, a damaged one, means down
+without options: nobody gets past it, only the health routes answer, and
+each server isolate logs one warning. `dartisan up` removes it.
 
 ## Production checklist
 

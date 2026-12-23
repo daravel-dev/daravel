@@ -109,4 +109,27 @@ void main() {
       expect(runs, 1);
     });
   }
+
+  for (final MapEntry(key: name, value: to)
+      in <String, String Function(String)>{
+        'was cut off': (value) => value.substring(0, 60),
+        'is of another program': (_) => 's:2:"hi";',
+        'is a number': (_) => '5',
+      }.entries) {
+    test('a record that $name: a final 409, and the handler does not run '
+        'again', () async {
+      final app = await boot('redis');
+      expect((await post(app, 'one')).status, 201);
+      final client = RedisClient(RedisConnectionConfig.fromUrl(values.url));
+      addTearDown(client.close);
+      final key = values.keys.single;
+      await client.set(key, to((await client.get(key))!));
+      for (var i = 0; i < 2; i++) {
+        final repeat = await post(app, 'one');
+        expect((repeat.status, runs), (409, 1));
+        expect(repeat.headers['idempotency-replayed'], 'true');
+        expect(repeat.headers.has('retry-after'), isFalse);
+      }
+    });
+  }
 }

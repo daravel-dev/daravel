@@ -405,7 +405,7 @@ void main() {
 /// above). None of them reads an attribute or a rule key, except where it
 /// says so.
 const Map<String, (int, String)> _knownDotReaders = {
-  'dns.dart: split on dots': (3, 'the labels of a host name'),
+  'dns.dart: split on dots': (2, 'the labels of a host name'),
   'dns_wire.dart: split on dots': (1, 'the labels of a host name'),
   'rules.dart: split on dots': (
     1,
@@ -434,9 +434,10 @@ const Map<String, (int, String)> _knownDotReaders = {
     'the exponent of a double written as an exponential',
   ),
   'php_date_format.dart: int.parse': (
-    3,
-    'the digits of a date and the hours and minutes of a time zone offset',
+    2,
+    'the hours and minutes of a time zone offset',
   ),
+  'php_date_format.dart: int.tryParse': (1, 'the digits of a date'),
   'php_email_filter.dart: int.parse': (
     1,
     'an octet of an IPv4 address literal',
@@ -537,6 +538,11 @@ const Map<String, (int, String)> _knownLongLived = {
         'started once the server listens (Application.startLiveDoctor)',
   ),
   'observability/metrics.dart': (1, 'the metrics publisher, at boot'),
+  'process/process.dart': (
+    1,
+    'the output of one command, for the caller that waits for it; both '
+        'reads are cancelled when it returns',
+  ),
   'queue/drivers.dart': (1, 'LISTEN of the worker loop that waits'),
   'queue/queue_manager.dart': (
     1,
@@ -590,6 +596,7 @@ const Map<String, String> _knownFutureFields = {
   'database/database_manager.dart:_waiting': 'completed with no error',
   'database/database_manager.dart:free': 'completed with no error',
   'database/database_manager.dart:last': 'a chain that never fails',
+  'database/database_manager.dart:rollbacks': 'completed with no error',
   'database/orm/model.dart:_allowed':
       'completed with a value; kept only during one synchronous call',
   'database/orm/model.dart:future': 'per object, one owner',

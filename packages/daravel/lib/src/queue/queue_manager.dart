@@ -1,7 +1,9 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
 
+import 'package:crypto/crypto.dart' show sha1;
 import 'package:meta/meta.dart';
 import 'package:uuid/uuid.dart';
 
@@ -15,7 +17,6 @@ import '../database/query_executor.dart';
 import '../database/orm/model.dart';
 import '../events/events.dart';
 import '../foundation/config.dart';
-import '../foundation/config_validator.dart';
 import '../foundation/container.dart';
 import '../foundation/retryable_job.dart';
 import '../foundation/env.dart';
@@ -64,31 +65,6 @@ final class QueueConfig implements ConfigSection {
       ),
       signalStore: env.maybeString('QUEUE_SIGNAL_STORE'),
     );
-  }
-
-  /// Warns when the database queue keeps unique-job locks where separate
-  /// `queue:work` processes cannot release them.
-  static Iterable<ConfigIssue> check(Env env, ConfigRepository config) {
-    final queue = config.section<QueueConfig>();
-    if (queue.defaultConnection != 'database' ||
-        !const {
-          'memory',
-          CacheManager.arrayStore,
-          'process',
-          'file',
-        }.contains(queue.uniqueLockStore)) {
-      return const [];
-    }
-    return [
-      ConfigIssue(
-        ConfigIssueLevel.warning,
-        'QUEUE_UNIQUE_LOCK_STORE=${queue.uniqueLockStore} with '
-        'QUEUE_CONNECTION=database: a `dartisan queue:work` process cannot '
-        'release unique-job locks taken by the server, so a unique job is not '
-        'dispatched again until its lock expires. Use the database store '
-        '(the default), or run the worker with `serve --embed-queue`.',
-      ),
-    ];
   }
 
   /// `sync` | `database` | `memory`.
@@ -387,9 +363,10 @@ final class JobProcessor {
       QueueLockKeys.debounce(job.displayName, job.debounceId);
   final DateTime Function() _clock;
 
-  /// How many jobs were released after a timeout with their handler still
-  /// running (Dart cannot cancel it): the worker stops when it grows, so
-  /// the process is restarted and attempt 1 does not run next to attempt 2.
+  /// How many jobs can run again after a timeout with their handler still
+  /// running (Dart cannot cancel it): released, or still reserved because
+  /// the queue could not be told. The worker stops when it grows, so the
+  /// process is restarted and attempt 1 does not run next to attempt 2.
   int timedOutAndReleased = 0;
 
   /// Called before a job is released with its handler still running, in a
@@ -399,9 +376,9 @@ final class JobProcessor {
   @internal
   Duration Function()? onHandlerLeft;
 
-  /// Called after [onHandlerLeft] when the release failed, or was not answered
-  /// in time: the job stays reserved, and another worker takes it once that
-  /// ends, however long the process goes on.
+  /// Called after [onHandlerLeft] when the job could not be released or
+  /// failed, or its release was not answered in time: it stays reserved, and
+  /// another worker takes it once that ends, however long the process goes on.
   @internal
   void Function()? onStillReserved;
 
@@ -679,11 +656,38 @@ final class JobProcessor {
     }
     // A timeout counts towards maxExceptions too, as in Laravel's timeout
     // handler (failsAfterTimeout, for a worker killed past it, is this rule).
+    // The handler's future was abandoned, not cancelled: it is still running.
+    // A job on its last try never runs again, whatever becomes of it here.
+    final canRunBeside =
+        timedOut &&
+        ctx.abandoned &&
+        !_exhausted(payload, queued.attempts, maxTries);
+    // A step that fails (the store is down) leaves the job reserved: it runs
+    // again once that ends, also one that was to fail with tries left.
+    void stillReserved() {
+      if (canRunBeside) {
+        timedOutAndReleased++;
+        onHandlerLeft?.call();
+        onStillReserved?.call();
+      }
+    }
+
+    Future<T> orStillReserved<T>(Future<T> step) async {
+      try {
+        return await step;
+      } on Object {
+        stillReserved();
+        rethrow;
+      }
+    }
+
     final exhausted =
         failure != null ||
         missingModel ||
         (timedOut
-            ? await failsAfterTimeout(payload, queued.attempts, tries: maxTries)
+            ? await orStillReserved(
+                failsAfterTimeout(payload, queued.attempts, tries: maxTries),
+              )
             : _exhausted(payload, queued.attempts, maxTries) ||
                   !ctx.lockStoreFailed && await _exceptionsExhausted(payload));
     await _announce(
@@ -699,20 +703,21 @@ final class JobProcessor {
         stackTrace: trace,
       ),
     );
-    var processEnds = Duration.zero;
-    if (timedOut && ctx.abandoned && !exhausted) {
-      // The handler's future was abandoned, not cancelled: it is still
-      // running while the job is released for another attempt. The worker
-      // that sees this stops after its bookkeeping, so the process is
-      // restarted (as Laravel kills a worker on timeout) and attempt 1 does
-      // not go on next to attempt 2.
-      timedOutAndReleased++;
-      processEnds = onHandlerLeft?.call() ?? Duration.zero;
-    }
     if (exhausted) {
-      await _fail(driver, queued, error, trace ?? StackTrace.current, job: job);
+      final removed = await orStillReserved(
+        _fail(driver, queued, error, trace ?? StackTrace.current, job: job),
+      );
+      if (!removed) {
+        stillReserved();
+      }
       return .failed;
     }
+    // The worker that sees the job released beside its handler stops after its
+    // bookkeeping, so the process is restarted (as Laravel kills a worker on
+    // timeout) and attempt 1 does not go on next to attempt 2.
+    final processEnds = canRunBeside
+        ? onHandlerLeft?.call() ?? Duration.zero
+        : Duration.zero;
     var delay = ctx.lockStoreFailed
         ? _outageWait(payload, backoff, queued.attempts)
         : _backoffOf(payload, backoff, queued.attempts);
@@ -724,15 +729,15 @@ final class JobProcessor {
       'retrying in ${delay.inSeconds}s: $error',
     );
     final release = _release(driver, queued, delay, debounce);
-    if (processEnds == Duration.zero) {
-      return release;
+    final outcome = await orStillReserved(
+      processEnds == Duration.zero
+          ? release
+          : release.timeout(_releasePatience),
+    );
+    if (canRunBeside) {
+      timedOutAndReleased++;
     }
-    try {
-      return await release.timeout(_releasePatience);
-    } on Object {
-      onStillReserved?.call();
-      rethrow;
-    }
+    return outcome;
   }
 
   _Debounce? _debounceOf(JobPayload payload, Job job) {
@@ -1162,7 +1167,10 @@ final class JobProcessor {
   /// as a whole, [_failAttempts] times in all, and not the removal alone. After the
   /// last one the error is thrown: nothing is recorded, and the job stays
   /// reserved until `retry_after` and is failed again then.
-  Future<({Object id})?> _recordThenFinish(
+  ///
+  /// Answers the id of the record and whether the job left the queue; null
+  /// when another worker has the job.
+  Future<({Object id, bool removed})?> _recordThenFinish(
     QueueDriver driver,
     QueuedJob queued,
     Object error,
@@ -1218,7 +1226,7 @@ final class JobProcessor {
               released = true;
               await _releaseUnique(queued.payload);
             }
-            return (id: id!);
+            return (id: id!, removed: true);
           },
           connection: driver.connection,
           attempts: _failAttempts,
@@ -1241,9 +1249,11 @@ final class JobProcessor {
       }
       rethrow;
     }
+    var removed = true;
     try {
       await _finish(driver, queued, queued.payload);
     } on Object catch (removeError, removeTrace) {
+      removed = false;
       logger?.error(
         'Job ${queued.id} is in failed_jobs but could not be removed from '
         'queue [${queued.queue}]; it may run again',
@@ -1252,10 +1262,12 @@ final class JobProcessor {
         context: <String, Object?>{'job_id': queued.id, 'queue': queued.queue},
       );
     }
-    return (id: id);
+    return (id: id, removed: removed);
   }
 
-  Future<void> _fail(
+  /// Fails [queued] for good; false when it is still in the queue all the
+  /// same, and runs again once its reservation ends.
+  Future<bool> _fail(
     QueueDriver driver,
     QueuedJob queued,
     Object error,
@@ -1264,7 +1276,7 @@ final class JobProcessor {
   }) async {
     final recorded = await _recordThenFinish(driver, queued, error, stackTrace);
     if (recorded == null) {
-      return; // Another worker runs it: no record, no hook, no event.
+      return true; // Another worker runs it: no record, no hook, no event.
     }
     final failedId = recorded.id;
     logger?.error(
@@ -1294,6 +1306,7 @@ final class JobProcessor {
         failedId: failedId,
       ),
     );
+    return recorded.removed;
   }
 
   static DateTime _utcNow() => Clock.now().toUtc();
@@ -2035,8 +2048,9 @@ final class QueueManager {
             ? await pushed()
             : await CancellationToken.uncancellable(pushed);
         final db = database;
-        if (driver is DatabaseQueue && db != null) {
-          // The row is there once the transaction around it commits.
+        if (db != null && (driver is DatabaseQueue || keys.isInTransaction)) {
+          // The row is there once the transaction around it commits, and a
+          // statement that fails in one would end it.
           await db.afterCommit(() => _own(keys, locks));
         } else {
           await _own(keys, locks);
@@ -2064,6 +2078,11 @@ final class QueueManager {
         try {
           await debounce.own(locks.owner!, locks.replaced, locks.wait!);
         } on Object catch (error) {
+          if (debounce.isInTransaction) {
+            // One that [DatabaseManager.afterCommit] does not know. The
+            // database may have rolled it back, so its body must hear of it.
+            rethrow;
+          }
           logger?.warning(
             'The debounced job ${debounce.job.displayName} is queued, but the '
             'store could not note that it replaces the ones before it: they '
@@ -2277,7 +2296,7 @@ final class QueueWorker {
   static const int exitMemoryLimit = 12;
 
   /// Set when the worker must be restarted rather than resumed: a job
-  /// timed out and was released while its handler still runs in this
+  /// timed out and can run again while its handler still runs in this
   /// process. [run] then returns 1, like `queue:restart`.
   bool _restart = false;
 
@@ -2624,14 +2643,16 @@ final class QueueWorker {
               );
             }
           }
-        }
-        if (processor.timedOutAndReleased != before) {
-          _logger?.warning(
-            'Job ${job.payload.displayName} timed out and was released while '
-            'its handler still runs; the worker stops for a restart.',
-          );
-          _restart = true;
-          _stop = true;
+          // Also when the job could not be released: this worker would take
+          // it itself after retry_after.
+          if (processor.timedOutAndReleased != before) {
+            _logger?.warning(
+              'Job ${job.payload.displayName} timed out and can run again '
+              'while its handler still runs; the worker stops for a restart.',
+            );
+            _restart = true;
+            _stop = true;
+          }
         }
         return true;
       } on CorruptPayloadException catch (error, stackTrace) {
@@ -2727,6 +2748,14 @@ final class _Debounce {
 
   static int get _now => Clock.now().millisecondsSinceEpoch;
 
+  /// Whether what is written now is part of an open transaction.
+  bool get isInTransaction => switch (store.store) {
+    DatabaseStore(:final db, :final connection) => db.inTransactionOn(
+      connection,
+    ),
+    _ => false,
+  };
+
   /// Whether a newer dispatch took over from [owner]. Not when there is no
   /// owner at all: the store may have lost it, and a lost update is worse
   /// than an extra run.
@@ -2758,25 +2787,20 @@ final class _Debounce {
 
   /// Counts the dispatches of this key, for all machines: their clocks and
   /// what they have read may differ by more than two dispatches lie apart.
-  String get _countKey => '$key:dispatches';
+  /// A hash: the `cache` table refuses a key longer than 255 characters, and
+  /// [key] may fill that.
+  String get _countKey =>
+      'laravel_debounced_job_order:${sha1.convert(utf8.encode(key))}';
 
-  /// The place of a new dispatch in the order of all, above [current]. A
+  /// The place of a new dispatch in the order of all, after [above]. A
   /// counter that is new, or that the store lost, starts at the time in
   /// microseconds, which is above all that were counted from an earlier time.
-  Future<int> _nextMoment(String? current) async {
-    final now = DateTime.now().microsecondsSinceEpoch;
-    final last = _momentOf(current) ?? 0;
-    await store.add(_countKey, now, ttl: _grace * 2);
-    var next = await store.increment(_countKey);
-    if (next == 1) {
-      // It ended between the two: the new one has no end and no start.
-      await store.touch(_countKey, _grace * 2);
-      next = await store.increment(_countKey, now);
-    }
-    return next > last
-        ? next
-        : await store.increment(_countKey, last + 1 - next);
-  }
+  Future<int> _nextMoment([int above = 0]) => store.raise(
+    _countKey,
+    DateTime.now().microsecondsSinceEpoch,
+    above: above,
+    ttl: _grace * 2,
+  );
 
   /// The job runs: a dispatch from now on is the first of a new burst.
   Future<void> endBurst() => store.forget(_firstKey);
@@ -2799,6 +2823,10 @@ final class _Debounce {
   Future<(String, String?, bool, Future<void> Function()?)> prepare(
     Duration wait,
   ) async {
+    // The first statement of a dispatch, as it writes. Read before it, the
+    // key would fix what a transaction sees, and MariaDB since 11.6 refuses
+    // to write what another one has changed since (error 1020).
+    var moment = await _nextMoment();
     String? current;
     try {
       // Strictly: a dispatch without the store throws, on Redis too.
@@ -2806,7 +2834,11 @@ final class _Debounce {
     } on DamagedCacheEntryException {
       // Nobody can own it: the next one writes it anew.
     }
-    final owner = '${await _nextMoment(current)}:${const Uuid().v4()}';
+    if (_momentOf(current) case final last? when last >= moment) {
+      // The store lost the counter, and this clock is behind.
+      moment = await _nextMoment(last);
+    }
+    final owner = '$moment:${const Uuid().v4()}';
     // Before the owner is written: whoever writes one after this reads it.
     await expect(wait);
     final maxWait = job.debounceMaxWait;
@@ -2841,12 +2873,28 @@ final class _Debounce {
   /// that failed, or a process that ended, would have lost them for nothing.
   Future<void> own(String owner, String? replaced, Duration wait) async {
     final ttl = _lifeAfter(wait);
-    final current = await store.get<String>(key);
-    if (current == null ||
-        current == replaced ||
-        _momentOf(current) != null && _isNewer(owner, current)) {
-      await store.put(key, owner, ttl: ttl);
+    for (var attempt = 1; ; attempt++) {
+      final current = await store.get<String>(key);
+      if (current != null &&
+          current != replaced &&
+          (_momentOf(current) == null || !_isNewer(owner, current))) {
+        break;
+      }
+      // Of dispatches that come here at once, an older one must not write
+      // over a newer one: the newer one would run beside the newest.
+      final written = await store.putOver(key, current, owner, ttl: ttl);
+      if (!written && current == null && attempt > 1) {
+        // Nobody was faster: there is an entry that this framework cannot
+        // read, such as the owner of a Laravel application.
+        await store.put(key, owner, ttl: ttl);
+      } else if (!written) {
+        if (attempt >= 100) {
+          throw StateError('[$key] kept changing.');
+        }
+        continue;
+      }
       await store.put(_oldKey, owner, ttl: ttl);
+      break;
     }
     final due = await store.get<int>(_dueKey);
     if (due != null) {

@@ -19,7 +19,11 @@ part of 'application.dart';
 /// this server alone, and [onError] is told: an outage neither takes a page
 /// down nor lifts a limit. [failClosed], or the limit's own
 /// [Limit.failClosed], refuses them instead. Either way the result is
-/// [RateLimitResult.degraded].
+/// [RateLimitResult.degraded]. A counter the store cannot count in, because
+/// what is there is no number, is counted there too, until its entry ends;
+/// SQLite and the stores in memory and in files start it over instead. In both
+/// cases [attempts], [availableIn] and [clear] use [fallback] as well, and
+/// throw with [failClosed].
 final class CacheRateLimitStore implements AlgorithmRateLimitStore {
   /// [store] is resolved on first use (the cache is built after the
   /// limiter at boot).
@@ -66,11 +70,10 @@ final class CacheRateLimitStore implements AlgorithmRateLimitStore {
     _ => 0,
   };
 
-  /// A store that cannot be read is an error, as the other limiters' is: a
-  /// miss would say that nobody has used the limit. A damaged entry is a
-  /// miss: what it counted is lost, the hits start over with the next
-  /// attempt, and an error would leave the limit off until somebody removes
-  /// the entry.
+  /// A store that cannot be read is an error, which [_ask] answers: a miss
+  /// would say that nobody has used the limit. A damaged entry is a miss:
+  /// what it counted is lost, the hits start over with the next attempt, and
+  /// an error would leave the limit off until somebody removes the entry.
   static Future<Object?> _read(CacheStore store, String key) async {
     try {
       return await _strict(store, key);
@@ -286,17 +289,43 @@ final class CacheRateLimitStore implements AlgorithmRateLimitStore {
     return Duration(milliseconds: left > 0 ? left : 0);
   }
 
-  @override
-  Future<int> attempts(String key, Duration decay) async {
-    final store = this.store;
-    if (store is WindowCounterStore) {
-      return (await store.currentWindow(_windowKey(key)))?.hits ?? 0;
+  /// What [ask] reads in the cache store, or [own] in [fallback] when it
+  /// cannot be read there: [_guard] counts there meanwhile, so an outage does
+  /// not lift a limit that is asked before it is counted. Throws instead when
+  /// [failClosed]. A damaged counter is told by the attempts on it.
+  Future<T> _ask<T>(Future<T> Function() ask, Future<T> Function() own) async {
+    try {
+      return await ask();
+    } on Exception catch (error) {
+      if (failClosed) {
+        rethrow;
+      }
+      if (error is! DamagedCacheEntryException) {
+        onError?.call(error);
+      }
+      return own();
     }
-    return _int(await _read(store, '$prefix$key'));
   }
 
   @override
-  Future<Duration> availableIn(
+  Future<int> attempts(String key, Duration decay) =>
+      _ask(() => _attempts(key), () => fallback.attempts(key, decay));
+
+  Future<int> _attempts(String key) async {
+    final store = this.store;
+    return store is WindowCounterStore
+        ? (await store.currentWindow(_windowKey(key)))?.hits ?? 0
+        : _int(await _read(store, '$prefix$key'));
+  }
+
+  @override
+  Future<Duration> availableIn(String key, int maxAttempts, Duration decay) =>
+      _ask(
+        () => _availableIn(key, maxAttempts, decay),
+        () => fallback.availableIn(key, maxAttempts, decay),
+      );
+
+  Future<Duration> _availableIn(
     String key,
     int maxAttempts,
     Duration decay,
@@ -308,7 +337,7 @@ final class CacheRateLimitStore implements AlgorithmRateLimitStore {
           ? Duration.zero
           : _until(window.resetAt);
     }
-    if (await attempts(key, decay) < maxAttempts) {
+    if (await _attempts(key) < maxAttempts) {
       return Duration.zero;
     }
     final resetAtMs = _int(await _windowEnd(store, '$prefix$key:timer', decay));
@@ -317,6 +346,10 @@ final class CacheRateLimitStore implements AlgorithmRateLimitStore {
         : _until(DateTime.fromMillisecondsSinceEpoch(resetAtMs, isUtc: true));
   }
 
+  /// Forgets the attempts of [key]. While the cache store cannot be reached,
+  /// [onError] is told and only what [fallback] counted is forgotten: the
+  /// shared count stays until its window ends. Throws instead when
+  /// [failClosed].
   @override
   Future<void> clear(String key) async {
     _unreadable.remove(key);
@@ -327,11 +360,22 @@ final class CacheRateLimitStore implements AlgorithmRateLimitStore {
     } on CoordinatorException {
       // What counts in an outage must not fail while there is none.
     }
-    await store.forget('$prefix$key');
-    await store.forget('$prefix$key:timer');
-    await store.forget(_windowKey(key));
-    await store.forget('$prefix$key:sliding');
-    await store.forget('$prefix$key:gcra');
+    try {
+      final store = this.store;
+      await store.forget('$prefix$key');
+      await store.forget('$prefix$key:timer');
+      final forget = store is CounterForgettingCacheStore
+          ? store.forgetCounter
+          : store.forget;
+      await forget(_windowKey(key));
+      await forget('$prefix$key:sliding');
+      await forget('$prefix$key:gcra');
+    } on Exception catch (error) {
+      if (failClosed) {
+        rethrow;
+      }
+      onError?.call(error);
+    }
   }
 
   /// Not supported: the cache is shared with the application, so flushing it

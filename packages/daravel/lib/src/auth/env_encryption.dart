@@ -50,17 +50,24 @@ final class EnvironmentEncrypter {
 
   /// Decrypts either format back to dotenv text.
   ///
-  /// Throws [DecryptException] when the key is wrong or the file is damaged.
+  /// Throws [DecryptException] when the key is wrong or the file is damaged:
+  /// a file that is neither format, an empty one too, and a line of the
+  /// readable format without a payload.
   Future<String> decrypt(String encrypted) async {
     final contents = encrypted.trim();
     if (appearsEncrypted(contents)) {
       return _phpUnserialize(await _encrypter.decryptString(contents));
     }
+    final entries = _entries(encrypted);
+    if (entries.isEmpty) {
+      throw const DecryptException('The encrypted environment is empty.');
+    }
     final buffer = StringBuffer();
-    for (final entry in _entries(encrypted)) {
+    for (final entry in entries) {
       final separator = entry.indexOf('=');
       if (separator == -1) {
-        continue;
+        // `env:encrypt` writes no such line, in Laravel neither.
+        throw const DecryptException('The encrypted environment is invalid.');
       }
       final value = await _encrypter.decryptString(
         entry.substring(separator + 1).trim(),

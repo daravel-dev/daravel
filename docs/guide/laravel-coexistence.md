@@ -117,14 +117,16 @@ language. Daravel keeps the intent and changes the mechanism:
 
 **Cache values.** Both frameworks can use one `cache` table, but Laravel stores
 `serialize()` text and Daravel JSON. A value the other side wrote is a cache miss
-here, and with the same key each would overwrite the other's value. The locks of
-queued jobs (unique jobs, `WithoutOverlapping`, debounce) are cache entries too,
-under Laravel's own key names (`laravel_unique_job:<job>:<id>` after the prefix),
-and the two applications see each other's locks only with the same `CACHE_PREFIX`.
-So the prefix is a choice for now. Different prefixes keep the values apart, but
-the same unique job can then be pending in both applications at once. The same
-prefix shares the locks, and the two applications then overwrite each other's
-values under equal keys.
+here (under a key of the JWT denylist or of `.idempotent()`, which only Daravel
+writes, it refuses the request; the entry of maintenance mode is
+[read](deployment.md#several-servers)), and with the same key each would overwrite
+the other's value. The locks of queued jobs (unique jobs, `WithoutOverlapping`,
+debounce) are cache entries too, under Laravel's own key names
+(`laravel_unique_job:<job>:<id>` after the prefix), and the two applications see
+each other's locks only with the same `CACHE_PREFIX`. So the prefix is a choice
+for now. Different prefixes keep the values apart, but the same unique job can
+then be pending in both applications at once. The same prefix shares the locks,
+and the two applications then overwrite each other's values under equal keys.
 
 The lock keys after the prefix are Laravel's:
 `laravel_unique_job:<displayName>:<uniqueId>` for a unique job,
@@ -148,7 +150,8 @@ twice, and a debounced one may run twice or not at all. From 1.28 to 1.30,
 upgrade what dispatches jobs before the workers. Workers of 1.31.0 or earlier
 run every dispatch of a debounced burst that a later release made, not only
 the newest, until they are upgraded too, and a burst dispatched by both can
-run once for each.
+run once for each; in rare cases, on a lock store other than `database`, only
+the older of two dispatches made at once runs.
 
 **Queues.** Both frameworks can use one `jobs` table, but each runs only its
 own jobs: Laravel's payloads carry a PHP-serialized command and Daravel's a

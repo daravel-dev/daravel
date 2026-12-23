@@ -222,6 +222,163 @@ void main() {
     await until(b, '/api/ping', 200);
   });
 
+  group('a row of the shared cache table that Daravel did not write', () {
+    const key = 'laravel-cache-illuminate:foundation:down';
+
+    // `php artisan down --retry=60 --refresh=15 --secret=preview-123`, as
+    // Laravel 13's DatabaseStore serializes it.
+    const laravel =
+        'a:7:{s:6:"except";a:1:{i:0;s:10:"api/open/*";}s:8:"redirect";N;'
+        's:5:"retry";i:60;s:7:"refresh";s:2:"15";s:6:"secret";'
+        's:11:"preview-123";s:6:"status";i:503;s:8:"template";N;}';
+
+    Future<Application> bootDatabase() async {
+      final app = await boot(
+        base(),
+        env: {'APP_MAINTENANCE_DRIVER': 'cache', 'CACHE_STORE': 'database'},
+      );
+      await app.run(
+        () async => const CreateCacheTable().up(
+          SchemaBuilder(await app.container.make<DatabaseManager>().executor()),
+        ),
+      );
+      return app;
+    }
+
+    Future<void> write(Application app, String value) => app.run(() async {
+      await DB.table('cache').delete();
+      await DB.table('cache').insert({
+        'key': key,
+        'value': value,
+        'expiration': 2147483647,
+      });
+    });
+
+    Future<int> rows(Application app) =>
+        app.run(() => DB.table('cache').count());
+
+    test('is honoured with its options when Laravel wrote it, until up on '
+        'either side', () async {
+      final app = await bootDatabase();
+      final log = await app.run(() async => Log.spy());
+      expect(await status(app, '/api/ping'), 200);
+
+      await write(app, laravel);
+      await until(app, '/api/ping', 503);
+      final answer = await app.handle(Request.fake(path: '/api/ping'));
+      expect(answer.headers.first('retry-after'), '60');
+      expect(answer.headers.first('refresh'), '15');
+      expect(await status(app, '/api/open/x'), 404, reason: 'excepted');
+      final bypass = await app.handle(Request.fake(path: '/preview-123'));
+      expect(bypass.status, 302);
+      final cookie = bypass.headers.first('set-cookie')!.split(';').first;
+      expect(
+        (await app.handle(
+          Request.fake(path: '/api/ping', headers: {'cookie': cookie}),
+        )).status,
+        200,
+      );
+      expect(log.records, isEmpty);
+      // Under this key and for this reader only.
+      expect(
+        await app.run(
+          () => Cache.store().get<Object>('illuminate:foundation:down'),
+        ),
+        isNull,
+      );
+
+      // `dartisan up` takes Laravel's row out, and so does `artisan up`.
+      expect(await app.run(app.maintenanceMode.deactivate), isTrue);
+      expect(await rows(app), 0);
+      await until(app, '/api/ping', 200);
+      await write(app, laravel);
+      await until(app, '/api/ping', 503);
+      await app.run(() => DB.table('cache').delete());
+      await until(app, '/api/ping', 200);
+
+      // `dartisan down` replaces it.
+      await write(app, laravel);
+      await app.run(
+        () => app.maintenanceMode.activate(
+          MaintenanceModeDriver.payload(secret: 'mine-12345'),
+        ),
+      );
+      await until(app, '/mine-12345', 302);
+      expect(await rows(app), 1);
+    });
+
+    test('is read in the base64 form Laravel gives a text with a NUL, and '
+        'an object in it is data', () async {
+      final app = await bootDatabase();
+      Future<Map<String, Object?>?> read(String value) async {
+        await write(app, value);
+        return app.run(app.maintenanceMode.read);
+      }
+
+      expect(
+        await read(
+          'YTozOntzOjY6InNlY3JldCI7czoxMToicHJldmlldy0xMjMiO3M6NToicmV0cnki'
+          'O2k6NjA7czo4OiJ0ZW1wbGF0ZSI7czozOiJhAGIiO30=',
+        ),
+        {'secret': 'preview-123', 'retry': 60, 'template': 'a\u0000b'},
+      );
+      expect(
+        await read(
+          'a:2:{s:5:"retry";O:8:"stdClass":0:{}s:6:"secret";s:1:"x";}',
+        ),
+        {'retry': const PhpObject('stdClass', {}), 'secret': 'x'},
+      );
+      await until(app, '/x', 302);
+      final answer = await app.handle(Request.fake(path: '/api/ping'));
+      expect(answer.status, 503);
+      expect(answer.headers.has('retry-after'), isFalse);
+    });
+
+    test('means down without options when it cannot be read, and the log says '
+        'so once', () async {
+      final app = await bootDatabase();
+      final log = await app.run(() async => Log.spy());
+      await write(app, laravel.substring(0, 120));
+      await until(app, '/api/ping', 503);
+      expect(await status(app, '/preview-123'), 503, reason: 'no bypass');
+      // Read again: not said again.
+      await Future<void>.delayed(const Duration(milliseconds: 1100));
+      await status(app, '/api/ping');
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      expect(await status(app, '/up'), 200, reason: 'health stays up');
+      final warning = log.records.single;
+      expect(warning.level, LogLevel.warning);
+      expect(
+        warning.message,
+        allOf(
+          contains(CacheBasedMaintenanceMode.laravelKey),
+          contains('`dartisan up` removes it'),
+        ),
+      );
+
+      for (final value in [
+        'O:8:"stdClass":1:{s:6:"secret";s:11:"preview-123";}',
+        'a:0:{}',
+        'b:0;',
+        'N;',
+        '',
+        'eHl6',
+        'not base64!',
+        '{"v":{"secret":"preview-123"',
+      ]) {
+        await write(app, value);
+        expect(await app.run(app.maintenanceMode.read), isEmpty, reason: value);
+      }
+
+      // Down as well when the warning cannot be written.
+      expect(await app.run(app.maintenanceMode.deactivate), isTrue);
+      await until(app, '/api/ping', 200);
+      app.container.bind<Logger>((_) => throw StateError('no log'));
+      await write(app, 'b:0;');
+      await until(app, '/api/ping', 503);
+    });
+  });
+
   group('driver selection', () {
     test('file is the default and keeps the down file', () async {
       final dir = base();
@@ -661,25 +818,46 @@ void main() {
     });
   });
 
-  test('an in-process store outside testing logs a boot warning', () async {
-    final dir = base();
-    final logs = Directory(p.join(dir.path, 'logs'))..createSync();
-    final app = Application.configure(basePath: dir.path).withEnv({
-      'APP_ENV': 'local',
-      'DB_DATABASE': ':memory:',
-      'CACHE_STORE': 'memory',
-      'APP_MAINTENANCE_DRIVER': 'cache',
-      'LOG_CHANNEL': 'daily',
-      'LOG_PATH': logs.path,
-    }).create();
-    await app.boot();
-    await app.shutdown();
-    final text = [
-      for (final file in logs.listSync().whereType<File>())
-        file.readAsStringSync(),
-    ].join();
-    expect(text, contains('APP_MAINTENANCE_DRIVER=cache keeps maintenance'));
-    expect(text, contains('[memory]'));
+  test('a store of one isolate or process outside testing logs a boot '
+      'warning, whatever its name', () async {
+    for (final (store, warned) in [
+      ('memory', true),
+      ('array', true),
+      ('process', true),
+      ('mine', true),
+      ('file', false),
+      ('database', false),
+    ]) {
+      final dir = base();
+      final logs = Directory(p.join(dir.path, 'logs'))..createSync();
+      final app = Application.configure(basePath: dir.path)
+          .withEnv({
+            'APP_ENV': 'local',
+            'DB_DATABASE': ':memory:',
+            'APP_MAINTENANCE_STORE': store,
+            'APP_MAINTENANCE_DRIVER': 'cache',
+            'LOG_CHANNEL': 'daily',
+            'LOG_PATH': logs.path,
+          })
+          .withCacheStore('mine', (_) => MemoryStore())
+          .create();
+      await app.boot();
+      await app.shutdown();
+      final text = [
+        for (final file in logs.listSync().whereType<File>())
+          file.readAsStringSync(),
+      ].join();
+      expect(
+        text,
+        warned
+            ? allOf(
+                contains('APP_MAINTENANCE_DRIVER=cache keeps maintenance'),
+                contains('[$store]'),
+              )
+            : isNot(contains('APP_MAINTENANCE_DRIVER=cache')),
+        reason: store,
+      );
+    }
   });
 
   test('the file constructor still reads the down file', () {

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:daravel/daravel.dart';
@@ -107,6 +108,10 @@ Application commandApp() =>
                 .everyMinute()
                 .named('other');
         })
+        // One that asked for a restart is not held by its shutdown.
+        .withShutdown(
+          (_) => _runs == 0 ? Future.value() : Completer<void>().future,
+        )
         .create();
 
 int _runs = 0;

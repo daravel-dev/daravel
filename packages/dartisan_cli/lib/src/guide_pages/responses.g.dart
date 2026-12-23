@@ -161,7 +161,8 @@ common elements (`div`, `span`, `p`, `h1`–`h3`, `a`, `ul`/`ol`/`li`, tables,
 `form`, `input`, `label`, `button`, `img`, `meta`, `link`, `br`, `hr`, …),
 `el(tag, ...)` for any other, and attributes where `true` writes a bare
 attribute (`required`) and `false`/`null` leave it out. Every element helper
-takes `id`, `classes` and `attributes`, and `attributes` is written last, so
+takes `id`, `classes` and `attributes` by name (`el()` takes them by position:
+`el('details', [...], null, null, {'open': true})`), and `attributes` is written last, so
 `link(rel: 'stylesheet', href: ..., attributes: {'integrity': ...})` or
 `tbody(id: 'rows', [...])` need no `el()`. It is a separate import because
 names such as `a`, `p` and `text` would clash with ordinary variables.
@@ -430,7 +431,8 @@ written against either backend works with both. On top of that:
   not queued for without limit: the source is read as fast as it produces,
   and once more than `maxBufferedBytes` (1 MiB) wait for the client, the
   stream ends with `retry: 1000` instead of its end event and the source is
-  cancelled, so `EventSource` reconnects a second later. Pass
+  cancelled, so `EventSource` reconnects a second later. One event larger
+  than that, or several sent at once, still reach a client that reads. Pass
   `maxBufferedBytes: null` to pause the source while the client is behind
   instead, for a generator that honours pause.
 
@@ -655,7 +657,10 @@ void sessionRoutes(Router router) {
 
 A client that stops reading costs one frame per event name. With
 `Response.sse`'s default `maxBufferedBytes`, it is cut off past 1 MiB and
-leaves the channel. With `maxBufferedBytes: null`, the channel holds the
+leaves the channel. When all the events of a channel together can be
+larger than that, set a larger `maxBufferedBytes`, or a client on a slow
+network is cut off again at every reconnect, by the state it gets first.
+With `maxBufferedBytes: null`, the channel holds the
 latest frame of each name for it, and it gets the current state when it
 reads on, not every change it missed. No heartbeat is added behind it
 while it is paused; one that fell due then goes out when it reads on, so
