@@ -5,6 +5,8 @@ import 'package:daravel/daravel.dart';
 import 'package:postgres/postgres.dart' as pg;
 import 'package:test/test.dart';
 
+import 'support/fake_postgres.dart';
+
 /// Which errors say that a database server is gone, without one.
 void main() {
   bool socket(Object error, {bool wasReached = false}) =>
@@ -69,6 +71,42 @@ void main() {
     );
     expect(driver.isUnreachable(TimeoutException('Query timed out')), isFalse);
   });
+
+  for (final client in PostgresClient.values) {
+    test('a login refused with 57P01, 57P02, 57P03 or 53300 is the server, '
+        'one with 28P01 or 3D000 is not (client ${client.name})', () async {
+      for (final (code, gone) in [
+        ('57P01', true),
+        ('57P02', true),
+        ('57P03', true),
+        ('53300', true),
+        ('28P01', false),
+        ('3D000', false),
+      ]) {
+        final server = await FakePostgres.start(
+          onBatch: (session, _) async {
+            session.send(Reply.error(code, 'no', severity: 'FATAL'));
+            await session.socket.close();
+          },
+        );
+        final driver = PostgresDriver(
+          host: '127.0.0.1',
+          port: server.port,
+          database: 'd',
+          username: 'u',
+          connectTimeout: const Duration(seconds: 5),
+          client: client,
+        );
+        await expectLater(
+          driver.connect(),
+          throwsA(
+            predicate((Object e) => driver.isUnreachable(e) == gone, code),
+          ),
+        );
+        await server.stop();
+      }
+    });
+  }
 
   group('a statement that may have committed is no outage:', () {
     Object explained(String sql) => QueryExceptionExecutor(
