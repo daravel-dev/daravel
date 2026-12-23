@@ -270,6 +270,62 @@ abstract class Relation<R extends Model> {
   }
 }
 
+/// The keys of the parents an eager load reads rows for, and the form in
+/// which the key of a row is compared with them. A database finds `7` by the
+/// text `'7'` and the other way round, so both are one key here too, as in
+/// Laravel, whose PHP makes them one array key. Keys of the kind that all
+/// parents have are compared as they are.
+final class _MatchedKeys {
+  _MatchedKeys(List<Model> parents, String column) {
+    final found = <Object?>{};
+    for (final parent in parents) {
+      final key = parent.attributes[column];
+      if (key == null || !found.add(key)) {
+        continue;
+      }
+      switch (key) {
+        case num():
+          _numbers = true;
+        case String():
+          _texts = true;
+        default:
+          _others = true;
+      }
+    }
+    // One key of two kinds is asked for once, or two batches would each
+    // bring its rows.
+    values = _numbers && _texts || _others
+        ? [
+            ...{for (final key in found) of(key): key}.values,
+          ]
+        : [...found];
+  }
+
+  bool _numbers = false;
+  bool _texts = false;
+  bool _others = false;
+
+  /// Each key once.
+  late final List<Object?> values;
+
+  /// [key] as the others are compared with it.
+  Object? of(Object? key) => switch (key) {
+    null => null,
+    String() when _texts => key,
+    num() when _numbers && !_texts && !_others => key,
+    String() when !_others => _number(key) ?? key,
+    double() when key.isFinite && key == key.truncateToDouble() =>
+      '${key.toInt()}',
+    _ => '$key',
+  };
+
+  /// The whole number [text] is written as, if it is one.
+  static int? _number(String text) {
+    final number = int.tryParse(text);
+    return number != null && '$number' == text ? number : null;
+  }
+}
+
 /// `hasMany`: related rows carry `foreignKey` = parent `localKey`.
 class HasMany<R extends Model> extends Relation<R> {
   /// `hasMany`: the related rows whose [foreignKey] holds the parent's
@@ -336,10 +392,9 @@ class HasMany<R extends Model> extends Relation<R> {
     DatabaseManager db, [
     RelationConstraint? constraint,
   ]) async {
-    final keys = {for (final p in parents) p.attributes[localKey]}
-      ..remove(null);
+    final keys = _MatchedKeys(parents, localKey);
     final grouped = <Object?, List<R>>{};
-    for (final batch in Relation.chunk(keys.toList(), _batchSize)) {
+    for (final batch in Relation.chunk(keys.values, _batchSize)) {
       final query = _batchQuery(batch, db);
       constraint?.call(query as ModelQuery<Model>);
       for (final model in await query.getPerParent(
@@ -348,14 +403,16 @@ class HasMany<R extends Model> extends Relation<R> {
         keep: (b) => Relation.keepColumns(b, query.tableName, matchColumns),
       )) {
         grouped
-            .putIfAbsent(model.attributes[foreignKey], () => <R>[])
+            .putIfAbsent(keys.of(model.attributes[foreignKey]), () => <R>[])
             .add(model);
       }
     }
     for (final parent in parents) {
       parent.setRelation(
         name,
-        ModelCollection<R>(grouped[parent.attributes[localKey]] ?? <R>[]),
+        ModelCollection<R>(
+          grouped[keys.of(parent.attributes[localKey])] ?? <R>[],
+        ),
       );
     }
   }
@@ -611,10 +668,9 @@ final class BelongsTo<R extends Model> extends Relation<R> {
     DatabaseManager db, [
     RelationConstraint? constraint,
   ]) async {
-    final keys = {for (final p in parents) p.attributes[foreignKey]}
-      ..remove(null);
+    final keys = _MatchedKeys(parents, foreignKey);
     final byKey = <Object?, R>{};
-    for (final batch in Relation.chunk(keys.toList(), 500)) {
+    for (final batch in Relation.chunk(keys.values, 500)) {
       final query = related.query(db: db).whereIn(ownerKey, batch);
       constraint?.call(query as ModelQuery<Model>);
       for (final model in await query.getPerParent(
@@ -622,13 +678,13 @@ final class BelongsTo<R extends Model> extends Relation<R> {
         key: '${query.tableName}.${related.primaryKey}',
         keep: (b) => Relation.keepColumns(b, query.tableName, matchColumns),
       )) {
-        byKey[model.attributes[ownerKey]] = model;
+        byKey[keys.of(model.attributes[ownerKey])] = model;
       }
     }
     for (final parent in parents) {
       parent.setRelation(
         name,
-        byKey[parent.attributes[foreignKey]] ?? _default?.call(parent),
+        byKey[keys.of(parent.attributes[foreignKey])] ?? _default?.call(parent),
       );
     }
   }
@@ -754,10 +810,9 @@ final class BelongsToMany<R extends Model> extends Relation<R> {
     DatabaseManager db, [
     RelationConstraint? constraint,
   ]) async {
-    final keys = {for (final p in parents) p.attributes[parentKey]}
-      ..remove(null);
+    final keys = _MatchedKeys(parents, parentKey);
     final grouped = <Object?, List<R>>{};
-    for (final batch in Relation.chunk(keys.toList(), 500)) {
+    for (final batch in Relation.chunk(keys.values, 500)) {
       final query = _scoped(
         _base(db).whereIn('$pivotTable.$foreignPivotKey', batch),
         parents.first.modelDefinition,
@@ -773,14 +828,16 @@ final class BelongsToMany<R extends Model> extends Relation<R> {
         },
       )) {
         grouped
-            .putIfAbsent(model.pivot?[foreignPivotKey], () => <R>[])
+            .putIfAbsent(keys.of(model.pivot?[foreignPivotKey]), () => <R>[])
             .add(model);
       }
     }
     for (final parent in parents) {
       parent.setRelation(
         name,
-        ModelCollection<R>(grouped[parent.attributes[parentKey]] ?? <R>[]),
+        ModelCollection<R>(
+          grouped[keys.of(parent.attributes[parentKey])] ?? <R>[],
+        ),
       );
     }
   }
@@ -1093,10 +1150,9 @@ class HasManyThrough<R extends Model> extends Relation<R> {
     RelationConstraint? constraint,
   ]) async {
     final throughTable = through().table;
-    final keys = {for (final p in parents) p.attributes[localKey]}
-      ..remove(null);
+    final keys = _MatchedKeys(parents, localKey);
     final grouped = <Object?, List<R>>{};
-    for (final batch in Relation.chunk(keys.toList(), 500)) {
+    for (final batch in Relation.chunk(keys.values, 500)) {
       final query = _base(db).whereIn('$throughTable.$firstKey', batch);
       constraint?.call(query as ModelQuery<Model>);
       for (final model in await query.getPerParent(
@@ -1110,14 +1166,19 @@ class HasManyThrough<R extends Model> extends Relation<R> {
         },
       )) {
         grouped
-            .putIfAbsent(model.attributes[throughKeyAlias], () => <R>[])
+            .putIfAbsent(
+              keys.of(model.attributes[throughKeyAlias]),
+              () => <R>[],
+            )
             .add(model);
       }
     }
     for (final parent in parents) {
       parent.setRelation(
         name,
-        ModelCollection<R>(grouped[parent.attributes[localKey]] ?? <R>[]),
+        ModelCollection<R>(
+          grouped[keys.of(parent.attributes[localKey])] ?? <R>[],
+        ),
       );
     }
   }
