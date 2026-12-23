@@ -295,19 +295,20 @@ final class PusherServer {
   // ---------------------------------------------------------------------
   // WebSocket connections (`/app/{key}`).
 
-  /// Serves one client connection until it closes. [app] is the application
-  /// with [appKey], when the caller has it already; otherwise [apps] is
-  /// asked.
+  /// Serves one client connection until it closes. [lookup] finds the
+  /// application with [appKey] in the place of [apps], for a caller that has
+  /// asked already: null is an unknown key, and what it throws refuses the
+  /// connection as a failure of [apps] does.
   Future<void> connect(
     WebSocket socket,
     Request request,
     String appKey, {
-    BroadcastApp? app,
+    FutureOr<BroadcastApp?> Function()? lookup,
   }) async {
     final ended = Completer<void>();
     _serving.add(ended.future);
     try {
-      await _connect(socket, request, appKey, app);
+      await _connect(socket, request, lookup ?? () => apps.byKey(appKey));
     } finally {
       _serving.remove(ended.future);
       ended.complete();
@@ -317,12 +318,11 @@ final class PusherServer {
   Future<void> _connect(
     WebSocket socket,
     Request request,
-    String appKey,
-    BroadcastApp? known,
+    FutureOr<BroadcastApp?> Function() lookup,
   ) async {
     final BroadcastApp? app;
     try {
-      app = known ?? await apps.byKey(appKey);
+      app = await lookup();
     } on BroadcastAppRefused {
       // Its settings are refused (a `reverb_apps` row that cannot work):
       // the provider reported it. 4100, so the client comes back after a

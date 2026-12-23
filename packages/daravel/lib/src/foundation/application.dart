@@ -2340,17 +2340,11 @@ final class Application {
       _ => broadcasting.maxMessageSize,
     };
     // Another provider (a table) is asked for the application before the
-    // upgrade, so the connection takes messages up to its own limit and one
-    // with an unknown key no more than the setting. What it throws, it
-    // throws again in [PusherServer.connect], which answers it.
+    // upgrade, so the connection takes messages up to its own limit. It is
+    // asked that once: [PusherServer.connect] answers an unknown key, and
+    // refuses the client when the lookup threw, so that it comes again. A
+    // second lookup that worked would serve it with the setting's limit.
     final perApp = apps != null && apps is! ListAppProvider;
-    Future<BroadcastApp?> appOf(String key) async {
-      try {
-        return await apps!.byKey(key);
-      } on Object {
-        return null;
-      }
-    }
 
     final server = container.make<BroadcastManager>().server!;
     _broadcastPublishPrefixes.add(prefix);
@@ -2370,9 +2364,29 @@ final class Application {
           );
         }
         final key = request.param<String>('key');
-        final app = perApp ? await appOf(key) : null;
+        BroadcastApp? app;
+        (Object, StackTrace)? failure;
+        if (perApp) {
+          try {
+            app = await apps.byKey(key);
+          } on Object catch (error, stack) {
+            failure = (error, stack);
+          }
+        }
+        BroadcastApp? found() {
+          if (failure case (final error, final stack)) {
+            Error.throwWithStackTrace(error, stack);
+          }
+          return app;
+        }
+
         return Response.webSocket(
-          (socket, request) => server.connect(socket, request, key, app: app),
+          (socket, request) => server.connect(
+            socket,
+            request,
+            key,
+            lookup: perApp ? found : null,
+          ),
           // As Reverb: no permessage-deflate, so no zlib state per
           // connection.
           compress: false,
