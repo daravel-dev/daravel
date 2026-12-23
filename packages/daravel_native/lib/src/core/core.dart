@@ -14,6 +14,7 @@ import 'package:meta/meta.dart';
 
 import 'bindings.dart';
 import 'field_names.dart';
+import 'patience.dart';
 
 /// What a socket of the core hears.
 final class CoreSocketEvents {
@@ -172,14 +173,18 @@ final class NativeCore implements Finalizable {
   /// The server of this isolate, while there is one.
   CoreHttpEvents? http;
 
-  /// The longest wait for a reply inside a turn, in microseconds: less than
-  /// what a switch to the helper thread and back costs under load, and too
-  /// short to be seen by a timer.
+  /// The longest wait for a reply or for the next request inside a turn, in
+  /// microseconds: less than what a switch to the helper thread and back
+  /// costs under load, and too short to be seen by a timer.
   static const int _budgetUs = 1000;
 
   /// Requests that Dart works on: counted here as they come, and down by
   /// the server ([http]).
   int openRequests = 0;
+
+  /// Whether what is to go over answers a request. The client may ask on at
+  /// once, as one with much to ask does, and a proxy.
+  bool _hasAnswered = false;
 
   // ---- to native ----
 
@@ -349,6 +354,7 @@ final class NativeCore implements Finalizable {
       ..setUint32(at + 32, length, Endian.little)
       ..setUint32(at + 36, 0, Endian.little);
     _end(at);
+    _hasAnswered = true;
   }
 
   void _field(String name, String value) {
@@ -736,6 +742,7 @@ final class NativeCore implements Finalizable {
   int _cross(int capacity, int budget) {
     final said = _length;
     _length = 0;
+    _hasAnswered = false;
     final n = dnTurn(_core, _outPointer, said, _in.pointer, capacity, budget);
     if (_out.length > _outKept) _useOut(DnBuffer(_outSize));
     return n;
@@ -748,32 +755,27 @@ final class NativeCore implements Finalizable {
   int _generation = 0;
 
   /// Turns that do not wait, after waits that brought nothing: a slow
-  /// statement must not hold up timers at every turn.
-  int _rest = 0;
-  int _resting = 0;
+  /// statement, or a client that takes its time, must not hold up timers at
+  /// every turn. Each has its own, for a server between two requests says
+  /// nothing about its database.
+  final Patience _forReplies = Patience();
+  final Patience _forRequests = Patience();
 
   void _turn() {
     if (_closed) return;
     // Nothing in Dart can go on before a reply or a request comes: a short
     // wait here saves two thread switches. A timer or another port waits at
     // most as long.
-    var budget = 0;
-    if (_length > 0 && _waiting > 0 && openRequests <= _waiting) {
-      if (_resting > 0) {
-        _resting--;
-      } else {
-        budget = _budgetUs;
-      }
-    }
-    final n = _cross(_in.bytes.length, budget);
-    if (budget > 0) {
-      if (n == 0) {
-        _rest = _rest == 0 ? 1 : (_rest < 64 ? _rest * 2 : 64);
-        _resting = _rest;
-      } else {
-        _rest = 0;
-      }
-    }
+    final patience = _length == 0 || openRequests > _waiting
+        ? null
+        : _waiting > 0
+        ? _forReplies
+        : _hasAnswered
+        ? _forRequests
+        : null;
+    final waits = patience != null && patience.mayWait();
+    final n = _cross(_in.bytes.length, waits ? _budgetUs : 0);
+    if (waits) patience.ended(came: n != 0);
     _dispatch(n);
   }
 
