@@ -1094,7 +1094,11 @@ void main() {
       final outcome = manager.swap();
       await pumpUntil(() => (hits[port + 2] ?? 0) >= 1);
       await manager.stop();
-      expect(children[2].signals, [_stopSignal, ProcessSignal.sigkill]);
+      // On Windows the first signal is the one nobody can ignore.
+      expect(children[2].signals, [
+        if (!Platform.isWindows) ProcessSignal.sigterm,
+        ProcessSignal.sigkill,
+      ]);
       expect(await outcome, isA<SwapRolledBack>());
     },
     timeout: const Timeout(Duration(seconds: 30)),
