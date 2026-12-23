@@ -31,15 +31,6 @@ void main() {
       'Supervisor (isolates) stops at crash $limit of $limit',
       () => _expectStopsAt(limit, _Isolates.start),
       timeout: const Timeout(Duration(minutes: 2)),
-      // At the first crash nothing is asked of the port afterwards.
-      onPlatform: limit == 1
-          ? null
-          : const {
-              'windows': Skip(
-                'dart:io there leaves some new connections unanswered once '
-                'an isolate has crashed',
-              ),
-            },
     );
 
     test(
