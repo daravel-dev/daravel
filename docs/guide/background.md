@@ -111,7 +111,8 @@ key runs. When that refresh fails, the error is logged (the caller already
 has its value) and the key is not refreshed again for 5 seconds, so a
 failing loader does not run on every request; once the stale window is
 over, or with nothing stored, the value is computed inline and its error
-reaches the caller.
+reaches the caller. A refresh that never ends keeps the next one from its key
+for 15 minutes.
 `Cache.remember` lets one caller compute a missing value: concurrent
 misses in one isolate share that computation, and callers elsewhere poll
 for the value (every 10 ms at first, up to every 100 ms) until it is
