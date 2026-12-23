@@ -685,7 +685,7 @@ A request that waits for its turn counts as in flight, so
 (500 ms in production) for how long: a new request is refused when [the line
 it finds](#the-line-a-request-finds) would keep it waiting longer than that;
 the warning then names `HTTP_MAX_CONCURRENCY`. The requests already in line
-stay there. Outside production the delay limit is off, and
+stay there, except in a storm once they have waited twice as long. Outside production the delay limit is off, and
 `HTTP_MAX_IN_FLIGHT` is off unless set: then nothing bounds the line but the
 open connections. `HTTP_REQUEST_TIMEOUT`
 starts when the handler does, and a request waits for as long as the
@@ -990,6 +990,11 @@ And it ends when nobody had to be refused for a second. A burst makes the
 line long once, and from then on shorter, and a fixed number of clients that
 each wait for their answer make it no longer than they are many: neither is
 refused for a line that does not grow.
+
+A storm has put more in line before it is known for one than the worker does
+in the limit. So while the line keeps growing, and until the door opens
+again, a request that has waited twice `HTTP_MAX_QUEUE_DELAY` for its turn
+gets the `503` as well. Its handler has not run.
 
 ### A pool that hands out nothing
 

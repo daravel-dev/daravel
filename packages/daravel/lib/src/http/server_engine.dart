@@ -649,10 +649,10 @@ final class ServeOptions {
   /// A request that waits counts as in flight ([maxInFlight] bounds how
   /// many may wait), and its wait counts as queue delay: [maxQueueDelay]
   /// refuses a new request that would wait longer in the line it finds, once
-  /// that line keeps growing or its first has waited that long, and does
-  /// not shorten the line that formed before. A request waits for as long
-  /// as the handlers before it take, with no deadline of its own, also
-  /// while the server drains: [requestTimeout] starts when the handler
+  /// that line keeps growing or its first has waited that long. Only in a
+  /// line that keeps growing are those refused as well who have waited twice
+  /// as long. Otherwise a request waits for as long as the handlers before
+  /// it take, with no deadline of its own, also while the server drains: [requestTimeout] starts when the handler
   /// does. A handler that timeout cuts off gives its turn back while what
   /// it was doing goes on, so more than the limit can be at work behind a
   /// service that does not answer. A request body is read by the handler:
@@ -1338,6 +1338,12 @@ final class ServerEngine {
           if (!door.isClosed && _handlerWaitUs() > limitUs) {
             door.close();
           }
+          // Those the door let in before it closed, and those it let in for
+          // a pace that did not last: a storm's first tenths of a second put
+          // more in line than a worker does in seconds.
+          if (door.isStorm && !_stopping) {
+            gate.turnAway(2 * limitUs);
+          }
         }
         _socket?.isHurried =
             (_door?.isClosed ?? false) || _loopOrPoolUs() > limitUs;
@@ -1708,17 +1714,8 @@ final class ServerEngine {
     final body = _discardBody(httpRequest);
     _countShed(httpRequest.method, httpRequest.uri.path);
     if (body != null) {
-      final refusal = Response(
-        status: HttpStatus.serviceUnavailable,
-        headers: Headers(<String, Object>{
-          'content-type': 'application/json',
-          'retry-after': RetryAfterSpread.next(),
-          'cache-control': 'no-store',
-        }),
-        body: BytesBody(utf8.encode(_refusalBody)),
-      );
       unawaited(
-        _writeClosing(httpRequest, refusal).catchError((Object _) {
+        _writeClosing(httpRequest, _refusal()).catchError((Object _) {
           // Client gone.
         }),
       );
@@ -1780,6 +1777,18 @@ final class ServerEngine {
     _countShed(method, path);
     return _refusals[RetryAfterSpread.next()];
   }
+
+  /// The answer to a request that is not let in, where [Response]s are
+  /// written.
+  static Response _refusal() => Response(
+    status: HttpStatus.serviceUnavailable,
+    headers: Headers(<String, Object>{
+      'content-type': 'application/json',
+      'retry-after': RetryAfterSpread.next(),
+      'cache-control': 'no-store',
+    }),
+    body: BytesBody(utf8.encode(_refusalBody)),
+  );
 
   static const String _refusalBody = '{"message":"Service Unavailable"}';
 
@@ -2800,12 +2809,12 @@ final class ServerEngine {
                 try {
                   if (gate != null) {
                     final wait = gate.enter();
-                    if (wait != null) {
-                      await wait;
-                    }
-                    holdsHandler = true;
+                    holdsHandler = wait == null || await wait;
                   }
-                  if (!exempt && _watchesPools) {
+                  if (gate != null && !holdsHandler) {
+                    _countShed(request.method, request.path);
+                    response = _refusal();
+                  } else if (!exempt && _watchesPools) {
                     turn = _turn(gate);
                     final answer = ConnectionWaits.run(
                       turn,
@@ -3169,15 +3178,24 @@ final class _HandlerGate {
   void _letIn() {
     while (_line.isNotEmpty && _hasTurn) {
       _running++;
-      _line.removeFirst().$2.complete();
+      _line.removeFirst().$2.complete(true);
+      onWaiting?.call(-1);
+    }
+  }
+
+  /// Sends those away who have waited longer than [longestUs]: their turn is
+  /// not one.
+  void turnAway(int longestUs) {
+    while (waitedUs > longestUs) {
+      _line.removeFirst().$2.complete(false);
       onWaiting?.call(-1);
     }
   }
 
   /// When each waiting request joined the line, by [_clock], and what it
   /// waits for.
-  final ListQueue<(int, Completer<void>)> _line =
-      ListQueue<(int, Completer<void>)>();
+  final ListQueue<(int, Completer<bool>)> _line =
+      ListQueue<(int, Completer<bool>)>();
   final Stopwatch _clock = Stopwatch()..start();
 
   /// Requests in line.
@@ -3189,14 +3207,15 @@ final class _HandlerGate {
       _line.isEmpty ? 0 : _clock.elapsedMicroseconds - _line.first.$1;
 
   /// Takes a handler for the caller: `null` when one was free, otherwise
-  /// the caller's turn, which completes when a handler is its own. The
-  /// caller calls [leave] once, after either.
-  Future<void>? enter() {
+  /// the caller's turn, which completes with `true` when a handler is its
+  /// own, and the caller calls [leave] once, after either; or with `false`
+  /// when it was sent away ([turnAway]).
+  Future<bool>? enter() {
     if (_hasTurn) {
       _running++;
       return null;
     }
-    final turn = Completer<void>();
+    final turn = Completer<bool>();
     _line.add((_clock.elapsedMicroseconds, turn));
     onWaiting?.call(1);
     return turn.future;

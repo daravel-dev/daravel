@@ -672,7 +672,7 @@ bukan `LocalDisk` dianggap dibagi. `APP_CLUSTERED=false` dan
 `APP_PROCESSES_ALLOW_UNSHARED_STATE=true` membungkam peringatannya.
 
 ## Konkurensi handler
-<!-- sha256:f49b585903fb -->
+<!-- sha256:b6dbe5ece8b7 -->
 
 Tanpa batas, worker memulai handler setiap request begitu `dart:io`
 menyerahkannya.
@@ -741,8 +741,8 @@ Request yang menunggu giliran dihitung sebagai in-flight, sehingga
 `HTTP_MAX_QUEUE_DELAY` (500 ms di production) membatasi berapa lama: request
 baru ditolak bila [antrean yang ditemuinya](#antrean-yang-ditemui-request)
 akan membuatnya menunggu lebih lama dari itu; peringatannya lalu menyebut
-`HTTP_MAX_CONCURRENCY`. Request yang sudah berada di antrean tetap di sana.
-Di luar production batas delay mati, dan `HTTP_MAX_IN_FLIGHT` mati kecuali
+`HTTP_MAX_CONCURRENCY`. Request yang sudah berada di antrean tetap di sana,
+kecuali saat badai setelah menunggu dua kali selama itu. Di luar production batas delay mati, dan `HTTP_MAX_IN_FLIGHT` mati kecuali
 diset: saat itu tidak ada yang membatasi antrean selain koneksi yang
 terbuka.
 `HTTP_REQUEST_TIMEOUT` mulai dihitung ketika handler mulai, dan sebuah request menunggu selama handler
@@ -1053,7 +1053,7 @@ server butuh lebih banyak isolate atau instance, bukan batas yang lebih
 tinggi.
 
 ### Antrean yang ditemui request
-<!-- sha256:9174f93e28d9 -->
+<!-- sha256:0267732c54e0 -->
 
 Di belakang [batas handler](#konkurensi-handler) request mengantre, dan saat
 badai di antrean itulah waktunya habis. Ditolak atau tidaknya sebuah request
@@ -1077,6 +1077,12 @@ Sebuah burst memanjangkan antrean satu kali, lalu antrean itu menyusut, dan
 klien berjumlah tetap yang masing-masing menunggu jawabannya tidak membuatnya
 lebih panjang daripada jumlah mereka: keduanya tidak ditolak karena antrean
 yang tidak terus memanjang.
+
+Sebelum dikenali, badai sudah memasukkan lebih banyak request ke antrean
+daripada yang bisa dikerjakan worker selama batas itu. Karena itu, selama
+antrean terus memanjang dan sampai request kembali diterima tanpa syarat,
+request yang sudah menunggu gilirannya dua kali `HTTP_MAX_QUEUE_DELAY` juga
+mendapat `503`. Handler-nya belum berjalan.
 
 ### Pool yang tidak memberi koneksi sama sekali
 <!-- sha256:05938f9542c3 -->

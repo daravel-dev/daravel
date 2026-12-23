@@ -150,6 +150,36 @@ void main() {
         expect(later.reduce(max), lessThan(600));
       });
 
+      test('nobody waits for long whom the first moments of a storm put in '
+          'line, before the door was closed', () async {
+        await serve(concurrency: concurrency, maxConcurrency: number);
+        final clock = Stopwatch()..start();
+        final answers =
+            <Future<({int status, String? retryAfter, int ms, int sentMs})>>[];
+        // 150 in the first 100 ms, a second and a half of work, and 500 a
+        // second from there on.
+        while (clock.elapsedMilliseconds < 2000) {
+          final ms = clock.elapsedMilliseconds;
+          final due = ms < 100 ? ms * 3 ~/ 2 : 150 + (ms - 100) ~/ 2;
+          while (answers.length < due) {
+            answers.add(get(clock));
+          }
+          await Future<void>.delayed(const Duration(milliseconds: 2));
+        }
+        final all = await Future.wait(answers);
+        expect({for (final answer in all) answer.status}, {200, 503});
+        expect([
+          for (final answer in all)
+            if (answer.status == 503) answer.retryAfter,
+        ], everyElement(isNotNull));
+        // Twice the limit in line, and the page itself.
+        expect(all.map((answer) => answer.ms).reduce(max), lessThan(850));
+        expect(
+          engine.shedRequests,
+          all.where((answer) => answer.status == 503).length,
+        );
+      });
+
       test('a burst on a quiet worker is answered whole, also when its last '
           'request waits longer than HTTP_MAX_QUEUE_DELAY', () async {
         await serve(concurrency: concurrency, maxConcurrency: number);

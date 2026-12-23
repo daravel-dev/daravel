@@ -273,12 +273,12 @@ extension _TransportServing on ServerEngine {
                 try {
                   if (gate != null) {
                     final wait = gate.enter();
-                    if (wait != null) {
-                      await wait;
-                    }
-                    holdsHandler = true;
+                    holdsHandler = wait == null || await wait;
                   }
-                  if (!exempt && _watchesPools) {
+                  if (gate != null && !holdsHandler) {
+                    _countShed(request.method, request.path);
+                    response = ServerEngine._refusal();
+                  } else if (!exempt && _watchesPools) {
                     turn = _turn(gate);
                     final answer = ConnectionWaits.run(
                       turn,

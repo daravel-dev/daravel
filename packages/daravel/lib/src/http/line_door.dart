@@ -65,6 +65,12 @@ final class LineDoor {
   /// Whether requests are judged one by one.
   bool get isClosed => _closed;
 
+  /// Whether the line kept growing since the door closed, or closed it: more
+  /// comes than the worker can do. A door that [close] closed may stand
+  /// behind a burst, which is to be answered whole.
+  bool get isStorm => _storm;
+  bool _storm = false;
+
   /// Whether handlers made room lately, so that a wait can be told.
   bool get knowsPace => _freed > 0;
 
@@ -113,9 +119,14 @@ final class LineDoor {
     if (_closed) {
       if (nowUs - _refusedUs >= memory.inMicroseconds) {
         _closed = false;
+        _storm = false;
       }
-    } else if (_grew >= growing && waitUs(line) > limitUs) {
-      close();
+    }
+    if (_grew >= growing && waitUs(line) > limitUs) {
+      _storm = true;
+      if (!_closed) {
+        close();
+      }
     }
   }
 
@@ -130,6 +141,7 @@ final class LineDoor {
   /// nothing to do.
   void reset() {
     _closed = false;
+    _storm = false;
     _startUs = null;
     _previousStartUs = null;
     _previousLeast = 0;

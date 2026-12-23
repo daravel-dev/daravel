@@ -155,10 +155,35 @@ void main() {
     expect(worker.door.refuses(600), isTrue);
   });
 
+  group('a storm is known', () {
+    test('by a line that keeps growing, until the door opens', () {
+      final worker = _Worker(2000)..run(1000, arrivals: 1900);
+      expect(worker.door.isStorm, isFalse);
+      worker.run(1000, arrivals: 10000);
+      expect(worker.door.isStorm, isTrue);
+      worker.run(3000, arrivals: 1000);
+      expect(worker.door.isClosed, isFalse);
+      expect(worker.door.isStorm, isFalse);
+    });
+
+    test('not by a door that somebody else closed behind a burst', () {
+      final worker = _Worker(1000)
+        ..run(1000, arrivals: 100)
+        ..arrive(1500);
+      worker.door.close();
+      for (var ms = 0; ms < 2000; ms += 5) {
+        worker.run(5, arrivals: 100);
+        expect(worker.door.isStorm, isFalse, reason: 'after $ms ms');
+      }
+    });
+  });
+
   test('reset opens the door and forgets the pace', () {
     final worker = _Worker(1000)..run(3000, arrivals: 5000);
     expect(worker.door.isClosed, isTrue);
+    expect(worker.door.isStorm, isTrue);
     worker.door.reset();
+    expect(worker.door.isStorm, isFalse);
     expect(worker.door.isClosed, isFalse);
     expect(worker.door.waitUs(5000), 0);
   });
