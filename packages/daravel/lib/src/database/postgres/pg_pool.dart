@@ -94,6 +94,7 @@ final class PgWirePool implements PgPool {
       connection.isOpen &&
       connection.isIdle &&
       !connection.isBusy &&
+      !connection.isSpent &&
       !connection.mayHoldLocks;
 
   /// Closes a connection that was in use, unless a reset makes it good again.
@@ -103,7 +104,8 @@ final class PgWirePool implements PgPool {
   }) async {
     final isWhole =
         connection.isOpen && connection.isIdle && !connection.isBusy;
-    if (isWhole && !isBroken && !_isClosing) {
+    var isStuck = !isWhole;
+    if (isWhole && !isBroken && !_isClosing && !connection.isSpent) {
       // An advisory lock of the session must not stay while nobody uses it.
       try {
         await connection.reset().timeout(_settings.connectTimeout);
@@ -112,10 +114,11 @@ final class PgWirePool implements PgPool {
           return;
         }
       } catch (_) {
-        // Closed below.
+        // Its statement may still be running: nobody waits for that.
+        isStuck = true;
       }
     }
-    await _drop(connection, force: !isWhole);
+    await _drop(connection, force: isStuck);
   }
 
   Future<void> _drop(PgWireConnection connection, {bool force = true}) async {
@@ -175,7 +178,7 @@ final class PgWirePool implements PgPool {
         final left = Duration(microseconds: deadline - pgNow());
         try {
           await connection.reset().timeout(left);
-          if (connection.isOpen) {
+          if (connection.isOpen && !connection.isSpent && !_isClosing) {
             return connection;
           }
         } catch (_) {
@@ -185,6 +188,10 @@ final class PgWirePool implements PgPool {
       _all.remove(connection);
       // Its place is kept for the new one.
       unawaited(connection.close(force: true));
+      if (pgNow() >= deadline && !_isClosing) {
+        _giveUpPlace();
+        throw TimeoutException(pgPoolTimeout, _settings.connectTimeout);
+      }
     }
     return _connect();
   }

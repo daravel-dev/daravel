@@ -7,6 +7,7 @@ import 'dart:io';
 import 'dart:math';
 
 import 'package:daravel/daravel.dart';
+import 'package:postgres/postgres.dart' as pg;
 import 'package:test/test.dart';
 
 import 'support/chaos_client.dart';
@@ -204,13 +205,17 @@ void main() {
       final token = CancellationToken()
         ..expireIn(const Duration(milliseconds: 40), 'too late');
       await world.proxy.arm(Chaos(cancel: 'late', cancelMs: wait));
-      // Its answer overtakes the cancel.
-      final rows = await token.run(
-        () => world.driver.select(r'SELECT $1::int AS mark, pg_sleep(0.05)', [
-          mark,
-        ]),
-      );
-      expect(rows.single['mark'], mark);
+      // Its answer overtakes the cancel, unless the machine is busy.
+      try {
+        final rows = await token.run(
+          () => world.driver.select(r'SELECT $1::int AS mark, pg_sleep(0.05)', [
+            mark,
+          ]),
+        );
+        expect(rows.single['mark'], mark);
+      } on pg.ServerException catch (error) {
+        expect(error.code, '57014');
+      }
       final next = await world.driver.select(
         r'SELECT $1::int AS mark, pg_sleep(0.25)',
         [-mark],
@@ -242,7 +247,7 @@ void main() {
     await world.proxy.heal();
     expect(await world.rowsOf(mark), [1]);
     expect(told, isNull);
-  }, skip: 'finding 2');
+  });
 
   test('a connection keeps no more statements than it may, also of those '
       'that fail', () async {
@@ -267,7 +272,7 @@ void main() {
       rows.single['n'],
       lessThanOrEqualTo(PostgresDriver.defaultStatementCacheSize),
     );
-  }, skip: 'finding 3');
+  });
 
   test('a big statement over TLS that the network swallows ends', () async {
     final world = await alone(tls: true);

@@ -1,0 +1,538 @@
+@Tags(['integration'])
+library;
+
+import 'dart:async';
+import 'dart:io';
+
+import 'package:daravel/daravel.dart';
+import 'package:daravel/src/database/postgres/pg_client.dart';
+import 'package:daravel/src/database/postgres/pg_connection.dart';
+import 'package:daravel/src/database/postgres/pg_statement.dart';
+import 'package:postgres/postgres.dart' as pg;
+import 'package:test/test.dart';
+
+import 'support/chaos_client.dart';
+
+/// Corners of Daravel's PostgreSQL client on a real server: which table a kept
+/// statement reads, what a session leaves to the next one, savepoints set and
+/// not sent yet, and time that runs out at an awkward moment. Runs when
+/// `DARAVEL_TEST_PG` is set.
+void main() {
+  final url = Platform.environment['DARAVEL_TEST_PG'];
+  if (url == null || url.isEmpty) {
+    test(
+      'postgres client edges (skipped: DARAVEL_TEST_PG not set)',
+      () {},
+      skip: true,
+    );
+    return;
+  }
+  final uri = Uri.parse(url);
+  final [username, secret] = uri.userInfo.split(':');
+  final password = Uri.decodeComponent(secret);
+  final database = uri.path.substring(1);
+
+  Future<PostgresDriver> open({
+    int? port,
+    int pool = 1,
+    Duration connectTimeout = const Duration(seconds: 5),
+    List<String> searchPath = const [],
+  }) async {
+    final driver = PostgresDriver(
+      host: uri.host,
+      port: port ?? uri.port,
+      database: database,
+      username: username,
+      password: password,
+      maxConnections: pool,
+      connectTimeout: connectTimeout,
+      queryTimeout: const Duration(seconds: 10),
+      searchPath: searchPath,
+    );
+    await driver.connect();
+    addTearDown(driver.close);
+    return driver;
+  }
+
+  Future<ChaosProxy> proxy() async {
+    final proxy = await ChaosProxy.start(uri.host, uri.port);
+    addTearDown(proxy.stop);
+    return proxy;
+  }
+
+  Future<int> pidOf(QueryExecutor on) async =>
+      (await on.select('SELECT pg_backend_pid() AS pid')).single['pid']! as int;
+
+  Matcher code(String code) =>
+      throwsA(isA<pg.ServerException>().having((e) => e.code, 'code', code));
+
+  group('A kept statement', () {
+    const schemas = ['edges_one', 'edges_two', 'edges_role'];
+    const items = 'SELECT name FROM edges_items';
+    const inOne = [
+      {'name': 'edges_one'},
+    ];
+    late PostgresDriver driver;
+
+    setUp(() async {
+      driver = await open(searchPath: ['edges_one']);
+      Future<void> clear() => driver.unprepared(
+        '${[for (final s in schemas) 'DROP SCHEMA IF EXISTS $s CASCADE;'].join()}'
+        'DROP ROLE IF EXISTS edges_role;',
+      );
+      await clear();
+      await driver.unprepared('CREATE ROLE edges_role;');
+      for (final schema in schemas) {
+        await driver.unprepared(
+          'CREATE SCHEMA $schema; GRANT USAGE ON SCHEMA $schema TO edges_role; '
+          'CREATE TABLE $schema.edges_items (name text); '
+          'GRANT ALL ON $schema.edges_items TO edges_role; '
+          "INSERT INTO $schema.edges_items VALUES ('$schema');",
+        );
+      }
+      addTearDown(clear);
+    });
+
+    /// When each was prepared, by its text.
+    Future<Map<String, Object?>> prepared(QueryExecutor on) async => {
+      for (final row in await on.select(
+        'SELECT statement, prepare_time::text AS at FROM '
+        "pg_prepared_statements WHERE name LIKE 'daravel_%'",
+      ))
+        '${row['statement']}': row['at'],
+    };
+
+    Future<void> keep(QueryExecutor on, [String sql = items]) async {
+      for (var i = 0; i < 4; i++) {
+        await on.select(sql);
+      }
+      expect(await prepared(on), contains(sql));
+    }
+
+    for (final (how, change) in [
+      ('SET', 'SET search_path = edges_two'),
+      ('SET LOCAL', 'SET LOCAL search_path = edges_two'),
+      ('set_config', "SELECT set_config('search_path', 'edges_two', false)"),
+      (
+        'set_config of a transaction',
+        "SELECT set_config('search_path', 'edges_two', true)",
+      ),
+    ]) {
+      test('reads the table of the search path that $how gives, though it is '
+          'the same statement', () async {
+        await keep(driver);
+        await driver.transaction((tx) async {
+          expect(await tx.select(items), inOne);
+          final before = await prepared(tx);
+          await tx.select(change);
+          expect(await tx.select(items), [
+            {'name': 'edges_two'},
+          ]);
+          // The server has parsed it again: the client has not.
+          expect((await prepared(tx))[items], before[items]);
+        });
+        expect(await driver.select(items), inOne);
+      });
+    }
+
+    test('reads the table of the role that SET ROLE gives', () async {
+      await driver.transaction((tx) async {
+        await tx.execute(r'SET LOCAL search_path = "$user", edges_one');
+        await keep(tx);
+        expect(await tx.select(items), inOne);
+        final before = await prepared(tx);
+        await tx.execute('SET LOCAL ROLE edges_role');
+        expect(await tx.select(items), [
+          {'name': 'edges_role'},
+        ]);
+        expect((await prepared(tx))[items], before[items]);
+        await tx.execute('RESET ROLE');
+        expect(await tx.select(items), inOne);
+      });
+    });
+
+    test('is there still after DISCARD PLANS', () async {
+      await keep(driver);
+      await driver.transaction((tx) async {
+        final before = await prepared(tx);
+        await tx.execute('DISCARD PLANS');
+        expect(await tx.select(items), inOne);
+        expect((await prepared(tx))[items], before[items]);
+      });
+    });
+
+    for (final (how, create) in [
+      (
+        'CREATE TEMP TABLE',
+        "CREATE TEMP TABLE edges_items ON COMMIT DROP AS SELECT 'temp' AS name",
+      ),
+      (
+        'SELECT INTO pg_temp',
+        "SELECT 'temp'::text AS name INTO pg_temp.edges_items",
+      ),
+    ]) {
+      for (final exists in [false, true]) {
+        test('reads the temporary table that $how puts in front of its own'
+            '${exists ? ', in a session that had one before' : ''}', () async {
+          await keep(driver);
+          await driver.transaction((tx) async {
+            if (exists) {
+              await tx.execute('CREATE TEMP TABLE edges_other (a int)');
+            }
+            expect(await tx.select(items), inOne);
+            await tx.execute(create);
+            expect(await tx.select(items), [
+              {'name': 'temp'},
+            ]);
+            await tx.execute('DROP TABLE pg_temp.edges_items');
+            expect(await tx.select(items), inOne);
+          });
+          expect(await driver.select(items), inOne);
+        });
+      }
+    }
+
+    test('that ran while another connection changed what it uses is prepared '
+        'again, also inside a transaction', () async {
+      final driver = await open(pool: 2, searchPath: ['edges_one']);
+      await driver.unprepared(
+        'CREATE FUNCTION edges_one.edges_f() RETURNS int LANGUAGE sql '
+        "AS 'SELECT 1'",
+      );
+      const slow = 'SELECT edges_f() AS f, pg_sleep(0.3)::text AS slept';
+      final held = Completer<void>();
+      // One connection keeps it, and runs it once more.
+      final other = driver.transaction((tx) => held.future);
+      for (var i = 0; i < 3; i++) {
+        await driver.select(slow);
+      }
+      final running = driver.select(slow);
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      held.complete();
+      await other;
+      // The other changes it meanwhile: nothing locks a function.
+      await driver.unprepared(
+        'DROP FUNCTION edges_one.edges_f(); '
+        'CREATE FUNCTION edges_one.edges_f() RETURNS text LANGUAGE sql '
+        "AS 'SELECT ''two''::text'",
+      );
+      expect((await running).single['f'], 1);
+      // On both connections.
+      await Future.wait([
+        for (var i = 0; i < 2; i++)
+          driver.transaction((tx) async {
+            expect((await tx.select(slow)).single['f'], 'two');
+          }),
+      ]);
+    });
+
+    test('is kept when a value is refused', () async {
+      const byNumber = r'SELECT name FROM edges_items WHERE length(name) = $1';
+      for (var i = 0; i < 4; i++) {
+        await driver.select(byNumber, [9]);
+      }
+      final before = await prepared(driver);
+      for (var i = 0; i < 3; i++) {
+        await expectLater(driver.select(byNumber, ['nine']), code('22P02'));
+        expect(await driver.select(byNumber, [9]), inOne);
+      }
+      expect((await prepared(driver))[byNumber], before[byNumber]);
+    });
+
+    test('that refused a value because its table has changed is prepared '
+        'again, and the value is taken', () async {
+      const insert = r'INSERT INTO edges_items (n) VALUES ($1)';
+      await driver.execute('ALTER TABLE edges_items ADD COLUMN n int');
+      for (var i = 0; i < 4; i++) {
+        await driver.execute(insert, [i]);
+      }
+      final before = await prepared(driver);
+      // By somebody else, so that nothing here knows of it.
+      final other = await open();
+      await other.execute(
+        'ALTER TABLE edges_one.edges_items ALTER COLUMN n TYPE text',
+      );
+      expect(await driver.execute(insert, ['four']), 1);
+      expect(await driver.execute(insert, ['five']), 1);
+      final after = (await prepared(driver))[insert];
+      expect(after, allOf(isNotNull, isNot(before[insert])));
+    });
+
+    test('is kept, by every connection, when a privilege is missing', () async {
+      const other = 'SELECT name FROM edges_two.edges_items';
+      await keep(driver, other);
+      await driver.unprepared(
+        'REVOKE USAGE ON SCHEMA edges_two FROM edges_role',
+      );
+      final before = await prepared(driver);
+      await expectLater(
+        driver.transaction((tx) async {
+          await tx.execute('SET LOCAL ROLE edges_role');
+          // Another path: the server looks for the table again.
+          await tx.execute('SET LOCAL search_path = public');
+          await tx.select(other);
+        }),
+        code('42501'),
+      );
+      await driver.select(other);
+      expect((await prepared(driver))[other], before[other]);
+    });
+  });
+
+  group('The next to use a connection', () {
+    test('does not find a temporary table, however it was made', () async {
+      final driver = await open();
+      final pid = await pidOf(driver);
+      for (final create in [
+        'CREATE TABLE pg_temp.edges_left (id int)',
+        'SELECT 1 AS id INTO pg_temp.edges_left',
+        'CREATE TEMP TABLE edges_left AS SELECT 1 AS id',
+      ]) {
+        await driver.execute(create);
+        await expectLater(
+          driver.select('SELECT * FROM edges_left'),
+          code('42P01'),
+        );
+      }
+      expect(await pidOf(driver), pid);
+    });
+
+    for (final reset in ['RESET ALL', 'RESET search_path', 'DISCARD ALL']) {
+      test('has the settings of the connection after $reset', () async {
+        final driver = await open(searchPath: ['edges_nowhere', 'public']);
+        await driver.execute(reset);
+        expect(
+          (await driver.select("SELECT current_setting('search_path') AS path"))
+              .single['path'],
+          contains('edges_nowhere'),
+        );
+      });
+    }
+  });
+
+  group('A savepoint that was gone back to', () {
+    late PgWireConnection connection;
+    setUp(() async {
+      connection = PgWireConnection(
+        PgSettings(
+          endpoint: pg.Endpoint(
+            host: uri.host,
+            port: uri.port,
+            database: database,
+            username: username,
+            password: password,
+          ),
+          sslMode: pg.SslMode.disable,
+          securityContext: null,
+          connectTimeout: const Duration(seconds: 5),
+          queryTimeout: const Duration(seconds: 5),
+          applicationName: 'edges',
+          maxConnections: 1,
+          onOpen: (_) async {},
+        ),
+        PgStatements(),
+      );
+      await connection.connect();
+      addTearDown(() => connection.close(force: true));
+      await connection.script(
+        'DROP TABLE IF EXISTS edges_rows; CREATE TABLE edges_rows (n int)',
+      );
+      addTearDown(() => connection.script('DROP TABLE edges_rows'));
+    });
+
+    Future<Object?> rows() => connection.value(
+      "SELECT string_agg(n::text, ',' ORDER BY n) FROM edges_rows",
+      const [],
+    );
+
+    for (final isSent in [false, true]) {
+      test('is there still${isSent ? '' : ', though it was never sent'}: it '
+          'can be gone back to again, and released', () async {
+        await connection.transaction((tx) async {
+          Future<void> insert(int n) =>
+              tx.execute('INSERT INTO edges_rows VALUES ($n)', const []);
+          final points = tx as PgSavepoints;
+          await points.savepoint('a');
+          if (isSent) {
+            await insert(1);
+          }
+          await points.rollbackTo('a');
+          await points.rollbackTo('a');
+          await insert(2);
+          await points.rollbackTo('a');
+          await insert(3);
+          await points.release('a');
+          await insert(4);
+        });
+        expect(await rows(), '3,4');
+      });
+    }
+
+    test('and one that was never set is an error of the transaction', () async {
+      await expectLater(
+        connection.transaction(
+          (tx) => (tx as PgSavepoints).rollbackTo('nowhere'),
+        ),
+        code('3B001'),
+      );
+      expect(connection.isIdle, isTrue);
+    });
+  });
+
+  group('A connection whose statement ran out of time', () {
+    /// [work] with 100 ms.
+    Future<T> inTime<T>(Future<T> Function() work) =>
+        (CancellationToken()
+              ..expireIn(const Duration(milliseconds: 100), 'too late'))
+            .run(work);
+
+    test('stays when the cancel has stopped it', () async {
+      final driver = await open();
+      final pid = await pidOf(driver);
+      await expectLater(
+        inTime(() => driver.select('SELECT pg_sleep(5)')),
+        throwsA(anything),
+      );
+      expect(await pidOf(driver), pid);
+    });
+
+    test('goes to nobody else when the answer was faster than the '
+        'cancel', () async {
+      final chaos = await proxy();
+      final driver = await open(port: chaos.port);
+      final pid = await pidOf(driver);
+      // The cancel reaches the server when it may do harm.
+      await chaos.arm(const Chaos(cancel: 'late', cancelMs: 300));
+      final watch = Stopwatch()..start();
+      final rows = await inTime(
+        () => driver.select('SELECT 1 AS a, pg_sleep(0.2)::text AS b'),
+      );
+      expect(rows.single['a'], 1);
+      expect((await chaos.stats())['cancels'], 1);
+      // Nor does the answer wait for it.
+      expect(watch.elapsedMilliseconds, lessThan(300));
+      expect(await pidOf(driver), isNot(pid));
+    });
+
+    test('goes on when the cancel was not sent yet', () async {
+      final chaos = await proxy();
+      final driver = await open(port: chaos.port);
+      final pid = await pidOf(driver);
+      await chaos.arm(const Chaos());
+      // Ends by itself before its time is up.
+      await inTime(() => driver.select('SELECT pg_sleep(0.02)::text AS b'));
+      expect((await chaos.stats())['cancels'], 0);
+      expect(await pidOf(driver), pid);
+    });
+
+    for (final cancel in ['late', 'swallow']) {
+      test('ends its transaction first, and well ($cancel)', () async {
+        final chaos = await proxy();
+        final driver = await open(
+          port: chaos.port,
+          connectTimeout: const Duration(seconds: 1),
+        );
+        final pid = await pidOf(driver);
+        await chaos.arm(Chaos(cancel: cancel, cancelMs: 300));
+        final seen = await driver.transaction((tx) async {
+          await inTime(() => tx.select('SELECT pg_sleep(0.2)::text AS a'));
+          // Longer than the cancel is on its way.
+          await tx.select('SELECT pg_sleep(0.3)::text AS b');
+          return pidOf(tx);
+        });
+        expect(seen, pid);
+        expect(await pidOf(driver), isNot(pid));
+      });
+    }
+
+    test('in front of a script says so, and not that it waited for a '
+        'connection', () async {
+      final chaos = await proxy();
+      final driver = await open(port: chaos.port);
+      await chaos.arm(const Chaos(act: 'stall', ms: 400));
+      Object? told;
+      Object? next;
+      await driver
+          .transaction((tx) async {
+            try {
+              await inTime(() => UnpreparedExecutor.run(tx, 'SELECT 1'));
+            } catch (error) {
+              told = error;
+            }
+            try {
+              await tx.select('SELECT 1 AS a');
+            } catch (error) {
+              next = error;
+            }
+          })
+          .catchError((Object _) {});
+      expect(told, isNotNull);
+      expect('$told', isNot(contains('waiting for the connection')));
+      expect(next, isNull);
+    });
+  });
+
+  group('A session that is made good again', () {
+    const limit = Duration(seconds: 1);
+
+    test('and does not answer costs its user the connect timeout, not two of '
+        'them', () async {
+      final chaos = await proxy();
+      final driver = await open(port: chaos.port, connectTimeout: limit);
+      const lock = 'SELECT pg_advisory_lock(148)::text AS locked';
+      await chaos.arm(const Chaos(), trace: true);
+      await driver.select(lock);
+      final messages = (await chaos.stats())['messages']! as List<Object?>;
+      final ready =
+          messages.cast<List<Object?>>().firstWhere(
+                (m) => m[0] == 'down' && m[1] == 'Z',
+              )[2]!
+              as int;
+      // Its answer arrives, and that to DISCARD ALL does not.
+      await chaos.arm(Chaos(act: 'hole', at: ready + 6));
+      final watch = Stopwatch()..start();
+      await driver.select(lock);
+      expect(
+        watch.elapsed,
+        allOf(greaterThan(limit * 0.9), lessThan(limit * 1.7)),
+      );
+      await chaos.heal();
+    });
+
+    test('for one who asks for a connection, and does not answer: that one is '
+        'told in time', () async {
+      final chaos = await proxy();
+      final driver = await open(port: chaos.port, connectTimeout: limit);
+      await driver.execute('SET work_mem = 100000');
+      await chaos.arm(const Chaos(act: 'hole'));
+      final watch = Stopwatch()..start();
+      await expectLater(
+        driver.select('SELECT 1 AS a'),
+        throwsA(isA<PoolExhaustedException>()),
+      );
+      expect(watch.elapsed, lessThan(limit * 1.7));
+      await chaos.heal();
+      expect(await driver.select('SELECT 1 AS a'), hasLength(1));
+    });
+
+    test('while the pool closes is not used', () async {
+      final chaos = await proxy();
+      final driver = await open(port: chaos.port);
+      await driver.execute('SET work_mem = 100000');
+      await chaos.arm(const Chaos(act: 'stall', ms: 300));
+      final late = expectLater(
+        driver.transaction((tx) async => fail('The body has run.')),
+        throwsA(
+          isA<pg.PgException>().having(
+            (e) => e.message,
+            'message',
+            contains('closing'),
+          ),
+        ),
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      await driver.close();
+      await late;
+    });
+  });
+}

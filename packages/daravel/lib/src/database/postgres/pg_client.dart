@@ -64,8 +64,9 @@ abstract interface class PgSavepoints {
   /// `RELEASE SAVEPOINT` [name].
   Future<void> release(String name);
 
-  /// `ROLLBACK TO SAVEPOINT` [name], which is there as well after it.
-  Future<void> rollbackTo(String name);
+  /// `ROLLBACK TO SAVEPOINT` [name], which is there as well after it; with
+  /// [isDone] it need not be, and is not sent for that.
+  Future<void> rollbackTo(String name, {bool isDone = false});
 }
 
 /// One connection.

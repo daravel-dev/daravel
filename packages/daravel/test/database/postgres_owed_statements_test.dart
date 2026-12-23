@@ -89,7 +89,7 @@ void main() {
       await body();
       await savepoints.release(name);
     } catch (_) {
-      await savepoints.rollbackTo(name);
+      await savepoints.rollbackTo(name, isDone: true);
       rethrow;
     }
   }
