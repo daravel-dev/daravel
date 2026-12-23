@@ -1060,7 +1060,11 @@ kemampuan worker:
 - request terdepan sudah menunggu lebih lama dari batas. (Dengan `auto`: lebih
   lama daripada query-nya akan menunggu koneksi seandainya tidak ada antrean.)
 
-Dan itu berakhir setelah selama satu detik tidak ada yang perlu ditolak.
+Dan itu berakhir begitu tidak ada lagi yang mengantre, atau setelah selama
+satu detik tidak ada yang perlu ditolak. Semua yang terbaca dari sebuah
+antrean hilang bersamanya: request yang menemukan handler kosong, atau tidak
+ada siapa pun di depannya, tidak pernah ditolak karena badai atau detik
+lambat sebelumnya.
 Sebuah burst memanjangkan antrean satu kali, lalu antrean itu menyusut, dan
 klien berjumlah tetap yang masing-masing menunggu jawabannya tidak membuatnya
 lebih panjang daripada jumlah mereka: keduanya tidak ditolak karena antrean
@@ -1076,20 +1080,21 @@ request yang sudah menunggu gilirannya satu setengah kali
 
 Database yang membeku, atau begitu lambat sampai semua koneksi pool
 terpakai, tidak memberi waktu tunggu yang bisa diukur: tidak ada yang mendapat
-koneksi. Karena itu penantian yang masih berlangsung pun dihitung. Bila yang
-tertua sudah berlangsung 200 ms lebih lama dari `HTTP_MAX_QUEUE_DELAY`, dan
-yang menunggu sedikitnya sebanyak koneksi pool, sebuah request ditolak saat
+koneksi. Karena itu antrean ke pool pun dihitung. Bila antrean itu sudah ada
+200 ms lebih lama dari `HTTP_MAX_QUEUE_DELAY`, yang menunggu sedikitnya
+sebanyak koneksi pool, dan satu request lagi akan menunggu selama itu juga
+menurut koneksi yang diberikan sejak itu, sebuah request ditolak saat
 meminta koneksi pertamanya, dengan `503` dan `Retry-After` yang sama: halaman
 yang tidak membutuhkan database tetap dilayani, begitu pula health check.
 Penolakan itu datang dari handler (`PoolExhaustedException`, seperti setelah
 `DB_CONNECT_TIMEOUT`, hanya lebih cepat), sehingga tercatat sebagai error di
 `http_requests_total` dan tidak di `http_requests_shed_total`. Request yang
 sudah menunggu sejak awal tetap menunggu selama `DB_CONNECT_TIMEOUT` (10 s).
-Koneksi pertama yang kembali mengakhirinya.
+Itu berakhir ketika koneksi kembali cukup cepat untuk antrean yang ada, dan
+seketika bila tidak ada lagi yang menunggu.
 
-Laporan lambat milik satu pengguna bukan keadaan itu. Pool dianggap berhenti
-hanya bila selama itu tidak seorang pun mendapat koneksi, dan bila koneksinya
-dipegang oleh request yang berbeda-beda: bila satu request mendapat lebih dari
+Laporan lambat milik satu pengguna bukan keadaan itu. Sebuah request ditolak
+hanya bila koneksinya dipegang oleh request yang berbeda-beda: bila satu request mendapat lebih dari
 separuh koneksi yang terakhir diberikan, seperti sebuah ekspor atau halaman
 yang menjalankan query-nya bersamaan, yang lain menunggunya dan tidak ditolak.
 Pool dengan satu koneksi (`DB_POOL_SIZE=1`) tidak bisa membedakan keduanya,
@@ -1127,8 +1132,10 @@ server menguras koneksinya dengan urutan berikut:
 
 1. `/up` dan `/up/ready` menjawab `503`, sehingga load balancer atau
    platform berhenti mengirim trafik baru ke sini.
-2. Server menerima koneksi yang sudah menunggu di kernel, paling lama dua
-   detik, lalu berhenti menerima. Koneksi yang baru saja diterima
+2. Server menerima koneksi yang sudah menunggu di kernel, 512 untuk setiap
+   worker dan paling lama dua detik (separuh `SHUTDOWN_TIMEOUT` bila itu
+   lebih singkat), lalu berhenti menerima. Saat badai bisa lebih banyak yang
+   menunggu: sisanya di-reset. Koneksi yang baru saja diterima
    dan request-nya masih dalam perjalanan tetap dipertahankan dan
    dijawab, paling lama `ServeOptions.drainGrace` (bawaan 250 ms, dibatasi
    `SHUTDOWN_TIMEOUT`).
