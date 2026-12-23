@@ -1115,7 +1115,7 @@ impl Peer {
 /// change their owner all the time, so that nothing of one life may reach the
 /// next.
 fn crowd(seed: u64) {
-    let mut dice = Dice(seed * 0x9E37_79B9_7F4A_7C15);
+    let mut dice = Dice(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15));
     let mut lab = Lab::with(|l| {
         l.connections = 1000;
         l.idle = Duration::from_secs(60);
