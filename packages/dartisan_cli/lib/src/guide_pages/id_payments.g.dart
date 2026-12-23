@@ -137,6 +137,14 @@ Yang terjadi pada checkout yang tidak berakhir baik:
   order baru. Percobaan yang belum mendapat jawaban boleh diulang dengan jumlah
   lain; bila halaman yang pertama ternyata sempat dibuat dan dibayar, hasilnya
   `PaymentAmountMismatch`.
+- **Timeout route habis lebih dulu.** Nilai bawaan `HTTP_REQUEST_TIMEOUT` adalah
+  30 detik, jadi klik yang menunggu lebih lama mendapat `503`, baik yang pertama
+  maupun yang kedua. Panggilan pertama tetap berjalan dan mencatat jawaban gateway.
+  Minta pelanggan mencoba lagi sebentar kemudian dengan order yang sama: begitu
+  gateway sudah menjawab, mereka mendapat halaman dari panggilan pertama. Di route
+  dengan `.idempotent()`, percobaan itu memerlukan key baru, seperti di atas. Bila
+  klik boleh menunggu, beri route itu waktu lebih lama,
+  `.timeout(const Duration(seconds: 90))`, begitu juga proxy di depannya.
 - **Anda beralih ke gateway lain** setelah satu gateway tidak menjawab: masing-masing
   punya catatan sendiri, dan `Payment.find` memberikan yang sudah mendapat jawaban.
 - **Database gagal setelah gateway menjawab.** Bila sudah lewat 40 detik,
