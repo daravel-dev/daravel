@@ -13,6 +13,8 @@ import 'package:daravel/daravel.dart';
 import 'package:daravel_native/native_core.dart';
 import 'package:test/test.dart';
 
+import '../support/backend.dart';
+
 /// Longer than the end of a connection takes, far less than a deadline.
 const _soon = Duration(seconds: 2);
 
@@ -59,7 +61,7 @@ Future<String> _get(int port, String path) async {
 }
 
 void main() {
-  final core = NativeCore.instance;
+  final core = testCore();
   if (core == null) {
     test('the end of a core', () {}, skip: 'No library of the core here.');
     return;
@@ -155,5 +157,55 @@ void main() {
     final second = await again.future;
     addTearDown(second.forceClose);
     expect(await _get(second.port, '/'), endsWith('\r\n\r\nsecond'));
+  });
+
+  test('a client that never reads holds back what it is sent', () async {
+    // Both ways out of the application: an answer that streams, and the
+    // socket of a connection it upgraded.
+    for (final upgraded in [false, true]) {
+      final chunk = List<int>.filled(16 << 10, 1);
+      var made = 0;
+      Stream<List<int>> endless() async* {
+        while (true) {
+          made += chunk.length;
+          yield chunk;
+        }
+      }
+
+      final server = await CoreTransport().bind(
+        const ServeOptions(host: '127.0.0.1', port: 0),
+        (exchange) {
+          if (upgraded) {
+            (exchange as ServerTransportUpgradable)
+                .detach(const [])
+                .addStream(endless())
+                .ignore();
+          } else {
+            exchange
+                .respond(
+                  ServerTransportResponse(
+                    status: 200,
+                    headers: Headers(),
+                    stream: endless(),
+                  ),
+                )
+                .ignore();
+          }
+        },
+      );
+      addTearDown(server.forceClose);
+      final client = await RawSocket.connect('127.0.0.1', server.port);
+      client
+        ..readEventsEnabled = false
+        ..write(utf8.encode('GET / HTTP/1.1\r\nHost: a\r\n\r\n'));
+      var before = -1;
+      while (made != before) {
+        before = made;
+        await Future<void>.delayed(const Duration(milliseconds: 200));
+      }
+      // What the system's buffers take on both sides, and no more.
+      expect(made, inInclusiveRange(32 << 10, 16 << 20), reason: '$upgraded');
+      await client.close();
+    }
   });
 }

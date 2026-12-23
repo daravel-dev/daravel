@@ -3,6 +3,8 @@ import 'dart:collection';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:meta/meta.dart';
+
 import 'core.dart';
 
 /// A TCP socket on the native loop: it reads and writes on the isolate's own
@@ -60,49 +62,90 @@ final class CoreSocket extends Stream<RawSocketEvent> implements RawSocket {
         throw SocketException("Failed host lookup: '$host'");
       }
     }
-    SocketException? first;
-    for (final (i, address) in addresses.indexed) {
-      // As long as Linux tries by itself, when nobody sets a limit.
-      var wait = (timeout ?? const Duration(seconds: 130)) - watch.elapsed;
-      if (wait <= Duration.zero) throw timedOut();
-      // Each address of a name has its share of the time.
-      final rest = addresses.length - i;
-      if (rest > 1) wait ~/= rest;
-      try {
-        return await _connect(core, address, port, wait);
-      } on SocketException catch (error) {
-        first ??= error;
-      }
+    // As long as Linux tries by itself, when nobody sets a limit.
+    final rest = (timeout ?? const Duration(seconds: 130)) - watch.elapsed;
+    if (rest <= Duration.zero) throw timedOut();
+    try {
+      return await connectAny(core, addresses, port, rest);
+    } on SocketException {
+      if (timeout != null && watch.elapsed >= timeout) throw timedOut();
+      rethrow;
     }
-    if (timeout != null && watch.elapsed >= timeout) throw timedOut();
-    throw first!;
   }
 
-  static Future<CoreSocket> _connect(
+  /// How long an address has for itself before the next one of the name is
+  /// tried beside it, as with `dart:io`.
+  static const Duration _headStart = Duration(milliseconds: 250);
+
+  /// The first of [addresses] that answers, or the error of the first that
+  /// failed.
+  @visibleForTesting
+  static Future<CoreSocket> connectAny(
+    NativeCore core,
+    List<InternetAddress> addresses,
+    int port,
+    Duration timeout,
+  ) {
+    final done = Completer<CoreSocket>();
+    final watch = Stopwatch()..start();
+    final trying = <int>{};
+    SocketException? first;
+    Timer? headStart;
+    var next = 0;
+    void tryNext() {
+      headStart?.cancel();
+      late final int id;
+      id = _connect(core, addresses[next++], port, timeout - watch.elapsed, (
+        socket,
+        error,
+      ) {
+        trying.remove(id);
+        if (socket != null) {
+          headStart?.cancel();
+          trying.forEach(core.closeSocket);
+          done.complete(socket);
+          return;
+        }
+        first ??= error;
+        if (next < addresses.length) {
+          tryNext();
+        } else if (trying.isEmpty) {
+          done.completeError(first!, StackTrace.current);
+        }
+      });
+      trying.add(id);
+      if (next < addresses.length) headStart = Timer(_headStart, tryNext);
+    }
+
+    tryNext();
+    return done.future;
+  }
+
+  static int _connect(
     NativeCore core,
     InternetAddress address,
     int port,
     Duration timeout,
+    void Function(CoreSocket? socket, SocketException? error) ended,
   ) {
     late final CoreSocket socket;
     late final int id;
-    final done = Completer<CoreSocket>.sync();
     id = core.connectSocket(
       address,
       port,
-      timeout,
+      timeout.isNegative ? Duration.zero : timeout,
       CoreSocketEvents(
         opened: (error, local) {
           if (error != 0) {
             final os = systemError(error);
-            done.completeError(
+            ended(
+              null,
               SocketException(
                 os.message,
                 osError: os,
                 address: address,
                 port: port,
               ),
-              StackTrace.current,
             );
             return;
           }
@@ -113,14 +156,14 @@ final class CoreSocket extends Stream<RawSocketEvent> implements RawSocket {
             InternetAddress.fromRawAddress(Uint8List.sublistView(local, 2)),
             local[0] | local[1] << 8,
           ).._id = id;
-          done.complete(socket);
+          ended(socket, null);
         },
         data: (bytes) => socket._arrived(bytes),
         ended: (error) => socket._ended(error),
         written: () => socket._written(),
       ),
     );
-    return done.future;
+    return id;
   }
 
   /// The connection of the HTTP request [request], after [bytes]: from here

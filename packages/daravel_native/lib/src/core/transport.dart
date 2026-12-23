@@ -27,6 +27,8 @@ final class CoreTransport implements daravel.ServerTransport {
   CoreTransport({this.inlineBody = defaultInlineBody, this.maxConnections = 0});
 
   /// From `HTTP_NATIVE_INLINE_BODY` and `HTTP_NATIVE_MAX_CONNECTIONS`.
+  /// `HTTP_NATIVE_CHUNKED_BODIES` is relic's: the core reads the chunks as
+  /// strictly as `dart:io`, and takes such a body as that does.
   factory CoreTransport.fromEnv(daravel.Env env) => CoreTransport(
     inlineBody: env.integer('HTTP_NATIVE_INLINE_BODY', defaultInlineBody),
     maxConnections: env.integer('HTTP_NATIVE_MAX_CONNECTIONS', 0),
@@ -46,16 +48,25 @@ final class CoreTransport implements daravel.ServerTransport {
   static void useForClients({void Function(String message)? log}) {
     if (NativeCore.instance == null) return;
     daravel.ClientSockets.use(
-      (host, port, {timeout}) => CoreSocket.connect(
-        NativeCore.instance!,
-        host,
-        port,
-        timeout: timeout,
-      ),
+      (host, port, {timeout}) => _isLinkLocal(host)
+          ? RawSocket.connect(host, port, timeout: timeout)
+          : CoreSocket.connect(
+              NativeCore.instance!,
+              host,
+              port,
+              timeout: timeout,
+            ),
       log: log,
     );
     daravel.JsonCells.current = const NativeJsonCells();
   }
+
+  /// Such an address is one of an interface (`fe80::1%eth0`), which only
+  /// `dart:io` can name to the system.
+  static bool _isLinkLocal(Object host) =>
+      (host is InternetAddress ? host : InternetAddress.tryParse('$host'))
+          ?.isLinkLocal ??
+      false;
 
   @override
   Future<daravel.ServerTransportListener> bind(
