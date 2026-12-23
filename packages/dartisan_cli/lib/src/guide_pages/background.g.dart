@@ -451,7 +451,9 @@ keep the isolate busy with microtasks, so a timer around that loop (a
   worker has taken since: the call does nothing, and the worker logs one
   warning per job ("ran past retry_after"). It does not start such a job
   either, sends no `JobProcessed` for it, and leaves its unique lock to the
-  worker that has the job. Raise `retry_after` above the
+  worker that has the job. When the other worker has finished by then, the job
+  is not in the queue any more, as after a `queue:clear`, and both send
+  `JobProcessed`. Raise `retry_after` above the
   longest job when you see it. Laravel's database queue checks only that
   the row exists.
 - The database queue reads past jobs a Laravel app pushed onto the same

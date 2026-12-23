@@ -588,6 +588,7 @@ final class JobProcessor {
         'blocked this isolate: it is left to the worker that takes it next.',
         <String, Object?>{'job_id': queued.id},
       );
+      await _giveBackIfGone(driver, queued);
       return .released;
     }
     final stopwatch = Stopwatch()..start();
@@ -866,6 +867,7 @@ final class JobProcessor {
       }
     }
     await driver.release(queued, delay);
+    await _giveBackIfGone(driver, queued);
     return .released;
   }
 
@@ -1110,6 +1112,32 @@ final class JobProcessor {
         OwnershipQueueDriver() => !await driver.owns(queued),
         _ => false,
       };
+
+  /// Gives back the unique lock of a job that was cleared while a worker had
+  /// it: it does not run again, and nobody else would. The dispatch's own
+  /// lock only, so one whose payload does not name the owner keeps it: the job
+  /// may have ended at another worker, and the lock be a later dispatch's.
+  Future<void> _giveBackIfGone(QueueDriver driver, QueuedJob queued) async {
+    final payload = queued.payload;
+    if (payload.uniqueKey == null ||
+        payload.uniqueOwner == null ||
+        driver is! ReservationQueueDriver) {
+      return;
+    }
+    try {
+      if (await driver.reservationOf(queued) != .gone) {
+        return;
+      }
+    } on Object catch (error) {
+      // What was to be done with the job is done: this must not undo it.
+      logger?.warning(
+        'Could not ask whether job ${queued.id} was cleared; its unique lock '
+        'stays: $error',
+      );
+      return;
+    }
+    await _releaseUnique(payload);
+  }
 
   /// Whether the unique locks are rows of the database [driver] works on.
   bool _locksIn(DatabaseQueue driver) {
@@ -1382,7 +1410,9 @@ final class JobProcessor {
   }) async {
     final recorded = await _recordThenFinish(driver, queued, error, stackTrace);
     if (recorded == null) {
-      return true; // Another worker runs it: no record, no hook, no event.
+      // Another worker runs it, or it was cleared: no record, no hook, no event.
+      await _giveBackIfGone(driver, queued);
+      return true;
     }
     final failedId = recorded.id;
     logger?.error(

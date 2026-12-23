@@ -296,7 +296,7 @@ membuat isolate sibuk dengan microtask, sehingga timer di sekitar loop itu
 (`timeout`, batas waktu) baru menyala setelah loop selesai.
 
 ### Percobaan, timeout, dan `retry_after`
-<!-- sha256:1acd622b3811 -->
+<!-- sha256:ace9369b3f37 -->
 
 - Queue database menjalankan setiap job paling sedikit sekali, seperti di
   Laravel, bukan tepat sekali: worker yang kehilangan koneksi setelah job
@@ -496,7 +496,9 @@ membuat isolate sibuk dengan microtask, sehingga timer di sekitar loop itu
   berbuat apa-apa, dan worker mencatat satu peringatan per job ("ran past
   retry_after"). Worker itu juga tidak memulai job seperti ini, tidak mengirim
   `JobProcessed` untuknya, dan membiarkan kunci uniknya dipegang worker yang
-  memegang job itu. Naikkan `retry_after` di atas job terlama bila Anda
+  memegang job itu. Bila saat itu worker lain tersebut sudah selesai, job-nya
+  sudah tidak ada di antrean, sama seperti setelah `queue:clear`, dan keduanya
+  mengirim `JobProcessed`. Naikkan `retry_after` di atas job terlama bila Anda
   melihatnya. Antrean database Laravel hanya memeriksa bahwa barisnya ada.
 - Antrean database melewati job yang di-push aplikasi Laravel ke antrean
   yang sama dengan sebuah kursor, dan menemukan job di bawah kursor yang

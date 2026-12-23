@@ -242,6 +242,50 @@ void main() {
           expect(await Queue.push(const _Only()), isNotNull);
         });
       });
+
+      for (final (how, tries) in [('is tried again', 3), ('has failed', 1)]) {
+        test('so it is when its handler threw and it $how', () async {
+          await boot(locks: locks);
+          await app.run(() async {
+            _during = (_) async {
+              await Queue.connection().clear('default');
+              throw StateError('boom');
+            };
+            await Queue.push(const _Only());
+            await workOne(null, WorkerOptions(tries: tries));
+            expect(_log, ['ran 1']);
+            expect(await Queue.manager.processor.failedJobs.all(), isEmpty);
+            expect(await Queue.push(const _Only()), isNotNull);
+          });
+        });
+      }
+
+      test('a job released for another try keeps its lock', () async {
+        await boot(locks: locks);
+        await app.run(() async {
+          _during = (_) async => throw StateError('boom');
+          await Queue.push(const _Only());
+          await workOne();
+          expect(await Queue.push(const _Only()), isNull, reason: 'locked');
+        });
+      });
+
+      test(
+        'a job cleared before its handler began: its lock is free',
+        () async {
+          await boot(locks: locks);
+          await app.run(() async {
+            onProcessing(() async {
+              await Queue.connection().clear('default');
+              Clock.travel(const Duration(seconds: 91));
+            });
+            await Queue.push(const _Only());
+            await workOne();
+            expect(_log, isEmpty);
+            expect(await Queue.push(const _Only()), isNotNull);
+          });
+        },
+      );
     });
   }
 }
