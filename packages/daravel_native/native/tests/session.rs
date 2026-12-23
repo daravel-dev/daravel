@@ -1529,6 +1529,27 @@ fn a_reset_is_heard_though_the_socket_waited_its_turn() {
     assert_eq!(said.iter().map(|s| (s.kind, s.number != 0)).collect::<Vec<_>>(), [(5, false), (6, true)]);
 }
 
+/// To send takes the error of the system, and the read that has to wait for its
+/// turn finds nothing but an end.
+#[test]
+fn a_reset_is_heard_though_bytes_waited_to_be_sent() {
+    let mut lab = Lab::new();
+    let mut peer = opened(&mut lab);
+    // More than the buffers take.
+    let b = [&9u64.to_le_bytes()[..], &(16u32 << 20).to_le_bytes(), &[0; 4], &vec![b'x'; 16 << 20]].concat();
+    lab.say = record(6, &b);
+    pause(&mut lab, Duration::from_millis(20));
+    let _flood = crowded(&mut lab);
+    peer.write_all(b"last").unwrap();
+    // With bytes unread, which resets the connection.
+    drop(peer);
+    let mut said = Vec::new();
+    for _ in 0..200 {
+        said.extend(lab.turn().into_iter().filter(|s| s.id == 9 && s.kind == 6));
+    }
+    assert_eq!(said.iter().map(|s| s.number != 0).collect::<Vec<_>>(), [true]);
+}
+
 #[test]
 fn a_reset_is_heard_while_the_end_of_this_side_waits() {
     let mut lab = Lab::new();
