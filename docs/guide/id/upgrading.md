@@ -24,7 +24,7 @@ Bagian ini untuk aplikasi yang berjalan di Daravel 1.31.x. Yang masih di
 1.30 mengerjakan bagian lain halaman ini lebih dulu.
 
 ### Yang perlu diubah atau diperiksa
-<!-- sha256:468a1e7ae372 -->
+<!-- sha256:87e605177b43 -->
 
 Yang paling umum lebih dulu. Setiap butir berlaku untuk Anda hanya bila Anda
 memakai apa yang disebutnya.
@@ -62,7 +62,11 @@ memakai apa yang disebutnya.
   `Payment.checkout`:
   `schedule.command('payment:check', ['--starting']).hourly()`. Checkout yang
   gateway-nya tidak menjawab kini meninggalkan baris `pending`, yang oleh
-  perintah ini diperbarui atau diakhiri ([Payments](payments.md)).
+  perintah ini diperbarui atau diakhiri ([Pembayaran](payments.md#rekonsiliasi)).
+  Perintah itu baru ada setelah `...paymentCommands` dari
+  `package:daravel_payments/commands.dart` masuk ke `bootstrap/commands.dart`;
+  tanpa itu, task-nya selalu gagal dengan
+  `Could not find an option named "--starting"`.
 - **Lengkapi `HttpClient` yang Anda tulis sendiri** untuk
   `HttpClientFactory(clientFactory:)`, misalnya di test. `Http` kini mengikuti
   redirect sendiri, jadi request-nya memerlukan setter `followRedirects` dan

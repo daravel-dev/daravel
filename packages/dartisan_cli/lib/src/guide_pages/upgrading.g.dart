@@ -58,7 +58,10 @@ The most common first. Each concerns you only when you use what it names.
   `Payment.checkout`:
   `schedule.command('payment:check', ['--starting']).hourly()`. A checkout whose
   gateway did not answer now leaves a `pending` row, which this brings up to
-  date or ends ([Payments](payments.md)).
+  date or ends ([Payments](payments.md#reconciling)). The command is there once
+  `...paymentCommands` from `package:daravel_payments/commands.dart` is in
+  `bootstrap/commands.dart`; without it the task fails each time with
+  `Could not find an option named "--starting"`.
 - **Extend an `HttpClient` you wrote by hand** for
   `HttpClientFactory(clientFactory:)`, as in a test. `Http` follows redirects
   itself, so its requests need the setter `followRedirects` and `headers.set`,

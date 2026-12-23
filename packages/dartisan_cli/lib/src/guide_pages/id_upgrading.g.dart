@@ -62,7 +62,11 @@ memakai apa yang disebutnya.
   `Payment.checkout`:
   `schedule.command('payment:check', ['--starting']).hourly()`. Checkout yang
   gateway-nya tidak menjawab kini meninggalkan baris `pending`, yang oleh
-  perintah ini diperbarui atau diakhiri ([Payments](payments.md)).
+  perintah ini diperbarui atau diakhiri ([Pembayaran](payments.md#rekonsiliasi)).
+  Perintah itu baru ada setelah `...paymentCommands` dari
+  `package:daravel_payments/commands.dart` masuk ke `bootstrap/commands.dart`;
+  tanpa itu, task-nya selalu gagal dengan
+  `Could not find an option named "--starting"`.
 - **Lengkapi `HttpClient` yang Anda tulis sendiri** untuk
   `HttpClientFactory(clientFactory:)`, misalnya di test. `Http` kini mengikuti
   redirect sendiri, jadi request-nya memerlukan setter `followRedirects` dan
