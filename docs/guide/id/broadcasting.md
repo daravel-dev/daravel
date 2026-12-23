@@ -417,12 +417,15 @@ meleset lebih dari sepuluh menit, sehingga request yang tersadap tidak bisa
 diputar ulang (Reverb tidak mengecek waktunya).
 
 ## Channel cache dan channel terenkripsi
-<!-- sha256:d19adc07e737 -->
+<!-- sha256:0c3474357342 -->
 
 Channel yang namanya diawali `cache-` (atau `private-cache-`,
 `presence-cache-`) menyimpan event terakhirnya selama 30 menit, seperti
 Pusher Channels: client yang berlangganan belakangan langsung menerimanya
 setelah `subscription_succeeded`, atau `pusher:cache_miss` bila belum ada.
+Event yang dikirim selama ia berlangganan menyusul sesuai urutannya; event yang
+dikirim tepat saat event terakhir dibaca bisa datang dua kali, sebagai event
+terakhir dan sebagai event itu sendiri.
 
 ```dart
 await Broadcast.send(

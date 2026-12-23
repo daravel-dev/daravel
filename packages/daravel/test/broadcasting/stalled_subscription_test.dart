@@ -135,6 +135,81 @@ void main() {
     });
   }
 
+  group('events of a cache channel published while a client subscribes come '
+      'once each, in their order', () {
+    Future<void> send(String name) => pusher.publish(name, ['cache-news'], '');
+
+    /// What the client gets after subscription_succeeded, up to `end`.
+    Future<List<Object?>> heard(_Client client) async {
+      expect(
+        (await client.next())['event'],
+        'pusher_internal:subscription_succeeded',
+      );
+      await send('end');
+      final names = <Object?>[];
+      while (names.lastOrNull != 'end') {
+        names.add((await client.next())['event']);
+      }
+      await client.socket.close();
+      return names;
+    }
+
+    Future<_Client> subscribing(String op, {bool answered = false}) async {
+      state.hang(op, answered: answered);
+      final client = await connect();
+      client.subscribe('cache-news');
+      await state.reached;
+      return client;
+    }
+
+    test('while it joins', () async {
+      await send('old');
+      final client = await subscribing('join');
+      await send('a');
+      await send('b');
+      state.release();
+      expect(await heard(client), ['a', 'b', 'end']);
+    });
+
+    test('before the last event is read', () async {
+      await send('old');
+      final client = await subscribing('cache_get');
+      await send('a');
+      await send('b');
+      state.release();
+      expect(await heard(client), ['a', 'b', 'end']);
+    });
+
+    test('after the last event was read', () async {
+      await send('old');
+      final client = await subscribing('cache_get', answered: true);
+      await send('a');
+      await send('b');
+      state.release();
+      expect(await heard(client), ['old', 'a', 'b', 'end']);
+    });
+
+    test('and one that is kept already but not published yet comes after '
+        'them', () async {
+      final client = await subscribing('join');
+      await send('a');
+      await pumpEventQueue();
+      await state.inner.call('channels', 'cache_set', {
+        'channel': 'cache-news',
+        'frame': '{"event":"b","channel":"cache-news","data":""}',
+      });
+      state.release();
+      expect(await heard(client), ['a', 'b', 'end']);
+    });
+
+    test('with nothing published meanwhile it is the last event', () async {
+      await send('old');
+      final client = await connect();
+      client.subscribe('cache-news');
+      expect(await heard(client), ['old', 'end']);
+    });
+  });
+
   test('a leave that stands still does not keep a connection that ended '
       'either', () async {
     pusher.subscriptionLimit = const Duration(milliseconds: 200);
@@ -195,9 +270,13 @@ final class _HangingState implements ChannelState {
   Completer<void> _released = Completer<void>();
   Completer<void> _reached = Completer<void>();
 
-  /// From now on [op] waits for [release].
-  void hang(String op) {
+  bool _answered = false;
+
+  /// From now on [op] waits for [release]; with [answered], once it was
+  /// made, with its answer.
+  void hang(String op, {bool answered = false}) {
     _op = op;
+    _answered = answered;
     _released = Completer<void>();
     _reached = Completer<void>();
   }
@@ -215,10 +294,15 @@ final class _HangingState implements ChannelState {
   @override
   Future<Object?> call(String op, Map<String, Object?> args) async {
     if (op == _op) {
+      final answer = _answered ? await inner.call('channels', op, args) : null;
       if (!_reached.isCompleted) {
         _reached.complete();
       }
+      final answered = _answered;
       await _released.future;
+      if (answered) {
+        return answer;
+      }
     }
     return inner.call('channels', op, args);
   }

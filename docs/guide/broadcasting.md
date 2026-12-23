@@ -413,7 +413,9 @@ request cannot be replayed (Reverb does not check the time).
 A channel whose name starts with `cache-` (or `private-cache-`,
 `presence-cache-`) keeps its last event for 30 minutes, as Pusher Channels
 does: a client that subscribes later gets it right after
-`subscription_succeeded`, or `pusher:cache_miss` when there is none.
+`subscription_succeeded`, or `pusher:cache_miss` when there is none. Events
+sent while it subscribes follow in their order; one sent at the very moment
+the last event is read may come twice, as the last event and by itself.
 
 ```dart
 await Broadcast.send(

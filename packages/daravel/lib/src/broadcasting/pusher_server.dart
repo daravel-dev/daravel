@@ -1338,16 +1338,34 @@ final class _Connection {
       _members[channel] = {for (final key in members?.keys ?? const []) '$key'};
     }
     if (PusherServer.isCacheChannel(channel)) {
+      // An event is kept before it is published: those that wait by now are
+      // older than the last one, unless it is one of them.
+      final older = _early[channel]?.length ?? 0;
       final cached = await _server._call(CachedFrame(topic));
-      send(
-        cached is String
-            ? cached
-            : jsonEncode({'event': 'pusher:cache_miss', 'channel': channel}),
-      );
-    }
-    // Now the frames that arrived meanwhile, after the snapshot they follow.
-    for (final frame in _early.remove(channel) ?? const <_Frame>[]) {
-      _deliver(channel, frame);
+      // What was published by then may still be on its way through the
+      // isolate's port, which a coordinator of this isolate overtakes.
+      await Future<void>.delayed(Duration.zero);
+      final early = _early.remove(channel) ?? const <_Frame>[];
+      final last = cached is String
+          ? cached
+          : jsonEncode({'event': 'pusher:cache_miss', 'channel': channel});
+      // One that waits is sent once, in its place.
+      final waits = early.any((frame) => frame.text == last);
+      for (final (i, frame) in early.indexed) {
+        if (i == older && !waits) {
+          send(last);
+        }
+        _deliver(channel, frame);
+      }
+      if (early.length <= older && !waits) {
+        send(last);
+      }
+    } else {
+      // Now the frames that arrived meanwhile, after the snapshot they
+      // follow.
+      for (final frame in _early.remove(channel) ?? const <_Frame>[]) {
+        _deliver(channel, frame);
+      }
     }
     if (joined['added'] == true) {
       await _sendJoined(channel, userId, userInfo);
