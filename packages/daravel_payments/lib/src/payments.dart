@@ -342,6 +342,13 @@ final class PaymentManager {
       Future<void> save() => _save(request, checkout, target.name);
       try {
         await _record(request, checkout, target.name);
+      } on Object catch (error, stackTrace) {
+        // Not for a transaction that was given up: [save] tells it then.
+        // ignore: invalid_use_of_internal_member (whether [save] runs)
+        if (!DB.inTransaction && !DB.manager.transactionLost) {
+          _notRecorded(request, checkout, target.name, error, stackTrace);
+        }
+        rethrow;
       } finally {
         // The payment is there whatever becomes of a transaction around
         // this. A cancel or a timeout rolls that back in the middle of its
@@ -401,12 +408,6 @@ final class PaymentManager {
       DB.afterRollback(save);
       return DB.manager.afterCommit(save);
     }
-    final logger = Container.currentOrNull?.tryMake<Logger>();
-    final context = {
-      'gateway': gateway,
-      'order_id': request.orderId,
-      'reference': checkout.reference,
-    };
     final limit = CancellationToken();
     final timer = Timer(
       _saveTimeout,
@@ -414,22 +415,41 @@ final class PaymentManager {
     );
     try {
       await limit.run(() => _record(request, checkout, gateway));
-      logger?.warning(
+      Container.currentOrNull?.tryMake<Logger>()?.warning(
         'Payment recorded for a transaction that was given up: what else it '
         'wrote is gone',
-        context,
+        _named(request, checkout, gateway),
       );
     } on Object catch (error, stackTrace) {
-      logger?.error(
-        'Payment made at the gateway but not recorded',
-        error: error,
-        stackTrace: stackTrace,
-        context: context,
-      );
+      _notRecorded(request, checkout, gateway, error, stackTrace);
     } finally {
       timer.cancel();
     }
   }
+
+  static void _notRecorded(
+    PaymentRequest request,
+    PaymentCheckout checkout,
+    String gateway,
+    Object error,
+    StackTrace stackTrace,
+  ) => Container.currentOrNull?.tryMake<Logger>()?.error(
+    'Payment made at the gateway but not recorded',
+    error: error,
+    stackTrace: stackTrace,
+    context: _named(request, checkout, gateway),
+  );
+
+  /// What finds the payment of [checkout], for the log.
+  static Map<String, Object?> _named(
+    PaymentRequest request,
+    PaymentCheckout checkout,
+    String gateway,
+  ) => {
+    'gateway': gateway,
+    'order_id': request.orderId,
+    'reference': checkout.reference,
+  };
 
   /// The payment of [orderId], if recorded.
   Future<PaymentRecord?> find(String orderId, {String? gateway}) async {

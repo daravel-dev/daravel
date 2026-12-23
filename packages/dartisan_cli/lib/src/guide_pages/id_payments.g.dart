@@ -102,7 +102,9 @@ dimulai di dalam transaksi tetap ada walaupun ordernya tidak.
   baris, dan lakukan refund atau perbaikan bila tidak.
 - **Catatan itu tidak bisa ditulis** (database tidak terjangkau): galat
   `Payment made at the gateway but not recorded` di log memuat gateway, id order,
-  dan referensi dari gateway. Notifikasinya dijawab 409.
+  dan referensi dari gateway. Notifikasinya dijawab 409. Baris yang sama muncul
+  untuk checkout di luar transaksi yang catatannya tidak bisa ditulis;
+  `Payment.checkout` lalu melempar galat dari database.
 - **Kode Anda sendiri membatalkan transaksi** setelah checkout, dengan melempar
   exception, atau `timeout`-nya baru habis saat itu: catatannya ikut hilang, dan notifikasi untuk order itu dijawab 409.
 

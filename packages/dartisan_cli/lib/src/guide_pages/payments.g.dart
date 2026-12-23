@@ -97,7 +97,9 @@ inside is there even when the order is not.
   its update changed a row, and refund or repair when it did not.
 - **That record cannot be written** (the database is gone): an error in the log,
   `Payment made at the gateway but not recorded`, has the gateway, the order id
-  and the gateway's reference. Notifications for it are answered 409.
+  and the gateway's reference. Notifications for it are answered 409. The same
+  line tells of a checkout outside a transaction whose record could not be
+  written; `Payment.checkout` throws the error of the database then.
 - **Your own code rolls the transaction back** after the checkout, by throwing,
   or its `timeout` runs out only then: the record goes with it, and notifications for the order are answered 409.
 

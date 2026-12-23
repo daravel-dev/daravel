@@ -287,6 +287,27 @@ void _tests(
     expect(lines(.warning) + lines(.error), isEmpty);
   });
 
+  test(
+    'no transaction, and the record cannot be written: one error with what '
+    'finds the payment, and the caller gets the error of the database',
+    () async {
+      answer.complete();
+      await app.run(checkout);
+      ended = Completer<Object?>();
+      await app.run(
+        () => expectLater(
+          checkout(),
+          throwsA(isA<UniqueConstraintViolationException>()),
+        ),
+      );
+      final line = lines(.error).single;
+      expect(line.message, 'Payment made at the gateway but not recorded');
+      expect(line.context, {...line.context, ...named});
+      expect(line.error, same(await ended.future));
+      expect(lines(.warning), isEmpty);
+    },
+  );
+
   for (final path in ['/transaction', '/savepoint']) {
     test('$path, cancelled while the gateway is asked: recorded after the '
         'rollback, and the notification applies', () async {
