@@ -485,15 +485,13 @@ class MySQLConnection {
   /// which did not fail: an ERR packet carries none.
   int _statusFlags = mysqlServerFlagAutocommit;
 
-  /// Daravel: whether a command of [transactional] failed while a transaction
-  /// was open, and no answer since has said that one is.
+  /// Daravel: see [transactionInDoubt].
   bool _failedWhileOpen = false;
 
-  /// Daravel: whether the transaction of [transactional] ended without an
-  /// error, so by a statement that commits (`CREATE`, `ALTER`, `DROP`) or by a
-  /// `COMMIT` or `ROLLBACK` of the callback. False when it may have ended at
-  /// an error: the server rolls back at some of them.
-  bool get transactionEndedByStatement => !transactionOpen && !_failedWhileOpen;
+  /// Daravel: whether a transaction may have ended at an error: a command of
+  /// it failed, and no answer since has said that one is open. An ERR packet
+  /// has no flags, and the server rolls back at some errors.
+  bool get transactionInDoubt => _failedWhileOpen;
 
   /// Whether the server said a transaction is open ([_statusFlags]).
   bool get transactionOpen => _statusFlags & mysqlServerFlagInTransaction != 0;
