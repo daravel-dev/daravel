@@ -695,6 +695,27 @@ void main() {
       expect(lagged.queueDelay, Duration.zero);
     });
 
+    test('queueDelay falls as soon as the loop has caught up, also when its '
+        'turns are long', () async {
+      final response = await getLagged('/fast');
+      expect(response.statusCode, 200);
+      await response.drain<void>();
+      Future<void> turn(int ms) async {
+        final blocked = Stopwatch()..start();
+        while (blocked.elapsedMilliseconds < ms) {}
+        // Long enough for the tick that fell due to be told, and to run.
+        await Future<void>.delayed(const Duration(milliseconds: 1));
+      }
+
+      await turn(2400);
+      expect(lagged.queueDelay, greaterThan(const Duration(milliseconds: 500)));
+      // An average would have 250 ms left.
+      for (var n = 0; n < 3; n++) {
+        await turn(40);
+      }
+      expect(lagged.queueDelay, lessThan(const Duration(milliseconds: 150)));
+    });
+
     test('an engine without maxQueueDelay never starts the timer', () async {
       final response = await get('/fast');
       expect(response.statusCode, 200);
@@ -1404,15 +1425,9 @@ void main() {
         expect(head.first, startsWith('HTTP/1.1 503 '), reason: text);
         expect(headers['retry-after'], anyOf('1', '2', '3'));
         expect(headers['content-type'], startsWith('application/json'));
-        expect(headers['transfer-encoding'], 'chunked');
-        // One chunk: its size in hex, then the bytes, then the last chunk.
         final body = text.substring(split + 4);
-        final size = body.indexOf('\r\n');
-        final length = int.parse(body.substring(0, size), radix: 16);
-        expect(body.substring(size + 2 + length), '\r\n0\r\n\r\n');
-        expect(jsonDecode(body.substring(size + 2, size + 2 + length)), {
-          'message': 'Service Unavailable',
-        });
+        expect(headers['content-length'], '${body.length}');
+        expect(jsonDecode(body), {'message': 'Service Unavailable'});
       }
       expect(defaulted.shedRequests, 3);
 

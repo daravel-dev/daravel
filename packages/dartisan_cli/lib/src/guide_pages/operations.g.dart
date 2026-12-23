@@ -342,15 +342,16 @@ time out together. Two per-worker limits refuse the excess with `503` and
 a `Retry-After` of 1 to 3 seconds instead ([Load shedding](deployment.md#load-shedding)):
 
 - `HTTP_MAX_QUEUE_DELAY` (`500ms` in production unless set, `0` or `off`
-  turns it off) refuses while the worker's event loop runs that late, or
+  turns it off) refuses while the worker's event loop runs that late,
   while its queries keep waiting that long for a pooled database
-  connection. It sees CPU-bound or SQLite work and a pool that
+  connection or get none at all, and when a line for a handler that keeps
+  growing would keep the request waiting that long. It sees CPU-bound or SQLite work and a pool that
   is too small for the load, without tuning; set it to the queueing delay
   you are willing to add to a response, and measure.
 - `HTTP_MAX_IN_FLIGHT` caps requests awaiting I/O at once; about 2–4×
   `DB_POOL_SIZE` for a worker doing database work.
 
-`HTTP_MAX_CONCURRENCY` refuses nothing: one worker runs the handlers of at
+`HTTP_MAX_CONCURRENCY` refuses nothing itself: one worker runs the handlers of at
 most that many requests at once and the others wait their turn, which
 keeps a worker with many connections fast. Unless you set it, each worker
 sets the number itself, and only while its handlers queue for the connections
