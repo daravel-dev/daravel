@@ -205,6 +205,12 @@ abstract base class RedisClient {
 
   /// Sends [commands] together and returns their replies in order, an
   /// error reply as a [RedisCommandException] in its place.
+  ///
+  /// With a blocking command among them ([blockingTimeout]) all of them run
+  /// on a connection of their own, still in their order, and each may take as
+  /// long as they block together plus the command timeout. In a cluster each
+  /// command goes to its server by itself, and only the blocking one runs
+  /// apart.
   Future<List<Object?>> pipeline(List<List<Object?>> commands);
 
   /// A connection of its own, for blocking commands (`BLPOP`) on [key]
@@ -563,7 +569,7 @@ final class RedisNodeClient extends RedisClient {
   }) {
     final blocks = RedisClient.blockingTimeout(args);
     if (blocks != null) {
-      return _blocking(args, blocks, timeout).then(read);
+      return _blocking(args, timeout).then(read);
     }
     return _ask(args, read, timeout: timeout, undo: undo, refused: _refused);
   }
@@ -680,13 +686,30 @@ final class RedisNodeClient extends RedisClient {
     return true;
   }
 
-  /// Runs a blocking command on a connection of its own, waiting [blocks]
-  /// plus the command timeout (without limit when [blocks] is zero).
-  Future<Object?> _blocking(
-    RedisArgs args,
-    Duration blocks,
+  /// Runs a blocking command on a connection of its own.
+  Future<Object?> _blocking(RedisArgs args, Duration? timeout) async {
+    final [reply] = await _apart([args], timeout);
+    if (reply is RedisCommandException) {
+      throw reply;
+    }
+    return reply;
+  }
+
+  /// Runs [commands] behind each other on a connection that is theirs
+  /// meanwhile; an error reply is a value. Each may take [timeout], or else as
+  /// long as they block together plus the command timeout, and is without
+  /// limit when one of them blocks without limit or commands have none.
+  Future<List<Object?>> _apart(
+    List<RedisArgs> commands,
     Duration? timeout,
   ) async {
+    var limit = config.commandTimeout;
+    for (final args in commands) {
+      final blocks = RedisClient.blockingTimeout(args);
+      if (blocks != null && limit != Duration.zero) {
+        limit = blocks == Duration.zero ? Duration.zero : limit + blocks;
+      }
+    }
     RedisConnection? connection;
     while (connection == null && _idleBlocking.isNotEmpty) {
       final idle = _idleBlocking.removeLast();
@@ -695,28 +718,43 @@ final class RedisNodeClient extends RedisClient {
       }
     }
     connection ??= await dedicated();
-    final limit =
-        timeout ??
-        (blocks == Duration.zero
-            ? Duration.zero
-            : blocks + config.commandTimeout);
+    final List<Object?> replies;
     try {
-      final reply = await connection.send(args, timeout: limit);
-      await _release(connection);
-      return reply;
-    } on RedisCommandException catch (error) {
-      if (error is RedisUnavailableException && error.fromReplica) {
-        await connection.close(); // The next one may reach the master.
-      } else {
-        // An error reply leaves the connection in step.
-        await _release(connection);
-      }
-      rethrow;
+      final sent = [
+        for (final args in commands)
+          RedisCommand<Object?>(
+            args,
+            RedisClient._asItIs,
+            limit: timeout ?? limit,
+            refused: _asValue,
+          ),
+      ]..forEach(connection.enqueue);
+      replies = await Future.wait([for (final command in sent) command.future]);
     } on Object {
       await connection.close();
       rethrow;
     }
+    if (replies.any(_isFromReplica)) {
+      await connection.close(); // The next one may reach the master.
+    } else {
+      // An error reply leaves the connection in step.
+      await _release(connection);
+    }
+    return replies;
   }
+
+  /// Makes an error reply the result of its command.
+  static bool _asValue(
+    RedisConnection connection,
+    RedisCommand<Object?> command,
+    RedisCommandException error,
+  ) {
+    command.answer(error);
+    return true;
+  }
+
+  static bool _isFromReplica(Object? reply) =>
+      reply is RedisUnavailableException && reply.fromReplica;
 
   Future<void> _release(RedisConnection connection) async {
     if (_closed ||
@@ -730,24 +768,33 @@ final class RedisNodeClient extends RedisClient {
 
   @override
   Future<List<Object?>> pipeline(List<List<Object?>> commands) async {
-    final sent = [for (final args in commands) RedisArgs.of(args)];
+    return _together([for (final args in commands) RedisArgs.of(args)]);
+  }
+
+  /// [pipeline]: behind each other on the shared connection, and apart from
+  /// it when one of [commands] blocks. Each may take [timeout].
+  Future<List<Object?>> _together(
+    List<RedisArgs> commands, {
+    Duration? timeout,
+  }) async {
+    if (commands.any((args) => RedisClient.blockingTimeout(args) != null)) {
+      return _apart(commands, timeout);
+    }
     late RedisConnection connection;
-    // An error reply is a value of the pipeline.
     bool refused(
       RedisConnection on,
       RedisCommand<Object?> command,
       RedisCommandException error,
     ) {
       connection = on;
-      command.answer(error);
-      return true;
+      return _asValue(on, command, error);
     }
 
     final replies = await Future.wait([
-      for (final args in sent)
-        _ask(args, RedisClient._asItIs, refused: refused),
+      for (final args in commands)
+        _ask(args, RedisClient._asItIs, timeout: timeout, refused: refused),
     ]);
-    if (replies.any((r) => r is RedisUnavailableException && r.fromReplica)) {
+    if (replies.any(_isFromReplica)) {
       // Not sent again: the others of the pipeline ran.
       _leave(connection);
     }
@@ -1139,11 +1186,10 @@ final class RedisClusterClient extends RedisClient {
     final node = _node(address);
     try {
       if (asking != null) {
-        final replies = await node.pipeline([
-          ['ASKING'],
+        final [_, reply] = await node._together([
+          RedisArgs.own(['ASKING']),
           args,
-        ]);
-        final reply = replies[1];
+        ], timeout: timeout);
         if (reply is RedisCommandException) {
           throw reply;
         }
