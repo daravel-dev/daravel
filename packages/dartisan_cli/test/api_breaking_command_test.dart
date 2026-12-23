@@ -10,6 +10,8 @@ import 'package:dartisan_cli/src/api_breaking_command.dart'
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
+import '../../daravel/test/support/temp_directory.dart';
+
 typedef Json = Map<String, Object?>;
 
 const Json string = {'type': 'string'};
@@ -138,7 +140,7 @@ void main() {
     project = p.join(temp.resolveSymbolicLinksSync(), 'project');
     Directory(project).createSync();
   });
-  tearDown(() => temp.deleteSync(recursive: true));
+  tearDown(() => deleteTempDirectory(temp));
 
   void write(String name, String contents) => File(p.join(project, name))
     ..createSync(recursive: true)
@@ -756,9 +758,9 @@ dependencies:
 
     /// The CLI of `fixtures/api_breaking_in.dart`, compiled once.
     String? compiled;
-    tearDownAll(() {
+    tearDownAll(() async {
       if (compiled case final kernel?) {
-        File(kernel).parent.deleteSync(recursive: true);
+        await deleteTempDirectory(File(kernel).parent);
       }
     });
 

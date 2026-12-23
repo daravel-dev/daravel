@@ -293,6 +293,9 @@ TeorionConfig get _config {
 final class _Pipeline<T extends Model> {
   _Pipeline(this.declaration, this.request);
 
+  /// The client's sort column that each `ORDER BY` entry of a query is of.
+  static final Expando<Map<OrderClause, String>> _sortedBy = Expando();
+
   final QueryFilter<T> declaration;
   final Request request;
 
@@ -526,7 +529,9 @@ final class _Pipeline<T extends Model> {
 
   Future<void> _sorts(ModelQuery<T> query) async {
     var sorts = await _parseSorts();
-    if (sorts.isEmpty) {
+    final origin = _sortedBy[query] = Map.identity();
+    final own = sorts.isEmpty;
+    if (own) {
       sorts = _parse(declaration.defaultSort);
     }
     final allowed = declaration.allowedSorts;
@@ -548,6 +553,8 @@ final class _Pipeline<T extends Model> {
       if (!allowed.contains(column)) {
         throw DisallowedSortException(column);
       }
+      final before = Set<OrderClause>.identity()
+        ..addAll(query.builder.ast.orders);
       final custom = declaration.customSorts[column];
       final scope = declaration.sortScope;
       if (custom != null) {
@@ -556,6 +563,13 @@ final class _Pipeline<T extends Model> {
         query.scope(scope, [column, direction]);
       } else {
         query.orderBy(column, direction);
+      }
+      if (!own) {
+        for (final order in query.builder.ast.orders) {
+          if (!before.contains(order)) {
+            origin[order] = column;
+          }
+        }
       }
     }
   }
@@ -733,10 +747,7 @@ extension FilterableQuery<T extends Model> on ModelQuery<T> {
     final ModelCollection<T> items;
     final String mode;
     if (cursor) {
-      final page = await cursorPaginate(
-        perPage: limit,
-        cursorName: config.cursorName,
-      );
+      final page = await _cursorPage(request, config, limit);
       (result, items, mode) = (page, ModelCollection<T>(page.items), 'cursor');
     } else if (paginate) {
       final page = await this.paginate(perPage: limit);
@@ -757,6 +768,91 @@ extension FilterableQuery<T extends Model> on ModelQuery<T> {
     await _audit(declaration, request, mode, limit, items.length, watch);
     return result;
   }
+
+  /// A page by cursor, for an order that a cursor can follow; any other is a
+  /// [CursorPaginationException], since the client chose the two together.
+  Future<CursorPaginator<T>> _cursorPage(
+    Request request,
+    TeorionConfig config,
+    int limit,
+  ) async {
+    // Its NULLs come from an expression. Where the database sorts them last
+    // by itself, a cursor would leave their rows out.
+    final nulls = await request.input<Object?>('order_null_bottoms');
+    if (_Pipeline._entries(nulls).isNotEmpty) {
+      throw CursorPaginationException.parameter('order_null_bottoms');
+    }
+    CursorPaginationException refused(OrderClause? order) {
+      final column = _Pipeline._sortedBy[this]?[order];
+      return column == null
+          ? CursorPaginationException.list(
+              config.paginationModeKey,
+              config.cursorPaginationValue,
+            )
+          : CursorPaginationException.sort(column);
+    }
+
+    var ast = prepared().ast;
+    if (ast.orders.isEmpty) {
+      final key = definition.primaryKey;
+      orderBy(ast.joins.isEmpty ? key : '${definition.table}.$key');
+      ast = prepared().ast;
+    }
+    // Only SQLite reads the name of a computed column in WHERE, where the
+    // second page would compare it.
+    final manager = Container.current.make<DatabaseManager>();
+    if (manager.dialectOf(definition.connection) != SqlDialect.sqlite) {
+      for (final order in ast.orders) {
+        if (ast.columns.any((column) => _computes(column, order.column))) {
+          throw refused(order);
+        }
+      }
+    }
+    try {
+      final page = await cursorPaginate(
+        perPage: limit,
+        cursorName: config.cursorName,
+      );
+      for (final cursor in [page.nextCursor, page.previousCursor]) {
+        for (final order in ast.orders) {
+          // Bytes, a list, an object of the driver: read, but not written
+          // into a cursor.
+          final value = cursor?.values[order.column];
+          if (!_written(value)) {
+            throw refused(order);
+          }
+        }
+      }
+      return page;
+      // ignore: invalid_use_of_internal_member (thrown for callers like this)
+    } on CursorOrderError catch (error) {
+      throw refused(error.order);
+    }
+  }
+
+  static bool _written(Object? value) {
+    try {
+      Cursor({'value': value}).encode();
+      return true;
+    } on StateError {
+      return false;
+    }
+  }
+
+  static final RegExp _alias = RegExp(
+    r'''\sas\s+["`]?(\w+)["`]?\s*$''',
+    caseSensitive: false,
+  );
+
+  /// Whether the entry [selected] of a select list computes [column].
+  static bool _computes(Object selected, Object column) => switch (selected) {
+    SubSelect(:final alias) => alias == column,
+    RawExpression(:final sql) => _alias.firstMatch(sql)?[1] == column,
+    final String name =>
+      _alias.firstMatch(name)?[1] == column &&
+          name.trim().split(RegExp(r'\s')).first.split('.').last != column,
+    _ => false,
+  };
 
   /// One filtered model by [id]: the primary key for a number, else the
   /// `uuid` column (laravel-teorion's `findFiltered()`).

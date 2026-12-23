@@ -49,6 +49,32 @@ void main() {
       expect((await limiter.attempt('bob', 5, decay)).allowed, isTrue);
       expect(errors, hasLength(7));
     });
+
+    test('$name: a login that asks before it counts is stopped too', () async {
+      final limiter = RateLimiter(store: make());
+      var checked = 0;
+      for (var i = 0; i < 8; i++) {
+        if (!await limiter.tooManyAttempts('ann', 5, decay)) {
+          checked++;
+          await limiter.attempt('ann', 5, decay); // A wrong password.
+        }
+      }
+      expect(checked, 5);
+      expect(errors, hasLength(8 + 5), reason: 'each of them is told');
+      expect(await limiter.remaining('ann', 5, decay), 0);
+      expect(await limiter.attempts('bob', decay), 0);
+      // The same window as the one that refuses.
+      final refused = await limiter.attempt('ann', 5, decay);
+      expect(refused.allowed, isFalse);
+      final left = await limiter.availableIn('ann', 5, decay);
+      expect((refused.retryAfter! - left).inMilliseconds.abs(), lessThan(1000));
+      // A limit that fails closed refuses, whatever the reads say.
+      expect(await limiter.tooManyAttempts('eve', 5, decay), isFalse);
+      expect(
+        (await limiter.attempt('eve', 5, decay, failClosed: true)).allowed,
+        isFalse,
+      );
+    });
   }
 
   test(
@@ -202,6 +228,22 @@ void main() {
       closed.clear('ann'),
       throwsA(isA<CacheUnreachableException>()),
     );
+  });
+
+  test('the cache: failing closed, a limiter asked by hand throws', () async {
+    final limiter = RateLimiter(
+      store: CacheRateLimitStore(
+        () => _Outage(cache, () => down),
+        failClosed: true,
+      ),
+    );
+    expect((await limiter.attempt('ann', 5, decay)).allowed, isFalse);
+    for (final ask in [
+      () => limiter.tooManyAttempts('ann', 5, decay),
+      () => limiter.availableIn('ann', 5, decay),
+    ]) {
+      await expectLater(ask(), throwsA(isA<CacheUnreachableException>()));
+    }
   });
 
   test('failsClosed() still refuses at once', () async {
