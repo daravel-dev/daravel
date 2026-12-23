@@ -1115,7 +1115,7 @@ impl Peer {
 /// change their owner all the time, so that nothing of one life may reach the
 /// next.
 fn crowd(seed: u64) {
-    let mut dice = Dice(seed * 0x9E37_79B9_7F4A_7C15);
+    let mut dice = Dice(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15));
     let mut lab = Lab::with(|l| {
         l.connections = 1000;
         l.idle = Duration::from_secs(60);
@@ -1748,4 +1748,112 @@ fn the_last_word_of_an_upgraded_connection_arrives_though_the_client_still_sends
         pause(&mut lab, Duration::from_millis(2500));
         assert_eq!(lab.core.sockets(true), 0);
     }
+}
+
+/// A client that sends all of its body before it reads gets the answer that
+/// came before the body was taken, and is not cut off while it sends.
+#[test]
+fn an_answer_before_the_end_of_a_long_body_arrives() {
+    let mut lab = Lab::with(|l| {
+        l.body = Duration::from_secs(30);
+        l.stall = Duration::from_secs(30);
+    });
+    let mut c = lab.client();
+    const BODY: usize = 24 << 20;
+    let client = std::thread::spawn(move || {
+        c.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        let start = Instant::now();
+        write!(c, "POST /a HTTP/1.1\r\nhost: a\r\ncontent-length: {BODY}\r\n\r\n").unwrap();
+        let sent = c.write_all(&vec![b'x'; BODY]).map_err(|e| e.kind());
+        let mut got = Vec::new();
+        let end = c.read_to_end(&mut got).map_err(|e| e.kind());
+        (sent, end.map(|_| ()), String::from_utf8_lossy(&got).into_owned(), start.elapsed())
+    });
+    let id = lab.until(1).id;
+    // Dart takes nothing: the window is full, and then the system's buffers.
+    pause(&mut lab, Duration::from_millis(300));
+    lab.say = answer(id, 0, 2, b"no");
+    while !client.is_finished() {
+        lab.turn();
+    }
+    let (sent, end, got, took) = client.join().unwrap();
+    assert!(sent.is_ok() && end.is_ok() && got.ends_with("\r\n\r\nno"), "{sent:?} {end:?} {got:?} {took:?}");
+}
+
+#[test]
+fn a_body_that_comes_leaves_the_answer_its_time() {
+    let mut lab = Lab::with(|l| (l.body, l.stall) = (Duration::from_millis(500), Duration::from_secs(30)));
+    let mut c = lab.client();
+    c.write_all(b"POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 2000\r\n\r\nsome").unwrap();
+    let id = lab.until(1).id;
+    let body = vec![b'x'; 12 << 20];
+    // More than the client takes now; once the system takes no more either,
+    // it sends on.
+    lab.say = [answer(id, 4, body.len() as u64 + 4, &body), numbered(11, id, 0, None)].concat();
+    for _ in 0..3 {
+        c.write_all(b"more").unwrap();
+        pause(&mut lab, Duration::from_millis(1000));
+    }
+    assert_eq!(lab.core.open_connections(), 1);
+    lab.say = numbered(2, id, 1, Some(b"last"));
+    let got = lab.rest(&mut c);
+    assert!(is_whole(&got[..got.len() - 4], body.len()) && got.ends_with("last"), "{}", got.len());
+}
+
+#[test]
+fn a_client_that_takes_nothing_has_no_more_time_for_what_it_sends() {
+    let mut lab = Lab::with(|l| (l.body, l.stall) = (Duration::from_secs(30), Duration::from_millis(1000)));
+    let mut c = lab.client();
+    c.write_all(b"POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 2000\r\n\r\nsome").unwrap();
+    let id = lab.until(1).id;
+    lab.say = [answer(id, 4, 13 << 20, &vec![b'x'; 12 << 20]), numbered(11, id, 0, None)].concat();
+    let began = Instant::now();
+    while lab.core.open_connections() > 0 {
+        assert!(began.elapsed() < Duration::from_secs(4), "it stays as long as it sends");
+        let _ = c.write_all(b"x");
+        pause(&mut lab, Duration::from_millis(50));
+    }
+    assert!(began.elapsed() > Duration::from_millis(900));
+}
+
+#[test]
+fn a_client_that_stops_its_body_half_way_gets_the_answer_that_began() {
+    let mut lab = Lab::new();
+    let mut c = lab.client();
+    c.write_all(b"POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 2000\r\n\r\nsome").unwrap();
+    let id = lab.until(1).id;
+    lab.say = [answer(id, 2 | 4, 0, b""), numbered(2, id, 0, Some(b"first")), numbered(11, id, 0, None)].concat();
+    lab.read(&mut c, |b| b.ends_with(b"first\r\n"));
+    c.shutdown(Shutdown::Write).unwrap();
+    // Dart hears that the rest never comes, not that the client left.
+    let mut heard = lab.until(2);
+    while heard.number == 0 {
+        heard = lab.until(2);
+    }
+    assert_eq!((heard.id, heard.number), (id, 400));
+    lab.say = numbered(2, id, 1, Some(b"last"));
+    assert_eq!(lab.rest(&mut c), "4\r\nlast\r\n0\r\n\r\n");
+    assert_eq!(lab.core.open_connections(), 0);
+}
+
+#[test]
+fn a_stop_takes_in_who_waited_for_the_place_of_a_connection_that_left_http() {
+    let mut lab = Lab::with(|l| l.connections = 1);
+    let mut first = lab.client();
+    first.write_all(GET).unwrap();
+    let request = lab.until(1).id;
+    lab.say = record(13, &[&request.to_le_bytes()[..], &7u64.to_le_bytes(), &[0; 8]].concat());
+    lab.turn();
+    let mut second = lab.client();
+    second.write_all(GET).unwrap();
+    pause(&mut lab, Duration::from_millis(50));
+    assert_eq!(lab.core.open_connections(), 0, "one at a time");
+    drop(first);
+    // The turn that tells of it, and the stop at once.
+    assert_eq!(lab.until(6).id, 7);
+    lab.say = record(7, &7u64.to_le_bytes());
+    lab.say.extend(record(4, &[]));
+    let id = lab.until(1).id;
+    lab.say = answer(id, 0, 2, b"ok");
+    assert!(lab.rest(&mut second).ends_with("ok"));
 }

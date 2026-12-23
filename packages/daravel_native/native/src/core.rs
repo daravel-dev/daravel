@@ -245,7 +245,12 @@ impl Core {
                 1 => self.http.answer(rec, cx!(self))?,
                 2 => self.http.part(rec, cx!(self))?,
                 3 => self.http.abort(of.u64()?, cx!(self)),
-                4 => self.http.stop(cx!(self)),
+                4 => {
+                    // One that left HTTP may have ended in the last turn: who
+                    // waits for its place is taken in now or never.
+                    self.http.upgraded = self.pipes.adopted();
+                    self.http.stop(cx!(self));
+                }
                 5 => self.pipes.connect(rec, cx!(self))?,
                 6 => self.pipes.write(rec)?,
                 7 => self.pipes.close(of.u64()?, cx!(self)),

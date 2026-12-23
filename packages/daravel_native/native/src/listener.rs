@@ -44,10 +44,9 @@ const SPREADS: bool = cfg!(any(target_os = "linux", target_os = "android"));
 
 /// The listener, and whether another process listened on the port before
 /// (known on Linux only).
-pub fn bind(addr: SocketAddr, shared: bool) -> io::Result<(mio::net::TcpListener, Lease, bool)> {
+pub fn bind(mut addr: SocketAddr, shared: bool) -> io::Result<(mio::net::TcpListener, Lease, bool)> {
     // Held until the socket listens: isolates that start together take turns.
-    // Port 0 is another port each time.
-    let mut all = (shared && addr.port() != 0).then(|| SHARED.lock().unwrap_or_else(|e| e.into_inner()));
+    let mut all = shared.then(|| SHARED.lock().unwrap_or_else(|e| e.into_inner()));
     let ours = all.as_mut().and_then(|all| all.iter_mut().find(|s| s.0 == addr));
     if let Some((_, s)) = ours {
         let l = match &s.socket {
@@ -57,10 +56,17 @@ pub fn bind(addr: SocketAddr, shared: bool) -> io::Result<(mio::net::TcpListener
         s.users += 1;
         return Ok((of(l), Lease(Some(addr)), false));
     }
-    let beside =
-        SPREADS && all.as_ref().is_some_and(|all| all.iter().all(|s| s.0.port() != addr.port())) && is_taken(addr);
+    // Port 0 is another port each time.
+    let beside = SPREADS
+        && addr.port() != 0
+        && all.as_ref().is_some_and(|all| all.iter().all(|s| s.0.port() != addr.port()))
+        && is_taken(addr);
     let l = open(addr, shared)?;
     let Some(all) = &mut all else { return Ok((of(l), Lease(None), false)) };
+    // Under the port that the system chose, for who binds to that one.
+    if let Some(real) = l.local_addr()?.as_socket() {
+        addr.set_port(real.port());
+    }
     let socket = if SPREADS { None } else { Some(l.try_clone()?) };
     all.push((addr, Shared { socket, users: 1 }));
     Ok((of(l), Lease(Some(addr)), beside))
@@ -127,6 +133,17 @@ mod tests {
         assert!(beside);
         assert!(!bind(addr, true).unwrap().2, "said once");
         assert!(bind(addr, false).is_err());
+    }
+
+    #[test]
+    fn a_port_that_the_system_chose_is_known_too() {
+        let (l, lease, beside) = bind("127.0.0.1:0".parse().unwrap(), true).unwrap();
+        assert!(!beside);
+        let addr = l.local_addr().unwrap();
+        let (_second, _two, beside) = bind(addr, true).unwrap();
+        assert!(!beside, "another isolate");
+        drop((l, lease));
+        assert!(!bind(addr, true).unwrap().2);
     }
 
     #[test]

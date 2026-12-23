@@ -76,6 +76,15 @@ fn is_token(list: &[u8], word: &[u8]) -> bool {
     list.split(|c| *c == b',').any(|t| t.trim_ascii().eq_ignore_ascii_case(word))
 }
 
+/// The number of a `Content-Length`: digits only, at most 16, so `+5` and
+/// `5, 5` are refused.
+fn content_length(v: &[u8]) -> Option<u64> {
+    if v.is_empty() || v.len() > 16 || !v.iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    Some(v.iter().fold(0, |a, c| a * 10 + (c - b'0') as u64))
+}
+
 /// Whether `target` is a path, or a URL of the host the request names: a
 /// proxy may go by the one, and the application by the other (RFC 9112,
 /// 3.2.2).
@@ -155,11 +164,11 @@ pub fn head(b: &[u8], fields: usize) -> Result<Head, u16> {
                 }
             }
             14 if n.eq_ignore_ascii_case(b"content-length") => {
-                // Digits only, once: `+5`, `5, 5` and two lines are refused.
-                if length.is_some() || v.is_empty() || v.len() > 16 || !v.iter().all(u8::is_ascii_digit) {
+                // Once: two lines are refused.
+                if length.is_some() {
                     return Err(400);
                 }
-                length = Some(v.iter().fold(0u64, |a, c| a * 10 + (c - b'0') as u64));
+                length = Some(content_length(v).ok_or(400u16)?);
             }
             17 if n.eq_ignore_ascii_case(b"transfer-encoding") => {
                 coded = true;
@@ -405,7 +414,10 @@ mod tests {
         let of = |n: usize| format!("GET / HTTP/1.1\r\nHost: a\r\nConnection: {}\r\n\r\n", vec!["a"; n].join(","));
         assert_eq!(head(of(9).as_bytes(), 10).unwrap().headers.len(), 10);
         assert_eq!(head(of(10).as_bytes(), 10).unwrap_err(), 431);
-        assert_eq!(head(of(100_000).as_bytes(), 65_535).unwrap_err(), 431);
+        // Minutes under Miri, which has seen the same lines above.
+        if !cfg!(miri) {
+            assert_eq!(head(of(100_000).as_bytes(), 65_535).unwrap_err(), 431);
+        }
         // With those behind them.
         let and = |n: usize| of(5).replace("\r\n\r\n", &format!("\r\n{}\r\n", "a: b\r\n".repeat(n)));
         assert_eq!(head(and(4).as_bytes(), 10).unwrap().headers.len(), 10);
@@ -561,5 +573,141 @@ mod tests {
         ] {
             assert!(Chunked::default().feed(bad.as_bytes(), &mut Vec::new()).is_err(), "{bad:?}");
         }
+    }
+}
+
+/// Run with `cargo kani`.
+#[cfg(kani)]
+mod proofs {
+    use super::*;
+
+    /// Any state that [Chunked] can be in: what each step below shows to
+    /// hold after it, if it held before.
+    fn any() -> Chunked {
+        let n: u64 = kani::any();
+        let c = Chunked {
+            at: match kani::any() {
+                0u8 => Part::Start,
+                1 => Part::Size(n),
+                2 => Part::Extension(n),
+                3 => Part::SizeLf(n),
+                4 => Part::Data(n),
+                5 => Part::DataCr,
+                6 => Part::DataLf,
+                7 => Part::EndCr,
+                8 => Part::EndLf,
+                _ => Part::Done,
+            },
+            line: kani::any(),
+        };
+        kani::assume(holds(&c));
+        c
+    }
+
+    fn holds(c: &Chunked) -> bool {
+        match c.at {
+            Part::Size(n) => n <= MAX_CHUNK && (1..=MAX_CHUNK_LINE).contains(&c.line),
+            // The `;` itself may be one more, and nothing after it is.
+            Part::Extension(n) => n <= MAX_CHUNK && (1..=MAX_CHUNK_LINE + 1).contains(&c.line),
+            Part::SizeLf(n) => n <= MAX_CHUNK,
+            Part::Data(n) => (1..=MAX_CHUNK).contains(&n),
+            _ => true,
+        }
+    }
+
+    /// The states and the numbers in them, to compare.
+    fn state(c: &Chunked) -> (u8, u64) {
+        match c.at {
+            Part::Start => (0, 0),
+            Part::Size(n) => (1, n),
+            Part::Extension(n) => (2, n),
+            Part::SizeLf(n) => (3, n),
+            Part::Data(n) => (4, n),
+            Part::DataCr => (5, 0),
+            Part::DataLf => (6, 0),
+            Part::EndCr => (7, 0),
+            Part::EndLf => (8, 0),
+            Part::Done => (9, 0),
+        }
+    }
+
+    /// The grammar of RFC 9112, 7.1, one byte at a time and without a
+    /// trailer, written once more in the plainest way: the next state, or
+    /// `None` for a byte that has no place there.
+    fn plain((at, n): (u8, u64), line: usize, c: u8) -> Option<(u8, u64)> {
+        let hex = match c {
+            b'0'..=b'9' => Some(c - b'0'),
+            b'a'..=b'f' => Some(c - b'a' + 10),
+            b'A'..=b'F' => Some(c - b'A' + 10),
+            _ => None,
+        };
+        let is_short = line < MAX_CHUNK_LINE;
+        Some(match (at, c) {
+            (0, _) => (1, hex? as u64),
+            (1 | 2, b'\r') => (3, n),
+            (1, b';') => (2, n),
+            (1, _) => {
+                let size = n as u128 * 16 + hex? as u128;
+                if !is_short || size > MAX_CHUNK as u128 {
+                    return None;
+                }
+                (1, size as u64)
+            }
+            (2, _) if is_short && (c == b'\t' || c >= b' ' && c != 0x7f) => (2, n),
+            (3, b'\n') if n == 0 => (7, 0),
+            (3, b'\n') => (4, n),
+            (4, _) if n == 1 => (5, 0),
+            (4, _) => (4, n - 1),
+            (5, b'\r') => (6, 0),
+            (6, b'\n') => (0, 0),
+            (7, b'\r') => (8, 0),
+            (8, b'\n') => (9, 0),
+            _ => return None,
+        })
+    }
+
+    /// By induction for a body of any length that comes byte by byte: from
+    /// any state, any byte gives what the plain grammar says, nothing
+    /// overflows, and the state is again one of these.
+    #[kani::proof]
+    #[kani::unwind(3)]
+    fn a_step_of_the_chunks_is_that_of_the_grammar() {
+        let mut c = any();
+        let (before, line, b) = (state(&c), c.line, kani::any::<u8>());
+        let mut out = Vec::with_capacity(1);
+        let got = c.feed(&[b], &mut out);
+        if before.0 == 9 {
+            assert!(got == Ok((0, true)) && state(&c) == before && out.is_empty());
+            return;
+        }
+        let next = plain(before, line, b);
+        assert!(got == next.map(|(at, _)| (1, at == 9)).ok_or(400));
+        // A size line that is too long ends the body, whatever it says.
+        if let Some(next) = next {
+            assert!(state(&c) == next && holds(&c));
+        }
+        assert!(out.len() == (before.0 == 4) as usize && out.iter().all(|c| *c == b));
+        kani::cover!(before == (1, MAX_CHUNK >> 4) && next.is_some());
+        kani::cover!(before.0 == 2 && next.is_none());
+    }
+
+    /// Any field of up to 17 bytes: what is refused is what has another form,
+    /// and the number is the one its digits say, reckoned with room to spare.
+    #[kani::proof]
+    #[kani::unwind(19)]
+    fn a_content_length_is_its_digits() {
+        let all: [u8; 17] = kani::any();
+        let v = &all[..kani::any_where(|n| *n <= 17)];
+        let mut plain = Some(0u128);
+        for c in v {
+            plain = match (plain, c) {
+                (Some(n), b'0'..=b'9') => Some(n * 10 + (*c as u128 - 48)),
+                _ => None,
+            };
+        }
+        let want = plain.filter(|_| (1..=16).contains(&v.len()));
+        let got = content_length(v);
+        assert!(got.map(u128::from) == want);
+        kani::cover!(got == Some(9_999_999_999_999_999));
     }
 }
