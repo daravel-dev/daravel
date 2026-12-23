@@ -490,6 +490,17 @@ kemudian, dan worker yang dijalankan ulang dengan nama yang sama
 menghapusnya saat mulai. Koneksi yang subscribe lagi ke channel yang sudah
 diikutinya tetap dihitung satu anggota.
 
+Server yang berhenti membawa serta anggotanya: ia menunggu koneksinya
+tertutup (`REVERB_DRAIN_SPREAD`) sebelum menutup Redis atau database,
+sehingga client di server lain menerima `member_removed` untuk setiap anggota
+itu. Server yang dimatikan paksa, atau yang Redis atau database-nya sedang
+mati ketika ia berhenti, tidak bisa melakukannya: anggotanya tidak dihitung
+lagi setelah 30 detik di atas, dan client yang sudah berada di channel itu
+tetap menampilkannya sampai subscribe lagi. Penantian itu berakhir 10 detik
+sebelum `SHUTDOWN_TIMEOUT` habis, atau pada setengahnya bila itu lebih lama,
+supaya Redis dan database sempat ditutup: jaga `REVERB_DRAIN_SPREAD` jauh di
+bawah batas itu.
+
 Dengan [daravel_redis](redis.md), `REVERB_SCALING_DRIVER=redis` membagi
 hal yang sama lewat Redis: frame lewat Pub/Sub, anggota dan channel cache
 di Redis, sehingga database tidak menanggungnya sama sekali.

@@ -149,8 +149,44 @@ final class PusherServer {
     });
   }
 
+  /// The connections being served, each until it has left its channels.
+  final Set<Future<void>> _serving = {};
+
+  /// Completes once a connection could not leave a channel, its retry
+  /// neither, while a [close] waits. One for every [close].
+  Completer<void>? _leaveFailed;
+
+  /// How long the retry of a leave has while a [close] waits: a state that
+  /// answers does so sooner, and one that hangs would hold the stop for
+  /// another of its timeouts.
+  static const Duration _retryWithin = Duration(milliseconds: 250);
+
+  void _endWait() {
+    if (_leaveFailed case final failed? when !failed.isCompleted) {
+      failed.complete();
+    }
+  }
+
   /// Stops relaying (application shutdown).
-  Future<void> close() async => relay?.close();
+  ///
+  /// It tells no connection to go. With [within], the connections still open
+  /// have that long to leave their channels first, for which the others get
+  /// `member_removed`: for a server that has told each to go, before what
+  /// holds the channels' state closes (Redis, the database, a worker's
+  /// channel to the coordinator). In a server that keeps the state itself
+  /// there is nobody left to tell, and no wait. The wait also ends once a
+  /// connection could not leave and its retry failed or hangs: with a Redis
+  /// that is down nobody can. Without [within] nobody is waited for.
+  Future<void> close({Duration within = Duration.zero}) async {
+    if (within > Duration.zero &&
+        (relay != null || _coordinator.isRemote) &&
+        _serving.isNotEmpty) {
+      final failed = _leaveFailed ??= Completer<void>();
+      await Future.any([Future.wait(_serving), failed.future])
+          .timeout(within, onTimeout: () => null);
+    }
+    await relay?.close();
+  }
 
   /// The close code of a client too slow to read what it is sent (Pusher's
   /// 4100, "over capacity": reconnect after a backoff).
@@ -261,6 +297,21 @@ final class PusherServer {
 
   /// Serves one client connection until it closes.
   Future<void> connect(WebSocket socket, Request request, String appKey) async {
+    final ended = Completer<void>();
+    _serving.add(ended.future);
+    try {
+      await _connect(socket, request, appKey);
+    } finally {
+      _serving.remove(ended.future);
+      ended.complete();
+    }
+  }
+
+  Future<void> _connect(
+    WebSocket socket,
+    Request request,
+    String appKey,
+  ) async {
     final BroadcastApp? app;
     try {
       app = await apps.byKey(appKey);
@@ -1000,14 +1051,7 @@ final class _Connection {
           await created.cancel();
           await _leave(channel);
         } on Object {
-          try {
-            await _leave(channel);
-          } on Object catch (error) {
-            _server.onError?.call(
-              'Connection $id could not leave $channel',
-              error,
-            );
-          }
+          await _leaveAgain(channel);
         }
       }
       rethrow;
@@ -1115,6 +1159,21 @@ final class _Connection {
     }
   }
 
+  /// Tries once more to leave [channel], after a [_leave] that failed. A
+  /// second failure is reported, and ends the wait of [PusherServer.close],
+  /// as does a retry that hangs.
+  Future<void> _leaveAgain(String channel) async {
+    final hangs = Timer(PusherServer._retryWithin, _server._endWait);
+    try {
+      await _leave(channel);
+    } on Object catch (error) {
+      _server.onError?.call('Connection $id could not leave $channel', error);
+      _server._endWait();
+    } finally {
+      hangs.cancel();
+    }
+  }
+
   /// A client event (`client-*`, Echo's `whisper`): to the channel's other
   /// connections. As Pusher Channels requires, only on private and
   /// presence channels this connection has joined.
@@ -1168,14 +1227,7 @@ final class _Connection {
           await _leave(channel);
         }
       } on Object {
-        try {
-          await _leave(channel);
-        } on Object catch (error) {
-          _server.onError?.call(
-            'Connection $id could not leave $channel',
-            error,
-          );
-        }
+        await _leaveAgain(channel);
       }
     }
   }
