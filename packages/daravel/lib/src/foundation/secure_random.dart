@@ -1,14 +1,30 @@
+import 'dart:ffi';
+import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
+
+import 'package:ffi/ffi.dart';
+import 'package:meta/meta.dart';
 
 final Random _system = Random.secure();
 
 /// [length] bytes of the system's secure random source, for a key, an
-/// initialisation vector or a token. `Random.secure()` asks the system once
-/// per number it gives, whatever the number's size: this asks for four
-/// bytes at a time, not for one.
+/// initialisation vector or a token. On Linux by one `getrandom` for all of
+/// them ([KernelRandom]); elsewhere by `Random.secure()`, which asks the
+/// system once per number it gives, whatever the number's size: it is asked
+/// for four bytes at a time, not for one.
 Uint8List secureRandomBytes(int length) {
   final bytes = Uint8List(length);
+  if (!(KernelRandom.instance?.fill(bytes) ?? false)) {
+    fillFromRandomSecure(bytes);
+  }
+  return bytes;
+}
+
+/// Fills [bytes] by `Random.secure()`.
+@visibleForTesting
+void fillFromRandomSecure(Uint8List bytes) {
+  final length = bytes.length;
   var i = 0;
   for (; i + 4 <= length; i += 4) {
     final word = _system.nextInt(1 << 32);
@@ -20,7 +36,67 @@ Uint8List secureRandomBytes(int length) {
   for (; i < length; i++) {
     bytes[i] = _system.nextInt(256);
   }
-  return bytes;
+}
+
+typedef _GetRandomNative = IntPtr Function(Pointer<Uint8>, Size, UnsignedInt);
+
+/// `getrandom` as [KernelRandom] calls it: how many bytes it wrote.
+typedef GetRandom = int Function(Pointer<Uint8> buffer, int length, int flags);
+
+/// The kernel's random source, which `Random.secure()` reads too, asked
+/// directly: `getrandom` of the C library, up to 256 bytes a call, which
+/// the kernel gives whole or not at all.
+final class KernelRandom implements Finalizable {
+  /// Asks [_getRandom].
+  @visibleForTesting
+  KernelRandom(this._getRandom) {
+    _memoryFinalizer.attach(this, _memory.cast());
+  }
+
+  static final NativeFinalizer _memoryFinalizer = NativeFinalizer(
+    calloc.nativeFree,
+  );
+
+  /// The source of this isolate; null on other systems than Linux, with a C
+  /// library that has no `getrandom`, and with `DARAVEL_NATIVE_CRYPT=false`.
+  static final KernelRandom? instance = _load();
+
+  static KernelRandom? _load() {
+    if (!Platform.isLinux ||
+        Platform.environment['DARAVEL_NATIVE_CRYPT'] == 'false') {
+      return null;
+    }
+    try {
+      return KernelRandom(
+        DynamicLibrary.process().lookupFunction<_GetRandomNative, GetRandom>(
+          'getrandom',
+          isLeaf: true,
+        ),
+      );
+    } on ArgumentError {
+      return null;
+    }
+  }
+
+  static const int _most = 256;
+
+  final GetRandom _getRandom;
+  final Pointer<Uint8> _memory = calloc<Uint8>(_most);
+  late final Uint8List _view = _memory.asTypedList(_most);
+
+  /// Fills [bytes]. False when the kernel did not give all that was asked:
+  /// [bytes] are then not to be used.
+  bool fill(Uint8List bytes) {
+    for (var at = 0; at < bytes.length; at += _most) {
+      final length = min(_most, bytes.length - at);
+      if (_getRandom(_memory, length, 0) != length) {
+        return false;
+      }
+      bytes.setRange(at, at + length, _view);
+      _view.fillRange(0, length, 0);
+    }
+    return true;
+  }
 }
 
 /// Unpredictable identifiers without a system call for each (a request's

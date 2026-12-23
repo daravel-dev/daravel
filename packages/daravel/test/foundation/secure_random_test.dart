@@ -1,3 +1,4 @@
+import 'dart:ffi';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -6,6 +7,61 @@ import 'package:daravel/src/support/request_id.dart';
 import 'package:test/test.dart';
 
 void main() {
+  group('secureRandomBytes', () {
+    test('of every length, never the same twice', () {
+      for (final length in [0, 1, 3, 4, 5, 16, 32, 255, 256, 257, 1000]) {
+        expect(secureRandomBytes(length), hasLength(length));
+        final other = Uint8List(length);
+        fillFromRandomSecure(other);
+        if (length >= 16) {
+          final one = secureRandomBytes(length);
+          expect(one, isNot(secureRandomBytes(length)));
+          expect(one, isNot(other));
+        }
+      }
+    });
+
+    test('every byte is drawn, by either source', () {
+      for (final fill in <void Function(Uint8List)>[
+        fillFromRandomSecure,
+        if (KernelRandom.instance case final KernelRandom kernel) kernel.fill,
+      ]) {
+        const length = 519;
+        final seen = Uint8List(length);
+        // A place left at zero 40 times over: 1 in 2^320 if it is drawn.
+        for (var i = 0; i < 40; i++) {
+          final bytes = Uint8List(length);
+          fill(bytes);
+          for (var at = 0; at < length; at++) {
+            seen[at] |= bytes[at];
+          }
+        }
+        expect(seen, everyElement(isNot(0)));
+      }
+    });
+
+    test('a kernel that gives less than was asked is not believed', () {
+      for (final answer in [-1, 0, 15]) {
+        expect(
+          KernelRandom((buffer, length, flags) => answer).fill(Uint8List(16)),
+          isFalse,
+        );
+      }
+      final asked = <int>[];
+      final bytes = Uint8List(600);
+      expect(
+        KernelRandom((buffer, length, flags) {
+          asked.add(length);
+          buffer.asTypedList(length).fillRange(0, length, asked.length);
+          return length;
+        }).fill(bytes),
+        isTrue,
+      );
+      expect(asked, [256, 256, 88]);
+      expect([bytes[0], bytes[255], bytes[256], bytes[599]], [1, 1, 2, 3]);
+    });
+  });
+
   test('the block function is ChaCha20 (RFC 8439 §2.3.2)', () {
     // The key 00:01:02:...:1f, the counter 1 and the nonce
     // 00:00:00:09:00:00:00:4a:00:00:00:00, as little-endian words.
