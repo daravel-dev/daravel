@@ -231,6 +231,21 @@ final class StringCast extends Cast {
 
 /// `yyyy-MM-dd HH:mm:ss` in UTC (Laravel's default date format).
 String formatDateTime(DateTime value) {
+  // Often the same second again: `created_at` and `updated_at` of a row, and
+  // the rows of a busy moment.
+  final second = value.microsecondsSinceEpoch ~/ Duration.microsecondsPerSecond;
+  if (second > 0 && second == _lastSecond) {
+    return _lastText;
+  }
+  final text = _formatDateTime(value);
+  _lastSecond = second;
+  return _lastText = text;
+}
+
+int _lastSecond = 0;
+String _lastText = '';
+
+String _formatDateTime(DateTime value) {
   final utc = value.toUtc();
   String two(int n) => n.toString().padLeft(2, '0');
   return '${utc.year.toString().padLeft(4, '0')}-${two(utc.month)}-${two(utc.day)} '

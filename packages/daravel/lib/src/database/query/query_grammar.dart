@@ -7,6 +7,7 @@ import '../sql_bindings.dart';
 import 'group_limit.dart';
 import 'query_ast.dart';
 import 'sql_tokens.dart';
+import 'write_texts.dart';
 
 /// SQL text plus its ordered bindings, ready for a driver.
 final class CompiledQuery {
@@ -755,6 +756,26 @@ abstract class QueryGrammar {
     if (rows.isEmpty) {
       throw ArgumentError('insert() requires at least one row.');
     }
+    if (_texts case final texts?
+        when !ignore && rows.length == 1 && KeyCondition.arePlain(rows.first)) {
+      return CompiledQuery(
+        texts.insert(
+          table,
+          rows.first,
+          null,
+          () => _compileInsert(table, rows, ignore: false).sql,
+        ),
+        [...rows.first.values],
+      );
+    }
+    return _compileInsert(table, rows, ignore: ignore);
+  }
+
+  CompiledQuery _compileInsert(
+    String table,
+    List<Map<String, Object?>> rows, {
+    required bool ignore,
+  }) {
     final c = Compilation(this);
     final columns = rows.first.keys.toList();
     for (final (index, row) in rows.indexed) {
@@ -785,15 +806,31 @@ abstract class QueryGrammar {
     Map<String, Object?> row,
     String idColumn,
   ) {
-    final base = compileInsert(table, [row]);
-    if (!supportsReturning) {
-      return base;
+    if (_texts case final texts?
+        when supportsReturning && KeyCondition.arePlain(row)) {
+      return CompiledQuery(
+        texts.insert(
+          table,
+          row,
+          idColumn,
+          () => _returning(
+            _compileInsert(table, [row], ignore: false),
+            idColumn,
+          ).sql,
+        ),
+        [...row.values],
+      );
     }
-    return CompiledQuery(
-      '${base.sql} RETURNING ${wrap(idColumn)}',
-      base.bindings,
-    );
+    final base = compileInsert(table, [row]);
+    return supportsReturning ? _returning(base, idColumn) : base;
   }
+
+  CompiledQuery _returning(CompiledQuery insert, String column) =>
+      CompiledQuery('${insert.sql} RETURNING ${wrap(column)}', insert.bindings);
+
+  /// The texts this grammar keeps ([WriteTexts]). Only the framework's own
+  /// have any: another may write the same dialect in its own way.
+  WriteTexts? get _texts => null;
 
   /// The insert-or-update of rows on conflict of the unique columns.
   CompiledQuery compileUpsert(
@@ -817,6 +854,27 @@ abstract class QueryGrammar {
   /// [query]'s when null.
   @internal
   CompiledQuery compileUpdateOf(
+    List<Object?>? locked,
+    QueryAst query,
+    Map<String, Object?> values,
+  ) {
+    final texts = _texts;
+    final key = texts == null || locked != null ? null : KeyCondition.of(query);
+    if (key == null || values.isEmpty || !KeyCondition.arePlain(values)) {
+      return _compileUpdateOf(locked, query, values);
+    }
+    return CompiledQuery(
+      texts!.update(
+        query.table,
+        values,
+        key,
+        () => _compileUpdateOf(null, query, values).sql,
+      ),
+      [...values.values, key.value],
+    );
+  }
+
+  CompiledQuery _compileUpdateOf(
     List<Object?>? locked,
     QueryAst query,
     Map<String, Object?> values,
@@ -873,6 +931,18 @@ abstract class QueryGrammar {
   /// [compileDelete] of the rows [locked], as [compileUpdateOf].
   @internal
   CompiledQuery compileDeleteOf(List<Object?>? locked, QueryAst query) {
+    final texts = _texts;
+    final key = texts == null || locked != null ? null : KeyCondition.of(query);
+    if (key == null) {
+      return _compileDeleteOf(locked, query);
+    }
+    return CompiledQuery(
+      texts!.delete(query.table, key, () => _compileDeleteOf(null, query).sql),
+      [key.value],
+    );
+  }
+
+  CompiledQuery _compileDeleteOf(List<Object?>? locked, QueryAst query) {
     _refuseUnwritable(query);
     final c = Compilation(this);
     final own = dialect.isMySqlFamily && query.joins.isNotEmpty
@@ -1125,6 +1195,9 @@ final class SqliteQueryGrammar extends QueryGrammar {
   /// The SQLite grammar.
   const SqliteQueryGrammar();
 
+  @override
+  WriteTexts? get _texts => WriteTexts.of(dialect);
+
   /// `GLOB`, which compares by case where SQLite's `LIKE` does not.
   @internal
   @override
@@ -1296,6 +1369,9 @@ final class PostgresQueryGrammar extends QueryGrammar {
   /// The PostgreSQL grammar: `$1` placeholders and `RETURNING`.
   const PostgresQueryGrammar();
 
+  @override
+  WriteTexts? get _texts => WriteTexts.of(dialect);
+
   // `->>` is text, and PostgreSQL has no implicit cast from a number.
   @override
   Object? jsonOperand(Object? value) =>
@@ -1419,6 +1495,9 @@ final class MySqlQueryGrammar extends QueryGrammar {
   /// The MySQL grammar, or MariaDB's with [dialect]: backtick quoting and
   /// `ON DUPLICATE KEY UPDATE`.
   const MySqlQueryGrammar([this.dialect = SqlDialect.mysql]);
+
+  @override
+  WriteTexts? get _texts => WriteTexts.of(dialect);
 
   /// `LIKE BINARY`, which compares bytes where the column's collation
   /// (`utf8mb4_unicode_ci` by default) ignores case.
