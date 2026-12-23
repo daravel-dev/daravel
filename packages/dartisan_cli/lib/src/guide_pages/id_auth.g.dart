@@ -172,7 +172,14 @@ dari masa berlaku token dikali jumlah logout per detik, atau pakai
 `database` atau Redis. Id token tanpa `exp`, yang hanya lolos bila
 `JWT_REQUIRED_CLAIMS` tidak memuat `exp`, disimpan selamanya, jadi id
 semacam itu terus bertambah. Store `database` menyimpan id paling lama sampai
-18 Januari 2038, mendekati batas kolom `expiration`-nya.
+18 Januari 2038, mendekati batas kolom `expiration`-nya. Id dengan panjang dan
+karakter apa pun diterima, juga dari token yang ditandatangani penerbit lain:
+satu pencabutan adalah dua baris di tabel `cache`, satu di bawah hash id-nya,
+dan satu di bawah id itu sendiri untuk server rilis sebelumnya selama
+deployment. PostgreSQL, MySQL, dan MariaDB tidak bisa memuat baris kedua untuk
+id yang bersama prefix-nya (`CACHE_PREFIX` dan `jwt_denylist:`) lebih dari 255
+karakter: pencabutan seperti itu berlaku di semua server setelah tidak ada lagi
+server rilis sebelumnya.
 
 > **`dartisan cache:clear` dan `Cache.flush()` juga menghapus id yang sudah
 > dicabut** bila `CACHE_STORE` adalah `file`, `database`, `redis`, atau
@@ -605,6 +612,14 @@ sebagai teks PHP `serialize()`, seperti `Crypt::encrypt` di Laravel: map atau
 list yang dienkripsi di sini menjadi array di Laravel, dan sebaliknya (objek
 PHP tiba sebagai `PhpObject`). Payload buatan Daravel 1.17 atau sebelumnya,
 yang berisi JSON, tetap bisa didekripsi.
+
+Di Linux, `libcrypto` milik sistem (OpenSSL 3, `libcrypto.so.3`) yang
+mengerjakan enkripsi dan HMAC, termasuk HMAC token `HS256`: payload-nya sama,
+dan request dengan cookie session terenkripsi lebih hemat sekitar 20 µs. Bila
+pustaka itu tidak ada (`debian:bookworm-slim` baru memilikinya bila
+`ca-certificates` atau `libssl3` dipasang), di sistem lain, atau dengan
+`DARAVEL_NATIVE_CRYPT=false` di environment proses (tidak dibaca dari `.env`),
+implementasi Dart yang mengerjakannya.
 
 ## Otorisasi
 

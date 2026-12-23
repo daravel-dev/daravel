@@ -65,6 +65,37 @@ void cacheLockInsertTests(DatabaseOpener open) {
     expect(await store.get('key'), 1, reason: 'committed');
   });
 
+  test('an add left behind that fails rolls the transaction back, and one '
+      'whose key is taken does not', () async {
+    const minute = Duration(minutes: 1);
+    await store.add('taken', 1, ttl: minute);
+    await db.transaction(() async {
+      await db.table(locks).insert({'key': 'a', 'owner': 'o', 'expiration': 1});
+      store.add('taken', 2, ttl: minute).ignore();
+    });
+    expect(await db.table(locks).count(), 1);
+    expect(await store.get('taken'), 1);
+
+    final broken = DatabaseStore(
+      db,
+      table: 'lk1_no_such_table',
+      lockTable: locks,
+      pruneLottery: (0, 1),
+    );
+    await expectLater(
+      db.transaction(() async {
+        await db.table(locks).insert({
+          'key': 'b',
+          'owner': 'o',
+          'expiration': 1,
+        });
+        broken.add('key', 1, ttl: minute).ignore();
+      }),
+      throwsA(isA<QueryException>()),
+    );
+    expect(await db.table(locks).count(), 1);
+  });
+
   test('the owner takes its lock again within the same second (#881): '
       'MySQL and MariaDB count the rows an UPDATE changed, and this one '
       'writes the values the row has', () async {
@@ -99,6 +130,12 @@ void cacheLockInsertTests(DatabaseOpener open) {
       throwsA(isA<ArgumentError>()),
     );
     await expectLater(store.increment(long), throwsA(isA<ArgumentError>()));
+    await expectLater(store.put(long, 1), throwsA(isA<ArgumentError>()));
+    await expectLater(store.forever(long, 1), throwsA(isA<ArgumentError>()));
+    await expectLater(
+      store.putMany({'short': 1, long: 2}),
+      throwsA(isA<ArgumentError>()),
+    );
     expect(await db.table(cache).count(), 0, reason: 'nothing cut and kept');
     expect(await db.table(locks).count(), 0);
     final fits = 'k' * 255;
@@ -107,6 +144,8 @@ void cacheLockInsertTests(DatabaseOpener open) {
       isTrue,
     );
     expect(await store.increment(fits), 1);
+    await store.put(fits, 7);
+    expect(await store.get(fits), 7);
   });
 
   test('an error other than a unique violation is thrown, not read as '

@@ -4,8 +4,10 @@ import 'dart:math' show Random;
 import 'dart:io' show SecurityContext, stderr;
 
 import 'package:daravel/daravel.dart';
+import 'package:daravel/database_driver.dart';
 
 import 'bindings.dart';
+import 'mysql_rows.dart';
 import 'wire/exception.dart';
 import 'wire/mysql_dart.dart' as my;
 
@@ -47,6 +49,7 @@ final class MySqlDriver
         QueryErrors,
         DataExceptionErrors,
         RefusedValueErrors,
+        ColumnSelect,
         UnpreparedExecutor {
   /// A pooled MySQL or MariaDB connection; usually made by
   /// [MySqlDriver.fromConfig] from the `DB_*` settings.
@@ -1489,6 +1492,10 @@ final class MySqlDriver
       await Future<void>.delayed(const Duration(milliseconds: 10));
     }
     await pool.close();
+    if (_waits.isEmpty) {
+      _waitTimer?.cancel();
+      _waitTimer = null;
+    }
   }
 
   my.MySQLConnectionPool get _session {
@@ -1501,11 +1508,8 @@ final class MySqlDriver
     return pool;
   }
 
-  /// Runs [body] on a pooled connection, waiting at most [connectTimeout]
-  /// for one: `mysql_dart`'s pool queues callers without a bound, so a pool
-  /// held by long transactions would make every request wait for ever. A
-  /// caller that gives up gets a [PoolExhaustedException]; the connection
-  /// the pool hands it later goes straight back.
+  /// Runs [body] on a pooled connection: at once when one is ready, else on
+  /// the next that is ([_whenFree]).
   Future<T> _withConnection<T>(
     Future<T> Function(my.MySQLConnection connection) body, {
     String sql = '',
@@ -1513,106 +1517,154 @@ final class MySqlDriver
     bool ownTransaction = false,
   }) async {
     final pool = _session;
-    final token = CancellationToken.current;
+    // Before a connection is asked for: this work was given up.
+    CancellationToken.current?.throwIfCancelled();
     _inFlight++;
     try {
-      final probe = PoolWaitProbe.current;
-      final ended = ConnectionWaits.current?.begin(pool, maxConnections);
-      final watch = Stopwatch()..start();
-      var acquired = false;
-      var abandoned = false;
-      var leftOpen = false;
-      final result = Completer<T>();
-      final work = Future<Object?>.sync(
-        () => pool.withConnection<Object?>((connection) async {
-          if (abandoned) {
-            return null;
-          }
-          acquired = true;
-          ended?.call(connected: true);
-          final waited = watch.elapsed;
-          probe?.waited = waited;
-          _poolWait?.observe(waited.inMicroseconds / 1e6);
-          try {
-            // Given up while it waited: the connection goes straight back.
-            // As the caller's error, not the pool's, which would test it.
-            token?.throwIfCancelled();
-          } on OperationCancelledException catch (error, stack) {
-            result.completeError(error, stack);
-            return null;
-          }
-          _lent++;
-          try {
-            return await body(connection);
-          } finally {
-            try {
-              if (metrics != null) {
-                _countStatements(connection);
-              }
-            } finally {
-              _lent--;
-              // What the pool closes the connection for.
-              if (connection.openedInAutocommit) {
-                if (connection.transactionOpen) {
-                  // Not after the COMMIT of DB.transaction: that work is done.
-                  leftOpen = !ownTransaction;
-                } else if (!connection.autocommit) {
-                  _warnOfAutocommit();
-                }
-              }
-            }
-          }
-        }),
-      );
-      if (acquired && !result.isCompleted) {
-        // An idle connection, taken at once: there is no wait to bound.
-        final value = await work as T;
-        if (leftOpen) {
-          throw _leftOpen;
-        }
-        return value;
+      final ready = pool.takeReady();
+      if (ready != null) {
+        ConnectionWaits.current?.begin(pool, maxConnections)(connected: true);
+        PoolWaitProbe.current?.waited = Duration.zero;
+        _poolWait?.observe(0);
       }
-      final timer = Timer(connectTimeout, () {
-        if (acquired || result.isCompleted) {
-          return;
+      final lent = ready ?? await _whenFree(pool, sql, bindings);
+      final connection = lent.connection;
+      final T value;
+      var leftOpen = false;
+      try {
+        _lent++;
+        try {
+          value = await body(connection);
+        } finally {
+          leftOpen = _used(connection, ownTransaction: ownTransaction);
         }
-        abandoned = true;
-        ended?.call(connected: false);
-        result.completeError(
-          PoolExhaustedException(
-            name,
-            watch.elapsed,
-            sql: sql,
-            bindings: bindings,
-          ),
-          StackTrace.current,
-        );
-      });
-      unawaited(
-        work.then(
-          (value) {
-            timer.cancel();
-            if (result.isCompleted) {
-              return;
-            }
-            if (leftOpen) {
-              result.completeError(_leftOpen, StackTrace.current);
-            } else {
-              result.complete(value as T);
-            }
-          },
-          onError: (Object error, StackTrace stack) {
-            timer.cancel();
-            ended?.call(connected: false);
-            if (!result.isCompleted) {
-              result.completeError(error, stack);
-            }
-          },
-        ),
-      );
-      return await result.future;
+      } catch (_) {
+        await pool.giveBack(lent, hadError: true);
+        rethrow;
+      }
+      if (pool.giveBack(lent) case final closing?) {
+        await closing;
+      }
+      if (leftOpen) {
+        throw _leftOpen;
+      }
+      return value;
     } finally {
       _inFlight--;
+    }
+  }
+
+  /// Ends a use of [connection]: whether it left a transaction open, for
+  /// which the pool closes the connection.
+  bool _used(my.MySQLConnection connection, {required bool ownTransaction}) {
+    _lent--;
+    if (metrics != null) {
+      _countStatements(connection);
+    }
+    if (connection.openedInAutocommit) {
+      if (connection.transactionOpen) {
+        // Not after the COMMIT of DB.transaction: that work is done.
+        return !ownTransaction;
+      }
+      if (!connection.autocommit) {
+        _warnOfAutocommit();
+      }
+    }
+    return false;
+  }
+
+  /// The next connection of [pool] that is free, waiting at most
+  /// [connectTimeout] for it: the pool queues callers without a bound, so one
+  /// held by long transactions would make every request wait for ever. A
+  /// caller that gives up gets a [PoolExhaustedException]; the connection the
+  /// pool hands it later goes straight back.
+  Future<my.LentConnection> _whenFree(
+    my.MySQLConnectionPool pool,
+    String sql,
+    List<Object?> bindings,
+  ) {
+    final token = CancellationToken.current;
+    final probe = PoolWaitProbe.current;
+    final ended = ConnectionWaits.current?.begin(pool, maxConnections);
+    final result = Completer<my.LentConnection>();
+    final wait = _PoolWait((waited) {
+      ended?.call(connected: false);
+      result.completeError(
+        PoolExhaustedException(name, waited, sql: sql, bindings: bindings),
+        StackTrace.current,
+      );
+    });
+    _waits.add(wait);
+    if (_waitTimer == null) {
+      _watchWaits();
+    }
+    pool.lend().then<void>(
+      (lent) {
+        if (wait.isOver) {
+          pool.giveBack(lent);
+          return;
+        }
+        final waited = _endWait(wait);
+        ended?.call(connected: true);
+        probe?.waited = waited;
+        _poolWait?.observe(waited.inMicroseconds / 1e6);
+        try {
+          // Given up while it waited: the connection goes straight back. As
+          // the caller's error, not the pool's, which would test it.
+          token?.throwIfCancelled();
+        } on OperationCancelledException catch (error, stack) {
+          pool.giveBack(lent);
+          result.completeError(error, stack);
+          return;
+        }
+        result.complete(lent);
+      },
+      onError: (Object error, StackTrace stack) {
+        if (wait.isOver) {
+          return;
+        }
+        _endWait(wait);
+        ended?.call(connected: false);
+        result.completeError(error, stack);
+      },
+    );
+    return result.future;
+  }
+
+  /// The calls that wait for a connection, and some that did: they are
+  /// dropped from the front. All wait equally long, so the first is the first
+  /// to give up, and one timer does for all.
+  final ListQueue<_PoolWait> _waits = ListQueue<_PoolWait>();
+  Timer? _waitTimer;
+
+  Duration _endWait(_PoolWait wait) {
+    wait.isOver = true;
+    while (_waits.isNotEmpty && _waits.first.isOver) {
+      _waits.removeFirst();
+    }
+    return wait.watch.elapsed;
+  }
+
+  /// Gives up the waits whose time is up, and comes back for the next one.
+  void _watchWaits() {
+    _waitTimer = null;
+    while (_waits.isNotEmpty) {
+      final wait = _waits.first;
+      if (!wait.isOver) {
+        final left = connectTimeout - wait.watch.elapsed;
+        if (left > Duration.zero) {
+          // Not in the zone of the call: that may be a request's. A
+          // millisecond more, as timers count in whole ones.
+          _waitTimer = Zone.root.createTimer(
+            left + const Duration(milliseconds: 1),
+            _watchWaits,
+          );
+          return;
+        }
+        wait.isOver = true;
+        wait.giveUp(wait.watch.elapsed);
+      }
+      _waits.removeFirst();
     }
   }
 
@@ -1666,8 +1718,12 @@ final class MySqlDriver
   /// counted to [metrics]: after each use, so a connection's setup
   /// statements count at its first query.
   void _countStatements(my.MySQLConnection connection) {
-    final stats = connection.autoPreparedStatementCacheStats;
     final seen = _counted[connection] ??= _StatementCounts();
+    if (connection.prepareAttempts == seen.attempts) {
+      return;
+    }
+    seen.attempts = connection.prepareAttempts;
+    final stats = connection.autoPreparedStatementCacheStats;
     if (stats.prepares != seen.prepares) {
       _prepares?.inc(_metricLabels, (stats.prepares - seen.prepares) * 1.0);
       seen.prepares = stats.prepares;
@@ -1688,6 +1744,17 @@ final class MySqlDriver
     List<Object?> bindings = const [],
   ]) => _withConnection(
     (c) => _executor(c).select(sql, bindings),
+    sql: sql,
+    bindings: bindings,
+  );
+
+  /// [select] with the rows as `ColumnRows`, for the ORM.
+  @override
+  Future<List<Map<String, Object?>>> selectColumns(
+    String sql,
+    List<Object?> bindings,
+  ) => _withConnection(
+    (c) => _executor(c).selectColumns(sql, bindings),
     sql: sql,
     bindings: bindings,
   );
@@ -1734,15 +1801,23 @@ final class MySqlDriver
   Future<T> transaction<T>(Future<T> Function(QueryExecutor tx) body) =>
       _withConnection((connection) async {
         try {
-          return await connection.transactional<T>(
-            (tx) => body(_executor(tx, inTransaction: true)),
-          );
+          return await connection.transactional<T>((tx) async {
+            final executor = _executor(tx, inTransaction: true);
+            try {
+              return await body(executor);
+            } finally {
+              executor._isOver = true;
+            }
+          });
         } finally {
           if (_joined != null) {
             await _leave(connection);
           }
         }
       }, ownTransaction: true);
+
+  /// The columns of the statements run last.
+  final StatementCache<my.ResultColumns> _columns = StatementCache();
 
   _MySqlExecutor _executor(
     my.MySQLConnection connection, {
@@ -1751,31 +1826,92 @@ final class MySqlDriver
     connection,
     queryTimeout,
     dialect,
+    _columns,
     mayKill: (killer, threadId) => _mayKill(connection, killer, threadId),
     serverSide: serverSideTimeouts,
     inTransaction: inTransaction,
   );
 }
 
+/// How long one statement of [_executor] may take: what its work has left, or
+/// the query timeout.
+final class _StatementLimit {
+  _StatementLimit(this._executor);
+
+  final _MySqlExecutor _executor;
+  final CancellationToken? _work = CancellationToken.current;
+  Duration _given = Duration.zero;
+
+  /// Whether the work's limit, not the query timeout, bounds the statement.
+  bool ofWork = false;
+
+  /// The limit when the statement's turn comes. Throws when the work was
+  /// given up.
+  Duration? atTurn() {
+    final left = _executor._limit();
+    ofWork = left != null;
+    _given = left ?? Duration.zero;
+    return left ?? _executor._queryTimeout;
+  }
+
+  /// How much longer it may take once that has passed. What a request leaves
+  /// behind when it has answered in time is not bound by the request's limit
+  /// any more.
+  Duration more() {
+    final work = _work;
+    if (!ofWork || work == null || work.isCancelled) {
+      return Duration.zero;
+    }
+    final left = work.remaining;
+    if (left != null) {
+      _given += left;
+      return left;
+    }
+    ofWork = false;
+    final timeout = _executor._queryTimeout;
+    return timeout == null || (_executor.serverSide && _executor.inTransaction)
+        // No limit of the client's.
+        ? const Duration(days: 3650)
+        : timeout - _given;
+  }
+}
+
+/// A call that waits for a connection of the pool.
+final class _PoolWait {
+  _PoolWait(this.giveUp);
+
+  /// Ends the wait of a call that has waited too long.
+  final void Function(Duration waited) giveUp;
+  final Stopwatch watch = Stopwatch()..start();
+
+  /// Whether it has a connection, an error, or has given up.
+  bool isOver = false;
+}
+
 /// A connection's statement counts already added to [MySqlDriver.metrics].
 final class _StatementCounts {
+  int attempts = 0;
   int prepares = 0;
   int misses = 0;
   int evictions = 0;
 }
 
 /// Runs statements on one connection (a pooled one, or a transaction's).
-final class _MySqlExecutor implements QueryExecutor, UnpreparedExecutor {
+final class _MySqlExecutor implements ColumnSelect, UnpreparedExecutor {
   _MySqlExecutor(
     this._connection,
     this._queryTimeout,
-    this.dialect, {
+    this.dialect,
+    this._columns, {
     required this.mayKill,
     this.serverSide = false,
     this.inTransaction = false,
   }) : _told = _connection.transactionOpen;
 
   final my.MySQLConnection _connection;
+
+  /// The columns each statement gave the last time.
+  final StatementCache<my.ResultColumns> _columns;
 
   /// Whether another connection reaches this one's session.
   final my.MayKill mayKill;
@@ -1786,6 +1922,19 @@ final class _MySqlExecutor implements QueryExecutor, UnpreparedExecutor {
 
   /// Inside a transaction: no client backstop (a ROLLBACK would wait).
   final bool inTransaction;
+
+  /// Whether the body of the transaction has returned: a statement that comes
+  /// now would run after its COMMIT, on its own.
+  bool _isOver = false;
+
+  void _ensureOpen() {
+    if (_isOver) {
+      throw const MySQLClientException(
+        'The transaction has ended, and this statement of it came too late. '
+        'Await every statement in the body of a transaction.',
+      );
+    }
+  }
 
   @override
   final SqlDialect dialect;
@@ -2079,15 +2228,22 @@ final class _MySqlExecutor implements QueryExecutor, UnpreparedExecutor {
     if (seen.touch(sql)) {
       return;
     }
+    final limit = _StatementLimit(this);
     try {
       final statement = await (_limit() == null
           ? _bounded(_connection.prepare(sql))
           : _connection.prepareWithin(
               sql,
-              () => _limit() ?? _queryTimeout,
+              limit.atTurn,
               mayKill,
+              more: limit.more,
             ));
       await statement.deallocate();
+    } on MySQLTimeoutException catch (error) {
+      if (limit.ofWork) {
+        rethrow;
+      }
+      throw StatementTimeoutException(error.message, timeout: _queryTimeout);
     } on MySQLServerException catch (error) {
       // Several statements fail here with 1064 (a syntax error), which
       // reaches the caller as a QueryException like any refused query.
@@ -2119,16 +2275,14 @@ final class _MySqlExecutor implements QueryExecutor, UnpreparedExecutor {
       return running;
     }
     final limit = timeout + MySqlDriver.backstopGrace;
-    return running.timeout(
+    return _connection.closingAfter(
+      running,
       limit,
-      onTimeout: () {
-        _connection.getSocket().destroy();
-        throw StatementTimeoutException(
-          'Statement still running $limit after it started; the '
-          'connection was closed.',
-          timeout: timeout,
-        );
-      },
+      () => StatementTimeoutException(
+        'Statement still running $limit after it started; the '
+        'connection was closed.',
+        timeout: timeout,
+      ),
     );
   }
 
@@ -2137,6 +2291,7 @@ final class _MySqlExecutor implements QueryExecutor, UnpreparedExecutor {
   /// this connection are forgotten.
   @override
   Future<void> unprepared(String sql) async {
+    _ensureOpen();
     await _run(sql, const [], checked: false);
   }
 
@@ -2157,19 +2312,28 @@ final class _MySqlExecutor implements QueryExecutor, UnpreparedExecutor {
     return left == null || (bounded && left >= timeout) ? null : left;
   }
 
+  /// Fails with [error], for a statement that is not sent because of it. In a
+  /// transaction in its turn, so that it counts like the server's error when
+  /// the body does not wait for it.
+  Future<Never> _refuse(Object error, StackTrace stackTrace) => inTransaction
+      ? _connection.refuse(error, stackTrace)
+      : Future<Never>.error(error, stackTrace);
+
   Future<my.IResultSet> _run(
     String sql,
     List<Object?> bindings, {
     bool checked = true,
     bool own = false,
+    my.RowsWanted? rows,
   }) async {
     // The server reads a NUL as the end of the text: SELECT 1 followed by
     // a NUL and junk answered as SELECT 1, and two INSERTs split by a NUL
     // passed the prepare check, ran the first and then failed. Refused
     // before anything is sent, on every path.
     if (sql.contains(String.fromCharCode(0))) {
-      throw const NulInSqlException(
-        'MySQL refused SQL holding a NUL character.',
+      return _refuse(
+        const NulInSqlException('MySQL refused SQL holding a NUL character.'),
+        StackTrace.current,
       );
     }
     if (inTransaction && !own) {
@@ -2181,11 +2345,22 @@ final class _MySqlExecutor implements QueryExecutor, UnpreparedExecutor {
       // Before it is sent: a cancel may come before its answer.
       _connection.closeOnRelease = true;
     }
+    // Before a turn is asked for: a value's own code (`toJson`) may start a
+    // statement, which would come into it.
+    final List<Object?>? values;
+    try {
+      if (inTransaction) {
+        CancellationToken.current?.throwIfCancelled();
+      }
+      values = mysqlBindings(bindings);
+    } catch (error, stackTrace) {
+      return _refuse(error, stackTrace);
+    }
     // What was checked holds for this statement only when none that waits
     // for its turn can change that: else it is looked up in its own turn.
     if (!changes &&
         (bindings.isNotEmpty || (seen.waiting == 0 && seen.touch(sql)))) {
-      return _send(sql, bindings);
+      return _send(sql, values, rows);
     }
     // In one turn: a statement called after this one (the ROLLBACK of a
     // transaction past its timeout, the SAVEPOINT of the next nested one)
@@ -2197,7 +2372,7 @@ final class _MySqlExecutor implements QueryExecutor, UnpreparedExecutor {
           await _ensureSingle(sql);
         }
         try {
-          return await _send(sql, bindings);
+          return await _send(sql, values, rows);
         } finally {
           // Also when it failed: a SET that fails half-way may still have
           // changed the session.
@@ -2211,21 +2386,18 @@ final class _MySqlExecutor implements QueryExecutor, UnpreparedExecutor {
     }
   }
 
-  Future<my.IResultSet> _send(String sql, List<Object?> bindings) async {
+  Future<my.IResultSet> _send(
+    String sql,
+    List<Object?>? values,
+    my.RowsWanted? rows,
+  ) async {
     final timeout = _queryTimeout;
     final limited = _limit() != null;
     if (!limited && timeout == null) {
-      return _connection.execute(
-        sql,
-        mysqlBindings(bindings),
-        false,
-        null,
-        true,
-      );
+      return _connection.execute(sql, values, false, null, true, rows);
     }
     Future<my.IResultSet> running;
-    // Whether the work's limit, not [timeout], bounds the statement.
-    var ofWork = false;
+    final limit = _StatementLimit(this);
     // Always with [mayKill], also for the connection's own timeout: `execute`
     // would send its KILL to whichever server answers.
     if (limited || !serverSide) {
@@ -2236,40 +2408,32 @@ final class _MySqlExecutor implements QueryExecutor, UnpreparedExecutor {
       // for each other.
       running = _connection.executeWithin(
         sql,
-        mysqlBindings(bindings),
-        () {
-          final left = _limit();
-          ofWork = left != null;
-          return left ?? timeout;
-        },
+        values,
+        limit.atTurn,
         mayKill,
+        more: limit.more,
         numbers: true,
+        rows: rows,
       );
+    } else if (inTransaction) {
+      running = _connection.execute(sql, values, false, null, true, rows);
     } else {
-      running = _connection.execute(
+      // Past the backstop the server did not stop it (an UPDATE on MySQL,
+      // which bounds only SELECT, or a connection that stopped answering):
+      // close this connection, which the pool then replaces, rather than a
+      // KILL through a second one.
+      final backstop = timeout! + MySqlDriver.backstopGrace;
+      running = _connection.executeClosingAfter(
         sql,
-        mysqlBindings(bindings),
-        false,
-        null,
-        true,
-      );
-    }
-    if (!limited && serverSide && !inTransaction) {
-      final limit = timeout! + MySqlDriver.backstopGrace;
-      running = running.timeout(
-        limit,
-        onTimeout: () {
-          // The server did not stop it (an UPDATE on MySQL, which bounds
-          // only SELECT, or a connection that stopped answering): close this
-          // connection, which the pool then replaces, rather than a KILL
-          // through a second one.
-          _connection.getSocket().destroy();
-          throw StatementTimeoutException(
-            'Statement still running $limit after it started; the '
-            'connection was closed.',
-            timeout: timeout,
-          );
-        },
+        values,
+        backstop,
+        () => StatementTimeoutException(
+          'Statement still running $backstop after it started; the '
+          'connection was closed.',
+          timeout: timeout,
+        ),
+        numbers: true,
+        rows: rows,
       );
     }
     try {
@@ -2284,7 +2448,7 @@ final class _MySqlExecutor implements QueryExecutor, UnpreparedExecutor {
       }
       rethrow;
     } on MySQLTimeoutException catch (error) {
-      if (ofWork) {
+      if (limit.ofWork) {
         rethrow;
       }
       throw StatementTimeoutException(error.message, timeout: timeout);
@@ -2296,18 +2460,65 @@ final class _MySqlExecutor implements QueryExecutor, UnpreparedExecutor {
     String sql, [
     List<Object?> bindings = const [],
   ]) async {
-    final result = await _run(sql, bindings);
-    final columns = result.cols.toList(growable: false);
-    final names = [for (final column in columns) column.name];
-    final readers = [for (final column in columns) _reader(column)];
+    _ensureOpen();
+    final known = _columns[sql];
+    final result = await _run(sql, bindings, rows: my.RowsWanted(known: known));
+    final columns = result.resultColumns;
+    if (columns == null) {
+      return <Map<String, Object?>>[];
+    }
+    if (!identical(columns, known)) {
+      _columns[sql] = columns;
+    }
+    return _maps(
+      result,
+      MySqlColumns.of(columns, binary: bindings.isNotEmpty, known: known),
+    );
+  }
+
+  @override
+  Future<List<Map<String, Object?>>> selectColumns(
+    String sql,
+    List<Object?> bindings,
+  ) async {
+    _ensureOpen();
+    final known = _columns[sql];
+    final result = await _run(
+      sql,
+      bindings,
+      rows: my.RowsWanted(known: known, collect: MySqlRows.collect),
+    );
+    final columns = result.resultColumns;
+    if (columns == null) {
+      return <Map<String, Object?>>[];
+    }
+    if (!identical(columns, known)) {
+      _columns[sql] = columns;
+    }
+    if (result.collected case final MySqlRows rows) {
+      return rows.rows;
+    }
+    // For duplicate labels keep normal map semantics: last value wins.
+    return _maps(
+      result,
+      MySqlColumns.of(columns, binary: bindings.isNotEmpty, known: known),
+    );
+  }
+
+  static List<Map<String, Object?>> _maps(
+    my.IResultSet result,
+    MySqlColumns columns,
+  ) {
+    final names = columns.names;
+    final readers = columns.readers;
     Map<String, Object?>? first;
     return [
       for (final row in result.rows)
         // A row after the first starts as a copy of it, in one block: every
         // value is then written over, and no hash table grows (#750).
         first == null
-            ? first = _row(row, names, readers, <String, Object?>{})
-            : _row(row, names, readers, Map<String, Object?>.of(first)),
+            ? first = _row(row.values, names, readers, <String, Object?>{})
+            : _row(row.values, names, readers, Map<String, Object?>.of(first)),
     ];
   }
 
@@ -2315,18 +2526,18 @@ final class _MySqlExecutor implements QueryExecutor, UnpreparedExecutor {
   /// bool), and dates and times as the server's `Y-m-d H:i:s` text rather
   /// than a local-time `DateTime` (the ORM parses them as UTC).
   ///
-  /// One pass over the values with the column's [_reader]. It replaced
+  /// One pass over the values with the column's reader. It replaced
   /// `assoc()` + `typedAssoc()` + a third map per row, which parsed every
   /// DATETIME into a `DateTime` only to read the text back and built three
   /// 40-entry maps per row: half of the time a 1 000 x 40 result took.
   static Map<String, Object?> _row(
-    my.ResultSetRow row,
+    List<Object?> cells,
     List<String> names,
-    List<_Reader?> readers,
+    List<ColumnReader?> readers,
     Map<String, Object?> values,
   ) {
     for (var i = 0; i < names.length; i++) {
-      final Object? value = row.colAt(i);
+      final value = cells[i];
       final reader = readers[i];
       values[names[i]] = reader == null || value is! String
           ? value
@@ -2335,97 +2546,9 @@ final class _MySqlExecutor implements QueryExecutor, UnpreparedExecutor {
     return values;
   }
 
-  /// How the text of [column] is read, or `null` to keep it as it comes
-  /// (strings, decimals, JSON, bytes). Both protocols deliver dates and times
-  /// as text; [_run] asks for numbers as numbers, and those that do not come
-  /// so (TINYINT(1), an integer that may not fit an `int`, a FLOAT or DOUBLE
-  /// of the text protocol) are read here.
-  static _Reader? _reader(my.ResultSetColumn column) =>
-      switch (column.type.intVal) {
-        // TINYINT(1) is a boolean to mysql_dart; Laravel reads 0/1.
-        0x01 when column.length == 1 => (text) => int.parse(text) > 0 ? 1 : 0,
-        // TINY, SHORT, LONG, LONGLONG, INT24, YEAR; BIGINT UNSIGNED above
-        // 2^63 - 1 does not fit a Dart int.
-        0x01 ||
-        0x02 ||
-        0x03 ||
-        0x08 ||
-        0x09 ||
-        0x0d => (text) => int.tryParse(text) ?? BigInt.parse(text),
-        // FLOAT, DOUBLE.
-        0x04 || 0x05 => double.parse,
-        // DATE and NEWDATE: the binary protocol decoder adds a midnight time
-        // that Laravel never sees.
-        0x0a || 0x0e =>
-          (text) => !_representableDate(text)
-              ? null
-              : text.length > 10
-              ? text.substring(0, 10)
-              : text,
-        // TIMESTAMP, DATETIME, TIMESTAMP2, DATETIME2.
-        0x07 ||
-        0x0c ||
-        0x11 ||
-        0x12 => (text) => _representableDate(text) ? text : null,
-        _ => null,
-      };
-
-  /// Whether the date in [text] (`Y-m-d`, with or without a time) is one a
-  /// `DateTime` can represent. The zero date `0000-00-00`, a zero month or
-  /// day and an invalid day (`2024-02-30` under ALLOW_INVALID_DATES) read as
-  /// null, as `mysql_dart`'s `ZeroDateBehavior.convertToNull` did. Text in
-  /// another form is kept as it is.
-  static bool _representableDate(String text) {
-    if (text.length < 10) {
-      return true;
-    }
-    final year = _digits(text, 0, 4);
-    final month = _digits(text, 5, 7);
-    final day = _digits(text, 8, 10);
-    if (year < 0 || month < 0 || day < 0) {
-      return true;
-    }
-    if (month < 1 || month > 12 || day < 1) {
-      return false;
-    }
-    final int daysInMonth;
-    if (month == 2) {
-      final leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
-      daysInMonth = leap ? 29 : 28;
-    } else {
-      daysInMonth = const [
-        31,
-        0,
-        31,
-        30,
-        31,
-        30,
-        31,
-        31,
-        30,
-        31,
-        30,
-        31,
-      ][month - 1];
-    }
-    return day <= daysInMonth;
-  }
-
-  /// The decimal number in `text[start, end)`, or -1 for a non-digit.
-  static int _digits(String text, int start, int end) {
-    var value = 0;
-    for (var i = start; i < end; i++) {
-      final digit = text.codeUnitAt(i) - 0x30;
-      if (digit < 0 || digit > 9) {
-        return -1;
-      }
-      value = value * 10 + digit;
-    }
-    return value;
-  }
-
   @override
   Future<int> execute(String sql, [List<Object?> bindings = const []]) async {
+    _ensureOpen();
     if (inTransaction && bindings.isEmpty && sql.length <= 48) {
       if (_nested.firstMatch(sql) case final match?) {
         return _connection.inOneTurn(
@@ -2570,13 +2693,11 @@ final class _MySqlExecutor implements QueryExecutor, UnpreparedExecutor {
     String sql, [
     List<Object?> bindings = const [],
   ]) async {
+    _ensureOpen();
     final id = (await _run(sql, bindings)).lastInsertID;
     return id == BigInt.zero ? null : id.toInt();
   }
 }
-
-/// Reads a column's text into the value Laravel sees.
-typedef _Reader = Object? Function(String text);
 
 /// Where `DB_QUERY_TIMEOUT` is enforced on MySQL and MariaDB
 /// ([MySqlDriver.statementTimeoutMode]).

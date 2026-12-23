@@ -1094,4 +1094,17 @@ void main() {
     expect(redis.store, 'redis');
     expect(redis.toMap()['store'], 'redis');
   });
+
+  test('a session id is forty ASCII letters and digits, nothing else', () {
+    final pattern = RegExp(r'^[A-Za-z0-9]{40}$');
+    expect(Session.isValidId('a' * 39), isFalse);
+    expect(Session.isValidId('a' * 41), isFalse);
+    expect(Session.isValidId(''), isFalse);
+    for (var unit = 0; unit < 0x180; unit++) {
+      final char = String.fromCharCode(unit);
+      for (final id in ['$char${'a' * 39}', '${'Z' * 39}$char']) {
+        expect(Session.isValidId(id), pattern.hasMatch(id), reason: '$unit');
+      }
+    }
+  });
 }

@@ -291,6 +291,35 @@ abstract final class CookieValuePrefix {
   static String create(String cookieName, List<int> key) =>
       '${Hmac(sha1, key).convert(utf8.encode('${cookieName}v2'))}|';
 
+  /// [create], kept for the next request: a page has the same few cookies
+  /// every time. For [key]'s bytes as they are now.
+  static String _of(String cookieName, List<int> key) {
+    for (final kept in _kept) {
+      if (kept.name == cookieName && _same(kept.key, key)) {
+        return kept.prefix;
+      }
+    }
+    final prefix = create(cookieName, key);
+    // The names are the application's, or a client's that it once gave an
+    // encrypted cookie: a few, and never more than these.
+    if (_kept.length == _mostKept) {
+      _kept.removeAt(0);
+    }
+    _kept.add((name: cookieName, key: List.of(key), prefix: prefix));
+    return prefix;
+  }
+
+  static const int _mostKept = 16;
+  static final List<({String name, List<int> key, String prefix})> _kept = [];
+
+  static bool _same(List<int> a, List<int> b) {
+    var difference = a.length ^ b.length;
+    for (var i = 0; difference == 0 && i < a.length; i++) {
+      difference |= a[i] ^ b[i];
+    }
+    return difference == 0;
+  }
+
   /// The value without its 41-character prefix.
   static String remove(String value) =>
       value.length > 41 ? value.substring(41) : '';
@@ -302,7 +331,7 @@ abstract final class CookieValuePrefix {
     Iterable<List<int>> keys,
   ) {
     for (final key in keys) {
-      if (value.startsWith(create(cookieName, key))) {
+      if (value.startsWith(_of(cookieName, key))) {
         return remove(value);
       }
     }
@@ -401,7 +430,7 @@ final class EncryptCookiesMiddleware implements RunsBeforeBindings {
       }
       final value = Uri.decodeComponent(rawValue);
       final cipher = await encrypter.encryptString(
-        CookieValuePrefix.create(name, encrypter.key) + value,
+        CookieValuePrefix._of(name, encrypter.key) + value,
       );
       encrypted.add('$name=${phpRawUrlEncode(cipher)}$attributes');
     }

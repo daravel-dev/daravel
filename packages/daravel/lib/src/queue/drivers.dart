@@ -937,23 +937,28 @@ final class DatabaseQueue
     JobPayload payload, {
     required String queue,
     Duration? delay,
-  }) async {
-    final now = _now;
-    final id = await _query().insertGetId(<String, Object?>{
-      'queue': queue,
-      'payload': payload.encode(),
-      'attempts': 0,
-      'reserved_at': null,
-      'available_at': now + (delay?.inSeconds ?? 0),
-      'created_at': now,
-    });
-    // Wakes idle workers on every machine (PostgreSQL; sent at commit when
-    // pushed inside a transaction). Delayed jobs wait for their time.
-    if (delay == null || delay <= Duration.zero) {
-      await _wake(queue);
-    }
-    return id!;
-  }
+    // Nobody has to await a dispatch: the transaction it is made in waits.
+  }) => db.holdOpen(
+    () async {
+      final now = _now;
+      final id = await _query().insertGetId(<String, Object?>{
+        'queue': queue,
+        'payload': payload.encode(),
+        'attempts': 0,
+        'reserved_at': null,
+        'available_at': now + (delay?.inSeconds ?? 0),
+        'created_at': now,
+      });
+      // Wakes idle workers on every machine (PostgreSQL; sent at commit when
+      // pushed inside a transaction). Delayed jobs wait for their time.
+      if (delay == null || delay <= Duration.zero) {
+        await _wake(queue);
+      }
+      return id!;
+    },
+    connection: connection,
+    isPart: true,
+  );
 
   /// Tells the workers of [queue]. Also in cancelled work: the job is there,
   /// and a dispatch that threw now would be made again by its caller.

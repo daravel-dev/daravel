@@ -48,22 +48,24 @@ class _PooledConnection {
 
   _PooledConnection(this.connection);
 
-  Duration get age => DateTime.now().difference(openedAt);
-
   Duration get idleAge => DateTime.now().difference(lastUsed);
 
-  void markBorrowed() {
-    _borrowedAt = DateTime.now();
+  void markBorrowed([DateTime? now]) {
+    _borrowedAt = now ?? DateTime.now();
   }
 
   void markReleased() {
-    if (_borrowedAt != null) {
-      totalUsage += DateTime.now().difference(_borrowedAt!);
-      lastUsed = DateTime.now();
+    if (_borrowedAt case final borrowedAt?) {
+      final now = DateTime.now();
+      totalUsage += now.difference(borrowedAt);
+      lastUsed = now;
       _borrowedAt = null;
     }
   }
 }
+
+/// Daravel: a connection of a pool, lent by [MySQLConnectionPool.takeReady].
+typedef LentConnection = _PooledConnection;
 
 /// Class to create and manage pool of database connections
 class MySQLConnectionPool {
@@ -250,7 +252,7 @@ class MySQLConnectionPool {
     int attempt = 0;
     while (true) {
       attempt++;
-      final pooled = _takeReadyConnection() ?? await _getFreeConnection();
+      final pooled = takeReady() ?? await _getFreeConnection();
       try {
         final result = await callback(pooled.connection);
         final releasing = _releaseConnection(pooled);
@@ -279,21 +281,33 @@ class MySQLConnectionPool {
   /// The idle connection next in turn when it needs neither the `SELECT 1`
   /// of [idleTestThreshold] nor replacing, taken without waiting; null
   /// otherwise.
-  _PooledConnection? _takeReadyConnection() {
+  ///
+  /// Daravel: whoever takes it gives it back with [giveBack].
+  LentConnection? takeReady() {
     if (_idleConnections.isEmpty) {
       return null;
     }
     final pooled = _idleConnections.first;
+    final now = DateTime.now();
     if (!pooled.connection.connected ||
-        _shouldRecycle(pooled) ||
-        pooled.idleAge >= idleTestThreshold) {
+        _shouldRecycle(pooled, now) ||
+        now.difference(pooled.lastUsed) >= idleTestThreshold) {
       return null;
     }
     _idleConnections.removeAt(0);
     _activeConnections.add(pooled);
-    pooled.markBorrowed();
+    pooled.markBorrowed(now);
     return pooled;
   }
+
+  /// Daravel: the next connection that is free, or a new one while there is
+  /// room, for whoever [takeReady] had none.
+  Future<LentConnection> lend() => _getFreeConnection();
+
+  /// Daravel: gives back what [takeReady] or [lend] lent; null when that is done, else a
+  /// future for the checks after an error or for closing the connection.
+  Future<void>? giveBack(LentConnection lent, {bool hadError = false}) =>
+      _releaseConnection(lent, hadError: hadError);
 
   Future<_PooledConnection> _getFreeConnection() async {
     while (true) {
@@ -421,7 +435,7 @@ class MySQLConnectionPool {
 
     _activeConnections.remove(pooled);
 
-    if (_shouldRecycle(pooled)) {
+    if (_shouldRecycle(pooled, pooled.lastUsed)) {
       return _retireConnection(pooled).whenComplete(_wakeNextWaiter);
     }
 
@@ -456,8 +470,9 @@ class MySQLConnectionPool {
     return retryOptions.delay * attempt;
   }
 
-  bool _shouldRecycle(_PooledConnection pooled) {
-    if (pooled.age >= maxConnectionAge) {
+  bool _shouldRecycle(_PooledConnection pooled, [DateTime? now]) {
+    if ((now ?? DateTime.now()).difference(pooled.openedAt) >=
+        maxConnectionAge) {
       return true;
     }
     if (pooled.totalUsage >= maxSessionUse) {

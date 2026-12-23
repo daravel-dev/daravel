@@ -840,6 +840,23 @@ misses while `Prepared_stmt_count` stays well below the limit says a
 larger cache would help. `MySqlDriver(statementCacheSize:, metrics:)` sets
 both when you build the driver yourself.
 
+### Statements a transaction leaves behind on MySQL and MariaDB
+
+A transaction, nested or not, whose body returns with statements still
+running, for want of an `await`, is whole all the same, as on every database
+([Querying](#querying)): success has everything, failure has nothing. The
+statements run in their order before `COMMIT` or `RELEASE SAVEPOINT`. If one
+of them fails (a duplicate key, say, or a value that cannot be sent, such as a
+map with a `NaN` in it), the ones behind it are not sent, that level is rolled
+back, and it throws the error. When the body throws, the ones that still wait
+are not sent either. A statement that commits by itself (`ALTER TABLE`,
+`TRUNCATE`) does so here too: a rollback after it leaves what came before it.
+
+MySQL goes on after most errors, and so does the transaction as long as its
+body runs. An error that the body waited for and caught does not count, and
+one that comes while the body still waits for something else reaches only who
+waits for its statement: the rest is committed. So `await` each one.
+
 ### The PostgreSQL client
 
 Queries and transactions reach PostgreSQL through a client that is part of
@@ -877,6 +894,72 @@ keeps statements sets `plan_cache_mode` to `force_custom_plan` for its
 session (PostgreSQL 12 and later): each run is planned for the values at
 hand, as without kept statements. A `plan_cache_mode` that you set for the
 role or the database stays.
+
+A driver transaction whose body returns with statements still running is
+whole: success has everything, failure has nothing. Those statements run in
+their order before `COMMIT`; if one of them fails, the ones behind it are not
+sent, all is rolled back and the transaction throws. One error is told only to
+who waits for its statement, so `await` each: that of a statement which fails
+before it is sent (a value PostgreSQL has no type for, a deadline that passes
+in the queue) while the body is still running. `DB_PGSQL_CLIENT=package` tells
+no such error to the transaction, and commits the rest. (`DB.transaction`
+refuses a query that comes too late, see [Querying](#querying).)
+
+`BEGIN` and `SAVEPOINT` go to the server with the first statement after
+them, and `RELEASE SAVEPOINT` with the next one, so they cost no round trip of
+their own. `DB.transaction` still takes its connection at the start: a server
+that cannot be reached is an error before the body runs. What you may notice:
+
+- `now()` and `CURRENT_TIMESTAMP` are the time of the first statement, not of
+  the call of `DB.transaction`.
+- A transaction without a statement sends nothing. Its events are fired and its
+  `afterCommit` callbacks run as always.
+- A transaction that waits before its first statement is not idle for the
+  server yet, so `idle_in_transaction_session_timeout` counts from there.
+- Should the server refuse one of the three, the statement it went with throws
+  that error. Nothing more of the transaction is sent, all of it is rolled back,
+  and the outermost `DB.transaction` throws even when a body caught the error.
+
+An isolation level (`SET TRANSACTION ISOLATION LEVEL …`), `SET LOCAL` and an
+advisory lock work as the first statement, as before.
+
+### How PostgreSQL may ask for the password
+
+The server chooses how the client logs in, so whoever answers in its place
+chooses too. Daravel therefore sends the password in clear text only over
+TLS, to a loopback address (`localhost`, `127.0.0.1`, `::1`) or through a
+Unix socket. Elsewhere the connection ends with an error that names the two
+ways out: TLS, or `DB_REQUIRE_AUTH=password` for a network you trust.
+
+That keeps the password from somebody who listens on the network.
+`DB_SSLMODE=require` does not keep it from somebody who sits between you and
+the server and answers in its place: it encrypts without checking the
+certificate, so a false server can ask for the password in clear text and gets
+it. `DB_SSLMODE=verify-full` protects against that, and so does
+`DB_REQUIRE_AUTH=scram-sha-256` for the password alone.
+
+`DB_REQUIRE_AUTH` (or `?require_auth=` in `DB_URL`) names the logins you
+accept, separated by commas, as `require_auth` of libpq does:
+
+```ini
+DB_REQUIRE_AUTH=scram-sha-256
+```
+
+| Name | The server |
+|---|---|
+| `scram-sha-256` | proves that it knows the password too, and is not sent it. The default of PostgreSQL since 14 |
+| `md5` | gets a digest, proves nothing, and whoever reads the digest can try passwords against it fast. PostgreSQL itself advises against it |
+| `password` | gets the password itself |
+| `none` | asks for nothing (`trust`, or a client certificate) |
+
+Anything else ends the connection before the password is used. Unset, `md5`
+is still accepted, so name `scram-sha-256` wherever your server has it. None
+of this hides the queries and their rows; TLS does.
+
+The rules hold for every connection to PostgreSQL, those of `LISTEN` and
+the migration lock too. `DB_PGSQL_CLIENT=package` has none of them: it
+answers whatever it is asked, and does not start together with
+`DB_REQUIRE_AUTH`.
 
 ## Migrations
 
@@ -1473,6 +1556,13 @@ cannot, so three rules keep it safe:
   `await` every query inside `DB.transaction`; `dartisan lint`
   (`unawaited_in_db_transaction`) points out the ones that are not,
   including `unawaited(...)` and `.ignore()`.
+  Queries the body has started and not awaited when it returns still belong
+  to it, with the queries that follow directly from them: the transaction,
+  nested or not, waits for them and keeps all of them. If one of them fails
+  after the body has returned, that level rolls back and `DB.transaction`
+  throws the error of the query. An error the body awaited and caught does
+  not count, nor does one that comes while the body still runs. New queries
+  that still come after ten seconds are refused, and the level rolls back.
   A nested `DB.transaction` still open when the body around it returns
   rolls that body back too: `DB.transaction` throws a `StateError` naming
   the open savepoint, runs the rollback callbacks and sends no job, because

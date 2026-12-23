@@ -730,6 +730,7 @@ void coordinatorRobustnessTests() {
 
 void rateLimitMemoryTests() {
   test('a worker sweeps the state of keys it no longer limits', () async {
+    const ttl = Duration(milliseconds: 500);
     final coordinator = createStandardCoordinator();
     addTearDown(coordinator.close);
     final channel = RemoteCoordinatorChannel(coordinator.listen());
@@ -737,17 +738,23 @@ void rateLimitMemoryTests() {
     final store = ProcessRateLimitStore(
       channel,
       maxKeys: 8,
-      leaseTtl: const Duration(milliseconds: 20),
-      blockedCacheTtl: const Duration(milliseconds: 20),
+      timeout: const Duration(seconds: 10),
+      leaseTtl: ttl,
+      blockedCacheTtl: ttl,
     );
     // One key per client, each seen once: a lease (and after a second
     // attempt a batch size) per key, never asked for again.
+    final filling = Stopwatch()..start();
     for (var i = 0; i < 8; i++) {
       await store.attempt('ip-$i', 100, const Duration(minutes: 1));
       await store.attempt('ip-$i', 100, const Duration(minutes: 1));
     }
-    expect(store.trackedKeys, 8);
-    await Future<void>.delayed(const Duration(milliseconds: 40));
+    final tracked = store.trackedKeys;
+    // On a machine that stood still meanwhile the first may be gone.
+    if (filling.elapsed < ttl) {
+      expect(tracked, 8);
+    }
+    await Future<void>.delayed(ttl * 2);
     // The ninth key reaches maxKeys: the expired leases go back and their
     // batch sizes go with them.
     await store.attempt('ip-8', 100, const Duration(minutes: 1));

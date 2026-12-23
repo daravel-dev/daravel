@@ -1175,7 +1175,8 @@ final class QueryBuilder {
   Future<List<Map<String, Object?>>> getRows() => _get(positional: true);
 
   Future<List<Map<String, Object?>>> _get({required bool positional}) async {
-    final executor = await _db.executor(_connection);
+    final executor =
+        _db.readyExecutor(_connection) ?? await _db.executor(_connection);
     // An eager load's limit per parent (ModelQuery.getPerParent).
     final grouped = _ast.groupLimit != null;
     if (grouped) {
@@ -1352,7 +1353,8 @@ final class QueryBuilder {
 
   /// Whether any row matches.
   Future<bool> exists() async {
-    final executor = await _db.executor(_connection);
+    final executor =
+        _db.readyExecutor(_connection) ?? await _db.executor(_connection);
     final compiled = QueryGrammar.forDialect(executor.dialect)
         .compileExists(_ast);
     final rows = await executor.select(compiled.sql, compiled.bindings);
@@ -1494,7 +1496,8 @@ final class QueryBuilder {
     QueryAst query, {
     QueryAst? unlockOnPostgres,
   }) async {
-    final executor = await _db.executor(_connection);
+    final executor =
+        _db.readyExecutor(_connection) ?? await _db.executor(_connection);
     if (executor.dialect == .postgres) {
       unlockOnPostgres?.lock = LockMode.none;
     }
@@ -1977,7 +1980,8 @@ final class QueryBuilder {
   /// number of rows inserted.
   Future<int> insert(Object rows) async {
     final list = _rows(rows);
-    final executor = await _db.executor(_connection);
+    final executor =
+        _db.readyExecutor(_connection) ?? await _db.executor(_connection);
     final compiled = QueryGrammar.forDialect(executor.dialect)
         .compileInsert(_ast.table, list);
     return executor.execute(compiled.sql, compiled.bindings);
@@ -1986,7 +1990,8 @@ final class QueryBuilder {
   /// Inserts [rows], skipping those that break a unique constraint
   /// (`INSERT OR IGNORE`, `ON CONFLICT DO NOTHING`, `INSERT IGNORE`).
   Future<int> insertOrIgnore(Object rows) async {
-    final executor = await _db.executor(_connection);
+    final executor =
+        _db.readyExecutor(_connection) ?? await _db.executor(_connection);
     final compiled = QueryGrammar.forDialect(executor.dialect)
         .compileInsert(_ast.table, _rows(rows), ignore: true);
     return executor.execute(compiled.sql, compiled.bindings);
@@ -1997,7 +2002,8 @@ final class QueryBuilder {
     Map<String, Object?> row, {
     String idColumn = 'id',
   }) async {
-    final executor = await _db.executor(_connection);
+    final executor =
+        _db.readyExecutor(_connection) ?? await _db.executor(_connection);
     final grammar = QueryGrammar.forDialect(executor.dialect);
     final compiled = grammar.compileInsertGetId(_ast.table, row, idColumn);
     if (grammar.supportsReturning && executor.dialect == .postgres) {
@@ -2017,7 +2023,8 @@ final class QueryBuilder {
     final list = _rows(rows);
     final columns =
         update ?? list.first.keys.where((k) => !uniqueBy.contains(k)).toList();
-    final executor = await _db.executor(_connection);
+    final executor =
+        _db.readyExecutor(_connection) ?? await _db.executor(_connection);
     final compiled = QueryGrammar.forDialect(executor.dialect)
         .compileUpsert(_ast.table, list, uniqueBy, columns);
     return executor.execute(compiled.sql, compiled.bindings);
@@ -2057,7 +2064,8 @@ final class QueryBuilder {
     compile, {
     bool delete = false,
   }) async {
-    final executor = await _db.executor(_connection);
+    final executor =
+        _db.readyExecutor(_connection) ?? await _db.executor(_connection);
     final grammar = QueryGrammar.forDialect(executor.dialect);
     // Compiled first: what it refuses is refused before a row is locked.
     final write = compile(grammar, null);
@@ -2068,7 +2076,8 @@ final class QueryBuilder {
     // In an open transaction too, as a savepoint: the other queries of its
     // level wait for one, so none moves the rows between the statements.
     return _db.transaction(() async {
-      final executor = await _db.executor(_connection);
+      final executor =
+          _db.readyExecutor(_connection) ?? await _db.executor(_connection);
       final rows = await executor.select(lock.sql, lock.bindings);
       // Sent without a row too: a mistake in it is told as ever.
       final write = compile(grammar, [...rows.single.values]);
@@ -2152,7 +2161,8 @@ final class QueryBuilder {
 
   /// Empties the table (`DELETE FROM` on SQLite, `TRUNCATE` elsewhere).
   Future<void> truncate() async {
-    final executor = await _db.executor(_connection);
+    final executor =
+        _db.readyExecutor(_connection) ?? await _db.executor(_connection);
     final compiled = QueryGrammar.forDialect(executor.dialect)
         .compileTruncate(_ast.table);
     await executor.execute(compiled.sql, compiled.bindings);

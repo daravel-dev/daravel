@@ -180,3 +180,155 @@ final class FakePostgres {
     }
   }
 }
+
+/// Answers the batches of one connection as PostgreSQL does: statement by
+/// statement, after an error nothing more up to the Sync, and with the state
+/// of the transaction in every ReadyForQuery.
+final class FakeTransactions {
+  /// [errors] by the statement they answer; [tags] other than its first word.
+  FakeTransactions({
+    Map<String, FutureOr<List<int>?> Function()>? errors,
+    this.tags = const {},
+    this.replies = const {},
+  }) : errors = errors ?? {};
+
+  /// Awaited before a statement is answered; what it gives is an error to
+  /// answer with, null for none.
+  final Map<String, FutureOr<List<int>?> Function()> errors;
+  final Map<String, String> tags;
+
+  /// Everything up to the ReadyForQuery, in place of a plain reply.
+  final Map<String, List<int>> replies;
+
+  /// What the server says on its own right after a batch that ends with this
+  /// statement, in the same write.
+  final Map<String, List<int>> after = {};
+
+  /// `I`, `T` or `E`.
+  String status = 'I';
+
+  /// The rows of the statements `INSERT n` that a COMMIT has kept.
+  final List<int> committed = [];
+  final List<int> _rows = [];
+  final List<(String, int)> _savepoints = [];
+
+  /// Fails the statement of this number, counted from 1 with every one that
+  /// runs, but for a ROLLBACK.
+  int? failAt;
+
+  /// How many ran since this was set to 0.
+  int ran = 0;
+
+  /// Every statement that ran or failed, with the state before it.
+  final List<String> seen = [];
+
+  /// The statements of each batch, sent and skipped ones.
+  final List<List<String>> batches = [];
+
+  /// The statements by the name they were prepared with.
+  final Map<String, String> _named = {};
+
+  /// How many times a statement was parsed, by its text.
+  final Map<String, int> parsed = {};
+
+  List<String> _read(FakeSession session) {
+    final batch = <String>[];
+    for (final (type, body) in session.messages) {
+      // As text only as far as the names and the statement go.
+      final words = latin1.decode(body).split('\x00');
+      switch (type) {
+        case 'P':
+          _named[words[0]] = words[1];
+          parsed[words[1]] = (parsed[words[1]] ?? 0) + 1;
+        case 'B':
+          batch.add(_named[words[1]]!);
+        case 'Q':
+          batch.addAll([
+            for (final part in words[0].split(';'))
+              if (part.trim().isNotEmpty) part.trim(),
+          ]);
+      }
+    }
+    return batch;
+  }
+
+  Future<void> answer(FakeSession session, String last) async {
+    final batch = _read(session);
+    batches.add(batch);
+    session.messages.clear();
+    final reply = <int>[];
+    for (final sql in batch) {
+      seen.add('$status $sql');
+      final ends = sql == 'COMMIT' || sql == 'ROLLBACK';
+      final heals = sql.startsWith('ROLLBACK TO');
+      if (sql != 'ROLLBACK') {
+        ran++;
+      }
+      final error =
+          await errors[sql]?.call() ??
+          (ran == failAt && sql != 'ROLLBACK'
+              ? Reply.error('57014', 'statement $ran canceled')
+              : null) ??
+          (status == 'E' && !ends && !heals
+              ? Reply.error('25P02', 'aborted')
+              : null) ??
+          _apply(sql);
+      if (error != null) {
+        status = status == 'I' || ends ? 'I' : 'E';
+        if (ends) {
+          _end();
+        }
+        reply.addAll(error);
+        break;
+      }
+      final failed = status == 'E' && sql == 'COMMIT';
+      reply.addAll([
+        ...Reply.message('1'),
+        ...Reply.message('2'),
+        ...replies[sql] ??
+            Reply.done(
+              tags[sql] ?? (failed ? 'ROLLBACK' : sql.split(' ').first),
+            ),
+        ...Reply.message('3'),
+      ]);
+      if (ends) {
+        if (sql == 'COMMIT' && !failed) {
+          committed.addAll(_rows);
+        }
+        _end();
+        status = 'I';
+      } else if (sql == 'BEGIN' || heals) {
+        status = 'T';
+      }
+    }
+    session.send([...reply, ...Reply.ready(status), ...?after[batch.last]]);
+  }
+
+  void _end() {
+    _rows.clear();
+    _savepoints.clear();
+  }
+
+  /// Rows and savepoints; what it gives is an error.
+  List<int>? _apply(String sql) {
+    switch (sql.split(' ')) {
+      case ['INSERT', final row]:
+        (status == 'I' ? committed : _rows).add(int.parse(row));
+      case ['SAVEPOINT', final name]:
+        _savepoints.add((name, _rows.length));
+      case ['RELEASE', 'SAVEPOINT', final name] ||
+          ['ROLLBACK', 'TO', 'SAVEPOINT', final name]:
+        final at = _savepoints.lastIndexWhere((one) => one.$1 == name);
+        if (at < 0) {
+          return Reply.error('3B001', 'savepoint "$name" does not exist');
+        }
+        if (sql.startsWith('RELEASE')) {
+          _savepoints.length = at;
+        } else {
+          _savepoints.length = at + 1;
+          _rows.length = _savepoints[at].$2;
+        }
+    }
+    return null;
+  }
+}

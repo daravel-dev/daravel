@@ -43,6 +43,8 @@ import '../../daravel/test/http/engine_body_limits_test.dart'
     as http_engine_body_limits;
 import '../../daravel/test/http/exception_pipeline_test.dart'
     as http_exception_pipeline;
+import '../../daravel/test/http/failing_renderer_test.dart'
+    as http_failing_renderer;
 import '../../daravel/test/http/file_response_test.dart' as http_file_response;
 import '../../daravel/test/http/forwarded_headers_socket_test.dart'
     as http_forwarded_headers_socket;
@@ -268,6 +270,7 @@ void main() {
   group('http/download_bytes_test.dart', http_download_bytes.main);
   group('http/engine_body_limits_test.dart', http_engine_body_limits.main);
   group('http/exception_pipeline_test.dart', http_exception_pipeline.main);
+  group('http/failing_renderer_test.dart', http_failing_renderer.main);
   group('http/file_response_test.dart', http_file_response.main);
   group(
     'http/forwarded_headers_socket_test.dart',

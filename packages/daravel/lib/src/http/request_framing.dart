@@ -909,22 +909,85 @@ final class RequestFramingSocket extends Stream<Uint8List> implements Socket {
   @override
   set encoding(Encoding value) => _inner.encoding = value;
 
-  @override
-  void add(List<int> data) => _inner.add(data);
+  /// Runs [write], which gives a `dart:io` response its whole body, held in
+  /// memory, so that its head and that body go out in one write: `dart:io`
+  /// writes the head on its own, a system call and a packet more for every
+  /// response. A response on any other socket is written as ever.
+  static void writeWhole(void Function() write) {
+    _whole = true;
+    try {
+      write();
+    } finally {
+      _whole = false;
+    }
+  }
+
+  /// Whether [addStream] is called from [writeWhole], which calls it before
+  /// it returns, if at all.
+  static bool _whole = false;
+
+  /// The largest body [writeWhole] is worth copying behind its head for.
+  static const int largestWhole = 32 << 10;
+
+  /// What [writeWhole] keeps until the end of the response comes, with
+  /// [add] and [flush].
+  final BytesBuilder _held = BytesBuilder(copy: false);
+
+  /// Writes what is held, before anything that comes after it.
+  void _release() {
+    if (_held.isNotEmpty) {
+      _inner.add(_held.takeBytes());
+    }
+  }
 
   @override
-  void addError(Object error, [StackTrace? stackTrace]) =>
-      _inner.addError(error, stackTrace);
+  void add(List<int> data) {
+    if (_held.isEmpty) {
+      _inner.add(data);
+      return;
+    }
+    _held.add(data);
+    _release();
+  }
 
   @override
-  Future<void> addStream(Stream<List<int>> stream) =>
-      _settled(_inner.addStream(stream));
+  void addError(Object error, [StackTrace? stackTrace]) {
+    _release();
+    _inner.addError(error, stackTrace);
+  }
 
   @override
-  Future<void> close() => _inner.close();
+  Future<void> addStream(Stream<List<int>> stream) {
+    if (_whole) {
+      return _hold(stream);
+    }
+    _release();
+    return _settled(_inner.addStream(stream));
+  }
+
+  Future<void> _hold(Stream<List<int>> stream) {
+    final held = Completer<void>();
+    stream.listen(
+      _held.add,
+      onError: (Object error, StackTrace stackTrace) {
+        _held.clear();
+        held.completeError(error, stackTrace);
+      },
+      onDone: held.complete,
+      cancelOnError: true,
+    );
+    return held.future;
+  }
+
+  @override
+  Future<void> close() {
+    _release();
+    return _inner.close();
+  }
 
   @override
   void destroy() {
+    _held.clear();
     _inner.destroy();
     _failPending();
   }
@@ -933,20 +996,34 @@ final class RequestFramingSocket extends Stream<Uint8List> implements Socket {
   Future<void> get done => _inner.done;
 
   @override
-  Future<void> flush() => _settled(_inner.flush());
+  Future<void> flush() {
+    _release();
+    return _settled(_inner.flush());
+  }
 
   @override
-  void write(Object? object) => _inner.write(object);
+  void write(Object? object) {
+    _release();
+    _inner.write(object);
+  }
 
   @override
-  void writeAll(Iterable<Object?> objects, [String separator = '']) =>
-      _inner.writeAll(objects, separator);
+  void writeAll(Iterable<Object?> objects, [String separator = '']) {
+    _release();
+    _inner.writeAll(objects, separator);
+  }
 
   @override
-  void writeCharCode(int charCode) => _inner.writeCharCode(charCode);
+  void writeCharCode(int charCode) {
+    _release();
+    _inner.writeCharCode(charCode);
+  }
 
   @override
-  void writeln([Object? object = '']) => _inner.writeln(object);
+  void writeln([Object? object = '']) {
+    _release();
+    _inner.writeln(object);
+  }
 
   @override
   int get port => _peer?.local ?? _inner.port;

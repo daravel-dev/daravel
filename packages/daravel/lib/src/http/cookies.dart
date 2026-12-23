@@ -1,4 +1,5 @@
 import 'dart:io' show HttpDate;
+import 'dart:typed_data';
 
 import '../foundation/clock.dart';
 import '../foundation/php.dart';
@@ -26,12 +27,81 @@ Map<String, String> parseRequestCookies(Headers headers) {
 }
 
 String _decode(String value) {
+  final ascii = _decodeAscii(value);
+  if (ascii != null) {
+    return ascii;
+  }
   try {
     return Uri.decodeQueryComponent(value);
   } on ArgumentError {
     return value;
   } on FormatException {
     return value;
+  }
+}
+
+/// `Uri.decodeQueryComponent` of a [value] that is ASCII, before and after:
+/// an encrypted cookie, a token. Null for any other, for that to read.
+String? _decodeAscii(String value) {
+  var changes = false;
+  for (var i = 0; i < value.length; i++) {
+    final unit = value.codeUnitAt(i);
+    if (unit >= 0x80) {
+      return null;
+    }
+    if (unit <= 0x2B && (unit == 0x25 || unit == 0x2B)) {
+      changes = true;
+    }
+  }
+  if (!changes) {
+    return value;
+  }
+  final out = Uint8List(value.length);
+  var at = 0;
+  for (var i = 0; i < value.length; i++) {
+    final unit = value.codeUnitAt(i);
+    if (unit == 0x25) {
+      if (i + 2 >= value.length) {
+        return null;
+      }
+      final high = _hexDigit(value.codeUnitAt(i + 1));
+      final low = _hexDigit(value.codeUnitAt(i + 2));
+      // Not an escape (-1), or a byte past ASCII.
+      if (high < 0 || low < 0 || high > 7) {
+        return null;
+      }
+      out[at++] = high << 4 | low;
+      i += 2;
+    } else {
+      out[at++] = unit == 0x2B ? 0x20 : unit;
+    }
+  }
+  return String.fromCharCodes(out, 0, at);
+}
+
+int _hexDigit(int unit) => switch (unit) {
+  >= 0x30 && <= 0x39 => unit - 0x30,
+  >= 0x41 && <= 0x46 => unit - 0x37,
+  >= 0x61 && <= 0x66 => unit - 0x57,
+  _ => -1,
+};
+
+final _LastDate _dates = _LastDate();
+
+/// [HttpDate.format], which the cookies of a page ask for more than once
+/// for the same second, and so do the pages of that second.
+final class _LastDate {
+  int? _second;
+  String _text = '';
+
+  String format(DateTime moment) {
+    // Down, before 1970 too.
+    final second = (moment.millisecondsSinceEpoch / 1000).floor();
+    if (second != _second) {
+      _text = HttpDate.format(moment);
+      _second = second;
+    }
+    return _text;
   }
 }
 
@@ -60,13 +130,13 @@ String formatSetCookie(
     final past = Clock.now().toUtc().subtract(
       const Duration(seconds: 31536001),
     );
-    buffer.write('deleted; expires=${HttpDate.format(past)}; Max-Age=0');
+    buffer.write('deleted; expires=${_dates.format(past)}; Max-Age=0');
   } else {
     buffer.write(phpRawUrlEncode(value));
     if (maxAge != null) {
       final seconds = maxAge.inSeconds < 0 ? 0 : maxAge.inSeconds;
       final expires = Clock.now().toUtc().add(Duration(seconds: seconds));
-      buffer.write('; expires=${HttpDate.format(expires)}; Max-Age=$seconds');
+      buffer.write('; expires=${_dates.format(expires)}; Max-Age=$seconds');
     }
   }
   buffer.write('; path=$path');
@@ -94,7 +164,16 @@ String formatSetCookie(
 }
 
 void _checkName(String name) {
-  if (name.isEmpty || RegExp(r'[=,; \t\r\n\x0b\x0c]').hasMatch(name)) {
+  var valid = name.isNotEmpty;
+  for (var i = 0; valid && i < name.length; i++) {
+    valid = switch (name.codeUnitAt(i)) {
+      // = , ; and white space.
+      0x3D || 0x2C || 0x3B || 0x20 => false,
+      >= 0x09 && <= 0x0D => false,
+      _ => true,
+    };
+  }
+  if (!valid) {
     throw ArgumentError.value(name, 'name', 'not a valid cookie name');
   }
 }

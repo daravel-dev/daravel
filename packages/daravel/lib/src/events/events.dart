@@ -181,6 +181,12 @@ final class EventDispatcher {
   /// Pushes jobs for queued listeners (set by the application).
   QueuePusher? queuePusher;
 
+  /// Called when an event has queued listeners behind plain ones (set by the
+  /// application): the transaction around it must not commit in between when
+  /// nothing awaits the dispatch.
+  @internal
+  void Function()? beforeQueued;
+
   /// Registers [listener] for events of type `E` (and subtypes). Higher
   /// [priority] runs first; [once] removes the listener after its first call.
   void listen<E extends Object>(
@@ -268,6 +274,9 @@ final class EventDispatcher {
       return;
     }
     final matched = _listeners.where((l) => l.matches(event)).toList();
+    if (matched.isNotEmpty && _queued.values.any((q) => q.matches(event))) {
+      beforeQueued?.call();
+    }
     for (final listener in matched) {
       if (listener.once) {
         _listeners.remove(listener);

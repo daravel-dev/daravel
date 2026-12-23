@@ -26,63 +26,77 @@ final class SqlBindings {
   ) {
     final positional = bindings is List<Object?> ? bindings : null;
     final named = bindings is Map<String, Object?> ? bindings : null;
-    final out = StringBuffer();
     final values = <Object?>[];
     final numbered = placeholder(1) != '?';
+    final length = sql.length;
+    // What stays as it is goes over in runs: `sql[copied..i)` still has to.
+    final out = StringBuffer();
+    var copied = 0;
+    void put(String text, int start, int end) {
+      if (copied < start) {
+        out.write(sql.substring(copied, start));
+      }
+      out.write(text);
+      copied = end;
+    }
+
     var positionalIndex = 0;
     var i = 0;
-    while (i < sql.length) {
-      final char = sql[i];
-      // String literals, quoted identifiers and comments are copied verbatim.
-      final end = skipText(sql, i);
-      if (end > i) {
-        out.write(sql.substring(i, end));
-        i = end;
-        continue;
-      }
-      if (numbered && char == '?' && sql.startsWith('?', i + 1)) {
-        out.write('?');
-        i += 2;
-        continue;
-      }
-      if (char == '?' && positional != null) {
-        // `?|`, `?&` and `?` followed by space+identifier are JSON operators
-        // only when no positional bindings remain; otherwise treat as a slot.
-        if (positionalIndex < positional.length) {
-          values.add(positional[positionalIndex++]);
-          out.write(placeholder(values.length));
-          i++;
-          continue;
-        }
-      }
-      if (char == ':' && named != null) {
-        final isCast = i + 1 < sql.length && sql[i + 1] == ':';
-        final prevIsColon = i > 0 && sql[i - 1] == ':';
-        if (!isCast &&
-            !prevIsColon &&
-            i + 1 < sql.length &&
-            _nameStart.hasMatch(sql[i + 1])) {
-          var end = i + 1;
-          while (end < sql.length && _nameChar.hasMatch(sql[end])) {
-            end++;
-          }
-          final name = sql.substring(i + 1, end);
-          if (named.containsKey(name)) {
-            values.add(named[name]);
-            out.write(placeholder(values.length));
-            i = end;
+    while (i < length) {
+      switch (sql.codeUnitAt(i)) {
+        // String literals, quoted identifiers and comments are copied
+        // verbatim: ' " ` - /
+        case 0x27 || 0x22 || 0x60 || 0x2d || 0x2f:
+          final end = skipText(sql, i);
+          i = end > i ? end : i + 1;
+        case 0x3f: // ?
+          if (numbered && sql.startsWith('?', i + 1)) {
+            put('?', i, i + 2);
+            i += 2;
             continue;
           }
-        }
+          // `?|`, `?&` and `?` followed by space+identifier are JSON operators
+          // only when no positional bindings remain; otherwise treat as a slot.
+          if (positional != null && positionalIndex < positional.length) {
+            values.add(positional[positionalIndex++]);
+            if (numbered) {
+              put(placeholder(values.length), i, i + 1);
+            }
+          }
+          i++;
+        case 0x3a when named != null: // :
+          final isCast = sql.startsWith(':', i + 1);
+          final prevIsColon = i > 0 && sql.codeUnitAt(i - 1) == 0x3a;
+          if (!isCast &&
+              !prevIsColon &&
+              i + 1 < length &&
+              _nameStart.hasMatch(sql[i + 1])) {
+            var end = i + 1;
+            while (end < length && _nameChar.hasMatch(sql[end])) {
+              end++;
+            }
+            final name = sql.substring(i + 1, end);
+            if (named.containsKey(name)) {
+              values.add(named[name]);
+              put(placeholder(values.length), i, end);
+              i = end;
+              continue;
+            }
+          }
+          i++;
+        default:
+          i++;
       }
-      out.write(char);
-      i++;
     }
     if (positional != null && positionalIndex != positional.length) {
       throw ArgumentError(
         'SQL expects $positionalIndex positional binding(s) but ${positional.length} were given.',
       );
     }
+    if (copied == 0) {
+      return (sql, values);
+    }
+    put('', length, length);
     return (out.toString(), values);
   }
 

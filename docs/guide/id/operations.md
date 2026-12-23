@@ -390,7 +390,7 @@ Penolakan yang terus-menerus (`http_requests_shed_total`) berarti server
 butuh lebih banyak isolate atau instance, bukan batas yang lebih tinggi.
 
 ## Request yang melewati timeout
-<!-- sha256:ea11197af714 -->
+<!-- sha256:03fc1c37e3ee -->
 
 Request yang handler-nya belum menjawab dalam `HTTP_REQUEST_TIMEOUT` (30 detik,
 atau `timeout(...)` milik route) mendapat `503`. Jawaban itu melepas giliran
@@ -456,12 +456,10 @@ query itu selesai.
 
 Handler yang menjawab tepat waktu bisa meninggalkan pekerjaan yang tidak
 ditunggunya. Yang dimulai pekerjaan itu setelah jawaban tidak lagi dibatasi
-waktu request, tetapi query atau request `Http` yang sudah berjalan tetap
-memakai sisa waktu request-nya. Untuk query yang dimulai handler tepat sebelum
-menjawab, hal itu bergantung pada database: PostgreSQL menerimanya sesudah
-jawaban, dan query itu berjalan sampai selesai; di MySQL dan MariaDB query itu bisa
-sudah terkirim sebelum jawaban, dan `enforce` lalu menghentikannya pada timeout
-request. Mulai pekerjaan seperti itu di `request.defer`, job antrean, atau
+waktu request, tetapi request `Http` yang sudah berjalan tetap memakai sisa
+waktu request-nya. Query yang sudah berjalan tetap berjalan, paling lama sampai
+query timeout; dengan `DB_PGSQL_CLIENT=package`, query itu memakai sisa waktu
+request-nya. Mulai pekerjaan seperti itu di `request.defer`, job antrean, atau
 `CancellationToken.uncancellable`.
 
 Warning kedua kemudian hanya muncul untuk pekerjaan yang masih berjalan satu

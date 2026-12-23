@@ -893,8 +893,28 @@ batas menandakan cache yang lebih besar akan membantu.
 `MySqlDriver(statementCacheSize:, metrics:)` mengatur keduanya bila Anda
 membuat driver sendiri.
 
+### Statement yang ditinggalkan transaksi di MySQL dan MariaDB
+<!-- sha256:46aea656a70f -->
+
+Transaksi, bersarang atau tidak, yang body-nya selesai saat masih ada
+statement yang berjalan, karena kurang `await`, tetap utuh, sama seperti di
+setiap database ([Query](#query)): yang berhasil memiliki semuanya, yang gagal
+tidak memiliki apa pun. Statement itu berjalan menurut urutannya sebelum
+`COMMIT` atau `RELEASE SAVEPOINT`. Bila satu gagal (misalnya kunci ganda, atau
+nilai yang tidak bisa dikirim, seperti map yang berisi `NaN`), yang di
+belakangnya tidak dikirim, level itu di-rollback, dan level itu melempar
+error-nya. Bila body-nya melempar error, yang masih menunggu juga tidak dikirim.
+Statement yang melakukan commit sendiri (`ALTER TABLE`, `TRUNCATE`) tetap
+melakukannya di sini: rollback sesudahnya tidak membatalkan yang sebelumnya.
+
+MySQL melanjutkan setelah sebagian besar error, dan begitu pula transaksinya
+selama body-nya berjalan. Error yang ditunggu dan ditangkap oleh body tidak
+dihitung, dan error yang datang selagi body masih menunggu hal lain hanya
+sampai kepada yang menunggu statement-nya: sisanya di-commit. Jadi pakai
+`await` pada setiap statement.
+
 ### Client PostgreSQL
-<!-- sha256:f9e075aad452 -->
+<!-- sha256:4333fd94eca5 -->
 
 Query dan transaksi mencapai PostgreSQL lewat client yang menjadi bagian
 dari Daravel. Client itu mengirim satu query utuh dalam satu write dan
@@ -936,8 +956,81 @@ berjalan, statement direncanakan untuk nilai yang sedang dipakai, sama seperti
 tanpa statement yang disimpan. `plan_cache_mode` yang Anda atur untuk role
 atau database-nya tetap berlaku.
 
+Transaksi driver yang body-nya selesai saat masih ada statement yang berjalan
+tetap utuh: yang berhasil memiliki semuanya, yang gagal tidak memiliki apa
+pun. Statement itu berjalan menurut urutannya sebelum `COMMIT`; bila satu
+gagal, yang di belakangnya tidak dikirim, semuanya di-rollback, dan
+transaksinya melempar error. Ada satu error yang hanya disampaikan kepada
+yang menunggu statement-nya, jadi pakai `await` pada setiap statement: error
+dari statement yang gagal sebelum dikirim (nilai yang tidak punya tipe di
+PostgreSQL, batas waktu yang lewat di antrean) selagi body-nya masih berjalan.
+`DB_PGSQL_CLIENT=package` tidak menyampaikan error seperti itu kepada
+transaksinya, dan melakukan commit atas sisanya. (`DB.transaction` menolak
+query yang datang terlambat, lihat [Query](#query).)
+
+`BEGIN` dan `SAVEPOINT` dikirim ke server bersama statement pertama
+sesudahnya, dan `RELEASE SAVEPOINT` bersama statement berikutnya, jadi
+ketiganya tidak butuh perjalanan bolak-balik sendiri. `DB.transaction` tetap
+mengambil koneksinya di awal: server yang tidak bisa dihubungi menjadi error
+sebelum body-nya berjalan. Yang mungkin Anda lihat:
+
+- `now()` dan `CURRENT_TIMESTAMP` adalah waktu statement pertama, bukan waktu
+  `DB.transaction` dipanggil.
+- Transaksi tanpa statement tidak mengirim apa pun. Event-nya tetap dikirim
+  dan callback `afterCommit`-nya tetap berjalan seperti biasa.
+- Transaksi yang menunggu sebelum statement pertamanya belum dianggap idle
+  oleh server, jadi `idle_in_transaction_session_timeout` dihitung dari situ.
+- Bila server menolak salah satu dari ketiganya, statement yang dikirim
+  bersamanya melempar error itu. Tidak ada lagi dari transaksi itu yang
+  dikirim, semuanya di-rollback, dan `DB.transaction` terluar melempar error
+  walaupun sebuah body sudah menangkapnya.
+
+Isolation level (`SET TRANSACTION ISOLATION LEVEL …`), `SET LOCAL`, dan
+advisory lock tetap bisa menjadi statement pertama, seperti sebelumnya.
+
+### Cara PostgreSQL boleh meminta password
+<!-- sha256:7dc77f87b4be -->
+
+Server yang memilih cara client login, jadi siapa pun yang menjawab
+menggantikannya ikut memilih. Karena itu Daravel mengirim password apa
+adanya (clear text) hanya lewat TLS, ke alamat loopback (`localhost`,
+`127.0.0.1`, `::1`), atau lewat Unix socket. Di tempat lain koneksinya
+berakhir dengan error yang menyebut dua jalan keluar: TLS, atau
+`DB_REQUIRE_AUTH=password` untuk jaringan yang Anda percaya.
+
+Aturan itu menjaga password dari orang yang menyadap jaringan.
+`DB_SSLMODE=require` tidak menjaganya dari orang yang berada di antara Anda
+dan server lalu menjawab menggantikannya: mode itu mengenkripsi tanpa
+memeriksa sertifikat, jadi server palsu bisa meminta password apa adanya dan
+mendapatkannya. `DB_SSLMODE=verify-full` melindungi dari hal itu, begitu juga
+`DB_REQUIRE_AUTH=scram-sha-256`, tetapi hanya untuk password-nya.
+
+`DB_REQUIRE_AUTH` (atau `?require_auth=` di `DB_URL`) menyebut cara login
+yang Anda terima, dipisahkan koma, seperti `require_auth` milik libpq:
+
+```ini
+DB_REQUIRE_AUTH=scram-sha-256
+```
+
+| Nama | Server |
+|---|---|
+| `scram-sha-256` | membuktikan bahwa ia juga tahu password-nya, dan tidak dikirimi password itu. Default PostgreSQL sejak 14 |
+| `md5` | menerima sebuah digest, tidak membuktikan apa pun, dan siapa pun yang membaca digest itu bisa mencoba banyak password terhadapnya dengan cepat. PostgreSQL sendiri tidak menganjurkannya |
+| `password` | menerima password itu sendiri |
+| `none` | tidak meminta apa pun (`trust`, atau sertifikat client) |
+
+Cara lain mengakhiri koneksi sebelum password dipakai. Bila tidak diisi,
+`md5` masih diterima, jadi sebutkan `scram-sha-256` di mana pun server Anda
+memilikinya. Semua ini tidak menyembunyikan query dan barisnya; TLS yang
+melakukannya.
+
+Aturan ini berlaku untuk setiap koneksi ke PostgreSQL, termasuk milik
+`LISTEN` dan lock migrasi. `DB_PGSQL_CLIENT=package` tidak memiliki satu pun:
+ia menjawab apa saja yang diminta, dan tidak mau dijalankan bersama
+`DB_REQUIRE_AUTH`.
+
 ## Migrasi
-<!-- sha256:cf1f18a4bf18 -->
+<!-- sha256:4f84203c72c0 -->
 
 <!-- include: packages/daravel/test/docs/guide_examples_test.dart#migration -->
 ```dart
@@ -1513,7 +1606,7 @@ input yang masuk ke SQL tetap dijaga oleh binding dan lint
 `no_sql_string_interpolation`.
 
 ## Query
-<!-- sha256:9ad934d4c347 -->
+<!-- sha256:8fea41ff7f0a -->
 
 <!-- include: packages/daravel/test/docs/guide_examples_test.dart#query -->
 ```dart
@@ -1573,6 +1666,14 @@ yang tidak bisa dilakukan PHP, jadi tiga aturan menjaganya tetap aman:
   `await` setiap query di dalam `DB.transaction`; `dartisan lint`
   (`unawaited_in_db_transaction`) menunjukkan yang tidak, termasuk
   `unawaited(...)` dan `.ignore()`.
+  Query yang sudah dimulai body tetapi belum di-`await` saat body selesai
+  tetap bagian dari transaksinya, bersama query yang langsung menyusul
+  darinya: transaksi itu, bersarang atau tidak, menunggunya dan menyimpan
+  semuanya. Jika salah satunya gagal setelah body selesai, level itu
+  di-rollback dan `DB.transaction` melempar error query tersebut. Error yang
+  sudah di-`await` dan ditangkap body tidak dihitung, begitu pula error yang
+  datang selagi body masih berjalan. Query baru yang masih datang setelah
+  sepuluh detik ditolak, dan level itu di-rollback.
   `DB.transaction` bersarang yang masih terbuka saat body di sekitarnya
   selesai ikut membatalkan body itu: `DB.transaction` melempar `StateError`
   yang menyebut savepoint yang masih terbuka, menjalankan callback rollback,

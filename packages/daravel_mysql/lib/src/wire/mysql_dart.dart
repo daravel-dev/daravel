@@ -9,3 +9,5 @@
 export 'src/mysql_client/connection.dart';
 export 'src/mysql_client/pool.dart';
 export 'src/mysql_client/zero_date_behavior.dart';
+export 'src/mysql_protocol/result_columns.dart'
+    show ResultColumns, RowCollector, RowsWanted;

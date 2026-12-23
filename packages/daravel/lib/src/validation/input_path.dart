@@ -205,6 +205,22 @@ final class PathPattern {
     for (final part in _writtenParts(written)) part == '*' ? null : part,
   ]);
 
+  /// [parse] for the key of a rule, kept for the next validation: the keys
+  /// are the application's and the same each time.
+  static PathPattern ofRule(String written) {
+    final kept = _kept[written];
+    if (kept != null) {
+      return kept;
+    }
+    if (_kept.length == _mostKept) {
+      _kept.remove(_kept.keys.first);
+    }
+    return _kept[written] = parse(written);
+  }
+
+  static final Map<String, PathPattern> _kept = {};
+  static const int _mostKept = 512;
+
   /// [concrete] as a pattern, for what is written below it: each segment
   /// the key it is, a key that holds a dot or is an asterisk included, so
   /// the pattern matches [concrete] alone.
@@ -237,7 +253,7 @@ final class PathPattern {
   /// a pattern without an asterisk is its own single path.
   List<InputPath> expand(Object? data) {
     if (!hasAsterisk) {
-      return [_literal()];
+      return [_own];
     }
     final results = <InputPath>[];
     final literal = [
@@ -295,7 +311,7 @@ final class PathPattern {
     required PathPattern matchedBy,
   }) {
     if (!hasAsterisk || !matchedBy.hasAsterisk) {
-      return _literal();
+      return _own;
     }
     final keys = <String>[];
     final matched = matchedBy.parts;
@@ -320,9 +336,9 @@ final class PathPattern {
   }
 
   // Every part as the key it writes, a wildcard as the key `*`.
-  InputPath _literal() =>
-      InputPath._([for (final part in parts) PathSegment(part ?? '*')])
-        .._dotted = written;
+  late final InputPath _own = InputPath._([
+    for (final part in parts) PathSegment(part ?? '*'),
+  ]).._dotted = written;
 
   @override
   bool operator ==(Object other) =>

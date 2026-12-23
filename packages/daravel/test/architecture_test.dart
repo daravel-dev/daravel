@@ -471,6 +471,15 @@ const Map<String, (int, String)> _knownLongLived = {
         'migrator, in a command); cancelled when it is released',
   ),
   'database/database_manager.dart': (1, 'NotifyingDriver.listen, a call'),
+  'database/postgres/pg_connection.dart': (
+    2,
+    'the socket of a connection and that of a cancel; both open in the root '
+        'zone',
+  ),
+  'database/postgres/pg_transport.dart': (
+    1,
+    'the answer to an SSLRequest, for as long as the socket opens',
+  ),
   'database/postgres_driver.dart': (
     1,
     'LISTEN for its caller: the detached relay loop, or a worker loop',
@@ -509,8 +518,9 @@ const Map<String, (int, String)> _knownLongLived = {
   'http/graceful_server_socket.dart': (1, 'the server socket, at start'),
   'http/multipart.dart': (2, 'per request body'),
   'http/request_framing.dart': (
-    1,
-    'per connection: dart:io reads it through the framing check',
+    2,
+    'per connection: dart:io reads it through the framing check; per '
+        'response held in memory: its head, kept until its body comes',
   ),
   'http/realtime.dart': (
     2,
@@ -518,9 +528,9 @@ const Map<String, (int, String)> _knownLongLived = {
         'with the response',
   ),
   'http/request.dart': (
-    1,
-    'per request body read; one refused while reading is left to the '
-        'server, which answers and closes the connection',
+    2,
+    'per request body read, whole or as a stream; one refused while reading '
+        'is left to the server, which answers and closes the connection',
   ),
   'http/response.dart': (
     1,
@@ -595,15 +605,29 @@ const Map<String, String> _knownFutureFields = {
   'cache/stores.dart:_lastRun':
       'background prune: never fails (catchError), awaited by tests only',
   'cache/stores.dart:_pruning': 'background prune: never fails (catchError)',
+  'cache/stores.dart:_turns':
+      'one call after the other: completed with no error',
   'cache/stores.dart:done': 'completed with no error',
   'cache/stores.dart:next': 'completed with no error',
   'concurrency/compute_pool.dart:completer': 'one worker spawn, one owner',
   'concurrency/compute_pool.dart:_stopped': 'completed with no error',
   'database/database_manager.dart:_done': 'completed with no error',
+  'database/database_manager.dart:_quiet': 'completed with no error',
   'database/database_manager.dart:_waiting': 'completed with no error',
   'database/database_manager.dart:free': 'completed with no error',
   'database/database_manager.dart:last': 'a chain that never fails',
   'database/database_manager.dart:rollbacks': 'completed with no error',
+  'database/postgres/pg_connection.dart:_cancelling':
+      'never fails (it closes the connection instead)',
+  'database/postgres/pg_connection.dart:_closed': 'completed with no error',
+  'database/postgres/pg_connection.dart:_loggingIn':
+      'awaited only by the connect() that made it',
+  'database/postgres/pg_connection.dart:_over': 'completed with no error',
+  'database/postgres/pg_connection.dart:done':
+      'awaited only by the caller of its statement; others have _over',
+  'database/postgres/pg_connection.dart:settled': 'completed with no error',
+  'database/postgres/pg_pool.dart:turn':
+      'awaited only by the one who waits for a connection',
   'database/orm/model.dart:_allowed':
       'completed with a value; kept only during one synchronous call',
   'database/orm/model.dart:future': 'per object, one owner',

@@ -24,6 +24,7 @@ dependencies:
   daravel_horizon: ^1.30.0
   daravel_session: ^1.30.0
   dartisan_cli: ^1.30.0
+  meta: ^1.16.0
 
 dev_dependencies:
   daravel_permission: ^1.30.0

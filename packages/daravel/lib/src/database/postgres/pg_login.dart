@@ -1,26 +1,31 @@
+import 'dart:async';
 import 'dart:convert';
+import 'dart:isolate';
 import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
 import 'package:postgres/postgres.dart' as pg;
 
+import 'pg_auth.dart';
+
 /// Answers the authentication requests of a PostgreSQL server, one after the
 /// other, for a connection that is opening.
 ///
 /// What it takes is what `package:postgres` takes: SCRAM-SHA-256, an md5
-/// digest, and a password in clear text only over TLS or where TLS was turned
-/// off on purpose. More strictly than there, a login that began with SCRAM
-/// ends only after the server has proved that it knows the password too, and
-/// the work the server may ask for is bounded.
+/// digest, and a password in clear text. More strictly than there, only what a
+/// [PgAuthPolicy] allows; a login that began with SCRAM ends only after the
+/// server has proved that it knows the password too; and the work the server
+/// may ask for is bounded.
 final class PgLogin {
-  /// For [username] with [password]; [clearText] allows sending it as it is.
+  /// For [username] with [password], as [policy] allows.
   PgLogin({
     required this.username,
     required this.password,
-    required this.clearText,
+    required PgAuthPolicy policy,
     String? nonce,
-  }) : _nonce = nonce ?? _newNonce();
+  }) : _requests = PgAuthSequence(policy),
+       _nonce = nonce ?? _newNonce();
 
   /// Who logs in.
   final String username;
@@ -28,8 +33,7 @@ final class PgLogin {
   /// The password, null when none is configured.
   final String? password;
 
-  /// Whether the password may be sent as it is.
-  final bool clearText;
+  final PgAuthSequence _requests;
 
   /// The client's part of the SCRAM nonce: 24 bytes that nobody can guess.
   final String _nonce;
@@ -40,23 +44,27 @@ final class PgLogin {
       base64.encode([for (var i = 0; i < 24; i++) _random.nextInt(256)]);
 
   /// The most rounds of PBKDF2 a server may ask for. PostgreSQL uses 4096
-  /// unless `scram_iterations` says otherwise; this many take seconds, in
-  /// which the isolate does nothing else.
+  /// unless `scram_iterations` says otherwise; this many take about two
+  /// seconds.
   static const int maxIterations = 1000000;
 
+  /// The most rounds worked out at once (about 40 ms): more go to an isolate
+  /// of their own, as nothing else would be served meanwhile.
+  static const int _roundsHere = 20000;
+
   _Scram? _scram;
-  bool _answered = false;
 
   /// The body of the PasswordMessage that answers the Authentication message
   /// with the body `bytes[start..end)`, or null when none is due. Throws a
   /// [pg.PgException] when the login cannot go on; [isDone] is true once the
-  /// server has let the client in.
-  Uint8List? answer(Uint8List bytes, int start, int end) {
+  /// server has let the client in. A future when the answer is much work.
+  FutureOr<Uint8List>? answer(Uint8List bytes, int start, int end) {
     if (end - start < 4) {
       throw _failed('The server sent a broken authentication request.');
     }
     final request = ByteData.sublistView(bytes, start, end).getInt32(0);
     final body = Uint8List.sublistView(bytes, start + 4, end);
+    _requests.request(request);
     switch (request) {
       case 0: // AuthenticationOk
         if (_scram case final scram? when !scram.verified) {
@@ -68,13 +76,8 @@ final class PgLogin {
         isDone = true;
         return null;
       case 3: // AuthenticationCleartextPassword
-        _once('clear text');
-        if (!clearText) {
-          throw _failed('Refused to send clear text password to server');
-        }
         return _terminated(_password('clear text'));
       case 5: // AuthenticationMD5Password
-        _once('md5');
         if (body.length != 4) {
           throw _failed('The server sent a broken authentication request.');
         }
@@ -84,7 +87,6 @@ final class PgLogin {
         final outer = md5.convert([...ascii.encode(inner), ...body]);
         return _terminated('md5$outer');
       case 10: // AuthenticationSASL
-        _once('SCRAM-SHA-256');
         final offered = _text(body).split('\x00').where((m) => m.isNotEmpty);
         if (!offered.contains('SCRAM-SHA-256')) {
           throw _failed(
@@ -106,7 +108,10 @@ final class PgLogin {
           ...first,
         ]);
       case 11: // AuthenticationSASLContinue
-        return utf8.encode(_started.answer(_text(body)));
+        final answer = _started.answer(_text(body));
+        return answer is Future<String>
+            ? answer.then(utf8.encode)
+            : utf8.encode(answer);
       case 12: // AuthenticationSASLFinal
         _started.verify(_text(body));
         return null;
@@ -123,14 +128,6 @@ final class PgLogin {
   _Scram get _started =>
       _scram ??
       (throw _failed('The server continued a SCRAM login that has not begun.'));
-
-  /// A server asks for one kind of login, once.
-  void _once(String kind) {
-    if (_answered) {
-      throw _failed('The server asked for a second login ($kind).');
-    }
-    _answered = true;
-  }
 
   String _password(String kind) =>
       password ??
@@ -170,6 +167,7 @@ final class _Scram {
   final String _nonce;
   final String _firstBare;
   List<int>? _serverSignature;
+  bool _challenged = false;
 
   /// Whether the server has shown the signature that only the password gives.
   bool verified = false;
@@ -178,11 +176,16 @@ final class _Scram {
   String get first => 'n,,$_firstBare';
 
   /// The client-final-message for the server-first-message [challenge].
-  String answer(String challenge) {
-    if (_serverSignature != null) {
+  FutureOr<String> answer(String challenge) {
+    if (_challenged) {
       throw _failed('The server sent a second SCRAM challenge.');
     }
+    _challenged = true;
     final fields = _fields(challenge);
+    if (fields.containsKey('m')) {
+      // RFC 5802, 5.1: who does not know it must not go on.
+      throw _failed('The server asked for an unknown SCRAM extension.');
+    }
     final nonce = fields['r'];
     if (nonce == null ||
         nonce.length <= _nonce.length ||
@@ -199,7 +202,19 @@ final class _Scram {
         '${PgLogin.maxIterations} this client does.',
       );
     }
-    final salted = _salted(_bytes(fields['s']), iterations);
+    final password = _password;
+    final salt = _bytes(fields['s']);
+    if (iterations <= PgLogin._roundsHere) {
+      return _proved(_salted(password, salt, iterations), challenge, nonce);
+    }
+    return _saltedApart(
+      password,
+      salt,
+      iterations,
+    ).then((salted) => _proved(salted, challenge, nonce));
+  }
+
+  String _proved(List<int> salted, String challenge, String nonce) {
     // `c=` is the GS2 header `n,,`.
     final withoutProof = 'c=biws,r=$nonce';
     final signed = utf8.encode('$_firstBare,$challenge,$withoutProof');
@@ -234,10 +249,17 @@ final class _Scram {
     verified = true;
   }
 
+  // A function of its own, so that the isolate gets these three and no more.
+  static Future<List<int>> _saltedApart(
+    String password,
+    List<int> salt,
+    int iterations,
+  ) => Isolate.run(() => _salted(password, salt, iterations));
+
   /// PBKDF2 with HMAC-SHA-256, one block long.
-  List<int> _salted(List<int> salt, int iterations) {
+  static List<int> _salted(String password, List<int> salt, int iterations) {
     // One Hmac for all rounds: they have the same key.
-    final hmac = Hmac(sha256, utf8.encode(_password));
+    final hmac = Hmac(sha256, utf8.encode(password));
     var round = hmac.convert([...salt, 0, 0, 0, 1]).bytes;
     final out = Uint8List.fromList(round);
     for (var i = 1; i < iterations; i++) {

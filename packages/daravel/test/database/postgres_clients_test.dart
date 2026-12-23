@@ -6,6 +6,8 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:daravel/daravel.dart';
+import 'package:daravel/src/database/column_rows.dart';
+import 'package:daravel/src/database/result_buffer.dart';
 import 'package:postgres/postgres.dart' as pg;
 import 'package:test/test.dart';
 
@@ -61,6 +63,91 @@ void main() {
       '${list.runtimeType} [${list.map(shown).join(', ')}]',
     _ => '${value.runtimeType} $value',
   };
+
+  for (final client in PostgresClient.values) {
+    test('a transaction has everything or nothing of what its body did not '
+        'wait for (${client.name})', () async {
+      final driver = await open(client);
+      const table = 'clients_unawaited';
+      await driver.execute('DROP TABLE IF EXISTS $table');
+      await driver.execute('CREATE TABLE $table (id int PRIMARY KEY)');
+      addTearDown(() => driver.execute('DROP TABLE $table'));
+      Future<List<Object?>> left() async {
+        final rows = await driver.select('SELECT id FROM $table ORDER BY id');
+        await driver.execute('DELETE FROM $table');
+        return [for (final row in rows) row['id']];
+      }
+
+      const insert = 'INSERT INTO $table VALUES (\$1)';
+      await driver.transaction((tx) async {
+        for (var i = 0; i < 3; i++) {
+          unawaited(tx.execute(insert, [i]));
+        }
+      });
+      expect(await left(), [0, 1, 2]);
+
+      // One of them fails, on the server or before it.
+      for (final wrong in <Object>[1, _Unsendable()]) {
+        // The package commits the others when one cannot be sent.
+        if (wrong is int || client == PostgresClient.daravel) {
+          final failed = <Object>[];
+          await expectLater(
+            driver.transaction((tx) async {
+              for (final value in [1, wrong, 2]) {
+                unawaited(
+                  tx
+                      .execute(insert, [value])
+                      .then<void>((_) {}, onError: failed.add),
+                );
+              }
+            }),
+            throwsA(anything),
+            reason: '$wrong',
+          );
+          expect(failed, isNotEmpty);
+          expect(await left(), isEmpty);
+        }
+
+        // The body leaves at it, with others still waiting for their turn.
+        await expectLater(
+          driver.transaction(
+            (tx) => Future.wait([
+              tx.execute(insert, [1]),
+              tx.execute(insert, [wrong]),
+              for (var i = 2; i < 6; i++) tx.execute(insert, [i]),
+            ], eagerError: true),
+          ),
+          throwsA(anything),
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+        expect(await left(), isEmpty);
+      }
+    });
+  }
+
+  test('rows by position are the reply itself, up to 64 KB', () async {
+    final driver = await open(PostgresClient.daravel);
+    const sql =
+        "SELECT n AS id, repeat('é', 10) AS name, NULL::text AS nothing, "
+        "1.10::numeric AS price, timestamp '2024-01-01 10:00' AS at "
+        r'FROM generate_series(1, $1::int4) n';
+    Future<List<int>> json(List<Map<String, Object?>> rows) async =>
+        Response.json({'data': rows}).bodyBytes();
+    for (final (count, isBuffer) in [
+      (0, true),
+      (1, true),
+      (50, true),
+      (5000, false),
+      (50, true),
+    ]) {
+      final rows = await ColumnSelect.run(driver, sql, [count]);
+      expect(rows, isBuffer ? isA<ResultBuffer>() : isA<ColumnRows>());
+      final maps = await driver.select(sql, [count]);
+      expect(rows, hasLength(count));
+      expect(rows, maps);
+      expect(await json(rows), await json(maps));
+    }
+  });
 
   test('give the same value for every type', () async {
     final clients = [
@@ -675,3 +762,6 @@ void main() {
     });
   }
 }
+
+/// A value that no type of PostgreSQL takes.
+final class _Unsendable {}
