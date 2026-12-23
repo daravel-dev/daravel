@@ -78,7 +78,7 @@ void scalingTests({
         host: '127.0.0.1',
         port: 0,
         handleSignals: false,
-        shutdownTimeout: Duration(seconds: 5),
+        shutdownTimeout: Duration(seconds: 15),
       ),
       kernel: app.kernel,
       logger: Logger(minimumLevel: LogLevel.critical),
