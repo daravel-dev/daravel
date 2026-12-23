@@ -12,10 +12,19 @@ Application createApp() => presenceApp().create();
 
 /// The builder, to which daravel_redis's fixture adds `withRedis()`. The
 /// line `restart` on stdin restarts the worker isolates (`APP_ISOLATES`)
-/// one after the other, and prints `restarted`.
+/// one after the other, and prints `restarted`. With `TEST_STATE_GOES_FIRST`
+/// a worker isolate that stops closes its channel to the coordinator before
+/// its connections have left.
 ApplicationBuilder presenceApp() =>
     Application.configure(basePath: Directory.systemTemp.path)
         .withBroadcasting()
+        .withShutdown((c) async {
+          final channel = c.make<CoordinatorChannel>();
+          if (Platform.environment['TEST_STATE_GOES_FIRST'] == 'true' &&
+              channel is RemoteCoordinatorChannel) {
+            channel.close();
+          }
+        })
         .withSupervisorHook((_, supervisor) {
           final lines = stdin
               .transform(utf8.decoder)

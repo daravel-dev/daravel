@@ -119,19 +119,30 @@ void presenceStopTests({
   }
 
   if (!scaling) {
-    test('the members of each worker isolate of a rolling restart leave '
-        'before its channel to the coordinator closes', () async {
-      final server = await start('a', isolates: 2);
-      for (var i = 1; i <= 10; i++) {
-        await (await _Client.connect(server)).join('m$i');
-      }
-      server.process.stdin.writeln('restart');
-      await server.said('restarted');
-      final late = await _Client.connect(server);
-      await late.join('late');
-      expect(late.members, {'late'}, reason: 'the list');
-      expect('${server.output}', isNot(contains('could not leave')));
-    });
+    // The list is right either way: the coordinator forgets the members of an
+    // isolate that has exited. Only the log tells whether each left, so the
+    // same restart with the channel closed first shows that it does.
+    for (final channelGoesFirst in [false, true]) {
+      test('the members of each worker isolate of a rolling restart '
+          '${channelGoesFirst ? 'cannot leave after' : 'leave before'} '
+          'its channel to the coordinator closes', () async {
+        final server = await start(
+          'a',
+          isolates: 2,
+          more: {'TEST_STATE_GOES_FIRST': '$channelGoesFirst'},
+        );
+        for (var i = 1; i <= 10; i++) {
+          await (await _Client.connect(server)).join('m$i');
+        }
+        server.process.stdin.writeln('restart');
+        await server.said('restarted');
+        final late = await _Client.connect(server);
+        await late.join('late');
+        expect(late.members, {'late'}, reason: 'the list');
+        final lost = contains('could not leave $room');
+        expect('${server.output}', channelGoesFirst ? lost : isNot(lost));
+      });
+    }
     return;
   }
 

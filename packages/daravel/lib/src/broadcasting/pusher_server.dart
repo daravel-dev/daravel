@@ -152,26 +152,38 @@ final class PusherServer {
   /// The connections being served, each until it has left its channels.
   final Set<Future<void>> _serving = {};
 
-  /// Completes with the first call to the channels' state that fails once
-  /// [close] waits.
-  Completer<void>? _stateFailed;
+  /// Completes once a connection could not leave a channel, its retry
+  /// neither, while a [close] waits. One for every [close].
+  Completer<void>? _leaveFailed;
+
+  /// How long the retry of a leave has while a [close] waits: a state that
+  /// answers does so sooner, and one that hangs would hold the stop for
+  /// another of its timeouts.
+  static const Duration _retryWithin = Duration(milliseconds: 250);
+
+  void _endWait() {
+    if (_leaveFailed case final failed? when !failed.isCompleted) {
+      failed.complete();
+    }
+  }
 
   /// Stops relaying (application shutdown).
   ///
-  /// The connections still open first leave their channels, for which the
-  /// others get `member_removed`: the server has told each to go within the
-  /// drain spread, and what holds the channels' state closes after this
-  /// (Redis, the database, a worker's channel to the coordinator). In a
-  /// server that keeps the state itself there is nobody left to tell. The
-  /// wait takes at most [within], and ends once the state fails: with a
-  /// Redis that is down nobody can leave, and the stop takes no longer.
-  Future<void> close({Duration? within}) async {
-    if ((relay != null || _coordinator.isRemote) && _serving.isNotEmpty) {
-      final failed = _stateFailed = Completer<void>();
-      final left = Future.any([Future.wait(_serving), failed.future]);
-      await (within == null
-          ? left
-          : left.timeout(within, onTimeout: () => const <void>[]));
+  /// It tells no connection to go. With [within], the connections still open
+  /// have that long to leave their channels first, for which the others get
+  /// `member_removed`: for a server that has told each to go, before what
+  /// holds the channels' state closes (Redis, the database, a worker's
+  /// channel to the coordinator). In a server that keeps the state itself
+  /// there is nobody left to tell, and no wait. The wait also ends once a
+  /// connection could not leave and its retry failed or hangs: with a Redis
+  /// that is down nobody can. Without [within] nobody is waited for.
+  Future<void> close({Duration within = Duration.zero}) async {
+    if (within > Duration.zero &&
+        (relay != null || _coordinator.isRemote) &&
+        _serving.isNotEmpty) {
+      final failed = _leaveFailed ??= Completer<void>();
+      await Future.any([Future.wait(_serving), failed.future])
+          .timeout(within, onTimeout: () => null);
     }
     await relay?.close();
   }
@@ -277,16 +289,8 @@ final class PusherServer {
       channel.startsWith('private-cache-') ||
       channel.startsWith('presence-cache-');
 
-  Future<Object?> _call(ChannelsOp call) async {
-    try {
-      return await _state.call(call.name, call.toArgs());
-    } on Object {
-      if (_stateFailed case final failed? when !failed.isCompleted) {
-        failed.complete();
-      }
-      rethrow;
-    }
-  }
+  Future<Object?> _call(ChannelsOp call) =>
+      _state.call(call.name, call.toArgs());
 
   // ---------------------------------------------------------------------
   // WebSocket connections (`/app/{key}`).
@@ -1032,14 +1036,7 @@ final class _Connection {
           await created.cancel();
           await _leave(channel);
         } on Object {
-          try {
-            await _leave(channel);
-          } on Object catch (error) {
-            _server.onError?.call(
-              'Connection $id could not leave $channel',
-              error,
-            );
-          }
+          await _leaveAgain(channel);
         }
       }
       rethrow;
@@ -1143,6 +1140,21 @@ final class _Connection {
     }
   }
 
+  /// Tries once more to leave [channel], after a [_leave] that failed. A
+  /// second failure is reported, and ends the wait of [PusherServer.close],
+  /// as does a retry that hangs.
+  Future<void> _leaveAgain(String channel) async {
+    final hangs = Timer(PusherServer._retryWithin, _server._endWait);
+    try {
+      await _leave(channel);
+    } on Object catch (error) {
+      _server.onError?.call('Connection $id could not leave $channel', error);
+      _server._endWait();
+    } finally {
+      hangs.cancel();
+    }
+  }
+
   /// A client event (`client-*`, Echo's `whisper`): to the channel's other
   /// connections. As Pusher Channels requires, only on private and
   /// presence channels this connection has joined.
@@ -1192,14 +1204,7 @@ final class _Connection {
       try {
         await _unsubscribe(channel);
       } on Object {
-        try {
-          await _leave(channel);
-        } on Object catch (error) {
-          _server.onError?.call(
-            'Connection $id could not leave $channel',
-            error,
-          );
-        }
+        await _leaveAgain(channel);
       }
     }
   }

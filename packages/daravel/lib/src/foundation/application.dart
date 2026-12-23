@@ -4366,14 +4366,16 @@ final class Application {
   /// release (serveWith limits what follows there).
   void Function(ServerEngine engine)? _onServed;
 
-  /// Runs since the server started to stop.
-  Stopwatch? _sinceStopping;
+  /// The shutdown timeout of the server that began to stop last, and what
+  /// runs since then.
+  (Duration, Stopwatch)? _serverStop;
 
-  /// Tells this application its server has started to stop: marks it
-  /// draining, then calls what serveWith registered. For the server.
+  /// Tells this application its server has started to stop, within
+  /// [timeout]: marks it draining, then calls what serveWith registered.
+  /// For the server.
   @internal
-  void serverStopping() {
-    _sinceStopping ??= Stopwatch()..start();
+  void serverStopping(Duration timeout) {
+    _serverStop = (timeout, Stopwatch()..start());
     markDraining();
     _onServerStopping?.call();
   }
@@ -4516,15 +4518,16 @@ final class Application {
     // before those of the packages, which some of them use (a broadcaster
     // on Redis).
     await step('the broadcasting server', () {
-      // A server that stopped has told its connections to go: they have what
-      // its drain left of the shutdown timeout. Nobody told those of a server
-      // that still runs (an engine of the caller's own), so no wait for them.
-      final stopping = _sinceStopping;
-      final left = stopping == null
-          ? Duration.zero
-          : _shutdownTimeout(_servedTimeout) - stopping.elapsed;
+      // A server that stopped has told its connections to go. Nobody told
+      // those of one that still runs (an engine of the caller's own), so no
+      // wait for them.
+      final within = switch (_serverStop) {
+        (final timeout, final since) =>
+          _connectionsLeaveWithin(timeout) - since.elapsed,
+        null => Duration.zero,
+      };
       return container.resolved<BroadcastManager>()?.server?.close(
-        within: left.isNegative ? Duration.zero : left,
+        within: within,
       );
     });
     await step(
@@ -4591,6 +4594,18 @@ final class Application {
       );
     });
     return first;
+  }
+
+  /// What the connections of the broadcasting server have of the shutdown
+  /// [timeout] to leave their channels. The rest is for what is released
+  /// after them: a store that hangs keeps a leave waiting, and then its own
+  /// close, which a database is given [DatabaseManager.closeTimeout] for. A
+  /// worker still at it two seconds past [timeout] is killed. At least half
+  /// is theirs.
+  static Duration _connectionsLeaveWithin(Duration timeout) {
+    final half = timeout ~/ 2;
+    const rest = DatabaseManager.closeTimeout;
+    return rest < half ? timeout - rest : half;
   }
 
   /// [left], or a moment when there is less.

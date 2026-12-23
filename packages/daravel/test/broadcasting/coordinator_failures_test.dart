@@ -166,29 +166,93 @@ void main() {
         await Future.wait(sessions);
       });
 
-      test('stops waiting once the state fails, not for a failure of '
-          'before', () async {
+      test('stops waiting once a connection could not leave, its retry '
+          'neither', () async {
         final (failing, staying) = (
           await subscribed('a'),
           await subscribed('b'),
         );
-        // Of before: a join that failed, whose client is gone.
-        channel.failNext('channels', 'join');
-        (await connect()).subscribe('c');
-        await sessions.last;
-        var closed = false;
-        final closing = pusher
-            .close(within: const Duration(minutes: 1))
-            .then((_) => closed = true);
-        await Future<void>.delayed(const Duration(milliseconds: 100));
-        expect(closed, isFalse);
+        final closing = pusher.close(within: const Duration(minutes: 1));
         channel.failAlways('channels', 'leave', channel: 'a');
         await failing.socket.close();
         await closing.timeout(const Duration(seconds: 10));
         expect(relay.closed, isTrue);
+        expect(errors, ['Connection ${failing.socketId} could not leave a']);
         await staying.socket.close();
         await Future.wait(sessions);
       });
+
+      test('stops waiting once the retry of a leave hangs', () async {
+        final (failing, staying) = (
+          await subscribed('a'),
+          await subscribed('b'),
+        );
+        final closing = pusher.close(within: const Duration(minutes: 1));
+        channel
+          ..failNext('channels', 'leave')
+          ..hangs = Completer();
+        await failing.socket.close();
+        await closing.timeout(const Duration(seconds: 10));
+        expect(relay.closed, isTrue);
+        channel.hangs!.complete();
+        await staying.socket.close();
+        await Future.wait(sessions);
+      });
+
+      test('goes on waiting after one failed call: a leave whose retry '
+          'succeeds, a join of a client still connected', () async {
+        final (leaving, staying) = (
+          await subscribed('a'),
+          await subscribed('b'),
+        );
+        final joining = await connect();
+        await joining.next();
+        var closed = false;
+        final closing = pusher
+            .close(within: const Duration(minutes: 1))
+            .then((_) => closed = true);
+        channel.failNext('channels', 'leave');
+        await leaving.socket.close();
+        await sessions.first;
+        channel.failNext('channels', 'join');
+        joining.subscribe('c');
+        await joining.ended;
+        await sessions.last;
+        await pumpEventQueue();
+        expect(closed, isFalse);
+        expect(relay.closed, isFalse);
+        expect(errors, isEmpty);
+        await staying.socket.close();
+        await closing;
+        expect((await info('b'))['occupied'], isFalse);
+      });
+
+      test('waits for nobody when it is not told how long', () async {
+        final client = await subscribed('a');
+        await pusher.close().timeout(const Duration(seconds: 5));
+        expect(relay.closed, isTrue);
+        await client.socket.close();
+        await Future.wait(sessions);
+      });
+
+      test(
+        'called twice, both end once a connection could not leave',
+        () async {
+          final (failing, staying) = (
+            await subscribed('a'),
+            await subscribed('b'),
+          );
+          final closing = [
+            pusher.close(within: const Duration(minutes: 1)),
+            pusher.close(within: const Duration(minutes: 1)),
+          ];
+          channel.failAlways('channels', 'leave', channel: 'a');
+          await failing.socket.close();
+          await Future.wait(closing).timeout(const Duration(seconds: 10));
+          await staying.socket.close();
+          await Future.wait(sessions);
+        },
+      );
     });
 
     test('a coordinator failure while handling a message closes the socket '
@@ -351,6 +415,9 @@ final class _FaultyChannel implements CoordinatorChannel {
 
   final List<(String, String)> _landing = [];
 
+  /// What every other leave waits for, when set.
+  Completer<void>? hangs;
+
   void failAlways(String service, String op, {required String channel}) =>
       _always.add((service, op, channel));
 
@@ -370,6 +437,9 @@ final class _FaultyChannel implements CoordinatorChannel {
     if (_once.remove((service, op)) ||
         _always.contains((service, op, args['channel']))) {
       throw CoordinatorTimeoutException(service, timeout);
+    }
+    if (op == 'leave') {
+      await hangs?.future;
     }
     if (_landing.remove((service, op))) {
       await _inner.call(service, op, args, timeout: timeout);
