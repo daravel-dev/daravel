@@ -1,0 +1,351 @@
+// `dartisan adopt`: the connection it writes is encrypted and checked as the
+// Laravel application's.
+import 'dart:async';
+import 'dart:io';
+
+import 'package:args/command_runner.dart';
+import 'package:daravel/daravel.dart';
+import 'package:daravel_mysql/daravel_mysql.dart';
+import 'package:dartisan_cli/dartisan_cli.dart';
+import 'package:path/path.dart' as p;
+import 'package:test/test.dart';
+
+/// Standard output as a string, for [IOOverrides].
+final class _Out implements Stdout {
+  final StringBuffer text = StringBuffer();
+  @override
+  void writeln([Object? object = '']) => text.writeln(object);
+  @override
+  void write(Object? object) => text.write(object);
+  @override
+  dynamic noSuchMethod(Invocation invocation) => null;
+}
+
+void main() {
+  late Directory laravel;
+  late Directory daravel;
+  late String ca;
+  final key = Encrypter.generateKey();
+
+  setUp(() {
+    laravel = Directory.systemTemp.createTempSync('adopt_tls_laravel');
+    daravel = Directory.systemTemp.createTempSync('adopt_tls_daravel');
+    ca = p.join(laravel.path, 'storage', 'ca.pem');
+    File(ca)
+      ..createSync(recursive: true)
+      ..writeAsStringSync('a CA');
+    File(p.join(laravel.path, 'artisan')).writeAsStringSync('<?php');
+    File(p.join(laravel.path, 'composer.lock')).writeAsStringSync(
+      '{"packages": [{"name": "laravel/framework", "version": "v12.70.1"}]}',
+    );
+  });
+  tearDown(() {
+    laravel.deleteSync(recursive: true);
+    daravel.deleteSync(recursive: true);
+  });
+
+  /// `config/database.php` with [lines] in the block of [connection].
+  void config(String connection, String lines) {
+    File(p.join(laravel.path, 'config', 'database.php'))
+      ..createSync(recursive: true)
+      ..writeAsStringSync('''
+<?php
+
+return [
+    'default' => env('DB_CONNECTION', 'sqlite'),
+    'connections' => [
+        'other' => [
+            'driver' => 'x',
+            'sslmode' => 'disable', // it's not this one ]
+            'url' => env('OTHER_URL'),
+        ],
+        '$connection' => [
+            'driver' => '$connection',
+            'search_path' => 'public',
+            $lines
+        ],
+        'last' => ['sslmode' => 'disable'],
+    ],
+];
+''');
+  }
+
+  /// Runs adopt; what it printed, its code and the connection of the
+  /// application that reads the `.env` it wrote.
+  Future<({int code, String out, Map<String, String> env, ConnectionConfig db})>
+  adopt(String laravelEnv, {String own = '', bool skipDatabase = true}) async {
+    File(p.join(laravel.path, '.env'))
+        .writeAsStringSync('APP_KEY=$key\n$laravelEnv');
+    final target = File(p.join(daravel.path, '.env'))..writeAsStringSync(own);
+    // ignore: close_sinks
+    final out = _Out();
+    final code = await IOOverrides.runZoned(
+      () =>
+          (CommandRunner<int>(
+            'dartisan',
+            'test',
+          )..addCommand(AdoptCommand(root: daravel.path))).run([
+            'adopt',
+            laravel.path,
+            if (skipDatabase) '--skip-database',
+          ]),
+      stdout: () => out,
+    );
+    final env = Env.parse(target.readAsStringSync());
+    final config = DatabaseConfig.fromEnv(
+      Env.fromMap(env),
+      basePath: daravel.path,
+    );
+    return (
+      code: code!,
+      out: '${out.text}',
+      env: env,
+      db: config.connections[config.defaultConnection]!,
+    );
+  }
+
+  /// What the MySQL driver does with [db]: `none`, `encrypted` or
+  /// `verified against <ca>`.
+  String mysqlTls(ConnectionConfig db) {
+    final driver = MySqlDriver.fromConfig('mysql', db);
+    return !driver.secure
+        ? 'none'
+        : driver.verifyServerCertificate
+        ? 'verified against ${driver.sslCa}'
+        : 'encrypted';
+  }
+
+  const mysql = 'DB_CONNECTION=mysql\nDB_HOST=db.internal\nDB_DATABASE=shop\n';
+  const pgsql = 'DB_CONNECTION=pgsql\nDB_HOST=db.internal\nDB_DATABASE=shop\n';
+
+  group('MySQL and MariaDB', () {
+    test('the CA of MYSQL_ATTR_SSL_CA checks the server here too', () async {
+      final result = await adopt('${mysql}MYSQL_ATTR_SSL_CA=$ca\n');
+      expect(result.code, 0);
+      expect(mysqlTls(result.db), 'verified against $ca');
+    });
+
+    test('also when this .env had TLS off and another CA', () async {
+      final result = await adopt(
+        '${mysql}MYSQL_ATTR_SSL_CA=$ca\n',
+        own: 'DB_SSLMODE=disable\nDB_SSLROOTCERT=/old/ca.pem\n',
+      );
+      expect(mysqlTls(result.db), 'verified against $ca');
+    });
+
+    test('a relative path is one of the Laravel project', () async {
+      final result = await adopt('${mysql}MYSQL_ATTR_SSL_CA=storage/ca.pem\n');
+      expect(mysqlTls(result.db), 'verified against $ca');
+    });
+
+    for (final (name, line) in [
+      ('another variable', "Mysql::ATTR_SSL_CA => env('SHOP_CA'),"),
+      ('a path', "PDO::MYSQL_ATTR_SSL_CA => storage_path('ca.pem'),"),
+      (
+        'the option of two PHP versions',
+        '(PHP_VERSION_ID >= 80500 ? Mysql::ATTR_SSL_CA : '
+            "PDO::MYSQL_ATTR_SSL_CA) => env('NONE', base_path('storage/ca.pem')),",
+      ),
+    ]) {
+      test('config/database.php names it by $name', () async {
+        config('mysql', "'options' => array_filter([\n$line\n]),");
+        final result = await adopt('${mysql}SHOP_CA=$ca\n');
+        expect(mysqlTls(result.db), 'verified against $ca');
+      });
+    }
+
+    test('a commented option is none', () async {
+      config('mysql', "// PDO::MYSQL_ATTR_SSL_CA => '/a/ca.pem',");
+      expect(mysqlTls((await adopt(mysql)).db), 'none');
+    });
+
+    test('no CA: no TLS, as in Laravel, and nothing is said', () async {
+      config(
+        'mysql',
+        "'options' => [Mysql::ATTR_SSL_CA => env('MYSQL_ATTR_SSL_CA')],",
+      );
+      final result = await adopt(mysql);
+      expect(mysqlTls(result.db), 'none');
+      expect(result.out, isNot(contains('TLS')));
+    });
+
+    test('a CA that adopt cannot read out is asked for, and the server is '
+        'checked anyway', () async {
+      config('mysql', r"PDO::MYSQL_ATTR_SSL_CA => Tls::ca($region),");
+      final result = await adopt(mysql);
+      expect(mysqlTls(result.db), 'verified against null');
+      expect(result.out, contains('Set DB_SSLROOTCERT'));
+    });
+
+    test('a CA file that is not on this machine is named', () async {
+      final result = await adopt('${mysql}MYSQL_ATTR_SSL_CA=/none/ca.pem\n');
+      expect(mysqlTls(result.db), 'verified against /none/ca.pem');
+      expect(result.out, contains('/none/ca.pem'));
+      expect(result.out, contains('not on this machine'));
+    });
+
+    test('a certificate Laravel does not check: encrypted, and said', () async {
+      config(
+        'mysql',
+        "'options' => [PDO::MYSQL_ATTR_SSL_CA => env('MYSQL_ATTR_SSL_CA'),\n"
+            'PDO::MYSQL_ATTR_SSL_VERIFY_SERVER_CERT => false],',
+      );
+      final result = await adopt('${mysql}MYSQL_ATTR_SSL_CA=$ca\n');
+      expect(mysqlTls(result.db), 'encrypted');
+      expect(result.out, contains('DB_SSLMODE=verify-full'));
+    });
+
+    test('array_filter drops that false, and PDO checks', () async {
+      config(
+        'mysql',
+        "'options' => array_filter([PDO::MYSQL_ATTR_SSL_CA => '$ca',\n"
+            'PDO::MYSQL_ATTR_SSL_VERIFY_SERVER_CERT => false]),',
+      );
+      expect(mysqlTls((await adopt(mysql)).db), 'verified against $ca');
+    });
+
+    test('a client certificate is not supported, and said', () async {
+      config('mysql', "PDO::MYSQL_ATTR_SSL_CERT => '/c.pem',");
+      final result = await adopt(mysql);
+      expect(result.out, contains('client certificate'));
+      expect(mysqlTls(result.db), 'verified against null');
+    });
+  });
+
+  group('PostgreSQL', () {
+    test('sslmode and the files of config/database.php', () async {
+      config(
+        'pgsql',
+        "'sslmode' => 'verify-full',\n"
+            "'sslrootcert' => storage_path('ca.pem'),\n"
+            "'sslcert' => storage_path('ca.pem'),\n"
+            "'sslkey' => env('PG_KEY'),",
+      );
+      final result = await adopt('${pgsql}PG_KEY=storage/ca.pem\n');
+      expect(result.db.options, containsPair('sslmode', 'verify-full'));
+      expect(result.db.options, containsPair('sslrootcert', ca));
+      expect(result.db.options, containsPair('sslcert', ca));
+      expect(result.db.options, containsPair('sslkey', ca));
+    });
+
+    test('the stricter of the .env and config/database.php', () async {
+      config('pgsql', "'sslmode' => 'require',");
+      for (final (env, mode) in [
+        ('', 'require'),
+        ('DB_SSLMODE=prefer\n', 'require'),
+        ('DB_SSLMODE=verify-full\n', 'verify-full'),
+      ]) {
+        final result = await adopt('$pgsql$env');
+        expect(result.db.options['sslmode'], mode, reason: env);
+      }
+    });
+
+    test('require with a CA checks it, as libpq does', () async {
+      final result = await adopt(
+        '${pgsql}DB_SSLMODE=require\nDB_SSLROOTCERT=$ca\n',
+      );
+      expect(result.db.options, containsPair('sslmode', 'verify-full'));
+      expect(result.db.options, containsPair('sslrootcert', ca));
+    });
+
+    test("Laravel's default (prefer) is not dropped without a word", () async {
+      final result = await adopt(pgsql);
+      expect(result.out, contains('DB_SSLMODE=require'));
+      expect(result.db.options['sslmode'], 'disable');
+    });
+
+    test('a stricter mode of this .env stays', () async {
+      final result = await adopt(
+        '${pgsql}DB_SSLMODE=require\n',
+        own: 'DB_SSLMODE=verify-full\nDB_SSLROOTCERT=/own/ca.pem\n',
+      );
+      expect(result.db.options, containsPair('sslmode', 'verify-full'));
+      expect(result.db.options, containsPair('sslrootcert', '/own/ca.pem'));
+    });
+  });
+
+  group('DB_URL', () {
+    test('is taken over, with its TLS settings', () async {
+      final result = await adopt(
+        'DB_CONNECTION=pgsql\n'
+        'DB_URL=postgres://app:p%40ss@db.internal:5433/shop'
+        '?sslmode=verify-ca&sslrootcert=storage/ca.pem&connect_timeout=5\n',
+      );
+      expect(result.db.driver, 'pgsql');
+      expect(result.db.host, 'db.internal');
+      expect(result.db.port, 5433);
+      expect(result.db.password, 'p@ss');
+      expect(result.db.options, containsPair('sslmode', 'verify-full'));
+      expect(result.db.options, containsPair('sslrootcert', ca));
+      expect(result.db.options, containsPair('connect_timeout', 5));
+    });
+
+    test('under the name config/database.php reads', () async {
+      config(
+        'mysql',
+        "'url' => env('DATABASE_URL'),\n"
+            "PDO::MYSQL_ATTR_SSL_CA => env('MYSQL_ATTR_SSL_CA'),",
+      );
+      final result = await adopt(
+        'DB_CONNECTION=mysql\nDATABASE_URL=mysql://app@db.internal/shop\n'
+        'MYSQL_ATTR_SSL_CA=$ca\n',
+      );
+      expect(result.db.host, 'db.internal');
+      expect(mysqlTls(result.db), 'verified against $ca');
+    });
+
+    test('one this .env had does not win over Laravel', () async {
+      final result = await adopt(
+        mysql,
+        own: 'DB_URL=mysql://app@elsewhere/other\n',
+      );
+      expect(result.db.host, 'db.internal');
+    });
+  });
+
+  // DARAVEL_TEST_ADOPT_MYSQL and DARAVEL_TEST_ADOPT_PG: a MySQL or MariaDB
+  // and a PostgreSQL server with TLS (user:password@host:port/database);
+  // DARAVEL_TEST_ADOPT_CA: the CA of their certificates.
+  final servers = {
+    for (final driver in ['mysql', 'pgsql'])
+      driver:
+          Platform.environment[driver == 'mysql'
+              ? 'DARAVEL_TEST_ADOPT_MYSQL'
+              : 'DARAVEL_TEST_ADOPT_PG'] ??
+          '',
+  };
+  final serverCa = Platform.environment['DARAVEL_TEST_ADOPT_CA'] ?? '';
+
+  String envOf(String driver) {
+    final uri = Uri.parse('x://${servers[driver]}');
+    final user = uri.userInfo.split(':');
+    return 'DB_CONNECTION=$driver\nDB_HOST=${uri.host}\nDB_PORT=${uri.port}\n'
+        'DB_DATABASE=${uri.pathSegments.first}\nDB_USERNAME=${user.first}\n'
+        'DB_PASSWORD=${user.last}\n';
+  }
+
+  test('the check connects as the application will (MySQL, MariaDB)', () async {
+    final good = await adopt(
+      '${envOf('mysql')}MYSQL_ATTR_SSL_CA=$serverCa\n',
+      skipDatabase: false,
+    );
+    expect(good.out, contains('Database reachable'));
+    expect(good.code, 0);
+
+    // A CA that did not sign the certificate.
+    final other = p.join(p.dirname(serverCa), 'other-ca.pem');
+    final bad = await adopt(
+      '${envOf('mysql')}MYSQL_ATTR_SSL_CA=$other\n',
+      skipDatabase: false,
+    );
+    expect(bad.code, 1);
+    expect(bad.out, contains('Database unreachable'));
+    expect(bad.env, isEmpty);
+  }, skip: servers['mysql']!.isEmpty || serverCa.isEmpty);
+
+  test('prefer becomes require where the server has TLS', () async {
+    final result = await adopt(envOf('pgsql'), skipDatabase: false);
+    expect(result.out, contains('Database reachable'));
+    expect(result.env['DB_SSLMODE'], 'require');
+  }, skip: servers['pgsql']!.isEmpty);
+}
