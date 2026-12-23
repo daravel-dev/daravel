@@ -406,6 +406,13 @@ final List<Case> cases = [
     ),
   for (final target in [
     'http://a/first',
+    'HTTP://A/first',
+    'https://a/first',
+    'http://a',
+    'http://a?x',
+    'http://a:80/first',
+    'http://u@a/first',
+    'ftp://a/first',
     'http://b/first',
     'http://b:81/first?x=1',
     'HTTP://b/first', //
@@ -693,14 +700,12 @@ final List<Case> cases = [
     maxHeadBytes - 9,
     maxHeadBytes - 8,
     maxHeadBytes - 7,
-    maxHeadBytes + 7,
-    maxHeadBytes + 8,
-    maxHeadBytes + 9,
+    // Without the scheme and the authority at the limit, and beside it.
+    maxHeadBytes - 1,
+    maxHeadBytes,
+    maxHeadBytes + 1,
   ])
-    Case.text(
-      'absolute target of $size',
-      get('http://bbbbbbbb/${'v' * (size - 16)}'),
-    ),
+    Case.text('absolute target of $size', get('http://a/${'v' * (size - 9)}')),
   for (final count in [maxFields - 1, maxFields, maxFields + 1])
     Case.text(
       '$count headers',
@@ -828,6 +833,11 @@ final List<Case> cases = [
   Case.text(
     'upgrade with a length',
     post('Connection: upgrade\r\nContent-Length: 5\r\n', 'hello'),
+  ),
+  Case.text(
+    'upgrade with a body that never comes',
+    // The second request ends its head.
+    'POST /first HTTP/1.1\r\nContent-Length: 5\r\nConnection: upgrade\r\nX: ',
   ),
   Case.text(
     'upgrade with chunks',

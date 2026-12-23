@@ -228,8 +228,6 @@ void main() {
         'host "a..b"',
         r'host "\xe9"',
         r'host "a\\b"',
-        'target http://u@b/first',
-        'target http://u:p@b/first',
         'length 9007199254740992, not read',
       },
     );

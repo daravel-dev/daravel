@@ -39,6 +39,18 @@ final class Sent {
       .substring(0, text.length - body.length)
       .contains(RegExp(r'(?<!\r)\n'));
 
+  /// Whether the target is a URL, and not one of the host in `Host`.
+  late final bool namesAnotherHost = () {
+    final url = RegExp(r'^([^/?#:]*):(?://([^/?#]*))?').firstMatch(target);
+    if (url == null) return false;
+    if (url[2] == null) return !requestLine.startsWith('CONNECT ');
+    final host = values('host').firstOrNull?.trim().toLowerCase();
+    return !const {'http', 'https'}.contains(url[1]!.toLowerCase()) ||
+        url[2]!.isEmpty ||
+        url[2]!.contains('@') ||
+        url[2]!.toLowerCase() != host;
+  }();
+
   /// Name in lower case, value with what is before it.
   final List<(String, String)> fields = [];
 
@@ -225,6 +237,13 @@ final List<Reason> intended = [
     (sent, d) => _refuses(d) && !sent.isHttp10 && sent.values('host').isEmpty,
   ),
   Reason(
+    'a URL of another host',
+    'RFC 9112, 3.2.2: a target that is a whole URL overrules Host. A proxy '
+        'may go by the one and the application by the other, so they have to '
+        'be the same, with http or https and no user.',
+    (sent, d) => _refuses(d) && sent.namesAnotherHost,
+  ),
+  Reason(
     'folded header',
     'RFC 9112, 5.2: a server may refuse obs-fold; a proxy in front may read '
         'the second line as a header of its own.',
@@ -388,7 +407,9 @@ final List<Finding> findings = [
           // Read ahead of its turn behind two requests, dart:io drops it.
           Kind.acceptsMore =>
             d.at > sent.before || sent.before > 1 && d.io == null,
-          Kind.waits || Kind.goesOn => d.at > sent.before,
+          // It waits for the body that dart:io does not look for.
+          Kind.waits => d.at > sent.before || d.io?.body == '' && sent.hasBody,
+          Kind.goesOn => d.at > sent.before,
           Kind.refusesMore => d.io?.body == '' && sent.hasBody,
           _ => false,
         },
@@ -398,6 +419,7 @@ final List<Finding> findings = [
       'upgrade without a handler, "x, upgrade"',
       'upgrade without a handler, "keep-alive, Upgrade"',
       'upgrade without a protocol', 'upgrade with a length',
+      'upgrade with a body that never comes',
       'upgrade with chunks', 'WebSocket with a body',
       'upgrade behind two requests',
       'WebSocket without a key',
@@ -452,7 +474,9 @@ final List<Finding> findings = [
         d.ioAnswer?.status == 431 &&
         (sent.target.contains('://') || sent.connection.length > 1),
     cases: const {
-      'absolute target of 393', 'absolute target of 407', //
+      'absolute target of 393',
+      'absolute target of 399',
+      'absolute target of 400', //
       '12 words of connection',
     },
   ),
