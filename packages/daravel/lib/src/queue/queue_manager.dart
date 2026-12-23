@@ -2718,7 +2718,7 @@ final class _Debounce {
   /// microseconds, which is above all that were counted from an earlier time.
   Future<int> _nextMoment([int above = 0]) => store.raise(
     _countKey,
-    DateTime.now().microsecondsSinceEpoch,
+    Clock.now().microsecondsSinceEpoch,
     above: above,
     ttl: _grace * 2,
   );
