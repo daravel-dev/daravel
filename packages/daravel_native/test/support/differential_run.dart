@@ -40,11 +40,6 @@ final class Pair {
 
   final Side io, core;
 
-  /// How many differed also when they were asked with 1.5 seconds of
-  /// patience, and no longer with 6: a side that stood still for a moment,
-  /// or a difference that comes and goes. To be printed, not hidden.
-  int stalls = 0;
-
   /// With the low limits of [Side.start], or with none.
   static Future<Pair> start({bool limits = true}) async {
     Future<Side> side({required bool core}) => limits
@@ -100,7 +95,13 @@ final class Pair {
           continue;
         }
       }
-      if (unknown.isEmpty && wait == _patience.last) stalls++;
+      // Two that are both late look alike. The second request closes the
+      // connection, so one still open on both sides waits for more, or was
+      // not given the time to answer.
+      if (unknown.isEmpty && wait < _secondLook && !a.closed && !b.closed) {
+        wait = _secondLook;
+        continue;
+      }
       return Verdict(
         reasons,
         unknown,
@@ -119,6 +120,7 @@ final class Pair {
     }
   }
 
+  static const Duration _secondLook = Duration(milliseconds: 400);
   static const List<Duration> _patience = [
     Duration(milliseconds: 1500),
     Duration(seconds: 6),

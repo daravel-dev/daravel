@@ -39,13 +39,14 @@ void main() {
     final quiet = Duration(milliseconds: seconds == null ? 250 : 60);
     final known = <String, int>{};
     final wrong = <String>[];
+    final suspects = <(Case, List<int>)>[];
     var ran = 0, served = 0;
     Iterable<int> numbers() sync* {
       if (number('CASE') case final one?) {
         yield one;
         return;
       }
-      for (var n = 0; wrong.length < 5; n++) {
+      for (var n = 0; suspects.length < 1000; n++) {
         if (seconds == null ? n == 300 : watch.elapsed.inSeconds >= seconds) {
           return;
         }
@@ -61,15 +62,27 @@ void main() {
       for (final reason in verdict.reasons) {
         known.update(reason.name, (count) => count + 1, ifAbsent: () => 1);
       }
-      if (verdict.unknown.isEmpty) return;
+      if (verdict.unknown.isNotEmpty) suspects.add((one, cuts));
+    });
+    // Asked again alone. dart:io accepts one connection in a turn of its
+    // isolate, the core all that wait: on a busy machine a crowd of clients
+    // waits for dart:io alone, for seconds.
+    var cleared = 0;
+    for (final (one, cuts) in suspects) {
+      if (wrong.length == 5) break;
+      final verdict = await pair.compare(one, cuts: cuts);
+      if (verdict.unknown.isEmpty) {
+        cleared++;
+        continue;
+      }
       final (least, smaller) = await _least(pair, one, cuts);
       wrong.add('${verdict.story}\n\nthe least of it:\n${smaller.story}');
       print(least.name);
-    });
+    }
     print(
       'seed $seed: $ran requests in ${watch.elapsed.inSeconds} s, $served '
       'served alike by both, ${Side.connections} connections, '
-      '${pair.stalls} alike only when asked a third time; known differences:\n'
+      '$cleared of ${suspects.length} suspects alike when asked alone; known differences:\n'
       '${(known.entries.toList()..sort((a, b) => b.value - a.value)).map((entry) => '  ${entry.value} ${entry.key}').join('\n')}',
     );
     // A generator whose requests are all refused would show nothing.
