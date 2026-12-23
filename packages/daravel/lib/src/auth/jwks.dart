@@ -465,7 +465,8 @@ final class JwksVerifier {
   /// algorithm is the token's. A token without a `kid` is verified only
   /// when the set has a single key of its algorithm (OpenID Connect Core
   /// §10.1 requires a `kid` otherwise). Longer than 64 KiB, or with
-  /// critical header extensions (`crit`, RFC 7515 §4.1.11), it is refused.
+  /// critical header extensions (`crit`, RFC 7515 §4.1.11) or an unencoded
+  /// payload (`b64`, RFC 7797), it is refused.
   ///
   /// It says who signed the token and for whom, not what kind it is. Where
   /// one provider issues ID tokens and access tokens for the same audience,
@@ -484,7 +485,8 @@ final class JwksVerifier {
     if (!algorithms.any((a) => a.header == algorithm)) {
       throw const JwtException('Unsupported or missing alg header.');
     }
-    if (header.containsKey('crit')) {
+    if (header.containsKey('crit') ||
+        (header.containsKey('b64') && header['b64'] != true)) {
       throw const JwtException('Unsupported critical header.');
     }
     final keys = [

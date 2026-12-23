@@ -297,6 +297,24 @@ void main() {
         refused('Unsupported critical header.'),
       );
     });
+
+    test('an unencoded payload (b64) is refused before any fetch', () async {
+      final v = verifier();
+      for (final b64 in <Object?>[false, 'false', 0, null]) {
+        await expectLater(
+          v.verify(
+            tokenOf(header: {'alg': 'RS256', 'kid': 'made-up', 'b64': b64}),
+          ),
+          refused('Unsupported critical header.'),
+          reason: '$b64',
+        );
+      }
+      expect(fetches, 0);
+      final encoded = tokenOf(
+        header: {'alg': 'RS256', 'kid': 'k1', 'b64': true},
+      );
+      expect((await v.verify(encoded)).subject, 'user-1');
+    });
   });
 
   group('RSA keys', () {
