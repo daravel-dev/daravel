@@ -53,7 +53,29 @@ final class _Only extends Job {
   }
 }
 
+/// Waits for ever for what its middleware asks.
+final class _Stuck extends Job implements JobMiddleware {
+  const _Stuck();
+
+  @override
+  String get jobName => 'stuck';
+
+  @override
+  Duration get timeout => const Duration(milliseconds: 700);
+
+  @override
+  List<JobMiddleware> get middleware => const [_Stuck()];
+
+  @override
+  Map<String, Object?> toJson() => const {};
+
+  @override
+  Future<void> handle(JobContext ctx, [Job? job, JobNext? next]) =>
+      Completer<void>().future;
+}
+
 final List<JobDefinition> _jobs = [
+  JobDefinition('stuck', (_) => const _Stuck()),
   JobDefinition('only', (_) => const _Only()),
   JobDefinition('fails', (_) => const _Fails()),
 ];
@@ -290,6 +312,21 @@ void main() {
           });
         },
       );
+
+      test('a middleware that never goes on: the job fails once its timeout '
+          'has passed, and a worker told to stop stops', () async {
+        final app = await bootRedisQueue(url, engine, _jobs);
+        await app.run(() async {
+          await Queue.push(const _Stuck());
+          final worker = QueueWorker(Queue.manager);
+          Timer(const Duration(milliseconds: 100), worker.stop);
+          await worker
+              .run(const WorkerOptions())
+              .timeout(const Duration(seconds: 5));
+          expect((await failed()).single.exception, contains('has timed out'));
+          expect(await Queue.connection().size('default'), 0);
+        });
+      });
     });
   }
 }

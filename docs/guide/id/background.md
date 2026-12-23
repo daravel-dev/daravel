@@ -296,7 +296,7 @@ membuat isolate sibuk dengan microtask, sehingga timer di sekitar loop itu
 (`timeout`, batas waktu) baru menyala setelah loop selesai.
 
 ### Percobaan, timeout, dan `retry_after`
-<!-- sha256:7c879e4c7e8a -->
+<!-- sha256:74f7d1fd7b06 -->
 
 - Queue database menjalankan setiap job paling sedikit sekali, seperti di
   Laravel, bukan tepat sekali: worker yang kehilangan koneksi setelah job
@@ -336,6 +336,13 @@ membuat isolate sibuk dengan microtask, sehingga timer di sekitar loop itu
   percobaan: `tries` (atau `retryUntil`) menentukan seberapa lama gangguan
   yang dapat dilewati job tersebut. `RateLimitedJob` sementara itu menghitung
   di memori worker sendiri.
+- `timeout` berlaku untuk seluruh percobaan, seperti di Laravel: middleware
+  job ikut dihitung, dan middleware yang menunggu selamanya menggagalkan atau
+  me-release job seperti handler yang demikian. Handler dari percobaan yang
+  dihentikan saat masih di middleware tidak dimulai lagi. Middleware di
+  sekeliling handler yang melewati timeout menerima
+  `TimeoutExceededException` dari `next()`, dan punya 5 detik untuk
+  bersih-bersih.
 - `timeout` bersifat kooperatif: ia menandai job dan membatalkan apa pun
   yang memeriksa `ctx.cancelled` atau token pembatalan, tetapi tidak
   menghentikan kerja sinkron yang berat CPU.
@@ -454,8 +461,9 @@ membuat isolate sibuk dengan microtask, sehingga timer di sekitar loop itu
   - Batas di master dihitung dari saat job *direservasi*, sama dengan
     `retry_after` driver; margin hanya cadangan untuk master yang terlambat
     memutuskan dan untuk pembunuhan itu sendiri (sekitar 0,1 ms). Timeout
-    processor dihitung dari awal `handle`, jadi batas master lebih awal
-    sebesar `fromJson` dan middleware; `HORIZON_KILL_GRACE` menutup selisih normal.
+    processor dihitung dari awal middleware, jadi batas master lebih awal
+    sebesar `fromJson` dan listener `JobProcessing`; `HORIZON_KILL_GRACE`
+    menutup selisih normal.
   - Kerja sinkron yang tidak boleh membuat worker diam sebaiknya dijalankan di
     isolate tersendiri (`Concurrency.run`).
   - Batas yang diketahui: worker di proses atau host lain (server lain,

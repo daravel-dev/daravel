@@ -396,8 +396,12 @@ final class JobProcessor {
   /// How long a release has while the handler still runs.
   static const Duration _releasePatience = Duration(seconds: 10);
 
-  /// How many handlers were given up past their timeout, whatever became of
-  /// their jobs. Any of them may still run, and keep this process alive.
+  /// How long the middleware around a handler past its timeout has to end.
+  static const Duration _unwindPatience = Duration(seconds: 5);
+
+  /// How many handlers, or middleware before them, were given up past the
+  /// timeout, whatever became of their jobs. Any of them may still run, and
+  /// keep this process alive.
   int abandonedHandlers = 0;
 
   /// Processes [queued] from [driver]. [tries]/[backoff] override the job's
@@ -596,6 +600,7 @@ final class JobProcessor {
     // and started attempt 2 beside attempt 1 in this very worker.
     (Object, StackTrace)? stray;
     var running = true;
+    Timer? alarm;
     if (caller != null) {
       ctx.cancellation.follow(caller);
     }
@@ -610,26 +615,48 @@ final class JobProcessor {
             'job',
             (_) async {
               Context.current.hydrate(payload.context);
-              await _runWithMiddleware(ctx, job, () async {
-                // Only this timer is the job's timeout: a TimeoutException
-                // of the handler's own (an HTTP client's) is an ordinary
-                // failure, retried with backoff, as it was not before.
-                ctx.cancellation.expireIn(limit, ctx.givenUp);
+              // The time limit is that of the attempt, middleware included:
+              // one that waits for ever would keep the job reserved, and the
+              // worker, for ever. While the handler runs, the middleware
+              // around it hears of the timeout as the handler's error, and
+              // has [_unwindPatience] to clean up.
+              final handlerGivenUp = Completer<Never>()..future.ignore();
+              final attemptGivenUp = Completer<Never>()..future.ignore();
+              var handling = false;
+              TimeoutExceededException pastLimit() =>
+                  TimeoutExceededException(payload.displayName, limit);
+              void leave() {
+                ctx.cancelled = true;
+                attemptGivenUp.completeError(pastLimit(), StackTrace.current);
+              }
+
+              void giveUp() {
+                if (!timedOut) {
+                  timedOut = true;
+                  abandonedHandlers++;
+                  if (!handling) {
+                    return leave();
+                  }
+                  ctx.cancelled = true;
+                  handlerGivenUp.completeError(pastLimit(), StackTrace.current);
+                } // Else the handler heard of it first, and has ended.
+                alarm = Timer(_unwindPatience, leave);
+              }
+
+              // Only this timer is the job's timeout: a TimeoutException of
+              // the handler's own (an HTTP client's) is an ordinary failure,
+              // retried with backoff.
+              ctx.cancellation.expireIn(limit, ctx.givenUp);
+              alarm = Timer(limit, giveUp);
+              final chain = _runWithMiddleware(ctx, job, () async {
+                if (timedOut) {
+                  // The middleware went on too late: the job was released or
+                  // failed, and may run elsewhere.
+                  throw pastLimit();
+                }
+                handling = true;
                 try {
-                  await job
-                      .handle(ctx)
-                      .timeout(
-                        limit,
-                        onTimeout: () {
-                          ctx.cancelled = true;
-                          abandonedHandlers++;
-                          timedOut = true;
-                          throw TimeoutExceededException(
-                            payload.displayName,
-                            limit,
-                          );
-                        },
-                      );
+                  await Future.any([job.handle(ctx), handlerGivenUp.future]);
                 } on OperationCancelledException {
                   if (!ctx.cancellation.expired) {
                     rethrow;
@@ -637,9 +664,12 @@ final class JobProcessor {
                   // A query stopped at the same moment, heard of before the
                   // timer: the same timeout, with a handler that has ended.
                   timedOut = true;
-                  throw TimeoutExceededException(payload.displayName, limit);
+                  throw pastLimit();
+                } finally {
+                  handling = false;
                 }
               });
+              await Future.any([chain, attemptGivenUp.future]);
             },
             onUncaughtError: (e, s) {
               if (running && stray == null) {
@@ -656,11 +686,19 @@ final class JobProcessor {
           ),
         ),
       );
+    } on OperationCancelledException catch (e, s) {
+      // A middleware's own query, stopped at that moment as the handler's is.
+      timedOut |= ctx.cancellation.expired;
+      error = timedOut
+          ? TimeoutExceededException(payload.displayName, limit)
+          : e;
+      trace = s;
     } catch (e, s) {
       error = e;
       trace = s;
     } finally {
       running = false;
+      alarm?.cancel();
       ctx.cancellation
         ..unfollow()
         ..disarm();

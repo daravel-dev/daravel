@@ -321,6 +321,12 @@ keep the isolate busy with microtasks, so a timer around that loop (a
   application has shut down, the process ends, with whatever the handler
   still did. The same goes for any command whose jobs ran past their
   timeout.
+- The `timeout` is that of the whole attempt, as in Laravel: job middleware
+  counts towards it, and one that waits for ever fails or releases the job
+  like a handler that does. The handler of an attempt given up in its
+  middleware does not begin any more. Middleware around a handler past its
+  timeout gets the `TimeoutExceededException` from `next()`, and has 5 seconds
+  to clean up.
 - A `timeout` is cooperative: it marks the job and cancels what checks
   `ctx.cancelled` or the cancellation token, but it does not stop
   CPU-bound synchronous work.
@@ -409,9 +415,9 @@ keep the isolate busy with microtasks, so a timer around that loop (a
   - The master's limit counts from the job's *reservation*, as the driver's
     `retry_after` does; the margin is only a reserve for the master
     deciding late and the kill (about 0.1 ms). The processor's
-    timeout counts from the start of `handle`, so the master's limit comes
-    earlier by `fromJson` and the middleware; `HORIZON_KILL_GRACE` covers
-    the usual difference.
+    timeout counts from the start of the middleware, so the master's limit
+    comes earlier by `fromJson` and the `JobProcessing` listeners;
+    `HORIZON_KILL_GRACE` covers the usual difference.
   - Synchronous work that must not keep a worker silent belongs in an
     isolate of its own (`Concurrency.run`).
   - Known limits: a worker in another process or on another host (another
