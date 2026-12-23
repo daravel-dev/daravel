@@ -78,22 +78,27 @@ final class CacheJwtDenylist implements JwtDenylist {
   Future<bool> contains(String jti) async {
     final key = '$prefix$jti';
     final store = this.store;
-    return ServiceUnavailableHttpException.guard(() async {
-      try {
-        final revoked = switch (store) {
-          DatabaseStore() => await store.getIntact(key),
-          StrictReadCacheStore() => await store.getStrict(key),
-          _ => await store.get(key),
-        };
-        return revoked != null;
-      } on DamagedCacheEntryException {
-        // A store around it (tags) may keep entries of its own there, which
-        // say nothing about this token.
-        if (store is! FileStore && store is! DatabaseStore) {
-          rethrow;
-        }
+    // One wait: every request with a token asks.
+    try {
+      final revoked = await switch (store) {
+        DatabaseStore() => store.getIntact(key),
+        StrictReadCacheStore() => store.getStrict(key),
+        _ => store.get(key),
+      };
+      return revoked != null;
+    } on ServiceUnavailableHttpException {
+      rethrow;
+    } on Exception catch (error, stack) {
+      // A store around it (tags) may keep entries of its own there, which
+      // say nothing about this token.
+      if (error is DamagedCacheEntryException &&
+          (store is FileStore || store is DatabaseStore)) {
         return true;
       }
-    });
+      Error.throwWithStackTrace(
+        ServiceUnavailableHttpException('Service Unavailable', error),
+        stack,
+      );
+    }
   }
 }

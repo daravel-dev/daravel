@@ -73,6 +73,15 @@ final class Session implements SessionStore {
   /// The id and the text [start] read, when they were a session.
   (String id, String payload)? _loaded;
 
+  /// The id and the text of the session the store held when this request last
+  /// read or wrote it.
+  (String id, String text)? _kept;
+
+  /// Whether an attribute may differ from what [start] read: one was set or
+  /// taken out, or a list or a map in there was handed out, which the
+  /// application can change in place. While it is false nothing did.
+  bool _touched = false;
+
   /// The id the store held a session under when this request last read or
   /// wrote it: [save] stores nothing once that session is gone.
   String? _stored;
@@ -157,6 +166,7 @@ final class Session implements SessionStore {
   @override
   Map<String, Object?> get all {
     _check();
+    _touched = true;
     return Map.unmodifiable(_attributes);
   }
 
@@ -211,7 +221,7 @@ final class Session implements SessionStore {
       if (data != null) {
         _attributes.addAll(data);
         _format = looksPhpSerialized(text) ? 'php' : 'json';
-        _loaded = (_id, text);
+        _loaded = _kept = (_id, text);
         _users = _logins(data);
       }
     }
@@ -265,10 +275,11 @@ final class Session implements SessionStore {
     }
   }
 
-  Future<String> _encrypted(Map<String, Object?> attributes) async {
-    final text = _serialize(attributes);
-    return encrypter == null ? text : await encrypter!.encrypt(text);
-  }
+  Future<String> _encrypted(Map<String, Object?> attributes) =>
+      _sealed(_serialize(attributes));
+
+  Future<String> _sealed(String text) async =>
+      encrypter == null ? text : await encrypter!.encrypt(text);
 
   /// The key of the entry that says under which new id a session goes on. It
   /// is in the store of servers of other versions too: it cannot change.
@@ -383,6 +394,11 @@ final class Session implements SessionStore {
   /// session ([isReadOnly]) is not saved, and neither is one that ended while
   /// this request ran ([isGone]): it would log in again whom a logout has
   /// just logged out.
+  ///
+  /// One whose attributes are what the store holds already is not written
+  /// again where the [handler] can renew it ([RenewingSessionHandler]): it
+  /// lives as long as if it had been, and what another request wrote
+  /// meanwhile stays.
   Future<void> save({Request? request}) async {
     _check();
     if (_readOnly || _gone) {
@@ -395,7 +411,22 @@ final class Session implements SessionStore {
       }
     }
     ageFlashData();
-    var payload = await _encrypted(_attributes);
+    var text = _unchanged ? null : _serialize(_attributes);
+    if (_kept case (final id, final kept)
+        when id == _id && _stored == id && (text ?? kept) == kept) {
+      switch (await _renew()) {
+        case true:
+          _early = null;
+          _started = false;
+          return;
+        case false:
+          _gone = true;
+          return;
+        case null:
+      }
+    }
+    text ??= _serialize(_attributes);
+    var payload = await _sealed(text);
     if (_stored != _id) {
       await handler.write(_id, payload, request: request);
       // A logout may have come between the look and the write.
@@ -405,7 +436,8 @@ final class Session implements SessionStore {
           _gone = true;
           return;
         }
-        payload = await _encrypted(_attributes);
+        text = _serialize(_attributes);
+        payload = await _sealed(text);
         await handler.write(_id, payload, request: request);
       }
       _stored = _id;
@@ -413,8 +445,27 @@ final class Session implements SessionStore {
       _gone = true;
       return;
     }
+    _kept = (_id, text);
     _early = null;
     _started = false;
+  }
+
+  /// Whether the attributes are still those [start] read.
+  bool get _unchanged => !_touched && _loaded != null;
+
+  /// Gives the session in the store its whole life again: whether it is still
+  /// there, or null when it has to be written for that.
+  Future<bool?> _renew() async {
+    final handler = this.handler;
+    if (handler is! RenewingSessionHandler) {
+      return null;
+    }
+    if (encrypter case final encrypter? when encrypter.keys.length > 1) {
+      // It may be encrypted with a key that is on its way out: written again,
+      // it outlives that key.
+      return null;
+    }
+    return handler.renew(_id);
   }
 
   Future<bool> _replace(String payload, Request? request) async {
@@ -500,7 +551,7 @@ final class Session implements SessionStore {
 
   /// Whether [key] holds a non-null value.
   @override
-  bool has(String key) => _get(key) != null;
+  bool has(String key) => _lookup(key).$2 != null;
 
   /// Whether [key] is set, even to null.
   @override
@@ -559,6 +610,7 @@ final class Session implements SessionStore {
   /// Removes every value.
   void flush() {
     _writing('flush()');
+    _touched = true;
     _attributes.clear();
   }
 
@@ -592,6 +644,12 @@ final class Session implements SessionStore {
   /// Laravel's `ageFlashData`: forgets last request's flash data and
   /// marks this request's as old.
   void ageFlashData() {
+    if (_lookup('_flash.old').$2 case List(isEmpty: true)) {
+      if (_lookup('_flash.new').$2 case List(isEmpty: true)) {
+        _writing("put('_flash.old')");
+        return;
+      }
+    }
     for (final key in _stringList('_flash.old')) {
       forget(key);
     }
@@ -612,7 +670,8 @@ final class Session implements SessionStore {
   }
 
   List<String> _stringList(String key) => [
-    for (final item in get<List<Object?>>(key) ?? const <Object?>[]) '$item',
+    if (_lookup(key).$2 case final List<Object?> items)
+      for (final item in items) '$item',
   ];
 
   // -- Token, id and previous URL --------------------------------------------
@@ -742,7 +801,29 @@ final class Session implements SessionStore {
   //
   // `_flash.new` is stored as PHP does: `['_flash' => ['new' => [...]]]`.
 
-  Object? _get(String key) => _lookup(key).$2;
+  /// The value of [key], for the application.
+  Object? _get(String key) {
+    final value = _lookup(key).$2;
+    if (!_isPlain(value)) {
+      _touched = true;
+    }
+    return value;
+  }
+
+  static bool _isPlain(Object? value) => switch (value) {
+    null || String() || num() || bool() => true,
+    _ => false,
+  };
+
+  /// Whether [a] and [b] are stored as the same text, as far as that can be
+  /// said at a glance.
+  static bool _isSame(Object? a, Object? b) => switch (b) {
+    null => a == null,
+    String() || bool() => a == b,
+    // 1 == 1.0, and they are not the same in a store.
+    int() => a is int && a == b,
+    _ => false,
+  };
 
   (bool, Object?) _lookup(String key) {
     _check();
@@ -771,9 +852,13 @@ final class Session implements SessionStore {
         final created = <String, Object?>{};
         node[part] = created;
         node = created;
+        _touched = true;
       }
     }
-    node[parts.last] = value;
+    if (!_isSame(node[parts.last], value) || !node.containsKey(parts.last)) {
+      node[parts.last] = value;
+      _touched = true;
+    }
   }
 
   void _remove(String key) {
@@ -787,7 +872,10 @@ final class Session implements SessionStore {
       }
       node = child;
     }
-    node.remove(parts.last);
+    if (node.containsKey(parts.last)) {
+      node.remove(parts.last);
+      _touched = true;
+    }
   }
 }
 

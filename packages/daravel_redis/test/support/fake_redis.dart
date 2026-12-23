@@ -190,7 +190,8 @@ final class FakeRedis {
             '${args.skip(1).map((key) => _bulk(_live(key))).join()}';
       case 'SET':
         final options = [for (final o in args.skip(3)) o.toUpperCase()];
-        if (options.contains('NX') && _live(args[1]) != null) {
+        if (options.contains('NX') && _live(args[1]) != null ||
+            options.contains('XX') && _live(args[1]) == null) {
           return _bulk(null);
         }
         final px = options.indexOf('PX');
@@ -207,6 +208,16 @@ final class FakeRedis {
         final found = args.skip(1).where((key) => _live(key) != null).toList();
         found.forEach(_data.remove);
         return ':${found.length}\r\n';
+      case 'PEXPIRE':
+        final held = _live(args[1]);
+        if (held == null) {
+          return ':0\r\n';
+        }
+        _data[args[1]] = (
+          held,
+          DateTime.now().add(Duration(milliseconds: int.parse(args[2]))),
+        );
+        return ':1\r\n';
       case 'PTTL':
         final until = _live(args[1]) == null ? null : _data[args[1]]!.$2;
         return until == null

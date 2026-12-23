@@ -92,7 +92,7 @@ void _write(StringBuffer out, Object? root) {
         out.write('a:${value.length}:{');
         _open(open, inside, _Writing.map(value));
       case PhpObject(:final className, :final properties):
-        out.write('O:${utf8.encode(className).length}:"$className":');
+        out.write('O:${_utf8Length(className)}:"$className":');
         out.write('${properties.length}:{');
         _open(open, inside, _Writing.object(value));
       default:
@@ -225,10 +225,21 @@ bool _isCanonicalInt(String key) =>
 void _writeString(StringBuffer out, String value) {
   out
     ..write('s:')
-    ..write(utf8.encode(value).length)
+    ..write(_utf8Length(value))
     ..write(':"')
     ..write(value)
     ..write('";');
+}
+
+/// How many bytes [value] has as UTF-8.
+int _utf8Length(String value) {
+  final units = value.length;
+  for (var i = 0; i < units; i++) {
+    if (value.codeUnitAt(i) >= 0x80) {
+      return utf8.encode(value).length;
+    }
+  }
+  return units;
 }
 
 /// `serialize_precision = -1`: the shortest text that reads back as the
@@ -264,7 +275,7 @@ String _double(double value) {
 /// [phpSerializeMaxDepth] levels. It throws nothing else, whatever [data]
 /// is.
 Object? phpUnserialize(String data) {
-  final reader = _Reader(utf8.encode(data));
+  final reader = _Reader(data, utf8.encode(data));
   final value = reader.read();
   if (reader.offset != reader.bytes.length) {
     throw FormatException(
@@ -295,8 +306,11 @@ bool looksPhpSerialized(String data) =>
     };
 
 final class _Reader {
-  _Reader(List<int> bytes) : bytes = Uint8List.fromList(bytes);
+  _Reader(String data, this.bytes)
+    : _ascii = data.length == bytes.length ? data : null;
 
+  /// What is read, when each character of it is one byte of [bytes].
+  final String? _ascii;
   final Uint8List bytes;
   int offset = 0;
 
@@ -320,16 +334,19 @@ final class _Reader {
           value = digits != '0';
         case 0x69: // i:42;
           _expect(0x3A);
-          final digits = _digits();
+          final number = _shortInt();
+          final digits = number == null ? _digits() : '';
           _expect(0x3B);
-          value = int.parse(digits);
+          value = number ?? int.parse(digits);
         case 0x64: // d:1.5;
           _expect(0x3A);
           final start = offset;
           while (offset < bytes.length && bytes[offset] != 0x3B) {
             offset++;
           }
-          final text = ascii.decode(bytes.sublist(start, offset));
+          final text = ascii.decode(
+            Uint8List.sublistView(bytes, start, offset),
+          );
           _expect(0x3B);
           value = switch (text) {
             'NAN' => double.nan,
@@ -344,7 +361,7 @@ final class _Reader {
           value = text;
         case 0x61: // a:2:{...}
           _expect(0x3A);
-          final count = int.parse(_digits());
+          final count = _int();
           _expect(0x3A);
           _expect(0x7B);
           _open(open, _Reading(count, null));
@@ -353,7 +370,7 @@ final class _Reader {
           _expect(0x3A);
           final className = _string();
           _expect(0x3A);
-          final count = int.parse(_digits());
+          final count = _int();
           _expect(0x3A);
           _expect(0x7B);
           _open(open, _Reading(count, className));
@@ -434,21 +451,48 @@ final class _Reader {
     if (offset == start) {
       throw FormatException('Expected a number', null, offset);
     }
-    return ascii.decode(bytes.sublist(start, offset));
+    return ascii.decode(Uint8List.sublistView(bytes, start, offset));
+  }
+
+  int _int() => _shortInt() ?? int.parse(_digits());
+
+  /// The number at [offset] when it is digits that are sure to fit an int;
+  /// null, and nothing read, for anything else (a sign too).
+  int? _shortInt() {
+    final start = offset;
+    var at = start;
+    var number = 0;
+    while (at < bytes.length) {
+      final digit = bytes[at] - 0x30;
+      if (digit < 0 || digit > 9) {
+        break;
+      }
+      number = number * 10 + digit;
+      at++;
+    }
+    final digits = at - start;
+    if (digits == 0 || digits > 18) {
+      return null;
+    }
+    offset = at;
+    return number;
   }
 
   /// `<len>:"<bytes>"`: the length counts bytes, so the content may hold
   /// any UTF-8 (or a `"`). A length below zero, or above what is left of
   /// the input, is not one.
   String _string() {
-    final length = int.parse(_digits());
+    final length = _int();
     _expect(0x3A);
     _expect(0x22);
     // Compared with what is left, so no sum of the two can wrap.
     if (length < 0 || length > bytes.length - offset) {
       throw FormatException('String runs past the end', null, offset);
     }
-    final value = utf8.decode(bytes.sublist(offset, offset + length));
+    final end = offset + length;
+    final value =
+        _ascii?.substring(offset, end) ??
+        utf8.decode(Uint8List.sublistView(bytes, offset, end));
     offset += length;
     _expect(0x22);
     return value;
