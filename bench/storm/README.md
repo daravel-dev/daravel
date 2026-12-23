@@ -410,6 +410,16 @@ Nothing in `packages/*/lib` was changed. Line numbers are those of 1cccc1556.
    slow readers the memory was 317 MB. Large answers belong in a stream or a
    file; the guide could say what a slow reader costs.
 
+9. **After a storm the server holds nothing back.** A native run with a p99 of
+   76 ms ten seconds after the storm (allowed: 48) made us look, second by second
+   (`auto`, 5x of 4,000/s, cores with little other work). In the second in which
+   the storm ends `auto` stands at 24 and 46 requests per isolate; one second
+   later it is open (65,536), the line is empty and nobody waits for the pool. Two
+   seconds after the end the heap shrinks (208 to 141 MB) with one pause of 23 ms;
+   from then on a timer is at most 12 ms late. The p99 was 27 ms before the storm
+   and 9 and 12 ms after it, and the slowest single request took 410 ms before and
+   459 ms after. The 76 ms did not come back; that run had busy cores.
+
 Not explained in that run: on `dart:io` at 2x and more, 500 to 1,300 uploads whose
 connection was cut without the `503` they were due (`_shedRequest`,
 `server_engine.dart:1621`); none was cut on native below 10x. **Explained** since:
