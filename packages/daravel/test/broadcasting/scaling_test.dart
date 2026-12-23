@@ -431,6 +431,30 @@ void scalingTests({
     await client.close();
   });
 
+  test('a user whose first two connections come at once, on two servers, '
+      'joins: the others are told', () async {
+    final watcher = await connect(0);
+    await joinPresence(watcher, 'presence-room', 0, 'watcher');
+    final missed = <int>[];
+    for (var user = 1; user <= 15; user++) {
+      final tabs = [await connect(0), await connect(1)];
+      await Future.wait([
+        for (final tab in tabs)
+          joinPresence(tab, 'presence-room', user, 'user $user'),
+      ]);
+      try {
+        expect(await memberEvent(watcher), ('member_added', '$user'));
+      } on TimeoutException {
+        missed.add(user);
+        break;
+      }
+      await Future.wait([for (final tab in tabs) tab.close()]);
+      expect(await memberEvent(watcher), ('member_removed', '$user'));
+    }
+    expect(missed, isEmpty, reason: 'joins nobody heard of');
+    await watcher.close();
+  });
+
   test('a cache channel\'s last event reaches a late subscriber of the '
       'other server', () async {
     final (status, _) = await api(0, 'POST', '/apps/$appId/events', {

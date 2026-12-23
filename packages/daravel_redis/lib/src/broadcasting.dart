@@ -354,9 +354,13 @@ return {1, previous}
         }
         final members = await _live(channel);
         return {
-          // The user's first connection on any server.
+          // The user's first connection on any server: the first in join
+          // order, not the only one. Of two that join at once each may see
+          // both, and then neither was the only one. Both may be told as
+          // first; a client hears one of them.
           'added':
-              members.where((m) => m.userId == userId).length == 1 &&
+              members.where((m) => m.userId == userId).firstOrNull?.socket ==
+                  socket &&
               (previous is! String ||
                   _Member.decode(socket, previous).userId != userId),
           'members': _users(members),

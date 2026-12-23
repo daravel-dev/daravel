@@ -396,10 +396,16 @@ final class DatabaseChannelState implements ChannelState {
       return {'added': false, 'members': null};
     }
     final rows = await _members(channel);
+    final first = rows
+        .where((row) => '${row['user_id']}' == userId)
+        .firstOrNull;
     return {
-      // The user's first connection on any server.
+      // The user's first connection on any server. The one with the lowest
+      // id, not the only one: of two that join at once each may see both,
+      // and then neither was the only one. Both may be told as first, when
+      // the lower id commits later; a client hears one of them.
       'added':
-          rows.where((row) => '${row['user_id']}' == userId).length == 1 &&
+          '${first?['socket']}' == socket &&
           (previous == null || '${previous['user_id']}' != userId),
       'members': _users(rows),
     };
