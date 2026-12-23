@@ -892,6 +892,24 @@ in the queue) while the body is still running. `DB_PGSQL_CLIENT=package` tells
 no such error to the transaction, and commits the rest. (`DB.transaction`
 refuses a query that comes too late, see [Querying](#querying).)
 
+`BEGIN` and `SAVEPOINT` go to the server with the first statement after
+them, and `RELEASE SAVEPOINT` with the next one, so they cost no round trip of
+their own. `DB.transaction` still takes its connection at the start: a server
+that cannot be reached is an error before the body runs. What you may notice:
+
+- `now()` and `CURRENT_TIMESTAMP` are the time of the first statement, not of
+  the call of `DB.transaction`.
+- A transaction without a statement sends nothing. Its events are fired and its
+  `afterCommit` callbacks run as always.
+- A transaction that waits before its first statement is not idle for the
+  server yet, so `idle_in_transaction_session_timeout` counts from there.
+- Should the server refuse one of the three, the statement it went with throws
+  that error. Nothing more of the transaction is sent, all of it is rolled back,
+  and the outermost `DB.transaction` throws even when a body caught the error.
+
+An isolation level (`SET TRANSACTION ISOLATION LEVEL …`), `SET LOCAL` and an
+advisory lock work as the first statement, as before.
+
 ### How PostgreSQL may ask for the password
 
 The server chooses how the client logs in, so whoever answers in its place

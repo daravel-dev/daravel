@@ -18,6 +18,7 @@ import 'query/query_ast.dart';
 import 'query/query_builder.dart';
 import 'query/query_grammar.dart';
 import 'query_executor.dart';
+import 'savepoint_executor.dart';
 import 'sql_bindings.dart';
 import 'sqlite_driver.dart';
 
@@ -1159,7 +1160,7 @@ final class DatabaseManager {
       try {
         // This and what ends it below: quick, and never cut half-way.
         await CancellationToken.uncancellable(
-          () => guarded.execute('SAVEPOINT $name'),
+          () => SavepointExecutor.set(guarded, name),
         );
       } catch (error) {
         scope.rolledBack();
@@ -1201,7 +1202,7 @@ final class DatabaseManager {
         // it.
         parent.ensureOpen('RELEASE SAVEPOINT');
         await CancellationToken.uncancellable(
-          () => guarded.execute('RELEASE SAVEPOINT $name'),
+          () => SavepointExecutor.release(guarded, name),
         );
         parent.ensureOpen('RELEASE SAVEPOINT');
       } catch (error) {
@@ -1211,7 +1212,7 @@ final class DatabaseManager {
         if (!parent.isClosed) {
           try {
             await CancellationToken.uncancellable(
-              () => tx.execute('ROLLBACK TO SAVEPOINT $name'),
+              () => SavepointExecutor.rollbackTo(tx, name),
             );
           } on Object catch (rollbackError) {
             // The database ended the transaction itself (SQLite on

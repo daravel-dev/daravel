@@ -5,6 +5,7 @@ import 'package:meta/meta.dart';
 import '../foundation/cancellation.dart';
 import '../foundation/wait_marks.dart';
 import 'column_rows.dart';
+import 'savepoint_executor.dart';
 
 /// SQL dialects known to the framework.
 enum SqlDialect {
@@ -558,7 +559,8 @@ final class PoolExhaustedException extends QueryException {
 /// Laravel's `runQueryCallback` does. The exception is thrown with the
 /// driver's stack trace, or, when the driver failed without one, with the
 /// trace of the call that ran the query.
-final class QueryExceptionExecutor implements ColumnSelect, UnpreparedExecutor {
+final class QueryExceptionExecutor
+    implements ColumnSelect, UnpreparedExecutor, SavepointExecutor {
   /// Wraps [inner], recognising unique violations through [errors].
   QueryExceptionExecutor(this.inner, this.connectionName, this.errors);
 
@@ -649,6 +651,30 @@ final class QueryExceptionExecutor implements ColumnSelect, UnpreparedExecutor {
     sql,
     const <Object?>[],
     () => UnpreparedExecutor.run(inner, sql),
+  );
+
+  @internal
+  @override
+  Future<void> savepoint(String name) => _guarded(
+    'SAVEPOINT $name',
+    const <Object?>[],
+    () => SavepointExecutor.set(inner, name),
+  );
+
+  @internal
+  @override
+  Future<void> releaseSavepoint(String name) => _guarded(
+    'RELEASE SAVEPOINT $name',
+    const <Object?>[],
+    () => SavepointExecutor.release(inner, name),
+  );
+
+  @internal
+  @override
+  Future<void> rollbackToSavepoint(String name) => _guarded(
+    'ROLLBACK TO SAVEPOINT $name',
+    const <Object?>[],
+    () => SavepointExecutor.rollbackTo(inner, name),
   );
 }
 
