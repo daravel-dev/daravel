@@ -98,6 +98,8 @@ void _tests(Map<String, String> env) {
         .withEvents(
           (listen) => listen
             ..listen<PaymentPaid>(events.add)
+            ..listen<PaymentPaidTwice>(events.add)
+            ..listen<PaymentAmountMismatch>(events.add)
             ..listen<PaymentFailed>(events.add),
         )
         .create();
@@ -552,29 +554,138 @@ void _tests(Map<String, String> env) {
     });
   });
 
-  test('the end of an invoice that is not on record is not that of the '
-      'payment', () async {
-    answer = (n, _) => (200, invoice(7));
+  group('a notification about another payment of the order:', () {
+    late MemoryHandler log;
+
+    setUp(() async {
+      log = MemoryHandler();
+      app.container.make<Logger>().addHandler(log);
+      answer = (_, _) => (200, invoice(7));
+      await checkout(gateway: 'xendit');
+    });
+
+    /// As the callback of Xendit.
+    Future<String> tell(String status, int n, {num amount = 50000}) async {
+      final response = await app.handle(
+        Request.fake(
+          method: 'POST',
+          path: '/payments/webhook/xendit',
+          headers: {'x-callback-token': 'tok'},
+          body: jsonEncode({...invoice(n, amount: amount), 'status': status}),
+        ),
+      );
+      expect(response.status, 200);
+      final body = jsonDecode(await response.bodyText()) as Map;
+      return '${body['status']}';
+    }
+
+    Future<(PaymentStatus, String?)> onRecord() async {
+      final payment = (await find())!;
+      return (payment.status, payment.reference);
+    }
+
+    List<String> errors() => [
+      for (final record in log.records)
+        if (record.level == LogLevel.error)
+          '${record.message.split(':').first}: '
+              '${record.context['event_reference']}, on record '
+              '${record.context['reference']}',
+    ];
+
+    test('its end changes nothing, whatever its amount', () async {
+      expect(await tell('EXPIRED', 6), 'ignored');
+      expect(await tell('EXPIRED', 5, amount: 60000), 'ignored');
+      expect(await onRecord(), (PaymentStatus.pending, 'inv-7'));
+      expect(await tell('EXPIRED', 7), 'applied');
+      expect(await onRecord(), (PaymentStatus.expired, 'inv-7'));
+      expect(errors(), isEmpty);
+    });
+
+    test('paid first: it is the payment on record', () async {
+      expect(await tell('PAID', 6), 'applied');
+      expect(await onRecord(), (PaymentStatus.paid, 'inv-6'));
+      expect((events.single as PaymentPaid).payment.reference, 'inv-6');
+      expect(await tell('EXPIRED', 7), 'ignored');
+      expect(await onRecord(), (PaymentStatus.paid, 'inv-6'));
+      expect(errors(), isEmpty);
+    });
+
+    test('paid as well: an event and an error, once', () async {
+      expect(await tell('PAID', 7), 'applied');
+      events.clear();
+      expect(await tell('PAID', 6), 'unchanged');
+      expect(await onRecord(), (PaymentStatus.paid, 'inv-7'));
+      final twice = events.single as PaymentPaidTwice;
+      expect(twice.payment.reference, 'inv-7');
+      expect(twice.event.checkoutReference, 'inv-6');
+      expect(await tell('PAID', 6), 'duplicate');
+      expect(await tell('PAID', 7), 'duplicate');
+      expect(events, hasLength(1));
+      expect(errors(), ['Order paid twice: inv-6, on record inv-7']);
+    });
+
+    test('paid with another amount: an event and an error', () async {
+      expect(await tell('PAID', 6, amount: 60000), 'amountMismatch');
+      expect(await onRecord(), (PaymentStatus.pending, 'inv-7'));
+      expect(events.single, isA<PaymentAmountMismatch>());
+      expect(errors(), [
+        'Payment notification with another amount or currency: '
+            'inv-6, on record inv-7',
+      ]);
+    });
+  });
+
+  test('Xendit: the first invoice is paid while the second is made: both '
+      'are seen', () async {
+    answer = (_, _) => null;
+    await expectLater(checkout(gateway: 'xendit'), throwsA(anything));
+    PaymentEvent paid(String reference) => PaymentEvent(
+      gateway: 'xendit',
+      eventId: '$reference:PAID',
+      orderId: 'ORDER-1',
+      status: PaymentStatus.paid,
+      amount: 50000,
+      currency: 'IDR',
+      reference: reference,
+      checkoutReference: reference,
+    );
+    Future<PaymentOutcome> tell(String reference) =>
+        app.run(() => Payment.manager.apply(paid(reference)));
+    answer = (n, request) async {
+      if (request.method == 'GET') {
+        return (200, <Object?>[]);
+      }
+      expect(await tell('inv-1'), PaymentOutcome.applied);
+      return (200, invoice(n));
+    };
+    await checkout(gateway: 'xendit');
+    expect((await find())!.status, PaymentStatus.paid);
+    expect((await find())!.reference, 'inv-1');
+    expect(await tell('inv-3'), PaymentOutcome.unchanged);
+    expect(events.last, isA<PaymentPaidTwice>());
+  });
+
+  test('without a checkoutReference the order alone decides', () async {
+    answer = (_, _) => (200, invoice(7));
     await checkout(gateway: 'xendit');
     Future<PaymentOutcome> tell(PaymentStatus status, String reference) =>
         app.run(
           () => Payment.manager.apply(
             PaymentEvent(
               gateway: 'xendit',
-              eventId: '$reference:$status',
+              eventId: '$reference:${status.name}',
               orderId: 'ORDER-1',
               status: status,
               amount: 50000,
-              currency: 'IDR',
               reference: reference,
             ),
           ),
         );
-    expect(await tell(PaymentStatus.expired, 'inv-6'), PaymentOutcome.ignored);
-    expect((await find())!.status, PaymentStatus.pending);
-    expect(await tell(PaymentStatus.expired, 'inv-7'), PaymentOutcome.applied);
-    // Money that came is money that came.
-    expect(await tell(PaymentStatus.paid, 'inv-6'), PaymentOutcome.applied);
+    expect(await tell(PaymentStatus.failed, 'tx-1'), PaymentOutcome.applied);
+    expect(await tell(PaymentStatus.paid, 'tx-2'), PaymentOutcome.applied);
+    expect((await find())!.reference, 'inv-7');
+    expect(await tell(PaymentStatus.paid, 'tx-3'), PaymentOutcome.unchanged);
+    expect(events.whereType<PaymentPaidTwice>(), isEmpty);
   });
 
   /// A checkout that is cancelled once its first transaction has committed.

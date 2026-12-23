@@ -198,6 +198,7 @@ final class PaymentEvent {
     this.currency,
     this.paymentType,
     this.reference,
+    this.checkoutReference,
     this.occurredAt,
     this.raw = const {},
   });
@@ -226,6 +227,14 @@ final class PaymentEvent {
 
   /// The gateway's reference.
   final String? reference;
+
+  /// The [PaymentCheckout.reference] of the payment this is about, from a
+  /// gateway that can have several payments for one order and names each the
+  /// same way in both places: Stripe's session, Xendit's invoice. Then
+  /// `PaymentManager.apply` tells the payment on record from another one of
+  /// the order. Null, as Midtrans has it (its checkout gives a Snap token,
+  /// its notification a transaction id): the order alone decides.
+  final String? checkoutReference;
 
   /// When it happened.
   final DateTime? occurredAt;
@@ -274,10 +283,8 @@ abstract interface class PaymentGateway {
 }
 
 /// A [PaymentGateway] that can find a payment it made by the order, for one
-/// that would make a second payment when it is asked twice. The
-/// [PaymentCheckout.reference] it gives must be the [PaymentEvent.reference]
-/// of that payment's notifications: `expired` or `failed` with another one is
-/// not about the payment on record, and is ignored.
+/// that would make a second payment when it is asked twice. Its events should
+/// carry [PaymentEvent.checkoutReference].
 abstract interface class PaymentLookup {
   /// The payment for [request] that can still be paid, or null. Asked before
   /// [PaymentGateway.create] when an earlier attempt has no known end.

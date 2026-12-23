@@ -205,13 +205,21 @@ Atur URL notifikasi setiap gateway ke `https://<aplikasi Anda>/payments/webhook/
    notifikasi, dan notifikasi satu order tidak pernah dianggap milik order
    lain.
 3. **Diperiksa.** Baris pembayaran dikunci; notifikasi dengan mata uang
-   lain atau jumlah lain tidak mengubah apa pun dan mengirim event
-   `PaymentAmountMismatch`. Tanpa mata uang, hanya jumlahnya yang
-   dibandingkan.
+   lain atau jumlah lain tidak mengubah apa pun, mengirim event
+   `PaymentAmountMismatch`, dan meninggalkan error di log. Tanpa mata uang,
+   hanya jumlahnya yang dibandingkan.
 4. **Hanya bergerak maju.** `pending` → `paid`, `failed`, `expired`;
    `failed` atau `expired` → `paid` (pelunasan yang terlambat); `paid` →
-   `refunded`. `pending` yang terlambat setelah `paid` diabaikan,
-   begitu juga berakhirnya invoice Xendit yang bukan invoice di catatan Anda.
+   `refunded`. `pending` yang terlambat setelah `paid` diabaikan.
+5. **Dicocokkan dengan pembayaran di catatan.** Satu order bisa punya dua
+   pembayaran di Stripe atau Xendit, misalnya karena jawaban checkout pertama
+   hilang. Bila pembayaran yang lain dibayar lebih dulu, pembayaran itu
+   menggantikan yang ada di catatan. Bila yang lain itu `failed` atau `expired`,
+   tidak ada yang berubah. Bila keduanya dibayar, catatannya tetap,
+   `PaymentPaidTwice` dikirim, dan sebuah error masuk ke log: kembalikan uang
+   salah satunya. Midtrans menamai pembayaran secara berbeda saat checkout dan di
+   notifikasinya, jadi di sana hanya order yang menentukan. Begitu juga gateway
+   buatan Anda sendiri, kecuali event-nya mengisi `checkoutReference`.
 
 Id order dan event dibatasi 255 karakter Unicode. Webhook yang melampaui
 batas dijawab 400; `Payment.checkout` dan `Payment.manager.apply` dari
@@ -256,7 +264,8 @@ gagal di dasbornya; gunakan `withPayments(unknownOrderStatus: 200)` untuk
 menjawabnya 200 seperti sebelumnya. Pada semua kasus lain jawabannya 200
 (`applied`, `duplicate`, `unchanged`, `ignored`, `amountMismatch`).
 Notifikasi `amountMismatch` yang dikirim ulang diperiksa lagi dan mengirim
-`PaymentAmountMismatch` lagi, jadi listener-nya sebaiknya idempoten.
+`PaymentAmountMismatch` lagi, jadi listener-nya sebaiknya idempoten. Order
+yang dibayar dua kali dijawab `unchanged`.
 
 ## Rekonsiliasi
 <!-- sha256:ec8b78f276ee -->

@@ -189,13 +189,20 @@ Set each gateway's notification URL to `https://<your app>/payments/webhook/<gat
    notifications, and a notification of one order is never taken for
    another's.
 3. **Checked.** The payment row is locked; a notification for another
-   currency or another amount changes nothing and dispatches
-   `PaymentAmountMismatch`. Without a currency, only the amount is
-   compared.
+   currency or another amount changes nothing, dispatches
+   `PaymentAmountMismatch` and leaves an error in the log. Without a
+   currency, only the amount is compared.
 4. **Moved forward only.** `pending` → `paid`, `failed`, `expired`;
    `failed` or `expired` → `paid` (a late settlement); `paid` →
-   `refunded`. A late `pending` after `paid` is ignored,
-   and so is the end of a Xendit invoice other than the one on record.
+   `refunded`. A late `pending` after `paid` is ignored.
+5. **Matched to the payment on record.** An order can have two payments at
+   Stripe or Xendit, for example when the answer to the first checkout was
+   lost. When the other one is paid first, it takes the place of the one on
+   record. When it `failed` or `expired`, nothing changes. When both are paid,
+   the record stays, `PaymentPaidTwice` is dispatched and an error is logged:
+   refund one of them. Midtrans names a payment differently at the checkout and
+   in the notification, so there the order alone decides, and also for a
+   gateway of your own unless its events set `checkoutReference`.
 
 Order and event identifiers are limited to 255 Unicode characters:
 webhooks receive 400 when they exceed this, while application calls to
@@ -240,7 +247,8 @@ until the gateway gives up, and show as failed in its dashboard; pass
 answer is 200 in every other case (`applied`, `duplicate`, `unchanged`,
 `ignored`, `amountMismatch`). An `amountMismatch` notification delivered
 again is checked again and dispatches `PaymentAmountMismatch` again, so
-its listeners should be idempotent.
+its listeners should be idempotent. An order that was paid
+twice answers `unchanged`.
 
 ## Reconciling
 

@@ -1,4 +1,3 @@
-import 'dart:async';
 import 'dart:convert';
 
 import 'package:daravel/daravel.dart';
@@ -279,6 +278,21 @@ final class PaymentPaid {
   final PaymentEvent event;
 }
 
+/// Money came in twice for one order: [event] says that another payment than
+/// the one on record is paid, and the order was paid already. The record stays
+/// as it was. Somebody has to give one of the two back.
+final class PaymentPaidTwice {
+  /// Dispatched when a second payment of the order of [payment] is paid.
+  const PaymentPaidTwice(this.payment, this.event);
+
+  /// The payment on record.
+  final PaymentRecord payment;
+
+  /// The gateway's notification of the other one, which
+  /// [PaymentEvent.checkoutReference] names.
+  final PaymentEvent event;
+}
+
 /// Dispatched after the commit that marked a payment failed.
 final class PaymentFailed {
   /// Dispatched when [payment] failed.
@@ -316,7 +330,7 @@ final class PaymentRefunded {
 }
 
 /// A verified notification whose currency or amount is not the order's:
-/// nothing was changed. Worth an alert.
+/// nothing was changed. An error in the log says so too. Worth an alert.
 final class PaymentAmountMismatch {
   /// Dispatched when a notification's currency or amount differs from
   /// [payment]'s; the payment is left as it was.
@@ -338,12 +352,13 @@ enum PaymentOutcome {
   /// as handled).
   duplicate,
 
-  /// The payment is in that status already.
+  /// The payment is in that status already, or another payment of the order
+  /// was paid as well ([PaymentPaidTwice]).
   unchanged,
 
   /// A move that cannot happen (a late `pending` after `paid`), an event
-  /// that says nothing about the status, or the end of another payment that
-  /// a [PaymentLookup] gateway made for the order.
+  /// that says nothing about the status, or one that another payment of the
+  /// order than the one on record is no longer to be paid.
   ignored,
 
   /// No payment with that order id and gateway.
@@ -441,9 +456,9 @@ final class PaymentManager {
   /// also when the items, methods or URLs are others, since two pages can be
   /// paid twice; while it still asks, this one waits for its answer, up to
   /// 40 seconds, and as long again when that call first looks for an earlier
-  /// payment ([PaymentLookup]); when it has none (the gateway did not answer, the process
-  /// ended), the gateway is asked again in a way that makes no second
-  /// payment where it can tell. An order that is paid, has ended, or has a
+  /// payment ([PaymentLookup]); when it has none (the gateway did not
+  /// answer, the process ended), the gateway is asked again in a way that
+  /// makes no second payment where it can tell. An order that is paid, has ended, or has a
   /// payment of another amount throws [UniqueConstraintViolationException]
   /// before the gateway is asked. When the gateway refuses the payment (a
   /// 4xx other than 408, 409 and 425) no record is left, unless an earlier
@@ -701,7 +716,8 @@ final class PaymentManager {
 
   /// After [PaymentGateway.create] threw [error], or a cancel came before the
   /// gateway was asked (null). A gateway that refused a first attempt, or was
-  /// not asked, has no payment: the row goes, and the order can be sent again. One that
+  /// not asked, has no payment: the row goes, and the order can be sent
+  /// again. One that
   /// answered otherwise is asked with a new key next time, since Stripe
   /// repeats an error too for a key it knows. Without an answer the payment
   /// may be there: the row and its key stay.
@@ -777,8 +793,15 @@ final class PaymentManager {
       }
       throw _Superseded(request.orderId, checkout.reference);
     }
+    // One that is paid keeps the reference it was paid with: an earlier attempt
+    // may have made that payment.
+    final paid =
+        payment.status == PaymentStatus.paid ||
+        payment.status == PaymentStatus.refunded;
     await DB.table(transactionsTable).where('id', row['id']).update({
-      'gateway_reference': checkout.reference,
+      'gateway_reference': paid
+          ? payment.reference ?? checkout.reference
+          : checkout.reference,
       'metadata': attempt.metadata(request.metadata, checkout),
       'updated_at': Clock.now().toUtc(),
     });
@@ -908,6 +931,30 @@ final class PaymentManager {
     );
   }
 
+  /// An error in the log for what a person has to look at, once it is on
+  /// record.
+  static Future<void> _alert(
+    String message,
+    PaymentRecord payment,
+    PaymentEvent event,
+  ) => DB.manager.afterCommit(
+    () => Container.currentOrNull?.tryMake<Logger>()?.error(
+      message,
+      context: {
+        'gateway': event.gateway,
+        'order_id': event.orderId,
+        'event_id': event.eventId,
+        'event_reference': event.reference,
+        'event_amount': event.amount,
+        'event_currency': event.currency,
+        'reference': payment.reference,
+        'amount': payment.amount,
+        'currency': payment.currency,
+        'status': payment.status.name,
+      },
+    ),
+  );
+
   /// The payments that are [PaymentRecord.starting] for longer than
   /// [olderThan], the oldest first: for [reconcile], from a schedule.
   Future<List<PaymentRecord>> starting({
@@ -935,7 +982,15 @@ final class PaymentManager {
   /// while one that found no order, no change or another amount is looked
   /// at again when it comes back (a notification can arrive before its
   /// order is stored). An event without a currency is compared by amount
-  /// only. Deliveries of one event at once wait for each other on the log
+  /// only.
+  ///
+  /// An event with a [PaymentEvent.checkoutReference] can be about another
+  /// payment of the order than the one on record. When that is paid and the
+  /// record is not, it takes its place, with its reference; when both are, the
+  /// record stays and [PaymentPaidTwice] is dispatched; anything else about it
+  /// is [PaymentOutcome.ignored].
+  ///
+  /// Deliveries of one event at once wait for each other on the log
   /// row; should the database still report a deadlock or a serialization
   /// failure, the transaction runs again, up to three times. Events are
   /// dispatched after the commit. Order and event ids longer than 255
@@ -1014,27 +1069,49 @@ final class PaymentManager {
       }
       final amount = event.amount;
       final currency = event.currency;
+      final other =
+          event.checkoutReference != null &&
+          payment.reference != null &&
+          event.checkoutReference != payment.reference;
+      if (other && next != PaymentStatus.paid) {
+        // The customer can still pay the one on record, or has.
+        return PaymentOutcome.ignored;
+      }
       if ((currency != null &&
               currency.toUpperCase() != payment.currency.toUpperCase()) ||
           (amount != null &&
               toMinorUnits(amount, payment.currency) !=
                   toMinorUnits(payment.amount, payment.currency))) {
+        await _alert(
+          'Payment notification with another amount or currency: not applied',
+          payment,
+          event,
+        );
         await Event.dispatchAfterCommit(PaymentAmountMismatch(payment, event));
         return PaymentOutcome.amountMismatch;
       }
-      if ((next == PaymentStatus.expired || next == PaymentStatus.failed) &&
-          _gateways[event.gateway] is PaymentLookup &&
-          payment.reference != null &&
-          event.reference != null &&
-          payment.reference != event.reference) {
-        // Such a gateway can have made two for the order: the other one ended,
-        // and the customer still has this one's page.
-        return PaymentOutcome.ignored;
+      if (other &&
+          (payment.status == PaymentStatus.paid ||
+              payment.status == PaymentStatus.refunded)) {
+        // Handled: the same notification again is no third payment.
+        await log().update({'processed': true});
+        await _alert(
+          'Order paid twice: another payment than the one on record is paid '
+          'too, and one of them has to be refunded',
+          payment,
+          event,
+        );
+        await Event.dispatchAfterCommit(PaymentPaidTwice(payment, event));
+        return PaymentOutcome.unchanged;
       }
-      if (payment.starting && event.reference != null) {
-        // What the checkout's answer would have told.
+      // What the checkout's answer would have told, or the payment of the
+      // order that was paid in place of the one on record.
+      final reference = payment._noAnswer || other
+          ? event.checkoutReference ?? event.reference ?? payment.reference
+          : payment.reference;
+      if (reference != payment.reference) {
         await DB.table(transactionsTable).where('id', payment.id).update({
-          'gateway_reference': event.reference,
+          'gateway_reference': reference,
           'updated_at': now,
         });
       }
@@ -1058,8 +1135,7 @@ final class PaymentManager {
         id: payment.id,
         orderId: payment.orderId,
         gateway: payment.gateway,
-        reference:
-            payment.reference ?? (payment.starting ? event.reference : null),
+        reference: reference,
         amount: payment.amount,
         currency: payment.currency,
         status: next,
