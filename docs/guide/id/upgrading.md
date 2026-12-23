@@ -1,17 +1,16 @@
 <!-- source: upgrading.md -->
-<!-- sha256:90186343fbf3 -->
-# Upgrade ke 1.31
+<!-- sha256:9cb8c6d30dfd -->
+# Upgrade ke 1.32
 
-Halaman ini untuk aplikasi yang berjalan di Daravel 1.30.x dan akan pindah
-ke 1.31. Isinya apa yang harus Anda kerjakan, dimulai dari perubahan yang
-mengenai paling banyak aplikasi. Setiap butir menyebutkan cara mengetahui
-apakah butir itu berlaku untuk Anda, apa yang berubah, dan jalan
-kembalinya. Ini bukan daftar lengkap: daftar lengkapnya ada di
+Halaman ini untuk aplikasi yang berjalan di Daravel 1.31.x dan akan pindah
+ke 1.32. Semua perubahan yang tidak kompatibel di 1.32 disebutkan di sini.
+Setiap butir diawali dengan apa yang harus dikerjakan, dan berlaku untuk Anda
+hanya bila Anda memakai apa yang disebutnya. Daftar lengkapnya ada di
 [changelog](https://github.com/daravel-dev/daravel/blob/main/CHANGELOG.md).
-1.31 mensyaratkan Dart 3.14 atau lebih baru, sama seperti 1.30. Aplikasi
-yang masih di 1.29 mengerjakan [Upgrade ke 1.30](#upgrade-ke-130) di bawah
-lebih dulu, dan yang lanjut ke 1.32 mengerjakan
-[Upgrade ke 1.32](#upgrade-ke-132) sesudahnya.
+1.32 mensyaratkan Dart 3.14 atau lebih baru, sama seperti 1.31. Aplikasi yang
+masih di 1.30 mengerjakan [Upgrade ke 1.31](#upgrade-ke-131) di bawah lebih
+dulu, dan yang masih di 1.29 mengerjakan [Upgrade ke 1.30](#upgrade-ke-130)
+sebelum itu.
 
 Bila pindah dari 1.29 langsung ke 1.32, periksa ini lebih dulu. Semuanya sampai ke
 server tanpa perubahan pada kode atau pengaturannya:
@@ -28,17 +27,8 @@ Pencariannya memakai `git grep`, yang bekerja sama di semua shell dan
 membaca file yang dilacak git. Bila pencarian tidak menemukan apa-apa,
 butir itu tidak berlaku untuk Anda, kecuali disebutkan lain.
 
-## Upgrade ke 1.32
-<!-- sha256:9b469446a558 -->
-
-Bagian ini untuk aplikasi yang berjalan di Daravel 1.31.x. Yang masih di
-1.30 mengerjakan bagian lain halaman ini lebih dulu. Semua perubahan yang
-tidak kompatibel di 1.32 disebutkan di sini. Setiap butir diawali dengan apa
-yang harus dikerjakan, dan berlaku untuk Anda hanya bila Anda memakai apa
-yang disebutnya.
-
-### Yang bisa menghentikan start
-<!-- sha256:8a0541da1a36 -->
+## Yang bisa menghentikan start
+<!-- sha256:3e2f8e2f14c7 -->
 
 - **Ganti `APP_KEY` yang berisi satu byte berulang**, seperti
   `base64:AAAA...A=`, di setiap environment
@@ -91,8 +81,8 @@ yang disebutnya.
   itu (`git grep -n "postgres:" -- "*pubspec.yaml"`). `daravel` kini memerlukannya,
   dan tanpa itu `dart pub upgrade` tidak menemukan solusi.
 
-### Yang gagal saat berjalan
-<!-- sha256:886aed397973 -->
+## Yang gagal saat berjalan
+<!-- sha256:97d1f0601354 -->
 
 - **Apakah halaman error atau layout-nya membaca session?** Cari di tempat view dan
   `withExceptions` Anda berada:
@@ -246,8 +236,8 @@ yang disebutnya.
   `MissingAttributeException` bila `select`-nya tidak memuat key. Dulu tidak ada
   baris yang tersentuh, atau baris milik key yang Anda isikan ke model itu.
 
-### Yang memberi hasil lain, tanpa error
-<!-- sha256:ff346429f02c -->
+## Yang memberi hasil lain, tanpa error
+<!-- sha256:029ba8ad25a6 -->
 
 - **JSON model di SQLite, MySQL, dan MariaDB: timestamp-nya berformat ISO 8601**,
   juga tanpa cast. Bila ada klien yang membaca `2024-01-02 10:20:30`, ubah klien
@@ -256,7 +246,7 @@ yang disebutnya.
   (`git grep -nE "['|](array|list|map)\b|Rules\.(array|list|map)\("`). `array`, `list`,
   atau `map` yang punya rule di bawahnya kini berisi key yang punya rule saja,
   seperti di Laravel sejak versi 9: `'user': 'array', 'user.name': 'string'` memberi
-  `user` dengan `name` saja. Dulu isinya utuh. Untuk mempertahankannya, panggil
+  `user` dengan `name` saja. Untuk mendapat array yang utuh, panggil
   `Validator.includeUnvalidatedArrayKeys()` di `boot` sebuah provider. Bila tidak
   satu pun key yang disebut itu dikirim, induknya juga tidak ada, dan
   `data.map('user')` melempar error: beri `required` pada salah satu key-nya, atau
@@ -347,8 +337,8 @@ yang disebutnya.
 - **`daravel_reverb_client`: `connectionState` menjadi `disconnected` begitu
   `disconnect()` dipanggil**, bukan saat WebSocket sudah tertutup.
 
-### Nama baru
-<!-- sha256:0a6ef2752e9e -->
+## Nama baru
+<!-- sha256:e38228c11f77 -->
 
 Ganti nama milik Anda, atau sembunyikan nama dari package di import-nya, bila
 `dart analyze` melaporkan bentrok:
@@ -364,8 +354,8 @@ Ganti nama milik Anda, atau sembunyikan nama dari package di import-nya, bila
 alias dengan nama itu (`git grep -n "auth\.session'"`), daftarkan sesudah
 `withSession()`, atau beri nama lain.
 
-### Bersama Laravel 8 sampai 11: password lama tidak berlaku lagi
-<!-- sha256:6311b7ac9f03 -->
+## Bersama Laravel 8 sampai 11: password lama tidak berlaku lagi
+<!-- sha256:052fed0e359c -->
 
 Berlaku untuk Anda hanya bila `COMPAT_LARAVEL_VERSION` bernilai 8, 9, 10, atau
 11 (`git grep -n COMPAT_LARAVEL_VERSION`; periksa juga `.env`, yang tidak dilacak
@@ -381,8 +371,8 @@ git). Mulai 12, nilai bawaannya, keduanya sudah berlaku.
 
 Tidak ada pengaturan untuk kembali ke perilaku lama.
 
-### Password baru bisa me-logout perangkat lain milik user
-<!-- sha256:dfe942a13ddb -->
+## Password baru bisa me-logout perangkat lain milik user
+<!-- sha256:e680c3fa1ef2 -->
 
 Berlaku untuk Anda bila user login dengan session, dan tidak mengubah apa pun
 sebelum Anda mengaktifkannya. Saat ini password baru tidak mengakhiri session mana
@@ -413,8 +403,8 @@ Dengan atau tanpa argumen itu, remember cookie yang dibuat dengan key yang kini 
 di `APP_PREVIOUS_KEYS` tetap bisa me-login user-nya. Untuk mengakhiri semuanya,
 hapus key lama dari daftar itu.
 
-### Nama session guard tidak boleh memuat titik
-<!-- sha256:66d446baaea0 -->
+## Nama session guard tidak boleh memuat titik
+<!-- sha256:23d12f58350d -->
 
 Berlaku untuk Anda hanya bila `withAuth` mendaftarkan session guard dengan titik
 di namanya, seperti `my.app`:
@@ -436,8 +426,8 @@ menemukan tempatnya; periksa juga `.env`:
 User guard itu perlu login sekali lagi, termasuk yang memakai "remember me". Jalan
 kembali ke 1.31 adalah nama lama.
 
-### `APP_KEY` berisi satu byte berulang tidak bisa boot
-<!-- sha256:9636668b4f19 -->
+## `APP_KEY` berisi satu byte berulang tidak bisa boot
+<!-- sha256:5d44add051e9 -->
 
 Berlaku untuk Anda hanya bila `APP_KEY` adalah placeholder: satu byte yang
 diulang 32 kali. Dalam base64, kunci seperti itu tampak sebagai empat karakter
@@ -466,8 +456,8 @@ juga login sekali lagi, dan signed URL yang sudah terkirim tidak berlaku lagi.
 
 Tidak ada pengaturan untuk kembali ke perilaku lama.
 
-### PostgreSQL: tanggal di array dan di kolom teks
-<!-- sha256:888b607cc357 -->
+## PostgreSQL: tanggal di array dan di kolom teks
+<!-- sha256:6d63c0d80712 -->
 
 Menyangkut Anda bila aplikasi mengikat `DateTime` ke kolom `text` atau
 `varchar`, atau list-nya ke `timestamp[]`, `text[]`, atau `varchar[]`. Catatan
@@ -518,8 +508,8 @@ COMMIT;
   JSON atau ke teks yang lebih panjang (`jsonb_build_object('at', ?::text)`)
   tetap bertanda kutip: perbaiki di tempatnya.
 
-### `latestOfMany` berisi satu baris, di setiap query
-<!-- sha256:8cb2dfac2c2b -->
+## `latestOfMany` berisi satu baris, di setiap query
+<!-- sha256:4cbb399d57a7 -->
 
 Berlaku untuk Anda bila sebuah model punya relasi seperti itu:
 `git grep -nE "(latest|oldest)OfMany|\.ofMany\("`.
@@ -539,8 +529,8 @@ Sekarang isinya hanya baris terpilih, seperti di Laravel, begitu juga `whereHas`
 
 Lihat [Tambahan untuk relasi](orm.md#tambahan-untuk-relasi).
 
-### Kembali ke 1.31
-<!-- sha256:7e9db8f89c95 -->
+## Kembali ke 1.31
+<!-- sha256:627a6a532b24 -->
 
 Kode Anda kembali bersama package-nya, karena kode yang memakai sesuatu yang baru,
 seperti `authenticateSessions:`, tidak bisa dikompilasi dengan 1.31.
@@ -585,8 +575,19 @@ Selama server dari kedua versi berjalan, seperti pada rolling deploy:
   juga melepas lock milik 1.32, dan 1.31 tidak melepas lock yang diambil 1.32 untuk
   owner berupa angka atau JSON. Lock itu berakhir saat waktunya habis.
 
-## Sebelum deploy
-<!-- sha256:e44e2f0d26e5 -->
+## Upgrade ke 1.31
+<!-- sha256:d7767e6a6632 -->
+
+Bagian ini untuk aplikasi yang berjalan di Daravel 1.30.x, baik berhenti di
+1.31 maupun lanjut ke 1.32. Isinya apa yang harus Anda kerjakan, dimulai dari
+perubahan yang mengenai paling banyak aplikasi. Setiap butir menyebutkan cara
+mengetahui apakah butir itu berlaku untuk Anda, apa yang berubah, dan jalan
+kembalinya; nomor butir di dalamnya adalah nomornya sendiri. Aplikasi yang
+masih di 1.29 mengerjakan [Upgrade ke 1.30](#upgrade-ke-130) di bawah lebih
+dulu.
+
+### Sebelum deploy 1.31
+<!-- sha256:2ffee49dd1b9 -->
 
 1. Baca [Menulis dengan limit, offset, atau
    join](#menulis-dengan-limit-offset-atau-join). Sampai sekarang penulisan
@@ -608,7 +609,7 @@ Selama server dari kedua versi berjalan, seperti pada rolling deploy:
    dart test
    ```
 
-5. Telusuri daftar periksa. Butir-butir berikut sampai ke server produksi
+5. Telusuri butir bernomor di bawah. Butir-butir berikut sampai ke server produksi
    tanpa perubahan pada kode Anda:
    - `migrate` memegang lock di koneksi databasenya sendiri (butir 1).
    - Model memberikan salinan list, map, dan byte miliknya, dan nilai yang
@@ -653,8 +654,8 @@ git, lalu `dart pub get`. Jangan menulis `^1.30.0` untuk itu, karena
 constraint tersebut juga mengizinkan 1.31. 1.31 tidak membawa migration
 sendiri. Bila Anda memakai unique job, baca butir 5 sebelum kembali.
 
-## Menulis dengan limit, offset, atau join
-<!-- sha256:51ce30d6ec0e -->
+### Menulis dengan limit, offset, atau join
+<!-- sha256:624a47dd1419 -->
 
 Yang terdampak: kode yang memanggil `update`, `increment`, `decrement`, atau
 `delete` pada query dengan limit, offset, atau join, baik di `DB.table(...)`,
@@ -702,8 +703,8 @@ Tidak ada pengaturan yang mengembalikan pernyataan SQL yang lama. Daftar
 lengkapnya ada di [Mengubah atau menghapus sebagian
 baris](database.md#mengubah-atau-menghapus-sebagian-baris).
 
-## Periksa policy Anda
-<!-- sha256:3211568e73c2 -->
+### Periksa policy Anda
+<!-- sha256:a4881b48fdfc -->
 
 Yang terdampak: aplikasi dengan policy yang ditulis `dartisan make:policy
 --model` sebelum 1.31, juga lewat `make:model --policy` atau `--all`. Policy
@@ -734,8 +735,8 @@ diketahui:
   user, juga di 1.31. Tidak ada route proyek baru yang menanyakannya; route
   yang Anda tambahkan mungkin menanyakannya.
 
-## Saat Redis mati
-<!-- sha256:d60e6f3b4604 -->
+### Saat Redis mati
+<!-- sha256:1650d1618128 -->
 
 Yang terdampak: aplikasi dengan `daravel_redis`, dan setiap alert, dashboard,
 atau klien yang menghitung jawaban `500`. Selama Redis tidak bisa dihubungi,
@@ -824,8 +825,6 @@ Jalan kembalinya, di tempat Anda membutuhkannya:
 })
 ```
 
-## Daftar periksa
-<!-- sha256:0dad67f14b6b -->
 
 ### 1. `migrate` memegang lock database
 <!-- sha256:fa9c1e53d031 -->
@@ -1382,8 +1381,8 @@ ganti nama milik Anda.
 - `package:daravel_test`: `RedisOutage`, `Storm`, dan `TestRedis`
 - `package:dartisan_cli`: `ApiBreakingCommand` dan `CheckCommand`
 
-## Yang juga perlu diketahui
-<!-- sha256:699b9f90e43f -->
+### Yang juga perlu diketahui untuk 1.31
+<!-- sha256:69b9d052610d -->
 
 - `Retry-After` dari request yang ditolak (load shedding, antrean hashing atau
   konversi yang penuh) bernilai 1, 2, atau 3 detik, yang sebelumnya selalu 1.
@@ -1433,8 +1432,8 @@ ganti nama milik Anda.
 - `DB.transaction` menunggu lock dari unique job yang di-push body-nya tanpa
   `await`, dan di-rollback bila store lock-nya tidak menjawab dalam 10 detik.
 
-## Yang baru
-<!-- sha256:10a6b9709a30 -->
+### Yang baru di 1.31
+<!-- sha256:a588f96adcb8 -->
 
 - `router.post('/orders', orders.store).idempotent()`: request yang dikirim
   lagi dengan `Idempotency-Key` yang sama mendapat jawaban pertama, dan
@@ -1469,10 +1468,10 @@ ganti nama milik Anda.
   [batasannya](deployment.md#engine-http-native-eksperimental).
 
 ## Upgrade ke 1.30
-<!-- sha256:70fe8164982b -->
+<!-- sha256:bdc67ae8748a -->
 
 Bagian ini untuk aplikasi yang berjalan di Daravel 1.29.x, baik berhenti di
-1.30 maupun lanjut ke 1.31. Isinya perubahan 1.30 yang paling mungkin
+1.30 maupun lanjut. Isinya perubahan 1.30 yang paling mungkin
 menghentikan aplikasi seperti itu atau mengubah perilakunya, dari yang
 paling berat, beserta apa yang perlu dilakukan untuk masing-masing; nomor
 butir di dalamnya adalah nomornya sendiri. Baca butir 1 sampai 5 bagian ini

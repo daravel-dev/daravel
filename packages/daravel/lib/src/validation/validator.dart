@@ -206,11 +206,10 @@ final class Validator {
 
   static bool _excludesUnvalidated = true;
 
-  /// Makes [validated] give an array whole again when it has rules below it
-  /// (`'user': 'array', 'user.name': 'string'`), its other keys included,
-  /// as before 1.32. For every validator of the isolate: call it in the
-  /// `boot` of a provider (Laravel's
-  /// `Validator::includeUnvalidatedArrayKeys()`).
+  /// Makes [validated] give an array whole when it has rules below it
+  /// (`'user': 'array', 'user.name': 'string'`), its other keys included.
+  /// For every validator of the isolate: call it in the `boot` of a provider
+  /// (Laravel's `Validator::includeUnvalidatedArrayKeys()`).
   static void includeUnvalidatedArrayKeys() => _excludesUnvalidated = false;
 
   /// The default: [validated] gives an array with rules below it with the

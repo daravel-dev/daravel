@@ -2,18 +2,17 @@
 // Do not edit; run `dart run tool/docs/generate.dart`.
 
 /// `docs/guide/id/upgrading.md`.
-const String pageIdUpgrading = r"""# Upgrade ke 1.31
+const String pageIdUpgrading = r"""# Upgrade ke 1.32
 
-Halaman ini untuk aplikasi yang berjalan di Daravel 1.30.x dan akan pindah
-ke 1.31. Isinya apa yang harus Anda kerjakan, dimulai dari perubahan yang
-mengenai paling banyak aplikasi. Setiap butir menyebutkan cara mengetahui
-apakah butir itu berlaku untuk Anda, apa yang berubah, dan jalan
-kembalinya. Ini bukan daftar lengkap: daftar lengkapnya ada di
+Halaman ini untuk aplikasi yang berjalan di Daravel 1.31.x dan akan pindah
+ke 1.32. Semua perubahan yang tidak kompatibel di 1.32 disebutkan di sini.
+Setiap butir diawali dengan apa yang harus dikerjakan, dan berlaku untuk Anda
+hanya bila Anda memakai apa yang disebutnya. Daftar lengkapnya ada di
 [changelog](https://github.com/daravel-dev/daravel/blob/main/CHANGELOG.md).
-1.31 mensyaratkan Dart 3.14 atau lebih baru, sama seperti 1.30. Aplikasi
-yang masih di 1.29 mengerjakan [Upgrade ke 1.30](#upgrade-ke-130) di bawah
-lebih dulu, dan yang lanjut ke 1.32 mengerjakan
-[Upgrade ke 1.32](#upgrade-ke-132) sesudahnya.
+1.32 mensyaratkan Dart 3.14 atau lebih baru, sama seperti 1.31. Aplikasi yang
+masih di 1.30 mengerjakan [Upgrade ke 1.31](#upgrade-ke-131) di bawah lebih
+dulu, dan yang masih di 1.29 mengerjakan [Upgrade ke 1.30](#upgrade-ke-130)
+sebelum itu.
 
 Bila pindah dari 1.29 langsung ke 1.32, periksa ini lebih dulu. Semuanya sampai ke
 server tanpa perubahan pada kode atau pengaturannya:
@@ -30,15 +29,7 @@ Pencariannya memakai `git grep`, yang bekerja sama di semua shell dan
 membaca file yang dilacak git. Bila pencarian tidak menemukan apa-apa,
 butir itu tidak berlaku untuk Anda, kecuali disebutkan lain.
 
-## Upgrade ke 1.32
-
-Bagian ini untuk aplikasi yang berjalan di Daravel 1.31.x. Yang masih di
-1.30 mengerjakan bagian lain halaman ini lebih dulu. Semua perubahan yang
-tidak kompatibel di 1.32 disebutkan di sini. Setiap butir diawali dengan apa
-yang harus dikerjakan, dan berlaku untuk Anda hanya bila Anda memakai apa
-yang disebutnya.
-
-### Yang bisa menghentikan start
+## Yang bisa menghentikan start
 
 - **Ganti `APP_KEY` yang berisi satu byte berulang**, seperti
   `base64:AAAA...A=`, di setiap environment
@@ -91,7 +82,7 @@ yang disebutnya.
   itu (`git grep -n "postgres:" -- "*pubspec.yaml"`). `daravel` kini memerlukannya,
   dan tanpa itu `dart pub upgrade` tidak menemukan solusi.
 
-### Yang gagal saat berjalan
+## Yang gagal saat berjalan
 
 - **Apakah halaman error atau layout-nya membaca session?** Cari di tempat view dan
   `withExceptions` Anda berada:
@@ -245,7 +236,7 @@ yang disebutnya.
   `MissingAttributeException` bila `select`-nya tidak memuat key. Dulu tidak ada
   baris yang tersentuh, atau baris milik key yang Anda isikan ke model itu.
 
-### Yang memberi hasil lain, tanpa error
+## Yang memberi hasil lain, tanpa error
 
 - **JSON model di SQLite, MySQL, dan MariaDB: timestamp-nya berformat ISO 8601**,
   juga tanpa cast. Bila ada klien yang membaca `2024-01-02 10:20:30`, ubah klien
@@ -254,7 +245,7 @@ yang disebutnya.
   (`git grep -nE "['|](array|list|map)\b|Rules\.(array|list|map)\("`). `array`, `list`,
   atau `map` yang punya rule di bawahnya kini berisi key yang punya rule saja,
   seperti di Laravel sejak versi 9: `'user': 'array', 'user.name': 'string'` memberi
-  `user` dengan `name` saja. Dulu isinya utuh. Untuk mempertahankannya, panggil
+  `user` dengan `name` saja. Untuk mendapat array yang utuh, panggil
   `Validator.includeUnvalidatedArrayKeys()` di `boot` sebuah provider. Bila tidak
   satu pun key yang disebut itu dikirim, induknya juga tidak ada, dan
   `data.map('user')` melempar error: beri `required` pada salah satu key-nya, atau
@@ -345,7 +336,7 @@ yang disebutnya.
 - **`daravel_reverb_client`: `connectionState` menjadi `disconnected` begitu
   `disconnect()` dipanggil**, bukan saat WebSocket sudah tertutup.
 
-### Nama baru
+## Nama baru
 
 Ganti nama milik Anda, atau sembunyikan nama dari package di import-nya, bila
 `dart analyze` melaporkan bentrok:
@@ -361,7 +352,7 @@ Ganti nama milik Anda, atau sembunyikan nama dari package di import-nya, bila
 alias dengan nama itu (`git grep -n "auth\.session'"`), daftarkan sesudah
 `withSession()`, atau beri nama lain.
 
-### Bersama Laravel 8 sampai 11: password lama tidak berlaku lagi
+## Bersama Laravel 8 sampai 11: password lama tidak berlaku lagi
 
 Berlaku untuk Anda hanya bila `COMPAT_LARAVEL_VERSION` bernilai 8, 9, 10, atau
 11 (`git grep -n COMPAT_LARAVEL_VERSION`; periksa juga `.env`, yang tidak dilacak
@@ -377,7 +368,7 @@ git). Mulai 12, nilai bawaannya, keduanya sudah berlaku.
 
 Tidak ada pengaturan untuk kembali ke perilaku lama.
 
-### Password baru bisa me-logout perangkat lain milik user
+## Password baru bisa me-logout perangkat lain milik user
 
 Berlaku untuk Anda bila user login dengan session, dan tidak mengubah apa pun
 sebelum Anda mengaktifkannya. Saat ini password baru tidak mengakhiri session mana
@@ -408,7 +399,7 @@ Dengan atau tanpa argumen itu, remember cookie yang dibuat dengan key yang kini 
 di `APP_PREVIOUS_KEYS` tetap bisa me-login user-nya. Untuk mengakhiri semuanya,
 hapus key lama dari daftar itu.
 
-### Nama session guard tidak boleh memuat titik
+## Nama session guard tidak boleh memuat titik
 
 Berlaku untuk Anda hanya bila `withAuth` mendaftarkan session guard dengan titik
 di namanya, seperti `my.app`:
@@ -430,7 +421,7 @@ menemukan tempatnya; periksa juga `.env`:
 User guard itu perlu login sekali lagi, termasuk yang memakai "remember me". Jalan
 kembali ke 1.31 adalah nama lama.
 
-### `APP_KEY` berisi satu byte berulang tidak bisa boot
+## `APP_KEY` berisi satu byte berulang tidak bisa boot
 
 Berlaku untuk Anda hanya bila `APP_KEY` adalah placeholder: satu byte yang
 diulang 32 kali. Dalam base64, kunci seperti itu tampak sebagai empat karakter
@@ -459,7 +450,7 @@ juga login sekali lagi, dan signed URL yang sudah terkirim tidak berlaku lagi.
 
 Tidak ada pengaturan untuk kembali ke perilaku lama.
 
-### PostgreSQL: tanggal di array dan di kolom teks
+## PostgreSQL: tanggal di array dan di kolom teks
 
 Menyangkut Anda bila aplikasi mengikat `DateTime` ke kolom `text` atau
 `varchar`, atau list-nya ke `timestamp[]`, `text[]`, atau `varchar[]`. Catatan
@@ -510,7 +501,7 @@ COMMIT;
   JSON atau ke teks yang lebih panjang (`jsonb_build_object('at', ?::text)`)
   tetap bertanda kutip: perbaiki di tempatnya.
 
-### `latestOfMany` berisi satu baris, di setiap query
+## `latestOfMany` berisi satu baris, di setiap query
 
 Berlaku untuk Anda bila sebuah model punya relasi seperti itu:
 `git grep -nE "(latest|oldest)OfMany|\.ofMany\("`.
@@ -530,7 +521,7 @@ Sekarang isinya hanya baris terpilih, seperti di Laravel, begitu juga `whereHas`
 
 Lihat [Tambahan untuk relasi](orm.md#tambahan-untuk-relasi).
 
-### Kembali ke 1.31
+## Kembali ke 1.31
 
 Kode Anda kembali bersama package-nya, karena kode yang memakai sesuatu yang baru,
 seperti `authenticateSessions:`, tidak bisa dikompilasi dengan 1.31.
@@ -575,7 +566,17 @@ Selama server dari kedua versi berjalan, seperti pada rolling deploy:
   juga melepas lock milik 1.32, dan 1.31 tidak melepas lock yang diambil 1.32 untuk
   owner berupa angka atau JSON. Lock itu berakhir saat waktunya habis.
 
-## Sebelum deploy
+## Upgrade ke 1.31
+
+Bagian ini untuk aplikasi yang berjalan di Daravel 1.30.x, baik berhenti di
+1.31 maupun lanjut ke 1.32. Isinya apa yang harus Anda kerjakan, dimulai dari
+perubahan yang mengenai paling banyak aplikasi. Setiap butir menyebutkan cara
+mengetahui apakah butir itu berlaku untuk Anda, apa yang berubah, dan jalan
+kembalinya; nomor butir di dalamnya adalah nomornya sendiri. Aplikasi yang
+masih di 1.29 mengerjakan [Upgrade ke 1.30](#upgrade-ke-130) di bawah lebih
+dulu.
+
+### Sebelum deploy 1.31
 
 1. Baca [Menulis dengan limit, offset, atau
    join](#menulis-dengan-limit-offset-atau-join). Sampai sekarang penulisan
@@ -597,7 +598,7 @@ Selama server dari kedua versi berjalan, seperti pada rolling deploy:
    dart test
    ```
 
-5. Telusuri daftar periksa. Butir-butir berikut sampai ke server produksi
+5. Telusuri butir bernomor di bawah. Butir-butir berikut sampai ke server produksi
    tanpa perubahan pada kode Anda:
    - `migrate` memegang lock di koneksi databasenya sendiri (butir 1).
    - Model memberikan salinan list, map, dan byte miliknya, dan nilai yang
@@ -642,7 +643,7 @@ git, lalu `dart pub get`. Jangan menulis `^1.30.0` untuk itu, karena
 constraint tersebut juga mengizinkan 1.31. 1.31 tidak membawa migration
 sendiri. Bila Anda memakai unique job, baca butir 5 sebelum kembali.
 
-## Menulis dengan limit, offset, atau join
+### Menulis dengan limit, offset, atau join
 
 Yang terdampak: kode yang memanggil `update`, `increment`, `decrement`, atau
 `delete` pada query dengan limit, offset, atau join, baik di `DB.table(...)`,
@@ -690,7 +691,7 @@ Tidak ada pengaturan yang mengembalikan pernyataan SQL yang lama. Daftar
 lengkapnya ada di [Mengubah atau menghapus sebagian
 baris](database.md#mengubah-atau-menghapus-sebagian-baris).
 
-## Periksa policy Anda
+### Periksa policy Anda
 
 Yang terdampak: aplikasi dengan policy yang ditulis `dartisan make:policy
 --model` sebelum 1.31, juga lewat `make:model --policy` atau `--all`. Policy
@@ -721,7 +722,7 @@ diketahui:
   user, juga di 1.31. Tidak ada route proyek baru yang menanyakannya; route
   yang Anda tambahkan mungkin menanyakannya.
 
-## Saat Redis mati
+### Saat Redis mati
 
 Yang terdampak: aplikasi dengan `daravel_redis`, dan setiap alert, dashboard,
 atau klien yang menghitung jawaban `500`. Selama Redis tidak bisa dihubungi,
@@ -810,7 +811,6 @@ Jalan kembalinya, di tempat Anda membutuhkannya:
 })
 ```
 
-## Daftar periksa
 
 ### 1. `migrate` memegang lock database
 
@@ -1350,7 +1350,7 @@ ganti nama milik Anda.
 - `package:daravel_test`: `RedisOutage`, `Storm`, dan `TestRedis`
 - `package:dartisan_cli`: `ApiBreakingCommand` dan `CheckCommand`
 
-## Yang juga perlu diketahui
+### Yang juga perlu diketahui untuk 1.31
 
 - `Retry-After` dari request yang ditolak (load shedding, antrean hashing atau
   konversi yang penuh) bernilai 1, 2, atau 3 detik, yang sebelumnya selalu 1.
@@ -1400,7 +1400,7 @@ ganti nama milik Anda.
 - `DB.transaction` menunggu lock dari unique job yang di-push body-nya tanpa
   `await`, dan di-rollback bila store lock-nya tidak menjawab dalam 10 detik.
 
-## Yang baru
+### Yang baru di 1.31
 
 - `router.post('/orders', orders.store).idempotent()`: request yang dikirim
   lagi dengan `Idempotency-Key` yang sama mendapat jawaban pertama, dan
@@ -1437,7 +1437,7 @@ ganti nama milik Anda.
 ## Upgrade ke 1.30
 
 Bagian ini untuk aplikasi yang berjalan di Daravel 1.29.x, baik berhenti di
-1.30 maupun lanjut ke 1.31. Isinya perubahan 1.30 yang paling mungkin
+1.30 maupun lanjut. Isinya perubahan 1.30 yang paling mungkin
 menghentikan aplikasi seperti itu atau mengubah perilakunya, dari yang
 paling berat, beserta apa yang perlu dilakukan untuk masing-masing; nomor
 butir di dalamnya adalah nomornya sendiri. Baca butir 1 sampai 5 bagian ini

@@ -1,13 +1,12 @@
-# Upgrading to 1.31
+# Upgrading to 1.32
 
-This page is for an application that runs on Daravel 1.30.x and moves to
-1.31. It says what you have to do, the changes that reach the most
-applications first. Each item says how to find out whether it concerns
-you, what changes, and the way back. It is not the complete list: that is
+This page is for an application that runs on Daravel 1.31.x and moves to
+1.32. It names every breaking change of 1.32. Each item begins with what to
+do, and concerns you only when you use what it names. The complete list is
 the [changelog](https://github.com/daravel-dev/daravel/blob/main/CHANGELOG.md).
-1.31 requires Dart 3.14 or later, as 1.30 does. An application still on
-1.29 does [Upgrading to 1.30](#upgrading-to-130) below first, and one that
-goes on to 1.32 does [Upgrading to 1.32](#upgrading-to-132) after it.
+1.32 requires Dart 3.14 or later, as 1.31 does. An application still on 1.30
+does [Upgrading to 1.31](#upgrading-to-131) below first, and one on 1.29
+[Upgrading to 1.30](#upgrading-to-130) before that.
 
 Going from 1.29 straight to 1.32, check these first. They reach a server without a
 change to its code or its settings:
@@ -24,14 +23,7 @@ The searches are `git grep`, which works the same in every shell and looks
 at the files git tracks. A search that finds nothing means the item does
 not concern you, unless the item says otherwise.
 
-## Upgrading to 1.32
-
-This part is for an application that runs on Daravel 1.31.x. One still on
-1.30 does the rest of this page first. It names every breaking change of
-1.32. Each item begins with what to do, and concerns you only when you use
-what it names.
-
-### What can stop the start
+## What can stop the start
 
 - **Replace an `APP_KEY` of one repeated byte**, such as `base64:AAAA...A=`, in
   every environment ([below](#an-app_key-of-one-repeated-byte-does-not-boot)).
@@ -82,7 +74,7 @@ what it names.
   (`git grep -n "postgres:" -- "*pubspec.yaml"`). `daravel` needs it now, and
   `dart pub upgrade` finds no solution otherwise.
 
-### What fails while it runs
+## What fails while it runs
 
 - **Does your error page or its layout read the session?** Search where your views
   and `withExceptions` are:
@@ -226,7 +218,7 @@ what it names.
   and `increment()` throw a `MissingAttributeException` when the `select` left the
   key out. They reached no row before, or the row of a key you set on the model.
 
-### What gives another result, without an error
+## What gives another result, without an error
 
 - **JSON of a model on SQLite, MySQL and MariaDB: its timestamps are ISO 8601**,
   also without a cast. If a client parses `2024-01-02 10:20:30`, change it, or give
@@ -235,7 +227,7 @@ what it names.
   (`git grep -nE "['|](array|list|map)\b|Rules\.(array|list|map)\("`). An `array`, `list`
   or `map` with rules below it comes with the keys that have rules, as in Laravel
   since 9: `'user': 'array', 'user.name': 'string'` gives `user` with `name` alone.
-  It came whole. To keep that, call `Validator.includeUnvalidatedArrayKeys()` in
+  To be given the whole array, call `Validator.includeUnvalidatedArrayKeys()` in
   the `boot` of a provider. When none of the named keys was sent, the parent is not
   there either, and `data.map('user')` throws: add `required` to one of the keys,
   or ask `data.has('user')` first.
@@ -317,7 +309,7 @@ what it names.
 - **`daravel_reverb_client`: `connectionState` is `disconnected` as soon as
   `disconnect()` is called**, not when the WebSocket has closed.
 
-### New names
+## New names
 
 Rename yours, or hide the package's name in the import, where `dart analyze`
 reports a clash:
@@ -333,7 +325,7 @@ reports a clash:
 alias with that name (`git grep -n "auth\.session'"`), register it after
 `withSession()`, or give it another name.
 
-### Beside Laravel 8 to 11: an old password counts no more
+## Beside Laravel 8 to 11: an old password counts no more
 
 Concerns you only when `COMPAT_LARAVEL_VERSION` is 8, 9, 10 or 11
 (`git grep -n COMPAT_LARAVEL_VERSION`; look into `.env` too, which git does not
@@ -349,7 +341,7 @@ track). From 12 on, the default, both held already.
 
 There is no setting to go back.
 
-### A new password can log the user's other devices out
+## A new password can log the user's other devices out
 
 Concerns you when users log in with a session, and changes nothing until you turn
 it on. Today a new password ends no session: whoever holds one stays logged in
@@ -380,7 +372,7 @@ With or without it, a remember cookie made with a key that is now in
 `APP_PREVIOUS_KEYS` still logs its user in. To end them all, take the old key out
 of that list.
 
-### A session guard's name cannot hold a dot
+## A session guard's name cannot hold a dot
 
 Concerns you only when `withAuth` registers a session guard with a dot in its
 name, such as `my.app`: `git grep -nE "\.session(<.*>)?\(|SessionGuard(<.*>)?\("` finds
@@ -401,7 +393,7 @@ the places; look into `.env` too:
 The users of that guard log in once more, also those with "remember me". The way
 back to 1.31 is the old name.
 
-### An `APP_KEY` of one repeated byte does not boot
+## An `APP_KEY` of one repeated byte does not boot
 
 Concerns you only when `APP_KEY` is a placeholder: one byte, repeated 32 times.
 In base64 such a key is the same four characters over and over, as in
@@ -428,7 +420,7 @@ session, and signed URLs sent before stop working.
 
 There is no setting to go back.
 
-### PostgreSQL: dates in arrays and in text columns
+## PostgreSQL: dates in arrays and in text columns
 
 Concerns you when the application binds a `DateTime` to a `text` or `varchar`
 column, or a list of them to a `timestamp[]`, `text[]` or `varchar[]`. The
@@ -478,7 +470,7 @@ COMMIT;
   a longer text (`jsonb_build_object('at', ?::text)`) keeps its quotes: correct it
   at its place.
 
-### `latestOfMany` holds one row, in every query
+## `latestOfMany` holds one row, in every query
 
 Concerns you when a model has such a relation:
 `git grep -nE "(latest|oldest)OfMany|\.ofMany\("`.
@@ -496,7 +488,7 @@ as in Laravel, and so do `whereHas`, `withCount` and the other aggregates:
 
 See [More on relations](orm.md#more-on-relations).
 
-### Back to 1.31
+## Back to 1.31
 
 Your code goes back together with the packages, since code that uses something
 new, such as `authenticateSessions:`, does not compile with 1.31.
@@ -538,7 +530,16 @@ While servers of both versions run, as in a rolling deploy:
   server releases the locks of 1.32 too, and 1.31 does not release a lock that 1.32
   took for an owner that is a number or JSON. It ends with its time.
 
-## Before you deploy
+## Upgrading to 1.31
+
+This part is for an application that runs on Daravel 1.30.x, whether it
+stops at 1.31 or goes on to 1.32. It says what you have to do, the changes
+that reach the most applications first. Each item says how to find out
+whether it concerns you, what changes, and the way back; the item numbers
+in it are its own. An application still on 1.29 does
+[Upgrading to 1.30](#upgrading-to-130) below first.
+
+### Before you deploy 1.31
 
 1. Read [Writes with a limit, an offset or a
    join](#writes-with-a-limit-an-offset-or-a-join). Until now they wrote more
@@ -558,7 +559,7 @@ While servers of both versions run, as in a rolling deploy:
    dart test
    ```
 
-5. Go through the checklist. These items reach a production server without
+5. Go through the numbered items below. These reach a production server without
    a change to your code:
    - `migrate` takes a lock on a database connection of its own (item 1).
    - A model gives out copies of its lists, maps and bytes, and a value that
@@ -599,7 +600,7 @@ then `dart pub get`. Do not write `^1.30.0` for it, which allows 1.31 too.
 1.31 brings no migration of its own. If you use unique jobs, read item 5
 before you go back.
 
-## Writes with a limit, an offset or a join
+### Writes with a limit, an offset or a join
 
 Affected: code that calls `update`, `increment`, `decrement` or `delete` on
 a query with a limit, an offset or a join, on `DB.table(...)`, a model
@@ -644,7 +645,7 @@ No setting brings the old statements back. The whole list is in
 [Updating or deleting some of the
 rows](database.md#updating-or-deleting-some-of-the-rows).
 
-## Check your policies
+### Check your policies
 
 Affected: an application with a policy that `dartisan make:policy --model`
 wrote before 1.31, also through `make:model --policy` or `--all`. That
@@ -671,7 +672,7 @@ you mean them (a public catalogue), and write your rule elsewhere, such as
 - The `UserPolicy` of a new project lets everybody `view` a user, also in
   1.31. No route of the new project asks it; one you added may.
 
-## When Redis is down
+### When Redis is down
 
 Affected: an application with `daravel_redis`, and every alert, dashboard
 or client that counts `500` answers. While Redis cannot be reached, or
@@ -755,8 +756,6 @@ The way back, where you need it:
   e.render<CacheUnreachableException>(failed);
 })
 ```
-
-## Checklist
 
 ### 1. `migrate` holds a lock of the database
 
@@ -1265,7 +1264,7 @@ hide the package's name in that file, or rename yours.
 - `package:daravel_test`: `RedisOutage`, `Storm` and `TestRedis`
 - `package:dartisan_cli`: `ApiBreakingCommand` and `CheckCommand`
 
-## Also worth knowing
+### Also worth knowing for 1.31
 
 - `Retry-After` of a refused request (load shedding, a full hashing or
   conversion queue) is 1, 2 or 3 seconds, where it was always 1.
@@ -1310,7 +1309,7 @@ hide the package's name in that file, or rename yours.
   without `await`, and rolls back when the lock store does not answer within
   10 seconds.
 
-## What is new
+### What is new in 1.31
 
 - `router.post('/orders', orders.store).idempotent()`: a request sent again
   with the same `Idempotency-Key` gets the first answer, and the handler does
@@ -1343,7 +1342,7 @@ hide the package's name in that file, or rename yours.
 ## Upgrading to 1.30
 
 This part is for an application that runs on Daravel 1.29.x, whether it
-stops at 1.30 or goes on to 1.31. It lists the changes of 1.30 most likely
+stops at 1.30 or goes on. It lists the changes of 1.30 most likely
 to stop such an application or to change what it does, the most severe
 first, with what to do about each; the item numbers in it are its own.
 Read its items 1 to 5 before you deploy: the first three change what a
