@@ -257,6 +257,31 @@ void main() {
       await hung.firstClosed.timeout(const Duration(seconds: 10));
     });
 
+    test('shadow() has one deadline for the whole answer', () async {
+      final drips = await upstream((socket) {
+        socket.write('HTTP/1.1 200 OK\r\ncontent-length: 1000\r\n\r\n');
+        // A write after the client closed is not this test's failure.
+        socket.done.ignore();
+        final timer = Timer.periodic(
+          const Duration(milliseconds: 100),
+          (_) => socket.write('x'),
+        );
+        addTearDown(timer.cancel);
+      });
+      final proxy = UpstreamProxy(
+        Uri.parse('http://127.0.0.1:${drips.port}'),
+        timeout: const Duration(milliseconds: 400),
+      );
+      addTearDown(proxy.close);
+      expect(
+        await proxy
+            .shadow(Request.fake(), maxBytes: 1024)
+            .timeout(const Duration(seconds: 10)),
+        isNull,
+      );
+      await drips.firstClosed.timeout(const Duration(seconds: 10));
+    });
+
     test(
       'an upstream stalling mid-body ends the response and closes',
       () async {
