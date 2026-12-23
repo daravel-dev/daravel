@@ -79,6 +79,10 @@ void main() {
         await DB.table('broken_level').insert([
           for (var id = 1; id <= 60; id++) {'id': id, 'n': 0},
         ]);
+        // MySQL counts the rows some time after the insert. Until then it takes
+        // the table for empty and reads all of it for `id >= 10`: that waits
+        // for row 1, which the test holds, instead of making a deadlock.
+        await DB.statement('ANALYZE TABLE broken_level');
       });
     });
     tearDown(() async {
