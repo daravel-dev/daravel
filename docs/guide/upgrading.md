@@ -84,8 +84,8 @@ The most common first. Each concerns you only when you use what it names.
   `sum(DB.raw('id'))` is refused as ambiguous when two tables have the column.
   Say which one is meant with `select(['orders.id'])`. With `distinct()` it
   reads the distinct values.
-- **Rename or hide a class of yours** called `PaymentLookup`, `PaymentPaidTwice`
-  or `AuthenticateSessionMiddleware`, where `dart analyze` reports a clash.
+- **Rename or hide a class of yours** called `PaymentFound`, `PaymentLookup`,
+  `PaymentPaidTwice` or `AuthenticateSessionMiddleware`, where `dart analyze` reports a clash.
 
 ### Beside Laravel 8 to 11: an old password counts no more
 

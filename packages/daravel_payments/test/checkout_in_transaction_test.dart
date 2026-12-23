@@ -227,6 +227,87 @@ void _tests(String? postgres) {
     });
   });
 
+  group('in work that outlives its transaction', () {
+    /// What came of a checkout in work that goes on after [around] has
+    /// returned.
+    Future<Object> outlives(
+      Future<void> Function(Future<void> Function() body) around, {
+      Future<PaymentCheckout> Function()? pay,
+    }) async {
+      final came = Completer<Object>();
+      await around(() async {
+        await Future<void>.delayed(const Duration(milliseconds: 300));
+        came.complete(
+          await (pay ?? checkout)().then<Object>(
+            (made) => made,
+            onError: (Object error) => error,
+          ),
+        );
+      });
+      return came.future;
+    }
+
+    for (final connection in [null, 'shop']) {
+      final where = connection == null ? '' : ', on another connection';
+
+      test('refused after its timeout$where', () async {
+        await app.run(() async {
+          final came = await outlives(
+            (body) => expectLater(
+              DB.transaction(
+                body,
+                connection: connection,
+                timeout: const Duration(milliseconds: 100),
+              ),
+              throwsA(anything),
+            ),
+          );
+          await expectLater(Future<Object>.error(came), refused);
+          expect(gateway.asked, 0);
+          expect(await payments(), 0);
+        });
+      });
+
+      test('refused after a cancel$where', () async {
+        await app.run(() async {
+          final token = CancellationToken();
+          Timer(const Duration(milliseconds: 100), token.cancel);
+          final came = await outlives(
+            (body) => expectLater(
+              token.run(() => DB.transaction(body, connection: connection)),
+              throwsA(anything),
+            ),
+            pay: () => CancellationToken.uncancellable(checkout),
+          );
+          await expectLater(Future<Object>.error(came), refused);
+          expect(gateway.asked, 0);
+        });
+      });
+    }
+
+    for (final nested in [false, true]) {
+      test('works after the commit on another connection'
+          '${nested ? ', in a nested one' : ''}', () async {
+        await app.run(() async {
+          final came = await outlives(
+            (body) => DB.transaction(() async {
+              if (nested) {
+                await DB.transaction(
+                  () async => unawaited(body()),
+                  connection: 'shop',
+                );
+              } else {
+                unawaited(body());
+              }
+            }, connection: 'shop'),
+          );
+          expect(came, isA<PaymentCheckout>());
+          expect((await Payment.find('ORDER-1'))?.reference, 'pay-1');
+        });
+      });
+    }
+  });
+
   test('a transaction that rolls back starts no payment', () async {
     await app.run(() async {
       await expectLater(

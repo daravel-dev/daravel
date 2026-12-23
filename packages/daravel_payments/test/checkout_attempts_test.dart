@@ -140,10 +140,11 @@ void _tests(Map<String, String> env) {
   Future<PaymentCheckout> checkout({
     num amount = 50000,
     String gateway = 'stripe',
+    String orderId = 'ORDER-1',
   }) => app.run(
     () => Payment.checkout(
       PaymentRequest(
-        orderId: 'ORDER-1',
+        orderId: orderId,
         amount: amount,
         metadata: const {'cart': 7},
       ),
@@ -322,6 +323,94 @@ void _tests(Map<String, String> env) {
       expect((await find())!.reference, 'inv-3');
     });
   }
+
+  group('an order id that the database takes for another:', () {
+    final loose = env['DB_CONNECTION'] == 'mysql';
+    final others = ['order-1', 'ORDER-1 ', 'ÓRDER-1'];
+    late MemoryHandler log;
+
+    setUp(() async {
+      log = MemoryHandler();
+      app.container.make<Logger>().addHandler(log);
+      await checkout();
+    });
+
+    test('a notification of it is not applied to that one', () async {
+      Future<PaymentOutcome> paid(String orderId) => app.run(
+        () => Payment.manager.apply(
+          PaymentEvent(
+            gateway: 'stripe',
+            // As a gateway may make it: of the order's id.
+            eventId: '$orderId:paid',
+            orderId: orderId,
+            status: PaymentStatus.paid,
+            amount: 50000,
+            currency: 'IDR',
+            reference: 'cs_9',
+            checkoutReference: 'cs_9',
+          ),
+        ),
+      );
+      Future<void> unknown() async {
+        for (final other in others) {
+          expect(await paid(other), PaymentOutcome.unknownOrder, reason: other);
+        }
+      }
+
+      await unknown();
+      expect((await find())!.status, PaymentStatus.pending);
+      expect(events, isEmpty);
+      expect(await paid('ORDER-1'), PaymentOutcome.applied);
+      await unknown();
+      expect(
+        await paid('ORDER-1'),
+        // The log has room for one of two ids that are alike.
+        loose ? PaymentOutcome.unchanged : PaymentOutcome.duplicate,
+      );
+      expect(events, hasLength(1));
+      final alerts = [
+        for (final record in log.records)
+          if (record.level == LogLevel.error)
+            (record.context['order_id'], record.context['order_on_record']),
+      ];
+      expect(alerts, [
+        if (loose)
+          for (final other in [...others, ...others]) (other, 'ORDER-1'),
+      ]);
+    });
+
+    test('its checkout is refused before the gateway is asked, and nothing '
+        'finds the other', () async {
+      for (final other in others) {
+        final started = checkout(orderId: other);
+        if (!loose) {
+          expect((await started).orderId, other);
+          continue;
+        }
+        await expectLater(
+          started,
+          throwsA(
+            isA<DaravelException>().having(
+              (error) => error.message,
+              'message',
+              allOf(
+                contains('[$other]'),
+                contains('[ORDER-1]'),
+                contains('not asked'),
+              ),
+            ),
+          ),
+        );
+        expect(await app.run(() => Payment.find(other)), isNull);
+        expect(
+          await app.run(() => Payment.manager.reconcile(other)),
+          PaymentOutcome.unknownOrder,
+        );
+      }
+      expect(asked, hasLength(loose ? 1 : 4));
+      expect((await find())!.reference, 'cs_1');
+    });
+  });
 
   test('a notification that says nothing of the payment leaves the record '
       'without a reference', () async {
@@ -519,6 +608,64 @@ void _tests(Map<String, String> env) {
   group('Xendit, asked again: ', () {
     /// The requests that would make an invoice.
     int made() => asked.where((one) => one.method == 'POST').length;
+
+    for (final (status, listed) in [('PAID', 1), ('SETTLED', 2)]) {
+      test('an invoice that is $status is recorded, and no other is '
+          'made', () async {
+        answer = (n, request) => request.method == 'GET'
+            // The newest first: one that is still open beside the paid one.
+            ? (
+                200,
+                [
+                  if (listed == 2) invoice(9),
+                  {...invoice(1), 'status': status},
+                ],
+              )
+            : (200, invoice(n));
+        for (var i = 0; i < 2; i++) {
+          await expectLater(
+            checkout(gateway: 'xendit'),
+            throwsA(isA<UniqueConstraintViolationException>()),
+            reason: 'as for any order that is paid',
+          );
+        }
+        expect(made(), 1, reason: 'the one without an answer');
+        final payment = (await find())!;
+        expect(
+          (payment.status, payment.reference),
+          (PaymentStatus.paid, 'inv-1'),
+        );
+        expect((events.single as PaymentPaid).payment.reference, 'inv-1');
+      });
+    }
+
+    test('an invoice paid with another amount: an alert, and no other is '
+        'made', () async {
+      answer = (n, request) => request.method == 'GET'
+          ? (
+              200,
+              [
+                {...invoice(1, amount: 60000), 'status': 'PAID'},
+              ],
+            )
+          : (200, invoice(n));
+      for (var i = 0; i < 2; i++) {
+        await expectLater(
+          checkout(gateway: 'xendit').timeout(const Duration(seconds: 5)),
+          throwsA(
+            isA<DaravelException>().having(
+              (error) => error.message,
+              'message',
+              allOf(contains('ORDER-1'), contains('amountMismatch')),
+            ),
+          ),
+        );
+      }
+      expect(made(), 1);
+      expect(events, everyElement(isA<PaymentAmountMismatch>()));
+      expect(events, hasLength(2));
+      expect((await find())!.starting, isTrue);
+    });
 
     setUp(() async {
       Clock.fake(DateTime.utc(2026, 12, 23, 8));
@@ -765,6 +912,43 @@ void _tests(Map<String, String> env) {
       'reference': 'cs_1',
     });
     expect('${line.context} ${line.error}', isNot(contains('sk_test')));
+  });
+
+  test('the answer cannot be recorded and the turn is over: no page beside '
+      'that of the call that took over', () async {
+    final log = MemoryHandler();
+    app.container.make<Logger>().addHandler(log);
+    Clock.fake(DateTime.utc(2026, 12, 23, 8));
+    final asking = Completer<void>();
+    final free = Completer<void>();
+    answer = (n, _) async {
+      if (n == 1) {
+        asking.complete();
+        await free.future;
+      }
+      return session(n);
+    };
+    final first = expectLater(
+      checkout(),
+      throwsA(
+        isA<DaravelException>().having(
+          (error) => error.message,
+          'message',
+          allOf(contains('ORDER-1'), contains('cs_1')),
+        ),
+      ),
+    );
+    await asking.future;
+    Clock.travel(const Duration(seconds: 41));
+    expect((await checkout(amount: 60000)).reference, 'cs_2');
+    await app.run(
+      () => DB.statement('DROP TABLE ${PaymentManager.transactionsTable}'),
+    );
+    free.complete();
+    await first;
+    final line = log.records.singleWhere((r) => r.level == LogLevel.error);
+    expect(line.message, startsWith('Payment started'));
+    expect(line.context['reference'], 'cs_1');
   });
 
   test('cancelled before the gateway is asked again: nobody waits', () async {

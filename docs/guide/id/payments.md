@@ -40,7 +40,7 @@ Key tidak pernah muncul di response atau log: konfigurasi hanya
 menampilkan apakah setiap gateway sudah dikonfigurasi.
 
 ## Menerima pembayaran
-<!-- sha256:9ca60d9d382b -->
+<!-- sha256:5d61f48162d9 -->
 
 <!-- include: packages/daravel_payments/test/guide_examples_test.dart#payments-checkout -->
 ```dart
@@ -101,7 +101,8 @@ final checkout = await Payment.checkout(
 Kode yang mungkin berjalan di dalam transaksi pemanggilnya bisa menunggu commit
 dengan `DB.afterCommit(() async { ... })`. Callback itu mengikuti
 transaksi di koneksi default, dan error dari checkout sampai ke pemanggil
-transaksi yang sudah di-commit. Transaksi milik test `refreshDatabase` tidak
+transaksi yang sudah di-commit. Pekerjaan yang masih berjalan setelah transaksinya
+berakhir tanpa commit (`timeout`-nya lewat, atau dibatalkan) juga ditolak. Transaksi milik test `refreshDatabase` tidak
 dihitung.
 
 Yang terjadi pada checkout yang tidak berakhir baik:
@@ -111,7 +112,10 @@ Yang terjadi pada checkout yang tidak berakhir baik:
   notifikasi untuk order itu diterapkan padanya. Biarkan pelanggan mencoba lagi
   dengan order yang sama: Stripe menerima `Idempotency-Key` yang sama dan
   memberikan sesi yang sudah dibuatnya, invoice yang sudah ada di Xendit dicari
-  lewat order-nya, dan Midtrans mengganti token sebuah order selama metode
+  lewat order-nya (bila invoice itu sudah dibayar, pembayarannya dicatat `paid`,
+  invoice lain tidak dibuat, dan percobaan itu ditolak seperti untuk order yang
+  sudah dibayar; invoice yang uangnya dikembalikan tetap terlihat dibayar di
+  Xendit), dan Midtrans mengganti token sebuah order selama metode
   pembayaran belum dipilih. Di route dengan
   [`.idempotent()`](routing.md#percobaan-ulang-yang-aman), error yang sudah dijawab
   aplikasi Anda tetap menjadi jawaban untuk `Idempotency-Key` itu: client
@@ -134,13 +138,15 @@ Yang terjadi pada checkout yang tidak berakhir baik:
   `PaymentAmountMismatch`.
 - **Anda beralih ke gateway lain** setelah satu gateway tidak menjawab: masing-masing
   punya catatan sendiri, dan `Payment.find` memberikan yang sudah mendapat jawaban.
-- **Database gagal setelah gateway menjawab.** Anda tetap menerima checkout-nya,
+- **Database gagal setelah gateway menjawab.** Bila sudah lewat 40 detik,
+  panggilan lain mungkin sudah memberikan halamannya, jadi `DaravelException`
+  dilempar. Selain itu Anda tetap menerima checkout-nya,
   dan error di log, `Payment started, but the answer of the gateway is not
   recorded`, memuat gateway, id order, dan referensi dari gateway. Catatan yang
   dibuat sebelum gateway ditanya tetap menemukan ordernya.
 
 ## Notifikasi
-<!-- sha256:5f01796a49c3 -->
+<!-- sha256:86c6ec63b472 -->
 
 Atur URL notifikasi setiap gateway ke `https://<aplikasi Anda>/payments/webhook/<gateway>`:
 `/payments/webhook/midtrans`, `/xendit`, atau `/stripe`. Setiap notifikasi:
@@ -231,15 +237,24 @@ dihubungi. Id event Midtrans memuat id order, id transaksi, dan status,
 sehingga dengan Midtrans id order tetap jauh di bawah batas itu: Midtrans
 sendiri mengizinkan 50 karakter untuk id order Snap
 (`transaction_details.order_id`,
-https://docs.midtrans.com/reference/json-objects). Pada MySQL, id event
-yang hanya berbeda huruf besar-kecil dianggap satu event menurut kolasi
-bawaan, sedangkan PostgreSQL dan SQLite membedakannya. Payload JSON log disimpan utuh
+https://docs.midtrans.com/reference/json-objects). Pada MySQL dan
+MariaDB, id event dari satu order yang hanya berbeda huruf besar-kecil dianggap satu
+event menurut kolasi bawaan, sedangkan PostgreSQL dan SQLite membedakannya. Di
+sana, id order pada satu gateway harus berbeda lebih dari huruf besar-kecil, aksen,
+atau spasi di akhir: `Payment.checkout` menolak yang kedua dengan
+`DaravelException`, dan notifikasi untuknya menjadi `unknownOrder` dengan error di
+log. Payload JSON log disimpan utuh
 hingga 65.535 byte UTF-8; selebihnya hanya menyimpan
 `{"truncated":true,"bytes":N}`. Event untuk listener aplikasi tetap membawa
 payload mentahnya. Tidak diperlukan migrasi skema.
 
 Event dikirim setelah commit, sehingga listener melihat pembayaran yang
-sudah tersimpan:
+sudah tersimpan. Event hanya dikirim sekali dan tidak disimpan: bila proses
+berakhir di antara commit dan listener Anda, bila jawaban database atas commit
+hilang, atau bila listener gagal, pembayarannya `paid` dan tidak ada notifikasi
+yang membawa event itu lagi. Buat job terjadwal, misalnya setiap jam, yang mencari
+pembayaran di `payment_transactions` yang `paid` sementara order-nya belum, lalu
+melakukan hal yang sama dengan listener:
 
 <!-- include: packages/daravel_payments/test/guide_examples_test.dart#payments-listeners -->
 ```dart

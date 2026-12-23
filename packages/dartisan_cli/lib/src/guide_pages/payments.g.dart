@@ -98,7 +98,8 @@ final checkout = await Payment.checkout(
 Code that may run inside a transaction of its caller can wait for the commit with
 `DB.afterCommit(() async { ... })`. That follows the transaction on the
 default connection, and an error of the checkout then reaches the caller of a
-transaction that has committed. The transaction of a `refreshDatabase` test does
+transaction that has committed. Work that goes on after a transaction ended
+without a commit (its `timeout` passed, it was cancelled) is refused too. The transaction of a `refreshDatabase` test does
 not count.
 
 What becomes of a checkout that does not end well:
@@ -107,7 +108,9 @@ What becomes of a checkout that does not end well:
   `pending` with `starting` true and without a reference, and a notification for
   the order applies to it. Let the customer try again with the same order:
   Stripe gets the same `Idempotency-Key` and gives the session it has made, an
-  invoice that Xendit has is found by the order, and Midtrans replaces the token
+  invoice that Xendit has is found by the order (when that one is paid already,
+  the payment is recorded as paid, no other is made, and the try is refused as for
+  any paid order; Xendit shows a refunded invoice as paid), and Midtrans replaces the token
   of an order as long as no payment method was chosen. On a route with
   [`.idempotent()`](routing.md#safe-retries) an error your application answered
   with stays the answer to that `Idempotency-Key`: the client sends a new one
@@ -127,7 +130,9 @@ What becomes of a checkout that does not end well:
   the first page was made and is paid, that is a `PaymentAmountMismatch`.
 - **You ask another gateway** after one that did not answer: each has its own
   record, and `Payment.find` gives the one with an answer.
-- **The database fails once the gateway has answered.** You still get the
+- **The database fails once the gateway has answered.** Unless more than 40
+  seconds have passed, after which another call may have its page out and a
+  `DaravelException` is thrown, you still get the
   checkout, and an error in the log, `Payment started, but the answer of the
   gateway is not recorded`, has the gateway, the order id and the gateway's
   reference. The record from before the question finds the order.
@@ -218,15 +223,23 @@ before the gateway or the database is reached. A Midtrans event id holds
 the order id, the transaction id and the status, so with Midtrans an
 order id stays well under that: Midtrans itself allows 50 characters for
 a Snap order id (`transaction_details.order_id`,
-https://docs.midtrans.com/reference/json-objects). On MySQL, event ids
-that differ only in letter case are one event under the default
-collation, while PostgreSQL and SQLite keep them apart.
+https://docs.midtrans.com/reference/json-objects). On MySQL and MariaDB,
+event ids of one order that differ only in letter case are one event under the
+default collation, while PostgreSQL and SQLite keep them apart. There, order ids
+at one gateway must differ in more than letter case, accents or spaces at the end:
+`Payment.checkout` refuses the second one with a `DaravelException`, and a
+notification for it is an `unknownOrder` with an error in the log.
 The JSON log payload is stored intact up to 65,535 UTF-8 bytes; larger
 payloads store only `{"truncated":true,"bytes":N}`. The event passed to
 application listeners retains its raw payload. No schema migration is needed.
 
 Events are dispatched after the commit, so a listener sees the stored
-payment:
+payment. They are dispatched once and not kept: when the process ends between the
+commit and your listener, when the database's answer to the commit is lost, or when
+the listener fails, the payment is `paid` and no notification brings the event
+again. Let a scheduled job, every hour say, look for payments in
+`payment_transactions` that are `paid` while their order is not, and do for them
+what the listener does:
 
 <!-- include: packages/daravel_payments/test/guide_examples_test.dart#payments-listeners -->
 ```dart
