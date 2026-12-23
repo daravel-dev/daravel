@@ -211,10 +211,10 @@ abstract final class DB {
   /// excluding refreshDatabase's wrapper.
   static bool get inApplicationTransaction => manager.inApplicationTransaction;
 
-  /// Runs [callback] once the transaction on the default connection has
-  /// committed, the outermost one for nested calls, and drops it when that
-  /// rolls back; outside a transaction it runs at once (`DB::afterCommit`).
-  /// See [DatabaseManager.afterCommit].
+  /// Runs [callback] once the transaction around it has committed, on
+  /// whatever connection (for a savepoint, its outermost level), and drops
+  /// it when that rolls back; outside a transaction it runs at once
+  /// (`DB::afterCommit`). See [DatabaseManager.afterCommit].
   static Future<void> afterCommit(FutureOr<void> Function() callback) =>
       manager.afterCommit(callback);
 

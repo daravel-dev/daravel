@@ -84,6 +84,36 @@ void main() {
     }, timeout: const Timeout(Duration(seconds: 5)));
   }
 
+  // The roles are on the default connection, so they are committed already.
+  test('a transaction on another connection does not hold it back', () async {
+    final dir = Directory.systemTemp.createTempSync('other_permissions_');
+    addTearDown(() => dir.delete(recursive: true));
+    final app = Application.configure(basePath: dir.path)
+        .withEnv({'APP_ENV': 'testing', 'DB_DATABASE': ':memory:'})
+        .withDatabaseConnection(
+          'legacy',
+          (_) => const ConnectionConfig(driver: 'sqlite', database: ':memory:'),
+        )
+        .create();
+    await app.boot();
+    addTearDown(app.shutdown);
+    await app.run(() async {
+      final shared = CacheRepository(MemoryStore());
+      final registrar = PermissionRegistrar(
+        const PermissionConfig(),
+        () => shared,
+      );
+      await expectLater(
+        DB.transaction(() async {
+          await registrar.forgetCachedPermissions();
+          throw StateError('no');
+        }, connection: 'legacy'),
+        throwsStateError,
+      );
+      expect(await shared.get<int>('daravel_permission:version'), isNotNull);
+    });
+  });
+
   for (final fail in [false, true]) {
     test('late invalidation waits for COMMIT (failure: $fail)', () async {
       final driver = _CommitGate();

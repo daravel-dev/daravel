@@ -178,7 +178,7 @@ final class PendingDispatch implements Future<Object?> {
   /// A dispatch of [job], pushed in a microtask.
   PendingDispatch(this._manager, this.job) {
     final db = _manager.database;
-    if (db == null || !db.inTransaction) {
+    if (db == null || !db.callbacksWait) {
       scheduleMicrotask(_start);
       return;
     }
@@ -189,7 +189,7 @@ final class PendingDispatch implements Future<Object?> {
       _start();
       started.complete();
     });
-    unawaited(db.holdOpen(() => started.future));
+    unawaited(db.holdOpen(() => started.future, innermost: true));
   }
 
   final QueueManager _manager;
@@ -1713,7 +1713,7 @@ final class QueueManager {
     }
     final db = database;
     if ((afterCommit ?? config.afterCommit) && db != null) {
-      if (!db.inTransaction) {
+      if (!db.callbacksWait) {
         if (db.transactionLost) {
           // Cancelled work that goes on hears of it, as at a query.
           CancellationToken.current?.throwIfCancelled();
@@ -1753,6 +1753,7 @@ final class QueueManager {
           ? await _takeLocks(job, delay)
           : await db.holdOpen(
               () => _takeLocks(job, delay, take),
+              innermost: true,
               orFail:
                   'The transaction was rolled back: its body returned while '
                   'the unique lock of the job ${job.displayName} was being '
@@ -1955,7 +1956,7 @@ final class QueueManager {
       }
     } catch (_) {
       // The store may have the key, and only its answer is lost.
-      if (take == null || database!.inTransaction) {
+      if (take == null || database!.callbacksWait) {
         await locks.release();
       } else if (take.rolledBack) {
         // Not waited for, here or by the next push: on a database of one
@@ -2043,12 +2044,17 @@ final class QueueManager {
           ..owner = token
           ..replaced = replaced
           ..undoDebounce = undo;
+        // Now: the body of the transaction may end while the push runs.
+        final inTransaction =
+            driver is DatabaseQueue &&
+                driver.db.inTransactionOn(driver.connection) ||
+            keys.isInTransaction;
         // The sync queue runs the job here, and a cancel must reach it.
         final id = driver is SyncQueue
             ? await pushed()
             : await CancellationToken.uncancellable(pushed);
         final db = database;
-        if (db != null && (driver is DatabaseQueue || keys.isInTransaction)) {
+        if (db != null && inTransaction) {
           // The row is there once the transaction around it commits, and a
           // statement that fails in one would end it.
           await db.afterCommit(() => _own(keys, locks));

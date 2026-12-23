@@ -1462,7 +1462,7 @@ input yang masuk ke SQL tetap dijaga oleh binding dan lint
 `no_sql_string_interpolation`.
 
 ## Query
-<!-- sha256:9ad934d4c347 -->
+<!-- sha256:2743bc8fdb43 -->
 
 <!-- include: packages/daravel/test/docs/guide_examples_test.dart#query -->
 ```dart
@@ -1487,7 +1487,10 @@ callback after-commit (`DB.afterCommit(callback)`, yang dipakai job di queue
 dan `Event.dispatchAfterCommit`) hanya berjalan saat transaksi terluar
 di-commit, dan langsung berjalan di luar transaksi. `DB.afterRollback(callback)`
 adalah kebalikannya: membatalkan pekerjaan di luar database saat level-nya
-di-rollback.
+di-rollback. Keduanya mengikuti transaksi tempat mereka dipanggil, di koneksi
+mana pun (`DB.transaction(..., connection: 'legacy')`). Di transaksi yang
+berada di dalam transaksi koneksi lain, yang diikuti adalah transaksi yang
+paling dalam, seperti di Laravel.
 
 `DB.transactionLevel()` menyebutkan berapa level yang sedang terbuka
 (`DB::transactionLevel()` dari Laravel: 0 di luar, 1 di dalam transaksi,

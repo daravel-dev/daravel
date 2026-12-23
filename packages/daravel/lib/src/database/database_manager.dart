@@ -499,11 +499,16 @@ final class DatabaseManager {
   bool inTransactionOn([String? connection]) =>
       _activeScope(connection)?.callbackScope.isClosed == false;
 
-  /// Whether the default connection's transaction of this zone has rolled
+  /// Whether [afterCommit] has an open transaction body to wait for in this
+  /// zone, on whatever connection.
+  @internal
+  bool get callbacksWait => _innermost?.callbackScope.isClosed == false;
+
+  /// Whether the transaction [afterCommit] waits for in this zone has rolled
   /// back, or can only do that (its timeout passed, its work was cancelled).
   @internal
   bool get transactionLost =>
-      _activeScope(null)?.callbackScope.outcome == _Outcome.rolledBack;
+      _innermost?.callbackScope.outcome == _Outcome.rolledBack;
 
   /// Whether this manager still counts the transaction of the current zone
   /// on [connection] (the default connection when `null`) as open: false
@@ -548,6 +553,18 @@ final class DatabaseManager {
             scope.connectionName == (name ?? config.defaultConnection)
         ? scope
         : null;
+  }
+
+  /// The innermost transaction of the current zone on this manager, whatever
+  /// its connection: the one a callback belongs to, as in Laravel, whose
+  /// `DatabaseTransactionsManager` holds those of every connection and gives
+  /// a callback to the last.
+  _TransactionScope? get _innermost {
+    var scope = Zone.current[_scopeKey] as _TransactionScope?;
+    while (scope != null && !identical(scope.owner, this)) {
+      scope = scope._parent ?? scope.enclosing;
+    }
+    return scope;
   }
 
   /// Current savepoint depth (0 outside, 1 in the outer transaction).
@@ -1079,15 +1096,18 @@ final class DatabaseManager {
   /// instead of committing without it. With [unheard], work that fails rolls
   /// it back with its own error if that returns true once the body has
   /// returned: nothing awaits the work, so nothing else would tell the
-  /// application. Outside a transaction [work] just runs.
+  /// application. Outside a transaction [work] just runs. The transaction is
+  /// that on [connection], or with [innermost] the one [afterCommit] takes.
   @internal
   Future<T> holdOpen<T>(
     Future<T> Function() work, {
     String? connection,
+    bool innermost = false,
     String? orFail,
     bool Function()? unheard,
   }) {
-    final scope = _activeScope(connection)?.callbackScope;
+    final scope =
+        (innermost ? _innermost : _activeScope(connection))?.callbackScope;
     if (scope == null || scope.isClosed) {
       return work();
     }
@@ -1275,7 +1295,8 @@ final class DatabaseManager {
     }, held: identical(Zone.current[_heldKey], parent));
   }
 
-  /// Runs [callback] after the default connection commits. Registrations
+  /// Runs [callback] after the innermost transaction of this zone commits, on
+  /// whatever connection it is (Laravel's `DB::afterCommit`). Registrations
   /// between body end and COMMIT wait for the outcome. After commit, late
   /// work runs the callback immediately in the transaction caller's zone
   /// and receives any error. A rollback or timeout discards it.
@@ -1287,8 +1308,24 @@ final class DatabaseManager {
   /// wrapper, the callback runs immediately. An application transaction
   /// inside the wrapper fires its callbacks when its savepoint is released,
   /// as [afterRollback] says for a savepoint.
-  Future<void> afterCommit(FutureOr<void> Function() callback) async {
-    final scope = _activeScope(null)?.callbackScope;
+  Future<void> afterCommit(FutureOr<void> Function() callback) =>
+      _afterCommit(_innermost, callback);
+
+  /// [afterCommit] for work that follows rows of [connection] (the default
+  /// one when `null`): it waits for a transaction on that connection only. A
+  /// query on another one than the innermost transaction's is not part of any,
+  /// so the rows are there already.
+  @internal
+  Future<void> afterCommitOn(
+    String? connection,
+    FutureOr<void> Function() callback,
+  ) => _afterCommit(_activeScope(connection), callback);
+
+  Future<void> _afterCommit(
+    _TransactionScope? active,
+    FutureOr<void> Function() callback,
+  ) async {
+    final scope = active?.callbackScope;
     if (scope == null || (scope.isBaseline && !scope.isClosed)) {
       await callback();
     } else if (scope.outcome == _Outcome.committed && scope.endedIn != null) {
@@ -1310,8 +1347,8 @@ final class DatabaseManager {
     }
   }
 
-  /// Runs [callback] after the default connection rolls back this level,
-  /// in the caller's zone (for a savepoint, in one inside it), before
+  /// Runs [callback] after the innermost transaction of this zone, on whatever
+  /// connection it is, rolls back this level, in the caller's zone (for a savepoint, in one inside it), before
   /// [transaction] returns or retries, and before the next savepoint of the
   /// level around it starts. Use it to undo work outside the database, such
   /// as taking a unique job lock. A released savepoint passes its callbacks
@@ -1330,8 +1367,22 @@ final class DatabaseManager {
   /// that is still open but has run no query for ten seconds while work
   /// outside the callback waits for it, rolls back with a [StateError]: it
   /// may be waiting for that work.
-  void afterRollback(FutureOr<void> Function() callback) {
-    final scope = _activeScope(null)?.callbackScope;
+  void afterRollback(FutureOr<void> Function() callback) =>
+      _afterRollback(_innermost, callback);
+
+  /// [afterRollback] for work that follows rows of [connection], as
+  /// [afterCommitOn].
+  @internal
+  void afterRollbackOn(
+    String? connection,
+    FutureOr<void> Function() callback,
+  ) => _afterRollback(_activeScope(connection), callback);
+
+  void _afterRollback(
+    _TransactionScope? active,
+    FutureOr<void> Function() callback,
+  ) {
+    final scope = active?.callbackScope;
     if (scope == null || scope.isBaseline) {
       return;
     }

@@ -40,7 +40,7 @@ Key tidak pernah muncul di response atau log: konfigurasi hanya
 menampilkan apakah setiap gateway sudah dikonfigurasi.
 
 ## Menerima pembayaran
-<!-- sha256:3b603180a999 -->
+<!-- sha256:14de1020312b -->
 
 <!-- include: packages/daravel_payments/test/guide_examples_test.dart#payments-checkout -->
 ```dart
@@ -100,7 +100,8 @@ final checkout = await Payment.checkout(
 
 Kode yang mungkin berjalan di dalam transaksi pemanggilnya bisa menunggu commit
 dengan `DB.afterCommit(() async { ... })`. Callback itu mengikuti
-transaksi di koneksi default, dan error dari checkout sampai ke pemanggil
+transaksi tempat ia dipanggil, di koneksi mana pun, dan error dari checkout
+sampai ke pemanggil
 transaksi yang sudah di-commit. Pekerjaan yang masih berjalan setelah transaksinya
 berakhir tanpa commit (`timeout`-nya lewat, atau dibatalkan) juga ditolak. Transaksi milik test `refreshDatabase` tidak
 dihitung.

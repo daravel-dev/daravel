@@ -1397,7 +1397,10 @@ Transactions follow the zone: nested calls become savepoints, and
 after-commit callbacks (`DB.afterCommit(callback)`, used by queued jobs and
 `Event.dispatchAfterCommit`) run only when the outer transaction commits, and
 at once outside a transaction. `DB.afterRollback(callback)` is the other way
-round: it undoes work outside the database when its level rolls back.
+round: it undoes work outside the database when its level rolls back. Both
+follow the transaction they are called in, on whatever connection it is
+(`DB.transaction(..., connection: 'legacy')`). In a transaction inside one on
+another connection, that is the inner one, as in Laravel.
 
 `DB.transactionLevel()` says how many levels are open (Laravel's
 `DB::transactionLevel()`: 0 outside, 1 in a transaction, one more per

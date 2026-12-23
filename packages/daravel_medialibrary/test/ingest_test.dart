@@ -221,6 +221,10 @@ void main() {
           'QUEUE_CONNECTION': 'sync',
           ...extra,
         })
+        .withDatabaseConnection(
+          'legacy',
+          (_) => const ConnectionConfig(driver: 'sqlite', database: ':memory:'),
+        )
         .withMigrations(const [CreateAlbums(), CreateMediaTable()])
         .withModels([Album.definition])
         .create();
@@ -374,6 +378,29 @@ void main() {
           expect(await Media.query().builder.count(), 0);
           expect(filesUnder('${dir.path}/tracked'), isEmpty);
         }
+      });
+    });
+
+    test('on another connection than the media changes nothing', () async {
+      final app = await migrated();
+      await app.run(() async {
+        final album = await Album.definition.query().create({'title': 'A'});
+        Future<Media> add(String name) => album
+            .addMediaFromBytes(utf8.encode(name), fileName: name)
+            .toMediaCollection('photos');
+        final gone = await add('gone.txt');
+        late Media kept;
+        await expectLater(
+          DB.transaction(() async {
+            await gone.delete();
+            kept = await add('kept.txt');
+            throw StateError('no');
+          }, connection: 'legacy'),
+          throwsStateError,
+        );
+        expect(await Media.query().builder.pluck('file_name'), ['kept.txt']);
+        expect(await tracked.exists(gone.path()), isFalse);
+        expect(await tracked.exists(kept.path()), isTrue);
       });
     });
 

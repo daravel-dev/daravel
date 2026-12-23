@@ -345,7 +345,9 @@ final class _MediaObserver extends ModelObserver<Media> {
   Future<bool?> deleted(Media media) async {
     // Not before the commit: a rollback brings the row back. Then also in
     // cancelled work, as nothing else knows of the files any more.
-    await DB.manager.afterCommit(
+    // ignore: invalid_use_of_internal_member (asked for these files)
+    await DB.manager.afterCommitOn(
+      Media.definition.connection,
       () => CancellationToken.uncancellable(media.removeFiles),
     );
     return null;
