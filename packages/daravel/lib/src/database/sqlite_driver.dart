@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:ffi' show Pointer;
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:typed_data';
 
 import 'package:meta/meta.dart';
@@ -329,6 +331,46 @@ final class SqliteDriver
       );
     }
     return db;
+  }
+
+  /// Runs [body] and interrupts its statement once [limit] is over: it then
+  /// fails with `SQLITE_INTERRUPT`. A statement holds this isolate until it
+  /// ends, so another isolate keeps the time.
+  @internal
+  Future<T> interruptAfter<T>(Duration limit, Future<T> Function() body) async {
+    final ended = ReceivePort();
+    try {
+      final timer = await Isolate.spawn(
+        _interrupt,
+        (_database.handle.address, limit),
+        onExit: ended.sendPort,
+        debugName: 'daravel sqlite limit',
+      );
+      try {
+        return await body();
+      } finally {
+        // Waited for, so no interrupt meets a later statement or a closed
+        // connection.
+        timer.kill(priority: Isolate.immediate);
+        await ended.first;
+      }
+    } finally {
+      ended.close();
+    }
+  }
+
+  static Future<void> _interrupt((int, Duration) connection) async {
+    final (address, limit) = connection;
+    final db = sqlite3.fromPointer(
+      Pointer.fromAddress(address),
+      borrowed: true,
+    );
+    await Future<void>.delayed(limit);
+    while (true) {
+      db.interrupt();
+      // Again: an interrupt does nothing to a statement not begun yet.
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+    }
   }
 
   @override
