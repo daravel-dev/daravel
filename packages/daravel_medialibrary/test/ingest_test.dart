@@ -409,6 +409,50 @@ void main() {
       });
     });
 
+    test(
+      'its queued conversions follow the row of the media, not the innermost '
+      'transaction',
+      () async {
+        final app = await migrated({'QUEUE_CONNECTION': 'memory'});
+        await app.run(() async {
+          final album = await Album.definition.query().create({'title': 'A'});
+          final queue = Queue.connection('memory');
+          Future<Media> add() => album
+              .addMediaFromBytes(jpeg(64, 48), fileName: 'a.jpg')
+              .toMediaCollection('cover');
+          late Media media;
+          await expectLater(
+            DB.transaction(() async {
+              media = await add();
+              throw StateError('no');
+            }, connection: 'legacy'),
+            throwsStateError,
+          );
+          expect(await queue.size('default'), 1, reason: 'the row is there');
+          await QueueWorker(Queue.manager)
+              .runNextJob(queue, const WorkerOptions());
+          final disk = Storage.disk(media.conversionsDisk);
+          final thumb = img.decodeImage(
+            await disk.getBytes(media.path('queued')),
+          )!;
+          expect(thumb.width, 5);
+
+          // On the connection of the row it waits, and goes with the row.
+          await expectLater(
+            DB.transaction(() async {
+              await add();
+              expect(await queue.size('default'), 0);
+              throw StateError('no');
+            }),
+            throwsStateError,
+          );
+          expect(await queue.size('default'), 0);
+          await DB.transaction(add);
+          expect(await queue.size('default'), 1);
+        });
+      },
+    );
+
     test('leaves the files of a media that got its number since', () async {
       final app = await migrated();
       await app.run(() async {

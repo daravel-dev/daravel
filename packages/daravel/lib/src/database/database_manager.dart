@@ -504,6 +504,13 @@ final class DatabaseManager {
   @internal
   bool get callbacksWait => _innermost?.callbackScope.isClosed == false;
 
+  /// Whether [afterCommit] would wait in this zone for a transaction that rows
+  /// of [connection] (the default one when `null`) are not part of: the
+  /// innermost is on another connection. See [afterCommitOn].
+  @internal
+  bool callbacksWaitElsewhere(String? connection) =>
+      _innermost != null && _activeScope(connection) == null;
+
   /// Whether the transaction [afterCommit] waits for in this zone has rolled
   /// back, or can only do that (its timeout passed, its work was cancelled).
   @internal
