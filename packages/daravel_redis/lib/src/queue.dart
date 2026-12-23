@@ -49,7 +49,7 @@ final class RedisQueue
         ExtendingQueueDriver,
         BrowsableQueueDriver,
         AttemptReclaimableQueueDriver,
-        OwnershipQueueDriver,
+        ReservationQueueDriver,
         NonDatabaseQueueDriver {
   /// A queue in Redis, as Laravel's `redis` queue driver.
   RedisQueue(
@@ -104,7 +104,30 @@ final class RedisQueue
   String _notify(String queue) => '${_list(queue)}:notify';
   String _jobPrefix(String queue) => '${_list(queue)}:job:';
 
+  /// Queues a job, unless its id is in the queue already. Written over, its
+  /// `attempts` would start again under the worker that has it, and a second
+  /// worker would hold the same reservation. A hash whose id is nowhere (the
+  /// list was evicted) is written over.
+  ///
+  /// 0 when it waits for its first attempt: a retry pushed it and died before
+  /// it deleted the record. -1 when it was attempted: whoever recorded its
+  /// failure may be about to remove it, so it does not count as queued.
   static final RedisScript _push = RedisScript('''
+if redis.call('EXISTS', KEYS[4]) == 1 then
+  local queued = redis.call('ZSCORE', KEYS[2], ARGV[1])
+  if not queued and ARGV[5] == 'stream' then
+    local entry = redis.call('HGET', KEYS[4], 'entry')
+    queued = entry and #redis.call('XRANGE', KEYS[1], entry, entry) > 0
+  elseif not queued then
+    queued = redis.call('ZSCORE', KEYS[5], ARGV[1])
+    if not queued and redis.call('LREM', KEYS[1], 0, ARGV[1]) > 0 then
+      queued = redis.call('RPUSH', KEYS[1], ARGV[1])
+    end
+  end
+  if queued then
+    return redis.call('HGET', KEYS[4], 'attempts') == '0' and 0 or -1
+  end
+end
 redis.call('HSET', KEYS[4], 'payload', ARGV[2], 'attempts', 0, 'available_at', ARGV[4])
 if tonumber(ARGV[4]) > tonumber(ARGV[3]) then
   redis.call('ZADD', KEYS[2], ARGV[4], ARGV[1])
@@ -127,13 +150,14 @@ return 1''');
   }) async {
     final id = payload.uuid;
     final now = _now;
-    await client.eval(
+    final pushed = await client.eval(
       _push,
       keys: [
         _list(queue),
         _delayed(queue),
         _notify(queue),
         '${_jobPrefix(queue)}$id',
+        _reserved(queue),
       ],
       args: [
         id,
@@ -143,6 +167,9 @@ return 1''');
         engine.name,
       ],
     );
+    if (pushed == -1) {
+      throw JobStillQueuedException(id, queue);
+    }
     return id;
   }
 
@@ -353,10 +380,9 @@ return 1''');
   /// Extends a reservation that is still the worker's own (the job's
   /// `attempts` grow with every reservation): the reserved score, or the
   /// stream entry's idle time (`XCLAIM ... JUSTID`, which leaves the
-  /// delivery count alone). Returns 1 when the reservation moved, 0 when
-  /// it is no longer the worker's: a job taken back to the list (`ZADD XX
-  /// CH` counts no change for a member it did not find) or an entry no
-  /// longer pending.
+  /// delivery count alone). Returns 1 when the job is reserved until then, 0
+  /// when it is no longer the worker's: a job taken back to the list or an
+  /// entry no longer pending.
   static final RedisScript _touch = RedisScript('''
 if redis.call('HGET', KEYS[2], 'attempts') ~= ARGV[3] then
   return 0
@@ -368,7 +394,11 @@ if ARGV[4] == 'stream' then
   end
   return #redis.call('XCLAIM', KEYS[1], ARGV[5], ARGV[5], 0, entry, 'JUSTID')
 end
-return redis.call('ZADD', KEYS[3], 'XX', 'CH', ARGV[1], ARGV[2])''');
+if not redis.call('ZSCORE', KEYS[3], ARGV[2]) then
+  return 0
+end
+redis.call('ZADD', KEYS[3], ARGV[1], ARGV[2])
+return 1''');
 
   @override
   Future<void> touch(QueuedJob job) => extend(job);
@@ -446,6 +476,38 @@ return 1''');
         'attempts',
       ]) ==
       '${job.attempts}';
+
+  static final RedisScript _state = RedisScript('''
+local attempts = tonumber(redis.call('HGET', KEYS[2], 'attempts') or -1)
+if attempts < tonumber(ARGV[2]) then
+  return 'gone'
+elseif attempts > tonumber(ARGV[2]) then
+  return 'lost'
+end
+local held
+if ARGV[3] == 'stream' then
+  local entry = redis.call('HGET', KEYS[2], 'entry')
+  -- An error, which has no length, when the stream itself is gone.
+  held = entry and #redis.pcall('XPENDING', KEYS[1], ARGV[4], entry, entry, 1) > 0
+else
+  held = redis.call('ZSCORE', KEYS[3], ARGV[1])
+end
+return held and 'held' or 'ended'
+''');
+
+  @override
+  Future<ReservationState> reservationOf(QueuedJob job) async {
+    final state = await client.eval(
+      _state,
+      keys: [
+        _list(job.queue),
+        '${_jobPrefix(job.queue)}${job.id}',
+        _reserved(job.queue),
+      ],
+      args: [job.id, '${job.attempts}', engine.name, _group],
+    );
+    return ReservationState.values.byName(state! as String);
+  }
 
   /// Removes job [id] reserved with [attempts]; whether it was.
   Future<bool> _remove(String queue, String id, int attempts) async =>
