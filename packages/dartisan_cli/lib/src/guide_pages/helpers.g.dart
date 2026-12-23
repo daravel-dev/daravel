@@ -154,16 +154,16 @@ final results = await Process.pool(commands, concurrency: 4);
 ```
 
 - `timeout` (60 seconds; `null` for none) is for all of a command: writing
-  its `input`, the run, and reading its output. Past it the command is killed
-  and a `ProcessTimedOutException` thrown. `pipe` and `pool` count it for each
-  command.
+  its `input`, the run, and reading its output. A command still running then
+  is killed and a `ProcessTimedOutException` thrown. `pipe` and `pool` count
+  it for each command.
 - Output is text. Bytes that are not UTF-8 become `�` (U+FFFD); between the
   commands of a `pipe` they pass unchanged. Let a command with binary output
   write a file, or use `dart:io`.
 - An error `onOutput` throws ends the command, and is the error of the call.
 - A process the command leaves in the background does not hold the call up:
-  one second after the command has ended and its output gone silent, the
-  output is closed. Send the output of such a process to a file.
+  one second after the command has ended and its output gone silent, or at the
+  `timeout` when it does not, the output is closed. Send the output of such a process to a file.
 
 `Process.fake` replaces commands inside its body, so a test runs nothing.
 

@@ -4,4 +4,4 @@
 
 ### Upgrade notes
 
-- Breaking: `Process.run`, `pipe` and `pool` return one second after the command has ended and its output gone silent, also when a process it left in the background holds the output open; what that process writes later is not read, and its next write fails. Send its output to a file, or let the command wait for it. A `timeout` that was too short for reading all of the output now ends the call.
+- Breaking: `Process.run`, `pipe` and `pool` return one second after the command has ended and its output gone silent, also when a process it left in the background holds the output open; what that process writes later is not read, and its next write fails. Send its output to a file, or let the command wait for it.

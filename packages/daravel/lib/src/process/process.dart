@@ -140,15 +140,15 @@ abstract final class Process {
   /// Runs [command] with no shell, so its arguments need no escaping.
   ///
   /// [timeout] is for all of it: writing [input], the run, and reading the
-  /// output. Past it the command is killed and a [ProcessTimedOutException]
-  /// thrown. An error [onOutput] throws ends the command too, and this call
+  /// output. A command still running then is killed and a
+  /// [ProcessTimedOutException] thrown. An error [onOutput] throws ends the command too, and this call
   /// with that error.
   ///
   /// Output is read as UTF-8; bytes that are not become U+FFFD. For binary
   /// output let the command write a file, or use `dart:io`. A process the
   /// command leaves running in the background does not hold this call up:
-  /// a second after the command has ended and the output gone silent, it is
-  /// not read any further.
+  /// a second after the command has ended and the output gone silent, or at
+  /// the [timeout] when it does not, the output is read no further.
   static Future<ProcessResultData> run(
     List<String> command, {
     String? workingDirectory,
@@ -196,28 +196,32 @@ abstract final class Process {
       }
     }
 
-    final deadline = timeout == null
-        ? null
-        : Timer(
-            timeout,
-            () => fail(
-              ProcessTimedOutException(command, timeout),
-              StackTrace.current,
-            ),
-          );
     int? exitCode;
     var open = 2;
     Timer? silence;
+    // Past the timeout; a command that has ended by then did so in time.
+    var late = false;
+    final deadline = timeout == null
+        ? null
+        : Timer(timeout, () {
+            if (exitCode == null) {
+              fail(
+                ProcessTimedOutException(command, timeout),
+                StackTrace.current,
+              );
+            }
+            late = true;
+          });
     // After the exit, each chunk, and the end of either stream.
     void proceed() {
       final code = exitCode;
       if (code == null || over.isCompleted) {
         return;
       }
-      silence?.cancel();
       if (open == 0) {
         over.complete(code);
-      } else {
+      } else if (!late) {
+        silence?.cancel();
         silence = Timer(_silence, () {
           if (!over.isCompleted) {
             over.complete(code);

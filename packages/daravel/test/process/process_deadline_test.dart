@@ -103,20 +103,17 @@ void main() {
   });
 
   test('one that keeps writing is read until the timeout', () async {
-    late int pid;
-    await expectLater(
-      Process.run(
-        sh(
-          r'(while :; do echo tick || exit; sleep 0.2; done) & echo pid $!; '
-          'exit 0',
-        ),
-        timeout: const Duration(seconds: 3),
-        onOutput: (_, chunk) {
-          final match = RegExp(r'pid (\d+)').firstMatch(chunk);
-          if (match != null) pid = int.parse(match[1]!);
-        },
+    final result = await Process.run(
+      sh(
+        r'(while :; do echo tick || exit; sleep 0.2; done) & echo pid $!; '
+        'exit 0',
       ),
-      throwsA(isA<ProcessTimedOutException>()),
+      timeout: const Duration(seconds: 2),
+    );
+    expect(result.exitCode, 0, reason: 'the command itself ended in time');
+    expect('tick'.allMatches(result.output).length, greaterThan(2));
+    final pid = int.parse(
+      RegExp(r'pid (\d+)').firstMatch(result.output)!.group(1)!,
     );
     // Its output is closed, so its next write ends it.
     for (var i = 0; i < 50 && running(pid); i++) {
@@ -124,6 +121,16 @@ void main() {
     }
     expect(running(pid), isFalse);
   }, timeout: const Timeout(Duration(seconds: 40)));
+
+  test('a command that ended in time is no timeout', () async {
+    // The timeout passes within the second of silence.
+    final result = await Process.run(
+      sh(r'sleep 5 & echo done; exit 0'),
+      timeout: const Duration(milliseconds: 800),
+    );
+    expect(result.exitCode, 0);
+    expect(result.output, 'done\n');
+  });
 
   test('nothing of a timed-out command is left open', () async {
     int descriptors() => io.Directory('/proc/self/fd').listSync().length;

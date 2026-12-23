@@ -143,7 +143,7 @@ return url.redirect();
 ```
 
 ## Proses
-<!-- sha256:7c20c1761bf2 -->
+<!-- sha256:fc0bc7829bcf -->
 
 `package:daravel/process.dart` menjalankan program lain. Library ini terpisah,
 karena `Process` di dalamnya akan bentrok dengan `Process` dari `dart:io` di file
@@ -163,8 +163,9 @@ final results = await Process.pool(commands, concurrency: 4);
 ```
 
 - `timeout` (60 detik; `null` untuk tanpa batas) berlaku untuk seluruh
-  perintah: menulis `input`-nya, menjalankannya, dan membaca output-nya. Lewat
-  dari itu perintah dimatikan dan `ProcessTimedOutException` dilempar. `pipe`
+  perintah: menulis `input`-nya, menjalankannya, dan membaca output-nya.
+  Perintah yang masih berjalan saat itu dimatikan dan
+  `ProcessTimedOutException` dilempar. `pipe`
   dan `pool` menghitungnya untuk setiap perintah.
 - Output berupa teks. Byte yang bukan UTF-8 menjadi `�` (U+FFFD); di antara
   perintah-perintah sebuah `pipe`, byte diteruskan apa adanya. Untuk output
@@ -172,8 +173,8 @@ final results = await Process.pool(commands, concurrency: 4);
 - Error yang dilempar `onOutput` mengakhiri perintah, dan menjadi error dari
   pemanggilan itu.
 - Proses yang ditinggalkan perintah di latar belakang tidak menahan
-  pemanggilan: satu detik setelah perintah selesai dan output-nya diam, output
-  ditutup. Arahkan output proses seperti itu ke file.
+  pemanggilan: satu detik setelah perintah selesai dan output-nya diam, atau
+  pada `timeout` bila output itu tidak pernah diam, output ditutup. Arahkan output proses seperti itu ke file.
 
 `Process.fake` mengganti perintah di dalam body-nya, jadi test tidak menjalankan
 apa pun.
