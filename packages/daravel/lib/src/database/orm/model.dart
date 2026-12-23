@@ -18,6 +18,7 @@ import '../column_rows.dart';
 import '../database_manager.dart';
 import '../query/query_ast.dart';
 import '../query_executor.dart';
+import '../result_buffer.dart';
 import 'casts.dart';
 import 'discarded_attributes.dart';
 import 'generated_columns.dart';
@@ -537,8 +538,8 @@ abstract base class Model extends _ModelHooks {
   void _hydrateFrom(Map<String, Object?> row, DatabaseManager? db) {
     if (row is RowMap) {
       if (row.columns case final columns? when !columns.hasPivot) {
-        // Cells nobody writes to: no copy, only a map of its own for them.
-        return _takeRow(RowMap(columns, row.cells), _refOf(db));
+        // Cells nobody writes to: no copy, only a view of its own.
+        return _takeRow(row.view(), _refOf(db));
       }
     }
     // One copy of the row, which `_original` shares until the first write.
@@ -570,6 +571,13 @@ abstract base class Model extends _ModelHooks {
     List<Map<String, Object?>> rows,
     DatabaseManager? db,
   ) {
+    if (rows is ResultBuffer && !rows.columns.hasPivot) {
+      final manager = _refOf(db);
+      return [
+        for (var i = 0; i < rows.length; i++)
+          _hydrated(definition.factory(), RowMap.at(rows, i), manager, db),
+      ];
+    }
     if (rows is! ColumnRows || rows.columns.hasPivot) {
       return [for (final row in rows) definition.hydrate(row, db: db)];
     }
@@ -611,12 +619,15 @@ abstract base class Model extends _ModelHooks {
   }
 
   R _read<R>(String key) {
-    final accessor = modelDefinition.accessors[key];
-    if (accessor != null) {
-      return accessor(this) as R;
+    final definition = modelDefinition;
+    if (definition.accessors.isNotEmpty) {
+      final accessor = definition.accessors[key];
+      if (accessor != null) {
+        return accessor(this) as R;
+      }
     }
     var raw = _attributes[key];
-    final cast = modelDefinition.casts[key];
+    final cast = definition.casts[key];
     // A vector cast builds a list of its own.
     if (_isMutable(raw) && cast is! VectorCast) {
       final lent = _lent(raw, _original[key]);

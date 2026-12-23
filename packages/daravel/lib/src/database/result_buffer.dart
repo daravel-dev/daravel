@@ -133,6 +133,22 @@ final class ResultBuffer extends ListBase<Map<String, Object?>> {
   bool isNull(int row, int column) =>
       cells[2 * (row * columns.names.length + column)] < 0;
 
+  /// Where the bytes of a cell start, below 0 for NULL.
+  int startOf(int row, int column) => cells[2 * (row * _kinds.length + column)];
+
+  /// Where they end.
+  int endOf(int row, int column) =>
+      cells[2 * (row * _kinds.length + column) + 1];
+
+  /// The [CellKind] of [column].
+  int kindOf(int column) => _kinds[column];
+
+  /// Whether the cells of [column] are numbers of fixed size or booleans.
+  bool isPlainNumber(int column) {
+    final kind = _kinds[column];
+    return kind >= CellKind.boolean && kind <= CellKind.float64Le;
+  }
+
   /// The value of a cell, as `select` gives it.
   Object? value(int row, int column) {
     final at = 2 * (row * columns.names.length + column);
@@ -245,6 +261,11 @@ final class ResultBuffer extends ListBase<Map<String, Object?>> {
     }
     return _putNumber(number, out, at);
   }
+
+  /// Writes the moment [micros] since 1970 as [putAscii] writes a timestamp:
+  /// in UTC, without a zone.
+  static int putDateTime(int micros, Uint8List out, int at) =>
+      _putPgTimestamp(micros - _epochMicros, false, out, at);
 
   /// The digits as they are, unless JSON would not take them: a leading
   /// zero (ZEROFILL) or more than fit every `int`.

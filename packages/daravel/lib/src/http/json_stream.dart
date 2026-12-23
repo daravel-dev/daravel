@@ -30,7 +30,7 @@ Stream<List<int>> _utf8ArrayBytes(
   if (wrap != null) {
     buffer
       ..addByte(0x7B) // {
-      ..add(encodeJsonUtf8(wrap, Response._toEncodable))
+      ..add(encodeJsonUtf8(wrap, Response._toEncodable, dates: true))
       ..addByte(0x3A); // :
   }
   buffer.addByte(0x5B); // [
@@ -40,7 +40,7 @@ Stream<List<int>> _utf8ArrayBytes(
       buffer.addByte(0x2C); // ,
     }
     first = false;
-    buffer.add(encodeJsonUtf8(item, Response._toEncodable));
+    buffer.add(encodeJsonUtf8(item, Response._toEncodable, dates: true));
     if (buffer.length >= flushBytes) {
       yield buffer.takeBytes();
     }

@@ -162,6 +162,33 @@ store itu ber-scope `cluster` (`daravel_redis` atau database, lihat
 [Arsitektur](architecture.md)), dan setiap panggilan ke sana memakan satu
 round trip jaringan yang tidak diukur benchmark ini.
 
+## Model dan resource di dalam respons
+<!-- sha256:157baf4f57e6 -->
+
+Kembalikan model, koleksi, paginator, dan `JsonResource` apa adanya:
+
+```dart
+router.get('/chirps', (_) => Chirp.query().with_(['author']).paginate());
+```
+
+Model yang dikembalikan menulis JSON-nya langsung ke respons tanpa membuat
+map dari `toJson()` lebih dulu, dan JSON-nya sama. `hidden`, `visible`,
+`appends`, cast, dan accessor tetap berlaku. Tiga hal perlu diketahui untuk
+route yang sering menjawab:
+
+- **Memanggil `toJson()` sendiri tetap membuat map itu.** Kembalikan model
+  atau halamannya, bukan `model.toJson()`.
+- **Kelas model yang meng-override `toJson` atau `getAttr` ditulis melalui
+  method itu**, jadi kode Anda selalu berlaku. Biayanya sebesar biaya map
+  tersebut. `hidden`, `appends`, atau `JsonResource` sering kali memberi hasil
+  yang sama dengan biaya lebih kecil.
+- **Accessor bisa berjalan dua kali ketika sebuah model tidak bisa ditulis.**
+  Jika accessor melempar exception, atau memberi nilai yang tidak punya bentuk
+  JSON, model ditulis ulang melalui `toJson()` agar error-nya sama dengan yang
+  diberikan method itu. Accessor sebelum yang gagal lalu berjalan untuk kedua
+  kalinya. Accessor sebaiknya hanya menghitung sebuah nilai: jangan mencacah,
+  mengirim, atau menyimpan apa pun di dalamnya.
+
 ## Dibandingkan dengan Laravel
 <!-- sha256:b5a15063fd04 -->
 

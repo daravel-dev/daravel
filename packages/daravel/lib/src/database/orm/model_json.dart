@@ -219,10 +219,14 @@ final class _JsonPlan {
     if (last != null && identical(last.relation, name)) {
       return last;
     }
-    return _lastRelation = _relations[name] ??= _JsonRelation(
+    return _lastRelation = _kept<_JsonRelation>(
+      _relations,
       name,
-      snake ? Model._snake(name) : name,
-      shown: shows(name),
+      () => _JsonRelation(
+        name,
+        snake ? Model._snake(name) : name,
+        shown: shows(name),
+      ),
     );
   }
 
@@ -230,19 +234,44 @@ final class _JsonPlan {
   final Map<String, _JsonRelation> _relations = {};
 
   /// The key of an append, or of the pivot.
-  JsonKey member(String name) => _members[name] ??= JsonKey(name);
+  JsonKey member(String name) => _kept(_members, name, () => JsonKey(name));
   final Map<String, JsonKey> _members = {};
 
-  _JsonColumn column(String name) => _columns[name] ??= _JsonColumn(
-    JsonKey(name),
-    _kindOf(name),
-    shown: shows(name),
-    runsCode:
-        accessors.contains(name) ||
-        casts[name] is CustomCast ||
-        // An enum may have a `toJson` of its own.
-        casts[name] is EnumCast,
+  _JsonColumn column(String name) => _kept(
+    _columns,
+    name,
+    () => _JsonColumn(
+      JsonKey(name),
+      _kindOf(name),
+      shown: shows(name),
+      runsCode:
+          accessors.contains(name) ||
+          casts[name] is CustomCast ||
+          // An enum may have a `toJson` of its own.
+          casts[name] is EnumCast,
+    ),
   );
+
+  /// What [made] has for [name], or what [make] gives, kept there.
+  static T _kept<T>(Map<String, T> made, String name, T Function() make) {
+    final known = made[name];
+    if (known != null) {
+      return known;
+    }
+    if (made.length >= _keptNames) {
+      made.clear();
+    }
+    assert(() {
+      final tally = JsonModelTally.instance;
+      tally.names = math.max(tally.names, made.length + 1);
+      return true;
+    }(), 'counts');
+    return made[name] = make();
+  }
+
+  /// The names kept of each sort: an unguarded model, or a query, can be
+  /// given names without end.
+  static const int _keptNames = 1000;
 
   _JsonKind _kindOf(String name) {
     if (accessors.contains(name)) {
@@ -365,11 +394,13 @@ bool _writeModel(Model model, JsonUtf8Writer out) {
   final definition = model.modelDefinition;
   var plan = plans.plan(definition);
   if (!plan.writes(model)) {
+    assert(++JsonModelTally.instance.left > 0, 'counts');
     return false;
   }
   final attributes = model._attributes;
   var appends = model._appendedNames;
   if (_namesMeet(model, plan, attributes, appends)) {
+    assert(++JsonModelTally.instance.left > 0, 'counts');
     return false;
   }
   bool Function(String name)? shows;
@@ -384,13 +415,19 @@ bool _writeModel(Model model, JsonUtf8Writer out) {
   var live = false;
   if (attributes is RowMap && attributes.columns != null) {
     final table = attributes.columns!;
-    final cells = attributes.cells;
+    final buffer = attributes.buffer;
+    final row = attributes.row;
     final columns = plan.table(table);
     for (var i = 0; i < columns.length; i++) {
       final column = columns[i];
       if (shows == null ? column.shown : shows(table.names[i])) {
-        final raw = cells[i];
         out.writeKey(column.key);
+        if (buffer != null &&
+            !live &&
+            _writeCell(column.kind, buffer, row, i, out)) {
+          continue;
+        }
+        final raw = attributes.cell(i);
         if (live || !_writeRaw(column.kind, raw, out)) {
           live =
               _writeAny(model, table.names[i], column, raw, out, plans) || live;
@@ -447,6 +484,7 @@ bool _writeModel(Model model, JsonUtf8Writer out) {
       ..writeValue(pivot);
   }
   out.closeObject(start);
+  assert(++JsonModelTally.instance.direct > 0, 'counts');
   return true;
 }
 
@@ -510,6 +548,7 @@ void _writeRelation(Object? value, JsonUtf8Writer out, _JsonPlans plans) {
       out.writeNull();
     case final Model model:
       if (plans.writeAgain(model, out)) {
+        assert(++JsonModelTally.instance.direct > 0, 'counts');
         return;
       }
       final start = out.length;
@@ -535,6 +574,52 @@ void _writeRelation(Object? value, JsonUtf8Writer out, _JsonPlans plans) {
       final json = Model._serialize(value);
       plans.clear();
       out.writeValue(json);
+  }
+}
+
+/// Writes a cell of [buffer] from its bytes, without making its value; false,
+/// with nothing written, for one whose value has to be made. What is written
+/// is what [_writeRaw] writes for that value.
+bool _writeCell(
+  _JsonKind kind,
+  ResultBuffer buffer,
+  int row,
+  int column,
+  JsonUtf8Writer out,
+) {
+  if (kind == .any) {
+    return false;
+  }
+  if (buffer.isNull(row, column)) {
+    out.writeNull();
+    return true;
+  }
+  final cell = buffer.kindOf(column);
+  switch (kind) {
+    case .plain || .string:
+      if (cell == CellKind.text) {
+        return out.writeTextCell(buffer, row, column);
+      }
+      // PostgreSQL's dates are no strings, but are written as their text
+      // where no cast reads them.
+      if (cell >= CellKind.mysqlDate ||
+          kind == .plain && cell >= CellKind.pgDate) {
+        return out.writeAsciiCell(buffer, row, column, quoted: true);
+      }
+      return kind == .plain &&
+          cell >= CellKind.digits &&
+          cell != CellKind.boolean &&
+          out.writeAsciiCell(buffer, row, column, quoted: false);
+    case .integer:
+      return cell >= CellKind.digits &&
+          cell < CellKind.pgDate &&
+          cell != CellKind.boolean &&
+          out.writeAsciiCell(buffer, row, column, quoted: false);
+    case .dateTime || .date:
+      return (cell == CellKind.text || cell >= CellKind.pgDate) &&
+          out.writeDateCell(buffer, row, column, dateOnly: kind == .date);
+    case .double || .boolean || .any:
+      return false;
   }
 }
 

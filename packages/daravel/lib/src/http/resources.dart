@@ -2,6 +2,7 @@ import 'package:meta/meta.dart';
 
 import '../database/orm/model.dart';
 import '../database/query/paginator.dart';
+import 'entry_map.dart';
 import 'request.dart';
 import 'response.dart';
 
@@ -183,19 +184,29 @@ abstract class JsonResource<T> implements JsonSerializable, Responsable {
 }
 
 Map<String, Object?> _filter(Map<String, Object?> data, Request? request) {
-  final result = <String, Object?>{};
-  for (final entry in data.entries) {
-    final value = entry.value;
+  final flat = List<Object?>.filled(data.length * 2, null);
+  var used = 0;
+  // Only a merge can give a key a second time.
+  Map<String, Object?>? merged;
+  data.forEach((key, value) {
     if (value is MissingValue) {
-      continue;
+      return;
     }
     if (value is MergeValue) {
-      result.addAll(_filter(value.values, request));
-      continue;
+      (merged ??= {
+        for (var i = 0; i < used; i += 2) flat[i]! as String: flat[i + 1],
+      }).addAll(_filter(value.values, request));
+      return;
     }
-    result[entry.key] = _resolveValue(value, request);
-  }
-  return result;
+    final resolved = _resolveValue(value, request);
+    if (merged case final merged?) {
+      merged[key] = resolved;
+    } else {
+      flat[used++] = key;
+      flat[used++] = resolved;
+    }
+  });
+  return merged ?? EntryMap(flat, used);
 }
 
 Object? _resolveValue(Object? value, Request? request) => switch (value) {

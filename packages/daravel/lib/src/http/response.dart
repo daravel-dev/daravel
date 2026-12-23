@@ -172,7 +172,7 @@ final class Response {
     body: BytesBody(
       phpCompatible
           ? encodePhpJsonUtf8(data, _phpEncoder)
-          : encodeJsonUtf8(data, _toEncodable),
+          : encodeJsonUtf8(data, _toEncodable, dates: true),
     ),
   );
 
