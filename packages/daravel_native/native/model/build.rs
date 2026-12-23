@@ -86,6 +86,12 @@ const BREAKS: &[(&str, &str, &str, &str)] = &[
         "",
     ),
     (
+        "reset",
+        "http",
+        "                // What it sent may wait to be read.\n                self.read(k, true, cx);",
+        "                self.read(k, false, cx);",
+    ),
+    (
         "no-room",
         "http",
         "            if self.is_idle(k) {",

@@ -3,6 +3,7 @@
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::time::Duration;
 
+use crate::batch::SCRATCH;
 use crate::core::{BROKEN, Core};
 use crate::http::Limits;
 use crate::sim::{self, Stage};
@@ -871,12 +872,15 @@ impl Play {
     /// or not, which the core does not serve.
     fn free(&self, at_a_stop: bool) -> usize {
         sim::with(|w| {
-            let is_owed = |i: usize, p: &Peer| {
+            let is_owed = |i: usize, p: &Peer, s: &sim::Sock| {
                 p.id != 0
                     || self.asked.iter().any(|r| r.peer == i)
                     || self.core.waits_to_send(p.sock) == Some(true)
                     || if p.seen < p.sent.len() {
-                        self.core.listens_to(p.sock)
+                        // One that asked and was reset is gone with the read
+                        // that finds the reset, if one gets that far.
+                        let is_gone = p.reset && s.inbox.len() < SCRATCH && self.core.is_between(p.sock);
+                        self.core.listens_to(p.sock) && !is_gone
                     } else {
                         // It has just connected, and its request may be on the way.
                         p.seen == 0 && !p.fin && !p.reset
@@ -884,7 +888,7 @@ impl Play {
             };
             let is_in = |(i, p): &(usize, &Peer)| {
                 p.is_client
-                    && w.socks.get(&p.sock).is_some_and(|s| !at_a_stop || !s.shut && is_owed(*i, p))
+                    && w.socks.get(&p.sock).is_some_and(|s| !at_a_stop || !s.shut && is_owed(*i, p, s))
                     && !w.waiting.contains(&p.sock)
             };
             self.scene.room.saturating_sub(self.peers.iter().enumerate().filter(is_in).count())

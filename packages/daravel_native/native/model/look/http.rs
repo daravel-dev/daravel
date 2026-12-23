@@ -42,6 +42,11 @@ impl Https {
         self.list.iter().flatten().find(is_it).is_some_and(|c| c.id != 0 || matches!(c.rx, Rx::Head(..)))
     }
 
+    /// Whether a stop reads this socket: nothing of a request is here yet.
+    pub fn is_between(&self, sock: u32) -> bool {
+        (0..self.list.len()).any(|k| self.between(k) && self.list[k].as_ref().is_some_and(|c| c.sock.0 == sock))
+    }
+
     /// Each slot is used or free, once; the tokens of those in use.
     pub fn check(&self) -> Result<Vec<usize>, String> {
         let used: Vec<usize> = (0..self.list.len()).filter(|k| self.list[*k].is_some()).collect();

@@ -1383,6 +1383,7 @@ fn opened_of(lab: &mut Lab, l: &TcpListener) -> TcpStream {
 
 #[test]
 fn an_upgrade_makes_no_room_for_one_more() {
+    let _alone = CROWD.lock();
     let mut lab = Lab::with(|l| l.connections = 300);
     let mut first = lab.client();
     first.write_all(GET).unwrap();
@@ -1505,7 +1506,7 @@ fn a_stop_takes_in_all_who_connected_before_it() {
 }
 
 /// More of them than the system tells of at once, and a slow turn after the
-/// stop: whose request has come by then is not cut for saying nothing.
+/// stop: whose request was there at the stop is not cut for saying nothing.
 #[test]
 fn a_stop_reads_all_whom_it_takes_in() {
     let _alone = CROWD.lock();
