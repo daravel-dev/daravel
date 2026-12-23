@@ -7,6 +7,7 @@ import 'dart:io';
 import 'package:daravel/daravel.dart';
 import 'package:daravel/src/database/postgres/pg_client.dart';
 import 'package:daravel/src/database/postgres/pg_connection.dart';
+import 'package:daravel/src/database/postgres/pg_pool.dart';
 import 'package:daravel/src/database/postgres/pg_statement.dart';
 import 'package:postgres/postgres.dart' as pg;
 import 'package:test/test.dart';
@@ -564,6 +565,77 @@ void main() {
       expect(told, isNotNull);
       expect('$told', isNot(contains('waiting for the connection')));
       expect(next, isNull);
+    });
+  });
+
+  group('A new connection whose first statements ran out of time', () {
+    /// Opens connections of a pool of one through [chaos], and tells the
+    /// process id of each before its settings, which take [seconds].
+    Future<PgWirePool> slow(
+      ChaosProxy chaos,
+      List<Object?> pids,
+      List<double> seconds,
+    ) async {
+      final pool = PgWirePool(
+        PgSettings(
+          endpoint: pg.Endpoint(
+            host: uri.host,
+            port: chaos.port,
+            database: database,
+            username: username,
+            password: password,
+          ),
+          sslMode: pg.SslMode.disable,
+          securityContext: null,
+          connectTimeout: const Duration(seconds: 2),
+          queryTimeout: const Duration(milliseconds: 200),
+          applicationName: 'edges',
+          maxConnections: 1,
+          onOpen: (connection) async {
+            final time =
+                seconds[pids.length < seconds.length
+                    ? pids.length
+                    : seconds.length - 1];
+            pids.add(
+              await connection.value('SELECT pg_backend_pid()', const []),
+            );
+            await connection.value('SELECT 1 AS a, pg_sleep($time)', const []);
+          },
+        ),
+      );
+      addTearDown(() => pool.close(force: true));
+      return pool;
+    }
+
+    test('goes to nobody: another is opened', () async {
+      final chaos = await proxy();
+      await chaos.arm(const Chaos(cancel: 'late', cancelMs: 600));
+      final pids = <Object?>[];
+      final pool = await slow(chaos, pids, [0.3, 0]);
+      final connection = await pool.acquire();
+      expect(pids, hasLength(2));
+      expect(
+        await connection.value('SELECT pg_backend_pid()', const []),
+        pids.last,
+      );
+      for (var i = 0; i < 8; i++) {
+        await connection.value('SELECT 1 AS a, pg_sleep(0.1)', const []);
+      }
+      expect((await chaos.stats())['cancels'], 1);
+    });
+
+    test('is not tried again for ever', () async {
+      final chaos = await proxy();
+      await chaos.arm(const Chaos(cancel: 'late', cancelMs: 600));
+      final pids = <Object?>[];
+      final pool = await slow(chaos, pids, [0.3]);
+      final watch = Stopwatch()..start();
+      await expectLater(pool.acquire(), throwsA(isA<TimeoutException>()));
+      expect(watch.elapsedMilliseconds, lessThan(3500));
+      expect(pids.length, greaterThan(1));
+      // Its place is free again.
+      final next = pool.acquire();
+      await expectLater(next, throwsA(isA<TimeoutException>()));
     });
   });
 
