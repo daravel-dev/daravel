@@ -1,0 +1,144 @@
+import 'package:daravel/daravel.dart';
+import 'package:daravel/database_driver.dart';
+import 'package:daravel/src/database/query/sql_effect.dart';
+import 'package:test/test.dart';
+
+/// What a statement can do to its transaction, by its text alone.
+void main() {
+  const pg = SqlDialect.postgres;
+  const my = SqlDialect.mysql;
+
+  void check(
+    TransactionEffect effect,
+    SqlDialect dialect,
+    List<String> texts, {
+    bool isScript = false,
+  }) {
+    for (final sql in texts) {
+      expect(
+        TransactionEffect.of(sql, dialect, isScript: isScript),
+        effect,
+        reason: sql,
+      );
+    }
+  }
+
+  test('PostgreSQL, one statement', () {
+    check(TransactionEffect.none, pg, [
+      'SELECT 1',
+      "insert into orders values (E'it\\'s')",
+      'CREATE TABLE a (id INT)',
+      r'DO $$ BEGIN PERFORM 1; END; $$',
+      'CALL work()',
+      'ROLLBACK TO SAVEPOINT a',
+      'ROLLBACK WORK TO a',
+      'PREPARE commit AS SELECT 1',
+      'BEGIN',
+      '/* commit */ SELECT 1',
+    ]);
+    check(TransactionEffect.mayCommit, pg, [
+      'COMMIT',
+      ' /* it */ End;',
+      'END/*x*/ WORK',
+      "PREPARE TRANSACTION 'a'",
+      '-- it\rCOMMIT',
+    ]);
+    check(TransactionEffect.mayReplace, pg, [
+      'COMMIT AND CHAIN',
+      'END/*x*/ AND CHAIN',
+      // Its comments nest.
+      '/* /* */ */ SELECT 1',
+    ]);
+    check(TransactionEffect.rollsBack, pg, ['ROLLBACK', 'ABORT']);
+  });
+
+  test('PostgreSQL, a script', () {
+    check(TransactionEffect.none, pg, isScript: true, [
+      'UPDATE a SET b = 1; SELECT 1;',
+      r"DO $It$ BEGIN PERFORM 'x'; END; $It$; SELECT 1",
+      r'SELECT $$; commit$$, $1',
+      "SELECT '; commit'; SELECT 1 -- ; commit",
+    ]);
+    check(TransactionEffect.mayCommit, pg, isScript: true, ['COMMIT;']);
+    check(TransactionEffect.mayReplace, pg, isScript: true, [
+      'SELECT 1; COMMIT',
+      'SELECT 1; -- it\rCOMMIT',
+      'COMMIT; BEGIN',
+      'ROLLBACK; SELECT 1',
+      // Not read for certain.
+      "SELECT E'\\''; COMMIT; --'",
+      r'SELECT $a$ $A$; COMMIT; SELECT $A$ $a$',
+      r'SELECT $a$',
+      '',
+    ]);
+  });
+
+  test('MySQL, one statement', () {
+    check(TransactionEffect.none, my, [
+      'SELECT 1',
+      r"INSERT INTO orders VALUES ('it\'s')",
+      '(SELECT 1) UNION (SELECT 2)',
+      'SET @a = 1',
+      'SAVEPOINT a',
+      'ROLLBACK TO a',
+      'DO SLEEP(0)',
+    ]);
+    check(TransactionEffect.mayCommit, my, [
+      'CREATE TABLE a (id INT)',
+      '-- it\nDROP TABLE a',
+      'TRUNCATE a',
+      'LOCK TABLES a WRITE',
+      'UNLOCK TABLES',
+      "SET PASSWORD = 'a'",
+      'GRANT SELECT ON a TO b',
+    ]);
+    check(TransactionEffect.mayReplace, my, [
+      'COMMIT',
+      'COMMIT AND CHAIN',
+      'BEGIN',
+      'START TRANSACTION',
+      'SET autocommit = 1',
+      'SET STATEMENT max_statement_time = 1 FOR COMMIT',
+      'CALL work()',
+      'EXECUTE it',
+      "EXECUTE IMMEDIATE 'COMMIT'",
+      'XA START 1',
+      '/*!40000 COMMIT */',
+      'l: BEGIN NOT ATOMIC COMMIT; END',
+    ]);
+    check(TransactionEffect.rollsBack, my, ['ROLLBACK']);
+  });
+
+  test('MySQL, a script', () {
+    check(TransactionEffect.none, my, isScript: true, [
+      'UPDATE a SET b = 1; SELECT 1;',
+      "UPDATE a SET b = '; commit'",
+    ]);
+    check(TransactionEffect.mayCommit, my, isScript: true, [
+      'UPDATE a SET b = 1; CREATE TABLE a (id INT)',
+    ]);
+    check(TransactionEffect.mayReplace, my, isScript: true, [
+      'CREATE TABLE a (id INT); START TRANSACTION',
+      'SELECT 1; /*!40000 COMMIT */',
+      r"SELECT 'it\'; COMMIT'",
+      'ROLLBACK; SELECT 1',
+      'SELECT 1 # it\n; COMMIT',
+    ]);
+  });
+
+  test('a function of a schema is not the one of the server', () {
+    for (final dialect in [pg, my]) {
+      expect(SqlEffect.onlyReads('SELECT count(1)', dialect), isTrue);
+      expect(SqlEffect.onlyReads('SELECT a.b, count(1)', dialect), isTrue);
+      for (final sql in [
+        'SELECT audit.count(1)',
+        'SELECT audit. count(1)',
+        'SELECT audit .count(1)',
+        'SELECT audit /* it */ . /* it */ count (1)',
+        'SELECT audit.\ncount(1)',
+      ]) {
+        expect(SqlEffect.onlyReads(sql, dialect), isFalse, reason: sql);
+      }
+    }
+  });
+}

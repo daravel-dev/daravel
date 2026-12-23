@@ -9,6 +9,8 @@ import 'package:test/test.dart';
 // The suites of the framework's `database` cache store, as orm_matrix_test.dart
 // runs others. Not published (.pubignore): the imports reach into the
 // workspace.
+import '../../daravel/test/database/database_doubt_test.dart'
+    show transactionDoubtTests;
 import '../../daravel/test/database/database_outage_test.dart'
     show
         connectionLimitTests,
@@ -64,6 +66,8 @@ void main() {
       ),
     );
   }
+
+  group('a transaction in doubt', () => transactionDoubtTests(server()));
 
   group(
     'reads that share a connection',

@@ -1,4 +1,5 @@
 import '../query_executor.dart' show SqlDialect;
+import 'transaction_effect.dart';
 
 /// What a statement whose answer was lost can have done, as far as its text
 /// says. Asked only once the connection is gone, and careful in one
@@ -54,32 +55,114 @@ abstract final class SqlEffect {
         _onRows.contains(statements.single.first.text);
   }
 
-  /// Whether a transaction that is open when [sql] is sent is still open after
-  /// it, so that all of it goes with the connection. A `COMMIT` ends it, and
+  /// Whether nothing of a transaction that is open when [sql] is sent is saved
+  /// by it, so that all of it goes with the connection. A `COMMIT` ends it, and
   /// on MySQL and MariaDB every change of the schema does.
-  static bool leavesTransactionOpen(String sql, SqlDialect dialect) {
-    final statements = _statements(sql, dialect);
-    if (statements == null) {
-      return false;
+  static bool leavesTransactionOpen(String sql, SqlDialect dialect) =>
+      !onTransaction(sql, dialect, isScript: true).maySave;
+
+  /// See [TransactionEffect.of].
+  static TransactionEffect onTransaction(
+    String sql,
+    SqlDialect dialect, {
+    required bool isScript,
+  }) {
+    if (!isScript &&
+        _onRows.contains(_plainWord.matchAsPrefix(sql)?[1]?.toLowerCase())) {
+      return TransactionEffect.none; // Nearly all, and some are long.
     }
-    if (statements.length == 1 && statements.single.first.text == 'rollback') {
-      return true;
+    final (statements, :isCertain) = _read(sql, dialect);
+    if (statements.isEmpty || isScript && !isCertain) {
+      return TransactionEffect.mayReplace;
     }
-    return statements.every((words) {
-      final first = words.first.text;
-      if (!dialect.isMySqlFamily) {
-        return !const {
-          'commit', 'end', 'rollback', 'abort', 'prepare', //
-        }.contains(first);
-      }
-      return _onRows.contains(first) ||
-          const {'savepoint', 'release', 'do', 'explain'}.contains(first) ||
-          // MariaDB's `SET STATEMENT … FOR` runs another statement.
-          first == 'set' &&
-              !words.any((word) => word.text == 'statement') &&
-              !sql.toLowerCase().contains('autocommit');
-    });
+    // Of one statement its first word says it, though a text in it is one that
+    // cannot be read.
+    final effects = [
+      for (final words in isScript ? statements : statements.take(1))
+        _effectOf(
+          words,
+          sql,
+          dialect,
+          isCertain: isCertain || statements.length > 1,
+        ),
+    ];
+    if (effects.length == 1) {
+      return effects.single;
+    }
+    if (effects.contains(TransactionEffect.rollsBack) ||
+        !dialect.isMySqlFamily && effects.any((effect) => effect.maySave)) {
+      // What comes after it in the script runs outside or begins another.
+      return TransactionEffect.mayReplace;
+    }
+    return effects.reduce((a, b) => a.index > b.index ? a : b);
   }
+
+  static final RegExp _plainWord = RegExp(r'\s*([a-zA-Z]+)\b');
+
+  /// That of the statement with [words], one of [sql].
+  static TransactionEffect _effectOf(
+    List<_Word> words,
+    String sql,
+    SqlDialect dialect, {
+    required bool isCertain,
+  }) {
+    final first = words.first.text;
+    bool has(String word) => words.any((one) => one.text == word);
+    bool names(String word) => sql.toLowerCase().contains(word);
+    if (first == 'rollback' || first == 'abort') {
+      // `ROLLBACK TO SAVEPOINT a`, `ROLLBACK WORK TO a`.
+      final next = words.skip(1).map((word) => word.text);
+      return next.firstOrNull == 'to' || next.skip(1).firstOrNull == 'to'
+          ? TransactionEffect.none
+          : isCertain
+          ? TransactionEffect.rollsBack
+          : TransactionEffect.mayReplace;
+    }
+    if (first == 'commit' || first == 'end') {
+      // MySQL's `completion_type` may make a chain of any.
+      return dialect.isMySqlFamily || !isCertain || has('chain')
+          ? TransactionEffect.mayReplace
+          : TransactionEffect.mayCommit;
+    }
+    if (!dialect.isMySqlFamily) {
+      // Not even a procedure can end the transaction it is called in, and
+      // PREPARE TRANSACTION leaves it to be committed by anybody.
+      return first == 'prepare' &&
+              (isCertain ? has('transaction') : names('transaction'))
+          ? TransactionEffect.mayCommit
+          : TransactionEffect.none;
+    }
+    if (first == 'set') {
+      // MariaDB's `SET STATEMENT … FOR` runs another statement.
+      return names('statement') || names('autocommit')
+          ? TransactionEffect.mayReplace
+          : names('password')
+          ? TransactionEffect.mayCommit
+          : TransactionEffect.none;
+    }
+    return _onRows.contains(first) || _harmlessMySql.contains(first)
+        ? TransactionEffect.none
+        : _committingMySql.contains(first)
+        ? TransactionEffect.mayCommit
+        : TransactionEffect.mayReplace;
+  }
+
+  static const Set<String> _harmlessMySql = {
+    'savepoint',
+    'release',
+    'do',
+    'explain',
+    'describe',
+    'desc',
+    'use',
+  };
+
+  /// What commits before it does its work, and so also when it fails.
+  static const Set<String> _committingMySql = {
+    'create', 'alter', 'drop', 'truncate', 'rename', 'analyze', 'optimize', //
+    'check', 'checksum', 'repair', 'grant', 'revoke', 'lock', 'unlock', //
+    'flush', 'reset', 'load', 'cache', 'install', 'uninstall',
+  };
 
   static const Set<String> _onRows = {
     'select', 'show', 'with', 'values', 'insert', 'update', 'delete', //
@@ -152,12 +235,26 @@ abstract final class SqlEffect {
   /// when it is not certain where a text or a comment in it ends, which the
   /// settings of the session decide too.
   static List<List<_Word>>? _statements(String sql, SqlDialect dialect) {
+    final (statements, :isCertain) = _read(sql, dialect);
+    return isCertain && statements.isNotEmpty ? statements : null;
+  }
+
+  /// The words of [_statements] up to where they stop being certain.
+  static (List<List<_Word>>, {bool isCertain}) _read(
+    String sql,
+    SqlDialect dialect,
+  ) {
     final text = sql.toLowerCase();
     final isMySql = dialect.isMySqlFamily;
     final statements = <List<_Word>>[];
     var words = <_Word>[];
-    var hasOther = false;
+    // Whether the last sign was a dot: `audit . count(…)` is not the server's
+    // `count`.
+    var isMember = false;
     var at = 0;
+
+    (List<List<_Word>>, {bool isCertain}) end({required bool isCertain}) =>
+        ([...statements, if (words.isNotEmpty) words], isCertain: isCertain);
 
     /// After blanks and comments; null for a comment that may be more.
     int? skipBlank(int from) {
@@ -170,7 +267,8 @@ abstract final class SqlEffect {
           if (isMySql && i + 2 < text.length && text.codeUnitAt(i + 2) > 0x20) {
             return null;
           }
-          final end = text.indexOf('\n', i);
+          // A carriage return ends it too on PostgreSQL.
+          final end = text.indexOf(isMySql ? '\n' : _lineEnd, i);
           i = end < 0 ? text.length : end + 1;
         } else if (text.startsWith('/*', i)) {
           final end = text.indexOf('*/', i + 2);
@@ -192,31 +290,46 @@ abstract final class SqlEffect {
     while (true) {
       final start = skipBlank(at);
       if (start == null) {
-        return null;
+        return end(isCertain: false);
       }
       at = start;
       if (at >= text.length) {
-        break;
+        return end(isCertain: true);
       }
       final char = text[at];
+      final wasDot = isMember;
+      isMember = char == '.';
+      if (char == ';') {
+        if (words.isNotEmpty) {
+          statements.add(words);
+        }
+        words = [];
+        at++;
+        continue;
+      }
+      if (_word.matchAsPrefix(text, at) case final match?) {
+        at = match.end;
+        final next = skipBlank(at);
+        words.add(
+          _Word(
+            wasDot ? '' : match[0]!,
+            isCalled: next == null || text.startsWith('(', next),
+          ),
+        );
+        continue;
+      }
+      // The query builder's unions begin with a parenthesis; else a statement
+      // begins with a word.
+      if (words.isEmpty && char != '(') {
+        return end(isCertain: false);
+      }
       switch (char) {
-        case ';':
-          if (words.isEmpty && hasOther) {
-            return null;
-          }
-          if (words.isNotEmpty) {
-            statements.add(words);
-          }
-          words = [];
-          hasOther = false;
-          at++;
         case "'" || '"' || '`':
-          final end = _quoted(text, at);
-          if (end == null) {
-            return null;
+          final close = _quoted(text, at);
+          if (close == null) {
+            return end(isCertain: false);
           }
-          at = end;
-          hasOther = true;
+          at = close;
           // A function whose name is quoted.
           final next = skipBlank(at);
           if (next == null || char != "'" && text.startsWith('(', next)) {
@@ -224,46 +337,46 @@ abstract final class SqlEffect {
             words.add(const _Word('', isCalled: true));
           }
         case '#' when isMySql:
-          return null;
+          return end(isCertain: false);
         case r'$':
-          // `$1`, or the start of a text of PostgreSQL.
-          final digits = RegExp(r'\d+').matchAsPrefix(text, at + 1);
-          if (digits == null) {
-            return null;
+          // `$1`, or a text of PostgreSQL between two `$tag$`.
+          final close =
+              RegExp(r'\d+').matchAsPrefix(text, at + 1)?.end ??
+              (isMySql ? null : _dollarQuoted(sql, text, at));
+          if (close == null) {
+            return end(isCertain: false);
           }
-          at = digits.end;
-          hasOther = true;
+          at = close;
         default:
-          final match = _word.matchAsPrefix(text, at);
-          if (match == null) {
-            // A number with its letters (`1e5`), or one sign.
-            at = RegExp(r'[0-9][\w.]*').matchAsPrefix(text, at)?.end ?? at + 1;
-            // The query builder's unions begin with a parenthesis.
-            hasOther = hasOther || char != '(';
-            continue;
-          }
-          at = match.end;
-          final next = skipBlank(at);
-          if (next == null) {
-            return null;
-          }
-          final isMember = match.start > 0 && text[match.start - 1] == '.';
-          words.add(
-            _Word(
-              // `audit.count(…)` is not the server's `count`.
-              isMember ? '' : match[0]!,
-              isCalled: text.startsWith('(', next),
-            ),
-          );
+          // A number with its letters (`1e5`), or one sign.
+          at = _number.matchAsPrefix(text, at)?.end ?? at + 1;
       }
     }
-    if (words.isNotEmpty) {
-      statements.add(words);
-    } else if (hasOther) {
+  }
+
+  static final RegExp _lineEnd = RegExp(r'[\r\n]');
+  static final RegExp _number = RegExp(r'[0-9][\w.]*');
+  static final RegExp _dollarTag = RegExp(
+    r'\$(?:[a-z_\u0080-\uffff][\w\u0080-\uffff]*)?\$',
+  );
+
+  /// The end of the text that `$$` or `$tag$` opens at [start] in [text], which
+  /// is [sql] in lower case, or null when it is not certain.
+  static int? _dollarQuoted(String sql, String text, int start) {
+    final tag = _dollarTag.matchAsPrefix(text, start)?[0];
+    if (tag == null ||
+        // `$A$` does not end what `$a$` began.
+        tag.length > 2 &&
+            {for (final one in _sameTag(tag).allMatches(sql)) one[0]}.length >
+                1) {
       return null;
     }
-    return statements.isEmpty ? null : statements;
+    final end = text.indexOf(tag, start + tag.length);
+    return end < 0 ? null : end + tag.length;
   }
+
+  static RegExp _sameTag(String tag) =>
+      RegExp(RegExp.escape(tag), caseSensitive: false);
 
   /// The end of what is quoted at [start] in [text], or null when that is not
   /// certain: a backslash before a quote is one more letter, or not, as the

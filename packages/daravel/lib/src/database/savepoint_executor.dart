@@ -38,7 +38,10 @@ abstract interface class SavepointExecutor {
 /// has that transaction: a `COMMIT` in SQL of the application ends it, on MySQL
 /// a change of the schema does, and what follows is saved at once.
 abstract interface class OpenTransaction {
-  /// Whether it was open after the last answer of the server; false also when
-  /// that is in doubt.
+  /// Whether nothing of it can be saved yet. False from the moment a statement
+  /// is sent that may end it (`TransactionEffect.of` tells), for its answer may
+  /// be lost; true again only once an answer has proved that the first
+  /// transaction, and not one begun since, is still open. The driver's own
+  /// `COMMIT` or `ROLLBACK` at the end does not count.
   bool get isStillOpen;
 }

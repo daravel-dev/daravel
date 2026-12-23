@@ -3072,7 +3072,7 @@ final class _MySqlExecutor
           await _ensureSingle(sql);
         }
         try {
-          return await _send(sql, values, rows, read);
+          return await _send(sql, values, rows, read, isScript: !checked);
         } finally {
           // Also when it failed: a SET that fails half-way may still have
           // changed the session.
@@ -3090,8 +3090,9 @@ final class _MySqlExecutor
     String sql,
     List<Object?>? values,
     my.RowsWanted? rows,
-    T Function(my.IResultSet result) read,
-  ) {
+    T Function(my.IResultSet result) read, {
+    bool isScript = false,
+  }) {
     final timeout = _queryTimeout;
     final bool limited;
     try {
@@ -3109,7 +3110,15 @@ final class _MySqlExecutor
     // Always with [mayKill], also for the connection's own timeout: `execute`
     // would send its KILL to whichever server answers.
     if (!limited && timeout == null) {
-      running = _connection.execute(sql, values, false, null, true, rows);
+      running = _connection.execute(
+        sql,
+        values,
+        false,
+        null,
+        true,
+        rows,
+        isScript,
+      );
     } else if (limited || !serverSide) {
       // Bounded from here also where the server bounds statements: its limit
       // is the session's, and MySQL's covers SELECT only. The client sends
@@ -3124,9 +3133,18 @@ final class _MySqlExecutor
         more: limit.more,
         numbers: true,
         rows: rows,
+        isScript: isScript,
       );
     } else if (inTransaction) {
-      running = _connection.execute(sql, values, false, null, true, rows);
+      running = _connection.execute(
+        sql,
+        values,
+        false,
+        null,
+        true,
+        rows,
+        isScript,
+      );
     } else {
       // Past the backstop the server did not stop it (an UPDATE on MySQL,
       // which bounds only SELECT, or a connection that stopped answering):
@@ -3149,9 +3167,6 @@ final class _MySqlExecutor
     return running.then(
       read,
       onError: (Object error, StackTrace stack) {
-        if (error is MySQLServerException && error.errorCode == 1205) {
-          _mayBeRolledBack = true;
-        }
         final told = switch (error) {
           MySQLServerException(:final errorCode, :final message)
               when serverSide && MySqlDriver.isTimeoutCode(errorCode) =>
@@ -3299,23 +3314,8 @@ final class _MySqlExecutor
   /// is open: a proxy that does not pass that on says nothing by its silence.
   final bool _told;
 
-  /// Whether a lock wait ran out (1205): with `innodb_rollback_on_timeout` the
-  /// server has rolled the transaction back, and an error does not say so.
-  bool _mayBeRolledBack = false;
-
   @override
-  bool get isStillOpen =>
-      inTransaction &&
-      // The first one still, not one that was opened after a commit: a script,
-      // a procedure or `COMMIT AND CHAIN` can do both in one answer.
-      !_unknown &&
-      !_connection.transactionHasEnded &&
-      !((_mayBeRolledBack || _mayHaveCommitted) &&
-          _connection.transactionInDoubt) &&
-      (_connection.transactionOpen ||
-          // A proxy that never says it, or a session whose statements open one.
-          !_told ||
-          !_connection.autocommit);
+  bool get isStillOpen => inTransaction && !_connection.mayHaveSaved;
 
   /// The savepoints the server took inside a transaction.
   final Set<String> _savepoints = <String>{};
@@ -3328,17 +3328,8 @@ final class _MySqlExecutor
   int _locks = 0;
   int _unlocked = 0;
 
-  /// Whether a statement ran that commits before it does its work, and so also
-  /// when it fails, which no answer says.
-  bool _mayHaveCommitted = false;
-
-  /// Those of [_ordinary] that do.
-  static const Set<String> _committing = {
-    'create', 'alter', 'drop', 'truncate', 'rename', 'analyze', 'optimize', //
-  };
-
   /// Whether a statement ran that may have ended the transaction in another
-  /// way ([_note]).
+  /// way than the commit of a `CREATE` ([_note]).
   bool _unknown = false;
 
   /// Statements that lock no tables and end a transaction, if at all, by the
@@ -3362,9 +3353,6 @@ final class _MySqlExecutor
       // Only a query starts so, as the union of the query builder does.
     } else if (first.word == 'lock' || first.word == 'flush') {
       _locks++;
-      _mayHaveCommitted = true;
-    } else if (_committing.contains(first.word)) {
-      _mayHaveCommitted = true;
     } else if (first.word == 'set') {
       // MariaDB's SET STATEMENT … FOR runs another statement. With autocommit
       // off a transaction is open again after any other, also after an error

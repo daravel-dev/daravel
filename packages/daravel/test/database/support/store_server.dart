@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:daravel/daravel.dart';
 import 'package:test/test.dart';
@@ -147,10 +148,11 @@ final class ServerProxy {
         return;
       }
       final upstream = await Socket.connect(host, port);
+      final commands = <int>[0];
       proxy
         .._open.addAll([client, upstream])
-        .._forward(client, upstream, toServer: true)
-        .._forward(upstream, client);
+        .._forward(client, upstream, toServer: true, commands: commands)
+        .._forward(upstream, client, commands: commands);
     });
     return proxy;
   }
@@ -166,12 +168,21 @@ final class ServerProxy {
   /// the server gets it, and its answer never arrives.
   String? cutAfter;
 
+  /// How often [cutAfter] passes before: MySQL has a statement without values
+  /// checked first, with its text.
+  int passes = 0;
+
   /// Keeps this text (in any case) from the server when a client sends it, and
   /// everything after it on that connection, which stays open; [onHeld] is
   /// told.
   String? holdAt;
   void Function()? onHeld;
   final Set<Socket> _held = {};
+
+  /// Whether it keeps from the client that a transaction is open, as a proxy
+  /// of MySQL that answers for its servers may: the flag is off in every
+  /// answer.
+  bool hidesTransaction = false;
 
   int get port => _server.port;
 
@@ -190,8 +201,49 @@ final class ServerProxy {
     _open.clear();
   }
 
-  void _forward(Socket from, Socket to, {bool toServer = false}) => from.listen(
+  /// Takes SERVER_STATUS_IN_TRANS out of the answers in [bytes], whole packets
+  /// of MySQL; [command] is what they answer.
+  static void _hideTransaction(Uint8List bytes, int command) {
+    const prepare = 0x16;
+    var at = 0;
+    while (at + 4 < bytes.length) {
+      final length = bytes[at] | bytes[at + 1] << 8 | bytes[at + 2] << 16;
+      final start = at + 4;
+      final kind = bytes[start];
+      int? status;
+      if (kind == 0 && bytes[at + 3] == 1 && command != prepare && length > 6) {
+        // Two numbers go before it.
+        int after(int at) =>
+            at +
+            switch (bytes[at]) {
+              0xfc => 3,
+              0xfd => 4,
+              0xfe => 9,
+              _ => 1,
+            };
+        status = after(after(start + 1));
+      } else if (kind == 0xfe && length == 5) {
+        status = start + 3;
+      }
+      if (status != null) {
+        bytes[status] &= ~1;
+      }
+      at = start + length;
+    }
+  }
+
+  void _forward(
+    Socket from,
+    Socket to, {
+    required List<int> commands,
+    bool toServer = false,
+  }) => from.listen(
     (bytes) {
+      if (hidesTransaction && toServer && bytes.length > 4 && bytes[3] == 0) {
+        commands[0] = bytes[4];
+      } else if (hidesTransaction && !toServer) {
+        _hideTransaction(bytes, commands[0]);
+      }
       if (silent || _held.contains(from)) {
         return;
       }
@@ -207,7 +259,8 @@ final class ServerProxy {
       final text = cutAfter;
       if (toServer &&
           text != null &&
-          latin1.decode(bytes).toLowerCase().contains(text.toLowerCase())) {
+          latin1.decode(bytes).toLowerCase().contains(text.toLowerCase()) &&
+          passes-- <= 0) {
         cutAfter = null;
         // Not `destroy` at once, which drops what the server is still to get.
         unawaited(to.flush().whenComplete(_cut));

@@ -11,6 +11,7 @@ import '../../foundation/cancellation.dart';
 import '../column_rows.dart';
 import '../postgres_driver.dart' show PostgresDriver;
 import '../postgres_infinity.dart';
+import '../query/transaction_effect.dart';
 import '../result_buffer.dart';
 import '../row_buffer.dart';
 import '../transaction_level.dart';
@@ -98,6 +99,13 @@ abstract final class _Call<T> {
   /// Whether the server is asked to cancel it past [deadline]; else the
   /// connection ends.
   final bool cancellable;
+
+  /// Whether it is one of the body of a transaction, or goes in front of one,
+  /// and not the COMMIT or ROLLBACK of the connection itself.
+  bool get isOfBody => transaction != null && cancellable;
+
+  TransactionEffect get effect =>
+      simple ? statement.effectAsScript : statement.effect;
 
   // Completes as the last thing done with a reply, so nothing it wakes can
   // come between two messages of one.
@@ -422,8 +430,15 @@ final class PgWireConnection implements PgConnection {
   bool _hasBegun = false;
 
   @override
-  bool get hasEndedTransaction => _hasEndedTransaction;
+  bool get mayHaveSaved => _hasEndedTransaction || _isInDoubt;
+
+  /// Whether a statement of its body has ended the transaction, also when
+  /// another one is open by now.
   bool _hasEndedTransaction = false;
+
+  /// Whether a statement that may commit was sent, and the server has not said
+  /// yet what became of it.
+  bool _isInDoubt = false;
 
   // --- Opening ------------------------------------------------------------
 
@@ -749,6 +764,14 @@ final class PgWireConnection implements PgConnection {
       case 0x45: // E, ErrorResponse
         final error = PgServerError.read(_bytes, start, end);
         if (call == null || endsConnection(error)) {
+          if (call != null && call.transaction == null && call.tag.isNotEmpty) {
+            // It was done when the server went, and may have been saved: that
+            // word of the server is none about this statement.
+            call.error ??= pg.PgException(
+              'The underlying socket to Postgres has been closed unexpectedly '
+              'behind a statement that was done: $error',
+            );
+          }
           _shut(error);
           return;
         }
@@ -977,7 +1000,7 @@ final class PgWireConnection implements PgConnection {
     call
       ..affected += affected
       ..tag = tag;
-    if (tag == 'COMMIT') {
+    if (call.isOfBody && (tag == 'COMMIT' || tag == 'PREPARE TRANSACTION')) {
       // `COMMIT AND CHAIN`, or a script that begins another one, is told by no
       // state between two statements.
       _hasEndedTransaction = true;
@@ -1002,10 +1025,14 @@ final class PgWireConnection implements PgConnection {
       throw FormatException('It is ready in a state $status.');
     }
     _status = status;
-    if (status != _idle) {
-      _hasBegun = true;
-    } else if (_hasBegun) {
-      _hasEndedTransaction = true;
+    if (call.isOfBody) {
+      if (status != _idle) {
+        _hasBegun = true;
+        // Every COMMIT in between has told its tag.
+        _isInDoubt = false;
+      } else if (_hasBegun || call.error == null) {
+        _hasEndedTransaction = true;
+      }
     }
     call.answered = true;
     _session.readyForQuery(inTransaction: status != _idle);
@@ -1407,10 +1434,14 @@ final class PgWireConnection implements PgConnection {
     if (_settings.sharedReads > 1) {
       call.begun = pgNow();
     }
+    final wasInDoubt = _isInDoubt;
+    // Now, for its answer may be lost.
+    _isInDoubt = wasInDoubt || call.isOfBody && call.effect.maySave;
     try {
       _send(call);
     } catch (error) {
       // A value that cannot be sent: nothing was.
+      _isInDoubt = wasInDoubt;
       _active = null;
       call.error = error;
       _unsentOf(call);
@@ -2260,6 +2291,7 @@ final class PgWireConnection implements PgConnection {
     final transaction = _transaction = _WireTransaction(this);
     _hasBegun = false;
     _hasEndedTransaction = false;
+    _isInDoubt = false;
     // The end of a transaction is not cancelled halfway: past this the
     // connection is closed.
     final limit = _settings.queryTimeout + _settings.connectTimeout;

@@ -15,8 +15,9 @@ import 'dart:io';
 import 'dart:math' show min;
 import 'dart:typed_data';
 
-import 'package:daravel/daravel.dart' show ClientSockets;
-import 'package:daravel/database_driver.dart' show TransactionLevel;
+import 'package:daravel/daravel.dart' show ClientSockets, SqlDialect;
+import 'package:daravel/database_driver.dart'
+    show TransactionEffect, TransactionLevel;
 
 import '../../mysql_protocol.dart';
 import '../../exception.dart';
@@ -144,6 +145,9 @@ class MySQLConnection {
   /// `innodb_rollback_on_timeout`.
   static bool _endsTransaction(int code) =>
       code == 1213 || code == 1020 || code == 1206;
+
+  /// Daravel: see [_mayBeRolledBack].
+  static const int _lockWaitTimeout = 1205;
 
   /// Daravel: whether the callback of the transaction has ended: what it left
   /// behind has nobody to do something about an error.
@@ -547,15 +551,59 @@ class MySQLConnection {
   /// not, every statement opens a transaction, as the application asked.
   bool openedInAutocommit = false;
 
-  /// Daravel: whether the transaction of [_runTransaction] has ended at least
-  /// once, also when another is open by now: something of it may be saved.
-  bool get transactionHasEnded => _transactionHasEnded;
-  bool _transactionHasEnded = false;
+  /// Daravel: whether something of the transaction of [_runTransaction] may be
+  /// saved before its `COMMIT`: it has ended at least once, also when another
+  /// is open by now, or a statement was sent that may have ended it, and no
+  /// answer since proves that it is open. The `COMMIT` or `ROLLBACK` of
+  /// [_runTransaction] itself does not count.
+  bool get mayHaveSaved => _hasEndedEarly || _isInDoubt;
+  bool _hasEndedEarly = false;
+  bool _isInDoubt = false;
+
+  /// Whether [_runTransaction] is at its own `COMMIT` or `ROLLBACK`.
+  bool _isEnding = false;
+
+  /// Whether the server has said that this transaction is open: a proxy that
+  /// keeps that to itself says nothing by its silence.
+  bool _tellsOpen = false;
+
+  /// False once a statement was sent that may have ended the transaction and
+  /// begun another in one: that one is open says nothing of the first then.
+  bool _isProvable = true;
+
+  /// Whether the server may have rolled the transaction back at an error that
+  /// does not say so (1205, by `innodb_rollback_on_timeout`): what is sent
+  /// next would then be saved at once.
+  bool _mayBeRolledBack = false;
+
+  /// What [query] of the callback can do to its transaction; null for one that
+  /// is not of the callback.
+  TransactionEffect? _effectOf(String query, bool isScript) =>
+      _inOwnTransaction && !_isEnding
+          ? TransactionEffect.of(query, SqlDialect.mysql, isScript: isScript)
+          : null;
+
+  /// Before a statement of the callback with [effect] is sent, for its answer
+  /// may be lost.
+  void _noteSent(TransactionEffect effect) {
+    if (effect.maySave || _mayBeRolledBack && autocommit) _isInDoubt = true;
+    if (effect == TransactionEffect.mayReplace) _isProvable = false;
+  }
+
+  /// After the answer to it, one without an error.
+  void _noteAnswered(TransactionEffect effect) {
+    // With autocommit off another one is open after any statement.
+    if (transactionOpen && autocommit && _tellsOpen && _isProvable) {
+      _isInDoubt = _mayBeRolledBack = false;
+    } else if (effect == TransactionEffect.rollsBack && !_tellsOpen) {
+      _isInDoubt = true;
+    }
+  }
 
   void _noteStatus(int flags) {
     final wasOpen = transactionOpen;
     _statusFlags = flags;
-    if (wasOpen && !transactionOpen) _transactionHasEnded = true;
+    if (wasOpen && !transactionOpen && !_isEnding) _hasEndedEarly = true;
     if (transactionOpen) _failedWhileOpen = false;
   }
 
@@ -1118,6 +1166,7 @@ class MySQLConnection {
   /// where the column's type is one, instead of the text of the number
   /// (see [readTextRow] and [readBinaryRow] for the values that stay text).
   /// [rows] says what the caller knows of the columns, and takes the rows.
+  /// With [isScript] the text may hold several statements ([mayHaveSaved]).
   Future<IResultSet> execute(
     String query, [
     Object? params,
@@ -1125,12 +1174,14 @@ class MySQLConnection {
     Duration? queryTimeout,
     bool numbers = false,
     RowsWanted? rows,
+    bool isScript = false,
   ]) =>
       (iterable || queryTimeout != null
           ? null
-          : _atOnce(query, params, numbers: numbers, rows: rows)) ??
+          : _atOnce(query, params,
+              numbers: numbers, rows: rows, isScript: isScript)) ??
       _serialized(() => _execute(query, params, iterable, queryTimeout,
-          numbers: numbers, rows: rows));
+          numbers: numbers, rows: rows, isScript: isScript));
 
   /// Daravel: [execute] for a buffered result, bounded by [limit]: past it
   /// the socket is closed, and the future fails with what [late] gives.
@@ -1169,10 +1220,12 @@ class MySQLConnection {
     Duration Function()? more,
     bool numbers = false,
     RowsWanted? rows,
+    bool isScript = false,
   }) =>
       _atOnce(query, params,
           numbers: numbers,
           rows: rows,
+          isScript: isScript,
           limit: limit,
           mayKill: mayKill,
           more: more) ??
@@ -1181,7 +1234,8 @@ class MySQLConnection {
           mayKill: mayKill,
           more: more,
           numbers: numbers,
-          rows: rows));
+          rows: rows,
+          isScript: isScript));
 
   /// Daravel: sends a command with a buffered result when nothing is to be
   /// waited for before: the connection is free, and the statement is
@@ -1196,6 +1250,7 @@ class MySQLConnection {
     Object? params, {
     required bool numbers,
     required RowsWanted? rows,
+    bool isScript = false,
     Duration? Function()? limit,
     MayKill? mayKill,
     Duration Function()? more,
@@ -1251,6 +1306,7 @@ class MySQLConnection {
         numbers: numbers,
         wanted: rows,
         stmt: stmt,
+        effect: inTransaction ? _effectOf(query, isScript) : null,
         inTransaction: inTransaction,
         turn: shares ? null : _commandTail = _Turn(),
       );
@@ -1310,6 +1366,7 @@ class MySQLConnection {
     _state = _MySQLConnectionState.waitingCommandResponse;
     ++_commandSerial;
     _reply = reply;
+    if (reply case _BufferedReply(:final effect?)) _noteSent(effect);
     try {
       _send(packet);
     } catch (error, stackTrace) {
@@ -1404,6 +1461,7 @@ class MySQLConnection {
     MayKill? mayKill,
     Duration Function()? more,
     RowsWanted? rows,
+    bool isScript = false,
   }) async {
     if (!_connected) {
       throw MySQLClientException("Can not execute query: connection closed");
@@ -1419,6 +1477,7 @@ class MySQLConnection {
     if (_inOwnTransaction) {
       _checkEndByCallback(query);
     }
+    final effect = _effectOf(query, isScript);
 
     if (send != null && plan.usePrepared) {
       throw ArgumentError.value(query, 'query', 'executeIf sends text only');
@@ -1441,7 +1500,7 @@ class MySQLConnection {
       }
       final timeout = limit == null ? queryTimeout : limit();
       final futureResult =
-          _executePreparedStmt(stmt, values, iterable, numbers, rows);
+          _executePreparedStmt(stmt, values, iterable, numbers, rows, effect);
       return _applyQueryTimeout(futureResult, timeout, mayKill, more);
     }
 
@@ -1471,11 +1530,13 @@ class MySQLConnection {
 
     if (!iterable) {
       final reply =
-          _BufferedReply(this, binary: false, numbers: numbers, wanted: rows);
+          _BufferedReply(this,
+              binary: false, numbers: numbers, wanted: rows, effect: effect);
       _await(reply, encodedPacket);
       return _applyQueryTimeout(reply.future, queryTimeout, mayKill, more);
     }
 
+    if (effect != null) _noteSent(effect);
     return _applyQueryTimeout(
         _stream(encodedPacket, binary: false), queryTimeout, mayKill, more);
   }
@@ -1799,6 +1860,7 @@ class MySQLConnection {
 
   void _noteErrorInTransaction(MySQLServerException error) {
     if (_endsTransaction(error.errorCode)) _transactionEndedBy ??= error;
+    if (error.errorCode == _lockWaitTimeout) _mayBeRolledBack = true;
     if (transactionOpen) _failedWhileOpen = true;
   }
 
@@ -1876,8 +1938,11 @@ class MySQLConnection {
     _transactionEndedBy = null;
     _callbackEnded = false;
     _transactionFailedAt = null;
+    _isEnding = true; // Not of the callback yet.
     await execute("START TRANSACTION");
-    _transactionHasEnded = false;
+    _isEnding = _hasEndedEarly = _isInDoubt = _mayBeRolledBack = false;
+    _isProvable = true;
+    _tellsOpen = transactionOpen;
 
     try {
       final result = await callback(this);
@@ -1893,6 +1958,7 @@ class MySQLConnection {
       // Daravel: throws when the server has rolled back, though the callback
       // caught that error.
       final wasConnected = _connected;
+      _isEnding = true;
       try {
         await execute("COMMIT");
       } on MySQLServerException {
@@ -1909,8 +1975,10 @@ class MySQLConnection {
       try {
         // Daravel: sent also when the server has rolled back, and only it:
         // statements of the callback may still wait for their turn.
-        await _serialized(() => _execute("ROLLBACK", null, false, null),
-            always: true);
+        await _serialized(() {
+          _isEnding = true;
+          return _execute("ROLLBACK", null, false, null);
+        }, always: true);
       } catch (_) {
         // The transaction could not be rolled back (connection busy or
         // broken): close it, so the open transaction cannot leak into the
@@ -2268,10 +2336,8 @@ class MySQLConnection {
       }
     }, onError: (Object error) {
       if (transactionOpen) _failedWhileOpen = true;
-      if (error is MySQLServerException &&
-          _endsTransaction(error.errorCode) &&
-          _inOwnTransaction) {
-        _transactionEndedBy ??= error;
+      if (error is MySQLServerException && _inOwnTransaction) {
+        _noteErrorInTransaction(error);
       }
     });
     // The statement kept running on the server and the connection stayed
@@ -2559,6 +2625,7 @@ class MySQLConnection {
     bool iterable, [
     bool numbers = false,
     RowsWanted? rows,
+    TransactionEffect? effect,
   ]) async {
     if (!_connected) {
       throw MySQLClientException(
@@ -2582,10 +2649,15 @@ class MySQLConnection {
     // "busy with another command" forever).
     final packet = _executePacket(stmt, params);
     if (iterable) {
+      if (effect != null) _noteSent(effect);
       return _stream(packet, binary: true);
     }
     final reply = _BufferedReply(this,
-        binary: true, numbers: numbers, wanted: rows, stmt: stmt);
+        binary: true,
+        numbers: numbers,
+        wanted: rows,
+        stmt: stmt,
+        effect: effect);
     _await(reply, packet);
     return reply.future;
   }
@@ -3469,6 +3541,7 @@ final class _BufferedReply implements _Reply {
     this.wanted,
     this.stmt,
     this.batch,
+    this.effect,
     this.inTransaction = false,
     this.turn,
   });
@@ -3488,6 +3561,9 @@ final class _BufferedReply implements _Reply {
 
   /// Who is told of the end of this, in place of a caller.
   final ReadBatch? batch;
+
+  /// See [MySQLConnection._effectOf].
+  final TransactionEffect? effect;
 
   /// Whether an error of the server is noted for the transaction of the
   /// connection; else the caller does.
@@ -3566,6 +3642,7 @@ final class _BufferedReply implements _Reply {
 
   void _complete() {
     _isOver = true;
+    if (effect case final effect?) _connection._noteAnswered(effect);
     if (_answeredLate case final late?) {
       late.complete(_first);
       return;

@@ -2013,7 +2013,7 @@ final class _PgExecutor
   final PgConnection _connection;
 
   @override
-  bool get isStillOpen => !_connection.hasEndedTransaction;
+  bool get isStillOpen => !_connection.mayHaveSaved;
 
   Future<T> _run<T>(_Statement<T> run, {bool isScript = false}) =>
       _traced(() => _limited(run, isScript ? null : _queryTimeout));

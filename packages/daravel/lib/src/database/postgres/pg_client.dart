@@ -8,6 +8,8 @@ import '../../foundation/cancellation.dart';
 import '../../foundation/clock.dart';
 import '../column_rows.dart';
 import '../postgres_infinity.dart';
+import '../query/transaction_effect.dart';
+import '../query_executor.dart' show SqlDialect;
 import '../statement_cache.dart';
 import 'pg_errors.dart' show unknownCommit;
 
@@ -95,10 +97,12 @@ abstract interface class PgConnection implements PgSession {
   /// Runs [body] between `BEGIN` and `COMMIT`; any error rolls back.
   Future<T> transaction<T>(Future<T> Function(PgSession tx) body);
 
-  /// Whether a statement within the body of [transaction] ended it (a
-  /// `COMMIT` of the application), also when another one is open by now: what
-  /// came before may be saved.
-  bool get hasEndedTransaction;
+  /// Whether something of the body of [transaction] may be saved before it is
+  /// committed: a statement within it ended it (a `COMMIT` of the
+  /// application), also when another one is open by now, or was sent and may
+  /// have, and its answer has not come. The `COMMIT` or `ROLLBACK` of
+  /// [transaction] itself does not count.
+  bool get mayHaveSaved;
 }
 
 /// A pool of connections.
@@ -529,25 +533,23 @@ final class PackageConnection extends _PackageSession implements PgConnection {
   bool get isIdle => _connection.transactionStatus == pg.TransactionStatus.idle;
 
   @override
-  bool get hasEndedTransaction => _hasEnded || isIdle;
-  bool _hasEnded = false;
+  bool get mayHaveSaved => _mayHaveSaved || !_isBodyOver && isIdle;
+  bool _mayHaveSaved = false;
+  bool _isBodyOver = false;
 
-  /// The body begins when BEGIN has its answer, so from then on an idle
-  /// connection has ended it. The state does not tell `COMMIT AND CHAIN`, or a
-  /// script that begins another one; the text does.
+  /// Before each statement of the body, which begins when BEGIN has its answer:
+  /// from then on an idle connection has ended it. That a transaction is open
+  /// does not take away what the text of a statement before may have done: this
+  /// client tells no tags, and that state may still be the one before it.
   void _watchEnd(String sql, {required bool isScript}) {
-    _hasEnded =
-        _hasEnded || isIdle || (isScript ? _commits : _isCommit).hasMatch(sql);
+    _mayHaveSaved =
+        mayHaveSaved ||
+        TransactionEffect.of(
+          sql,
+          SqlDialect.postgres,
+          isScript: isScript,
+        ).maySave;
   }
-
-  static const String _blanks = r'(?:\s|--[^\n]*\n|/\*(?:[^*]|\*(?!/))*\*/)*';
-  static const String _commit =
-      _blanks + r'(?:commit|end(?=\s*(?:;|and\b|work\b|transaction\b|$)))\b';
-  static final RegExp _isCommit = RegExp('^$_commit', caseSensitive: false);
-  static final RegExp _commits = RegExp(
-    '(?:^|;)$_commit',
-    caseSensitive: false,
-  );
 
   @override
   Object get identity => _connection;
@@ -561,12 +563,18 @@ final class PackageConnection extends _PackageSession implements PgConnection {
   @override
   Future<T> transaction<T>(Future<T> Function(PgSession tx) body) async {
     var commits = false;
-    _hasEnded = false;
+    _mayHaveSaved = _isBodyOver = false;
     try {
       return await _connection.runTx((session) async {
-        final result = await body(
-          _PackageSession(session, _dateText, _columns, _watchEnd),
-        );
+        final T result;
+        try {
+          result = await body(
+            _PackageSession(session, _dateText, _columns, _watchEnd),
+          );
+        } finally {
+          _mayHaveSaved = mayHaveSaved;
+          _isBodyOver = true;
+        }
         // One that has failed is sent a ROLLBACK.
         commits =
             isOpen &&
@@ -576,7 +584,7 @@ final class PackageConnection extends _PackageSession implements PgConnection {
     } catch (error) {
       final isRefusal =
           error is pg.ServerException && error.severity == pg.Severity.error;
-      if (commits && !isOpen && !isRefusal) {
+      if (commits && !isRefusal) {
         throw unknownCommit(error);
       }
       rethrow;

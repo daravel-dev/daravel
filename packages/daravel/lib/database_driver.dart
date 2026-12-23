@@ -10,6 +10,7 @@ export 'src/database/column_rows.dart'
     show ColumnRows, ColumnSelect, ColumnTable;
 export 'src/database/postgres/pg_shared_reads.dart'
     show PgReadHistory, PgRoundTrip;
+export 'src/database/query/transaction_effect.dart' show TransactionEffect;
 export 'src/database/result_buffer.dart' show CellKind, ResultBuffer;
 export 'src/database/row_buffer.dart' show RowBuffer, RowBufferSize;
 export 'src/database/savepoint_executor.dart' show OpenTransaction;
