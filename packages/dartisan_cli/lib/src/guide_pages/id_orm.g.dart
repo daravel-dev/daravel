@@ -266,11 +266,9 @@ yang di-cast serta `created_at`, `updated_at`, dan `deleted_at` yang ditulis
 model, di setiap database dan tanpa cast, memakai ISO-8601
 (`2024-01-02T10:20:30.000000Z`).
 
-Relasi yang dimuat dan mengarah kembali ke model yang sedang ditulis (post
-dengan author-nya, author dengan post-nya) adalah error yang menyebut
-namanya. Sembunyikan salah satu sisinya (`hidden:`, atau
-`makeHidden(['author'])`), atau jawab dengan resource. Laravel menulis model
-yang ditemui lagi itu tanpa relasinya.
+Model yang ditemui lagi lewat relasinya sendiri yang sudah dimuat (post dengan
+author-nya, author dengan post-nya) ditulis di sana dengan atribut dan
+append-nya, tanpa relasinya, seperti di Laravel.
 
 ## Registry model
 

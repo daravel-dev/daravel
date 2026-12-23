@@ -2217,8 +2217,59 @@ abstract base class Model implements JsonSerializable, Responsable {
   /// write them (`HasAttributes::attributesToArray`): an append that names
   /// an existing attribute replaces it in place, and a
   /// [Cast.dateTimeFormat] attribute is written in its format, in UTC.
+  ///
+  /// A model that its own loaded relations lead back to (`post.author`,
+  /// `author.posts`) is written there with its attributes and appends, and
+  /// without its relations, as Laravel does.
   @override
   Map<String, Object?> toJson() {
+    final open = _jsonOpen;
+    if (open != null) {
+      return _toJsonOnce(open);
+    }
+    if (_jsonDepth > 0) {
+      return _toJson();
+    }
+    try {
+      return _toJson();
+    } catch (_) {
+      if (!_jsonLoops) {
+        rethrow;
+      }
+    }
+    // Found far below: begun again, so the first model met a second time
+    // is the one written without its relations.
+    _jsonLoops = false;
+    try {
+      return _toJsonOnce(_jsonOpen = Set.identity());
+    } finally {
+      _jsonOpen = null;
+    }
+  }
+
+  /// [_toJson] with the models being written kept in [open].
+  Map<String, Object?> _toJsonOnce(Set<Model> open) {
+    if (open.add(this)) {
+      try {
+        return _toJson();
+      } finally {
+        open.remove(this);
+      }
+    }
+    if (!_jsonAgain.add(this)) {
+      throw StateError(
+        'The appended attributes of [$runtimeType] lead back to it, so its '
+        'JSON would have no end. Hide one of them (makeHidden).',
+      );
+    }
+    try {
+      return _toJson(relations: false);
+    } finally {
+      _jsonAgain.remove(this);
+    }
+  }
+
+  Map<String, Object?> _toJson({bool relations = true}) {
     // What `makeVisible` named joins the `visible` list of a model that has
     // one. Without such a list every attribute is visible, and the names
     // must not become a list of their own (`HidesAttributes::makeVisible`).
@@ -2254,15 +2305,17 @@ abstract base class Model implements JsonSerializable, Responsable {
     if (modelDefinition.appends.isNotEmpty || _appendsExtra.isNotEmpty) {
       for (final key in {...modelDefinition.appends, ..._appendsExtra}) {
         if (show(key)) {
-          result[key] = _serializeHeld(key, getAttr<Object?>(key));
+          result[key] = _serializeHeld(getAttr<Object?>(key));
         }
       }
+    }
+    if (!relations) {
+      return result;
     }
     final snake = modelDefinition.snakeAttributes ?? snakeAttributes;
     for (final entry in _relations.entries) {
       if (show(entry.key)) {
         result[snake ? _snake(entry.key) : entry.key] = _serializeHeld(
-          entry.key,
           entry.value,
         );
       }
@@ -2423,30 +2476,24 @@ abstract base class Model implements JsonSerializable, Responsable {
   );
   static final Map<String, String> _snakeNames = <String, String>{};
 
-  /// [value], which this model holds under [name], as [_serialize] writes
-  /// it. Loaded relations that lead back to this model would be written
-  /// without an end: below [_jsonLoopDepth] the models on the way are kept,
-  /// and the one met again is an error. A loop always gets there, and the
-  /// JSON of an ordinary answer keeps nothing.
-  Object? _serializeHeld(String name, Object? value) {
+  /// [value], a relation or an append of this model, as [_serialize] writes
+  /// it. Relations that lead back to this model would be written without an
+  /// end: from [_jsonLoopDepth] on the models on the way are kept, and one
+  /// met again ends the writing, which [toJson] begins anew. A loop always
+  /// gets there, and the JSON of an ordinary answer keeps nothing.
+  Object? _serializeHeld(Object? value) {
     if (value == null) {
       return null;
     }
+    if (_jsonOpen != null) {
+      return _serialize(value);
+    }
     final deep = _jsonDepth >= _jsonLoopDepth;
-    if (deep) {
-      final first = _jsonPath.indexWhere((held) => identical(held.$1, this));
-      if (first >= 0) {
-        final loop = [
-          for (final (model, name) in _jsonPath.skip(first))
-            '${model.runtimeType}.$name',
-        ].join(' -> ');
-        throw StateError(
-          'The loaded relations $loop lead back to the same model, so its '
-          'JSON would have no end. Hide one of them (hidden: on the '
-          'definition, or makeHidden), or answer with a JsonResource.',
-        );
-      }
-      _jsonPath.add((this, name));
+    if (deep && !_jsonDeep.add(this)) {
+      _jsonLoops = true;
+      throw StateError(
+        'The loaded relations of [$runtimeType] lead back to it.',
+      );
     }
     _jsonDepth++;
     try {
@@ -2454,14 +2501,20 @@ abstract base class Model implements JsonSerializable, Responsable {
     } finally {
       _jsonDepth--;
       if (deep) {
-        _jsonPath.removeLast();
+        _jsonDeep.remove(this);
       }
     }
   }
 
   static const int _jsonLoopDepth = 64;
   static int _jsonDepth = 0;
-  static final List<(Model, String)> _jsonPath = [];
+  static final Set<Model> _jsonDeep = Set.identity();
+
+  // Whether [_jsonDeep] met a model again, and the models being written
+  // from then on: those with their relations, and those without.
+  static bool _jsonLoops = false;
+  static Set<Model>? _jsonOpen;
+  static final Set<Model> _jsonAgain = Set.identity();
 
   /// A value as `toJson` writes it, through collections: a [Model] (also
   /// inside any `Iterable` or string-keyed `Map`, at any depth) becomes its

@@ -1,3 +1,3 @@
 ### Fixed
 
-- `toJson` of a model whose loaded relations lead back to it (`post.author`, `author.posts`) ends with an error that names the relations, not with a `StackOverflowError`. Hide one side, or answer with a `JsonResource`.
+- `toJson` of a model whose loaded relations lead back to it (`post.author`, `author.posts`) writes the model met again with its attributes and appends and without its relations, as Laravel does. It ended with a `StackOverflowError`.
