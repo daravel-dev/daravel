@@ -111,7 +111,10 @@ ditolak dengan `ArgumentError`, karena tanpa itu input user di sebuah header bis
 menjadi bagian HTML di dalam tema mail (header dengan `APP_NAME`, kartu
 putih, footer), sekaligus menjadi bagian teks kecuali `text:` diberikan.
 Komponen Laravel ditulis seperti di Blade, atau dengan `mailButton` dan
-`mailPanel`, yang meng-escape apa yang diberikan:
+`mailPanel`, yang meng-escape apa yang diberikan. Di dalam `mailPanel`
+markdown tetap berlaku (`**tebal**`), dan HTML ditampilkan apa adanya sebagai
+teks; untuk HTML atau tombol di dalam panel, tulis tag `<x-mail::panel>`
+seperti di bawah dan escape sendiri teks dari orang lain:
 
 ```dart
 @override
