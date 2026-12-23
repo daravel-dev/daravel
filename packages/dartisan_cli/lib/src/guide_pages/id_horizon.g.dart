@@ -361,7 +361,10 @@ memeriksanya (`AttemptReclaimableQueueDriver`): job yang sudah lepas dari
 worker sesaat sebelum worker itu mati (di-release, atau gagal dengan sisa
 tries) dan sejak itu di-reserve worker lain tetap dipegang worker lain itu,
 dan master mencatat di log bahwa job itu bukan lagi reservation worker yang
-dibunuh. Queue driver buatan sendiri yang hanya mengimplementasikan
+dibunuh. Di Redis, worker juga melaporkan identitas reservation-nya
+(`ReservationReclaimableQueueDriver`), jadi hal yang sama berlaku untuk job
+yang sejak itu di-retry dan attempt-nya sudah sama banyak lagi. Queue driver
+buatan sendiri yang hanya mengimplementasikan
 `ReclaimableQueueDriver` di-reclaim berdasarkan id, seperti sebelumnya.
 Laravel Horizon tidak mengembalikan job: di sana job milik worker yang
 dibunuh menunggu `retry_after`. Job yang worker-nya mati selagi Horizon
