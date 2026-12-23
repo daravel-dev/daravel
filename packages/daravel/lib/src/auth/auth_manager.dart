@@ -2,6 +2,8 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io' show File, FileSystemException;
 
+import 'package:meta/meta.dart' show internal;
+
 import '../database/orm/keys.dart';
 import '../foundation/config.dart';
 import '../foundation/config_validator.dart';
@@ -276,6 +278,25 @@ final class AuthManager {
 
   /// The names of the registered guards.
   Iterable<String> get guardNames => _guards.keys;
+
+  /// What is wrong when guards are registered and [defaultGuard] is none of
+  /// them, for the log and `dartisan doctor`; null otherwise.
+  @internal
+  ({String title, String advice})? get missingDefaultGuard {
+    final name = defaultGuard;
+    if (_guards.isEmpty || hasGuard(name)) {
+      return null;
+    }
+    final names = guardNames.toList();
+    return (
+      title: 'The default auth guard [$name] is not registered',
+      advice:
+          'Registered: ${names.join(', ')}. Unless a route names its guard '
+          '(auth:${names.first}), Auth.user() fails there, and gates, '
+          'dashboards and rate limits take a signed-in user for a guest. Set '
+          'AUTH_GUARD to the guard they should ask (unset, it is token).',
+    );
+  }
 
   /// Whether a guard is registered as [name].
   bool hasGuard(String name) => _guards.containsKey(name);
@@ -574,10 +595,10 @@ final class AuthManager {
   /// (its store is down), its error goes on to the caller. Code that caught
   /// it and went on would do for every guest what one user asked for.
   Future<Authenticatable?> optionalUser({String? guard}) async {
-    final Guard<Authenticatable> asked;
-    try {
-      asked = this.guard(guard);
-    } on StateError {
+    // Not with an error to catch: a missing default guard, which the boot
+    // warned of, would throw one for every throttled request.
+    final asked = _guards[guard ?? _activeGuard() ?? defaultGuard];
+    if (asked == null) {
       return null;
     }
     try {
