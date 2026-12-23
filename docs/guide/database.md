@@ -849,8 +849,10 @@ fails (a duplicate key, say, or a value that cannot be sent), the ones behind
 it are not sent, all is rolled back, and the transaction throws that error.
 The same holds for what still waits when the body throws. An error that the
 body itself waited for and caught does not count: MySQL goes on after most
-errors, and so does the transaction. An error that comes while the body is
-still running reaches only who waits for its statement, so `await` each one.
+errors, and so does the transaction. An error that comes while the body still
+waits for something else reaches only who waits for its statement, and the
+rest is committed. That includes a statement a nested transaction leaves
+behind, as the outer body waits for the nested one. So `await` each one.
 
 ### The PostgreSQL client
 

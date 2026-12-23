@@ -93,16 +93,75 @@ void main() {
       expect(failed, hasLength(2));
     });
 
-    test('and that cannot be sent does the same', () async {
-      final failed = <Object>[];
-      await expectLater(
-        db.transaction((tx) async => insert(tx, [1, Object(), 2], failed)),
-        throwsA(isA<MySQLClientException>()),
-      );
-      expect(failed, hasLength(2));
-      expect(failed.last, neverSent);
-      expect(await rows(), isEmpty);
-    });
+    // Such a value fails in the call when nothing runs before it.
+    for (final prepared in [false, true]) {
+      final when = prepared ? 'a kept statement' : 'a new statement';
+      for (final (where, values) in [
+        ('first', [Object(), 1, 2]),
+        ('between', [1, Object(), 2]),
+        ('last', [1, 2, Object()]),
+        ('alone', [Object()]),
+      ]) {
+        test('and whose value cannot be sent does the same: $where, '
+            '$when', () async {
+          if (prepared) {
+            await db.execute('INSERT INTO unawaited_statement VALUES (?)', [9]);
+            await db.execute('DELETE FROM unawaited_statement');
+          }
+          final failed = <Object>[];
+          await expectLater(
+            db.transaction((tx) async => insert(tx, values, failed)),
+            throwsA(isNot(neverSent)),
+          );
+          expect(failed.first, isNot(neverSent));
+          expect(
+            failed.skip(1),
+            everyElement(neverSent),
+            reason: 'what waited behind it',
+          );
+          expect(
+            failed,
+            hasLength(values.length - values.indexWhere((v) => v is! int)),
+          );
+          expect(await rows(), isEmpty);
+        });
+      }
+
+      test('a value that cannot be sent whose error the body waits for and '
+          'catches does not count: $when', () async {
+        if (prepared) {
+          await db.execute('INSERT INTO unawaited_statement VALUES (?)', [9]);
+          await db.execute('DELETE FROM unawaited_statement');
+        }
+        final failed = <Object>[];
+        Future<void> bad(QueryExecutor tx) => expectLater(
+          tx.execute('INSERT INTO unawaited_statement VALUES (?)', [Object()]),
+          throwsA(isNot(neverSent)),
+        );
+        // First, with statements after it, and as the last thing of the body.
+        await db.transaction((tx) async {
+          await bad(tx);
+          await tx.execute('INSERT INTO unawaited_statement VALUES (?)', [1]);
+          await bad(tx);
+          insert(tx, [2], failed);
+        });
+        await db.transaction((tx) async {
+          insert(tx, [3], failed);
+          await bad(tx);
+        });
+        await db.transaction((tx) async {
+          try {
+            await tx.execute('INSERT INTO unawaited_statement VALUES (?)', [
+              Object(),
+            ]);
+          } on Object {
+            return;
+          }
+        });
+        expect(failed, isEmpty);
+        expect(await rows(), [1, 2, 3]);
+      });
+    }
 
     test('and that has no bindings does the same', () async {
       // Checked as one statement first, in one turn with it.

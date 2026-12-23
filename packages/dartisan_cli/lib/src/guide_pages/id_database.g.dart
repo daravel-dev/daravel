@@ -893,8 +893,10 @@ di-rollback, dan transaksinya melempar error itu. Hal yang sama berlaku
 untuk yang masih menunggu saat body-nya melempar error. Error yang ditunggu
 dan ditangkap oleh body itu sendiri tidak dihitung: MySQL melanjutkan
 setelah sebagian besar error, dan begitu pula transaksinya. Error yang
-datang selagi body-nya masih berjalan hanya sampai kepada yang menunggu
-statement-nya, jadi pakai `await` pada setiap statement.
+datang selagi body-nya masih menunggu hal lain hanya sampai kepada yang
+menunggu statement-nya, dan sisanya di-commit. Itu termasuk statement yang
+ditinggalkan transaksi bersarang, karena body luarnya menunggu transaksi yang
+di dalam. Jadi pakai `await` pada setiap statement.
 
 ### Client PostgreSQL
 

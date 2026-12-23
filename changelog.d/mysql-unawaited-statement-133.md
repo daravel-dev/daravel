@@ -6,3 +6,4 @@
 ### Upgrade notes
 
 - Breaking: on MySQL and MariaDB, a transaction fails when a statement its body started and did not wait for fails after the body has returned. Before, it committed the other statements, and only the future nobody waited for had the error. To keep the others, `await` that statement in the body and catch its error there: an error the body waited for and caught does not end the transaction.
+- Breaking: on MySQL and MariaDB, the executor that a driver's own `transaction` gives its body is refused after the body has returned (`MySQLClientException`), from a timer for example. Before, such a statement ran outside the transaction. Send it to the driver itself, or `await` it in the body. `DB.transaction` refused it already.

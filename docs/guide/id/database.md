@@ -894,7 +894,7 @@ batas menandakan cache yang lebih besar akan membantu.
 membuat driver sendiri.
 
 ### Statement yang ditinggalkan transaksi di MySQL dan MariaDB
-<!-- sha256:88d32592b1d7 -->
+<!-- sha256:44db0f9574bf -->
 
 Transaksi yang body-nya selesai saat masih ada statement yang berjalan,
 karena kurang `await`, tetap utuh: yang berhasil memiliki semuanya, yang
@@ -905,8 +905,10 @@ di-rollback, dan transaksinya melempar error itu. Hal yang sama berlaku
 untuk yang masih menunggu saat body-nya melempar error. Error yang ditunggu
 dan ditangkap oleh body itu sendiri tidak dihitung: MySQL melanjutkan
 setelah sebagian besar error, dan begitu pula transaksinya. Error yang
-datang selagi body-nya masih berjalan hanya sampai kepada yang menunggu
-statement-nya, jadi pakai `await` pada setiap statement.
+datang selagi body-nya masih menunggu hal lain hanya sampai kepada yang
+menunggu statement-nya, dan sisanya di-commit. Itu termasuk statement yang
+ditinggalkan transaksi bersarang, karena body luarnya menunggu transaksi yang
+di dalam. Jadi pakai `await` pada setiap statement.
 
 ### Client PostgreSQL
 <!-- sha256:d5a0450288cc -->

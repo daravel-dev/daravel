@@ -1229,6 +1229,10 @@ class MySQLConnection {
       _await(reply, packet);
       return reply.future;
     } catch (error, stackTrace) {
+      if (inTransaction && !shares) {
+        // Takes its turn, for the rule of the transaction.
+        return _serialized(() => Error.throwWithStackTrace(error, stackTrace));
+      }
       return Future.error(error, stackTrace);
     }
   }
@@ -1676,7 +1680,15 @@ class MySQLConnection {
       }
       return await _inTransactionOf(command, always);
     } catch (error, stackTrace) {
-      if (inTransaction) _noteAfterCallback(error, stackTrace);
+      if (inTransaction) {
+        if (!_callbackEnded) {
+          // It may have failed within the call, a value that cannot be sent.
+          // By the next event a callback that does not wait for it has
+          // returned; one that waits cannot have.
+          await Future<void>(() {});
+        }
+        _noteAfterCallback(error, stackTrace);
+      }
       rethrow;
     } finally {
       _releaseTurnWhenIdle(turn);
