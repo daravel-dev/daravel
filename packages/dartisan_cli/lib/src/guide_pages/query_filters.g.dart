@@ -98,11 +98,14 @@ default: laravel-teorion lets a client un-hide anything, Daravel does not),
 and allowed scopes the model does not define, are skipped, unless
 `TEORION_STRICT` (`APP_DEBUG` by default) refuses them too.
 
-A client picks a relation's columns only among those you list, by relation
-path; a relation without a list is loaded whole and asking it for columns
-is refused, as is any other column (`Column [password] of relation [author]
-is not in the allowed with columns list.` in strict mode). The keys the
-relation matches on are added, so `author:name` still finds its author.
+A client reaches only the columns you list for a relation, by relation
+path: `withs[]=author:name` loads that one, `withs[]=author` all of the
+list, and so does `withs[]=author.country` for the `author` on its way. A
+relation without a list is loaded whole, and asking it for columns is
+refused, as is any other column (skipped, or in strict mode `Column
+[password] of relation [author] is not in the allowed with columns list.`).
+The keys the relation matches on are added, so `author:name` still finds its
+author.
 
 ```dart
 @override

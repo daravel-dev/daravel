@@ -70,7 +70,13 @@ REVERB_SCALING_DRIVER=redis  # server broadcasting berbagi client Echo
 Cache memakai koneksi `cache` (`REDIS_CACHE_DB`, default 1), sehingga
 `dartisan cache:clear` hanya menghapus key cache itu sendiri (`SCAN` dan
 `UNLINK` pada prefix-nya, tidak pernah `FLUSHDB`) dan tidak pernah
-menyentuh job yang sedang antre.
+menyentuh job yang sedang antre. Lock tetap ada: tempatnya di koneksi
+`default` (`REDIS_CACHE_LOCK_CONNECTION`), dan `cache:clear --locks`
+melepasnya tanpa menyentuh session di sebelahnya. Di Redis Cluster, atau bila
+kedua koneksi memakai satu database, lock dan nilai berdampingan dan
+dibedakan dari isinya. Di sana, lock dengan owner pilihan Anda sendiri yang
+terbaca seperti nilai (`owner: '42'`) disimpan sebagai `owner:42`: Laravel
+melihat bahwa lock itu dipegang, tetapi tidak bisa melepasnya lewat owner-nya.
 
 `php artisan cache:clear` milik Laravel tidak sehati-hati itu: store Redis-nya
 mengosongkan seluruh database cache (`RedisStore::flush()` adalah

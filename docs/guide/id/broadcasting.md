@@ -462,7 +462,7 @@ Laravel (dengan `encryption_master_key_base64`) dan Daravel mengenkripsi
 dengan cara yang sama.
 
 ## Beberapa server
-<!-- sha256:d5fa7c094726 -->
+<!-- sha256:73b8dcfed68c -->
 
 ```dotenv
 REVERB_SCALING_ENABLED=true
@@ -503,7 +503,7 @@ proses tidak cukup membedakannya. Load balancer tidak perlu sticky session:
 client tetap di server yang dijangkau WebSocket-nya.
 
 ## Origin dan batas
-<!-- sha256:7b553a94bb7e -->
+<!-- sha256:31a2427805fd -->
 
 | Variabel | Default | Kegunaan |
 | :-- | :-- | :-- |

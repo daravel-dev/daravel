@@ -111,7 +111,10 @@ user input in a header would otherwise let someone add recipients.
 becomes the HTML part inside the mail theme (header with `APP_NAME`, a
 white card, the footer), and the text part unless `text:` is given.
 Laravel's components are written as in Blade, or with `mailButton` and
-`mailPanel`, which escape what they are given:
+`mailPanel`, which escape what they are given. In a `mailPanel` markdown
+still works (`**bold**`), and HTML is shown as it is written; for HTML or a
+button in a panel, write the `<x-mail::panel>` tag as below and escape other
+people's text yourself:
 
 ```dart
 @override

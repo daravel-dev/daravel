@@ -250,9 +250,11 @@ not by its key in the output (`blog_posts`). Eloquent's `setVisible`,
 `toJson` writes relation keys in snake_case, as Laravel: `tipeUjian` becomes
 `tipe_ujian`. `Model.snakeAttributes = false` at boot keeps the declared names
 for the whole application, and `snakeAttributes: false` on a
-`ModelDefinition` for one model. A PostgreSQL date column without a cast
-reaches JSON as PDO's text (`2024-01-02 10:20:30`); `created_at`,
-`updated_at`, `deleted_at` and cast columns are ISO-8601.
+`ModelDefinition` for one model. A date column without a cast reaches JSON
+as text, as PDO gives it (`2024-01-02 10:20:30`); cast columns and, on every
+database and without a cast, the `created_at`, `updated_at` and
+`deleted_at` the model writes are ISO-8601
+(`2024-01-02T10:20:30.000000Z`).
 
 ## Model registry
 

@@ -105,7 +105,7 @@ yang mengandung pemisah baris, dan alamat dengan karakter kontrol apa pun,
 ditolak dengan `ArgumentError`, karena tanpa itu input user di sebuah header bisa dipakai untuk menambahkan penerima.
 
 ### Markdown mail dan tema
-<!-- sha256:d453a0da2ba1 -->
+<!-- sha256:41bba98c7aa8 -->
 
 `MailContent(markdown: ...)` adalah mailable markdown ala Laravel: markdown
 menjadi bagian HTML di dalam tema mail (header dengan `APP_NAME`, kartu

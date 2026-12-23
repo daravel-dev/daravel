@@ -2283,7 +2283,11 @@ DB.listenTransactions((event) {
 
 Aplikasi juga mengirimnya sebagai event `TransactionBeginning`,
 `TransactionCommitted`, dan `TransactionRolledBack`, untuk `Event.listen`. Listener
-yang gagal tidak memengaruhi transaksi.
+yang gagal tidak memengaruhi transaksi; error-nya dicatat di log sebagai
+warning. Callback `DB.listenTransactions` berjalan langsung di tempat: yang
+melempar error saat transaksi atau savepoint dimulai membuatnya di-rollback, dan
+yang melempar error setelah commit membuat `DB.transaction` melempar error,
+sementara barisnya sudah ter-commit.
 
 Listener yang menulis ke database sebaiknya melakukannya setelah transaksi
 terluar berakhir (`depth` 1). Event dengan `depth` lebih tinggi datang saat
