@@ -53,8 +53,8 @@ final class CacheJwtDenylist implements JwtDenylist {
   Future<void> _addRow(DatabaseStore store, String jti, Duration? ttl) async {
     await store.putAtLeast(_hashKey(jti), true, ttl: ttl);
     final plain = '$prefix$jti';
-    // One that the column cannot hold was never there.
-    if (plain.runes.length <= 255 && !jti.contains('\u0000')) {
+    // One that the database refuses, or would cut, was never there.
+    if (store.canHold(plain)) {
       await store.putAtLeast(plain, true, ttl: ttl);
     }
   }

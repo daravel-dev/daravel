@@ -2231,14 +2231,23 @@ final class DatabaseStore
     }
   }
 
-  /// [put] that keeps the end of the row it finds when that is the later one.
+  /// Whether the `key` column takes [key] as it is. SQLite goes by no length;
+  /// PostgreSQL has no text with U+0000.
+  @internal
+  bool canHold(String key) => switch (db.dialectOf(connection)) {
+    .sqlite => true,
+    .postgres => key.runes.length <= _maxKeyLength && !key.contains('\u0000'),
+    _ => key.runes.length <= _maxKeyLength,
+  };
+
+  /// [put] that keeps the end of the row it finds when that is the later one,
+  /// for a [key] that [canHold] admits.
   @internal
   Future<void> putAtLeast(
     String key,
     Object? value, {
     required Duration? ttl,
   }) async {
-    _checkKey(key, table);
     final executor = await db.executor(connection);
     final grammar = QueryGrammar.forDialect(executor.dialect);
     final insert = grammar.compileUpsert(
@@ -2263,8 +2272,8 @@ final class DatabaseStore
   /// its value: one that is damaged was written as well.
   @internal
   Future<bool> hasAny(List<String> keys) async {
-    // PostgreSQL has no text with U+0000: no row there has such a key, and
-    // the question for one is an error.
+    // The question for a key that PostgreSQL cannot have is an error. One
+    // that is only long is asked for: the column may have been widened.
     final possible = db.dialectOf(connection) == .postgres
         ? [
             for (final key in keys)

@@ -255,8 +255,15 @@ void jwtDenylistDatabaseTests(StoreServer server) {
       // What 1.31 asks for, and what it writes.
       String key(String jti) => 'daravel_cache_jwt_denylist:$jti';
       final store = Cache.store().store;
-      await list.add('here', end);
-      expect(await store.get(key('here')), isTrue);
+      for (final jti in [
+        'here',
+        'h'.padRight(255 - key('').length, 'x'),
+        // PostgreSQL has no text with it, so 1.31 has no such row there.
+        if (server.connection != 'pgsql') 'a\u0000b',
+      ]) {
+        await list.add(jti, end);
+        expect(await store.get(key(jti)), isTrue, reason: jti);
+      }
       await store.put(key('there'), true, ttl: const Duration(hours: 1));
       expect(await list.contains('there'), isTrue);
       expect(await list.contains('nowhere'), isFalse);
