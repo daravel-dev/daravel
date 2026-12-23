@@ -77,6 +77,26 @@ meminjamnya mendapat nilai tersebut. Batasi ke transaksi (`SET LOCAL` di
 PostgreSQL di dalam `DB.transaction`), atau, di MySQL, pasang di setiap
 koneksi dengan `DB_INIT_COMMANDS` atau `onConnectionOpen`.
 
+MySQL dan MariaDB tidak punya `SET LOCAL` yang berakhir bersama transaksi,
+dan rollback tidak membatalkan sebuah `SET`. Untuk pengaturan yang
+menentukan penulisan mana yang diperiksa server (`foreign_key_checks`,
+`unique_checks`, `check_constraint_checks`, `sql_mode`), driver yang
+mengurusnya: jika sebuah `DB.transaction` mengubah salah satunya, koneksinya
+ditutup di akhir, baik transaksi itu commit, gagal, melewati timeout, maupun
+dibatalkan, dan query berikutnya mendapat koneksi lain dengan pengaturan
+biasa. Pengaturan yang diubah di dalam stored procedure atau lewat `PREPARE`
+dan `EXECUTE` tidak terlihat oleh driver: kembalikan sendiri.
+
+```dart
+await DB.transaction(() async {
+  await DB.statement('SET FOREIGN_KEY_CHECKS = 0');
+  await DB.table('categories').insert(rows); // Parents may come later.
+});
+```
+
+Server tidak memeriksa belakangan apa yang ditulis selama itu, dan `SET` di
+luar `DB.transaction` tetap menempel pada koneksinya seperti sebelumnya.
+
 ### Zona waktu session
 
 Daravel menulis dan membaca setiap tanggal sebagai UTC. MySQL dan MariaDB
@@ -408,7 +428,7 @@ dan MySQL/MariaDB, dengan nama-nama libpq:
 | `disable` (MySQL: `DISABLED`) | tanpa TLS | tanpa TLS |
 | `require` (MySQL: `REQUIRED`, `PREFERRED`) | TLS, sertifikat tidak diperiksa | TLS, sertifikat tidak diperiksa, kecuali CA diberikan |
 | `verify-full`, `verify-ca` (MySQL: `VERIFY_IDENTITY`, `VERIFY_CA`) | TLS, sertifikat dan nama host diperiksa (`verify-ca` juga, dengan peringatan saat boot) | TLS, sertifikat dan nama host diperiksa |
-| tidak diisi | tanpa TLS | tanpa TLS; dengan CA, seperti `verify-full` |
+| tidak diisi | tanpa TLS; dengan CA, seperti `verify-full` | tanpa TLS; dengan CA, seperti `verify-full` |
 | `prefer`, `allow` | tanpa TLS, dengan peringatan saat boot | seperti `require` |
 | nilai lain | ditolak, dengan menyebut keenam mode (`required` dulu berarti tanpa TLS): saat boot untuk koneksi default, saat pertama dipakai untuk koneksi lain | di `DB_SSLMODE`, berawalan `verify`: seperti `verify-full`; selain itu seperti `require`; keduanya dengan peringatan saat boot. Di `DB_URL`: ditolak |
 
@@ -428,7 +448,9 @@ PostgreSQL mengambil CA yang menandatangani sertifikat server dari
 `DB_SSLROOTCERT` (`?sslrootcert=` di `DB_URL`), serta sertifikat client dari
 `DB_SSLCERT` dengan key-nya di `DB_SSLKEY`, nama yang diteruskan
 `PostgresConnector` Laravel ke libpq; file yang tidak bisa dibaca membuat
-koneksi gagal dengan error yang menyebut nama pengaturannya. `require`
+koneksi gagal dengan error yang menyebut nama pengaturannya. CA tanpa
+`DB_SSLMODE` berarti server diverifikasi (`verify-full`); sampai 1.31
+koneksinya saat itu tetap tanpa TLS. `require`
 bersama `DB_SSLROOTCERT` ditolak: libpq memeriksa rantai sertifikat untuk
 pasangan itu (seperti `verify-ca`), dan driver ini tidak bisa memeriksanya
 tanpa nama host. Pakai `verify-full` untuk memeriksa sertifikat, atau hapus

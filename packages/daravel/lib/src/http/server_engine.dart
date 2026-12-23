@@ -2209,7 +2209,7 @@ final class ServerEngine {
     // [done] is completed here and nowhere else once a stop has begun (the
     // listener's end no longer does it), so also when a step below throws.
     try {
-      app.serverStopping();
+      app.serverStopping(options.shutdownTimeout);
       _lagTimer?.cancel();
       _lagTimer = null;
       if (_controller case final controller?) {

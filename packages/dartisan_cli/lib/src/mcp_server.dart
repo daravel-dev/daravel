@@ -1223,6 +1223,14 @@ Future<({List<Map<String, Object?>> rows, bool truncated})> readOnlySelect(
     });
   } on _Rollback {
     // Always rolled back.
+  } finally {
+    if (dialect == SqlDialect.sqlite) {
+      // Again: a cancelled transaction runs no more statements of its body,
+      // nor the one that ends query_only.
+      await CancellationToken.uncancellable(
+        () => db.statement('PRAGMA query_only = OFF'),
+      );
+    }
   }
   return (
     rows: rows.length > limit ? rows.sublist(0, limit) : rows,

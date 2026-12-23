@@ -109,6 +109,31 @@ Future<void> main() async {
         );
       });
 
+      test('writes work after a query cancelled at any statement', () async {
+        for (var after = 1; ; after++) {
+          final token = CancellationToken();
+          var ran = 0;
+          final stop = db.listen((_) {
+            if (++ran == after) {
+              token.cancel('gone');
+            }
+          });
+          try {
+            await token.run(
+              () async => readOnlySelect(db, 'SELECT id FROM mcp_q'),
+            );
+          } on OperationCancelledException {
+            // As it should.
+          }
+          stop();
+          await db.table('mcp_q').where('id', 1).update({'name': 'x$after'});
+          if (!token.isCancelled) {
+            expect(after, greaterThan(1));
+            break;
+          }
+        }
+      });
+
       test('refuses writes and several statements; writes work after', () async {
         for (final sql in [
           'DELETE FROM mcp_q',

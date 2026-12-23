@@ -66,6 +66,12 @@ The most common first. Each concerns you only when you use what it names.
 - **With `APP_PROCESSES` above 1, let systemd or a restart policy start the
   server again**: it now ends with exit code 1 when none of its processes serves
   and five starts in a row failed.
+- **PostgreSQL: `DB_SSLROOTCERT` without `DB_SSLMODE` now checks the server**,
+  as `verify-full` does (also `?sslrootcert=` without `sslmode` in a URL). The
+  connection had no TLS. When it fails now, the server has no TLS, or its
+  certificate is not from that CA or does not name `DB_HOST`: correct that, or
+  set `DB_SSLMODE=disable` for the connection you had
+  ([Database](database.md#tls-to-the-database-server)).
 - **MySQL and MariaDB: use `DB.transaction`** in place of `START TRANSACTION`,
   `BEGIN` or `SET autocommit = 0` in a call of its own
   (`git grep -niE "start transaction|begin['; ]|autocommit|call " -- '*.dart'`

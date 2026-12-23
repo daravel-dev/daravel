@@ -2,5 +2,7 @@
 build/
 coverage/
 .dart_tool/
+test/fixtures/presence_server.dart
+test/presence_stop_test.dart
 test/scaling_test.dart
 tool/

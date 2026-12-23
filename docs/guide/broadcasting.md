@@ -479,6 +479,16 @@ crashed) stop counting and are deleted a minute later, and a worker
 respawned under the same name deletes them as it starts. A connection that
 subscribes again to a channel it is on is still one member.
 
+A server that stops takes its members with it: it waits for its connections
+to close (`REVERB_DRAIN_SPREAD`) before it closes Redis or the database, so
+the clients on the other servers get `member_removed` for each. One that is
+killed, or whose Redis or database is down as it stops, cannot: its members
+stop counting after the 30 seconds above, and a client already on the channel
+shows them until it subscribes again. The wait ends 10 seconds before
+`SHUTDOWN_TIMEOUT` does, or at half of it when that is later, which leaves
+Redis and the database the time to close: keep `REVERB_DRAIN_SPREAD` well
+below that.
+
 With [daravel_redis](redis.md), `REVERB_SCALING_DRIVER=redis` shares the
 same things through Redis instead: frames over Pub/Sub, members and cache
 channels in Redis, so the database sees none of it.
