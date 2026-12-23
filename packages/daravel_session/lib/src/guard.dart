@@ -176,10 +176,15 @@ final class SessionGuard<T extends Authenticatable> extends RequestGuard<T>
   /// Whether [session] is logged in as [user] with this guard, rather than
   /// [user] set for the request only ([setUser]), who may be a model that is
   /// not saved yet and has no id.
-  bool _holds(Session session, Authenticatable user) => switch (user) {
-    Model(key: null) => false,
-    _ => '${session.get<Object>(sessionKey)}' == '${user.authIdentifier}',
-  };
+  bool _holds(Session session, Authenticatable user) {
+    final Object id;
+    try {
+      id = user.authIdentifier;
+    } on StateError {
+      return false;
+    }
+    return '${session.get<Object>(sessionKey)}' == '$id';
+  }
 
   /// Every session guard of the application.
   static List<SessionGuard<Authenticatable>> _all() {

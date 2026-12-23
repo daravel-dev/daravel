@@ -586,8 +586,11 @@ void main() {
       );
       await store(null);
       expect(await body('/who', other), 'web 1');
+      final without = await login();
       await store(await Hash.make(Str.random(40)));
       expect((await get('/who', before)).status, 401);
+      // It had nothing to compare, as the guide says.
+      expect(await body('/who', without), 'web 1');
     });
 
     test('a user that is not saved yet, set for the request, is not '
