@@ -265,7 +265,8 @@ final class PoolWaitMetrics {
 /// ([PoolWaitProbe]), which costs more.
 abstract interface class PoolWaitTeller {
   /// Called after each query that succeeded outside a transaction, with the
-  /// time it waited; null when nobody asks.
+  /// time it waited, once its connection has been given back; null when nobody
+  /// asks.
   abstract void Function(Duration waited)? queryWaited;
 }
 
@@ -302,6 +303,12 @@ final class PoolWaitProbe {
     _ran = true;
     return runZoned(body, zoneValues: {_key: this});
   }
+
+  /// Runs [body] where no query has a probe: a query that [body] starts would
+  /// else write its wait into that of the query around it.
+  @internal
+  static void outside(void Function() body) =>
+      current == null ? body() : runZoned(body, zoneValues: {_key: null});
 }
 
 /// Wraps an executor to report every query to [listeners]. Only used while
@@ -648,7 +655,9 @@ final class QueryExceptionExecutor
       ? UniqueConstraintViolationException(connectionName, sql, bindings, error)
       : QueryException(connectionName, sql, bindings, error);
 
-  // One future for a query that succeeds; an error takes a longer way.
+  // One future for a query. An error is thrown on at once, never a turn later:
+  // of two queries that fail together, whoever awaits the first must be able
+  // to listen to the second in time.
   Future<T> _guarded<T>(
     String sql,
     List<Object?> bindings,
@@ -662,26 +671,33 @@ final class QueryExceptionExecutor
       mark = WaitMark.enter(WaitKind.query, connectionName);
       running = run();
     } catch (error, stack) {
-      return Future<T>.sync(() => _failed(sql, bindings, mark, error, stack));
+      return Future<T>.sync(
+        () => _failed(sql, bindings, mark, error, stack, null),
+      );
     }
-    return running.then(
+    // Leads a trace taken in `onError` on to who awaits the query.
+    @pragma('vm:awaiter-link')
+    late final Future<T> told;
+    return told = running.then(
       (result) {
         mark?.leave();
         return result;
       },
       onError: (Object error, StackTrace stack) =>
-          _failed<T>(sql, bindings, mark, error, stack),
+          _failed(sql, bindings, mark, error, stack, told),
     );
   }
 
-  // Throws at once where it can: of two queries that fail together, whoever
-  // awaits the first must be able to listen to the second in time.
-  Future<T> _failed<T>(
+  /// Throws what the caller of a query that failed with [error] is told.
+  /// [told] is the future of that caller: the closure that calls this has to
+  /// hold it, for the trace.
+  Never _failed(
     String sql,
     List<Object?> bindings,
     WaitMark? mark,
     Object error,
     StackTrace stack,
+    Future<Object?>? told,
   ) {
     mark?.leave();
     if (error is! Exception ||
@@ -695,22 +711,14 @@ final class QueryExceptionExecutor
     // Stopped by the driver because the work ran out of time, or failed
     // in work given up meanwhile: whatever it says, nobody waits for it.
     CancellationToken.current?.throwIfCancelled();
-    final explained = explain(sql, bindings, error);
-    if (!identical(stack, StackTrace.empty)) {
-      Error.throwWithStackTrace(explained, stack);
-    }
-    // A driver that completes a query from a socket callback may fail it
-    // without a stack trace, and the exception would then say which SQL
-    // failed but not which code ran it: the trace of this call, with the
-    // callers awaiting it, stands in.
-    return _traced<T>(explained);
-  }
-
-  /// Fails with [error] and the trace of who awaits this: they are in it once
-  /// it has waited itself.
-  static Future<T> _traced<T>(Object error) async {
-    await null;
-    Error.throwWithStackTrace(error, StackTrace.current);
+    Error.throwWithStackTrace(
+      explain(sql, bindings, error),
+      // A driver that completes a query from a socket callback may fail it
+      // without a stack trace, and the exception would then say which SQL
+      // failed but not which code ran it: the trace of this call, with the
+      // callers awaiting it, stands in.
+      identical(stack, StackTrace.empty) ? StackTrace.current : stack,
+    );
   }
 
   @override

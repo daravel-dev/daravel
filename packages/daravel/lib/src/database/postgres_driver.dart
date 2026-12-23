@@ -1342,51 +1342,89 @@ final class PostgresDriver
         limit,
       );
     } catch (error, stack) {
-      return _failedOn(pool, connection, since, ended, error, stack);
+      return Future<T>.sync(
+        () => _failedOn(pool, connection, since, ended, error, stack, null),
+      );
     }
-    return running.then(
+    // Leads a trace taken in a callback on to who awaits the query.
+    @pragma('vm:awaiter-link')
+    late final Future<T> told;
+    return told = running.then(
       (result) {
         try {
           _checkIdle(connection);
-          queryWaited?.call(Duration.zero);
         } catch (error, stack) {
-          return _failedOn(pool, connection, since, ended, error, stack);
+          return _failedOn(pool, connection, since, ended, error, stack, told);
         }
         _lent--;
         final retiring = pool.giveBack(connection, since, null);
-        if (retiring == null) {
-          _inFlight--;
-          return result;
+        if (retiring != null) {
+          return _resultAfter(retiring, result);
         }
-        return retiring.then((_) => result).whenComplete(() => _inFlight--);
+        _inFlight--;
+        queryWaited?.call(Duration.zero);
+        return result;
       },
       onError: (Object error, StackTrace stack) =>
-          _failedOn<T>(pool, connection, since, ended, error, stack),
+          _failedOn<T>(pool, connection, since, ended, error, stack, told),
     );
   }
 
-  /// Gives [connection] back at once, and then fails with [error] and the
-  /// trace of the code that ran the query.
-  Future<T> _failedOn<T>(
+  Future<T> _resultAfter<T>(Future<void> retiring, T result) async {
+    try {
+      await retiring;
+    } finally {
+      _inFlight--;
+    }
+    queryWaited?.call(Duration.zero);
+    return result;
+  }
+
+  /// Gives [connection] back, and then fails with [error] and the trace of the
+  /// code that ran the query: at once, unless the connection has to be reset
+  /// or closed. [told] is the future of that code: the closure that calls this
+  /// has to hold it, for the trace.
+  FutureOr<T> _failedOn<T>(
     PgWirePool pool,
     PgWireConnection connection,
     int since,
     void Function({required bool connected})? ended,
     Object error,
     StackTrace stack,
-  ) async {
+    Future<Object?>? told,
+  ) {
     _lent--;
     final failure = error is Exception ? error : null;
+    final retiring = pool.giveBack(connection, since, failure);
+    if (retiring != null) {
+      return _failedAfter(retiring, ended, error, stack);
+    }
+    _inFlight--;
+    ended?.call(connected: false);
+    // Not thrown: a callback that throws the error it was given keeps the
+    // trace it came with. A future that has failed already is taken over as it
+    // is, without a turn in between.
+    final failed = Completer<T>.sync();
+    failed.future.ignore();
+    failed.completeError(error, failure == null ? stack : _withCaller(stack));
+    return failed.future;
+  }
+
+  Future<T> _failedAfter<T>(
+    Future<void> retiring,
+    void Function({required bool connected})? ended,
+    Object error,
+    StackTrace stack,
+  ) async {
     try {
-      // Who awaits this is in its trace once it has waited.
-      await pool.giveBack(connection, since, failure);
+      await retiring;
     } finally {
       _inFlight--;
       ended?.call(connected: false);
     }
     Error.throwWithStackTrace(
       error,
-      failure == null ? stack : _withCaller(stack),
+      error is Exception ? _withCaller(stack) : stack,
     );
   }
 
@@ -1407,15 +1445,17 @@ final class PostgresDriver
     final poolWait = poolWaits;
     final ended = ConnectionWaits.current?.begin(pool, maxConnections);
     final asked = pgNow();
+    int? waited;
     _inFlight++;
     try {
       if (pool is! PgWirePool) {
-        return await _acquiring(
+        int? wait;
+        final result = await _acquiring(
           () => pool.withConnection((connection) async {
             ended?.call(connected: true);
             try {
-              final waited = pgNow() - asked;
-              _connected(waited, probe, poolWait);
+              wait = pgNow() - asked;
+              _connected(wait!, probe, poolWait);
               final result = await _traced(
                 () => _limited(
                   (timeout, work) => run(connection, timeout, work),
@@ -1423,7 +1463,6 @@ final class PostgresDriver
                 ),
               );
               _checkIdle(connection);
-              queryWaited?.call(Duration(microseconds: waited));
               return result;
             } finally {
               _lent--;
@@ -1432,6 +1471,8 @@ final class PostgresDriver
           sql: sql,
           bindings: bindings,
         );
+        waited = wait;
+        return result;
       }
       // The same without a future for every step: this is each query of an
       // application.
@@ -1453,7 +1494,7 @@ final class PostgresDriver
           limit,
         );
         _checkIdle(connection);
-        queryWaited?.call(Duration(microseconds: since - asked));
+        waited = since - asked;
         return result;
       } on Exception catch (error, stack) {
         failure = error;
@@ -1468,6 +1509,9 @@ final class PostgresDriver
     } finally {
       _inFlight--;
       ended?.call(connected: false);
+      if (waited != null) {
+        queryWaited?.call(Duration(microseconds: waited));
+      }
     }
   }
 

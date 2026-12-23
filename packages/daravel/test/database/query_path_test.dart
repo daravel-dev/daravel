@@ -362,6 +362,34 @@ void queryPathTests(DatabaseOpener open) {
       expect(waits, hasLength(isServer() ? 1 : 0));
     });
 
+    test('who asks for the waits is told once the connection is back, and '
+        'cannot make a written row look like a failure', () async {
+      await db.statement('DROP TABLE IF EXISTS path_waits');
+      addTearDown(() => db.statement('DROP TABLE IF EXISTS path_waits'));
+      await db.statement('CREATE TABLE path_waits (id INTEGER PRIMARY KEY)');
+      final driver = await db.connection();
+      final inUse = <int>[];
+      db.listenPoolWaits((_) {
+        if (driver case final PoolReportingDriver pooled) {
+          inUse.add(pooled.poolUsage()!.inUse);
+        }
+        throw StateError('listener');
+      });
+      expect(await db.statement('INSERT INTO path_waits VALUES (1)'), 1);
+      // The long way too: the third waits for one of two connections.
+      await Future.wait([
+        for (var i = 2; i < 5; i++)
+          db.statement('INSERT INTO path_waits VALUES ($i)'),
+      ]);
+      expect(await db.select('SELECT id FROM path_waits'), hasLength(4));
+      if (isServer()) {
+        expect(inUse, hasLength(5));
+        expect(inUse.first, 0);
+        expect(inUse.last, 0);
+      }
+      await goesOn();
+    });
+
     test(
       'a listener that throws fails its query, not the connection',
       () async {
