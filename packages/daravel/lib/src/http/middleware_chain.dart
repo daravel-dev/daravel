@@ -45,6 +45,18 @@ typedef Rescue = Future<Response> Function(
 /// `answer`.
 typedef ChainCore = FutureOr<Object?> Function(Request request);
 
+/// Who gets a response that [MiddlewareChain.start] could not give at once.
+abstract base class LateAnswer {
+  /// Whether the chain tells it itself.
+  bool _isTold = false;
+
+  /// The response.
+  void answered(Response response);
+
+  /// What [MiddlewareChain.run] would have failed with.
+  void failed(Object error, StackTrace stackTrace);
+}
+
 /// A list of middleware around a core, put together once and run for every
 /// request: what `MiddlewarePipeline.run` does with a `rescue`, in the same
 /// order. An exception becomes a response at the layer that threw it, the
@@ -123,7 +135,22 @@ final class MiddlewareChain {
   /// The response to [request]. It never throws: it is a future that fails
   /// when the rescue of the outermost layer throws, and with a finish when
   /// it throws again.
-  FutureOr<Response> run(Request request) {
+  FutureOr<Response> run(Request request) => _run(request, null);
+
+  /// [run] for [late], which hears of a response that was waited for: null
+  /// then. Without a future from the chain to it.
+  Response? start(Request request, LateAnswer late) {
+    final response = _run(request, late);
+    if (response is! Future<Response>) {
+      return response;
+    }
+    if (!late._isTold) {
+      response.then(late.answered, onError: late.failed);
+    }
+    return null;
+  }
+
+  FutureOr<Response> _run(Request request, LateAnswer? late) {
     final steps = _steps;
     var at = 0;
     Response? answer;
@@ -141,7 +168,7 @@ final class MiddlewareChain {
       if (answer == null) {
         final result = _inner(request);
         if (result is Future<Object?>) {
-          return _whenAnswered(request, result);
+          return _whenAnswered(request, result, late);
         }
         final convert = _answer;
         if (convert == null) {
@@ -149,7 +176,7 @@ final class MiddlewareChain {
         } else {
           final response = convert(result, request);
           if (response is Future<Response>) {
-            return _whenAnswered(request, response);
+            return _whenAnswered(request, response, late);
           }
           answer = response;
         }
@@ -207,27 +234,39 @@ final class MiddlewareChain {
   }
 
   /// [run] from the core, whose [pending] result is waited for: finished
-  /// too, so that nothing around it has to wait once more.
+  /// too, and [late] told, so that nothing around it has to wait once more.
   Future<Response> _whenAnswered(
     Request request,
     Future<Object?> pending,
+    LateAnswer? late,
   ) async {
-    final Response answer;
+    late?._isTold = true;
+    FutureOr<Response> response;
     try {
       final result = await pending;
-      if (result is Response) {
-        answer = result;
-      } else {
-        final response = _answer!(result, request);
-        answer = response is Future<Response> ? await response : response;
-      }
-    } catch (error, stackTrace) {
-      return _ended(
+      final answer = result is Response ? result : _answer!(result, request);
+      response = _back(
         request,
-        _rescued(request, _steps.length, error, stackTrace),
+        _steps.length,
+        answer is Future<Response> ? await answer : answer,
       );
+    } catch (error, stackTrace) {
+      response = _rescued(request, _steps.length, error, stackTrace);
     }
-    return _ended(request, _back(request, _steps.length, answer));
+    response = _ended(request, response);
+    if (late == null) {
+      return response;
+    }
+    final Response last;
+    try {
+      last = response is Future<Response> ? await response : response;
+    } catch (error, stackTrace) {
+      late.failed(error, stackTrace);
+      // Nobody waits for this one.
+      return Response();
+    }
+    late.answered(last);
+    return last;
   }
 
   Future<Response> _answered(Request request, FutureOr<Object?> pending) async {

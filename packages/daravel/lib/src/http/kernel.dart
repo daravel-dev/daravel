@@ -398,7 +398,7 @@ final class HttpKernel {
             );
       final response = timeout == null
           ? chain.run(request)
-          : _deadlines.guard(chain.run, timeout, request, token);
+          : _deadlines.guard(chain, timeout, request, token);
       if (response is Future<Response>) {
         return timeout == null
             ? _rendered(request, response, observed: true)
@@ -903,11 +903,11 @@ final class _Deadlines {
   final LinkedList<_Deadline> _pending = LinkedList<_Deadline>();
   Timer? _sweeper;
 
-  /// [run] of [request], for [timeout] at most. A response it gives at once
+  /// [chain] with [request], for [timeout] at most. A response it gives at once
   /// came in time: only one that is waited for is watched, and it is
   /// [observed] and never fails.
   FutureOr<Response> guard(
-    FutureOr<Response> Function(Request request) run,
+    MiddlewareChain chain,
     Duration timeout,
     Request request,
     CancellationToken? token,
@@ -918,16 +918,10 @@ final class _Deadlines {
       // waits only then finds the sweep due.
       _sweeper ??= Zone.root.run(() => Timer.periodic(_interval, _sweep));
     }
-    if (token == null) {
-      final at = ServeClock.read() + timeout.inMicroseconds;
-      final work = run(request);
+    if (token == null && short) {
+      final work = chain.run(request);
       if (work is! Future<Response>) {
         return work;
-      }
-      if (!short) {
-        final deadline = _Deadline(at, timeout, request, null, Zone.current);
-        _pending.add(deadline);
-        return _watch(deadline, work);
       }
       return rendered(
         request,
@@ -945,12 +939,21 @@ final class _Deadlines {
       );
     }
     final deadline = _Deadline(
+      this,
       ServeClock.read() + timeout.inMicroseconds,
       timeout,
       request,
       token,
       Zone.current,
     );
+    if (token == null) {
+      final response = chain.start(request, deadline);
+      if (response != null) {
+        return response;
+      }
+      _pending.add(deadline);
+      return deadline.result.future;
+    }
     if (short) {
       deadline.timer = Timer(timeout, () => _expire([deadline]));
     }
@@ -959,29 +962,9 @@ final class _Deadlines {
     // looks.
     _pending.add(deadline);
     token.expireIn(timeout, null, onPassed: () => _expire([deadline]));
-    return _watch(deadline, token.run(() async => run(request)));
-  }
-
-  /// [work], unless [deadline], pending already, comes first.
-  Future<Response> _watch(_Deadline deadline, Future<Response> work) {
-    work.then(
-      (response) {
-        if (_finished(deadline)) {
-          try {
-            observed(deadline.request, response);
-          } catch (error, stackTrace) {
-            _fail(deadline, error, stackTrace);
-            return;
-          }
-          deadline.result.complete(response);
-        }
-      },
-      onError: (Object error, StackTrace stackTrace) {
-        if (_finished(deadline)) {
-          _fail(deadline, error, stackTrace);
-        }
-      },
-    );
+    token
+        .run(() async => chain.run(request))
+        .then(deadline.answered, onError: deadline.failed);
     return deadline.result.future;
   }
 
@@ -1070,8 +1053,18 @@ final class _Deadlines {
       );
 }
 
-final class _Deadline extends LinkedListEntry<_Deadline> {
-  _Deadline(this.at, this.timeout, this.request, this.token, this.zone);
+/// A request and the time it has, while its work is waited for.
+final class _Deadline extends LateAnswer with LinkedListEntry<_Deadline> {
+  _Deadline(
+    this.deadlines,
+    this.at,
+    this.timeout,
+    this.request,
+    this.token,
+    this.zone,
+  );
+
+  final _Deadlines deadlines;
 
   /// By [ServeClock].
   final int at;
@@ -1089,7 +1082,28 @@ final class _Deadline extends LinkedListEntry<_Deadline> {
 
   /// Completed as the last thing of a turn, or with a future: what waits for
   /// it may go on at once.
-  final Completer<Response> result = Completer<Response>.sync();
+  late final Completer<Response> result = Completer<Response>.sync();
+
+  /// The work ended with [response].
+  @override
+  void answered(Response response) {
+    if (deadlines._finished(this)) {
+      try {
+        deadlines.observed(request, response);
+      } catch (error, stackTrace) {
+        deadlines._fail(this, error, stackTrace);
+        return;
+      }
+      result.complete(response);
+    }
+  }
+
+  @override
+  void failed(Object error, StackTrace stackTrace) {
+    if (deadlines._finished(this)) {
+      deadlines._fail(this, error, stackTrace);
+    }
+  }
 
   /// Takes it off the pending ones: whether it was still among them.
   bool leave() {

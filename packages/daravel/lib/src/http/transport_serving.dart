@@ -358,9 +358,12 @@ extension _TransportServing on ServerEngine {
                 // coming, so answer, then close.
                 final refused = request.bodyRefusedWhileReading;
                 try {
-                  await exchange.respond(
+                  final written = exchange.respond(
                     response.toTransport(head: head, close: close || refused),
                   );
+                  if (!identical(written, ServerTransportExchange.written)) {
+                    await written;
+                  }
                   if (refused) {
                     await request.releaseRefusedBody();
                   }

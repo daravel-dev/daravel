@@ -15315,6 +15315,7 @@ member ServerTransportExchange.remoteAddress abstract getter -> String
 member ServerTransportExchange.respond abstract method -> Future<void>
 member ServerTransportExchange.respond(0) required ServerTransportResponse
 member ServerTransportExchange.target abstract getter -> Uri
+member ServerTransportExchange.written field static final Future<void>
 member ServerTransportInfo.backend field final String
 member ServerTransportInfo.backendVersion field final String
 member ServerTransportInfo.closesWithIsolate field final bool
