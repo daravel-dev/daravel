@@ -43,7 +43,7 @@ void main() {
     final app = Application.configure(basePath: Directory.systemTemp.path)
         .withEnv({
           'APP_ENV': env,
-          'APP_KEY': 'base64:${base64Encode(List.filled(32, 7))}',
+          'APP_KEY': 'base64:${base64Encode(List.generate(32, (i) => i + 7))}',
           'DB_DATABASE': ':memory:',
           'LOG_PATH': logs.path,
         })

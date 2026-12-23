@@ -97,7 +97,7 @@ Future<_Outcome> _serve(
   Application factory() {
     final builder = Application.configure(basePath: _base.path)
         .withEnv({
-          'APP_KEY': 'base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=',
+          'APP_KEY': 'base64:AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=',
           'DB_CONNECTION': 'sqlite',
           'DB_DATABASE': ':memory:',
           'LOG_CHANNEL': 'null',
@@ -617,7 +617,7 @@ void main() {
         final app = Application.configure(basePath: _base.path)
             .withEnv({
               'APP_ENV': 'production',
-              'APP_KEY': 'base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=',
+              'APP_KEY': 'base64:AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=',
               'DB_DATABASE': ':memory:',
               'LOG_CHANNEL': 'null',
               ..._unshared,

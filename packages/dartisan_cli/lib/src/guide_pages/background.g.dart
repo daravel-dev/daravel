@@ -204,7 +204,12 @@ throws an `UnsupportedError`.
 `Cache.flush()` and `dartisan cache:clear` remove the values but keep the
 locks, as Laravel's array and database stores do, so a clear in production
 does not hand a held lock to a second holder; `Cache.flushLocks()` and
-`cache:clear --locks` release them. The `database` and `file` stores delete
+`cache:clear --locks` release them. That holds for every store, `redis` and
+`tiered` too, also when locks and values share one Redis database
+([Redis](redis.md)). With a store of another package that does not
+implement `LockFlushingCacheStore`, `flushLocks` throws an
+`UnsupportedError` and `cache:clear --locks` clears nothing and exits with
+1. The `database` and `file` stores delete
 an expired entry when it is read; keys written once and rarely read again
 (rate-limit windows, revoked token ids) are deleted by `dartisan
 cache:prune-expired [store]` (schedule it hourly), by a lottery on 2 in 100

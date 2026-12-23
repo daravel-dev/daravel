@@ -301,7 +301,7 @@ Laravel 12.x on the left, Daravel 1.x on the right. Every Daravel symbol below i
 | :-- | :-- | :-- |
 | `Validator::make($data, $rules)` | `Validator(data, rules)` | A placeholder of a validation message is found in the text of its template only: a name, a custom attribute name or a value that holds text such as :max is shown as written, where Laravel replaces that text too (deliberate, see [Validation](validation.md#where-daravel-differs-from-laravel)). |
 | `'attributes' => ['email' => 'email address'] in lang/en/validation.php` | `withTranslations({'en': {'validation': {'attributes': {'email': 'email address'}}}})` | Read after the attributes: argument, in Laravel's order. What differs (keys with *, the fallback locale, names with upper case letters or of wildcard rules, lines that are not strings, JSON lines) is listed in the validation guide under Field names in messages. |
-| `'date_format:Y-m-d'` | `'date_format:Y-m-d' or Rules.dateFormat(['M d, Y'])` | createFromFormat('!' . $format) and the value must format back exactly, as Laravel. |
+| `'date_format:Y-m-d'` | `'date_format:Y-m-d' or Rules.dateFormat(['M d, Y'])` | createFromFormat('!' . $format) and the value must format back, as Laravel. |
 | `$validator->fails()` | `await validator.fails()` | **async** |
 | `$validator->validate()` | `await validator.validate()` | **async** |
 | `ValidationException` | `ValidationException` |  |
@@ -375,7 +375,7 @@ Laravel 12.x on the left, Daravel 1.x on the right. Every Daravel symbol below i
 | `User::find($id) / findOrFail($id)` | `await User.query().find(id) / findOrFail(id)` | **async**; throws `ModelNotFoundException` |
 | `->firstOrFail()` | `.firstOrFail()` | **async**; throws `ModelNotFoundException` |
 | `User::create($attributes)` | `await User.query().create(attributes)` | **async** |
-| `User::firstOrCreate / updateOrCreate` | `firstOrCreate / updateOrCreate` | **async**; Through createOrFirst, as Laravel 12: a concurrent create returns the winner's row. |
+| `User::firstOrCreate / updateOrCreate` | `firstOrCreate / updateOrCreate` | **async**; Through createOrFirst, as Laravel 12: a concurrent create returns the winner's row. After an orWhere the query's conditions are grouped first, (a OR b) AND attributes, also in updateOrInsert; Laravel reads a OR (b AND attributes). |
 | `User::createOrFirst($attributes, $values)` | `await User.query().createOrFirst(attributes, values)` | **async**; In a savepoint inside a transaction. |
 | `catch (UniqueConstraintViolationException $e)` | `on UniqueConstraintViolationException catch (e)` | Extends QueryException (sql, bindings, connectionName, previous); the message keeps the ? placeholders. |
 | `->with(['posts'])` | `.with_(['posts'])` | `with` is a reserved word in Dart. |

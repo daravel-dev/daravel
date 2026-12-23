@@ -235,8 +235,17 @@ void main() {
       );
     });
 
-    test('an empty structure under a missing path still passes', () {
-      response.assertJsonStructure(const <Object?>[], 'data.comments');
+    test('an empty structure needs its path too', () {
+      for (final empty in const <Object>[<Object?>[], <String, Object?>{}]) {
+        expect(
+          () => response.assertJsonStructure(empty, 'data.comments'),
+          failsWith(
+            'JSON structure mismatch: JSON path [data.comments] is missing: '
+            'key [comments] is missing at [data]',
+          ),
+        );
+        response.assertJsonStructure(empty, 'data').assertJsonStructure(empty);
+      }
     });
   });
 

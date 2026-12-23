@@ -711,6 +711,8 @@ void main() {
       await daily.flush();
       expect(logged(logs('one')), contains('before'));
       expect(await manager.swap(), isA<Swapped>());
+      // Its line closes the file in `one`, which Windows would not delete.
+      await daily.flush();
       Directory(p.join(root.path, 'one')).deleteSync(recursive: true);
       manager.logger.info('after');
       await daily.flush();
@@ -739,6 +741,8 @@ void main() {
       await daily.flush();
       expect(logged(logs('one')), contains('before'));
       expect(await manager.swap(), isA<Swapped>());
+      // Its line closes the file in `one`, which Windows would not delete.
+      await daily.flush();
       Directory(p.join(root.path, 'one')).deleteSync(recursive: true);
       manager.logger.info('after');
       await daily.flush();

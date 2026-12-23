@@ -275,5 +275,18 @@ void collectGarbage() {
   }
 }
 
+/// Runs [collectGarbage] and tells whether the VM collected: an object that
+/// nothing refers to is gone after it.
+@internal
+bool collectsGarbage() {
+  final garbage = _garbage();
+  collectGarbage();
+  return garbage.target == null;
+}
+
+/// In a function of its own, so that no variable still refers to the object.
+@pragma('vm:never-inline')
+WeakReference<Object> _garbage() => WeakReference(List<int>.filled(1, 0));
+
 final void Function() _notifyDestroyed = DynamicLibrary.process()
     .lookupFunction<Void Function(), void Function()>('Dart_NotifyDestroyed');

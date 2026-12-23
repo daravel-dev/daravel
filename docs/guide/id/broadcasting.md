@@ -462,7 +462,7 @@ Laravel (dengan `encryption_master_key_base64`) dan Daravel mengenkripsi
 dengan cara yang sama.
 
 ## Beberapa server
-<!-- sha256:d5fa7c094726 -->
+<!-- sha256:73b8dcfed68c -->
 
 ```dotenv
 REVERB_SCALING_ENABLED=true
@@ -479,6 +479,9 @@ saling membangunkan dengan `NOTIFY`; di MySQL dan MariaDB server membaca
 setiap `REVERB_SCALING_POLL` (`100ms`) selama ada frame yang mengalir, dan
 melambat sampai sekali per detik saat tidak ada, sehingga isolate worker
 yang menganggur tidak melakukan query sepuluh kali per detik masing-masing.
+Aplikasi dari `REVERB_APPS`, dari tabel `reverb_apps`, dan dari
+`withBroadcasting(apps:)` dibagi antarserver dengan cara yang sama
+([Beberapa aplikasi](#beberapa-aplikasi)).
 
 Anggota presence juga dibagi, berbeda dengan Reverb yang `here`-nya hanya
 memuat anggota di server yang sama: `here`, `member_added` (sekali per
@@ -500,11 +503,11 @@ proses tidak cukup membedakannya. Load balancer tidak perlu sticky session:
 client tetap di server yang dijangkau WebSocket-nya.
 
 ## Origin dan batas
-<!-- sha256:7b553a94bb7e -->
+<!-- sha256:31a2427805fd -->
 
 | Variabel | Default | Kegunaan |
 | :-- | :-- | :-- |
-| `REVERB_ALLOWED_ORIGINS` | `*` | Pola host yang boleh terhubung, dipisah koma (`app.example.com,*.example.com`) |
+| `REVERB_ALLOWED_ORIGINS` | `*` | Pola host yang boleh terhubung, dipisah koma (`app.example.com,*.example.com`), besar kecil huruf tidak berpengaruh; pola dengan port (`app.example.com:8443`) hanya mengizinkan port itu, pola tanpa port mengizinkan semua port |
 | `REVERB_APP_ACTIVITY_TIMEOUT` | `30` | Detik tanpa aktivitas sebelum client mengirim ping; server juga mengirim ping |
 | `REVERB_APP_MAX_MESSAGE_SIZE` | `10000` | Ukuran pesan terbesar yang boleh dikirim client, dalam byte |
 | `REVERB_MAX_BUFFERED_BYTES` | `1048576` | Berapa banyak yang boleh menunggu dikirim ke satu client; lewat dari itu client ditutup dengan `4100` (over capacity) dan tersambung ulang setelah backoff |

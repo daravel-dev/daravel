@@ -414,6 +414,21 @@ void oneOfManyTests(DatabaseOpener open) {
       expect(await loaded('latest', (q) => q.limit(1)), [5, 7, 8, null]);
     });
 
+    test(
+      'binds at most 999 values in a statement (SQLite before 3.32)',
+      () async {
+        await db.table('om_users').insert([
+          for (var id = 101; id <= 600; id++) {'id': id, 'name': 'u$id'},
+        ]);
+        final rows = await users().get();
+        final bound = <int>[];
+        db.listen((event) => bound.add(event.bindings.length));
+        await rows.load('best');
+        expect(bound, everyElement(lessThanOrEqualTo(999)));
+        expect((rows.first.relations['best'] as Model?)?.getAttr<int>('id'), 3);
+      },
+    );
+
     test('in one query', () async {
       final rows = await users().get();
       final sql = <String>[];

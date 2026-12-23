@@ -278,11 +278,18 @@ exit within a minute is a crash loop: the server shuts down, and
 `Application.serveWith` returns exit code 1, which the generated
 `bin/server.dart` sets as the exit code of the process.
 
-On Windows, run several processes of one isolate each (`APP_PROCESSES` with
-`APP_ISOLATES=1`, [below](#several-processes)). With several isolates in one
-process, restart the server after a worker crashed there, or after a rolling
-restart had to kill one that was blocked: some new connections are never
-answered from then on, although the worker was replaced.
+On Windows, `dart:io` goes on handing new connections to a worker isolate that
+crashed, or that had to be killed because it was blocked or not ready in time.
+Such a connection waits until the next one comes, and the next one may then
+wait in its place: a short delay under steady traffic, a timeout at the client
+when there is little. So the supervisor collects the garbage of the process at
+once when a worker ends that way, which releases what it held of the port. The
+isolates wait meanwhile, longer the larger the heap; a warning in the log says
+how long it took. A connection handed to a blocked worker before it is killed
+can still wait that way. When the garbage cannot be collected, an error in the
+log says so: restart the server then. Several processes of one isolate each
+(`APP_PROCESSES` with `APP_ISOLATES=1`, [below](#several-processes)) do not
+have this, since each has a port of its own.
 
 ### Isolates that run at the same time
 

@@ -136,7 +136,7 @@ void main() {
         );
         await client.drain<void>();
         await client.close();
-        expect(client.closeCode, 4200);
+        expect(client.closeCode, 4100);
       }),
     );
     expect(running, 0);

@@ -303,7 +303,9 @@ void main() {
     final badDb = _builder({'DB_CONNECTION': 'oracle'}).create();
     await expectLater(badDb.boot(), throwsA(isA<ConfigException>()));
 
-    final good = _builder({'APP_KEY': 'base64:${'A' * 43}='}).create();
+    final good = _builder({
+      'APP_KEY': 'base64:AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=',
+    }).create();
     await good.boot();
     await good.shutdown();
   });

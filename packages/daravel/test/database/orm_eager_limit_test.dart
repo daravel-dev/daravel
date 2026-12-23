@@ -695,6 +695,40 @@ void eagerLimitTests(DatabaseOpener open) {
       );
     });
 
+    test('a raw order with a ? in a string, before a binding', () async {
+      await expectComments(
+        'comments',
+        (q) => q
+            .orderByRaw(
+              "CASE WHEN body = 'why?' THEN 0 ELSE 1 END, "
+              'ABS(points - ?) ASC, id DESC',
+              [1],
+            )
+            .limit(3),
+        [5, 4, 1],
+      );
+    });
+
+    test(
+      'postgres: a raw order with the operator ??, before a binding',
+      () async {
+        if (db.dialectOf() != SqlDialect.postgres) {
+          return;
+        }
+        await expectComments(
+          'comments',
+          (q) => q
+              .orderByRaw(
+                "('{\"a\": 1}'::jsonb ?? 'a') DESC, "
+                'ABS(points - ?) ASC, id DESC',
+                [1],
+              )
+              .limit(3),
+          [5, 4, 1],
+        );
+      },
+    );
+
     test('a raw order naming an alias of the selection ranks by it', () async {
       final loaded = await posts({
         'comments': (q) => q
