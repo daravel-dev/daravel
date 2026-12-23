@@ -190,6 +190,20 @@ void main() {
       expect((await TestClient(app).get('/mine')).status, 502);
     });
 
+    test('an outage it met is not its answer', () async {
+      for (final thrown in [
+        const ServiceUnavailableHttpException(),
+        _poolFull(),
+      ]) {
+        final app = await boot((e) => e.render<_Mine>((_, _) => throw thrown));
+        final response = await TestClient(app).get('/mine', headers: api);
+        expect(response.status, 500, reason: '$thrown');
+        expect(jsonDecode(response.body), {'message': 'Server Error'});
+        expect(renderFailures().last.error, same(thrown));
+        expect(reported.last, same(thrown));
+      }
+    });
+
     test('and has its own renderer', () async {
       final app = await boot(
         (e) => e

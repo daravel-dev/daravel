@@ -89,21 +89,24 @@ what it names.
   `git grep -nE "sessionOrNull|request\.session|Session\.current" -- lib bootstrap`.
   A layout that shows a flash message does. With sessions in Redis or in a cache
   store, that read throws while the store is down, so the error page fails too.
-  1.31 then answered a bare JSON `500`; 1.32 sends the status and the `Retry-After`
-  of the first error, but not your page. To show it, ask
+  1.31 then answered a bare JSON `500`, or the second error; 1.32 sends the status
+  and the `Retry-After` of the first error, but not your page. To show it, ask
   `session.isUnavailable` before you read
   ([An error page of your own](responses.md#an-error-page-of-your-own)).
-- **Does a renderer throw a 5xx exception on purpose?** Such as
-  `throw const ServiceUnavailableHttpException()` in
-  `e.render<MyError>(...)`. That now counts as a renderer that failed, and the
-  answer is the one `MyError` has by itself, a `500`. Return a response, or call
-  `abort(503)`. A renderer that throws an `HttpException` below 500 answers with it
-  as before.
+- **Does a renderer answer by throwing, or use the database or Redis?** What
+  `e.render<MyError>(...)` throws now counts as a renderer that failed, and the
+  answer is the one `MyError` has by itself, a `500`. Before, the second error could
+  be answered: `throw const ServiceUnavailableHttpException()`, an exception with a
+  renderer of its own, or a full pool, which gave a `503`. To answer otherwise,
+  return a response, or call `abort(503)`. A renderer that calls `abort`, or throws
+  an `HttpException` below 500 or a failed validation, answers with it as before,
+  once: when the renderer of that one throws too, the first error is answered.
 - **Look for `is not registered` in the log or in `dartisan doctor`.** `AUTH_GUARD`
   unset means `token`. When you register only another guard, such as `web`,
   `Gate`, the dashboards and rate limits take a signed-in user for a guest: a `403`
-  without a reason. That is not new, but it is said now, once when the server
-  starts. Set `AUTH_GUARD=web`. `doctor --production` prints it as a note and does
+  without a reason. That is not new, but it is said now, once when the server or a
+  `dartisan` command boots the application. Set `AUTH_GUARD=web`, or the guard your
+  routes name. `doctor --production` prints it as a note and does
   not fail.
 - **Do not use `DB`, a model or `Redis` after `app.shutdown()`**
   (`git grep -n "shutdown()" -- test`): it is a `StateError`, where a new

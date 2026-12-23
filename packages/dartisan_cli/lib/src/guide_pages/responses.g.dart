@@ -862,7 +862,8 @@ e.render<Object>((error, request) {
 
 When a renderer fails, or the page it renders, the client still gets the answer to
 the error it was for: its status and its headers, as JSON or, for a browser, as a
-short HTML page with the status alone. The second error is reported and logged too
+short HTML page with the status alone (a failed validation stays JSON, and a guest
+is still sent to the login page). The second error is reported and logged too
 (`The renderer of ... failed`, once a second at most), and is in no answer. Laravel
 does the same for its error views, except with `APP_DEBUG=true`, where it shows the
 second error; what a `render` callback throws there takes the place of the first.

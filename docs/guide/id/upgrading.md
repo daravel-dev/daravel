@@ -92,27 +92,33 @@ yang disebutnya.
   dan tanpa itu `dart pub upgrade` tidak menemukan solusi.
 
 ### Yang gagal saat berjalan
-<!-- sha256:2239b9400e3b -->
+<!-- sha256:34069a46ae4e -->
 
 - **Apakah halaman error atau layout-nya membaca session?** Cari di tempat view dan
   `withExceptions` Anda berada:
   `git grep -nE "sessionOrNull|request\.session|Session\.current" -- lib bootstrap`.
   Layout yang menampilkan pesan flash membacanya. Bila session disimpan di Redis
   atau di store cache, pembacaan itu melempar error selama store-nya mati, sehingga
-  halaman error-nya ikut gagal. 1.31 lalu menjawab JSON `500` polos; 1.32 mengirim
-  status dan `Retry-After` dari error pertama, tetapi bukan halaman Anda. Agar
+  halaman error-nya ikut gagal. 1.31 lalu menjawab JSON `500` polos, atau error
+  kedua; 1.32 mengirim status dan `Retry-After` dari error pertama, tetapi bukan
+  halaman Anda. Agar
   halaman itu tampil, tanyakan `session.isUnavailable` sebelum membaca
   ([Halaman error buatan sendiri](responses.md#halaman-error-buatan-sendiri)).
-- **Apakah ada renderer yang sengaja melempar exception 5xx?** Misalnya
-  `throw const ServiceUnavailableHttpException()` di `e.render<MyError>(...)`. Itu
-  kini dianggap renderer yang gagal, dan jawabannya adalah jawaban `MyError`
-  sendiri, `500`. Kembalikan response, atau panggil `abort(503)`. Renderer yang
-  melempar `HttpException` di bawah 500 tetap menjawab dengannya seperti semula.
+- **Apakah ada renderer yang menjawab dengan melempar, atau yang memakai database
+  atau Redis?** Apa yang dilempar `e.render<MyError>(...)` kini dianggap renderer
+  yang gagal, dan jawabannya adalah jawaban `MyError` sendiri, `500`. Dulu error
+  kedua bisa dijawab: `throw const ServiceUnavailableHttpException()`, exception
+  yang punya renderer sendiri, atau pool yang habis, yang menghasilkan `503`. Untuk
+  menjawab lain, kembalikan response, atau panggil `abort(503)`. Renderer yang
+  memanggil `abort`, atau melempar `HttpException` di bawah 500 atau validasi yang
+  gagal, tetap menjawab dengannya seperti semula, satu kali: bila renderer untuk
+  error itu juga melempar, yang dijawab adalah error pertama.
 - **Cari `is not registered` di log atau di `dartisan doctor`.** `AUTH_GUARD` yang
   tidak diisi berarti `token`. Bila Anda hanya mendaftarkan guard lain, misalnya
   `web`, maka `Gate`, dashboard, dan rate limit menganggap user yang sudah login
   sebagai tamu: `403` tanpa alasan. Itu bukan hal baru, tetapi kini diberitahukan,
-  sekali saat server start. Isi `AUTH_GUARD=web`. `doctor --production` mencetaknya
+  sekali setiap kali server atau perintah `dartisan` mem-boot aplikasi. Isi
+  `AUTH_GUARD=web`, atau guard yang disebut route Anda. `doctor --production` mencetaknya
   sebagai catatan dan tidak gagal.
 - **Jangan memakai `DB`, model, atau `Redis` sesudah `app.shutdown()`**
   (`git grep -n "shutdown()" -- test`): hasilnya `StateError`, sebelumnya koneksi
