@@ -751,7 +751,9 @@ final class PulseMiddleware implements Middleware {
   @override
   Future<Response> handle(Request request, Next next) async {
     final path = request.path;
-    if (path == except || path.startsWith('$except/')) {
+    // At `/` everything starts with it: only the dashboard's own polling.
+    if (path == except ||
+        (except == '/' ? path == '/api/stats' : path.startsWith('$except/'))) {
       return next(request);
     }
     final stopwatch = Stopwatch()..start();
