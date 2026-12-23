@@ -35,14 +35,15 @@ final class CreateHorizonTables extends Migration {
   /// The connection of the tables when it is not the migrations'. That of
   /// a store other than `database` is no database connection.
   static String? get _connection {
-    final container = Container.current;
-    final config = container.tryMake<ConfigRepository>();
+    // Without an application (a tool, a test), on the schema it is given.
+    final container = Container.currentOrNull;
+    final config = container?.tryMake<ConfigRepository>();
     if (config == null || !config.hasSection<HorizonConfig>()) {
       return null;
     }
     final horizon = config.section<HorizonConfig>();
     final name = horizon.store == 'database' ? horizon.storeConnection : null;
-    final db = container.tryMake<DatabaseManager>();
+    final db = container?.tryMake<DatabaseManager>();
     return name == db?.config.defaultConnection ? null : name;
   }
 

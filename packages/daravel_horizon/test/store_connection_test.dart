@@ -141,4 +141,27 @@ void main() {
       },
     );
   });
+
+  test(
+    'without an application the migration runs on the schema it is given',
+    () async {
+      final db = DatabaseManager(
+        DatabaseConfig(
+          defaultConnection: 'sqlite',
+          connections: {
+            'sqlite': ConnectionConfig(
+              driver: 'sqlite',
+              database: '${dir.path}/plain.sqlite',
+            ),
+          },
+        ),
+      );
+      addTearDown(db.closeAll);
+      final schema = SchemaBuilder(await db.executor());
+      await const CreateHorizonTables().up(schema);
+      expect(await schema.hasTable('horizon_jobs'), isTrue);
+      await const CreateHorizonTables().down(schema);
+      expect(await schema.hasTable('horizon_jobs'), isFalse);
+    },
+  );
 }
