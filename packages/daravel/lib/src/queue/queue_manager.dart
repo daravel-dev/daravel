@@ -2818,6 +2818,26 @@ final class _Debounce {
     ttl: _grace * 2,
   );
 
+  /// Takes back the [start] of a burst that the dispatch of [moment] wrote,
+  /// unless there was another dispatch since: it counts from this start, or
+  /// from one of its own (the database took ours away with the transaction).
+  ///
+  /// No store deletes a value under a condition on another, so it looks again
+  /// afterwards. A dispatch takes its moment before it reads the start: one
+  /// that read ours before it went is seen here, and gets it back.
+  Future<void> _undoStart(int start, int moment, Duration ttl) async {
+    // The `database` store keeps a counter as a plain number, as Laravel does.
+    Future<bool> isLast() async =>
+        await store.getIntact(_countKey, foreign: int.tryParse) == moment;
+    if (await store.get<int>(_firstKey) != start || !await isLast()) {
+      return;
+    }
+    await store.forget(_firstKey);
+    if (!await isLast()) {
+      await store.add(_firstKey, start, ttl: ttl);
+    }
+  }
+
   /// The job runs: a dispatch from now on is the first of a new burst.
   Future<void> endBurst() => store.forget(_firstKey);
 
@@ -2864,8 +2884,9 @@ final class _Debounce {
     final ttl = _lifeAfter(wait);
     final first = await store.get<int>(_firstKey);
     if (first == null) {
-      await store.put(_firstKey, _now, ttl: ttl);
-      return (owner, current, false, () => store.forget(_firstKey));
+      final start = _now;
+      await store.put(_firstKey, start, ttl: ttl);
+      return (owner, current, false, () => _undoStart(start, moment, ttl));
     }
     if (_now - first >= maxWait.inMilliseconds) {
       await store.forget(_firstKey);
