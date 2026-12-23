@@ -2293,6 +2293,9 @@ final class _MySqlExecutor implements ColumnSelect, UnpreparedExecutor {
         (bindings.isNotEmpty || (seen.waiting == 0 && seen.touch(sql)))) {
       return _send(sql, bindings, rows);
     }
+    // Before the turn: a value's own code (`toJson`) may start a statement,
+    // which would come into it.
+    final values = mysqlBindings(bindings) ?? const <Object?>[];
     // In one turn: a statement called after this one (the ROLLBACK of a
     // transaction past its timeout, the SAVEPOINT of the next nested one)
     // must not run between the check and the statement.
@@ -2303,7 +2306,7 @@ final class _MySqlExecutor implements ColumnSelect, UnpreparedExecutor {
           await _ensureSingle(sql);
         }
         try {
-          return await _send(sql, bindings, rows);
+          return await _send(sql, values, rows);
         } finally {
           // Also when it failed: a SET that fails half-way may still have
           // changed the session.
