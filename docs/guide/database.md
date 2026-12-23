@@ -1527,6 +1527,67 @@ back and no order is written. Three more things to know:
 - `product.stock` still holds the value read before; `await
   product.refresh()` reads the new one.
 
+### Updating or deleting some of the rows
+
+`update`, `increment`, `decrement` and `delete` on a query write the rows of
+its own table that `get()` would return: a `limit` with its order, an
+`offset` and the joins count, on `DB.table(...)`, on model queries (soft
+deletes, `restore` and `forceDelete` too) and on relation queries.
+
+<!-- include: packages/daravel/test/docs/database_examples_test.dart#some-of-the-rows -->
+```dart
+// The oldest draft, and no other.
+final deleted = await Post.query()
+    .where(Post.cols.published.eq(false))
+    .orderBy(Post.cols.id)
+    .limit(1)
+    .delete();
+// The posts of one author, found through another table.
+final published = await Post.query()
+    .join('users', 'users.id', '=', 'posts.user_id')
+    .where(User.cols.email.eq('budi@example.com'))
+    .update({'published': true});
+```
+<!-- /include -->
+
+| Database | With a limit | With a join |
+| :-- | :-- | :-- |
+| MySQL, MariaDB | `DELETE ... ORDER BY ... LIMIT` | `DELETE posts FROM posts INNER JOIN ...` |
+| SQLite | the rows by their `_rowid_`, from a subquery | the same |
+| PostgreSQL | the rows by `tableoid` and `ctid`, from a subquery that locks them | the same |
+
+What the statement cannot honour throws an `UnsupportedError`, and nothing is
+written:
+
+- `groupBy`, `having`, `union`, `fromSub`, `distinct` with a limit or an
+  offset, and `lockForUpdate` or `sharedLock` with a join;
+- a limit or an offset with an order by the number of a selected column
+  (`orderByRaw('1')`), or by a selected alias beside an aggregate;
+- over a join, a value for a column of another table
+  (`update({'users.name': 'x'})`): only the query's own table is written;
+- on MySQL and MariaDB, `offset`, a limit with a join, and a limit with an
+  order by a selected alias (`withCount`);
+- on PostgreSQL, `rightJoin`.
+
+Read the keys first in these cases (`pluck('id')`), and write the rows with
+`whereIn('id', keys)`. A SQLite table made `WITHOUT ROWID` has no `_rowid_`: a
+limit or a join on it is a `QueryException` that names that column. An order
+without a limit or an offset is left out, and the selected columns are only
+read when the order names one.
+
+Workers that claim rows with `where(...).limit(10).update(...)` at the same
+time take different rows. PostgreSQL needs two statements for a write with a
+limit, an offset or a join, in one transaction: the first locks the rows, the
+second writes them. Inside `DB.transaction` they run in a savepoint.
+
+Three things the query builder cannot see. A SQLite table that declares a
+column of its own named `_rowid_` hides the row's address: a limit or a join
+writes every row with the same value there. A PostgreSQL foreign table over a
+partitioned remote table has the same address for rows of different
+partitions. And a selected function that returns several rows (`unnest`) does
+not count: a limit counts the rows of the table. Write by key in these cases
+too.
+
 ## Matching a pattern
 
 `whereLike(column, pattern)` keeps the rows whose column matches a `LIKE`

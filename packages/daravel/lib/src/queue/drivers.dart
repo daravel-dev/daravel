@@ -2065,9 +2065,7 @@ void _checkChunkSize(int size) {
 /// methods loop over `limit(1000)->delete()` until one deletes nothing, so
 /// a large table is never held under one long lock. Each round reads the
 /// `id` of up to [chunkSize] matching rows and deletes those that still
-/// match, in a statement of its own: `QueryBuilder.delete` takes no limit,
-/// and MySQL refuses `LIMIT` in an `IN` subquery. Returns how many rows
-/// were deleted.
+/// match, in a statement of its own. Returns how many rows were deleted.
 Future<int> _deleteInChunks(
   QueryBuilder Function() query,
   int chunkSize,
