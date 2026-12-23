@@ -221,7 +221,8 @@ final class Session implements SessionStore {
     _started = true;
   }
 
-  static bool _isLogin(String key) => _login.hasMatch(key);
+  static bool _isLogin(String key) =>
+      key.startsWith('login_') && _login.hasMatch(key);
 
   static Map<String, Object?> _logins(Map<String, Object?> attributes) => {
     for (final MapEntry(:key, :value) in attributes.entries)

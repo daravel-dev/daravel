@@ -201,7 +201,7 @@ void _writeKey(StringBuffer out, Object? key) {
   switch (key) {
     case int():
       out.write('i:$key;');
-    case String() when _canonicalInt.hasMatch(key):
+    case String() when _isCanonicalInt(key):
       out.write('i:$key;');
     case String():
       _writeString(out, key);
@@ -217,6 +217,10 @@ void _writeKey(StringBuffer out, Object? key) {
 /// `"0"`, `"42"`, `"-7"`: what PHP turns into an integer key (not `"007"`
 /// or `"1.0"`).
 final RegExp _canonicalInt = RegExp(r'^(0|-?[1-9]\d{0,18})$');
+
+/// Most keys are names: their first character says no, without the pattern.
+bool _isCanonicalInt(String key) =>
+    key.isNotEmpty && key.codeUnitAt(0) <= 0x39 && _canonicalInt.hasMatch(key);
 
 void _writeString(StringBuffer out, String value) {
   out
