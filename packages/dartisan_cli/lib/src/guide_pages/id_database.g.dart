@@ -1872,7 +1872,8 @@ Beberapa worker yang mengambil baris dengan `where(...).limit(10).update(...)`
 pada saat yang sama mendapat baris yang berbeda. PostgreSQL memerlukan dua
 pernyataan untuk penulisan dengan limit, offset, atau join, dalam satu
 transaksi: yang pertama mengunci barisnya, yang kedua menulisnya. Di dalam
-`DB.transaction`, keduanya berjalan dalam sebuah savepoint. Penguncian itu
+`DB.transaction`, keduanya berjalan dalam sebuah savepoint, dan tetap dihitung
+sebagai satu query bila body tidak meng-`await`-nya. Penguncian itu
 memerlukan `SELECT` pada tabelnya dan `UPDATE` pada paling sedikit satu kolomnya,
 juga untuk `delete`: role yang hanya boleh menghapus mendapat `QueryException`
 (`permission denied`). Dengan row level security, `delete` dengan limit melewati
@@ -2087,6 +2088,11 @@ gagal dengan `UniqueConstraintViolationException`. Di MySQL dan MariaDB, penulis
 bersamaan bisa deadlock. `insert` mengulanginya sendiri, tetapi di dalam transaksi
 Anda seluruh transaksi hilang, jadi berikan `attempts:`.
 
+Bila database yang membuat key-nya, `insertGetId(row, idColumn: 'code')`
+mengembalikannya. Di PostgreSQL dan SQLite hasilnya adalah isi `idColumn` pada baris
+itu, termasuk key berupa teks atau nilai default; di MySQL dan MariaDB hasilnya selalu
+`AUTO_INCREMENT` terakhir.
+
 ## Kolom vector
 
 Di PostgreSQL dengan [pgvector](https://github.com/pgvector/pgvector) dan di MariaDB
@@ -2223,6 +2229,11 @@ sudah membuatnya lebih dulu, mengembalikan baris itu; `firstOrCreate` dan
 `updateOrCreate` memakainya, seperti di Laravel 12. Di dalam transaksi,
 insert-nya berjalan dalam savepoint, sehingga insert yang ditolak tidak
 membatalkan transaksi (PostgreSQL akan membatalkannya bila tidak begitu).
+Observer `created` atau `saved` termasuk dalam proses create itu, seperti di
+Laravel: bila insert milik observer melanggar unique index, di luar transaksi
+baris barunya tetap ada dan dikembalikan sebagai baris yang sudah ada,
+sedangkan di dalam transaksi savepoint-nya menghapus baris itu dan
+exception-nya dilempar.
 
 Berbeda dengan Laravel, pesannya mempertahankan placeholder `?` dan hanya
 baris pertama dari error driver, sehingga nilai binding (hash password,
@@ -2712,6 +2723,15 @@ halaman sebelumnya. Laravel menambahkan batas itu setelah kondisinya apa
 adanya. `OR` yang ditulis di dalam SQL mentah (`whereRaw`) tidak dapat
 dikenali: tulis di dalam tanda kurung, atau penelusuran dapat mengulang
 halaman.
+
+`chunkById()` membaca nilai untuk melanjutkan dari baris terakhir setiap
+halaman. Query yang tidak memilih kolom itu, atau baris terakhir yang berisi
+`NULL` di sana, menghasilkan `StateError` setelah callback menerima halaman
+tersebut, juga bila itu satu-satunya halaman, seperti di Laravel: `The
+chunkById operation was aborted because the [id] column is not present in the
+query result.` Bila kolom itu bernama lain di baris hasil, sebutkan namanya:
+`select(['posts.id as post_id'])` dengan
+`chunkById(100, fn, column: 'posts.id', alias: 'post_id')`.
 
 `?cursor=` yang bukan cursor dari query tersebut dibaca sebagai tidak ada
 cursor, sehingga hasilnya halaman pertama: cursor yang bukan base64 dari

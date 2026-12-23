@@ -221,7 +221,8 @@ final class QueryBuilder {
   }
 
   /// The condition `where(column, operator, value)` adds: `IS [NOT] NULL`
-  /// for a null [value] with `=`, `!=` or `<>`, otherwise a [BasicWhere]
+  /// for a null [value] with `=`, `!=`, `<>`, `IS` or `IS NOT` (MySQL takes no
+  /// placeholder after `IS`), otherwise a [BasicWhere]
   /// ([escaped] for an escaped `LIKE` pattern). The typed column
   /// conditions are built here too, so they bind values exactly as the
   /// string form does.
@@ -234,8 +235,13 @@ final class QueryBuilder {
     bool escaped = false,
   }) {
     final op = SqlTokens.operator(operator);
-    if (value == null && (op == '=' || op == '!=' || op == '<>')) {
-      return NullWhere('$column', not: op != '=', boolean: boolean);
+    if (value == null) {
+      switch (op) {
+        case '=' || 'IS':
+          return NullWhere('$column', boolean: boolean);
+        case '<>' || 'IS NOT':
+          return NullWhere('$column', not: true, boolean: boolean);
+      }
     }
     return BasicWhere(column, op, value, boolean: boolean, escaped: escaped);
   }
@@ -1924,11 +1930,18 @@ final class QueryBuilder {
   }
 
   /// Chunks by ascending [column] (stable while rows are inserted/deleted).
+  ///
+  /// Each page begins after the last value of [column], so the rows must have
+  /// it: under its own name, or as [alias] when the query selects it as
+  /// that. A page whose last row has no such value, or null, is handed to
+  /// [callback] and then ends the work with a [StateError], as in Laravel.
   Future<void> chunkById(
     int size,
     FutureOr<Object?> Function(List<Map<String, Object?>> rows) callback, {
     String column = 'id',
+    String? alias,
   }) async {
+    final key = alias ?? column.split('.').last;
     Object? last;
     while (true) {
       final q = clone().reorder(column).limit(size);
@@ -1941,10 +1954,20 @@ final class QueryBuilder {
       if (rows.isEmpty) {
         return;
       }
-      if (await callback(rows) == false || rows.length < size) {
+      // Read before the callback, which may change the rows.
+      last = rows.last[key];
+      if (await callback(rows) == false) {
         return;
       }
-      last = rows.last[column.split('.').last];
+      if (last == null) {
+        throw StateError(
+          'The chunkById operation was aborted because the [$key] column is '
+          'not present in the query result.',
+        );
+      }
+      if (rows.length < size) {
+        return;
+      }
     }
   }
 
@@ -1997,7 +2020,9 @@ final class QueryBuilder {
     return executor.execute(compiled.sql, compiled.bindings);
   }
 
-  /// Inserts [row] and returns its auto-incremented [idColumn].
+  /// Inserts [row] and returns its [idColumn]: the value the row got on
+  /// PostgreSQL and SQLite, the last auto-increment on MySQL and MariaDB.
+  /// Null when a trigger kept the row out.
   Future<Object?> insertGetId(
     Map<String, Object?> row, {
     String idColumn = 'id',
@@ -2006,21 +2031,24 @@ final class QueryBuilder {
         _db.readyExecutor(_connection) ?? await _db.executor(_connection);
     final grammar = QueryGrammar.forDialect(executor.dialect);
     final compiled = grammar.compileInsertGetId(_ast.table, row, idColumn);
-    if (grammar.supportsReturning && executor.dialect == .postgres) {
+    if (grammar.supportsReturning) {
       final rows = await executor.select(compiled.sql, compiled.bindings);
-      return rows.first[idColumn];
+      return rows.firstOrNull?.values.first;
     }
     return executor.insertGetId(compiled.sql, compiled.bindings);
   }
 
   /// Insert or update on conflict of [uniqueBy]; [update] defaults to every
-  /// non-unique column.
+  /// non-unique column. Without rows it does nothing and returns 0.
   Future<int> upsert(
     Object rows,
     List<String> uniqueBy, [
     List<String>? update,
   ]) async {
     final list = _rows(rows);
+    if (list.isEmpty) {
+      return 0;
+    }
     final columns =
         update ?? list.first.keys.where((k) => !uniqueBy.contains(k)).toList();
     final executor =
@@ -2075,7 +2103,7 @@ final class QueryBuilder {
     }
     // In an open transaction too, as a savepoint: the other queries of its
     // level wait for one, so none moves the rows between the statements.
-    return _db.transaction(() async {
+    return _db.transactionOfQuery(write.sql, () async {
       final executor =
           _db.readyExecutor(_connection) ?? await _db.executor(_connection);
       final rows = await executor.select(lock.sql, lock.bindings);

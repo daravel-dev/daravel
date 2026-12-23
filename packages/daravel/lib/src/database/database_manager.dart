@@ -1217,13 +1217,41 @@ final class DatabaseManager {
       }
     }
 
+    // Work that throws at once, before it gives a future, has ended too.
     return runZoned(
-      isNoted ? noted : work,
+      () => Future<T>.sync(isNoted ? noted : work),
       zoneValues: {_heldKey: scope},
     ).whenComplete(() {
       scope._held.remove(held);
       held._done.complete();
     });
+  }
+
+  /// [body] in a transaction, for statements the framework sends for what the
+  /// application sees as one query. In an open transaction they are a
+  /// savepoint, and still follow the rule of a query: a body that returns
+  /// without awaiting them has them if they succeed, and rolls back with
+  /// their error if they fail. [sql] names them in an error.
+  @internal
+  Future<T> transactionOfQuery<T>(
+    String sql,
+    Future<T> Function() body, {
+    String? connection,
+  }) {
+    final scope = _activeScope(connection);
+    if (scope == null) {
+      return transaction(body, connection: connection);
+    }
+    return scope.sendSavepoint(
+      sql,
+      (started) => runZoned(
+        () => transaction(() {
+          started();
+          return body();
+        }, connection: connection),
+        zoneValues: {_heldKey: scope},
+      ),
+    );
   }
 
   /// Keeps the transaction of this zone open until the next event: for work
@@ -2223,18 +2251,7 @@ final class _TransactionScope implements TransactionLevel {
     List<Object?> bindings,
     Future<R> Function() run,
   ) async {
-    ensureOpen(sql);
-    if (_isLate && !_isHeldWork) {
-      final error = _finished(sql);
-      _lost ??= (error, StackTrace.current);
-      throw error;
-    }
-    if (hasFailed && !_isHeldWork) {
-      throw StateError(
-        'The transaction has failed: a query that its body left behind did. '
-        'Nothing more of it is sent: $sql',
-      );
-    }
+    _ensureTakes(sql);
     _statements++;
     try {
       final queue = _queue;
@@ -2269,12 +2286,62 @@ final class _TransactionScope implements TransactionLevel {
       }
       rethrow;
     } finally {
-      // One behind a savepoint that nobody may end is not waited for: the
-      // level fails for that savepoint.
-      if (--_statements == 0 || _pending > 0 && _statements == _behind) {
-        _quiet?.complete();
-        _quiet = null;
+      _statementEnded();
+    }
+  }
+
+  /// [send] for a query of the application that takes a savepoint of its own,
+  /// which [run] opens. It calls the function it is given when it has begun.
+  Future<R> sendSavepoint<R>(
+    String sql,
+    Future<R> Function(void Function() started) run,
+  ) async {
+    _ensureTakes(sql);
+    _statements++;
+    _behind++;
+    var waits = true;
+    void started() {
+      if (waits) {
+        waits = false;
+        _behind--;
       }
+    }
+
+    try {
+      return await run(started);
+    } catch (error, stack) {
+      if (!_isHeldWork) {
+        await _noteLost(() => error, stack);
+      }
+      rethrow;
+    } finally {
+      started();
+      _statementEnded();
+    }
+  }
+
+  /// Throws when the level takes no query, [sql], any more.
+  void _ensureTakes(String sql) {
+    ensureOpen(sql);
+    if (_isLate && !_isHeldWork) {
+      final error = _finished(sql);
+      _lost ??= (error, StackTrace.current);
+      throw error;
+    }
+    if (hasFailed && !_isHeldWork) {
+      throw StateError(
+        'The transaction has failed: a query that its body left behind did. '
+        'Nothing more of it is sent: $sql',
+      );
+    }
+  }
+
+  void _statementEnded() {
+    // One behind a savepoint that nobody may end is not waited for: the level
+    // fails for that savepoint.
+    if (--_statements == 0 || _pending > 0 && _statements == _behind) {
+      _quiet?.complete();
+      _quiet = null;
     }
   }
 

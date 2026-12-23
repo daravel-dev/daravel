@@ -1769,7 +1769,8 @@ read when the order names one.
 Workers that claim rows with `where(...).limit(10).update(...)` at the same
 time take different rows. PostgreSQL needs two statements for a write with a
 limit, an offset or a join, in one transaction: the first locks the rows, the
-second writes them. Inside `DB.transaction` they run in a savepoint. The lock
+second writes them. Inside `DB.transaction` they run in a savepoint, and still
+count as one query when the body does not await them. The lock
 needs `SELECT` on the table and `UPDATE` on at least one of its columns, for a
 `delete` too: a role that may only delete gets a `QueryException` (`permission
 denied`). With row level security, a limited `delete` passes over the rows that
@@ -1975,6 +1976,10 @@ again when a key is taken; only `insert` does that, and a `next` of yours fails 
 deadlock. `insert` retries that on its own, but inside your transaction the whole
 transaction is lost, so give it `attempts:`.
 
+When the database makes the key, `insertGetId(row, idColumn: 'code')` returns it.
+On PostgreSQL and SQLite that is what the row holds in `idColumn`, a text key or a
+default included; on MySQL and MariaDB it is always the last `AUTO_INCREMENT`.
+
 ## Vector columns
 
 On PostgreSQL with [pgvector](https://github.com/pgvector/pgvector) and on MariaDB
@@ -2104,7 +2109,11 @@ try {
 request created it first, returns that one; `firstOrCreate` and
 `updateOrCreate` go through it, as in Laravel 12. Inside a transaction the
 insert runs in a savepoint, so a refused insert does not abort the
-transaction (PostgreSQL would otherwise).
+transaction (PostgreSQL would otherwise). A `created` or `saved` observer
+belongs to the create, as in Laravel: when its own insert breaks a unique
+index, outside a transaction the new row stays and is returned as one that was
+there, and inside one the savepoint takes the row away and the exception is
+thrown.
 
 Unlike Laravel's, the message keeps the `?` placeholders and only the first
 line of the driver's error, so binding values (a password hash, an email)
@@ -2562,6 +2571,14 @@ first when they are joined by `orWhere` (or another `or*` method):
 Laravel adds the bound after them as they are. An `OR` written inside raw
 SQL (`whereRaw`) cannot be seen: write it in parentheses, or the walk can
 repeat pages.
+
+`chunkById()` reads the value to go on from in the last row of each page. A
+query that does not select the column, or a last row with `NULL` in it, is a
+`StateError` once the callback has had that page, also when it was the only
+one, as in Laravel: `The chunkById operation was aborted because the [id]
+column is not present in the query result.` When the column has another name in
+the rows, say which: `select(['posts.id as post_id'])` with
+`chunkById(100, fn, column: 'posts.id', alias: 'post_id')`.
 
 A `?cursor=` that is not one of the query is read as no cursor, so the
 first page: one that is not base64 of a JSON object with

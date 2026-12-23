@@ -1,0 +1,376 @@
+import 'dart:async';
+
+import 'package:daravel/daravel.dart';
+import 'package:test/test.dart';
+
+import 'support/test_databases.dart';
+
+final class QfNote extends Model {
+  static final ModelDefinition<QfNote> definition = ModelDefinition<QfNote>(
+    table: 'qf_notes',
+    factory: QfNote.new,
+    guarded: [],
+    timestamps: false,
+    observers: [_InsertsADuplicate()],
+  );
+  @override
+  ModelDefinition<QfNote> get modelDefinition => QfNote.definition;
+}
+
+final class QfTag extends Model {
+  static final ModelDefinition<QfTag> definition = ModelDefinition<QfTag>(
+    table: 'qf_tags',
+    factory: QfTag.new,
+    guarded: [],
+    timestamps: false,
+  );
+  @override
+  ModelDefinition<QfTag> get modelDefinition => QfTag.definition;
+}
+
+final class _InsertsADuplicate extends ModelObserver<QfNote> {
+  /// Set by the test that needs it.
+  static DatabaseManager? db;
+
+  @override
+  Future<bool?> created(QfNote model) async {
+    await db?.table('qf_notes').insert({'title': 'n1'});
+    return null;
+  }
+}
+
+/// What a query of an unusual shape does where Laravel has an answer: paging
+/// by a column that is not selected, `IS` with null, nothing to write, a `?`
+/// that is text, and a limited update that nobody awaits.
+void queryFindingTests(DatabaseOpener open) {
+  late DatabaseManager db;
+
+  setUp(() async {
+    db = open();
+    addTearDown(db.closeAll);
+    const tables = ['qf_notes', 'qf_tags', 'qf_note_tag'];
+    final schema = await freshSchema(db, tables);
+    addTearDown(() async {
+      for (final table in tables) {
+        await schema.dropIfExists(table);
+      }
+    });
+    await schema.create('qf_notes', (t) {
+      t.id();
+      t.string('title').unique();
+      t.integer('rank').nullable();
+    });
+    await schema.create('qf_tags', (t) {
+      t.id();
+      t.string('name');
+    });
+    await schema.create('qf_note_tag', (t) {
+      t.integer('note_id');
+      t.integer('tag_id');
+    });
+    await db.table('qf_notes').insert([
+      for (var i = 1; i <= 5; i++)
+        {'title': 'n$i', 'rank': i.isEven ? null : i},
+    ]);
+  });
+
+  QueryBuilder notes() => db.table('qf_notes');
+  Future<Object?> titles(QueryBuilder query) =>
+      query.orderBy('id').pluck('title');
+
+  group('chunkById', () {
+    Matcher aborted(String column) => throwsA(
+      isA<StateError>().having(
+        (e) => e.message,
+        'message',
+        'The chunkById operation was aborted because the [$column] column is '
+            'not present in the query result.',
+      ),
+    );
+
+    test('a column that is not selected ends it after one page', () async {
+      var pages = 0;
+      Object? count(Object? rows) => ++pages > 5 ? false : null;
+      await expectLater(
+        notes().select(['title']).chunkById(2, count),
+        aborted('id'),
+      );
+      expect(pages, 1);
+      // As in Laravel also when that page was the last.
+      await expectLater(
+        notes().select(['title']).chunkById(50, count),
+        aborted('id'),
+      );
+      expect(pages, 2);
+      await expectLater(
+        QfNote.definition.query(db: db).select(['title']).chunkById(2, count),
+        aborted('id'),
+      );
+      expect(pages, 3);
+    });
+
+    test('a last value of null ends it too', () async {
+      var pages = 0;
+      await expectLater(
+        notes()
+            .whereNull('rank')
+            .chunkById(1, (_) => ++pages > 5 ? false : null, column: 'rank'),
+        aborted('rank'),
+      );
+    });
+
+    test('a callback that stops, and no rows, need no column', () async {
+      await notes().select(['title']).chunkById(2, (_) => false);
+      await notes()
+          .select(['title'])
+          .where('id', 0)
+          .chunkById(2, (_) => fail('no rows'));
+    });
+
+    test('alias: the name the column has in the rows', () async {
+      final seen = <Object?>[];
+      await notes()
+          .select(['qf_notes.id as note_id', 'title'])
+          .chunkById(
+            2,
+            (rows) => seen.addAll(rows.map((row) => row['title'])),
+            column: 'qf_notes.id',
+            alias: 'note_id',
+          );
+      expect(seen, ['n1', 'n2', 'n3', 'n4', 'n5']);
+      await expectLater(
+        notes()
+            .select(['qf_notes.id as note_id'])
+            .chunkById(2, (_) => null, column: 'qf_notes.id'),
+        aborted('id'),
+      );
+      // A qualified column needs none.
+      seen.clear();
+      await notes().chunkById(
+        2,
+        (rows) => seen.addAll(rows.map((row) => row['id'])),
+        column: 'qf_notes.id',
+      );
+      expect(seen, hasLength(5));
+    });
+  });
+
+  test("where with 'IS' and 'IS NOT' and null", () async {
+    expect(await titles(notes().where('rank', 'IS', null)), ['n2', 'n4']);
+    expect(await titles(notes().where('rank', 'is not', null)), [
+      'n1', 'n3', 'n5', //
+    ]);
+    expect(await titles(notes().where('id', 1).orWhere('rank', 'IS', null)), [
+      'n1',
+      'n2',
+      'n4',
+    ]);
+    expect(notes().where('rank', 'IS', null).toSql(), contains('IS NULL'));
+  });
+
+  test('nothing to upsert, nothing to attach', () async {
+    final sent = <String>[];
+    db.listen((event) => sent.add(event.sql));
+    expect(await notes().upsert(<Map<String, Object?>>[], ['title']), 0);
+    expect(
+      await notes().upsert(<Map<String, Object?>>[], ['title'], ['rank']),
+      0,
+    );
+    final tags = BelongsToMany<QfTag>(
+      () => QfTag.definition,
+      pivotTable: 'qf_note_tag',
+      foreignPivotKey: 'note_id',
+      relatedPivotKey: 'tag_id',
+    );
+    final note = QfNote()..setAttr('id', 1);
+    await tags.attach(note, db, <Object?>[], const {});
+    expect(sent, isEmpty);
+  });
+
+  test('a ? that is text takes no binding', () async {
+    final row = await notes().selectRaw("'?' AS q, ? AS v", ['42']).first();
+    expect(row, {'q': '?', 'v': '42'});
+    final row2 = await notes()
+        .selectRaw("'?' AS q /* ? */, ? AS v", ['42'])
+        .where('id', 1)
+        .first();
+    expect(row2, {'q': '?', 'v': '42'});
+    // One too many: told before it is sent, and what is wrong with it.
+    await expectLater(
+      () => notes().selectRaw("'?' AS q, ? AS v", ['ignored', '42']).get(),
+      throwsA(
+        isA<ArgumentError>().having(
+          (e) => '${e.message}',
+          'message',
+          contains('1 placeholder(s) for 2 binding(s)'),
+        ),
+      ),
+    );
+  });
+
+  test('holdOpen: work that throws at once has ended', () async {
+    // No caller of the framework does; it hung the transaction for ever.
+    await db
+        .transaction(() async {
+          db.holdOpen<void>(() => throw StateError('at once')).ignore();
+          await notes().where('id', 1).update({'title': 'kept'});
+        })
+        .timeout(const Duration(seconds: 5));
+    expect((await notes().find(1))!['title'], 'kept');
+    await expectLater(
+      db
+          .transaction(() async {
+            db
+                .holdOpen<void>(() => throw StateError('part'), isPart: true)
+                .ignore();
+          })
+          .timeout(const Duration(seconds: 5)),
+      throwsA(isA<StateError>().having((e) => e.message, 'message', 'part')),
+    );
+  });
+
+  test('createOrFirst: an observer of its own row is told as a duplicate, '
+      'as in Laravel', () async {
+    _InsertsADuplicate.db = db;
+    addTearDown(() => _InsertsADuplicate.db = null);
+    // Outside a transaction the row is there, and it is what comes back.
+    final note = await QfNote.definition.query(db: db).createOrFirst({
+      'title': 'new',
+    });
+    expect(note.getAttr<String>('title'), 'new');
+    expect(note.wasRecentlyCreated, isFalse);
+    expect(await notes().where('title', 'new').count(), 1);
+    // Inside one its savepoint takes the row away, and the error is told.
+    await db.transaction(() async {
+      await expectLater(
+        QfNote.definition.query(db: db).createOrFirst({'title': 'newer'}),
+        throwsA(isA<UniqueConstraintViolationException>()),
+      );
+    });
+    expect(await notes().where('title', 'newer').count(), 0);
+  });
+
+  group('a limited write that nobody awaits', () {
+    for (final nested in [false, true]) {
+      final where = nested ? 'nested' : 'flat';
+      Future<void> run(Future<void> Function() body) =>
+          db.transaction(() => nested ? db.transaction(body) : body());
+
+      test('$where: is part of the transaction', () async {
+        await run(() async {
+          unawaited(notes().where('id', 1).limit(1).update({'title': 'a'}));
+          unawaited(notes().orderBy('id').limit(1).increment('rank'));
+          unawaited(notes().orderByDesc('id').limit(1).delete());
+          unawaited(notes().insert({'title': 'last'}));
+        });
+        expect(await titles(notes()), ['a', 'n2', 'n3', 'n4', 'last']);
+        expect((await notes().find(1))!['rank'], 2);
+      });
+
+      test('$where: one that fails rolls it back with its error', () async {
+        await expectLater(
+          run(() async {
+            await notes().insert({'title': 'gone'});
+            notes().where('id', 1).limit(1).update({'title': 'n2'}).ignore();
+          }),
+          throwsA(isA<UniqueConstraintViolationException>()),
+        );
+        expect(await titles(notes()), ['n1', 'n2', 'n3', 'n4', 'n5']);
+      });
+
+      test(
+        '$where: one that keeps coming is refused after the limit',
+        () async {
+          final limit = DatabaseManager.callbackWaitLimit;
+          DatabaseManager.callbackWaitLimit = const Duration(milliseconds: 200);
+          addTearDown(() => DatabaseManager.callbackWaitLimit = limit);
+          var stop = false;
+          addTearDown(() => stop = true);
+          Future<void> loop() async {
+            while (!stop) {
+              await notes().orderBy('id').limit(1).update({'rank': 9});
+            }
+          }
+
+          await expectLater(
+            run(() async => loop().ignore()),
+            throwsA(isA<StateError>()),
+          ).timeout(const Duration(seconds: 10));
+          expect((await notes().find(1))!['rank'], 1);
+        },
+      );
+    }
+
+    test('one that is caught leaves the transaction usable', () async {
+      await db.transaction(() async {
+        await expectLater(
+          notes().where('id', 1).limit(1).update({'title': 'n2'}),
+          throwsA(isA<UniqueConstraintViolationException>()),
+        );
+        if (db.dialectOf() == SqlDialect.postgres) {
+          await notes().where('id', 1).update({'title': 'fine'});
+        }
+      });
+    });
+  });
+}
+
+void main() {
+  forEachDatabase(queryFindingTests);
+
+  test('which ? is a placeholder is read as each database reads it', () {
+    (int, bool) count(String sql, {bool mysql = false}) =>
+        SqlBindings.countPositional(sql, mysql: mysql);
+
+    for (final mysql in [false, true]) {
+      expect(count('a = ? AND b = ?', mysql: mysql), (2, false));
+      expect(count("'it''s ?' = ?", mysql: mysql), (1, true));
+      expect(count('"a?" = ? AND `b?` = ?', mysql: mysql), (2, true));
+      expect(count('? /* ? */ -- ?', mysql: mysql), (1, true));
+      expect(count("? = 'open", mysql: mysql), (1, false));
+    }
+    expect(count('[a?] = ?'), (1, true));
+    // On MySQL `--` needs a blank to be a comment, `#` needs nothing, and
+    // the comment of a version is SQL.
+    expect(count('5--?', mysql: true), (1, false));
+    expect(count('? # ?\n = ?', mysql: true), (2, true));
+    expect(count('/*!80000 ? */ ?', mysql: true), (2, false));
+    // A backslash escapes, unless the session says it does not.
+    expect(count(r"'it\'s ?' = ?", mysql: true), (1, true));
+    expect(count(r"a LIKE '%\' AND b = ? AND c = '?'", mysql: true), (1, true));
+  });
+
+  test('insertGetId on SQLite gives the column it was asked for', () async {
+    final db = sqliteInMemory();
+    addTearDown(db.closeAll);
+    await db.statement(
+      'CREATE TABLE items (code TEXT PRIMARY KEY, name TEXT) WITHOUT ROWID',
+    );
+    await db.statement(
+      'CREATE TABLE made (id INTEGER PRIMARY KEY, '
+      'token TEXT DEFAULT (lower(hex(randomblob(4)))), name TEXT)',
+    );
+    expect(
+      await db.table('items').insertGetId({
+        'code': 'abc',
+        'name': 'x',
+      }, idColumn: 'code'),
+      'abc',
+    );
+    final token = await db.table('made').insertGetId({
+      'name': 'x',
+    }, idColumn: 'token');
+    expect(token, (await db.table('made').first())!['token']);
+    expect(await db.table('made').insertGetId({'name': 'y'}), 2);
+    expect(
+      await db.table('made').insertGetId({'name': 'z'}, idColumn: 'made.id'),
+      3,
+    );
+    // A trigger that drops the row: there is none to tell of.
+    await db.statement(
+      'CREATE TRIGGER no_row BEFORE INSERT ON made '
+      "WHEN new.name = 'no' BEGIN SELECT RAISE(IGNORE); END",
+    );
+    expect(await db.table('made').insertGetId({'name': 'no'}), isNull);
+  });
+}
