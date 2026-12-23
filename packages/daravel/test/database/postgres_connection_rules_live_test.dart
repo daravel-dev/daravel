@@ -14,13 +14,9 @@ import 'package:test/test.dart';
 /// skipped without it.
 final String? _url = Platform.environment['DARAVEL_TEST_PG'];
 
-/// What Daravel's own PostgreSQL client keeps to that `package:postgres` does
-/// not in every case: `DARAVEL_TEST_PG_RULES=package` shows which.
-final PostgresClient _client =
-    Platform.environment['DARAVEL_TEST_PG_RULES'] == 'package'
-    ? PostgresClient.package
-    : PostgresClient.daravel;
-
+/// What Daravel's own PostgreSQL client keeps to on a real server, whatever its
+/// callers do: nobody finds the settings of another, a transaction is saved
+/// as a whole or not at all, and a statement has the values of its call.
 void main() {
   final skip = (_url ?? '').isEmpty ? 'DARAVEL_TEST_PG is not set' : null;
   const table = 'connection_rules';
@@ -29,6 +25,7 @@ void main() {
     int kept = 0,
     int pool = 1,
     int shared = 0,
+    PostgresClient client = PostgresClient.daravel,
   }) async {
     final uri = Uri.parse(_url!);
     final user = uri.userInfo.split(':');
@@ -41,7 +38,7 @@ void main() {
       maxConnections: pool,
       statementCacheSize: kept,
       sharedReads: shared,
-      client: _client,
+      client: client,
     );
     await driver.connect();
     addTearDown(driver.close);
@@ -300,6 +297,22 @@ void main() {
           [0, 1, 2, 3, 4, 5],
         );
       });
+
+      for (final client in PostgresClient.values) {
+        test('when it waits for a connection (${client.name})', () async {
+          final db = await open(client: client);
+          final values = <Object?>[0];
+          final all = [
+            for (var i = 0; i < 3; i++)
+              db.select(r'SELECT $1::int AS id', values..[0] = i),
+          ];
+          values[0] = 9;
+          expect(
+            [for (final rows in await Future.wait(all)) rows.single['id']],
+            [0, 1, 2],
+          );
+        });
+      }
 
       test('when it waits for a connection, and inside a value', () async {
         final db = await open();

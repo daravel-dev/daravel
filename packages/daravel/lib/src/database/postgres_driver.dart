@@ -1346,6 +1346,8 @@ final class PostgresDriver
     _inFlight++;
     try {
       if (pool is! PgWirePool) {
+        // It asks for the connection first, and reads the values after that.
+        final values = List<Object?>.of(bindings, growable: false);
         return await _acquiring(
           () => pool.withConnection((connection) async {
             ended?.call(connected: true);
@@ -1353,7 +1355,7 @@ final class PostgresDriver
               _connected(pgNow() - asked, probe, poolWait);
               final result = await _traced(
                 () => _limited(
-                  (timeout, work) => run(connection, bindings, timeout, work),
+                  (timeout, work) => run(connection, values, timeout, work),
                   limit,
                 ),
               );

@@ -291,13 +291,26 @@ final class PgWriter {
     List<Object?> bindings, [
     List<Object?>? parameters,
   ]) {
-    if (bindings.isEmpty) {
+    final count = bindings.length;
+    if (count == 0) {
       return const <Object?>[];
     }
-    parameters ??= parametersOf(bindings);
-    if (identical(parameters, bindings)) {
-      // Nothing but texts and integers.
-      return List<Object?>.of(bindings, growable: false);
+    if (parameters == null || identical(parameters, bindings)) {
+      // Mostly texts and integers: in one pass, for each query that waits comes
+      // this way.
+      final own = List<Object?>.filled(count, null);
+      var i = 0;
+      for (; i < count; i++) {
+        final value = bindings[i];
+        if (value != null && value is! String && value is! int) {
+          break;
+        }
+        own[i] = value;
+      }
+      if (i == count && count <= maxParameters) {
+        return own;
+      }
+      parameters = parametersOf(bindings);
     }
     for (var i = 0; i < parameters.length; i++) {
       final value = parameters[i];
