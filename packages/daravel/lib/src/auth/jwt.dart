@@ -421,8 +421,12 @@ final class JwtClaims {
   /// since tymon/jwt-auth 1.x and applications on firebase/php-jwt write the
   /// id of the user as it is; null for anything else that is no string. That
   /// includes an integer past 64 bits, which JSON decoding rounds, so that
-  /// two users could have one subject.
-  String? get subject => switch (claims['sub']) {
+  /// two users could have one subject. A verifier whose required claims
+  /// name `sub` ([JwtCodec.requiredClaims]) refuses a token without a
+  /// subject.
+  String? get subject => _subjectOf(claims['sub']);
+
+  static String? _subjectOf(Object? sub) => switch (sub) {
     final String value => value,
     final int value => '$value',
     _ => null,
@@ -545,8 +549,9 @@ final class JwtCodec {
   final String? audience;
 
   /// Claims a token must carry to verify (tymon/jwt-auth's
-  /// `required_claims`): present and not null, and for `exp`, `nbf` and
-  /// `iat` a finite NumericDate within [DateTime]'s range. Empty by default:
+  /// `required_claims`): present and not null, for `exp`, `nbf` and `iat` a
+  /// finite NumericDate within [DateTime]'s range, and for `sub` one that
+  /// [JwtClaims.subject] reads, a text or an integer. Empty by default:
   /// a token without `exp` then never expires, as with firebase/php-jwt.
   final List<String> requiredClaims;
 
@@ -649,6 +654,9 @@ final class JwtCodec {
       final value = payload[claim];
       final missing = switch (claim) {
         'exp' || 'nbf' || 'iat' => value is! num || !value.isFinite,
+        // Whoever requires it reads the subject without asking for null,
+        // which as a condition of a query finds the users who have none.
+        'sub' => JwtClaims._subjectOf(value) == null,
         _ => value == null,
       };
       if (missing) {

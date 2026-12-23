@@ -129,6 +129,9 @@ void main() {
     expect(await userOf(a, await withSub(7)), 7);
     expect(await userOf(a, await withSub('7')), 7);
     for (final sub in <Object?>[
+      // As the text '7.0' it would find user 7: SQLite compares it with the
+      // integer key as a number.
+      7.0,
       7.5,
       true,
       [7],

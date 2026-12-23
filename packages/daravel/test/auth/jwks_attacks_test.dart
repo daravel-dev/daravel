@@ -35,10 +35,12 @@ void main() {
     Duration maxStale = const Duration(days: 1),
     Duration refetchInterval = const Duration(minutes: 1),
     Duration fetchTimeout = const Duration(seconds: 10),
+    List<String> requiredClaims = const ['exp'],
   }) => JwksVerifier(
     uri,
     issuers: issuers,
     audience: audience,
+    requiredClaims: requiredClaims,
     maxStale: maxStale,
     refetchInterval: refetchInterval,
     fetchTimeout: fetchTimeout,
@@ -553,6 +555,31 @@ void main() {
         await refuses(claimsOf({'exp': exp}));
       }
       await refuses(claimsOf()..remove('exp'));
+    });
+
+    test('a required sub is one that subject reads', () async {
+      final v = verifier(requiredClaims: const ['exp', 'sub']);
+      for (final sub in <Object?>[
+        110169484474386276334.0, // an integer past 64 bits, as it is read
+        7.5,
+        7.0,
+        true,
+        ['user-1'],
+        {'id': 'user-1'},
+        null,
+      ]) {
+        final token = tokenOf(claims: claimsOf({'sub': sub}));
+        await expectLater(
+          v.verify(token),
+          refused('The token has no [sub] claim.'),
+          reason: '$sub',
+        );
+        // Not required, it is left to the caller.
+        expect((await verifier().verify(token)).subject, isNull);
+      }
+      final number = tokenOf(claims: claimsOf({'sub': 7}));
+      expect((await v.verify(number)).subject, '7');
+      expect((await v.verify(tokenOf())).subject, 'user-1');
     });
 
     test('issuers and audience are a decision, not a default', () async {
