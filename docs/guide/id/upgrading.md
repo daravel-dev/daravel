@@ -423,7 +423,7 @@ Jalan kembalinya, di tempat Anda membutuhkannya:
 <!-- sha256:0dad67f14b6b -->
 
 ### 1. `migrate` memegang lock database
-<!-- sha256:a0fba8393eeb -->
+<!-- sha256:fa9c1e53d031 -->
 
 Yang terdampak: setiap aplikasi yang menjalankan migration. `migrate`,
 `migrate:rollback`, `migrate:reset`, dan `migrate:fresh` sekarang memegang
@@ -438,7 +438,8 @@ perlu dimigrasi. Yang perlu diperhatikan:
   `DB_POOL_SIZE`. User database yang dibatasi pada satu koneksi tidak bisa
   menjalankan migration.
 - **PgBouncer** harus memberi dua koneksi server untuk setiap rilis yang
-  bermigrasi, dan satu untuk setiap rilis yang menunggu. Dengan
+  bermigrasi, dan satu untuk setiap rilis yang menunggu (dua dalam mode
+  session). Dengan
   `default_pool_size=1`, `migrate` gagal dengan `MigrationLockException` yang
   menyebutkan sebabnya.
 - **SQLite** mendapat file kosong di sebelah database,

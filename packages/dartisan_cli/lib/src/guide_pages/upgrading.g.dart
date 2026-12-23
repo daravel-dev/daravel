@@ -397,7 +397,7 @@ nothing to migrate. What to look at:
   `DB_POOL_SIZE`. A database user limited to a single connection cannot
   migrate.
 - **PgBouncer** has to give two server connections to each release that
-  migrates, and one to each that waits. With `default_pool_size=1` `migrate`
+  migrates, and one to each that waits (two in session mode). With `default_pool_size=1` `migrate`
   fails with a `MigrationLockException` that says so.
 - **SQLite** gets an empty file beside the database,
   `database.sqlite-migrate`, which stays there. The user that migrates must

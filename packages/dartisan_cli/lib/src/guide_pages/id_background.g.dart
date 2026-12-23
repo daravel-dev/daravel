@@ -126,6 +126,8 @@ belakang per key berjalan. Jika refresh itu gagal, error-nya dicatat di log
 selama 5 detik, sehingga loader yang gagal tidak dijalankan di setiap
 request; setelah jendela stale berakhir, atau bila belum ada yang
 tersimpan, nilainya dihitung inline dan error-nya sampai ke pemanggil.
+Refresh yang tidak pernah selesai menahan refresh berikutnya untuk key itu
+selama 15 menit.
 `Cache.remember` membiarkan satu pemanggil
 menghitung nilai yang hilang: miss yang bersamaan dalam satu isolate
 berbagi perhitungan itu, dan pemanggil di tempat lain mengecek nilainya

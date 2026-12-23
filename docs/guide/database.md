@@ -886,7 +886,12 @@ several steps. Seeding (`--seed`) runs after the lock is released.
   that computes for five minutes without awaiting anything is silent too:
   the command then stops before the next migration.
 - When the lock's connection breaks during a migration, that migration
-  finishes and the command stops before the next one.
+  finishes and the command stops before the next one. Another release that
+  gets the lock meanwhile waits until the migration has finished, for
+  `DB_MIGRATION_LOCK_TIMEOUT` seconds at most, then leaves it out and prints
+  `Skipped:` with its name. This does not cover a migration whose
+  `withinTransaction` is false: the other release can start it a second time,
+  so write it in a way that bears that (`IF NOT EXISTS`).
 - PgBouncer in transaction mode is safe, because the lock belongs to a
   transaction and not to a session; its `idle_transaction_timeout`, when set,
   has to be longer than your migrations. Its pool needs two server

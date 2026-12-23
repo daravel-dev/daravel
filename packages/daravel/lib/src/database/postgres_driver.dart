@@ -847,13 +847,15 @@ final class PostgresDriver
     // The simple protocol: no prepared statement for a pooler to lose.
     Future<pg.Result> run(String sql) =>
         connection.execute(sql, queryMode: pg.QueryMode.simple);
+    var inSchema = '';
     try {
       final taken = await AdvisoryLock.poll(
         () async {
           // Bounded: a pooler without a connection to give may answer
-          // after minutes, or never.
+          // after minutes, or never. Not by [connectTimeout], which may be
+          // off.
           await run('BEGIN ISOLATION LEVEL READ COMMITTED READ ONLY')
-              .timeout(wait + connectTimeout);
+              .timeout(wait + const Duration(seconds: 10));
           // The server's limits on a transaction that is long (since 17) or
           // idle, for this one: it is both by design. The second is not off
           // but longer than the keep-alive, for a host that vanished.
@@ -870,7 +872,8 @@ final class PostgresDriver
           final schema = await run(
             "SELECT coalesce(current_schema(), '')::text AS schema",
           );
-          final key = advisoryKey(name, '${schema.first.first}');
+          inSchema = '${schema.first.first}';
+          final key = advisoryKey(name, inSchema);
           final rows = await run(
             'SELECT pg_try_advisory_xact_lock($key)::int AS taken',
           );
@@ -895,6 +898,17 @@ final class PostgresDriver
       check: () async {
         await run('SELECT 1');
         return true;
+      },
+      // Of the transaction, so it ends with it, after the commit. Asked for,
+      // not waited for: see [AdvisoryLock.poll]. One at REPEATABLE READ takes
+      // its snapshot with this question: a commit between the two, some
+      // microseconds, it does not see.
+      join: (tx) async {
+        final key = advisoryKey('$name:work', inSchema);
+        final rows = await tx.select(
+          'SELECT pg_try_advisory_xact_lock($key)::int AS taken',
+        );
+        return rows.single['taken'] == 1;
       },
       release: () async {
         try {
