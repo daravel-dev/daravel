@@ -283,8 +283,9 @@ final class Headers implements Loggable {
   void forEachList(void Function(String name, List<String> values) each) =>
       _values.forEach(each);
 
-  /// Whether every name and value in here was checked by [set] or [add]:
-  /// no list was handed out that could have been changed since.
+  /// Whether every name and value in here was checked by [set] or [add], or
+  /// is the framework's own ([setOwn]): no list was handed out that could
+  /// have been changed since.
   @internal
   bool get isChecked => !_handedOut && !_copiedAfterwards;
 

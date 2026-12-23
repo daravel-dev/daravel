@@ -461,7 +461,7 @@ final class _Exchange implements daravel.ServerTransportUpgradable {
     if (headers.isChecked) {
       fields = CoreFields.of(headers, close: close);
     } else {
-      // A list of an application's making may be in it.
+      // An application may have changed the lists in it since.
       fields = CoreFields();
       headers.forEachList((name, values) {
         if (name == 'content-length' ||
