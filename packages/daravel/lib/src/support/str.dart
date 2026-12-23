@@ -79,15 +79,20 @@ abstract final class Str {
         .replaceAll('@', '${separator}at$separator')
         .toLowerCase();
     result = result.replaceAll(
-      RegExp('[^${RegExp.escape(separator)}a-z0-9\\s]'),
+      RegExp('[^${_inClass(separator)}a-z0-9\\s]'),
       '',
     );
     result = result.replaceAll(
-      RegExp('[${RegExp.escape(separator)}\\s]+'),
+      RegExp('[${_inClass(separator)}\\s]+'),
       separator,
     );
     return trimChars(result, separator);
   }
+
+  /// [chars] as themselves in a character class: `RegExp.escape` leaves a
+  /// `-` alone, which between two characters is a range.
+  static String _inClass(String chars) =>
+      RegExp.escape(chars).replaceAll('-', r'\-');
 
   /// [value] with its first character upper case.
   static String ucfirst(String value) =>
@@ -137,19 +142,34 @@ abstract final class Str {
       ? subject
       : beforeLast(after(subject, from), to);
 
-  /// Truncates to [limit] characters plus [end] (`Str::limit`).
-  static String limit(String value, [int limit = 100, String end = '...']) =>
-      value.length <= limit
-      ? value
-      : '${value.substring(0, limit).trimRight()}$end';
-
-  /// Keeps the first [count] words plus [end] (`Str::words`).
-  static String words(String value, [int count = 100, String end = '...']) {
-    final matches = RegExp(r'\S+').allMatches(value).toList();
-    if (matches.length <= count) {
+  /// Truncates to [limit] characters plus [end] (`Str::limit`). A character
+  /// beyond the Basic Multilingual Plane, such as an emoji, counts as two,
+  /// as in Laravel, and is kept whole or left out.
+  static String limit(String value, [int limit = 100, String end = '...']) {
+    if (value.length <= limit) {
       return value;
     }
-    return '${value.substring(0, matches[count - 1].end)}$end';
+    var cut = max(0, limit);
+    if (cut > 0 && _isPairAt(value, cut - 1)) {
+      cut--;
+    }
+    return '${value.substring(0, cut).trimRight()}$end';
+  }
+
+  /// Whether the code units at [index] and after it are one character.
+  static bool _isPairAt(String value, int index) =>
+      value.codeUnitAt(index) & 0xFC00 == 0xD800 &&
+      value.codeUnitAt(index + 1) & 0xFC00 == 0xDC00;
+
+  /// Keeps the first [count] words plus [end] (`Str::words`); none of them
+  /// for a [count] below 1.
+  static String words(String value, [int count = 100, String end = '...']) {
+    final matches = RegExp(r'\S+').allMatches(value).toList();
+    if (matches.length <= max(0, count)) {
+      return value;
+    }
+    final kept = count < 1 ? 0 : matches[count - 1].end;
+    return '${value.substring(0, kept)}$end';
   }
 
   /// Replaces [length] characters from [index] with [character]
@@ -159,22 +179,21 @@ abstract final class Str {
     if (character.isEmpty) {
       return value;
     }
-    final start = index < 0 ? max(0, value.length + index) : index;
-    if (start >= value.length) {
-      return value;
-    }
+    // By code points, as Laravel's `mb_substr`: half an emoji is no text.
+    final chars = value.runes.toList();
+    final start = index < 0 ? max(0, chars.length + index) : index;
     final end = length == null
-        ? value.length
+        ? chars.length
         : min(
-            value.length,
-            length < 0 ? value.length + length : start + length,
+            chars.length,
+            length < 0 ? chars.length + length : start + length,
           );
     if (end <= start) {
       return value;
     }
-    return value.substring(0, start) +
-        character[0] * (end - start) +
-        value.substring(end);
+    return String.fromCharCodes(chars, 0, start) +
+        String.fromCharCode(character.runes.first) * (end - start) +
+        String.fromCharCodes(chars, end);
   }
 
   /// Trims and collapses inner whitespace (`Str::squish`).
@@ -201,9 +220,9 @@ abstract final class Str {
         : subject.replaceRange(index, index + search.length, replace);
   }
 
-  /// [value] padded on both sides to [length] with [pad].
+  /// [value] padded on both sides to [length] characters with [pad].
   static String padBoth(String value, int length, [String pad = ' ']) {
-    final missing = length - value.length;
+    final missing = length - value.runes.length;
     if (missing <= 0 || pad.isEmpty) {
       return value;
     }
@@ -211,33 +230,39 @@ abstract final class Str {
     return _repeat(pad, left) + value + _repeat(pad, missing - left);
   }
 
-  /// [value] padded on the left to [length] with [pad].
+  /// [value] padded on the left to [length] characters with [pad].
   static String padLeft(String value, int length, [String pad = ' ']) {
-    final missing = length - value.length;
+    final missing = length - value.runes.length;
     return missing <= 0 || pad.isEmpty ? value : _repeat(pad, missing) + value;
   }
 
-  /// [value] padded on the right to [length] with [pad].
+  /// [value] padded on the right to [length] characters with [pad].
   static String padRight(String value, int length, [String pad = ' ']) {
-    final missing = length - value.length;
+    final missing = length - value.runes.length;
     return missing <= 0 || pad.isEmpty ? value : value + _repeat(pad, missing);
   }
 
-  static String _repeat(String pad, int length) =>
-      (pad * (length ~/ pad.length + 1)).substring(0, length);
+  static String _repeat(String pad, int length) {
+    final chars = pad.runes.toList();
+    return pad * (length ~/ chars.length) +
+        String.fromCharCodes(chars, 0, length % chars.length);
+  }
 
   /// The number of words in [value].
   static int wordCount(String value) => RegExp(r'\S+').allMatches(value).length;
 
-  /// [value] without the characters of [chars] at either end.
+  /// [value] without the characters of [chars] at either end. Each stands
+  /// for itself: `a-z` is the letters `a` and `z` and a hyphen.
   static String trimChars(String value, String chars) {
-    if (chars.isEmpty) {
-      return value;
+    final trimmed = chars.runes.toSet();
+    final first = RuneIterator(value);
+    while (first.moveNext() && trimmed.contains(first.current)) {}
+    if (first.rawIndex == -1) {
+      return '';
     }
-    final pattern = RegExp(
-      '^[${RegExp.escape(chars)}]+|[${RegExp.escape(chars)}]+\$',
-    );
-    return value.replaceAll(pattern, '');
+    final last = RuneIterator.at(value, value.length);
+    while (last.movePrevious() && trimmed.contains(last.current)) {}
+    return value.substring(first.rawIndex, last.rawIndex + last.currentSize);
   }
 
   // -- Predicates ------------------------------------------------------------
