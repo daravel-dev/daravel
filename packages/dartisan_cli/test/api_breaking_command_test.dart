@@ -156,9 +156,10 @@ void main() {
   late String project;
 
   setUp(() {
-    temp = Directory.systemTemp.createTempSync('api_breaking_test_');
+    final made = Directory.systemTemp.createTempSync('api_breaking_test_');
     // As git and the old program name it (macOS: /var is a link).
-    project = p.join(temp.resolveSymbolicLinksSync(), 'project');
+    temp = Directory(made.resolveSymbolicLinksSync());
+    project = p.join(temp.path, 'project');
     Directory(project).createSync();
   });
   tearDown(() => deleteTempDirectory(temp));

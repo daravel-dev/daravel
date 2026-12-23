@@ -30,6 +30,10 @@ final class _High extends MemoryProbe {
 
   @override
   MemoryUse? read() => (used: _left ? 95 << 20 : 1 << 20, limit: 100 << 20);
+
+  // Not the process's real size, which only Linux tells.
+  @override
+  int heldBy(int pid) => 90 << 20;
 }
 
 final class _LeavesTimer extends ServiceProvider {
