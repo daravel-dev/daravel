@@ -430,6 +430,14 @@ final class DatabaseConfig implements ConfigSection {
           connection.options['shared_reads'],
           connection: db.defaultConnection,
         );
+        serverPublicKeyOption(
+          connection.options['server_public_key'],
+          connection: db.defaultConnection,
+        );
+        publicKeyRetrievalOption(
+          connection.options['public_key_retrieval'],
+          connection: db.defaultConnection,
+        );
         if (sharedReads == 1) {
           return const [
             ConfigIssue(
@@ -440,14 +448,6 @@ final class DatabaseConfig implements ConfigSection {
             ),
           ];
         }
-        serverPublicKeyOption(
-          connection.options['server_public_key'],
-          connection: db.defaultConnection,
-        );
-        publicKeyRetrievalOption(
-          connection.options['public_key_retrieval'],
-          connection: db.defaultConnection,
-        );
       } on ConfigException catch (error) {
         return [ConfigIssue(ConfigIssueLevel.error, error.message)];
       }
