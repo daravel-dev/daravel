@@ -71,10 +71,9 @@ final class CoreFields {
   /// `connection` when the answer is to [close]. Only for headers that are
   /// `isChecked`: the lists in them are the framework's then, so nothing of
   /// an application runs while they are read.
-  CoreFields.of(Headers headers, {required bool close})
+  CoreFields.of(Headers headers, {required this._close})
     : assert(headers.isChecked),
-      _headers = headers,
-      _close = close;
+      _headers = headers;
 
   final Headers? _headers;
   final bool _close;

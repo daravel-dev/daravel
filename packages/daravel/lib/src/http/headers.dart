@@ -163,7 +163,7 @@ final class Headers implements Loggable {
   /// Never for what a client or an application gave.
   @internal
   void setOwn(String name, String value) {
-    assert(_isLowerToken(name) && _checkValue(name, value) == value);
+    assert(_isLowerToken(name) && !value.contains(RegExp('[\r\n\x00]')));
     _values[name] = <String>[value];
   }
 

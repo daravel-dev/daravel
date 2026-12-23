@@ -166,6 +166,38 @@ void main() {
     }
   });
 
+  test('an answer that ends the connection says so once', () async {
+    answers = {
+      // The rest of a body that was too large is not waited for.
+      'large': (_) => Response.json(
+        const {},
+        status: 413,
+        headers: const {'connection': 'keep-alive', 'x-mine': '1'},
+      ),
+      'close': (_) => Response.json(
+        const {},
+        headers: const {'connection': 'close', 'x-mine': '1'},
+      ),
+    };
+    for (final name in ['large', 'close']) {
+      final got = await ask([
+        (name: name, authorized: false),
+        (name: 'close', authorized: false),
+      ]);
+      if (name == 'large' && !onNativeCore) continue;
+      expect(got, hasLength(1), reason: name);
+      expect(
+        [
+          for (final line in got.single.lines)
+            if (line.startsWith('connection:')) line,
+        ],
+        ['connection: close'],
+        reason: name,
+      );
+      expect(got.single.lines, contains('x-mine: 1'), reason: name);
+    }
+  });
+
   test('a value that reads like a constant and one that nearly does', () async {
     // Not the constants themselves: made as an application makes them.
     String made(String text) => String.fromCharCodes(text.codeUnits);

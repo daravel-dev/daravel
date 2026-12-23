@@ -16,12 +16,13 @@ final class SecurityHeadersMiddleware implements MiddlewareStep {
   /// responses.
   const SecurityHeadersMiddleware({
     this.frameOptions = 'DENY',
-    this.referrerPolicy = _referrerPolicy,
+    this.referrerPolicy = 'strict-origin-when-cross-origin',
     this.hstsMaxAge = const Duration(days: 365),
     this.noStoreWhenAuthenticated = true,
     this.contentSecurityPolicy,
   });
 
+  /// The default of [referrerPolicy].
   static const String _referrerPolicy = 'strict-origin-when-cross-origin';
 
   /// `X-Frame-Options` applied to HTML responses.
