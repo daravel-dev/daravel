@@ -50,7 +50,7 @@ final class PgColumns {
   /// The columns for rows that are read by position, or null when two of them
   /// have one name.
   late final ColumnTable? table = names.toSet().length == names.length
-      ? ColumnTable(names)
+      ? ColumnTable(names, kinds)
       : null;
 
   /// The names, twice where the statement gives one twice.
@@ -136,6 +136,10 @@ final class PgStatement {
 
   /// How often it ran.
   int uses = 0;
+
+  /// How much its last `ResultBuffer` needed, for the next one.
+  int bytes = 0;
+  int cells = 0;
 
   /// The columns it gave the last time: the same object while the server
   /// describes them the same.

@@ -82,11 +82,65 @@ final class _Call {
   PgColumns? columns;
   Map<String, Object?>? firstRow;
   List<Map<String, Object?>> rows = <Map<String, Object?>>[];
+
+  /// The rows of [_Want.cells]: [buffer], or [cells] once that is too big.
+  _RowBuffer? buffer;
   List<List<Object?>> cells = <List<Object?>>[];
   Object? value;
   bool hasValue = false;
   int affected = 0;
   String tag = '';
+}
+
+/// The rows of a reply on their way to a [ResultBuffer].
+final class _RowBuffer {
+  /// As big as what [_statement] gave the last time.
+  _RowBuffer(this._statement)
+    : bytes = Uint8List(_statement.bytes),
+      cells = Int32List(_statement.cells);
+
+  final PgStatement _statement;
+  Uint8List bytes;
+  Int32List cells;
+  final List<Object?> boxed = <Object?>[];
+
+  /// The bytes and the rows in it.
+  int size = 0;
+  int length = 0;
+
+  /// Makes room for a row of [columns] cells in [count] bytes; [cells].
+  Int32List roomFor(int count, int columns) {
+    if (size + count > bytes.length) {
+      bytes = Uint8List(max(2 * bytes.length, size + count))
+        ..setRange(0, size, bytes);
+    }
+    final places = 2 * (length + 1) * columns;
+    if (places > cells.length) {
+      cells = Int32List(max(2 * cells.length, places))
+        ..setRange(0, places - 2 * columns, cells);
+    }
+    return cells;
+  }
+
+  ResultBuffer result(ColumnTable table) {
+    _statement
+      ..bytes = size
+      ..cells = 2 * length * table.names.length;
+    // A model may keep it for long: not with room for as much again.
+    return ResultBuffer(
+      table,
+      length,
+      bytes.length > size + size ~/ 4 ? bytes.sublist(0, size) : bytes,
+      cells,
+      boxed: boxed,
+    );
+  }
+
+  /// The rows so far as lists of values.
+  List<List<Object?>> lists(ColumnTable table) {
+    final rows = result(table);
+    return [for (var i = 0; i < length; i++) rows.values(i)];
+  }
 }
 
 /// A connection to PostgreSQL that serves the ordinary queries of the driver:
@@ -525,6 +579,16 @@ final class PgWireConnection implements PgConnection {
         _data.getUint16(start) != columns.kinds.length) {
       throw const FormatException('A row that is not as it was described.');
     }
+    if (call.want == _Want.cells && call.cells.isEmpty) {
+      if (columns.table case final table?) {
+        final rows = call.buffer ??= _RowBuffer(call.statement);
+        if (rows.size + end - start <= ResultBuffer.mostBytes) {
+          _copyRow(call, columns, rows, start + 2, end);
+          return;
+        }
+        call.cells = rows.lists(table);
+      }
+    }
     final kinds = columns.kinds;
     final names = columns.names;
     final bytes = _bytes;
@@ -592,6 +656,60 @@ final class PgWireConnection implements PgConnection {
     }
     call.firstRow ??= map;
     call.rows.add(map);
+  }
+
+  /// Copies the values of a row and notes where each is.
+  void _copyRow(
+    _Call call,
+    PgColumns columns,
+    _RowBuffer rows,
+    int start,
+    int end,
+  ) {
+    final kinds = columns.kinds;
+    final data = _data;
+    final cells = rows.roomFor(end - start, kinds.length);
+    rows.bytes.setRange(rows.size, rows.size + end - start, _bytes, start);
+    final move = rows.size - start;
+    var cell = 2 * rows.length * kinds.length;
+    var at = start;
+    for (var i = 0; i < kinds.length; i++, cell += 2) {
+      if (at + 4 > end) {
+        throw const FormatException('A row that ends too early.');
+      }
+      final length = data.getInt32(at);
+      at += 4;
+      if (length < 0) {
+        if (length != -1) {
+          throw FormatException('A value of $length bytes.');
+        }
+        cells[cell] = -1;
+        continue;
+      }
+      final stop = at + length;
+      if (stop > end) {
+        throw const FormatException('A value that is longer than its row.');
+      }
+      final kind = kinds[i];
+      if (kind == CellKind.boxed) {
+        cells[cell] = rows.boxed.length;
+        rows.boxed.add(_decoded(call, columns.oids[i], at, stop));
+      } else {
+        final width = PgColumns.widthOf(kind);
+        if (width != 0 && width != length) {
+          throw FormatException('A value of $length bytes, not $width.');
+        }
+        cells[cell] = at + move;
+        cells[cell + 1] = stop + move;
+      }
+      at = stop;
+    }
+    if (at != end) {
+      throw const FormatException('A row that is longer than its values.');
+    }
+    rows
+      ..size += end - start
+      ..length += 1;
   }
 
   /// A value of a type that is not read in place.
@@ -1126,7 +1244,13 @@ final class PgWireConnection implements PgConnection {
     final call = _call(sql, parameters, _Want.cells, timeout, transaction);
     await _run(call);
     final table = call.columns?.table;
-    return table == null ? call.rows : ColumnRows.of(table, call.cells);
+    if (table == null) {
+      return call.rows;
+    }
+    if (call.cells.isNotEmpty) {
+      return ColumnRows.of(table, call.cells);
+    }
+    return (call.buffer ?? _RowBuffer(call.statement)).result(table);
   }
 
   Future<List<Map<String, Object?>>> _select(

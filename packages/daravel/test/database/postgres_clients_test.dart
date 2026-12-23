@@ -6,6 +6,8 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:daravel/daravel.dart';
+import 'package:daravel/src/database/column_rows.dart';
+import 'package:daravel/src/database/result_buffer.dart';
 import 'package:postgres/postgres.dart' as pg;
 import 'package:test/test.dart';
 
@@ -122,6 +124,30 @@ void main() {
       }
     });
   }
+
+  test('rows by position are the reply itself, up to 64 KB', () async {
+    final driver = await open(PostgresClient.daravel);
+    const sql =
+        "SELECT n AS id, repeat('é', 10) AS name, NULL::text AS nothing, "
+        "1.10::numeric AS price, timestamp '2024-01-01 10:00' AS at "
+        r'FROM generate_series(1, $1::int4) n';
+    Future<List<int>> json(List<Map<String, Object?>> rows) async =>
+        Response.json({'data': rows}).bodyBytes();
+    for (final (count, isBuffer) in [
+      (0, true),
+      (1, true),
+      (50, true),
+      (5000, false),
+      (50, true),
+    ]) {
+      final rows = await ColumnSelect.run(driver, sql, [count]);
+      expect(rows, isBuffer ? isA<ResultBuffer>() : isA<ColumnRows>());
+      final maps = await driver.select(sql, [count]);
+      expect(rows, hasLength(count));
+      expect(rows, maps);
+      expect(await json(rows), await json(maps));
+    }
+  });
 
   test('give the same value for every type', () async {
     final clients = [
