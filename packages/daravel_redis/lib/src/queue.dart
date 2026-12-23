@@ -104,7 +104,28 @@ final class RedisQueue
   String _notify(String queue) => '${_list(queue)}:notify';
   String _jobPrefix(String queue) => '${_list(queue)}:job:';
 
+  /// Queues a job, unless its id is in the queue already: the failed job of
+  /// a retry that pushed it and died before it deleted the record, or one
+  /// still reserved by the worker that recorded it. Written over, its
+  /// `attempts` would start again under the worker that has it, and a second
+  /// worker would hold the same reservation. A hash whose id is nowhere (the
+  /// list was evicted) is written over.
   static final RedisScript _push = RedisScript('''
+if redis.call('EXISTS', KEYS[4]) == 1 then
+  local queued = redis.call('ZSCORE', KEYS[2], ARGV[1])
+  if not queued and ARGV[5] == 'stream' then
+    local entry = redis.call('HGET', KEYS[4], 'entry')
+    queued = entry and #redis.call('XRANGE', KEYS[1], entry, entry) > 0
+  elseif not queued then
+    queued = redis.call('ZSCORE', KEYS[5], ARGV[1])
+    if not queued and redis.call('LREM', KEYS[1], 0, ARGV[1]) > 0 then
+      queued = redis.call('RPUSH', KEYS[1], ARGV[1])
+    end
+  end
+  if queued then
+    return 0
+  end
+end
 redis.call('HSET', KEYS[4], 'payload', ARGV[2], 'attempts', 0, 'available_at', ARGV[4])
 if tonumber(ARGV[4]) > tonumber(ARGV[3]) then
   redis.call('ZADD', KEYS[2], ARGV[4], ARGV[1])
@@ -134,6 +155,7 @@ return 1''');
         _delayed(queue),
         _notify(queue),
         '${_jobPrefix(queue)}$id',
+        _reserved(queue),
       ],
       args: [
         id,

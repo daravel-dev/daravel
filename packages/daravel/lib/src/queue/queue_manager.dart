@@ -1476,14 +1476,13 @@ final class QueueManager {
   /// Pushes the failed job [id] (its `failed_jobs` id or uuid) back onto
   /// the queue it failed on and forgets it, as `queue:retry` does (its
   /// unique lock is not taken again); the job, or null when no failed job
-  /// matches.
+  /// matches. Of two calls at once one pushes the job, and the other answers
+  /// null.
   Future<FailedJob?> retryFailed(Object id) async {
     final failed = await processor.failedJobs.find(id);
-    if (failed == null) {
-      return null;
-    }
-    await _retry(failed);
-    return failed;
+    return failed != null && await _push(failed, _retryPayload(failed))
+        ? failed
+        : null;
   }
 
   /// The most skipped jobs a [RetryAllResult] lists ([RetryAllResult.
@@ -1581,7 +1580,9 @@ final class QueueManager {
         onSkipped?.call(failed, error);
         return;
       }
-      await _push(failed, payload);
+      if (!await _push(failed, payload)) {
+        return; // Retried by another call since the page was read.
+      }
       retried.add(failed.uuid);
       onRetried?.call(failed);
     }
@@ -1642,8 +1643,6 @@ final class QueueManager {
     );
   }
 
-  Future<void> _retry(FailedJob failed) => _push(failed, _retryPayload(failed));
-
   /// The payload [failed] runs again with: its unique lock is not taken
   /// again, and its retry window ([Job.retryUntil]) starts again, as in
   /// Laravel (`RetryCommand::refreshRetryUntil`), or a job retried after the
@@ -1673,14 +1672,63 @@ final class QueueManager {
         : Clock.now().millisecondsSinceEpoch ~/ 1000 + window.inSeconds;
   }
 
-  Future<void> _push(FailedJob failed, JobPayload payload) async {
+  /// Pushes [payload], the job of [failed], and deletes the record; false when
+  /// another retry does so, or has: pushed twice, the job would run twice.
+  Future<bool> _push(FailedJob failed, JobPayload payload) async {
     // A queue outside the database does not look at the token.
     CancellationToken.current?.throwIfCancelled();
-    await connection(failed.connection).push(payload, queue: failed.queue);
-    // It is queued again: a record left behind would be retried once more.
-    await CancellationToken.uncancellable(
-      () => processor.failedJobs.forget(failed.id),
+    final failedJobs = processor.failedJobs;
+    final driver = connection(failed.connection);
+    if (failedJobs is DatabaseFailedJobProvider &&
+        _canPushWithin(failedJobs, driver)) {
+      // The row goes first: another retry waits for it, and then finds none.
+      // It is back when the push fails or this process dies before the end.
+      return CancellationToken.uncancellable(
+        () => failedJobs.db.transaction(() async {
+          if (!await failedJobs.forget(failed.id)) {
+            return false;
+          }
+          await driver.push(payload, queue: failed.queue);
+          return true;
+        }, connection: failedJobs.connection),
+      );
+    }
+    final lock = signalStore?.lock(
+      'queue:retry:${failed.uuid}',
+      // On `sync` the push runs the job.
+      ttl: payload.timeout + const Duration(minutes: 1),
     );
+    if (lock != null && !await lock.acquire()) {
+      return false;
+    }
+    try {
+      if (await failedJobs.find(failed.id) == null) {
+        return false;
+      }
+      await driver.push(payload, queue: failed.queue);
+      // It is queued again: a record left behind would be retried once more.
+      await CancellationToken.uncancellable(() => failedJobs.forget(failed.id));
+      return true;
+    } finally {
+      await lock?.release();
+    }
+  }
+
+  /// Whether [driver] can push while a transaction holds the record. Not the
+  /// `sync` queue, which would run the job in it; and not a second SQLite
+  /// connection, which may be to the same file and wait for its write lock.
+  static bool _canPushWithin(
+    DatabaseFailedJobProvider records,
+    QueueDriver driver,
+  ) {
+    final db = records.db;
+    final fallback = db.config.defaultConnection;
+    return driver is! SyncQueue &&
+        (driver is! DatabaseQueue ||
+            db.dialectOf(records.connection) != SqlDialect.sqlite ||
+            identical(driver.db, db) &&
+                (driver.connection ?? fallback) ==
+                    (records.connection ?? fallback));
   }
 
   /// The connection named [name] (default: `QUEUE_CONNECTION`).
