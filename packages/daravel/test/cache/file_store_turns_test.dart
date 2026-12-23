@@ -194,6 +194,67 @@ void main() {
     expect(turns, ['first', 'fails', 'second']);
   });
 
+  group('without a lock file', () {
+    final command = OpenFileMutex.debugCommand;
+    tearDown(() => OpenFileMutex.debugCommand = command);
+
+    for (final (name, prepare) in [
+      (
+        'that can be opened',
+        () =>
+            Directory(p.join(dir.path, 'mutex', 'forget.lock'))
+                .createSync(recursive: true),
+      ),
+      if (Platform.isLinux)
+        (
+          'that the file system can lock',
+          // F_GETPIPE_SZ: EBADF for a file, which is neither a lock that is
+          // held nor a command that `flock` stands in for.
+          () => OpenFileMutex.debugCommand = 1032,
+        ),
+    ]) {
+      test('$name a forget goes on', () async {
+        prepare();
+        await store.put('k', 1);
+        expect(await store.forget('k'), isTrue);
+        expect(await store.get('k'), isNull);
+        expect(await store.forget('k'), isFalse);
+      });
+    }
+
+    test('an error of what runs is still one, and it runs once', () async {
+      final lock = Directory(p.join(dir.path, 'turns.lock'))..createSync();
+      var runs = 0;
+      await expectLater(
+        FileStore.oneAtATime<void>(File(lock.path), () async {
+          runs++;
+          throw const FileSystemException('no');
+        }),
+        throwsA(isA<FileSystemException>()),
+      );
+      expect(runs, 1);
+    });
+  });
+
+  test('a forget in a read-only directory answers as without turns', () async {
+    await store.put('k', 1);
+    Process.runSync('chmod', ['-R', 'a-w', dir.path]);
+    addTearDown(() => Process.runSync('chmod', ['-R', 'u+w', dir.path]));
+    try {
+      File(p.join(dir.path, 'other')).writeAsStringSync('');
+      markTestSkipped('root writes everywhere');
+      return;
+    } on FileSystemException {
+      // As it should.
+    }
+    FileStore.debugDeleteFile = delete;
+    for (final turns in [false, true]) {
+      FileStore.debugDeletesInTurn = turns;
+      expect(await store.forget('k'), isFalse, reason: '$turns');
+      expect(await store.get('k'), 1);
+    }
+  }, testOn: '!windows');
+
   test('many forgets at once have one lock file open', () async {
     for (var i = 0; i < 300; i++) {
       await store.put('m$i', i);

@@ -1472,6 +1472,11 @@ final class FileStore
   /// The calls of this isolate queue first, so one of them at a time has the
   /// file open. A [FileMutex], not the lock of a [RandomAccessFile]: except on
   /// Windows that one belongs to the process, and its isolates share it.
+  ///
+  /// Where the lock file cannot be opened (another user made it, a read-only
+  /// directory) or the file system knows no locks, [body] runs all the same,
+  /// apart from the calls of this isolate alone: a logout that several
+  /// requests take for theirs is better than one that never succeeds.
   @internal
   static Future<T> oneAtATime<T>(
     File lock,
@@ -1503,14 +1508,21 @@ final class FileStore
       }
     }
     try {
-      final mutex = await FileMutex.open(lock);
+      FileMutex? mutex;
       try {
-        if (!await mutex.lock(timeout - waited.elapsed)) {
+        var held = false;
+        try {
+          mutex = await FileMutex.open(lock);
+          held = !await mutex.lock(timeout - waited.elapsed);
+        } on FileSystemException {
+          // No lock to be had here, now or later: see above.
+        }
+        if (held) {
           throw tooLong();
         }
         return await body();
       } finally {
-        await mutex.close();
+        await mutex?.close();
       }
     } finally {
       leave();
