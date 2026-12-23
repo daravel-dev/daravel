@@ -924,6 +924,14 @@ berjalan, statement direncanakan untuk nilai yang sedang dipakai, sama seperti
 tanpa statement yang disimpan. `plan_cache_mode` yang Anda atur untuk role
 atau database-nya tetap berlaku.
 
+Transaksi driver yang body-nya memulai sebuah statement tanpa menunggunya
+tetap utuh: yang berhasil memiliki semuanya, yang gagal tidak memiliki apa
+pun. Sebelum `COMMIT`, statement yang sudah dimulai berjalan menurut
+urutannya, dan bila satu gagal, semuanya di-rollback dan transaksinya
+melempar error. Setelah kegagalan, yang masih menunggu giliran tidak pernah
+dikirim. (`DB.transaction` menolak query yang datang terlambat, lihat
+[Query](#query).)
+
 ### Cara PostgreSQL boleh meminta password
 
 Server yang memilih cara client login, jadi siapa pun yang menjawab

@@ -62,6 +62,67 @@ void main() {
     _ => '${value.runtimeType} $value',
   };
 
+  for (final client in PostgresClient.values) {
+    test('a transaction has everything or nothing of what its body did not '
+        'wait for (${client.name})', () async {
+      final driver = await open(client);
+      const table = 'clients_unawaited';
+      await driver.execute('DROP TABLE IF EXISTS $table');
+      await driver.execute('CREATE TABLE $table (id int PRIMARY KEY)');
+      addTearDown(() => driver.execute('DROP TABLE $table'));
+      Future<List<Object?>> left() async {
+        final rows = await driver.select('SELECT id FROM $table ORDER BY id');
+        await driver.execute('DELETE FROM $table');
+        return [for (final row in rows) row['id']];
+      }
+
+      const insert = 'INSERT INTO $table VALUES (\$1)';
+      await driver.transaction((tx) async {
+        for (var i = 0; i < 3; i++) {
+          unawaited(tx.execute(insert, [i]));
+        }
+      });
+      expect(await left(), [0, 1, 2]);
+
+      // One of them fails, on the server or before it.
+      for (final wrong in <Object>[1, _Unsendable()]) {
+        // The package commits the others when one cannot be sent.
+        if (wrong is int || client == PostgresClient.daravel) {
+          final failed = <Object>[];
+          await expectLater(
+            driver.transaction((tx) async {
+              for (final value in [1, wrong, 2]) {
+                unawaited(
+                  tx
+                      .execute(insert, [value])
+                      .then<void>((_) {}, onError: failed.add),
+                );
+              }
+            }),
+            throwsA(anything),
+            reason: '$wrong',
+          );
+          expect(failed, isNotEmpty);
+          expect(await left(), isEmpty);
+        }
+
+        // The body leaves at it, with others still waiting for their turn.
+        await expectLater(
+          driver.transaction(
+            (tx) => Future.wait([
+              tx.execute(insert, [1]),
+              tx.execute(insert, [wrong]),
+              for (var i = 2; i < 6; i++) tx.execute(insert, [i]),
+            ], eagerError: true),
+          ),
+          throwsA(anything),
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+        expect(await left(), isEmpty);
+      }
+    });
+  }
+
   test('give the same value for every type', () async {
     final clients = [
       for (final client in PostgresClient.values) await open(client),
@@ -675,3 +736,6 @@ void main() {
     });
   }
 }
+
+/// A value that no type of PostgreSQL takes.
+final class _Unsendable {}

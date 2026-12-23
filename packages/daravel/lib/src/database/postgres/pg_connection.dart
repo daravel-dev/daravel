@@ -780,7 +780,7 @@ final class PgWireConnection implements PgConnection {
       // A value that cannot be sent: nothing was.
       _active = null;
       call.error = error;
-      _complete(call);
+      _unsentOf(call);
       return;
     }
     _alarm.by(call.deadline);
@@ -790,6 +790,16 @@ final class PgWireConnection implements PgConnection {
     call.error = pg.PgException(
       'Query timed out while waiting for the connection to become available.',
     );
+    _unsentOf(call);
+  }
+
+  /// Completes [call], which failed before it was sent. The body of its
+  /// transaction can no longer do something about it once it has returned:
+  /// then the transaction has failed.
+  static void _unsentOf(_Call call) {
+    if (call.transaction case final transaction? when transaction.isOver) {
+      transaction.lost ??= call.error;
+    }
     _complete(call);
   }
 
@@ -897,8 +907,10 @@ final class PgWireConnection implements PgConnection {
       }
     }
     for (final call in late) {
-      _queue.remove(call);
-      _tooLate(call);
+      // The caller of the one before may have ended the transaction.
+      if (_queue.remove(call)) {
+        _tooLate(call);
+      }
     }
     final call = _active;
     if (call == null || call.deadline == never) {
@@ -1175,20 +1187,24 @@ final class PgWireConnection implements PgConnection {
         pgDeadline(_settings.queryTimeout + _settings.connectTimeout);
     var ended = false;
     Future<_Call> end(String sql) {
-      final run = _script(sql, limit(), transaction, cancellable: false);
-      // Whatever comes after it is refused, also while it runs.
       ended = true;
       transaction.isOver = true;
-      return run;
+      return _script(sql, limit(), transaction, cancellable: false);
     }
 
     try {
       await _script('BEGIN;', pgDeadline(_settings.queryTimeout), transaction);
       final result = await body(transaction);
+      // Success has everything, failure has nothing: what the body did not
+      // wait for runs first, and more is refused.
+      transaction.isOver = true;
+      await _drained();
       final hadFailed = _status == _failed;
-      if (transaction.failure != null || hadFailed) {
-        await _rollback(end);
-        throw transaction.failure ?? _failedState();
+      if ((transaction.failure ?? transaction.lost) != null || hadFailed) {
+        if (!_isClosed) {
+          await _rollback(end);
+        }
+        throw transaction.failure ?? transaction.lost ?? _failedState();
       }
       final commit = await end('COMMIT;');
       if (transaction.failure case final failure?) {
@@ -1213,11 +1229,29 @@ final class PgWireConnection implements PgConnection {
     }
   }
 
+  /// Waits until every statement given to the connection has its answer.
+  Future<void> _drained() async {
+    while (_active != null || _queue.isNotEmpty) {
+      final last = _queue.isEmpty ? _active! : _queue.last;
+      await last.done.future.then<void>((_) {}, onError: (_) {});
+    }
+  }
+
   /// Rolls back, or closes the connection when that fails: nobody knows then
-  /// what the server has.
+  /// what the server has. What still waits for its turn is not sent.
   Future<void> _rollback(Future<_Call> Function(String sql) end) async {
+    final waiting = _queue.toList();
+    _queue.clear();
     try {
-      await end('ROLLBACK;');
+      final rolledBack = end('ROLLBACK;');
+      for (final call in waiting) {
+        call.error = pg.PgException(
+          'The transaction has ended, and this statement of it, which waited '
+          'for the one before, was never sent.',
+        );
+        _complete(call);
+      }
+      await rolledBack;
     } catch (error) {
       _shut(error);
       rethrow;
@@ -1244,7 +1278,12 @@ final class _WireTransaction implements PgSession {
   /// The error that has failed it, until a savepoint heals it.
   Object? failure;
 
-  /// Whether COMMIT or ROLLBACK is on its way or done.
+  /// The error of a statement that could not be sent after the body had
+  /// returned.
+  Object? lost;
+
+  /// Whether it takes no more statements: its body is done, or a COMMIT or
+  /// ROLLBACK is on its way.
   bool isOver = false;
 
   void _check() {

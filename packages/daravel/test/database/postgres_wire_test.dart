@@ -867,38 +867,214 @@ void main() {
     });
   });
 
-  test('A transaction whose body has left lets no statement run after its '
-      'ROLLBACK', () async {
-    // The second cannot be sent, and the body leaves at once, with the third
-    // still waiting for its turn.
+  group('A transaction that fails sends nothing more of its body', () {
     final seen = <String>[];
     var status = 'I';
-    final (connection, _) = await open((session, last) {
-      final sql = String.fromCharCodes(
-        session.messages.lastWhere((m) => m.$1 == 'Q' || m.$1 == 'P').$2,
-      ).replaceAll(RegExp('[^A-Za-z;]'), '');
-      session.messages.clear();
-      seen.add('$status $sql');
-      status = switch (sql) {
-        'BEGIN;' => 'T',
-        'ROLLBACK;' => 'I',
-        _ => status,
-      };
-      session.send([...Reply.done(sql), ...Reply.ready(status)]);
+    // Awaited before a statement of this name is answered; what it gives is an
+    // error to answer with.
+    late Map<String, Future<List<int>?> Function()> answers;
+    late Completer<void> cancelled;
+
+    setUp(() {
+      seen.clear();
+      status = 'I';
+      cancelled = Completer<void>();
+      answers = {};
     });
-    await expectLater(
-      connection.transaction(
-        (tx) => Future.wait([
-          tx.execute('one', const []),
-          tx.execute('two', [_Unsendable()]),
-          tx.execute('three', const []),
-        ], eagerError: true),
+
+    Future<PgWireConnection> server() async {
+      final (connection, _) = await open((session, last) async {
+        final sql = String.fromCharCodes(
+          session.messages.lastWhere((m) => m.$1 == 'Q' || m.$1 == 'P').$2,
+        ).replaceAll(RegExp('[^A-Za-z;]'), '');
+        session.messages.clear();
+        seen.add('$status $sql');
+        status = switch (sql) {
+          'BEGIN;' => 'T',
+          'COMMIT;' || 'ROLLBACK;' => 'I',
+          _ => status,
+        };
+        final answer = await answers[sql]?.call();
+        if (answer != null) {
+          status = 'E';
+        }
+        session.send([
+          ...answer ?? Reply.done(sql.replaceAll(';', '')),
+          ...Reply.ready(status),
+        ]);
+      }, onCancel: (_) => cancelled.complete());
+      return connection;
+    }
+
+    Future<List<int>?> slowly() async {
+      await Future<void>.delayed(const Duration(milliseconds: 60));
+      return null;
+    }
+
+    final never = throwsA(
+      isA<pg.PgException>().having(
+        (e) => e.message,
+        'message',
+        contains('was never sent'),
       ),
-      throwsA(isNot(isA<pg.ServerException>())),
     );
-    await pumpEventQueue();
-    expect(seen, ['I BEGIN;', 'T one', 'T three', 'T ROLLBACK;']);
-    expect(connection.isIdle, isTrue);
+
+    // The body leaves at the error of one statement, with others behind it.
+    final cases =
+        <String, (Future<int> Function(PgSession), List<String>, Matcher)>{
+          'at a value that cannot be sent': (
+            (tx) => tx.execute('two', [_Unsendable()]),
+            ['T one'],
+            throwsA(isNot(isA<pg.ServerException>())),
+          ),
+          'at a deadline that passes in the queue': (
+            (tx) => tx.execute(
+              'two',
+              const [],
+              timeout: const Duration(milliseconds: 20),
+            ),
+            ['T one'],
+            throwsA(
+              isA<pg.PgException>().having(
+                (e) => e.message,
+                'message',
+                contains('timed out while waiting'),
+              ),
+            ),
+          ),
+          'at an error of the server': (
+            (tx) => tx.execute('bad', const []),
+            // The next one went before the body could know, and the server
+            // refuses it.
+            ['T one', 'T bad', 'E three'],
+            throwsA(isA<pg.UniqueViolationException>()),
+          ),
+          'at a cancel': (
+            (tx) => tx.execute(
+              'stuck',
+              const [],
+              timeout: const Duration(milliseconds: 100),
+            ),
+            ['T one', 'T stuck', 'E three'],
+            throwsA(isA<Exception>()),
+          ),
+        };
+    for (final MapEntry(key: name, value: (fails, sent, error))
+        in cases.entries) {
+      test(name, () async {
+        final connection = await server();
+        answers = {
+          'one': slowly,
+          'bad': () async => Reply.error('23505', 'twice'),
+          'three': () async => Reply.error('25P02', 'aborted'),
+          'stuck': () async {
+            await cancelled.future;
+            return Reply.error('57014', 'canceled');
+          },
+        };
+        final behind = <Future<void>>[];
+        await expectLater(
+          connection.transaction((tx) {
+            final all = <Future<void>>[
+              tx.execute('one', const []),
+              fails(tx),
+              tx.execute('three', const []),
+              tx.execute('four', const []),
+              tx.script('five'),
+            ];
+            behind.addAll([for (final f in all.skip(3)) expectLater(f, never)]);
+            return Future.wait(all, eagerError: true);
+          }),
+          error,
+        );
+        await Future.wait(behind);
+        await pumpEventQueue();
+        expect(seen, [
+          'I BEGIN;',
+          ...sent,
+          '${sent.last.startsWith('E') ? 'E' : 'T'} ROLLBACK;',
+        ]);
+        expect(connection.isIdle, isTrue);
+        // And the connection is as good as new.
+        await connection.execute('next', const []);
+        expect(seen.last, 'I next');
+      });
+    }
+
+    test('when several deadlines pass at once', () async {
+      final connection = await server();
+      answers = {'one': slowly};
+      await expectLater(
+        connection.transaction(
+          (tx) => Future.wait([
+            tx.execute('one', const []),
+            for (var i = 0; i < 4; i++)
+              tx.execute(
+                'two',
+                const [],
+                timeout: const Duration(milliseconds: 20),
+              ),
+          ], eagerError: true),
+        ),
+        throwsA(isA<pg.PgException>()),
+      );
+      expect(seen, ['I BEGIN;', 'T one', 'T ROLLBACK;']);
+      expect(connection.isIdle, isTrue);
+    });
+
+    test('when its body throws', () async {
+      final connection = await server();
+      late List<Future<void>> left;
+      await expectLater(
+        connection.transaction<void>((tx) async {
+          left = [
+            tx.execute('one', const []),
+            expectLater(tx.execute('two', const []), never),
+          ];
+          throw StateError('mine');
+        }),
+        throwsStateError,
+      );
+      await Future.wait(left);
+      expect(seen, ['I BEGIN;', 'T one', 'T ROLLBACK;']);
+    });
+
+    test('and one that is done has all of it, before COMMIT', () async {
+      final connection = await server();
+      answers = {'one': slowly};
+      late PgSession session;
+      final done = connection.transaction((tx) async {
+        session = tx;
+        unawaited(tx.execute('one', const []));
+        unawaited(tx.execute('two', const []));
+      });
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      // Begun after the body: refused.
+      await expectLater(
+        session.execute('late', const []),
+        throwsA(isA<pg.PgException>()),
+      );
+      await done;
+      expect(seen, ['I BEGIN;', 'T one', 'T two', 'T COMMIT;']);
+    });
+
+    test('or it is not committed', () async {
+      final connection = await server();
+      late Future<void> lost;
+      await expectLater(
+        connection.transaction((tx) async {
+          unawaited(tx.execute('one', const []));
+          lost = expectLater(
+            tx.execute('two', [_Unsendable()]),
+            throwsA(anything),
+          );
+          unawaited(tx.execute('three', const []));
+        }),
+        throwsA(isNot(isA<pg.ServerException>())),
+      );
+      await lost;
+      expect(seen, ['I BEGIN;', 'T one', 'T three', 'T ROLLBACK;']);
+    });
   });
 
   group('A pool', () {
