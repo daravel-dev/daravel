@@ -60,6 +60,32 @@ void main() {
     expect(html, isNot(contains('<x-mail')));
   });
 
+  test('a markdown link or image keeps the addresses Laravel keeps', () {
+    for (final address in [
+      'javascript:a(1)',
+      'JavaScript:a(1)',
+      'javascript&colon;a(1)',
+      'vbscript:a',
+      'file:///etc/hosts',
+      'data:text/html,a',
+    ]) {
+      final html = theme.render('[text]($address) ![image]($address)');
+      expect(html, contains('>text</a>'), reason: address);
+      expect(html, isNot(contains('href')), reason: address);
+      expect(html, isNot(contains('src')), reason: address);
+    }
+    for (final address in [
+      'https://example.com/?a=file:b',
+      'mailto:ana@example.com',
+      '/orders/7',
+      'data:image/png;base64,AAAA',
+    ]) {
+      final html = theme.render('[text]($address) ![image]($address)');
+      expect(html, contains('href="$address"'));
+      expect(html, contains('src="$address"'));
+    }
+  });
+
   test('mailPanel escapes HTML and keeps markdown', () {
     const given =
         'Note **now**: <a href="https://x.test">Click</a> a < b & `List<int>`\n\n'

@@ -171,13 +171,37 @@ final class MailTheme {
       withButtons,
       (inner) => '\n\n${panel(inner.trim())}\n\n',
     );
-    final html = md.markdownToHtml(
-      withComponents,
-      extensionSet: md.ExtensionSet.gitHubWeb,
-    );
+    final nodes = md.Document(extensionSet: md.ExtensionSet.gitHubWeb)
+        .parse(withComponents);
+    _dropUnsafeAddresses(nodes);
+    final html = '${md.renderToHtml(nodes)}\n';
     // Markdown keeps an entity in code as text: this one is a `<` there too.
     return _inline(html.replaceAll('&amp;$_escapedLess', '&lt;'));
   }
+
+  /// Takes the address from a markdown link or image that Laravel's mail
+  /// (`allow_unsafe_links` off) gives none: a script, a file or data that is
+  /// no image.
+  static void _dropUnsafeAddresses(List<md.Node> nodes) {
+    for (final node in nodes) {
+      if (node is! md.Element) {
+        continue;
+      }
+      for (final name in const ['href', 'src']) {
+        final address = node.attributes[name];
+        if (address != null && _unsafeAddress.hasMatch(_unescape(address))) {
+          node.attributes.remove(name);
+        }
+      }
+      _dropUnsafeAddresses(node.children ?? const []);
+    }
+  }
+
+  static final RegExp _unsafeAddress = RegExp(
+    r'^[\x00-\x20]*(?:javascript:|vbscript:|file:'
+    r'|data:(?!image/(?:png|gif|jpeg|webp)))',
+    caseSensitive: false,
+  );
 
   static Map<String, String> _attributes(String source) => {
     for (final (name, value) in attributePairs(source)) name: _unescape(value),
