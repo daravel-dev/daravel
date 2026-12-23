@@ -799,9 +799,25 @@ final class ProcessSupervisor {
 
   /// Starts child [index] again, unless a swap in the meantime put a child of
   /// a new generation there. One that cannot be started (the executable is
-  /// gone) has crashed once more.
+  /// gone, its port is taken) has crashed once more.
   Future<void> _respawn(int index, int generation) async {
     if (_stopping || _generation != generation) {
+      return;
+    }
+    // The child before it has exited, so what accepts here is not a child.
+    // One started now could not bind the port, and [_endUnlessListening]
+    // would take the other program for it.
+    final port = portOf(index, bank: generation % 2);
+    final taken = await _accepts(port);
+    if (_stopping || _generation != generation) {
+      return;
+    }
+    if (taken) {
+      _startedInVain(index);
+      _crashed(
+        index,
+        'could not be started: another program listens on port $port',
+      );
       return;
     }
     final Process process;

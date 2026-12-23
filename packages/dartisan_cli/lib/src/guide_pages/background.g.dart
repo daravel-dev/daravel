@@ -538,6 +538,13 @@ on):
   a debounced job must be safe to run twice. While that store is down, its jobs
   wait between tries as those of `WithoutOverlapping` do, and one on its last
   try runs, replaced or not: with `tries: 1`, the default, that is at once.
+  On MariaDB 11.6 or newer, with the locks in the `cache` table, a debounced
+  dispatch that does not wait for the commit (`beforeCommit()`,
+  `QUEUE_AFTER_COMMIT=false`) can undo the transaction it is in: when that has
+  read before, and the same job was dispatched elsewhere since, the server
+  refuses with error 1020. Let the dispatch wait for the commit, as it does by
+  default, give the transaction `attempts:`, or put the locks on Redis
+  (`QUEUE_UNIQUE_LOCK_STORE`).
 
 ### Pruning failed jobs and batches
 
@@ -877,7 +884,10 @@ run beside the first:
   which serves on.
 - The job waits two minutes for its next try, or its backoff when that is
   longer. By then the first handler has ended, so a worker in another process
-  does not run beside it either.
+  does not run beside it either. The wait counts towards `retryUntil`: a job
+  whose `retryUntil` passes meanwhile fails with `MaxAttemptsExceededException`
+  without another try. Leave more than two minutes after the timeout there, or
+  use `tries`.
 
 One warning in the log says so. A task that runs longer than those 30 seconds is
 cut off, as on `SIGTERM`. When the queue does not take the job back (its store is

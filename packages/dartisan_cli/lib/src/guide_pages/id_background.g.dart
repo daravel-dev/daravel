@@ -584,6 +584,13 @@ Horizon):
   menunggu di antara percobaan seperti job `WithoutOverlapping`, dan job pada
   percobaan terakhirnya dijalankan, sudah digantikan atau belum: dengan
   `tries: 1`, nilai default, itu berarti langsung.
+  Di MariaDB 11.6 atau lebih baru, dengan lock di tabel `cache`, dispatch
+  debounced yang tidak menunggu commit (`beforeCommit()`,
+  `QUEUE_AFTER_COMMIT=false`) bisa membatalkan transaction tempat ia berada:
+  bila transaction itu sudah membaca sesuatu, dan job yang sama di-dispatch di
+  tempat lain sejak itu, server menolak dengan error 1020. Biarkan dispatch
+  menunggu commit seperti bawaannya, beri transaction itu `attempts:`, atau
+  taruh lock-nya di Redis (`QUEUE_UNIQUE_LOCK_STORE`).
 
 ### Memangkas job gagal dan batch
 
@@ -955,7 +962,10 @@ berjalan di samping yang pertama:
   dijalankan lagi oleh server, yang tetap melayani.
 - Job itu menunggu dua menit sebelum percobaan berikutnya, atau selama
   backoff-nya bila itu lebih lama. Saat itu handler pertama sudah berakhir,
-  jadi worker di proses lain pun tidak berjalan di sampingnya.
+  jadi worker di proses lain pun tidak berjalan di sampingnya. Waktu tunggu itu
+  ikut dihitung dalam `retryUntil`: job yang `retryUntil`-nya lewat selama
+  menunggu gagal dengan `MaxAttemptsExceededException` tanpa percobaan lagi.
+  Sisakan lebih dari dua menit setelah timeout di sana, atau pakai `tries`.
 
 Satu peringatan di log menjelaskan hal ini. Task yang berjalan lebih lama dari
 30 detik itu dipotong, seperti pada `SIGTERM`. Bila queue tidak menerima job itu

@@ -174,7 +174,9 @@ final class SavedUnique extends Job {
 }
 
 final class Lingering extends Job {
-  const Lingering();
+  const Lingering({this.retryUntil});
+  @override
+  final Duration? retryUntil;
   @override
   String get jobName => 'lingering';
   @override
@@ -1150,6 +1152,36 @@ void main() {
       expect(await wait(), lessThanOrEqualTo(1));
     });
   });
+
+  for (final (window, outcome, error) in [
+    (90, JobOutcome.failed, 'MaxAttemptsExceededException'),
+    (300, JobOutcome.released, null),
+  ]) {
+    test('the wait for the process of a handler counts towards retryUntil: '
+        '${window}s, a job $outcome', () async {
+      await boot('database');
+      await app!.run(() async {
+        Clock.freeze();
+        addTearDown(Clock.restore);
+        final processor = Queue.manager.processor
+          ..onHandlerLeft = () => const Duration(minutes: 2);
+        Future<JobOutcome> next() async => processor.process(
+          Queue.connection(),
+          (await Queue.connection().pop('default'))!,
+        );
+
+        await Queue.push(Lingering(retryUntil: Duration(seconds: window)));
+        expect(await next(), JobOutcome.released);
+        Clock.travel(const Duration(minutes: 2));
+        expect(await next(), outcome);
+        final failed = await processor.failedJobs.all();
+        expect(
+          failed.map((job) => job.exception),
+          error == null ? isEmpty : [contains(error)],
+        );
+      });
+    });
+  }
 
   for (final (how, release) in [
     ('fails', () => Future<void>.error(StateError('no database'))),
