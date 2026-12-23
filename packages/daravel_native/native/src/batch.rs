@@ -293,6 +293,48 @@ mod tests {
         assert!(b.is_empty());
     }
 
+    /// Three records of any lengths, and any room at each crossing: they come
+    /// whole, once and in their order, and the bytes left are what
+    /// [Batch::left] says. Once behind so much that the batch makes room.
+    #[test]
+    fn records_come_whole_whatever_the_room() {
+        const TEXTS: [usize; 4] = [0, 1, 8, 16];
+        // The sizes of records and one byte less, to that of all three.
+        let rooms: Vec<usize> = (0..=15).flat_map(|n| [(8 * n as usize).saturating_sub(1), 8 * n as usize]).collect();
+        let of =
+            |i: usize, all: &[usize]| [all[i % all.len()], all[i / all.len() % all.len()], all[i / all.len().pow(2)]];
+        for first in [0, if cfg!(miri) { 0 } else { BACKLOG }] {
+            for i in 0..if cfg!(miri) { 2 } else { TEXTS.len().pow(3) } {
+                let texts = of(i, &TEXTS);
+                let mut whole = Batch::default();
+                whole.told(9, 0, 0, &vec![0; first]);
+                texts.iter().enumerate().for_each(|(k, n)| whole.told(k as u32, 0, 0, &[7; 16][..*n]));
+                let mut lead = vec![0; first + 24];
+                for rooms in (0..rooms.len().pow(3)).step_by(if first > 0 { 97 } else { 1 }).map(|i| of(i, &rooms)) {
+                    let mut b = Batch { b: whole.b.clone(), ends: whole.ends.clone(), taken: 0 };
+                    assert_eq!(b.take(&mut lead), first as i64 + 24);
+                    let mut next = 0;
+                    for room in rooms {
+                        let mut to = [0; 120];
+                        let n = b.take(&mut to[..room]);
+                        let (mut at, from) = (0, next);
+                        while let Some(size) = texts.get(next).map(|n| (24 + n).next_multiple_of(8))
+                            && at + size <= room
+                        {
+                            assert_eq!(to[at..at + 8], [next as u32, size as u32].map(u32::to_le_bytes).concat());
+                            at += size;
+                            next += 1;
+                        }
+                        let left = texts[next..].iter().map(|n| (24 + n).next_multiple_of(8));
+                        let too_small = next == from && next < 3;
+                        assert_eq!(n, if too_small { -(left.clone().next().unwrap() as i64) } else { at as i64 });
+                        assert_eq!((b.left(), b.is_empty()), (left.sum(), next == 3));
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn a_queue_that_nobody_serves_does_not_grow() {
         let mut q = Queue::default();

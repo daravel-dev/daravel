@@ -1,0 +1,74 @@
+# Checking the native core
+
+What looks at the core beyond its tests and `fuzz/`. All of it is for those who
+work on the core: neither the package nor an application needs any of it.
+
+None of this makes the core "verified". Each tool says something about the
+pieces named here, within the bounds named here, and nothing about the rest.
+
+## Miri: undefined behaviour in what the tests run
+
+```sh
+cargo +nightly miri setup
+MIRIFLAGS="-Zmiri-disable-isolation -Zmiri-permissive-provenance" \
+  cargo +nightly miri test --lib
+```
+
+Checked with nightly-2026-12-23. The tests of `tests/session.rs` run under it
+too, with sockets, when `-Zmiri-ignore-leaks` is added (a helper there leaks a
+listener on purpose). Miri is some hundred times slower than the machine, and
+the clock goes on meanwhile, so tests that count what comes within a time fail
+there without a fault. Two can never pass, because the time is the core's own
+(`LINGER` and `PARTING`): `a_crowd_of_floods_leaves_everybody_a_turn` and
+`a_flood_after_the_close_is_cut_off`. The connections end before the test has
+sent enough. We do not change the limits of the core for that.
+
+## Kani: every input up to a bound
+
+```sh
+cargo install --locked kani-verifier --version 0.69.0 && cargo kani setup
+cargo kani --lib
+```
+
+| Proof | For |
+| --- | --- |
+| `wire`: a read stays inside, numbers are read back | any offset and any length over 12 bytes |
+| `ffi`: `slice`, `slice_mut` | any length a caller may give, over 16 bytes |
+| `ffi`: `dn_alloc`, `dn_free` | any size up to 32, below 0 and near `isize::MAX` |
+| `http1`: a step of the chunked decoder is that of RFC 9112 | any state that can be reached, any byte: by induction, a body of any length |
+| `http1`: a Content-Length is its digits | any 17 bytes |
+| `json`: numbers | that all of 64 bits fit; that they are right for 16 bits |
+| `json`: dates of MySQL | any 12 bytes |
+
+The proofs assume what the caller of an `unsafe` function has to promise. The
+calls that need a poll or a socket are not among them. What was too large for
+Kani is run in full by a test instead: every text of two bytes, every day of
+PostgreSQL, records of all sizes around the edge of the room there is.
+
+## The model: every order of events
+
+```sh
+cd model
+cargo run --release -- all 7 4    # scene, depth, threads
+./broken.sh                       # and that it finds what it is for
+```
+
+`model/` runs the loop as it is (`core.rs`, `http.rs`, `pipe.rs`, `batch.rs`,
+`http1.rs`, `wire.rs`) on a small system of its own (`src/sim.rs`), with small
+buffers, and goes through every order in which clients, servers, Dart and time
+may act. After each step everything runs out, and then:
+
+- every byte a peer sent has come to Dart, once, in order and under its own
+  name, or that peer or Dart had ended it;
+- nothing comes for somebody before the word that it is open or after its end;
+- who has left is gone, and what Dart closed leaves within its deadlines;
+- each slot is free or used, once, and only who has one waits in the queue.
+
+Some scenes are small enough to be run to the end. The others go to a depth.
+`build.rs` lists the repairs that `broken.sh` takes out, and all are faults
+that the core had, or would have without that line.
+
+Not in it: Windows and macOS, bodies in chunks, answers in parts, the limit on
+connections, the deadlines of idle clients, the helper thread, failures of the
+system such as no more descriptors, and more events in one poll in another
+order than they came. The flags of its poll are those we saw on Linux 6.8.

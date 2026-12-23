@@ -653,3 +653,83 @@ mod tests {
         assert_eq!(of(2, rows.as_ptr()), 0);
     }
 }
+
+/// Run with `cargo kani`. The calls that need a [Core] are left out: its
+/// poll and its sockets are the system's. All they do with a pointer is
+/// [slice] and [slice_mut], which are here for any length.
+#[cfg(kani)]
+mod proofs {
+    use super::*;
+
+    /// Any length and any place, as long as the caller keeps its promise: `n`
+    /// readable elements, or `n` is 0 or less.
+    #[kani::proof]
+    #[kani::unwind(6)]
+    fn a_slice_is_what_the_caller_promised_or_empty() {
+        let all: [u8; 16] = kani::any();
+        let (at, n): (usize, i64) = (kani::any_where(|at| *at <= 16), kani::any());
+        kani::assume(n <= (16 - at) as i64);
+        // SAFETY: as assumed.
+        let s = unsafe { slice(all.as_ptr().add(at), n) };
+        assert!(s.len() as i64 == n.max(0));
+        assert!(s.is_empty() || s[0] == all[at] && s[s.len() - 1] == all[at + s.len() - 1]);
+        // SAFETY: as above; one that does not lie on a cell's border is none.
+        let cells: &[i32] = unsafe { slice(all.as_ptr().add(at).cast(), n.min((16 - at) as i64 / 4)) };
+        if !cells.is_empty() {
+            let i: usize = kani::any_where(|i| *i < cells.len());
+            let b: [u8; 4] = [0, 1, 2, 3].map(|j| all[at + 4 * i + j]);
+            assert!(cells[i] == i32::from_ne_bytes(b));
+        }
+        kani::cover!(cells.len() == 3);
+    }
+
+    /// The length alone, which may be anything when the pointer is null.
+    #[kani::proof]
+    fn no_pointer_is_no_bytes() {
+        let n: i64 = kani::any();
+        // SAFETY: nothing is read.
+        unsafe {
+            assert!(slice(std::ptr::null::<u8>(), n).is_empty());
+            assert!(slice(std::ptr::null::<i32>(), n).is_empty());
+            assert!(slice_mut(std::ptr::null_mut(), n).is_empty());
+        }
+    }
+
+    #[kani::proof]
+    fn a_buffer_to_write_is_as_long_as_promised() {
+        let mut all = [0u8; 16];
+        let (at, n): (usize, i64) = (kani::any_where(|at| *at <= 16), kani::any());
+        kani::assume(n <= (16 - at) as i64);
+        // SAFETY: as assumed.
+        let s = unsafe { slice_mut(all.as_mut_ptr().add(at), n) };
+        assert!(s.len() as i64 == n.max(0));
+        if let Some(last) = s.last_mut() {
+            *last = 1;
+            assert!(all[at + n as usize - 1] == 1);
+        }
+    }
+
+    /// Any size: null, or zeros that hold as many bytes and are freed whole.
+    #[kani::proof]
+    fn memory_is_as_large_as_asked_for() {
+        let n: i64 = kani::any();
+        kani::assume(!(33..=isize::MAX as i64 - 64).contains(&n));
+        let p = dn_alloc(n);
+        assert!(n >= 0 || p.is_null());
+        // `Layout` allows no size above `isize::MAX - 15`.
+        assert!(n <= 32 || n <= isize::MAX as i64 - 31 || p.is_null());
+        if (1..=32).contains(&n) && !p.is_null() {
+            let i: usize = kani::any_where(|i| *i < n as usize);
+            // SAFETY: `i` lies in it.
+            unsafe {
+                assert!(p.add(i).read() == 0);
+                p.add(i).write(1);
+            }
+        }
+        if n <= 32 {
+            // SAFETY: from [dn_alloc], once.
+            unsafe { dn_free(p) };
+        }
+        kani::cover!(n == 32 && !p.is_null());
+    }
+}
