@@ -899,7 +899,7 @@ final class _Deadlines {
       _sweeper ??= Zone.root.run(() => Timer.periodic(_interval, _sweep));
     }
     if (token == null) {
-      final at = ServeClock.takeOfRequest() + timeout.inMicroseconds;
+      final at = ServeClock.read() + timeout.inMicroseconds;
       final work = run(request);
       if (work is! Future<Response>) {
         return work;
@@ -921,7 +921,7 @@ final class _Deadlines {
       );
     }
     final deadline = _Deadline(
-      ServeClock.takeOfRequest() + timeout.inMicroseconds,
+      ServeClock.read() + timeout.inMicroseconds,
       timeout,
       request,
       token,

@@ -953,16 +953,12 @@ final class ServerEngine {
 
   /// The kernel's response to [request], after [prepare]: at once when
   /// nothing on its way waited.
-  ///
-  /// [arrived] is when the request was read ([ServeClock]), null once it
-  /// waited for its turn: its timeout does not count that.
-  FutureOr<Response> _respond(Request request, int? arrived) =>
-      ServeClock.serving(arrived, () {
-        final prepared = prepare?.call(request);
-        return prepared is Future<void>
-            ? prepared.then((_) => kernel.respond(request))
-            : kernel.respond(request);
-      });
+  FutureOr<Response> _respond(Request request) {
+    final prepared = prepare?.call(request);
+    return prepared is Future<void>
+        ? prepared.then((_) => kernel.respond(request))
+        : kernel.respond(request);
+  }
 
   /// Called for every request refused by load shedding (the application
   /// counts them in `http_requests_shed_total`).
@@ -2663,13 +2659,11 @@ final class ServerEngine {
                 // Held from here until the handler has answered or
                 // thrown: not while the response is written.
                 var holdsHandler = false;
-                var waited = false;
                 _Turn? turn;
                 try {
                   if (gate != null) {
                     final wait = gate.enter();
                     if (wait != null) {
-                      waited = true;
                       await wait;
                     }
                     holdsHandler = true;
@@ -2677,7 +2671,7 @@ final class ServerEngine {
                   if (slot != null) {
                     slot.waits = turn = _Turn(_pools, gate!);
                   }
-                  final answer = _respond(request, waited ? null : arrived);
+                  final answer = _respond(request);
                   response = answer is Future<Response> ? await answer : answer;
                   _warnUntrustedForwarding(request);
                 } catch (error, stackTrace) {

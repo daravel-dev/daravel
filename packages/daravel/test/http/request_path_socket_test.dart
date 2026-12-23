@@ -387,6 +387,12 @@ void main() {
     // Late requests are looked for once a second, from the first on.
     const long = Duration(milliseconds: 1800);
     const before = Duration(milliseconds: 1500);
+    const untimed = ServeOptions(
+      host: '127.0.0.1',
+      port: 0,
+      handleSignals: false,
+      requestTimeout: null,
+    );
 
     test('not the time in line for a handler', () async {
       final engine = await serve(
@@ -428,9 +434,24 @@ void main() {
       expect(await get(engine, '/long'), 'long');
     });
 
+    test('not the time a middleware of every request took', () async {
+      final engine = await serve(
+        (router) => router
+            .get('/long', (_) => Future.delayed(long, () => 'long'))
+            .timeout(limit),
+        middleware: (middleware) => middleware.prepend(
+          FunctionalMiddleware((request, next) {
+            sleep(before);
+            return next(request);
+          }),
+        ),
+      );
+      expect(await get(engine, '/long'), 'long');
+    });
+
     test('for a request that a handler serves itself, from then on', () async {
       late ServerEngine engine;
-      engine = await serve((router) {
+      engine = await serve(options: untimed, (router) {
         router
           ..get('/outer', (_) async {
             sleep(before);

@@ -277,13 +277,11 @@ extension _TransportServing on ServerEngine {
                 // Held from here until the handler has answered or
                 // thrown: not while the response is written.
                 var holdsHandler = false;
-                var waited = false;
                 _Turn? turn;
                 try {
                   if (gate != null) {
                     final wait = gate.enter();
                     if (wait != null) {
-                      waited = true;
                       await wait;
                     }
                     holdsHandler = true;
@@ -291,7 +289,7 @@ extension _TransportServing on ServerEngine {
                   if (slot != null) {
                     slot.waits = turn = _Turn(_pools, gate!);
                   }
-                  final answer = _respond(request, waited ? null : arrived);
+                  final answer = _respond(request);
                   response = answer is Future<Response> ? await answer : answer;
                   _warnUntrustedForwarding(request);
                 } catch (error, stackTrace) {
