@@ -200,6 +200,9 @@ export 'src/server/worker_reports.dart';
 export 'src/support/cache_facade.dart' hide EventDispatcherCacheSink;
 export 'src/events/events.dart';
 export 'src/queue/drivers.dart';
+// `daravel_horizon` records a quarantined job as a worker does.
+// ignore: invalid_export_of_internal_element
+export 'src/queue/failure_record.dart';
 export 'src/queue/job.dart';
 export 'src/queue/queue_manager.dart';
 export 'src/schedule/cron.dart';
