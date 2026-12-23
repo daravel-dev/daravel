@@ -474,6 +474,66 @@ void limitedWriteTests(DatabaseOpener open) {
     expect(await ids(), [3, 4, 5, 6]);
   });
 
+  test('a model query too, whatever is added before it runs', () async {
+    // Each write is called, then the same query is narrowed or widened.
+    Future<void> check(
+      Future<int> Function(ModelQuery<LwPost> query) write,
+      Future<List<Object?>> Function() written,
+    ) async {
+      final query = models().where('id', 1);
+      final running = write(query);
+      query.orWhere('id', 2);
+      expect(await running, 1);
+      expect(await written(), [1]);
+    }
+
+    await check((q) => q.update({'views': 1}), viewed);
+    await check((q) => q.increment('views'), viewed);
+    await check((q) => q.decrement('version', 1), viewed);
+    Future<List<Object?>> trashed() => ids((q) => q.whereNotNull('deleted_at'));
+    await check((q) => q.delete(), trashed);
+    await posts().where('id', 2).update({'deleted_at': '2026-01-01 00:00:00'});
+    await check(
+      (q) => q.restore(),
+      () => ids((q) => q.whereNull('deleted_at').where('id', '<', 3)),
+    );
+    await check(
+      (q) => q.forceDelete(),
+      () async => [
+        for (final id in [1, 2])
+          if (!(await ids()).contains(id)) id,
+      ],
+    );
+  });
+
+  group('find or write after an orWhere() goes by the whole condition', () {
+    test('updateOrInsert()', () async {
+      // Of posts 1 and 2 the one named p2; as `1 OR (2 AND p2)` it was both.
+      await posts()
+          .where('id', 1)
+          .orWhere('id', 2)
+          .updateOrInsert({'name': 'p2'}, {'views': 7});
+      expect(await viewed(), [2]);
+      // None of them is named p3, so it is a new row.
+      await posts()
+          .where('id', 1)
+          .orWhere('id', 2)
+          .updateOrInsert({'name': 'p3', 'user_id': 1}, {'views': 8, 'id': 7});
+      expect(await viewed(), [2, 7]);
+    });
+
+    test('firstOrNew(), firstOrCreate() and updateOrCreate()', () async {
+      ModelQuery<LwPost> two() => models().where('id', 1).orWhere('id', 2);
+      final found = await two().firstOrCreate({'name': 'p2'}, {'user_id': 1});
+      expect(found.getAttr<int>('id'), 2);
+      expect((await two().firstOrNew({'name': 'p3'})).exists, isFalse);
+      final written = await two().updateOrCreate({'name': 'p2'}, {'views': 9});
+      expect(written.getAttr<int>('id'), 2);
+      expect(await viewed(), [2]);
+      expect(await ids(), [1, 2, 3, 4, 5, 6]);
+    });
+  });
+
   test('writes at once inside one transaction all count', () async {
     await db.transaction(() async {
       QueryBuilder one() => posts().where('id', 1);

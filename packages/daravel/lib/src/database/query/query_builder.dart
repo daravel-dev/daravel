@@ -2063,12 +2063,15 @@ final class QueryBuilder {
       : '${_ast.tableName}.$column';
 
   /// Updates the row matching [attributes] with [values], or inserts both
-  /// when none matches.
+  /// when none matches. The row has to meet the query's own conditions too,
+  /// all of them when they hold an `OR`.
   Future<bool> updateOrInsert(
     Map<String, Object?> attributes, [
     Map<String, Object?> values = const {},
   ]) async {
-    final q = clone().where(attributes);
+    final q = clone()
+      .._nestWheresHoldingOr()
+      ..where(attributes);
     if (await q.exists()) {
       if (values.isNotEmpty) {
         await q.update(values);
