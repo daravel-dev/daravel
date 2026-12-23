@@ -1429,7 +1429,9 @@ final class PostgresDriver
       final line =
           ready ??
           await _acquiring<PgLine>(
-            pool.waitForLine,
+            began == null
+                ? pool.waitForLine
+                : _lineWithin(pool, _leftOf(began, pgNow())),
             sql: sql,
             bindings: bindings,
           );
@@ -1448,8 +1450,12 @@ final class PostgresDriver
         }
         try {
           return await _limited(
-            (timeout, work) =>
-                run(line.connection, _shorter(timeout, left), work),
+            (timeout, work) => run(
+              line.connection,
+              _shorter(timeout, left),
+              // It could give more time than that.
+              left == null ? work : null,
+            ),
             queryTimeout,
           );
         } on PgNotRun catch (error) {
@@ -1483,18 +1489,14 @@ final class PostgresDriver
     int began,
     Object cause,
   ) async {
-    final asking = pool.acquire();
     final PgWireConnection connection;
     try {
-      connection = await asking.timeout(_leftOf(began, pgNow()));
+      connection = await _within(
+        pool.acquire(),
+        _leftOf(began, pgNow()),
+        (late) => pool.giveBack(late, pgNow(), null)?.ignore(),
+      );
     } on TimeoutException {
-      // It may still get one, which then goes to the next.
-      asking
-          .then<void>(
-            (late) => pool.giveBack(late, pgNow(), null)?.ignore(),
-            onError: (_) {},
-          )
-          .ignore();
       Error.throwWithStackTrace(cause, _withCaller(StackTrace.current));
     }
     _lent++;
@@ -1521,6 +1523,35 @@ final class PostgresDriver
       if (retiring != null) {
         await retiring;
       }
+    }
+  }
+
+  /// A line for a read that has [left] of its time, however long the pool may
+  /// be waited for.
+  static Future<PgLine> Function() _lineWithin(
+    PgWirePool pool,
+    Duration left,
+  ) =>
+      () => _within(pool.waitForLine(), left, pool.leave);
+
+  /// What [asking] gives, or a [TimeoutException] once [left] is over. What it
+  /// still gets then goes to [giveBack].
+  static Future<T> _within<T>(
+    Future<T> asking,
+    Duration left,
+    void Function(T late) giveBack,
+  ) async {
+    try {
+      return await asking.timeout(
+        left,
+        onTimeout: () => throw TimeoutException(
+          'Query timed out while waiting for the connection to become '
+          'available.',
+        ),
+      );
+    } on TimeoutException {
+      asking.then<void>(giveBack, onError: (_) {}).ignore();
+      rethrow;
     }
   }
 

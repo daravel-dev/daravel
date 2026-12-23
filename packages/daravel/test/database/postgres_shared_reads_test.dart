@@ -231,20 +231,8 @@ void main() {
 
   group('An answer out of place ends the connection, and nobody gets that '
       'of another:', () {
-    // The messages of an answer, each with its type.
-    List<List<int>> split(List<int> answer) {
-      final messages = <List<int>>[];
-      for (var at = 0; at < answer.length;) {
-        final data = ByteData.sublistView(Uint8List.fromList(answer), at);
-        final length = 1 + data.getInt32(1);
-        messages.add(answer.sublist(at, at + length));
-        at += length;
-      }
-      return messages;
-    }
-
     List<int> without(List<int> answer, String type) => [
-      for (final message in split(answer))
+      for (final message in _split(answer))
         if (message.first != type.codeUnitAt(0)) ...message,
     ];
     final error = Reply.error('22012', 'division by zero');
@@ -263,7 +251,7 @@ void main() {
       'the answer of one error twice': (right) {
         // What it closes first, then the error.
         final failed = [
-          for (final message in split(right).takeWhile((m) => m.first == 0x33))
+          for (final message in _split(right).takeWhile((m) => m.first == 0x33))
             ...message,
           ...error,
           ...Reply.ready(),
@@ -435,6 +423,55 @@ void main() {
       ]);
     });
 
+    group('sent away, it has no more than the one time it had:', () {
+      late _Server server;
+      late PostgresDriver driver;
+      Future<void> behind(int pool) async {
+        server = _Server();
+        driver = await open(
+          server,
+          pool: pool,
+          queryTimeout: const Duration(milliseconds: 600),
+        );
+        server.hold();
+        for (var i = 0; i < pool; i++) {
+          ask(driver, i).ignore();
+        }
+        await until(() => server.asked.length == pool);
+        await Future<void>.delayed(const Duration(milliseconds: 300));
+      }
+
+      Future<void> check() async {
+        final watch = Stopwatch()..start();
+        final got = await all([for (var i = 10; i < 16; i++) ask(driver, i)]);
+        expect(got, everyElement(isA<Exception>()));
+        expect(watch.elapsedMilliseconds, inInclusiveRange(500, 800));
+      }
+
+      test('on the next connection, whatever the work has left', () async {
+        await behind(2);
+        await (CancellationToken()..expireIn(
+              const Duration(milliseconds: 880),
+              'the time of the work',
+            ))
+            .run(check);
+      });
+
+      test('while it waits for a place', () async {
+        await behind(1);
+        final end = Completer<void>();
+        final checked = check();
+        // Behind them, it has the connection next.
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        final transaction = driver.transaction((_) => end.future);
+        await checked;
+        end.complete();
+        await transaction;
+        server.open();
+        expect(await ask(driver, 77), 77);
+      });
+    });
+
     test('is cancelled when it is alone', () async {
       final server = _Server();
       final driver = await open(
@@ -551,6 +588,23 @@ void main() {
         ],
       );
       expect(got[2], isA<pg.ServerException>());
+      expect([...got]..removeAt(2), [0, 1, 3, 4, 5]);
+      expect(server.asked.where((n) => n == 2), hasLength(1));
+    });
+
+    test('right after an error of a read: those behind it run again', () async {
+      final (got, server, _) = await run(
+        (right) => [
+          for (final message in _split(right).takeWhile((m) => m.first == 0x33))
+            ...message,
+          ...Reply.error('22012', 'division by zero'),
+          ...lastWords(),
+        ],
+      );
+      expect(
+        got[2],
+        isA<pg.ServerException>().having((e) => e.code, 'code', '22012'),
+      );
       expect([...got]..removeAt(2), [0, 1, 3, 4, 5]);
       expect(server.asked.where((n) => n == 2), hasLength(1));
     });
@@ -730,6 +784,18 @@ int _endOf(List<int> answer, String type) {
 
 final class _Unsendable {
   Object toJson() => throw StateError('no');
+}
+
+/// The messages of [answer], each with its type.
+List<List<int>> _split(List<int> answer) {
+  final messages = <List<int>>[];
+  for (var at = 0; at < answer.length;) {
+    final data = ByteData.sublistView(Uint8List.fromList(answer), at);
+    final length = 1 + data.getInt32(1);
+    messages.add(answer.sublist(at, at + length));
+    at += length;
+  }
+  return messages;
 }
 
 /// Answers `SELECT $1::int8 AS n` with the value it was asked for, when it is

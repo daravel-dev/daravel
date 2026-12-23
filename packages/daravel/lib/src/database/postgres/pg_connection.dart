@@ -666,7 +666,9 @@ final class PgWireConnection implements PgConnection {
 
   void _message(int type, int start, int end) {
     final call = _active;
-    if (_reads != null && call != null) {
+    // An error first says whether it ends the session: then it may come at any
+    // time.
+    if (_reads != null && call != null && type != 0x45) {
       _follow(call, type);
     }
     switch (type) {
@@ -706,9 +708,8 @@ final class PgWireConnection implements PgConnection {
           _shut(error);
           return;
         }
-        if (_reads != null && call.closes > 0) {
-          // Nothing that is closed can fail: it is the error of another.
-          throw const FormatException('An error where it has no place.');
+        if (_reads != null) {
+          _follow(call, type);
         }
         call.error ??= error;
         _transaction?.failure = error;
@@ -1772,8 +1773,8 @@ final class PgWireConnection implements PgConnection {
       0x44 when isRunning => step,
       0x43 || 0x49 when isRunning => ran,
       0x33 when step == ran => done,
-      // Also after its end: at its Sync, or because the session ends.
-      0x45 when step < failed => failed,
+      // Also after its end, at its Sync. But nothing that it closes can fail.
+      0x45 when call.closes == 0 && step < failed => failed,
       0x5A when step >= done => step,
       // A notice, a setting, a message for a listener: at any time.
       0x4E || 0x53 || 0x41 => step,
