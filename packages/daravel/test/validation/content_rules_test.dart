@@ -23,6 +23,26 @@ void main() {
     expect(await ok(['x'], 'contains:x,y'), isFalse);
     expect(await ok({'k': 'x'}, 'contains:x'), isTrue);
     expect(await ok('x', 'contains:x'), isFalse);
+    // PHP 8's `in_array($parameter, $value)`.
+    for (final (item, parameter, found) in <(Object?, String, bool)>[
+      (true, '1', true),
+      (true, 'x', true),
+      (true, '0', false),
+      (false, '0', true),
+      (false, 'false', false),
+      (null, 'null', false),
+      ('01', '1', true),
+      ('1.0', '1', true),
+      ('1x', '1', false),
+      (1.0, '1', true),
+      (<Object?>[1], '[1]', false),
+    ]) {
+      expect(
+        await ok([item], 'contains:$parameter'),
+        found,
+        reason: '$item contains $parameter',
+      );
+    }
     expect(await errors({'a': <Object>[]}, {'a': 'contains:x'}), {
       'a': ['The a field is missing a required value.'],
     });

@@ -4154,14 +4154,14 @@ final class DateFormatRule extends Rule {
 // ---------------------------------------------------------------------------
 
 /// [value] as PHP's loose `==` sees it against a rule's string parameter:
-/// the same text, or the same number.
-bool _looselyEquals(Object? value, String parameter) {
-  if ('$value' == parameter) {
-    return true;
-  }
-  final number = num.tryParse(parameter);
-  return number != null && value is num && value == number;
-}
+/// the same text or number, a bool by whether the text counts as true
+/// (`'false'` does), and null only as the empty text.
+bool _looselyEquals(Object? value, String parameter) => switch (value) {
+  null => parameter.isEmpty,
+  final bool flag => flag == phpTruthy(parameter),
+  final String text => PhpLooseString(text).equals(parameter),
+  _ => _phpLooseEquals(value, null, parameter),
+};
 
 /// The values of an array (JSON list or object), or null for anything else.
 Iterable<Object?>? _arrayValues(Object? value) => switch (value) {
