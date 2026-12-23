@@ -712,6 +712,9 @@ void main() {
             pids.add(
               await connection.value('SELECT pg_backend_pid()', const []),
             );
+            if (time.isInfinite) {
+              await connection.closed; // The settings have no answer.
+            }
             await connection.value('SELECT 1 AS a, pg_sleep($time)', const []);
           },
         ),
@@ -735,6 +738,20 @@ void main() {
         await connection.value('SELECT 1 AS a, pg_sleep(0.1)', const []);
       }
       expect((await chaos.stats())['cancels'], 1);
+    });
+
+    test('and the one after it have the connect timeout together', () async {
+      final chaos = await proxy();
+      await chaos.arm(const Chaos(cancel: 'late', cancelMs: 600));
+      final pids = <Object?>[];
+      final pool = await slow(chaos, pids, [0.3, double.infinity]);
+      final watch = Stopwatch()..start();
+      await expectLater(pool.acquire(), throwsException);
+      expect(pids, hasLength(2));
+      expect(
+        watch.elapsedMilliseconds,
+        allOf(greaterThan(1900), lessThan(2300)),
+      );
     });
 
     test('is not tried again for ever', () async {

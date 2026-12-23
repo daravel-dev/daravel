@@ -201,12 +201,13 @@ final class PgWirePool implements PgPool {
   /// statements left a cancel on its way is no good to anybody: then another,
   /// until [deadline].
   Future<PgWireConnection> _connect(int deadline) async {
-    while (true) {
+    for (var isFirst = true; ; isFirst = false) {
       final connection = PgWireConnection(_settings, _statements);
       _all.add(connection);
       try {
         _checkOpen();
-        await connection.connect();
+        // The first has the whole time, however long its place was waited for.
+        await connection.connect(deadline: isFirst ? null : deadline);
         _checkOpen();
         if (!connection.isSpent) {
           return connection;
