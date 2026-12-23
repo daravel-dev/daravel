@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use mio::net::{TcpListener, TcpStream};
 use mio::{Interest, Token};
 
-use crate::batch::{Batch, Cx, Out, SHARE};
+use crate::batch::{Batch, Cx, Lane, Out, SCRATCH};
 use crate::http1::{self, Chunked, Framing};
 use crate::listener::{self, Lease};
 use crate::wire::Reader;
@@ -112,8 +112,6 @@ struct Conn {
     out: Out,
     /// Reading stopped before the socket was empty.
     unread: bool,
-    /// It is in [Https::again].
-    queued: bool,
     /// Dart waits for [FLUSHED].
     tell: bool,
     /// The client waits for `100 Continue`, which Dart's first read sends.
@@ -139,10 +137,8 @@ pub struct Https {
     ///
     /// [Pipes::adopted]: crate::pipe::Pipes::adopted
     pub upgraded: usize,
-    /// Connections with more to read than their share of a turn.
-    again: Vec<usize>,
     /// More clients may wait than one turn accepts.
-    more: bool,
+    pub more: bool,
 }
 
 /// The most connections accepted in a turn.
@@ -191,7 +187,6 @@ impl Default for Https {
             draining: false,
             next_id: 0,
             upgraded: 0,
-            again: Vec::new(),
             more: false,
         }
     }
@@ -264,7 +259,6 @@ impl Https {
                         http10: false,
                         out: Out::default(),
                         unread: false,
-                        queued: false,
                         tell: false,
                         expects: false,
                         served: false,
@@ -440,8 +434,8 @@ impl Https {
         }
     }
 
-    /// The answer is out: reads on with what the client sent ahead. While
-    /// an answer waits for the client to read, its next request waits too.
+    /// The answer is out: what the client sent ahead has its turn. While an
+    /// answer waits for the client to read, its next request waits too.
     fn next_request(&mut self, k: usize, cx: &mut Cx) {
         if self.draining {
             // The answer began before the stop, and could not say so.
@@ -449,18 +443,29 @@ impl Https {
         }
         let idle = self.limits.idle;
         let Some(c) = self.conn(k) else { return };
-        let ahead = match std::mem::replace(&mut c.rx, Rx::Head(Vec::new(), 0)) {
-            Rx::Busy(ahead) => ahead,
-            other => {
-                c.rx = other;
-                return;
-            }
-        };
+        let Rx::Busy(ahead) = &c.rx else { return };
         c.deadline = cx.now + idle;
-        let unread = std::mem::take(&mut c.unread);
-        if !ahead.is_empty() {
-            self.data(k, &ahead, cx);
+        if !ahead.is_empty() || c.unread {
+            cx.queue.push(Lane::Http, Self::token(k).0);
+        } else if c.ended {
+            self.drop(k, cx.batch);
+        } else {
+            c.rx = Rx::Head(Vec::new(), 0);
         }
+    }
+
+    /// The turn of one that waited in the queue.
+    pub fn serve(&mut self, token: usize, cx: &mut Cx) {
+        let k = (token - 2) / 2;
+        let Some(c) = self.conn(k) else { return };
+        let waits = matches!(c.rx, Rx::Busy(_)) && c.id == 0 && c.out.is_empty();
+        if !waits {
+            return self.read(k, true, cx);
+        }
+        // What came behind a request that is answered.
+        let Rx::Busy(ahead) = std::mem::replace(&mut c.rx, Rx::Head(Vec::new(), 0)) else { return };
+        let unread = std::mem::take(&mut c.unread);
+        self.data(k, &ahead, cx);
         if unread {
             self.read(k, true, cx);
         } else if let Some(c) = self.conn(k)
@@ -510,7 +515,7 @@ impl Https {
             if full && *waiting < WINDOW {
                 c.deadline = cx.now + body;
                 if std::mem::take(&mut c.unread) {
-                    self.read(k, true, cx);
+                    cx.queue.push(Lane::Http, Self::token(k).0);
                 }
             }
         }
@@ -532,6 +537,7 @@ impl Https {
             }
             if self.between(k)
                 && self.list[k].as_ref().is_some_and(|c| c.served)
+                && !cx.queue.has(Self::token(k).0)
             {
                 self.drop(k, cx.batch);
                 continue;
@@ -552,9 +558,13 @@ impl Https {
             let _ = cx.registry.deregister(&mut l);
         }
         self.accepting = true;
+        self.more = false;
         for k in 0..self.list.len() {
             self.drop(k, cx.batch);
         }
+        // Nor does Dart hear what they still said: the next server might take
+        // it for its own.
+        cx.batch.forget(&[REQUEST, BODY, GONE, FLUSHED]);
     }
 
     /// Whether the client owes the first byte of a request.
@@ -618,18 +628,12 @@ impl Https {
 
     // ---- requests ----
 
-    /// Reads what there is. `closed`: the event said that the peer sends no
-    /// more, which no later event will say again.
+    /// One go. `closed`: the event said that the peer sends no more, which no
+    /// later event will say again.
     fn read(&mut self, k: usize, closed: bool, cx: &mut Cx) {
         let mut scratch = std::mem::take(cx.scratch);
         let mut total = 0;
         while let Some(c) = self.conn(k) {
-            if total >= SHARE || *cx.budget == 0 {
-                if !std::mem::replace(&mut c.queued, true) {
-                    self.again.push(k);
-                }
-                break;
-            }
             let full = match &c.rx {
                 Rx::Busy(ahead) => ahead.len() >= MAX_AHEAD,
                 Rx::Stream(_, waiting) => *waiting >= WINDOW,
@@ -637,6 +641,10 @@ impl Https {
             };
             if full {
                 c.unread = true;
+                break;
+            }
+            if total >= SCRATCH || !cx.has_room() {
+                cx.queue.push(Lane::Http, Self::token(k).0);
                 break;
             }
             match c.sock.read(&mut scratch) {
@@ -668,32 +676,6 @@ impl Https {
             }
         }
         *cx.scratch = scratch;
-    }
-
-    /// Whether [Https::resume] has something to do.
-    pub fn behind(&self) -> bool {
-        self.more || !self.again.is_empty()
-    }
-
-    /// Goes on with who had more to read than its share.
-    pub fn resume(&mut self, cx: &mut Cx) {
-        // Who gets nothing in this turn is the first in the next.
-        let mut rest = Vec::new();
-        for k in std::mem::take(&mut self.again) {
-            if *cx.budget == 0 {
-                rest.push(k);
-                continue;
-            }
-            if let Some(c) = self.conn(k) {
-                c.queued = false;
-            }
-            self.read(k, true, cx);
-        }
-        rest.append(&mut self.again);
-        self.again = rest;
-        if self.more {
-            self.accept(cx);
-        }
     }
 
     fn new_id(&mut self, k: usize) -> u64 {
@@ -849,6 +831,8 @@ impl Https {
             match &c.rx {
                 // The client does not read its answer.
                 _ if !c.out.is_empty() => self.drop(k, cx.batch),
+                // It waits for us, not we for it.
+                rx if !matches!(rx, Rx::Closing) && cx.queue.has(Self::token(k).0) => {}
                 Rx::Stream(_, waiting) => {
                     // A client that waits for our `100` owes nothing.
                     if *waiting < WINDOW && !c.expects {

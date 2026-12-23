@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use mio::{Events, Poll, Token};
 
-use crate::batch::{Batch, Cx, SCRATCH, TURN};
+use crate::batch::{Batch, Cx, Queue, ROUNDS, SCRATCH, TURN};
 use crate::http::{Https, LISTENER, Limits};
 use crate::pipe::Pipes;
 use crate::wire::Reader;
@@ -41,7 +41,7 @@ pub struct Core {
     batch: Batch,
     scratch: Vec<u8>,
     budget: usize,
-    http_first: bool,
+    queue: Queue,
     ticked: Instant,
     now: Instant,
 }
@@ -49,7 +49,7 @@ pub struct Core {
 /// The core's fields as a [Cx], next to the others.
 macro_rules! cx {
     ($s:ident) => {
-        &mut Cx { registry: $s.poll.registry(), batch: &mut $s.batch, scratch: &mut $s.scratch, budget: &mut $s.budget, now: $s.now }
+        &mut Cx { registry: $s.poll.registry(), batch: &mut $s.batch, scratch: &mut $s.scratch, budget: &mut $s.budget, queue: &mut $s.queue, now: $s.now }
     };
 }
 
@@ -64,7 +64,7 @@ impl Core {
             batch: Batch::default(),
             scratch: vec![0; SCRATCH],
             budget: TURN,
-            http_first: false,
+            queue: Queue::default(),
             ticked: now,
             now,
         })
@@ -85,7 +85,7 @@ impl Core {
     /// When there is something to do though nothing arrives: at once, for
     /// what a turn left, or when a deadline may have passed.
     pub fn due(&self) -> Option<Instant> {
-        if self.http.behind() || self.pipes.unread() {
+        if self.is_behind() {
             return Some(self.now);
         }
         (self.http.ticks() || self.pipes.ticks()).then(|| self.next_tick())
@@ -106,17 +106,9 @@ impl Core {
             self.reset();
             return BROKEN;
         }
-        // What the last turn left goes on, each with its share again.
+        self.http.upgraded = self.pipes.adopted();
         if !to.is_empty() {
-            // Each kind first in turn, since they share one budget.
-            self.http_first = !self.http_first;
-            if self.http_first {
-                self.http.resume(cx!(self));
-            }
-            self.pipes.resume(cx!(self));
-            if !self.http_first {
-                self.http.resume(cx!(self));
-            }
+            self.serve();
         }
         let mut wait = Duration::ZERO;
         let until = self.now + budget;
@@ -135,10 +127,38 @@ impl Core {
                 return self.batch.take(to);
             }
             self.now = Instant::now();
-            if self.now >= until || self.http.behind() || self.pipes.unread() {
+            if self.now >= until || self.is_behind() {
                 return 0;
             }
             wait = until - self.now;
+        }
+    }
+
+    /// Whether a turn left something to do that no event will tell of.
+    fn is_behind(&self) -> bool {
+        self.http.more || !self.queue.is_empty()
+    }
+
+    /// Reads on where reading stopped before a socket was empty: a go for
+    /// each that waits, and again, as long as there is room.
+    fn serve(&mut self) {
+        for _ in 0..ROUNDS {
+            let mut round = self.queue.round();
+            loop {
+                let cx = cx!(self);
+                if !cx.has_room() {
+                    break;
+                }
+                let Some(token) = cx.queue.pop(&mut round) else { break };
+                if token % 2 == 0 {
+                    self.http.serve(token, cx);
+                } else {
+                    self.pipes.serve(token, cx);
+                }
+            }
+        }
+        if self.http.more {
+            self.http.accept(cx!(self));
         }
     }
 
@@ -148,6 +168,7 @@ impl Core {
         self.http = self.http.anew();
         self.pipes = Pipes::default();
         self.batch = Batch::default();
+        self.queue = Queue::default();
         self.events = Events::with_capacity(512);
         self.scratch = vec![0; SCRATCH];
     }

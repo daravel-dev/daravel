@@ -1,6 +1,6 @@
 //! What goes over to Dart in one crossing, and the bytes every connection
 //! waits to send.
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::io::{ErrorKind, IoSlice, Write};
 use std::time::Instant;
 
@@ -15,16 +15,72 @@ pub struct Cx<'a> {
     pub scratch: &'a mut Vec<u8>,
     /// What may still be read in this turn, by all together.
     pub budget: &'a mut usize,
+    pub queue: &'a mut Queue,
     pub now: Instant,
 }
 
+impl Cx<'_> {
+    /// Whether any socket may be read: the one condition for all of them.
+    pub fn has_room(&self) -> bool {
+        *self.budget > 0 && self.batch.left() < BACKLOG
+    }
+}
+
+/// The kinds of connection, which take turns, so that no number of one keeps
+/// another waiting.
+#[derive(Clone, Copy)]
+pub enum Lane {
+    Http,
+    /// Sockets that Dart opened: databases, Redis.
+    Client,
+    /// Connections that left HTTP: WebSockets.
+    Upgraded,
+}
+
+/// The connections with something to read that no event will tell of, by
+/// their tokens: each once, in the order they came.
+#[derive(Default)]
+pub struct Queue {
+    lanes: [VecDeque<usize>; 3],
+    within: HashSet<usize>,
+    /// The lane that is served next.
+    next: usize,
+}
+
+impl Queue {
+    pub fn push(&mut self, lane: Lane, token: usize) {
+        if self.within.insert(token) {
+            self.lanes[lane as usize].push_back(token);
+        }
+    }
+    pub fn has(&self, token: usize) -> bool {
+        self.within.contains(&token)
+    }
+    pub fn is_empty(&self) -> bool {
+        self.within.is_empty()
+    }
+    /// How many wait in each lane: a round serves so many of it.
+    pub fn round(&self) -> [usize; 3] {
+        [0, 1, 2].map(|lane| self.lanes[lane].len())
+    }
+    /// The next one of `round`.
+    pub fn pop(&mut self, round: &mut [usize; 3]) -> Option<usize> {
+        let lane = (0..3).map(|i| (self.next + i) % 3).find(|lane| round[*lane] > 0)?;
+        round[lane] -= 1;
+        self.next = (lane + 1) % 3;
+        let token = self.lanes[lane].pop_front()?;
+        self.within.remove(&token);
+        Some(token)
+    }
+}
+
+/// What one connection is read for at a go, before the others have theirs.
 pub const SCRATCH: usize = 64 * 1024;
-/// What one connection may be read for in a turn before the others have
-/// theirs, whatever becomes of the bytes.
-pub const SHARE: usize = 4 * SCRATCH;
+/// How often a turn goes through the [Queue].
+pub const ROUNDS: usize = 4;
 /// What all connections together may be read for in a turn.
 pub const TURN: usize = 32 * SCRATCH;
-/// Above this much for Dart, sockets are read no further.
+/// Above this much for Dart, no socket is read further.
 pub const BACKLOG: usize = 8 * SCRATCH;
 
 /// The records that wait for Dart, each a multiple of 8 bytes long and
@@ -72,6 +128,19 @@ impl Batch {
         self.put32(at + 20, bytes.len() as u32);
         self.b.extend_from_slice(bytes);
         self.end(at);
+    }
+    /// Takes back the records of these kinds.
+    pub fn forget(&mut self, kinds: &[u32]) {
+        let old = std::mem::take(self);
+        let mut from = old.taken;
+        for end in old.ends {
+            let record = &old.b[from..end];
+            if !kinds.iter().any(|kind| record.starts_with(&kind.to_le_bytes())) {
+                self.b.extend_from_slice(record);
+                self.ends.push_back(self.b.len());
+            }
+            from = end;
+        }
     }
     /// Copies the whole records that fit in `to`: how many bytes, or minus
     /// the size of the first when not even that one fits.

@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use mio::net::TcpStream;
 use mio::{Interest, Token};
 
-use crate::batch::{BACKLOG, Batch, Cx, Out, SHARE};
+use crate::batch::{Batch, Cx, Lane, Out, SCRATCH};
 use crate::http::Https;
 use crate::wire::Reader;
 
@@ -37,7 +37,8 @@ const RESET: u32 = 54;
 #[cfg(not(any(windows, target_os = "macos")))]
 const RESET: u32 = 104;
 
-/// How long a socket that Dart closed may take to send what waits.
+/// How long the peer of a socket that Dart closed may take nothing of what
+/// waits.
 const LINGER: Duration = Duration::from_secs(10);
 
 #[derive(PartialEq)]
@@ -59,8 +60,10 @@ struct Pipe {
     paused: bool,
     /// Dart reads nothing any more, and the peer is held back.
     deaf: bool,
-    /// There may be more to read, and no event will say so.
+    /// A pause ended reading, and no event will say that there is more.
     unread: bool,
+    /// Came while it was HTTP, and Dart has not heard of it.
+    ahead: Vec<u8>,
     /// The peer has said its last.
     ended: bool,
     shut: bool,
@@ -69,13 +72,29 @@ struct Pipe {
     adopted: bool,
 }
 
+impl Pipe {
+    fn lane(&self) -> Lane {
+        if self.adopted { Lane::Upgraded } else { Lane::Client }
+    }
+
+    /// Sends what waits: whether the peer took any of it. If so, it has its
+    /// time to close again.
+    fn go_on(&mut self, now: Instant) -> bool {
+        let before = self.out.left();
+        self.out.send(&mut self.sock, &[]);
+        let moves = self.out.left() < before;
+        if moves && self.state == State::Closing {
+            self.deadline = now + LINGER;
+        }
+        moves
+    }
+}
+
 #[derive(Default)]
 pub struct Pipes {
     list: Vec<Option<Pipe>>,
     by_id: HashMap<u64, usize>,
     adopted: usize,
-    /// Who is read on first: where the last turn had no more to give.
-    first: usize,
 }
 
 impl Pipes {
@@ -127,9 +146,8 @@ impl Pipes {
         }
         let _ = socket2::SockRef::from(&sock).set_keepalive(true);
         out.send(&mut sock, &[first]);
-        if !ahead.is_empty() {
-            cx.batch.told(DATA, id, 0, &ahead);
-        }
+        // HTTP may have left something, or have seen the end.
+        cx.queue.push(Lane::Upgraded, Self::token(k).0);
         self.by_id.insert(id, k);
         self.adopted += 1;
         self.list[k] = Some(Pipe {
@@ -140,8 +158,8 @@ impl Pipes {
             deadline: cx.now,
             paused: false,
             deaf: false,
-            // HTTP may have left something, or have seen the end.
-            unread: true,
+            unread: false,
+            ahead,
             ended: false,
             shut: false,
             tell: false,
@@ -183,6 +201,7 @@ impl Pipes {
                     paused: false,
                     deaf: false,
                     unread: false,
+                    ahead: Vec::new(),
                     ended: false,
                     shut: false,
                     tell: false,
@@ -246,6 +265,7 @@ impl Pipes {
         let Some((k, p)) = self.find(id) else { return };
         if p.state == State::Open && !p.out.is_empty() {
             p.state = State::Closing;
+            p.ahead = Vec::new();
             p.deadline = now + LINGER;
         } else {
             self.drop(k);
@@ -257,8 +277,8 @@ impl Pipes {
         if let Some((k, p)) = self.find(id) {
             p.deaf |= how == 2;
             p.paused = how != 0 || p.deaf;
-            if !p.paused && p.unread {
-                self.readable(k, true, cx);
+            if !p.paused && std::mem::take(&mut p.unread) {
+                cx.queue.push(p.lane(), Self::token(k).0);
             }
         }
     }
@@ -295,7 +315,7 @@ impl Pipes {
             cx.batch.told(OPENED, p.id, 0, &local);
         }
         if e.is_writable() {
-            p.out.send(&mut p.sock, &[]);
+            p.go_on(cx.now);
             Self::sent(p, cx.batch);
             if p.state == State::Closing && p.out.is_empty() {
                 self.drop(k);
@@ -309,7 +329,11 @@ impl Pipes {
         // Nobody reads, so no read tells of the error; or the peer had closed
         // its side and then refused what came, and the read says no more than
         // the end again. A pause is no reason to say nothing: no event will.
-        if broken && let Some(p) = self.list.get_mut(k).and_then(Option::as_mut) {
+        // One that waits its turn to be read hears of it then.
+        if broken
+            && let Some(p) = self.list.get_mut(k).and_then(Option::as_mut)
+            && (p.deaf || p.ended || p.paused)
+        {
             let error = p.sock.take_error().ok().flatten();
             if p.deaf || !p.shut && (p.ended || p.paused) || p.paused && error.is_some() {
                 self.lost(k, ENDED, error.map_or(RESET, |e| code(&e)), cx.batch);
@@ -317,18 +341,30 @@ impl Pipes {
         }
     }
 
+    /// The turn of one that waited in the queue.
+    pub fn serve(&mut self, token: usize, cx: &mut Cx) {
+        self.readable((token - 3) / 2, true, cx);
+    }
+
+    /// One go. `closed`: the event said that the peer sends no more, which no
+    /// later event will say again.
     fn readable(&mut self, k: usize, closed: bool, cx: &mut Cx) {
         let Some(p) = self.list.get_mut(k).and_then(Option::as_mut) else { return };
         if p.paused {
             p.unread = true;
             return;
         }
-        p.unread = false;
         let mut total = 0;
         loop {
-            if total >= SHARE || *cx.budget == 0 || cx.batch.left() >= BACKLOG {
-                p.unread = true;
+            if total >= SCRATCH || !cx.has_room() {
+                cx.queue.push(p.lane(), Self::token(k).0);
                 return;
+            }
+            if !p.ahead.is_empty() {
+                let ahead = std::mem::take(&mut p.ahead);
+                cx.batch.told(DATA, p.id, 0, &ahead);
+                total += ahead.len();
+                continue;
             }
             match p.sock.read(cx.scratch) {
                 Ok(0) => {
@@ -360,26 +396,6 @@ impl Pipes {
         }
     }
 
-    /// Goes on with what [Pipes::readable] left.
-    pub fn resume(&mut self, cx: &mut Cx) {
-        let n = self.list.len();
-        let first = self.first.min(n);
-        for k in (first..n).chain(0..first) {
-            if *cx.budget == 0 || cx.batch.left() >= BACKLOG {
-                self.first = k;
-                return;
-            }
-            if self.list[k].as_ref().is_some_and(|p| p.unread && !p.paused) {
-                self.readable(k, true, cx);
-            }
-        }
-    }
-
-    /// Whether [Pipes::resume] has something to do.
-    pub fn unread(&self) -> bool {
-        self.list.iter().flatten().any(|p| p.unread && !p.paused)
-    }
-
     /// How many connections of HTTP are here now.
     pub fn adopted(&self) -> usize {
         self.adopted
@@ -395,9 +411,16 @@ impl Pipes {
 
     pub fn tick(&mut self, now: Instant, batch: &mut Batch) {
         for k in 0..self.list.len() {
-            if self.list[k].as_ref().is_some_and(|p| p.state != State::Open && p.deadline <= now) {
-                self.lost(k, OPENED, TIMED_OUT, batch);
+            let Some(p) = self.list[k].as_mut() else { continue };
+            if p.state == State::Open || p.deadline > now {
+                continue;
             }
+            // An event tells of room only once a good part of the system's
+            // buffer is free; a slow peer may have read a little.
+            if p.state == State::Closing && p.go_on(now) && !p.out.is_empty() {
+                continue;
+            }
+            self.lost(k, OPENED, TIMED_OUT, batch);
         }
     }
 

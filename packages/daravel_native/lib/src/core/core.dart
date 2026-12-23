@@ -207,12 +207,14 @@ final class NativeCore implements Finalizable {
     _length = at;
   }
 
-  /// Adds [count] of [bytes] to the record that began at [at]. They may be
-  /// a view of an application's list, which throws at the first element that
-  /// is no `int`: then there is no record.
-  void _bytes(int at, List<int> bytes, [int offset = 0, int? count]) {
-    final length = count ?? bytes.length;
+  /// Adds [count] of [bytes] to the record that began at [at]: how many. They
+  /// may be a list of an application's making, which throws when it is asked
+  /// for its length, or at the first element that is no `int`: then there is
+  /// no record.
+  int _bytes(int at, List<int> bytes, [int offset = 0, int? count]) {
+    final int length;
     try {
+      length = count ?? bytes.length;
       if (_length - at + length > _mostRecord) throw _tooLong();
       _ensure(length);
       _out.setRange(_length, _length + length, bytes, offset);
@@ -221,6 +223,7 @@ final class NativeCore implements Finalizable {
       rethrow;
     }
     _length += length;
+    return length;
   }
 
   /// A record says its length in 32 bits.
@@ -274,7 +277,7 @@ final class NativeCore implements Finalizable {
       rethrow;
     }
     final lines = _length - at - 40;
-    _bytes(at, body);
+    final length = _bytes(at, body);
     _outData
       ..setUint64(at + 8, id, Endian.little)
       ..setUint16(at + 16, status, Endian.little)
@@ -285,7 +288,7 @@ final class NativeCore implements Finalizable {
       )
       ..setUint32(at + 20, lines, Endian.little)
       ..setUint64(at + 24, contentLength ?? 0, Endian.little)
-      ..setUint32(at + 32, body.length, Endian.little)
+      ..setUint32(at + 32, length, Endian.little)
       ..setUint32(at + 36, 0, Endian.little);
     _end(at);
   }
@@ -300,11 +303,11 @@ final class NativeCore implements Finalizable {
   /// [CoreHttpEvents.flushed].
   void part(int id, List<int> bytes, {bool last = false, bool tell = false}) {
     final at = _begin(2, 24);
-    _bytes(at, bytes);
+    final length = _bytes(at, bytes);
     _outData
       ..setUint64(at + 8, id, Endian.little)
       ..setUint32(at + 16, (last ? 1 : 0) | (tell ? 2 : 0), Endian.little)
-      ..setUint32(at + 20, bytes.length, Endian.little);
+      ..setUint32(at + 20, length, Endian.little);
     _end(at);
   }
 
@@ -381,11 +384,11 @@ final class NativeCore implements Finalizable {
   int detach(int request, List<int> bytes, CoreSocketEvents events) {
     final id = _nextSocket++;
     final at = _begin(13, 32);
-    _bytes(at, bytes);
+    final length = _bytes(at, bytes);
     _outData
       ..setUint64(at + 8, request, Endian.little)
       ..setUint64(at + 16, id, Endian.little)
-      ..setUint32(at + 24, bytes.length, Endian.little)
+      ..setUint32(at + 24, length, Endian.little)
       ..setUint32(at + 28, 0, Endian.little);
     _sockets[id] = events.._isOpen = true;
     _keepAlive();
@@ -482,7 +485,10 @@ final class NativeCore implements Finalizable {
       stall.inMilliseconds,
     );
     dnFree(at);
-    if (n == _broken) throw StateError('The native core failed to listen');
+    if (n == _broken) {
+      _failed();
+      throw StateError('The native core failed to listen');
+    }
     if (n < 0) {
       throw SocketException(
         'Failed to create server socket',
@@ -498,7 +504,12 @@ final class NativeCore implements Finalizable {
   }
 
   /// Connections of the server that are not idle.
-  int get connections => _closed ? 0 : max(0, dnConnections(_core));
+  int get connections {
+    if (_closed) return 0;
+    final n = dnConnections(_core);
+    if (n == _broken) _failed();
+    return max(0, n);
+  }
 
   // ---- faults of the core itself ----
 
@@ -557,6 +568,22 @@ final class NativeCore implements Finalizable {
   /// Makes the native side panic, for the tests of [_failed].
   @visibleForTesting
   void fail() => _end(_begin(0xDEAD, 8));
+
+  /// As [fail], in the call that listens.
+  @visibleForTesting
+  void failToListen() => listen(
+    InternetAddress.loopbackIPv4,
+    -0xDEAD,
+    shared: false,
+    headBytes: 0,
+    headFields: 0,
+    inlineBody: 0,
+    maxConnections: 0,
+    idle: Duration.zero,
+    head: Duration.zero,
+    body: Duration.zero,
+    stall: Duration.zero,
+  );
 
   // ---- turns ----
 
@@ -646,6 +673,7 @@ final class NativeCore implements Finalizable {
     final d = _in.data;
     var at = 0;
     final generation = _generation;
+    final server = http;
     _dispatching = true;
     try {
       while (at < n && generation == _generation) {
@@ -653,7 +681,7 @@ final class NativeCore implements Finalizable {
         final kind = d.getUint32(record, Endian.little);
         at += d.getUint32(record + 4, Endian.little);
         try {
-          _record(kind, b, d, record);
+          _record(kind, identical(server, http) ? http : null, b, d, record);
         } on Object catch (error, stackTrace) {
           // One listener's error is not another's.
           Zone.current.handleUncaughtError(error, stackTrace);
@@ -664,12 +692,18 @@ final class NativeCore implements Finalizable {
     }
   }
 
-  void _record(int kind, Uint8List b, ByteData d, int at) {
+  /// [http] is `null` when the server that the record is for has ended.
+  void _record(
+    int kind,
+    CoreHttpEvents? http,
+    Uint8List b,
+    ByteData d,
+    int at,
+  ) {
     if (kind == 1) {
-      if (http case final http?) {
-        openRequests++;
-        http.request(b, d, at);
-      }
+      if (http == null) return;
+      openRequests++;
+      http.request(b, d, at);
       return;
     }
     final id = d.getUint64(at + 8, Endian.little);

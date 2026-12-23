@@ -1383,7 +1383,7 @@ celah, lihat "Start" di bawah). Berikut perbedaannya di jaringan, sebagaimana di
   ditindaklanjuti.
 
 ### Core milik Daravel sendiri
-<!-- sha256:0b1f933d2785 -->
+<!-- sha256:3a1beade1242 -->
 
 `HTTP_NATIVE_BACKEND=core` melayani dengan core native yang ditulis Daravel
 sendiri, menggantikan `relic_native` (`HTTP_NATIVE_BACKEND=relic`, bawaan).
@@ -1405,7 +1405,9 @@ Yang sengaja berbeda:
   `dart:io` melayaninya: tidak ada field `Host` di HTTP/1.1; field yang
   dilanjutkan di baris berikutnya; baris di head, atau di potongan (chunk)
   sebuah body, yang hanya diakhiri LF; karakter kontrol di ekstensi chunk,
-  atau baris ukuran chunk di atas 1 KB. Dua pembaca bisa berbeda pendapat
+  atau baris ukuran chunk di atas 1 KB; target berupa URL utuh
+  (`GET http://a/ HTTP/1.1`) yang host atau port-nya bukan yang di `Host`,
+  yang memuat nama user, atau yang skemanya bukan `http` dan `https`. Dua pembaca bisa berbeda pendapat
   tentang isi request seperti itu, dan begitulah sebuah request diselundupkan
   melewati proxy. Health check yang memakai HTTP/1.1 harus mengirim `Host`.
 - **Yang ditolaknya sendiri tidak sampai ke aplikasi**: `400` tadi, `408`

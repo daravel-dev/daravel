@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use mio::Waker;
 
-use crate::core::{BROKEN, Core, WAKE};
+use crate::core::{BROKEN, Core, PANIC, WAKE};
 use crate::http::Limits;
 use crate::json;
 
@@ -304,6 +304,10 @@ pub unsafe extern "C" fn dn_listen(
     } else {
         return -22;
     };
+    // As [core::PANIC] is, for the tests: this call can fail too.
+    if port == -(PANIC as i32) {
+        return l.with(|_| panic!("asked for by a test"));
+    }
     let Ok(port) = u16::try_from(port) else { return -22 };
     let ms = |v: i64| Duration::from_millis(v.clamp(1, 86_400_000) as u64);
     let limits = Limits {

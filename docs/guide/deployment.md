@@ -1298,9 +1298,11 @@ counts WebSockets too. What it does otherwise, on purpose:
   `dart:io` serves the request: no `Host` field on HTTP/1.1; a field continued
   on the next line; a line of the head, or of the chunks of a body, that ends
   with LF alone; a control character in a chunk's extension, or a chunk size
-  line over 1 KB. Two readers of such a request can disagree on what it says,
-  which is how a request is smuggled past a proxy. A health check that speaks
-  HTTP/1.1 has to send `Host`.
+  line over 1 KB; a target that is a whole URL (`GET http://a/ HTTP/1.1`) of
+  another host or port than `Host` names, with a user in it, or of another
+  scheme than `http` and `https`. Two readers of such a request can disagree on
+  what it says, which is how a request is smuggled past a proxy. A health check
+  that speaks HTTP/1.1 has to send `Host`.
 - **What it refuses itself does not reach the application**: such a `400`, the
   `408` for a head that does not arrive within `HTTP_REQUEST_TIMEOUT`, and the
   `431` for a head far over the limits have no log line and are not counted.

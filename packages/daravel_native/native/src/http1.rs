@@ -68,6 +68,26 @@ fn is_token(list: &[u8], word: &[u8]) -> bool {
     list.split(|c| *c == b',').any(|t| t.trim_ascii().eq_ignore_ascii_case(word))
 }
 
+/// Whether `target` is a path, or a URL of the host the request names: a
+/// proxy may go by the one, and the application by the other (RFC 9112,
+/// 3.2.2).
+fn names_no_other_host(method: &str, target: &[u8], host: Option<&[u8]>) -> bool {
+    let end = |b: &[u8]| b.iter().position(|c| b"/?#".contains(c)).unwrap_or(b.len());
+    let Some(colon) = target[..end(target)].iter().position(|c| *c == b':') else {
+        return true;
+    };
+    let (scheme, rest) = (&target[..colon], &target[colon + 1..]);
+    let Some(rest) = rest.strip_prefix(b"//") else {
+        // The authority alone.
+        return method == "CONNECT";
+    };
+    let authority = &rest[..end(rest)];
+    (scheme.eq_ignore_ascii_case(b"http") || scheme.eq_ignore_ascii_case(b"https"))
+        && !authority.is_empty()
+        && !authority.contains(&b'@')
+        && host.is_some_and(|host| host.trim_ascii().eq_ignore_ascii_case(authority))
+}
+
 /// Reads the head in `b`, which holds a whole one ([head_end]), with at most
 /// `fields` fields. An `Err` is the status to refuse the request with.
 pub fn head(b: &[u8], fields: usize) -> Result<Head, u16> {
@@ -94,12 +114,16 @@ pub fn head(b: &[u8], fields: usize) -> Result<Head, u16> {
     let mut close = false;
     let mut keep = false;
     let mut expect = false;
-    let mut hosts = 0;
+    let mut host = None;
     let mut headers = Vec::with_capacity(req.headers.len());
     for h in req.headers.iter() {
         let (n, v) = (h.name.as_bytes(), h.value);
         match n.len() {
-            4 if n.eq_ignore_ascii_case(b"host") => hosts += 1,
+            4 if n.eq_ignore_ascii_case(b"host") => {
+                if host.replace(v).is_some() {
+                    return Err(400);
+                }
+            }
             6 if n.eq_ignore_ascii_case(b"expect") => {
                 expect = v.trim_ascii().eq_ignore_ascii_case(b"100-continue");
             }
@@ -130,7 +154,10 @@ pub fn head(b: &[u8], fields: usize) -> Result<Head, u16> {
         headers.push((range(b, n), range(b, v)));
     }
     // One reader would take the length, another the chunks.
-    if coded != chunked || chunked && (length.is_some() || minor == 0) || hosts > 1 || (hosts == 0 && minor == 1) {
+    if coded != chunked || chunked && (length.is_some() || minor == 0) || (host.is_none() && minor == 1) {
+        return Err(400);
+    }
+    if !names_no_other_host(method, target.as_bytes(), host) {
         return Err(400);
     }
     let framing = match length {
@@ -330,6 +357,52 @@ mod tests {
         let b = s.replace('\n', "\r\n");
         assert_eq!(head_end(b.as_bytes(), 0), Ok(Some(b.len())));
         head(b.as_bytes(), 100)
+    }
+
+    #[test]
+    fn a_target_names_the_host_or_none() {
+        let of = |method: &str, target: &str, host: &str| {
+            req(&format!("{method} {target} HTTP/1.1\nhost: {host}\n\n")).map(|_| ())
+        };
+        for (method, target) in [
+            ("GET", "/"),
+            ("GET", "//evil/x"),
+            ("GET", "/a:b@c"),
+            ("GET", "/?u=http://evil/"),
+            ("GET", "http://a.example"),
+            ("GET", "HTTP://A.example/x?y"),
+            ("GET", "https://a.example?x"),
+            ("OPTIONS", "*"),
+            ("CONNECT", "evil:443"),
+        ] {
+            assert_eq!(of(method, target, "a.example"), Ok(()), "{target}");
+        }
+        assert_eq!(of("GET", "http://a:8000/", "a:8000"), Ok(()));
+        for target in [
+            "http://evil/",
+            "http://a.example.evil/",
+            "http://a.example:80/",
+            "http://a.example@evil/",
+            "http://user@a.example/",
+            "http://user:word@a.example/",
+            "http:///x",
+            "http:/x",
+            "http:x",
+            "ftp://a.example/",
+            "file:///etc/passwd",
+            "javascript:x",
+            "://a.example/",
+        ] {
+            for method in ["GET", "POST"] {
+                assert_eq!(of(method, target, "a.example"), Err(400), "{target}");
+            }
+        }
+        assert_eq!(of("CONNECT", "http://evil/", "a.example"), Err(400));
+        assert_eq!(of("GET", "http://a@b/", "a@b"), Err(400));
+        assert_eq!(of("GET", "http:///", ""), Err(400));
+        // Nothing says that it is the same.
+        assert_eq!(req("GET http://a/ HTTP/1.0\n\n").map(|_| ()), Err(400));
+        assert_eq!(req("GET / HTTP/1.0\n\n").map(|_| ()), Ok(()));
     }
 
     #[test]
