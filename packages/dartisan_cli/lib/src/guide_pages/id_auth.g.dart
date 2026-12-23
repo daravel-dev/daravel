@@ -70,8 +70,11 @@ menambahkan `token_prefix` Sanctum; `AUTH_TOKEN_EXPIRATION` (menit)
 menetapkan masa berlaku global. Token yang `expires_at`-nya `NULL` (atau
 `infinity` di PostgreSQL) tidak pernah kedaluwarsa; token yang
 `expires_at`-nya bukan tanggal dianggap kedaluwarsa. `tokenCan`,
-`revokeCurrent`, `revokeAll`, dan `sanctum:prune-expired` tersedia di
-`Auth.tokenGuard()`.
+`revokeCurrent`, `revokeAll`, dan `pruneExpired` tersedia di
+`Auth.tokenGuard()`. Perintah `sanctum:prune-expired` tidak ada: panggil
+`Auth.tokenGuard().pruneExpired(olderThan: const Duration(hours: 24))` dari
+jadwal, dengan `olderThan` sebagai pengganti `--hours`. Tanpa itu, semua token
+yang kedaluwarsa dihapus.
 
 Setiap guard menyimpan token yang dipakainya untuk mengautentikasi request,
 dan hanya menjawab dari token yang diautentikasinya sendiri.
@@ -209,8 +212,8 @@ Di Linux, token EdDSA ditandatangani dan diverifikasi oleh `libcrypto` sistem
 (OpenSSL 3, `libcrypto.so.3`): token yang sama byte demi byte, sekitar dua
 puluh kali lebih cepat daripada implementasi Dart (sekitar 0,05 ms untuk
 menandatangani token dan 0,1 ms untuk memverifikasinya, bukan 2 ms). Jika library itu tidak ada (image container slim mungkin tidak
-menyertakannya), di sistem lain, atau dengan `DARAVEL_NATIVE_CRYPT=false`,
-implementasi Dart yang menandatangani dan memverifikasi.
+menyertakannya), di sistem lain, atau dengan `DARAVEL_NATIVE_CRYPT=false`
+di environment proses (tidak dibaca dari `.env`), implementasi Dart yang menandatangani dan memverifikasi.
 
 ### Register, login, dan logout dengan JWT
 
@@ -340,7 +343,7 @@ sistem yang menandatangani dan memverifikasi, sekitar tiga puluh kali lebih
 cepat daripada implementasi Dart (`pointycastle`): sekitar 0,15 ms, bukan
 6 ms, untuk memverifikasi token, begitu pula dengan kunci yang dibaca dari
 PEM, yang kunci publiknya diturunkan OpenSSL. Di tempat lain, atau dengan
-`DARAVEL_NATIVE_CRYPT=false`, implementasi Dart yang bekerja. Verifikasi
+`DARAVEL_NATIVE_CRYPT=false` di environment, implementasi Dart yang bekerja. Verifikasi
 memberi jawaban yang sama di kedua cara: untuk sedikit tanda tangan tidak
 sah yang dilaporkan OpenSSL sebagai error alih-alih penolakan (5 dari 262
 vektor Wycheproof), implementasi Dart yang menjawab. Tanda tangan ECDSA tidak
@@ -397,8 +400,8 @@ dicantumkan dalam bentuk `base64:`. Guard yang pindah dari `APP_KEY` ke
 `JWT_SECRET` miliknya sendiri mencantumkan `APP_KEY` itu dengan cara yang
 sama. Setelah token yang ditandatangani secret lama sudah kedaluwarsa
 (`JWT_TTL`), hapus secret itu: sejak saat itu token yang
-ditandatanganinya ditolak. Daftar ini tidak dibaca dengan
-`JWT_ALGO=EdDSA`.
+ditandatanganinya ditolak. Daftar ini hanya dibaca untuk HS256,
+tidak dengan `JWT_ALGO=EdDSA` atau `ES256`.
 
 Secret lama memverifikasi token apa pun `kid` di header-nya, sehingga
 `JWT_KID` boleh tetap, berganti, muncul, atau hilang saat rotasi: token
@@ -577,7 +580,8 @@ yang dijawab `503` dengan `Retry-After` 1 sampai 3 detik.
 Di Linux, bcrypt dijalankan oleh library C milik sistem (`crypt_rn` dari
 libxcrypt, implementasi yang juga dipakai PHP), sehingga biaya sebuah login
 sama dengan di Laravel; di sistem lain, atau dengan
-`DARAVEL_NATIVE_CRYPT=false`, implementasi Dart menghasilkan hash yang sama
+`DARAVEL_NATIVE_CRYPT=false` di environment proses (tidak dibaca dari `.env`),
+implementasi Dart menghasilkan hash yang sama
 sekitar 1,5 kali lebih lambat. Keduanya membaca hash `$2a$`, `$2b$`, dan
 `$2y$`, dan memakai 72 byte pertama sebuah password, seperti PHP.
 
