@@ -1290,7 +1290,7 @@ void storageTests({String? databaseUrl}) {
   if ((databaseUrl ?? '').startsWith('mysql')) {
     test('a dashboard deadlock retries the whole transaction', () async {
       final deadlock = QueryException(
-        'mysql',
+        'sqlite', // The name of the default connection, whatever DB_URL says.
         'SELECT ...',
         const [],
         const MySQLServerException('Deadlock', 1213),
