@@ -652,11 +652,13 @@ final class DatabaseManager {
   /// Notes that [sql] ran on a connection without a transaction, within one on
   /// another.
   static void _noteApart(String sql, SqlDialect dialect) {
-    if (_writes(sql, dialect)) {
-      _noteAround(
-        Zone.current[_scopeKey] as _TransactionScope?,
-        (apart) => apart.isSaved = true,
-      );
+    final level = Zone.current[_scopeKey] as _TransactionScope?;
+    // What the innermost ones know, those around them know too.
+    final isKnown =
+        (level?.traffic.apart.isSaved ?? false) &&
+        (SavedApart.of(Scope.current)?.isSaved ?? false);
+    if (!isKnown && _writes(sql, dialect)) {
+      _noteAround(level, (apart) => apart.isSaved = true);
     }
   }
 

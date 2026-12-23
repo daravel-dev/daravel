@@ -2389,8 +2389,9 @@ takes its name with it.
   script that cannot be read for certain, with `autocommit` off, and behind a
   proxy that does not pass on whether a transaction is open.
 - **Something saved on another connection inside a transaction**, by a single
-  write there or by a transaction of its own that committed, is not rolled back
-  with it. An outage of the transaction around it is then a `500`. So it is
+  write there, by a script or a procedure (also one that failed on its way), or
+  by a transaction of its own that committed, is not rolled back with it. An
+  outage of the transaction around it is then a `500`. So it is
   after a write there that ran out of time (`DB_QUERY_TIMEOUT`) when the server
   did not say that it stopped it.
   Writes to the tables of the `database` cache do not count.

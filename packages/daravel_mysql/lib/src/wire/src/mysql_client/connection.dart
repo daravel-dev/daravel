@@ -2341,6 +2341,9 @@ class MySQLConnection {
     final answered = future.then<void>((value) {
       if (value is IResultSet && _hasNoRows(value)) {
         confirmed = value;
+      } else {
+        // It has not said that it stopped it: an `INSERT … RETURNING` is done.
+        isUnanswered = true;
       }
     }, onError: (Object error) {
       if (transactionOpen) _failedWhileOpen = true;

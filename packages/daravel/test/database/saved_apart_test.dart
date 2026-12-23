@@ -60,6 +60,44 @@ void main() {
     }
   });
 
+  Future<void> fails(String sql) => expectLater(
+    DB.manager.unprepared(sql, 'other'),
+    throwsA(isA<QueryException>()),
+  );
+
+  test('one statement that fails does not', () async {
+    for (final sql in [
+      "insert into missing (body) values ('a')",
+      "insert into notes (missing) values ('a')",
+      'create table notes (body text)',
+      'select * from missing; ',
+    ]) {
+      expect(await saves(() => fails(sql)), isFalse, reason: sql);
+    }
+  });
+
+  test('a script that fails behind a write does', () async {
+    const written = "insert into notes (body) values ('a')";
+    const index = 'create unique index one on notes (body)';
+    for (final (name, work) in <(String, Future<Object?> Function())>[
+      ('at a unique key', () => fails('$written; $index; $written')),
+      (
+        'alone',
+        () =>
+            fails("insert into notes values ('c', ''); select * from missing"),
+      ),
+      (
+        'in a transaction there that commits',
+        () => DB.transaction(
+          () => fails("insert into notes values ('b', ''); $written"),
+          connection: 'other',
+        ),
+      ),
+    ]) {
+      expect(await saves(work), isTrue, reason: name);
+    }
+  });
+
   test('a write does', () async {
     for (final work in <Future<Object?> Function()>[
       () => notes().insert({'body': 'a'}),

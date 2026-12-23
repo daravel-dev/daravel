@@ -2515,7 +2515,7 @@ try {
 <!-- /include -->
 
 ## Saat server database mati
-<!-- sha256:e1996dccf5ae -->
+<!-- sha256:fbf0d6f156d3 -->
 
 Server database yang tidak bisa dijangkau adalah gangguan, bukan bug di aplikasi.
 Query, atau awal sebuah transaksi, saat itu melempar
@@ -2565,8 +2565,9 @@ dihentikan ikut membawa namanya.
   setelah script yang tidak bisa dibaca dengan pasti, saat `autocommit` mati,
   dan di belakang proxy yang tidak meneruskan apakah transaksi masih terbuka.
 - **Sesuatu yang tersimpan di koneksi lain di dalam sebuah transaksi**, lewat
-  satu penulisan di sana atau transaksi tersendiri yang sudah di-commit, tidak
-  ikut di-rollback. Gangguan pada transaksi yang membungkusnya lalu menjadi
+  satu penulisan di sana, lewat skrip atau procedure (juga yang gagal di tengah
+  jalan), atau lewat transaksi tersendiri yang sudah di-commit, tidak ikut
+  di-rollback. Gangguan pada transaksi yang membungkusnya lalu menjadi
   `500`. Begitu juga setelah penulisan di sana yang melewati batas waktu
   (`DB_QUERY_TIMEOUT`) dan server tidak menyatakan sudah menghentikannya.
   Penulisan ke tabel cache `database` tidak dihitung.

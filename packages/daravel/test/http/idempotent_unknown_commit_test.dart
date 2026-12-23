@@ -132,6 +132,24 @@ void main() {
           await neverRunsAgain();
         });
 
+        test('a middleware that tries again by itself gets the 409', () async {
+          around = (route) async {
+            try {
+              return await DB.transaction(() async {
+                final response = await route();
+                db.loses = isThere;
+                return response;
+              });
+            } on UnknownCommitException {
+              return DB.transaction(route);
+            }
+          };
+          expect((await send()).status, 409);
+          expect(runs, 1);
+          expect(await orders(), isThere ? 1 : 0);
+          await neverRunsAgain();
+        });
+
         test("one of the handler alone: a repeat gets the handler's "
             'answer', () async {
           around = (route) => route();

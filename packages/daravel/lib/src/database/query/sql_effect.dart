@@ -11,10 +11,12 @@ abstract final class SqlEffect {
   /// application may write.
   static bool onlyReads(String sql, SqlDialect dialect) {
     final statements = _statements(sql, dialect);
-    if (statements == null || statements.length != 1) {
-      return false;
-    }
-    final words = statements.single;
+    return statements != null &&
+        statements.length == 1 &&
+        _onlyReads(statements.single, dialect);
+  }
+
+  static bool _onlyReads(List<_Word> words, SqlDialect dialect) {
     if (!const {'select', 'show', 'with'}.contains(words.first.text)) {
       return false;
     }
@@ -42,6 +44,10 @@ abstract final class SqlEffect {
   /// something as far as its text says. Not so for a savepoint, or a setting of
   /// the session.
   static bool saves(String sql, SqlDialect dialect) {
+    if (_plainWord(sql)
+        case 'insert' || 'update' || 'delete' || 'replace' || 'merge') {
+      return true; // Some are very long.
+    }
     final statements = _statements(sql, dialect);
     if (statements == null || statements.length != 1) {
       return true;
@@ -53,7 +59,28 @@ abstract final class SqlEffect {
         words.skip(1).firstOrNull?.text == 'statement' ||
             words.any((word) => word.isCalled) ||
             onTransaction(sql, dialect, isScript: false).maySave,
-      _ => !onlyReads(sql, dialect),
+      _ => !_onlyReads(words, dialect),
+    };
+  }
+
+  /// Whether [sql], which ran in no transaction or in one that commits, may
+  /// have saved something although it failed: a script whose statements before
+  /// that are done, or a procedure. PostgreSQL runs a script in a transaction,
+  /// unless it has a `COMMIT`.
+  static bool failsInPart(String sql, SqlDialect dialect) {
+    if (_plainWord(sql) != null && !sql.contains(';')) {
+      return false;
+    }
+    final isPostgres = dialect == SqlDialect.postgres;
+    final statements = _statements(sql, dialect);
+    if (statements == null || statements.length > 1) {
+      return !isPostgres || onTransaction(sql, dialect, isScript: true).maySave;
+    }
+    return switch (statements.single.first.text) {
+      'call' => true,
+      'execute' => !isPostgres,
+      'do' => isPostgres && sql.toLowerCase().contains('commit'),
+      _ => false,
     };
   }
 
@@ -88,7 +115,7 @@ abstract final class SqlEffect {
     SqlDialect dialect, {
     required bool isScript,
   }) {
-    if (!isScript && _isPlainlyOnRows(sql)) {
+    if (!isScript && _plainWord(sql) != null) {
       return TransactionEffect.none; // Nearly all, and some are long.
     }
     final (statements, :isCertain) = _read(sql, dialect);
@@ -119,28 +146,29 @@ abstract final class SqlEffect {
     return effects.reduce((a, b) => a.index > b.index ? a : b);
   }
 
-  /// Whether the first word of [sql] is one of [_onRows], with nothing but
-  /// spaces before it. Asked for each statement of a transaction, so without a
-  /// regular expression; false says nothing.
-  static bool _isPlainlyOnRows(String sql) {
+  /// The first word of [sql] when it is one of [_onRows], with nothing but
+  /// spaces before it and one after it. Asked for each statement of a
+  /// transaction, so without a regular expression; null says nothing.
+  static String? _plainWord(String sql) {
     var at = 0;
     while (at < sql.length && sql.codeUnitAt(at) <= 0x20) {
       at++;
     }
     if (at == sql.length) {
-      return false;
+      return null;
     }
-    return switch (sql.codeUnitAt(at) | 0x20) {
-      0x73 => _isWordAt(sql, at, 'select') || _isWordAt(sql, at, 'show'),
-      0x75 => _isWordAt(sql, at, 'update'),
-      0x69 => _isWordAt(sql, at, 'insert'),
-      0x64 => _isWordAt(sql, at, 'delete'),
-      0x77 => _isWordAt(sql, at, 'with'),
-      0x72 => _isWordAt(sql, at, 'replace'),
-      0x76 => _isWordAt(sql, at, 'values'),
-      0x6d => _isWordAt(sql, at, 'merge'),
-      _ => false,
+    final word = switch (sql.codeUnitAt(at) | 0x20) {
+      0x73 => _isWordAt(sql, at, 'select') ? 'select' : 'show',
+      0x75 => 'update',
+      0x69 => 'insert',
+      0x64 => 'delete',
+      0x77 => 'with',
+      0x72 => 'replace',
+      0x76 => 'values',
+      0x6d => 'merge',
+      _ => null,
     };
+    return word != null && _isWordAt(sql, at, word) ? word : null;
   }
 
   /// Whether [word], in lower case, stands at [at] in any case, and a space

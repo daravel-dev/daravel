@@ -120,6 +120,47 @@ void main() {
     check(TransactionEffect.rollsBack, my, ['ROLLBACK']);
   });
 
+  test('what may be saved of a statement that failed', () {
+    const mariadb = SqlDialect.mariadb;
+    const sqlite = SqlDialect.sqlite;
+    void part(bool expected, List<SqlDialect> dialects, List<String> texts) {
+      for (final sql in texts) {
+        for (final dialect in dialects) {
+          expect(
+            SqlEffect.failsInPart(sql, dialect),
+            expected,
+            reason: '$dialect: $sql',
+          );
+        }
+      }
+    }
+
+    part(false, SqlDialect.values, [
+      "INSERT INTO a VALUES ('it')",
+      r"INSERT INTO a VALUES ('it\'s')",
+      "INSERT INTO a VALUES ('; it');",
+      '-- it\nUPDATE a SET b = 1',
+      'CREATE TABLE a (id INT)',
+      'SELECT work()',
+    ]);
+    part(true, SqlDialect.values, [
+      'INSERT INTO a VALUES (1); COMMIT; INSERT INTO b VALUES (1)',
+      'CALL work()',
+    ]);
+    part(true, [my, mariadb, sqlite], ['UPDATE a SET b = 1; DELETE FROM c']);
+    part(true, [my, mariadb], ['EXECUTE it', 'BEGIN NOT ATOMIC CALL a(); END']);
+    part(
+      false,
+      [pg],
+      [
+        'UPDATE a SET b = 1; DELETE FROM c',
+        'EXECUTE it',
+        r'DO $$ BEGIN DELETE FROM a; END $$',
+      ],
+    );
+    part(true, [pg], [r'DO $$ BEGIN DELETE FROM a; COMMIT; END $$']);
+  });
+
   test('MySQL, the first word alone, however it is written', () {
     for (final word in [
       'select', 'show', 'with', 'values', 'insert', 'update', 'delete', //

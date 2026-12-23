@@ -853,7 +853,8 @@ final class QueryExceptionExecutor
   /// its connection; null for none.
   final bool Function()? _isInTransaction;
 
-  /// Told a statement that may have run without an answer, and one that ran.
+  /// Told a statement that may have run without an answer, and one that ran,
+  /// also when it failed on its way.
   final void Function(String sql)? _onUnknown;
   final void Function(String sql, SqlDialect dialect)? _onDone;
 
@@ -967,6 +968,13 @@ final class QueryExceptionExecutor
     }
     // Before the next line: that a write may have happened is noted here.
     final explained = explain(sql, bindings, error);
+    // What a script did before the statement that failed is saved as well.
+    if (_onDone != null &&
+        explained is! DatabaseUnreachableException &&
+        explained is! PoolExhaustedException &&
+        SqlEffect.failsInPart(sql, dialect)) {
+      _onDone(sql, dialect);
+    }
     // Stopped by the driver because the work ran out of time, or failed
     // in work given up meanwhile: whatever it says, nobody waits for it.
     CancellationToken.current?.throwIfCancelled();

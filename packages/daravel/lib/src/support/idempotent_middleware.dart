@@ -411,13 +411,19 @@ final class IdempotentMiddleware implements Middleware {
 
         // Once no transaction is left around it, whatever becomes of them:
         // one that rolls back would take the record with it.
-        Future<void> keepUnknown() => DatabaseManager.afterOutcome(
-          committed: () {
-            request.attributes[_undoneAttribute] = own;
-            return keep(_unknown(fingerprint));
-          },
-          rolledBack: keepUnknown,
-        );
+        Future<void> keepUnknown({required bool isUndone}) =>
+            DatabaseManager.afterOutcome(
+              committed: () {
+                if (isUndone) {
+                  request.attributes[_undoneAttribute] = own;
+                } else {
+                  // The order may be there: not for this request either.
+                  request.attributes.remove(_undoneAttribute);
+                }
+                return keep(_unknown(fingerprint));
+              },
+              rolledBack: () => keepUnknown(isUndone: isUndone),
+            );
 
         await CancellationToken.uncancellable(
           () => DatabaseManager.afterOutcome(
@@ -425,11 +431,10 @@ final class IdempotentMiddleware implements Middleware {
             // The order is gone with the transaction, so a repeat must run;
             // unless it may be there, or something of it is on another
             // connection.
-            rolledBack: () =>
-                isUnknown ||
-                    DatabaseManager.isRollbackUnknown ||
-                    (SavedApart.of(scope)?.outlastsRollback ?? false)
-                ? keepUnknown()
+            rolledBack: () => isUnknown || DatabaseManager.isRollbackUnknown
+                ? keepUnknown(isUndone: false)
+                : SavedApart.of(scope)?.outlastsRollback ?? false
+                ? keepUnknown(isUndone: true)
                 : giveBack(),
           ),
         );

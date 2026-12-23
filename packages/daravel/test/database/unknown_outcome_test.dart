@@ -233,6 +233,17 @@ void unknownOutcomeTests(
           connection: 'other',
         ),
       ),
+      (
+        'three', // A script that fails behind it.
+        () => expectLater(
+          DB.manager.unprepared(
+            "INSERT INTO orders (item) VALUES ('charge'); COMMIT; "
+                'INSERT INTO missing (item) VALUES (1)',
+            'other',
+          ),
+          throwsA(isA<QueryException>()),
+        ),
+      ),
     ]) {
       body = () => DB.transaction(() async {
         await insert('desk');
@@ -246,7 +257,7 @@ void unknownOutcomeTests(
       expect(proxy.cutAfter, isNull);
     }
     expect(await count('desk'), 0);
-    expect(await count('charge'), 2);
+    expect(await count('charge'), 3);
   });
 
   test('a loss with something kept in the cache there is one, or with nothing '
