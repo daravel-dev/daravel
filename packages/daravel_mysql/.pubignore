@@ -3,6 +3,7 @@ build/
 coverage/
 *.sqlite
 .dart_tool/
+test/database_stores_test.dart
 test/debounce_lock_test.dart
 test/orm_matrix_test.dart
 test/pool_queue_cancel_test.dart
