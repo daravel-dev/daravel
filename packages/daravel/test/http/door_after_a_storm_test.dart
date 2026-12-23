@@ -37,12 +37,13 @@ void main() {
         handleSignals: false,
         maxQueueDelay: maxQueueDelay,
         maxConcurrency: 1,
+        drainDelay: const Duration(seconds: 3),
       ),
       kernel: app.kernel,
       logger: Logger(minimumLevel: LogLevel.critical),
     );
     await engine.start();
-    addTearDown(engine.stop);
+    addTearDown(() => engine.stop(force: true));
     client = HttpClient();
     addTearDown(() => client.close(force: true));
   }
@@ -81,18 +82,35 @@ void main() {
     expect(answers, everyElement(200));
   });
 
-  test('a storm that is over sends nobody out of the line', () async {
-    await serve(const Duration(milliseconds: 100));
+  /// Many times what the one handler can do, for 600 ms.
+  Future<List<Future<int>>> storm({int ms = 5}) async {
     final storm = <Future<int>>[];
     final clock = Stopwatch()..start();
-    // Five times what the one handler can do.
     while (clock.elapsedMilliseconds < 600) {
       while (storm.length < clock.elapsedMilliseconds) {
-        storm.add(get(5));
+        storm.add(get(ms));
       }
       await Future<void>.delayed(const Duration(milliseconds: 2));
     }
-    expect(await Future.wait(storm), contains(503));
+    return storm;
+  }
+
+  test('a stop in a storm: once the line is empty, nobody is refused for it '
+      'while new requests are still taken', () async {
+    await serve(const Duration(milliseconds: 300));
+    final requests = await storm(ms: 20);
+    unawaited(engine.stop());
+    expect(await Future.wait(requests), contains(503));
+    await quiet();
+    for (var n = 0; n < 5; n++) {
+      final burst = await Future.wait([for (var i = 0; i < 60; i++) get(1)]);
+      expect(burst, everyElement(200));
+    }
+  });
+
+  test('a storm that is over sends nobody out of the line', () async {
+    await serve(const Duration(milliseconds: 100));
+    expect(await Future.wait(await storm()), contains(503));
     await quiet();
     final slow = get(400);
     await Future<void>.delayed(const Duration(milliseconds: 20));

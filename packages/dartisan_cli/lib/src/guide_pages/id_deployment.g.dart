@@ -1057,7 +1057,8 @@ kemampuan worker:
 - antrean memanjang selama dua jendela 50 ms berturut-turut, diukur dari
   antrean terpendek di masing-masing, dan satu request lagi akan menunggu
   lebih lama dari batas, atau
-- request terdepan sudah menunggu lebih lama dari batas. (Dengan `auto`: lebih
+- request terdepan sudah menunggu lebih lama dari batas, dan satu request lagi
+  juga akan begitu, sejauh kecepatannya diketahui. (Dengan `auto`: lebih
   lama daripada query-nya akan menunggu koneksi seandainya tidak ada antrean.)
 
 Dan itu berakhir begitu tidak ada lagi yang mengantre, atau setelah selama

@@ -80,9 +80,10 @@ final class LineDoor {
   bool get knowsPace => _last != null;
 
   /// How long a request that finds [line] others before it would wait, in
-  /// microseconds; zero while the pace is not known.
-  int waitUs(int line) => switch (_last) {
-    final pace? => Pace.waitUs(line, pace, _atWork),
+  /// microseconds, when [refused] were sent away since that line stands
+  /// ([Pace.waitUs]); zero while the pace is not known.
+  int waitUs(int line, {int refused = 0}) => switch (_last) {
+    final pace? => Pace.waitUs(line, pace, _atWork, refused: refused),
     null => 0,
   };
 

@@ -40,12 +40,23 @@ final class PoolUse {
   int _given = 0;
 
   /// The handlers that were given the last [size] connections, by the number
-  /// of their turn.
+  /// of their turn; -1 for one that is done.
   late final List<int> _holders = List<int>.filled(size, -1);
 
   /// Tells that the handler of [turn] was given a connection.
   void gave(int turn) {
     _holders[handedOut++ % size] = turn;
+  }
+
+  /// Tells that the handler of [turn], one of [users], is done: it holds no
+  /// connection any more.
+  void done(int turn) {
+    users--;
+    for (var n = 0; n < size; n++) {
+      if (_holders[n] == turn) {
+        _holders[n] = -1;
+      }
+    }
   }
 
   /// Tells that the pool gave a connection, to whomever.
@@ -60,6 +71,7 @@ final class PoolUse {
     if (--waiting == 0) {
       _pace?.clear();
       _sinceUs = null;
+      _refused = 0;
     }
   }
 
@@ -69,6 +81,12 @@ final class PoolUse {
   int? _sinceUs;
   int _nowUs = 0;
   int _longestUs = 0;
+
+  /// The requests refused since the line stands.
+  int _refused = 0;
+
+  /// A request was refused for [noneFreeForUs].
+  void refused() => _refused++;
 
   /// How much longer than the limit somebody has to wait before the pool
   /// refuses, so that a burst it will have served by then is none.
@@ -109,9 +127,8 @@ final class PoolUse {
       return null;
     }
     final pace = _pace!.of(size) ?? _pace!.whole;
-    return Pace.waitUs(waiting, pace, size) > _longestUs && !_heldByOne()
-        ? _nowUs - sinceUs
-        : null;
+    final waitUs = Pace.waitUs(waiting, pace, size, refused: _refused);
+    return waitUs > _longestUs && !_heldByOne() ? _nowUs - sinceUs : null;
   }
 
   /// Whether one handler was given more than half of the last connections.

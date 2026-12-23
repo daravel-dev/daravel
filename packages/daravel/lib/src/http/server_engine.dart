@@ -2391,6 +2391,8 @@ final class ServerEngine {
       app.serverStopping(options.shutdownTimeout);
       _lagTimer?.cancel();
       _lagTimer = null;
+      // Nor does anybody read the line any more: the first in it tells.
+      _door?.reset();
       if (_controller case final controller?) {
         // Nobody moves the limit from here on: the requests in line are
         // the last, and all start now.
@@ -3070,6 +3072,7 @@ final class _Turn implements ConnectionWaits {
       // nothing yet. One that was given a connection before goes on: what
       // it did would be for nothing.
       if (use.noneFreeForUs case final us?) {
+        use.refused();
         throw PoolExhaustedException('database', Duration(microseconds: us));
       }
     }
@@ -3132,7 +3135,7 @@ final class _Turn implements ConnectionWaits {
       _forgetWaits();
     }
     for (final use in _waits.keys) {
-      use.users--;
+      use.done(_number);
     }
     _gate?.leave(aside: _aside);
   }

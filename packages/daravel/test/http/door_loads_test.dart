@@ -88,6 +88,7 @@ Future<List<_Fate>> _withDoor(
           } else {
             fates[i].wasSentAway = true;
             refused++;
+            gate.refused();
           }
         }).ignore();
       } else {
@@ -151,6 +152,7 @@ List<({bool wasRefused, int found})> _atPool(
     final wasRefused = use.noneFreeForUs != null;
     fates.add((wasRefused: wasRefused, found: use.waiting));
     if (wasRefused) {
+      use.refused();
       continue;
     }
     if (ends.length < size) {
@@ -274,6 +276,39 @@ void main() {
     expect(found.worst, lessThan(0.05));
     expect(found.wrong, lessThan(found.refused / 100000));
   });
+
+  for (final (handlers, work, times) in const [
+    (1, 100000, 2.0),
+    (4, 300000, 2.0),
+    (10, 50000, 2.0),
+    (10, 50000, 5.0),
+    (50, 300000, 2.0),
+    (50, 5000, 5.0),
+    (50, 5000, 1.2),
+  ]) {
+    test('a storm that lasts, $times times what $handlers handlers of '
+        '${work ~/ 1000} ms can do: who is let in waits about as long as the '
+        'limit, and hardly anybody in vain', () async {
+      const limitUs = 500000;
+      final random = Random(handlers);
+      final load = <_Arrival>[];
+      for (var us = 0; us < 30000000;) {
+        us += (-log(1 - random.nextDouble()) * work / handlers / times).round();
+        load.add((us: us, work: work));
+      }
+      final fates = await _withDoor(load, handlers: handlers, limitUs: limitUs);
+      // From the sixth second on: before, the door had to get to know it.
+      final later = [
+        for (final (i, fate) in fates.indexed)
+          if (load[i].us > 5000000) fate,
+      ];
+      final waits = [for (final fate in later) ?fate.waited]..sort();
+      final sentAway = later.where((fate) => fate.wasSentAway).length;
+      expect(waits.length, greaterThan(24 * 1000000 * handlers / work * 0.98));
+      expect(waits[waits.length ~/ 2], inInclusiveRange(350000, 600000));
+      expect(sentAway, lessThan(waits.length / 20));
+    });
+  }
 
   test('a pool refuses nobody either whom one that lets everybody ask would '
       'have given a connection within the limit', () {

@@ -1,4 +1,5 @@
 import 'dart:collection';
+import 'dart:math' as math;
 
 import 'package:meta/meta.dart';
 
@@ -67,8 +68,25 @@ final class Pace {
   }
 
   /// How long somebody waits who finds [line] others before, at [pace], in
-  /// microseconds. It may be more, but hardly less: of each of those at work,
-  /// one end more may fall in the same time.
-  static int waitUs(int line, ({int ended, int us}) pace, int atWork) =>
-      (line + 1) * pace.us ~/ (pace.ended + atWork);
+  /// microseconds, when [refused] others were sent away since that line
+  /// stands.
+  ///
+  /// By the pace, and no longer than it would be at least if nobody had been
+  /// refused: of each of those at work, one end more may fall in the same
+  /// time, so the pace may be too slow by that; but all who were refused would
+  /// be in line as well. So the first are refused only when it is sure, and
+  /// once some are, the line is as long as it may be, and not up to twice
+  /// that.
+  static int waitUs(
+    int line,
+    ({int ended, int us}) pace,
+    int atWork, {
+    int refused = 0,
+  }) {
+    final atLeast =
+        (line + refused + 1) * pace.us ~/ math.max(1, pace.ended + atWork);
+    return pace.ended == 0
+        ? atLeast
+        : math.min(atLeast, (line + 1) * pace.us ~/ pace.ended);
+  }
 }

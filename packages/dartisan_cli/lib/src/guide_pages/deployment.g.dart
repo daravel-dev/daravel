@@ -986,7 +986,8 @@ That begins only when the line shows that more comes than the worker can do:
 
 - it grew over two windows of 50 ms in a row, comparing the shortest line of
   each, and one more request would wait longer than the limit, or
-- the first in line has waited longer than the limit. (With `auto`, longer
+- the first in line has waited longer than the limit, and one more request
+  would as well, as far as the pace is known. (With `auto`, longer
   than its queries would have waited for a connection without a line.)
 
 And it ends as soon as nobody is in line, or when nobody had to be refused

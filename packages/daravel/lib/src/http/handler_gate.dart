@@ -120,7 +120,7 @@ final class HandlerGate {
     if (door == null || !door.knowsPace) {
       return first;
     }
-    final next = door.waitUs(before);
+    final next = door.waitUs(before, refused: _refused);
     return door.isClosed ? next : math.min(first, next);
   }
 
@@ -132,9 +132,15 @@ final class HandlerGate {
     return door != null && door.isClosed && door.knowsPace;
   }
 
-  /// A request was refused, for whatever reason: a closed [door] stays closed
-  /// for it if it was for the line.
+  /// The requests refused since the line stands.
+  int _refused = 0;
+
+  /// A request was refused or sent away, for whatever reason: a closed [door]
+  /// stays closed for it if it was for the line.
   void refused() {
+    if (_line.isNotEmpty) {
+      _refused++;
+    }
     if (doorDecides && nextWaitUs() > door!.limitUs) {
       door!.refused();
     }
@@ -176,6 +182,9 @@ final class HandlerGate {
     if (_hasTurn) {
       _running++;
       return null;
+    }
+    if (_line.isEmpty) {
+      _refused = 0;
     }
     final turn = Completer<bool>();
     _line.add((_clock(), turn));

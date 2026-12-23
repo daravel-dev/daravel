@@ -19,6 +19,9 @@ final class _Pool {
 
   int get waiting => _line.length;
 
+  /// Its connections are gone, and new ones are not to be had.
+  void lose() => _taken = size;
+
   /// Tells everybody in line that there is none for them, as
   /// `DB_CONNECT_TIMEOUT` does.
   void giveUp() {
@@ -160,6 +163,13 @@ void main() {
               await pool.use(query);
               return 'two';
             });
+            // One query after the other.
+            router.get('/many', (_) async {
+              for (var n = 0; n < 4; n++) {
+                await pool.use(() => Future<void>(() {}));
+              }
+              return 'many';
+            });
             router.get('/cached', (_) => 'cached');
             // As many tenants as asked for, each with a database of its own.
             router.get('/tenants/{count}', (request) async {
@@ -255,6 +265,22 @@ void main() {
     frozen.complete();
     final answers = await Future.wait([report, late, ...others]);
     expect({for (final answer in answers) answer.status}, {200});
+  });
+
+  test('a request that had the last connections and is done holds none: the '
+      'pool is not its own', () async {
+    await serve();
+    expect((await get('/many')).status, 200);
+    pool.lose();
+    final first = await users(12);
+    await Future<void>.delayed(const Duration(milliseconds: 500));
+    final late = get('/page').then((answer) => answer.status);
+    expect(
+      await late.timeout(const Duration(seconds: 2), onTimeout: () => 0),
+      503,
+    );
+    pool.giveUp();
+    await Future.wait(first);
   });
 
   test('a few users who wait are no storm: fewer than the pool has '
