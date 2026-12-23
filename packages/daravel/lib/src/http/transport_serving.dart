@@ -486,7 +486,7 @@ extension _TransportServing on ServerEngine {
         return false;
       }
     }
-    if (lengths == null) {
+    if (lengths == null || (lengths.length == 1 && _isShort(lengths[0]))) {
       return true;
     }
     int? length;
@@ -501,6 +501,21 @@ extension _TransportServing on ServerEngine {
           return false;
         }
         length = parsed;
+      }
+    }
+    return true;
+  }
+
+  /// Whether [length] is 1 to 15 digits, as good as every one is: below
+  /// [_maxLength] whatever they are.
+  static bool _isShort(String length) {
+    if (length.isEmpty || length.length > 15) {
+      return false;
+    }
+    for (var i = 0; i < length.length; i++) {
+      final unit = length.codeUnitAt(i);
+      if (unit < 0x30 || unit > 0x39) {
+        return false;
       }
     }
     return true;

@@ -23,6 +23,7 @@ import '../support/trace_context.dart';
 import '../validation/validated_data.dart';
 import '../validation/validator.dart';
 import 'body_limit_refusal.dart' show BodyLimitArrival;
+import 'body_type.dart';
 import 'cookies.dart';
 import 'csp.dart';
 import 'headers.dart';
@@ -892,10 +893,7 @@ final class Request {
   }
 
   /// Whether the body is JSON.
-  bool get isJson => _mediaType.contains('json');
-
-  String get _mediaType =>
-      mediaTypeOf((headers.contentType ?? '').toLowerCase());
+  bool get isJson => BodyType.of(headers.contentType).isJson;
 
   /// Whether the client expects a JSON response.
   bool get expectsJson {
@@ -1251,12 +1249,16 @@ final class Request {
     if (_bodyParsed) {
       return _parsedBody;
     }
-    final boundary = multipartBoundary(headers.contentType);
+    final declared = headers.contentType;
+    final type = BodyType.of(declared);
+    final boundary = type.isMultipart ? multipartBoundary(declared) : null;
     if (boundary != null) {
       return _multipartBody(boundary);
     }
     final raw = _bytes();
-    return raw is Future<List<int>> ? raw.then(_parseBody) : _parseBody(raw);
+    return raw is Future<List<int>>
+        ? raw.then((raw) => _parseBody(raw, BodyType.of(headers.contentType)))
+        : _parseBody(raw, type);
   }
 
   Future<Object?> _multipartBody(String boundary) async {
@@ -1273,13 +1275,12 @@ final class Request {
     return _parsedBody = multipart.fields;
   }
 
-  Object? _parseBody(List<int> raw) {
+  Object? _parseBody(List<int> raw, BodyType type) {
     _bodyParsed = true;
     if (raw.isEmpty) {
       return _parsedBody = null;
     }
-    final contentType = _mediaType;
-    if (contentType.contains('json')) {
+    if (type.isJson) {
       final refuseAbove = maxJsonDepth;
       final emptyFrom = jsonMaxDepth;
       // The nesting at which a limit applies; each level takes a byte, so
@@ -1312,7 +1313,7 @@ final class Request {
         throw BadRequestHttpException('Malformed JSON body: ${error.message}');
       }
     }
-    if (contentType.contains('application/x-www-form-urlencoded')) {
+    if (type.isForm) {
       // Counted on the bytes, before anything is decoded: `&` (0x26) is
       // never part of a multibyte UTF-8 sequence, so the pairs are the
       // same, and a body over the limit is refused without decoding it.

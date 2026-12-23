@@ -4,6 +4,7 @@ import 'package:meta/meta.dart';
 
 import '../../routing/route_entry.dart';
 import '../../routing/router.dart';
+import '../body_type.dart';
 import '../http_exceptions.dart';
 import '../middleware.dart';
 import '../middleware_chain.dart';
@@ -103,11 +104,7 @@ final class MethodOverrideMiddleware implements MiddlewareStep {
       final String method => method.toUpperCase(),
       _ => null,
     };
-    final contentType = (request.headers.contentType ?? '').toLowerCase();
-    final isForm =
-        contentType.contains('application/x-www-form-urlencoded') ||
-        contentType.contains('multipart/form-data');
-    if (!isForm) {
+    if (!BodyType.of(request.headers.contentType).mentionsForm) {
       return query;
     }
     final routes = router?.call();
