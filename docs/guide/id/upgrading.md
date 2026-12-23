@@ -167,6 +167,27 @@ COMMIT;
   JSON atau ke teks yang lebih panjang (`jsonb_build_object('at', ?::text)`)
   tetap bertanda kutip: perbaiki di tempatnya.
 
+### `latestOfMany` berisi satu baris, di setiap query
+<!-- sha256:8cb2dfac2c2b -->
+
+Berlaku untuk Anda bila sebuah model punya relasi seperti itu:
+`git grep -nE "(latest|oldest)OfMany|\.ofMany\("`.
+
+Eager loading selalu memberi satu baris. Query relasinya tidak: query itu
+membaca, mengubah dan menghapus semua baris milik parent, secara berurutan.
+Sekarang isinya hanya baris terpilih, seperti di Laravel, begitu juga `whereHas`,
+`withCount` dan agregat lain:
+
+- `user.relatedQuery<Order>('latestOrder').delete()` menghapus satu order;
+  sebelumnya semuanya terhapus.
+- Kondisi yang Anda tambahkan menyaring baris terpilih. `.where('status', 'paid')`
+  tidak menemukan apa pun bila order terakhir belum dibayar; sebelumnya `first()`
+  memberi order terakhir yang sudah dibayar. Untuk hasil yang sama, pakai relasi
+  `HasMany`:
+  `user.relatedQuery<Order>('orders').where('status', 'paid').orderBy('id', 'desc').first()`.
+
+Lihat [Tambahan untuk relasi](orm.md#tambahan-untuk-relasi).
+
 ## Sebelum deploy
 <!-- sha256:cef9784cee3b -->
 

@@ -8237,6 +8237,10 @@ member HasOne.eagerLoad method -> Future<void>
 member HasOne.eagerLoad(0) required List<Model>
 member HasOne.eagerLoad(1) required DatabaseManager
 member HasOne.eagerLoad(2) optional void Function(ModelQuery<Model>)?
+member HasOne.existenceQuery method -> ModelQuery<R>
+member HasOne.existenceQuery(0) required ModelDefinition<Model>
+member HasOne.existenceQuery(1) required DatabaseManager
+member HasOne.existenceQuery(parentTable:) required String
 member HasOne.latestOfMany method -> HasOne<R>
 member HasOne.latestOfMany(0) optional String = 'id'
 member HasOne.ofMany method -> HasOne<R>

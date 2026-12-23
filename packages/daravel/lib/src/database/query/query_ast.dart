@@ -147,7 +147,8 @@ final class BasicWhere extends WhereClause {
   /// The comparison operator, such as `=`, `<>` or `LIKE`.
   final String operator;
 
-  /// The bound value.
+  /// The bound value; or a [QueryAst], the subquery whose one value it is
+  /// compared with.
   final Object? value;
 
   /// Whether [value] is a `LIKE` pattern escaped with [likeEscape], so the

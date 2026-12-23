@@ -573,8 +573,23 @@ as it was. As in Laravel, `attached` lists the ids in the order given and
 `detach` too.
 
 `withDefault` stands in for a missing owner when the relation is loaded, and it
-is not saved. `latestOfMany` reads one row per parent when eager loading, in one
-query, ignoring soft deleted rows; rows with the same value go by the primary key.
+is not saved.
+
+`latestOfMany`, `oldestOfMany` and `ofMany` pick one row of each parent, as
+Laravel's do, and the relation holds that row alone:
+
+- `relatedQuery` reads, counts, updates and deletes the picked row; `whereHas`,
+  `withCount` and `withSum` see only that row; eager loading reads the picked
+  row of every parent in one query.
+- The row is picked first, and your conditions filter it after that:
+  `user.relatedQuery<Order>('latestOrder').where('status', 'paid')` finds
+  nothing when the latest order is not paid. It does not find the latest paid
+  order.
+- Rows with the same value go by the primary key. A row without a value
+  (`NULL`) is never picked.
+- Rows hidden by a global scope of the related model, soft deleted ones
+  included, do not take part. `withTrashed()` and `withoutGlobalScopes()` on the
+  query do not change the pick.
 
 `updateQuietly` and `deleteQuietly` fire no events, as `saveQuietly`. A global
 scope in `namedGlobalScopes` comes off with `withoutGlobalScope('active')`, and
