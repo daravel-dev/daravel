@@ -13,10 +13,19 @@ pub struct Cx<'a> {
     pub batch: &'a mut Batch,
     /// A buffer of [SCRATCH] bytes to read into.
     pub scratch: &'a mut Vec<u8>,
+    /// What may still be read in this turn, by all together.
+    pub budget: &'a mut usize,
     pub now: Instant,
 }
 
 pub const SCRATCH: usize = 64 * 1024;
+/// What one connection may be read for in a turn before the others have
+/// theirs, whatever becomes of the bytes.
+pub const SHARE: usize = 4 * SCRATCH;
+/// What all connections together may be read for in a turn.
+pub const TURN: usize = 32 * SCRATCH;
+/// Above this much for Dart, sockets are read no further.
+pub const BACKLOG: usize = 8 * SCRATCH;
 
 /// The records that wait for Dart, each a multiple of 8 bytes long and
 /// starting with its kind and its length.
@@ -30,6 +39,10 @@ pub struct Batch {
 impl Batch {
     pub fn is_empty(&self) -> bool {
         self.ends.is_empty()
+    }
+    /// Bytes that Dart has not taken.
+    pub fn left(&self) -> usize {
+        self.b.len() - self.taken
     }
     pub fn begin(&mut self, kind: u32, head: usize) -> usize {
         let at = self.b.len();
@@ -83,6 +96,10 @@ impl Batch {
             if self.b.capacity() > 1 << 20 {
                 self.b = Vec::new();
             }
+        } else if self.taken >= BACKLOG {
+            self.b.drain(..self.taken);
+            self.ends.iter_mut().for_each(|end| *end -= self.taken);
+            self.taken = 0;
         }
         n as i64
     }
@@ -118,6 +135,11 @@ impl Out {
                 Ok(n) if n > 0 => self.sent += n,
                 Err(e) if e.kind() == ErrorKind::Interrupted => {}
                 _ => {
+                    // Room for what comes, once half of it is sent.
+                    if self.sent > self.b.len() / 2 {
+                        self.b.drain(..self.sent);
+                        self.sent = 0;
+                    }
                     parts.iter().for_each(|p| self.b.extend_from_slice(p));
                     return;
                 }

@@ -3,6 +3,7 @@ use std::io::{ErrorKind, Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::time::{Duration, Instant};
 
+use daravel_native::batch::{SCRATCH, TURN};
 use daravel_native::core::{BROKEN, Core};
 use daravel_native::http::Limits;
 
@@ -47,13 +48,19 @@ struct Lab {
     core: Core,
     say: Vec<u8>,
     addr: SocketAddr,
+    /// Of the buffer Dart gives.
+    room: usize,
 }
 
 impl Lab {
     fn new() -> Lab {
+        Lab::with(|_| {})
+    }
+
+    fn with(change: impl Fn(&mut Limits)) -> Lab {
         let mut core = Core::new().unwrap();
         let s = Duration::from_secs;
-        let limits = Limits {
+        let mut limits = Limits {
             head_bytes: 4096,
             head_fields: 20,
             inline: 1000,
@@ -61,9 +68,11 @@ impl Lab {
             head: Duration::from_millis(500),
             body: Duration::from_millis(500),
             connections: 100,
+            stall: s(1),
         };
+        change(&mut limits);
         let port = core.listen(([127, 0, 0, 1], 0).into(), false, limits).unwrap();
-        Lab { core, say: Vec::new(), addr: ([127, 0, 0, 1], port).into() }
+        Lab { core, say: Vec::new(), addr: ([127, 0, 0, 1], port).into(), room: 1 << 20 }
     }
 
     fn client(&self) -> TcpStream {
@@ -73,7 +82,7 @@ impl Lab {
     }
 
     fn turn(&mut self) -> Vec<Said> {
-        let mut to = vec![0; 1 << 20];
+        let mut to = vec![0; self.room];
         let n = self.core.turn(&std::mem::take(&mut self.say), &mut to, Duration::from_millis(2));
         assert_ne!(n, BROKEN);
         assert!(n >= 0);
@@ -116,7 +125,7 @@ impl Lab {
     fn read(&mut self, c: &mut TcpStream, whole: impl Fn(&[u8]) -> bool) -> String {
         let end = Instant::now() + Duration::from_secs(5);
         let mut got = Vec::new();
-        let mut b = [0; 4096];
+        let mut b = [0; 65536];
         while !whole(&got) && Instant::now() < end {
             self.turn();
             match c.read(&mut b) {
@@ -449,4 +458,426 @@ fn a_connection_leaves_http() {
     lab.say.extend(detach(a.id, 8, b"x"));
     let gone = lab.until(6);
     assert_eq!((gone.id, gone.number != 0), (8, true));
+}
+
+const GET: &[u8] = b"GET / HTTP/1.1\r\nHost: a\r\n\r\n";
+
+fn pause(lab: &mut Lab, time: Duration) {
+    let end = Instant::now() + time;
+    while Instant::now() < end {
+        lab.turn();
+    }
+}
+
+fn is_whole(got: &str, body: usize) -> bool {
+    got.find("\r\n\r\n").is_some_and(|at| got.len() - at - 4 == body)
+}
+
+#[test]
+fn a_last_answer_waits_for_a_client_that_pauses() {
+    let mut lab = Lab::with(|l| l.stall = Duration::from_secs(30));
+    let mut c = lab.client();
+    c.write_all(GET).unwrap();
+    let id = lab.until(1).id;
+    let body = vec![b'x'; 12 << 20];
+    lab.say = answer(id, 1, body.len() as u64, &body);
+    pause(&mut lab, Duration::from_millis(3000));
+    let got = lab.rest(&mut c);
+    assert!(is_whole(&got, body.len()), "{}", got.len());
+}
+
+#[test]
+fn a_client_that_reads_slowly_is_not_idle() {
+    for flags in [0, 1] {
+        let mut lab = Lab::new();
+        let mut c = lab.client();
+        c.write_all(GET).unwrap();
+        let id = lab.until(1).id;
+        let body = vec![b'x'; 12 << 20];
+        lab.say = answer(id, flags, body.len() as u64, &body);
+        let mut got = Vec::new();
+        let mut b = vec![0; 150_000];
+        // Far less in all than an event of the system waits for.
+        for _ in 0..12 {
+            pause(&mut lab, Duration::from_millis(250));
+            let n = c.read(&mut b).unwrap();
+            got.extend_from_slice(&b[..n]);
+        }
+        let head = String::from_utf8_lossy(&got).into_owned();
+        let more = lab.read(&mut c, |g| g.len() + head.len() > body.len() + 100);
+        assert!(is_whole(&(head + &more), body.len()), "{}", more.len());
+    }
+}
+
+#[test]
+fn a_client_that_takes_nothing_is_dropped() {
+    let mut lab = Lab::with(|l| l.idle = Duration::from_secs(30));
+    let mut c = lab.client();
+    c.write_all(GET).unwrap();
+    let id = lab.until(1).id;
+    let body = vec![b'x'; 12 << 20];
+    lab.say = answer(id, 0, body.len() as u64, &body);
+    pause(&mut lab, Duration::from_millis(800));
+    assert_eq!(lab.core.open_connections(), 1);
+    pause(&mut lab, Duration::from_millis(1700));
+    assert_eq!(lab.core.open_connections(), 0);
+}
+
+#[test]
+fn an_answer_that_began_before_the_stop_ends_its_connection() {
+    let mut lab = Lab::with(|l| l.idle = Duration::from_secs(30));
+    let mut c = lab.client();
+    c.write_all(GET).unwrap();
+    let id = lab.until(1).id;
+    lab.say = answer(id, 4, 4, b"ab");
+    lab.read(&mut c, |g| g.ends_with(b"ab"));
+    lab.say = record(4, &[]);
+    lab.turn();
+    lab.say = numbered(2, id, 1, Some(b"cd"));
+    let start = Instant::now();
+    assert_eq!(lab.rest(&mut c), "cd");
+    assert!(start.elapsed() < Duration::from_secs(1));
+    drop(c);
+    pause(&mut lab, Duration::from_millis(50));
+    assert_eq!(lab.core.open_connections(), 0);
+}
+
+#[test]
+fn half_a_head_does_not_hold_up_a_stop() {
+    let long = Duration::from_secs(30);
+    let mut lab = Lab::with(|l| (l.idle, l.head) = (long, long));
+    let mut half = lab.client();
+    half.write_all(b"GET / HT").unwrap();
+    let mut slow = lab.client();
+    slow.write_all(b"GET / HT").unwrap();
+    pause(&mut lab, Duration::from_millis(50));
+    lab.say = record(4, &[]);
+    lab.turn();
+    slow.write_all(b"TP/1.1\r\nHost: a\r\n\r\n").unwrap();
+    let id = lab.until(1).id;
+    lab.say = answer(id, 0, 2, b"ok");
+    assert!(lab.rest(&mut slow).ends_with("connection: close\r\n\r\nok"));
+    let start = Instant::now();
+    assert_eq!(lab.rest(&mut half), "");
+    assert!(start.elapsed() < Duration::from_secs(1));
+}
+
+#[test]
+fn a_client_that_ended_gets_all_its_answers() {
+    let mut lab = Lab::new();
+    let mut c = lab.client();
+    c.write_all(&[GET, GET].concat()).unwrap();
+    c.shutdown(Shutdown::Write).unwrap();
+    let first = lab.until(1).id;
+    pause(&mut lab, Duration::from_millis(20));
+    lab.say = answer(first, 0, 1, b"1");
+    let second = lab.until(1).id;
+    assert_ne!(first, second);
+    lab.say = answer(second, 0, 1, b"2");
+    let got = lab.rest(&mut c);
+    assert!(got.contains("\r\n\r\n1HTTP/1.1"), "{got}");
+    assert!(got.ends_with("connection: close\r\n\r\n2"), "{got}");
+}
+
+#[test]
+fn a_request_that_the_end_cut_off_is_none() {
+    for rest in ["GET / HT", "POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 5\r\n\r\nabc"] {
+        let mut lab = Lab::with(|l| l.idle = Duration::from_secs(30));
+        let mut c = lab.client();
+        c.write_all(&[GET, rest.as_bytes()].concat()).unwrap();
+        c.shutdown(Shutdown::Write).unwrap();
+        let first = lab.until(1).id;
+        pause(&mut lab, Duration::from_millis(20));
+        lab.say = answer(first, 0, 1, b"1");
+        let start = Instant::now();
+        assert!(lab.rest(&mut c).ends_with("\r\n\r\n1"));
+        assert!(start.elapsed() < Duration::from_secs(1));
+        assert_eq!(lab.core.open_connections(), 0);
+    }
+}
+
+#[test]
+fn a_client_that_waits_for_continue_owes_nothing() {
+    let mut lab = Lab::new();
+    let mut c = lab.client();
+    c.write_all(b"POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 5\r\nExpect: 100-continue\r\n\r\n").unwrap();
+    let id = lab.until(1).id;
+    let end = Instant::now() + Duration::from_millis(1200);
+    while Instant::now() < end {
+        assert!(lab.turn().is_empty());
+    }
+    // From here on it does.
+    lab.say = numbered(11, id, 0, None);
+    let end = lab.until(2);
+    assert_eq!((end.id, end.number), (id, 408));
+}
+
+/// Writes as fast as it can until the other side has enough.
+fn flood(mut to: TcpStream) -> std::thread::JoinHandle<()> {
+    std::thread::spawn(move || {
+        to.set_read_timeout(None).unwrap();
+        let b = vec![b'x'; 1 << 20];
+        while to.write_all(&b).is_ok() {}
+    })
+}
+
+/// Time for one more client to be served, in turns as Dart takes them.
+fn serves(lab: &mut Lab) -> Duration {
+    let start = Instant::now();
+    let mut c = lab.client();
+    c.write_all(GET).unwrap();
+    let id = lab.until(1).id;
+    lab.say = answer(id, 1, 2, b"ok");
+    let got = lab.read(&mut c, |g| g.ends_with(b"ok"));
+    assert!(got.ends_with("ok"));
+    start.elapsed()
+}
+
+/// Fills the buffers of the system, while the loop rests.
+fn fill(to: &mut TcpStream) {
+    to.set_nonblocking(true).unwrap();
+    let b = vec![b'x'; 1 << 20];
+    let mut n = 0;
+    for _ in 0..100 {
+        n += to.write(&b).unwrap_or_default();
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(n > 1 << 20, "{n}");
+    to.set_nonblocking(false).unwrap();
+}
+
+/// Whether the last turn left something for the next, which is due at once.
+fn has_more(lab: &Lab) -> bool {
+    lab.core.due().is_some_and(|due| due <= Instant::now())
+}
+
+#[test]
+fn a_turn_reads_a_share_of_what_nobody_wants() {
+    let mut lab = Lab::new();
+    let mut c = lab.client();
+    c.write_all(b"no request\r\n\r\n").unwrap();
+    lab.read(&mut c, |g| g.ends_with(b"}"));
+    fill(&mut c);
+    assert!(lab.turn().is_empty());
+    assert!(has_more(&lab));
+    lab.rest(&mut c);
+
+    let mut peer = opened(&mut lab);
+    let mut b = [&9u64.to_le_bytes()[..], &(16u32 << 20).to_le_bytes(), &[0; 4]].concat();
+    b.resize(b.len() + (16 << 20), b'x');
+    lab.say = [record(6, &b), record(7, &9u64.to_le_bytes())].concat();
+    lab.turn();
+    fill(&mut peer);
+    assert!(lab.turn().is_empty());
+    assert!(has_more(&lab));
+}
+
+#[test]
+fn a_client_that_floods_a_closing_connection_stops_nobody() {
+    let mut lab = Lab::new();
+    let floods: Vec<_> = (0..4)
+        .map(|_| {
+            let mut c = lab.client();
+            c.write_all(b"no request\r\n\r\n").unwrap();
+            flood(c)
+        })
+        .collect();
+    pause(&mut lab, Duration::from_millis(100));
+    for _ in 0..5 {
+        let time = serves(&mut lab);
+        assert!(time < Duration::from_millis(500), "{time:?}");
+    }
+    // Nor does a flood keep its connection beyond the linger time.
+    pause(&mut lab, Duration::from_millis(2500));
+    assert_eq!(lab.core.open_connections(), 0);
+    floods.into_iter().for_each(|f| f.join().unwrap());
+}
+
+#[test]
+fn a_peer_that_floods_a_closing_socket_stops_nobody() {
+    let mut lab = Lab::new();
+    let peer = opened(&mut lab);
+    // More than the system takes, for a peer that never reads.
+    let mut b = 9u64.to_le_bytes().to_vec();
+    b.extend_from_slice(&(16u32 << 20).to_le_bytes());
+    b.extend_from_slice(&0u32.to_le_bytes());
+    b.resize(b.len() + (16 << 20), b'x');
+    lab.say = record(6, &b);
+    lab.turn();
+    lab.say = record(7, &9u64.to_le_bytes());
+    lab.turn();
+    let stop = peer.try_clone().unwrap();
+    let flood = flood(peer);
+    pause(&mut lab, Duration::from_millis(50));
+    for _ in 0..5 {
+        let time = serves(&mut lab);
+        assert!(time < Duration::from_millis(500), "{time:?}");
+    }
+    let _ = stop.shutdown(Shutdown::Both);
+    flood.join().unwrap();
+}
+
+#[test]
+fn a_fast_sender_leaves_the_others_their_turn_and_waits_for_dart() {
+    let mut lab = Lab::new();
+    lab.room = 256 << 10;
+    let peer = opened(&mut lab);
+    let stop = peer.try_clone().unwrap();
+    let flood = flood(peer);
+    let mut most = 0;
+    for _ in 0..200 {
+        // Slower than the peer.
+        std::thread::sleep(Duration::from_millis(1));
+        assert!(lab.turn().iter().any(|s| s.kind == 5));
+        most = most.max(lab.core.backlog());
+    }
+    assert!(most <= 640 << 10, "{most}");
+    for _ in 0..5 {
+        let time = serves(&mut lab);
+        assert!(time < Duration::from_millis(500), "{time:?}");
+    }
+    let _ = stop.shutdown(Shutdown::Both);
+    flood.join().unwrap();
+}
+
+#[test]
+fn a_reset_is_heard_while_reading_rests() {
+    let mut lab = Lab::new();
+    let mut peer = opened(&mut lab);
+    lab.say = numbered(8, 9, 1, None);
+    lab.turn();
+    peer.write_all(b"unread").unwrap();
+    lab.say = record(6, &[&9u64.to_le_bytes()[..], &3u32.to_le_bytes(), &0u32.to_le_bytes(), b"abc"].concat());
+    pause(&mut lab, Duration::from_millis(50));
+    // It leaves with bytes unread, which resets the connection.
+    drop(peer);
+    let end = lab.until(6);
+    assert_eq!(end.id, 9);
+    assert_ne!(end.number, 0);
+}
+
+#[test]
+fn an_upgraded_connection_counts() {
+    let mut lab = Lab::with(|l| l.connections = 1);
+    let mut c = lab.client();
+    c.write_all(GET).unwrap();
+    let id = lab.until(1).id;
+    let mut b = id.to_le_bytes().to_vec();
+    b.extend_from_slice(&5u64.to_le_bytes());
+    b.extend_from_slice(&[0; 8]);
+    lab.say = record(13, &b);
+    lab.turn();
+    let mut second = lab.client();
+    second.write_all(GET).unwrap();
+    let end = Instant::now() + Duration::from_millis(600);
+    while Instant::now() < end {
+        assert!(lab.turn().iter().all(|s| s.kind != 1));
+    }
+    lab.say = record(7, &5u64.to_le_bytes());
+    lab.until(1);
+}
+
+#[test]
+fn a_crowd_is_accepted_over_several_turns() {
+    let mut lab = Lab::with(|l| l.connections = 2000);
+    let crowd: Vec<_> = (0..400).map(|_| lab.client()).collect();
+    lab.turn();
+    assert!(has_more(&lab));
+    lab.turn();
+    assert_eq!(lab.core.open_connections(), 400);
+    drop(crowd);
+}
+
+/// Turns until one more client is heard, while everybody else has much more
+/// than a turn reads.
+fn turns_for_one_more(lab: &mut Lab) -> usize {
+    let mut c = lab.client();
+    c.write_all(GET).unwrap();
+    std::thread::sleep(Duration::from_millis(20));
+    for turn in 1..1000 {
+        if lab.turn().iter().any(|s| s.kind == 1) {
+            assert!(has_more(lab), "nobody had more");
+            return turn;
+        }
+    }
+    panic!("never");
+}
+
+#[test]
+fn a_crowd_of_floods_leaves_everybody_a_turn() {
+    // Of clients that close, and of sockets that Dart closed or reads.
+    for kind in 0..3 {
+        let mut lab = Lab::new();
+        lab.room = 256 << 10;
+        let mut crowd = Vec::new();
+        for i in 0..24 {
+            if kind == 0 {
+                let mut c = lab.client();
+                c.write_all(b"no request\r\n\r\n").unwrap();
+                crowd.push(c);
+                continue;
+            }
+            let l = TcpListener::bind("127.0.0.1:0").unwrap();
+            lab.say = connect(100 + i, l.local_addr().unwrap(), 1000);
+            lab.until(4);
+            crowd.push(l.accept().unwrap().0);
+            if kind == 1 {
+                let mut b = [&(100 + i).to_le_bytes()[..], &(8u32 << 20).to_le_bytes(), &[0; 4]].concat();
+                b.resize(b.len() + (8 << 20), b'x');
+                lab.say = [record(6, &b), record(7, &(100 + i).to_le_bytes())].concat();
+                lab.turn();
+            }
+        }
+        pause(&mut lab, Duration::from_millis(50));
+        let mut sent = 0;
+        for c in &mut crowd {
+            c.set_nonblocking(true).unwrap();
+            for _ in 0..8 {
+                sent += c.write(&vec![b'x'; 1 << 20]).unwrap_or_default();
+            }
+        }
+        let mut turns = turns_for_one_more(&mut lab);
+        assert!(turns <= 6, "kind {kind}: {turns}");
+        // Nor does one turn read more than its limit, and one read.
+        while has_more(&lab) {
+            lab.turn();
+            turns += 1;
+        }
+        assert!(turns * (TURN + SCRATCH) >= sent, "kind {kind}: {turns} turns for {sent}");
+    }
+}
+
+/// An answer whose last part comes when the system takes no more: the state
+/// in which only the limit on the client itself counts.
+fn last_part_waits(lab: &mut Lab, c: &mut TcpStream) -> usize {
+    c.write_all(GET).unwrap();
+    let id = lab.until(1).id;
+    let body = vec![b'x'; 12 << 20];
+    lab.say = answer(id, 4 | 1, body.len() as u64 + 3, &body);
+    pause(lab, Duration::from_millis(500));
+    lab.say = numbered(2, id, 1, Some(b"end"));
+    lab.turn();
+    body.len() + 3
+}
+
+#[test]
+fn a_last_part_waits_as_long_as_the_client_may() {
+    let mut lab = Lab::with(|l| l.stall = Duration::from_secs(4));
+    let mut c = lab.client();
+    let length = last_part_waits(&mut lab, &mut c);
+    // Longer than the time to close of a connection with nothing to send.
+    pause(&mut lab, Duration::from_millis(3000));
+    let got = lab.rest(&mut c);
+    assert!(is_whole(&got, length) && got.ends_with("end"), "{}", got.len());
+}
+
+#[test]
+fn a_client_that_takes_nothing_of_a_last_part_is_cut_at_its_limit() {
+    let mut lab = Lab::with(|l| (l.stall, l.idle) = (Duration::from_secs(4), Duration::from_secs(30)));
+    let mut c = lab.client();
+    last_part_waits(&mut lab, &mut c);
+    pause(&mut lab, Duration::from_millis(3300));
+    assert_eq!(lab.core.open_connections(), 1);
+    pause(&mut lab, Duration::from_millis(1500));
+    assert_eq!(lab.core.open_connections(), 0);
 }

@@ -10,6 +10,8 @@ import 'package:daravel/src/database/result_buffer.dart';
 import 'package:daravel_native/native_core.dart';
 import 'package:test/test.dart';
 
+import '../support/backend.dart';
+
 import '../../../daravel/test/database/model_direct_json_test.dart' as direct;
 import '../../../daravel/test/database/model_rows_by_position_test.dart'
     as by_position;
@@ -50,7 +52,7 @@ Uint8List body(Object? value) =>
     (Response.json(value).body as BytesBody).bytes as Uint8List;
 
 void main() {
-  if (NativeCore.instance == null) {
+  if (testCore() == null) {
     test('native JSON', () {}, skip: 'no library of the core');
     return;
   }

@@ -1081,7 +1081,7 @@ health check milik Caddy). Server berbicara HTTP biasa; TLS diakhiri di
 depannya.
 
 ## Engine HTTP native (eksperimental)
-<!-- sha256:9f9829edc9c5 -->
+<!-- sha256:74fa5cd1f916 -->
 
 Daravel melayani HTTP dengan `dart:io`. Mulai 1.31, package `daravel_native`
 menambahkan engine kedua, masih eksperimental: sebuah library native menerima
@@ -1180,9 +1180,11 @@ itu, server tetap mati.
 
 | Variabel | Bawaan | |
 |---|---|---|
-| `HTTP_NATIVE_CHUNKED_BODIES` | `false` | Menerima body request dengan transfer coding chunked. Jika mati, request seperti itu dijawab `411 Length Required` dan koneksinya ditutup. Nyalakan hanya di belakang proxy yang membingkai ulang body request (di atas), jangan pernah dengan akses klien langsung. |
+| `HTTP_NATIVE_BACKEND` | `relic` | Library native-nya: `relic` adalah `relic_native`; `core` adalah [milik Daravel sendiri](#core-milik-daravel-sendiri). |
+| `HTTP_NATIVE_CHUNKED_BODIES` | `false` | Hanya untuk `relic`. Menerima body request dengan transfer coding chunked. Jika mati, request seperti itu dijawab `411 Length Required` dan koneksinya ditutup. Nyalakan hanya di belakang proxy yang membingkai ulang body request (di atas), jangan pernah dengan akses klien langsung. |
 | `HTTP_NATIVE_INLINE_BODY` | `1048576` | Body request terbesar yang dibaca sebelum request sampai ke route (tidak pernah lebih dari `HTTP_MAX_BODY`); `0` mengalirkan setiap body ke route. |
 | `HTTP_NATIVE_MAX_CONNECTIONS` | `0` | Jumlah koneksi terbanyak yang dibuka engine ini sekaligus; `0` berarti tanpa batas. |
+| `HTTP_NATIVE_SEND_TIMEOUT` | `60` | Hanya untuk `core`. Berapa lama, dalam detik, klien boleh tidak mengambil apa pun dari jawabannya sebelum diputus. |
 
 Belum dilayani oleh engine ini:
 
@@ -1379,6 +1381,51 @@ celah, lihat "Start" di bawah). Berikut perbedaannya di jaringan, sebagaimana di
   formatnya: klien yang me-reset koneksinya bisa meninggalkan baris seperti
   `warning(zio): unexpected error: .PIPE (32)`, yang tidak perlu
   ditindaklanjuti.
+
+### Core milik Daravel sendiri
+<!-- sha256:e98db2a5c29f -->
+
+`HTTP_NATIVE_BACKEND=core` melayani dengan core native yang ditulis Daravel
+sendiri, menggantikan `relic_native` (`HTTP_NATIVE_BACKEND=relic`, bawaan).
+Core ini membaca dan menulis HTTP/1.1, dan membawa koneksi TCP biasa milik
+klien MySQL, MariaDB, PostgreSQL, dan Redis di event loop yang sama; koneksi
+dengan TLS dan lewat unix socket tetap di `dart:io`. WebSocket berjalan di
+atasnya. Build tanpa library-nya memberi satu peringatan lalu melayani dengan
+`dart:io`.
+
+Bagian-bagian di atas menjelaskan `relic`. Core ini lebih dekat ke `dart:io`:
+`Expect`, body request, method yang tidak umum, dan batas `HTTP_MAX_*`
+berlaku seperti di sana, dan seperti `dart:io` ia menolak trailer setelah body
+chunked serta baris kosong sebelum sebuah request.
+`HTTP_NATIVE_CHUNKED_BODIES` tidak berlaku baginya: body chunked diterima
+seperti di `dart:io`. `HTTP_NATIVE_MAX_CONNECTIONS` juga menghitung WebSocket.
+Yang sengaja berbeda:
+
+- **Lebih banyak request ditolak.** `400` dan koneksinya ditutup, sedangkan
+  `dart:io` melayaninya: tidak ada field `Host` di HTTP/1.1; field yang
+  dilanjutkan di baris berikutnya; baris di head, atau di potongan (chunk)
+  sebuah body, yang hanya diakhiri LF; karakter kontrol di ekstensi chunk,
+  atau baris ukuran chunk di atas 1 KB. Dua pembaca bisa berbeda pendapat
+  tentang isi request seperti itu, dan begitulah sebuah request diselundupkan
+  melewati proxy. Health check yang memakai HTTP/1.1 harus mengirim `Host`.
+- **Yang ditolaknya sendiri tidak sampai ke aplikasi**: `400` tadi, `408`
+  untuk head yang tidak tiba dalam `HTTP_REQUEST_TIMEOUT`, dan `431` untuk
+  head yang jauh melewati batas tidak punya baris log dan tidak dihitung.
+- **Klien yang tidak mengirim apa pun dari body request** selama
+  `HTTP_REQUEST_TIMEOUT` mendapat `408`, juga ketika timeout route-nya lebih
+  panjang atau tidak ada.
+- **Klien yang tidak mengambil apa pun dari jawabannya** selama
+  `HTTP_NATIVE_SEND_TIMEOUT` (60 detik) diputus; yang membaca pelan tidak.
+  `dart:io` menunggu tanpa batas, dengan jawaban itu di memori.
+- **Setelah `413` koneksinya selalu ditutup.**
+- **Respons yang ada di memori dianggap terkirim** begitu core menerimanya,
+  jadi klien yang pergi sebelum membacanya bukan penulisan yang gagal.
+- **Lonjakan request yang terbaca sekaligus diterima bersama**, jadi
+  `HTTP_MAX_QUEUE_DELAY` hanya menolak yang datang sesudahnya.
+- **Jika core itu sendiri gagal**, isolate-nya kehilangan koneksi yang ada,
+  mencatatnya di log, dan terus melayani; pada kali keempat dalam satu menit
+  prosesnya berakhir dengan exit code 70. Jalankan di bawah sesuatu yang
+  menyalakannya lagi (di atas).
 
 ### Isi package ini
 <!-- sha256:ba927fcb417b -->

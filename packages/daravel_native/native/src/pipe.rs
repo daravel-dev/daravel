@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use mio::net::TcpStream;
 use mio::{Interest, Token};
 
-use crate::batch::{Batch, Cx, Out, SCRATCH};
+use crate::batch::{BACKLOG, Batch, Cx, Out, SHARE};
 use crate::http::Https;
 use crate::wire::Reader;
 
@@ -25,7 +25,9 @@ const WRITTEN: u32 = 7;
 
 #[cfg(windows)]
 const TIMED_OUT: u32 = 10060;
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+const TIMED_OUT: u32 = 60;
+#[cfg(not(any(windows, target_os = "macos")))]
 const TIMED_OUT: u32 = 110;
 
 #[cfg(windows)]
@@ -37,8 +39,6 @@ const RESET: u32 = 104;
 
 /// How long a socket that Dart closed may take to send what waits.
 const LINGER: Duration = Duration::from_secs(10);
-/// What one socket hands over in a turn before the others have theirs.
-const SHARE: usize = 16 * SCRATCH;
 
 #[derive(PartialEq)]
 enum State {
@@ -65,12 +65,17 @@ struct Pipe {
     ended: bool,
     shut: bool,
     tell: bool,
+    /// It was a connection of HTTP.
+    adopted: bool,
 }
 
 #[derive(Default)]
 pub struct Pipes {
     list: Vec<Option<Pipe>>,
     by_id: HashMap<u64, usize>,
+    adopted: usize,
+    /// Who is read on first: where the last turn had no more to give.
+    first: usize,
 }
 
 impl Pipes {
@@ -87,6 +92,7 @@ impl Pipes {
     fn drop(&mut self, k: usize) -> Option<Pipe> {
         let p = self.list.get_mut(k)?.take()?;
         self.by_id.remove(&p.id);
+        self.adopted -= p.adopted as usize;
         Some(p)
     }
 
@@ -125,6 +131,7 @@ impl Pipes {
             cx.batch.told(DATA, id, 0, &ahead);
         }
         self.by_id.insert(id, k);
+        self.adopted += 1;
         self.list[k] = Some(Pipe {
             sock,
             id,
@@ -138,6 +145,7 @@ impl Pipes {
             ended: false,
             shut: false,
             tell: false,
+            adopted: true,
         });
         Some(())
     }
@@ -178,6 +186,7 @@ impl Pipes {
                     ended: false,
                     shut: false,
                     tell: false,
+                    adopted: false,
                 });
             }
             Err(e) => cx.batch.told(OPENED, id, code(&e), &[]),
@@ -294,14 +303,14 @@ impl Pipes {
         if e.is_readable() || e.is_read_closed() || broken {
             self.readable(k, e.is_read_closed() || broken, cx);
         }
-        // A peer that had closed its side and then refused what came: the
-        // read says no more than the end again.
-        if broken
-            && let Some(p) = self.list.get_mut(k).and_then(Option::as_mut)
-            && (p.deaf || p.ended && !p.shut)
-        {
-            let error = p.sock.take_error().ok().flatten().map_or(RESET, |e| code(&e));
-            self.lost(k, ENDED, error, cx.batch);
+        // Nobody reads, so no read tells of the error; or the peer had closed
+        // its side and then refused what came, and the read says no more than
+        // the end again. A pause is no reason to say nothing: no event will.
+        if broken && let Some(p) = self.list.get_mut(k).and_then(Option::as_mut) {
+            let error = p.sock.take_error().ok().flatten();
+            if p.deaf || !p.shut && (p.ended || p.paused) || p.paused && error.is_some() {
+                self.lost(k, ENDED, error.map_or(RESET, |e| code(&e)), cx.batch);
+            }
         }
     }
 
@@ -314,6 +323,10 @@ impl Pipes {
         p.unread = false;
         let mut total = 0;
         loop {
+            if total >= SHARE || *cx.budget == 0 || cx.batch.left() >= BACKLOG {
+                p.unread = true;
+                return;
+            }
             match p.sock.read(cx.scratch) {
                 Ok(0) => {
                     if p.state == State::Closing {
@@ -323,17 +336,17 @@ impl Pipes {
                     }
                     return;
                 }
-                Ok(_) if p.state == State::Closing => {}
+                Ok(n) if p.state == State::Closing => {
+                    total += n;
+                    *cx.budget = cx.budget.saturating_sub(n);
+                }
                 Ok(n) => {
                     cx.batch.told(DATA, p.id, 0, &cx.scratch[..n]);
                     total += n;
+                    *cx.budget = cx.budget.saturating_sub(n);
                     // On Unix a short read means there is no more, and the
                     // next bytes raise a new event.
                     if cfg!(unix) && !closed && n < cx.scratch.len() {
-                        return;
-                    }
-                    if total >= SHARE {
-                        p.unread = true;
                         return;
                     }
                 }
@@ -346,7 +359,13 @@ impl Pipes {
 
     /// Goes on with what [Pipes::readable] left.
     pub fn resume(&mut self, cx: &mut Cx) {
-        for k in 0..self.list.len() {
+        let n = self.list.len();
+        let first = self.first.min(n);
+        for k in (first..n).chain(0..first) {
+            if *cx.budget == 0 || cx.batch.left() >= BACKLOG {
+                self.first = k;
+                return;
+            }
             if self.list[k].as_ref().is_some_and(|p| p.unread && !p.paused) {
                 self.readable(k, true, cx);
             }
@@ -356,6 +375,11 @@ impl Pipes {
     /// Whether [Pipes::resume] has something to do.
     pub fn unread(&self) -> bool {
         self.list.iter().flatten().any(|p| p.unread && !p.paused)
+    }
+
+    /// How many connections of HTTP are here now.
+    pub fn adopted(&self) -> usize {
+        self.adopted
     }
 
     fn lost(&mut self, k: usize, kind: u32, error: u32, batch: &mut Batch) {

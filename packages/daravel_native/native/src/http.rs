@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use mio::net::{TcpListener, TcpStream};
 use mio::{Interest, Token};
 
-use crate::batch::{Batch, Cx, Out};
+use crate::batch::{Batch, Cx, Out, SHARE};
 use crate::http1::{self, Chunked, Framing};
 use crate::listener::{self, Lease};
 use crate::wire::Reader;
@@ -44,6 +44,8 @@ pub struct Limits {
     /// that streams.
     pub body: Duration,
     pub connections: usize,
+    /// How long a client may take nothing of its answer.
+    pub stall: Duration,
 }
 
 enum Decoder {
@@ -110,12 +112,16 @@ struct Conn {
     out: Out,
     /// Reading stopped before the socket was empty.
     unread: bool,
+    /// It is in [Https::again].
+    queued: bool,
     /// Dart waits for [FLUSHED].
     tell: bool,
     /// The client waits for `100 Continue`, which Dart's first read sends.
     expects: bool,
     /// Whether a request ever came.
     served: bool,
+    /// The client sends no more. What it sent before is still answered.
+    ended: bool,
     deadline: Instant,
 }
 
@@ -128,8 +134,22 @@ pub struct Https {
     /// Whether the last accept ended because nobody waited.
     accepting: bool,
     draining: bool,
-    next_id: u32,
+    next_id: u64,
+    /// Connections that left HTTP and are open ([Pipes::adopted]).
+    ///
+    /// [Pipes::adopted]: crate::pipe::Pipes::adopted
+    pub upgraded: usize,
+    /// Connections with more to read than their share of a turn.
+    again: Vec<usize>,
+    /// More clients may wait than one turn accepts.
+    more: bool,
 }
+
+/// The most connections accepted in a turn.
+const ACCEPTS: usize = 256;
+/// The bits of a request's id that say which connection it is on. The rest
+/// count requests, so a number comes again after 2^40 of them.
+const SLOT: u32 = 24;
 
 impl Https {
     /// An empty one that goes on with the numbers of this: Dart may still
@@ -151,6 +171,7 @@ impl Default for Https {
                 idle: none,
                 head: none,
                 body: none,
+                stall: none,
                 connections: 0,
             },
             list: Vec::new(),
@@ -159,6 +180,9 @@ impl Default for Https {
             accepting: true,
             draining: false,
             next_id: 0,
+            upgraded: 0,
+            again: Vec::new(),
+            more: false,
         }
     }
 }
@@ -193,23 +217,31 @@ impl Https {
     }
 
     pub fn accept(&mut self, cx: &mut Cx) {
+        let mut accepted = 0;
+        self.more = false;
         while let Some((l, _)) = &self.listener {
-            if self.open >= self.limits.connections {
+            if accepted == ACCEPTS {
+                self.more = true;
+                return;
+            }
+            if self.open + self.upgraded >= self.limits.connections {
                 self.accepting = false;
                 return;
             }
             self.accepting = true;
             match l.accept() {
                 Ok((mut sock, peer)) => {
+                    accepted += 1;
                     let _ = sock.set_nodelay(true);
                     let k = self.free.pop().unwrap_or_else(|| {
                         self.list.push(None);
                         self.list.len() - 1
                     });
                     let both = Interest::READABLE | Interest::WRITABLE;
-                    if cx.registry.register(&mut sock, Self::token(k), both).is_err() {
+                    if k >> SLOT != 0 || cx.registry.register(&mut sock, Self::token(k), both).is_err() {
                         self.free.push(k);
-                        continue;
+                        self.accepting = false;
+                        return;
                     }
                     self.open += 1;
                     self.list[k] = Some(Conn {
@@ -222,13 +254,16 @@ impl Https {
                         http10: false,
                         out: Out::default(),
                         unread: false,
+                        queued: false,
                         tell: false,
                         expects: false,
                         served: false,
+                        ended: false,
                         deadline: cx.now + self.limits.idle,
                     });
                 }
-                Err(e) if e.kind() == ErrorKind::Interrupted => {}
+                // One that left before its turn is no reason to stop.
+                Err(e) if matches!(e.kind(), ErrorKind::Interrupted | ErrorKind::ConnectionAborted) => {}
                 // Nobody waits, or no descriptor is left: the next tick
                 // tries again.
                 Err(e) => {
@@ -261,7 +296,7 @@ impl Https {
     }
 
     fn find(&mut self, id: u64) -> Option<(usize, &mut Conn)> {
-        let k = (id & 0xffff_ffff) as usize;
+        let k = (id & ((1 << SLOT) - 1)) as usize;
         let c = self.conn(k)?;
         (id != 0 && c.id == id).then_some((k, c))
     }
@@ -293,7 +328,7 @@ impl Https {
         let lines = r.take(head_len)?;
         let body = r.take(body_len)?;
         let (no_length, parts) = (flags & 2 != 0, flags & 4 != 0);
-        let (draining, idle) = (self.draining, self.limits.idle);
+        let (draining, stall) = (self.draining, self.limits.stall);
         // The client may be gone.
         let Some((k, c)) = self.find(id) else { return Some(()) };
         if c.tx != Tx::None {
@@ -302,7 +337,11 @@ impl Https {
         // The rest of a body that Dart did not read is not worth waiting
         // for; and without chunks, only the end tells where a body ends.
         let endless = parts && no_length && c.http10;
-        if flags & 1 != 0 || draining || endless || matches!(c.rx, Rx::Stream(..)) {
+        let last = match &c.rx {
+            Rx::Busy(ahead) => c.ended && ahead.is_empty(),
+            _ => true,
+        };
+        if flags & 1 != 0 || draining || endless || last {
             c.keep_alive = false;
         }
         let mut head = [0u8; 256];
@@ -330,7 +369,7 @@ impl Https {
             w(b"connection: keep-alive\r\n");
         }
         c.out.send(&mut c.sock, &[&head[..n], lines, b"\r\n", body]);
-        c.deadline = cx.now + idle;
+        c.deadline = cx.now + stall;
         if !parts {
             self.answered(k, cx);
         } else if let Some(c) = self.conn(k) {
@@ -347,11 +386,11 @@ impl Https {
         let flags = r.u32()?;
         let n = r.u32()? as usize;
         let b = r.take(n)?;
-        let idle = self.limits.idle;
+        let stall = self.limits.stall;
         let Some((k, c)) = self.find(id) else { return Some(()) };
         let last = flags & 1 != 0;
         if c.out.is_empty() {
-            c.deadline = cx.now + idle;
+            c.deadline = cx.now + stall;
         }
         match c.tx {
             Tx::None => return None,
@@ -394,6 +433,10 @@ impl Https {
     /// The answer is out: reads on with what the client sent ahead. While
     /// an answer waits for the client to read, its next request waits too.
     fn next_request(&mut self, k: usize, cx: &mut Cx) {
+        if self.draining {
+            // The answer began before the stop, and could not say so.
+            return self.linger(k, cx.now);
+        }
         let idle = self.limits.idle;
         let Some(c) = self.conn(k) else { return };
         let ahead = match std::mem::replace(&mut c.rx, Rx::Head(Vec::new(), 0)) {
@@ -410,6 +453,12 @@ impl Https {
         }
         if unread {
             self.read(k, true, cx);
+        } else if let Some(c) = self.conn(k)
+            && c.ended
+            && !matches!(c.rx, Rx::Busy(_) | Rx::Closing)
+        {
+            // The rest of that request never comes.
+            self.drop(k, cx.batch);
         }
     }
 
@@ -472,14 +521,17 @@ impl Https {
                 self.read(k, true, cx);
             }
             if self.between(k)
-                && let Some(c) = self.conn(k)
+                && self.list[k].as_ref().is_some_and(|c| c.served)
             {
-                if c.served {
-                    self.drop(k, cx.batch);
-                } else {
-                    // It has just connected, and its request is on the way.
-                    c.deadline = c.deadline.min(cx.now + FIRST);
-                }
+                self.drop(k, cx.batch);
+                continue;
+            }
+            // It has just connected, or sent half a head: the rest is on the
+            // way, or never comes.
+            if let Some(c) = self.conn(k)
+                && matches!(c.rx, Rx::Head(..))
+            {
+                c.deadline = c.deadline.min(cx.now + FIRST);
             }
         }
     }
@@ -503,11 +555,15 @@ impl Https {
     /// Closes after what waits was sent: the client reads the answer before
     /// it sees the end.
     fn linger(&mut self, k: usize, now: Instant) {
+        let stall = self.limits.stall;
         if let Some(c) = self.conn(k) {
             c.rx = Rx::Closing;
-            c.deadline = now + LINGER;
             if c.out.is_empty() {
                 let _ = c.sock.shutdown(Shutdown::Write);
+                c.deadline = now + LINGER;
+            } else {
+                // As long as the client reads on.
+                c.deadline = now + stall;
             }
         }
     }
@@ -525,7 +581,7 @@ impl Https {
     }
 
     fn write(&mut self, k: usize, cx: &mut Cx) {
-        let idle = self.limits.idle;
+        let stall = self.limits.stall;
         let Some(c) = self.conn(k) else { return };
         let before = c.out.left();
         if before == 0 {
@@ -533,7 +589,7 @@ impl Https {
         }
         c.out.send(&mut c.sock, &[]);
         if c.out.left() < before {
-            c.deadline = cx.now + idle;
+            c.deadline = cx.now + stall;
         }
         if c.out.is_empty() {
             if std::mem::take(&mut c.tell) {
@@ -542,6 +598,7 @@ impl Https {
             match c.rx {
                 Rx::Closing => {
                     let _ = c.sock.shutdown(Shutdown::Write);
+                    c.deadline = cx.now + LINGER;
                 }
                 Rx::Busy(_) if c.id == 0 => self.next_request(k, cx),
                 _ => {}
@@ -555,7 +612,14 @@ impl Https {
     /// more, which no later event will say again.
     fn read(&mut self, k: usize, closed: bool, cx: &mut Cx) {
         let mut scratch = std::mem::take(cx.scratch);
+        let mut total = 0;
         while let Some(c) = self.conn(k) {
+            if total >= SHARE || *cx.budget == 0 {
+                if !std::mem::replace(&mut c.queued, true) {
+                    self.again.push(k);
+                }
+                break;
+            }
             let full = match &c.rx {
                 Rx::Busy(ahead) => ahead.len() >= MAX_AHEAD,
                 Rx::Stream(_, waiting) => *waiting >= WINDOW,
@@ -569,13 +633,15 @@ impl Https {
                 Ok(0) => {
                     // It may wait for its answer with its side closed.
                     if matches!(c.rx, Rx::Busy(_) | Rx::Closing) && (c.id != 0 || !c.out.is_empty()) {
-                        c.keep_alive = false;
+                        c.ended = true;
                     } else {
                         self.drop(k, cx.batch);
                     }
                     break;
                 }
                 Ok(n) => {
+                    total += n;
+                    *cx.budget = cx.budget.saturating_sub(n);
                     self.data(k, &scratch[..n], cx);
                     // On Unix a short read means there is no more, and the
                     // next bytes raise a new event.
@@ -594,9 +660,35 @@ impl Https {
         *cx.scratch = scratch;
     }
 
+    /// Whether [Https::resume] has something to do.
+    pub fn behind(&self) -> bool {
+        self.more || !self.again.is_empty()
+    }
+
+    /// Goes on with who had more to read than its share.
+    pub fn resume(&mut self, cx: &mut Cx) {
+        // Who gets nothing in this turn is the first in the next.
+        let mut rest = Vec::new();
+        for k in std::mem::take(&mut self.again) {
+            if *cx.budget == 0 {
+                rest.push(k);
+                continue;
+            }
+            if let Some(c) = self.conn(k) {
+                c.queued = false;
+            }
+            self.read(k, true, cx);
+        }
+        rest.append(&mut self.again);
+        self.again = rest;
+        if self.more {
+            self.accept(cx);
+        }
+    }
+
     fn new_id(&mut self, k: usize) -> u64 {
-        self.next_id = self.next_id.wrapping_add(1).max(1);
-        (self.next_id as u64) << 32 | k as u64
+        self.next_id = ((self.next_id + 1) & (u64::MAX >> SLOT)).max(1);
+        self.next_id << SLOT | k as u64
     }
 
     /// Bytes of a client, in whatever state its connection is.
@@ -611,14 +703,9 @@ impl Https {
                     return;
                 }
                 Rx::Head(have, searched) => {
-                    // An empty line before a request (RFC 9112, 2.2).
-                    if have.is_empty() && matches!(data[0], b'\r' | b'\n') {
-                        data = &data[1..];
-                        continue;
-                    }
                     let before = have.len();
                     if before == 0 {
-                        c.deadline = cx.now + limits.head;
+                        c.deadline = cx.now + if self.draining { FIRST.min(limits.head) } else { limits.head };
                     }
                     let whole: &[u8] = if before == 0 {
                         data
@@ -626,7 +713,10 @@ impl Https {
                         have.extend_from_slice(data);
                         have
                     };
-                    let end = http1::head_end(whole, *searched);
+                    let end = match http1::head_end(whole, *searched) {
+                        Ok(end) => end,
+                        Err(status) => return self.refuse(k, status, cx),
+                    };
                     if end.unwrap_or(whole.len()) > limits.head_bytes {
                         return self.refuse(k, 431, cx);
                     }
@@ -736,6 +826,12 @@ impl Https {
 
     pub fn tick(&mut self, cx: &mut Cx) {
         for k in 0..self.list.len() {
+            if self.list[k].as_ref().is_none_or(|c| cx.now < c.deadline) {
+                continue;
+            }
+            // An event tells of room only once a good part of the system's
+            // buffer is free; a slow client may have read a little.
+            self.write(k, cx);
             let Some(c) = self.list[k].as_mut() else { continue };
             if cx.now < c.deadline {
                 continue;
@@ -744,7 +840,8 @@ impl Https {
                 // The client does not read its answer.
                 _ if !c.out.is_empty() => self.drop(k, cx.batch),
                 Rx::Stream(_, waiting) => {
-                    if *waiting < WINDOW {
+                    // A client that waits for our `100` owes nothing.
+                    if *waiting < WINDOW && !c.expects {
                         // Whether that matters is Dart's to say.
                         cx.batch.told(BODY, c.id, 408, &[]);
                         c.keep_alive = false;
@@ -753,7 +850,7 @@ impl Https {
                 }
                 // A request Dart works on has Dart's own timeout.
                 Rx::Busy(_) | Rx::Closing if c.id != 0 => {}
-                Rx::Head(b, _) if !b.is_empty() => self.refuse(k, 408, cx),
+                Rx::Head(b, _) if !b.is_empty() && !self.draining => self.refuse(k, 408, cx),
                 _ => self.drop(k, cx.batch),
             }
         }

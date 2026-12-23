@@ -10,6 +10,8 @@ import 'package:daravel_native/daravel_native.dart';
 import 'package:daravel_native/native_core.dart';
 import 'package:test/test.dart';
 
+import '../support/backend.dart';
+
 void main() {
   tearDown(() => ClientSockets.use(null));
 
@@ -81,7 +83,7 @@ void main() {
     );
   });
 
-  if (NativeCore.instance == null) {
+  if (testCore() == null) {
     test('a build without the library: one warning, dart:io for HTTP and '
         'for the database sockets', () async {
       final (server, memory) = await serve();

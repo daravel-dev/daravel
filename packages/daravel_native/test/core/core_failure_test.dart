@@ -12,8 +12,10 @@ import 'package:daravel/daravel.dart';
 import 'package:daravel_native/native_core.dart';
 import 'package:test/test.dart';
 
+import '../support/backend.dart';
+
 void main() {
-  final core = NativeCore.instance;
+  final core = testCore();
   if (core == null) {
     test('a core that fails', () {}, skip: 'No library of the core here.');
     return;

@@ -3,6 +3,7 @@
 //!
 //! Every function takes what Dart got from [dn_open]; Dart calls from one
 //! isolate at a time and never again after [dn_close].
+use std::alloc::Layout;
 use std::ffi::{CStr, c_char, c_int, c_void};
 use std::net::{IpAddr, SocketAddr};
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -10,12 +11,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use crate::core::{BROKEN, Core};
+use mio::Waker;
+
+use crate::core::{BROKEN, Core, WAKE};
 use crate::http::Limits;
 use crate::json;
 
 /// Changes with every change of a signature or a record.
-pub const ABI: i32 = 2;
+pub const ABI: i32 = 4;
 
 type Post = unsafe extern "C" fn(i64, i64) -> bool;
 static POST: OnceLock<Post> = OnceLock::new();
@@ -30,13 +33,18 @@ pub struct Link {
     /// Dart is idle and wants to be told.
     armed: AtomicBool,
     closed: AtomicBool,
-    /// Whether the helper waits on `cv`, and until when the deadlines rest.
+    /// Where the helper is, and until when the deadlines rest.
     parked: Mutex<Parked>,
     cv: Condvar,
+    /// Ends the helper's wait on the poll.
+    waker: Waker,
 }
 
 struct Parked {
+    /// It waits on `cv`.
     asleep: bool,
+    /// It waits on the poll, for as long as `due` said then.
+    polls: Option<Option<Instant>>,
     due: Option<Instant>,
 }
 
@@ -45,7 +53,9 @@ struct Parked {
 /// 0 or less.
 unsafe fn slice<'a, T>(p: *const T, n: i64) -> &'a [T] {
     match usize::try_from(n) {
-        Ok(n) if n > 0 && !p.is_null() => unsafe { std::slice::from_raw_parts(p, n) },
+        Ok(n) if n > 0 && !p.is_null() && p.is_aligned() && n <= isize::MAX as usize / size_of::<T>() => unsafe {
+            std::slice::from_raw_parts(p, n)
+        },
         _ => &[],
     }
 }
@@ -89,12 +99,12 @@ pub unsafe extern "C" fn dn_init(data: *const c_void) -> i32 {
     // version changes when it does; the list ends with a null name.
     unsafe {
         let api = &*(data as *const Api);
-        if api.major != 2 {
+        if api.major != 2 || api.functions.is_null() {
             return -1;
         }
         let mut e = api.functions;
         while !(*e).name.is_null() {
-            if CStr::from_ptr((*e).name) == c"Dart_PostInteger" {
+            if CStr::from_ptr((*e).name) == c"Dart_PostInteger" && !(*e).function.is_null() {
                 let f = std::mem::transmute::<*const c_void, Post>((*e).function);
                 let _ = POST.set(f);
                 return 0;
@@ -116,7 +126,9 @@ pub extern "C" fn dn_open(port: i64) -> i64 {
             use std::os::fd::AsRawFd;
             core.poll.as_raw_fd()
         };
+        let waker = Waker::new(core.poll.registry(), WAKE).ok()?;
         let link = Arc::new(Link {
+            waker,
             core: Mutex::new(core),
             #[cfg(unix)]
             fd,
@@ -124,7 +136,7 @@ pub extern "C" fn dn_open(port: i64) -> i64 {
             base: Instant::now(),
             armed: AtomicBool::new(false),
             closed: AtomicBool::new(false),
-            parked: Mutex::new(Parked { asleep: false, due: None }),
+            parked: Mutex::new(Parked { asleep: false, polls: None, due: None }),
             cv: Condvar::new(),
         });
         let helper = link.clone();
@@ -146,6 +158,10 @@ impl Link {
         if p.asleep {
             p.asleep = false;
             self.cv.notify_one();
+        } else if let Some(until) = p.polls
+            && due.is_some_and(|due| until.is_none_or(|until| due < until))
+        {
+            let _ = self.waker.wake();
         }
     }
 
@@ -163,12 +179,17 @@ impl Link {
                     p = self.cv.wait(p).unwrap_or_else(|e| e.into_inner());
                 }
                 p.asleep = false;
+                p.polls = Some(p.due);
                 p.due
             };
             if self.closed.load(Ordering::Acquire) {
                 return;
             }
             let ready = self.ready(due.map(|d| d.saturating_duration_since(Instant::now())));
+            self.parked.lock().unwrap_or_else(|e| e.into_inner()).polls = None;
+            if self.closed.load(Ordering::Acquire) {
+                return;
+            }
             let late = due.is_some_and(|d| d <= Instant::now());
             if (ready || late) && self.armed.swap(false, Ordering::AcqRel) {
                 // SAFETY: Dart's own function, from a thread of ours; it
@@ -183,11 +204,11 @@ impl Link {
         }
     }
 
-    /// Whether the poll has an event, waiting at most `wait` (and never so
-    /// long that a closing goes unseen).
+    /// Whether the poll has an event, waiting at most `wait`: [Link::arm] ends
+    /// it when something is due before.
     #[cfg(unix)]
     fn ready(&self, wait: Option<Duration>) -> bool {
-        let ms = wait.map_or(1000, |w| w.as_micros().div_ceil(1000).min(1000)) as i32;
+        let ms = wait.map_or(-1, |w| w.as_micros().div_ceil(1000).min(60_000) as i32);
         let mut p = libc::pollfd { fd: self.fd, events: libc::POLLIN, revents: 0 };
         // SAFETY: one pollfd, which lives until the call returns; the
         // descriptor is open as long as this thread holds the link.
@@ -239,7 +260,7 @@ pub unsafe extern "C" fn dn_turn(l: i64, from: *const u8, len: i64, to: *mut u8,
     l.with(|core| {
         let n = core.turn(from, to, Duration::from_micros(budget_us.clamp(0, 10_000) as u64));
         if n == 0 {
-            l.arm(core.ticks().then(|| core.next_tick()));
+            l.arm(core.due());
         }
         n
     })
@@ -273,6 +294,7 @@ pub unsafe extern "C" fn dn_listen(
     idle_ms: i64,
     head_ms: i64,
     body_ms: i64,
+    stall_ms: i64,
 ) -> i64 {
     let (l, ip) = unsafe { (link(l), slice(ip, ip_len)) };
     let ip: IpAddr = if let Ok(b) = <[u8; 4]>::try_from(ip) {
@@ -282,17 +304,20 @@ pub unsafe extern "C" fn dn_listen(
     } else {
         return -22;
     };
+    let Ok(port) = u16::try_from(port) else { return -22 };
     let ms = |v: i64| Duration::from_millis(v.clamp(1, 86_400_000) as u64);
     let limits = Limits {
         head_bytes: head_bytes.max(1024) as usize,
-        head_fields: head_fields.max(1) as usize,
+        // A record counts them in 16 bits.
+        head_fields: head_fields.clamp(1, u16::MAX as i64) as usize,
         inline: inline.max(0) as u64,
         idle: ms(idle_ms),
         head: ms(head_ms),
         body: ms(body_ms),
+        stall: ms(stall_ms),
         connections: if max_connections > 0 { max_connections as usize } else { usize::MAX },
     };
-    l.with(|core| match core.listen(SocketAddr::new(ip, port as u16), shared, limits) {
+    l.with(|core| match core.listen(SocketAddr::new(ip, port), shared, limits) {
         Ok(port) => port as i64,
         Err(e) => -(e.raw_os_error().unwrap_or(5) as i64),
     })
@@ -324,34 +349,63 @@ pub unsafe extern "C" fn dn_connections(l: i64) -> i64 {
     l.with(|core| core.open_connections() as i64)
 }
 
-/// Ends everything the core holds. `l` is not valid any more.
+/// Ends everything the core holds. `l` is not valid any more. Also what
+/// Dart runs when the isolate ends, on whatever thread that is.
 ///
 /// # Safety
 /// `l` as [link], once.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn dn_close(l: i64) {
+pub unsafe extern "C" fn dn_close(l: *const c_void) {
     let l = unsafe { Arc::from_raw(l as *const Link) };
+    // The sockets now, not when the helper looks up.
+    l.with(|core| {
+        core.reset();
+        0
+    });
     l.closed.store(true, Ordering::Release);
     l.arm(Some(l.base));
 }
 
+/// What lies before the bytes of [dn_alloc]: the size of the whole.
+const BEFORE: usize = 16;
+
+fn layout(size: usize) -> Option<Layout> {
+    Layout::from_size_align(size, BEFORE).ok()
+}
+
+/// `n` zeros at an address that is a multiple of 16, or null.
 #[unsafe(no_mangle)]
 pub extern "C" fn dn_alloc(n: i64) -> *mut u8 {
-    match std::alloc::Layout::from_size_align(n.max(1) as usize, 16) {
-        // SAFETY: the size is not 0.
-        Ok(l) => unsafe { std::alloc::alloc_zeroed(l) },
-        Err(_) => std::ptr::null_mut(),
+    let size = usize::try_from(n).ok().and_then(|n| n.checked_add(BEFORE));
+    let Some((size, layout)) = size.and_then(|s| Some((s, layout(s)?))) else {
+        return std::ptr::null_mut();
+    };
+    // SAFETY: the size is not 0, and has room for itself before the bytes.
+    unsafe {
+        let p = std::alloc::alloc_zeroed(layout);
+        if p.is_null() {
+            return p;
+        }
+        p.cast::<usize>().write(size);
+        p.add(BEFORE)
     }
 }
 
+/// Takes the pointer alone, as a finalizer of Dart does.
+///
 /// # Safety
-/// `p` came from [dn_alloc] with the same `n`.
+/// `p` came from [dn_alloc], and nobody uses it any more.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn dn_free(p: *mut u8, n: i64) {
-    if let Ok(l) = std::alloc::Layout::from_size_align(n.max(1) as usize, 16)
-        && !p.is_null()
-    {
-        unsafe { std::alloc::dealloc(p, l) };
+pub unsafe extern "C" fn dn_free(p: *mut u8) {
+    if p.is_null() {
+        return;
+    }
+    // SAFETY: as [dn_alloc] left it.
+    unsafe {
+        let p = p.sub(BEFORE);
+        if let Some(layout) = layout(p.cast::<usize>().read()) {
+            std::alloc::dealloc(p, layout);
+        }
     }
 }
 
@@ -378,10 +432,70 @@ pub unsafe extern "C" fn dn_json(
     // SAFETY: as the caller promised.
     let (plan, bytes, cells, out) =
         unsafe { (slice(plan, plan_len), slice(bytes, bytes_len), slice(cells, cells_len), slice_mut(out, cap)) };
-    let (from, at) = (from.max(0) as usize, at.max(0) as usize);
+    let (from, at) = (from.max(0) as usize, (at.max(0) as usize).min(out.len()));
     let row = cells.get(first.max(0) as usize..).unwrap_or(&[]);
     // A panic is a fault of ours: Dart writes the row.
     let (i, n) =
         catch_unwind(AssertUnwindSafe(|| json::columns(plan, bytes, row, from, out, at))).unwrap_or((from, at));
     (i as i64) << 40 | n as i64
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Weak;
+    use std::sync::mpsc::{Sender, channel};
+
+    static POSTS: Mutex<Option<Sender<i64>>> = Mutex::new(None);
+
+    unsafe extern "C" fn post(port: i64, _: i64) -> bool {
+        POSTS.lock().unwrap().as_ref().is_some_and(|to| to.send(port).is_ok())
+    }
+
+    #[test]
+    fn the_helper_hears_of_a_shorter_wait_and_of_the_end() {
+        let _ = POST.set(post);
+        let (to, posts) = channel();
+        *POSTS.lock().unwrap() = Some(to);
+        let handle = dn_open(7);
+        let weak: Weak<Link> = {
+            let link = unsafe { Arc::from_raw(handle as *const Link) };
+            let weak = Arc::downgrade(&link);
+            let _ = Arc::into_raw(link);
+            weak
+        };
+        let pause = || std::thread::sleep(Duration::from_millis(50));
+        // It waits for as long as it takes, then for 100 ms.
+        unsafe { link(handle) }.arm(None);
+        pause();
+        let start = Instant::now();
+        unsafe { link(handle) }.arm(Some(start + Duration::from_millis(100)));
+        posts.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(start.elapsed() < Duration::from_millis(500), "{:?}", start.elapsed());
+        // The end while it waits: it leaves, and posts nothing.
+        let mut to = [0; 1024];
+        unsafe { dn_turn(handle, std::ptr::null(), 0, to.as_mut_ptr(), 1024, 0) };
+        while posts.try_recv().is_ok() {}
+        unsafe { link(handle) }.arm(None);
+        pause();
+        unsafe { dn_close(handle as *const c_void) };
+        pause();
+        assert!(weak.upgrade().is_none());
+        assert!(posts.try_recv().is_err());
+    }
+
+    #[test]
+    fn memory_frees_by_its_address() {
+        for n in [0, 1, 17, 1 << 20] {
+            let p = dn_alloc(n);
+            assert!(!p.is_null() && (p as usize).is_multiple_of(16));
+            unsafe {
+                assert!(slice(p, n).iter().all(|b| *b == 0));
+                slice_mut(p, n).fill(0xff);
+                dn_free(p);
+            }
+        }
+        assert!(dn_alloc(-1).is_null() && dn_alloc(i64::MAX).is_null());
+        unsafe { dn_free(std::ptr::null_mut()) };
+    }
 }
