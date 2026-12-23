@@ -391,6 +391,11 @@ pub unsafe extern "C" fn dn_close(l: *const c_void) {
     });
     l.closed.store(true, Ordering::Release);
     l.arm(Some(l.base));
+    // No deadlock when it is the VM that closes: a post takes only the locks
+    // of the VM's ports, of the port's isolate and of the thread pool, which
+    // the thread that runs a finalizer never holds, and whose holders wait
+    // for no safepoint. (But for `_getPorts` of the VM service, in a JIT; on
+    // that the end of an isolate hangs without this wait too.)
     let mut p = l.parked.lock().unwrap_or_else(|e| e.into_inner());
     while p.posts {
         p = l.cv.wait(p).unwrap_or_else(|e| e.into_inner());

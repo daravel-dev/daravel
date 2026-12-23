@@ -86,6 +86,34 @@ Future<void> _serveAndClose(SendPort told) async {
   await server.close();
 }
 
+/// Serves until it is killed.
+Future<void> _serve(SendPort told) async {
+  final server = await CoreTransport().bind(
+    const ServeOptions(host: '127.0.0.1', port: 0),
+    (exchange) => unawaited(_answer(exchange, utf8.encode('done'))),
+  );
+  told.send(server.port);
+}
+
+/// Asks again as soon as it is answered, until the connection ends. Every
+/// answer calls [onAnswer].
+Future<void> _askOn(int port, void Function() onAnswer) async {
+  final socket = await Socket.connect('127.0.0.1', port);
+  socket.done.ignore(); // A failed write is told here as well.
+  final request = utf8.encode('GET / HTTP/1.1\r\nHost: a\r\n\r\n');
+  socket.add(request);
+  try {
+    await for (final _ in socket) {
+      onAnswer();
+      socket.add(request);
+    }
+  } on SocketException {
+    // Reset: the end that is waited for.
+  } finally {
+    socket.destroy();
+  }
+}
+
 Future<void> _answer(ServerTransportExchange exchange, List<int> bytes) =>
     exchange.respond(
       ServerTransportResponse(status: 200, headers: Headers(), bytes: bytes),
@@ -170,6 +198,35 @@ void main() {
     await Isolate.spawn(_serveAndClose, told.sendPort, onExit: ended.sendPort);
     expect(await _get(await told.first as int, '/'), endsWith('done'));
     await ended.first.timeout(_soon);
+  });
+
+  // The VM closes the core then, on a thread that no collection can stop,
+  // while the core's own thread may be telling the isolate of a request.
+  test('an isolate killed while requests arrive ends, 200 times', () async {
+    for (var i = 0; i < 200; i++) {
+      final told = ReceivePort();
+      final ended = ReceivePort();
+      final isolate = await Isolate.spawn(
+        _serve,
+        told.sendPort,
+        onExit: ended.sendPort,
+      );
+      final port = await told.first as int;
+      final isBusy = Completer<void>();
+      var answers = 0;
+      final clients = [
+        for (var c = 0; c < 3; c++)
+          _askOn(port, () {
+            if (++answers == 10 + i % 7) isBusy.complete();
+          }),
+      ].wait;
+      await isBusy.future.timeout(_soon);
+      isolate.kill(
+        priority: i.isEven ? Isolate.immediate : Isolate.beforeNextEvent,
+      );
+      await ended.first.timeout(_soon, onTimeout: () => fail('$i hangs'));
+      await clients.timeout(_soon);
+    }
   });
 
   test('a server that closed leaves the core to the next', () async {
