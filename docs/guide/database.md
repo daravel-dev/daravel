@@ -878,12 +878,15 @@ session (PostgreSQL 12 and later): each run is planned for the values at
 hand, as without kept statements. A `plan_cache_mode` that you set for the
 role or the database stays.
 
-A driver transaction whose body starts a statement and does not wait for it
-is still whole: success has everything, failure has nothing. Before `COMMIT`
-the statements already started run in their order, and if one of them fails,
-all are rolled back and the transaction throws. After a failure those that
-still wait for their turn are never sent. (`DB.transaction` refuses a query
-that comes too late, see [Querying](#querying).)
+A driver transaction whose body returns with statements still running is
+whole: success has everything, failure has nothing. Those statements run in
+their order before `COMMIT`; if one of them fails, the ones behind it are not
+sent, all is rolled back and the transaction throws. One error is told only to
+who waits for its statement, so `await` each: that of a statement which fails
+before it is sent (a value PostgreSQL has no type for, a deadline that passes
+in the queue) while the body is still running. `DB_PGSQL_CLIENT=package` tells
+no such error to the transaction, and commits the rest. (`DB.transaction`
+refuses a query that comes too late, see [Querying](#querying).)
 
 ### How PostgreSQL may ask for the password
 

@@ -894,7 +894,7 @@ batas menandakan cache yang lebih besar akan membantu.
 membuat driver sendiri.
 
 ### Client PostgreSQL
-<!-- sha256:552d1dff3ed5 -->
+<!-- sha256:d5a0450288cc -->
 
 Query dan transaksi mencapai PostgreSQL lewat client yang menjadi bagian
 dari Daravel. Client itu mengirim satu query utuh dalam satu write dan
@@ -936,13 +936,17 @@ berjalan, statement direncanakan untuk nilai yang sedang dipakai, sama seperti
 tanpa statement yang disimpan. `plan_cache_mode` yang Anda atur untuk role
 atau database-nya tetap berlaku.
 
-Transaksi driver yang body-nya memulai sebuah statement tanpa menunggunya
+Transaksi driver yang body-nya selesai saat masih ada statement yang berjalan
 tetap utuh: yang berhasil memiliki semuanya, yang gagal tidak memiliki apa
-pun. Sebelum `COMMIT`, statement yang sudah dimulai berjalan menurut
-urutannya, dan bila satu gagal, semuanya di-rollback dan transaksinya
-melempar error. Setelah kegagalan, yang masih menunggu giliran tidak pernah
-dikirim. (`DB.transaction` menolak query yang datang terlambat, lihat
-[Query](#query).)
+pun. Statement itu berjalan menurut urutannya sebelum `COMMIT`; bila satu
+gagal, yang di belakangnya tidak dikirim, semuanya di-rollback, dan
+transaksinya melempar error. Ada satu error yang hanya disampaikan kepada
+yang menunggu statement-nya, jadi pakai `await` pada setiap statement: error
+dari statement yang gagal sebelum dikirim (nilai yang tidak punya tipe di
+PostgreSQL, batas waktu yang lewat di antrean) selagi body-nya masih berjalan.
+`DB_PGSQL_CLIENT=package` tidak menyampaikan error seperti itu kepada
+transaksinya, dan melakukan commit atas sisanya. (`DB.transaction` menolak
+query yang datang terlambat, lihat [Query](#query).)
 
 ### Cara PostgreSQL boleh meminta password
 <!-- sha256:12ebfedcd5e0 -->

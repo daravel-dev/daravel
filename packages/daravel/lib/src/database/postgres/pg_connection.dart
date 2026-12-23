@@ -667,8 +667,10 @@ final class PgWireConnection implements PgConnection {
           _statements.generation,
         );
       } else if (!call.bound) {
-        _prepared.remove(call.statement.sql);
         final code = _staleCode(call);
+        if (!call.reused || code != null) {
+          _prepared.remove(call.statement.sql);
+        }
         if (code != null && !code.startsWith('22')) {
           // Its table has changed, or the server no longer has it: then what
           // the other connections keep is old too. Not only `cached plan must
@@ -786,7 +788,16 @@ final class PgWireConnection implements PgConnection {
 
   void _next() {
     while (_active == null && _queue.isNotEmpty) {
-      _start(_queue.removeFirst());
+      final call = _queue.removeFirst();
+      if (call.transaction case final transaction?
+          when call.cancellable &&
+              transaction.isOver &&
+              (transaction.failure ?? transaction.lost) != null) {
+        // One of those the body left behind has failed: ROLLBACK is next.
+        _refuse(call);
+      } else {
+        _start(call);
+      }
     }
   }
 
@@ -813,6 +824,15 @@ final class PgWireConnection implements PgConnection {
       'Query timed out while waiting for the connection to become available.',
     );
     _unsentOf(call);
+  }
+
+  /// Completes [call], whose transaction has failed while it waited.
+  static void _refuse(_Call call) {
+    call.error = pg.PgException(
+      'The transaction has ended, and this statement of it, which waited for '
+      'the one before, was never sent.',
+    );
+    _complete(call);
   }
 
   /// Completes [call], which failed before it was sent. The body of its
@@ -1281,13 +1301,7 @@ final class PgWireConnection implements PgConnection {
     _queue.clear();
     try {
       final rolledBack = end('ROLLBACK;');
-      for (final call in waiting) {
-        call.error = pg.PgException(
-          'The transaction has ended, and this statement of it, which waited '
-          'for the one before, was never sent.',
-        );
-        _complete(call);
-      }
+      waiting.forEach(_refuse);
       await rolledBack;
     } catch (error) {
       _shut(error);

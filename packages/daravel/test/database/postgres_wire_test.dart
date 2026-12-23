@@ -746,6 +746,33 @@ void main() {
       expect(errors, 0);
     });
 
+    test('is not forgotten when a failed transaction refuses it', () async {
+      final batches = <String>[];
+      var refuse = false;
+      final (connection, _) = await open((session, _) {
+        batches.add(session.messages.map((m) => m.$1).join());
+        session.messages.clear();
+        session.send(
+          refuse
+              ? [...Reply.error('25P02', 'aborted'), ...Reply.ready()]
+              : reply,
+        );
+      }, keptStatements: 5);
+      connection.backendIs(4711);
+      for (var i = 0; i < 3; i++) {
+        await connection.select('kept', const []);
+      }
+      refuse = true;
+      await expectLater(
+        connection.select('kept', const []),
+        throwsA(isA<pg.ServerException>()),
+      );
+      refuse = false;
+      batches.clear();
+      await connection.select('kept', const []);
+      expect(batches, ['BECS']);
+    });
+
     test('is not forgotten for one that could not be sent', () async {
       final batches = <String>[];
       final (connection, _) = await open((session, _) {
@@ -1138,12 +1165,12 @@ void main() {
             tx.execute('two', [_Unsendable()]),
             throwsA(anything),
           );
-          unawaited(tx.execute('three', const []));
+          unawaited(expectLater(tx.execute('three', const []), never));
         }),
         throwsA(isNot(isA<pg.ServerException>())),
       );
       await lost;
-      expect(seen, ['I BEGIN;', 'T one', 'T three', 'T ROLLBACK;']);
+      expect(seen, ['I BEGIN;', 'T one', 'T ROLLBACK;']);
     });
   });
 
