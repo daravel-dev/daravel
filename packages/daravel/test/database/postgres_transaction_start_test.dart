@@ -103,6 +103,21 @@ void main() {
         expect(await ids(), [1]);
       });
 
+      test(
+        'now() is the time of ${client == 'daravel' ? 'its first '
+                  'statement' : 'the call'}',
+        () async {
+          final late = await db.transaction(() async {
+            await Future<void>.delayed(const Duration(milliseconds: 400));
+            return one(
+              db,
+              'SELECT (extract(epoch FROM clock_timestamp() - now()) * 1000)::int',
+            );
+          });
+          expect(late, client == 'daravel' ? lessThan(300) : greaterThan(350));
+        },
+      );
+
       test('SET LOCAL as the first statement ends with it', () async {
         await db.transaction(() async {
           await db.statement("SET LOCAL lock_timeout = '4321ms'");

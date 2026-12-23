@@ -1150,15 +1150,17 @@ final class PgWireConnection implements PgConnection {
         // A script is parsed as a whole: a mistake in it would also stop a
         // BEGIN in front of it. So what is owed goes alone, and it is next.
         _queue.addFirst(call);
+        // A script may run without a limit; what goes in front of it may not.
+        final latest = pgDeadline(_settings.queryTimeout);
         call = call.payer =
             _ScriptCall(
                 _statements.of('${transaction.owed.join(';')};'),
-                call.deadline,
+                min(call.deadline, latest),
                 transaction,
               )
               ..paying = _owedBy(transaction)
               ..work = call.work
-              ..latest = call.latest;
+              ..latest = latest;
       }
     }
     _active = call;

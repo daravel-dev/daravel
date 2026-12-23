@@ -351,6 +351,33 @@ void main() {
       expect(server.parsed['one'], before + 1);
     });
 
+    test('or not answered: a script without a limit does not wait for ever '
+        'for it', () async {
+      errors['BEGIN'] = () async {
+        await cancelled.future;
+        return Reply.error('57014', 'canceled');
+      };
+      final connection = await open(
+        queryTimeout: const Duration(milliseconds: 100),
+      );
+      await expectLater(
+        connection
+            .transaction((tx) => tx.script('one; two'))
+            .timeout(const Duration(seconds: 5)),
+        throwsA(isA<pg.PgException>()),
+      );
+      expect(server.seen, ['I BEGIN']);
+      await isAsNew(connection);
+    });
+
+    test('or too late to be sent: neither is the script', () async {
+      final connection = await open(queryTimeout: Duration.zero);
+      await connection.transaction((tx) async {
+        await expectLater(tx.script('one'), throwsA(isA<pg.PgException>()));
+      });
+      expect(server.seen, isEmpty);
+    });
+
     test('by a cancel', () async {
       errors['BEGIN'] = () async {
         await cancelled.future;
