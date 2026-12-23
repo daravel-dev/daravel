@@ -5,10 +5,12 @@ import 'package:daravel/daravel.dart';
 import 'package:test/test.dart';
 
 /// `CACHE_LIMITER=database` in a `DB.transaction` on the same connection: an
-/// error of the limiter is one of the transaction, which PostgreSQL has
-/// aborted by then, so it is thrown. Outside one the limiter counts by itself.
+/// error that ends the transaction, or for which `attempts:` starts it again,
+/// is thrown; on PostgreSQL that is every error of a query. After any other,
+/// and outside a transaction, the limiter counts by itself.
 ///
-/// On SQLite, and with `DARAVEL_TEST_PG` on PostgreSQL.
+/// On SQLite, and with `DARAVEL_TEST_PG` on PostgreSQL. MySQL and MariaDB:
+/// `packages/daravel_mysql/test/limiter_in_transaction_test.dart`.
 void main() {
   group('SQLite', () => _tests(null));
   final url = Platform.environment['DARAVEL_TEST_PG'];
@@ -85,30 +87,45 @@ void _tests(String? postgres) {
   );
 
   for (final MapEntry(key: name, value: call) in _calls.entries) {
-    test('$name: its error is the one of the transaction', () async {
-      await app.run(() async {
-        await expectLater(
-          DB.transaction(() async {
+    if (postgres == null) {
+      test('$name: the transaction goes on, and the limiter counts by '
+          'itself', () async {
+        await app.run(() async {
+          await DB.transaction(() async {
             await add();
             await call(limiter());
+            await DB.transaction(() => call(limiter()));
             await add();
-          }),
-          cause,
-        );
-        expect(await added(), 0);
-      });
-    });
-
-    test('$name: a savepoint around it keeps the transaction', () async {
-      await app.run(() async {
-        await DB.transaction(() async {
-          await add();
-          await expectLater(DB.transaction(() => call(limiter())), cause);
-          await add();
+          });
+          expect(await added(), 2);
         });
-        expect(await added(), 2);
       });
-    });
+    } else {
+      test('$name: its error is the one of the transaction', () async {
+        await app.run(() async {
+          await expectLater(
+            DB.transaction(() async {
+              await add();
+              await call(limiter());
+              await add();
+            }),
+            cause,
+          );
+          expect(await added(), 0);
+        });
+      });
+
+      test('$name: a savepoint around it keeps the transaction', () async {
+        await app.run(() async {
+          await DB.transaction(() async {
+            await add();
+            await expectLater(DB.transaction(() => call(limiter())), cause);
+            await add();
+          });
+          expect(await added(), 2);
+        });
+      });
+    }
 
     test('$name: no error without a transaction on the connection', () async {
       await app.run(() async {
@@ -127,6 +144,50 @@ void _tests(String? postgres) {
       });
     });
   }
+
+  test('a damaged entry is no error of the transaction', () async {
+    await app.run(() async {
+      await const CreateCacheTable().up(await Schema.builder());
+      await limiter().attempt('ann', 5, _decay);
+      await DB.table('cache').update({'value': '{'});
+      await DB.transaction(() async {
+        await limiter().attempts('ann', _decay);
+        await limiter().clear('ann');
+        await add();
+      });
+      expect(await added(), 1);
+    });
+  });
+
+  test('an error at which SQLite rolls back itself is thrown', () async {
+    await app.run(() async {
+      await const CreateCacheTable().up(await Schema.builder());
+      await limiter().attempt('ann', 5, _decay);
+      // As at a disk error: no transaction is open after it.
+      for (final event in ['INSERT', 'UPDATE', 'DELETE']) {
+        await DB.statement(
+          'CREATE TRIGGER gone_$event BEFORE $event ON cache '
+          "BEGIN SELECT RAISE(ROLLBACK, 'taken back'); END",
+        );
+      }
+      for (final call in <Future<void> Function()>[
+        () => limiter().attempt('ann', 5, _decay),
+        () => limiter().clear('ann'),
+      ]) {
+        await expectLater(
+          DB.transaction(() async {
+            await add();
+            await call();
+            await add();
+          }),
+          throwsA(
+            predicate<Object>((e) => '$e'.contains('taken back'), 'the error'),
+          ),
+        );
+      }
+      expect(await added(), 0);
+    });
+  }, skip: postgres != null ? 'of SQLite' : false);
 
   test('clear: a deadlock is tried again', () async {
     await app.run(() async {
