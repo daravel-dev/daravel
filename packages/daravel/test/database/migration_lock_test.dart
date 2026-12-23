@@ -5,6 +5,7 @@ import 'package:daravel/daravel.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
+import '../support/temp_directory.dart';
 import 'support/test_databases.dart';
 
 /// Two releases that migrate at once: the second waits for the first and
@@ -61,7 +62,7 @@ void main() {
 
       setUp(() async {
         base = Directory.systemTemp.createTempSync('daravel_migration_lock');
-        addTearDown(() => base.deleteSync(recursive: true));
+        addTearDown(() => deleteTempDirectory(base));
         await SchemaBuilder(await release().executor()).dropAllTables();
       });
 
@@ -198,7 +199,7 @@ void main() {
 
   test('a killed process leaves no lock behind', () async {
     final base = Directory.systemTemp.createTempSync('daravel_migration_kill');
-    addTearDown(() => base.deleteSync(recursive: true));
+    addTearDown(() => deleteTempDirectory(base));
     final path = p.join(base.path, 'app.sqlite');
     // Not `dart run`, which takes the SQLite library from the tests beside
     // this one (#1002).
@@ -307,7 +308,7 @@ void main() {
 
   test('a lock file that cannot be written is named', () async {
     final base = Directory.systemTemp.createTempSync('daravel_lock_file');
-    addTearDown(() => base.deleteSync(recursive: true));
+    addTearDown(() => deleteTempDirectory(base));
     final path = p.join(base.path, 'app.sqlite');
     // As a directory this user may not write to, for root too.
     Directory('$path-migrate').createSync();
@@ -328,7 +329,7 @@ void main() {
 
   test('a lock file of another user is no lock, and says so', () async {
     final base = Directory.systemTemp.createTempSync('daravel_lock_user');
-    addTearDown(() => base.deleteSync(recursive: true));
+    addTearDown(() => deleteTempDirectory(base));
     final path = p.join(base.path, 'app.sqlite');
     final lock = File('$path-migrate')..createSync();
     Process.runSync('chmod', ['444', lock.path]);
