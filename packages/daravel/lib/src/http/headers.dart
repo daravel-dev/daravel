@@ -9,7 +9,7 @@ import '../foundation/loggable.dart';
 final class Headers implements Loggable {
   /// Creates headers from a map whose values are `String` or `List<String>`.
   Headers([Map<String, Object>? initial])
-    : _values = <String, List<String>>{},
+    : _read = <String, List<String>>{},
       _sharesLists = false {
     initial?.forEach((name, value) {
       if (value is List<String>) {
@@ -53,11 +53,60 @@ final class Headers implements Loggable {
   }
 
   Headers._shared(Map<String, List<String>> values)
-    : _values = Map<String, List<String>>.of(values),
+    : _read = Map<String, List<String>>.of(values),
       _sharesLists = true;
 
+  /// The [count] fields of a request as they came, which nobody has read
+  /// yet: in [bytes] one after the other from [from] on, each as the length
+  /// of its name and that of its value (32 bits, little endian), the name in
+  /// any case and the value, a byte a character. Who wrote them down has
+  /// checked both: the name is a token, and the value holds no control
+  /// character but tabs. They are copied, so [bytes] may be written over.
+  ///
+  /// A field that is asked for by its name becomes a string then; all of
+  /// them only for who goes through them or changes one. A browser sends
+  /// over a dozen, and an application reads two or three.
+  @internal
+  Headers.unread(Uint8List bytes, {required int from, required int count})
+    : _unread = _Unread(bytes, from, count),
+      _sharesLists = false;
+
+  /// The fields of a request until [_values] is made of them.
+  _Unread? _unread;
+
+  /// How many bytes the fields took that [Headers.unread] was given, while
+  /// nobody has read all of them.
+  @internal
+  int get unreadLength => _unread?.fields.length ?? 0;
+
+  /// Whether the fields of the request are as they came and at most [count],
+  /// none of them above [line] bytes, and all together at most [total] with
+  /// the [requestLine]: what the server asks of every request.
+  @internal
+  bool isUnreadWithin({
+    required int requestLine,
+    required int? total,
+    required int? line,
+    required int? count,
+  }) => switch (_unread) {
+    null => false,
+    final unread =>
+      (count == null || unread.count <= count) &&
+          (line == null || unread.largest <= line) &&
+          (total == null || requestLine + unread.size <= total),
+  };
+
   /// The values by lower-cased name; no list is empty.
-  final Map<String, List<String>> _values;
+  Map<String, List<String>> get _values => _read ?? _readAll();
+  Map<String, List<String>>? _read;
+
+  Map<String, List<String>> _readAll() {
+    final unread = _unread!;
+    _unread = null;
+    final values = _read = <String, List<String>>{};
+    unread.forEach(add);
+    return values;
+  }
 
   /// Whether a list of [_values] may be in another [Headers] too ([copy]):
   /// it is then replaced, never changed.
@@ -83,6 +132,9 @@ final class Headers implements Loggable {
   /// in lower case, as nearly every caller writes it, is found as it is.
   @internal
   List<String>? valuesOf(String name) {
+    if (_unread case final unread?) {
+      return unread.find(name);
+    }
     final values = _values[name];
     if (values != null || _isLowerToken(name)) {
       return values;
@@ -256,4 +308,120 @@ final class Headers implements Loggable {
     for (final MapEntry(:key, :value) in _values.entries)
       key: value.length == 1 ? value.single : List.of(value),
   };
+}
+
+/// The fields of a request as [Headers.unread] describes them.
+final class _Unread {
+  _Unread(Uint8List bytes, int from, this.count) {
+    final data = ByteData.sublistView(bytes);
+    var at = from;
+    for (var i = 0; i < count; i++) {
+      final name = data.getUint32(at, Endian.little);
+      final both = name + data.getUint32(at + 4, Endian.little);
+      size += both;
+      if (both > largest) {
+        largest = both;
+      }
+      _marks |= _mark(name, bytes[at + _head]);
+      at += _head + both;
+    }
+    fields = Uint8List(at - from)..setRange(0, at - from, bytes, from);
+    _lengths = ByteData.sublistView(fields);
+  }
+
+  /// The two lengths in front of a field.
+  static const int _head = 8;
+
+  late final Uint8List fields;
+
+  /// [fields], to read the lengths from.
+  late final ByteData _lengths;
+
+  final int count;
+
+  /// The bytes of all names and values, and of the largest field.
+  int size = 0;
+  int largest = 0;
+
+  /// The [_mark] of every name: one whose mark is not in here is not there,
+  /// which is so for most names a server asks for.
+  int _marks = 0;
+
+  /// One bit of 64 for a name of [length] characters that starts with
+  /// [first], in either case.
+  static int _mark(int length, int first) =>
+      1 << ((length * 7 + (first | 0x20)) & 63);
+
+  /// What was found so far: a body's type is asked for five times on its way.
+  _Found? _found;
+
+  int _length(int at) => _lengths.getUint32(at, Endian.little);
+
+  void forEach(void Function(String name, String value) each) {
+    for (var at = 0; at < fields.length;) {
+      final value = at + _head + _length(at);
+      final end = value + _length(at + 4);
+      each(
+        String.fromCharCodes(fields, at + _head, value),
+        String.fromCharCodes(fields, value, end),
+      );
+      at = end;
+    }
+  }
+
+  /// The values of [name], null when it is not there.
+  List<String>? find(String name) {
+    if (name.isEmpty) {
+      return null;
+    }
+    if (name.codeUnitAt(0) > 0x7F) {
+      // Of two letters past ASCII that is a `k`, an `i`.
+      name = name.toLowerCase();
+    }
+    if (_marks & _mark(name.length, name.codeUnitAt(0)) == 0) {
+      return null;
+    }
+    for (var one = _found; one != null; one = one.next) {
+      if (one.name == name) {
+        return one.values;
+      }
+    }
+    final lower = Headers._isLowerToken(name) ? name : name.toLowerCase();
+    List<String>? values;
+    for (var at = 0; at < fields.length;) {
+      final from = at + _head;
+      final value = from + _length(at);
+      final end = value + _length(at + 4);
+      if (value - from == lower.length && _isNamed(from, lower)) {
+        (values ??= <String>[]).add(String.fromCharCodes(fields, value, end));
+      }
+      at = end;
+    }
+    if (values != null) {
+      _found = _Found(name, values, _found);
+    }
+    return values;
+  }
+
+  bool _isNamed(int from, String name) {
+    for (var i = 0; i < name.length; i++) {
+      var unit = fields[from + i];
+      if (unit >= 0x41 && unit <= 0x5A) {
+        unit |= 0x20;
+      }
+      if (unit != name.codeUnitAt(i)) {
+        return false;
+      }
+    }
+    return true;
+  }
+}
+
+/// The [values] of a field that was asked for as [name].
+final class _Found {
+  _Found(this.name, this.values, this.next);
+
+  final String name;
+  final List<String> values;
+  final _Found? next;
 }
