@@ -1746,10 +1746,8 @@ final class ServerEngine {
   /// read it. That is also for each one there is more to: a path that is
   /// never refused or that `dart:io` may read as another one, a method that
   /// is not plain letters, a `HEAD`, whose answer has no body.
+  /// Asked only while the server is overloaded.
   Uint8List? _refuseUnread(Uint8List request) {
-    if (!_overloaded || _stopping) {
-      return null;
-    }
     const space = 0x20;
     const slash = 0x2f;
     var at = 0;
@@ -1980,6 +1978,7 @@ final class ServerEngine {
       wrap: (connection) => RequestFramingSocket(
         connection,
         refusal: _refuseUnread,
+        refuses: () => _overloaded && !_stopping,
         idleTimeout: options.idleTimeout,
       ),
     );

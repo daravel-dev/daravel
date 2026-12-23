@@ -803,6 +803,7 @@ final class RequestFramingSocket extends Stream<Uint8List> implements Socket {
     this._inner, {
     this.stallCheck = defaultStallCheck,
     this._refusal,
+    this._refuses,
     Duration? idleTimeout,
   }) : _peer = _peerOf(_inner),
        _unseenUs = idleTimeout == null ? null : idleTimeout.inMicroseconds ~/ 2;
@@ -820,13 +821,21 @@ final class RequestFramingSocket extends Stream<Uint8List> implements Socket {
   /// while a response is under way), and only while [_mayRefuse].
   final Uint8List? Function(Uint8List request)? _refusal;
 
+  /// Whether requests are refused at all just now, or always without it:
+  /// asked first, so that a request costs next to nothing more while none
+  /// is.
+  final bool Function()? _refuses;
+
   /// For how long `dart:io` may be shown nothing of a connection in use: it
   /// closes one that it takes for idle, and knows only of what it reads.
   /// Half of its idle timeout, or `null` when it has none.
   final int? _unseenUs;
 
-  /// When `dart:io` was last given something, on [_clock].
+  /// When `dart:io` was last given a request, on [_clock]; [_unknown] when
+  /// that was while none was refused, and nobody looked at the clock. The
+  /// next one is then left to `dart:io`.
   int _seenUs = _clock.elapsedMicroseconds;
+  static const int _unknown = -1;
   static final Stopwatch _clock = Stopwatch()..start();
 
   /// How many requests were refused since then. `dart:io` reads no request
@@ -843,7 +852,9 @@ final class RequestFramingSocket extends Stream<Uint8List> implements Socket {
     final unseenUs = _unseenUs;
     return _unseen < _mostUnseen &&
         !_ending &&
-        (unseenUs == null || _clock.elapsedMicroseconds - _seenUs < unseenUs);
+        (unseenUs == null ||
+            (_seenUs != _unknown &&
+                _clock.elapsedMicroseconds - _seenUs < unseenUs));
   }
 
   /// The writes under way, failed by [_failPending].
@@ -975,9 +986,16 @@ final class RequestFramingSocket extends Stream<Uint8List> implements Socket {
       .transform(
         StreamTransformer<Uint8List, Uint8List>.fromHandlers(
           handleData: (bytes, sink) {
-            final (:handed, :isWhole) = _framing.takeWhole(bytes);
             final refusal = _refusal;
-            if (isWhole && refusal != null) {
+            if (refusal == null || !(_refuses?.call() ?? true)) {
+              _seenUs = _unknown;
+              if (_framing.take(bytes) case final handed?) {
+                sink.add(handed);
+              }
+              return;
+            }
+            final (:handed, :isWhole) = _framing.takeWhole(bytes);
+            if (isWhole) {
               if (_mayRefuse) {
                 if (refusal(bytes) case final answer?) {
                   _unseen++;
