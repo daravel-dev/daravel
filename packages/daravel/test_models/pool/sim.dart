@@ -19,6 +19,16 @@ final class World {
   /// The deadlines that count without a timer.
   Iterable<int> Function() deadlines = () => const <int>[];
 
+  /// Whether the server refused a connection a moment ago. That this is over
+  /// is an event, not a time.
+  bool isPaused = false;
+
+  /// Whether the pool has yet to ask again after that, an event as well.
+  bool asksAgain = false;
+
+  /// How often it has: a few times, not for ever before one deadline.
+  int asked = 0;
+
   /// What nobody caught.
   final List<Object> uncaught = <Object>[];
 
@@ -41,7 +51,7 @@ final class World {
   /// A little later, but before the next deadline: only [ring] reaches one. So
   /// the order of the times is all that counts, and not how far apart they are.
   void _goOn() {
-    var step = 1 << 20;
+    var step = 1 << 25;
     for (final due in timers.map((one) => one.due).followedBy(deadlines())) {
       if (due > now) {
         step = min(step, (due - now) ~/ 2);
@@ -131,12 +141,18 @@ final class PgException implements Exception {
   String toString() => message;
 }
 
+/// What a server without a connection left says.
+const String noneLeft = 'No connection left.';
+
+bool hasNoConnectionLeft(Object error) =>
+    error is PgException && error.message == noneLeft;
+
 bool endsConnection(Object error) =>
     error is PgException && error.severity == Severity.fatal;
 
 /// How long anybody waits: much longer than all events take together, and much
 /// shorter than a connection may live.
-const int limit = 1 << 28;
+const int limit = 1 << 32;
 
 const String pgPoolTimeout = 'Failed to acquire pool lock.';
 

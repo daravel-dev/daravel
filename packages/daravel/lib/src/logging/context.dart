@@ -1,3 +1,5 @@
+import 'package:meta/meta.dart';
+
 import '../foundation/container.dart';
 
 /// Data of one request, job or command (Laravel 11's `Context`).
@@ -115,13 +117,25 @@ abstract final class Context {
   /// The whole hidden context.
   static Map<String, Object?> allHidden() => Map.unmodifiable(current.hidden);
 
+  /// What a queued job carries (`null` when empty).
+  @internal
+  static Map<String, Object?>? get carried {
+    try {
+      final scope = Container.current.currentScope;
+      return (scope == null ? _isolate : scope.record<ContextRepository>())
+          ?.dehydrate();
+    } on StateError {
+      return _isolate.dehydrate();
+    }
+  }
+
   /// Visible entries without creating a repository (for log records).
   static Map<String, Object?> get forLogging {
     try {
       final scope = Container.current.currentScope;
       return scope == null
           ? _isolate.data
-          : scope.get<ContextRepository>()?.data ?? const {};
+          : scope.record<ContextRepository>()?.data ?? const {};
     } on StateError {
       return _isolate.data;
     }

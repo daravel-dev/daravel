@@ -44,10 +44,35 @@ enum Lifetime {
 }
 
 final class _Binding {
-  const _Binding(this.lifetime, this.factory);
+  const _Binding(this.lifetime, this.factory, {this.keepsScoped = false});
 
   final Lifetime lifetime;
   final Factory<Object> factory;
+  final bool keepsScoped;
+}
+
+/// A singleton while its factory runs. It outlives [scope], so nothing of
+/// that scope may go into it: the next request would get it too.
+final class _SingletonBuild {
+  _SingletonBuild(this.container, this.key, this.scope)
+    : _start = container._resolutionStack.length;
+
+  final Container container;
+  final BindingKey key;
+
+  /// The scope the singleton was asked for in. A scope the factory opens
+  /// itself is another one, and ends with what it made.
+  final Scope? scope;
+  final int _start;
+
+  Never refuse(BindingKey scoped) {
+    final built = container._resolutionStack.skip(_start);
+    throw ScopeRequiredException(
+      scoped,
+      singleton: key,
+      path: [if (built.isEmpty) key, ...built, scoped],
+    );
+  }
 }
 
 /// The IoC container (BLUEPRINT_V2 §7.1.1, ADR-001).
@@ -80,6 +105,11 @@ final class Container {
   final Map<Type, void Function(Container)> _deferred = {};
   final List<BindingKey> _resolutionStack = [];
 
+  /// The singleton being built now, if any. Factories are synchronous, so
+  /// one field serves the isolate; the scope is the zone's, whichever
+  /// container opened it, so it is not a field of one container.
+  static _SingletonBuild? _building;
+
   // ---------------------------------------------------------------------------
   // Registration
   // ---------------------------------------------------------------------------
@@ -92,8 +122,27 @@ final class Container {
   }
 
   /// Registers a lazily constructed singleton (one instance per isolate).
-  void singleton<T extends Object>(Factory<T> factory, {String? name}) =>
-      _register<T>(Lifetime.singleton, factory, name);
+  ///
+  /// The first request, job or command that asks for it builds it, and all
+  /// later ones get the same instance. So [factory] is refused what belongs
+  /// to that first one only, a [scoped] binding or a value of its [Scope]
+  /// ([Scope.get], `Request.current`, the user), with a
+  /// [ScopeRequiredException]; what it builds from a [bind] counts as the
+  /// singleton. Register the service with [scoped], or let it keep the
+  /// container and ask when it is used:
+  ///
+  /// ```dart
+  /// c.singleton((c) => Reports(c)); // later: _container.make<Tenant>()
+  /// ```
+  ///
+  /// With [keepsScoped] the factory may take them, and every later request
+  /// gets those of the first.
+  void singleton<T extends Object>(
+    Factory<T> factory, {
+    String? name,
+    bool keepsScoped = false,
+  }) =>
+      _register<T>(Lifetime.singleton, factory, name, keepsScoped: keepsScoped);
 
   /// Registers a transient binding (a new instance on each [make]).
   void bind<T extends Object>(Factory<T> factory, {String? name}) =>
@@ -106,11 +155,12 @@ final class Container {
   void _register<T extends Object>(
     Lifetime lifetime,
     Factory<T> factory,
-    String? name,
-  ) {
+    String? name, {
+    bool keepsScoped = false,
+  }) {
     final key = BindingKey(T, name);
     _instances.remove(key);
-    _bindings[key] = _Binding(lifetime, factory);
+    _bindings[key] = _Binding(lifetime, factory, keepsScoped: keepsScoped);
   }
 
   /// Decorates the binding for [T]: [decorator] receives the resolved
@@ -123,7 +173,10 @@ final class Container {
     final key = _canonical(BindingKey(T, name));
     final existing = _instances[key];
     if (existing != null) {
-      _instances[key] = decorator(existing as T, this);
+      _instances[key] = _forSingleton(
+        key,
+        () => decorator(existing as T, this),
+      );
       return;
     }
     _extenders
@@ -148,7 +201,9 @@ final class Container {
   ];
 
   /// Registers a callback invoked after any instance of [T] is constructed
-  /// by the container (not for instances registered via [instance]).
+  /// by the container (not for instances registered via [instance]). For a
+  /// singleton it is part of the making: it gets nothing of the scope, as the
+  /// factory does.
   void resolving<T extends Object>(
     void Function(T instance, Container container) hook,
   ) {
@@ -221,6 +276,9 @@ final class Container {
     if (scope != null) {
       final scopedInstance = scope._get(key);
       if (scopedInstance != null) {
+        if (_building != null) {
+          scope._refuseSingleton(key);
+        }
         return scopedInstance;
       }
     }
@@ -246,7 +304,7 @@ final class Container {
 
     switch (binding.lifetime) {
       case .singleton:
-        final created = _build(key, binding);
+        final created = _buildSingleton(key, binding);
         _instances[key] = created;
         return created;
       case .transient:
@@ -255,6 +313,10 @@ final class Container {
         if (scope == null) {
           throw ScopeRequiredException(key);
         }
+        scope
+          .._refuseSingleton(key)
+          // Before the factory: nothing would dispose of what it opens.
+          .._ensureActive();
         final created = _build(key, binding);
         scope._put(key, created);
         return created;
@@ -273,6 +335,23 @@ final class Container {
   /// Returns the cached singleton/instance for [T] without constructing it.
   T? resolved<T extends Object>({String? name}) =>
       _instances[BindingKey(T, name)] as T?;
+
+  /// Runs [build], which makes the singleton [key] or decorates it.
+  T _forSingleton<T>(BindingKey key, T Function() build) {
+    final outer = _building;
+    _building = _bindings[key]?.keepsScoped ?? false
+        ? null
+        : _SingletonBuild(this, key, currentScope);
+    try {
+      return build();
+    } finally {
+      _building = outer;
+    }
+  }
+
+  // Not in [_makeByKey], where a closure would cost every call an allocation.
+  Object _buildSingleton(BindingKey key, _Binding binding) =>
+      _forSingleton(key, () => _build(key, binding));
 
   Object _build(BindingKey key, _Binding binding) {
     if (_resolutionStack.contains(key)) {
@@ -293,6 +372,16 @@ final class Container {
       _resolutionStack.removeLast();
     }
   }
+
+  /// Builds each registered singleton anew, as its first [make] does, by its
+  /// key; what is made is not kept. For the tests that build every one of
+  /// them inside a request.
+  @internal
+  Map<BindingKey, Object Function()> get singletonFactories => {
+    for (final MapEntry(:key, :value) in _bindings.entries)
+      if (value.lifetime == Lifetime.singleton)
+        key: () => _buildSingleton(key, value),
+  };
 
   // ---------------------------------------------------------------------------
   // Scopes & zones
@@ -608,13 +697,42 @@ final class Scope {
     _instances[key] = value;
   }
 
-  /// Returns the scoped instance of [T], if one was created or [put].
-  T? get<T extends Object>({String? name}) =>
-      _instances[BindingKey(T, name)] as T?;
+  /// Throws [ScopeRequiredException] when a singleton is being built in this
+  /// scope: it must not keep [key] of it.
+  void _refuseSingleton(BindingKey key) {
+    final building = Container._building;
+    if (building != null && identical(building.scope, this)) {
+      building.refuse(key);
+    }
+  }
 
-  /// Stores [instance] as the scoped instance of [T].
-  void put<T extends Object>(T instance, {String? name}) =>
-      _put(BindingKey(T, name), instance);
+  /// Returns the scoped instance of [T], if one was created or [put].
+  ///
+  /// Throws a [ScopeRequiredException] in the factory of a singleton, which
+  /// outlives this scope ([Container.singleton]).
+  T? get<T extends Object>({String? name}) {
+    final key = BindingKey(T, name);
+    _refuseSingleton(key);
+    return _instances[key] as T?;
+  }
+
+  /// Stores [instance] as the scoped instance of [T]. Not in the factory of
+  /// a singleton, as [get].
+  void put<T extends Object>(T instance, {String? name}) {
+    final key = BindingKey(T, name);
+    _refuseSingleton(key);
+    _put(key, instance);
+  }
+
+  /// [get] for the framework's records of the work itself (the log context,
+  /// the time spent in queries), which go into no instance: a factory of a
+  /// singleton may log and query.
+  @internal
+  T? record<T extends Object>() => _instances[BindingKey(T)] as T?;
+
+  /// [put], for what [record] reads.
+  @internal
+  void putRecord<T extends Object>(T instance) => _put(BindingKey(T), instance);
 
   /// Registers a callback executed (LIFO) when the scope is disposed.
   void onDispose(FutureOr<void> Function() callback) {

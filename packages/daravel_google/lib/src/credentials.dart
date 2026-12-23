@@ -177,13 +177,13 @@ final class ServiceAccountCredentials implements GoogleCredentials {
     if (current != null && !current.expired()) {
       return current.accessToken;
     }
-    final fetching = _fetching ??= SharedResult(() async {
+    final fetching = _fetching ??= SharedResult.detached(() async {
       try {
         return _token = await account.token(scopes: scopes, subject: subject);
       } finally {
         _fetching = null;
       }
-    });
+    }, name: 'google token');
     return (await fetching.value).accessToken;
   }
 }

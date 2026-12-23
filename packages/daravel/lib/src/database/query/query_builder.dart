@@ -1238,7 +1238,10 @@ final class QueryBuilder {
       // throws: that error is not one to share.
       return read();
     }
-    final pending = _versionReads[driver] ??= SharedResult(read);
+    final pending = _versionReads[driver] ??= SharedResult.detached(
+      read,
+      name: 'server version',
+    );
     try {
       return await pending.value;
     } finally {

@@ -1752,6 +1752,11 @@ ctor PoolExhaustedException.new(0) required String
 ctor PoolExhaustedException.new(1) required Duration
 ctor PoolExhaustedException.new(bindings:) optional List<Object?> = const <Object?>[]
 ctor PoolExhaustedException.new(sql:) optional String = ''
+ctor PoolExhaustedException.refused generative
+ctor PoolExhaustedException.refused(0) required String
+ctor PoolExhaustedException.refused(1) required Object
+ctor PoolExhaustedException.refused(bindings:) optional List<Object?> = const <Object?>[]
+ctor PoolExhaustedException.refused(sql:) optional String = ''
 ctor PoolReportingDriver.new generative
 ctor PoolUsage.new const generative
 ctor PoolUsage.new(idle:) optional int?
@@ -2347,6 +2352,8 @@ ctor ScopeDisposeException.new(0) required String
 ctor ScopeDisposeException.new(1) required List<Object>
 ctor ScopeRequiredException.new generative
 ctor ScopeRequiredException.new(0) required BindingKey
+ctor ScopeRequiredException.new(path:) optional List<BindingKey> = const <BindingKey>[]
+ctor ScopeRequiredException.new(singleton:) optional BindingKey?
 ctor SecurityHeadersMiddleware.new const generative
 ctor SecurityHeadersMiddleware.new(contentSecurityPolicy:) optional Csp?
 ctor SecurityHeadersMiddleware.new(frameOptions:) optional String = 'DENY'
@@ -2493,6 +2500,9 @@ ctor ShadowParityRunner.new(normalizeKeys:) optional Set<String> Function(Reques
 ctor ShadowParityRunner.new(onDrift:) optional void Function(ShadowParityDrift)?
 ctor ShadowParityRunner.new(random:) optional Random?
 ctor ShadowParityRunner.new(sampleRate:) required double
+ctor SharedResult.detached generative
+ctor SharedResult.detached(0) required Future<T> Function()
+ctor SharedResult.detached(name:) required String
 ctor SharedResult.new generative
 ctor SharedResult.new(0) required Future<T> Function()
 ctor ShouldBroadcast.new generative
@@ -4183,6 +4193,7 @@ lib database_driver.dart RowBuffer
 lib database_driver.dart RowBufferSize
 lib database_driver.dart StatementCache
 lib database_driver.dart TransactionLevel
+lib database_driver.dart fullServerWarning
 lib foundation.dart App
 lib foundation.dart AppConfig
 lib foundation.dart Application
@@ -6590,6 +6601,7 @@ member Container.setRoot static method -> void
 member Container.setRoot(0) required Container?
 member Container.singleton method <T extends Object> -> void
 member Container.singleton(0) required T Function(Container)
+member Container.singleton(keepsScoped:) optional bool = false
 member Container.singleton(name:) optional String?
 member Container.tag method <T extends Object> -> void
 member Container.tag(0) required String
@@ -15214,6 +15226,8 @@ member Scope.put(name:) optional String?
 member ScopeDisposeException.errors field final List<Object>
 member ScopeDisposeException.scopeName field final String
 member ScopeRequiredException.key field final BindingKey
+member ScopeRequiredException.path field final List<BindingKey>
+member ScopeRequiredException.singleton field final BindingKey?
 member ScopedFeatures.activate method -> Future<void>
 member ScopedFeatures.activate(0) required String
 member ScopedFeatures.activate(1) optional Object? = true
@@ -16818,6 +16832,11 @@ top formatPhpDate(0) required DateTime
 top formatPhpDate(1) required String
 top fragment function -> Fragment
 top fragment(0) required List<Object?>
+top fullServerWarning function -> String
+top fullServerWarning(0) required String
+top fullServerWarning(1) required Object
+top fullServerWarning(connections:) required int
+top fullServerWarning(wanted:) required int
 top guestRedirectFor function -> String?
 top guestRedirectFor(0) required Request
 top guestRedirectFor(redirectTo:) optional String?
