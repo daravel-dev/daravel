@@ -201,7 +201,7 @@ final class ChaosWorld {
   final bool tls;
 
   static int _worlds = 0;
-  late final String app = 'chaos_${pid}_${_worlds++}';
+  late final String app = 'chaos-$pid-${_worlds++}-';
 
   late PostgresDriver driver;
   late DatabaseManager db;
@@ -331,7 +331,7 @@ final class ChaosWorld {
   /// The server sessions of the application, by pid.
   Future<Map<int, String>> sessions() async => {
     for (final row in await see(
-      'SELECT pid, state, query FROM pg_stat_activity '
+      'SELECT pid, state, left(query, 60) AS query FROM pg_stat_activity '
       "WHERE application_name LIKE '$app%'",
     ))
       row['pid']! as int: '${row['state']}: ${row['query']}',

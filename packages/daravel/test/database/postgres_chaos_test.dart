@@ -318,13 +318,19 @@ void main() {
             if (step.isBig && random.nextInt(4) != 0) {
               continue;
             }
-            final before = broken.length;
+            await _connectionTable();
+            final found = <String>[];
             final size = await measure(world, step);
+            found.addAll([
+              for (final violation in world.violations)
+                '${step.name} without a fault: $violation',
+            ]);
             for (var j = 0; j < 4; j++) {
-              await hurt(world, step, randomChaos(random, step, size), broken);
+              await hurt(world, step, randomChaos(random, step, size), found);
               tally['runs'] = (tally['runs'] ?? 0) + 1;
             }
-            for (final text in broken.skip(before).toList()) {
+            for (final text in found) {
+              broken.add(text);
               print('BROKEN (pool ${world.pool}) $text');
             }
           }
@@ -332,7 +338,7 @@ void main() {
           await world.close();
           for (final violation in world.violations) {
             broken.add('close: $violation');
-            print('BROKEN ${broken.last}');
+            print('BROKEN close: $violation');
           }
           world.tally.forEach((k, v) => tally[k] = (tally[k] ?? 0) + v);
         }
@@ -347,6 +353,17 @@ void main() {
     skip: seconds == 0 ? 'DARAVEL_CHAOS_SECONDS is not set' : null,
     timeout: Timeout(Duration(seconds: seconds + 300)),
   );
+}
+
+/// Waits while the kernel's table of connections, which every program on the
+/// machine shares, is filling up: a closed connection stays in it for two
+/// minutes.
+Future<void> _connectionTable() async {
+  final count = File('/proc/sys/net/netfilter/nf_conntrack_count');
+  while (count.existsSync() &&
+      (int.tryParse(count.readAsStringSync().trim()) ?? 0) > 80000) {
+    await Future<void>.delayed(const Duration(seconds: 5));
+  }
 }
 
 /// The bytes that [step] sends and gets when nothing is wrong.
