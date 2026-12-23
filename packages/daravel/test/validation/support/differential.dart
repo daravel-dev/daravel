@@ -1489,7 +1489,37 @@ final class Differential {
       then = await before(writable);
     }
     stats?.count(c, then, renamed: renamed, kept: kept);
-    return now.differsFrom(then);
+    final difference = now.differsFrom(then);
+    if (difference != null && _leavesOutElements(plain)) {
+      stats?.elementsLeftOut++;
+      return null;
+    }
+    return difference;
+  }
+
+  /// Whether an exclude rule of [c] can leave out an element of a list. The
+  /// frozen copy leaves it in place, so it is no reference for what follows
+  /// (`excluded_elements_test.dart` has the rules for it).
+  static bool _leavesOutElements(DiffCase c) {
+    for (final MapEntry(:key, value: specs) in c.rules.entries) {
+      final written = '$specs';
+      if (!written.contains('exclude')) {
+        continue;
+      }
+      if (written.contains('Each')) {
+        return true;
+      }
+      for (final path in PathPattern.parse(key).expand(c.data)) {
+        Object? held = c.data;
+        for (final segment in path.segments) {
+          if (held is List) {
+            return true;
+          }
+          held = held is Map ? held[segment.key] : null;
+        }
+      }
+    }
+    return false;
   }
 
   static const String _cannotModify = 'Unsupported operation: Cannot modify';
@@ -1621,6 +1651,10 @@ final class DiffStats {
   /// The exceptions thrown, by their type.
   final Map<String, int> exceptions = {};
 
+  /// Cases that differ where an exclude rule can leave out an element of a
+  /// list, for which the frozen copy is no reference.
+  int elementsLeftOut = 0;
+
   /// Keys holding a dot or an asterisk that both copies were given as
   /// they are, and those renamed first ([plainKeys]).
   int keptKeys = 0;
@@ -1675,6 +1709,8 @@ final class DiffStats {
         '$notBuilt threw in the constructor); validated() held something in '
         '$validatedSomething, a rule or a forEach callback wrote down what it '
         'was shown in $shown\n'
+        '  differ where an exclude rule can leave out an element: '
+        '$elementsLeftOut\n'
         '  exceptions, the same from both: $exceptions\n'
         '  path API calls compared without a validator: $direct sets\n'
         '  data keys with a dot or an asterisk: $keptKeys compared as they '

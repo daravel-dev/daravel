@@ -7,19 +7,15 @@ import 'input_path.dart';
 ///
 /// Not exported.
 final class ValidatedShape {
-  /// A tree of no keys. The attributes in [excluded] are not there, those in
-  /// [unnamed] are not named by their own rule key, and those in [parents]
-  /// have an `array` rule their key does not show. With [wholeParents] a map
-  /// or list is given whole whatever is named below it.
+  /// A tree of no keys. The attributes in [unnamed] are not named by their
+  /// own rule key, and those in [parents] have an `array` rule their key does
+  /// not show. With [wholeParents] a map or list is given whole whatever is
+  /// named below it.
   ValidatedShape({
-    required this.excluded,
     required this.unnamed,
     required this.parents,
     required this.wholeParents,
   });
-
-  /// The attributes the exclude rules left out.
-  final Set<InputPath> excluded;
 
   /// The attributes whose rules are for their keys only.
   final Set<InputPath> unnamed;
@@ -30,8 +26,7 @@ final class ValidatedShape {
   /// Whether a parent is given whole.
   final bool wholeParents;
 
-  late final bool _tracks =
-      excluded.isNotEmpty || unnamed.isNotEmpty || parents.isNotEmpty;
+  late final bool _tracks = unnamed.isNotEmpty || parents.isNotEmpty;
 
   final _Node _root = _Node();
   final List<PathSegment> _path = [];
@@ -60,6 +55,17 @@ final class ValidatedShape {
     }
   }
 
+  /// Leaves out the attribute at [path]: an exclude rule did. With [gap] it
+  /// is an element of a list, which has a gap in its place.
+  void leaveOut(InputPath path, {required bool gap}) {
+    var node = _root;
+    for (final segment in path.segments) {
+      node.gapsBelow |= gap;
+      node = (node.keys ??= {})[segment.key] ??= _Node();
+    }
+    node.leftOut = true;
+  }
+
   /// What is named of [input]: each level the shape it has there, its keys
   /// in the order the rules name them. An element of a list with nothing
   /// named, before one that has, is `null`.
@@ -79,13 +85,13 @@ final class ValidatedShape {
 
   /// What [node] names of [value], the attribute at [_path].
   Object? _given(_Node node, Object? value) {
+    if (node.leftOut) {
+      return _nothing;
+    }
     var named = node.order != _never;
     var parent = node.parent;
     if (_tracks) {
       final path = InputPath(_path);
-      if (excluded.contains(path)) {
-        return _nothing;
-      }
       named = named && !unnamed.contains(path);
       parent = parent || parents.contains(path);
     }
@@ -97,7 +103,7 @@ final class ValidatedShape {
       _order = node.order;
       return value;
     }
-    if (wholeParents || !parent) {
+    if (wholeParents || !parent || !node.namesBelow) {
       var order = node.order;
       if (node.firstBelow < order) {
         // A key below it came first, so its place is there.
@@ -105,7 +111,9 @@ final class ValidatedShape {
           order = _order;
         }
       }
-      final whole = !wholeParents && (node.partsBelow || parents.isNotEmpty)
+      final whole =
+          node.gapsBelow ||
+              !wholeParents && (node.partsBelow || parents.isNotEmpty)
           ? _whole(node, value)
           : value;
       _order = order;
@@ -123,9 +131,6 @@ final class ValidatedShape {
       return _nothing;
     }
     _order = node.order;
-    if (!node.namesBelow) {
-      return value;
-    }
     return value is List<Object?> ? <Object?>[] : <String, Object?>{};
   }
 
@@ -171,7 +176,7 @@ final class ValidatedShape {
           final segment = PathSegment(key);
           final index = segment.indexIn(value.length);
           if (index == null) {
-            _miss(segment, next);
+            _miss(next);
           } else if (any == null) {
             put(index, _below(segment, next, value[index]));
           }
@@ -182,9 +187,7 @@ final class ValidatedShape {
     }
     if (value is! Map<Object?, Object?>) {
       if (keys != null) {
-        for (final MapEntry(:key, value: next) in keys.entries) {
-          _miss(_tracks ? PathSegment(key) : null, next);
-        }
+        keys.values.forEach(_miss);
       }
       return _nothing;
     }
@@ -213,7 +216,7 @@ final class ValidatedShape {
         if (key is String || value.containsKey(name)) {
           put(name, _below(segment, next, value[name]));
         } else {
-          _miss(segment, next);
+          _miss(next);
         }
       }
     }
@@ -222,7 +225,7 @@ final class ValidatedShape {
         final segment = _tracks ? PathSegment(key) : null;
         final child = value[key];
         if (child == null && !value.containsKey(key)) {
-          _miss(segment, next);
+          _miss(next);
         } else if (any == null) {
           put(key, _below(segment, next, child));
         }
@@ -260,26 +263,16 @@ final class ValidatedShape {
     return given;
   }
 
-  /// The input has nothing at [segment]: whether [node], or a key without a
+  /// The input has nothing at [node]: whether it, or a key without a
   /// wildcard below it, names something there that was not left out.
-  void _miss(PathSegment? segment, _Node node) {
-    if (_missed) {
+  void _miss(_Node node) {
+    if (_missed || node.leftOut) {
       return;
     }
-    if (segment != null) {
-      _path.add(segment);
-    }
-    if (excluded.isEmpty || !excluded.contains(InputPath(_path))) {
-      if (node.order != _never) {
-        _missed = true;
-      } else if (node.keys case final keys?) {
-        for (final MapEntry(:key, value: next) in keys.entries) {
-          _miss(_tracks ? PathSegment(key) : null, next);
-        }
-      }
-    }
-    if (segment != null) {
-      _path.removeLast();
+    if (node.order != _never) {
+      _missed = true;
+    } else {
+      node.keys?.values.forEach(_miss);
     }
   }
 
@@ -292,7 +285,7 @@ final class ValidatedShape {
         return child;
       }
       final segment = _tracks ? PathSegment(key) : null;
-      if (next.order != _never) {
+      if (next.order != _never || next.leftOut) {
         return _below(segment, next, child);
       }
       if (child is! Map<Object?, Object?> && child is! List<Object?>) {
@@ -312,16 +305,25 @@ final class ValidatedShape {
       final copy = <Object?>[];
       for (var i = 0; i < value.length; i++) {
         final given = inside('$i', value[i]);
-        copy.add(identical(given, _nothing) ? null : given);
+        if (identical(given, _nothing)) {
+          continue;
+        }
+        while (copy.length < i) {
+          copy.add(null);
+        }
+        copy.add(given);
       }
       return copy;
     }
-    final copy = <String, Object?>{};
+    // The keys as they are: input that code made can have others than text.
+    final copy = value is Map<String, Object?>
+        ? <String, Object?>{}
+        : <Object?, Object?>{};
     for (final MapEntry(:key, value: child)
         in (value! as Map<Object?, Object?>).entries) {
       final given = inside('$key', child);
       if (!identical(given, _nothing)) {
-        copy['$key'] = given;
+        copy[key] = given;
       }
     }
     return copy;
@@ -343,6 +345,12 @@ final class _Node {
 
   /// Whether a node below is a [parent].
   bool partsBelow = false;
+
+  /// Whether an exclude rule left this out.
+  bool leftOut = false;
+
+  /// Whether a list below has a gap where one did.
+  bool gapsBelow = false;
 
   /// Whether a rule key below names something.
   bool namesBelow = false;
@@ -373,6 +381,8 @@ final class _Node {
       ..order = a.order < b.order ? a.order : b.order
       ..firstBelow = a.firstBelow < b.firstBelow ? a.firstBelow : b.firstBelow
       ..parent = a.parent || b.parent
+      ..leftOut = a.leftOut || b.leftOut
+      ..gapsBelow = a.gapsBelow || b.gapsBelow
       ..partsBelow = a.partsBelow || b.partsBelow
       ..namesBelow = a.namesBelow || b.namesBelow;
     if (a.keys != null || b.keys != null) {

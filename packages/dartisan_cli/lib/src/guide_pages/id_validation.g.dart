@@ -169,6 +169,8 @@ yang berbeda dari pesan server.
 - **Mengeluarkan field:** `exclude`, `exclude_if`, `exclude_unless`,
   `exclude_with`, `exclude_without`. Field dikeluarkan dari `validated()`, aturan
   sesudahnya berhenti, dan aturan berikutnya melihatnya sebagai tidak ada.
+  Begitu juga elemen sebuah list (`items.*` dengan `exclude_if`): elemen lain
+  mempertahankan indeksnya, dengan `null` di tempatnya.
 - **Array:** `array` menerima array JSON maupun objek JSON, sama seperti
   `array` di Laravel yang menerima array PHP apa pun; `array:name,email` hanya
   mengizinkan key tersebut (key sebuah list adalah indeksnya). `list` hanya

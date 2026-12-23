@@ -2049,7 +2049,9 @@ Map<InputPath, Object?> _distinctLeaves(
 
     if (node is List<Object?>) {
       for (var i = 0; i < node.length; i++) {
-        visit(i, node[i]);
+        if (!ListWithGaps.isGap(node, i)) {
+          visit(i, node[i]);
+        }
       }
     } else if (node is Map<Object?, Object?>) {
       for (final MapEntry(:key, :value) in node.entries) {
@@ -2177,6 +2179,9 @@ List<Object?> _leavesMatching(Map<String, Object?> data, PathPattern pattern) {
     if (list != null) {
       while (frame.index < list.length) {
         final index = frame.index++;
+        if (ListWithGaps.isGap(list, index)) {
+          continue;
+        }
         final value = list[index];
         if (isLeaf(value)) {
           leaf(index, value);

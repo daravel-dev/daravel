@@ -6,6 +6,8 @@
 /// the messages keep the dotted string, which [InputPath.dotted] renders.
 library;
 
+import 'dart:collection';
+
 /// One step of a path: a key. Whether it is the key of a map or the index
 /// of a list is decided by the container met while resolving, so `'1'` is
 /// the key `'1'` of a map and the element 1 of a list.
@@ -48,6 +50,69 @@ final class PathSegment {
 
   @override
   String toString() => key;
+}
+
+/// A list of the input without the elements an exclude rule left out: the
+/// others keep their index, [InputPath.lookup] finds nothing in the place of
+/// one, and it reads as null.
+///
+/// The gaps are shared by the lists made one after the other, each with one
+/// more, so leaving out n elements does not copy the list n times.
+final class ListWithGaps extends ListBase<Object?> {
+  ListWithGaps._(this._values, this._gaps, this._count);
+
+  /// [source] with a gap at [index] too. [source] stays as it is.
+  factory ListWithGaps.at(List<Object?> source, int index) {
+    if (source is! ListWithGaps) {
+      return ListWithGaps._(source, {index: 1}, 1);
+    }
+    final gaps = source._gaps.length == source._count
+        ? source._gaps
+        : {
+            for (final MapEntry(:key, :value) in source._gaps.entries)
+              if (value <= source._count) key: value,
+          };
+    gaps.putIfAbsent(index, () => gaps.length + 1);
+    return ListWithGaps._(source._values, gaps, gaps.length);
+  }
+
+  /// [source] with [value] at [index], its gaps kept.
+  static List<Object?> replaced(
+    List<Object?> source,
+    int index,
+    Object? value,
+  ) => source is ListWithGaps
+      ? ListWithGaps._(
+          [...source._values]..[index] = value,
+          source._gaps,
+          source._count,
+        )
+      : ([...source]..[index] = value);
+
+  /// Whether [list] has a gap at [index].
+  static bool isGap(List<Object?> list, int index) =>
+      list is ListWithGaps && list._isGap(index);
+
+  final List<Object?> _values;
+
+  // Each gap with its number, from 1. Those above [_count] came later, in a
+  // list made from this one.
+  final Map<int, int> _gaps;
+  final int _count;
+
+  bool _isGap(int index) => (_gaps[index] ?? _count + 1) <= _count;
+
+  @override
+  int get length => _values.length;
+
+  @override
+  set length(int length) => _values.length = length;
+
+  @override
+  Object? operator [](int index) => _isGap(index) ? null : _values[index];
+
+  @override
+  void operator []=(int index, Object? value) => _values[index] = value;
 }
 
 /// What [InputPath.lookup] found.
@@ -152,7 +217,7 @@ final class InputPath {
         current = current[segment.key];
       } else if (current is List<Object?>) {
         final index = segment.indexIn(current.length);
-        if (index == null) {
+        if (index == null || ListWithGaps.isGap(current, index)) {
           return _missing;
         }
         current = current[index];

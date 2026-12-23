@@ -212,11 +212,16 @@ final class Validator {
       return ValidatedData(result);
     }
     final shape = ValidatedShape(
-      excluded: _excluded,
       unnamed: _excludesUnvalidated ? _unnamed : const {},
       parents: _excludesUnvalidated ? _parents : const {},
       wholeParents: !_excludesUnvalidated,
     );
+    for (final path in _excluded) {
+      shape.leaveOut(
+        path,
+        gap: path.length > 1 && path.parent.lookup(input).value is ListWithGaps,
+      );
+    }
     for (final MapEntry(:key, value: list) in resolved.entries) {
       shape.add(
         PathPattern.parse(key),
@@ -371,8 +376,8 @@ final class Validator {
   }
 
   /// Copies [source] along [path] from its segment [at] on, so nothing the
-  /// caller holds changes. An element of a list stays, or the indexes
-  /// after it would shift.
+  /// caller holds changes. An element of a list leaves a gap, or the
+  /// indexes after it would shift.
   static Object? _without(Object? source, InputPath path, int at) {
     final segment = path.segments[at];
     final last = at == path.length - 1;
@@ -385,10 +390,16 @@ final class Validator {
       }
       return copy;
     }
-    if (source is List<Object?> && !last) {
+    if (source is List<Object?>) {
       final index = segment.indexIn(source.length);
       if (index != null) {
-        return [...source]..[index] = _without(source[index], path, at + 1);
+        return last
+            ? ListWithGaps.at(source, index)
+            : ListWithGaps.replaced(
+                source,
+                index,
+                _without(source[index], path, at + 1),
+              );
       }
     }
     return source;
