@@ -374,10 +374,10 @@ it skipped. The shared counts go on where they were once the store is back. A
 single counter that is no number (another program wrote under its key) is
 counted on the server in the same way until its entry ends, also for
 `limiter.tooManyAttempts` and `limiter.availableIn`; on SQLite the next attempt
-starts it over. While the store is away, those two throw; while it is the
-coordinator that does not answer, they read what the isolate has counted.
-`limiter.clear` does not throw in either case: it clears what the server
-counted by itself, and the count in the store stays until its window ends.
+starts it over. During an outage those two read what the server has counted by
+itself, so a login that asks before it counts is stopped as well.
+`limiter.clear` clears that count; the one in the store stays until its window
+ends.
 
 A limit that must hold over all servers whatever happens can fail closed:
 while its store cannot count, every request gets the `429` with
@@ -392,7 +392,10 @@ limiter.define(
 
 `ThrottleMiddleware(failClosed: true)` does the same for every limit of one
 middleware, and `ProcessRateLimitStore(failClosed: true)` for the whole
-store.
+store. With such a store `limiter.tooManyAttempts`, `limiter.availableIn` and
+`limiter.clear` throw during an outage. They do not know the `failsClosed()` of
+a limit: `limiter.attempt(..., failClosed: true)` refuses for one that is
+counted by hand.
 
 A key often holds what the client sent (`Limit.by('$email|${request.ip}')`),
 so its length is the client's choice, and the limiter never stores it as it

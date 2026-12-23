@@ -404,11 +404,9 @@ terakhirnya begitu store kembali. Satu penghitung yang isinya bukan angka
 (program lain menulis di bawah key-nya) dihitung di server dengan cara yang
 sama sampai entrinya berakhir, juga untuk `limiter.tooManyAttempts` dan
 `limiter.availableIn`; di SQLite, percobaan berikutnya memulainya dari awal.
-Selama store tidak bisa dijangkau, keduanya melempar error; selama
-coordinator yang tidak menjawab, keduanya membaca hitungan milik isolate.
-`limiter.clear` tidak melempar error dalam kedua keadaan itu: yang dihapus
-adalah hitungan milik server sendiri, sedangkan hitungan di store tetap ada
-sampai window-nya berakhir.
+Selama gangguan, keduanya membaca hitungan milik server sendiri, sehingga login
+yang bertanya dulu sebelum menghitung juga dihentikan. `limiter.clear`
+menghapus hitungan itu; hitungan di store tetap ada sampai window-nya berakhir.
 
 Batas yang harus berlaku di semua server apa pun yang terjadi bisa
 fail-closed: selama store-nya tidak bisa menghitung, setiap request mendapat
@@ -423,7 +421,11 @@ limiter.define(
 
 `ThrottleMiddleware(failClosed: true)` melakukan hal yang sama untuk setiap
 batas pada satu middleware, dan `ProcessRateLimitStore(failClosed: true)`
-untuk seluruh store.
+untuk seluruh store. Dengan store seperti itu, `limiter.tooManyAttempts`,
+`limiter.availableIn`, dan `limiter.clear` melempar error selama gangguan.
+Ketiganya tidak mengenal `failsClosed()` milik sebuah batas: untuk batas yang
+dihitung sendiri di kode, `limiter.attempt(..., failClosed: true)` yang
+menolaknya.
 
 Key sering berisi apa yang dikirim klien
 (`Limit.by('$email|${request.ip}')`), sehingga panjangnya ditentukan klien,
