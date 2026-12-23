@@ -40,6 +40,7 @@ void main() {
     List<String> searchPath = const [],
   }) async {
     final driver = PostgresDriver(
+      client: PostgresClient.daravel,
       host: uri.host,
       port: port ?? uri.port,
       database: database,
@@ -554,6 +555,7 @@ void main() {
         await admin.unprepared("ALTER ROLE $role SET statement_timeout = 400");
         chaos = await proxy();
         driver = PostgresDriver(
+          client: PostgresClient.daravel,
           host: uri.host,
           port: chaos.port,
           database: database,
