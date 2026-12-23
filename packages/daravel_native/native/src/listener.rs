@@ -107,7 +107,8 @@ fn of(s: Socket) -> mio::net::TcpListener {
     mio::net::TcpListener::from_std(TcpListener::from(s))
 }
 
-#[cfg(all(test, target_os = "linux"))]
+// Miri has no SO_REUSEPORT.
+#[cfg(all(test, target_os = "linux", not(miri)))]
 mod tests {
     use super::*;
 

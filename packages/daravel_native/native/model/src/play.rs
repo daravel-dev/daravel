@@ -297,6 +297,8 @@ pub struct Play {
     /// Peers whose request Dart gave up.
     aborted: Vec<usize>,
     outside: bool,
+    /// Every time has been over, so any deadline may have passed.
+    is_late: bool,
     /// Whether the last turn told Dart anything.
     heard: bool,
 }
@@ -362,6 +364,7 @@ impl Play {
             over: Vec::new(),
             aborted: Vec::new(),
             outside,
+            is_late: false,
             heard: false,
         })
     }
@@ -718,7 +721,10 @@ impl Play {
                 2 if number == 408 && sim::with(|w| w.now) - p.body < self.scene.body * 1000 => {
                     return Err(format!("the body of peer {} is given up before its time", r.peer));
                 }
-                2 if r.streams && (number == 408 && self.scene.body < 1000 || number == 400 && p.fin && p.owes > 0) => {
+                2 if r.streams
+                    && (number == 408 && (self.is_late || self.scene.body < 1000)
+                        || number == 400 && p.fin && p.owes > 0) =>
+                {
                     r.streams = false;
                     p.let_go = true;
                 }
@@ -734,7 +740,7 @@ impl Play {
                     return Err(format!("peer {} still reads, and its request is dropped", r.peer));
                 }
                 // It was told that the body stopped, and said nothing.
-                3 if self.scene.body < 1000 && p.let_go && !r.begun => {
+                3 if (self.is_late || self.scene.body < 1000) && p.let_go && !r.begun => {
                     p.gone = true;
                     self.over.push(self.asked.remove(at).id);
                 }
@@ -774,6 +780,8 @@ impl Play {
             (6, 0) if !p.fin || p.ended => return Err(format!("peer {i} has not ended, or twice")),
             (6, 0) if p.seen < p.sent.len() && !p.reset => return Err(format!("peer {i} ends before its last byte")),
             (6, 0) => p.ended = true,
+            // Nobody accepted it in all that time.
+            (4, 110) if self.is_late && !p.connected => p.gone = true,
             (4 | 6, _) if !p.reset => return Err(format!("peer {i} is lost with {number}, and is there")),
             (4 | 6, _) => p.gone = true,
             _ => return Err(format!("a record of the kind {kind}")),
@@ -796,13 +804,32 @@ impl Play {
                 self.step(Move::Resumes(i))?;
             }
         }
-        self.settle()?;
+        self.settle(true)?;
         self.nobody_is_forgotten()?;
         self.the_closed_leave()
     }
 
-    /// Until nobody has anything to say; the clock stands still.
-    fn settle(&mut self) -> Is {
+    /// The peers say and read nothing more. Dart takes and answers what it has
+    /// heard, and time goes on: each deadline has to end its connection.
+    pub fn fall_silent(&mut self) -> Is {
+        self.is_late = true;
+        for _ in 0..6 {
+            self.settle(false)?;
+            sim::with(|w| w.now += 1_001_000);
+        }
+        self.settle(false)?;
+        let stays = |p: &Peer| {
+            p.is_client && p.id == 0 && sim::with(|w| w.socks.contains_key(&p.sock) && !w.waiting.contains(&p.sock))
+        };
+        match self.peers.iter().position(stays) {
+            Some(i) => Err(format!("peer {i} says and reads nothing, and its connection stays for ever")),
+            None => Ok(()),
+        }
+    }
+
+    /// Until nobody has anything to say; the clock stands still. With `reads`
+    /// the peers read what comes.
+    fn settle(&mut self, reads: bool) -> Is {
         let mut quiet = 0;
         for _ in 0..500 {
             self.step(Move::Turn)?;
@@ -815,7 +842,7 @@ impl Play {
                 self.step(if self.asked[i].begun { Move::Finishes(i) } else { Move::Answers(i) })?;
                 said = true;
             }
-            for i in 0..self.peers.len() {
+            for i in (0..self.peers.len()).filter(|_| reads) {
                 self.step(Move::Reads(i))?;
             }
             let is_behind = self.core.due().is_some_and(|t| t <= crate::sim::time::Instant::now());
@@ -864,7 +891,7 @@ impl Play {
         // Nobody says anything more: every connection has an end.
         for _ in 0..4 {
             sim::with(|w| w.now += 1_001_000);
-            self.settle()?;
+            self.settle(true)?;
         }
         let stays = |p: &Peer| p.is_client && p.id == 0 && self.core.waits_to_send(p.sock).is_some();
         match self.peers.iter().position(stays) {

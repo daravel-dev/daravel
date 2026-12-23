@@ -6,10 +6,14 @@ cd "$(dirname "$0")"
 log=$(mktemp)
 trap 'rm -f "$log"' EXIT
 for pair in place:two-sockets unread:one-client ended:one-client pause:one-socket \
-  adopt:client-and-socket half:parts times:slow place-of-upgraded:limit taken:times idle:times; do
+  adopt:client-and-socket half:parts times:slow place-of-upgraded:limit taken:times idle:times \
+  stall:one-client body:one-client; do
   name=${pair%:*}
+  # Through cargo, wherever it builds. A run that fails for another reason, or
+  # does not start, has found nothing.
   BREAK=$name cargo build --release --locked --quiet
-  if OUTSIDE=1 "${CARGO_TARGET_DIR:-target}/release/daravel_native_model" "${pair#*:}" 12 "${1:-1}" > "$log"; then
+  BREAK=$name OUTSIDE=1 cargo run --release --locked --quiet -- "${pair#*:}" 12 "${1:-1}" > "$log" || true
+  if ! grep -q ": FAULT" "$log"; then
     echo "without $name: NOT found"
     exit 1
   fi

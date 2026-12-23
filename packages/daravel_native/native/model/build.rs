@@ -65,6 +65,14 @@ const BREAKS: &[(&str, &str, &str, &str)] = &[
     ("taken", "http", "if moves || was_empty {", "if was_empty && (moves || true) {"),
     // The time to ask again, from the end of the answer.
     ("idle", "http", "        c.deadline = cx.now + idle;\n", "        let _ = idle;\n"),
+    // The two times of a client that says and reads nothing more.
+    (
+        "stall",
+        "http",
+        "                    // The client does not read its answer.\n                    self.drop(k, cx);",
+        "",
+    ),
+    ("body", "http", "if *waiting < WINDOW && !c.expects {", "if false && *waiting < WINDOW && !c.expects {"),
 ];
 
 fn main() {
