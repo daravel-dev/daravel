@@ -5,3 +5,4 @@
 ### Upgrade notes
 
 - Breaking: `daravel_teorion`: `?withs[]=author` returns only the columns `allowedWithColumns` lists for `author`. List every column the client may read, or take the entry out for the whole relation.
+- Breaking: `daravel_teorion`: a relation whose entry in `allowedWithColumns` names no plain column (`users.name`) is not loaded; in strict mode it is refused. Write `name`.
