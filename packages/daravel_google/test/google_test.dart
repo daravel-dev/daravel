@@ -848,6 +848,50 @@ void main() {
 }
 
 void revokedTests() {
+  test('credentials of one refresh token share a refresh; a failed one is '
+      'tried again', () async {
+    final http = HttpClientFactory();
+    var fails = true;
+    final fake = http.fake({
+      GoogleOAuth.tokenEndpoint: (ClientRequest request) => fails
+          ? Http.response({'error': 'internal_failure'}, 400)
+          : Http.response({
+              'access_token': 'new of ${request.data()['refresh_token']}',
+              'expires_in': 3599,
+              'token_type': 'Bearer',
+            }),
+    });
+    final oauth = GoogleOAuth(clientId: 'id', clientSecret: 's', http: http);
+    final stored = <String>[];
+    // As Google.calendarFor makes them: anew for each request.
+    Future<String> ask(String refreshToken) => UserCredentials(
+      GoogleToken(
+        accessToken: 'old',
+        created: Clock.now().toUtc().subtract(const Duration(hours: 2)),
+        expiresIn: const Duration(hours: 1),
+        refreshToken: refreshToken,
+      ),
+      oauth: oauth,
+      onRefresh: (token) => stored.add(token.accessToken),
+    ).accessToken();
+
+    final failed = await Future.wait([
+      for (var i = 0; i < 2; i++)
+        ask('one').then<Object>((token) => token, onError: (Object e) => e),
+    ]);
+    expect(failed, everyElement(isA<GoogleException>()));
+    expect(fake.recorded, hasLength(1));
+
+    fails = false;
+    expect(await Future.wait([ask('one'), ask('one'), ask('two')]), [
+      'new of one',
+      'new of one',
+      'new of two',
+    ]);
+    expect(fake.recorded, hasLength(3));
+    expect(stored, unorderedEquals(['new of one', 'new of one', 'new of two']));
+  });
+
   test('a revoked refresh token is not retried on every call', () async {
     final http = HttpClientFactory();
     final fake = http.fake({

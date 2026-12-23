@@ -110,7 +110,11 @@ A guest gets a 401 (`?? abort(401)`), and a user who has not connected
 the calendar, or whose token lacks its scope, a 409 with
 `{"message": "Connect Google Calendar first."}`.
 
-Requests that need a refresh at the same time share one. A refresh token
+Requests of one worker isolate that need a refresh at the same time share
+one, and each is given the new token in its `onRefresh`. Isolates and
+servers share none: each of them may refresh the same token once, which
+Google allows; the refresh token stays valid, and the last access token
+saved is as good as the others. A refresh token
 the user revoked fails with a `GoogleException` whose `reason` is
 `invalid_grant`: ask the user to connect again. `Google.oauth.revoke(token)`
 disconnects.
