@@ -933,6 +933,9 @@ perlu Anda pikirkan:
   *tipe* masih bisa menggagalkan satu transaksi per koneksi, dengan `0A000`
   atau error tentang tipenya; transaksi berikutnya berjalan.
 - **`DISCARD ALL`, `DEALLOCATE ALL`.** Koneksi me-prepare lagi.
+- **`search_path` atau role yang lain, tabel sementara.** Statement yang
+  disimpan membaca tabel yang ditunjuk namanya saat itu, sama seperti statement
+  baru.
 
 PostgreSQL sendiri beralih ke satu rencana untuk semua nilai (*generic plan*)
 setelah statement yang disimpan berjalan lima kali, dan untuk nilai yang
@@ -2289,6 +2292,47 @@ dari `query.time`: nilai tinggi berarti pool terlalu kecil, bukan database
 yang lambat. Nilainya nol di dalam transaksi, yang memegang koneksinya
 sendiri, dan di SQLite; `query.poolWaitMeasured` bernilai true hanya bila
 driver ber-pool mengukurnya.
+
+### Saat tidak ada yang tahu apakah sudah di-commit
+
+Koneksi bisa putus setelah `COMMIT` dikirim dan sebelum server menjawab.
+Database lalu memiliki seluruh transaksi atau tidak sama sekali, dan aplikasi
+tidak bisa tahu yang mana. Di PostgreSQL, MySQL, dan MariaDB, `DB.transaction`
+melempar `UnknownCommitException` untuk itu. Error ini juga termasuk class yang
+dipakai driver untuk koneksi yang putus, jadi kode yang menangkap class itu
+tetap menangkapnya.
+
+```dart
+try {
+  await DB.transaction(() => placeOrder(number));
+} on UnknownCommitException {
+  // Tanyakan ke database, lewat koneksi baru, sebelum mengulanginya.
+  if (!await DB.table('orders').where('number', number).exists()) {
+    rethrow;
+  }
+}
+```
+
+- `attempts:` tidak menjalankan body lagi: hasil kerjanya mungkin sudah ada.
+  Karena alasan yang sama, beri pekerjaan yang diulang dari luar (job dengan
+  `tries`, client yang mengirim ulang request-nya) kunci sendiri dengan unique
+  index.
+- Callback `afterCommit` tidak dijalankan. Email tentang pesanan yang tidak ada
+  lebih buruk daripada email yang tidak terkirim, dan Anda bisa mengirimnya
+  setelah tahu hasilnya.
+- Callback `afterRollback` dijalankan. Callback ini mengembalikan apa yang
+  dipegang transaksi di luar database, misalnya lock dari unique job, yang tanpa
+  itu tertahan sampai kedaluwarsa. Callback yang menghapus sesuatu harus
+  memeriksa dulu di database apakah barisnya ada; media library melakukannya.
+- Listener mendapat `DbTransactionRolledBack` (`TransactionRolledBack`), supaya
+  setiap awal punya akhir. `error`-nya adalah `UnknownCommitException` itu.
+
+Server yang menolak `COMMIT` (constraint yang ditunda, kegagalan serialisasi)
+sudah melakukan rollback, dan server yang sudah mengonfirmasinya sudah
+melakukan commit, juga bila koneksinya putus tepat setelah itu. Dengan
+`DB_PGSQL_CLIENT=package`, `COMMIT` yang hilang masih berupa error koneksi
+biasa. Satu statement di luar transaksi yang koneksinya putus sama tidak
+pastinya, dan tidak punya tipe sendiri.
 
 ## Transaksi yang tertinggal terbuka
 

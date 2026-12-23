@@ -2725,6 +2725,7 @@ ctor UniqueRule.new(constraints:) optional List<Object? Function(QueryBuilder)> 
 ctor UniqueRule.new(idColumn:) optional String = 'id'
 ctor UniqueRule.new(ignore:) optional Object?
 ctor UniqueRule.new(ignoreFrom:) optional String?
+ctor UnknownCommitException.new generative
 ctor UnknownJobException.new generative
 ctor UnknownJobException.new(0) required String
 ctor UnpreparedExecutor.new generative
@@ -3789,6 +3790,7 @@ lib daravel.dart UnionClause
 lib daravel.dart UnionSchema
 lib daravel.dart UniqueConstraintViolationException
 lib daravel.dart UniqueRule
+lib daravel.dart UnknownCommitException
 lib daravel.dart UnknownJobException
 lib daravel.dart UnpreparedExecutor
 lib daravel.dart UploadedFile
@@ -4122,6 +4124,7 @@ lib database.dart TransactionFailure
 lib database.dart TransactionTimeoutException
 lib database.dart UnionClause
 lib database.dart UniqueConstraintViolationException
+lib database.dart UnknownCommitException
 lib database.dart UnpreparedExecutor
 lib database.dart VectorCast
 lib database.dart WhereClause
@@ -16161,6 +16164,7 @@ member UniqueRule.skippedKey(0) required Object?
 member UniqueRule.table field final String
 member UniqueRule.where method -> UniqueRule
 member UniqueRule.where(0) required Object? Function(QueryBuilder)
+member UnknownCommitException.cause abstract getter -> Object
 member UnpreparedExecutor.run static method -> Future<void>
 member UnpreparedExecutor.run(0) required QueryExecutor
 member UnpreparedExecutor.run(1) required String
@@ -17955,6 +17959,7 @@ type UnionClause final class
 type UnionSchema final class extends SchemaType
 type UniqueConstraintViolationException final class extends QueryException
 type UniqueRule final class extends Rule
+type UnknownCommitException abstract interface class implements Exception
 type UnknownJobException final class extends DaravelException
 type UnpreparedExecutor abstract interface class
 type UploadedFile final class

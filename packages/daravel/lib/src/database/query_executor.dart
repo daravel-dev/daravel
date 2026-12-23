@@ -383,6 +383,16 @@ abstract interface class TransactionFailure implements Exception {
   Object get cause;
 }
 
+/// The connection was lost while the `COMMIT` of a transaction was on its way,
+/// before the server had answered: the database has all of the transaction or
+/// nothing of it, and nobody knows which. `DB.transaction` throws it as an
+/// error of the class the driver has for a lost connection, and does not run
+/// its body again. Look into the database before you do.
+abstract interface class UnknownCommitException implements Exception {
+  /// What ended the connection.
+  Object get cause;
+}
+
 /// Internal: the error of a transaction that the database ended under its
 /// body. No application error implements it.
 @internal

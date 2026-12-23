@@ -789,7 +789,7 @@ void main() {
       return (connection, batches);
     }
 
-    for (final code in ['0A000', '26000', '42883', '22003']) {
+    for (final code in ['0A000', '26000', '42883']) {
       test('that is stale ($code) is prepared and run again', () async {
         final (connection, batches) = await failing(code);
         isTheReply(await connection.select('select', const []));
@@ -797,8 +797,17 @@ void main() {
       });
     }
 
-    for (final code in ['57014', '40P01', '55P03']) {
-      test('that was stopped ($code) does not run again', () async {
+    test('whose value is refused (22003) runs once without its name, and is '
+        'prepared again when that was why', () async {
+      final (connection, batches) = await failing('22003');
+      isTheReply(await connection.select('select', const []));
+      expect(batches, ['BECS', 'PBDECS']);
+      isTheReply(await connection.select('select', const []));
+      expect(batches.last, 'CPBDECS');
+    });
+
+    for (final code in ['57014', '40P01', '55P03', '22012', '42501']) {
+      test('that was stopped or refused ($code) does not run again', () async {
         final (connection, batches) = await failing(code);
         await expectLater(
           connection.select('select', const []),

@@ -1564,7 +1564,9 @@ final class _PgExecutor
 
   @override
   Future<void> rollbackToSavepoint(String name) => switch (_session) {
-    final PgSavepoints session => _traced(() => session.rollbackTo(name)),
+    final PgSavepoints session => _traced(
+      () => session.rollbackTo(name, isDone: true),
+    ),
     _ => execute('ROLLBACK TO SAVEPOINT $name'),
   };
 }

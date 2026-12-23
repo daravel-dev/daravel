@@ -1684,6 +1684,9 @@ final class DatabaseManager {
     final failure = error is TransactionFailure ? error.cause : error;
     final ended = failure is _TransactionGone ? failure.cause : failure;
     final cause = ended is QueryException ? ended.previous : ended;
+    if (cause is UnknownCommitException) {
+      return false; // Its work may be there already.
+    }
     return PostgresDriver.isRetryable(cause) ||
         switch (driver) {
           final RetryableErrors retryable => retryable.isRetryableError(cause),
