@@ -363,7 +363,12 @@ void main() {
             latin1.encode('$head$body$follow$lastFollow'),
             split: split,
           );
-          expect(statuses(text), ['200', '200', '200'], reason: text);
+          expect(
+            statuses(text),
+            ['200', '200', '200'],
+            reason:
+                '${closed ? 'the server closed' : 'the client gave up after 3 s without a byte'}\n$text',
+          );
           expect(text, contains('{"body":"$expected"}'));
           expect(closed, isTrue);
           expect(echoed, 1);

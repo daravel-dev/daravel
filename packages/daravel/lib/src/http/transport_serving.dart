@@ -208,11 +208,17 @@ extension _TransportServing on ServerEngine {
       );
       return;
     }
-    if (_headersOverLimit(
-          exchange.method.length + targetText.length,
-          headers.forEachList,
+    final requestLine = exchange.method.length + targetText.length;
+    final reason =
+        headers.isUnreadWithin(
+          requestLine: requestLine,
+          total: options.maxHeaderBytes,
+          line: options.maxHeaderLineBytes,
+          count: options.maxHeaders,
         )
-        case final reason?) {
+        ? null
+        : _headersOverLimit(requestLine, headers.forEachList);
+    if (reason != null) {
       _countHeaderRefusal(exchange.method, path, reason);
       _answerEarly(
         exchange,

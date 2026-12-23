@@ -403,6 +403,10 @@ final class RedisCliCommand extends DaravelCommand {
       } on RedisCommandException catch (error) {
         stdout.writeln(formatRedisReply(error));
         return false;
+      } on UnsupportedError catch (error) {
+        // Not for a connection that others share (MULTI, SELECT).
+        stderr.writeln(error.message);
+        return false;
       }
     }
 
