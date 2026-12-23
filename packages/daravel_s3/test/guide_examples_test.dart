@@ -25,7 +25,7 @@ Future<({Uint8List png, List<String> files})> useTheDisk(
 
   // Copied inside S3: the bytes do not pass through the server.
   await Storage.disk('s3').copy('a.pdf', 'archive/a.pdf');
-  // One request per 1000 paths.
+  // Asks for each path whether it is there, then one request per 1000.
   await Storage.disk('s3').delete(['old/1.txt', 'old/2.txt']);
   final files = await Storage.disk('s3').allFiles('reports');
   // #endregion s3-disk
