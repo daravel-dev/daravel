@@ -617,7 +617,7 @@ void main() {
         'default:', () {
       for (final (env, setting) in [
         (const {'CACHE_STORE': 'memory'}, 'CACHE_STORE=memory'),
-        (const {'CACHE_STORE': 'array'}, 'CACHE_STORE=memory'),
+        (const {'CACHE_STORE': 'array'}, 'CACHE_STORE=array'),
         (const {'CACHE_LIMITER': 'memory'}, 'CACHE_LIMITER=memory'),
         (const {'CACHE_LIMITER': 'array'}, 'CACHE_LIMITER=array'),
         (const {'QUEUE_CONNECTION': 'memory'}, 'QUEUE_CONNECTION=memory'),
