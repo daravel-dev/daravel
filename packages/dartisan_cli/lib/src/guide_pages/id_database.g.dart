@@ -894,6 +894,16 @@ Laravel dan aplikasi Daravel bisa berbagi satu catatan. Command: `migrate`,
 `bool get withinTransaction` dengan false (`$withinTransaction` dari
 Laravel).
 
+Di PostgreSQL dan SQLite, migrasi yang gagal tidak meninggalkan apa pun. MySQL
+dan MariaDB melakukan commit pada setiap `CREATE`, `ALTER`, `DROP`, dan
+`TRUNCATE`, transaksi apa pun yang sedang terbuka: migrasi yang gagal
+sesudahnya meninggalkan tabelnya dan tidak tercatat, sehingga `migrate`
+berikutnya berhenti di tabel yang sudah ada. Batalkan perubahan itu dengan
+tangan, dan isi setiap migrasi dengan satu perubahan skema saja. Migrasi yang
+hanya mengubah data tetap dibatalkan seluruhnya di sana, sedangkan Laravel, yang
+tidak membuka transaksi untuk migrasi di MySQL, menyimpan separuh pertamanya.
+`DB.transaction` di dalam migrasi juga berfungsi setelah statement seperti itu.
+
 Hanya satu proses pada satu waktu yang memigrasi sebuah database. `migrate`,
 `migrate:rollback`, `migrate:reset`, dan `migrate:fresh` memegang lock
 database dari awal sampai akhir. Jadi bila dua rilis mulai bersamaan, atau

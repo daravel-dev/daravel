@@ -2386,8 +2386,52 @@ final class _MySqlExecutor implements QueryExecutor, UnpreparedExecutor {
   }
 
   @override
-  Future<int> execute(String sql, [List<Object?> bindings = const []]) async =>
+  Future<int> execute(String sql, [List<Object?> bindings = const []]) =>
+      inTransaction && sql.contains(_savepoint)
+      ? _connection.inOneTurn(() => _executeSavepoint(sql))
+      : _execute(sql, bindings);
+
+  Future<int> _execute(String sql, [List<Object?> bindings = const []]) async =>
       (await _run(sql, bindings)).affectedRows.toInt();
+
+  /// What the names of `DatabaseManager`'s savepoints begin with.
+  static const String _savepoint = 'SAVEPOINT daravel_sp_';
+
+  /// The `SAVEPOINT` statements whose savepoints the server still has.
+  final Set<String> _savepoints = <String>{};
+
+  /// A statement of a nested transaction ([sql]), which `CREATE`, `ALTER`,
+  /// `DROP` and the like may have left without the one around it: they commit,
+  /// and every savepoint goes with it. The server then takes a `SAVEPOINT` and
+  /// forgets it at once, runs what follows on its own, and refuses the
+  /// `RELEASE` (1305). So a nested transaction opens the outer one again
+  /// first, whose `COMMIT` or `ROLLBACK` is still to come; and one that has
+  /// committed that way has nothing left to release. Its `ROLLBACK TO` is
+  /// sent and fails: that can no longer be done.
+  ///
+  /// Not when the transaction may have ended at an error, where the server
+  /// rolled it back: the `RELEASE` is sent then, and its error tells the
+  /// application. With autocommit off there is always a transaction to have
+  /// savepoints in.
+  Future<int> _executeSavepoint(String sql) async {
+    if (!_connection.autocommit || sql.startsWith('ROLLBACK')) {
+      return _execute(sql);
+    }
+    final committed = _connection.transactionEndedByStatement;
+    if (committed) {
+      _savepoints.clear();
+    }
+    if (sql.startsWith(_savepoint)) {
+      if (committed) {
+        await _execute('START TRANSACTION');
+      }
+      final done = await _execute(sql);
+      _savepoints.add(sql);
+      return done;
+    }
+    final name = sql.substring(sql.indexOf(_savepoint));
+    return _savepoints.remove(name) ? _execute(sql) : 0;
+  }
 
   @override
   Future<Object?> insertGetId(

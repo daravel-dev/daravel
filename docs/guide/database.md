@@ -852,6 +852,15 @@ and a Daravel app can share one ledger. Commands: `migrate`,
 row, unless it overrides `bool get withinTransaction` with false
 (Laravel's `$withinTransaction`).
 
+On PostgreSQL and SQLite a migration that fails leaves nothing behind. MySQL
+and MariaDB commit at every `CREATE`, `ALTER`, `DROP` and `TRUNCATE`, whatever
+transaction is open: a migration that fails after one keeps the table and is
+not recorded, so the next `migrate` stops at a table that exists. Undo that by
+hand, and put one change of the schema in a migration. A migration that only
+changes data rolls back as a whole there too, where Laravel, which opens no
+transaction for a migration on MySQL, keeps the first half. A `DB.transaction`
+inside the migration works after such a statement as well.
+
 Only one process at a time migrates a database. `migrate`,
 `migrate:rollback`, `migrate:reset` and `migrate:fresh` hold a lock of the
 database from beginning to end, so when two releases start at once, or every

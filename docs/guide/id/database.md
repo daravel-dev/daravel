@@ -872,7 +872,7 @@ batas menandakan cache yang lebih besar akan membantu.
 membuat driver sendiri.
 
 ## Migrasi
-<!-- sha256:1ee95e6b59f9 -->
+<!-- sha256:9fb3b449fcc6 -->
 
 <!-- include: packages/daravel/test/docs/guide_examples_test.dart#migration -->
 ```dart
@@ -905,6 +905,16 @@ Laravel dan aplikasi Daravel bisa berbagi satu catatan. Command: `migrate`,
 `migrations`-nya, kecuali migrasi itu meng-override
 `bool get withinTransaction` dengan false (`$withinTransaction` dari
 Laravel).
+
+Di PostgreSQL dan SQLite, migrasi yang gagal tidak meninggalkan apa pun. MySQL
+dan MariaDB melakukan commit pada setiap `CREATE`, `ALTER`, `DROP`, dan
+`TRUNCATE`, transaksi apa pun yang sedang terbuka: migrasi yang gagal
+sesudahnya meninggalkan tabelnya dan tidak tercatat, sehingga `migrate`
+berikutnya berhenti di tabel yang sudah ada. Batalkan perubahan itu dengan
+tangan, dan isi setiap migrasi dengan satu perubahan skema saja. Migrasi yang
+hanya mengubah data tetap dibatalkan seluruhnya di sana, sedangkan Laravel, yang
+tidak membuka transaksi untuk migrasi di MySQL, menyimpan separuh pertamanya.
+`DB.transaction` di dalam migrasi juga berfungsi setelah statement seperti itu.
 
 Hanya satu proses pada satu waktu yang memigrasi sebuah database. `migrate`,
 `migrate:rollback`, `migrate:reset`, dan `migrate:fresh` memegang lock
