@@ -17,6 +17,8 @@ Application appWith({
   List<ServiceProvider> beforeReverb = const [],
   List<ServiceProvider> afterReverb = const [],
   List<Migration> migrations = const [],
+  ReverbAppsFactory apps = ReverbApps.fromSource,
+  bool tenants = false,
 }) {
   final builder =
       Application.configure(
@@ -46,9 +48,26 @@ Application appWith({
           .withBroadcasting(authMiddleware: const []);
   builder
     ..withProviders(beforeReverb)
-    ..withReverb(dashboard: dashboard, middleware: middleware)
+    ..withReverb(apps: apps, dashboard: dashboard, middleware: middleware)
     ..withProviders(afterReverb);
+  if (tenants) {
+    builder.withDatabaseConnection(
+      'tenants',
+      (_) => const ConnectionConfig(driver: 'sqlite', database: ':memory:'),
+    );
+  }
   return builder.create();
+}
+
+/// An application's own provider: it finds, and has no list.
+final class _OwnProvider implements BroadcastAppProvider {
+  const _OwnProvider();
+
+  @override
+  BroadcastApp? byKey(String key) => null;
+
+  @override
+  BroadcastApp? byId(String id) => null;
 }
 
 final class _ApplicationRoute extends ServiceProvider {
@@ -287,6 +306,90 @@ void main() {
     expect(list[3]['refused'], contains('max_message_size'));
     expect(list[1]['refused'], contains('not JSON'));
     expect(apps.body, isNot(contains(secretB)));
+  });
+
+  test('api/apps of withReverb(apps: ReverbApps.database(connection:)) reads '
+      'that connection, whatever REVERB_APPS_PROVIDER says', () async {
+    final app = await booted(
+      appWith(
+        apps: ReverbApps.database(connection: 'tenants'),
+        tenants: true,
+        migrations: const [CreateReverbAppsTable()],
+      ),
+    );
+    await app.run(() async {
+      final tenants = App.make<DatabaseManager>();
+      await const CreateReverbAppsTable().up(
+        SchemaBuilder(await tenants.executor('tenants')),
+      );
+      await tenants.table('reverb_apps', connection: 'tenants').insert({
+        'app_id': '8',
+        'key': 'key-c',
+        'secret': secretB,
+      });
+    });
+    final apps = await TestClient(app).get('/reverb/api/apps');
+    expect(apps.status, 200, reason: apps.body);
+    expect(apps.jsonMap['provider'], 'database');
+    expect(apps.jsonMap['note'], isNull);
+    final list = (apps.jsonMap['apps']! as List).cast<Map<String, Object?>>();
+    expect(list.map((x) => x['id']), ['42', '8']);
+    expect(list.map((x) => x['settings']), [true, null]);
+  });
+
+  test('api/apps of a table with more rows than it lists says so', () async {
+    final app = await booted(
+      appWith(
+        env: {'REVERB_APPS_PROVIDER': 'database'},
+        migrations: const [CreateReverbAppsTable()],
+      ),
+    );
+    Future<void> insert(int from, int to) => app.run(
+      () => DB.table('reverb_apps').insert([
+        for (var i = from; i < to; i++)
+          {'app_id': 'a$i', 'key': 'k$i', 'secret': secretB},
+      ]),
+    );
+    await app.run(() => App.make<Migrator>().run());
+    final client = TestClient(app);
+    await insert(0, 500);
+    var apps = (await client.get('/reverb/api/apps')).jsonMap;
+    expect(apps['apps'], hasLength(501), reason: 'with the settings app');
+    expect(apps['note'], isNull);
+    await insert(500, 501);
+    apps = (await client.get('/reverb/api/apps')).jsonMap;
+    expect(apps['apps'], hasLength(501));
+    expect(apps['note'], contains('first 500'));
+    expect((await client.get('/reverb/apps')).body, contains('d.note'));
+  });
+
+  test('api/apps lists the applications the server serves', () async {
+    // An entry of REVERB_APPS with the id of the settings replaces them.
+    final replaced = await booted(
+      appWith(
+        env: {
+          'REVERB_APPS': jsonEncode([
+            {'app_id': '42', 'key': 'key-listed', 'secret': secretB},
+          ]),
+        },
+      ),
+    );
+    var apps = (await TestClient(replaced).get('/reverb/api/apps')).jsonMap;
+    var app = (apps['apps']! as List).single as Map<String, Object?>;
+    expect(app['key'], 'key-listed');
+    expect(app['settings'], isNull);
+
+    final only = await booted(appWith(env: {'REVERB_APPS': ''}));
+    apps = (await TestClient(only).get('/reverb/api/apps')).jsonMap;
+    app = (apps['apps']! as List).single as Map<String, Object?>;
+    expect(app['key'], 'key-a');
+    expect(app['settings'], isTrue);
+
+    final own = await booted(appWith(apps: (_) => const _OwnProvider()));
+    apps = (await TestClient(own).get('/reverb/api/apps')).jsonMap;
+    expect(apps['provider'], 'custom');
+    expect(apps['apps'], isEmpty);
+    expect(apps['note'], contains('cannot list'));
   });
 
   test('outside local, 403 without a callback or gate, mutations '
