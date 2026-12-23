@@ -410,6 +410,7 @@ void main() {
     // More than one at a time can do, until the line has grown for a while:
     // those who wait too long are sent away then.
     final waited = <List<String>>[];
+    var refusedAtOnce = 0;
     final end = DateTime.now().add(const Duration(seconds: 20));
     while (!waited.any((own) => own.contains(refusal)) &&
         DateTime.now().isBefore(end)) {
@@ -417,6 +418,8 @@ void main() {
       transport.onExchange(_Exchange(own, 'GET', '/slow'));
       if (own.isEmpty) {
         waited.add(own);
+      } else {
+        refusedAtOnce++;
       }
       await Future<void>.delayed(const Duration(milliseconds: 1));
     }
@@ -430,7 +433,7 @@ void main() {
       hasLength(waited.length - away),
     );
     expect(handled, waited.length - away);
-    expect(engine.shedRequests, greaterThanOrEqualTo(away));
+    expect(engine.shedRequests, refusedAtOnce + away);
     expect(engine.waitingRequests, 0);
     // The turn is free: none of them took it along.
     events.clear();
