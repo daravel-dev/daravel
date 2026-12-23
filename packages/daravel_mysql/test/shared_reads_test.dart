@@ -593,6 +593,85 @@ void main() {
     });
   }
 
+  group('by default, with the native engine,', () {
+    MySqlDriver from({String? engine = 'native', String? reads}) {
+      final container = Container()
+        ..instance<Env>(Env.fromMap({'DARAVEL_ENGINE': ?engine}))
+        ..instance<AppMetrics>(AppMetrics(MetricsRegistry()));
+      Container.setRoot(container);
+      addTearDown(() => Container.setRoot(null));
+      return MySqlDriver.fromConfig(
+        'mysql',
+        ConnectionConfig(
+          driver: 'mysql',
+          database: 'd',
+          host: '127.0.0.1',
+          port: server.port,
+          username: 'u',
+          password: 'p',
+          options: {
+            'pool': 1,
+            'shared_reads': reads,
+            'connect_timeout': '4',
+            'statement_timeout_mode': 'client',
+          },
+        ),
+        onWarning: warnings.add,
+      );
+    }
+
+    test('eight share; a number or 0 wins, and dart:io shares none', () {
+      expect(
+        [
+          from(),
+          from(reads: ''),
+          from(reads: '0'),
+          from(reads: '3'),
+          from(engine: 'io'),
+          from(engine: ''),
+          from(engine: 'io', reads: '3'),
+        ].map((made) => made.sharedReads),
+        [8, 8, 0, 3, 0, 0, 3],
+      );
+      driver = make();
+    });
+
+    for (final (what, other) in [
+      (
+        'ProxySQL, which closes the connection',
+        (int command, String _) {
+          if (command == 0x7f) {
+            server.drop();
+          }
+          return null;
+        },
+      ),
+      (
+        'Aurora',
+        (int _, String text) =>
+            text.contains('aurora') ? MySqlReply.text('3.08.0') : null,
+      ),
+      (
+        'one that says nothing',
+        (int command, String _) => command == 0x7f ? <int>[] : null,
+      ),
+    ]) {
+      test('behind $what each goes alone, without a word', () async {
+        server
+          ..other = other
+          ..answer = (value, right) =>
+              value == null && what.startsWith('one') ? [] : right;
+        await open(from());
+        final held = hold();
+        final answers = [for (var i = 0; i < 4; i++) read(i)];
+        held.complete();
+        expect(await Future.wait(answers), [0, 1, 2, 3]);
+        expect(server.asked, [0, 1, 2, 3], reason: 'no PING behind any');
+        expect(warnings, isEmpty);
+      }, timeout: const Timeout(Duration(seconds: 20)));
+    }
+  });
+
   test('the setting', () {
     driver = make();
     int read(Object? value) =>

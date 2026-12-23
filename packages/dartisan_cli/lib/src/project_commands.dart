@@ -454,6 +454,53 @@ DoctorCheck? idleTransactionTimeoutCheck(ConnectionConfig? connection) {
   };
 }
 
+/// How many short reads of the default [connection] use one connection at
+/// once (`DB_PGSQL_SHARED_READS`, `DB_MYSQL_SHARED_READS`), and whether the
+/// setting says so or the engine of [env]. `null` when nobody asked and none
+/// do.
+DoctorCheck? sharedReadsCheck(ConnectionConfig? connection, Env env) {
+  final setting = switch (connection?.driver) {
+    'pgsql' => 'DB_PGSQL_SHARED_READS',
+    'mysql' || 'mariadb' => 'DB_MYSQL_SHARED_READS',
+    _ => null,
+  };
+  if (connection == null ||
+      setting == null ||
+      connection.driver == 'pgsql' &&
+          PostgresDriver.clientOf(connection.options['client']) ==
+              PostgresClient.package) {
+    return null;
+  }
+  final value = connection.options['shared_reads'];
+  final isSet = '${value ?? ''}'.trim().isNotEmpty;
+  final reads = isSet
+      ? PostgresDriver.sharedReadsOption(value)
+      : DatabaseConfig.defaultSharedReads(env);
+  if (reads < 2) {
+    return isSet
+        ? DoctorCheck(
+            CheckStatus.ok,
+            'Shared reads: none, each query has a connection to itself '
+            '($setting=$reads)',
+          )
+        : null;
+  }
+  final detail = [
+    if (!isSet) '$setting=0 gives each query a connection to itself.',
+    if (connection.driver != 'pgsql')
+      isSet
+          ? 'ProxySQL, MaxScale and Aurora refuse it.'
+          : 'Behind ProxySQL or MaxScale and on Aurora none share.',
+  ].join(' ');
+  return DoctorCheck(
+    CheckStatus.ok,
+    'Shared reads: up to $reads short reads use one connection when all are '
+    'taken (${isSet ? '$setting=$reads' : 'the default with '
+              'DARAVEL_ENGINE=native'})',
+    detail.isEmpty ? null : detail,
+  );
+}
+
 /// The body limits a request of each type gets in [app] (served with
 /// [serve]), as `dartisan doctor` shows them: the global
 /// `BodyLimitsMiddleware`'s when the application uses one, otherwise the
@@ -1355,6 +1402,9 @@ final class DoctorCommand extends DaravelCommand {
       }
     }
     if (idleTransactionTimeoutCheck(connection) case final check?) {
+      checks.add(check);
+    }
+    if (sharedReadsCheck(connection, app.env) case final check?) {
       checks.add(check);
     }
     if (serve != null && db.sharesSqliteFile(serve.isolates)) {

@@ -1394,6 +1394,32 @@ void main() {
     );
   });
 
+  test('Without a number eight share with the native engine, and none with '
+      'dart:io', () {
+    int reads(Map<String, String> values) {
+      final env = Env.fromMap(values);
+      Container.setRoot(Container()..instance<Env>(env));
+      addTearDown(() => Container.setRoot(null));
+      final config = DatabaseConfig.fromEnv(env, basePath: '/srv');
+      final checked = ConfigRepository()..register<DatabaseConfig>(config);
+      expect(DatabaseConfig.check(env, checked), isEmpty);
+      return PostgresDriver.fromConfig(
+        'pgsql',
+        config.connections['pgsql']!,
+      ).sharedReads;
+    }
+
+    const native = {'DARAVEL_ENGINE': 'native', 'DB_CONNECTION': 'pgsql'};
+    const io = {'DARAVEL_ENGINE': 'io', 'DB_CONNECTION': 'pgsql'};
+    expect(reads(native), 8);
+    expect(reads({...native, 'DB_PGSQL_SHARED_READS': ''}), 8);
+    expect(reads({...native, 'DB_PGSQL_SHARED_READS': '0'}), 0);
+    expect(reads({...native, 'DB_PGSQL_SHARED_READS': '3'}), 3);
+    expect(reads({...native, 'DB_PGSQL_CLIENT': 'package'}), 0);
+    expect(reads(io), 0);
+    expect(reads({...io, 'DB_PGSQL_SHARED_READS': '3'}), 3);
+  });
+
   test('The setting is a whole number', () {
     expect(PostgresDriver.sharedReadsOption(null), 0);
     expect(PostgresDriver.sharedReadsOption(' 8 '), 8);

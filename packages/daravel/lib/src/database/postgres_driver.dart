@@ -12,6 +12,7 @@ import 'package:stack_trace/stack_trace.dart' show Chain, Trace;
 
 import '../foundation/cancellation.dart';
 import '../foundation/container.dart';
+import '../foundation/env.dart';
 import '../foundation/exceptions.dart';
 import 'advisory_lock.dart';
 import 'column_rows.dart';
@@ -203,7 +204,9 @@ final class PostgresDriver
   /// (`DB_PGSQL_SHARED_READS`), when every connection of the pool is taken.
   /// Less than 2, the default, gives each query a connection to itself. Only
   /// [PostgresClient.daravel] shares. A read then waits for those before it on
-  /// its connection, and one that is lost without a word fails all of them.
+  /// its connection, 50 milliseconds at most behind a slow one while another
+  /// connection gets on: that one is cancelled, which undoes it, and runs once
+  /// more, alone. A connection that is lost without a word fails all of them.
   ///
   /// Shared is only what looks harmless: one plain `SELECT` outside a
   /// transaction, without a lock and with no call but of well-known functions
@@ -211,13 +214,16 @@ final class PostgresDriver
   /// view, an operator, a cast or `row.function` are not seen, nor one of your
   /// own with the name of a well-known one (`lower(integer)`): leave this off
   /// when volatile ones are there.
+  ///
+  /// [PostgresDriver.fromConfig] takes [DatabaseConfig.defaultSharedReads] when
+  /// the connection does not say.
   final int sharedReads;
 
-  /// Reads `DB_PGSQL_SHARED_READS`: unset or empty is 0. What is not a whole
-  /// number from 0 on throws a [ConfigException].
-  static int sharedReadsOption(Object? value) {
+  /// Reads `DB_PGSQL_SHARED_READS`: unset or empty is [orElse]. What is not a
+  /// whole number from 0 on throws a [ConfigException].
+  static int sharedReadsOption(Object? value, {int orElse = 0}) {
     final text = '${value ?? ''}'.trim();
-    final reads = text.isEmpty ? 0 : int.tryParse(text);
+    final reads = text.isEmpty ? orElse : int.tryParse(text);
     if (reads == null || reads < 0) {
       throw ConfigException(
         'DB_PGSQL_SHARED_READS "$value" is not a number of reads: use a whole '
@@ -348,7 +354,15 @@ final class PostgresDriver
         idleTransactionTimeout: idleTransactionTimeoutOption(
           connection.options['idle_transaction_timeout'],
         ),
-        sharedReads: sharedReadsOption(connection.options['shared_reads']),
+        sharedReads: sharedReadsOption(
+          connection.options['shared_reads'],
+          orElse:
+              clientOf(connection.options['client']) == PostgresClient.daravel
+              ? DatabaseConfig.defaultSharedReads(
+                  Container.currentOrNull?.tryMake<Env>(),
+                )
+              : 0,
+        ),
         client: switch (connection.options['client']) {
           null => null,
           final value => clientOf(value),

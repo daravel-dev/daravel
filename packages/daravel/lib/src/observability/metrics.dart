@@ -1263,9 +1263,10 @@ final class AppMetrics {
       )
       ..counter(
         'db_pool_reads_sent_again_total',
-        'Reads sharing a connection (DB_PGSQL_SHARED_READS) that the server '
-            'ended before it came to them, and that were sent once more, by '
-            'connection.',
+        'Reads sharing a connection (DB_PGSQL_SHARED_READS, '
+            'DB_MYSQL_SHARED_READS) that were sent once more, by connection: '
+            'stopped because others waited behind them, or left over when '
+            'PostgreSQL ended the connection.',
         collectSeries: () => [
           for (final MapEntry(key: connection, value: usage) in pools().entries)
             if (usage.readsSentAgain case final count?)

@@ -250,8 +250,10 @@ final class PoolUsage {
   final int waiting;
 
   /// How many reads that shared a connection were sent once more, on another,
-  /// since the driver exists: PostgreSQL had ended the first before it came to
-  /// them. Null when the driver shares none (`DB_PGSQL_SHARED_READS`).
+  /// since the driver exists: they took long and were stopped for those behind
+  /// them, or PostgreSQL had ended the first connection before it came to them.
+  /// Null when the driver shares none (`DB_PGSQL_SHARED_READS`,
+  /// `DB_MYSQL_SHARED_READS`).
   final int? readsSentAgain;
 }
 

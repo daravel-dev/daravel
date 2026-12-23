@@ -2191,6 +2191,45 @@ Future<void> main() async {
     ], isNot(contains(contains('in production'))));
   });
 
+  test('names how many short reads share a connection, and why', () {
+    String? found(String driver, Map<String, String> values) {
+      final env = Env.fromMap(values);
+      final config = DatabaseConfig.fromEnv(env, basePath: '/srv');
+      final check = sharedReadsCheck(config.connections[driver], env);
+      return check == null
+          ? null
+          : '${check.status.name}: ${check.title}. ${check.detail}';
+    }
+
+    const native = {'DARAVEL_ENGINE': 'native'};
+    const io = {'DARAVEL_ENGINE': 'io'};
+    expect(
+      found('pgsql', native),
+      allOf(
+        startsWith('ok: Shared reads: up to 8 short reads use one connection'),
+        contains('the default with DARAVEL_ENGINE=native'),
+        contains('DB_PGSQL_SHARED_READS=0'),
+      ),
+    );
+    expect(
+      found('mariadb', native),
+      allOf(contains('DB_MYSQL_SHARED_READS=0'), contains('ProxySQL')),
+    );
+    expect(
+      found('pgsql', {...io, 'DB_PGSQL_SHARED_READS': '4'}),
+      allOf(contains('up to 4'), contains('DB_PGSQL_SHARED_READS=4')),
+    );
+    expect(
+      found('mysql', {...native, 'DB_MYSQL_SHARED_READS': '0'}),
+      allOf(contains('none'), contains('DB_MYSQL_SHARED_READS=0')),
+    );
+    expect(found('pgsql', io), isNull);
+    expect(found('mysql', io), isNull);
+    expect(found('sqlite', native), isNull);
+    expect(found('pgsql', {...native, 'DB_PGSQL_CLIENT': 'package'}), isNull);
+    expect(sharedReadsCheck(null, Env.fromMap(native)), isNull);
+  });
+
   test('DB_IDLE_TRANSACTION_TIMEOUT: shown for PostgreSQL and MariaDB, a '
       'notice on MySQL', () {
     ConnectionConfig of(String driver, [String? seconds]) => ConnectionConfig(

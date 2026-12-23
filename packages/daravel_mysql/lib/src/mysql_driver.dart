@@ -137,93 +137,100 @@ final class MySqlDriver
       warn('[$name] $warning');
     }
     return MySqlDriver(
-      name: name,
-      dialect: connection.driver == 'mariadb'
-          ? SqlDialect.mariadb
-          : SqlDialect.mysql,
-      host: connection.host ?? '127.0.0.1',
-      port: connection.port ?? 3306,
-      database: connection.database,
-      username: connection.username,
-      password: connection.password,
-      maxConnections:
-          DatabaseConfig.poolSizeOption(
-            connection.options['pool'],
-            connection: name,
-          ) ??
-          10,
-      secure: ssl.secure,
-      verifyServerCertificate: ssl.verify,
-      sslCa: ca,
-      serverPublicKey: DatabaseConfig.serverPublicKeyOption(
-        connection.options['server_public_key'],
-        connection: name,
-      ),
-      allowPublicKeyRetrieval: DatabaseConfig.publicKeyRetrievalOption(
-        connection.options['public_key_retrieval'],
-        connection: name,
-      ),
-      onWarning: onWarning,
-      collation:
-          (connection.options['collation'] as String?) ?? 'utf8mb4_unicode_ci',
-      timeZone: timeZoneOption(connection.options['timezone']),
-      connectTimeout:
-          PostgresDriver.timeoutOption(
-            connection.options['connect_timeout'],
-            const Duration(seconds: 10),
-          ) ??
-          PostgresDriver.noTimeout,
-      queryTimeout: PostgresDriver.timeoutOption(
-        connection.options['query_timeout'],
-        const Duration(seconds: 30),
-      ),
-      strict: switch (connection.options['strict']) {
-        final bool value => value,
-        'true' || '1' => true,
-        'false' || '0' => false,
-        _ => null,
-      },
-      modes: switch (connection.options['modes']) {
-        final List<Object?> list => [for (final m in list) '$m'],
-        final String text when text.trim().isNotEmpty => [
-          for (final m in text.split(',')) m.trim(),
-        ],
-        _ => null,
-      },
-      isolationLevel: connection.options['isolation_level'] as String?,
-      initCommands: switch (connection.options['init_commands']) {
-        null => const [],
-        // A list as given, so that a statement may hold a `;`.
-        final List<Object?> list => [
-          for (final command in list)
-            if ('${command ?? ''}'.trim() case final sql when sql.isNotEmpty)
-              sql,
-        ],
-        final Object text => [
-          for (final command in '$text'.split(';'))
-            if (command.trim() case final sql when sql.isNotEmpty) sql,
-        ],
-      },
-      idleTransactionTimeout: PostgresDriver.idleTransactionTimeoutOption(
-        connection.options['idle_transaction_timeout'],
-      ),
-      statementTimeoutMode:
-          switch (connection.options['statement_timeout_mode']) {
-            'client' => StatementTimeoutMode.client,
-            _ => StatementTimeoutMode.server,
-          },
-      statementCacheSize:
-          DatabaseConfig.statementCacheSizeOption(
-            connection.options['statement_cache_size'],
-            connection: name,
-          ) ??
-          defaultStatementCacheSize,
-      sharedReads: DatabaseConfig.mysqlSharedReadsOption(
-        connection.options['shared_reads'],
-        connection: name,
-      ),
-      metrics: Container.currentOrNull?.tryMake<AppMetrics>()?.registry,
-    );
+        name: name,
+        dialect: connection.driver == 'mariadb'
+            ? SqlDialect.mariadb
+            : SqlDialect.mysql,
+        host: connection.host ?? '127.0.0.1',
+        port: connection.port ?? 3306,
+        database: connection.database,
+        username: connection.username,
+        password: connection.password,
+        maxConnections:
+            DatabaseConfig.poolSizeOption(
+              connection.options['pool'],
+              connection: name,
+            ) ??
+            10,
+        secure: ssl.secure,
+        verifyServerCertificate: ssl.verify,
+        sslCa: ca,
+        serverPublicKey: DatabaseConfig.serverPublicKeyOption(
+          connection.options['server_public_key'],
+          connection: name,
+        ),
+        allowPublicKeyRetrieval: DatabaseConfig.publicKeyRetrievalOption(
+          connection.options['public_key_retrieval'],
+          connection: name,
+        ),
+        onWarning: onWarning,
+        collation:
+            (connection.options['collation'] as String?) ??
+            'utf8mb4_unicode_ci',
+        timeZone: timeZoneOption(connection.options['timezone']),
+        connectTimeout:
+            PostgresDriver.timeoutOption(
+              connection.options['connect_timeout'],
+              const Duration(seconds: 10),
+            ) ??
+            PostgresDriver.noTimeout,
+        queryTimeout: PostgresDriver.timeoutOption(
+          connection.options['query_timeout'],
+          const Duration(seconds: 30),
+        ),
+        strict: switch (connection.options['strict']) {
+          final bool value => value,
+          'true' || '1' => true,
+          'false' || '0' => false,
+          _ => null,
+        },
+        modes: switch (connection.options['modes']) {
+          final List<Object?> list => [for (final m in list) '$m'],
+          final String text when text.trim().isNotEmpty => [
+            for (final m in text.split(',')) m.trim(),
+          ],
+          _ => null,
+        },
+        isolationLevel: connection.options['isolation_level'] as String?,
+        initCommands: switch (connection.options['init_commands']) {
+          null => const [],
+          // A list as given, so that a statement may hold a `;`.
+          final List<Object?> list => [
+            for (final command in list)
+              if ('${command ?? ''}'.trim() case final sql when sql.isNotEmpty)
+                sql,
+          ],
+          final Object text => [
+            for (final command in '$text'.split(';'))
+              if (command.trim() case final sql when sql.isNotEmpty) sql,
+          ],
+        },
+        idleTransactionTimeout: PostgresDriver.idleTransactionTimeoutOption(
+          connection.options['idle_transaction_timeout'],
+        ),
+        statementTimeoutMode:
+            switch (connection.options['statement_timeout_mode']) {
+              'client' => StatementTimeoutMode.client,
+              _ => StatementTimeoutMode.server,
+            },
+        statementCacheSize:
+            DatabaseConfig.statementCacheSizeOption(
+              connection.options['statement_cache_size'],
+              connection: name,
+            ) ??
+            defaultStatementCacheSize,
+        sharedReads: DatabaseConfig.mysqlSharedReadsOption(
+          connection.options['shared_reads'],
+          connection: name,
+          orElse: DatabaseConfig.defaultSharedReads(
+            Container.currentOrNull?.tryMake<Env>(),
+          ),
+        ),
+        metrics: Container.currentOrNull?.tryMake<AppMetrics>()?.registry,
+      )
+      .._sharesByDefault = '${connection.options['shared_reads'] ?? ''}'
+          .trim()
+          .isEmpty;
   }
 
   /// The prepared statements each pooled connection keeps
@@ -252,8 +259,10 @@ final class MySqlDriver
   /// (`DB_MYSQL_SHARED_READS`), when every connection of the pool is taken.
   /// Less than 2, the default, gives each query a connection to itself.
   ///
-  /// All of them get their results when the last has answered, and all fail
-  /// when the connection is lost: none is sent again. Shared is only what
+  /// All of them get their results when the last has answered. One that takes
+  /// over 50 milliseconds while another connection gets on is stopped, which
+  /// undoes it, and runs once more, alone. All fail when the connection is
+  /// lost: then none is sent again. Shared is only what
   /// looks harmless: one plain `SELECT` with bindings outside a transaction,
   /// without a lock, a variable or a comment, and with no call but of
   /// well-known functions, that was short the last time it ran and is prepared
@@ -262,7 +271,8 @@ final class MySqlDriver
   /// Not for a server behind a proxy: an answer of MySQL does not say what it
   /// answers, so nobody but the server may answer. ProxySQL, MaxScale and
   /// Aurora are found when the pool opens, and [connect] throws a
-  /// [ConfigException].
+  /// [ConfigException]; there [fromConfig] shares none when it is only the
+  /// default of the native engine ([DatabaseConfig.defaultSharedReads]).
   final int sharedReads;
 
   /// Where the pool counts its prepares, per connection [name] (`connection`
@@ -867,10 +877,14 @@ final class MySqlDriver
   bool get _mayShare => sharedReads > 1 && !_isSharingRefused;
   bool _isSharingRefused = false;
 
+  /// Whether nobody asked for it: then a server where it cannot be is no
+  /// fault of the configuration.
+  bool _sharesByDefault = false;
+
   /// Whether what answers on [connection] is MySQL or MariaDB itself, which
   /// answers one after the other. When it is not, the first connection fails
   /// with a [ConfigException]; a later one, after a failover, ends the sharing
-  /// with a warning.
+  /// with a warning. When it is only the default, it ends without a word.
   Future<void> _checkSharing(my.MySQLConnection connection) async {
     var isAurora = false;
     try {
@@ -882,9 +896,12 @@ final class MySqlDriver
     final String fault;
     if (isAurora) {
       fault = 'the server is Aurora, where this was not tried';
-    } else if (!await connection.answersInOrder(
-      connectTimeout < _orderLimit * 2 ? connectTimeout ~/ 2 : _orderLimit,
-    )) {
+    } else if (!await connection.answersInOrder(switch (_sharesByDefault
+        ? const Duration(seconds: 1)
+        : _orderLimit) {
+      final limit when connectTimeout < limit * 2 => connectTimeout ~/ 2,
+      final limit => limit,
+    })) {
       fault =
           'three commands in one write did not get their answers in order, '
           'which happens behind ProxySQL and MaxScale';
@@ -894,7 +911,9 @@ final class MySqlDriver
     final setting =
         'DB_MYSQL_SHARED_READS=$sharedReads cannot be used with MySQL '
         'connection [$name]: $fault.';
-    if (_pool == null) {
+    if (_sharesByDefault) {
+      _isSharingRefused = true;
+    } else if (_pool == null) {
       throw ConfigException('$setting Remove the setting.');
     }
     if (_mayShare) {
@@ -1318,6 +1337,24 @@ final class MySqlDriver
     if (_pool != null) {
       return;
     }
+    final shared = _mayShare;
+    try {
+      await _open();
+    } catch (_) {
+      // The question whether reads can share ended the connection. Nobody
+      // asked for that, so another is opened, without it.
+      if (!shared || !_isSharingRefused || _wasClosed) {
+        rethrow;
+      }
+      await _open();
+    }
+  }
+
+  /// Whether [close] came while the last [_open] was under way.
+  bool _wasClosed = false;
+
+  Future<void> _open() async {
+    _wasClosed = false;
     _statementLimitChecked = false;
     final pool = my.MySQLConnectionPool(
       host: host,
@@ -1354,7 +1391,8 @@ final class MySqlDriver
       await pool.close();
       rethrow;
     } finally {
-      if (identical(_opening, pool)) _opening = null;
+      _wasClosed = !identical(_opening, pool);
+      if (!_wasClosed) _opening = null;
     }
     _pool = pool;
     await _reportSessionOffset(pool);

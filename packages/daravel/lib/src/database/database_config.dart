@@ -1,5 +1,5 @@
 import 'dart:convert' show utf8;
-import 'dart:io' show File, FileSystemException;
+import 'dart:io' show File, FileSystemException, Platform;
 
 import 'package:path/path.dart' as p;
 
@@ -521,16 +521,30 @@ final class DatabaseConfig implements ConfigSection {
     return size;
   }
 
+  /// How many short reads may use one connection at once when neither
+  /// `DB_PGSQL_SHARED_READS` nor `DB_MYSQL_SHARED_READS` says: 8 where [env],
+  /// or else the environment of the process, has `DARAVEL_ENGINE=native`, and
+  /// 0, none, with `dart:io`. The setting decides, in every process that has
+  /// it: also in a worker, and where the native engine cannot run and
+  /// `dart:io` serves in its place.
+  static int defaultSharedReads(Env? env) {
+    final engine =
+        env?.maybeString('DARAVEL_ENGINE') ??
+        Platform.environment['DARAVEL_ENGINE'];
+    return engine?.trim() == 'native' ? 8 : 0;
+  }
+
   /// The `shared_reads` option of a MySQL or MariaDB connection
   /// (`DB_MYSQL_SHARED_READS`): how many short reads may use one connection at
-  /// once, a whole number, given as a number or its text; 0, for none, when it
-  /// is not set. Anything else is a [ConfigException] naming [connection].
+  /// once, a whole number, given as a number or its text; [orElse] when it is
+  /// not set. Anything else is a [ConfigException] naming [connection].
   static int mysqlSharedReadsOption(
     Object? value, {
     required String connection,
+    int orElse = 0,
   }) {
     final text = '${value ?? ''}'.trim();
-    final reads = text.isEmpty ? 0 : int.tryParse(text);
+    final reads = text.isEmpty ? orElse : int.tryParse(text);
     if (reads == null || reads < 0) {
       throw ConfigException(
         'DB_MYSQL_SHARED_READS (shared_reads of connection [$connection]) '
