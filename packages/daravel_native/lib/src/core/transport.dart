@@ -364,7 +364,13 @@ final class _Exchange implements daravel.ServerTransportUpgradable {
           : bodyLength == 0
           ? const <int>[]
           : (Uint8List(bodyLength)..setRange(0, bodyLength, b, p)),
-      streams ? _Incoming(server._core, id) : null,
+      streams
+          ? _Incoming(
+              server._core,
+              id,
+              isChunked: headers.has('transfer-encoding'),
+            )
+          : null,
     );
   }
 
@@ -577,7 +583,7 @@ final class _Exchange implements daravel.ServerTransportUpgradable {
 /// A request body that streams. The core stops reading the connection when
 /// too much of it waits to be taken.
 final class _Incoming {
-  _Incoming(this._core, this._id) {
+  _Incoming(this._core, this._id, {required this.isChunked}) {
     _controller = StreamController<List<int>>(
       sync: true,
       // The client may wait for a `100 Continue`.
@@ -592,6 +598,7 @@ final class _Incoming {
 
   final NativeCore _core;
   final int _id;
+  final bool isChunked;
   late final StreamController<List<int>> _controller;
 
   /// Bytes in the controller that the core does not know as taken.
@@ -634,7 +641,16 @@ final class _Incoming {
       case 408:
         _fail(const daravel.HttpException(408, 'Request Timeout'));
       default:
-        _fail(const HttpException('Malformed chunked body'));
+        // Also for a client that stops once an answer has begun, which it may
+        // still read. Only one of these can be true of a body with a length,
+        // and nobody says which it is of one in chunks.
+        _fail(
+          isChunked
+              ? const HttpException(
+                  'Malformed chunked body, or one that stopped half way',
+                )
+              : _stopped,
+        );
     }
   }
 
@@ -642,8 +658,13 @@ final class _Incoming {
   void cutShort() {
     if (_isOver) return;
     _isOver = true;
-    _fail(const HttpException('Connection closed while receiving data'));
+    _fail(_stopped);
   }
+
+  /// In the words of `dart:io`, by which the framework knows it.
+  static const HttpException _stopped = HttpException(
+    'Connection closed while receiving data',
+  );
 
   void _fail(Object error) {
     if (!_isLetGo) _controller.addError(error, StackTrace.empty);

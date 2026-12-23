@@ -468,6 +468,56 @@ void main() {
     });
   }
 
+  group('a body that breaks off, once an answer has begun, is called what it '
+      'is:', () {
+    const chunked =
+        'POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n'
+        '4\r\nhalf\r\n';
+    // The core says the same of a bad chunk and of a client that stops.
+    const either = 'Malformed chunked body, or one that stopped half way';
+    for (final (name, request, bad, message) in [
+      (
+        'one of a length that stops',
+        _post,
+        null,
+        // As dart:io.
+        'Connection closed while receiving data',
+      ),
+      ('one in chunks that stops', chunked, null, either),
+      ('a chunk without a size', chunked, 'zz\r\n', either),
+    ]) {
+      test(name, () async {
+        final heard = Completer<Object>();
+        final answer = StreamController<List<int>>();
+        final server = await serve((exchange) {
+          exchange.respond(_parts(answer.stream)).ignore();
+          answer.add(utf8.encode('begun'));
+          exchange.bodyStream!.listen(
+            (_) {},
+            onError: heard.complete,
+            // The answer that began goes out whole all the same.
+            onDone: () => answer
+              ..add(utf8.encode('ended'))
+              ..close().ignore(),
+          );
+        });
+        final socket = await Socket.connect('127.0.0.1', server.port);
+        addTearDown(socket.destroy);
+        final all = latin1.decodeStream(socket);
+        socket.write(request);
+        await socket.flush();
+        // Once the request is with its handler: before that the core answers.
+        await Future<void>.delayed(_short);
+        bad == null ? await socket.close() : socket.write(bad);
+        expect(
+          await heard.future.timeout(_soon),
+          isA<io.HttpException>().having((e) => e.message, 'message', message),
+        );
+        expect(await all.timeout(_soon), endsWith('ended\r\n0\r\n\r\n'));
+      });
+    }
+  });
+
   test('a route that throws while something reads the body gets its 500, and '
       'the reader an end', () async {
     final read = Completer<Object?>();
