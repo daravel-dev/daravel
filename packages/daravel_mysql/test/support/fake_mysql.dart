@@ -16,10 +16,10 @@ final class FakeMySql {
     );
     fake._server.listen((socket) {
       if (fake.open >= fake.room) {
-        fake.refused++;
+        final (code, message) = fake.refusal(++fake.refused);
         socket
           ..done.ignore()
-          ..add(MySqlReply.error(1040, 'Too many connections', 0))
+          ..add(MySqlReply.error(code, message, 0))
           ..close().ignore();
         return;
       }
@@ -62,6 +62,10 @@ final class FakeMySql {
   /// refused one more.
   int room = 1 << 30;
   int refused = 0;
+
+  /// The error of the nth refusal, from 1.
+  (int, String) Function(int nth) refusal = (_) =>
+      (1040, 'Too many connections');
 
   void drop() {
     for (final socket in _sockets) {

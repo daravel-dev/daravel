@@ -92,6 +92,28 @@ void main() {
     await first;
   });
 
+  test('another error of a new connection is not waited out', () async {
+    server
+      ..room = 1
+      ..before = (_) => Future<void>.delayed(const Duration(milliseconds: 300));
+    server.refusal = (nth) =>
+        nth == 1 ? (1040, 'Too many connections') : (1045, 'Access denied');
+    final db = driver();
+    await db.connect();
+    // One has the connection, and two ask for another at the same time.
+    final errors = await Future.wait([
+      for (var i = 0; i < 3; i++)
+        db
+            .select('SELECT ? AS n', [i])
+            .then<Object?>((_) => null, onError: (Object error) => error),
+    ]);
+    expect(errors[0], isNull);
+    expect(errors.whereType<MySQLServerException>().map((e) => e.errorCode), [
+      1045,
+    ]);
+    expect(errors.nonNulls, hasLength(1));
+  });
+
   test('says which numbers to change, once', () async {
     server
       ..room = 2

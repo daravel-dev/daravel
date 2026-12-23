@@ -347,10 +347,10 @@ class MySQLConnectionPool {
       if (_mayOpen) {
         try {
           return await _createAndTrackConnection();
-        } on MySQLServerException {
+        } on MySQLServerException catch (error) {
           // Daravel: refused, and there are others: the next of them is for
           // this task, which has waited longest.
-          if (_refusedSince == null || _mayOpen) rethrow;
+          if (!hasNoConnectionLeft(error) || _mayOpen) rethrow;
           if (_idleConnections.isNotEmpty) continue;
           final waiter = _Waiter(isOver);
           _waiters.addFirst(waiter);
