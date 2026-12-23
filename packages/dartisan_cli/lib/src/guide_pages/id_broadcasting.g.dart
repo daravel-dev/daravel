@@ -479,6 +479,15 @@ Aplikasi dari `REVERB_APPS`, dari tabel `reverb_apps`, dan dari
 `withBroadcasting(apps:)` dibagi antarserver dengan cara yang sama
 ([Beberapa aplikasi](#beberapa-aplikasi)).
 
+`CreateBroadcastingTables` membuat tabelnya di `REVERB_SCALING_CONNECTION`
+dan rollback menghapusnya di sana; tabel `migrations` tetap di koneksi
+default. Aplikasi yang menjalankan migrasi ini sebelum memilih koneksi
+tersebut punya tabelnya di koneksi default dan migrasinya sudah tercatat,
+sehingga `migrate` tidak mengerjakan apa pun, dan log menyebut bahwa
+tabelnya tidak ada. Jalankan `delete from migrations where migration =
+'0001_01_01_000003_create_broadcasting_tables'` di koneksi default, lalu
+`dartisan migrate`. Tabel lama tetap ada sampai Anda menghapusnya.
+
 Anggota presence juga dibagi, berbeda dengan Reverb yang `here`-nya hanya
 memuat anggota di server yang sama: `here`, `member_added` (sekali per
 user, di server mana pun tab user itu berada), serta `channels`, `channel`,

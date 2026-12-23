@@ -8,7 +8,10 @@ import '../database/query/query_builder.dart';
 import '../database/schema/migration.dart';
 import '../database/schema/schema_builder.dart';
 import '../foundation/clock.dart';
+import '../foundation/config.dart';
+import '../foundation/container.dart';
 import '../server/coordinator_ops.dart';
+import 'broadcast_config.dart';
 
 /// Where a [PusherServer] keeps who is on which channel, the members of
 /// presence channels and the last event of cache channels: the
@@ -456,7 +459,7 @@ final class DatabaseBroadcastRelay implements BroadcastRelay {
         },
       );
     } catch (error) {
-      onError?.call(error);
+      onError?.call(_explained(error));
     } finally {
       ready.complete();
     }
@@ -482,6 +485,30 @@ final class DatabaseBroadcastRelay implements BroadcastRelay {
       await _sleep(wakeups == null ? _wait : const Duration(seconds: 1));
     }
     await wakeups?.cancel();
+  }
+
+  static final RegExp _missingTable = RegExp(
+    "no such table|doesn't exist|does not exist",
+    caseSensitive: false,
+  );
+
+  /// [error], and what to do when it is a table missing on a [connection] of
+  /// its own: `migrate` leaves out a migration it has recorded, also one that
+  /// made the tables on the default connection, as it once did.
+  Object _explained(Object error) {
+    final name = connection;
+    if (name == null ||
+        name == db.config.defaultConnection ||
+        !_missingTable.hasMatch('$error')) {
+      return error;
+    }
+    return '$error The broadcasting tables are missing on the connection '
+        '[$name] (REVERB_SCALING_CONNECTION): list CreateBroadcastingTables '
+        'in the migrations and run `dartisan migrate`. If it says there is '
+        'nothing to migrate, an earlier release made them on the default '
+        'connection: run `delete from migrations where migration = '
+        "'${const CreateBroadcastingTables().name}'` there, then "
+        '`dartisan migrate`. The old tables stay until you drop them.';
   }
 
   Future<void> _sleep(Duration duration) async {
@@ -541,6 +568,9 @@ final class DatabaseBroadcastRelay implements BroadcastRelay {
 
 /// The tables of `REVERB_SCALING_ENABLED`: relayed frames, channel
 /// members, server heartbeats and cache channels.
+///
+/// They are made on `REVERB_SCALING_CONNECTION`, where the servers read and
+/// write them, else on the connection of the migrations.
 final class CreateBroadcastingTables extends Migration {
   /// The migration creating the broadcasting relay tables.
   const CreateBroadcastingTables();
@@ -548,16 +578,51 @@ final class CreateBroadcastingTables extends Migration {
   @override
   String get name => '0001_01_01_000003_create_broadcasting_tables';
 
+  /// Tables on another connection than the migrations' are not in their
+  /// transaction.
   @override
-  Future<void> up(SchemaBuilder schema) async {
-    await schema.create('broadcast_messages', (table) {
+  bool get withinTransaction => _connection == null;
+
+  /// The connection of the tables when it is not the migrations'. That of
+  /// another scaling driver is no database connection.
+  static String? get _connection {
+    // Without an application (a tool, a test), on the schema it is given.
+    final container = Container.currentOrNull;
+    final config = container?.tryMake<ConfigRepository>();
+    if (config == null || !config.hasSection<BroadcastConfig>()) {
+      return null;
+    }
+    final scaling = config.section<BroadcastConfig>();
+    final name = scaling.scalingDriver == 'database'
+        ? scaling.scalingConnection
+        : null;
+    final db = container?.tryMake<DatabaseManager>();
+    return name == db?.config.defaultConnection ? null : name;
+  }
+
+  static Future<SchemaBuilder> _schema(SchemaBuilder given) async {
+    final name = _connection;
+    return name == null
+        ? given
+        : SchemaBuilder(
+            await Container.current.make<DatabaseManager>().executor(name),
+          );
+  }
+
+  /// Only the tables not there yet: on a connection of their own,
+  /// `migrate:fresh` (which empties the migrations' connection) leaves
+  /// them, and runs this again.
+  @override
+  Future<void> up(SchemaBuilder given) async {
+    final schema = await _schema(given);
+    await schema.createIfNotExists('broadcast_messages', (table) {
       table.id();
       table.string('origin');
       table.string('channel');
       table.longText('frame');
       table.unsignedInteger('created_at').index();
     });
-    await schema.create('broadcast_members', (table) {
+    await schema.createIfNotExists('broadcast_members', (table) {
       table.id();
       table.string('server').index();
       table.string('socket');
@@ -566,11 +631,11 @@ final class CreateBroadcastingTables extends Migration {
       table.text('user_info').nullable();
       table.unsignedInteger('created_at');
     });
-    await schema.create('broadcast_servers', (table) {
+    await schema.createIfNotExists('broadcast_servers', (table) {
       table.string('server').primary();
       table.unsignedInteger('seen_at');
     });
-    await schema.create('broadcast_cache', (table) {
+    await schema.createIfNotExists('broadcast_cache', (table) {
       table.string('channel').primary();
       table.longText('frame');
       table.unsignedInteger('expires_at');
@@ -578,7 +643,8 @@ final class CreateBroadcastingTables extends Migration {
   }
 
   @override
-  Future<void> down(SchemaBuilder schema) async {
+  Future<void> down(SchemaBuilder given) async {
+    final schema = await _schema(given);
     await schema.dropIfExists('broadcast_cache');
     await schema.dropIfExists('broadcast_servers');
     await schema.dropIfExists('broadcast_members');
