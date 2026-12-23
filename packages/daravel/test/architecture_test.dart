@@ -591,6 +591,7 @@ const Map<String, String> _knownFutureFields = {
   'database/database_manager.dart:_waiting': 'completed with no error',
   'database/database_manager.dart:free': 'completed with no error',
   'database/database_manager.dart:last': 'a chain that never fails',
+  'database/database_manager.dart:rollbacks': 'completed with no error',
   'database/orm/model.dart:_allowed':
       'completed with a value; kept only during one synchronous call',
   'database/orm/model.dart:future': 'per object, one owner',
