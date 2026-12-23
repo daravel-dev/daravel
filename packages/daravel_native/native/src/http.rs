@@ -559,7 +559,7 @@ impl Https {
                 // What it sent may wait to be read.
                 self.read(k, true, cx);
             }
-            if self.between(k) && self.list[k].as_ref().is_some_and(|c| c.served) && !cx.queue.has(Self::token(k).0) {
+            if self.is_idle(k) {
                 self.drop(k, cx);
             } else if self.waits(k) {
                 // Its next request came behind the one that is answered, and
@@ -623,6 +623,12 @@ impl Https {
     /// Whether the client owes the first byte of a request.
     fn between(&self, k: usize) -> bool {
         matches!(&self.list[k], Some(Conn { rx: Rx::Head(b, _), .. }) if b.is_empty())
+    }
+
+    /// Whether it was served and has not asked again: also of one that there
+    /// was no room to read, so this looks and takes nothing.
+    fn is_idle(&self, k: usize) -> bool {
+        self.between(k) && self.list[k].as_ref().is_some_and(|c| c.served && !matches!(c.sock.peek(&mut [0]), Ok(1..)))
     }
 
     /// Closes after what waits was sent: the client reads the answer before

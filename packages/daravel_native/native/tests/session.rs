@@ -2012,6 +2012,39 @@ fn a_stop_takes_in_who_waits_behind_an_idle_connection() {
     assert!(lab.rest(&mut second).ends_with("ok"));
 }
 
+/// So many requests come with the stop that there is no room to read the idle
+/// ones: they are looked at all the same, and one that has asked again is not
+/// idle.
+#[test]
+fn a_stop_takes_in_who_waits_though_there_is_no_room_to_read() {
+    let mut lab = Lab::with(|l| (l.connections, l.inline) = (14, 100_000));
+    let mut all: Vec<_> = (0..14).map(|_| lab.client()).collect();
+    for c in &mut all {
+        c.write_all(GET).unwrap();
+        let id = lab.until(1).id;
+        lab.say = answer(id, 0, 2, b"ok");
+        lab.read(c, |g| g.ends_with(b"ok"));
+    }
+    assert_eq!(lab.core.open_connections(), 14);
+    let mut waits = lab.client();
+    waits.write_all(b"GET /waits HTTP/1.1\r\nHost: a\r\n\r\n").unwrap();
+    let post = [&b"POST /much HTTP/1.1\r\nHost: a\r\nContent-Length: 60000\r\n\r\n"[..], &[b'x'; 60_000]].concat();
+    all[..12].iter_mut().for_each(|c| c.write_all(&post).unwrap());
+    all[13].write_all(b"GET /again HTTP/1.1\r\nHost: a\r\n\r\n").unwrap();
+    std::thread::sleep(Duration::from_millis(50));
+    lab.say = record(4, &[]);
+    let mut asked = Vec::new();
+    for _ in 0..50 {
+        for s in lab.turn().into_iter().filter(|s| s.kind == 1) {
+            lab.say.extend(answer(s.id, 0, 2, b"ok"));
+            asked.push(s.target);
+        }
+    }
+    asked.sort();
+    assert_eq!(asked, [&["/again"][..], &["/much"; 12], &["/waits"]].concat());
+    assert!(lab.rest(&mut waits).ends_with("ok"));
+}
+
 /// Its second request is not served, so its place is free as well.
 #[test]
 fn a_stop_takes_in_who_waits_behind_a_request_that_is_not_served() {
