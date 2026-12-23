@@ -34,6 +34,21 @@ final class ReportMail extends Mailable {
   ];
 }
 
+/// A model with an address.
+final class _Person extends Model {
+  @override
+  ModelDefinition<_Person> get modelDefinition => definition;
+
+  static final definition = ModelDefinition<_Person>(
+    table: 'people',
+    factory: _Person.new,
+    fillable: ['name', 'email'],
+  );
+
+  static _Person named(String name, String email) =>
+      _Person()..fill({'name': name, 'email': email});
+}
+
 /// Decodes a quoted-printable body (for assertions).
 String decodeQp(String encoded) {
   final bytes = <int>[];
@@ -236,6 +251,26 @@ void main() {
         mail.messages.single.mime,
         contains('From: Daravel <noreply@daravel.dev>'),
       );
+    });
+
+    test('cc and bcc take what to takes: models and lists of them', () async {
+      final mail = Mail.fake();
+      addTearDown(Mail.restore);
+      await Mail.to(_Person.named('Ana', 'ana@daravel.dev'))
+          .cc(_Person.named('Budi', 'budi@daravel.dev'))
+          .bcc([
+            _Person.named('Citra', 'citra@daravel.dev'),
+            'dewi@daravel.dev',
+          ])
+          .send(WelcomeMail('Ana'));
+      final message = mail.messages.single.message;
+      expect(message.to.single.header, 'Ana <ana@daravel.dev>');
+      expect(message.cc.single.header, 'Budi <budi@daravel.dev>');
+      expect(message.bcc.map((a) => a.header), [
+        'Citra <citra@daravel.dev>',
+        'dewi@daravel.dev',
+      ]);
+      expect(() => Mail.to('a@b.co').cc(42), throwsArgumentError);
     });
 
     test('tests use the array transport', () async {

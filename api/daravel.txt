@@ -1701,6 +1701,7 @@ ctor PendingDispatch.new(1) required Job
 ctor PendingMail.new generative
 ctor PendingMail.new(0) required Mailer
 ctor PendingMail.new(1) required List<MailAddress>
+ctor PendingMail.new(addresses:) optional List<MailAddress> Function(Object) = Mailer.addresses
 ctor PersonalAccessToken.fromRow factory
 ctor PersonalAccessToken.fromRow(0) required Map<String, Object?>
 ctor PersonalAccessToken.new const generative
