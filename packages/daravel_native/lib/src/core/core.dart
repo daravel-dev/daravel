@@ -3,7 +3,10 @@ import 'dart:collection';
 import 'dart:ffi';
 import 'dart:io';
 import 'dart:isolate';
+import 'dart:math';
 import 'dart:typed_data';
+
+import 'package:meta/meta.dart';
 
 import 'bindings.dart';
 
@@ -27,6 +30,8 @@ final class CoreSocketEvents {
   /// Everything written until [NativeCore.tellSocket] is on its way.
   final void Function() written;
 
+  bool _isOpen = false;
+
   /// Something was written that nothing has come back for yet.
   bool _waits = false;
 }
@@ -45,6 +50,9 @@ abstract interface class CoreHttpEvents {
 
   /// What was written of the answer to [id] is on its way.
   void flushed(int id);
+
+  /// The core lost everything on it, this server too, and works again.
+  void lost();
 }
 
 /// The native event loop of this isolate: HTTP and the plain sockets of its
@@ -412,6 +420,7 @@ final class NativeCore {
       body.inMilliseconds,
     );
     dnFree(at, raw.length);
+    if (n == _broken) throw StateError('The native core failed to listen');
     if (n < 0) {
       throw SocketException(
         'Failed to create server socket',
@@ -426,7 +435,60 @@ final class NativeCore {
     return n;
   }
 
-  int get connections => dnConnections(_core);
+  /// Connections of the server that are not idle.
+  int get connections => max(0, dnConnections(_core));
+
+  // ---- faults of the core itself ----
+
+  static const int _broken = -0x8000000000000000;
+
+  /// Where a failure of the core is told.
+  void Function(String message) log = stderr.writeln;
+
+  /// When it failed last, newest at the end.
+  final List<Duration> _failures = [];
+  static final Stopwatch _clock = Stopwatch()..start();
+
+  /// A fault in the native code was caught before it reached Dart, and the
+  /// core started anew with nothing on it. So this isolate has lost its
+  /// connections: the clients see theirs reset, as the drivers theirs, and
+  /// the server listens again. A core that keeps failing ends the process,
+  /// for its supervisor to start another.
+  void _failed() {
+    final now = _clock.elapsed;
+    _failures
+      ..removeWhere((then) => now - then > const Duration(minutes: 1))
+      ..add(now);
+    final sockets = _sockets.values.toList();
+    log(
+      'The native core failed (the reason is on stderr) and was started '
+      'anew: this isolate lost $openRequests requests and '
+      '${sockets.length} connections of its clients. Please report it. '
+      'HTTP_NATIVE_BACKEND=relic or DARAVEL_ENGINE=io serves without it.',
+    );
+    if (_failures.length > 3) {
+      log('The native core failed 4 times in a minute: the process ends.');
+      exit(70);
+    }
+    _sockets.clear();
+    _waiting = 0;
+    _length = 0;
+    final reset = Platform.isWindows
+        ? 10054
+        : Platform.isMacOS
+        ? 54
+        : 104;
+    for (final events in sockets) {
+      events._isOpen ? events.ended(reset) : events.opened(reset, Uint8List(0));
+    }
+    _keepAlive();
+    http?.lost();
+    _schedule();
+  }
+
+  /// Makes the native side panic, for the tests of [_failed].
+  @visibleForTesting
+  void fail() => _end(_begin(0xDEAD, 8));
 
   // ---- turns ----
 
@@ -490,10 +552,7 @@ final class NativeCore {
 
   void _dispatch(int n) {
     if (n == 0) return; // The helper posts to the port.
-    if (n == -0x8000000000000000) {
-      _closed = true;
-      throw StateError('The native core failed; this isolate cannot go on.');
-    }
+    if (n == _broken) return _failed();
     if (n < 0) {
       final pointer = dnAlloc(-n);
       if (pointer == nullptr) throw const OutOfMemoryError();
@@ -546,6 +605,8 @@ final class NativeCore {
           _sockets.remove(id);
           _keepAlive();
           if (events != null) _answered(events);
+        } else {
+          events?._isOpen = true;
         }
         events?.opened(number, bytes());
       case 5:

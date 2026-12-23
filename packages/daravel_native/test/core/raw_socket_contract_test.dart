@@ -1,5 +1,6 @@
 // What a client may rely on in a RawSocket, checked on dart:io's and on the
 // native core's: the drivers do not know which one they have.
+// ignore_for_file: cancel_subscriptions, close_sinks
 library;
 
 import 'dart:async';

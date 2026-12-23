@@ -77,7 +77,8 @@ enum Rx {
     /// Between requests or inside a head: what came of it, and how much of
     /// it was searched for its end.
     Head(Vec<u8>, usize),
-    /// A body that goes to Dart with its request.
+    /// A body of which some came with its head. What of it is there after
+    /// one read goes to Dart with the request, the rest as it comes.
     Collect(Box<Collected>, Decoder),
     /// Dart has the request; its body goes over as it comes. The bytes Dart
     /// has not taken.
@@ -113,6 +114,8 @@ struct Conn {
     tell: bool,
     /// The client waits for `100 Continue`, which Dart's first read sends.
     expects: bool,
+    /// Whether a request ever came.
+    served: bool,
     deadline: Instant,
 }
 
@@ -126,6 +129,14 @@ pub struct Https {
     accepting: bool,
     draining: bool,
     next_id: u32,
+}
+
+impl Https {
+    /// An empty one that goes on with the numbers of this: Dart may still
+    /// answer a request from before, and that must meet no other request.
+    pub fn anew(&self) -> Self {
+        Https { next_id: self.next_id, ..Https::default() }
+    }
 }
 
 impl Default for Https {
@@ -151,6 +162,10 @@ impl Default for Https {
         }
     }
 }
+
+/// How long a server that stops waits for the first byte of a client that
+/// connected just before.
+const FIRST: Duration = Duration::from_millis(250);
 
 impl Https {
     /// The tokens of these sockets are `2 * k + 2`.
@@ -209,6 +224,7 @@ impl Https {
                         unread: false,
                         tell: false,
                         expects: false,
+                        served: false,
                         deadline: cx.now + self.limits.idle,
                     });
                 }
@@ -228,8 +244,15 @@ impl Https {
         if e.is_writable() {
             self.write(k, cx);
         }
-        if e.is_readable() || e.is_read_closed() || e.is_error() {
-            self.read(k, e.is_read_closed() || e.is_error(), cx);
+        // Both sides are closed, or the peer reset it: nobody reads an
+        // answer. A read does not always say so once the peer closed its
+        // side.
+        let broken = e.is_error() || e.is_write_closed();
+        if e.is_readable() || e.is_read_closed() || broken {
+            self.read(k, e.is_read_closed() || broken, cx);
+        }
+        if broken {
+            self.drop(k, cx.batch);
         }
     }
 
@@ -433,8 +456,15 @@ impl Https {
                 // What it sent may wait to be read.
                 self.read(k, true, cx);
             }
-            if self.between(k) {
-                self.drop(k, cx.batch);
+            if self.between(k)
+                && let Some(c) = self.conn(k)
+            {
+                if c.served {
+                    self.drop(k, cx.batch);
+                } else {
+                    // It has just connected, and its request is on the way.
+                    c.deadline = c.deadline.min(cx.now + FIRST);
+                }
             }
         }
     }
@@ -613,12 +643,9 @@ impl Https {
                     };
                     c.deadline = cx.now + limits.body;
                     let head = whole[..end].to_vec();
-                    if parsed.framing.is_longer_than(limits.inline) {
+                    if data.is_empty() || parsed.framing.is_longer_than(limits.inline) {
                         self.hand_over(k, &head, &parsed, &[], Some(decoder), cx);
                     } else {
-                        if parsed.expect_continue && data.is_empty() {
-                            c.out.send(&mut c.sock, &[http1::CONTINUE]);
-                        }
                         c.rx = Rx::Collect(Box::new(Collected { head, parsed, body: Vec::new() }), decoder);
                     }
                 }
@@ -655,15 +682,16 @@ impl Https {
                 }
             }
         }
-        // Chunks may come for as long as the client likes: Dart does not
-        // wait for the last.
-        if let Some(Conn { rx: Rx::Collect(_, Decoder::Chunks(_)), .. }) = self.conn(k) {
-            self.collected(k, false, cx);
-        }
+        // Dart does not wait for the rest: the route, its limits and its
+        // timeout begin with the head.
+        self.collected(k, false, cx);
     }
 
     fn collected(&mut self, k: usize, done: bool, cx: &mut Cx) {
         let Some(c) = self.conn(k) else { return };
+        if !matches!(c.rx, Rx::Collect(..)) {
+            return;
+        }
         if let Rx::Collect(all, decoder) = std::mem::replace(&mut c.rx, Rx::Closing) {
             let Collected { head, parsed, body } = *all;
             self.hand_over(k, &head, &parsed, &body, (!done).then_some(decoder), cx);
@@ -675,6 +703,7 @@ impl Https {
         let id = self.new_id(k);
         let Some(c) = self.conn(k) else { return };
         c.id = id;
+        c.served = true;
         request(cx.batch, id, &c.peer, head, h, if rest.is_some() { &[] } else { body }, rest.is_some());
         c.rx = match rest {
             None => Rx::Busy(Vec::new()),
@@ -710,7 +739,6 @@ impl Https {
                 // A request Dart works on has Dart's own timeout.
                 Rx::Busy(_) | Rx::Closing if c.id != 0 => {}
                 Rx::Head(b, _) if !b.is_empty() => self.refuse(k, 408, cx),
-                Rx::Collect(..) => self.refuse(k, 408, cx),
                 _ => self.drop(k, cx.batch),
             }
         }

@@ -15,7 +15,8 @@ import 'core.dart';
 /// one difference is time: an event comes within the turn that read it, and
 /// not a microtask later.
 ///
-/// Not offered: raw options and control messages.
+/// `TCP_NODELAY` and `SO_KEEPALIVE` are on. Not offered: raw options and
+/// control messages.
 final class CoreSocket extends Stream<RawSocketEvent> implements RawSocket {
   CoreSocket._(
     this._core,

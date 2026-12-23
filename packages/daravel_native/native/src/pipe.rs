@@ -208,6 +208,8 @@ impl Pipes {
             }
             p.state = State::Open;
             let _ = p.sock.set_nodelay(true);
+            // A peer that vanished is found some day, as the system sets it.
+            let _ = socket2::SockRef::from(&p.sock).set_keepalive(true);
             let mut local = Vec::with_capacity(18);
             if let Ok(a) = p.sock.local_addr() {
                 local.extend_from_slice(&a.port().to_le_bytes());

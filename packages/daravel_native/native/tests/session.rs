@@ -173,13 +173,13 @@ fn a_long_body_goes_over_in_parts_and_waits_for_dart() {
     let c = lab.client();
     let size = 3_000_000;
     let mut w = c.try_clone().unwrap();
+    w.write_all(format!("POST / HTTP/1.1\r\nHost: a\r\nContent-Length: {size}\r\n\r\n").as_bytes()).unwrap();
+    let a = lab.until(1);
+    assert_eq!((a.number, a.bytes.len()), (1, 0));
     let sender = std::thread::spawn(move || {
-        w.write_all(format!("POST / HTTP/1.1\r\nHost: a\r\nContent-Length: {size}\r\n\r\n").as_bytes()).unwrap();
         w.write_all(&vec![b'x'; size]).unwrap();
         w.write_all(b"GET /next HTTP/1.1\r\nHost: a\r\n\r\n").unwrap();
     });
-    let a = lab.until(1);
-    assert_eq!((a.number, a.bytes.len()), (1, 0));
     // Not taken: it stops at the window and at one read more.
     let mut got = 0;
     for _ in 0..100 {
@@ -229,10 +229,9 @@ fn an_expected_continue_comes_when_dart_reads() {
 #[test]
 fn deadlines() {
     let mut lab = Lab::new();
-    let (mut idle, mut head, mut body, mut stream) = (lab.client(), lab.client(), lab.client(), lab.client());
+    let (mut idle, mut head, mut body) = (lab.client(), lab.client(), lab.client());
     head.write_all(b"GET / HT").unwrap();
     body.write_all(b"POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 5\r\n\r\nab").unwrap();
-    stream.write_all(b"POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 5000\r\n\r\nab").unwrap();
     let mut said = Vec::new();
     let begin = Instant::now();
     while begin.elapsed() < Duration::from_millis(1600) {
@@ -241,7 +240,49 @@ fn deadlines() {
     assert!(said.iter().any(|s| s.kind == 2 && s.number == 408), "{said:?}");
     assert_eq!(lab.rest(&mut idle), "");
     assert!(lab.rest(&mut head).starts_with("HTTP/1.1 408 "));
-    assert!(lab.rest(&mut body).starts_with("HTTP/1.1 408 "));
+}
+
+#[test]
+fn a_short_body_comes_with_its_request_or_after_it() {
+    let mut lab = Lab::new();
+    let mut c = lab.client();
+    c.write_all(b"POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 3\r\n\r\nabc").unwrap();
+    let a = lab.until(1);
+    assert_eq!((a.number, &a.bytes[..]), (0, &b"abc"[..]));
+    lab.say.extend(answer(a.id, 0, 0, b""));
+    c.write_all(b"POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 3\r\n\r\n").unwrap();
+    let b = lab.until(1);
+    assert_eq!((b.number, b.bytes.len()), (1, 0));
+    c.write_all(b"abc").unwrap();
+    let rest = lab.until(2);
+    assert_eq!((rest.id, rest.number, &rest.bytes[..]), (b.id, 1, &b"abc"[..]));
+}
+
+#[test]
+fn a_client_that_closed_and_does_not_read() {
+    let mut lab = Lab::new();
+    let mut c = lab.client();
+    c.write_all(b"GET / HTTP/1.1\r\nHost: a\r\n\r\n").unwrap();
+    let a = lab.until(1);
+    drop(c);
+    // It could have closed one side only: the first part goes out, and is
+    // refused.
+    assert!(lab.turn().is_empty());
+    lab.say.extend(answer(a.id, 2 | 4, 0, b""));
+    lab.say.extend(numbered(2, a.id, 0, Some(b"hello")));
+    assert_eq!(lab.until(3).id, a.id);
+}
+
+#[test]
+fn a_drain_waits_for_the_first_request_of_who_just_came() {
+    let mut lab = Lab::new();
+    let mut c = lab.client();
+    lab.say.extend(record(4, b""));
+    lab.turn();
+    c.write_all(b"GET / HTTP/1.1\r\nHost: a\r\n\r\n").unwrap();
+    let a = lab.until(1);
+    lab.say.extend(answer(a.id, 0, 1, b"a"));
+    assert!(lab.rest(&mut c).ends_with("connection: close\r\n\r\na"));
 }
 
 #[test]
@@ -275,6 +316,20 @@ fn a_client_that_leaves() {
     lab.say.extend(numbered(2, a.id, 1, Some(b"x")));
     lab.turn();
     assert_eq!(lab.core.open_connections(), 0);
+}
+
+#[test]
+fn a_reset_core_is_as_new() {
+    let mut lab = Lab::new();
+    let mut c = lab.client();
+    c.write_all(b"GET / HTTP/1.1\r\nHost: a\r\n\r\n").unwrap();
+    lab.until(1);
+    // A record that is cut short.
+    let n = lab.core.turn(&[1, 0, 0, 0, 99, 0, 0, 0, 1], &mut [0; 100], Duration::ZERO);
+    assert_eq!((n, lab.core.open_connections()), (BROKEN, 0));
+    assert!(matches!(c.read(&mut [0; 10]), Ok(0) | Err(_)));
+    assert!(TcpStream::connect(lab.addr).is_err());
+    assert!(lab.turn().is_empty());
 }
 
 // ---- plain sockets ----

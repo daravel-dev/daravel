@@ -1,0 +1,149 @@
+// A fault inside the native core that it could catch: this isolate loses the
+// connections it had, and goes on.
+// ignore_for_file: experimental_member_use
+@TestOn('!windows')
+library;
+
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:daravel/daravel.dart';
+import 'package:daravel_native/native_core.dart';
+import 'package:test/test.dart';
+
+void main() {
+  final core = NativeCore.instance;
+  if (core == null) {
+    test('a core that fails', () {}, skip: 'No library of the core here.');
+    return;
+  }
+
+  late List<String> logged;
+  setUp(() {
+    logged = [];
+    core.log = logged.add;
+  });
+
+  Future<(ServerTransportListener, List<ServerTransportExchange>)>
+  serve() async {
+    final exchanges = <ServerTransportExchange>[];
+    final server = await CoreTransport().bind(
+      const ServeOptions(host: '127.0.0.1', port: 0),
+      (exchange) {
+        if (exchange.target.path == '/held') {
+          exchanges.add(exchange);
+          return;
+        }
+        unawaited(
+          exchange.respond(
+            ServerTransportResponse(
+              status: 200,
+              headers: Headers(),
+              bytes: utf8.encode('hello'),
+            ),
+          ),
+        );
+      },
+    );
+    return (server, exchanges);
+  }
+
+  Future<String> get(int port, String path) async {
+    final socket = await Socket.connect('127.0.0.1', port);
+    socket.write('GET $path HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n');
+    try {
+      return await utf8.decodeStream(socket);
+    } on SocketException {
+      return 'reset';
+    } finally {
+      socket.destroy();
+    }
+  }
+
+  test('requests and client sockets end, and the server serves on', () async {
+    final (server, held) = await serve();
+    final port = server.port;
+    final echo = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+    final peers = <Socket>[];
+    echo.listen((peer) {
+      peers.add(peer);
+      peer.listen(peer.add, onError: (Object _) {});
+    });
+    final client = await CoreSocket.connect(core, '127.0.0.1', echo.port);
+    final heard = <String>[];
+    client.listen(
+      (event) => heard.add('$event'.split('.').last),
+      onError: (Object error) => heard.add('${error.runtimeType}'),
+      onDone: () => heard.add('done'),
+    );
+    final cut = get(port, '/held');
+    while (held.isEmpty) {
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+    }
+
+    core.fail();
+    expect(await cut, anyOf('', 'reset'));
+    expect(await get(port, '/'), endsWith('\r\n\r\nhello'));
+    expect(heard, ['write', 'SocketException', 'closed', 'done']);
+    expect(logged.single, contains('lost 1 requests and 1 connections'));
+
+    // The answer to a request that is gone reaches no request that came
+    // after it, and a new client socket works.
+    final later = get(port, '/held');
+    while (held.length < 2) {
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+    }
+    for (final (i, body) in ['of the old one', 'of the new one'].indexed) {
+      await held[i].respond(
+        ServerTransportResponse(
+          status: 200,
+          headers: Headers(),
+          bytes: utf8.encode(body),
+        ),
+      );
+    }
+    expect(await later, endsWith('\r\n\r\nof the new one'));
+    final again = await CoreSocket.connect(core, '127.0.0.1', echo.port);
+    again.write([7]);
+    expect(await again.firstWhere((e) => e == RawSocketEvent.read), isNotNull);
+
+    await server.close();
+    await server.forceClose();
+    for (final peer in peers) {
+      peer.destroy();
+    }
+    await echo.close();
+    expect(core.openRequests, 0);
+  });
+
+  test('a stopping server does not listen again', () async {
+    final (server, held) = await serve();
+    final cut = get(server.port, '/held');
+    while (held.isEmpty) {
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+    }
+    final closed = server.close();
+    core.fail();
+    // It waits for the handler, whose client is gone.
+    await held.single.respond(
+      ServerTransportResponse(status: 200, headers: Headers(), bytes: const []),
+    );
+    await closed;
+    await cut;
+    await expectLater(
+      Socket.connect('127.0.0.1', server.port),
+      throwsA(isA<SocketException>()),
+    );
+    await server.forceClose();
+  });
+
+  test('a core that keeps failing ends the process', () async {
+    final result = await Process.run(Platform.resolvedExecutable, [
+      'run',
+      'test/fixtures/failing_core.dart',
+    ]);
+    expect(result.exitCode, 70, reason: '${result.stderr}');
+    expect('${result.stderr}', contains('failed 4 times in a minute'));
+  }, timeout: const Timeout(Duration(minutes: 2)));
+}

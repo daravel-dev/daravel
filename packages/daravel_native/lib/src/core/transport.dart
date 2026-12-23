@@ -75,27 +75,29 @@ final class CoreTransport implements daravel.ServerTransport {
     final limit = options.maxBodyBytes;
     final server = _Server(core, address, onExchange, Zone.current);
     core.http = server;
+    int listen(int port) => core.listen(
+      address,
+      port,
+      shared: options.shared,
+      // The engine applies the limits and answers; these, further out,
+      // bound what is read before it can.
+      headBytes: switch (options.maxHeaderBytes) {
+        null || 0 => 1 << 20,
+        final bytes => max(2 * bytes, bytes + (64 << 10)),
+      },
+      headFields: switch (options.maxHeaders) {
+        null || 0 => 10000,
+        final fields => 2 * fields + 28,
+      },
+      inlineBody: limit == null ? inlineBody : min(limit, inlineBody),
+      maxConnections: maxConnections,
+      idle: options.idleTimeout,
+      head: timeout,
+      body: timeout,
+    );
+    server._listen = listen;
     try {
-      server.port = core.listen(
-        address,
-        options.port,
-        shared: options.shared,
-        // The engine applies the limits and answers; these, further out,
-        // bound what is read before it can.
-        headBytes: switch (options.maxHeaderBytes) {
-          null || 0 => 1 << 20,
-          final bytes => max(2 * bytes, bytes + (64 << 10)),
-        },
-        headFields: switch (options.maxHeaders) {
-          null || 0 => 10000,
-          final fields => 2 * fields + 28,
-        },
-        inlineBody: limit == null ? inlineBody : min(limit, inlineBody),
-        maxConnections: maxConnections,
-        idle: options.idleTimeout,
-        head: timeout,
-        body: timeout,
-      );
+      server.port = listen(options.port);
     } catch (_) {
       server._release();
       rethrow;
@@ -169,12 +171,22 @@ final class _Server implements daravel.ServerTransportListener, CoreHttpEvents {
   @override
   void flushed(int id) => _open[id]?._outgoing?.flushed();
 
+  late final int Function(int port) _listen;
+  bool _isStopping = false;
+
+  @override
+  void lost() {
+    _open.values.toList().forEach(_gone);
+    if (!_isStopping) _listen(port);
+  }
+
   void _settled(_Exchange exchange) {
     if (_open.remove(exchange._id) != null) _core.openRequests--;
   }
 
   @override
   Future<void> close() async {
+    _isStopping = true;
     _core.stop();
     while (!_released && (_open.isNotEmpty || _core.connections > 0)) {
       await Future<void>.delayed(const Duration(milliseconds: 5));
@@ -186,6 +198,7 @@ final class _Server implements daravel.ServerTransportListener, CoreHttpEvents {
   @override
   Future<void> forceClose() async {
     if (_released) return;
+    _isStopping = true;
     // Told one by one that their client is gone.
     _core.end();
     _open.values.toList().forEach(_gone);
@@ -283,14 +296,8 @@ final class _Exchange implements daravel.ServerTransportExchange {
   }
 
   /// A target such as `//x` is a path here, not an authority.
-  static Uri _uri(String target) {
-    if (!target.startsWith('//')) return Uri.parse(target);
-    final query = target.indexOf('?');
-    return Uri(
-      path: query < 0 ? target : target.substring(0, query),
-      query: query < 0 ? null : target.substring(query + 1),
-    );
-  }
+  static Uri _uri(String target) =>
+      Uri.parse(target.startsWith('//') ? '/.$target' : target);
 
   final _Server _server;
   final int _id;
@@ -329,7 +336,11 @@ final class _Exchange implements daravel.ServerTransportExchange {
     };
     // What the application did not read of a body is not read off the
     // connection either.
-    var close = response.close || (_incoming != null && !_incoming.isReadToEnd);
+    // The client of a body over a limit may be sending more of the kind.
+    var close =
+        response.close ||
+        response.status == 413 ||
+        (_incoming != null && !_incoming.isReadToEnd);
     final fields = response.headers.entries.where((field) {
       switch (field.key) {
         case 'connection':

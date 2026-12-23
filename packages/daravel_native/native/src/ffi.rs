@@ -30,7 +30,6 @@ pub struct Link {
     /// Dart is idle and wants to be told.
     armed: AtomicBool,
     closed: AtomicBool,
-    broken: AtomicBool,
     /// Whether the helper waits on `cv`, and until when the deadlines rest.
     parked: Mutex<Parked>,
     cv: Condvar,
@@ -125,7 +124,6 @@ pub extern "C" fn dn_open(port: i64) -> i64 {
             base: Instant::now(),
             armed: AtomicBool::new(false),
             closed: AtomicBool::new(false),
-            broken: AtomicBool::new(false),
             parked: Mutex::new(Parked { asleep: false, due: None }),
             cv: Condvar::new(),
         });
@@ -204,16 +202,17 @@ impl Link {
         true
     }
 
+    /// Runs `f` on the core. A panic does not reach Dart: the core starts
+    /// anew, without anything that was on it, and Dart hears [BROKEN].
     fn with(&self, f: impl FnOnce(&mut Core) -> i64) -> i64 {
-        if self.broken.load(Ordering::Acquire) {
-            return BROKEN;
-        }
-        catch_unwind(AssertUnwindSafe(|| {
-            let mut core = self.core.lock().unwrap_or_else(|e| e.into_inner());
-            f(&mut core)
-        }))
-        .unwrap_or_else(|_| {
-            self.broken.store(true, Ordering::Release);
+        // Nothing unwinds past the lock with the core in use.
+        let mut core = self.core.lock().unwrap_or_else(|e| e.into_inner());
+        catch_unwind(AssertUnwindSafe(|| f(&mut core))).unwrap_or_else(|_| {
+            // What a second panic leaves, only the end of the process can
+            // clean up; the supervisor starts another.
+            if catch_unwind(AssertUnwindSafe(|| core.reset())).is_err() {
+                std::process::abort();
+            }
             BROKEN
         })
     }
@@ -241,9 +240,6 @@ pub unsafe extern "C" fn dn_turn(l: i64, from: *const u8, len: i64, to: *mut u8,
         let n = core.turn(from, to, Duration::from_micros(budget_us.clamp(0, 10_000) as u64));
         if n == 0 {
             l.arm(core.ticks().then(|| core.next_tick()));
-        }
-        if n == BROKEN {
-            l.broken.store(true, Ordering::Release);
         }
         n
     })

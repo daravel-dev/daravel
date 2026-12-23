@@ -19,8 +19,12 @@ use crate::wire::Reader;
 /// How often deadlines are looked at.
 const TICK: Duration = Duration::from_millis(250);
 
-/// What [Core::turn] answers when the core cannot go on.
+/// What [Core::turn] answers when it could not go on: everything that was on
+/// the core is gone, and it is as new.
 pub const BROKEN: i64 = i64::MIN;
+
+/// The record that panics.
+pub const PANIC: u32 = 0xDEAD;
 
 pub struct Core {
     pub poll: Poll,
@@ -80,6 +84,7 @@ impl Core {
     pub fn turn(&mut self, from: &[u8], to: &mut [u8], budget: Duration) -> i64 {
         self.now = Instant::now();
         if self.submit(from).is_none() {
+            self.reset();
             return BROKEN;
         }
         if self.pipes.unread() {
@@ -106,6 +111,16 @@ impl Core {
             }
             wait = until - self.now;
         }
+    }
+
+    /// Drops all that is on the core, for a state that nothing can be said
+    /// of. The poll stays: the helper thread waits on it.
+    pub fn reset(&mut self) {
+        self.http = self.http.anew();
+        self.pipes = Pipes::default();
+        self.batch = Batch::default();
+        self.events = Events::with_capacity(512);
+        self.scratch = vec![0; SCRATCH];
     }
 
     /// More of what `turn` could not copy.
@@ -155,6 +170,9 @@ impl Core {
                     self.http.took(id, n as usize, cx!(self));
                 }
                 12 => self.http.end(cx!(self)),
+                // What a fault of ours would do, for the tests of what
+                // happens then. Only our own Dart code writes records.
+                PANIC => panic!("asked for by a test"),
                 _ => return None,
             }
         }
