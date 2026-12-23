@@ -531,7 +531,7 @@ final class HttpKernel {
     final candidates = match == null || match.value.isFallback
         ? router.candidates(upper, path, host: host)
         : const <RouteCandidate>[];
-    final fallbackRegistered = router.fallbackRoute != null;
+    final fallbackRegistered = router.hasFallbackOn(host);
     if (match == null) {
       return RouteExplanation(
         method: upper,

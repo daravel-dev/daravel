@@ -72,7 +72,7 @@ final class Router {
   final Map<String, _Binder> _binders = <String, _Binder>{};
   final Map<String, ModelDefinition<Model>> _models =
       <String, ModelDefinition<Model>>{};
-  RouteEntry? _fallback;
+  final List<RouteEntry> _fallbacks = <RouteEntry>[];
   bool _compiled = false;
 
   /// Base URL used for absolute URLs (set from `APP_URL` at boot).
@@ -100,8 +100,13 @@ final class Router {
   /// All registered routes in registration order.
   List<RouteEntry> get routes => List.unmodifiable(_routes);
 
-  /// The fallback route, if any.
-  RouteEntry? get fallbackRoute => _fallback;
+  /// The fallback route registered last, if any. A group with a `domain` may
+  /// have one of its own.
+  RouteEntry? get fallbackRoute => _fallbacks.lastOrNull;
+
+  /// Every fallback route: one per domain, and one without.
+  @internal
+  List<RouteEntry> get fallbackRoutes => List.unmodifiable(_fallbacks);
 
   /// Router-wide parameter patterns (`Route::pattern`).
   Map<String, RegExp> get patterns => Map.unmodifiable(_patterns);
@@ -260,6 +265,12 @@ final class Router {
       redirect(from, to, status: 301);
 
   /// Registers the route used when nothing else matches a `GET` request.
+  ///
+  /// In a group with a `domain` it answers on the hosts of that domain only,
+  /// with the parameters of the host, as in Laravel. The fallback of the
+  /// request's own domain goes before the one without a domain. A second
+  /// fallback of the same domain, or a second without one, replaces the
+  /// first.
   RouteEntry fallback(Handler handler) {
     _ensureNotCompiled();
     RouteEntry.refuseWhileDeciding(this, 'A fallback route was registered');
@@ -269,8 +280,13 @@ final class Router {
       handler: handler,
       middleware: _current.middleware,
       namePrefix: _current.namePrefix,
+      wheres: _current.wheres,
+      domain: _current.domain,
     )..markFallback();
-    _fallback = entry;
+    final domain = entry.domainPattern?.source;
+    _fallbacks
+      ..removeWhere((other) => other.domainPattern?.source == domain)
+      ..add(entry);
     return entry;
   }
 
@@ -666,7 +682,7 @@ final class Router {
   /// decision: the decision or the compile failed.
   @internal
   void forgetExpansions() {
-    for (final route in [..._routes, ?_fallback]) {
+    for (final route in [..._routes, ..._fallbacks]) {
       route.forgetExpansion();
     }
   }
@@ -677,7 +693,7 @@ final class Router {
   @internal
   void Function(MiddlewareRegistry registry)? beforeCompile;
 
-  /// Every route, the fallback last, in the order [compile] resolves them.
+  /// Every route, the fallbacks last, in the order [compile] resolves them.
   @internal
   List<RouteEntry> get compileOrder {
     // A leaf tries its routes in order: the more specific goes first, as a
@@ -688,10 +704,11 @@ final class Router {
     bool parameter(RouteEntry route) =>
         route.domainPattern?.names.isNotEmpty ?? false;
     return [
-      ..._routes.where(literal),
-      ..._routes.where(parameter),
-      ..._routes.where((route) => route.domainPattern == null),
-      ?_fallback,
+      for (final routes in [_routes, _fallbacks]) ...[
+        ...routes.where(literal),
+        ...routes.where(parameter),
+        ...routes.where((route) => route.domainPattern == null),
+      ],
     ];
   }
 
@@ -700,6 +717,16 @@ final class Router {
     final names = <String>{};
     final all = compileOrder;
     _hasDomains = all.any((route) => route.domainPattern != null);
+    // Of two that `RouteEntry.domain` gave the same domain, the last.
+    final last = {
+      for (final route in _fallbacks) route.domainPattern?.source: route,
+    };
+    _orderedFallbacks = [
+      for (final route in all)
+        if (route.isFallback &&
+            identical(last[route.domainPattern?.source], route))
+          route,
+    ];
     for (final route in all) {
       if (!route.takeEarlyResolution()) {
         route.resolveMiddleware(registry);
@@ -722,8 +749,8 @@ final class Router {
   }
 
   /// Looks up the route for [method] + [path], honouring constraints.
-  /// `HEAD` falls back to `GET`. The fallback route (if any) answers `GET`
-  /// requests that match nothing else.
+  /// `HEAD` falls back to `GET`. The fallback route of [host] (if any)
+  /// answers `GET` requests that match nothing else.
   RouteMatch<RouteEntry>? lookup(String method, String path, {String? host}) {
     _ensureCompiled();
     final upper = method.toUpperCase();
@@ -738,9 +765,28 @@ final class Router {
         return viaGet;
       }
     }
-    final fallback = _fallback;
-    if (fallback != null && (upper == 'GET' || upper == 'HEAD')) {
-      return RouteMatch<RouteEntry>(fallback, const <String, String>{});
+    return upper == 'GET' || upper == 'HEAD' ? _fallbackOn(name) : null;
+  }
+
+  /// The fallback routes in the order they are asked: a literal domain, one
+  /// with parameters, none.
+  List<RouteEntry> _orderedFallbacks = const <RouteEntry>[];
+
+  /// Whether a fallback route answers `GET` requests on [host].
+  @internal
+  bool hasFallbackOn(String? host) => _fallbackOn(_hostName(host)) != null;
+
+  /// The fallback route that answers on [host], a normalized host name.
+  RouteMatch<RouteEntry>? _fallbackOn(String? host) {
+    for (final route in _orderedFallbacks) {
+      final domain = route.domainPattern;
+      if (domain == null) {
+        return RouteMatch<RouteEntry>(route, const <String, String>{});
+      }
+      final captured = host == null ? null : domain.match(host);
+      if (captured != null && route.matchesConstraints(captured, _patterns)) {
+        return RouteMatch<RouteEntry>(route, captured);
+      }
     }
     return null;
   }
@@ -792,8 +838,11 @@ final class Router {
   @internal
   Set<String> hostOnlyParameters(RouteEntry route, String path) {
     final names = route.domainPattern?.names;
-    if (names == null || names.isEmpty || route.isFallback) {
+    if (names == null || names.isEmpty) {
       return const {};
+    }
+    if (route.isFallback) {
+      return names.toSet();
     }
     final match = _trees[route.methods.first]!.lookupTrusted(
       path,
@@ -900,7 +949,7 @@ final class Router {
   /// Whether a route named [name] exists.
   bool has(String name) =>
       _routes.any((route) => route.routeName == name) ||
-      _fallback?.routeName == name;
+      _fallbacks.any((route) => route.routeName == name);
 
   /// Generates a path for the named route, substituting [params] and
   /// appending [query]. Optional parameters may be omitted; with [absolute]

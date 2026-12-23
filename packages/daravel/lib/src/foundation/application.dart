@@ -2125,12 +2125,15 @@ final class Application {
         // then: callback may still change a web route, or register the
         // group.
         final first = router.routes.length;
-        final fallback = router.fallbackRoute;
+        final before = Set<RouteEntry>.identity()
+          ..addAll(router.fallbackRoutes);
         router.group(web);
-        final last = router.fallbackRoute;
         _webRoutes = (
           routes: router.routes.skip(first).toList(),
-          fallback: identical(last, fallback) ? null : last,
+          fallbacks: [
+            for (final route in router.fallbackRoutes)
+              if (!before.contains(route)) route,
+          ],
         );
       }
     }
@@ -2141,7 +2144,7 @@ final class Application {
 
   /// The routes `withRouting(web:)` registered when [_mountWebRoutes]
   /// decides whether they run the `web` group; `null` otherwise.
-  ({List<RouteEntry> routes, RouteEntry? fallback})? _webRoutes;
+  ({List<RouteEntry> routes, List<RouteEntry> fallbacks})? _webRoutes;
 
   /// Mounts the web routes in the `web` middleware group, unless one of
   /// them runs a middleware of the group itself: names `'web'`, a group
@@ -2165,12 +2168,11 @@ final class Application {
       _webRoutes = null;
       return;
     }
-    final fallback = pending.fallback;
+    final fallbacks = Set<RouteEntry>.identity()..addAll(router.fallbackRoutes);
     final mounted = <RouteEntry>[
       ...pending.routes,
-      // Only while it is still the fallback: then: may have replaced it.
-      if (fallback != null && identical(router.fallbackRoute, fallback))
-        fallback,
+      // Only while it is still a fallback: then: may have replaced it.
+      ...pending.fallbacks.where(fallbacks.contains),
     ];
     final web = Set<RouteEntry>.identity()..addAll(mounted);
     final order = router.compileOrder;

@@ -190,6 +190,94 @@ void main() {
     expect((await at('nobody.exams.test', '/exams/10')).status, 404);
   });
 
+  group('a fallback in a group with a domain', () {
+    Router router(void Function(Router r) routes) {
+      final r = Router();
+      routes(r);
+      return r..compile(MiddlewareRegistry());
+    }
+
+    /// What answers a path without a route, with its parameters.
+    Future<String?> miss(
+      Router router,
+      String? host, [
+      String method = 'GET',
+    ]) async {
+      final match = router.lookup(method, '/nowhere', host: host);
+      return match == null
+          ? null
+          : '${await match.value.handler(Request.fake())} ${match.params}';
+    }
+
+    test('answers on the hosts of that domain only', () async {
+      final r = router((r) {
+        r.group(
+          (r) => r.fallback((_) => 'admin'),
+          domain: 'admin.example.test',
+        );
+      });
+      expect(await miss(r, 'admin.example.test'), 'admin {}');
+      expect(await miss(r, 'ADMIN.example.test:8080'), 'admin {}');
+      expect(await miss(r, 'admin.example.test', 'HEAD'), isNotNull);
+      expect(await miss(r, 'admin.example.test', 'POST'), isNull);
+      expect(await miss(r, 'www.example.test'), isNull);
+      expect(await miss(r, null), isNull);
+    });
+
+    test('goes before the one without a domain, whatever the order', () async {
+      final r = router((r) {
+        r.fallback((_) => 'any');
+        r.group(
+          (r) => r.fallback((_) => 'tenant'),
+          domain: '{org}.example.test',
+          where: {'org': '[a-z]+'},
+        );
+        r.group(
+          (r) => r.fallback((_) => 'admin'),
+          domain: 'admin.example.test',
+        );
+      });
+      expect(await miss(r, 'admin.example.test'), 'admin {}');
+      expect(await miss(r, 'one.example.test'), 'tenant {org: one}');
+      expect(await miss(r, '42.example.test'), 'any {}');
+      expect(await miss(r, 'other.test'), 'any {}');
+      expect(await miss(r, null), 'any {}');
+    });
+
+    test('a second one of the same domain replaces the first', () async {
+      final r = router((r) {
+        r
+          ..fallback((_) => 'any 1')
+          ..fallback((_) => 'one 1').domain('one.test')
+          ..fallback((_) => 'one 2').domain('one.test')
+          ..fallback((_) => 'any 2');
+      });
+      expect(await miss(r, 'one.test'), 'one 2 {}');
+      expect(await miss(r, 'other.test'), 'any 2 {}');
+    });
+
+    test('route:explain names it and its host parameter', () {
+      final r = router((r) {
+        r.group(
+          (r) => r.fallback((_) => 'tenant'),
+          domain: '{org}.example.test',
+        );
+      });
+      final kernel = HttpKernel(
+        router: r,
+        middleware: MiddlewareRegistry(),
+        exceptions: ExceptionHandler(),
+      );
+      final there = kernel.explain('GET', '/x', host: 'one.example.test');
+      expect(there.outcome, RouteOutcome.fallback);
+      expect(there.fallbackRegistered, isTrue);
+      expect(there.parameterDetails.single.source, RouteParameterSource.host);
+      final elsewhere = kernel.explain('GET', '/x', host: 'other.test');
+      expect(elsewhere.outcome, RouteOutcome.notFound);
+      expect(elsewhere.fallbackRegistered, isFalse);
+    });
+  });
+
   group('url generation', () {
     Router router() => app.container.make<Router>();
 
