@@ -859,7 +859,15 @@ section is here for each of them. The libraries for Windows and for musl,
 which are built but not released, are covered too.
 
 In Cargo.lock, but linked into no library:
-`wasi 0.11.1+wasi-snapshot-preview1` (WebAssembly only).
+`wasi 0.11.1+wasi-snapshot-preview1` (WebAssembly only),
+`loom 0.7.3` and what it needs (one check of the core only,
+`aho-corasick 1.1.5`, `cfg-if 1.0.5`, `generator 0.8.17`, `lazy_static 1.5.1`,
+`matchers 0.2.0`, `nu-ansi-term 0.50.3`, `once_cell 1.21.4`,
+`pin-project-lite 0.2.19`, `regex-automata 0.4.19`, `regex-syntax 0.8.12`,
+`scoped-tls 1.0.1`, `sharded-slab 0.1.7`, `smallvec 1.16.7`,
+`thread_local 1.1.10`, `tracing 0.1.45`, `tracing-core 0.1.37`,
+`tracing-log 0.2.0`, `tracing-subscriber 0.3.24`, `valuable 0.1.1`,
+`windows-link 0.101.0`).
 
 | Component | Version | Licence |
 |---|---|---|

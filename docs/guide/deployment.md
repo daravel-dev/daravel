@@ -697,13 +697,13 @@ once, or lets the worker choose: that is why the default is `auto` and not a
 number. Measure with your own load before you fix one.
 
 A request that waits for its turn counts as in flight, so
-`HTTP_MAX_IN_FLIGHT` bounds how many may wait, and the time the first in
-line has waited counts as queue delay, so `HTTP_MAX_QUEUE_DELAY` (500 ms in
-production) refuses new requests once the line moves that slowly; the
-warning then names `HTTP_MAX_CONCURRENCY`. The requests already in line
-stay there: only `HTTP_MAX_IN_FLIGHT` bounds its length, and that limit is
-off unless set: without it nothing does but the open connections, and
-outside production the delay limit is off as well. `HTTP_REQUEST_TIMEOUT`
+`HTTP_MAX_IN_FLIGHT` bounds how many may wait, and `HTTP_MAX_QUEUE_DELAY`
+(500 ms in production) for how long: a new request is refused when [the line
+it finds](#the-line-a-request-finds) would keep it waiting longer than that;
+the warning then names `HTTP_MAX_CONCURRENCY`. The requests already in line
+stay there, except in a storm once they have waited half as long again.
+Outside production the delay limit is off, and `HTTP_MAX_IN_FLIGHT` is off
+unless set: then nothing bounds the line but the open connections. `HTTP_REQUEST_TIMEOUT`
 starts when the handler does, and a request waits for as long as the
 handlers before it take. With a number that also holds while the server
 drains; with `auto` the whole line starts then, for nothing is behind it. A
@@ -729,7 +729,8 @@ connections of a busy database pool. The worker looks every 5 ms at how many
 handlers wait for a connection, and decides every 50 ms.
 
 - **The limit comes down** when a pool is busy (it hands out at least 1 000
-  connections a second, and stays busy until that falls below 500) and more
+  connections a second, or is asked for as many while each comes back within
+  100 ms, and stays busy until that falls below 500) and more
   than two handlers waited for it at every look. The handlers that wait then
   only hold what they loaded. In one step the limit becomes the number of
   handlers that did not wait for that pool, or its size when that is more,
@@ -743,8 +744,10 @@ handlers wait for a connection, and decides every 50 ms.
   was given a connection 100 times (for a query, or for a whole
   transaction), as an export is, would keep its turn for long. It gives it up to the next in line, and what it waits for from then
   on no longer brings the limit down.
-- **The time in line alone refuses nobody.** With a number, it counts as
-  queue delay. Under a limit the worker chose itself, what counts is how
+- **The time in line alone refuses nobody, as long as the line does not keep
+  growing.** With a number, it counts as queue delay. Under a limit the worker
+  chose itself, a line that keeps growing is more than the worker can do, and
+  [refuses](#the-line-a-request-finds). Of one that does not, what counts is how
   long a query would wait for a connection if everybody in line had been let
   in, so [load shedding](#load-shedding) starts about where it does without
   a limit: a request with many queries waits longer in line than any of them
@@ -837,7 +840,8 @@ What to know about it:
   handler gives up its turn before it is done, so many of them are at work at once,
   as without a limit.
 - **More requests than the worker can answer, for long, still end in
-  refusals or timeouts**, later than with a number. With 3 500 Chirper reads
+  refusals or timeouts**. These numbers are from before a growing line
+  refused anybody, which it now does with `auto` as with a number. With 3 500 Chirper reads
   a second arriving it answered 1 682 and 1 714 a second in 1.6 seconds (the
   median), 1 093 and 1 097 in 1.8 to 1.9 without a limit, and 1 707 and
   1 712 in 0.5 with 16. With 400 a second of the page of 60 queries, 155 to
@@ -865,10 +869,12 @@ Without a limit, an overloaded worker accepts every connection `dart:io`
 hands it and answers them later and later, until every client times out at
 once. Two per-worker limits refuse a request at once instead, with
 `503 Service Unavailable`, `Retry-After` and a JSON body, before routing,
-middleware or a request scope run. `Retry-After` is 1, 2 or 3 seconds in
+middleware or a request scope run (with one exception, a [pool that hands
+out nothing](#a-pool-that-hands-out-nothing)). `Retry-After` is 1, 2 or 3 seconds in
 turn, so the clients refused in one second do not all return in the same
-later one. A body-less request keeps its keep-alive
-connection; one whose body was not read has it closed. The health
+later one. A request without a body keeps its keep-alive connection, and on
+`dart:io` so does one whose whole body came with its head; one whose body is
+still on its way has it closed. The health
 probes (`/up`, `/up/ready`) are never refused, so a worker under load is not
 restarted for being busy, and neither is `/metrics` when it is served
 (`METRICS_ENABLED`), so the refusals can be scraped while they happen.
@@ -921,14 +927,16 @@ want.
   to it, however long the queue in front of the worker grows.
 - `HTTP_MAX_QUEUE_DELAY=500ms` (`serve --max-queue-delay=500ms`) refuses
   requests while the worker's event loop runs more than that late. A timer
-  ticks every 5 ms and measures its own delay, smoothed over a few ticks;
+  ticks every 5 ms and measures its own delay, smoothed over a few ticks on
+  its way up;
   that delay is how long a request waits in the event queue once `dart:io`
   has accepted its connection, whatever the handler does. Time in the
   kernel's accept backlog is not seen: `dart:io` accepts the connections of
   a burst a few at a time, one batch per loop turn, so a burst of new
   connections can wait longer than the limit without any being refused, as
   in the bursts above (the burst of 200 took about 1.3 s to clear, and the
-  default refused none). This is the limit that sees CPU-bound or SQLite
+  default refused none). What that leaves to your proxy is
+  [below](#what-stays-for-the-proxy). This is the limit that sees CPU-bound or SQLite
   work, which the in-flight limit cannot. It also refuses while queries wait
   that long for a pooled database connection (PostgreSQL, MySQL, MariaDB),
   or would if nobody were kept in line by
@@ -945,7 +953,8 @@ want.
   Only waits a pooled driver measured count; SQLite has no pool and reports
   none. Below about 20 checkouts a second per worker the pool-wait signal is
   not used (an interval needs at least two waits); set `HTTP_MAX_IN_FLIGHT`
-  to bound that case. Measure its effect under your own load (`bench/`
+  to bound that case; a pool that hands out [nothing at
+  all](#a-pool-that-hands-out-nothing) is seen without it. Measure its effect under your own load (`bench/`
   scenario 12). Under a supervisor each worker measures its own loop and
   pools, and with `APP_PROCESSES` each process reads the same setting for
   its own workers: the limit is per worker, never added up.
@@ -979,6 +988,79 @@ warning at most once a second, naming the limit that was hit; a steady
 stream of them means the server needs more isolates or instances, not a
 higher limit.
 
+### The line a request finds
+
+Behind a [handler limit](#handler-concurrency) requests wait in line, and in
+a storm that line is where the time goes. Whether a new request is refused
+depends on the line it finds itself: how many are before it, at the pace at
+which the last ones got their turn. If that makes more than
+`HTTP_MAX_QUEUE_DELAY`, it is refused; the next one, after a few turns were
+given back, is let in. So who is let in waits about as long as the limit
+says, and the worker stays busy.
+
+That begins only when the line shows that more comes than the worker can do:
+
+- it grew over two windows of 50 ms in a row, comparing the shortest line of
+  each, and one more request would wait longer than the limit, or
+- the first in line has waited longer than the limit. (With `auto`, longer
+  than its queries would have waited for a connection without a line.)
+
+And it ends when nobody had to be refused for a second. A burst makes the
+line long once, and from then on shorter, and a fixed number of clients that
+each wait for their answer make it no longer than they are many: neither is
+refused for a line that does not grow.
+
+A storm has put more in line before it is known for one than the worker does
+in the limit. So while the line keeps growing, and until the door opens
+again, a request that has waited one and a half times
+`HTTP_MAX_QUEUE_DELAY` for its turn gets the `503` as well. Its handler has not run.
+
+### A pool that hands out nothing
+
+A database that is frozen, or so slow that every connection of the pool is
+held, gives no wait to measure: nobody gets a connection. So the waits that
+still go on count as well. When the oldest has lasted 200 ms longer than
+`HTTP_MAX_QUEUE_DELAY`, and at least as many wait as the pool has
+connections, a request is refused as it asks for its first connection, with the same `503` and `Retry-After`: a page that needs no
+database is still served, and so are the health checks. The refusal comes
+from the handler (`PoolExhaustedException`, as after
+`DB_CONNECT_TIMEOUT`, only sooner), so it is an error in
+`http_requests_total` and not one in `http_requests_shed_total`. The requests
+that already waited when it began still wait for `DB_CONNECT_TIMEOUT` (10 s).
+The first connection that comes back ends it.
+
+One user's slow report is not that. The pool stands still only if it gave
+nobody a connection for that long, and if the connections are held by
+different requests: when a single request was given more than half of the
+last ones, as an export or a page that runs its queries at the same time is,
+the others wait for it and are not refused. A pool of one connection
+(`DB_POOL_SIZE=1`) cannot tell the two apart, and refuses nobody for it.
+
+### What stays for the proxy
+
+The server accepts up to 4096 connections ahead of what it reads (the
+`backlog` of its port; Linux caps it at `net.core.somaxconn`, 4096 since
+Linux 5.4 and 128 before: raise it there). That is enough for refusals to
+reach everybody in a storm at five times what two cores can do. What it
+cannot do for you:
+
+- **A refusal is cheap, not free.** At five times the load a server spends a
+  fifth to a half of its processor on saying no, more on `dart:io` than on
+  the native engine. Limit the rate of each client in the proxy (`limit_req`
+  in nginx, a rate limit module in Caddy): what it refuses costs the
+  application nothing.
+- **Connections.** Nothing limits how many are open (the native engine can,
+  with `HTTP_NATIVE_MAX_CONNECTIONS`), and each holds memory and an open
+  file. Limit them in the proxy (`limit_conn` in nginx), and
+  let it keep its own connections to the server alive (`keepalive`): then a
+  storm of new connections ends at the proxy.
+- **New connections to handlers that only compute.** A worker that does
+  nothing but work of its own (SQLite, templates, images) takes new
+  connections in portions, between its requests. The rest waits in the
+  kernel, where the server does not see it and refuses nobody. Requests on
+  connections that are open already are seen, which is what a proxy with
+  `keepalive` sends.
+
 ## Graceful shutdown and rolling deploys
 
 On `SIGTERM` (or `Application.restart`, `reverb:restart`) the server
@@ -986,7 +1068,8 @@ drains in this order:
 
 1. `/up` and `/up/ready` answer `503`, so the load balancer or the
    platform stops sending new traffic here.
-2. It stops accepting new connections. The connections accepted just
+2. It takes in the connections that already wait in the kernel, for two
+   seconds at most, and stops accepting. The connections accepted just
    before, whose request is still on its way, are kept and answered, for
    up to `ServeOptions.drainGrace` (250 ms by default, bounded by
    `SHUTDOWN_TIMEOUT`).
@@ -1011,8 +1094,8 @@ and the process ends with exit code 0. A boot that hangs is given
 `SHUTDOWN_TIMEOUT` as well; then the process exits, with a warning. A
 second signal ends it at once.
 
-A connection that is still in the kernel's accept queue when step 2
-begins is refused: point the load balancer's health check at `/up/ready`
+A connection made in the moment in which the listening socket closes is
+reset, and a later one is refused: point the load balancer's health check at `/up/ready`
 and give it time to take the server out of rotation before the signal
 (Kubernetes: a short `preStop` sleep; systemd and Caddy: Caddy's active
 health check). The server speaks plain HTTP; TLS is ended in front of it.

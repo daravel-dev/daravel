@@ -139,6 +139,7 @@ final class NativeTransport implements daravel.ServerTransport {
           rn.NativeOptions(
             reactorCapacity: isolateSlots,
             maxConnections: maxConnections,
+            backlog: daravel.ServeOptions.listenBacklog,
             idleTimeout: options.idleTimeout,
             // A body relic_native reads before the request is handed over
             // is under no timeout of Daravel's: the request timeout bounds

@@ -367,8 +367,9 @@ semuanya timeout bersamaan. Dua batas per worker menolak kelebihannya dengan
 
 - `HTTP_MAX_QUEUE_DELAY` (`500ms` di production bila tidak di-set, `0`
   atau `off` mematikannya) menolak selama event loop worker terlambat
-  sebanyak itu, atau selama query-nya terus menunggu selama itu untuk
-  koneksi database dari pool. Ia melihat pekerjaan yang
+  sebanyak itu, selama query-nya terus menunggu selama itu untuk koneksi
+  database dari pool atau tidak mendapatkannya sama sekali, dan bila antrean
+  handler yang terus memanjang akan membuat request menunggu selama itu. Ia melihat pekerjaan yang
   berat di CPU atau SQLite dan pool yang terlalu kecil untuk bebannya,
   tanpa penyesuaian; set ke penundaan antrean yang bersedia Anda tambahkan
   ke sebuah respons, lalu ukur.
