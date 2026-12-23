@@ -1508,7 +1508,7 @@ respons seperti itu;
 punya batasnya sendiri.
 
 ## Secret: file environment terenkripsi
-<!-- sha256:eb8776242d64 -->
+<!-- sha256:9e52beda094f -->
 
 `dartisan env:encrypt` menulis `.env.encrypted` (atau
 `.env.production.encrypted` dengan `--env=production`) dalam format
@@ -1526,7 +1526,8 @@ Saat runtime, set `DARAVEL_ENV_ENCRYPTION_KEY` (atau
 `LARAVEL_ENV_ENCRYPTION_KEY`) dan aplikasi mendekripsi `.env.encrypted` dan
 `.env.{APP_ENV}.encrypted` di memori saat boot; tidak ada `.env` biasa yang
 ditulis ke disk. `.dockerignore` yang dihasilkan meloloskan file terenkripsi
-ke dalam image. Kunci yang salah menghentikan boot dengan error yang jelas,
+ke dalam image. Kunci yang salah atau file yang
+rusak, juga yang kosong, menghentikan boot dengan error yang jelas,
 dan `dartisan doctor` memperingatkan bila sebuah file terenkripsi tidak
 punya kunci.
 

@@ -60,7 +60,7 @@ Laravel. `isBlank`, `isFilled`, `orEmpty`, dan `nullIfBlank` bekerja pada
 `String?`.
 
 ## Waktu
-<!-- sha256:2efb05753ced -->
+<!-- sha256:0550d1edf9b4 -->
 
 ```dart
 await Cache.remember('leaderboard', 10.minutes, Leaderboard.compute);
@@ -83,6 +83,11 @@ post.createdAt.diffForHumans(locale: 'id'); // 5 menit yang lalu
   (berakhir di `.999999`), `daysInMonth`, `isWeekend`, `isWeekday`,
   `isSameDay`, `isSameMonth`, `isSameYear`, dan
   `isBetween(start, end, inclusive:)`.
+- Semua itu tetap di zona tanggalnya sendiri, seperti Carbon:
+  `Clock.nowIn('Asia/Jakarta').startOfDay` adalah tengah malam di Jakarta,
+  apa pun zona server, dan laporan "hari ini" di sana berjalan dari situ
+  sampai `endOfDay`. Waktu yang dilompati jam ikut maju: pada hari yang
+  dimulai pukul 01:00, `startOfDay` adalah 01:00.
 - Semuanya membaca `Clock`, jadi `freezeTime()` dan `travel()` berlaku.
 - `isToday` sama dengan dari Carbon: sebuah tanggal adalah hari ini bila
   harinya adalah hari ini di zonanya sendiri, jadi tanggal UTC dibandingkan
@@ -138,7 +143,7 @@ return url.redirect();
 ```
 
 ## Proses
-<!-- sha256:80f5c643aa91 -->
+<!-- sha256:7c20c1761bf2 -->
 
 `package:daravel/process.dart` menjalankan program lain. Library ini terpisah,
 karena `Process` di dalamnya akan bentrok dengan `Process` dari `dart:io` di file
@@ -156,6 +161,19 @@ final count = await Process.pipe([
 ]);
 final results = await Process.pool(commands, concurrency: 4);
 ```
+
+- `timeout` (60 detik; `null` untuk tanpa batas) berlaku untuk seluruh
+  perintah: menulis `input`-nya, menjalankannya, dan membaca output-nya. Lewat
+  dari itu perintah dimatikan dan `ProcessTimedOutException` dilempar. `pipe`
+  dan `pool` menghitungnya untuk setiap perintah.
+- Output berupa teks. Byte yang bukan UTF-8 menjadi `�` (U+FFFD); di antara
+  perintah-perintah sebuah `pipe`, byte diteruskan apa adanya. Untuk output
+  biner, biarkan perintah menulis file, atau pakai `dart:io`.
+- Error yang dilempar `onOutput` mengakhiri perintah, dan menjadi error dari
+  pemanggilan itu.
+- Proses yang ditinggalkan perintah di latar belakang tidak menahan
+  pemanggilan: satu detik setelah perintah selesai dan output-nya diam, output
+  ditutup. Arahkan output proses seperti itu ke file.
 
 `Process.fake` mengganti perintah di dalam body-nya, jadi test tidak menjalankan
 apa pun.

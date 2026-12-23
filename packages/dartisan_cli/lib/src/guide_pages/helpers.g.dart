@@ -80,6 +80,11 @@ post.createdAt.diffForHumans(locale: 'id'); // 5 menit yang lalu
   `startOfMonth` / `endOfMonth`, `startOfYear` / `endOfYear` (ends at
   `.999999`), `daysInMonth`, `isWeekend`, `isWeekday`, `isSameDay`,
   `isSameMonth`, `isSameYear` and `isBetween(start, end, inclusive:)`.
+- These stay in the date's own zone, as Carbon's:
+  `Clock.nowIn('Asia/Jakarta').startOfDay` is midnight in Jakarta, whatever
+  zone the server is in, and a report of "today" there runs from it to
+  `endOfDay`. A time the clocks skip moves forward with them: on a day that
+  begins at 01:00, `startOfDay` is 01:00.
 - Everything reads `Clock`, so `freezeTime()` and `travel()` apply.
 - `isToday` is Carbon's: a date is today when its day is today in its own
   zone, so a UTC date is compared with today in UTC, a `Clock.nowIn(zone)`
@@ -147,6 +152,18 @@ final count = await Process.pipe([
 ]);
 final results = await Process.pool(commands, concurrency: 4);
 ```
+
+- `timeout` (60 seconds; `null` for none) is for all of a command: writing
+  its `input`, the run, and reading its output. Past it the command is killed
+  and a `ProcessTimedOutException` thrown. `pipe` and `pool` count it for each
+  command.
+- Output is text. Bytes that are not UTF-8 become `�` (U+FFFD); between the
+  commands of a `pipe` they pass unchanged. Let a command with binary output
+  write a file, or use `dart:io`.
+- An error `onOutput` throws ends the command, and is the error of the call.
+- A process the command leaves in the background does not hold the call up:
+  one second after the command has ended and its output gone silent, the
+  output is closed. Send the output of such a process to a file.
 
 `Process.fake` replaces commands inside its body, so a test runs nothing.
 
