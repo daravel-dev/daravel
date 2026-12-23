@@ -192,17 +192,28 @@ final class IdempotentMiddleware implements Middleware {
       _ => false,
     };
 
-    /// The refusal of a request that may come again at once. What the
-    /// transaction around it fails with then, at the `COMMIT` too, is an
-    /// [Exception] of any driver or client; an [Error] is a mistake of the
-    /// application. One that was lost before has an error of its own.
+    // Not the transaction a test runs in, which no request ends.
+    final around = switch (cache.store) {
+      final DatabaseStore store
+          when store.db.applicationTransactionLevel(
+                connection: store.connection,
+              ) >
+              0 =>
+        store.db,
+      _ => null,
+    };
+
+    /// The refusal of a request that may come again at once. The transaction
+    /// around it may fail when it ends, with an error of any driver or
+    /// client; one that was lost before has an error of its own. What the
+    /// application throws, in the transaction or after it, is its own.
     HttpException refusal([
       int status = 503,
       String message = 'Service Unavailable',
     ]) {
       request.lostWithRefusal = (error) =>
           error is LostTransaction ||
-          within && error is Exception && error is! HttpException;
+          (around?.isEndOfTransaction(error) ?? false);
       return HttpException(
         status,
         message,

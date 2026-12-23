@@ -5,6 +5,7 @@ import 'package:daravel/daravel.dart';
 import 'package:daravel/src/database/postgres/pg_client.dart';
 import 'package:daravel/src/database/postgres/pg_connection.dart';
 import 'package:daravel/src/database/postgres/pg_statement.dart';
+import 'package:daravel/src/database/query_executor.dart';
 import 'package:postgres/postgres.dart' as pg;
 import 'package:test/test.dart';
 
@@ -598,10 +599,8 @@ void main() {
     });
   });
 
-  // Bodies made at random, on the real DatabaseManager, with an error at each
-  // statement in turn. The server keeps what the callers were told.
-  test('a success has everything and a failure nothing, wherever the server '
-      'fails', () async {
+  /// The real DatabaseManager on [server].
+  Future<DatabaseManager> manager() async {
     final fake = await FakePostgres.start(
       onBatch: (session, last) => last == ''
           ? session.send(Reply.trusted)
@@ -625,6 +624,54 @@ void main() {
       ),
     );
     addTearDown(db.closeAll);
+    return db;
+  }
+
+  test('a SAVEPOINT that is refused is the reason the transaction is gone: '
+      'one that may be retried is', () async {
+    final db = await manager();
+    // Beside another statement, so that it goes by itself.
+    Future<void> body() async {
+      final beside = db.statement('INSERT 1');
+      try {
+        await db.transaction(() => db.statement('INSERT 2'));
+      } on QueryException {
+        // The body goes on as if nothing were wrong.
+      }
+      await beside;
+    }
+
+    for (final (code, attempts, kept) in [
+      ('40P01', 2, [1, 2]),
+      ('40P01', 1, <int>[]),
+      ('54000', 2, <int>[]),
+    ]) {
+      server.committed.clear();
+      var refusals = 0;
+      server.errors['SAVEPOINT daravel_sp_2'] = () =>
+          refusals++ == 0 ? Reply.error(code, code) : null;
+      final work = db.transaction(body, attempts: attempts);
+      await (kept.isEmpty
+          ? expectLater(
+              work,
+              throwsA(
+                isA<LostTransaction>().having(
+                  (e) => '$e',
+                  'text',
+                  contains('creating savepoint'),
+                ),
+              ),
+            )
+          : work);
+      expect(server.committed, kept, reason: '$code, $attempts attempts');
+    }
+  });
+
+  // Bodies made at random, on the real DatabaseManager, with an error at each
+  // statement in turn. The server keeps what the callers were told.
+  test('a success has everything and a failure nothing, wherever the server '
+      'fails', () async {
+    final db = await manager();
     await db.statement('one');
 
     var failed = 0;

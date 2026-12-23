@@ -192,6 +192,86 @@ void main() {
     expect(runs, 1);
   });
 
+  // The refusal is no reason for what the application itself does wrong.
+  for (final (name, wraps, fails)
+      in <
+        (
+          String,
+          bool,
+          Future<Response> Function(Future<Response> Function() route),
+        )
+      >[
+        (
+          'after the transaction',
+          false,
+          (route) async {
+            await DB.transaction(route);
+            await DB.statement('insert into nowhere (id) values (1)');
+            throw StateError('not reached');
+          },
+        ),
+        (
+          'in the transaction',
+          false,
+          (route) => DB.transaction(() async {
+            await route();
+            throw const FormatException('mine');
+          }),
+        ),
+        (
+          'in a nested one',
+          false,
+          (route) => DB.transaction(
+            () => DB.transaction(() async {
+              await route();
+              throw const FormatException('mine');
+            }),
+          ),
+        ),
+        (
+          'without one, in the transaction a test runs in',
+          true,
+          (route) async {
+            await route();
+            throw const FormatException('mine');
+          },
+        ),
+      ]) {
+    test('an error of the application after a 409 is a 500: $name', () async {
+      final end = Completer<void>();
+      await boot(
+        store: 'database',
+        timeout: const Duration(seconds: 5),
+        answer: () async {
+          await end.future;
+          return Response.created({'run': runs});
+        },
+      );
+      Future<void> refused() async {
+        late Response refusal;
+        around = (route) => fails(() async => refusal = await route());
+        final response = await send();
+        expect((refusal.status, response.status), (409, 500));
+        expect(response.headers.has('retry-after'), isFalse);
+      }
+
+      around = (route) => route();
+      final first = send();
+      while (runs == 0) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+      await (wraps
+          ? app.run(
+              () =>
+                  app.container.make<DatabaseManager>().rollbackAfter(refused),
+            )
+          : refused());
+      end.complete();
+      expect((await first).status, 201);
+      expect(runs, 1);
+    });
+  }
+
   test(
     'without a transaction no error after a refusal is the refusal',
     () async {

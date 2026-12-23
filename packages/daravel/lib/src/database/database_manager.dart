@@ -890,6 +890,7 @@ final class DatabaseManager {
         // caller sees.
         final again = attempt < attempts && _isRetryable(driver, error);
         if (attemptScope case final scope?) {
+          _noteEnd(scope, error);
           scope.rolledBack();
           await scope.finish();
           if (again) {
@@ -942,6 +943,25 @@ final class DatabaseManager {
       return result;
     }
   }
+
+  /// The errors transactions ended with once their body was through.
+  final Expando<bool> _endErrors = Expando<bool>();
+
+  /// Notes [error] as one of the end of [scope], unless its body threw it.
+  void _noteEnd(_TransactionScope scope, Object error) {
+    if (error is Exception &&
+        (scope._hasReturned || scope._thrown != null) &&
+        !identical(error, scope._thrown)) {
+      _endErrors[error] = true;
+    }
+  }
+
+  /// Whether a transaction, nested or not, failed with [error] when its body
+  /// had ended: at `COMMIT`, or because the connection was gone by then. Not
+  /// an error the body threw, nor one from after the transaction.
+  @internal
+  bool isEndOfTransaction(Object error) =>
+      error is Exception && (_endErrors[error] ?? false);
 
   /// Waits for the savepoints of a failed attempt whose rollback, callbacks
   /// included, has not ended: a body can end before them when it does not wait
@@ -1042,7 +1062,13 @@ final class DatabaseManager {
   ) => () async {
     final token = CancellationToken.current;
     token?.throwIfCancelled();
-    final result = await body();
+    final T result;
+    try {
+      result = await body();
+    } catch (error) {
+      scope._thrown = error;
+      rethrow;
+    }
     scope._hasReturned = true;
     final openAtReturn = scope._pending > 0;
     Stopwatch? waited; // One limit for all of it, from here.
@@ -1227,9 +1253,10 @@ final class DatabaseManager {
         // There is no child savepoint to roll back to for recovery.
         if (tx.dialect == SqlDialect.postgres) {
           parent.close(
-            StateError(
+            _TransactionGone(
               'The transaction can no longer be used: creating '
               'savepoint $name failed ($error)',
+              error,
             ),
           );
         }
@@ -1265,6 +1292,7 @@ final class DatabaseManager {
         );
         parent.ensureOpen('RELEASE SAVEPOINT');
       } catch (error) {
+        _noteEnd(scope, error);
         scope.rolledBack();
         parent.traffic.rollbacks.add(undone = Completer<void>());
         // A parent that ended took the savepoint with it.
@@ -2216,6 +2244,9 @@ final class _TransactionScope {
 
   /// Whether the body has returned: no query of it begins any more.
   bool _hasReturned = false;
+
+  /// What the body threw instead.
+  Object? _thrown;
 
   /// The first query that failed after that, as its caller was told.
   (Object, StackTrace)? _lost;
