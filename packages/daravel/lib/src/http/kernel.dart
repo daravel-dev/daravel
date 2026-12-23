@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 
 import 'package:meta/meta.dart' show internal;
 
@@ -154,6 +155,8 @@ final class HttpKernel {
   late final _Deadlines _deadlines = _Deadlines(
     onExpired: _reportTimeout,
     onLate: _reportOverrun,
+    observed: _observed,
+    rendered: _rendered,
   );
   late final Middleware _bindings = _SubstituteBindings(router);
 
@@ -174,6 +177,7 @@ final class HttpKernel {
       _dispatch,
       answer: _itself,
       rescue: exceptions.handle,
+      finish: _finish,
     );
   }
 
@@ -210,23 +214,7 @@ final class HttpKernel {
           ? typed
           : current;
     }
-    final response = _globalChain().run(request);
-    return response is Future<Response>
-        ? _finishLater(request, response)
-        : _finish(request, response);
-  }
-
-  Future<Response> _finishLater(
-    Request request,
-    Future<Response> pending,
-  ) async {
-    Response response;
-    try {
-      response = await pending;
-    } catch (error, stackTrace) {
-      response = await exceptions.handle(error, stackTrace, request);
-    }
-    return _finish(request, response);
+    return _globalChain().run(request);
   }
 
   static Response _finish(Request request, Response answer) {
@@ -412,7 +400,9 @@ final class HttpKernel {
           ? chain.run(request)
           : _deadlines.guard(chain.run, timeout, request, token);
       if (response is Future<Response>) {
-        return _rendered(request, response, observed: true);
+        return timeout == null
+            ? _rendered(request, response, observed: true)
+            : response;
       }
       _observed(request, response);
       return response;
@@ -883,7 +873,12 @@ final class HttpKernel {
 /// Work that ended in time never sees its token cancelled: a stream its
 /// handler returned may run for hours.
 final class _Deadlines {
-  _Deadlines({required this.onExpired, required this.onLate});
+  _Deadlines({
+    required this.onExpired,
+    required this.onLate,
+    required this.observed,
+    required this.rendered,
+  });
 
   /// A request that ran past its timeout, its work still running.
   final void Function(Request request, Duration timeout) onExpired;
@@ -891,14 +886,26 @@ final class _Deadlines {
   /// The end of that work, and how long after the timeout it came.
   final void Function(Request request, Duration overrun) onLate;
 
+  /// Told of a response that was waited for and came in time.
+  final void Function(Request request, Response response) observed;
+
+  /// A response that was waited for, [observed], or that of its failure.
+  final Future<Response> Function(
+    Request request,
+    Future<Response> pending, {
+    bool observed,
+  })
+  rendered;
+
   static const Duration _coarseFrom = Duration(seconds: 2);
   static const Duration _interval = Duration(seconds: 1);
 
-  final Set<_Deadline> _pending = <_Deadline>{};
+  final LinkedList<_Deadline> _pending = LinkedList<_Deadline>();
   Timer? _sweeper;
 
   /// [run] of [request], for [timeout] at most. A response it gives at once
-  /// came in time: only one that is waited for is watched.
+  /// came in time: only one that is waited for is watched, and it is
+  /// [observed] and never fails.
   FutureOr<Response> guard(
     FutureOr<Response> Function(Request request) run,
     Duration timeout,
@@ -922,15 +929,19 @@ final class _Deadlines {
         _pending.add(deadline);
         return _watch(deadline, work);
       }
-      return work.timeout(
-        timeout,
-        onTimeout: () {
-          final at = ServeClock.read();
-          void ended() => _late(request, at);
-          work.then((_) => ended(), onError: (Object _) => ended());
-          _report(request, timeout);
-          throw _timedOut(timeout);
-        },
+      return rendered(
+        request,
+        work.timeout(
+          timeout,
+          onTimeout: () {
+            final at = ServeClock.read();
+            void ended() => _late(request, at);
+            work.then((_) => ended(), onError: (Object _) => ended());
+            _report(request, timeout);
+            throw _timedOut(timeout);
+          },
+        ),
+        observed: true,
       );
     }
     final deadline = _Deadline(
@@ -956,21 +967,39 @@ final class _Deadlines {
     work.then(
       (response) {
         if (_finished(deadline)) {
+          try {
+            observed(deadline.request, response);
+          } catch (error, stackTrace) {
+            _fail(deadline, error, stackTrace);
+            return;
+          }
           deadline.result.complete(response);
         }
       },
       onError: (Object error, StackTrace stackTrace) {
         if (_finished(deadline)) {
-          deadline.result.completeError(error, stackTrace);
+          _fail(deadline, error, stackTrace);
         }
       },
     );
     return deadline.result.future;
   }
 
+  /// Answers the request of [deadline] with what [error] is rendered as, in
+  /// its own zone and never before this turn ends.
+  void _fail(_Deadline deadline, Object error, StackTrace stackTrace) =>
+      deadline.result.complete(
+        deadline.zone.run(
+          () => rendered(
+            deadline.request,
+            Future<Response>.error(error, stackTrace),
+          ),
+        ),
+      );
+
   /// The work of [deadline] ended: whether that was in time.
   bool _finished(_Deadline deadline) {
-    if (_pending.remove(deadline)) {
+    if (deadline.leave()) {
       deadline.timer?.cancel();
       deadline.token?.disarm();
       return true;
@@ -997,14 +1026,11 @@ final class _Deadlines {
   void _expire(List<_Deadline> deadlines) {
     final expired = [
       for (final deadline in deadlines)
-        if (_pending.remove(deadline)) deadline,
+        if (deadline.leave()) deadline,
     ];
     for (final deadline in expired) {
       deadline.timer?.cancel();
-      deadline.result.completeError(
-        _timedOut(deadline.timeout),
-        StackTrace.current,
-      );
+      _fail(deadline, _timedOut(deadline.timeout), StackTrace.current);
     }
     for (final deadline in expired) {
       // In the request's zone, which has its open waits and log context.
@@ -1044,7 +1070,7 @@ final class _Deadlines {
       );
 }
 
-final class _Deadline {
+final class _Deadline extends LinkedListEntry<_Deadline> {
   _Deadline(this.at, this.timeout, this.request, this.token, this.zone);
 
   /// By [ServeClock].
@@ -1060,5 +1086,17 @@ final class _Deadline {
 
   /// For a timeout the sweep is too coarse for.
   Timer? timer;
-  final Completer<Response> result = Completer<Response>();
+
+  /// Completed as the last thing of a turn, or with a future: what waits for
+  /// it may go on at once.
+  final Completer<Response> result = Completer<Response>.sync();
+
+  /// Takes it off the pending ones: whether it was still among them.
+  bool leave() {
+    if (list == null) {
+      return false;
+    }
+    unlink();
+    return true;
+  }
 }

@@ -56,13 +56,16 @@ typedef ChainCore = FutureOr<Object?> Function(Request request);
 /// once, with no future at all.
 final class MiddlewareChain {
   /// [middleware] in order (first = outermost) around [core], whose result
-  /// [answer] makes a response of.
+  /// [answer] makes a response of. [finish] is asked last, with the response
+  /// to the request that [run] got: also with one of the [rescue], asked
+  /// again when it threw for the outermost layer.
   factory MiddlewareChain(
     List<Middleware> middleware,
     ChainCore core, {
     required FutureOr<Response> Function(Object? result, Request request)
     answer,
     required Rescue rescue,
+    Response Function(Request request, Response response)? finish,
   }) {
     var steps = <MiddlewareStep>[];
     // From the inside out: a frame is the steps in front of a layer that
@@ -90,7 +93,7 @@ final class MiddlewareChain {
       convert = null;
     }
     close();
-    return frame;
+    return frame.._finish = finish;
   }
 
   MiddlewareChain._(this._steps, this._inner, this._answer, this._rescue);
@@ -106,6 +109,9 @@ final class MiddlewareChain {
   /// frame answers.
   bool _isInner = false;
 
+  /// Of the outermost frame only.
+  Response Function(Request request, Response response)? _finish;
+
   /// This frame as the `next` of the layer around it.
   Future<Response> _next(Request request) {
     final response = run(request);
@@ -115,7 +121,8 @@ final class MiddlewareChain {
   }
 
   /// The response to [request]. It never throws: it is a future that fails
-  /// when the rescue of the outermost layer throws.
+  /// when the rescue of the outermost layer throws, and with a finish when
+  /// it throws again.
   FutureOr<Response> run(Request request) {
     final steps = _steps;
     var at = 0;
@@ -124,7 +131,7 @@ final class MiddlewareChain {
       for (; at < steps.length; at++) {
         final result = steps[at].before(request);
         if (result is Future<Response?>) {
-          return _resume(request, at, result);
+          return _ended(request, _resume(request, at, result));
         }
         if (result != null) {
           answer = result;
@@ -148,9 +155,33 @@ final class MiddlewareChain {
         }
       }
     } catch (error, stackTrace) {
-      return _rescued(request, at, error, stackTrace);
+      return _ended(request, _rescued(request, at, error, stackTrace));
     }
-    return _back(request, at, answer);
+    return _ended(request, _back(request, at, answer));
+  }
+
+  /// [response], finished.
+  FutureOr<Response> _ended(Request request, FutureOr<Response> response) {
+    final finish = _finish;
+    return finish == null
+        ? response
+        : response is Future<Response>
+        ? _finishLater(request, response, finish)
+        : finish(request, response);
+  }
+
+  Future<Response> _finishLater(
+    Request request,
+    Future<Response> pending,
+    Response Function(Request request, Response response) finish,
+  ) async {
+    Response response;
+    try {
+      response = await pending;
+    } catch (error, stackTrace) {
+      response = await _rescue(error, stackTrace, request);
+    }
+    return finish(request, response);
   }
 
   /// [run] from the step [at], whose answer [pending] is waited for.
@@ -175,7 +206,8 @@ final class MiddlewareChain {
     return _back(request, step, answer);
   }
 
-  /// [run] from the core, whose [pending] result is waited for.
+  /// [run] from the core, whose [pending] result is waited for: finished
+  /// too, so that nothing around it has to wait once more.
   Future<Response> _whenAnswered(
     Request request,
     Future<Object?> pending,
@@ -190,9 +222,12 @@ final class MiddlewareChain {
         answer = response is Future<Response> ? await response : response;
       }
     } catch (error, stackTrace) {
-      return _rescued(request, _steps.length, error, stackTrace);
+      return _ended(
+        request,
+        _rescued(request, _steps.length, error, stackTrace),
+      );
     }
-    return _back(request, _steps.length, answer);
+    return _ended(request, _back(request, _steps.length, answer));
   }
 
   Future<Response> _answered(Request request, FutureOr<Object?> pending) async {
