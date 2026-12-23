@@ -387,7 +387,9 @@ abstract interface class TransactionFailure implements Exception {
 /// before the server had answered: the database has all of the transaction or
 /// nothing of it, and nobody knows which. `DB.transaction` throws it as an
 /// error of the class the driver has for a lost connection, and does not run
-/// its body again. Look into the database before you do.
+/// its body again. Look into the database before you do: a row that is there
+/// is final, one that is missing can still appear while the server is at its
+/// `COMMIT`.
 abstract interface class UnknownCommitException implements Exception {
   /// What ended the connection.
   Object get cause;
