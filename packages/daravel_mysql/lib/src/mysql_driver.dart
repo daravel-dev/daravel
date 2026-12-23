@@ -2657,6 +2657,8 @@ final class _MySqlExecutor implements ColumnSelect, UnpreparedExecutor {
       return Future.error(_tooLate, StackTrace.current);
     }
     final known = _columns[sql];
+    // Now: the list is the caller's, who may change it before the answer.
+    final binary = bindings.isNotEmpty;
     return _run(sql, bindings, (result) {
       final columns = result.resultColumns;
       if (columns == null) {
@@ -2671,7 +2673,7 @@ final class _MySqlExecutor implements ColumnSelect, UnpreparedExecutor {
       // For duplicate labels keep normal map semantics: last value wins.
       return _maps(
         result,
-        MySqlColumns.of(columns, binary: bindings.isNotEmpty, known: known),
+        MySqlColumns.of(columns, binary: binary, known: known),
       );
     }, rows: my.RowsWanted(known: known, collect: collect));
   }

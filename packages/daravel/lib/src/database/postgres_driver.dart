@@ -1353,9 +1353,12 @@ final class PostgresDriver
           return _failedOn(pool, connection, since, ended, error, stack);
         }
         _lent--;
-        _inFlight--;
         final retiring = pool.giveBack(connection, since, null);
-        return retiring == null ? result : retiring.then((_) => result);
+        if (retiring == null) {
+          _inFlight--;
+          return result;
+        }
+        return retiring.then((_) => result).whenComplete(() => _inFlight--);
       },
       onError: (Object error, StackTrace stack) =>
           _failedOn<T>(pool, connection, since, ended, error, stack),
@@ -1374,11 +1377,13 @@ final class PostgresDriver
   ) async {
     _lent--;
     final failure = error is Exception ? error : null;
-    final retiring = pool.giveBack(connection, since, failure);
-    // Who awaits this is in its trace once it has waited.
-    await retiring;
-    _inFlight--;
-    ended?.call(connected: false);
+    try {
+      // Who awaits this is in its trace once it has waited.
+      await pool.giveBack(connection, since, failure);
+    } finally {
+      _inFlight--;
+      ended?.call(connected: false);
+    }
     Error.throwWithStackTrace(
       error,
       failure == null ? stack : _withCaller(stack),

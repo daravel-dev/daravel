@@ -190,6 +190,27 @@ void queryPathTests(DatabaseOpener open) {
       }
     });
 
+    test(
+      'the values are those of the call, whatever becomes of the list',
+      () async {
+        for (var i = 0; i < 3; i++) {
+          final values = <Object?>[1, 'one'];
+          final query = db.select('SELECT ? AS a, ? AS b', values);
+          values
+            ..[0] = 2
+            ..[1] = 'two';
+          final row = (await query).single;
+          expect(('${row['a']}', row['b']), ('1', 'one'), reason: 'run $i');
+          final cleared = <Object?>['one'];
+          final other = db.select('SELECT ? AS b', cleared);
+          cleared.clear();
+          expect(await other, [
+            {'b': 'one'},
+          ], reason: 'run $i');
+        }
+      },
+    );
+
     test('work that was given up does not wait for a connection', () async {
       if (!isServer()) {
         return;
