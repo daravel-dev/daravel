@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:daravel/daravel.dart';
 import 'package:sqlite3/sqlite3.dart' show SqliteException, sqlite3;
@@ -530,6 +532,111 @@ void main() {
       expect(await insert('items as i', 'id'), 7);
     },
   );
+
+  group('what a value holds is what it held at the call:', () {
+    late DatabaseManager db;
+    setUp(() {
+      db = sqliteInMemory();
+      addTearDown(db.closeAll);
+    });
+    Future<void> create(String key) => db.statement(
+      'CREATE TABLE items ($key INTEGER PRIMARY KEY, '
+      'map TEXT, list TEXT, bytes BLOB, name TEXT)',
+    );
+
+    /// A row, and what changes everything in it.
+    (Map<String, Object?>, void Function()) row() {
+      final inner = <String, Object?>{'a': 1};
+      final list = <Object?>[
+        1,
+        <int>[2],
+        <String, int>{'b': 3},
+      ];
+      final bytes = Uint8List.fromList([1, 2]);
+      return (
+        {
+          'map': {'inner': inner},
+          'list': list,
+          'bytes': bytes,
+        },
+        () {
+          inner['a'] = 'changed';
+          (list[1]! as List<int>).add(9);
+          (list[2]! as Map<String, int>)['b'] = 9;
+          list.add('changed');
+          bytes[0] = 9;
+        },
+      );
+    }
+
+    Future<void> expectRow() async {
+      final row = (await db.table('items').first())!;
+      expect(row['map'], '{"inner":{"a":1}}');
+      expect(row['list'], '[1,[2],{"b":3}]');
+      expect(row['bytes'], [1, 2]);
+    }
+
+    for (final (name, key) in [('at once', 'id'), ('as a second try', 'uid')]) {
+      test('insertGetId, $name', () async {
+        await create(key);
+        final (values, change) = row();
+        final id = db.table('items').insertGetId(values);
+        change();
+        expect(await id, 1);
+        await expectRow();
+      });
+    }
+
+    test('insertGetId that opens the connection', () async {
+      final dir = Directory.systemTemp.createTempSync('values_');
+      addTearDown(() => dir.delete(recursive: true));
+      DatabaseManager open() => DatabaseManager(
+        DatabaseConfig(
+          defaultConnection: 'sqlite',
+          connections: {
+            'sqlite': ConnectionConfig(
+              driver: 'sqlite',
+              database: '${dir.path}/db.sqlite',
+            ),
+          },
+        ),
+      );
+      db = open();
+      await create('id');
+      await db.closeAll();
+      db = open();
+      addTearDown(db.closeAll);
+      final (values, change) = row();
+      final id = db.table('items').insertGetId(values);
+      change();
+      expect(await id, 1);
+      await expectRow();
+    });
+
+    for (final found in [false, true]) {
+      test('updateOrInsert that ${found ? 'updates' : 'inserts'}', () async {
+        await create('id');
+        if (found) {
+          await db.table('items').insert({'name': 'x'});
+        }
+        final (values, change) = row();
+        final done = db.table('items').updateOrInsert({'name': 'x'}, values);
+        change();
+        await done;
+        expect(await db.table('items').count(), 1);
+        await expectRow();
+      });
+    }
+
+    test('updateOrInsert, in what it looks for', () async {
+      await create('id');
+      final (attributes, change) = row();
+      final done = db.table('items').updateOrInsert(attributes);
+      change();
+      await done;
+      await expectRow();
+    });
+  });
 
   group('a statement at which SQLite ends the transaction', () {
     late DatabaseManager db;

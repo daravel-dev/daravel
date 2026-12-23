@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'dart:async';
 import 'dart:math' as math;
+import 'dart:typed_data';
 
 import 'package:meta/meta.dart';
 
@@ -2035,27 +2036,24 @@ final class QueryBuilder {
     // As they are now: the caller may change both while this waits.
     final table = _ast.table;
     final id = _ast.ownColumn(idColumn);
-    var values = row;
-    var executor = _db.readyExecutor(_connection);
-    if (executor == null) {
-      values = {...row};
-      executor = await _db.executor(_connection);
-    }
+    final ready = _db.readyExecutor(_connection);
+    // SQLite may be asked a second time.
+    final again = ready?.dialect == SqlDialect.sqlite && !row.containsKey(id);
+    final written = ready == null || again ? _copyOf(row) : row;
+    final executor = ready ?? await _db.executor(_connection);
     final grammar = QueryGrammar.forDialect(executor.dialect);
-    final compiled = grammar.compileInsertGetId(table, values, id);
+    final compiled = grammar.compileInsertGetId(table, written, id);
     if (!grammar.supportsReturning) {
       return executor.insertGetId(compiled.sql, compiled.bindings);
     }
-    final on = executor;
     Future<Object?> insert(CompiledQuery query) async {
-      final rows = await on.select(query.sql, query.bindings);
+      final rows = await executor.select(query.sql, query.bindings);
       return rows.firstOrNull?.values.first;
     }
 
-    if (executor.dialect != SqlDialect.sqlite || values.containsKey(id)) {
+    if (executor.dialect != SqlDialect.sqlite || written.containsKey(id)) {
       return insert(compiled);
     }
-    values = {...values};
     Future<Object?> ask() async {
       try {
         return await insert(compiled);
@@ -2065,11 +2063,11 @@ final class QueryBuilder {
         if (id.contains('.') || !SqliteDriver.isMissingColumn(error.previous)) {
           rethrow;
         }
-        final key = await _rowNumberColumn(on, table);
+        final key = await _rowNumberColumn(executor, table);
         if (key == null || key == id) {
           rethrow;
         }
-        return insert(grammar.compileInsertGetId(table, values, key));
+        return insert(grammar.compileInsertGetId(table, written, key));
       }
     }
 
@@ -2077,6 +2075,35 @@ final class QueryBuilder {
     return _db.inTransactionOn(_connection)
         ? _db.holdOpen(ask, connection: _connection, isPart: true)
         : ask();
+  }
+
+  /// [row] for a statement that is sent after a wait: with what its values
+  /// hold now, not only the values themselves. A driver reads a map, a list
+  /// or bytes when it sends them.
+  static Map<String, Object?> _copyOf(Map<String, Object?> row) => {
+    for (final MapEntry(:key, :value) in row.entries) key: _copyOfValue(value),
+  };
+
+  static Object? _copyOfValue(Object? value) {
+    switch (value) {
+      case Uint8List():
+        return Uint8List.fromList(value);
+      case Map<String, Object?>():
+        return _copyOf(value);
+      case Map<Object?, Object?>():
+        return {
+          for (final MapEntry(:key, :value) in value.entries)
+            key: _copyOfValue(value),
+        };
+      case List<Object?>():
+        // [List.toList] keeps the type of the elements, which PostgreSQL's
+        // arrays go by.
+        return value.any((item) => item is Map || item is List)
+            ? [for (final item in value) _copyOfValue(item)]
+            : value.toList();
+      default:
+        return value;
+    }
   }
 
   /// The `INTEGER PRIMARY KEY` of [table] on SQLite, when that is the number of
@@ -2192,19 +2219,19 @@ final class QueryBuilder {
     Map<String, Object?> values = const {},
   ]) async {
     // As they are now: the caller may change them while this waits.
-    final into = clone();
-    final row = {...attributes, ...values};
-    final changes = {...values};
+    final sought = _copyOf(attributes);
+    final changes = _copyOf(values);
+    final row = {...sought, ...changes};
     final q = clone()
       .._nestWheresHoldingOr()
-      ..where({...attributes});
+      ..where(sought);
     Future<bool> write() async {
       if (await q.exists()) {
         if (changes.isNotEmpty) {
           await q.update(changes);
         }
       } else {
-        await into.insert(row);
+        await q.insert(row);
       }
       return true;
     }
