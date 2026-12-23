@@ -2176,29 +2176,42 @@ those catches it too.
 try {
   await DB.transaction(() => placeOrder(number));
 } on UnknownCommitException {
-  // Ask the database, on a new connection, before you do it again.
+  // There: it is committed. Not there: perhaps not yet.
   if (!await DB.table('orders').where('number', number).exists()) {
     rethrow;
   }
 }
 ```
 
+Look for a row that the transaction wrote, under a key of your own, and then
+decide. A row that is there is final: the transaction is committed. One that is
+missing is not: the server may still be at that `COMMIT`, waiting for a replica
+for example, and until it has ended that connection the row can still appear.
+So undo nothing because the row is missing. Look again later, or put a unique
+index on the key and do the work again: the repeat then does it, or fails with a
+`UniqueConstraintViolationException` because it is done.
+
 - `attempts:` does not run the body again: its work may be there already. For
   the same reason, give work that is repeated from outside (a job with `tries`,
-  a client that sends its request again) a key of its own with a unique index.
+  a client that sends its request again) such a key too.
+- A route with [`.idempotent()`](routing.md#safe-retries) does not run its
+  handler again for the same `Idempotency-Key`. A repeat gets a `409` that says
+  to find out first, or what the handler answered when the transaction was its
+  own.
 - `afterCommit` callbacks do not run. A mail about an order that does not exist
   is worse than one that is missing, and you can send it once you know.
 - `afterRollback` callbacks run. They give back what the transaction held
   outside the database, such as the lock of a unique job, which would otherwise
-  stay until it expires. One that deletes something must look into the database
-  first whether its row is there; the media library does.
+  stay until it expires. Do not delete there what belongs to a row (a file):
+  the callback is not told why it runs, and the row may appear yet. Do it where
+  you catch the error, and not for this one. The media library keeps the files
+  and names them in the log.
 - Listeners get `DbTransactionRolledBack` (`TransactionRolledBack`), so that
   each beginning has an end. Its `error` is the `UnknownCommitException`.
 
 A server that refuses the `COMMIT` (a deferred constraint, a serialization
 failure) has rolled back, and one that has confirmed it has committed, even
-when the connection ends right after that. With `DB_PGSQL_CLIENT=package`, a
-lost `COMMIT` is still a plain connection error. A single statement outside a
+when the connection ends right after that. A single statement outside a
 transaction whose connection is lost is just as uncertain, and has no type of
 its own.
 
