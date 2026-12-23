@@ -1300,8 +1300,8 @@ final class PostgresDriver
         return await _acquiring(
           () => pool.withConnection((connection) async {
             ended?.call(connected: true);
-            _connected(pgNow() - asked, probe, poolWait);
             try {
+              _connected(pgNow() - asked, probe, poolWait);
               final result = await _traced(
                 () => _limited(
                   (timeout, work) => run(connection, timeout, work),
