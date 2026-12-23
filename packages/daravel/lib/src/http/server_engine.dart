@@ -650,8 +650,8 @@ final class ServeOptions {
   /// many may wait), and its wait counts as queue delay: [maxQueueDelay]
   /// refuses a new request that would wait longer in the line it finds, once
   /// that line keeps growing or its first has waited that long. Only in a
-  /// line that keeps growing are those refused as well who have waited twice
-  /// as long. Otherwise a request waits for as long as the handlers before
+  /// line that keeps growing are those refused as well who have waited half
+  /// as long again. Otherwise a request waits for as long as the handlers before
   /// it take, with no deadline of its own, also while the server drains: [requestTimeout] starts when the handler
   /// does. A handler that timeout cuts off gives its turn back while what
   /// it was doing goes on, so more than the limit can be at work behind a
@@ -1334,15 +1334,21 @@ final class ServerEngine {
         }
         if (_door case final door?) {
           final gate = _gate!;
-          door.sample(nowUs: now, line: gate.before, freed: gate.freed);
+          door.sample(
+            nowUs: now,
+            line: gate.before,
+            freed: gate.freed,
+            refused: _shed,
+          );
           if (!door.isClosed && _handlerWaitUs() > limitUs) {
             door.close();
           }
           // Those the door let in before it closed, and those it let in for
           // a pace that did not last: a storm's first tenths of a second put
-          // more in line than a worker does in seconds.
+          // more in line than a worker does in seconds. Half the limit is the
+          // room for a pace that wavers.
           if (door.isStorm && !_stopping) {
-            gate.turnAway(2 * limitUs);
+            gate.turnAway(limitUs * 3 ~/ 2);
           }
         }
         _socket?.isHurried =

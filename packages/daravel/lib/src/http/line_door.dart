@@ -51,7 +51,7 @@ final class LineDoor {
 
   int? _startUs;
   int _startFreed = 0;
-  int _startLine = 0;
+  int _startCame = 0;
   int _least = 0;
   int? _previousStartUs;
   int _previousFreed = 0;
@@ -65,9 +65,9 @@ final class LineDoor {
   /// Whether requests are judged one by one.
   bool get isClosed => _closed;
 
-  /// Whether the line kept growing since the door closed, or closed it: more
-  /// comes than the worker can do. A door that [close] closed may stand
-  /// behind a burst, which is to be answered whole.
+  /// Whether the line kept growing since the door closed, or closed it, with
+  /// the refused counted: more comes than the worker can do. A door that
+  /// [close] closed may stand behind a burst, which is to be answered whole.
   bool get isStorm => _storm;
   bool _storm = false;
 
@@ -95,26 +95,35 @@ final class LineDoor {
 
   /// Reads the line at [nowUs] (any clock that only moves forward), every
   /// few milliseconds: [line] requests are before the next one, and
-  /// handlers have made room [freed] times since the worker started.
-  void sample({required int nowUs, required int line, required int freed}) {
+  /// handlers have made room [freed] times since the worker started, which
+  /// has [refused] so many. A line that no longer grows because the others
+  /// are refused is one that would: they count for its growth.
+  void sample({
+    required int nowUs,
+    required int line,
+    required int freed,
+    required int refused,
+  }) {
+    final came = line + refused;
     _nowUs = nowUs;
     final startUs = _startUs;
     if (startUs == null) {
-      _open(nowUs, line, freed);
+      _previousLeast = refused; // a line of nobody
+      _open(nowUs, came, freed);
       return;
     }
-    _least = math.min(_least, line);
+    _least = math.min(_least, came);
     if (nowUs - startUs >= window.inMicroseconds) {
       final previousUs = _previousStartUs;
       _freed = freed - (previousUs == null ? _startFreed : _previousFreed);
       _elapsedUs = nowUs - (previousUs ?? startUs);
       // Longer than ever in the window before, and still getting longer:
       // the window after a burst is the first, and not the second.
-      _grew = _least > _previousLeast && line > _startLine ? _grew + 1 : 0;
+      _grew = _least > _previousLeast && came > _startCame ? _grew + 1 : 0;
       _previousStartUs = startUs;
       _previousFreed = _startFreed;
       _previousLeast = _least;
-      _open(nowUs, line, freed);
+      _open(nowUs, came, freed);
     }
     if (_closed) {
       if (nowUs - _refusedUs >= memory.inMicroseconds) {
@@ -130,11 +139,11 @@ final class LineDoor {
     }
   }
 
-  void _open(int nowUs, int line, int freed) {
+  void _open(int nowUs, int came, int freed) {
     _startUs = nowUs;
     _startFreed = freed;
-    _startLine = line;
-    _least = line;
+    _startCame = came;
+    _least = came;
   }
 
   /// Forgets every reading and opens the door: for a worker that has had

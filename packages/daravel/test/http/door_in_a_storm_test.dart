@@ -172,8 +172,8 @@ void main() {
           for (final answer in all)
             if (answer.status == 503) answer.retryAfter,
         ], everyElement(isNotNull));
-        // Twice the limit in line, and the page itself.
-        expect(all.map((answer) => answer.ms).reduce(max), lessThan(850));
+        // One and a half times the limit in line, and the page itself.
+        expect(all.map((answer) => answer.ms).reduce(max), lessThan(750));
         expect(
           engine.shedRequests,
           all.where((answer) => answer.status == 503).length,

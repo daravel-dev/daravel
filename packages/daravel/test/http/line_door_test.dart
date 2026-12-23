@@ -51,7 +51,12 @@ final class _Worker {
         _room = 0; // what it could have done while idle is gone
       }
       if (us % 5000 == 0) {
-        door.sample(nowUs: us, line: line.length, freed: _freed);
+        door.sample(
+          nowUs: us,
+          line: line.length,
+          freed: _freed,
+          refused: refused,
+        );
       }
     }
   }
@@ -141,7 +146,7 @@ void main() {
     test('while no handler has made room: nobody knows the wait', () {
       final door = LineDoor(500000);
       for (var ms = 0; ms < 5000; ms += 5) {
-        door.sample(nowUs: ms * 1000, line: ms, freed: 0);
+        door.sample(nowUs: ms * 1000, line: ms, freed: 0, refused: 0);
       }
       expect(door.isClosed, isFalse);
       expect(door.refuses(5000), isFalse);
@@ -164,6 +169,17 @@ void main() {
       worker.run(3000, arrivals: 1000);
       expect(worker.door.isClosed, isFalse);
       expect(worker.door.isStorm, isFalse);
+    });
+
+    test('also when the line has become shorter since, because the others '
+        'are refused', () {
+      final worker = _Worker(1000)
+        ..run(1000, arrivals: 100)
+        ..arrive(3000);
+      worker.door.close();
+      worker.run(300, arrivals: 5000);
+      expect(worker.line.length, lessThan(3000));
+      expect(worker.door.isStorm, isTrue);
     });
 
     test('not by a door that somebody else closed behind a burst', () {
