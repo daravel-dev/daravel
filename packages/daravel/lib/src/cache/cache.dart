@@ -198,6 +198,14 @@ abstract interface class RateCounterStore implements CacheStore {
   hitGcra(String key, int maxHits, Duration window);
 }
 
+/// A store that counts rate limits apart from its values (the `tiered` store
+/// of daravel_redis), so that `forget` does not reach them: [forgetCounter]
+/// does, for what [WindowCounterStore] and [RateCounterStore] count.
+abstract interface class CounterForgettingCacheStore implements CacheStore {
+  /// Deletes the count of [key], and leaves the value under [key] alone.
+  Future<void> forgetCounter(String key);
+}
+
 /// Raised by [Lock.block] when the lock cannot be obtained in time.
 final class LockTimeoutException extends DaravelException {
   /// The lock [name] could not be taken within [timeout].

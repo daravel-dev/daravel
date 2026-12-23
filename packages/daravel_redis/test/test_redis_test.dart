@@ -1,6 +1,7 @@
 import 'dart:io';
 
-import 'package:daravel/daravel.dart' show CacheRateLimitStore;
+import 'package:daravel/daravel.dart'
+    show CacheRateLimitStore, RateLimitAlgorithm, RateLimiter;
 import 'package:daravel_redis/daravel_redis.dart';
 import 'package:daravel_test/daravel_test.dart';
 import 'package:test/test.dart';
@@ -16,7 +17,7 @@ void main() {
     return client;
   }
 
-  void behaves(Future<String> Function() url, {bool lists = false}) {
+  void behaves(Future<String> Function() url, {bool server = false}) {
     late RedisStore store;
 
     setUp(() async {
@@ -84,7 +85,7 @@ void main() {
         ['SET', key, 'five'],
         ['SET', key, '100.0'],
         ['SET', key, '1e3'],
-        if (lists) ['RPUSH', key, '100'],
+        if (server) ['RPUSH', key, '100'],
       ]) {
         await store.client.command(damage);
         expect(await limiter.attempts('login', minute), 0, reason: '$damage');
@@ -103,6 +104,47 @@ void main() {
       }
     });
 
+    test('clear() of a rate limit reaches its count, on redis and tiered, and '
+        'no other value', () async {
+      const minute = Duration(minutes: 1);
+      final tiered = TieredStore(
+        RedisStore(store.client, prefix: '${store.prefix}tiered:'),
+        shared: store,
+      );
+      for (final (name, counts) in [('redis', store), ('tiered', tiered)]) {
+        final limiter = RateLimiter(store: CacheRateLimitStore(() => counts));
+        for (final algorithm in [
+          RateLimitAlgorithm.fixedWindow,
+          if (server) ...[
+            RateLimitAlgorithm.slidingWindow,
+            RateLimitAlgorithm.gcra,
+          ],
+        ]) {
+          Future<bool> attempt() async => (await limiter.attempt(
+            'login',
+            2,
+            minute,
+            algorithm: algorithm,
+          )).allowed;
+          final reason = '$name, ${algorithm.name}';
+          expect(
+            [await attempt(), await attempt(), await attempt()],
+            [true, true, false],
+            reason: reason,
+          );
+          await limiter.clear('login');
+          expect(await limiter.attempts('login', minute), 0, reason: reason);
+          expect(await attempt(), isTrue, reason: reason);
+          await limiter.clear('login');
+        }
+      }
+      // The same key in the two stores is two values.
+      await store.put('user', 1);
+      await tiered.put('user', 2);
+      await tiered.forget('user');
+      expect(await store.get('user'), 1);
+    });
+
     test('flush takes the keys of its prefix only', () async {
       final other = RedisStore(store.client, prefix: 'x${store.prefix}');
       await other.put('kept', 1);
@@ -118,7 +160,7 @@ void main() {
 
   group(
     'a real server',
-    () => behaves(() async => real!, lists: true),
+    () => behaves(() async => real!, server: true),
     skip: real == null ? 'DARAVEL_TEST_REDIS is not set' : null,
     tags: 'integration',
   );

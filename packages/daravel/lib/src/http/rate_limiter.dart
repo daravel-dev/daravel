@@ -607,7 +607,8 @@ final class _Lease {
 /// Process-wide counters via the coordinator. An attempt the coordinator
 /// cannot count (an error, a timeout) is counted in this isolate's memory and
 /// [onError] is notified, so an overloaded coordinator neither takes the site
-/// down nor lifts a limit (§5.2); [failClosed] refuses it instead. Either way
+/// down nor lifts a limit (§5.2); [failClosed] refuses it instead. [attempts]
+/// and [availableIn] ask there too then, and throw with [failClosed]. Either way
 /// the result is [RateLimitResult.degraded], so a [Limit.failClosed] limit
 /// refuses it too.
 ///
@@ -971,10 +972,25 @@ final class ProcessRateLimitStore implements RateLimitStore {
         .then<void>((_) {}, onError: (Object error) => onError?.call(error)),
   );
 
+  /// Asks the coordinator, or [own] when it does not answer: [attempt] counts
+  /// there meanwhile. Throws instead when [failClosed].
+  Future<int> _ask(RateLimitMessage message, int Function() own) async {
+    try {
+      return await _call(message) as int;
+    } on CoordinatorException catch (error) {
+      if (failClosed) {
+        rethrow;
+      }
+      onError?.call(error);
+      return own();
+    }
+  }
+
   @override
-  Future<int> attempts(String key, Duration decay) async => await _call(
+  Future<int> attempts(String key, Duration decay) => _ask(
     RateLimitMessage('attempts', key, decayMs: decay.inMilliseconds),
-  ) as int;
+    () => _own.attemptsSync(key, decay),
+  );
 
   @override
   Future<Duration> availableIn(
@@ -982,14 +998,15 @@ final class ProcessRateLimitStore implements RateLimitStore {
     int maxAttempts,
     Duration decay,
   ) async => Duration(
-    milliseconds: await _call(
+    milliseconds: await _ask(
       RateLimitMessage(
         'availableIn',
         key,
         max: maxAttempts,
         decayMs: decay.inMilliseconds,
       ),
-    ) as int,
+      () => _own.availableInSync(key, maxAttempts, decay).inMilliseconds,
+    ),
   );
 
   @override

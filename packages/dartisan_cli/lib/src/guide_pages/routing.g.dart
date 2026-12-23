@@ -378,7 +378,8 @@ it skipped. The shared counts go on where they were once the store is back. A
 single counter that is no number (another program wrote under its key) is
 counted on the server in the same way until its entry ends, also for
 `limiter.tooManyAttempts` and `limiter.availableIn`; on SQLite the next attempt
-starts it over. While the store is away, those two throw.
+starts it over. While the store is away, those two throw; while it is the
+coordinator that does not answer, they read what the isolate has counted.
 
 A limit that must hold over all servers whatever happens can fail closed:
 while its store cannot count, every request gets the `429` with

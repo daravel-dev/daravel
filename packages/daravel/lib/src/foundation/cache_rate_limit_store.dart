@@ -345,11 +345,15 @@ final class CacheRateLimitStore implements AlgorithmRateLimitStore {
     } on CoordinatorException {
       // What counts in an outage must not fail while there is none.
     }
+    final store = this.store;
     await store.forget('$prefix$key');
     await store.forget('$prefix$key:timer');
-    await store.forget(_windowKey(key));
-    await store.forget('$prefix$key:sliding');
-    await store.forget('$prefix$key:gcra');
+    final forget = store is CounterForgettingCacheStore
+        ? store.forgetCounter
+        : store.forget;
+    await forget(_windowKey(key));
+    await forget('$prefix$key:sliding');
+    await forget('$prefix$key:gcra');
   }
 
   /// Not supported: the cache is shared with the application, so flushing it
