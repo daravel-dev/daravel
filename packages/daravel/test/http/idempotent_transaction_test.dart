@@ -20,7 +20,7 @@ void main() {
     String store = 'process',
     FutureOr<Object?> Function()? answer,
     FutureOr<void> Function()? before,
-    Duration timeout = const Duration(milliseconds: 400),
+    Duration timeout = const Duration(seconds: 10),
     Map<String, String> env = const {},
   }) async {
     runs = 0;
@@ -125,15 +125,18 @@ void main() {
       test('nor does a request that is cancelled after the answer', () async {
         await boot(
           store: store,
+          timeout: const Duration(seconds: 2),
           env: const {'HTTP_CANCEL_ON_TIMEOUT': 'enforce'},
         );
+        final end = Completer<void>();
         around = (route) => DB.transaction(() async {
           final response = await route();
-          await Future<void>.delayed(const Duration(milliseconds: 700));
+          await end.future;
           return response;
         });
         expect((await send()).status, 503);
-        await Future<void>.delayed(const Duration(milliseconds: 100));
+        end.complete();
+        await Future<void>.delayed(const Duration(milliseconds: 500));
         expect(await orders(), 0);
         await runsAgain();
       });
@@ -250,7 +253,7 @@ void main() {
   });
 
   test('a key that is lost before the commit is in the log', () async {
-    await boot(timeout: const Duration(seconds: 10));
+    await boot();
     around = (route) => DB.transaction(() async {
       final response = await route();
       final store = app.container.make<CacheManager>().store();
@@ -268,7 +271,7 @@ void main() {
 
   test('the key stays taken while the store does not take the answer after '
       'the commit', () async {
-    await boot(store: 'database', timeout: const Duration(seconds: 10));
+    await boot(store: 'database');
     around = (route) => DB.transaction(() async {
       final response = await route();
       await DB.statement('alter table cache rename to cache_gone');
