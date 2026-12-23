@@ -365,6 +365,10 @@ class MySQLConnection {
     return _connected;
   }
 
+  /// Daravel: how often [autoPreparedStatementCacheStats] has changed what it
+  /// counts apart from the hits.
+  int get prepareAttempts => _autoPreparedCacheMisses + _preparesSent;
+
   AutoPreparedStatementCacheStats get autoPreparedStatementCacheStats =>
       AutoPreparedStatementCacheStats(
         hits: _autoPreparedCacheHits,

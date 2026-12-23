@@ -1492,6 +1492,10 @@ final class MySqlDriver
       await Future<void>.delayed(const Duration(milliseconds: 10));
     }
     await pool.close();
+    if (_waits.isEmpty) {
+      _waitTimer?.cancel();
+      _waitTimer = null;
+    }
   }
 
   my.MySQLConnectionPool get _session {
@@ -1504,11 +1508,8 @@ final class MySqlDriver
     return pool;
   }
 
-  /// Runs [body] on a pooled connection, waiting at most [connectTimeout]
-  /// for one: `mysql_dart`'s pool queues callers without a bound, so a pool
-  /// held by long transactions would make every request wait for ever. A
-  /// caller that gives up gets a [PoolExhaustedException]; the connection
-  /// the pool hands it later goes straight back.
+  /// Runs [body] on a pooled connection: at once when one is ready, else on
+  /// the next that is ([_whenFree]).
   Future<T> _withConnection<T>(
     Future<T> Function(my.MySQLConnection connection) body, {
     String sql = '',
@@ -1516,106 +1517,154 @@ final class MySqlDriver
     bool ownTransaction = false,
   }) async {
     final pool = _session;
-    final token = CancellationToken.current;
+    // Before a connection is asked for: this work was given up.
+    CancellationToken.current?.throwIfCancelled();
     _inFlight++;
     try {
-      final probe = PoolWaitProbe.current;
-      final ended = ConnectionWaits.current?.begin(pool, maxConnections);
-      final watch = Stopwatch()..start();
-      var acquired = false;
-      var abandoned = false;
-      var leftOpen = false;
-      final result = Completer<T>();
-      final work = Future<Object?>.sync(
-        () => pool.withConnection<Object?>((connection) async {
-          if (abandoned) {
-            return null;
-          }
-          acquired = true;
-          ended?.call(connected: true);
-          final waited = watch.elapsed;
-          probe?.waited = waited;
-          _poolWait?.observe(waited.inMicroseconds / 1e6);
-          try {
-            // Given up while it waited: the connection goes straight back.
-            // As the caller's error, not the pool's, which would test it.
-            token?.throwIfCancelled();
-          } on OperationCancelledException catch (error, stack) {
-            result.completeError(error, stack);
-            return null;
-          }
-          _lent++;
-          try {
-            return await body(connection);
-          } finally {
-            try {
-              if (metrics != null) {
-                _countStatements(connection);
-              }
-            } finally {
-              _lent--;
-              // What the pool closes the connection for.
-              if (connection.openedInAutocommit) {
-                if (connection.transactionOpen) {
-                  // Not after the COMMIT of DB.transaction: that work is done.
-                  leftOpen = !ownTransaction;
-                } else if (!connection.autocommit) {
-                  _warnOfAutocommit();
-                }
-              }
-            }
-          }
-        }),
-      );
-      if (acquired && !result.isCompleted) {
-        // An idle connection, taken at once: there is no wait to bound.
-        final value = await work as T;
-        if (leftOpen) {
-          throw _leftOpen;
-        }
-        return value;
+      final ready = pool.takeReady();
+      if (ready != null) {
+        ConnectionWaits.current?.begin(pool, maxConnections)(connected: true);
+        PoolWaitProbe.current?.waited = Duration.zero;
+        _poolWait?.observe(0);
       }
-      final timer = Timer(connectTimeout, () {
-        if (acquired || result.isCompleted) {
-          return;
+      final lent = ready ?? await _whenFree(pool, sql, bindings);
+      final connection = lent.connection;
+      final T value;
+      var leftOpen = false;
+      try {
+        _lent++;
+        try {
+          value = await body(connection);
+        } finally {
+          leftOpen = _used(connection, ownTransaction: ownTransaction);
         }
-        abandoned = true;
-        ended?.call(connected: false);
-        result.completeError(
-          PoolExhaustedException(
-            name,
-            watch.elapsed,
-            sql: sql,
-            bindings: bindings,
-          ),
-          StackTrace.current,
-        );
-      });
-      unawaited(
-        work.then(
-          (value) {
-            timer.cancel();
-            if (result.isCompleted) {
-              return;
-            }
-            if (leftOpen) {
-              result.completeError(_leftOpen, StackTrace.current);
-            } else {
-              result.complete(value as T);
-            }
-          },
-          onError: (Object error, StackTrace stack) {
-            timer.cancel();
-            ended?.call(connected: false);
-            if (!result.isCompleted) {
-              result.completeError(error, stack);
-            }
-          },
-        ),
-      );
-      return await result.future;
+      } catch (_) {
+        await pool.giveBack(lent, hadError: true);
+        rethrow;
+      }
+      if (pool.giveBack(lent) case final closing?) {
+        await closing;
+      }
+      if (leftOpen) {
+        throw _leftOpen;
+      }
+      return value;
     } finally {
       _inFlight--;
+    }
+  }
+
+  /// Ends a use of [connection]: whether it left a transaction open, for
+  /// which the pool closes the connection.
+  bool _used(my.MySQLConnection connection, {required bool ownTransaction}) {
+    _lent--;
+    if (metrics != null) {
+      _countStatements(connection);
+    }
+    if (connection.openedInAutocommit) {
+      if (connection.transactionOpen) {
+        // Not after the COMMIT of DB.transaction: that work is done.
+        return !ownTransaction;
+      }
+      if (!connection.autocommit) {
+        _warnOfAutocommit();
+      }
+    }
+    return false;
+  }
+
+  /// The next connection of [pool] that is free, waiting at most
+  /// [connectTimeout] for it: the pool queues callers without a bound, so one
+  /// held by long transactions would make every request wait for ever. A
+  /// caller that gives up gets a [PoolExhaustedException]; the connection the
+  /// pool hands it later goes straight back.
+  Future<my.LentConnection> _whenFree(
+    my.MySQLConnectionPool pool,
+    String sql,
+    List<Object?> bindings,
+  ) {
+    final token = CancellationToken.current;
+    final probe = PoolWaitProbe.current;
+    final ended = ConnectionWaits.current?.begin(pool, maxConnections);
+    final result = Completer<my.LentConnection>();
+    final wait = _PoolWait((waited) {
+      ended?.call(connected: false);
+      result.completeError(
+        PoolExhaustedException(name, waited, sql: sql, bindings: bindings),
+        StackTrace.current,
+      );
+    });
+    _waits.add(wait);
+    if (_waitTimer == null) {
+      _watchWaits();
+    }
+    pool.lend().then<void>(
+      (lent) {
+        if (wait.isOver) {
+          pool.giveBack(lent);
+          return;
+        }
+        final waited = _endWait(wait);
+        ended?.call(connected: true);
+        probe?.waited = waited;
+        _poolWait?.observe(waited.inMicroseconds / 1e6);
+        try {
+          // Given up while it waited: the connection goes straight back. As
+          // the caller's error, not the pool's, which would test it.
+          token?.throwIfCancelled();
+        } on OperationCancelledException catch (error, stack) {
+          pool.giveBack(lent);
+          result.completeError(error, stack);
+          return;
+        }
+        result.complete(lent);
+      },
+      onError: (Object error, StackTrace stack) {
+        if (wait.isOver) {
+          return;
+        }
+        _endWait(wait);
+        ended?.call(connected: false);
+        result.completeError(error, stack);
+      },
+    );
+    return result.future;
+  }
+
+  /// The calls that wait for a connection, and some that did: they are
+  /// dropped from the front. All wait equally long, so the first is the first
+  /// to give up, and one timer does for all.
+  final ListQueue<_PoolWait> _waits = ListQueue<_PoolWait>();
+  Timer? _waitTimer;
+
+  Duration _endWait(_PoolWait wait) {
+    wait.isOver = true;
+    while (_waits.isNotEmpty && _waits.first.isOver) {
+      _waits.removeFirst();
+    }
+    return wait.watch.elapsed;
+  }
+
+  /// Gives up the waits whose time is up, and comes back for the next one.
+  void _watchWaits() {
+    _waitTimer = null;
+    while (_waits.isNotEmpty) {
+      final wait = _waits.first;
+      if (!wait.isOver) {
+        final left = connectTimeout - wait.watch.elapsed;
+        if (left > Duration.zero) {
+          // Not in the zone of the call: that may be a request's. A
+          // millisecond more, as timers count in whole ones.
+          _waitTimer = Zone.root.createTimer(
+            left + const Duration(milliseconds: 1),
+            _watchWaits,
+          );
+          return;
+        }
+        wait.isOver = true;
+        wait.giveUp(wait.watch.elapsed);
+      }
+      _waits.removeFirst();
     }
   }
 
@@ -1669,8 +1718,12 @@ final class MySqlDriver
   /// counted to [metrics]: after each use, so a connection's setup
   /// statements count at its first query.
   void _countStatements(my.MySQLConnection connection) {
-    final stats = connection.autoPreparedStatementCacheStats;
     final seen = _counted[connection] ??= _StatementCounts();
+    if (connection.prepareAttempts == seen.attempts) {
+      return;
+    }
+    seen.attempts = connection.prepareAttempts;
+    final stats = connection.autoPreparedStatementCacheStats;
     if (stats.prepares != seen.prepares) {
       _prepares?.inc(_metricLabels, (stats.prepares - seen.prepares) * 1.0);
       seen.prepares = stats.prepares;
@@ -1780,8 +1833,21 @@ final class MySqlDriver
   );
 }
 
+/// A call that waits for a connection of the pool.
+final class _PoolWait {
+  _PoolWait(this.giveUp);
+
+  /// Ends the wait of a call that has waited too long.
+  final void Function(Duration waited) giveUp;
+  final Stopwatch watch = Stopwatch()..start();
+
+  /// Whether it has a connection, an error, or has given up.
+  bool isOver = false;
+}
+
 /// A connection's statement counts already added to [MySqlDriver.metrics].
 final class _StatementCounts {
+  int attempts = 0;
   int prepares = 0;
   int misses = 0;
   int evictions = 0;
