@@ -1269,8 +1269,6 @@ final class ModelQuery<T extends Model> {
   /// The SQL this query runs, with `?` placeholders, for debugging.
   String toSql() => prepared().toSql();
 
-  T _hydrate(Map<String, Object?> row) => definition.hydrate(row, db: _db);
-
   Future<ModelCollection<T>> _hydrateAll(
     List<Map<String, Object?>> rows,
   ) async {
@@ -1295,12 +1293,14 @@ final class ModelQuery<T extends Model> {
       ];
     }
     final autoload = _autoload || Model.automaticallyEagerLoad;
-    final models = ModelCollection<T>([for (final row in rows) _hydrate(row)]);
-    final allowed = Future<bool>.value(true);
-    for (final model in models) {
-      final fired = Model.fireRetrieved(model, allowed);
-      if (fired != null) {
-        await fired;
+    final models = ModelCollection<T>(definition.hydrateAll(rows, db: _db));
+    if (Model.anyHearsRetrieved(models)) {
+      final allowed = Future<bool>.value(true);
+      for (final model in models) {
+        final fired = Model.fireRetrieved(model, allowed);
+        if (fired != null) {
+          await fired;
+        }
       }
     }
     if (_with.isNotEmpty && models.isNotEmpty) {
@@ -1374,7 +1374,7 @@ final class ModelQuery<T extends Model> {
   /// `withCount` values.
   Future<ModelCollection<T>> get() async {
     final scoped = _applyScopes();
-    return scoped._hydrateAll(await scoped._compiled().get());
+    return scoped._hydrateAll(await scoped._compiled().getRows());
   }
 
   /// [get] for an eager-load batch of many parents. [keep] adds the
@@ -1415,7 +1415,7 @@ final class ModelQuery<T extends Model> {
         ..limit = null
         ..offset = null;
     }
-    return scoped._hydrateAll(await query.get());
+    return scoped._hydrateAll(await query.getRows());
   }
 
   /// Selects every column of the table at most once in [ast], ahead of a
@@ -1460,7 +1460,7 @@ final class ModelQuery<T extends Model> {
   /// The first model, or null.
   Future<T?> first() async {
     final scoped = _applyScopes();
-    final rows = await scoped._compiled().limit(1).get();
+    final rows = await scoped._compiled().limit(1).getRows();
     if (rows.isEmpty) {
       return null;
     }
@@ -1475,7 +1475,7 @@ final class ModelQuery<T extends Model> {
   /// and `MultipleRecordsFoundException` with more.
   Future<T> sole() async {
     final scoped = _applyScopes();
-    final rows = await scoped._compiled().limit(2).get();
+    final rows = await scoped._compiled().limit(2).getRows();
     if (rows.isEmpty) {
       throw ModelNotFoundException(definition.morphClass);
     }
@@ -1536,7 +1536,7 @@ final class ModelQuery<T extends Model> {
   }) async {
     final base = path ?? Pagination.resolvePath();
     final scoped = _applyScopes();
-    final rows = await scoped._compiled().paginate(
+    final rows = await scoped._compiled().paginateRows(
       page: page,
       perPage: _perPage(perPage),
       path: base,
