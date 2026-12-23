@@ -1465,8 +1465,9 @@ final class FileStore
   static final Map<String, Future<void>> _turns = <String, Future<void>>{};
 
   /// Runs [body] while no other call for the same [lock] file does, in this
-  /// isolate, another one or another process; an error when that takes longer
-  /// than [timeout]. Also for the session files of `daravel_session`.
+  /// isolate, another one or another process; an error when its turn has not
+  /// come [timeout] after the call. Also for the session files of
+  /// `daravel_session`.
   ///
   /// The calls of this isolate queue first, so one of them at a time has the
   /// file open. A [FileMutex], not the lock of a [RandomAccessFile]: except on
@@ -1477,28 +1478,42 @@ final class FileStore
     Future<T> Function() body, {
     Duration timeout = _lockTimeout,
   }) async {
+    final waited = Stopwatch()..start();
+    FileSystemException tooLong() => FileSystemException(
+      'The lock file was held for longer than $timeout',
+      lock.path,
+    );
     final previous = _turns[lock.path];
     final done = Completer<void>();
     final turn = _turns[lock.path] = done.future;
+    void leave() {
+      done.complete();
+      if (identical(_turns[lock.path], turn)) {
+        unawaited(_turns.remove(lock.path));
+      }
+    }
+
+    if (previous != null) {
+      try {
+        await previous.timeout(timeout);
+      } on TimeoutException {
+        // The next one waits for the one before this one instead.
+        unawaited(previous.whenComplete(leave));
+        throw tooLong();
+      }
+    }
     try {
-      await previous;
       final mutex = await FileMutex.open(lock);
       try {
-        if (!await mutex.lock(timeout)) {
-          throw FileSystemException(
-            'The lock file was held for longer than $timeout',
-            lock.path,
-          );
+        if (!await mutex.lock(timeout - waited.elapsed)) {
+          throw tooLong();
         }
         return await body();
       } finally {
         await mutex.close();
       }
     } finally {
-      done.complete();
-      if (identical(_turns[lock.path], turn)) {
-        unawaited(_turns.remove(lock.path));
-      }
+      leave();
     }
   }
 

@@ -41,6 +41,16 @@ Future<List<String>> _forgetAll(String path, DateTime start) async {
   ];
 }
 
+/// How often this process has a file called [name] open. On Linux.
+int _open(String name) =>
+    Directory('/proc/self/fd').listSync(followLinks: false).where((entry) {
+      try {
+        return Link(entry.path).targetSync().endsWith(name);
+      } on FileSystemException {
+        return false; // Closed meanwhile.
+      }
+    }).length;
+
 /// One forget alone answers true, on a system that would tell several so.
 void main() {
   late Directory dir;
@@ -116,6 +126,59 @@ void main() {
     expect(await FileStore.oneAtATime(lock, () async => 'mine'), 'mine');
   });
 
+  test('the time to wait counts from the call, not from the turn in this '
+      'isolate', () async {
+    final lock = File(p.join(dir.path, 'turns.lock'));
+    final held = await FileMutex.open(lock);
+    addTearDown(held.close);
+    expect(await held.tryLock(), isTrue);
+    final waited = Stopwatch()..start();
+    await Future.wait([
+      for (var i = 0; i < 6; i++)
+        expectLater(
+          FileStore.oneAtATime(
+            lock,
+            () async => fail('the lock is held'),
+            timeout: const Duration(milliseconds: 500),
+          ),
+          throwsA(isA<FileSystemException>()),
+        ),
+    ]);
+    // One after the other they take 3 seconds.
+    expect(waited.elapsed, lessThan(const Duration(seconds: 2)));
+  });
+
+  test('one that gives up in the queue does not let the next one past the '
+      'one before it', () async {
+    final lock = File(p.join(dir.path, 'turns.lock'));
+    final began = Completer<void>();
+    final end = Completer<void>();
+    final turns = <String>[];
+    final first = FileStore.oneAtATime<void>(lock, () async {
+      began.complete();
+      await end.future;
+      turns.add('first');
+    });
+    await began.future;
+    final second = FileStore.oneAtATime(
+      lock,
+      () async => turns.add('second'),
+      timeout: const Duration(milliseconds: 50),
+    );
+    final third = FileStore.oneAtATime(lock, () async => turns.add('third'));
+    await expectLater(second, throwsA(isA<FileSystemException>()));
+    final fourth = FileStore.oneAtATime(lock, () async => turns.add('fourth'));
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    expect(turns, isEmpty);
+    // They wait in the queue, not at the lock file.
+    if (Platform.isLinux) {
+      expect(_open('turns.lock'), 1);
+    }
+    end.complete();
+    await Future.wait([first, third, fourth]);
+    expect(turns, ['first', 'third', 'fourth']);
+  });
+
   test('a turn that fails gives the next one its own', () async {
     final lock = File(p.join(dir.path, 'turns.lock'));
     final turns = <String>[];
@@ -135,17 +198,9 @@ void main() {
     for (var i = 0; i < 300; i++) {
       await store.put('m$i', i);
     }
-    int locks() =>
-        Directory('/proc/self/fd').listSync(followLinks: false).where((entry) {
-          try {
-            return Link(entry.path).targetSync().endsWith('forget.lock');
-          } on FileSystemException {
-            return false; // Closed meanwhile.
-          }
-        }).length;
     var most = 0;
     final watch = Timer.periodic(const Duration(milliseconds: 5), (_) {
-      final now = locks();
+      final now = _open('forget.lock');
       most = now > most ? now : most;
     });
     addTearDown(watch.cancel);
