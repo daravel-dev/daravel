@@ -25,6 +25,20 @@ void main() {
     }
   });
 
+  test('a JSON selector is written by each dialect, whichever asks first', () {
+    String of(SqlDialect dialect, String name) =>
+        QueryGrammar.forDialect(dialect).wrap(name);
+    for (var i = 0; i < 2; i++) {
+      for (final (name, alias) in [
+        ('meta->a', ''),
+        ('meta->a as x', ' AS "x"'),
+      ]) {
+        expect(of(.sqlite, name), 'json_extract("meta", \'\$."a"\')$alias');
+        expect(of(.postgres, name), '"meta"->>\'a\'$alias');
+      }
+    }
+  });
+
   test('a name that is no name is refused each time', () {
     final grammar = QueryGrammar.forDialect(.sqlite);
     for (var i = 0; i < 3; i++) {

@@ -135,7 +135,20 @@ abstract class QueryGrammar {
     }
     final text = '$identifier';
     final known = _wrapped[quoteOpen] ??= {};
-    return known[text] ??= _wrapText(text, known);
+    final before = known[text];
+    if (before != null) {
+      return before;
+    }
+    final wrapped = _wrapText(text);
+    // A JSON selector is not only quoted: two dialects with the same quotes
+    // write it differently.
+    if (!text.contains('->')) {
+      if (known.length >= _keptNames) {
+        known.clear();
+      }
+      known[text] = wrapped;
+    }
+    return wrapped;
   }
 
   /// The names quoted before, by the quote: an application has few, and asks
@@ -145,10 +158,7 @@ abstract class QueryGrammar {
   /// The names kept, for an application that makes them up.
   static const int _keptNames = 1000;
 
-  String _wrapText(String text, Map<String, String> known) {
-    if (known.length >= _keptNames) {
-      known.clear();
-    }
+  String _wrapText(String text) {
     // A bare name needs neither alias parsing nor a split and join.
     if (text == '*') {
       return text;
