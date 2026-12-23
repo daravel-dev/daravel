@@ -97,10 +97,7 @@ void main() {
   group('a savepoint the failed body did not wait for:', () {
     /// Two attempts; the first ends while [callback] runs, for a savepoint
     /// that rolled back.
-    Future<void> run(
-      Future<void> Function() callback,
-      void Function() second,
-    ) {
+    Future<void> run(Future<void> Function() callback, void Function() second) {
       var runs = 0;
       return db.transaction(attempts: 2, () async {
         if (++runs == 2) {
@@ -133,8 +130,10 @@ void main() {
       addTearDown(() => DatabaseManager.callbackWaitLimit = limit);
       DatabaseManager.callbackWaitLimit = const Duration(milliseconds: 100);
       final second = Completer<void>();
-      await run(() => second.future, second.complete)
-          .timeout(const Duration(seconds: 4));
+      await run(
+        () => second.future,
+        second.complete,
+      ).timeout(const Duration(seconds: 4));
       expect(second.isCompleted, isTrue);
       expect(_stillRunning(log), hasLength(1));
     });

@@ -69,9 +69,8 @@ void _tests(String? postgres) {
     dir.deleteSync(recursive: true);
   });
 
-  Future<PaymentCheckout> checkout() => Payment.checkout(
-    const PaymentRequest(orderId: 'ORDER-1', amount: 50000),
-  );
+  Future<PaymentCheckout> checkout() =>
+      Payment.checkout(const PaymentRequest(orderId: 'ORDER-1', amount: 50000));
   Future<void> order() => DB.table('shop_orders').insert({'number': 'ORDER-1'});
   Future<int> orders() => DB.table('shop_orders').count();
   Future<int> payments() => DB.table(PaymentManager.transactionsTable).count();
