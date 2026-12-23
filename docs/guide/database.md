@@ -405,7 +405,7 @@ MySQL/MariaDB, with libpq's names:
 | `disable` (MySQL: `DISABLED`) | no TLS | no TLS |
 | `require` (MySQL: `REQUIRED`, `PREFERRED`) | TLS, certificate not checked | TLS, certificate not checked, unless a CA is given |
 | `verify-full`, `verify-ca` (MySQL: `VERIFY_IDENTITY`, `VERIFY_CA`) | TLS, certificate and host name checked (`verify-ca` too, with a warning at boot) | TLS, certificate and host name checked |
-| unset | no TLS | no TLS; with a CA, as `verify-full` |
+| unset | no TLS; with a CA, as `verify-full` | no TLS; with a CA, as `verify-full` |
 | `prefer`, `allow` | no TLS, with a warning at boot | as `require` |
 | another value | refused, naming the six modes (`required` used to mean no TLS): at boot for the default connection, at first use for another | in `DB_SSLMODE`, starting with `verify`: as `verify-full`; otherwise as `require`; both with a warning at boot. In `DB_URL`: refused |
 
@@ -423,8 +423,10 @@ PostgreSQL takes the CA that signed the server certificate from
 `DB_SSLROOTCERT` (`?sslrootcert=` in `DB_URL`), and a client certificate
 from `DB_SSLCERT` with its key in `DB_SSLKEY`, the names Laravel's
 `PostgresConnector` passes to libpq; a file that cannot be read fails the
-connection with an error that names the setting. `require` with `DB_SSLROOTCERT` is refused: libpq checks the chain for
-that pair (as `verify-ca`), and this driver cannot check it without the
+connection with an error that names the setting. A CA without `DB_SSLMODE`
+means the server is verified (`verify-full`); until 1.31 the connection
+then stayed without TLS. `require` with `DB_SSLROOTCERT` is refused: libpq
+checks the chain for that pair (as `verify-ca`), and this driver cannot check it without the
 host name. Use `verify-full` to check the certificate, or remove
 `DB_SSLROOTCERT` to encrypt without checking.
 

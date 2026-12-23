@@ -298,15 +298,16 @@ final class LaravelDatabaseTls {
       };
 
   /// [strictness] of what the [env] of a Daravel application asks of a
-  /// [driver]: on MySQL and MariaDB a CA alone means that it is checked.
+  /// [driver]: a CA alone means that the server is checked, and on MySQL and
+  /// MariaDB so does one with any mode but `disable`.
   static int strictnessOf(Map<String, String> env, String driver) {
     final mode = strictness(env['DB_SSLMODE']);
     final hasCa = [
       'DB_SSLROOTCERT',
-      'MYSQL_ATTR_SSL_CA',
+      if (driver != 'pgsql') 'MYSQL_ATTR_SSL_CA',
     ].any((key) => (env[key] ?? '').isNotEmpty);
-    final off = mode == 0 && (env['DB_SSLMODE'] ?? '').trim().isNotEmpty;
-    return driver != 'pgsql' && hasCa && !off ? 3 : mode;
+    final unset = (env['DB_SSLMODE'] ?? '').trim().isEmpty;
+    return hasCa && (unset || (driver != 'pgsql' && mode > 0)) ? 3 : mode;
   }
 
   /// The first of [values] with a text, else the first that was not read.

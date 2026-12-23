@@ -251,7 +251,10 @@ return [
     test("Laravel's default (prefer) is not dropped without a word", () async {
       final result = await adopt(pgsql);
       expect(result.out, contains('DB_SSLMODE=require'));
-      expect(result.db.options['sslmode'], 'disable');
+      expect(
+        PostgresDriver.sslModeFor(result.db).mode,
+        PostgresSslMode.disable,
+      );
     });
 
     test('a stricter mode of this .env stays', () async {
@@ -261,6 +264,14 @@ return [
       );
       expect(result.db.options, containsPair('sslmode', 'verify-full'));
       expect(result.db.options, containsPair('sslrootcert', '/own/ca.pem'));
+    });
+
+    test('a CA alone in this .env is a stricter mode too', () async {
+      final result = await adopt(pgsql, own: 'DB_SSLROOTCERT=/own/ca.pem\n');
+      expect(
+        PostgresDriver.sslModeFor(result.db).mode,
+        PostgresSslMode.verifyFull,
+      );
     });
   });
 

@@ -24,7 +24,7 @@ Bagian ini untuk aplikasi yang berjalan di Daravel 1.31.x. Yang masih di
 1.30 mengerjakan bagian lain halaman ini lebih dulu.
 
 ### Yang perlu diubah atau diperiksa
-<!-- sha256:668acc121e6d -->
+<!-- sha256:6dae46c73813 -->
 
 Yang paling umum lebih dulu. Setiap butir berlaku untuk Anda hanya bila Anda
 memakai apa yang disebutnya.
@@ -71,6 +71,12 @@ memakai apa yang disebutnya.
 - **Dengan `APP_PROCESSES` di atas 1, biarkan systemd atau restart policy
   menjalankan server lagi**: server kini berhenti dengan exit code 1 bila tidak
   satu pun prosesnya melayani dan lima start berturut-turut gagal.
+- **PostgreSQL: `DB_SSLROOTCERT` tanpa `DB_SSLMODE` kini memeriksa server**,
+  seperti `verify-full` (juga `?sslrootcert=` tanpa `sslmode` di URL).
+  Sebelumnya koneksi itu tanpa TLS. Bila kini gagal, server tidak punya TLS,
+  atau sertifikatnya bukan dari CA itu atau tidak menyebut `DB_HOST`: perbaiki
+  itu, atau isi `DB_SSLMODE=disable` untuk koneksi seperti sebelumnya
+  ([Database](database.md#tls-ke-server-database)).
 - **MySQL dan MariaDB: pakai `DB.transaction`** sebagai ganti
   `START TRANSACTION`, `BEGIN`, atau `SET autocommit = 0` dalam panggilan
   tersendiri

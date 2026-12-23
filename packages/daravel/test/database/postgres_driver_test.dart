@@ -121,6 +121,38 @@ void main() {
       }
     });
 
+    test('a CA without a mode means verify-full, as on MySQL; disable, said '
+        'openly, stays none', () {
+      ConnectionConfig env(Map<String, String> values) =>
+          DatabaseConfig.fromEnv(
+            Env.fromMap({'DB_CONNECTION': 'pgsql', ...values}),
+            basePath: '/srv',
+          ).connections['pgsql']!;
+      const ca = {'DB_SSLROOTCERT': '/ca.pem'};
+      const url = {'DB_URL': 'pgsql://u:p@h/db?sslrootcert=/ca.pem'};
+      const off = {'DB_SSLMODE': 'disable'};
+      for (final (connection, mode) in [
+        (env(ca), PostgresSslMode.verifyFull),
+        (env({...ca, 'DB_SSLMODE': ''}), PostgresSslMode.verifyFull),
+        (env(url), PostgresSslMode.verifyFull),
+        (ConnectionConfig.fromUrl(url['DB_URL']!), PostgresSslMode.verifyFull),
+        (env({...ca, ...off}), PostgresSslMode.disable),
+        (env({...url, ...off}), PostgresSslMode.disable),
+        (
+          ConnectionConfig.fromUrl('${url['DB_URL']}&sslmode=disable'),
+          PostgresSslMode.disable,
+        ),
+        (env({}), PostgresSslMode.disable),
+        (env({'DB_SSLROOTCERT': ''}), PostgresSslMode.disable),
+        (ConnectionConfig.fromUrl('pgsql://h/db'), PostgresSslMode.disable),
+      ]) {
+        expect(PostgresDriver.sslModeFor(connection), (
+          mode: mode,
+          warning: null,
+        ), reason: '${connection.options}');
+      }
+    });
+
     test('DB_SSLROOTCERT, DB_SSLCERT and DB_SSLKEY reach the options, from '
         'env and DB_URL', () {
       final env = DatabaseConfig.fromEnv(

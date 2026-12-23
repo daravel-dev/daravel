@@ -422,7 +422,7 @@ Seperti di Laravel, `DB_URL` berlaku untuk setiap koneksi bawaan, dan
 `DB_CONNECTION` memilih mana yang dipakai.
 
 ### TLS ke server database
-<!-- sha256:ddbf6a09a55b -->
+<!-- sha256:12b566b2be71 -->
 
 `DB_SSLMODE` (atau `?sslmode=` di `DB_URL`) mengatur TLS untuk PostgreSQL
 dan MySQL/MariaDB, dengan nama-nama libpq:
@@ -432,7 +432,7 @@ dan MySQL/MariaDB, dengan nama-nama libpq:
 | `disable` (MySQL: `DISABLED`) | tanpa TLS | tanpa TLS |
 | `require` (MySQL: `REQUIRED`, `PREFERRED`) | TLS, sertifikat tidak diperiksa | TLS, sertifikat tidak diperiksa, kecuali CA diberikan |
 | `verify-full`, `verify-ca` (MySQL: `VERIFY_IDENTITY`, `VERIFY_CA`) | TLS, sertifikat dan nama host diperiksa (`verify-ca` juga, dengan peringatan saat boot) | TLS, sertifikat dan nama host diperiksa |
-| tidak diisi | tanpa TLS | tanpa TLS; dengan CA, seperti `verify-full` |
+| tidak diisi | tanpa TLS; dengan CA, seperti `verify-full` | tanpa TLS; dengan CA, seperti `verify-full` |
 | `prefer`, `allow` | tanpa TLS, dengan peringatan saat boot | seperti `require` |
 | nilai lain | ditolak, dengan menyebut keenam mode (`required` dulu berarti tanpa TLS): saat boot untuk koneksi default, saat pertama dipakai untuk koneksi lain | di `DB_SSLMODE`, berawalan `verify`: seperti `verify-full`; selain itu seperti `require`; keduanya dengan peringatan saat boot. Di `DB_URL`: ditolak |
 
@@ -452,7 +452,9 @@ PostgreSQL mengambil CA yang menandatangani sertifikat server dari
 `DB_SSLROOTCERT` (`?sslrootcert=` di `DB_URL`), serta sertifikat client dari
 `DB_SSLCERT` dengan key-nya di `DB_SSLKEY`, nama yang diteruskan
 `PostgresConnector` Laravel ke libpq; file yang tidak bisa dibaca membuat
-koneksi gagal dengan error yang menyebut nama pengaturannya. `require`
+koneksi gagal dengan error yang menyebut nama pengaturannya. CA tanpa
+`DB_SSLMODE` berarti server diverifikasi (`verify-full`); sampai 1.31
+koneksinya saat itu tetap tanpa TLS. `require`
 bersama `DB_SSLROOTCERT` ditolak: libpq memeriksa rantai sertifikat untuk
 pasangan itu (seperti `verify-ca`), dan driver ini tidak bisa memeriksanya
 tanpa nama host. Pakai `verify-full` untuk memeriksa sertifikat, atau hapus

@@ -179,12 +179,18 @@ final class PostgresDriver
   /// without the host name. Rather than check less than asked, or more
   /// (a host the certificate does not name would stop connecting), it is
   /// a [ConfigException] naming both ways out.
+  ///
+  /// A CA without a mode is [PostgresSslMode.verifyFull], as on MySQL: who
+  /// names one wants the server checked. `disable` said openly stays none.
   static ({PostgresSslMode mode, String? warning}) sslModeFor(
     ConnectionConfig connection,
   ) {
     final ssl = sslModeOf(connection.options['sslmode']);
-    if (ssl.mode == PostgresSslMode.require &&
-        _path(connection.options['sslrootcert']) != null) {
+    final hasCa = _path(connection.options['sslrootcert']) != null;
+    if (hasCa && _path(connection.options['sslmode']) == null) {
+      return (mode: PostgresSslMode.verifyFull, warning: null);
+    }
+    if (ssl.mode == PostgresSslMode.require && hasCa) {
       throw const ConfigException(
         'DB_SSLMODE=require with DB_SSLROOTCERT: libpq would check the server '
         'certificate against that CA, and this driver cannot check it '
@@ -252,7 +258,8 @@ final class PostgresDriver
   /// How `DB_SSLMODE` (any case, `-` or `_`) maps to a [PostgresSslMode],
   /// with libpq's names:
   ///
-  /// - unset, `disable`: no TLS.
+  /// - unset, `disable`: no TLS ([sslModeFor] reads unset with a CA as
+  ///   `verify-full`).
   /// - `require`: TLS without checking the certificate.
   /// - `verify-full` and `verify-ca`: TLS with the certificate and host
   ///   name checked. The `postgres` package has no chain-only check, so
