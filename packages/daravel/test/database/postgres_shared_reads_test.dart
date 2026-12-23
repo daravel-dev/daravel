@@ -255,27 +255,36 @@ void main() {
     Duration queryTimeout = const Duration(seconds: 5),
     Duration connectTimeout = const Duration(seconds: 5),
   }) async {
-    await server.start();
-    final driver = PostgresDriver(
-      host: '127.0.0.1',
-      port: server.port,
-      database: 'd',
-      username: 'u',
-      maxConnections: pool,
-      sharedReads: shared,
-      queryTimeout: queryTimeout,
-      connectTimeout: connectTimeout,
-      client: PostgresClient.daravel,
-    )..poolWaits = (_) {};
-    addTearDown(() async {
-      server.open();
+    for (var attempt = 1; ; attempt++) {
+      await server.start();
+      final driver = PostgresDriver(
+        host: '127.0.0.1',
+        port: server.port,
+        database: 'd',
+        username: 'u',
+        maxConnections: pool,
+        sharedReads: shared,
+        queryTimeout: queryTimeout,
+        connectTimeout: connectTimeout,
+        client: PostgresClient.daravel,
+      )..poolWaits = (_) {};
+      await driver.connect();
+      final watch = Stopwatch()..start();
+      await driver.select(read, [1]);
+      final isShort = watch.elapsedMicroseconds < PgReadHistory.doubtfulTime;
+      server.asked.clear();
+      if (isShort || attempt == 50) {
+        addTearDown(() async {
+          server.open();
+          await driver.close();
+          await server.stop();
+        });
+        return driver;
+      }
+      // The machine is busy: after such a run the read does not share.
       await driver.close();
       await server.stop();
-    });
-    await driver.connect();
-    await driver.select(read, [1]);
-    server.asked.clear();
-    return driver;
+    }
   }
 
   /// The values of [reads], or what each failed with.
