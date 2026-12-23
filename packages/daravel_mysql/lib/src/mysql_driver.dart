@@ -870,21 +870,23 @@ final class MySqlDriver
   /// with a [ConfigException]; a later one, after a failover, ends the sharing
   /// with a warning.
   Future<void> _checkSharing(my.MySQLConnection connection) async {
-    String? fault;
+    var isAurora = false;
     try {
-      await connection.execute('SELECT @@aurora_version');
-      fault = 'the server is Aurora, where this was not tried';
+      final version = await connection.execute('SELECT @@aurora_version');
+      isAurora = version.rows.isNotEmpty;
     } on MySQLServerException {
       // Unknown everywhere else.
-      if (!await connection.answersInOrder(
-        connectTimeout < _orderLimit * 2 ? connectTimeout ~/ 2 : _orderLimit,
-      )) {
-        fault =
-            'three commands in one write did not get their answers in order, '
-            'which happens behind ProxySQL and MaxScale';
-      }
     }
-    if (fault == null) {
+    final String fault;
+    if (isAurora) {
+      fault = 'the server is Aurora, where this was not tried';
+    } else if (!await connection.answersInOrder(
+      connectTimeout < _orderLimit * 2 ? connectTimeout ~/ 2 : _orderLimit,
+    )) {
+      fault =
+          'three commands in one write did not get their answers in order, '
+          'which happens behind ProxySQL and MaxScale';
+    } else {
       return;
     }
     final setting =
