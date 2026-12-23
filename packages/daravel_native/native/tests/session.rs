@@ -1323,6 +1323,26 @@ fn a_socket_that_was_closed_sends_on_while_the_peer_reads() {
     assert_eq!(got, all);
 }
 
+/// However much it still reads.
+#[test]
+fn a_socket_that_was_closed_has_an_end() {
+    let mut lab = Lab::new();
+    lab.core.closes_within(Duration::from_secs(2));
+    let mut peer = opened(&mut lab);
+    let all = 16 << 20;
+    let b = [&9u64.to_le_bytes()[..], &(all as u32).to_le_bytes(), &[0; 4], &vec![b'x'; all]].concat();
+    lab.say = [record(6, &b), record(7, &9u64.to_le_bytes())].concat();
+    lab.turn();
+    let began = Instant::now();
+    let mut scratch = vec![0; 64 << 10];
+    while lab.core.sockets(false) > 0 {
+        assert!(began.elapsed() < Duration::from_secs(4), "it is still here");
+        let _ = peer.read(&mut scratch);
+        pause(&mut lab, Duration::from_millis(50));
+    }
+    assert!(began.elapsed() >= Duration::from_secs(2));
+}
+
 fn opened_of(lab: &mut Lab, l: &TcpListener) -> TcpStream {
     assert_eq!(lab.until(4).number, 0);
     let peer = l.accept().unwrap().0;

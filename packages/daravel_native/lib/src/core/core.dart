@@ -453,7 +453,8 @@ final class NativeCore implements Finalizable {
     while (_closing > 0) {
       await Future<void>.delayed(const Duration(milliseconds: 5));
     }
-    close();
+    _isEnding = false;
+    if (_sockets.isEmpty && !_listening) close();
   }
 
   /// Closes it once it has no socket left and all is sent. Nobody may give it

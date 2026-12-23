@@ -84,6 +84,11 @@ impl Core {
         self.pipes.closing()
     }
 
+    /// How long a socket that Dart closed may take in all, for the tests.
+    pub fn closes_within(&mut self, time: Duration) {
+        self.pipes.closing_time = Some(time);
+    }
+
     /// Whether a socket (an odd token) or the connection of a request waits
     /// for its turn, for the tests.
     pub fn is_queued(&self, id: u64, is_socket: bool) -> bool {

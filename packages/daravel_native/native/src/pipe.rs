@@ -40,6 +40,9 @@ const RESET: u32 = 104;
 /// How long the peer of a socket that Dart closed may take nothing of what
 /// waits.
 const LINGER: Duration = Duration::from_secs(10);
+
+/// And in all, also for one that takes a byte now and then.
+const CLOSING: Duration = Duration::from_secs(120);
 /// How long a client whose connection was upgraded may send on once all is
 /// said. What it sends is read and dropped: a socket that closes with bytes
 /// unread answers with a reset, and then the last word (the CLOSE of a
@@ -82,6 +85,8 @@ struct Pipe {
     parts: bool,
     /// Bytes that came since Dart closed it.
     late: usize,
+    /// When [CLOSING] ends.
+    last: Instant,
     tell: bool,
     /// It was a connection of HTTP.
     adopted: bool,
@@ -105,7 +110,7 @@ impl Pipe {
         self.out.send(&mut self.sock, &[]);
         let moves = self.out.left() < before;
         if moves && self.state == State::Closing {
-            self.deadline = now + LINGER;
+            self.deadline = self.last.min(now + LINGER);
         }
         moves
     }
@@ -116,6 +121,8 @@ pub struct Pipes {
     list: Vec<Option<Pipe>>,
     by_id: HashMap<u64, usize>,
     adopted: usize,
+    /// In place of [CLOSING], for the tests.
+    pub closing_time: Option<Duration>,
 }
 
 impl Pipes {
@@ -187,6 +194,7 @@ impl Pipes {
                     broken: false,
                     parts: false,
                     late: 0,
+                    last: cx.now,
             tell: false,
             adopted: true,
         });
@@ -232,6 +240,7 @@ impl Pipes {
                     broken: false,
                     parts: false,
                     late: 0,
+                    last: cx.now,
                     tell: false,
                     adopted: false,
                 });
@@ -290,6 +299,7 @@ impl Pipes {
     /// Dart closed it and wants to hear nothing more. The peer still gets
     /// what was written.
     pub fn close(&mut self, id: u64, cx: &mut Cx) {
+        let closing = self.closing_time.unwrap_or(CLOSING);
         let Some((k, p)) = self.find(id) else { return };
         if p.state != State::Open || p.out.is_empty() && !p.may_send_on() {
             self.drop(k, cx);
@@ -297,7 +307,8 @@ impl Pipes {
         }
         p.state = State::Closing;
         p.ahead = Vec::new();
-        p.deadline = cx.now + LINGER;
+        p.last = cx.now + closing;
+        p.deadline = p.last.min(cx.now + LINGER);
         (p.paused, p.deaf) = (false, false);
         if std::mem::take(&mut p.unread) {
             cx.queue.push(p.lane(), Self::token(k).0);
@@ -501,7 +512,7 @@ impl Pipes {
                     self.part(k, cx);
                     continue;
                 }
-                if moves && !p.out.is_empty() {
+                if moves && !p.out.is_empty() && p.deadline > cx.now {
                     continue;
                 }
             }
