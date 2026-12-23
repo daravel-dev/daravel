@@ -1153,14 +1153,18 @@ abstract base class Model extends _ModelHooks {
     if (exists && _unsureKeys != null) {
       await _requireRow();
     }
-    if (!await _ask(ModelEvent.saving)) {
+    if (_unheard) {
+      await null;
+    } else if (!await _fire(ModelEvent.saving)) {
       return false;
     }
     if (!exists) {
       return _insert();
     }
     if (_hasUnsaved) {
-      if (!await _ask(ModelEvent.updating)) {
+      if (_unheard) {
+        await null;
+      } else if (!await _fire(ModelEvent.updating)) {
         return false;
       }
       // Not when an observer put the values back or saved them itself.
@@ -1187,7 +1191,9 @@ abstract base class Model extends _ModelHooks {
 
   /// The insert of [save].
   Future<bool> _insert() async {
-    if (!await _ask(ModelEvent.creating)) {
+    if (_unheard) {
+      await null;
+    } else if (!await _fire(ModelEvent.creating)) {
       return false;
     }
     if (modelDefinition.timestamps) {
@@ -1397,7 +1403,9 @@ abstract base class Model extends _ModelHooks {
     if (_unsureKeys != null) {
       modelDefinition.softDeletes ? await _requireRow() : await _findRow();
     }
-    if (!await _ask(ModelEvent.deleting)) {
+    if (_unheard) {
+      await null;
+    } else if (!await _fire(ModelEvent.deleting)) {
       return false;
     }
     if (modelDefinition.softDeletes) {
@@ -1435,7 +1443,9 @@ abstract base class Model extends _ModelHooks {
     if (_unsureKeys != null) {
       await _findRow();
     }
-    if (!await _ask(ModelEvent.forceDeleting)) {
+    if (_unheard) {
+      await null;
+    } else if (!await _fire(ModelEvent.forceDeleting)) {
       return false;
     }
     await _query().withTrashed().whereKey(keyForSaveQuery).builder.delete();
@@ -1454,7 +1464,9 @@ abstract base class Model extends _ModelHooks {
     if (exists && _unsureKeys != null) {
       await _requireRow();
     }
-    if (!await _ask(ModelEvent.restoring)) {
+    if (_unheard) {
+      await null;
+    } else if (!await _fire(ModelEvent.restoring)) {
       return false;
     }
     setAttr(modelDefinition.deletedAt, null);
@@ -1674,7 +1686,9 @@ abstract base class Model extends _ModelHooks {
         for (final name in given.keys) name: _attributes[name],
       };
       final sum = _attributes[column];
-      if (!await _ask(ModelEvent.updating)) {
+      if (_unheard) {
+        await null;
+      } else if (!await _fire(ModelEvent.updating)) {
         _endWrite();
         return 0;
       }
@@ -2178,14 +2192,11 @@ abstract base class Model extends _ModelHooks {
 
   /// Whether nobody hears the events of this model now. Asked at each event:
   /// an observer may turn them off for the next.
+  ///
+  /// An event before a write that nobody hears still takes its turn
+  /// (`await null`): what the caller sets on the model right after an
+  /// unawaited `save()` is part of that save, as with an observer.
   bool get _unheard => modelDefinition.observers.isEmpty || !_eventsEnabled;
-
-  /// Fires [event], which an observer can cancel. Without one it takes a turn
-  /// all the same: what the caller sets on the model while it waits is part of
-  /// the write, as with one.
-  Future<bool> _ask(ModelEvent event) =>
-      // Not one future for all: it would live in the zone that made it.
-      _unheard ? Future<bool>.value(true) : _fire(event);
 
   Future<bool> _fire(ModelEvent event) async {
     if (!_eventsEnabled) {
