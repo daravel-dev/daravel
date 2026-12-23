@@ -111,6 +111,8 @@ void main() {
       // Asks for no version, which this server does not tell.
       strict: false,
       queryTimeout: null,
+      // It answers OK to everything, which the check for sharing refuses.
+      sharedReads: 0,
     );
     addTearDown(driver.close);
     await connection.close();

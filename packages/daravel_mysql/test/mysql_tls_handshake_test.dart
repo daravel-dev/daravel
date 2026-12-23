@@ -307,6 +307,8 @@ MySqlDriver _plainDriver(int port) => MySqlDriver(
   timeZone: '+00:00',
   queryTimeout: null,
   connectTimeout: const Duration(seconds: 30),
+  // The server answers OK to everything, which the check for sharing refuses.
+  sharedReads: 0,
 );
 
 MySqlDriver _driver(int port, Duration connectTimeout) => MySqlDriver(

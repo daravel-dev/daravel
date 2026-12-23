@@ -1008,7 +1008,7 @@ Isolation level (`SET TRANSACTION ISOLATION LEVEL …`), `SET LOCAL`, dan
 advisory lock tetap bisa menjadi statement pertama, seperti sebelumnya.
 
 ### Query baca pendek yang berbagi koneksi
-<!-- sha256:74c58ba27586 -->
+<!-- sha256:7170f42f5e13 -->
 
 Saat semua koneksi di pool terpakai, sebuah query menunggu sampai ada yang
 bebas. Dengan `DB_PGSQL_SHARED_READS=8`, query baca yang pendek tidak perlu
@@ -1020,10 +1020,10 @@ bersamaan:
 
 | Aplikasi Anda | `DB_PGSQL_SHARED_READS=8` |
 |---|---|
-| Request bersamaan lebih banyak dari koneksi di pool (di atas sekitar 16 per isolate dengan pool 10), kebanyakan query baca pendek | untung. Dalam pengujian kami dengan 64 request bersamaan, satu isolate memakai CPU 19 sampai 25 % lebih sedikit, waktu jawab median 22 sampai 26 % lebih singkat, dan 24 sampai 32 % lebih banyak request terlayani; 1 % yang paling lambat tidak menjadi lebih cepat. Dengan 256 request bersamaan, CPU-nya 13 sampai 20 % lebih sedikit |
+| Request bersamaan lebih banyak dari koneksi di pool (di atas sekitar 16 per isolate dengan pool 10), kebanyakan query baca pendek | untung. Dalam pengujian kami dengan 64 request bersamaan, satu isolate memakai CPU 19 sampai 25 % lebih sedikit, waktu jawab median 22 sampai 26 % lebih singkat, dan 24 sampai 32 % lebih banyak request terlayani; 1 % yang paling lambat tidak menjadi lebih cepat, dan untuk halaman berisi 50 malah lebih lama (setelah 24 ms, bukan 18). Dengan 256 request bersamaan, CPU-nya 13 sampai 20 % lebih sedikit |
 | Request bersamaan sebanyak koneksi, atau sedikit lebih | tetap sama: koneksi yang bebas selalu dipakai lebih dulu |
 | Penulisan, transaksi, laporan panjang, hasil yang besar | tetap sama: masing-masing mendapat koneksi sendiri, seperti biasa |
-| `DB_PGSQL_CLIENT=package`, MySQL, MariaDB | tetap sama: tidak ada yang berbagi |
+| `DB_PGSQL_CLIENT=package` | tetap sama: tidak ada yang berbagi |
 
 Hanya query yang tampak aman yang berbagi: satu `SELECT` biasa di luar
 transaksi, tanpa `FOR UPDATE` atau `FOR SHARE`, `WITH`, atau komentar, dan
@@ -1071,6 +1071,69 @@ menunggu, satu koneksi tidak menerima query baca baru (dan satu lagi, bila
 sebuah query baca di koneksi itu tertahan lock) sampai transaksi itu
 mendapatkannya.
 
+MySQL dan MariaDB punya setelan sendiri yang cara kerjanya berbeda:
+[Query baca pendek dalam satu write di MySQL dan MariaDB](#query-baca-pendek-dalam-satu-write-di-mysql-dan-mariadb).
+
+### Query baca pendek dalam satu write di MySQL dan MariaDB
+<!-- sha256:0cc923e1d756 -->
+
+Dengan `DB_MYSQL_SHARED_READS=8`, query baca pendek yang menunggu koneksi
+dikirim bersama: query yang mendapat koneksi membawa sampai tujuh query lain
+dalam satu write. Hasilnya dibagikan setelah semua jawaban tiba. Default-nya
+mati, dan setelan ini membantu hanya bila query baca pendek yang datang
+bersamaan lebih banyak dari koneksi di pool. Selama ada koneksi yang bebas,
+tidak ada yang berubah. Dalam pengujian kami dengan 64 request sekaligus, pool
+berisi 10, dan MySQL 8.4, satu isolate memakai CPU 27 sampai 31 % lebih sedikit
+untuk satu record beserta penulisnya dan melayani 37 sampai 48 % lebih banyak
+request, dan 12 sampai 15 % lebih sedikit untuk satu halaman berisi 50 dengan
+13 sampai 18 % lebih banyak. 1 % yang paling lambat tidak menjadi lebih cepat,
+dan untuk halaman itu sampai 2 ms lebih lama.
+
+Seperti di PostgreSQL, yang berbagi hanya satu `SELECT` biasa di luar
+transaksi, tanpa `FOR UPDATE`, `WITH`, atau komentar, tanpa memanggil fungsi
+selain fungsi yang sudah dikenal, dan hanya bila sebelumnya ia pendek: di sini
+query berjalan sendiri bila server butuh lebih dari setengah milidetik
+untuknya. Query itu juga harus memakai binding, dan statement-nya harus sudah
+di-prepare di koneksi itu: aplikasi dengan statement berbeda yang lebih banyak
+dari `DB_STATEMENT_CACHE_SIZE` mendapat untung lebih sedikit. Yang lain
+berjalan seolah setelan ini mati. Daravel tidak melihat fungsi di balik view:
+biarkan setelan ini mati bila query Anda mencapai fungsi buatan sendiri yang
+menulis, mengambil lock, atau mengubah setelan.
+
+Harganya:
+
+- Koneksi yang putus menggagalkan semua query baca di atasnya, sampai delapan,
+  dan Daravel tidak mengirim satu pun lagi. Begitu juga saat server di-restart
+  atau berpindah karena failover.
+- Migrasi yang mengubah kolom tabel di server yang sedang melayani bisa
+  menggagalkan query baca yang sedang di jalan, sekali untuk setiap koneksi dan
+  sampai delapan setiap kalinya. Koneksinya ditutup, dan query baca berikutnya
+  membuka yang baru.
+- Query baca yang pendek menunggu yang paling lambat di antara yang dikirim
+  bersamanya, dan yang berikutnya ikut menunggu.
+- Server database yang tidak punya sisa CPU menjadi lebih lambat karenanya:
+  biarkan setelan ini mati di sana. Dalam pengujian kami di server dengan dua
+  core yang sibuk, di samping lima query berdurasi 2 ms sekaligus, 5 % query
+  baca pendek yang paling lambat datang setelah 13 sampai 15 ms, bukan 6, dan
+  12 % lebih sedikit yang dilayani. Bila masih ada core yang bebas, 5 % yang
+  paling lambat tidak datang lebih lama daripada tanpa setelan ini.
+- Query baca yang melewati batas waktunya dihentikan di server hanya bila ia
+  sendirian. Bila tidak, pemanggilnya mendapat error tepat pada batas waktunya,
+  dan server menyelesaikan query itu.
+
+Di ujung lain harus ada MySQL atau MariaDB itu sendiri:
+
+| Di antara Daravel dan database | `DB_MYSQL_SHARED_READS` |
+|---|---|
+| ProxySQL, MaxScale | ditolak: keduanya tidak menjawab beberapa command dalam satu write secara berurutan |
+| Amazon Aurora | ditolak: belum dicoba |
+| Amazon RDS Proxy | belum dicoba; biarkan setelan ini mati |
+
+Daravel memeriksanya di setiap koneksi baru. Bila koneksi pertama tidak lolos,
+koneksi gagal dengan `ConfigException` yang menyebut alasannya. Bila koneksi
+berikutnya yang tidak lolos, misalnya setelah failover, sebuah peringatan
+dicatat dan sejak itu setiap query mendapat koneksi sendiri.
+
 ### Cara PostgreSQL boleh meminta password
 <!-- sha256:7dc77f87b4be -->
 
@@ -1113,7 +1176,7 @@ ia menjawab apa saja yang diminta, dan tidak mau dijalankan bersama
 `DB_REQUIRE_AUTH`.
 
 ## Migrasi
-<!-- sha256:4f84203c72c0 -->
+<!-- sha256:f8e54eabcae8 -->
 
 <!-- include: packages/daravel/test/docs/guide_examples_test.dart#migration -->
 ```dart
@@ -1169,6 +1232,12 @@ procedure, function, atau event. Error itu muncul setiap kali Daravel tidak bisa
 memastikan bahwa hanya statement seperti itu yang mengakhiri transaksinya. Untuk
 skrip, procedure, atau trigger,
 beri migrasinya `bool get withinTransaction => false`.
+
+Di luar migrasi, isi `DB.transaction` yang mengirim `COMMIT` atau `ROLLBACK`
+sebagai SQL, juga di dalam skrip, sudah mengakhiri transaksinya di MySQL dan
+MariaDB. Statement berikutnya gagal dan tidak dikirim, kecuali bila itu
+`START TRANSACTION` atau `BEGIN`. Untuk commit, biarkan isinya selesai; untuk
+rollback, lempar exception.
 
 Hanya satu proses pada satu waktu yang memigrasi sebuah database. `migrate`,
 `migrate:rollback`, `migrate:reset`, dan `migrate:fresh` memegang lock

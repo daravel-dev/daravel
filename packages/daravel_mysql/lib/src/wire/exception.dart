@@ -61,6 +61,17 @@ class MySQLTimeoutException extends MySQLClientException {
   String get _prefix => 'MySQLClientException';
 }
 
+/// Daravel: reads that went out together were not all answered, or not as
+/// they must be, and the connection is closed. Whether the server ran them is
+/// not known; none of them has got a result.
+class BatchLostException extends MySQLClientException {
+  /// What happened to the connection.
+  final Object cause;
+
+  BatchLostException(this.cause)
+      : super('Reads that shared a connection were lost with it: $cause');
+}
+
 /// Class for mysql protocol specific exceptions
 ///
 /// Extends [MySQLClientException]

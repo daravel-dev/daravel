@@ -64,7 +64,7 @@ final class TimeLimit {
 
   /// The command that began with [passed] has ended.
   void end(void Function() passed) {
-    if (identical(_passed, passed)) {
+    if (_passed == passed) {
       _passed = null;
       _more = null;
     }

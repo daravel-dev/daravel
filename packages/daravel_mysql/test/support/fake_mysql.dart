@@ -1,0 +1,254 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
+/// A server for tests that say themselves what is answered, and when. It
+/// takes any login. A prepared statement has one integer parameter and gives
+/// it back as the column `n`. `SELECT 1` gives a row, `@@aurora_version` and an
+/// unknown command their errors, and every other text OK.
+final class FakeMySql {
+  FakeMySql._(this._server);
+
+  static Future<FakeMySql> start() async {
+    final fake = FakeMySql._(
+      await ServerSocket.bind(InternetAddress.loopbackIPv4, 0),
+    );
+    fake._server.listen((socket) => _Session(fake, socket));
+    return fake;
+  }
+
+  final ServerSocket _server;
+  final List<Socket> _sockets = [];
+
+  int get port => _server.port;
+
+  /// The values asked for, in the order they came; a PING is null.
+  final List<int?> asked = [];
+
+  /// How many writes of a client held them.
+  int reads = 0;
+
+  /// What goes out instead of [right], the answer to a value or a PING (null).
+  List<int> Function(int? value, List<int> right) answer = (_, right) => right;
+
+  /// Waited for before each answer.
+  Future<void> Function(int? value) before = (_) async {};
+
+  /// What a client that asks for something else than a value is told, if not
+  /// the usual.
+  List<int>? Function(int command, String text) other = (_, _) => null;
+
+  /// The texts that came.
+  final List<String> texts = [];
+
+  /// How many connections were opened.
+  int connections = 0;
+
+  /// How many of them are open now.
+  int open = 0;
+
+  void drop() {
+    for (final socket in _sockets) {
+      socket.destroy();
+    }
+  }
+
+  Future<void> close() async {
+    drop();
+    await _server.close();
+  }
+}
+
+/// The packets of answers.
+abstract final class MySqlReply {
+  static List<int> packet(int sequence, List<int> payload) => [
+    payload.length & 0xff,
+    payload.length >> 8 & 0xff,
+    payload.length >> 16,
+    sequence,
+    ...payload,
+  ];
+
+  static List<int> ok([int sequence = 1]) =>
+      packet(sequence, [0, 0, 0, 2, 0, 0, 0]);
+
+  static List<int> error(int code, String message, [int sequence = 1]) =>
+      packet(sequence, [
+        ...[0xff, code & 0xff, code >> 8, 0x23],
+        ...ascii.encode('HY000$message'),
+      ]);
+
+  static List<int> eof(int sequence, [int status = 2]) =>
+      packet(sequence, [0xfe, 0, 0, status & 0xff, status >> 8]);
+
+  static List<int> column(
+    int sequence,
+    String name,
+    int type, {
+    int length = 20,
+  }) => packet(sequence, [
+    ...[3, ...ascii.encode('def'), 0, 0, 0],
+    ...[name.length, ...ascii.encode(name), 0],
+    // utf8mb4 for a text, binary for a number.
+    ...[12, type == 253 ? 45 : 63, 0, length, 0, 0, 0, type, 0, 0, 0, 0, 0],
+  ]);
+
+  /// One row with one text, in the text protocol.
+  static List<int> text(String value) => texts({'n': value});
+
+  /// One row with these texts under their names, in the text protocol.
+  static List<int> texts(Map<String, String> row) {
+    var sequence = 1;
+    return [
+      ...packet(sequence++, [row.length]),
+      for (final name in row.keys) ...column(sequence++, name, 253),
+      ...eof(sequence++),
+      ...packet(sequence++, [
+        for (final value in row.values) ...[
+          value.length,
+          ...ascii.encode(value),
+        ],
+      ]),
+      ...eof(sequence++),
+    ];
+  }
+
+  /// One row of integers in the binary protocol.
+  static List<int> row(
+    List<int> values, {
+    List<String>? names,
+    int type = 8,
+    int length = 20,
+    int status = 2,
+  }) {
+    var sequence = 1;
+    final data = ByteData(values.length * 8);
+    for (final (i, value) in values.indexed) {
+      data.setInt64(i * 8, value, Endian.little);
+    }
+    return [
+      ...packet(sequence++, [values.length]),
+      for (var i = 0; i < values.length; i++)
+        ...column(sequence++, names?[i] ?? 'n', type, length: length),
+      ...eof(sequence++, status),
+      ...packet(sequence++, [
+        ...[0, for (var i = 0; i < (values.length + 9) ~/ 8; i++) 0],
+        if (type == 8)
+          ...data.buffer.asUint8List()
+        else // A text of one byte each.
+          for (final _ in values) ...[1, 0x78],
+      ]),
+      ...eof(sequence++, status),
+    ];
+  }
+}
+
+final class _Session {
+  _Session(this._fake, this._socket) {
+    _fake._sockets.add(_socket);
+    _fake
+      ..connections += 1
+      ..open += 1;
+    _socket
+      ..setOption(SocketOption.tcpNoDelay, true)
+      ..done.ignore()
+      ..add(
+        MySqlReply.packet(0, [
+          ...[10, ...ascii.encode('8.4.0-fake'), 0, 1, 0, 0, 0],
+          ...[...List.filled(8, 65), 0, 0x01, 0xa2, 45, 2, 0, 0x08, 0, 21],
+          ...[...List.filled(10, 0), ...List.filled(12, 65), 0],
+          ...[...ascii.encode('mysql_native_password'), 0],
+        ]),
+      );
+    _socket.listen(
+      _read,
+      onError: (_) {},
+      onDone: () {
+        _fake.open--;
+        _socket.destroy();
+      },
+    );
+  }
+
+  final FakeMySql _fake;
+  final Socket _socket;
+  Uint8List _bytes = Uint8List(0);
+  bool _isOpen = false;
+  Future<void> _last = Future<void>.value();
+
+  void _read(Uint8List data) {
+    _bytes = Uint8List.fromList([..._bytes, ...data]);
+    var isCounted = false;
+    while (_bytes.length >= 4) {
+      final end = 4 + (_bytes[0] | _bytes[1] << 8 | _bytes[2] << 16);
+      if (_bytes.length < end) {
+        return;
+      }
+      final body = Uint8List.sublistView(_bytes, 4, end);
+      _bytes = Uint8List.sublistView(_bytes, end);
+      if (!_isOpen) {
+        _isOpen = true;
+        _socket.add(MySqlReply.ok(2));
+        continue;
+      }
+      final value = switch (body[0]) {
+        // The value is the last byte of an EXECUTE: the client sends an
+        // integer below 128 as one.
+        0x17 => body.last,
+        _ => null,
+      };
+      if (body[0] == 0x17 || body[0] == 0x0e) {
+        if (!isCounted) {
+          isCounted = true;
+          _fake.reads++;
+        }
+        _fake.asked.add(value);
+      }
+      final text = latin1.decode(body.sublist(1));
+      _last = _last.then((_) => _answer(body[0], value, text));
+    }
+  }
+
+  static List<int> _usual(int command, String text) => switch (text) {
+    _ when command == 0x7f => MySqlReply.error(1047, 'Unknown command'),
+    'SELECT 1' => MySqlReply.text('1'),
+    _ when text.contains('@@aurora_version') => MySqlReply.error(
+      1193,
+      'Unknown system variable',
+    ),
+    _ => MySqlReply.ok(),
+  };
+
+  Future<void> _answer(int command, int? value, String text) async {
+    try {
+      switch (command) {
+        case 0x17 || 0x0e:
+          await _fake.before(value);
+          _socket.add(
+            _fake.answer(
+              value,
+              value == null ? MySqlReply.ok() : MySqlReply.row([value]),
+            ),
+          );
+        case 0x16:
+          _socket.add([
+            ...MySqlReply.packet(1, [0, 1, 0, 0, 0, 1, 0, 1, 0, 0, 0, 0]),
+            ...MySqlReply.column(2, '?', 253),
+            ...MySqlReply.eof(3),
+            ...MySqlReply.column(4, 'n', 8),
+            ...MySqlReply.eof(5),
+          ]);
+        case 0x01:
+          _socket.destroy();
+        case 0x19: // A statement is closed: no answer.
+          break;
+        case _:
+          _fake.texts.add(text);
+          _socket.add(_fake.other(command, text) ?? _usual(command, text));
+      }
+    } on Object {
+      // The client has gone.
+    }
+  }
+}
