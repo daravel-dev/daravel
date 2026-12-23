@@ -161,7 +161,7 @@ pub const SCENES: &[Scene] = &[
         room: 1,
         body: 1000,
         all: 1000,
-        may: &["Asks", "Ends", "Resets", "Answers", "Aborts", "Upgrades", "Closes", "Stops"],
+        may: &["Asks", "Posts", "Ends", "Resets", "Answers", "Aborts", "Upgrades", "Closes", "Stops"],
     },
     // Too large for that: up to a depth.
     Scene {
@@ -605,7 +605,7 @@ impl Play {
                 self.stopped = true;
                 // Those who had connected, as far as there was room.
                 let waiting = || sim::with(|w| w.waiting.len());
-                let (before, room) = (waiting(), self.free());
+                let (before, room) = (waiting(), self.free(true));
                 self.say(record(4, &[]))?;
                 if waiting() > before.saturating_sub(room) {
                     return Err("the stop leaves out one who had connected".into());
@@ -854,17 +854,22 @@ impl Play {
         Err("it never comes to rest".into())
     }
 
-    /// How many more clients the core may take.
-    fn free(&self) -> usize {
+    /// How many more clients the core may take. At a stop those to whom it has
+    /// said all, and who have yet to say their last word, hold no place.
+    fn free(&self, at_a_stop: bool) -> usize {
         sim::with(|w| {
-            let is_in = |p: &&Peer| p.is_client && w.socks.contains_key(&p.sock) && !w.waiting.contains(&p.sock);
+            let is_in = |p: &&Peer| {
+                p.is_client
+                    && w.socks.get(&p.sock).is_some_and(|s| !(at_a_stop && s.shut))
+                    && !w.waiting.contains(&p.sock)
+            };
             self.scene.room.saturating_sub(self.peers.iter().filter(is_in).count())
         })
     }
 
     /// Whether somebody waits to be accepted though there is room.
     fn has_room(&self) -> bool {
-        self.free() > 0 && sim::with(|w| !w.waiting.is_empty())
+        self.free(false) > 0 && sim::with(|w| !w.waiting.is_empty())
     }
 
     /// What Dart closed is gone when its time is over, whatever the peer does.

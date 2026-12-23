@@ -142,6 +142,8 @@ pub struct Https {
     ///
     /// [Pipes::adopted]: crate::pipe::Pipes::adopted
     pub upgraded: usize,
+    /// Those of them, and of ours, that hold no place while we stop.
+    pub parting: usize,
     /// More clients may wait than one turn accepts.
     pub more: bool,
 }
@@ -193,6 +195,7 @@ impl Default for Https {
             draining: false,
             next_id: 0,
             upgraded: 0,
+            parting: 0,
             more: false,
         }
     }
@@ -236,7 +239,7 @@ impl Https {
                 self.more = true;
                 return;
             }
-            if self.open + self.upgraded >= self.limits.connections {
+            if self.open + self.upgraded - self.parting >= self.limits.connections {
                 self.accepting = false;
                 return;
             }
@@ -546,7 +549,10 @@ impl Https {
     /// No new connections; idle ones close, busy ones after their answer.
     pub fn stop(&mut self, cx: &mut Cx) {
         // Who connected before this has a right to an answer; those who come
-        // meanwhile do not hold it up.
+        // meanwhile do not hold it up. Nor does one that waits for its place
+        // while the last connection has only its client's last word to come.
+        let is_said = |c: &&Conn| matches!(c.rx, Rx::Closing) && c.id == 0 && c.out.is_empty();
+        self.parting += self.list.iter().flatten().filter(is_said).count();
         for _ in 0..=BACKLOG as usize / ACCEPTS {
             self.accept(cx);
             if !self.more {
@@ -554,6 +560,7 @@ impl Https {
             }
         }
         self.more = false;
+        self.parting = 0;
         self.draining = true;
         self.accepting = true;
         if let Some((mut l, _lease)) = self.listener.take() {

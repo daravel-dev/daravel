@@ -490,6 +490,12 @@ impl Pipes {
         self.adopted
     }
 
+    /// Those of them on which all is said, and only the client's last word is
+    /// still to come.
+    pub fn parting(&self) -> usize {
+        self.list.iter().flatten().filter(|p| p.adopted && p.parts).count()
+    }
+
     fn lost(&mut self, k: usize, kind: u32, error: u32, cx: &mut Cx) {
         if let Some(p) = self.drop(k, cx)
             && p.state != State::Closing

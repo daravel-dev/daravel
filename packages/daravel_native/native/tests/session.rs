@@ -1858,6 +1858,36 @@ fn a_stop_takes_in_who_waited_for_the_place_of_a_connection_that_left_http() {
     assert!(lab.rest(&mut second).ends_with("ok"));
 }
 
+/// All is said on the only connection there may be, and only the last word of
+/// its client is missing, which may take 2 seconds: a stop does not wait for it.
+#[test]
+fn a_stop_takes_in_who_waits_while_the_last_connection_parts() {
+    for leaves_http in [true, false] {
+        let mut lab = Lab::with(|l| l.connections = 1);
+        let mut first = lab.client();
+        first
+            .write_all(if leaves_http { GET } else { b"GET / HTTP/1.1\r\nhost: a\r\nconnection: close\r\n\r\n" })
+            .unwrap();
+        let request = lab.until(1).id;
+        let mut second = lab.client();
+        second.write_all(GET).unwrap();
+        pause(&mut lab, Duration::from_millis(50));
+        if leaves_http {
+            lab.say = record(13, &[&request.to_le_bytes()[..], &7u64.to_le_bytes(), &[0; 8]].concat());
+            lab.turn();
+            lab.say = record(7, &7u64.to_le_bytes());
+        } else {
+            lab.say = answer(request, 0, 2, b"ok");
+        }
+        lab.turn();
+        lab.say = record(4, &[]);
+        let id = lab.until(1).id;
+        lab.say = answer(id, 0, 2, b"ok");
+        assert!(lab.rest(&mut second).ends_with("ok"), "leaves http: {leaves_http}");
+        drop(first);
+    }
+}
+
 /// Each turn hears Dart first, so what Dart adds takes the room that the
 /// client made, and the event of the system finds nothing to do.
 #[test]

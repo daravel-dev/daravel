@@ -7,7 +7,7 @@ log=$(mktemp)
 trap 'rm -f "$log"' EXIT
 for pair in place:two-sockets unread:one-client ended:one-client pause:one-socket \
   adopt:client-and-socket half:parts times:slow place-of-upgraded:limit taken:times idle:times \
-  stall:one-client body:one-client; do
+  stall:one-client body:one-client parting:limit said:limit; do
   name=${pair%:*}
   # Through cargo, wherever it builds. A run that fails for another reason, or
   # does not start, has found nothing.
