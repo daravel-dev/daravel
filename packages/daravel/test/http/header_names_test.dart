@@ -1,6 +1,8 @@
 @Tags(['security'])
 library;
 
+import 'dart:async';
+
 import 'package:daravel/daravel.dart';
 import 'package:test/test.dart';
 
@@ -62,7 +64,7 @@ void main() {
   // What the framework sets by itself goes in unchecked; these come from an
   // application, by an argument or an option, and never may.
   group('a value of the application beside those of the framework', () {
-    final ways = <String, Object? Function(String value)>{
+    final ways = <String, FutureOr<Response> Function(String value)>{
       'the type of bytes': (value) =>
           Response.bytes(const [], contentType: value),
       'the type of a download': (value) =>
