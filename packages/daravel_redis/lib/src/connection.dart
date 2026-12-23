@@ -4,6 +4,7 @@
 import 'dart:async';
 import 'dart:collection';
 import 'dart:io';
+import 'dart:math';
 
 import 'package:daravel/daravel.dart' show ClientSockets;
 import 'package:meta/meta.dart';
@@ -232,8 +233,14 @@ final class RedisConnection {
     Duration? timeout,
     RedisUndo? undo,
   }) {
+    final RedisArgs now;
+    try {
+      now = RedisArgs.of(args, atOnce: true);
+    } on Object catch (error, stack) {
+      return Future.error(error, stack);
+    }
     final command = RedisCommand<Object?>(
-      args,
+      now,
       _asItIs,
       limit: timeout ?? config.commandTimeout,
       undo: undo,
@@ -274,7 +281,7 @@ final class RedisConnection {
     _pending.add(command);
     _unwritten++;
     _scheduleFlush();
-    final limit = command.limit.inMicroseconds;
+    final limit = command._left;
     if (limit > 0) {
       final deadline = command._deadline = now + limit;
       if (_timer == null || deadline < _wakeAt) {
@@ -287,7 +294,7 @@ final class RedisConnection {
   /// subscriber connection).
   void write(List<Object?> args) {
     if (!_closed) {
-      _out.add(args);
+      _out.add(RedisArgs.of(args, atOnce: true));
       _scheduleFlush();
     }
   }
@@ -327,7 +334,7 @@ final class RedisConnection {
         // has not heard of them yet.
         for (final command in _pending.skip(first)) {
           if (command._deadline != 0) {
-            command._deadline = now + command.limit.inMicroseconds;
+            command._deadline = now + command._left;
           }
         }
       }
@@ -543,7 +550,9 @@ final class RedisConnection {
       if (command.undo case final build?) {
         try {
           final waited = _clock.elapsedMicroseconds - command._sent;
-          _out.add(build(Duration(microseconds: waited)));
+          _out.add(
+            RedisArgs.of(build(Duration(microseconds: waited)), atOnce: true),
+          );
         } on Object {
           // No command to undo with: the connection is closed all the
           // same.
@@ -609,12 +618,13 @@ final class RedisCommand<T> {
     this.args,
     this._read, {
     required this.limit,
+    this.waited = Duration.zero,
     this.undo,
     this.refused,
   });
 
   /// What is sent. Each time it is sent again it is what this holds then.
-  final List<Object?> args;
+  final RedisArgs args;
 
   /// Makes the result of the reply, as soon as that is read and in the zone
   /// of the connection: it must not ask for the current request.
@@ -627,6 +637,14 @@ final class RedisCommand<T> {
 
   /// How long the reply may take; zero is without limit.
   final Duration limit;
+
+  /// How much of [limit] was over before it came to its connection.
+  final Duration waited;
+
+  /// What is left of [limit], in microseconds; 0 is without limit.
+  int get _left => limit == Duration.zero
+      ? 0
+      : max(1, limit.inMicroseconds - waited.inMicroseconds);
 
   /// Gives what is sent behind the command when the connection is given
   /// up first.
