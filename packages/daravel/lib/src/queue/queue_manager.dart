@@ -1766,7 +1766,7 @@ final class QueueManager {
         }
         return null;
       }
-      await db.afterCommit(() async {
+      await db.afterCommitTo('pushing the job ${job.displayName}', () async {
         try {
           await _pushHeld(job, targetQueue, targetConnection, locks);
         } on Object catch (error, stackTrace) {
@@ -2003,7 +2003,10 @@ final class QueueManager {
   }
 
   /// Pushes [job] holding [locks], and makes a debounced one the newest once
-  /// it is queued; a failed push gives back what was taken.
+  /// it is queued; a failed push gives back what was taken, and so does the
+  /// rollback of a transaction the row lands in. That need not be the one the
+  /// job waited for: an after-commit callback runs in the transaction around
+  /// it.
   Future<Object?> _pushHeld(
     Job job,
     String queue,
@@ -2023,6 +2026,10 @@ final class QueueManager {
         delay: locks.wait,
       );
       final debounce = job.debounceFor;
+      if (driver is DatabaseQueue &&
+          (locks.unique != null || debounce != null)) {
+        driver.db.afterRollbackOn(driver.connection, locks.release);
+      }
       if (debounce != null) {
         CancellationToken.current?.throwIfCancelled();
         final store = lockStore;
@@ -2070,8 +2077,11 @@ final class QueueManager {
     } catch (_) {
       // Nothing was queued: a unique lock left behind would skip every
       // dispatch of this id for `uniqueFor` (a year by default), and the
-      // burst of a debounced one would be counted from this dispatch.
-      await locks.release();
+      // burst of a debounced one would be counted from this dispatch. The
+      // transaction around this may have ended, and with it its queries.
+      await DatabaseManager.outsideClosedTransactions.run(
+        () => CancellationToken.uncancellable(locks.release),
+      );
       rethrow;
     }
   }

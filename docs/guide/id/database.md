@@ -1462,7 +1462,7 @@ input yang masuk ke SQL tetap dijaga oleh binding dan lint
 `no_sql_string_interpolation`.
 
 ## Query
-<!-- sha256:2743bc8fdb43 -->
+<!-- sha256:d507c62be42b -->
 
 <!-- include: packages/daravel/test/docs/guide_examples_test.dart#query -->
 ```dart
@@ -1490,7 +1490,13 @@ adalah kebalikannya: membatalkan pekerjaan di luar database saat level-nya
 di-rollback. Keduanya mengikuti transaksi tempat mereka dipanggil, di koneksi
 mana pun (`DB.transaction(..., connection: 'legacy')`). Di transaksi yang
 berada di dalam transaksi koneksi lain, yang diikuti adalah transaksi yang
-paling dalam, seperti di Laravel.
+paling dalam, seperti di Laravel. Pekerjaan itu lalu berjalan di dalam
+transaksi luar: dengan queue `database` di koneksi transaksi luar, worker baru
+melihat job setelah transaksi luar di-commit, dan rollback transaksi luar
+membuang job itu lagi, walaupun transaksi dalam sudah di-commit. Lock milik
+unique job ikut dilepas. Jika saat itu transaksi luar sudah berakhir karena
+`timeout:`-nya terlampaui, pekerjaan berjalan di luar transaksi tersebut dan job
+tetap masuk queue.
 
 `DB.transactionLevel()` menyebutkan berapa level yang sedang terbuka
 (`DB::transactionLevel()` dari Laravel: 0 di luar, 1 di dalam transaksi,

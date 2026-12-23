@@ -1085,6 +1085,20 @@ final class DatabaseManager {
     return zone;
   }
 
+  /// The zone around the transactions of the current one whose body has ended,
+  /// or was given up: the first whose queries work. For what is still to be
+  /// done after the commit, or the failure, of work inside such a one.
+  @internal
+  static Zone get outsideClosedTransactions {
+    var zone = Zone.current;
+    var scope = zone[_scopeKey] as _TransactionScope?;
+    while (scope != null && !scope.isBaseline && scope.isClosed) {
+      zone = scope.calledIn;
+      scope = zone[_scopeKey] as _TransactionScope?;
+    }
+    return zone;
+  }
+
   /// Runs [work] of the framework that an application need not, or cannot,
   /// await (a dispatch, one insert of the database cache), so that the
   /// transaction it runs in waits for it: a body that returns meanwhile
@@ -1301,6 +1315,11 @@ final class DatabaseManager {
   /// work runs the callback immediately in the transaction caller's zone
   /// and receives any error. A rollback or timeout discards it.
   ///
+  /// The callback runs in the transaction around that one, if there is any
+  /// (on another connection): what it registers or writes there follows that
+  /// one. When that one is over by then (its timeout passed), it runs outside
+  /// it.
+  ///
   /// A released savepoint follows its parent. Await every child transaction:
   /// a parent whose body returns over an open one rolls back ([transaction]).
   ///
@@ -1321,10 +1340,36 @@ final class DatabaseManager {
     FutureOr<void> Function() callback,
   ) => _afterCommit(_activeScope(connection), callback);
 
+  /// [afterCommit] with a name for [callback], [what] it does, in the log when
+  /// it fails.
+  @internal
+  Future<void> afterCommitTo(String what, FutureOr<void> Function() callback) =>
+      _afterCommit(_innermost, callback, what);
+
+  /// What the callbacks of [afterCommitTo] do.
+  static final Expando<String> _tasks = Expando();
+
+  /// Runs an after-commit [callback]: the transaction around the committed one
+  /// can be over (its timeout passed), and no query would work in its zone.
+  static Future<void> _committed(FutureOr<void> Function() callback) async {
+    final zone = outsideClosedTransactions;
+    if (identical(zone, Zone.current)) {
+      return await callback();
+    }
+    // Its error is raised here: the zones may have handlers of their own.
+    final result = zone.run(
+      () => SharedResult<void>(
+        () => CancellationToken.uncancellable(() async => callback()),
+      ),
+    );
+    await result.value;
+  }
+
   Future<void> _afterCommit(
     _TransactionScope? active,
-    FutureOr<void> Function() callback,
-  ) async {
+    FutureOr<void> Function() callback, [
+    String? what,
+  ]) async {
     final scope = active?.callbackScope;
     if (scope == null || (scope.isBaseline && !scope.isClosed)) {
       await callback();
@@ -1334,11 +1379,13 @@ final class DatabaseManager {
       // Settle the error in that zone too, then raise it in the
       // awaiter's zone (which may have its own runZonedGuarded).
       final result = scope.endedIn!.run(
-        () => SharedResult<void>(() => Future<void>.sync(callback)),
+        () => SharedResult<void>(() => _committed(callback)),
       );
       await result.value;
     } else if (scope.outcome != _Outcome.rolledBack) {
-      scope.commits.add(callback);
+      Future<void> run() => _committed(callback);
+      _tasks[run] = what;
+      scope.commits.add(run);
     } else {
       _logger?.debug(
         'Dropped an after-commit callback: the transaction it was registered '
@@ -1453,7 +1500,11 @@ final class DatabaseManager {
         await CancellationToken.uncancellable(callback);
       } on Object catch (error, stackTrace) {
         _logger?.error(
-          'An after-commit callback failed',
+          'An after-commit callback failed'
+          '${switch (_tasks[callback]) {
+            final what? => ': $what',
+            null => '',
+          }}',
           error: error,
           stackTrace: stackTrace,
         );
