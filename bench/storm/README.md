@@ -1,0 +1,91 @@
+# The storm: does a Daravel server stand?
+
+`daravel_test`'s storm kit ([Testing](../../docs/guide/testing.md)) breaks
+things inside one process. This is the proof from outside: the server compiled
+as in production (`dart build cli`), a database and Redis beside it, and a load
+generator that does not wait for the server.
+
+```bash
+bench/storm/storm.sh                                  # scenes 1, 3, 4, 2 on both engines, about 40 minutes
+bench/storm/storm.sh --scenes 5 --soak-minutes 30     # half an hour of mixed load for each engine
+bench/storm/storm.sh --engine io --scenes 1 --server-cpus 0,1 --db-cpus 2 --load-cpus 3
+bench/storm/storm.sh --db mysql --rate 2000           # what the server can do is known: no capacity test
+bench/storm/storm.sh --help
+```
+
+It needs Docker and bash, nothing else: the server, the driver
+(`driver.py`) and the load generator (`storm.c`) run in one container, which is
+also where they are built. The first run downloads the images (`dart:3.14.2`
+with gcc and python3 added, `postgres:16` or `mysql:8.4`, `redis:7`) and the
+packages. Exit code 0: every promise held; 1: one did not; 2: the run says
+nothing (it failed, or the generator could not keep up).
+
+All containers share a network namespace that has only a loopback
+(`docker run --network none`, the others join it). No connection of the storm
+reaches the machine, its firewall or its connection table, and no port is
+published.
+
+## What runs
+
+- **The application** (`app/`): login by session and by JWT (bcrypt, cost 12),
+  `GET /api/notes/7`, a page of 50 with their authors, `/me` behind a session
+  and behind a JWT, a write in a transaction, an upload of 64 KB, a queued job
+  (database queue, embedded worker), a WebSocket echo. Sessions, cache and
+  rate limits are in Redis. One HTTP isolate for each core of `--server-cpus`,
+  every other setting as the framework has it with `APP_ENV=production`,
+  plus `HTTP_CANCEL_ON_TIMEOUT=enforce`, which `dartisan new` writes, and
+  without the access log.
+- **The mix**: 45 % read, 17 % write, 10 % page, 10 % `/me` with each guard,
+  4 % jobs, 3 % uploads, 0.1 % logins.
+- **The arrivals** come at a constant rate whatever the server does (an open
+  loop). A request takes an idle connection or opens one, up to 20,000; it is
+  not retried. Its latency counts from the moment it was due. "Without an
+  answer" are requests whose connection was cut, refused or not to be had, and
+  those that waited 15 s (45 s in scene 3).
+- **What the server can do** (1x) is measured first: 64 clients that never
+  pause. Scenes 2 to 5 run at half of it.
+- **Every write** carries a number of its own. The generator writes down what
+  became of each, and after every scene the numbers are compared with the rows
+  of the database (scene 6). The column has no unique index, so a write that
+  ran twice shows.
+
+## The promises
+
+| Scene | What happens | Promise |
+|---|---|---|
+| 1 | arrivals at 1, 2, 5 and 10 times what the server can do, 20 s each | at 5x and 10x at least 80 % of the best throughput goes on as good answers; whatever is not answered well is a `503` with `Retry-After`, p99 under 1 s; p99 of the accepted under 2 s (four times the queue delay the server allows itself); memory under 1 GB; 10 s later half the load is served as before the storm |
+| 2 | 10,000 idle connections (5,000 of them WebSockets on `dart:io`), then 200 slow readers and 200 slow senders | normal traffic beside them is as before, all of them are still open after 35 s, every WebSocket echoes, the files are closed afterwards |
+| 3 | the database stopped for 20 s, frozen (`docker pause`) for 20 s, 500 ms slower for 20 s; Redis stopped, Redis frozen | no request hangs (none over 32 s: `HTTP_REQUEST_TIMEOUT` is 30 s), `/up/ready` says so while it lasts, `/up` stays `200`, within 5 s after it `/up/ready` is `200` again, and the load is served as before by the same process |
+| 4 | an isolate killed under load; a new process on the same port, then `SIGTERM` to the old one | no accepted request is lost; the old process ends with exit code 0 |
+| 5 | 30 minutes of the mix | memory, open files and database connections do not grow |
+| 6 | after every scene | every write answered with success is in the database exactly once; every job answered with success ran |
+
+"As before": p50 within 1.25 times + 2 ms, p99 within 1.5 times + 20 ms,
+nothing refused.
+
+## Results, 23 December 2026
+
+Commit 1cccc1556 (branch fast-query-133), PostgreSQL 16, two isolates on cores
+12-13, database and Redis on 14, generator on 15 of a shared 48-core machine
+with a load average of 28 to 63 from other work; the four cores themselves were
+2 to 7 % busy before the start. Read the numbers as "holds or not", not as a
+speed record.
+
+### Scene 1
+
+| Arrivals | native | dart:io |
+|---|---|---|
+| what it can do (64 clients) | 4,117/s, p99 53 ms | 4,032/s, p99 54 ms |
+| half of it, before | p50 0.41, p99 10.3 ms | p50 0.42, p99 8.4 ms |
+| 1x | 3,866/s good, p99 810 ms; 5,027 refused | 3,151/s good, p99 1.42 s; 17,612 refused, 1 cut |
+| 2x | 3,728/s good, p99 1.38 s; all others refused, p99 30 ms | 2,663/s good, p99 8.96 s; refusals p99 4.58 s; 2,044 without an answer |
+| 5x | 3,094/s good (75 %), p99 2.59 s; all others refused, p99 60 ms; 415 MB | 2,912/s good (72 %), p99 14.5 s; refusals p99 3.0 s; 227,592 without an answer; 315 MB |
+| 10x | 3,129/s good (76 %), p99 9.42 s; refusals p99 609 ms; 59,630 without an answer; 970 MB | 2,929/s good (73 %), p99 14.5 s; refusals p99 3.88 s; 631,617 without an answer; 371 MB |
+| half the load, 10 s after 5x / 10x | p99 12.0 / 10.8 ms, nothing refused | p99 12.4 / 12.6 ms, nothing refused |
+| writes answered with success (scene 6) | 95,890: none missing, none twice | 84,988: none missing, none twice |
+| jobs answered with success | 19,016: all ran, none twice | 16,934: all ran, none twice |
+
+Held: recovery, memory, refusals with `503` and `Retry-After` on native up to
+5x, every write once. **Broken**: 80 % of the throughput at 5x and 10x (72 to
+76 %), p99 of the accepted (both engines at 5x and 10x, `dart:io` from 2x), and on `dart:io`
+the refusal itself: from 2x on, thousands of requests get no answer at all.

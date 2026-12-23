@@ -1,0 +1,26 @@
+name: storm_app
+description: The application of bench/storm, on the packages of this checkout.
+publish_to: none
+
+environment:
+  sdk: ^3.14.0
+
+dependencies:
+  crypto: ^3.0.7
+  daravel: any
+  daravel_mysql: any
+  daravel_native: any
+  daravel_redis: any
+  daravel_session: any
+
+dependency_overrides:
+  daravel: {path: ../../../packages/daravel}
+  daravel_mysql: {path: ../../../packages/daravel_mysql}
+  daravel_native: {path: ../../../packages/daravel_native}
+  daravel_redis: {path: ../../../packages/daravel_redis}
+  daravel_session: {path: ../../../packages/daravel_session}
+
+hooks:
+  user_defines:
+    sqlite3:
+      source: system
