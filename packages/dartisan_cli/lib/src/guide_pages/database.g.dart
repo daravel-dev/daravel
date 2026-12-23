@@ -950,11 +950,16 @@ once:
 
 Only a query that looks harmless shares: a single plain `SELECT` outside a
 transaction, without `FOR UPDATE` or `FOR SHARE`, `WITH` or a comment, and with
-no function but well-known ones of PostgreSQL such as `count` or `lower`. It
+no call but of well-known functions of PostgreSQL such as `count` or `lower`. It
 must also have been short: a query runs alone the first time, and again for a
 second after it took long (over 100 ms, or twice over 10 ms) or gave more than
 64 KB. All others run as if the setting were off. Row-level security with
 `set_config` is safe: a connection with a changed setting is never shared.
+
+Daravel reads only the text of the query. It does not see a function behind a
+view, an operator, a cast or `row.function`. Leave the setting off when your
+queries reach a function of your own there that writes, takes a lock or changes
+a setting (a `VOLATILE` one).
 
 What it costs is that a connection in trouble has more than one read on it:
 
@@ -964,8 +969,9 @@ What it costs is that a connection in trouble has more than one read on it:
 | One connection freezes, or the network drops it without a word | 1 read fails | up to 8 reads fail |
 
 In the first case PostgreSQL says goodbye, and that tells which reads it had
-not begun to execute (it may have planned them). Those run once more, on a connection of their own and within the time
-they had; `db_pool_reads_sent_again_total` counts them. In the second case
+not begun to execute (it may have planned them). Those run once more, on a
+connection of their own and within the time they had;
+`db_pool_reads_sent_again_total` counts them. In the second case
 nothing tells whether a read has run, and a `SELECT` can write without showing it
 (through a view that calls a function, say). So Daravel does not send it again,
 and you get the error.

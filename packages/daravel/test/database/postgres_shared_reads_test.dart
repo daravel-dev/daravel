@@ -76,6 +76,14 @@ void main() {
     ]) {
       expect(isPlainRead(sql), isFalse, reason: sql);
     }
+    // The known limit: the text does not show that these may call a function.
+    for (final sql in [
+      'SELECT t.my_function FROM t',
+      'SELECT a::my_type FROM t',
+      'SELECT * FROM my_view',
+    ]) {
+      expect(isPlainRead(sql), isTrue, reason: sql);
+    }
   });
 
   test('A statement shares after a short run, and rests after a long one', () {

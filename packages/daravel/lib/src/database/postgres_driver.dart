@@ -187,11 +187,13 @@ final class PostgresDriver
   /// (`DB_PGSQL_SHARED_READS`), when every connection of the pool is taken.
   /// Less than 2, the default, gives each query a connection to itself. Only
   /// [PostgresClient.daravel] shares. A read then waits for those before it on
-  /// its connection, and a connection that is lost fails all of them.
+  /// its connection, and one that is lost without a word fails all of them.
   ///
-  /// Shared is only what is proved harmless: one plain `SELECT` outside a
-  /// transaction, without a lock and with no function but well-known ones of
-  /// PostgreSQL, that was short the last time it ran.
+  /// Shared is only what looks harmless: one plain `SELECT` outside a
+  /// transaction, without a lock and with no call but of well-known functions
+  /// of PostgreSQL, that was short the last time it ran. Functions behind a
+  /// view, an operator, a cast or `row.function` are not seen: leave this off
+  /// when volatile ones are there.
   final int sharedReads;
 
   /// Reads `DB_PGSQL_SHARED_READS`: unset or empty is 0. What is not a whole

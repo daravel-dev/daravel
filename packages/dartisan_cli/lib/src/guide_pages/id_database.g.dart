@@ -1000,12 +1000,17 @@ bersamaan:
 
 Hanya query yang tampak aman yang berbagi: satu `SELECT` biasa di luar
 transaksi, tanpa `FOR UPDATE` atau `FOR SHARE`, `WITH`, atau komentar, dan
-tanpa fungsi selain fungsi PostgreSQL yang sudah dikenal seperti `count` atau
+tanpa memanggil fungsi selain fungsi PostgreSQL yang sudah dikenal seperti `count` atau
 `lower`. Query itu juga harus terbukti pendek: pertama kali ia berjalan
 sendiri, dan sendiri lagi selama satu detik setelah ia berjalan lama (lebih
 dari 100 ms, atau dua kali lebih dari 10 ms) atau memberi lebih dari 64 KB.
 Yang lain berjalan seolah setelan ini mati. Row-level security dengan
 `set_config` aman: koneksi yang setelannya berubah tidak pernah dibagi.
+
+Daravel hanya membaca teks query-nya. Fungsi di balik view, operator, cast,
+atau `row.function` tidak terlihat olehnya. Biarkan setelan ini mati bila lewat
+situ query Anda mencapai fungsi buatan sendiri yang menulis, mengambil lock,
+atau mengubah setelan (fungsi `VOLATILE`).
 
 Harganya: koneksi yang bermasalah membawa lebih dari satu query baca:
 
@@ -1015,8 +1020,9 @@ Harganya: koneksi yang bermasalah membawa lebih dari satu query baca:
 | Satu koneksi macet, atau jaringan memutusnya tanpa pesan apa pun | 1 query baca gagal | sampai 8 query baca gagal |
 
 Pada kasus pertama PostgreSQL berpamitan, dan dari situ diketahui query mana
-yang belum mulai ia eksekusi (mungkin sudah ia rencanakan). Query itu dijalankan sekali lagi, di koneksinya sendiri dan
-dalam sisa waktunya; `db_pool_reads_sent_again_total` menghitungnya. Pada kasus
+yang belum mulai ia eksekusi (mungkin sudah ia rencanakan). Query itu
+dijalankan sekali lagi, di koneksinya sendiri dan dalam sisa waktunya;
+`db_pool_reads_sent_again_total` menghitungnya. Pada kasus
 kedua tidak ada yang memberi tahu apakah sebuah query sudah berjalan, dan
 sebuah `SELECT` bisa menulis tanpa terlihat (misalnya lewat view yang memanggil
 fungsi). Jadi Daravel tidak mengirimnya lagi, dan Anda mendapat error-nya.

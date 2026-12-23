@@ -93,8 +93,11 @@ final class PgRoundTrip {
 
 /// Whether [sql] is proved to be one plain `SELECT` that others can wait
 /// behind and that needs nothing of its session: no lock, nothing written, no
-/// function but those of [_functions]. Whatever is not understood is not
-/// plain, so false says nothing about [sql].
+/// call but of [_functions]. Whatever is not understood is not plain, so false
+/// says nothing about [sql].
+///
+/// The text does not show every function: a view, an operator, a cast and
+/// `row.function` can run one of the user's own.
 bool isPlainRead(String sql) {
   final n = sql.length;
   var i = 0;
