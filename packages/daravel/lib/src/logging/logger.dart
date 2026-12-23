@@ -157,6 +157,16 @@ final class _RedactBudget {
   bool take() => _left-- > 0;
 }
 
+/// A line of a [LogLineQueue], and the target it was added with. Not a
+/// record: a queue checks the type of what is added, and with a record that
+/// goes to the runtime each time, for thousands of instructions.
+final class _Line {
+  _Line(this.bytes, this.target);
+
+  final Uint8List bytes;
+  final Object? target;
+}
+
 /// Log lines waiting for one asynchronous writer, bounded in bytes.
 ///
 /// [add] never blocks and never throws: once [maxPendingBytes] are waiting,
@@ -194,8 +204,7 @@ final class LogLineQueue {
   /// Names the output in the notice written when lines start to drop.
   final String label;
 
-  final ListQueue<(Uint8List, Object?)> _lines =
-      ListQueue<(Uint8List, Object?)>();
+  final ListQueue<_Line> _lines = ListQueue<_Line>();
   int _pendingBytes = 0;
   int _dropped = 0;
   bool _behind = false;
@@ -225,7 +234,7 @@ final class LogLineQueue {
       }
       return;
     }
-    _lines.add((bytes, target));
+    _lines.add(_Line(bytes, target));
     _pendingBytes += bytes.length;
     if (!_running) {
       _running = true;
@@ -242,13 +251,13 @@ final class LogLineQueue {
   Future<void> _drain() async {
     try {
       while (_lines.isNotEmpty) {
-        final target = _lines.first.$2;
+        final target = _lines.first.target;
         final batch = BytesBuilder(copy: false);
         var count = 0;
         while (_lines.isNotEmpty &&
-            _lines.first.$2 == target &&
+            _lines.first.target == target &&
             batch.length < _batchBytes) {
-          batch.add(_lines.removeFirst().$1);
+          batch.add(_lines.removeFirst().bytes);
           count++;
         }
         final bytes = batch.takeBytes();
