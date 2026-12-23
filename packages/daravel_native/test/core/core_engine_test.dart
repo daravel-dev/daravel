@@ -14,7 +14,7 @@ void main() {
   tearDown(() => ClientSockets.use(null));
 
   Future<(ServerEngine, MemoryHandler)> serve({
-    String? backend = 'core',
+    String backend = 'core',
     Duration? maxQueueDelay,
     void Function(Router router)? routes,
   }) async {
@@ -25,7 +25,7 @@ void main() {
           'APP_ENV': 'testing',
           'DB_DATABASE': ':memory:',
           'DARAVEL_ENGINE': 'native',
-          'HTTP_NATIVE_BACKEND': ?backend,
+          'HTTP_NATIVE_BACKEND': backend,
         })
         .withLogLevel(LogLevel.critical)
         .withRouting(
@@ -125,8 +125,8 @@ void main() {
     expect(logged.single, contains('TLS'));
   });
 
-  test('relic, or no backend named, leaves the sockets with dart:io', () async {
-    await serve(backend: null);
+  test('relic leaves the sockets with dart:io', () async {
+    await serve(backend: 'relic');
     expect(ClientSockets.openerFor('127.0.0.1', client: 'test'), isNull);
   });
 
