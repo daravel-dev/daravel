@@ -75,7 +75,8 @@ server checks (`foreign_key_checks`, `unique_checks`,
 `check_constraint_checks`, `sql_mode`) the driver does it: when a
 `DB.transaction` sets one, its connection is closed at the end, whether it
 commits, fails, times out or is cancelled, and the next query gets another
-one with the usual settings.
+one with the usual settings. A setting changed inside a stored procedure or
+by `PREPARE` and `EXECUTE` is not seen: put it back yourself.
 
 ```dart
 await DB.transaction(() async {

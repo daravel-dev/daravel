@@ -1,5 +1,5 @@
 <!-- source: database.md -->
-<!-- sha256:72672f9f9bee -->
+<!-- sha256:9afb7e097e52 -->
 # Database
 
 `DB_CONNECTION` memilih SQLite (`sqlite`, default), PostgreSQL (`pgsql`),
@@ -82,7 +82,8 @@ menentukan penulisan mana yang diperiksa server (`foreign_key_checks`,
 mengurusnya: jika sebuah `DB.transaction` mengubah salah satunya, koneksinya
 ditutup di akhir, baik transaksi itu commit, gagal, melewati timeout, maupun
 dibatalkan, dan query berikutnya mendapat koneksi lain dengan pengaturan
-biasa.
+biasa. Pengaturan yang diubah di dalam stored procedure atau lewat `PREPARE`
+dan `EXECUTE` tidak terlihat oleh driver: kembalikan sendiri.
 
 ```dart
 await DB.transaction(() async {
