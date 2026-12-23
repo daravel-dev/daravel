@@ -73,7 +73,7 @@ final class JobPayload {
       debounceOwner: debounceOwner,
       tags: List.unmodifiable(job.tags),
       // The dispatching request's Context travels with the job.
-      context: Context.current.dehydrate(),
+      context: Context.carried,
     );
   }
 

@@ -251,10 +251,15 @@ void main() {
       expect(await notes(), isEmpty);
       // Not a QueryException, which a handler may catch and go on from.
       expect(met, isA<OperationCancelledException>());
-      expect(
-        metrics().timeouts.value({'mode': 'enforce', 'waiting_on': 'query'}),
-        5,
-      );
+      num timeouts(String waitingOn) => metrics().timeouts.value({
+        'mode': 'enforce',
+        'waiting_on': waitingOn,
+      });
+      // At `/sleep-long` the driver's own limit and the sweep come at the same
+      // moment. When the driver is first, its query is over before the timeout
+      // is reported, as one of the handler.
+      expect(timeouts('query'), anyOf(4, 5));
+      expect(timeouts('query') + timeouts('handler'), 5);
     });
 
     // DB_QUERY_TIMEOUT does not hold for a script, so the time a request has

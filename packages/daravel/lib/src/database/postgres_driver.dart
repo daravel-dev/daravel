@@ -21,6 +21,7 @@ import 'postgres/pg_alarm.dart';
 import 'postgres/pg_auth.dart';
 import 'postgres/pg_client.dart';
 import 'postgres/pg_connection.dart';
+import 'postgres/pg_errors.dart' show hasNoConnectionLeft;
 import 'postgres/pg_pool.dart';
 import 'postgres/pg_shared_reads.dart';
 import 'postgres/pg_writer.dart';
@@ -1013,14 +1014,16 @@ final class PostgresDriver
       onOpen: _configure,
     );
     final pool = switch (client) {
-      .daravel => PgWirePool(settings),
+      .daravel => PgWirePool(settings, _serverIsFull),
       .package => PackagePool(settings, dateText),
     };
     _opening = pool;
     // Fail fast on bad credentials/hosts instead of at the first query.
     try {
-      await _traced(
-        () => pool.withConnection((c) => c.execute('SELECT 1', const [])),
+      await _acquiring(
+        () => _traced(
+          () => pool.withConnection((c) => c.execute('SELECT 1', const [])),
+        ),
       );
       if (!identical(_opening, pool)) {
         // close() came while it connected: package:postgres cannot end a
@@ -1404,7 +1407,40 @@ final class PostgresDriver
         ),
         stack,
       );
+    } on pg.ServerException catch (error, stack) {
+      if (!hasNoConnectionLeft(error)) {
+        rethrow;
+      }
+      Error.throwWithStackTrace(
+        PoolExhaustedException.refused(
+          name,
+          error,
+          sql: sql,
+          bindings: bindings,
+        ),
+        stack,
+      );
     }
+  }
+
+  /// When the pool last said that the server has no connection left.
+  Stopwatch? _saidFull;
+
+  /// The server refused the pool another connection, which goes on with the
+  /// [connections] it has: said once a minute.
+  void _serverIsFull(int connections, Object refusal) {
+    if (_saidFull case final said? when said.elapsed.inSeconds < 60) {
+      return;
+    }
+    _saidFull = Stopwatch()..start();
+    _warn(
+      fullServerWarning(
+        name,
+        refusal,
+        connections: connections,
+        wanted: maxConnections,
+      ),
+    );
   }
 
   /// [run], one statement, on a connection of the pool. It asks for the

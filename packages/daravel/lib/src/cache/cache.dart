@@ -13,6 +13,7 @@ import '../database/schema/schema_builder.dart';
 import '../foundation/config.dart';
 import '../foundation/cancellation.dart';
 import '../foundation/env.dart';
+import '../foundation/container.dart';
 import '../foundation/exceptions.dart';
 import '../foundation/lock_extensions.dart';
 import '../foundation/shared_result.dart';
@@ -1208,12 +1209,28 @@ final class CacheRepository {
     final (store, namespace) = _taggedOn ?? (this.store, prefix);
     final full = '$namespace$key';
     final inFlight = misses[store] ??= <String, _Miss>{};
-    final shared = inFlight[full];
-    if (shared != null && shared.isOpen) {
-      final value = await shared.join();
+    while (true) {
+      final shared = inFlight[full];
+      if (shared == null || !shared.isOpen) {
+        break;
+      }
+      final Object? value;
+      try {
+        value = await shared.join();
+      } on Object {
+        // The caller that computed has ended meanwhile, and what it computes
+        // may need its scope: that says nothing about the value. One of
+        // those that waited computes it now, for the others too, unless it
+        // has ended as well.
+        if (shared.outlivedItsScope && !(Scope.current?.disposed ?? false)) {
+          continue;
+        }
+        rethrow;
+      }
       if (value is T) {
         return value;
       }
+      break;
     }
     late final _Miss mine;
     mine = _Miss(
@@ -1596,6 +1613,7 @@ final class _Miss {
     required bool Function(Object? value) keepsObject,
     required void Function() onEnd,
   }) {
+    final scope = Scope.current;
     _result = SharedResult<Object?>(() async {
       try {
         final value = await compute();
@@ -1604,11 +1622,19 @@ final class _Miss {
           _untouched = await _copy(value);
         }
         return value;
+      } on Object {
+        // Now: a caller whose work failed ends too, before others look.
+        outlivedItsScope = scope?.disposed ?? false;
+        rethrow;
       } finally {
         onEnd();
       }
     });
   }
+
+  /// Whether it failed after the request, job or command of the caller that
+  /// computes had ended.
+  bool outlivedItsScope = false;
 
   /// For how long others may join.
   final Duration limit;

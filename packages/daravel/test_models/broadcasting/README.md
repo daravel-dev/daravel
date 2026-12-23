@@ -99,7 +99,10 @@ TLC gives a trace for each.
 - `Presence.Accurate` (13): a user leaves on one server and joins on another at
   once, and `member_added` overtakes `member_removed`.
 - `Presence.OnceRaw` (8): two frames `member_added` for one user. The server
-  drops the second for the clients it has, so they hear one.
+  drops the second for the clients it has, so they hear one. Not when the user
+  has left by then: a frame reaches the watcher at once in the model, and comes
+  through the relay in truth. After `member_removed` it is news to the watchers,
+  who show the user until they subscribe again.
 - `Relay.Eviction`, `Relay.GapLimit` (11 each): over `_mostGaps` gaps the oldest
   is forgotten before its minute is over; and a gap that is split by a message
   found in it is not counted, so there can be more.

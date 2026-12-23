@@ -85,13 +85,14 @@ void main() {
   });
 
   for (final client in PostgresClient.values) {
-    test('a login refused with 57P01, 57P02, 57P03 or 53300 is the server, '
-        'one with 28P01 or 3D000 is not (client ${client.name})', () async {
+    test('a login refused with 57P01, 57P02 or 57P03 is the server gone, one '
+        'with 53300 a full server, one with 28P01 or 3D000 neither '
+        '(client ${client.name})', () async {
       for (final (code, gone) in [
         ('57P01', true),
         ('57P02', true),
         ('57P03', true),
-        ('53300', true),
+        ('53300', false),
         ('28P01', false),
         ('3D000', false),
       ]) {
@@ -112,7 +113,12 @@ void main() {
         await expectLater(
           driver.connect(),
           throwsA(
-            predicate((Object e) => driver.isUnreachable(e) == gone, code),
+            predicate(
+              (Object e) =>
+                  driver.isUnreachable(e) == gone &&
+                  e is PoolExhaustedException == (code == '53300'),
+              code,
+            ),
           ),
         );
         await server.stop();

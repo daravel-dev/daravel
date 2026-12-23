@@ -1055,7 +1055,7 @@ Isolation level (`SET TRANSACTION ISOLATION LEVEL …`), `SET LOCAL`, dan
 advisory lock tetap bisa menjadi statement pertama, seperti sebelumnya.
 
 ### Query baca pendek yang berbagi koneksi
-<!-- sha256:7170f42f5e13 -->
+<!-- sha256:b916b3e9a950 -->
 
 Saat semua koneksi di pool terpakai, sebuah query menunggu sampai ada yang
 bebas. Dengan `DB_PGSQL_SHARED_READS=8`, query baca yang pendek tidak perlu
@@ -1095,7 +1095,7 @@ Harganya: koneksi yang bermasalah membawa lebih dari satu query baca:
 | Yang terjadi, dengan 64 pembaca | Mati | `8` |
 |---|---|---|
 | Server mengakhiri koneksi (`pg_terminate_backend`, restart, failover yang berhenti dengan rapi), 125 kali | 82 query baca gagal | 15 query baca gagal |
-| Satu koneksi macet, atau jaringan memutusnya tanpa pesan apa pun | 1 query baca gagal | sampai 8 query baca gagal |
+| Satu koneksi macet atau terputus tanpa pamit (karena jaringan, server yang crash, atau pooler yang menutupnya) | 1 query baca gagal | sampai 8 query baca gagal |
 
 Pada kasus pertama PostgreSQL berpamitan, dan dari situ diketahui query mana
 yang belum mulai ia eksekusi (mungkin sudah ia rencanakan). Query itu
@@ -1104,6 +1104,7 @@ dijalankan sekali lagi, di koneksinya sendiri dan dalam sisa waktunya;
 kedua tidak ada yang memberi tahu apakah sebuah query sudah berjalan, dan
 sebuah `SELECT` bisa menulis tanpa terlihat (misalnya lewat view yang memanggil
 fungsi). Jadi Daravel tidak mengirimnya lagi, dan Anda mendapat error-nya.
+Bila setelan ini mati, tidak ada query baca yang dikirim lagi.
 
 Dua hal lagi yang perlu diketahui:
 
@@ -2514,7 +2515,7 @@ try {
 <!-- /include -->
 
 ## Saat server database mati
-<!-- sha256:5934a15d7675 -->
+<!-- sha256:e1996dccf5ae -->
 
 Server database yang tidak bisa dijangkau adalah gangguan, bukan bug di aplikasi.
 Query, atau awal sebuah transaksi, saat itu melempar
@@ -2524,9 +2525,13 @@ di `previous`:
 | Server | Yang termasuk |
 |---|---|
 | semuanya | koneksi yang ditolak, di-reset, atau terputus, tidak ada rute ke host, login yang tidak selesai dalam `DB_CONNECT_TIMEOUT` |
-| PostgreSQL | `57P01`, `57P02`, `57P03` (sedang berhenti, crash, sedang mulai), `53300` (terlalu banyak koneksi) |
-| MySQL, MariaDB | 1040, 1203, dan 1226 untuk `max_user_connections` (terlalu banyak koneksi), 1053 (sedang berhenti), 1927, 3169, dan 4031 (sesinya diakhiri), serta koneksi yang terputus, yang di klien C bernomor 2006 dan 2013 |
+| PostgreSQL | `57P01`, `57P02`, `57P03` (sedang berhenti, crash, sedang mulai) |
+| MySQL, MariaDB | 1053 (sedang berhenti), 1927, 3169, dan 4031 (sesinya diakhiri), serta koneksi yang terputus, yang di klien C bernomor 2006 dan 2013 |
 | SQLite | tidak ada: SQLite tidak punya server. Database yang busy atau locked berarti ada transaksi lain (`attempts:`), dan file yang tidak bisa dibuka adalah kesalahan konfigurasi |
+
+Server yang ada tetapi kehabisan koneksi tidak dianggap mati: pool yang masih
+punya koneksi lain menunggu koneksi itu, dan pool yang tidak punya sama sekali
+melempar [`PoolExhaustedException`](operations.md#koneksi-database), yang juga menjadi `503`.
 
 Request yang tidak menangkapnya dijawab `503` dengan `Retry-After` dan
 `{"message": "Service Unavailable"}`, sama seperti saat pool penuh atau Redis

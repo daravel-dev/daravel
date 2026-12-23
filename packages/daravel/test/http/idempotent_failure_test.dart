@@ -59,6 +59,19 @@ void main() {
     ),
   );
 
+  /// The answer to a repeat once the first try has ended, whenever that is.
+  Future<Response> sendOnceEnded(String path) async {
+    final watch = Stopwatch()..start();
+    while (true) {
+      final response = await send(path);
+      if (response.status != 409 ||
+          watch.elapsed > const Duration(seconds: 15)) {
+        return response;
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+    }
+  }
+
   /// An order that is committed, whatever becomes of the request.
   Future<void> commit() async {
     runs++;
@@ -174,14 +187,16 @@ void main() {
     for (final store in ['process', 'database']) {
       test('its request was cancelled at the timeout, with the $store '
           'store', () async {
+        final goesOn = Completer<void>();
         await boot(
           (r) => r
               .post('/orders', (_) async {
                 await commit();
-                await Future<void>.delayed(const Duration(milliseconds: 300));
+                await goesOn.future;
                 return Response.created(await DB.table('orders').first());
               })
-              .timeout(const Duration(milliseconds: 100))
+              // Enough for the commit, however busy the machine is.
+              .timeout(const Duration(seconds: 1))
               .idempotent(store: store),
           env: const {'HTTP_CANCEL_ON_TIMEOUT': 'enforce'},
         );
@@ -190,8 +205,8 @@ void main() {
         final running = await send('/orders');
         expect(running.status, 409);
         expect(running.headers['retry-after'], '1');
-        await Future<void>.delayed(const Duration(milliseconds: 500));
-        final again = await send('/orders');
+        goesOn.complete();
+        final again = await sendOnceEnded('/orders');
         expect(again.status, 503);
         expect(again.headers['idempotency-replayed'], 'true');
         expect(await json(again), await json(first));
@@ -230,6 +245,7 @@ void main() {
 
     test('the same, cancelled at the timeout', () async {
       var slow = true;
+      final goesOn = Completer<void>();
       await boot(
         (r) => r
             .post('/orders', (_) async {
@@ -239,7 +255,7 @@ void main() {
             .validates(
               _Form(() async {
                 if (slow) {
-                  await Future<void>.delayed(const Duration(milliseconds: 300));
+                  await goesOn.future;
                   await DB.select('select 1');
                 }
               }),
@@ -249,10 +265,10 @@ void main() {
         env: const {'HTTP_CANCEL_ON_TIMEOUT': 'enforce'},
       );
       expect((await send('/orders')).status, 503);
-      await Future<void>.delayed(const Duration(milliseconds: 500));
       expect(runs, 0);
       slow = false;
-      expect((await send('/orders')).status, 201);
+      goesOn.complete();
+      expect((await sendOnceEnded('/orders')).status, 201);
       expect(await orders(), 1);
     });
   });
@@ -278,8 +294,7 @@ void main() {
     await back();
     final soon = await send('/orders');
     expect(soon.status, anyOf(409, 201));
-    await Future<void>.delayed(const Duration(milliseconds: 1500));
-    final again = await send('/orders');
+    final again = await sendOnceEnded('/orders');
     expect(again.status, 201);
     expect(again.headers['idempotency-replayed'], 'true');
     expect(await json(again), {'order': 1});

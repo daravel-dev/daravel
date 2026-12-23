@@ -303,6 +303,18 @@ void main() {
       }
     });
 
+    test('one whose driver says that it has no connections is asked and '
+        'gives none: that is no busy pool', () {
+      final none = PoolUse(0);
+      pools.add(none);
+      for (var n = 0; n < 100; n++) {
+        none
+          ..waiting = 50
+          ..asked += 100;
+        expect(read(running: 60, perSecond: 0, elsewhere: 50, forMs: 5), open);
+      }
+    });
+
     test('a pool first used within a window had no queue before', () {
       read(running: 100, perSecond: 0, forMs: 25);
       pools.add(
@@ -452,11 +464,18 @@ void main() {
     expect(read(running: 400, waiting: 390, forMs: 5), 12);
   });
 
-  test('a pool is idle once no handler used it for a window', () {
-    expect(pool.isIdle, isFalse, reason: '40 were handed out');
-    read(perSecond: 0);
-    expect(pool.isIdle, isTrue);
-    pool.waiting = 1;
-    expect(pool.isIdle, isFalse);
+  test('a pool is idle once no handler at work has used it, and none has '
+      'asked it for two windows', () {
+    pool
+      ..users = 1
+      ..asked = 1;
+    expect(pool.isIdle(0), isFalse);
+    expect(pool.isIdle(5000000), isFalse, reason: 'its handler is at work');
+    pool.users = 0;
+    expect(pool.isIdle(5005000), isFalse);
+    expect(pool.isIdle(5099000), isFalse);
+    expect(pool.isIdle(5100000), isTrue);
+    pool.asked++;
+    expect(pool.isIdle(5105000), isFalse);
   });
 }

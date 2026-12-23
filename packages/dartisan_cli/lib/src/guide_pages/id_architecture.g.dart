@@ -166,6 +166,35 @@ di-bind. Container ini bukan `get_it`: service scoped hidup di zone milik
 request, sehingga request yang berjalan bersamaan tidak pernah melihat
 instance milik yang lain.
 
+Singleton dibuat oleh request pertama yang membutuhkannya, dan semua request
+berikutnya mendapat instance yang sama. Karena itu factory-nya tidak bisa
+mengambil apa pun yang menjadi milik request pertama tadi: service scoped,
+`Request.current`, user, session, nilai `Context`, atau locale yang dipilih
+request itu. Factory tersebut mendapat `ScopeRequiredException` yang menyebut
+keduanya. Apa yang dibuat factory lewat `bind` dihitung sebagai bagian dari
+singleton. Ada dua jalan keluar: daftarkan service itu dengan `scoped` juga,
+atau biarkan ia menyimpan container dan bertanya saat dipakai:
+
+<!-- include: packages/daravel/test/docs/foundation_examples_test.dart#architecture-singleton-scope -->
+```dart
+/// A singleton: it keeps the container, not this request's audit.
+final class Invoices {
+  Invoices(this._container);
+  final Container _container;
+
+  String paidBy() => _container.make<RequestAudit>().request.ip;
+}
+
+// .withBindings((c) => c.singleton(Invoices.new))
+```
+<!-- /include -->
+
+`singleton(factory, keepsScoped: true)` mengizinkannya untuk satu binding:
+semua request berikutnya lalu mendapat apa yang dimiliki request pertama. Yang
+diperiksa hanya factory itu sendiri. Pekerjaan yang ia mulai dan tinggalkan
+berjalan, misalnya isi fungsi `async` setelah `await` pertamanya, tetap berjalan
+di scope request pertama: pakai `runDetached` untuk itu.
+
 ## Zone sebagai pengganti state global
 
 Request PHP dimulai dari proses yang kosong; server Dart menangani banyak
@@ -176,6 +205,18 @@ me-resolve dari zone saat ini lebih dulu, sehingga user yang sedang login,
 request id di baris log, atau transaksi yang aktif tetap milik request yang
 sedang berjalan, bahkan ketika request lain sedang tertahan di sebuah
 `await`.
+
+Pekerjaan yang dimulai sebuah request tanpa ditunggu dengan `await` (timer,
+future, stream yang didengarkan) tetap memakai scope request itu, bukan scope
+request lain yang kebetulan sedang berjalan. Scope berakhir setelah jawaban
+dikirim dan `terminate()` selesai. Sesudah itu service scoped, `Auth`, dan
+`Context` melempar `StateError`, `Request.current` bernilai `null`, locale
+kembali ke locale aplikasi, dan baris log tidak punya request id. Baca dulu apa
+yang dibutuhkan pekerjaan itu sebelum memulainya lalu teruskan nilainya, atau
+dispatch sebuah job, yang ikut membawa `Context`. Untuk pekerjaan yang berjalan
+selama proses hidup, pakai `runDetached`: sejak awal ia tidak punya scope. Jangan
+panggil `App.setLocale` di sana: di luar scope, yang berubah adalah locale
+aplikasi.
 
 Transaksi memakai mekanisme yang sama: `DB.transaction` menaruh executor-nya
 di zone, pemanggilan bersarang menjadi savepoint, dan job di queue atau

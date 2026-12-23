@@ -39,8 +39,14 @@ Scope? _scope() {
 /// The locale of the current request, job or command: the one set with
 /// [setCurrentLocale] in this scope, else the application's (`APP_LOCALE`).
 /// Translations and validation messages follow it.
-String currentLocale() =>
-    _scope()?.get<_ActiveLocale>()?.value ?? _application.value;
+String currentLocale() {
+  final scope = _scope();
+  if (scope?.record<_ActiveLocale>() == null) {
+    return _application.value;
+  }
+  // One this scope chose: `get`, which refuses it to a singleton.
+  return scope!.get<_ActiveLocale>()!.value;
+}
 
 /// Sets the locale of the current scope (Laravel's `App::setLocale`), so
 /// concurrent requests never see each other's; outside any scope, the

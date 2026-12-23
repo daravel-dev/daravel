@@ -1,6 +1,6 @@
 ### Added
 
-- `DatabaseUnreachableException`, a `QueryException`: what a query or the start of a transaction throws when the database server is gone (refused, reset or lost connections, PostgreSQL's `57P01`, `57P02`, `57P03` and `53300`, MySQL's and MariaDB's 1040, 1053 and lost connections). A driver of your own says which of its errors mean that with `UnreachableErrors`.
+- `DatabaseUnreachableException`, a `QueryException`: what a query or the start of a transaction throws when the database server is gone (refused, reset or lost connections, PostgreSQL's `57P01`, `57P02` and `57P03`, MySQL's and MariaDB's 1053 and lost connections; a server that is only full is a `PoolExhaustedException`). A driver of your own says which of its errors mean that with `UnreachableErrors`.
 - `TransactionEffect` (`database_driver.dart`): what a statement can do to the transaction it is sent in, read from its words. For drivers of your own.
 - `UnknownWriteException`, a `QueryException`: what a write outside a transaction throws whose connection was lost after it was sent. It may have run, so the answer is a `500` without `Retry-After`, with one log line a second as for an outage. A route with `.idempotent()` does not run its handler again for the same key, also when the application shows the error as a 4xx, or when a transaction around the route rolls back.
 

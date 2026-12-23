@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import '../foundation/shared_result.dart';
 import 'database_manager.dart';
 import 'query_executor.dart';
@@ -232,11 +234,20 @@ abstract final class ColumnValueTypes {
     final key = '$name\u0000$table';
     final cached = cache[key];
     final version = SchemaBuilder.changes;
+    if (Zone.current[DatabaseManager.transactionKey] != null) {
+      // What a transaction reads is its own: its error (it is over, or
+      // broken) is not one to share, and a read shared by others may wait
+      // for the connection it holds.
+      return (await _load(manager, connection, table))[column];
+    }
     final SharedResult<Map<String, ColumnValueType>> types;
     if (cached != null && cached.$1 == version) {
       types = cached.$2;
     } else {
-      types = SharedResult(() => _load(manager, connection, table));
+      types = SharedResult.detached(
+        () => _load(manager, connection, table),
+        name: 'column types',
+      );
       cache[key] = (version, types);
     }
     try {

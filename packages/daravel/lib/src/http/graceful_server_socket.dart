@@ -52,7 +52,9 @@ final class GracefulServerSocket extends StreamView<Socket>
   static const Duration _pace = Duration(milliseconds: 1);
 
   /// How many connections wait at most to be handed on: with more, it is no
-  /// burst, and all are, for the server to refuse what it cannot do.
+  /// burst, and all are, for the server to refuse what it cannot do. On the
+  /// last call of [stopAccepting] no more than these are taken in: each holds
+  /// a file.
   static const int mostWaiting = 512;
 
   /// Binds [address]:[port] ([ServerSocket.bind], [shared] as there, and
@@ -145,6 +147,11 @@ final class GracefulServerSocket extends StreamView<Socket>
   void _arrived(Socket connection) {
     if (_isLastCall) {
       _waiting.add(connection);
+      if (_waiting.length >= mostWaiting && !_isFull.isCompleted) {
+        _isFull.complete();
+        // Now, before the next one is accepted.
+        unawaited(_closeListeners());
+      }
       return;
     }
     if (_isHurried) {
@@ -191,35 +198,56 @@ final class GracefulServerSocket extends StreamView<Socket>
   /// How long [stopAccepting] takes in connections at most.
   static const Duration lastCall = Duration(seconds: 2);
 
-  /// Accepts who has connected already, for [atMost], and then no more;
-  /// those accepted stay with the server listening on this stream.
-  /// Idempotent: every caller gets the same future, which completes once
-  /// the listening sockets are closed.
+  /// Accepts who has connected already, for [lastCall] or half of [within]
+  /// and [mostWaiting] of them at most, and then no more; those accepted stay
+  /// with the server listening on this stream. Idempotent: every caller gets
+  /// the same future, which completes once the listening sockets are closed
+  /// and all are handed on, or [within] has passed: whoever is left then is
+  /// let go without an answer.
   ///
   /// The kernel completes a connection by itself: its client has sent a
   /// request, and closing the listening socket resets it.
   /// They are handed on once the listening sockets are closed: a request
   /// served in between lets others connect behind it.
-  Future<void> stopAccepting({Duration atMost = lastCall}) =>
-      _stopping ??= _stopAccepting(atMost);
+  Future<void> stopAccepting({Duration within = const Duration(seconds: 4)}) =>
+      _stopping ??= _stopAccepting(within);
 
   Future<void>? _stopping;
   bool _isLastCall = false;
 
-  Future<void> _stopAccepting(Duration atMost) async {
+  /// Completes when [mostWaiting] have come on the last call.
+  final Completer<void> _isFull = Completer<void>();
+
+  Future<void> _stopAccepting(Duration within) async {
+    final watch = Stopwatch()..start();
     _accepting = false;
     _portion?.cancel();
     _portion = null;
     _handOnAll();
     _isLastCall = true;
-    await _takeIn(atMost);
+    final half = within ~/ 2;
+    await _takeIn(half < lastCall ? half : lastCall);
     await _closeListeners();
     _isLastCall = false;
-    _handOnAll();
+    // A few at a time, so that what else there is to do is done as well: the
+    // answers to those before them, and the timers of the stop.
+    while (_waiting.isNotEmpty) {
+      if (watch.elapsed >= within) {
+        for (final connection in _waiting) {
+          connection.destroy();
+        }
+        _waiting.clear();
+        break;
+      }
+      for (var n = 0; n < portion && _waiting.isNotEmpty; n++) {
+        _connections.add(_waiting.removeFirst());
+      }
+      await Future<void>.delayed(Duration.zero);
+    }
   }
 
-  /// Accepts until nobody waits, or [atMost] has passed, or somebody else
-  /// closes the listeners.
+  /// Accepts until nobody waits, or [atMost] has passed, or as many have come
+  /// as it keeps ([mostWaiting]), or somebody else closes the listeners.
   ///
   /// Nothing tells how many wait. But `dart:io` reports connections as they
   /// come, up to [_reported] to each of the [listeners] that the isolate
@@ -233,8 +261,8 @@ final class GracefulServerSocket extends StreamView<Socket>
     for (var short = 0; short < _turns && watch.elapsed < atMost;) {
       final before = _accepted;
       final began = watch.elapsed;
-      await Future<void>.delayed(_turn);
-      if (_closing != null) {
+      await Future.any([Future<void>.delayed(_turn), _isFull.future]);
+      if (_closing != null || _isFull.isCompleted) {
         return;
       }
       final onTime = watch.elapsed - began < _late;

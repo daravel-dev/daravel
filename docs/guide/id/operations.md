@@ -319,7 +319,7 @@ embedded worker), dan `onStopping` dipanggil sekali saat stop dimulai
 (sinyal, crash loop, start yang gagal, atau pemanggil).
 
 ## Koneksi database
-<!-- sha256:8c17863089b6 -->
+<!-- sha256:0fd927955ec5 -->
 
 Setiap isolate membuka pool sendiri berisi `DB_POOL_SIZE` koneksi (default
 10, atau `pool=` di `DB_URL`), sehingga sebuah deployment membuka sampai:
@@ -354,7 +354,19 @@ Jika hasil perkaliannya terlalu besar, turunkan `DB_POOL_SIZE` lebih dulu:
 sebuah worker jarang butuh koneksi lebih banyak daripada jumlah request yang
 sedang menunggu database pada saat yang sama. Jika Anda menjalankan banyak
 instance, pasang connection pooler seperti PgBouncer di antara instance dan
-PostgreSQL.
+PostgreSQL. Deploy yang menjalankan versi baru sebelum versi lama berhenti
+dihitung dua kali.
+
+Server yang koneksinya sudah habis menolak koneksi baru (`too many clients
+already`, `Too many connections`). Pool yang masih punya koneksi lain tetap
+jalan dengan koneksi itu: query menunggu gilirannya, paling lama
+`DB_CONNECT_TIMEOUT`, sama seperti saat pool penuh; log mencatatnya sekali
+per menit, dan pool mencoba lagi ke server setelah satu detik. Pool yang tidak
+punya koneksi sama sekali menjawab `503` dengan `Retry-After`
+(`PoolExhaustedException`, yang pesannya menyebut pengaturan mana yang perlu
+diubah), dan `/up/ready` gagal, jadi versi baru belum menerima traffic sampai
+versi lama melepas koneksinya. Aplikasi tetap bisa start, dan setelahnya tidak
+perlu di-restart.
 
 SQLite adalah file, bukan server: SQLite tidak punya batas koneksi, dan bukan
 pilihan yang tepat untuk production dengan beberapa isolate (lihat

@@ -100,6 +100,8 @@ import '../../daravel/test/http/php_json_encoder_test.dart'
 import '../../daravel/test/http/php_json_test.dart' as http_php_json;
 import '../../daravel/test/http/proxy_guards_test.dart' as http_proxy_guards;
 import '../../daravel/test/http/rate_limiter_test.dart' as http_rate_limiter;
+import '../../daravel/test/http/refusal_order_test.dart'
+    as http_refusal_order;
 import '../../daravel/test/http/request_body_lifecycle_test.dart'
     as http_request_body_lifecycle;
 import '../../daravel/test/http/request_hostile_values_test.dart'
@@ -179,6 +181,8 @@ import '../../daravel/test/http/cache_unreachable_answer_test.dart'
     as http_cache_unreachable_answer;
 import '../../daravel/test/http/pool_exhausted_answer_test.dart'
     as http_pool_exhausted_answer;
+import '../../daravel/test/http/singleton_scope_socket_test.dart'
+    as http_singleton_scope_socket;
 import '../../daravel/test/http/request_timeout_report_test.dart'
     as http_request_timeout_report;
 import '../../daravel/test/conformance/http_conformance_test.dart'
@@ -339,6 +343,7 @@ void main() {
   group('http/php_json_test.dart', http_php_json.main);
   group('http/proxy_guards_test.dart', http_proxy_guards.main);
   group('http/rate_limiter_test.dart', http_rate_limiter.main);
+  group('http/refusal_order_test.dart', http_refusal_order.main);
   group(
     'http/request_body_lifecycle_test.dart',
     http_request_body_lifecycle.main,
@@ -421,6 +426,10 @@ void main() {
   group(
     'http/pool_exhausted_answer_test.dart',
     http_pool_exhausted_answer.main,
+  );
+  group(
+    'http/singleton_scope_socket_test.dart',
+    http_singleton_scope_socket.main,
   );
   group(
     'http/request_timeout_report_test.dart',

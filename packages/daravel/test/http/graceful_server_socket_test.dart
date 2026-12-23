@@ -180,6 +180,50 @@ void main() {
     await socket.finish();
   });
 
+  test('on the last call it takes in as many as may wait, and hands them on '
+      'a few at a time', () async {
+    final socket = await GracefulServerSocket.bind(
+      '127.0.0.1',
+      0,
+      shared: true,
+    );
+    final taken = <Socket>[];
+    var others = 0;
+    var most = 0;
+    var sinceLast = 0;
+    socket.listen((connection) {
+      taken.add(connection);
+      most = max(most, ++sinceLast);
+    });
+    final ports = ReceivePort();
+    final clients = await Isolate.spawn(_connectMany, (
+      ports.sendPort,
+      socket.port,
+    ));
+    await ports.first;
+    // Nothing is accepted meanwhile.
+    sleep(const Duration(milliseconds: 900));
+    final turns = Timer.periodic(Duration.zero, (_) {
+      others++;
+      sinceLast = 0;
+    });
+    await socket.stopAccepting();
+    turns.cancel();
+    clients.kill(priority: Isolate.immediate);
+    expect(socket.accepted, greaterThanOrEqualTo(400));
+    expect(
+      socket.accepted,
+      lessThanOrEqualTo(GracefulServerSocket.mostWaiting + 64),
+    );
+    expect(taken, hasLength(socket.accepted));
+    expect(most, lessThanOrEqualTo(4 * GracefulServerSocket.portion));
+    expect(others, greaterThan(5));
+    for (final end in taken) {
+      end.destroy();
+    }
+    await socket.finish();
+  }, testOn: 'linux');
+
   test('a shared port is free once all of its listeners have closed', () async {
     final socket = await GracefulServerSocket.bind(
       '127.0.0.1',
@@ -230,12 +274,16 @@ Future<void> _lateServer(SendPort ports) async {
   sleep(const Duration(seconds: 1));
 }
 
-/// Tells that it begins, opens 200 connections, and keeps them.
-Future<void> _connect((SendPort, int) to) async {
+Future<void> _connect((SendPort, int) to) => _open(to, 200);
+
+Future<void> _connectMany((SendPort, int) to) => _open(to, 1500);
+
+/// Tells that it begins, opens [count] connections, and keeps them.
+Future<void> _open((SendPort, int) to, int count) async {
   final (ports, port) = to;
   ports.send(null);
   final sockets = await Future.wait([
-    for (var n = 0; n < 200; n++) Socket.connect('127.0.0.1', port),
+    for (var n = 0; n < count; n++) Socket.connect('127.0.0.1', port),
   ]);
   await Future<void>.delayed(const Duration(minutes: 1));
   for (final socket in sockets) {

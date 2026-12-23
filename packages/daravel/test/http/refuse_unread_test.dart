@@ -217,6 +217,7 @@ void main() {
         socket.listen((_) {
           handed++;
           socket.add(answer);
+          RequestFramingSocket.handing!.answered();
         });
       });
       final one = await Socket.connect('127.0.0.1', server.port);
@@ -250,6 +251,7 @@ void main() {
       socket.listen((_) {
         handed++;
         socket.add(answer);
+        RequestFramingSocket.handing!.answered();
       });
     });
     final one = await Socket.connect('127.0.0.1', server.port);

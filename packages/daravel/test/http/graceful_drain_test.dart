@@ -100,15 +100,14 @@ Future<void> otherIsolate(List<Object> args) async {
   (args[1] as SendPort).send(control.sendPort);
 }
 
-/// Says that it begins, sends 400 requests, each on a connection of its own,
-/// and says what came back.
-Future<void> _ask((SendPort, int) to) async {
-  final (said, port) = to;
-  said.send(null);
-  said.send(
+/// Says that it begins, sends [count] requests for [path], each on a
+/// connection of its own, and says what came back.
+Future<void> _ask(({SendPort to, int port, String path, int count}) ask) async {
+  ask.to.send(null);
+  ask.to.send(
     await Future.wait([
-      for (var n = 0; n < 400; n++)
-        requestWhen(port, Future<void>.value(), path: '/ping'),
+      for (var n = 0; n < ask.count; n++)
+        requestWhen(ask.port, Future<void>.value(), path: ask.path),
     ]),
   );
 }
@@ -121,6 +120,11 @@ Application drainApp() =>
           apiPrefix: '',
           api: (router) => router
             ..get('/ping', (_) => 'pong')
+            // Half a second for a hundred of them, whatever else waits.
+            ..get('/busy', (_) {
+              sleep(const Duration(milliseconds: 5));
+              return 'busy';
+            })
             ..get('/slow', (_) async {
               await Future<void>.delayed(const Duration(milliseconds: 800));
               return 'slow';
@@ -256,6 +260,7 @@ void main() {
       Duration drainGrace = const Duration(milliseconds: 250),
       Duration drainDelay = Duration.zero,
       Duration shutdownTimeout = const Duration(seconds: 5),
+      int? maxInFlight,
       Logger? logger,
     }) async {
       final app = drainApp();
@@ -270,6 +275,7 @@ void main() {
           shutdownTimeout: shutdownTimeout,
           drainGrace: drainGrace,
           drainDelay: drainDelay,
+          maxInFlight: maxInFlight,
         ),
         kernel: app.kernel,
         logger: logger ?? Logger(minimumLevel: LogLevel.critical),
@@ -403,7 +409,12 @@ void main() {
         'well, with Connection: close', () async {
       final (_, engine) = await serving();
       final ports = ReceivePort();
-      final clients = await Isolate.spawn(_ask, (ports.sendPort, engine.port!));
+      final clients = await Isolate.spawn(_ask, (
+        to: ports.sendPort,
+        port: engine.port!,
+        path: '/ping',
+        count: 400,
+      ));
       addTearDown(() {
         clients.kill(priority: Isolate.immediate);
         ports.close();
@@ -422,6 +433,83 @@ void main() {
         answers.every((a) => a.toLowerCase().contains('connection: close')),
         isTrue,
       );
+    });
+
+    test('one deadline covers those it takes in: SHUTDOWN_TIMEOUT', () async {
+      if (dartIoOnly('the native engines take them in at once')
+          case final why?) {
+        markTestSkipped(why);
+        return;
+      }
+      final (_, engine) = await serving(
+        shutdownTimeout: const Duration(milliseconds: 600),
+      );
+      final ports = ReceivePort();
+      final clients = await Isolate.spawn(_ask, (
+        to: ports.sendPort,
+        port: engine.port!,
+        path: '/busy',
+        count: 500,
+      ));
+      addTearDown(() {
+        clients.kill(priority: Isolate.immediate);
+        ports.close();
+      });
+      final said = StreamIterator(ports);
+      await said.moveNext();
+      sleep(const Duration(milliseconds: 800));
+      final watch = Stopwatch()..start();
+      await engine.stop();
+      // Two and a half seconds of work.
+      expect(watch.elapsedMilliseconds, lessThan(1100));
+      await said.moveNext();
+      final answers = said.current as List<String>;
+      expect(answers.where((a) => a.contains('200 OK')), isNotEmpty);
+    });
+
+    test('a WebSocket handshake read during the drain is upgraded as well '
+        'where any other request is refused for HTTP_MAX_IN_FLIGHT', () async {
+      if (dartIoOnly('relic_native serves no WebSocket') case final why?) {
+        markTestSkipped(why);
+        return;
+      }
+      final (_, engine) = await serving(maxInFlight: 1);
+      final port = engine.port!;
+      final client = HttpClient();
+      addTearDown(() => client.close(force: true));
+      final slow = client
+          .getUrl(Uri.parse('http://127.0.0.1:$port/slow'))
+          .then((request) => request.close());
+      await until(() => engine.inFlight == 1, 'the slow request');
+      Future<String> ask(String head) async {
+        final socket = await Socket.connect(InternetAddress.loopbackIPv4, port);
+        try {
+          // Half of it, so the server has taken the connection.
+          socket.write('GET /ws HTTP/1.1\r\n');
+          await socket.flush();
+          await Future<void>.delayed(const Duration(milliseconds: 250));
+          socket.write(head);
+          final bytes = await socket
+              .fold<List<int>>(<int>[], (all, chunk) => all..addAll(chunk))
+              .timeout(const Duration(seconds: 10));
+          return latin1.decode(bytes);
+        } finally {
+          socket.destroy();
+        }
+      }
+
+      final handshake = ask(
+        'Host: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n'
+        'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n'
+        'Sec-WebSocket-Version: 13\r\n\r\n',
+      );
+      final other = ask('Host: x\r\n\r\n');
+      await Future<void>.delayed(const Duration(milliseconds: 150));
+      final stopping = engine.stop();
+      expect(await handshake, startsWith('HTTP/1.1 101'));
+      expect(await other, startsWith('HTTP/1.1 503'));
+      expect((await slow).statusCode, 200);
+      await stopping;
     });
 
     test('a WebSocket handshake read during the drain is upgraded and told '

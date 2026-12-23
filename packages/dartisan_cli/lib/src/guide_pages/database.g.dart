@@ -1025,7 +1025,7 @@ What it costs is that a connection in trouble has more than one read on it:
 | What happens, with 64 readers | Off | `8` |
 |---|---|---|
 | The server ends a connection (`pg_terminate_backend`, a restart, a failover that shuts down cleanly), 125 times | 82 reads failed | 15 reads failed |
-| One connection freezes, or the network drops it without a word | 1 read fails | up to 8 reads fail |
+| One connection freezes or is cut without a goodbye (the network, a crash of the server, a pooler that closes it) | 1 read fails | up to 8 reads fail |
 
 In the first case PostgreSQL says goodbye, and that tells which reads it had
 not begun to execute (it may have planned them). Those run once more, on a
@@ -1033,7 +1033,7 @@ connection of their own and within the time they had;
 `db_pool_reads_sent_again_total` counts them. In the second case
 nothing tells whether a read has run, and a `SELECT` can write without showing it
 (through a view that calls a function, say). So Daravel does not send it again,
-and you get the error.
+and you get the error. With the setting off, no read is ever sent again.
 
 Two more things to know:
 
@@ -2353,9 +2353,14 @@ application. A query, or the start of a transaction, then throws
 | Server | What counts |
 |---|---|
 | every one | a refused, reset or lost connection, no route to the host, a login that did not end within `DB_CONNECT_TIMEOUT` |
-| PostgreSQL | `57P01`, `57P02`, `57P03` (it stops, crashed, starts), `53300` (too many connections) |
-| MySQL, MariaDB | 1040, 1203 and 1226 for `max_user_connections` (too many connections), 1053 (it stops), 1927, 3169 and 4031 (the session was ended), and a lost connection, which the C client numbers 2006 and 2013 |
+| PostgreSQL | `57P01`, `57P02`, `57P03` (it stops, crashed, starts) |
+| MySQL, MariaDB | 1053 (it stops), 1927, 3169 and 4031 (the session was ended), and a lost connection, which the C client numbers 2006 and 2013 |
 | SQLite | nothing: it has no server. A busy or locked database is another transaction (`attempts:`), and a file that does not open is a mistake |
+
+A server that is there and has no connection left is not gone: a pool that has
+others waits for these, and one that has none throws a
+[`PoolExhaustedException`](operations.md#database-connections),
+which is a `503` too.
 
 A request that does not catch it is answered `503` with `Retry-After` and
 `{"message": "Service Unavailable"}`, as for a full pool or a Redis that is

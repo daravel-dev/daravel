@@ -106,11 +106,12 @@ final class GoogleOAuth {
     if (_revoked[refreshToken] case final GoogleException revoked) {
       throw revoked;
     }
-    final refreshing = _refreshing[refreshToken] ??= SharedResult(
+    final refreshing = _refreshing[refreshToken] ??= SharedResult.detached(
       () => _token('Refresh the access token', {
         'grant_type': 'refresh_token',
         'refresh_token': refreshToken,
       }),
+      name: 'google token',
     );
     final GoogleToken fresh;
     try {
