@@ -425,6 +425,101 @@ void main() {
       expect(await pidOf(driver), pid);
     });
 
+    group('and that the server stopped by itself', () {
+      late PostgresDriver driver;
+      late ChaosProxy chaos;
+      late int pid;
+
+      /// The server gives a statement 400 ms, the client 300, and its cancel
+      /// goes [cancel]: the 57014 is the server's own.
+      Future<void> begin(String cancel) async {
+        final admin = await open();
+        const role = 'edges_impatient';
+        await admin.unprepared('DROP ROLE IF EXISTS $role');
+        await admin.unprepared("CREATE ROLE $role LOGIN PASSWORD 'secret'");
+        await admin.unprepared("ALTER ROLE $role SET statement_timeout = 400");
+        chaos = await proxy();
+        driver = PostgresDriver(
+          host: uri.host,
+          port: chaos.port,
+          database: database,
+          username: role,
+          password: 'secret',
+          maxConnections: 1,
+          connectTimeout: const Duration(seconds: 1),
+          queryTimeout: const Duration(milliseconds: 300),
+        );
+        await driver.connect();
+        addTearDown(() async {
+          await driver.close();
+          await admin.unprepared('DROP ROLE $role');
+        });
+        pid = await pidOf(driver);
+        await chaos.arm(Chaos(cancel: cancel, cancelMs: 500));
+      }
+
+      /// Longer than the cancel is on its way, in statements that have time.
+      Future<void> goOn(QueryExecutor on) async {
+        for (var i = 0; i < 10; i++) {
+          await on.select('SELECT pg_sleep(0.1)::text AS b');
+        }
+      }
+
+      Future<void> tooLong(QueryExecutor on) => expectLater(
+        on.select('SELECT pg_sleep(5)'),
+        throwsA(isA<TimeoutException>()),
+      );
+
+      test(
+        'is not left to the next user before that cancel is through',
+        () async {
+          await begin('late');
+          await tooLong(driver);
+          await goOn(driver);
+          expect((await chaos.stats())['cancels'], 1);
+          expect(await pidOf(driver), pid);
+        },
+      );
+
+      test('nor after its transaction', () async {
+        await begin('late');
+        await expectLater(
+          driver.transaction((tx) => tx.select('SELECT pg_sleep(5)')),
+          throwsA(isA<TimeoutException>()),
+        );
+        await goOn(driver);
+        expect((await chaos.stats())['cancels'], 1);
+        expect(await pidOf(driver), pid);
+      });
+
+      test('and its transaction goes on from a savepoint', () async {
+        await begin('late');
+        await driver.transaction((tx) async {
+          await tx.execute('SAVEPOINT a');
+          await tooLong(tx);
+          await tx.execute('ROLLBACK TO SAVEPOINT a');
+          await goOn(tx);
+        });
+        expect((await chaos.stats())['cancels'], 1);
+        expect(await pidOf(driver), pid);
+      });
+
+      for (final inTransaction in [false, true]) {
+        test('goes to nobody when that cancel never gets through'
+            '${inTransaction ? ', after its transaction' : ''}', () async {
+          await begin('swallow');
+          await expectLater(
+            inTransaction
+                ? driver.transaction((tx) => tx.select('SELECT pg_sleep(5)'))
+                : driver.select('SELECT pg_sleep(5)'),
+            throwsA(isA<TimeoutException>()),
+          );
+          await goOn(driver);
+          expect(await pidOf(driver), isNot(pid));
+        });
+      }
+    });
+
     for (final cancel in ['late', 'swallow']) {
       test('ends its transaction first, and well ($cancel)', () async {
         final chaos = await proxy();

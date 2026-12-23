@@ -1,6 +1,6 @@
 ### Fixed
 
-- PostgreSQL: a statement that the server has answered is told as it was answered. When its time limit passed just before and the cancel hung, it was reported as `Query timed out and could not be canceled`, though its rows were written. A connection whose cancel may still be on its way is closed after its work, so that the cancel cannot stop a query of somebody else.
+- PostgreSQL: a statement that the server has answered is told as it was answered. When its time limit passed just before and the cancel hung, it was reported as `Query timed out and could not be canceled`, though its rows were written. A connection whose cancel may still be on its way is closed after its work, so that the cancel cannot stop a query of somebody else; after a statement that the server stopped, for this cancel or for its own `statement_timeout`, the next one waits until the cancel is through.
 - PostgreSQL: a statement that fails each time it runs (a unique violation) counts in `DB_STATEMENT_CACHE_SIZE`; a connection could keep any number of those on the server.
 - PostgreSQL: a query that a connection keeps reads a temporary table that was made after it and has the name of its table. It went on reading the table behind that.
 - PostgreSQL: a value that the server refuses (`22P02` and the like) no longer costs a connection its kept statement, and a missing privilege (`42501`) no longer costs the whole pool all of them. A kept statement that ran while another connection changed a table is prepared again before it is used in a transaction.
