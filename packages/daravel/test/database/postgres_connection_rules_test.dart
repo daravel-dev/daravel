@@ -36,6 +36,65 @@ void main() {
     onOpen: onOpen ?? (_) async {},
   );
 
+  group('A statement that is answered while its cancel is on its way', () {
+    late FakePostgres fake;
+    late FakeTransactions server;
+    late FakeSession session;
+
+    /// Completes when the cancel is there, and what lets it go on.
+    late Completer<void> came;
+    late Completer<void> passedOn;
+
+    Future<PgWireConnection> open({
+      Duration connectTimeout = const Duration(seconds: 2),
+    }) async {
+      came = Completer<void>();
+      passedOn = Completer<void>();
+      server = FakeTransactions(
+        errors: {
+          'slow': () async {
+            await came.future;
+            return null;
+          },
+        },
+      );
+      fake = await FakePostgres.start(
+        onBatch: (one, last) {
+          session = one;
+          return last == ''
+              ? one.send(Reply.trusted)
+              : server.answer(one, last);
+        },
+        onCancel: (_) {
+          came.complete();
+          return passedOn.future;
+        },
+      );
+      addTearDown(fake.stop);
+      final connection = PgWireConnection(
+        settings(fake, connectTimeout: connectTimeout),
+        PgStatements(),
+      );
+      await connection.connect();
+      addTearDown(() => connection.close(force: true));
+      return connection;
+    }
+
+    const short = Duration(milliseconds: 50);
+
+    test('keeps its answer when the connection ends', () async {
+      final connection = await open();
+      final slow = connection.execute('slow', const [], timeout: short);
+      final next = connection.execute('next', const []);
+      unawaited(expectLater(next, throwsA(isA<pg.PgException>())));
+      await came.future;
+      await Future<void>.delayed(wait);
+      session.socket.destroy();
+      expect(await slow, 0);
+      await next.then((_) {}, onError: (_) {});
+    });
+  });
+
   Future<PgWireConnection> connected(FakeTransactions server) async {
     final fake = await FakePostgres.start(
       onBatch: (session, last) => last == ''

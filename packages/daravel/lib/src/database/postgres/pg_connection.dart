@@ -2034,7 +2034,9 @@ final class PgWireConnection implements PgConnection {
     final isLastWord = cause is PgServerError && cause.isEndOfSession;
     for (final call in lost) {
       if (!call.isDropped) {
-        call.error ??= cause;
+        if (!call.answered) {
+          call.error ??= cause;
+        }
         if (isLastWord && !call.bound && identical(call.error, cause)) {
           call.error = PgNotRun(cause, wasSent: true);
         }
@@ -2093,7 +2095,10 @@ final class PgWireConnection implements PgConnection {
     _active = null;
     if (active == null || !active.hasCommitted) {
       _transaction?.failure ??= cause;
-      active?.error ??= cause;
+      // One that only waits for its cancel has its answer, and that stays.
+      if (active != null && !active.answered) {
+        active.error ??= cause;
+      }
     }
     final waiting = _queue.toList();
     _queue.clear();
