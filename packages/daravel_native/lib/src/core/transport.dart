@@ -196,11 +196,10 @@ final class _Server implements daravel.ServerTransportListener, CoreHttpEvents {
         ..answer(
           data.getUint64(at + 8, Endian.little),
           400,
-          const {
-            'content-type': ['application/json; charset=utf-8'],
-            'cache-control': ['no-store'],
-          }.entries,
-          '{"message":"Bad Request"}'.codeUnits,
+          CoreFields()
+            ..add('content-type', 'application/json; charset=utf-8')
+            ..add('cache-control', 'no-store'),
+          NativeCore.own('{"message":"Bad Request"}'.codeUnits),
           contentLength: 25,
           close: true,
         );
@@ -409,33 +408,44 @@ final class _Exchange implements daravel.ServerTransportUpgradable {
         response.close ||
         response.status == 413 ||
         (_incoming != null && !_incoming.isReadToEnd);
-    final fields = response.headers.entries.where((field) {
-      switch (field.key) {
+    final fields = CoreFields();
+    for (final MapEntry(key: name, value: values) in response.headers.entries) {
+      switch (name) {
         case 'connection':
-          if (!field.value.any(_saysClose)) return !close;
-          close = true;
-          return false;
+          if (values.any(_saysClose)) {
+            close = true;
+            continue;
+          }
+          if (close) continue;
         case 'content-length' || 'transfer-encoding':
-          return false;
+          continue;
       }
-      return true;
-    }).toList();
-    final bytes = response.bytes;
-    if (!response.hasBody ||
-        method == 'HEAD' ||
-        (response.stream == null &&
-            (declared == null || declared == (bytes?.length ?? 0)))) {
-      final whole = response.hasBody && method != 'HEAD';
+      for (final value in values) {
+        fields.add(name, value);
+      }
+    }
+    final whole = response.hasBody && method != 'HEAD';
+    final Uint8List? bytes;
+    final int length;
+    try {
+      final body = response.bytes;
+      bytes = whole && body != null ? NativeCore.own(body) : null;
+      length = (bytes ?? body)?.length ?? 0;
+    } catch (_) {
+      _responding = false;
+      rethrow;
+    }
+    if (!whole ||
+        (response.stream == null && (declared == null || declared == length))) {
       if (!_isGone) {
         try {
           core.answer(
             _id,
             response.status,
             fields,
-            whole ? bytes ?? const <int>[] : const <int>[],
+            bytes ?? NativeCore.none,
             contentLength: response.hasBody
-                ? declared ??
-                      (response.stream == null ? bytes?.length ?? 0 : null)
+                ? declared ?? (response.stream == null ? length : null)
                 : null,
             close: close,
           );
@@ -460,7 +470,7 @@ final class _Exchange implements daravel.ServerTransportUpgradable {
         _id,
         response.status,
         fields,
-        const <int>[],
+        NativeCore.none,
         contentLength: declared,
         close: close,
         inParts: true,
@@ -647,12 +657,16 @@ final class _Outgoing {
 
   void _add(List<int> chunk) {
     if (_isEnded) return;
-    final int length;
+    final Uint8List bytes;
     try {
-      length = chunk.length;
+      bytes = NativeCore.own(chunk);
     } on Object catch (error, stackTrace) {
+      // A chunk that is no bytes.
       return _failed(error, stackTrace);
     }
+    // A list of an application's making may have ended it meanwhile.
+    if (_isEnded) return;
+    final length = bytes.length;
     if (length == 0) return;
     _sent += length;
     if (_declared case final declared? when _sent > declared) {
@@ -667,9 +681,9 @@ final class _Outgoing {
     _unflushed += length;
     final wait = _unflushed >= _most && !_waits;
     try {
-      _exchange._server._core.part(_exchange._id, chunk, tell: wait);
+      _exchange._server._core.part(_exchange._id, bytes, tell: wait);
     } on Object catch (error, stackTrace) {
-      // A chunk that is no bytes.
+      // More of them than a record can say.
       return _failed(error, stackTrace);
     }
     if (wait) {
@@ -696,7 +710,7 @@ final class _Outgoing {
         StackTrace.current,
       );
     }
-    _exchange._server._core.part(_exchange._id, const <int>[], last: true);
+    _exchange._server._core.part(_exchange._id, NativeCore.none, last: true);
     end();
   }
 
