@@ -739,7 +739,7 @@ final class HttpClientFactory {
     CancellationToken? token, {
     bool keep = true,
   }) {
-    _refuseDeclared(incoming, maxBytes, url);
+    _refuseDeclared(incoming, maxBytes, url, outgoing.method);
     final done = Completer<Uint8List>();
     final body = BytesBuilder(copy: false);
     late final StreamSubscription<List<int>> subscription;
@@ -812,7 +812,11 @@ final class HttpClientFactory {
     io.HttpClientResponse incoming,
     int? maxBytes,
     Uri url,
+    String method,
   ) {
+    if (method.toUpperCase() == 'HEAD' || incoming.statusCode == 304) {
+      return; // Without a body: it says what a GET would give.
+    }
     if (maxBytes != null && incoming.contentLength > maxBytes) {
       _closeUnread(incoming);
       throw ResponseTooLargeException(url, maxBytes);
@@ -839,7 +843,7 @@ final class HttpClientFactory {
     CancellationToken? token,
     void Function() onReceived,
   ) async {
-    _refuseDeclared(incoming, maxBytes, url);
+    _refuseDeclared(incoming, maxBytes, url, outgoing.method);
     var written = 0;
     Object? fromNetwork;
     StreamSubscription<List<int>>? subscription;
