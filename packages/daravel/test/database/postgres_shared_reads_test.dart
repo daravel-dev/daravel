@@ -973,7 +973,7 @@ void main() {
                       _Closes(() => connection.close(force: true)),
                     )
                   : i,
-            ]),
+            ])..ignore(), // Told before all() listens.
         ]);
         expect(
           await got.timeout(const Duration(seconds: 3)),

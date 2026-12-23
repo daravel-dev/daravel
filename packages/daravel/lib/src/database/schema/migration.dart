@@ -416,8 +416,13 @@ final class Migrator {
       await body();
       return true;
     }
+    // `daravel_mysql` asks for it: a migration that ends the transaction, by
+    // a dump with a COMMIT in it for one, goes on and is recorded, as after a
+    // CREATE TABLE.
+    Future<void> run() =>
+        runZoned(body, zoneValues: const {#daravelMigration: true});
     if (held == null) {
-      await _db.transaction(body);
+      await _db.transaction(run);
       return true;
     }
     var skipped = false;
@@ -432,7 +437,7 @@ final class Migrator {
         // take two names for one.
         final recorded = (await _ranNames()).contains(migration.name);
         if (recorded == whenRecorded) {
-          await body();
+          await run();
         } else {
           skipped = true;
         }

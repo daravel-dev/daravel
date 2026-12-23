@@ -42,12 +42,23 @@ abstract final class _Call<T> {
   });
 
   final PgStatement statement;
-  final List<Object?> parameters;
-  final _Want want;
 
-  /// Where its caller is: the code of a value (`toJson`) may ask who that is,
-  /// and it runs when the statement is written, often on behalf of another.
-  final Zone zone = Zone.current;
+  /// Its values: the list of its caller, for one that is written within its
+  /// call, and else what that held then ([PgWriter.frozen]).
+  List<Object?> parameters;
+  bool isFrozen = false;
+
+  /// Makes [parameters] its own; [values] are what they are sent as, if that is
+  /// known.
+  List<Object?> freeze([List<Object?>? values]) {
+    if (!isFrozen) {
+      parameters = PgWriter.frozen(parameters, values);
+      isFrozen = true;
+    }
+    return parameters;
+  }
+
+  final _Want want;
 
   /// The work it belongs to, for one that shares its connection: cancelled
   /// before it is sent, it is not.
@@ -322,6 +333,9 @@ final class PgWireConnection implements PgConnection {
   Object? _closeError;
   final Completer<void> _closed = Completer<void>();
 
+  /// Fails with what ended the connection while it opens.
+  final Completer<void> _ended = Completer<void>();
+
   /// `I`, `T` or `E`, of the last ReadyForQuery.
   int _status = _idle;
   static const int _idle = 0x49, _failed = 0x45, _inTransaction = 0x54;
@@ -376,6 +390,10 @@ final class PgWireConnection implements PgConnection {
   /// has the connection may go on, but it goes to nobody else.
   bool isSpent = false;
 
+  /// Whether nothing is sent, because the cancel of a statement that has its
+  /// answer is on its way, and would hit the next one.
+  bool _isBlocked = false;
+
   /// Whether it may hold an advisory lock of the session.
   bool get mayHoldLocks => _session.mayHoldLocks;
 
@@ -427,7 +445,9 @@ final class PgWireConnection implements PgConnection {
       await loggedIn.future;
       _loggingIn = null;
       _login = null;
-      await _settings.onOpen(this);
+      // It may wait for something else than this connection, which then ends
+      // without a word to it.
+      await Future.any([_settings.onOpen(this), _ended.future]);
       _session.clear();
     } catch (error) {
       _shut(error);
@@ -1046,12 +1066,9 @@ final class PgWireConnection implements PgConnection {
     _cancelling = null;
     if (cancelling != null && call.cancelSent) {
       // The cancel may still be on its way, also when the server stopped it: a
-      // `statement_timeout` and an administrator give the same 57014. An answer
-      // does not wait for it, so nobody else gets this connection.
-      final isStopped = _isStopped(call);
-      isSpent = isSpent || !isStopped;
-      if (isStopped || _transaction != null || _queue.isNotEmpty) {
-        // What follows waits until the server has passed it on.
+      // `statement_timeout` and an administrator give the same 57014. What
+      // follows waits until the server has passed it on.
+      if (_isStopped(call)) {
         unawaited(
           cancelling.whenComplete(() {
             if (identical(_active, call)) {
@@ -1061,6 +1078,15 @@ final class PgWireConnection implements PgConnection {
         );
         return;
       }
+      // An answer does not wait for it, so nobody else gets this connection.
+      isSpent = true;
+      _isBlocked = true;
+      unawaited(
+        cancelling.whenComplete(() {
+          _isBlocked = false;
+          _next();
+        }),
+      );
     }
     _finished(call);
   }
@@ -1215,6 +1241,8 @@ final class PgWireConnection implements PgConnection {
         _tooLate(call);
         return _failedAtOnce(null, call.error!, StackTrace.empty);
       }
+      call.freeze();
+      _checkOpen(); // The code of a value may have closed it.
       call
         ..hasCaller = true
         ..caller = CancellationToken.current;
@@ -1226,9 +1254,11 @@ final class PgWireConnection implements PgConnection {
     // Not ahead of those that wait: one that fails before it is sent tells its
     // caller at once, with the others still in the queue. A ROLLBACK that
     // overtook them would leave them to run outside the transaction.
-    if (_active == null && _queue.isEmpty) {
+    if (_active == null && _queue.isEmpty && !_isBlocked) {
       isLate ? _tooLate(call) : _start(call);
     } else {
+      call.freeze();
+      _checkOpen(); // The code of a value may have closed it.
       _queue.add(call);
       _alarm.by(call.deadline);
     }
@@ -1247,9 +1277,7 @@ final class PgWireConnection implements PgConnection {
     if (transaction != null && transaction.isOver && !isLast) {
       throw _closeError ?? pg.PgException(_transactionOver);
     }
-    if (_isClosed) {
-      throw _whyClosed;
-    }
+    _checkOpen();
     if (!identical(transaction, _transaction)) {
       throw pg.PgException(
         transaction == null
@@ -1257,6 +1285,16 @@ final class PgWireConnection implements PgConnection {
                   '`runTx` call: use the session passed to the callback.'
             : _transactionOver,
       );
+    }
+    if (transaction != null && !transaction.isOfMigration) {
+      // Asked here, in the call: a statement that waits is written elsewhere.
+      transaction.isOfMigration = Zone.current[#daravelMigration] != null;
+    }
+  }
+
+  void _checkOpen() {
+    if (_isClosed) {
+      throw _reads == null ? _whyClosed : PgNotRun(_whyClosed);
     }
   }
 
@@ -1267,8 +1305,14 @@ final class PgWireConnection implements PgConnection {
       'Session or transaction has already finished, did you forget to await a '
       'statement?';
 
+  static const String _endedItself =
+      'The body of the transaction has ended it with a statement of its own '
+      '(COMMIT, ROLLBACK or the like), and nothing more of it is sent: that '
+      'would be saved alone. Return from the body to commit, and throw to '
+      'roll back.';
+
   void _next() {
-    while (_active == null && _queue.isNotEmpty) {
+    while (_active == null && _queue.isNotEmpty && !_isBlocked) {
       final call = _queue.removeFirst();
       if (call.transaction case final transaction?
           when call.cancellable &&
@@ -1294,6 +1338,13 @@ final class PgWireConnection implements PgConnection {
         _unsentOf(call);
         return;
       }
+      if (transaction.begun && _status == _idle && !transaction.isOfMigration) {
+        // Asked here, for it may have waited behind the one that ended it. The
+        // transaction fails too, though its body catches this.
+        call.error = transaction.lost ??= pg.PgException(_endedItself);
+        _unsentOf(call);
+        return;
+      }
       if (call.simple && call.paying.isEmpty && transaction.owed.isNotEmpty) {
         // A script is parsed as a whole: a mistake in it would also stop a
         // BEGIN in front of it. So what is owed goes alone, and it is next.
@@ -1303,16 +1354,20 @@ final class PgWireConnection implements PgConnection {
           _tooLate(call);
           return;
         }
-        _queue.addFirst(call);
-        call = call.payer =
+        final owed = transaction.owed.toList();
+        final payer =
             _ScriptCall(
-                _statements.of('${transaction.owed.join(';')};'),
+                _statements.of('${owed.map((one) => one.sql).join(';')};'),
                 min(call.deadline, latest),
                 transaction,
               )
-              ..paying = _owedBy(transaction)
+              ..paying = owed
               ..work = call.work
               ..latest = latest;
+        // Nothing can fail from here on: the script would wait for ever.
+        call.payer = payer;
+        _queue.addFirst(call);
+        call = payer;
       }
     }
     _active = call;
@@ -1387,15 +1442,6 @@ final class PgWireConnection implements PgConnection {
   }
 
   void _writeTo(PgWriter writer, _Call<Object?> call) {
-    if (identical(call.zone, Zone.current) ||
-        !PgWriter.hasCode(call.parameters)) {
-      _writeHere(writer, call);
-    } else {
-      call.zone.run(() => _writeHere(writer, call));
-    }
-  }
-
-  void _writeHere(PgWriter writer, _Call<Object?> call) {
     final statement = call.statement;
     final transaction = call.transaction;
     if (call.simple) {
@@ -1408,8 +1454,10 @@ final class PgWireConnection implements PgConnection {
     }
     final owed = transaction == null || transaction.owed.isEmpty
         ? const <PgStatement>[]
-        : _owedBy(transaction);
-    final parameters = PgWriter.parametersOf(call.parameters);
+        : transaction.owed.toList(growable: false);
+    var parameters = call.isFrozen
+        ? call.parameters
+        : PgWriter.parametersOf(call.parameters);
     final kept = _prepared[statement.sql];
     // Those on their way take a place too.
     final isFull =
@@ -1430,6 +1478,8 @@ final class PgWireConnection implements PgConnection {
         ..generation = _statements.generation;
       String? oldest;
       if (kept != null && kept.generation == _statements.generation) {
+        // It is written again when the server has it no more ([_ready]).
+        parameters = call.freeze(parameters);
         if (_prepared.length >= _settings.keptStatements) {
           // The one used longest ago goes first when another needs room.
           _prepared.remove(statement.sql);
@@ -1519,10 +1569,6 @@ final class PgWireConnection implements PgConnection {
     }
   }
 
-  List<PgStatement> _owedBy(_WireTransaction transaction) => [
-    for (final sql in transaction.owed) _statements.of(sql),
-  ];
-
   /// Whether the statement of [call] is prepared by name: one that comes
   /// again and again, on a connection that has its backend to itself.
   bool _keeps(_Call<Object?> call, List<Object?> parameters) {
@@ -1540,7 +1586,7 @@ final class PgWireConnection implements PgConnection {
       return false;
     }
     for (final value in parameters) {
-      if (value is pg.TypedValue) {
+      if (PgWriter.isTyped(value)) {
         return false;
       }
     }
@@ -1675,12 +1721,12 @@ final class PgWireConnection implements PgConnection {
         await events.cancel();
       }().timeout(limit);
     } catch (_) {
-      if (!call.answered) {
-        // The statement may still be running, and a cancel may still come: the
-        // connection cannot be used again.
+      if (!call.answered || call.cancelSent) {
+        // The statement may still be running, or the cancel may still come and
+        // hit another: the connection cannot be used again.
+        isSpent = true;
         _shut(pg.PgException('Query cancellation failed; connection closed.'));
       }
-      isSpent = isSpent || call.cancelSent; // It may still come.
     } finally {
       gaveUp = true;
       if (socket case final socket?) {
@@ -1741,14 +1787,6 @@ final class PgWireConnection implements PgConnection {
     }
   }
 
-  /// The code of a value, of this read or of one before it in the batch, may
-  /// close the connection.
-  void _checkSendable() {
-    if (_isClosed) {
-      throw PgNotRun(_whyClosed);
-    }
-  }
-
   void _sendReads(_Reads reads) {
     reads.isPlanned = false;
     if (_active != null || _isClosed || reads.waiting.isEmpty) {
@@ -1773,13 +1811,11 @@ final class PgWireConnection implements PgConnection {
         }
         final before = writer.length;
         try {
-          _checkSendable();
           call.caller?.throwIfCancelled();
           call
             ..closes = 0
             ..number = _number;
           _writeTo(writer, call);
-          _checkSendable();
           _number = (_number + 1) % _numbers;
         } catch (error) {
           // A value that cannot be sent: nothing of this one is.
@@ -2017,7 +2053,9 @@ final class PgWireConnection implements PgConnection {
     final isLastWord = cause is PgServerError && cause.isEndOfSession;
     for (final call in lost) {
       if (!call.isDropped) {
-        call.error ??= cause;
+        if (!call.answered) {
+          call.error ??= cause;
+        }
         if (isLastWord && !call.bound && identical(call.error, cause)) {
           call.error = PgNotRun(cause, wasSent: true);
         }
@@ -2039,9 +2077,9 @@ final class PgWireConnection implements PgConnection {
   /// [force].
   Future<void> close({bool force = false}) async {
     if (!force) {
-      while (!_isClosed && _active != null) {
+      while (!_isClosed && (_active != null || _queue.isNotEmpty)) {
         // One whose caller was told before its answer came is over already.
-        await (_reads == null ? _active!.over : quiet);
+        await (_reads == null ? (_active ?? _queue.last).over : quiet);
       }
       if (!_isClosed && _socket != null && _unsent == null) {
         _flush(_writer..terminate());
@@ -2072,11 +2110,17 @@ final class PgWireConnection implements PgConnection {
     if (_loggingIn case final waiting? when !waiting.isCompleted) {
       waiting.completeError(cause, StackTrace.current);
     }
+    _ended
+      ..future.ignore()
+      ..completeError(cause, StackTrace.empty);
     final active = _active;
     _active = null;
     if (active == null || !active.hasCommitted) {
       _transaction?.failure ??= cause;
-      active?.error ??= cause;
+      // One that only waits for its cancel has its answer, and that stays.
+      if (active != null && !active.answered) {
+        active.error ??= cause;
+      }
     }
     final waiting = _queue.toList();
     _queue.clear();
@@ -2321,10 +2365,20 @@ final class _WireTransaction implements PgSession, PgSavepoints {
 
   /// What has not been sent yet, in order: BEGIN, savepoints set and released.
   /// The next statement takes it along.
-  final List<String> owed = <String>[PgWireConnection._begin];
+  /// Made here, so a name that cannot be sent fails in the call it came with.
+  late final List<PgStatement> owed = <PgStatement>[
+    _statement(PgWireConnection._begin),
+  ];
+
+  PgStatement _statement(String sql) => _connection._statements.of(sql);
 
   /// Whether BEGIN was sent.
   bool begun = false;
+
+  /// Whether its body is a migration's: one whose script ends the transaction,
+  /// as a dump with a COMMIT in it does, goes on, or it would have run and not
+  /// be recorded.
+  bool isOfMigration = false;
 
   /// The error of something that was owed. Only the ROLLBACK of the whole
   /// transaction is sent after it. Without its BEGIN every statement would
@@ -2349,7 +2403,7 @@ final class _WireTransaction implements PgSession, PgSavepoints {
   Future<void> savepoint(String name) async {
     _connection._check(this, isLast: false);
     if (_connection._mayOwe(this)) {
-      owed.add('SAVEPOINT $name');
+      owed.add(_statement('SAVEPOINT $name'));
     } else {
       await execute('SAVEPOINT $name', const <Object?>[]);
     }
@@ -2360,25 +2414,40 @@ final class _WireTransaction implements PgSession, PgSavepoints {
     _connection._check(this, isLast: false);
     if (!_connection._mayOwe(this)) {
       await execute('RELEASE SAVEPOINT $name', const <Object?>[]);
-    } else if (owed.isNotEmpty && owed.last == 'SAVEPOINT $name') {
-      // Nothing was done in it.
-      owed.removeLast();
+    } else if (_owedAt(name) case final at when at >= 0) {
+      // Nothing was done in it, nor in what was set inside it.
+      owed.length = at;
     } else {
-      owed.add('RELEASE SAVEPOINT $name');
+      owed.add(_statement('RELEASE SAVEPOINT $name'));
     }
+  }
+
+  /// Where in [owed] the savepoint is that [name] means now, or -1 when the
+  /// server has it. A RELEASE that is owed comes after it: that one ended a
+  /// savepoint of the server, and all that were set inside.
+  int _owedAt(String name) {
+    for (var i = owed.length - 1; i >= 0; i--) {
+      if (owed[i].sql == 'SAVEPOINT $name') {
+        return i;
+      }
+      if (owed[i].sql.startsWith('RELEASE ')) {
+        break;
+      }
+    }
+    return -1;
   }
 
   @override
   Future<void> rollbackTo(String name, {bool isDone = false}) async {
     _connection._check(this, isLast: false);
-    final at = owed.lastIndexOf('SAVEPOINT $name');
+    final at = _owedAt(name);
     if (at >= 0) {
       // The server has not heard of it, nor of what came after.
       owed.length = isDone ? at : at + 1;
       return;
     }
-    // Savepoints released inside it: they go with it.
-    owed.length = begun ? 0 : 1;
+    // What is owed goes in front: without the RELEASE of an inner savepoint of
+    // the same name, the server would go back to that one.
     await execute('ROLLBACK TO SAVEPOINT $name', const <Object?>[]);
   }
 
@@ -2387,7 +2456,8 @@ final class _WireTransaction implements PgSession, PgSavepoints {
 
   /// The error of a statement that failed after the body had returned, also
   /// one that the server knows nothing of: a value that cannot be sent or
-  /// read.
+  /// read. Or that a statement came after the body had ended the transaction
+  /// itself.
   Object? lost;
 
   /// Completes once it is known whether the body waits for the statements that
