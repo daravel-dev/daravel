@@ -465,8 +465,8 @@ void moveTests() {
       });
     }
 
-    test('a target that can be written and not replaced, as one that is '
-        'being read on Windows: written', () async {
+    test('a target that can be written and not replaced, as that of '
+        'another user in a sticky directory: written', () async {
       await move(
         'out/b.txt',
         (step, _, onto) =>
@@ -541,11 +541,15 @@ void moveTests() {
       }
     }, testOn: 'windows');
 
-    test('onto a file that is open: moved', () async {
+    test('onto a file that is open: the error, and both as they '
+        'were', () async {
       final open = File(p.join(dir.path, 'out', 'b.txt')).openSync();
       addTearDown(open.closeSync);
-      await disk.move('in/a.txt', 'out/b.txt');
-      expect(all(), {'out/b.txt': 'new'});
+      await expectLater(
+        disk.move('in/a.txt', 'out/b.txt'),
+        throwsA(isA<FileSystemException>()),
+      );
+      expect(all(), before);
     }, testOn: 'windows');
   });
 }
