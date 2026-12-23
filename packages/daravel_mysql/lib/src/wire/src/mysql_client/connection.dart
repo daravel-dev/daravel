@@ -127,8 +127,9 @@ class MySQLConnection {
   /// Daravel: the errors at which the server rolls back the whole
   /// transaction, not the statement: a deadlock (1213), a full lock table
   /// (1206), and MariaDB's 1020 for a row changed since the snapshot
-  /// (`innodb_snapshot_isolation`, on by default since 11.6). A lock wait timeout (1205) is not one, unless
-  /// the server runs with `innodb_rollback_on_timeout`.
+  /// (`innodb_snapshot_isolation`, on by default since 11.6). A lock wait
+  /// timeout (1205) is not one, unless the server runs with
+  /// `innodb_rollback_on_timeout`.
   static bool _endsTransaction(int code) =>
       code == 1213 || code == 1020 || code == 1206;
 
