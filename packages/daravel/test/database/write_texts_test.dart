@@ -299,6 +299,21 @@ void main() {
     expect(insert(custom), 'INSERT INTO [t] ([a]) VALUES (@p1) RETURNING [id]');
   });
 
+  test('nor does a grammar under the name of another dialect', () {
+    const wrong = MySqlQueryGrammar(SqlDialect.postgres);
+    final right = QueryGrammar.forDialect(.postgres);
+    final query = _where('t', [const BasicWhere('id', '=', 7)]);
+    for (final first in [wrong, right]) {
+      WriteTexts.clear();
+      first.compileDelete(query);
+      expect(wrong.compileDelete(query).sql, 'DELETE FROM `t` WHERE `id` = ?');
+      expect(
+        right.compileDelete(query).sql,
+        r'DELETE FROM "t" WHERE "id" = $1',
+      );
+    }
+  });
+
   test('a name that is no name is refused each time', () {
     for (final grammar in grammars.values) {
       for (var i = 0; i < 3; i++) {

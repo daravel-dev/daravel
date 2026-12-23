@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:daravel/daravel.dart';
 import 'package:test/test.dart';
 
@@ -76,6 +78,35 @@ final class _LoudEar extends ModelObserver<Loud> {
   bool? deleting(Loud model) => _ear.deleting(model);
   @override
   bool? deleted(Loud model) => _ear.deleted(model);
+}
+
+final class Soft extends Model {
+  static late ModelDefinition<Soft> definition;
+  @override
+  ModelDefinition<Soft> get modelDefinition => definition;
+}
+
+final class _Nothing extends ModelObserver<Soft> {
+  const _Nothing();
+}
+
+/// Does [act] at [event].
+final class _Power extends ModelObserver<Loud> {
+  const _Power(this.event, this.act);
+
+  final String event;
+  final FutureOr<bool?> Function() act;
+
+  FutureOr<bool?> _at(String name) => name == event ? act() : null;
+
+  @override
+  FutureOr<bool?> saving(Loud model) => _at('saving');
+  @override
+  FutureOr<bool?> creating(Loud model) => _at('creating');
+  @override
+  FutureOr<bool?> updating(Loud model) => _at('updating');
+  @override
+  FutureOr<bool?> deleting(Loud model) => _at('deleting');
 }
 
 void main() {
@@ -182,6 +213,72 @@ void main() {
     expect(_heard, hasLength(4));
   });
 
+  // Skipped events are for models nobody observes. With a skip that goes too
+  // far these fail.
+  group('An observer keeps its power:', () {
+    test('one that throws stops the write', () async {
+      for (final event in ['saving', 'creating', 'updating', 'deleting']) {
+        Loud.ears.clear();
+        final model = Loud.definition.query(db: db).make({'text': 'a'});
+        if (event == 'updating' || event == 'deleting') {
+          await model.save();
+        }
+        model.fill({'text': 'b'});
+        Loud.ears.add(_Power(event, () => throw StateError(event)));
+        final rows = await db.table('notes').get();
+        await expectLater(
+          event == 'deleting' ? model.delete() : model.save(),
+          throwsA(isA<StateError>().having((e) => e.message, 'message', event)),
+        );
+        expect(await db.table('notes').get(), rows, reason: event);
+        expect(model.isDirty('text'), isTrue, reason: event);
+        expect(model.exists, event == 'updating' || event == 'deleting');
+      }
+    });
+
+    test('one that cancels does too', () async {
+      for (final event in ['saving', 'creating', 'updating', 'deleting']) {
+        Loud.ears.clear();
+        final model = Loud.definition.query(db: db).make({'text': 'a'});
+        if (event == 'updating' || event == 'deleting') {
+          await model.save();
+        }
+        model.fill({'text': 'b'});
+        Loud.ears.add(_Power(event, () => false));
+        final rows = await db.table('notes').get();
+        expect(
+          await (event == 'deleting' ? model.delete() : model.save()),
+          isFalse,
+          reason: event,
+        );
+        expect(await db.table('notes').get(), rows, reason: event);
+        expect(model.isDirty('text'), isTrue, reason: event);
+      }
+    });
+
+    test('and one that calls withoutEvents silences only that', () async {
+      late Loud other;
+      Loud.ears.add(
+        _Power('creating', () async {
+          await other.withoutEvents(other.save);
+          return null;
+        }),
+      );
+      other = Loud.definition.query(db: db).make({'text': 'other'});
+      final model = Loud.definition.query(db: db).make({'text': 'a'});
+      await model.save();
+      await pumpEventQueue();
+      expect(_heard, [
+        'saving true false',
+        'creating true false',
+        'created true true',
+        'saved true true',
+      ]);
+      expect(other.exists, isTrue);
+      expect(await db.table('notes').count(), 2);
+    });
+  });
+
   test('withoutEvents fires none', () async {
     final model = Loud.definition.query(db: db).make({'text': 'a'});
     await model.withoutEvents(model.save);
@@ -189,28 +286,95 @@ void main() {
     expect(model.exists, isTrue);
   });
 
-  test('a value set while a save runs is not lost', () async {
+  group('What is set before the write is sent is part of it', () {
+    // Turns that both kinds of model take before their statement is made.
+    final writes = <String, (int, Future<void> Function(Model model))>{
+      'save() of a new one': (2, (model) => model.save()),
+      'save() of a changed one': (
+        2,
+        (model) => (model..fill({'hits': 5})).save(),
+      ),
+      'increment()': (1, (model) => model.increment('hits')),
+    };
+    for (final MapEntry(key: name, value: (turns, write)) in writes.entries) {
+      test(name, () async {
+        for (final make in <Model Function()>[
+          () => Loud.definition.query(db: db).make({'text': 'a', 'hits': 1}),
+          () => Quiet.definition.query(db: db).make({'text': 'a', 'hits': 1}),
+        ]) {
+          for (var turn = 0; turn < turns; turn++) {
+            final model = make();
+            if (name != 'save() of a new one') {
+              await model.save();
+            }
+            final set = name == 'increment()' ? 'updated_at' : 'text';
+            final writing = write(model);
+            for (var i = 0; i < turn; i++) {
+              await null;
+            }
+            model.setAttr(set, '2020-01-01 00:00:00');
+            await writing;
+            final row = await db.table('notes').where('id', model.key).first();
+            final reason = '${model.runtimeType} in turn $turn';
+            expect(row![set], '2020-01-01 00:00:00', reason: reason);
+            expect(model.isDirty(), isFalse, reason: reason);
+          }
+        }
+      });
+    }
+
+    test('a soft delete(), and restore()', () async {
+      await db.statement('ALTER TABLE notes ADD COLUMN deleted_at TEXT');
+      ModelDefinition<Soft> kind(List<ModelObserver<Soft>> observers) =>
+          ModelDefinition<Soft>(
+            table: 'notes',
+            factory: Soft.new,
+            guarded: [],
+            softDeletes: true,
+            observers: observers,
+          );
+      for (final observers in <List<ModelObserver<Soft>>>[
+        [const _Nothing()],
+        [],
+      ]) {
+        final reason = '${observers.length} observers';
+        Soft.definition = kind(observers);
+        final model = await Soft.definition.query(db: db).create({'text': 'a'});
+        final deleting = model.delete();
+        expect(model.trashed, isFalse, reason: reason);
+        // The stamp of the delete replaces it.
+        model.setAttr('updated_at', '2020-01-01 00:00:00');
+        await deleting;
+        expect(model.trashed, isTrue, reason: reason);
+        expect(model.isDirty(), isFalse, reason: reason);
+        Future<Map<String, Object?>?> row() =>
+            db.table('notes').where('id', model.key).first();
+        expect((await row())!['updated_at'], startsWith('2026'));
+        final restoring = model.restore();
+        expect(model.trashed, isTrue, reason: reason);
+        model.setAttr('deleted_at', '2020-01-01 00:00:00');
+        await restoring;
+        expect(model.trashed, isFalse, reason: reason);
+        expect((await row())!['deleted_at'], isNull, reason: reason);
+      }
+    });
+  });
+
+  test('a value set while the write runs waits for the next save', () async {
     for (final model in <Model>[
       Loud.definition.query(db: db).make({'text': 'a'}),
       Quiet.definition.query(db: db).make({'text': 'a'}),
     ]) {
-      for (final text in ['b', 'c']) {
-        final saving = model.save();
-        await null;
-        model.fill({'text': text});
-        await saving;
-        await model.save();
-        final row = await db.table('notes').where('id', model.key).first();
-        expect(row!['text'], text, reason: '${model.runtimeType}');
-        expect(model.isDirty(), isFalse);
-      }
-      // In the same turn it is part of that save.
-      final saving = model.save();
-      model.fill({'text': 'd'});
-      await saving;
-      expect(model.isDirty(), isFalse);
+      db.listen((_) {
+        if (model.attributes['text'] == 'a') {
+          model.fill({'text': 'b'});
+        }
+      });
+      await model.save();
+      expect(model.isDirty('text'), isTrue, reason: '${model.runtimeType}');
+      await model.save();
       final row = await db.table('notes').where('id', model.key).first();
-      expect(row!['text'], 'd', reason: '${model.runtimeType}');
+      expect(row!['text'], 'b');
     }
   });
 }

@@ -1497,7 +1497,9 @@ final class MySqlQueryGrammar extends QueryGrammar {
   const MySqlQueryGrammar([this.dialect = SqlDialect.mysql]);
 
   @override
-  WriteTexts? get _texts => WriteTexts.of(dialect);
+  WriteTexts? get _texts =>
+      // It can be made with the name of a dialect it does not write.
+      dialect.isMySqlFamily ? WriteTexts.of(dialect) : null;
 
   /// `LIKE BINARY`, which compares bytes where the column's collation
   /// (`utf8mb4_unicode_ci` by default) ignores case.
