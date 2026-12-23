@@ -68,6 +68,14 @@ The most common first. Each concerns you only when you use what it names.
   (`git grep -niE "start transaction|begin['; ]|autocommit|call " -- '*.dart'`
   finds more than these). A call that leaves a transaction open, a procedure
   too, is now a `QueryException`; `autocommit` no longer reaches the next query.
+- **MySQL and MariaDB with `HTTP_CANCEL_ON_TIMEOUT=enforce`: do not leave a
+  query behind in a handler.** One that the handler starts, does not await and
+  answers without waiting for is now stopped at the request's timeout: it is
+  sent before the answer, where it was sent just after it and ran to its end.
+  The lint `unawaited_futures` finds those in an `async` handler. Await the
+  query, or start it in `request.defer`, a queued job or
+  `CancellationToken.uncancellable`
+  ([Operations](operations.md#requests-past-their-timeout)).
 - **Teobiefy: let `encryptResponse` decide on the route**, not on what the
   handler sets: it is asked before the handler too. A write without an object as
   its body and with an unknown `X-Session-Id` now gets its `409` before the
@@ -170,6 +178,33 @@ the places; look into `.env` too, which git does not track:
 The users of that guard log in once more, also those with "remember me", since
 both are kept under its name. The way back to 1.31 is the old name: what was kept
 under it, sessions and cookies, then counts again.
+
+### An `APP_KEY` of one repeated byte does not boot
+
+Concerns you only when `APP_KEY` is a placeholder: one byte, repeated 32 times.
+In base64 such a key is the same four characters over and over, as in
+`base64:AAAAAAAA...` or `base64:BwcHBwcH...`. Look at the key of every
+environment, in `.env`, in the settings of the container and in CI. The boot now
+stops with a `ConfigException`, for `migrate` and the other commands too. Only
+`APP_ENV=testing` still boots with it and logs a warning. In this order:
+
+1. If something stored was encrypted with the placeholder (`Crypt`, encrypted
+   casts), copy it from `APP_KEY` to `APP_PREVIOUS_KEYS` before you replace it.
+   There it still decrypts, and each boot logs a warning. Encrypt that data
+   again, then remove it. If nothing was, leave it out: while it is listed,
+   cookies made with it still count, and anybody can make one with a key that is
+   no secret.
+2. Set a new key: `dartisan key:generate --force`, because the placeholder counts
+   as a key that is set, or `dartisan key:generate --show` for a key that is not
+   in `.env`. A Laravel application that shares the key needs the new one too.
+3. Give a test that boots with another `APP_ENV`, or with none, another key in
+   its code: `dartisan key:generate --show` prints one.
+
+Users of a JWT guard that signs with `APP_KEY` log in once more, whatever
+`APP_PREVIOUS_KEYS` holds. Without the old key in that list, so do users with a
+session, and signed URLs sent before stop working.
+
+There is no setting to go back.
 
 ### PostgreSQL: dates in arrays and in text columns
 

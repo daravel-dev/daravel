@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:args/command_runner.dart';
@@ -90,6 +91,15 @@ void main() {
       expect(env.existsSync(), isFalse);
     },
   );
+
+  test('refuses an APP_KEY that is one byte repeated', () async {
+    for (final byte in [0, 7]) {
+      final same = 'base64:${base64.encode(List<int>.filled(32, byte))}';
+      writeLaravel('APP_KEY=$same\nDB_CONNECTION=mysql\nDB_DATABASE=shop\n');
+      expect(await runner.run(['adopt', laravel.path, '--skip-database']), 1);
+      expect(File(p.join(daravel.path, '.env')).existsSync(), isFalse);
+    }
+  });
 
   test('rejects a folder that is not a Laravel project', () async {
     expect(await runner.run(['adopt', laravel.path]), 1);

@@ -348,6 +348,17 @@ final class OrderClause {
   final RawExpression? raw;
 }
 
+/// `cursorPaginate()` cannot follow the order of its query: [order] is a raw
+/// expression or is not in the rows, or there is none (null). Catch it where a
+/// client chooses the order, to answer 400.
+final class CursorOrderError extends StateError {
+  /// [order] cannot be followed, for the reason in the message.
+  CursorOrderError(super.message, [this.order]);
+
+  /// The entry of `ORDER BY` at fault.
+  final OrderClause? order;
+}
+
 /// `HAVING` entry.
 final class HavingClause {
   /// A `HAVING` condition, or a [raw] one.

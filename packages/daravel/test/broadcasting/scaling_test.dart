@@ -23,6 +23,7 @@ void main() {
   tearDown(expectWebSocketCountsReleased);
 
   group('sqlite file', scalingTests);
+  group('an application of a provider', () => scalingTests(provider: true));
   final url = Platform.environment['DARAVEL_TEST_PG'];
   if (url != null && url.isNotEmpty) {
     group('pgsql', () => scalingTests(databaseUrl: url), tags: 'integration');
@@ -31,11 +32,14 @@ void main() {
 
 /// Also run on MySQL and MariaDB by daravel_mysql/test/orm_matrix_test.dart
 /// ([configure] registers its driver), and through Redis by
-/// daravel_redis/test/scaling_test.dart ([env] picks the driver).
+/// daravel_redis/test/scaling_test.dart ([env] picks the driver). With
+/// [provider] the application comes from `withBroadcasting(apps:)` alone,
+/// without `REVERB_APP_*`.
 void scalingTests({
   String? databaseUrl,
   ApplicationBuilder Function(ApplicationBuilder builder)? configure,
   Map<String, String> env = const {},
+  bool provider = false,
 }) {
   late Directory dir;
   final servers = <(Application, ServerEngine)>[];
@@ -49,15 +53,23 @@ void scalingTests({
             'DB_DATABASE': '${dir.path}/shared.sqlite'
           else
             'DB_URL': databaseUrl,
-          'REVERB_APP_ID': appId,
-          'REVERB_APP_KEY': appKey,
-          'REVERB_APP_SECRET': appSecret,
+          if (!provider) ...{
+            'REVERB_APP_ID': appId,
+            'REVERB_APP_KEY': appKey,
+            'REVERB_APP_SECRET': appSecret,
+          },
           'REVERB_SCALING_ENABLED': 'true',
           'REVERB_SCALING_POLL': '20ms',
           'REVERB_SERVER_ID': id,
           ...env,
         })
-        .withBroadcasting()
+        .withBroadcasting(
+          apps: provider
+              ? ListAppProvider([
+                  BroadcastApp(id: appId, key: appKey, secret: appSecret),
+                ])
+              : null,
+        )
         .create();
     await app.boot();
     final engine = ServerEngine(

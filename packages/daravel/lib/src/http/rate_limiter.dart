@@ -1117,7 +1117,10 @@ final class RateLimiter {
         : result;
   }
 
-  /// The attempts of [key] in the current window.
+  /// The attempts of [key] in the current window. While the store cannot be
+  /// reached, this, [tooManyAttempts], [remaining] and [availableIn] read what
+  /// this server counted by itself, as [attempt] does; a store that fails
+  /// closed throws.
   Future<int> attempts(String key, Duration decay) =>
       store.attempts(storeKey(key), decay);
 

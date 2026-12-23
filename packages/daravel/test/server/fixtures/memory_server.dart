@@ -36,7 +36,7 @@ List<Uint8List> _fill(Request request) => [
 Application createApp() => Application.configure(basePath: '/tmp')
     .withEnv({
       'APP_ENV': 'local',
-      'APP_KEY': 'base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=',
+      'APP_KEY': 'base64:AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=',
       'DB_CONNECTION': 'sqlite',
       'DB_DATABASE': '/tmp/db.sqlite',
       'LOG_CHANNEL': 'console',

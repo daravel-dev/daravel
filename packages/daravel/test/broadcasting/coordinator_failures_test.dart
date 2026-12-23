@@ -273,6 +273,58 @@ void main() {
       expect(broadcastStats()['channels'], 0);
     });
 
+    test('a scaling store that is down while a client subscribes or leaves '
+        'closes the socket with 4100 too', () async {
+      const down = SocketException('Connection refused');
+      for (final op in ['join', 'leave']) {
+        final client = await connect();
+        await client.next();
+        if (op == 'join') {
+          channel.failNext('channels', op, error: down);
+          client.subscribe('news');
+        } else {
+          client.subscribe('news');
+          await client.next();
+          channel.failNext('channels', op, error: down);
+          client.socket.add(
+            jsonEncode({
+              'event': 'pusher:unsubscribe',
+              'data': {'channel': 'news'},
+            }),
+          );
+        }
+        final error = await client.next();
+        expect(error['event'], 'pusher:error', reason: op);
+        expect(jsonDecode(error['data']! as String), {
+          'code': 4100,
+          'message': 'Over capacity',
+        });
+        await client.ended;
+        expect(client.socket.closeCode, 4100, reason: op);
+      }
+      await Future.wait(sessions);
+      expect(broadcastStats()['channels'], 0);
+    });
+
+    test('a failed leave of an unsubscribe is tried again when the '
+        'connection closes', () async {
+      final client = await connect();
+      await client.next();
+      client.subscribe('news');
+      await client.next();
+      channel.failNext('channels', 'leave');
+      client.socket.add(
+        jsonEncode({
+          'event': 'pusher:unsubscribe',
+          'data': {'channel': 'news'},
+        }),
+      );
+      await client.ended;
+      await Future.wait(sessions);
+      expect((await info('news'))['occupied'], isFalse);
+      expect(errors, isEmpty);
+    });
+
     test('a join that fails leaves the channel neither subscribed nor '
         'counted', () async {
       final client = await connect();
@@ -407,7 +459,13 @@ final class _FaultyChannel implements CoordinatorChannel {
   final List<(String, String)> _once = [];
   final List<(String, String, String)> _always = [];
 
-  void failNext(String service, String op) => _once.add((service, op));
+  void failNext(String service, String op, {Exception? error}) {
+    _once.add((service, op));
+    _error = error;
+  }
+
+  /// What [failNext] throws instead of a timeout.
+  Exception? _error;
 
   /// The next [op] of [service] is made, and its reply times out: a call
   /// that landed late.
@@ -436,7 +494,7 @@ final class _FaultyChannel implements CoordinatorChannel {
   }) async {
     if (_once.remove((service, op)) ||
         _always.contains((service, op, args['channel']))) {
-      throw CoordinatorTimeoutException(service, timeout);
+      throw _error ?? CoordinatorTimeoutException(service, timeout);
     }
     if (op == 'leave') {
       await hangs?.future;

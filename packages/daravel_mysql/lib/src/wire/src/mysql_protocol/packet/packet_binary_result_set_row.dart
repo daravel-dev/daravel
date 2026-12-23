@@ -6,11 +6,10 @@
 // in packages/daravel_mysql/lib/src/wire/VENDORED.md.
 // @dart=3.6
 
-import 'dart:convert';
 import 'dart:typed_data';
 import '../../../mysql_protocol.dart';
 import '../../../exception.dart';
-import '../column_utils.dart';
+import '../row_reader.dart';
 
 /// Representa um pacote de linha de result set no modo binário.
 ///
@@ -48,57 +47,8 @@ class MySQLBinaryResultSetRowPacket extends MySQLPacketPayload {
       );
     }
 
-    // O primeiro byte do pacote deve ser 0x00 (header).
-    if (buffer[0] != 0) {
-      throw const MySQLProtocolException(
-        'Cannot decode MySQLBinaryResultSetRowPacket: packet type is not 0x00',
-      );
-    }
-
-    final numCols = colDefs.length;
-    // Inicializa a lista de valores (pode conter diferentes tipos).
-    final values = List<dynamic>.filled(numCols, null, growable: false);
-    if (numCols == 0) {
-      return MySQLBinaryResultSetRowPacket(values: values);
-    }
-
-    // Calcula o tamanho do null bitmap.
-    // O tamanho do bitmap é determinado por: ((numCols + 9) / 8).floor()
-    final nullBitmapSize = (numCols + 9) >> 3;
-    const nullBitmapOffset = 1;
-    var offset = nullBitmapOffset + nullBitmapSize;
-    if (offset > buffer.length) {
-      throw const MySQLProtocolException(
-        'Cannot decode MySQLBinaryResultSetRowPacket: truncated null bitmap',
-      );
-    }
-
-    final byteData = ByteData.sublistView(buffer);
-
-    // Itera sobre cada coluna para decodificar os dados.
-    for (var x = 0; x < numCols; x++) {
-      // Determina qual byte e bit verificar no bitmap.
-      final bit = x + 2;
-      final byteToCheck = buffer[nullBitmapOffset + (bit >> 3)];
-      if ((byteToCheck & (1 << (bit & 7))) != 0) {
-        // Já inicializado com null.
-        continue;
-      }
-
-      final knownTextual = (textualColumns != null && x < textualColumns.length)
-          ? textualColumns[x]
-          : null;
-      final decoded = _decodeBinaryRowColumn(
-        colDefs[x],
-        byteData,
-        buffer,
-        offset,
-        knownTextual,
-      );
-      values[x] = decoded.value;
-      offset = decoded.nextOffset;
-    }
-
+    final values =
+        readBinaryRow(buffer, 0, buffer.length, colDefs, textualColumns);
     return MySQLBinaryResultSetRowPacket(
       values: values,
     );
@@ -110,89 +60,3 @@ class MySQLBinaryResultSetRowPacket extends MySQLPacketPayload {
         "Encode not implemented for MySQLBinaryResultSetRowPacket");
   }
 }
-
-({dynamic value, int nextOffset}) _decodeBinaryRowColumn(
-  MySQLColumnDefinitionPacket colDef,
-  ByteData byteData,
-  Uint8List buffer,
-  int offset,
-  bool? knownTextual,
-) {
-  final colType = colDef.type.intVal;
-  if (_isLengthEncodedBinaryColumnType(colType)) {
-    final slice = readLengthEncodedSlice(
-      buffer,
-      offset,
-      buffer.length,
-      allowNullMarker: false,
-    );
-    final fieldBytes = slice.bytes!;
-    final value = _shouldDecodeLengthEncodedColumnAsText(colDef, knownTextual)
-        ? utf8.decode(fieldBytes, allowMalformed: true)
-        : fieldBytes;
-    return (value: value, nextOffset: slice.nextOffset);
-  }
-
-  final parseResult = parseBinaryColumnData(
-    colType,
-    byteData,
-    buffer,
-    offset,
-    unsigned: (colDef.flags & _unsignedFlag) != 0,
-  );
-  return (value: parseResult.$1, nextOffset: offset + parseResult.$2);
-}
-
-@pragma('vm:prefer-inline')
-bool _isLengthEncodedBinaryColumnType(int colType) {
-  switch (colType) {
-    case mysqlColumnTypeString:
-    case mysqlColumnTypeVarString:
-    case mysqlColumnTypeVarChar:
-    case mysqlColumnTypeEnum:
-    case mysqlColumnTypeSet:
-    case mysqlColumnTypeJson:
-    case mysqlColumnTypeDecimal:
-    case mysqlColumnTypeNewDecimal:
-    case mysqlColumnTypeLongBlob:
-    case mysqlColumnTypeMediumBlob:
-    case mysqlColumnTypeBlob:
-    case mysqlColumnTypeTinyBlob:
-    case mysqlColumnTypeGeometry:
-    case mysqlColumnTypeBit:
-      return true;
-    default:
-      return false;
-  }
-}
-
-@pragma('vm:prefer-inline')
-bool _shouldDecodeLengthEncodedColumnAsText(
-  MySQLColumnDefinitionPacket colDef,
-  bool? knownTextualColumn,
-) {
-  final colType = colDef.type.intVal;
-  switch (colType) {
-    case mysqlColumnTypeEnum:
-    case mysqlColumnTypeSet:
-    case mysqlColumnTypeJson:
-    case mysqlColumnTypeDecimal:
-    case mysqlColumnTypeNewDecimal:
-      return true;
-    // BINARY(n) and VARBINARY(n) are STRING and VAR_STRING in the binary
-    // character set: bytes, as BLOB (#522).
-    case mysqlColumnTypeString:
-    case mysqlColumnTypeVarString:
-    case mysqlColumnTypeVarChar:
-    case mysqlColumnTypeLongBlob:
-    case mysqlColumnTypeMediumBlob:
-    case mysqlColumnTypeBlob:
-    case mysqlColumnTypeTinyBlob:
-      return knownTextualColumn ?? columnShouldBeTextual(colDef);
-    default:
-      return false;
-  }
-}
-
-/// Column definition flag UNSIGNED_FLAG.
-const int _unsignedFlag = 0x20;

@@ -24,7 +24,7 @@ Bagian ini untuk aplikasi yang berjalan di Daravel 1.31.x. Yang masih di
 1.30 mengerjakan bagian lain halaman ini lebih dulu.
 
 ### Yang perlu diubah atau diperiksa
-<!-- sha256:668acc121e6d -->
+<!-- sha256:468a1e7ae372 -->
 
 Yang paling umum lebih dulu. Setiap butir berlaku untuk Anda hanya bila Anda
 memakai apa yang disebutnya.
@@ -78,6 +78,14 @@ memakai apa yang disebutnya.
   menemukan lebih dari ini). Panggilan yang meninggalkan transaksi terbuka, juga
   sebuah procedure, kini menjadi `QueryException`; `autocommit` tidak lagi
   berlaku untuk query berikutnya.
+- **MySQL dan MariaDB dengan `HTTP_CANCEL_ON_TIMEOUT=enforce`: jangan
+  meninggalkan query di dalam handler.** Query yang dimulai handler, tidak
+  di-await, dan tidak ditunggu sebelum menjawab kini dihentikan pada timeout
+  request: query itu dikirim sebelum jawaban, sedangkan dulu dikirim tepat
+  sesudahnya dan berjalan sampai selesai. Lint `unawaited_futures` menemukan
+  yang ada di handler `async`. Await query itu, atau mulai di `request.defer`,
+  job antrean, atau `CancellationToken.uncancellable`
+  ([Operasional](operations.md#request-yang-melewati-timeout)).
 - **Teobiefy: biarkan `encryptResponse` memutuskan berdasarkan route**, bukan
   dari apa yang diatur handler: fungsi itu kini juga ditanya sebelum handler.
   Request tulis yang body-nya bukan objek dan membawa `X-Session-Id` yang tidak
@@ -193,6 +201,36 @@ menemukan tempatnya; periksa juga `.env`, yang tidak dilacak git:
 User guard itu perlu login sekali lagi, termasuk yang memakai "remember me",
 karena keduanya disimpan dengan nama guard. Jalan kembali ke 1.31 adalah nama
 lama: session dan cookie yang tersimpan dengan nama itu lalu berlaku lagi.
+
+### `APP_KEY` berisi satu byte berulang tidak bisa boot
+<!-- sha256:9636668b4f19 -->
+
+Berlaku untuk Anda hanya bila `APP_KEY` adalah placeholder: satu byte yang
+diulang 32 kali. Dalam base64, kunci seperti itu tampak sebagai empat karakter
+yang sama berulang-ulang, seperti `base64:AAAAAAAA...` atau
+`base64:BwcHBwcH...`. Periksa kunci di setiap environment: di `.env`, di
+pengaturan container, dan di CI. Boot kini berhenti dengan `ConfigException`,
+juga untuk `migrate` dan perintah lain. Hanya `APP_ENV=testing` yang tetap boot
+dengannya dan mencatat peringatan. Kerjakan berurutan:
+
+1. Bila ada data tersimpan yang dienkripsi dengan placeholder (`Crypt`, cast
+   terenkripsi), salin placeholder itu dari `APP_KEY` ke `APP_PREVIOUS_KEYS`
+   sebelum Anda menggantinya. Di sana kunci itu tetap mendekripsi, dan setiap boot
+   mencatat peringatan. Enkripsi ulang data itu, lalu hapus kuncinya. Bila tidak
+   ada, jangan cantumkan: selama kunci itu tercantum, cookie yang dibuat dengannya
+   tetap berlaku, dan siapa pun bisa membuatnya dengan kunci yang bukan rahasia.
+2. Pasang kunci baru: `dartisan key:generate --force`, karena placeholder dihitung
+   sebagai kunci yang sudah diisi, atau `dartisan key:generate --show` untuk kunci
+   yang tidak disimpan di `.env`. Aplikasi Laravel yang berbagi kunci itu juga
+   perlu memakai kunci baru.
+3. Beri kunci lain, langsung di kodenya, pada test yang boot dengan `APP_ENV` lain
+   atau tanpa `APP_ENV`: `dartisan key:generate --show` mencetak satu kunci.
+
+User dari guard JWT yang menandatangani dengan `APP_KEY` login sekali lagi, apa
+pun isi `APP_PREVIOUS_KEYS`. Tanpa kunci lama di daftar itu, user dengan session
+juga login sekali lagi, dan signed URL yang sudah terkirim tidak berlaku lagi.
+
+Tidak ada pengaturan untuk kembali ke perilaku lama.
 
 ### PostgreSQL: tanggal di array dan di kolom teks
 <!-- sha256:645e4af53cf6 -->

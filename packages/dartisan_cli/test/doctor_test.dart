@@ -31,7 +31,8 @@ void main() {
   AppFactory appWith(Map<String, String> env) =>
       () => Application.configure(basePath: root.path).withEnv({
         'APP_ENV': 'local',
-        'APP_KEY': 'base64:${base64.encode(List<int>.filled(32, 7))}',
+        'APP_KEY':
+            'base64:${base64.encode(List<int>.generate(32, (i) => i + 7))}',
         'APP_PORT': '0',
         'DB_DATABASE': p.join(root.path, 'database.sqlite'),
         ...env,
@@ -170,7 +171,8 @@ void main() {
         () => DoctorCommand(() {
           final builder = Application.configure(basePath: root.path).withEnv({
             'APP_ENV': 'local',
-            'APP_KEY': 'base64:${base64.encode(List<int>.filled(32, 7))}',
+            'APP_KEY':
+                'base64:${base64.encode(List<int>.generate(32, (i) => i + 7))}',
             'APP_PORT': '0',
             'DB_DATABASE': p.join(root.path, 'database.sqlite'),
             ...env,
@@ -398,7 +400,8 @@ void main() {
         () => Application.configure(basePath: root.path)
             .withEnv({
               'APP_ENV': 'local',
-              'APP_KEY': 'base64:${base64.encode(List<int>.filled(32, 7))}',
+              'APP_KEY':
+                  'base64:${base64.encode(List<int>.generate(32, (i) => i + 7))}',
               'APP_PORT': '0',
               'DB_DATABASE': p.join(root.path, 'database.sqlite'),
               'APP_ISOLATES': '3',
@@ -584,7 +587,8 @@ void main() {
             return Application.configure(basePath: root.path)
                 .withEnv({
                   'APP_ENV': 'local',
-                  'APP_KEY': 'base64:${base64.encode(List<int>.filled(32, 7))}',
+                  'APP_KEY':
+                      'base64:${base64.encode(List<int>.generate(32, (i) => i + 7))}',
                   'APP_PORT': '0',
                   'DB_CONNECTION': 'pgsql',
                   'DB_HOST': '127.0.0.1',
@@ -694,7 +698,8 @@ void main() {
       () => Application.configure(basePath: root.path)
           .withEnv({
             'APP_ENV': 'local',
-            'APP_KEY': 'base64:${base64.encode(List<int>.filled(32, 7))}',
+            'APP_KEY':
+                'base64:${base64.encode(List<int>.generate(32, (i) => i + 7))}',
             'APP_PORT': '0',
             'DB_CONNECTION': 'main',
             ...env,
@@ -846,7 +851,8 @@ void main() {
           .withDatabaseDriver('mariadb', MySqlDriver.fromConfig)
           .withEnv({
             'APP_ENV': 'local',
-            'APP_KEY': 'base64:${base64.encode(List<int>.filled(32, 7))}',
+            'APP_KEY':
+                'base64:${base64.encode(List<int>.generate(32, (i) => i + 7))}',
             'APP_PORT': '0',
             'DB_URL': url,
             'APP_ISOLATES': '2',
@@ -912,7 +918,8 @@ void main() {
             .withDatabaseDriver('mysql', MySqlDriver.fromConfig)
             .withEnv({
               'APP_ENV': 'local',
-              'APP_KEY': 'base64:${base64.encode(List<int>.filled(32, 7))}',
+              'APP_KEY':
+                  'base64:${base64.encode(List<int>.generate(32, (i) => i + 7))}',
               'APP_PORT': '0',
               'DB_CONNECTION': 'mysql',
               'DB_URL': '$url?timezone=${Uri.encodeQueryComponent(timeZone)}',
@@ -1238,7 +1245,8 @@ Future<void> main() async {
         () => Application.configure(basePath: root.path)
             .withEnv({
               'APP_ENV': production ? 'production' : 'local',
-              'APP_KEY': 'base64:${base64.encode(List<int>.filled(32, 7))}',
+              'APP_KEY':
+                  'base64:${base64.encode(List<int>.generate(32, (i) => i + 7))}',
               'APP_PORT': '0',
               'DB_DATABASE': p.join(root.path, 'database.sqlite'),
               ...env,
@@ -1461,7 +1469,8 @@ Future<void> main() async {
     }) => () {
       var builder = Application.configure(basePath: root.path).withEnv({
         'APP_ENV': 'local',
-        'APP_KEY': 'base64:${base64.encode(List<int>.filled(32, 7))}',
+        'APP_KEY':
+            'base64:${base64.encode(List<int>.generate(32, (i) => i + 7))}',
         'APP_PORT': '0',
         'DB_DATABASE': p.join(root.path, 'database.sqlite'),
         ...env,
@@ -1611,7 +1620,8 @@ Future<void> main() async {
             () => Application.configure(basePath: root.path)
                 .withEnv({
                   'APP_ENV': 'production',
-                  'APP_KEY': 'base64:${base64.encode(List<int>.filled(32, 7))}',
+                  'APP_KEY':
+                      'base64:${base64.encode(List<int>.generate(32, (i) => i + 7))}',
                   'APP_PORT': '0',
                   'DB_DATABASE': p.join(root.path, 'database.sqlite'),
                   'CACHE_STORE': name,
@@ -1844,7 +1854,8 @@ Future<void> main() async {
         () => Application.configure(basePath: root.path)
             .withEnv({
               'APP_ENV': 'production',
-              'APP_KEY': 'base64:${base64.encode(List<int>.filled(32, 7))}',
+              'APP_KEY':
+                  'base64:${base64.encode(List<int>.generate(32, (i) => i + 7))}',
               'APP_PORT': '0',
               'DB_DATABASE': p.join(root.path, 'database.sqlite'),
               ...env,
@@ -1892,7 +1903,8 @@ Future<void> main() async {
             () => Application.configure(basePath: root.path)
                 .withEnv({
                   'APP_ENV': 'production',
-                  'APP_KEY': 'base64:${base64.encode(List<int>.filled(32, 7))}',
+                  'APP_KEY':
+                      'base64:${base64.encode(List<int>.generate(32, (i) => i + 7))}',
                   'APP_PORT': '0',
                   'DB_DATABASE': p.join(root.path, 'database.sqlite'),
                   ...env,
@@ -1935,7 +1947,8 @@ Future<void> main() async {
         () => Application.configure(basePath: root.path)
             .withEnv({
               'APP_ENV': 'production',
-              'APP_KEY': 'base64:${base64.encode(List<int>.filled(32, 7))}',
+              'APP_KEY':
+                  'base64:${base64.encode(List<int>.generate(32, (i) => i + 7))}',
               'APP_PORT': '0',
               'DB_DATABASE': p.join(root.path, 'database.sqlite'),
               'CACHE_STORE': 'database',
@@ -2033,23 +2046,25 @@ Future<void> main() async {
     );
     // BodyLimitsMiddleware replaces the engine's JSON and form limits, and
     // is never above HTTP_MAX_BODY either.
-    Future<List<DoctorCheck>> withMiddleware(Map<String, String> env) =>
-        inProject(
-          () => DoctorCommand(
-            () => Application.configure(basePath: root.path)
-                .withEnv({
-                  'APP_ENV': 'local',
-                  'APP_KEY': 'base64:${base64.encode(List<int>.filled(32, 7))}',
-                  'APP_PORT': '0',
-                  'DB_DATABASE': p.join(root.path, 'database.sqlite'),
-                  ...env,
-                })
-                .withMiddleware(
-                  (m) => m.use(const [BodyLimitsMiddleware(json: 5 << 20)]),
-                )
-                .create(),
-          ).diagnose(),
-        );
+    Future<List<DoctorCheck>> withMiddleware(
+      Map<String, String> env,
+    ) => inProject(
+      () => DoctorCommand(
+        () => Application.configure(basePath: root.path)
+            .withEnv({
+              'APP_ENV': 'local',
+              'APP_KEY':
+                  'base64:${base64.encode(List<int>.generate(32, (i) => i + 7))}',
+              'APP_PORT': '0',
+              'DB_DATABASE': p.join(root.path, 'database.sqlite'),
+              ...env,
+            })
+            .withMiddleware(
+              (m) => m.use(const [BodyLimitsMiddleware(json: 5 << 20)]),
+            )
+            .create(),
+      ).diagnose(),
+    );
     expect(limits(await withMiddleware(const {})), [
       'Body limits (BodyLimitsMiddleware): JSON 5 MiB, form 1 MiB, '
           'other 50 MiB',
@@ -2853,7 +2868,8 @@ Future<void> main() async {
     AppFactory appAt(String basePath, [Map<String, String> env = const {}]) =>
         () => Application.configure(basePath: basePath).withEnv({
           'APP_ENV': 'local',
-          'APP_KEY': 'base64:${base64.encode(List<int>.filled(32, 7))}',
+          'APP_KEY':
+              'base64:${base64.encode(List<int>.generate(32, (i) => i + 7))}',
           'APP_PORT': '0',
           'DB_DATABASE': p.join(root.path, 'database.sqlite'),
           ...env,

@@ -6,10 +6,10 @@
 // in packages/daravel_mysql/lib/src/wire/VENDORED.md.
 // @dart=3.6
 
-import 'dart:convert';
 import 'dart:typed_data';
 import '../../../mysql_protocol.dart';
 import '../column_utils.dart';
+import '../row_reader.dart';
 
 /// Representa um pacote de linha de resultado recebido do servidor MySQL.
 ///
@@ -34,36 +34,17 @@ class MySQLResultSetRowPacket extends MySQLPacketPayload {
   factory MySQLResultSetRowPacket.decode(
       Uint8List buffer, List<MySQLColumnDefinitionPacket> columns,
       {List<bool>? binaryColumns}) {
-    var offset = 0;
-    final limit = buffer.length;
-    final values = List<dynamic>.filled(columns.length, null, growable: false);
-
-    for (var x = 0; x < columns.length; x++) {
-      final slice = readLengthEncodedSlice(
-        buffer,
-        offset,
-        limit,
-        allowNullMarker: true,
-      );
-      offset = slice.nextOffset;
-      final fieldBytes = slice.bytes;
-      if (fieldBytes == null) {
-        continue;
-      }
-
-      final isBinary = (binaryColumns != null && x < binaryColumns.length)
-          ? binaryColumns[x]
-          : columnShouldBeBinary(columns[x]);
-      if (isBinary) {
-        // Se for BLOB/binário, guardamos como bytes; caso contrário, convertemos p/ String
-        values[x] = fieldBytes; // Uint8List
-      } else {
-        // MySQL always sends textual protocol data using the negotiated connection charset (utf8mb4 by default),
-        // so decode as UTF-8 to keep accents and emojis intact.
-        values[x] = utf8.decode(fieldBytes, allowMalformed: true);
-      }
-    }
-
+    final binary =
+        binaryColumns != null && binaryColumns.length >= columns.length
+            ? binaryColumns
+            : [
+                for (var x = 0; x < columns.length; x++)
+                  binaryColumns != null && x < binaryColumns.length
+                      ? binaryColumns[x]
+                      : columnShouldBeBinary(columns[x]),
+              ];
+    final values =
+        readTextRow(buffer, 0, buffer.length, binary, count: columns.length);
     return MySQLResultSetRowPacket(values: values);
   }
 

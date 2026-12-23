@@ -49,7 +49,7 @@ void main() {
   Application project() => Application.configure(basePath: root.path)
       .withEnv({
         'APP_ENV': 'production',
-        'APP_KEY': 'base64:${'A' * 43}=',
+        'APP_KEY': 'base64:AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=',
         'DB_DATABASE': p.join(root.path, 'database.sqlite'),
       })
       .withLogLevel(LogLevel.critical)

@@ -49,7 +49,7 @@ void main() {
   test('off outside local unless API_DOCS; API_DOCS_PATH moves it', () async {
     final (_, production) = await boot({
       'APP_ENV': 'production',
-      'APP_KEY': 'base64:${base64Encode(List.filled(32, 1))}',
+      'APP_KEY': 'base64:${base64Encode(List.generate(32, (i) => i + 1))}',
     });
     (await production.get('/docs/api')).assertNotFound();
     (await production.get('/docs/api.json')).assertNotFound();

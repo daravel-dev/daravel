@@ -360,7 +360,7 @@ didaftarkan paket (`role`, `permission`, `session`, `csrf`, `teobiefy`, ...)
 ditulis sebagai string: paket-paket itu belum punya token.
 
 ## Rate limiting
-<!-- sha256:839e9691a296 -->
+<!-- sha256:8a406d0a57eb -->
 
 Limiter bernama didefinisikan di `withRateLimits` dan diterapkan dengan
 `Mw.throttle('<name>')` (`throttle:<name>`):
@@ -413,11 +413,9 @@ terakhirnya begitu store kembali. Satu penghitung yang isinya bukan angka
 (program lain menulis di bawah key-nya) dihitung di server dengan cara yang
 sama sampai entrinya berakhir, juga untuk `limiter.tooManyAttempts` dan
 `limiter.availableIn`; di SQLite, percobaan berikutnya memulainya dari awal.
-Selama store tidak bisa dijangkau, keduanya melempar error; selama
-coordinator yang tidak menjawab, keduanya membaca hitungan milik isolate.
-`limiter.clear` tidak melempar error dalam kedua keadaan itu: yang dihapus
-adalah hitungan milik server sendiri, sedangkan hitungan di store tetap ada
-sampai window-nya berakhir.
+Selama gangguan, keduanya membaca hitungan milik server sendiri, sehingga login
+yang bertanya dulu sebelum menghitung juga dihentikan. `limiter.clear`
+menghapus hitungan itu; hitungan di store tetap ada sampai window-nya berakhir.
 
 Batas yang harus berlaku di semua server apa pun yang terjadi bisa
 fail-closed: selama store-nya tidak bisa menghitung, setiap request mendapat
@@ -432,7 +430,11 @@ limiter.define(
 
 `ThrottleMiddleware(failClosed: true)` melakukan hal yang sama untuk setiap
 batas pada satu middleware, dan `ProcessRateLimitStore(failClosed: true)`
-untuk seluruh store.
+untuk seluruh store. Dengan store seperti itu, `limiter.tooManyAttempts`,
+`limiter.availableIn`, dan `limiter.clear` melempar error selama gangguan.
+Ketiganya tidak mengenal `failsClosed()` milik sebuah batas: untuk batas yang
+dihitung sendiri di kode, `limiter.attempt(..., failClosed: true)` yang
+menolaknya.
 
 Key sering berisi apa yang dikirim klien
 (`Limit.by('$email|${request.ip}')`), sehingga panjangnya ditentukan klien,
@@ -763,7 +765,7 @@ domain boleh membawa port, misalnya `localhost:8000` untuk `{host}`.
 domain itu, dan di sana didahulukan dari fallback tanpa domain.
 
 ## Signed URL
-<!-- sha256:71106eaf80d0 -->
+<!-- sha256:489e94b409b4 -->
 
 ```dart
 router.get('/unsubscribe/{user}', unsubscribe)
@@ -809,8 +811,9 @@ HMAC mengisi kunci dengan byte nol, sehingga placeholder yang seluruhnya nol
 sama dengan kunci kosong, yang dimiliki siapa saja. Entri lain yang tidak
 kosong dilewati, dan boot mencatat peringatan yang menyebut posisinya di
 daftar, bukan nilainya; entri kosong dilewati tanpa peringatan. `APP_KEY`
-yang seluruhnya byte nol tidak meloloskan signed URL apa pun, termasuk yang
-ditandatangani aplikasinya sendiri, dan boot mencatat peringatan.
+yang seluruhnya byte nol hanya bisa boot dengan `APP_ENV=testing`; di sana
+kunci itu tidak meloloskan signed URL apa pun, termasuk yang ditandatangani
+aplikasinya sendiri, dan boot mencatat peringatan.
 
 Daravel 1.28 dan sebelumnya memakai byte hasil decode kunci `base64:` sebagai
 kunci HMAC. URL seperti itu tetap lolos, dengan `APP_KEY` maupun dengan tiap

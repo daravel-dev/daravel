@@ -270,6 +270,10 @@ final class TestRedis {
         return _list([_text('0'), _list(_matching(pattern).map(_text))]);
       case ('EVALSHA', _):
         return '-NOSCRIPT No matching script.\r\n';
+      case ('EVAL', [final script, final count, ...final rest])
+          when script.contains("'UNLINK'"):
+        final keys = int.parse(count);
+        return _sweep(rest.sublist(0, keys), rest[keys] == 'locks');
       case ('EVAL', [final script, '1', final key, ...final values]):
         return _script(script, key, values);
       default:
@@ -316,7 +320,36 @@ final class TestRedis {
     return _data.keys.toList().where(_has).where(regExp.hasMatch);
   }
 
-  /// The three scripts of `RedisStore`, told apart by the commands in them:
+  /// The script of `RedisStore` that deletes the locks among [keys], or
+  /// the values: a lock's text is neither JSON nor PHP's `serialize()`.
+  String _sweep(List<String> keys, bool locks) {
+    bool isLock(String text) =>
+        text != 'N;' &&
+        !text.startsWith(RegExp('[bidsaOCE]:')) &&
+        !_numeric.hasMatch(text) &&
+        !_isJson(text);
+    final gone = [
+      for (final key in keys)
+        if (_get(key) case final text? when isLock(text) == locks) key,
+    ];
+    gone.forEach(_data.remove);
+    return _int(gone.length);
+  }
+
+  static final RegExp _numeric = RegExp(
+    r'^\s*[+-]?(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:[eE][+-]?[0-9]+)?\s*$',
+  );
+
+  static bool _isJson(String text) {
+    try {
+      jsonDecode(text);
+      return true;
+    } on FormatException {
+      return false;
+    }
+  }
+
+  /// The other scripts of `RedisStore`, told apart by the commands in them:
   /// a hit in a rate limit's window, and a lock released or extended by its
   /// owner.
   String _script(String script, String key, List<String> args) {

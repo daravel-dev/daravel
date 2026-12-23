@@ -424,16 +424,13 @@ final class PusherServer {
       await for (final message in socket) {
         try {
           await connection.receive(message);
-        } on Object catch (error) {
-          // The coordinator (or the scaling store) failed: the client
+        } on Object {
+          // The coordinator or the scaling store failed: the client
           // reconnects, rather than staying with a read loop that is gone.
-          // 4100 (back off) when it is overloaded, 4200 otherwise.
-          final code = error is CoordinatorException ? 4100 : 4200;
-          final reason = code == 4100
-              ? 'Over capacity'
-              : 'Generic reconnect immediately';
-          connection._error(code, reason);
-          await socket.close(code, reason);
+          // 4100, after a backoff: at once (4200), every client would come
+          // back to a store that is down.
+          connection._error(4100, 'Over capacity');
+          await socket.close(4100, 'Over capacity');
           break;
         }
       }
@@ -452,13 +449,28 @@ final class PusherServer {
     if (app.allowedOrigins.contains('*')) {
       return true;
     }
-    final host = origin == null ? null : Uri.tryParse(origin)?.host;
-    if (host == null || host.isEmpty) {
+    final uri = origin == null ? null : Uri.tryParse(origin);
+    if (uri == null || uri.host.isEmpty) {
       return false;
     }
-    // Linear: the host comes from the handshake's Origin header.
-    return app.allowedOrigins.any((pattern) => globMatches(pattern, host));
+    return app.allowedOrigins.any((pattern) {
+      final withPort = _originPort.firstMatch(pattern);
+      if (withPort != null && int.parse(withPort[3]!) != uri.port) {
+        return false;
+      }
+      // Linear: the host comes from the handshake's Origin header.
+      return globMatches(
+        withPort == null ? pattern : withPort[1] ?? withPort[2]!,
+        uri.host,
+        caseSensitive: false,
+      );
+    });
   }
+
+  /// An allowed origin with a port: `app.example.com:8443`, `[::1]:3000`.
+  static final RegExp _originPort = RegExp(
+    r'^(?:\[([^\]]*)\]|([^:]*)):([0-9]{1,5})$',
+  );
 
   static String _error(int code, String message) => jsonEncode({
     'event': 'pusher:error',
@@ -756,6 +768,9 @@ final class _Connection {
   /// Frames of a channel that arrived before its `subscription_succeeded`
   /// went out; sent after it, as Pusher clients expect.
   final Map<String, List<_Frame>> _early = {};
+
+  /// Channels unsubscribed whose leave has not succeeded.
+  final Set<String> _leaving = {};
 
   /// The members of each presence channel this connection was told about:
   /// its `subscription_succeeded` snapshot, then `member_added` and
@@ -1116,7 +1131,11 @@ final class _Connection {
     }
     await subscription.cancel();
     _server.observer.unsubscribed(_app.id, channel);
+    // Until it is done: a leave that fails ends the connection, and [close]
+    // tries it again.
+    _leaving.add(channel);
     await _leave(channel);
+    _leaving.remove(channel);
   }
 
   /// Leaves [channel] in the shared state, then tells the others when the
@@ -1200,9 +1219,13 @@ final class _Connection {
   /// coordinator timed out) is tried once more and then reported, and
   /// never keeps the other channels subscribed.
   Future<void> close() async {
-    for (final channel in [..._subscriptions.keys]) {
+    for (final channel in {..._leaving, ..._subscriptions.keys}) {
       try {
-        await _unsubscribe(channel);
+        if (_subscriptions.containsKey(channel)) {
+          await _unsubscribe(channel);
+        } else {
+          await _leave(channel);
+        }
       } on Object {
         await _leaveAgain(channel);
       }

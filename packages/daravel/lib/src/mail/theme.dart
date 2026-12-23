@@ -115,31 +115,39 @@ final class MailTheme {
       'error' || 'red' => error,
       _ => primary,
     };
-    return '<table class="action" align="center" width="100%" cellpadding="0" '
-        'cellspacing="0" role="presentation" style="box-sizing: border-box; '
-        'font-family: $_font; margin: 30px auto; padding: 0; '
-        'text-align: center; width: 100%;"><tr><td align="center">'
-        '<table border="0" cellpadding="0" cellspacing="0" role="presentation">'
-        '<tr><td><a href="${escapeHtml(url)}" '
-        'class="button button-${escapeHtml(color)}" '
-        'target="_blank" rel="noopener" style="box-sizing: border-box; '
-        'font-family: $_font; border-radius: 4px; color: #fff; '
-        'display: inline-block; overflow: hidden; text-decoration: none; '
-        'background-color: $background; border-bottom: 8px solid $background; '
-        'border-left: 18px solid $background; '
-        'border-right: 18px solid $background; '
-        'border-top: 8px solid $background;">${escapeHtml(label)}</a>'
-        '</td></tr></table></td></tr></table>';
+    return _block(
+      '<table class="action" align="center" width="100%" cellpadding="0" '
+      'cellspacing="0" role="presentation" style="box-sizing: border-box; '
+      'font-family: $_font; margin: 30px auto; padding: 0; '
+      'text-align: center; width: 100%;"><tr><td align="center">'
+      '<table border="0" cellpadding="0" cellspacing="0" role="presentation">'
+      '<tr><td><a href="${escapeHtml(url)}" '
+      'class="button button-${escapeHtml(color)}" '
+      'target="_blank" rel="noopener" style="box-sizing: border-box; '
+      'font-family: $_font; border-radius: 4px; color: #fff; '
+      'display: inline-block; overflow: hidden; text-decoration: none; '
+      'background-color: $background; border-bottom: 8px solid $background; '
+      'border-left: 18px solid $background; '
+      'border-right: 18px solid $background; '
+      'border-top: 8px solid $background;">${escapeHtml(label)}</a>'
+      '</td></tr></table></td></tr></table>',
+    );
   }
 
   /// A highlighted block (Laravel's `<x-mail::panel>`) of [markdown].
-  String panel(String markdown) =>
-      '<table class="panel" width="100%" cellpadding="0" cellspacing="0" '
-      'role="presentation" style="box-sizing: border-box; font-family: $_font; '
-      'border-left: $primary solid 4px; margin: 21px 0;"><tr>'
-      '<td class="panel-content" style="box-sizing: border-box; '
-      'font-family: $_font; background-color: $background; color: $text; '
-      'padding: 16px;">${render(markdown)}</td></tr></table>';
+  String panel(String markdown) => _block(
+    '<table class="panel" width="100%" cellpadding="0" cellspacing="0" '
+    'role="presentation" style="box-sizing: border-box; font-family: $_font; '
+    'border-left: $primary solid 4px; margin: 21px 0;"><tr>'
+    '<td class="panel-content" style="box-sizing: border-box; '
+    'font-family: $_font; background-color: $background; color: $text; '
+    'padding: 16px;">${render(markdown)}</td></tr></table>',
+  );
+
+  /// [html] without a blank line, which would end its block in markdown: the
+  /// first line break of each becomes `&#10;`, the same break in HTML.
+  static String _block(String html) =>
+      html.replaceAll(RegExp(r'(?:\r\n|\r(?!\n)|\n)(?=[ \t]*[\r\n])'), '&#10;');
 
   /// [markdown] as HTML with the theme's inline styles. Laravel's mail
   /// components work as they are written in Blade (see [mailButton] and
@@ -163,13 +171,37 @@ final class MailTheme {
       withButtons,
       (inner) => '\n\n${panel(inner.trim())}\n\n',
     );
-    return _inline(
-      md.markdownToHtml(
-        withComponents,
-        extensionSet: md.ExtensionSet.gitHubWeb,
-      ),
-    );
+    final nodes = md.Document(extensionSet: md.ExtensionSet.gitHubWeb)
+        .parse(withComponents);
+    _dropUnsafeAddresses(nodes);
+    final html = '${md.renderToHtml(nodes)}\n';
+    // Markdown keeps an entity in code as text: this one is a `<` there too.
+    return _inline(html.replaceAll('&amp;$_escapedLess', '&lt;'));
   }
+
+  /// Takes the address from a markdown link or image that Laravel's mail
+  /// (`allow_unsafe_links` off) gives none: a script, a file or data that is
+  /// no image.
+  static void _dropUnsafeAddresses(List<md.Node> nodes) {
+    for (final node in nodes) {
+      if (node is! md.Element) {
+        continue;
+      }
+      for (final name in const ['href', 'src']) {
+        final address = node.attributes[name];
+        if (address != null && _unsafeAddress.hasMatch(_unescape(address))) {
+          node.attributes.remove(name);
+        }
+      }
+      _dropUnsafeAddresses(node.children ?? const []);
+    }
+  }
+
+  static final RegExp _unsafeAddress = RegExp(
+    r'^[\x00-\x20]*(?:javascript:|vbscript:|file:'
+    r'|data:(?!image/(?:png|gif|jpeg|webp)))',
+    caseSensitive: false,
+  );
 
   static Map<String, String> _attributes(String source) => {
     for (final (name, value) in attributePairs(source)) name: _unescape(value),
@@ -313,9 +345,18 @@ String mailButton(String label, String url, {String color = 'primary'}) =>
     '<x-mail::button url="${escapeHtml(url)}" color="${escapeHtml(color)}">'
     '${escapeHtml(label)}</x-mail::button>';
 
-/// Laravel's `<x-mail::panel>` around [markdown].
+/// Laravel's `<x-mail::panel>` around [markdown], whose HTML is escaped:
+/// `**bold**` is bold, `<b>` is shown as it is written, and so is a
+/// [mailButton]. For HTML or a component in a panel, write the
+/// `<x-mail::panel>` tag itself.
 String mailPanel(String markdown) =>
-    '<x-mail::panel>\n$markdown\n</x-mail::panel>';
+    '<x-mail::panel>\n'
+    '${markdown.replaceAll('<', '&$_escapedLess')}\n'
+    '</x-mail::panel>';
+
+/// How [mailPanel] writes a `<`, after the `&`: spelled as nobody else does,
+/// so [MailTheme.render] knows it in code, where markdown keeps entities.
+const String _escapedLess = '#x3c;';
 
 /// A plain-text version of themed markdown: links and buttons as
 /// `text: url`, tags removed.
@@ -355,5 +396,6 @@ String _unescape(String text) => text
     .replaceAll('&#039;', "'")
     .replaceAll('&#39;', "'")
     .replaceAll('&lt;', '<')
+    .replaceAll('&$_escapedLess', '<')
     .replaceAll('&gt;', '>')
     .replaceAll('&amp;', '&');

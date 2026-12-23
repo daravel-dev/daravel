@@ -48,6 +48,8 @@ import '../../daravel/test/database/paginate_totals_test.dart'
     show paginationTotalTests;
 import '../../daravel/test/database/pagination_cursor_values_test.dart'
     show cursorValueTests;
+import '../../daravel/test/database/relation_without_key_test.dart'
+    show relationWithoutKeyTests;
 import '../../daravel/test/database/statement_stacking_test.dart'
     show statementStackingTests;
 import '../../daravel/test/database/transaction_cancel_test.dart'
@@ -97,6 +99,7 @@ void main() {
   group('eager-load limit per parent (#869)', () => eagerLimitTests(open));
   group('writes keep to the query', () => limitedWriteTests(open));
   group('one of many', () => oneOfManyTests(open));
+  group('a parent without a key', () => relationWithoutKeyTests(open));
   group(
     'self relations and aggregates',
     () => selfRelationAndAggregateTests(open),

@@ -242,6 +242,16 @@ void main() {
               .options['sslrootcert'],
           '/b.pem',
         );
+        // `DB_SSLROOTCERT=` names no file.
+        final empty = mysql({
+          'DB_SSLROOTCERT': '',
+          'MYSQL_ATTR_SSL_CA': '/a.pem',
+        });
+        expect(empty.options['sslrootcert'], '/a.pem');
+        expect(
+          MySqlDriver.fromConfig('mysql', empty).verifyServerCertificate,
+          isTrue,
+        );
         expect(mysql({}).options['sslmode'], isNull);
       },
     );
@@ -389,7 +399,7 @@ void main() {
       'of the query or of a write', () {
     final driver = MySqlDriver(host: 'x', database: 'y');
     // Truncated incorrect value, incorrect value, cannot convert string.
-    for (final code in [1292, 1525, 3854]) {
+    for (final code in [1292, 1525, 3854, 3988]) {
       expect(
         driver.isRefusedValue(MySQLServerException('refused', code)),
         isTrue,
