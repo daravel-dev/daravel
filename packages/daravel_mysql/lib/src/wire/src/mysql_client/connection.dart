@@ -1950,7 +1950,14 @@ class MySQLConnection {
       // Daravel: the server may still answer with the error that ends the
       // transaction. The caller gets the timeout then, and
       // [_inTransactionOf] does not see that error.
-      final answered = future.then<void>((_) {}, onError: (Object error) {
+      T? confirmed;
+      final answered = future.then<void>((value) {
+        // Daravel: an OK, of a write for one. Not rows, which can be those of
+        // a statement that was stopped (`SELECT SLEEP(5)`).
+        if (value is IResultSet && _hasNoRows(value)) {
+          confirmed = value;
+        }
+      }, onError: (Object error) {
         if (transactionOpen) _failedWhileOpen = true;
         if (error is MySQLServerException &&
             _endsTransaction(error.errorCode) &&
@@ -1974,8 +1981,21 @@ class MySQLConnection {
       } catch (_) {
         _forceClose();
       }
+      if (confirmed case final result?) {
+        return result;
+      }
       throw MySQLTimeoutException("Query timed out after $queryTimeout");
     }
+  }
+
+  /// Daravel: whether [result], and with a script each one after it, is an OK.
+  static bool _hasNoRows(IResultSet result) {
+    for (IResultSet? each = result; each != null; each = each.next) {
+      if (each.cols.isNotEmpty) {
+        return false;
+      }
+    }
+    return true;
   }
 
   /// `KILL QUERY <thread id>` through a short-lived second connection (the
