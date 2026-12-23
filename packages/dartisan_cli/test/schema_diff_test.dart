@@ -1399,7 +1399,7 @@ void main() {
       final (code, _, err) = await run(['schema:diff']);
       expect(code, 2);
       expect(err, contains('migration boom'));
-      expect(File(ThrowingMigration.ranIn!).existsSync(), isFalse);
+      expect(File(ThrowingMigration.ranIn!).parent.existsSync(), isFalse);
 
       final scratch = p.join(root.path, 'scratch.sqlite');
       final (given, _, givenErr) = await run([
@@ -1408,7 +1408,15 @@ void main() {
       ]);
       expect(given, 2);
       expect(givenErr, contains('migration boom'));
-      expect(File(scratch).existsSync(), isFalse);
+      expect(
+        [
+          for (final entity in root.listSync())
+            if (p.basename(entity.path).startsWith('scratch.sqlite'))
+              p.basename(entity.path),
+        ],
+        isEmpty,
+        reason: 'the files beside it as well',
+      );
     });
 
     test('a migration that throws: its application is shut down before the '
