@@ -156,12 +156,7 @@ final class FileSessionHandler
     if (Platform.isWindows) {
       return _removeInTurn(file, id);
     }
-    try {
-      await whileBusy(file.delete);
-      return true;
-    } on PathNotFoundException {
-      return false;
-    }
+    return deleteOnce(file, turns: File(p.join(directory, _turnsName)));
   }
 
   /// [remove] on Windows, where two deletes of one file at the same moment
