@@ -130,6 +130,19 @@ yang berbeda dari pesan server.
   menyimpannya seperti yang dikirim. Pesan kustom untuk key rule
   (`items.*.role.in`) tidak berlaku untuk key yang memuat titik, seperti di
   Laravel; pesan untuk field-nya (`items.a.b.role.in`) berlaku.
+- Bila beberapa key mengenai satu field (`items.*.qty` dan `items.0.qty`),
+  rule-rulenya menjadi rule field itu bersama-sama, seperti di Laravel:
+  `numeric` pada yang satu membuat `max:5` pada yang lain membandingkan
+  angkanya.
+- `validated()` memberi apa yang disebut rule-nya. `array`, `list`, atau `map`
+  yang punya rule di bawahnya berisi key yang punya rule saja
+  (`'user': 'array', 'user.name': 'string'` memberi `user` dengan `name` saja);
+  tanpa rule di bawahnya, isinya utuh. Bila tidak satu pun key itu dikirim,
+  induknya juga tidak ada. `array:name,email` menyebut key-nya, dan induk tanpa
+  salah satu rule ini (`required` saja) diberikan utuh; `array` yang punya rule di
+  bawahnya tetap dipotong menjadi key itu, juga di dalam induk yang diberikan utuh.
+  `Validator.includeUnvalidatedArrayKeys()` di `boot` sebuah provider membuat
+  array seperti itu diberikan utuh.
 - `validated()` mempertahankan bentuk tiap tingkat seperti yang dikirim:
   objek JSON tetap map dengan key-nya (juga bila key-nya angka), list
   tetap list. Di bawah rule `array`, `list()` membaca map dengan key
@@ -160,6 +173,12 @@ yang berbeda dari pesan server.
 - **Mengeluarkan field:** `exclude`, `exclude_if`, `exclude_unless`,
   `exclude_with`, `exclude_without`. Field dikeluarkan dari `validated()`, aturan
   sesudahnya berhenti, dan aturan berikutnya melihatnya sebagai tidak ada.
+  Begitu juga elemen sebuah list (`items.*` dengan `exclude_if`): elemen lain
+  mempertahankan indeksnya, dengan `null` di tempatnya. Field diperiksa menurut
+  urutan Anda menulisnya, jadi aturan exclude ditulis sebelum aturan yang hendak
+  dihentikannya. Laravel memeriksa key yang memuat `*` sesudah semua yang lain:
+  aturan `items.*` yang ditulis sebelum `items` berjalan terakhir di sana, dan
+  pertama di sini.
 - **Array:** `array` menerima array JSON maupun objek JSON, sama seperti
   `array` di Laravel yang menerima array PHP apa pun; `array:name,email` hanya
   mengizinkan key tersebut (key sebuah list adalah indeksnya). `list` hanya

@@ -949,15 +949,39 @@ abstract class QueryGrammar {
       _aggregate.hasMatch(column.sql) &&
       !_subquery.hasMatch(column.sql);
 
-  static final RegExp _ordinal = RegExp(r'^\s*\d+\s*(\s\w.*)?$');
+  // A number alone is a position with a sign or in parentheses too, also
+  // written as `0x1`.
+  static final RegExp _ordinal = RegExp(
+    r'^[\s(+-]*(?:0x[0-9a-f_]+|[\d_]+)[\s)]*(?:(?<![\w.])\w.*)?$',
+    caseSensitive: false,
+    dotAll: true,
+  );
+
+  /// [sql] with a blank for each comment.
+  static String _withoutComments(String sql) {
+    if (!sql.contains('--') && !sql.contains('/*')) {
+      return sql;
+    }
+    final out = StringBuffer();
+    for (var i = 0; i < sql.length;) {
+      final end = SqlBindings.skipText(sql, i);
+      final comment = end > i && (sql[i] == '-' || sql[i] == '/');
+      final next = end > i ? end : i + 1;
+      out.write(comment ? ' ' : sql.substring(i, next));
+      i = next;
+    }
+    return '$out';
+  }
 
   /// Whether [order] is by a position in the select list (`1 desc`), which
   /// a write does not have.
   static bool _isOrdinal(OrderClause order) => switch (order) {
     OrderClause(:final raw?) => Projection.parts(
-      raw.sql,
+      _withoutComments(raw.sql),
     ).any(_ordinal.hasMatch),
-    OrderClause(column: RawExpression(:final sql)) => _ordinal.hasMatch(sql),
+    OrderClause(column: RawExpression(:final sql)) => _ordinal.hasMatch(
+      _withoutComments(sql),
+    ),
     _ => false,
   };
 
@@ -1021,14 +1045,37 @@ abstract class QueryGrammar {
   }
 
   /// Where a row of [query]'s table is, which tells it from every other,
-  /// as Laravel's `rowid` and `ctid`. On SQLite `_rowid_`, as a table may
-  /// have a column named `rowid`; on PostgreSQL the `tableoid` too, as the
+  /// as Laravel's `rowid` and `ctid`. On SQLite [QueryAst.rowAddress], as a
+  /// table may have a column named `rowid`; on PostgreSQL the `tableoid` too, as the
   /// partitions of a table repeat each other's `ctid`.
   List<String> _address(QueryAst query) => [
     for (final column
-        in dialect == SqlDialect.sqlite ? ['_rowid_'] : ['tableoid', 'ctid'])
+        in dialect == SqlDialect.sqlite
+            ? [query.rowAddress]
+            : ['tableoid', 'ctid'])
       '${query.tableName}.$column',
   ];
+
+  /// On SQLite the query for the columns that hide the address of a row of
+  /// [query]'s table, when a write of [query] needs it: a column has the
+  /// name before the address does. Null for any other write.
+  @internal
+  CompiledQuery? compileAddressColumns(QueryAst query) {
+    if (dialect != SqlDialect.sqlite || !_narrowed(query)) {
+      return null;
+    }
+    final names = query.table
+        .split(RegExp(r'\s+as\s+', caseSensitive: false))
+        .first
+        .trim()
+        .split('.');
+    return CompiledQuery(
+      'SELECT lower(name) AS name FROM pragma_table_xinfo(?'
+      "${names.length > 1 ? ', ?' : ''}) "
+      "WHERE lower(name) IN ('_rowid_', 'rowid', 'oid')",
+      [names.last, if (names.length > 1) names.first],
+    );
+  }
 
   /// The name of the rows of [_picked].
   String get _pickedName => _quote('${GroupLimit.reservedPrefix}picked');

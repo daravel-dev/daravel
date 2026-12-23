@@ -894,7 +894,7 @@ batas menandakan cache yang lebih besar akan membantu.
 membuat driver sendiri.
 
 ## Migrasi
-<!-- sha256:5a181890b08b -->
+<!-- sha256:e22f93a8779f -->
 
 <!-- include: packages/daravel/test/docs/guide_examples_test.dart#migration -->
 ```dart
@@ -1048,7 +1048,11 @@ primary key, foreign key, dan kolom-kolom di dalam index:
 - `change()` menyatakan ulang tipe, `nullable()`, default, dan
   `autoIncrement` sebuah kolom, seperti di Laravel. Primary key, `UNIQUE`,
   foreign key, collation, dan `CHECK` kolom itu tetap ada; hanya daftar
-  nilai `enumeration` yang diganti.
+  nilai `enumeration` yang diganti. Daravel mengenali daftarnya sendiri dari tipe
+  (`VARCHAR(255)`) dan bentuknya, `CHECK ("status" IN ('a', 'b'))` tanpa nama.
+  Bila daftar itu hilang tanpa pengganti, `migrate` memberitahukannya. Daftar yang
+  Anda tulis sendiri aman bila diberi nama:
+  `CONSTRAINT known_status CHECK (...)`.
 - `renameColumn` ikut mengganti nama kolom di index, trigger, view, dan
   foreign key tabel lain. Di dalam rebuild, ini butuh SQLite 3.25.
 - `dropColumn` menghapus index, `UNIQUE`, dan foreign key yang memuat kolom
@@ -1462,7 +1466,7 @@ input yang masuk ke SQL tetap dijaga oleh binding dan lint
 `no_sql_string_interpolation`.
 
 ## Query
-<!-- sha256:9ad934d4c347 -->
+<!-- sha256:fff0bc6f1224 -->
 
 <!-- include: packages/daravel/test/docs/guide_examples_test.dart#query -->
 ```dart
@@ -1481,6 +1485,10 @@ await DB.transaction(() async {
 });
 ```
 <!-- /include -->
+
+Query berjalan sebagaimana adanya saat Anda memanggilnya, dan subquery dihitung
+sebagaimana adanya saat Anda memberikannya ke query lain: apa yang ditambahkan ke
+kedua builder itu sesudahnya hanya berlaku untuk pemakaian berikutnya.
 
 Transaksi mengikuti zone: pemanggilan bersarang menjadi savepoint, dan
 callback after-commit (`DB.afterCommit(callback)`, yang dipakai job di queue
@@ -1691,7 +1699,7 @@ lagi yang perlu diketahui:
   product.refresh()` membaca nilai yang baru.
 
 ### Mengubah atau menghapus sebagian baris
-<!-- sha256:fa2e1eda83a9 -->
+<!-- sha256:be0f43c802b5 -->
 
 `update`, `increment`, `decrement`, dan `delete` pada sebuah query menulis
 baris dari tabelnya sendiri yang akan dikembalikan `get()`: `limit` beserta
@@ -1752,13 +1760,26 @@ juga untuk `delete`: role yang hanya boleh menghapus mendapat `QueryException`
 (`permission denied`). Dengan row level security, `delete` dengan limit melewati
 baris yang tidak boleh di-update role itu menurut policy mana pun, tanpa error.
 
-Tiga hal tidak terlihat oleh query builder. Tabel SQLite yang mendeklarasikan
-kolomnya sendiri bernama `_rowid_` menutupi alamat barisnya: limit atau join
-menulis semua baris yang nilainya sama di kolom itu. Foreign table PostgreSQL
+Tabel SQLite yang punya kolom sendiri bernama `_rowid_`, `rowid`, dan `oid`,
+ketiganya, menutupi alamat barisnya: limit atau join padanya menghasilkan
+`UnsupportedError`.
+
+Dua hal tidak terlihat oleh query builder. Foreign table PostgreSQL
 di atas tabel remote yang dipartisi punya alamat yang sama untuk baris dari
 partisi yang berbeda. Dan fungsi yang di-select dan mengembalikan beberapa
 baris (`unnest`) tidak dihitung: limit menghitung baris tabelnya. Dalam kasus
 ini pun, tulis barisnya menurut key.
+
+`insert`, `insertOrIgnore`, `insertGetId`, dan `upsert` menulis baris yang Anda
+berikan. Kondisi pada query-nya tidak ikut menentukan, jadi query yang punya
+`where`, `join`, `having`, `limit`, `offset`, `union`, atau `fromSub` ditolak
+dengan `UnsupportedError`, sedangkan Laravel mengabaikannya. Isikan nilainya ke
+barisnya, atau pakai `update()`:
+
+```dart
+await DB.table('items').upsert({'shop_id': 1, 'sku': 'a', 'stock': 3}, ['shop_id', 'sku']);
+await DB.table('items').where('shop_id', 1).where('id', 7).update({'stock': 3});
+```
 
 ## Mencocokkan pola
 <!-- sha256:1a7dfbba4330 -->

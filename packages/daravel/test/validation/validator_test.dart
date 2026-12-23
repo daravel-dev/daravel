@@ -498,7 +498,7 @@ void main() {
       ).validated();
       expect(validated.toMap(), {
         'items': [
-          {'id': 1, 'qty': 2, 'extra': 'no'},
+          {'id': 1, 'qty': 2},
         ],
         'meta': {
           'tags': ['a'],

@@ -234,12 +234,46 @@ yang disebutnya.
   `schedule:work`. Worker dengan job yang melewati timeout kini berhenti di
   lebih banyak keadaan, dan dengan nilai bawaan systemd, setelah berhenti lima
   kali dalam 10 detik worker tidak dijalankan lagi.
+- **Insert dan upsert lewat query tanpa kondisi**
+  (`git grep -nE "\.(insert|insertOrIgnore|insertGetId|upsert)\("`, lalu cari
+  `where`, join, atau limit di depannya, juga builder sebuah relasi). Keempatnya
+  melempar `UnsupportedError`; dulu kondisinya diabaikan. Isikan nilainya ke
+  barisnya, atau pakai `update()`.
+- **Baca model beserta key-nya bila hendak menulisnya**
+  (`git grep -n "select(\["`). `save()` yang membawa perubahan, `delete()`,
+  `forceDelete()`, `restore()`, `refresh()`, `fresh()`, dan `increment()` melempar
+  `MissingAttributeException` bila `select`-nya tidak memuat key. Dulu tidak ada
+  baris yang tersentuh, atau baris milik key yang Anda isikan ke model itu.
 
 ### Yang memberi hasil lain, tanpa error
 
 - **JSON model di SQLite, MySQL, dan MariaDB: timestamp-nya berformat ISO 8601**,
   juga tanpa cast. Bila ada klien yang membaca `2024-01-02 10:20:30`, ubah klien
   itu, atau beri kolomnya `Cast.dateTimeFormat('Y-m-d H:i:s')`.
+- **`validated()`: sebutkan setiap key array yang Anda baca**
+  (`git grep -nE "['|](array|list|map)\b|Rules\.(array|list|map)\("`). `array`, `list`,
+  atau `map` yang punya rule di bawahnya kini berisi key yang punya rule saja,
+  seperti di Laravel sejak versi 9: `'user': 'array', 'user.name': 'string'` memberi
+  `user` dengan `name` saja. Dulu isinya utuh. Untuk mempertahankannya, panggil
+  `Validator.includeUnvalidatedArrayKeys()` di `boot` sebuah provider. Bila tidak
+  satu pun key yang disebut itu dikirim, induknya juga tidak ada, dan
+  `data.map('user')` melempar error: beri `required` pada salah satu key-nya, atau
+  periksa `data.has('user')` dulu.
+- **Validasi menolak beberapa nilai yang dulu lolos**: tanggal yang tidak ada
+  (`2025-02-29`), angka yang melewati batas hanya pada digit yang tidak dimuat
+  sebuah double (`1.0000000000000001` dengan `max:1`), dan, bila beberapa key
+  mengenai satu field (`items.*.qty` dan `items.0.qty`), apa yang ditolak
+  rule-rulenya bersama-sama: `numeric` pada satu key kini berlaku untuk `max:5` pada
+  key yang lain.
+- **`relatedKey` yang bukan primary key: periksa tabel pivotnya**
+  (`git grep -n "relatedKey:"`). `attach`, `detach`, `sync`, dan `toggle` mengambil
+  kolom itu dari model yang Anda berikan, seperti di Laravel; dulu yang diambil
+  primary key-nya. Baris yang dulu dipasang lewat model berisi primary key:
+  perbaiki.
+- **Selesaikan subquery sebelum memberikannya ke query lain**
+  (`whereIn`, `whereExists`, `joinSub`, `fromSub`, `selectSub`, `union`). Kondisi
+  yang ditambahkan sesudahnya tidak lagi sampai ke query luarnya, begitu juga yang
+  ditambahkan ke builder sesudah `get()`, `insert()`, atau `lazy()`-nya dipanggil.
 - **`relatedQuery` pada model tanpa key tidak menemukan apa pun**
   (`git grep -n "relatedQuery"`). Dulu yang ditemukan adalah baris yang foreign
   key-nya `NULL`. Untuk mendaftarnya, minta langsung:

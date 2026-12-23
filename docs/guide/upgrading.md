@@ -216,12 +216,42 @@ what it names.
 - **Add `RestartSec=2` to your systemd units** for `queue:work` and
   `schedule:work`. A worker with a job past its timeout now ends in more cases,
   and with systemd's default five ends within 10 seconds are the last.
+- **Insert and upsert on a query without conditions**
+  (`git grep -nE "\.(insert|insertOrIgnore|insertGetId|upsert)\("`, then look for a
+  `where`, a join or a limit before it, a relation's builder too). They throw an
+  `UnsupportedError`; the condition was left out before. Put the value into the
+  row, or use `update()`.
+- **Read a model with its key to write it** (`git grep -n "select(\["`). `save()`
+  with a change, `delete()`, `forceDelete()`, `restore()`, `refresh()`, `fresh()`
+  and `increment()` throw a `MissingAttributeException` when the `select` left the
+  key out. They reached no row before, or the row of a key you set on the model.
 
 ### What gives another result, without an error
 
 - **JSON of a model on SQLite, MySQL and MariaDB: its timestamps are ISO 8601**,
   also without a cast. If a client parses `2024-01-02 10:20:30`, change it, or give
   the columns `Cast.dateTimeFormat('Y-m-d H:i:s')`.
+- **`validated()`: name every key you read of an array**
+  (`git grep -nE "['|](array|list|map)\b|Rules\.(array|list|map)\("`). An `array`, `list`
+  or `map` with rules below it comes with the keys that have rules, as in Laravel
+  since 9: `'user': 'array', 'user.name': 'string'` gives `user` with `name` alone.
+  It came whole. To keep that, call `Validator.includeUnvalidatedArrayKeys()` in
+  the `boot` of a provider. When none of the named keys was sent, the parent is not
+  there either, and `data.map('user')` throws: add `required` to one of the keys,
+  or ask `data.has('user')` first.
+- **Validation refuses a few values it let through**: a day that does not exist
+  (`2025-02-29`), a number over a bound only in a digit that a double does not
+  hold (`1.0000000000000001` with `max:1`), and, where several keys reach one field
+  (`items.*.qty` and `items.0.qty`), what their rules refuse together: `numeric`
+  under one key now counts for `max:5` under the other.
+- **A `relatedKey` that is not the primary key: check the pivot table**
+  (`git grep -n "relatedKey:"`). `attach`, `detach`, `sync` and `toggle` take that
+  column of the models you give them, as in Laravel; they took the primary key.
+  Rows attached with models before hold the primary key: correct them.
+- **Finish a subquery before you give it to another query**
+  (`whereIn`, `whereExists`, `joinSub`, `fromSub`, `selectSub`, `union`). A
+  condition added to it afterwards no longer reaches the outer query, nor does one
+  added to a builder after its `get()`, `insert()` or `lazy()` was called.
 - **`relatedQuery` on a model without a key finds nothing**
   (`git grep -n "relatedQuery"`). It found the rows whose foreign key is `NULL`. To
   list those, ask for them: `Category.query().whereNull('parent_id')`.
