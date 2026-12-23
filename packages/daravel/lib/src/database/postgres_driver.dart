@@ -1304,6 +1304,97 @@ final class PostgresDriver
     )
     run, {
     bool isScript = false,
+  }) {
+    final pool = _pool;
+    if (pool is PgWirePool) {
+      if (pool.takeReady() case final connection?) {
+        return _onReady(pool, connection, run, isScript ? null : queryTimeout);
+      }
+    }
+    return _measuredLong(sql, bindings, run, isScript: isScript);
+  }
+
+  /// [run] on [connection], which was free: with one future, for this is most
+  /// queries of an application that has connections enough. An error takes a
+  /// longer way ([_failedOn]).
+  Future<T> _onReady<T>(
+    PgWirePool pool,
+    PgWireConnection connection,
+    Future<T> Function(
+      PgSession session,
+      Duration? timeout,
+      CancellationToken? work,
+    )
+    run,
+    Duration? limit,
+  ) {
+    final since = pgNow();
+    void Function({required bool connected})? ended;
+    _inFlight++;
+    _lent++;
+    final Future<T> running;
+    try {
+      ended = ConnectionWaits.current?.begin(pool, maxConnections);
+      _waitedFor(0, PoolWaitProbe.current, poolWaits);
+      ended?.call(connected: true);
+      running = _limited(
+        (timeout, work) => run(connection, timeout, work),
+        limit,
+      );
+    } catch (error, stack) {
+      return _failedOn(pool, connection, since, ended, error, stack);
+    }
+    return running.then(
+      (result) {
+        try {
+          _checkIdle(connection);
+          queryWaited?.call(Duration.zero);
+        } catch (error, stack) {
+          return _failedOn(pool, connection, since, ended, error, stack);
+        }
+        _lent--;
+        _inFlight--;
+        final retiring = pool.giveBack(connection, since, null);
+        return retiring == null ? result : retiring.then((_) => result);
+      },
+      onError: (Object error, StackTrace stack) =>
+          _failedOn<T>(pool, connection, since, ended, error, stack),
+    );
+  }
+
+  /// Gives [connection] back at once, and then fails with [error] and the
+  /// trace of the code that ran the query.
+  Future<T> _failedOn<T>(
+    PgWirePool pool,
+    PgWireConnection connection,
+    int since,
+    void Function({required bool connected})? ended,
+    Object error,
+    StackTrace stack,
+  ) async {
+    _lent--;
+    final failure = error is Exception ? error : null;
+    final retiring = pool.giveBack(connection, since, failure);
+    // Who awaits this is in its trace once it has waited.
+    await retiring;
+    _inFlight--;
+    ended?.call(connected: false);
+    Error.throwWithStackTrace(
+      error,
+      failure == null ? stack : _withCaller(stack),
+    );
+  }
+
+  Future<T> _measuredLong<T>(
+    String sql,
+    List<Object?> bindings,
+    Future<T> Function(
+      PgSession session,
+      Duration? timeout,
+      CancellationToken? work,
+    )
+    run, {
+    required bool isScript,
   }) async {
     final pool = _session;
     final limit = isScript ? null : queryTimeout;
@@ -1398,6 +1489,14 @@ final class PostgresDriver
     void Function(Duration waited)? poolWait,
   ) {
     _lent++;
+    _waitedFor(waited, probe, poolWait);
+  }
+
+  static void _waitedFor(
+    int waited,
+    PoolWaitProbe? probe,
+    void Function(Duration waited)? poolWait,
+  ) {
     if (probe != null || poolWait != null) {
       final time = Duration(microseconds: waited);
       probe?.waited = time;

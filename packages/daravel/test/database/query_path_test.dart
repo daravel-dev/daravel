@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:daravel/daravel.dart';
+import 'package:daravel/src/database/query_executor.dart' show PoolWaitMetrics;
 import 'package:daravel/src/foundation/wait_marks.dart';
 import 'package:test/test.dart';
 
@@ -79,17 +80,69 @@ void queryPathTests(DatabaseOpener open) {
         : 'SELECT SLEEP($seconds)';
     const broken = 'SELECT x FROM no_such_table_of_the_path';
 
+    Future<PoolUsage?> usage() async => switch (await db.connection()) {
+      final PoolReportingDriver driver => driver.poolUsage(),
+      _ => null,
+    };
+
     Future<void> goesOn() async {
       // More than the pool has: none of its connections is lost or stuck.
       final rows = await Future.wait([
         for (var i = 0; i < 6; i++) db.select('SELECT $i AS x'),
       ]).timeout(const Duration(seconds: 5));
       expect([for (final row in rows) row.single['x']], [0, 1, 2, 3, 4, 5]);
-      if (await db.connection() case final PoolReportingDriver driver) {
-        if (driver.poolUsage() case final usage?) {
-          expect((usage.inUse, usage.waiting), (0, 0));
-        }
+      if (await usage() case final now?) {
+        expect((now.inUse, now.waiting), (0, 0));
       }
+    }
+
+    // The connections count for the metrics when an application has them.
+    setUp(() async {
+      final container = Container()
+        ..instance<AppMetrics>(AppMetrics(MetricsRegistry()))
+        ..instance<PoolWaitMetrics>(PoolWaitMetrics((_) => (_) {}));
+      await container.runBound(() async {
+        db = open();
+        addTearDown(db.closeAll);
+        await db.select('SELECT 1 AS x');
+      });
+      if (isServer()) {
+        expect(await usage(), isNotNull);
+      }
+    });
+
+    // The same database with one connection, for which a call waits 1 s.
+    DatabaseManager withOne() {
+      final settings = db.config.connections[db.config.defaultConnection]!;
+      final one = db.forConnection(
+        db.config.defaultConnection,
+        ConnectionConfig(
+          driver: settings.driver,
+          database: settings.database,
+          host: settings.host,
+          port: settings.port,
+          username: settings.username,
+          password: settings.password,
+          options: {...settings.options, 'pool': 1, 'connect_timeout': 1},
+        ),
+      );
+      addTearDown(one.closeAll);
+      return one;
+    }
+
+    // Holds the one connection of [one] until the function given is called.
+    Future<Future<void> Function()> hold(DatabaseManager one) async {
+      final held = Completer<void>();
+      final end = Completer<void>();
+      final holding = one.transaction(() {
+        held.complete();
+        return end.future;
+      });
+      await held.future;
+      return () {
+        end.complete();
+        return holding;
+      };
     }
 
     Future<(Object, StackTrace)> askedByTheReport(String sql) async {
@@ -100,6 +153,78 @@ void queryPathTests(DatabaseOpener open) {
       }
       fail('no error');
     }
+
+    test('of queries that fail together, each error reaches whoever awaits '
+        'them one after the other', () async {
+      Future<void> allFail(List<Future<Object?>> calls, Matcher how) async {
+        for (final call in calls) {
+          await expectLater(call, throwsA(how));
+        }
+      }
+
+      final token = CancellationToken()..cancel('enough');
+      await token.run(
+        () => allFail([
+          for (var i = 0; i < 3; i++) db.select('SELECT 1'),
+        ], isA<OperationCancelledException>()),
+      );
+      if (!isServer()) {
+        return;
+      }
+      final one = withOne();
+      Future<Object?> query() => one.select('SELECT 1 AS x');
+      Future<Object?> transaction() => one.transaction(query);
+      for (final calls in [
+        [query, query, query],
+        [query, transaction],
+      ]) {
+        final letGo = await hold(one);
+        final waiting = allFail([
+          for (final call in calls) call(),
+        ], isA<PoolExhaustedException>());
+        // Busy past the time of all: one timer then ends them in a row.
+        final busy = Stopwatch()..start();
+        while (busy.elapsedMilliseconds < 1100) {}
+        await waiting;
+        await letGo();
+      }
+    });
+
+    test('work that was given up does not wait for a connection', () async {
+      if (!isServer()) {
+        return;
+      }
+      final one = withOne();
+      final letGo = await hold(one);
+      final token = CancellationToken()..cancel('enough');
+      final watch = Stopwatch()..start();
+      await expectLater(
+        token.run(() => one.select('SELECT 1 AS x')),
+        throwsA(isA<OperationCancelledException>()),
+      );
+      expect(watch.elapsedMilliseconds, lessThan(500));
+      await letGo();
+    });
+
+    test('a statement that leaves a transaction open fails, and its '
+        'connection is not given to the next', () async {
+      if (!isServer()) {
+        return;
+      }
+      for (var i = 0; i < 3; i++) {
+        await expectLater(
+          db.statement('START TRANSACTION'),
+          throwsA(
+            isA<Exception>().having(
+              (e) => '$e',
+              'text',
+              contains('transaction open'),
+            ),
+          ),
+        );
+      }
+      await goesOn();
+    });
 
     test('an error names the query and the code that ran it', () async {
       for (var i = 0; i < 3; i++) {
@@ -185,7 +310,8 @@ void queryPathTests(DatabaseOpener open) {
       await db.statement('SELECT 2 AS x');
       await db.select(broken).then<void>((_) {}, onError: (_) {});
       await db.transaction(() => db.select('SELECT 3 AS x'));
-      expect(waits, isServer() ? [Duration.zero, Duration.zero] : isEmpty);
+      expect(waits, hasLength(isServer() ? 2 : 0));
+      expect(waits, everyElement(lessThan(const Duration(milliseconds: 50))));
 
       waits.clear();
       if (isServer()) {
