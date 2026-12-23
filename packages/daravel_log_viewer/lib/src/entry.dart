@@ -72,12 +72,12 @@ final class LogEntry {
             length: length,
             level: '${json['level'] ?? json['level_name'] ?? 'unknown'}'
                 .toLowerCase(),
-            message: '${json['message'] ?? ''}',
+            message: _string(json['message']) ?? '',
             time: (json['time'] ?? json['datetime'])?.toString(),
             channel: json['channel']?.toString(),
             context: json['context'],
-            error: json['error']?.toString(),
-            trace: json['trace']?.toString(),
+            error: _string(json['error']),
+            trace: _string(json['trace']),
             raw: trimmed,
           );
         }
@@ -110,6 +110,14 @@ final class LogEntry {
       raw: trimmed,
     );
   }
+
+  /// A field shown as text: an object or a list as JSON, whose quotes and
+  /// braces tell where a value to mask ends.
+  static String? _string(Object? value) => switch (value) {
+    null => null,
+    Map<Object?, Object?>() || List<Object?>() => jsonEncode(value),
+    _ => '$value',
+  };
 
   /// The first line of a Monolog entry: `[time] channel.LEVEL: `.
   static final RegExp monologHeader = RegExp(

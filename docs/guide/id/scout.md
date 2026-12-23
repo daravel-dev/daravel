@@ -12,7 +12,7 @@ dart pub add daravel_scout
 ```
 
 ## Mencari
-<!-- sha256:5f3da3f3f6ad -->
+<!-- sha256:80d84a8781e8 -->
 
 Tambahkan `Searchable` ke model dan sebutkan kolom yang dicari. Model baru belum
 punya attribute, jadi `toSearchableArray` harus mencantumkannya, seperti di Scout.
@@ -49,6 +49,11 @@ query database bekerja seperti di Scout.
 PostgreSQL dan `MATCH` di MySQL atau MariaDB. `fullTextOptions` mengatur `language`
 dan `mode`. SQLite tidak punya full text search, jadi kolom full text melempar error
 di sana.
+
+Di PostgreSQL, sebuah baris tidak cocok bila salah satu dari beberapa kolom full
+text-nya `NULL`, meskipun kolom lain memuat kata yang dicari, sama seperti di
+Laravel: index atas gabungan kolom hanya terpakai untuk bentuk kondisi ini. Jadikan
+kolomnya `NOT NULL DEFAULT ''`, atau cari di satu kolom saja.
 
 ## Mencari berdasarkan makna
 <!-- sha256:74cf621d880d -->
