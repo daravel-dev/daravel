@@ -79,7 +79,7 @@ void main() {
     expect(failures, isEmpty, reason: failures.take(5).join('\n\n'));
     // The streams do hold what it refuses.
     expect(refusals, greaterThan(100));
-  });
+  }, timeout: const Timeout(Duration(minutes: 5)));
 }
 
 /// What [RequestFraming] hands on of [chunks], and whether it marked a

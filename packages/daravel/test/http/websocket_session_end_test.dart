@@ -947,7 +947,10 @@ void main() {
 
     test('closing, then a violation: one count, never started again; it '
         'stops at the bound', () async {
-      final (app, engine) = await serve();
+      // A grace longer than the sending takes on a busy machine. After the
+      // default second the server resets the connection, and a client that
+      // goes on writing then trips an assertion of `dart:io`.
+      final (app, engine) = await serve(closeGrace: closingGrace);
       try {
         final client = await RawWsClient.connect(
           engine.port!,
@@ -958,20 +961,21 @@ void main() {
         await Future<void>.delayed(const Duration(milliseconds: 100));
         // 3.875 MiB, a frame of a reserved opcode, then 4 MiB more.
         final payload = Uint8List(64 << 10);
-        Future<void> frames(int n) async {
+        Future<void> frames(int n, {required int seconds}) async {
           for (var i = 0; i < n; i++) {
             try {
               client.socket.add(RawWsClient.frame(0x2, payload));
-              await client.socket.flush().timeout(const Duration(seconds: 2));
+              await client.socket.flush().timeout(Duration(seconds: seconds));
             } on Object {
               return;
             }
           }
         }
 
-        await frames(62);
+        await frames(62, seconds: 10);
         client.socket.add(RawWsClient.frame(0x3, const []));
-        await frames(64);
+        // The server stops reading in the middle of these.
+        await frames(64, seconds: 2);
         await Future<void>.delayed(const Duration(milliseconds: 300));
         expect(readSinceDone() - before, bound, reason: 'one count');
         client.socket.destroy();
