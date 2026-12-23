@@ -1096,7 +1096,9 @@ final class HorizonMaster {
   /// A driver with [AttemptReclaimableQueueDriver] reclaims it only while
   /// it is still the reservation [w] reported (its attempt): a job that
   /// left [w] just before the kill (released, or failed with tries left)
-  /// and that another worker reserved since stays with that worker.
+  /// and that another worker reserved since stays with that worker. One with
+  /// [ReservationReclaimableQueueDriver] compares the reservation too: a job
+  /// that was done and queued again since may have as many attempts.
   /// Another driver, or a report without an attempt, reclaims by id.
   ///
   /// Within [_reclaimMargin] of the end of the job's reservation
@@ -1130,9 +1132,18 @@ final class HorizonMaster {
     }
     try {
       final attempt = job?.attempt;
-      final done = target is AttemptReclaimableQueueDriver && attempt != null
-          ? await target.reclaimReservation(queue, _key(id), attempts: attempt)
-          : await target.reclaim(queue, _key(id));
+      final done = await switch (target) {
+        final ReservationReclaimableQueueDriver target when attempt != null =>
+          target.reclaimReservation(
+            queue,
+            _key(id),
+            attempts: attempt,
+            reservation: job?.jobReservation,
+          ),
+        final AttemptReclaimableQueueDriver target when attempt != null =>
+          target.reclaimReservation(queue, _key(id), attempts: attempt),
+        _ => target.reclaim(queue, _key(id)),
+      };
       logger.info(
         'Job ${job?.jobUuid} of ${w.name} '
         '${done ? 'reclaimed' : 'was no longer its reservation'}.',
