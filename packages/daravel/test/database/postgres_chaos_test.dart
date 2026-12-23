@@ -179,24 +179,41 @@ void main() {
     expect(error, isNull);
   });
 
-  test('a connection lost during COMMIT is reported as unknown', () async {
+  test('a connection lost during COMMIT is reported as unknown, until the '
+      'server has said that it is done', () async {
     final world = await alone();
     final wrong = <String>[];
-    // `C` of COMMIT has 12 bytes and `Z` 6.
+    // `C` of COMMIT has 12 bytes and `Z` 6. A network that is dead takes every
+    // time limit there is.
     for (final act in ['cut', 'half', 'reset', 'hole']) {
-      for (final left in act == 'hole' ? [18] : [18, 17, 7, 6, 1]) {
+      for (final left in act == 'hole' ? [18, 6] : [18, 17, 7, 6, 1]) {
         final (error, ran, rows) = await hurtCommit(
           world,
           (down) => Chaos(act: act, at: down - left),
         );
-        expect(error, isNotNull);
-        if (!saysUnknown(error!)) {
-          wrong.add('$act, $left bytes missing: "$error", $ran, rows $rows');
+        if (rows.isEmpty) {
+          // Cut in front of the answer: COMMIT may not have got through.
+          expect((left, act != 'hole', '$ran'), (18, true, '[afterRollback]'));
+          expect(error, isNotNull);
+          continue;
+        }
+        // A reset may take along what the kernel had not handed on yet.
+        final isRight = left <= 6 && (act != 'reset' || error == null)
+            ? error == null && '$ran' == '[afterCommit]'
+            : error is UnknownCommitException &&
+                  saysUnknown(error) &&
+                  // What it was before it had a type of its own.
+                  (act == 'hole'
+                      ? error is TimeoutException
+                      : error is pg.PgException) &&
+                  '$ran' == '[afterRollback]';
+        if (!isRight) {
+          wrong.add('$act, $left bytes missing: "$error", $ran');
         }
       }
     }
     expect(wrong, isEmpty);
-  }, skip: 'finding 1');
+  });
 
   test('a cancel that comes late does not hit the next statement', () async {
     final world = await alone();

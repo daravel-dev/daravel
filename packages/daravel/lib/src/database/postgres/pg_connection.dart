@@ -1691,7 +1691,15 @@ final class PgWireConnection implements PgConnection {
       if (!transaction.isOpen) {
         return result;
       }
-      final commit = await end('COMMIT;');
+      final String commit;
+      try {
+        commit = await end('COMMIT;');
+      } catch (error) {
+        if (error is PgServerError && !endsConnection(error)) {
+          rethrow; // The server has refused it.
+        }
+        throw unknownCommit(error);
+      }
       if (transaction.failure case final failure?) {
         throw failure;
       }

@@ -403,7 +403,7 @@ final class ChaosWorld {
   void count(String what) => tally[what] = (tally[what] ?? 0) + 1;
 
   /// Work whose rows are checked once the step is over.
-  final List<(String, int, List<int>, Told, Object?, bool)> _claims = [];
+  final List<(String, int, List<int>, Told, Object?, bool?)> _claims = [];
 
   /// Runs [work], which leaves the rows [rows] of [mark] when it succeeds.
   /// [atCommit] says whether a transaction had come to its COMMIT when it
@@ -434,7 +434,7 @@ final class ChaosWorld {
       why = error;
       _isDeserved(what, error, watch, limit);
     }
-    _claims.add((what, mark, rows, told, why, atCommit?.call() ?? true));
+    _claims.add((what, mark, rows, told, why, atCommit?.call()));
   }
 
   /// The server refuses none of the statements of a step: its only word is
@@ -528,8 +528,17 @@ final class ChaosWorld {
         Told.success => all,
         Told.failure => held.isEmpty,
         // Before its COMMIT a transaction is not one that anybody has.
-        Told.lost => held.isEmpty || all && atCommit,
+        Told.lost => held.isEmpty || all && (atCommit ?? true),
       };
+      // Nobody else knows: neither a transaction that is there, nor one that
+      // had not come to its COMMIT.
+      if (client == PostgresClient.daravel &&
+          atCommit != null &&
+          (why is UnknownCommitException ? !atCommit : told == .lost && all)) {
+        violations.add(
+          Violation(1, '$what, at COMMIT: $atCommit, was told $why'),
+        );
+      }
       if (!right) {
         violations.add(
           Violation(
