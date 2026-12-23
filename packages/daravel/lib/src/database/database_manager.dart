@@ -10,6 +10,7 @@ import '../foundation/detached.dart';
 import '../foundation/shared_result.dart';
 import '../foundation/exceptions.dart';
 import '../foundation/wait_marks.dart';
+import '../logging/context.dart';
 import '../logging/logger.dart';
 import 'database_config.dart';
 import 'postgres_driver.dart';
@@ -1096,7 +1097,9 @@ final class DatabaseManager {
 
   /// Runs [callback], what is left to do after the commit or the failure of
   /// work in this zone, where its queries work: outside the transactions
-  /// around it that are over ([_TransactionScope.isOver]).
+  /// around it that are over ([_TransactionScope.isOver]). What else the
+  /// application put around the work (a container scope, a zone of its own)
+  /// stays around it.
   ///
   /// One that is broken (a savepoint of it could not roll back) runs no query
   /// either, but its body goes on, holds the connection, and may wait for this
@@ -1109,23 +1112,36 @@ final class DatabaseManager {
   }) async {
     var zone = Zone.current;
     var scope = zone[_scopeKey] as _TransactionScope?;
+    final left = <_TransactionScope>[];
     while (scope != null && !scope.isBaseline && scope.isOver) {
+      left.add(scope);
       zone = scope.endedIn ?? scope.calledIn;
       scope = zone[_scopeKey] as _TransactionScope?;
     }
     if (scope != null && !scope.isBaseline && scope.isClosed) {
       return scope.handOver(callback, failure);
     }
-    if (identical(zone, Zone.current)) {
+    if (left.isEmpty) {
       return await callback();
     }
-    // Its error is raised here: the zones may have handlers of their own.
-    final result = zone.run(
-      () => SharedResult<void>(
-        () => CancellationToken.uncancellable(() async => callback()),
-      ),
-    );
-    await result.value;
+    final keys = <Object>[
+      transactionKey,
+      _scopeKey,
+      depthKey,
+      _heldKey,
+      afterCommitKey,
+      afterRollbackKey,
+      // One for all SQLite connections. The other drivers have a key for each
+      // connection, and what it holds means nothing once that is given back.
+      SqliteDriver.transactionZoneKey,
+      for (final level in left) ...[
+        (level.owner._levelKey, level.connectionName),
+        if (level._parent case final parent?) (_queueKey, parent),
+      ],
+    ];
+    await Zone.current
+        .fork(zoneValues: {for (final key in keys) key: zone[key]})
+        .run(() async => callback());
   }
 
   static const String _rollbackFailure =
@@ -1945,12 +1961,24 @@ final class _TransactionScope {
       level = level._parent!;
     }
     final zone = Zone.current;
+    final work = Scope.current;
+    final context = work == null || work.disposed
+        ? null
+        : Context.current.dehydrate();
+    Future<void> run() => CancellationToken.uncancellable(
+      () => DatabaseManager.afterwards(callback, failure: failure),
+    );
     level._handedOver.add(
       () => zone.run(() async {
         try {
-          await CancellationToken.uncancellable(
-            () => DatabaseManager.afterwards(callback, failure: failure),
-          );
+          // The body can have ended the scope of this work since, and a scope
+          // that has ended refuses what a push of a job needs.
+          await (work == null || !work.disposed
+              ? run()
+              : work.container.runScoped<void>(work.name, (_) {
+                  Context.current.hydrate(context);
+                  return run();
+                }));
         } on Object catch (error, stackTrace) {
           owner._logger?.error(failure, error: error, stackTrace: stackTrace);
         }

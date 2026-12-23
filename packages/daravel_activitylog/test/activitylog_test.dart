@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -182,6 +183,10 @@ void activitylogTests({String? databaseUrl}) {
     final app = Application.configure(basePath: dir.path)
         .withActivityLog()
         .withDatabaseDriver('mysql', MySqlDriver.fromConfig)
+        .withDatabaseConnection(
+          'legacy',
+          (_) => const ConnectionConfig(driver: 'sqlite', database: ':memory:'),
+        )
         .withEnv(env(extra))
         .withMigrations(const [CreateTables(), CreateActivityLogTable()])
         .withModels([User.definition, Assessment.definition, Post.definition])
@@ -587,6 +592,45 @@ void activitylogTests({String? databaseUrl}) {
         throwsStateError,
       );
       expect(await activities(), isEmpty);
+    });
+  });
+
+  test('withoutLogs and causedBy hold for after-commit work whose outer '
+      'transaction timed out', () async {
+    final app = await migrated();
+    await app.run(() async {
+      final ana = await User.definition.query().create({'name': 'Ana'});
+
+      /// Creates an assessment after the commit of a transaction in [around],
+      /// itself in a transaction that has timed out by then.
+      Future<void> late(
+        String title,
+        Future<void> Function(Future<void> Function() body) around,
+      ) async {
+        final done = Completer<void>();
+        await expectLater(
+          DB.transaction(() async {
+            try {
+              await around(
+                () => DB.transaction(() async {
+                  await DB.afterCommit(() => assessment({'title': title}));
+                  await Future<void>.delayed(const Duration(milliseconds: 300));
+                }, connection: 'legacy'),
+              );
+            } finally {
+              done.complete();
+            }
+          }, timeout: const Duration(milliseconds: 100)),
+          throwsA(isA<TransactionTimeoutException>()),
+        );
+        await done.future;
+      }
+
+      await late('Silent', ActivityLog.withoutLogs);
+      expect(await Assessment.definition.query().count(), 1);
+      expect(await activities(), isEmpty);
+      await late('By Ana', (body) => ActivityLog.causedBy(ana, body));
+      expect((await activities()).single.causerId, ana.id);
     });
   });
 
