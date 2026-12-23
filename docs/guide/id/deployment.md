@@ -1386,7 +1386,7 @@ celah, lihat "Start" di bawah). Berikut perbedaannya di jaringan, sebagaimana di
   ditindaklanjuti.
 
 ### Core milik Daravel sendiri
-<!-- sha256:9a71d070c2d8 -->
+<!-- sha256:6401a3127642 -->
 
 `HTTP_NATIVE_BACKEND=core` melayani dengan core native yang ditulis Daravel
 sendiri, menggantikan `relic_native` (`HTTP_NATIVE_BACKEND=relic`, bawaan).
@@ -1468,6 +1468,10 @@ koneksinya ditutup, dan yang lain terus melayani di port yang sama.
   jadi klien yang pergi sebelum membacanya bukan penulisan yang gagal.
 - **Lonjakan request yang terbaca sekaligus diterima bersama**, jadi
   `HTTP_MAX_QUEUE_DELAY` hanya menolak yang datang sesudahnya.
+- **Dua server milik satu user bisa mendengarkan di satu port** (Linux), lalu
+  berbagi request-nya: itu untuk serah terima ke proses baru. Server yang tidak
+  sengaja dijalankan di samping yang lain tidak gagal dengan `Address already
+  in use`; ia mencatat `warning` dengan port itu.
 - **Jika core itu sendiri gagal**, isolate-nya kehilangan koneksi yang ada,
   mencatatnya di log, dan terus melayani; pada kali keempat dalam satu menit
   prosesnya berakhir dengan exit code 70. Jalankan di bawah sesuatu yang
