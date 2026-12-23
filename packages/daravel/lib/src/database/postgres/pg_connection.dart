@@ -45,6 +45,10 @@ abstract final class _Call<T> {
   final List<Object?> parameters;
   final _Want want;
 
+  /// Where its caller is: the code of a value (`toJson`) may ask who that is,
+  /// and it runs when the statement is written, often on behalf of another.
+  final Zone zone = Zone.current;
+
   /// When it is cancelled ([pgNow]).
   int deadline;
 
@@ -1368,6 +1372,15 @@ final class PgWireConnection implements PgConnection {
   }
 
   void _writeTo(PgWriter writer, _Call<Object?> call) {
+    if (identical(call.zone, Zone.current) ||
+        !PgWriter.hasCode(call.parameters)) {
+      _writeHere(writer, call);
+    } else {
+      call.zone.run(() => _writeHere(writer, call));
+    }
+  }
+
+  void _writeHere(PgWriter writer, _Call<Object?> call) {
     final statement = call.statement;
     final transaction = call.transaction;
     if (call.simple) {

@@ -68,6 +68,26 @@ void main() {
   Matcher code(String code) =>
       throwsA(isA<pg.ServerException>().having((e) => e.code, 'code', code));
 
+  test('The code of a value (`toJson`) runs in the zone of its caller, also '
+      'when the statement waited for others', () async {
+    final driver = await open();
+    const sql = r'SELECT $1::jsonb AS value';
+    Future<Object?> who(QueryExecutor on, int n) => runZoned(
+      () async => (await on.select(sql, [
+        {'who': _Caller()},
+      ])).single['value'],
+      zoneValues: {#caller: n},
+    );
+    for (var round = 0; round < 3; round++) {
+      final got = await driver.transaction(
+        (tx) => Future.wait([for (var i = 0; i < 6; i++) who(tx, i)]),
+      );
+      expect(got, [
+        for (var i = 0; i < 6; i++) {'who': i},
+      ]);
+    }
+  });
+
   group('A kept statement', () {
     const schemas = ['edges_one', 'edges_two', 'edges_role'];
     const items = 'SELECT name FROM edges_items';
@@ -834,4 +854,9 @@ void main() {
       await late;
     });
   });
+}
+
+/// A value that depends on who asks, such as one that hides a field.
+final class _Caller {
+  Object? toJson() => Zone.current[#caller];
 }
