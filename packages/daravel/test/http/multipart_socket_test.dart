@@ -70,9 +70,13 @@ void main() {
     expect(body['title'], 'Quarterly report');
     expect(body['size'], 300 * 1024);
     expect(body['type'], 'application/pdf');
-    // Removed once the request scope ends.
-    await Future<void>.delayed(const Duration(milliseconds: 200));
-    expect(File(body['temp']! as String).existsSync(), isFalse);
+    // Removed once the request scope ends, after the answer.
+    final temp = File(body['temp']! as String);
+    final deadline = DateTime.now().add(const Duration(seconds: 10));
+    while (temp.existsSync() && DateTime.now().isBefore(deadline)) {
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+    }
+    expect(temp.existsSync(), isFalse);
   });
 
   group('a multipart body cut off inside a part (#145)', () {
