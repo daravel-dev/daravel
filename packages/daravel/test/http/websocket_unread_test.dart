@@ -25,6 +25,9 @@ void main() {
   /// What each handler saw: its messages, then `done:<closeCode>`.
   final seen = <String, List<String>>{};
 
+  /// Whether `/pings` got a message: the PINGs before it have been read.
+  var pingsRead = false;
+
   Future<void> listenLater(WebSocket socket, Request request) async {
     final id = request.uri.queryParameters['id']!;
     final into = seen[id] = [];
@@ -239,7 +242,7 @@ void main() {
             ..ws(
               '/pings',
               (socket, _) {
-                socket.listen((_) {});
+                socket.listen((_) => pingsRead = true);
               },
               compress: false,
               maxBufferedBytes: 65536,
@@ -702,21 +705,42 @@ void main() {
       final bytes = burst.takeBytes();
       // PINGs until the guard's queue overflows: how many that takes
       // depends on how much the system's socket buffers take in first
-      // (more on Linux), so the client sends until the server says so.
+      // (more on Linux), so the client sends until the server says so: at
+      // most 64 bursts (33 MB), however long a slow machine needs for one.
       bool overflowed() =>
           log.records.any((r) => r.message.contains('read too slowly'));
-      for (var i = 0; i < 64 && !overflowed() && !client.ended; i++) {
-        try {
-          client.socket.add(bytes);
-          await client.socket.flush().timeout(const Duration(seconds: 1));
-        } on Object {
-          break; // the server stopped reading or destroyed the socket
+      Future<void> waitFor(bool Function() condition) async {
+        while (!condition() && !overflowed() && !client.ended) {
+          await Future<void>.delayed(const Duration(milliseconds: 1));
         }
       }
-      final deadline = DateTime.now().add(const Duration(seconds: 5));
-      while (!overflowed() && DateTime.now().isBefore(deadline)) {
-        await Future<void>.delayed(const Duration(milliseconds: 10));
+
+      Future<void> send(Uint8List bytes) async {
+        var sent = false;
+        client.socket.add(bytes);
+        unawaited(
+          client.socket.flush().then<void>(
+            (_) => sent = true,
+            // The server destroyed the socket.
+            onError: (Object _) => sent = true,
+          ),
+        );
+        await waitFor(() => sent);
       }
+
+      pingsRead = false;
+      var bursts = 0;
+      for (; bursts < 64 && !overflowed() && !client.ended; bursts++) {
+        await send(bytes);
+      }
+      if (!overflowed() && !client.ended) {
+        // Read after all the PINGs: then no overflow is to come.
+        await send(RawWsClient.frame(0x1, utf8.encode('last')));
+        await waitFor(() => pingsRead);
+      }
+      printOnFailure(
+        '$bursts bursts sent, all read: $pingsRead, ended: ${client.ended}',
+      );
       expect(overflowed(), isTrue, reason: 'the queue overflowed');
       // From the overflow, the session ends within the grace.
       final ms = await sessionEndsWithin(const Duration(seconds: 10));
