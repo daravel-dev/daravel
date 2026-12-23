@@ -34,15 +34,15 @@ void main() {
   final database = uri.path.substring(1);
 
   Future<PostgresDriver> open({
-    int? port,
+    ChaosProxy? through,
     int pool = 1,
     Duration connectTimeout = const Duration(seconds: 5),
     List<String> searchPath = const [],
   }) async {
     final driver = PostgresDriver(
       client: PostgresClient.daravel,
-      host: uri.host,
-      port: port ?? uri.port,
+      host: through?.host ?? uri.host,
+      port: through?.port ?? uri.port,
       database: database,
       username: username,
       password: password,
@@ -523,7 +523,7 @@ void main() {
     test('goes to nobody else when the answer was faster than the '
         'cancel', () async {
       final chaos = await proxy();
-      final driver = await open(port: chaos.port);
+      final driver = await open(through: chaos);
       final pid = await pidOf(driver);
       // The cancel reaches the server when it may do harm.
       await chaos.arm(const Chaos(cancel: 'late', cancelMs: 300));
@@ -540,7 +540,7 @@ void main() {
 
     test('goes on when the cancel was not sent yet', () async {
       final chaos = await proxy();
-      final driver = await open(port: chaos.port);
+      final driver = await open(through: chaos);
       final pid = await pidOf(driver);
       await chaos.arm(const Chaos());
       // The connection for the cancel opens after a second at the earliest.
@@ -576,7 +576,7 @@ void main() {
         chaos = await proxy();
         driver = PostgresDriver(
           client: PostgresClient.daravel,
-          host: uri.host,
+          host: chaos.host,
           port: chaos.port,
           database: database,
           username: role,
@@ -664,7 +664,7 @@ void main() {
       test(name, () async {
         final chaos = await proxy();
         final driver = await open(
-          port: chaos.port,
+          through: chaos,
           connectTimeout: const Duration(seconds: 1),
         );
         final pid = await pidOf(driver);
@@ -687,7 +687,7 @@ void main() {
     test('in front of a script says so, and not that it waited for a '
         'connection', () async {
       final chaos = await proxy();
-      final driver = await open(port: chaos.port);
+      final driver = await open(through: chaos);
       await chaos.arm(const Chaos(act: 'stall', ms: 400));
       Object? told;
       Object? next;
@@ -722,7 +722,7 @@ void main() {
       final pool = PgWirePool(
         PgSettings(
           endpoint: pg.Endpoint(
-            host: uri.host,
+            host: chaos.host,
             port: chaos.port,
             database: database,
             username: username,
@@ -805,7 +805,7 @@ void main() {
     test('and does not answer costs its user the connect timeout, not two of '
         'them', () async {
       final chaos = await proxy();
-      final driver = await open(port: chaos.port, connectTimeout: limit);
+      final driver = await open(through: chaos, connectTimeout: limit);
       const lock = 'SELECT pg_advisory_lock(148)::text AS locked';
       await chaos.arm(const Chaos(), trace: true);
       await driver.select(lock);
@@ -829,7 +829,7 @@ void main() {
     test('for one who asks for a connection, and does not answer: that one is '
         'told in time', () async {
       final chaos = await proxy();
-      final driver = await open(port: chaos.port, connectTimeout: limit);
+      final driver = await open(through: chaos, connectTimeout: limit);
       await driver.execute('SET work_mem = 100000');
       await chaos.arm(const Chaos(act: 'hole'));
       final watch = Stopwatch()..start();
@@ -844,7 +844,7 @@ void main() {
 
     test('while the pool closes is not used', () async {
       final chaos = await proxy();
-      final driver = await open(port: chaos.port);
+      final driver = await open(through: chaos);
       await driver.execute('SET work_mem = 100000');
       await chaos.arm(const Chaos(act: 'stall', ms: 300));
       final late = expectLater(

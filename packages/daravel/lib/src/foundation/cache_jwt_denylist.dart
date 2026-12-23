@@ -84,6 +84,11 @@ final class CacheJwtDenylist implements JwtDenylist {
       () => switch (store) {
         DatabaseStore() => _addRow(store, jti, forever ? null : left),
         FileStore() => store.putDurably(key, true, ttl: forever ? null : left),
+        ProcessStore() => store.putHoweverLate(
+          key,
+          true,
+          ttl: forever ? null : left,
+        ),
         _ when forever => store.forever(key, true),
         _ => store.put(key, true, ttl: left),
       },

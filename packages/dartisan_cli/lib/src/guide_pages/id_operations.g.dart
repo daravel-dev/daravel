@@ -710,7 +710,7 @@ setiap worker digabungkan.
 | `coordinator_call_timeouts_total{service}` | laju yang terus-menerus |
 | `metrics_series_dropped_total{metric}` | nilai apa pun di atas nol: sebuah label dari metrik itu menerima nilai yang tidak terbatas |
 | `coordinator_queue_lag_seconds`, `coordinator_queue_lag_peak_seconds` | di atas sekitar 25 ms: pesan menunggu selama itu di event loop coordinator (termasuk service sinkron seperti rate limit dan lock, yang tidak dihitung `coordinator_in_flight`), dan rate limit, yang menunggu 50 ms, mulai dihitung per isolate |
-| `coordinator_expired_total` | laju yang terus-menerus: coordinator membuang percobaan rate limit dan pengambilan lock yang pemanggilnya sudah timeout, alih-alih menghitung atau memberikannya padahal tidak ada lagi yang menunggu |
+| `coordinator_expired_total` | laju yang terus-menerus: coordinator membuang percobaan rate limit, pengambilan lock, serta baca dan tulis cache `process` yang pemanggilnya sudah timeout, alih-alih mengerjakannya padahal tidak ada lagi yang menunggu |
 | `coordinator_health{state}` | `lagging` atau `saturated` lebih dari sesaat: lihat [Seberapa banyak yang dipikul coordinator](#seberapa-banyak-yang-dipikul-coordinator) |
 | `coordinator_deferred`, `coordinator_shed_total{service}` | panggilan yang sedang ditahan coordinator (panggilan cache dan presence selama ia jenuh; broadcast, publish metrik, dan laporan worker selama ia tertinggal), dan panggilan yang ditolak selama ia jenuh |
 
@@ -787,8 +787,8 @@ broadcast, publish, dan laporan itu ditolak
 keadaannya, langsung menggagalkannya alih-alih mengirimnya
 (`coordinator_short_circuit_total{service}`), sehingga kejenuhan yang lama
 lebih terlihat di sana daripada di `coordinator_shed_total`. Percobaan
-rate limit atau pengambilan lock yang sampai setelah pemanggilnya menyerah
-dibuang (`coordinator_expired_total`). Panggilan rate limit yang tidak
+rate limit, pengambilan lock, serta baca atau tulis cache `process` yang
+pemanggilnya sudah menyerah dibuang (`coordinator_expired_total`). Panggilan rate limit yang tidak
 dijawab coordinator dalam 50 ms dihitung di isolate yang memintanya,
 dengan warning (`Rate limiter could not count an attempt`, paling banyak
 satu per detik); limit yang fail closed menolaknya. `dartisan

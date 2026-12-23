@@ -425,7 +425,13 @@ void main() {
       );
       for (final (op, name, args) in cache) {
         if (op is! LockOp) {
-          expect(service.priorityFor(name, args), CoordinatorPriority.normal);
+          expect(
+            service.priorityFor(name, args),
+            // It releases locks: an acquisition after it must not pass it.
+            op is CacheFlushLocks
+                ? CoordinatorPriority.critical
+                : CoordinatorPriority.normal,
+          );
         }
       }
       expect(WorkerReportService().bulkOperations, {'publish'});

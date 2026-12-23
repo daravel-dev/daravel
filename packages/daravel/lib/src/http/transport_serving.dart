@@ -230,21 +230,6 @@ extension _TransportServing on ServerEngine {
     _inFlight++;
     _startLagTimer(arrived);
     _lagBusyUs = arrived;
-    var released = false;
-    Zone? zone;
-    void release() {
-      if (!released) {
-        released = true;
-        _requestZones.remove(zone);
-        _inFlight--;
-        _lagReleased = true;
-        if (_inFlight == 0) {
-          _idle?.complete();
-          _idle = null;
-        }
-      }
-    }
-
     final id = RequestId.generate();
     final Request request;
     try {
@@ -254,181 +239,33 @@ extension _TransportServing on ServerEngine {
         listenerAuthority: _listenerAuthority,
       );
     } on Object catch (error) {
-      release();
+      _released();
       _refuseMalformedExchange(exchange, id, error);
       return;
     }
     request.maxBodyBytes = options.maxBodyBytes;
-    final head = exchange.method == 'HEAD';
     final gate = exempt ? null : _gate;
-
     // The handler's turn is in the zone of its request, not in one of its
     // own.
     final slot = exempt || !_watchesPools ? null : ConnectionWaitsSlot();
-
-    unawaited(
-      app.container
-          .runScopedWith<void>(
-            {ConnectionWaitsSlot.key: ?slot},
-            'request',
-            (scope) async {
-              if (!released) {
-                _requestZones.add(zone = Zone.current);
-              }
-              try {
-                scope.put<Request>(request);
-                Response response;
-                // Held from here until the handler has answered or
-                // thrown: not while the response is written.
-                var holdsHandler = false;
-                _Turn? turn;
-                try {
-                  if (gate != null) {
-                    final wait = gate.enter();
-                    holdsHandler = wait == null || await wait;
-                  }
-                  if (gate != null && !holdsHandler) {
-                    _countShed(request.method, request.path);
-                    response = ServerEngine._refusal();
-                  } else {
-                    if (slot != null) {
-                      slot.waits = turn = _turn(gate);
-                    }
-                    final answer = _respond(request);
-                    response = answer is Future<Response>
-                        ? await answer
-                        : answer;
-                  }
-                  _warnUntrustedForwarding(request);
-                } catch (error, stackTrace) {
-                  logger.error(
-                    'Unhandled error while handling '
-                    '${request.methodText} ${request.path}',
-                    error: error,
-                    stackTrace: stackTrace,
-                    context: <String, Object?>{'request_id': request.id},
-                  );
-                  response = laravelErrorResponse(const <String, Object?>{
-                    'message': 'Server Error',
-                  }, status: 500);
-                } finally {
-                  if (turn != null) {
-                    turn.end();
-                    // A body or a session may keep the rest for hours.
-                    slot!.waits = turn = null;
-                  } else if (holdsHandler) {
-                    gate?.leave();
-                  }
-                }
-                var close = _stopping;
-                if (response.webSocket case final onSocket?) {
-                  if (exchange is ServerTransportUpgradable) {
-                    final handshake = TransportHandshake(exchange, request);
-                    if (ServerEngine._upgradeAsk(handshake, request) !=
-                        _UpgradeAsk.none) {
-                      return await _upgradeExchange(
-                        handshake,
-                        request,
-                        response,
-                        onSocket,
-                        release,
-                      );
-                    }
-                    response = Response.json(const <String, Object?>{
-                      'message': 'Upgrade Required',
-                    }, status: 426).withHeader('upgrade', 'websocket');
-                  } else if (isWebSocketUpgrade(request)) {
-                    // The transport cannot let go of a connection: refused,
-                    // and closed, never left waiting for a 101.
-                    _warnEngineOnce(
-                      'The $_transportName engine does not serve '
-                      'WebSockets yet: a WebSocket request is answered '
-                      '501. Serve WebSocket routes with DARAVEL_ENGINE=io.',
-                    );
-                    response = Response.json(const <String, Object?>{
-                      'message': 'Not Implemented',
-                    }, status: HttpStatus.notImplemented);
-                    close = true;
-                  } else {
-                    response = Response.json(const <String, Object?>{
-                      'message': 'Upgrade Required',
-                    }, status: 426).withHeader('upgrade', 'websocket');
-                  }
-                }
-                response = _finalAnswer(request, response);
-                if (request.hasUnreadBody) {
-                  // A 404, 401, 429, 413 or a handler that ignores the
-                  // body: answered at once; the transport throws the
-                  // body away or closes the connection after it.
-                  request.detachBody();
-                }
-                // Over its limit while it was read: the rest is still
-                // coming, so answer, then close.
-                final refused = request.bodyRefusedWhileReading;
-                try {
-                  final written = exchange.respond(
-                    response.toTransport(head: head, close: close || refused),
-                  );
-                  if (!identical(written, ServerTransportExchange.written)) {
-                    await written;
-                  }
-                  if (refused) {
-                    await request.releaseRefusedBody();
-                  }
-                } catch (error) {
-                  await request.releaseRefusedBody();
-                  _writeFailures++;
-                  onWriteFailure?.call();
-                  logger.warning(
-                    'Failed to write response for request ${request.id}: '
-                    '${ServerEngine.writeFailureText(error)}',
-                  );
-                  // A response that was not written whole ends its
-                  // connection.
-                  exchange.abort();
-                }
-                // Time to response, without terminate() and deferred work.
-                int? answered;
-                if (kernel.needsTerminate(request)) {
-                  answered = ServeClock.read();
-                  await kernel.terminate(request, response);
-                }
-                if (options.accessLog && logger.writes(.info)) {
-                  answered ??= ServeClock.read();
-                  final elapsed = (answered - arrived) / 1000;
-                  logger.info(
-                    '${request.methodText} ${request.path} '
-                    '${response.status} '
-                    '${elapsed.toStringAsFixed(2)}ms',
-                    <String, Object?>{'request_id': request.id},
-                  );
-                }
-              } finally {
-                try {
-                  if (request.bodyRefusedWhileReading) {
-                    await request.releaseRefusedBody();
-                  }
-                } finally {
-                  release();
-                }
-              }
-            },
-            onUncaughtError: (error, stackTrace) => logger.error(
-              'Uncaught asynchronous error in request ${request.id}',
-              error: error,
-              stackTrace: stackTrace,
-            ),
-          )
-          .catchError((Object error, StackTrace stackTrace) {
-            release();
-            exchange.abort();
-            logger.error(
-              'Request scope failed for ${request.id}',
-              error: error,
-              stackTrace: stackTrace,
-            );
-          }),
+    final serving = _Serving(this, exchange, request, arrived, gate, slot);
+    app.container.startScopedWith(
+      {ConnectionWaitsSlot.key: ?slot},
+      'request',
+      serving.run,
+      onUncaughtError: serving.uncaught,
+      onFailure: serving.failed,
     );
+  }
+
+  /// A request left [_inFlight].
+  void _released() {
+    _inFlight--;
+    _lagReleased = true;
+    if (_inFlight == 0) {
+      _idle?.complete();
+      _idle = null;
+    }
   }
 
   /// What the server does with a WebSocket request of `dart:io`: [handler]
@@ -590,5 +427,289 @@ extension _TransportServing on ServerEngine {
         // Client gone.
       }),
     );
+  }
+}
+
+/// One request on its way through the engine, in its scope: the handler's
+/// turn, the answer, the write, and the work after it. Each step is taken at
+/// once while nothing has to be waited for, with no future; the first that
+/// has to be leaves the rest to [_later] or [_sentLater], which take the
+/// same steps.
+final class _Serving {
+  _Serving(
+    this.engine,
+    this.exchange,
+    this.request,
+    this.arrived,
+    this.gate,
+    this.slot,
+  );
+
+  final ServerEngine engine;
+  final ServerTransportExchange exchange;
+  final Request request;
+
+  /// By [ServeClock].
+  final int arrived;
+  final _HandlerGate? gate;
+  final ConnectionWaitsSlot? slot;
+
+  Zone? _zone;
+  bool _isReleased = false;
+
+  /// From the moment the handler may start until it has answered or thrown:
+  /// not while the response is written.
+  bool _holdsHandler = false;
+  _Turn? _turn;
+
+  void release() {
+    if (!_isReleased) {
+      _isReleased = true;
+      engine._requestZones.remove(_zone);
+      engine._released();
+    }
+  }
+
+  void uncaught(Object error, StackTrace stackTrace) => engine.logger.error(
+    'Uncaught asynchronous error in request ${request.id}',
+    error: error,
+    stackTrace: stackTrace,
+  );
+
+  /// [run] could not end the request.
+  void failed(Object error, StackTrace stackTrace) {
+    release();
+    exchange.abort();
+    engine.logger.error(
+      'Request scope failed for ${request.id}',
+      error: error,
+      stackTrace: stackTrace,
+    );
+  }
+
+  FutureOr<void> run(Scope scope) {
+    engine._requestZones.add(_zone = Zone.current);
+    FutureOr<void> rest;
+    try {
+      scope.put<Request>(request);
+      FutureOr<Response> answer;
+      try {
+        final wait = gate?.enter();
+        answer = wait == null
+            ? _handle()
+            : wait.then((isLetIn) => isLetIn ? _handle() : _sentAway());
+        if (answer is Response) {
+          engine._warnUntrustedForwarding(request);
+        }
+      } catch (error, stackTrace) {
+        answer = _unhandled(error, stackTrace);
+      }
+      if (answer is Future<Response>) {
+        return _later(answer);
+      }
+      _leave();
+      rest = _send(answer);
+    } catch (error, stackTrace) {
+      rest = Future<void>.error(error, stackTrace);
+    }
+    return rest is Future<void> ? _ended(rest) : _end();
+  }
+
+  /// [run] from the [pending] answer on.
+  Future<void> _later(Future<Response> pending) async {
+    try {
+      Response response;
+      try {
+        response = await pending;
+        engine._warnUntrustedForwarding(request);
+      } catch (error, stackTrace) {
+        response = _unhandled(error, stackTrace);
+      }
+      _leave();
+      final rest = _send(response);
+      if (rest is Future<void>) {
+        await rest;
+      }
+    } finally {
+      final end = _end();
+      if (end is Future<void>) {
+        await end;
+      }
+    }
+  }
+
+  /// [run] from what its last step waits for.
+  Future<void> _ended(Future<void> rest) async {
+    try {
+      await rest;
+    } finally {
+      await _end();
+    }
+  }
+
+  /// The way through the application.
+  FutureOr<Response> _handle() {
+    _holdsHandler = true;
+    if (slot case final slot?) {
+      slot.waits = _turn = engine._turn(gate);
+    }
+    return engine._respond(request);
+  }
+
+  /// The answer to a request that was sent away from the line.
+  Response _sentAway() {
+    engine._countShed(request.method, request.path);
+    return ServerEngine._refusal();
+  }
+
+  Response _unhandled(Object error, StackTrace stackTrace) {
+    engine.logger.error(
+      'Unhandled error while handling '
+      '${request.methodText} ${request.path}',
+      error: error,
+      stackTrace: stackTrace,
+      context: <String, Object?>{'request_id': request.id},
+    );
+    return laravelErrorResponse(const <String, Object?>{
+      'message': 'Server Error',
+    }, status: 500);
+  }
+
+  /// The handler has answered or thrown.
+  void _leave() {
+    if (_turn case final turn?) {
+      turn.end();
+      // A body or a session may keep the rest for hours.
+      slot!.waits = _turn = null;
+    } else if (_holdsHandler) {
+      gate?.leave();
+    }
+    _holdsHandler = false;
+  }
+
+  FutureOr<void> _send(Response answer) {
+    final exchange = this.exchange;
+    var response = answer;
+    var close = engine._stopping;
+    if (response.webSocket case final onSocket?) {
+      if (exchange is ServerTransportUpgradable) {
+        final handshake = TransportHandshake(exchange, request);
+        if (ServerEngine._upgradeAsk(handshake, request) != _UpgradeAsk.none) {
+          return engine._upgradeExchange(
+            handshake,
+            request,
+            response,
+            onSocket,
+            release,
+          );
+        }
+        response = Response.json(const <String, Object?>{
+          'message': 'Upgrade Required',
+        }, status: 426).withHeader('upgrade', 'websocket');
+      } else if (isWebSocketUpgrade(request)) {
+        // The transport cannot let go of a connection: refused, and closed,
+        // never left waiting for a 101.
+        engine._warnEngineOnce(
+          'The ${engine._transportName} engine does not serve WebSockets '
+          'yet: a WebSocket request is answered 501. Serve WebSocket routes '
+          'with DARAVEL_ENGINE=io.',
+        );
+        response = Response.json(const <String, Object?>{
+          'message': 'Not Implemented',
+        }, status: HttpStatus.notImplemented);
+        close = true;
+      } else {
+        response = Response.json(const <String, Object?>{
+          'message': 'Upgrade Required',
+        }, status: 426).withHeader('upgrade', 'websocket');
+      }
+    }
+    response = engine._finalAnswer(request, response);
+    if (request.hasUnreadBody) {
+      // A 404, 401, 429, 413 or a handler that ignores the body: answered at
+      // once; the transport throws the body away or closes the connection
+      // after it.
+      request.detachBody();
+    }
+    // Over its limit while it was read: the rest is still coming, so answer,
+    // then close.
+    final refused = request.bodyRefusedWhileReading;
+    Future<void> written;
+    try {
+      written = exchange.respond(
+        response.toTransport(
+          head: exchange.method == 'HEAD',
+          close: close || refused,
+        ),
+      );
+    } catch (error, stackTrace) {
+      written = Future<void>.error(error, stackTrace);
+    }
+    return identical(written, ServerTransportExchange.written) && !refused
+        ? _after(response)
+        : _sentLater(response, written, refused: refused);
+  }
+
+  /// [_send] from the write on.
+  Future<void> _sentLater(
+    Response response,
+    Future<void> written, {
+    required bool refused,
+  }) async {
+    try {
+      await written;
+      if (refused) {
+        await request.releaseRefusedBody();
+      }
+    } catch (error) {
+      await request.releaseRefusedBody();
+      engine._writeFailures++;
+      engine.onWriteFailure?.call();
+      engine.logger.warning(
+        'Failed to write response for request ${request.id}: '
+        '${ServerEngine.writeFailureText(error)}',
+      );
+      // A response that was not written whole ends its connection.
+      exchange.abort();
+    }
+    await _after(response);
+  }
+
+  /// The work after the answer. The time to it is without `terminate()` and
+  /// deferred work.
+  FutureOr<void> _after(Response response) {
+    final kernel = engine.kernel;
+    if (kernel.needsTerminate(request)) {
+      final answered = ServeClock.read();
+      return kernel
+          .terminate(request, response)
+          .then((_) => _log(response, answered));
+    }
+    _log(response, null);
+  }
+
+  void _log(Response response, int? answered) {
+    final logger = engine.logger;
+    if (engine.options.accessLog && logger.writes(.info)) {
+      final elapsed = ((answered ?? ServeClock.read()) - arrived) / 1000;
+      logger.info(
+        '${request.methodText} ${request.path} '
+        '${response.status} '
+        '${elapsed.toStringAsFixed(2)}ms',
+        <String, Object?>{'request_id': request.id},
+      );
+    }
+  }
+
+  /// The last of [run], whatever came before it.
+  FutureOr<void> _end() {
+    if (_holdsHandler) {
+      // The failure of the handler could not even be logged.
+      _leave();
+    }
+    if (request.bodyRefusedWhileReading) {
+      return request.releaseRefusedBody().whenComplete(release);
+    }
+    release();
   }
 }

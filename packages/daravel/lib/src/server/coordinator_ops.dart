@@ -27,6 +27,22 @@ sealed class CacheOp {
   /// The arguments [ProcessCacheService.handle] receives.
   Map<String, Object?> toArgs();
 
+  /// Whether the coordinator does nothing of this call once its caller has
+  /// stopped waiting for it. A read is for nobody then. A write was told to
+  /// have failed, and its caller goes on, for one by releasing the lock that
+  /// was to protect it: lock calls overtake the calls put off, so the write
+  /// would come over that of the next owner. What only removes something is
+  /// done however late: a value that should be gone is worse than a miss.
+  bool get expiresWithCall => switch (this) {
+    CacheForget() ||
+    CacheFlush() ||
+    CacheFlushLocks() ||
+    CachePruneExpired() ||
+    ReleaseLock() ||
+    ForceReleaseLock() => false,
+    _ => true,
+  };
+
   /// The call [op] with [args]; null when no call has that name.
   ///
   /// As before, `key` and `ttl` are read for every call, a missing key is
