@@ -469,7 +469,9 @@ API, `Broadcast.send` or a whisper) reaches clients connected to any of
 them. On PostgreSQL the servers wake each other with `NOTIFY`; on MySQL and
 MariaDB they read every `REVERB_SCALING_POLL` (`100ms`) while frames flow, and
 back off to once a second while none do, so idle worker isolates do not
-query ten times a second each.
+query ten times a second each. The applications of `REVERB_APPS`, of the
+`reverb_apps` table and of `withBroadcasting(apps:)` are shared between the
+servers in the same way ([Several applications](#several-applications)).
 
 Presence members are shared too, unlike Reverb, whose `here` lists only
 the members on the same server: `here`, `member_added` (once per user,
@@ -493,7 +495,7 @@ client stays on the server its WebSocket reached.
 
 | Variable | Default | Purpose |
 | :-- | :-- | :-- |
-| `REVERB_ALLOWED_ORIGINS` | `*` | Comma-separated host patterns that may connect (`app.example.com,*.example.com`) |
+| `REVERB_ALLOWED_ORIGINS` | `*` | Comma-separated host patterns that may connect (`app.example.com,*.example.com`), in any case; one with a port (`app.example.com:8443`) allows that port only, one without allows every port |
 | `REVERB_APP_ACTIVITY_TIMEOUT` | `30` | Seconds of silence before a client pings; the server also pings |
 | `REVERB_APP_MAX_MESSAGE_SIZE` | `10000` | The largest message a client may send, in bytes |
 | `REVERB_MAX_BUFFERED_BYTES` | `1048576` | How much may wait to be sent to one client; past it the client is closed with `4100` (over capacity) and reconnects after a backoff |

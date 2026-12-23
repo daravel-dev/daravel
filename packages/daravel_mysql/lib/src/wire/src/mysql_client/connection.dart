@@ -1953,7 +1953,7 @@ class MySQLConnection {
       } catch (_) {
         _forceClose();
       }
-      throw MySQLClientException("Query timed out after $queryTimeout");
+      throw MySQLTimeoutException("Query timed out after $queryTimeout");
     }
   }
 

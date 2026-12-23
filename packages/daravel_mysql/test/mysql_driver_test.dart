@@ -242,6 +242,16 @@ void main() {
               .options['sslrootcert'],
           '/b.pem',
         );
+        // `DB_SSLROOTCERT=` names no file.
+        final empty = mysql({
+          'DB_SSLROOTCERT': '',
+          'MYSQL_ATTR_SSL_CA': '/a.pem',
+        });
+        expect(empty.options['sslrootcert'], '/a.pem');
+        expect(
+          MySqlDriver.fromConfig('mysql', empty).verifyServerCertificate,
+          isTrue,
+        );
         expect(mysql({}).options['sslmode'], isNull);
       },
     );

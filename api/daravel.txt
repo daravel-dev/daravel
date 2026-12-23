@@ -5931,6 +5931,7 @@ member CacheRepository.replace(ttl:) optional Duration?
 member CacheRepository.scope getter -> StateScope
 member CacheRepository.stats field final CacheStats
 member CacheRepository.store field final CacheStore
+member CacheRepository.supportsFlushingLocks getter -> bool
 member CacheRepository.tags method -> CacheRepository
 member CacheRepository.tags(0) required List<String>
 member CacheRepository.touch method -> Future<bool>
