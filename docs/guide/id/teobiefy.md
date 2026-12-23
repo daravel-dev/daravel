@@ -107,7 +107,7 @@ dipakai di luar itu, yaitu sesi yang menganggur lebih lama dari sebanyak
 itu request; Redis tidak punya batas seperti itu.
 
 ## Middleware
-<!-- sha256:8ece24506a03 -->
+<!-- sha256:d4e974849f82 -->
 
 Pasang `teobiefy` di route yang payload-nya dienkripsi, sesuai daftar di
 aplikasi Laravel.
@@ -128,6 +128,22 @@ aplikasi Laravel.
   handshake ulang lalu mengulang request. Body polos dari client seperti
   itu ditolak sebelum handler berjalan, dan session id yang tidak dikenal
   store (kedaluwarsa, server lain) dijawab `409` meski legacy key aktif.
+- Selama store itu tidak bisa dihubungi (Redis mati), request yang membawa
+  sesi, juga handshake, dijawab `503`. Sesinya masih berlaku: client
+  menyimpan key-nya dan mencoba lagi nanti. Tidak ada handler yang berjalan.
+  Enkripsi ulang body-nya saat mencoba lagi: store bisa saja sudah menyimpan
+  nonce lama tanpa sempat menjawab, dan nonce yang dikirim ulang dijawab
+  `406`. `503` juga bisa datang dari dalam handler, yang mungkin sudah menulis
+  sebelumnya: ulangi operasi tulis hanya pada route dengan
+  [`.idempotent()`](routing.md#percobaan-ulang-yang-aman).
+- Di route seperti itu, pengulangan dibandingkan berdasarkan input sebelum
+  dienkripsi, jadi client mengirim `Idempotency-Key` yang sama dan
+  mengenkripsi ulang body-nya di setiap percobaan. Ini berlaku juga untuk
+  `teobiefy.aes` dan profile di bawah. Jawabannya disimpan tanpa enkripsi di
+  store milik route itu, lalu dienkripsi lagi untuk setiap pengulangan dengan
+  key milik sesi yang bertanya: client boleh handshake lagi di antara dua
+  percobaan. Tanpa `auth`, itu berarti siapa pun di alamat yang sama yang
+  memegang key dan input-nya, jadi taruh route itu di balik `auth`.
 
 `LIBSODIUM_PAYLOAD_V2_ENABLED=true` menyegel byte zstd secara langsung dan
 menambahkan `enc_v: 2`; client mengenalinya dari magic number zstd setelah
@@ -209,7 +225,7 @@ menjadi milik aplikasi yang menerimanya: aplikasi lain, termasuk aplikasi di
 sebuah test, memakai encoder-nya sendiri.
 
 ### Jawaban yang terbuka
-<!-- sha256:8e2434810fbb -->
+<!-- sha256:82bede554369 -->
 
 Aplikasi Laravel mengenkripsi jawaban route yang ada di daftar nama
 route-nya; route lain menjawab terbuka, dan client-nya mengandalkan hal itu
@@ -272,6 +288,10 @@ satu middleware pada sebuah route, dan
   dikirim ulang, `409` untuk body dari client tanpa kunci, dan body polos
   dari client seperti itu ditolak sebelum handler). Hanya jawabannya yang
   berubah.
+- Pada route ini pun, sesi dari request yang mengirim `X-Session-Id` dicari,
+  dan diperpanjang, sebelum handler berjalan. Jadi jawabannya `503` selama
+  store sesi tidak bisa dihubungi. Client yang tetap menginginkan halaman
+  seperti itu tidak perlu mengirim header-nya.
 - Jawaban yang dibiarkan terbuka dikirim apa adanya dari handler, termasuk
   `data`, juga ke client tanpa sesi (`GET` tanpa body); jawaban yang tetap
   dienkripsi tetap membutuhkan sesi (`409`).

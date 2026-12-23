@@ -79,7 +79,7 @@ Berikut adalah panduan langkah demi langkah mempersiapkan, mem-build, dan mendep
 ---
 
 ## 1. Persiapan & Audit Pra-Build
-<!-- sha256:2086ae5bf6ea -->
+<!-- sha256:eb3e530978f3 -->
 
 Sebelum mem-build bundle, lakukan verifikasi integritas konfigurasi:
 
@@ -91,7 +91,7 @@ dart run bin/dartisan.dart doctor --production
 dart run bin/dartisan.dart env:encrypt --env=production
 ```
 
-`dartisan doctor --production` mewajibkan `APP_ENV=production` dan memeriksa keterjangkauan database, kunci aplikasi (`APP_KEY`), hashing password (`HASH_VERIFY`, `BCRYPT_ROUNDS`), proteksi route `/metrics`, dan memastikan driver queue bukan `sync`; lihat [Konfigurasi](configuration.md). Dengan `withSession()` dan `APP_URL` `https`, cookie sesi yang tidak Secure (`SESSION_SECURE_COOKIE` bukan `true`, yang ditulis `dartisan install session` sebagai `false`) adalah peringatan, jadi `doctor --production` gagal sampai `SESSION_SECURE_COOKIE=true`. Job yang masih menunggu di queue database hanya catatan, bukan kegagalan, sehingga antrean tidak pernah menghalangi deploy yang akan menghabiskannya.
+`dartisan doctor --production` mewajibkan `APP_ENV=production` dan memeriksa keterjangkauan database, kunci aplikasi (`APP_KEY`), hashing password (`HASH_VERIFY`, `BCRYPT_ROUNDS`), proteksi route `/metrics`, dan memastikan driver queue bukan `sync`; lihat [Konfigurasi](configuration.md). Dengan `withSession()` dan `APP_URL` `https`, cookie sesi yang tidak Secure (`SESSION_SECURE_COOKIE=false`, yang ditulis `dartisan install session` sebelum 1.31) adalah peringatan, jadi `doctor --production` gagal sampai baris itu dihapus atau diisi `true`. Job yang masih menunggu di queue database hanya catatan, bukan kegagalan, sehingga antrean tidak pernah menghalangi deploy yang akan menghabiskannya.
 
 ---
 
@@ -270,7 +270,7 @@ dihasilkan men-set `PORT=8080` sebagai default yang bisa ditimpa platform.
 `SIGTERM` menuntaskan request yang sedang berjalan dalam `SHUTDOWN_TIMEOUT`.
 
 ## Konkurensi
-<!-- sha256:b0e5cabaeccf -->
+<!-- sha256:18c2f3c94cbb -->
 
 `APP_ISOLATES=N` (atau `serve --isolates=N`) menjalankan supervisor dan N
 worker isolate yang berbagi satu port. State per proses (rate limit,
@@ -287,13 +287,25 @@ untuk production dengan `APP_ISOLATES` lebih dari 1
 isolate, koneksi, dan batas ada di [Operasional](operations.md).
 
 Server mulai melayani setelah semua worker siap. Worker yang melaporkan
-error, berhenti, atau belum siap dalam 30 detik menggagalkan start, dan
-worker yang sudah siap dihentikan. Worker yang kemudian berhenti tanpa
+error, berhenti, atau belum siap dalam `SERVER_READY_TIMEOUT` (30 detik)
+menggagalkan start, dan worker yang sudah siap dihentikan. Semua worker
+melakukan boot pada saat yang sama, jadi pekerjaan provider saat boot
+memakan waktu lebih lama daripada di satu isolate: naikkan batas waktunya
+bila memang perlu, atau pindahkan pekerjaan itu dari boot. Worker yang
+kemudian berhenti tanpa
 diminta dijalankan lagi setelah 1 detik, lalu setelah 2, 4, dan 8 detik
 seiring bertambahnya henti seperti itu dalam satu menit. Henti tak terduga
 yang kelima dalam satu menit adalah crash loop: server berhenti, dan
 `Application.serveWith` mengembalikan exit code 1, yang dipasang
 `bin/server.dart` hasil generate sebagai exit code proses.
+
+Di Windows, jalankan beberapa proses berisi satu isolate (`APP_PROCESSES`
+dengan `APP_ISOLATES=1`, [di bawah](#beberapa-proses)). Dengan beberapa
+isolate dalam satu proses, jalankan ulang server setelah sebuah worker crash
+di sana, atau setelah rolling restart terpaksa mematikan worker yang
+terblokir: sejak itu sebagian koneksi baru menunggu sampai koneksi berikutnya
+datang, walaupun worker penggantinya sudah berjalan. Saat lalu lintas sepi,
+klien sudah menyerah sebelum itu.
 
 ### Isolate yang berjalan pada saat yang sama
 <!-- sha256:8f2c6b69b8f3 -->
@@ -406,7 +418,7 @@ Agar tetap dalam batas itu:
   berjalan.
 
 ### Beberapa proses
-<!-- sha256:0acc2415db46 -->
+<!-- sha256:105e05894d0a -->
 
 Isolate berbagi satu heap, sehingga endpoint yang banyak melakukan alokasi
 per request (seribu baris lebar yang di-decode dan di-encode menjadi JSON)
@@ -416,22 +428,29 @@ isolate tetap di throughput satu isolate, sedangkan empat proses memberi
 server di port berurutan, `APP_PORT` sampai `APP_PORT + N - 1`,
 menjalankan ulang proses yang mati, dan menghentikan semuanya bersama saat
 `SIGTERM`; perintah ini mencetak blok `upstream` nginx untuk dipasang di
-depannya (Caddy: `reverse_proxy` dengan alamat yang sama). Bila dalam satu
-menit ada enam proses yang berhenti tanpa diminta, dihitung dari semua
-proses, server berhenti dengan exit code 1. Selama masih ada proses lain yang
-melayani, server tetap berjalan: crash loop itu dicatat di log sebagai error,
-dan proses yang mati dijalankan lagi setelah 32 detik. Setiap proses
-punya penyimpanan cache `process`, rate limit, dan lock sendiri, sehingga
+depannya (Caddy: `reverse_proxy` dengan alamat yang sama). Proses yang
+berhenti tanpa diminta dijalankan lagi seperti worker isolate, setelah 1, 2,
+4, dan 8 detik, dan henti seperti itu yang kelima dalam satu menit, dihitung
+dari semua proses, menghentikan server dengan exit code 1. Selama masih ada
+proses lain yang melayani, server tetap berjalan: crash loop itu dicatat di
+log sebagai error, dan proses yang mati dijalankan lagi setelah 32 detik.
+Proses yang dijalankan lagi tetapi tidak listen dalam `SERVER_READY_TIMEOUT` dimatikan,
+dan itu juga dihitung sebagai henti seperti itu. Setiap proses punya penyimpanan cache `process`, rate limit, dan lock sendiri, sehingga
 server menolak start sampai `CACHE_STORE`, `CACHE_LIMITER`, dan
 `QUEUE_UNIQUE_LOCK_STORE` menunjuk ke `database` atau Redis
 (`APP_PROCESSES_ALLOW_UNSHARED_STATE=true` menerima state per proses).
+Penyimpanan buatan sendiri (`withCacheStore`) bernama `memory`, `array`, atau
+`process` dinilai menurut scope-nya: diterima bila `StateScope.cluster`
+(`CACHE_LIMITER=process`, juga bila tidak diset, selalu berarti penyimpanan
+bawaan). Yang bernama `file` diterima seperti penyimpanan bawaannya, dengan peringatan di
+log bila scope-nya isolate.
 Gabungkan dengan `APP_ISOLATES` untuk endpoint yang terikat I/O: empat
 proses berisi dua isolate di mesin delapan core. Platform container
 melakukan hal yang sama dengan replika; pakai satu proses per replika di
 sana ([Beberapa replika](#beberapa-replika)).
 
 ### Berganti ke rilis baru
-<!-- sha256:bb7ce38136f0 -->
+<!-- sha256:56b3dee1eadf -->
 
 Dengan `APP_PROCESSES` di atas 1, `SIGHUP` ke supervisor mengganti
 prosesnya dengan proses baru tanpa satu request pun ditolak:
@@ -443,17 +462,20 @@ prosesnya dengan proses baru tanpa satu request pun ditolak:
    berikutnya. Blok `upstream` yang dicetak mencantumkan kedua bank.
 2. Supervisor menunggu sampai setiap proses baru menjawab `/up/ready`
    dengan `200` (health path dari `withRouting`, ditambah `/ready`; port
-   yang menerima koneksi bila tidak ada), dalam
-   `ServeOptions.readyTimeout` (30 detik).
+   yang menerima koneksi bila tidak ada), dalam `SERVER_READY_TIMEOUT`
+   (30 detik). Itu mencakup seluruh start sebuah proses, termasuk
+   isolate-isolatenya.
 3. Lalu generasi lama dihentikan seperti oleh `SIGTERM`: `/up/ready`
    menjawab `503`, proses berhenti menerima koneksi, dan request yang
    sedang berjalan selesai dalam `SHUTDOWN_TIMEOUT`. Sejak itu proses
    yang mati dijalankan ulang dari rilis baru, dan hitungan crash mulai
    dari nol.
 
-Bila proses baru mati, atau tidak siap tepat waktu, generasi baru
-dimatikan dan generasi lama tetap melayani: log mencatat
-`Swap rolled back: <alasan>`, beserta jawaban terakhir dari readiness-nya.
+Bila proses baru mati, atau tidak siap tepat waktu, generasi lama tetap
+melayani dan generasi baru dihentikan seperti oleh `SIGTERM`: prosesnya yang
+sudah siap mungkin sedang melayani request, dan request itu diselesaikan.
+Setelah itu log mencatat `Swap rolled back: <alasan>`, beserta jawaban
+terakhir dari readiness-nya.
 Port bank lain yang sudah dipakai (aplikasi lain di `APP_PORT + N`)
 menolak swap sebelum apa pun dijalankan, dan proses baru baru dianggap
 siap bila menjawab dengan token generasinya, sehingga server lain di
@@ -470,9 +492,13 @@ menghentikannya, bukan melakukan swap.
 redirect membuat setiap swap di-rollback setelah timeout. Supervisor
 mengirim token-nya di `x-daravel-process-token`, dan route yang ditambahkan
 `withRouting` menjawab dengannya; route `/up/ready` buatan sendiri juga
-harus memantulkannya. Dengan `APP_HOST` yang bukan alamat loopback, token
-itu melintasi jaringan tanpa enkripsi: token hanya membedakan proses anak
-dari server lain, dan tidak memberi hak apa pun.
+harus memantulkannya. Tanpa token itu swap di-rollback, dan proses yang
+pernah dijalankan lagi setelah berhenti tidak dihitung sebagai proses yang
+masih melayani saat proses lain mengalami crash loop; proses yang berjalan
+sejak start atau swap terakhir dihitung dengan jawaban apa pun. Dengan
+`APP_HOST` yang bukan alamat loopback, token itu melintasi jaringan tanpa
+enkripsi: token hanya membedakan proses anak dari server lain, dan tidak
+memberi hak apa pun.
 
 Selama drain kedua generasi berjalan: apa yang dijalankan
 `SERVER_EMBED_SCHEDULER` dan `SERVER_EMBED_QUEUE` (scheduler, worker
@@ -529,13 +555,13 @@ error dan proses itu berjalan di direktori bundle-nya.
 
 Tempat dan ukuran server dibaca satu kali, saat server dijalankan:
 `APP_PROCESSES`, `APP_HOST`, `APP_PORT`, `APP_ISOLATES`, `DB_POOL_SIZE`,
-`SERVER_EMBED_*`, dan `SERVER_READY_TIMEOUT`. Mengubah salah
+`SERVER_EMBED_*`, `SERVER_MEMORY_*`, dan `SERVER_READY_TIMEOUT`. Mengubah salah
 satunya perlu restart, bukan swap. Rilis yang `.env`-nya memakai penyimpanan
-yang tidak dibagi antarproses di-rollback, sama seperti server dengan
-pengaturan itu menolak start.
+yang tidak dibagi antarproses, atau yang ditolak `APP_CLUSTERED=true`,
+di-rollback, sama seperti server dengan pengaturan itu menolak start.
 
 ### Beberapa replika
-<!-- sha256:bd2e3097311d -->
+<!-- sha256:ff4f91cb2d80 -->
 
 Replika dari satu server di belakang load balancer (Kubernetes, ECS, Cloud
 Run, beberapa VM) sering masing-masing berjalan dengan `APP_PROCESSES=1`,
@@ -556,8 +582,10 @@ satu mesin: replika jarang berbagi direktorinya, sehingga
 menerimanya, karena proses-proses di satu mesin berbagi direktori itu).
 Replika yang penyimpanan `file`-nya ada di storage bersama butuh
 `APP_PROCESSES_ALLOW_UNSHARED_STATE=true`, yang juga mematikan pemeriksaan
-dua setelan lainnya. Penyimpanan yang ditambahkan dengan
-`CacheManager.extend` dengan nama lain tidak diperiksa. Mode maintenance
+dua setelan lainnya. Penyimpanan buatan sendiri (`withCacheStore`) dengan
+salah satu nama ini ditolak kecuali scope-nya `StateScope.cluster`; yang
+ditambahkan `CacheManager.extend` dengan nama itu selalu ditolak. Penyimpanan
+dengan nama lain tidak diperiksa. Mode maintenance
 adalah state lain yang akan disimpan setiap replika untuk dirinya sendiri:
 simpan di penyimpanan bersama dengan `APP_MAINTENANCE_DRIVER=cache`
 ([Beberapa server](#beberapa-server)).
@@ -580,13 +608,14 @@ untuk membungkamnya. `APP_CLUSTERED=false` tidak memeriksa apa pun lagi
 keduanya; nilainya yang bukan boolean dibaca sebagai tidak diset untuk
 peringatan, dan ditolak di tempat server akan menolak. Pemeriksaan berjalan
 di tempat `Application.serveWith` melayani (`bin/server.dart`,
-`dartisan serve`, `reverb:start`), sekali per server: dengan
-`APP_PROCESSES` di atas 1, di proses induk setelah pemeriksaannya sendiri
-dan sebelum proses mana pun start, bukan di proses anak; selain itu,
-sebelum queue dan scheduler tertanam start. `queue:work`, `schedule:run`,
+`dartisan serve`, `reverb:start`): dengan `APP_PROCESSES` di atas 1, di
+proses induk setelah pemeriksaannya sendiri dan sebelum proses mana pun
+start, lalu sekali lagi di setiap proses, tanpa peringatannya, karena swap
+bisa menjalankan proses dengan `.env` lain; selain itu, sebelum queue dan
+scheduler tertanam start. `queue:work`, `schedule:run`,
 dan command lain tidak menjalankannya, jadi beri mereka environment yang
 sama dengan replika. `dartisan doctor` melaporkan apa yang ditolak
-`APP_CLUSTERED=true` sebagai error; peringatannya tidak ikut dilaporkan,
+`APP_CLUSTERED=true` atau `APP_PROCESSES` sebagai error; peringatannya tidak ikut dilaporkan,
 karena akan menggagalkan `doctor --production`. Laravel tidak punya
 pemeriksaan seperti ini (`CACHE_STORE` default-nya `database`): ini
 tambahan Daravel.
@@ -864,13 +893,15 @@ Yang perlu diketahui tentangnya:
   bisa berbeda.
 
 ## Load shedding
-<!-- sha256:2c5aa8b510da -->
+<!-- sha256:5d9b6450c020 -->
 
 Tanpa batas, worker yang kelebihan beban menerima setiap koneksi yang
 diberikan `dart:io` dan menjawabnya makin lama makin lambat, sampai semua
 klien kena timeout sekaligus. Dua batas per worker menolak request seketika
-sebagai gantinya, dengan `503 Service Unavailable`, `Retry-After: 1` dan
+sebagai gantinya, dengan `503 Service Unavailable`, `Retry-After` dan
 body JSON, sebelum routing, middleware, atau request scope berjalan.
+`Retry-After` bergantian 1, 2, atau 3 detik, sehingga klien yang ditolak
+dalam detik yang sama tidak kembali serentak di satu detik berikutnya.
 Request tanpa body mempertahankan koneksi keep-alive-nya; yang body-nya
 tidak terbaca ditutup. Health probe (`/up`, `/up/ready`) tidak pernah ditolak,
 sehingga worker yang sibuk tidak di-restart karena sibuk, begitu pula
@@ -991,7 +1022,7 @@ server butuh lebih banyak isolate atau instance, bukan batas yang lebih
 tinggi.
 
 ## Shutdown yang rapi dan deploy bergilir
-<!-- sha256:03a4698b9433 -->
+<!-- sha256:6836da52ff94 -->
 
 Saat menerima `SIGTERM` (atau `Application.restart`, `reverb:restart`),
 server menguras koneksinya dengan urutan berikut:
@@ -1016,6 +1047,12 @@ request atau job yang lambat (di bawah supervisor, `Application.restart`
 hanya mengganti worker HTTP yang memintanya): jaga stop timeout platform tetap di atasnya (lihat
 [Operasional](operations.md#graceful-shutdown)).
 
+`SIGTERM` yang datang saat server masih boot membiarkan provider yang
+sedang boot selesai dulu, lalu melepas provider sebelumnya seperti pada
+penghentian biasa, dan proses berakhir dengan exit code 0. Boot yang
+menggantung juga diberi waktu `SHUTDOWN_TIMEOUT`; setelah itu proses keluar
+dengan sebuah peringatan. Sinyal kedua langsung mengakhiri proses.
+
 Koneksi yang masih berada di antrean accept kernel saat langkah 2 dimulai
 ditolak. Karena itu arahkan health check load balancer ke `/up/ready` dan
 beri waktu untuk mengeluarkan server dari rotasi sebelum sinyal dikirim
@@ -1023,8 +1060,315 @@ beri waktu untuk mengeluarkan server dari rotasi sebelum sinyal dikirim
 health check milik Caddy). Server berbicara HTTP biasa; TLS diakhiri di
 depannya.
 
+## Engine HTTP native (eksperimental)
+<!-- sha256:01aadf4d7b29 -->
+
+Daravel melayani HTTP dengan `dart:io`. Mulai 1.31, package `daravel_native`
+menambahkan engine kedua, masih eksperimental: sebuah library native menerima
+koneksi, mem-parse HTTP/1.1, dan menulis respons dengan kode native, bukan
+dengan `dart:io` ([isinya](#isi-package-ini)). Routing, middleware, scope
+request, batas body dan header, serta access log tetap milik Daravel.
+`dart:io` tetap menjadi bawaan, dan engine ini bisa berubah di rilis minor
+selama masih eksperimental.
+
+**Jalankan engine ini hanya di belakang reverse proxy yang membingkai ulang
+body request** (nginx dengan `proxy_request_buffering on`, nilai bawaannya;
+Caddy; HAProxy), jangan pernah dengan klien yang terhubung langsung.
+Pembingkaian (framing) request oleh library native itu berbeda dari `dart:io`
+dengan cara yang belum tentu sama dengan proxy di depannya: engine ini menolak
+yang bisa dikenalinya (lihat di bawah), tetapi proxy yang meneruskan byte
+request apa adanya masih bisa membaca sebuah request secara berbeda dari
+engine ini.
+
+`dartisan install native` menambahkan package-nya dan mendaftarkannya; secara
+manual:
+
+```yaml
+# pubspec.yaml
+dependencies:
+  daravel_native: ^1.31.0
+```
+
+```dart
+Application createApp() => Application.configure(basePath: '.')
+    .withNativeEngine() // dari package:daravel_native
+    .withRouting(api: apiRoutes)
+    .create();
+```
+
+```bash
+dart run bin/dartisan.dart build      # dart build cli: membundel library-nya
+DARAVEL_ENGINE=native build/server/bundle/bin/server
+```
+
+`DARAVEL_ENGINE` menerima `io` (atau kosong) untuk `dart:io` dan `native`
+untuk engine ini. Nilai lain, dan `native` di aplikasi yang tidak memanggil
+`withNativeEngine()`, menghentikan start dengan error yang menyebut nilai yang
+sah. Baris pertama server menyebut engine yang melayani: `Daravel server
+listening on http://0.0.0.0:8000 (native engine, experimental)`. Build dengan
+`dart build cli` (`dartisan build`) atau jalankan dengan `dart run`; `dart
+compile exe` menolak package yang punya build hook, dan package ini punya.
+Server melayani dengan `dart:io`, setelah satu peringatan yang menyebut
+alasannya, jika:
+
+- platformnya tidak punya library: yang tersedia adalah untuk Linux (glibc
+  2.28 atau lebih baru), macOS, dan Windows, masing-masing di x64 dan arm64.
+  Alpine (musl) dan glibc yang lebih lama ditolak sebelum library dimuat; di
+  target lain (32-bit, sistem operasi lain) library-nya gagal dimuat, dan
+  kegagalan itu ditangkap;
+- CPU-nya tidak punya instruksi yang dipakai saat library dikompilasi: di
+  Linux diperiksa dari `/proc/cpuinfo`, x86-64-v2 dengan AES, PCLMUL, dan AVX
+  di x64, AES dan SHA2 di arm64; di macOS x64, `hw.optional.avx1_0` dan
+  `hw.optional.aes` (`sysctlbyname`), sehingga build x64 di bawah Rosetta 2
+  tanpa AVX beralih ke `dart:io`; di Windows, AVX di x64 dan ekstensi crypto
+  ARMv8 di arm64 (`IsProcessorFeaturePresent`). Pemeriksaan AVX butuh Windows
+  10 2004 atau yang lebih baru; Windows yang lebih lama (termasuk Windows
+  Server 2016 dan 2019) beralih ke `dart:io`. Windows tidak punya fitur untuk
+  AES atau PCLMUL, sehingga CPU dengan AVX tetapi tanpa AES-NI (sebagian Core
+  i3 generasi Sandy Bridge dan Ivy Bridge) lolos pemeriksaan, lalu library-nya
+  menghentikan proses dengan illegal instruction: di CPU seperti itu, set
+  `DARAVEL_ENGINE=io`. `dartisan doctor` menyebut di bagian "Native" apakah
+  library-nya bisa dimuat di mesin ini dan engine mana yang akan dipakai
+  aplikasi.
+
+Di server yang beralih ke `dart:io`, `dartisan doctor` mencetak:
+
+```text
+[note] Native: daravel_native 1.31.0 does not run on this machine
+         glibc 2.17 is older than 2.28, which the native engine needs.
+         Library: relic_native >=2.1.1 <2.2.0 (linux_x64, glibc 2.17). Experimental.
+[note] Native: HTTP is served by dart:io, not by the native engine
+         DARAVEL_ENGINE=native is set, and the server falls back for the reason above.
+```
+
+Peralihan itu hanya catatan: `doctor --production` tidak gagal karenanya.
+Jalankan di mesin yang melayani, di dalam build bundle: mesin yang mem-build
+bisa punya library C atau CPU yang berbeda.
+
+Isolate dari `APP_ISOLATES` (sampai 1024) berbagi satu server native di port
+itu. Server itu tidak diberi tahu ketika sebuah isolate berakhir tanpa
+menutupnya (`OutOfMemoryError`, stack overflow, worker yang dimatikan karena
+event loop-nya macet): ia terus memberi worker yang hilang itu jatah koneksi
+baru, yang tidak dijawab siapa pun. Karena itu server yang kehilangan worker
+di engine ini mencatatnya di level `error`, men-drain worker lainnya, lalu
+berakhir dengan exit code 1, padahal di `dart:io` supervisor mengganti worker
+itu. Jalankan di bawah sesuatu yang menyalakannya lagi setelah gagal:
+`Restart=on-failure` di systemd (atau `always`, seperti di unit-unit di
+bawah), `--restart on-failure` atau `unless-stopped` di Docker (`restart:` di
+Compose), `restartPolicy: Always` di Kubernetes, atau `APP_PROCESSES`. Tanpa
+itu, server tetap mati.
+
+| Variabel | Bawaan | |
+|---|---|---|
+| `HTTP_NATIVE_CHUNKED_BODIES` | `false` | Menerima body request dengan transfer coding chunked. Jika mati, request seperti itu dijawab `411 Length Required` dan koneksinya ditutup. Nyalakan hanya di belakang proxy yang membingkai ulang body request (di atas), jangan pernah dengan akses klien langsung. |
+| `HTTP_NATIVE_INLINE_BODY` | `1048576` | Body request terbesar yang dibaca sebelum request sampai ke route (tidak pernah lebih dari `HTTP_MAX_BODY`); `0` mengalirkan setiap body ke route. |
+| `HTTP_NATIVE_MAX_CONNECTIONS` | `0` | Jumlah koneksi terbanyak yang dibuka engine ini sekaligus; `0` berarti tanpa batas. |
+
+Belum dilayani oleh engine ini:
+
+- WebSocket: handshake WebSocket dijawab `501`, dengan satu peringatan.
+  Layani route WebSocket (`router.ws`) dengan `DARAVEL_ENGINE=io`.
+  `dartisan reverb:start` melayani dengan `dart:io`, apa pun isi
+  `DARAVEL_ENGINE`.
+- `ServerEngine.acceptedConnections` tetap 0.
+
+### Yang dihemat
+<!-- sha256:25eefbddf191 -->
+
+Waktu CPU proses server per request, untuk build AOT yang sama di kedua
+engine. Halamannya adalah timeline sebuah aplikasi contoh (Eloquent dengan
+relasi, JSON); baris terakhir adalah route yang hanya mengembalikan body
+JSON pendek. Kolom `dart:io` berisi median, kolom lainnya berisi median
+selisih tiap pasangan beserta interval 95%-nya. "A/A" adalah `dart:io` yang
+diukur terhadap dirinya sendiri, jadi kolom itu menunjukkan besarnya noise:
+
+| Route | Request bersamaan | `dart:io` | A/A | native |
+|---|---|---|---|---|
+| Halaman, MySQL | 16 | 557 µs | +0,8% (-0,6 s.d. +1,4) | -10,9% (-12,7 s.d. -9,7) |
+| Halaman, PostgreSQL | 16 | 871 µs | +0,3% (-1,6 s.d. +2,0) | -4,3% (-6,2 s.d. -3,2) |
+| Halaman, MySQL | 1 | 678 µs | +2,3% (-2,3 s.d. +5,5) | -0,1% (-1,9 s.d. +4,5) |
+| JSON pendek, tanpa database | 16 | 77 µs | -1,5% (-2,6 s.d. +0,9) | -57,9% (-59,0 s.d. -56,7) |
+
+Engine ini menghemat sekitar 40 sampai 60 µs per request di bawah beban, dan
+tidak ada penghematan yang terukur ketika request datang satu per satu. Itu
+besar untuk route yang hampir tidak mengerjakan apa pun, dan kecil untuk
+halaman yang meng-query database: ukur aplikasi Anda sendiri sebelum
+memilihnya. Diukur pada Desember 2026 dengan library native versi 2.1.1 dan
+Dart 3.14.2 di Linux x64, satu isolate di satu core, koneksi keep-alive tanpa
+proxy, 30 sampai 40 pasangan yang diselang-seling, di mesin yang juga
+mengerjakan hal lain. Latensi dan platform lain tidak diukur.
+
+### Perbedaan dengan dart:io
+<!-- sha256:f7da9337faa6 -->
+
+Aplikasi yang sama memberi respons yang sama di kedua engine, dan yang
+dikerjakan Daravel di sekitar sebuah request berlaku di keduanya: pembatalan
+pekerjaannya saat timeout (`HTTP_CANCEL_ON_TIMEOUT=enforce`), route idempoten,
+batas memori, dan pertukaran lewat `SIGHUP` pada `APP_PROCESSES` (dengan satu
+celah, lihat "Start" di bawah). Berikut perbedaannya di jaringan, sebagaimana ditemukan oleh test di
+`packages/daravel_native` dan oleh uji coba terhadap kedua engine:
+
+- **Framing request.** Request yang transfer coding-nya tidak diakhiri
+  `chunked`, menyebut `chunked` dua kali, atau datang bersama
+  `Content-Length` atau di HTTP/1.0, serta `Content-Length` yang bukan angka
+  biasa, bernilai 2^53 atau lebih, atau muncul lebih dari sekali, ditolak
+  dengan `400` dan koneksinya ditutup. `dart:io` juga menolak
+  sebagian besar di antaranya, biasanya dengan menutup koneksi tanpa jawaban. Body chunked ditolak
+  dengan `411` kecuali `HTTP_NATIVE_CHUNKED_BODIES` dinyalakan.
+- **Batas header.** Library native itu sendiri menolak head request (baris
+  request dan field header) yang lebih dari 16 KiB, atau yang punya lebih dari
+  128 field: `431` tanpa body, koneksi ditutup, tanpa baris log, dan tidak
+  dihitung. Di bawah itu, `HTTP_MAX_HEADER_BYTES`,
+  `HTTP_MAX_HEADER_LINE_BYTES`, dan `HTTP_MAX_HEADERS` berlaku seperti di
+  `dart:io`, dengan `431` JSON milik Daravel dan baris log-nya; batas yang
+  diatur lebih tinggi tidak berpengaruh melewati batas itu.
+- **Load shedding dan batas handler.** `HTTP_MAX_IN_FLIGHT`,
+  `HTTP_MAX_QUEUE_DELAY`, dan `HTTP_MAX_CONCURRENCY` berlaku seperti di
+  `dart:io`, sejak library native itu menyerahkan sebuah request: request yang
+  body-nya (sampai 1 MiB) masih berdatangan belum dihitung in flight, dan
+  request yang ditolak sudah dibaca body-nya. Library native itu menyerahkan
+  sampai 64 request yang dibacanya sekaligus secara bersamaan, sebelum yang
+  pertama berjalan, sehingga lonjakan pekerjaan sinkron yang lambat diterima
+  seluruhnya, padahal `dart:io` menolak request-request terakhirnya; yang
+  datang sesudahnya ditolak.
+- **Request yang tidak bisa dibaca library native** mendapat `400` miliknya
+  sendiri, tanpa body JSON Daravel dan tanpa baris log, padahal `dart:io`
+  me-route request itu atau menjawabnya dengan `400` milik Daravel:
+  - method selain sembilan method standar (`GET`, `HEAD`, `POST`, `PUT`,
+    `DELETE`, `PATCH`, `OPTIONS`, `TRACE`, `CONNECT`), dan method yang
+    tidak ditulis dengan huruf kapital (`get`, `PURGE`, `QUERY`): `400`
+    kosong, dan koneksi ditutup;
+  - head yang tidak bisa di-parse (byte NUL di sebuah field, dua field
+    `Content-Type`): `400` kosong, dan koneksi ditutup;
+  - lebih dari satu field `Host`, juga jika isinya sama: sama;
+  - HTTP/1.1 tanpa field `Host`, juga dengan target absolut: sama. `dart:io`
+    melayaninya dengan alamat tempat ia listen, jadi health check yang memakai
+    HTTP/1.1 harus mengirim `Host` di sini (di HTTP/1.0 boleh tidak);
+  - baris yang diakhiri LF saja: sama;
+  - `Host` yang kosong, yang port-nya kosong (`app.example:`), atau yang
+    bukan `host[:port]`, target dengan nama pengguna (`http://user@host/`)
+    atau `#fragment`, `OPTIONS *`, target dalam bentuk authority (`CONNECT
+    host:443`), path atau query yang escape `%`-nya bukan UTF-8
+    (`?q=%FF`), dan `Content-Type` yang tidak bisa di-parse pada request
+    ber-body: `400 Bad Request` berupa teks biasa. `400` ini membiarkan
+    koneksi tetap terbuka, dan request berikutnya di koneksi itu dijawab,
+    kecuali jika lebih dari 4 MiB body, atau bagian mana pun dari body
+    chunked, masih akan datang: koneksinya lalu ditutup.
+- **`Expect`.** `Expect: 100-continue` dijawab `100 Continue` oleh library
+  native itu sebelum route berjalan, jadi juga ketika route lalu menolak
+  body-nya (sebuah `404`, sebuah `413` untuk panjang yang dideklarasikan
+  melebihi `HTTP_MAX_BODY`): klien mulai mengirimnya, dan mendapat jawabannya
+  selagi mengirim. `dart:io` tidak mengirimnya, dan klien mengirim body-nya
+  setelah menunggu sebentar. `Expect` lainnya mendapat `417` dan koneksinya
+  ditutup, padahal `dart:io` me-route request itu.
+- **Body request.** Body sampai 1 MiB (`HTTP_NATIVE_INLINE_BODY`, atau
+  `HTTP_MAX_BODY` jika lebih kecil) dibaca utuh sebelum request sampai ke
+  route; `dart:io` langsung menyerahkan request-nya. Selama body itu datang
+  belum ada route yang berjalan, sehingga klien yang pergi di tengah body
+  tidak meninggalkan baris log, dan klien yang berhenti mengirim mendapat
+  `408` setelah `HTTP_REQUEST_TIMEOUT` berlalu tanpa satu byte pun. Timeout
+  itu membatasi setiap penantian, bukan seluruh body: klien yang sesekali
+  mengirim satu byte menahan koneksinya dan memori sampai 1 MiB selama ia
+  terus begitu. Proxy di depannya yang membatasi hal itu
+  (`client_body_timeout` nginx, dan buffering body olehnya). Body yang lebih
+  besar, atau yang chunked, dialirkan ke route dalam potongan 64 KiB, atau
+  kurang ketika body itu berakhir: route yang membaca body selagi datang tidak
+  melihat apa pun dari 64 KiB pertama sebelum potongan itu lengkap.
+  `HTTP_MAX_BODY` menolaknya dengan `413` seperti di `dart:io`. Body yang
+  dideklarasikan melebihi `HTTP_MAX_BODY` ditolak dengan `413` ketika route
+  membacanya, sebelum satu byte pun dibaca, dan koneksinya ditutup. Body yang
+  tidak dibaca route tidak menahan jawabannya, seperti di `dart:io`: setelah
+  jawaban itu ditulis, kiriman klien yang masih datang dibaca dan dibuang
+  paling lama satu detik, lalu koneksinya ditutup. Ada dua batasan di engine
+  ini. Selama menulis jawaban, library native itu tidak membaca body lagi:
+  klien yang tidak membaca apa pun sebelum selesai mengirim semuanya tidak
+  mendapat jawaban yang lebih besar dari buffer socket, dan diputus setelah 30
+  detik. Lalu, drain yang berakhir dalam satu detik tadi langsung menutup
+  koneksinya, sehingga klien yang masih mengirim bisa mendapat reset alih-alih
+  jawabannya.
+- **Body chunked yang tidak bisa di-decode** (dengan
+  `HTTP_NATIVE_CHUNKED_BODIES` menyala) menggagalkan pembacaan oleh route
+  seperti di `dart:io`: sebuah `400` (`Malformed request body.`), dan
+  koneksinya ditutup. `400` itu sampai ke klien, padahal `dart:io` menutup
+  koneksi tanpa jawaban. Library native itu melaporkan klien yang pergi di
+  tengah body chunked dengan cara yang sama, sehingga ia juga tercatat dengan
+  `400` itu, padahal `dart:io` mencatat `499`.
+- **Respons.** Library native itu menambahkan field `Date`, menulis field
+  dengan urutannya sendiri, dan memakai reason phrase-nya sendiri (`418` tidak
+  punya, `dart:io` menulis `Status 418`). Request HTTP/1.0 dijawabnya dengan
+  `HTTP/1.1`; yang meminta `Connection: keep-alive` tetap mempertahankan
+  koneksinya, yang lain dijawab dengan `Connection: close`, sedangkan
+  `dart:io` menjawab `HTTP/1.0` dan menutup koneksi. `Content-Type` dikirim
+  apa adanya, seperti di `dart:io`. Nilai field respons yang berisi karakter
+  kontrol (termasuk DEL, yang dikirim `dart:io`), atau body yang lebih panjang
+  atau lebih pendek dari `Content-Length`-nya, adalah penulisan yang gagal:
+  dicatat di log, dihitung, dan koneksinya diputus (jika request-nya punya
+  body yang dialirkan dan tidak dibaca route, engine ini justru menjawab
+  dengan `500` miliknya, berupa teks biasa). Body respons yang ada di memori
+  (teks, JSON) diserahkan utuh ke library native itu, sehingga klien yang
+  me-reset koneksi sebelum membacanya tidak dihitung sebagai penulisan yang
+  gagal; `dart:io` menghitungnya.
+- **Timeout.** Library native itu memberi klien 10 detik untuk mengirim head
+  request (`408` jika lewat). `ServeOptions.idleTimeout` menutup koneksi
+  keep-alive yang menganggur seperti di `dart:io`.
+- **Timer.** Saat sebuah isolate tidak punya request lagi untuk dimulai,
+  library native itu bisa menahannya untuk menunggu request berikutnya: sampai
+  0,1 ms, atau sampai 1 ms selama penantian yang lebih panjang itu tidak
+  memakan lebih dari sekitar seperdelapan waktu. Timer, job dari queue worker
+  yang disematkan, atau pesan dari isolate lain bisa terlambat selama itu.
+- **Start.** Library native itu mulai listen sesaat sebelum bisa menyerahkan
+  koneksi ke sebuah isolate, dan koneksi yang datang di sela itu ditutup tanpa
+  jawaban; `dart:io` membuatnya menunggu. Klien yang menghubungi server yang
+  sedang start bisa mengalami itu, bukan koneksi yang ditolak. Saat pertukaran
+  lewat `SIGHUP`, proxy yang mencantumkan port proses baru bisa menghubunginya
+  tepat pada saat itu: untuk `GET` nginx beralih ke proses berikutnya, tetapi
+  secara default tidak untuk `POST` yang sudah dikirimnya, yang lalu gagal
+  dengan `502`.
+- **Drain.** Saat `SIGTERM`, library native itu tetap menerima koneksi selama
+  `SHUTDOWN_DRAIN_DELAY` dan `drainGrace` (setiap respons membawa `Connection:
+  close`), lalu berhenti menerima dan menutup koneksi yang menganggur; request
+  yang datang setelah itu lewat koneksi yang masih terbuka mendapat `503` dari
+  library native itu. Koneksi yang diterima menjelang akhir grace dan
+  request-nya belum dibaca library native itu ditutup tanpa jawaban: kliennya
+  melihat koneksi tertutup sebelum ada respons, yang bagi klien yang mengulang
+  request idempoten menjadi alasan untuk mengulang. `dart:io` berhenti
+  menerima lebih dulu. `/up/ready` menjawab `503` sejak awal drain di kedua
+  engine, jadi arahkan load balancer ke sana seperti di atas.
+- **Log.** Baris log server di dalam engine ini dibuang: baris itu memuat path
+  dan query, yang bisa berisi signature dari signed URL. `print` milik
+  aplikasi tetap keluar ke tempat yang sama seperti di `dart:io`. Library
+  native-nya menulis sendiri ke standard error, tanpa melewati logger dan
+  formatnya: klien yang me-reset koneksinya bisa meninggalkan baris seperti
+  `warning(zio): unexpected error: .PIPE (32)`, yang tidak perlu
+  ditindaklanjuti.
+
+### Isi package ini
+<!-- sha256:ba927fcb417b -->
+
+`daravel_native` tidak memuat kode native buatan Daravel sendiri. Library-nya
+berasal dari [`relic_native`](https://pub.dev/packages/relic_native), bagian
+dari Relic milik Serverpod, yang versinya dicetak `dartisan doctor`. Nama
+package, `withNativeEngine()`, dan setelannya mengikuti perannya, jadi
+semuanya tetap sama seandainya library lain menggantikannya; perbedaan dengan
+`dart:io` (di atas) bisa berubah saat itu, dan changelog menyebutkannya.
+
+`daravel_native` berlisensi MIT, seperti bagian Daravel lainnya; relic_native
+berlisensi BSD-3-Clause. `daravel_native` adalah package Daravel yang
+independen, tidak berafiliasi dengan, tidak disponsori, dan tidak didukung
+oleh Serverpod AB maupun penulis Relic. `dart build cli` menambahkan library
+prebuilt milik relic_native ke bundle, dan library itu secara statis memuat
+AWS-LC (Apache-2.0/ISC, dengan bagian MIT dan MIT-0), zlib (lisensi Zlib), zio
+dan ztls (MIT), runtime Zig (MIT, dengan kode dari musl), serta, di Windows,
+sebagian mingw-w64; di Linux library itu juga memuat beberapa objek
+`libc_nonshared` dari glibc (LGPL-2.1-or-later, dengan pengecualian glibc yang
+mengizinkannya di-link ke program apa pun). Aplikasi yang didistribusikan ke
+pihak lain (image Docker, installer, server pelanggan) menyertakan
+[THIRD_PARTY_NOTICES.md](https://github.com/daravel-dev/daravel/blob/main/packages/daravel_native/THIRD_PARTY_NOTICES.md)
+milik package ini. Apache-2.0 tidak cocok dengan GPL-2.0-only: aplikasi dengan
+lisensi itu sebaiknya tidak mendistribusikan library-nya.
+
 ## Topologi
-<!-- sha256:02a001d3d5af -->
+<!-- sha256:c463030448d4 -->
 
 Jalankan Daravel di belakang reverse proxy (Caddy, nginx) yang mengakhiri TLS
 dan mengompresi respons, lalu percayai proxy itu secara eksplisit, untuk
@@ -1038,6 +1382,11 @@ TRUSTED_HEADERS=for,proto
 ```
 
 Tanpa itu, header `X-Forwarded-*` diabaikan.
+
+Pada [engine native](#engine-http-native-eksperimental) proxy itu bukan
+pilihan: proxy itu harus membingkai ulang body request (buffering request
+bawaan nginx, Caddy, HAProxy), dan tidak ada klien yang menjangkau engine
+ini secara langsung.
 
 ### Di belakang load balancer
 <!-- sha256:c4b83c47c08e -->
@@ -1493,7 +1842,7 @@ Di PostgreSQL dan MySQL, command ini justru menjelaskan tool native-nya
 server itu secara konsisten tanpa menghentikannya.
 
 ## Mode maintenance
-<!-- sha256:e7cdd37740df -->
+<!-- sha256:ec1abde4ebed -->
 
 ```bash
 dart run bin/dartisan.dart down --retry=60 --with-secret   # mencetak path untuk bypass
@@ -1511,7 +1860,8 @@ miring di kedua ujungnya dan dengan `*` untuk teks apa pun
 Laravel) yang memungkinkan Anda memakai aplikasi selama mode maintenance.
 `retry` atau `refresh` yang disimpan Laravel sebagai teks (`"15"`, atau
 tanggal HTTP untuk `retry`) ikut dikirim; teks lain tidak. `redirect` dan
-`template` Laravel tidak diterapkan.
+`template` Laravel tidak diterapkan. Jawaban ini tidak dicatat sebagai error
+di log; reporter Anda (`withExceptions`) tetap menerimanya.
 
 `down` dan `up` mem-boot aplikasi, di root proyek meskipun dijalankan dari
 direktori di bawahnya, untuk mengetahui di mana mode maintenance disimpan;
@@ -1569,14 +1919,15 @@ Daravel setiap request Laravel gagal. Pakai `CACHE_PREFIX` yang berbeda
 untuk masing-masing pada tabel bersama.
 
 ## Daftar periksa produksi
-<!-- sha256:03c30a38ecdf -->
+<!-- sha256:0caa80579fb2 -->
 
 - `APP_ENV=production`, `APP_DEBUG=false` (boot gagal bila tidak, kecuali
   diizinkan secara eksplisit), dan `APP_KEY` 32 byte dari secret manager
   (server tidak mau start di produksi tanpanya; `migrate` dan perintah
   lain yang tidak melayani request tetap berjalan).
-- Dengan `APP_URL` `https`, `SESSION_SECURE_COOKIE=true`: bila tidak,
-  boot produksi mencatat peringatan dan `doctor --production` gagal.
+- Dengan `APP_URL` `https`, jangan pakai `SESSION_SECURE_COOKIE=false`:
+  boot produksi akan mencatat peringatan dan `doctor --production` gagal.
+  Bila tidak diisi, cookie sesinya Secure.
 - `dart run bin/dartisan.dart doctor --production` mengecek konfigurasi,
   keterjangkauan database, `/metrics` yang terbuka untuk publik,
   `QUEUE_CONNECTION=sync`, dan lainnya; jalankan di entrypoint container.
@@ -1594,6 +1945,17 @@ untuk masing-masing pada tabel bersama.
   dimulai lagi setelah itu alih-alih membuat readiness gagal sampai server
   di-restart. Tanpa `APP_DEBUG`, body `/up/ready` tidak memuat apa yang dikatakan pengecekan
   yang gagal (host, connection string): itu masuk ke log.
+- Pengecekan yang gagal menjawab `503`, kecuali bila tidak kritis: setelah
+  pernah lolos di salah satu isolate server itu, jawabannya tetap `200` dengan
+  `"status": "degraded"` dan pengecekannya ditandai `"critical": false`.
+  Pakai ini untuk layanan yang dipakai bersama oleh semua instance dan tidak
+  mutlak diperlukan request: `503` dari semuanya sekaligus tidak menolong
+  siapa pun. Pengecekan cache di Redis dan Redis itu sendiri bekerja seperti
+  ini ([Redis](redis.md#konfigurasi)); pengecekan buatan sendiri kritis
+  kecuali dinyatakan lain: `CallbackHealthCheck('search', ping, critical:
+  false)` di `withHealthChecks`, atau class yang mengimplementasikan
+  `LeveledHealthCheck`. Pasang alert pada metrik `health_check_up`, yang
+  memuat keduanya.
 - Jalankan `queue:work` dan `schedule:work` sebagai proses terpisah.
 - Beberapa replika: `APP_CLUSTERED=true`, dengan `CACHE_STORE`,
   `CACHE_LIMITER`, dan `QUEUE_UNIQUE_LOCK_STORE` di `database` atau Redis

@@ -345,6 +345,7 @@ void main() {
       metrics.watchResources(
         pools: () => pools,
         caches: () => {'redis': stats},
+        health: () => const {},
       );
       var text = metrics.registry.render();
       final worker = RegExp(

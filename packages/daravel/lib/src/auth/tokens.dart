@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:typed_data';
 
+import '../foundation/cancellation.dart';
 import '../foundation/clock.dart';
 
 import 'package:crypto/crypto.dart' as crypto;
@@ -49,10 +50,17 @@ final class PersonalAccessToken {
       tokenHash: row['token'] as String? ?? '',
       abilities: abilitiesOf(row['abilities']),
       lastUsedAt: parseDbDateTime(row['last_used_at']),
-      expiresAt: parseDbDateTime(row['expires_at']),
-      createdAt: parseDbDateTime(row['created_at']),
+      expiresAt: _limitOf(row['expires_at']),
+      createdAt: _limitOf(row['created_at']),
     );
   }
+
+  /// A date the life of a token hangs on, failing closed: null, for no
+  /// limit, only for `NULL` and PostgreSQL's `infinity`. Any other value that
+  /// is no date, `-infinity` among them, is the year 1, past any lifetime.
+  static DateTime? _limitOf(Object? raw) => raw == null || raw == 'infinity'
+      ? null
+      : parseDbDateTime(raw) ?? DateTime.utc(1);
 
   /// The abilities in a token row's `abilities` column, failing closed: a
   /// JSON list of strings as Daravel and Sanctum write it (`["*"]` for a
@@ -103,10 +111,12 @@ final class PersonalAccessToken {
   /// When the token was last used.
   final DateTime? lastUsedAt;
 
-  /// When the token expires; null for never.
+  /// When the token expires; null for never. An `expires_at` that is there
+  /// and is no date counts as expired: the year 1.
   final DateTime? expiresAt;
 
-  /// When the token was created.
+  /// When the token was created: the year 1 for a `created_at` that is there
+  /// and is no date.
   final DateTime? createdAt;
 
   /// Whether the token grants [ability] (`*` grants everything).
@@ -348,8 +358,9 @@ final class TokenGuard<T extends Authenticatable> extends RequestGuard<T> {
 
   /// Deletes the token this guard authenticated the current request with
   /// ([currentAccessToken]); without one it deletes nothing. Returns rows
-  /// deleted.
-  Future<int> revokeCurrent() async {
+  /// deleted. As [revokeAll] and [revoke], it runs to its end also when the
+  /// request is cancelled meanwhile.
+  Future<int> revokeCurrent() => CancellationToken.uncancellable(() async {
     final token = await currentAccessToken();
     if (token == null) {
       return 0;
@@ -357,14 +368,17 @@ final class TokenGuard<T extends Authenticatable> extends RequestGuard<T> {
     final deleted = await _query().where('id', token.id).delete();
     forgetUser();
     return deleted;
-  }
+  });
 
   /// Deletes every token of [user].
-  Future<int> revokeAll(Authenticatable user) => _ownedBy(user).delete();
+  Future<int> revokeAll(Authenticatable user) =>
+      CancellationToken.uncancellable(() => _ownedBy(user).delete());
 
   /// Deletes one token of [user] by id.
   Future<int> revoke(Authenticatable user, Object tokenId) =>
-      _ownedBy(user).where('id', tokenId).delete();
+      CancellationToken.uncancellable(
+        () => _ownedBy(user).where('id', tokenId).delete(),
+      );
 
   /// Lists the tokens of [user] (newest first).
   Future<List<PersonalAccessToken>> tokens(Authenticatable user) async {

@@ -40,7 +40,7 @@ Key tidak pernah muncul di response atau log: konfigurasi hanya
 menampilkan apakah setiap gateway sudah dikonfigurasi.
 
 ## Menerima pembayaran
-<!-- sha256:f6ba2c09aa4b -->
+<!-- sha256:6ca04a1e2e67 -->
 
 <!-- include: packages/daravel_payments/test/guide_examples_test.dart#payments-checkout -->
 ```dart
@@ -83,6 +83,29 @@ mendapat 422 atau 404, sebelum gateway mana pun dipanggil.
 
 Invoice Xendit adalah yang kini disebut Xendit sebagai payment link legacy,
 di samping Payment Session; invoice tetap didukung penuh.
+
+Panggil `Payment.checkout` setelah transaksi, bukan di dalamnya: simpan order
+di `DB.transaction`, lalu mulai pembayaran setelah transaksi itu selesai, atau
+di `DB.manager.afterCommit`. Gateway tidak ikut dalam rollback, jadi pembayaran yang
+dimulai di dalam transaksi tetap ada walaupun ordernya tidak.
+
+- **Transaksi dihentikan**, karena pembatalan (request yang melewati batas
+  waktunya dengan `HTTP_CANCEL_ON_TIMEOUT=enforce`) atau karena `timeout`
+  transaksi itu habis sebelum checkout selesai: pembayaran dicatat setelah
+  rollback, disertai peringatan di log. Ini tidak terjadi bila prosesnya berakhir
+  lebih dulu, seperti `queue:work` setelah job yang habis waktunya dan masih punya
+  sisa percobaan. Order
+  dan semua yang ditulis transaksi itu hilang. Notifikasi `paid` tetap dijawab
+  `applied`, menandai pembayaran lunas, dan mengirim `PaymentPaid`, tetapi
+  listener Anda tidak menemukan ordernya: periksa apakah update-nya mengubah
+  baris, dan lakukan refund atau perbaikan bila tidak.
+- **Catatan itu tidak bisa ditulis** (database tidak terjangkau): galat
+  `Payment made at the gateway but not recorded` di log memuat gateway, id order,
+  dan referensi dari gateway. Notifikasinya dijawab 409. Baris yang sama muncul
+  untuk checkout di luar transaksi yang catatannya tidak bisa ditulis;
+  `Payment.checkout` lalu melempar galat dari database.
+- **Kode Anda sendiri membatalkan transaksi** setelah checkout, dengan melempar
+  exception, atau `timeout`-nya baru habis saat itu: catatannya ikut hilang, dan notifikasi untuk order itu dijawab 409.
 
 ## Notifikasi
 <!-- sha256:6250e47026f7 -->

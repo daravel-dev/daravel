@@ -113,40 +113,69 @@ Iterable<File> _dartFiles(String dir) =>
 
 String _module(String file) => p.split(p.relative(file, from: _src)).first;
 
+/// Every Dart file under the `test/` of a package or an application of the
+/// workspace, with its path from the root.
+Iterable<(String, File)> _testFiles() sync* {
+  final root = p.normalize(p.join(Directory.current.path, '..', '..'));
+  for (final group in ['packages', 'apps']) {
+    final dir = Directory(p.join(root, group));
+    if (!dir.existsSync()) {
+      continue;
+    }
+    for (final package in dir.listSync().whereType<Directory>()) {
+      final tests = Directory(p.join(package.path, 'test'));
+      if (tests.existsSync()) {
+        for (final file in _dartFiles(tests.path)) {
+          yield (p.relative(file.path, from: root), file);
+        }
+      }
+    }
+  }
+}
+
 void main() {
   test('no test sets the working directory: dart test runs the files of a '
       'package as isolates of one process', () {
     // `IOOverrides.runZoned(getCurrentDirectory: ...)` moves it for one
     // zone; assigning it moves it for every test file running beside.
     final assigns = RegExp(r'Directory\.current\s*=(?!=)');
-    final root = p.normalize(p.join(Directory.current.path, '..', '..'));
     final offenders = <String>[];
-    for (final group in ['packages', 'apps']) {
-      final dir = Directory(p.join(root, group));
-      if (!dir.existsSync()) {
-        continue;
-      }
-      for (final package in dir.listSync().whereType<Directory>()) {
-        final tests = Directory(p.join(package.path, 'test'));
-        if (!tests.existsSync()) {
-          continue;
-        }
-        for (final file
-            in tests
-                .listSync(recursive: true)
-                .whereType<File>()
-                .where((f) => f.path.endsWith('.dart'))) {
-          final lines = file.readAsLinesSync();
-          for (var i = 0; i < lines.length; i++) {
-            final line = lines[i].trimLeft();
-            if (!line.startsWith('//') && assigns.hasMatch(line)) {
-              offenders.add('${p.relative(file.path, from: root)}:${i + 1}');
-            }
-          }
+    for (final (path, file) in _testFiles()) {
+      final lines = file.readAsLinesSync();
+      for (var i = 0; i < lines.length; i++) {
+        final line = lines[i].trimLeft();
+        if (!line.startsWith('//') && assigns.hasMatch(line)) {
+          offenders.add('$path:${i + 1}');
         }
       }
     }
     expect(offenders, isEmpty);
+  });
+
+  test('no test starts a script of the workspace with dart run: it would '
+      'take the SQLite library from the tests beside it (#1002)', () {
+    // `dart run` copies the native libraries to a directory of its own,
+    // points the workspace's one `.dart_tool/native_assets.yaml` at it, and
+    // deletes it when it ends: every process started after that fails to
+    // load SQLite. `dart <script>` and `runDartScript` only read the file,
+    // which names the copy that `dart test` keeps while the suite runs. A
+    // project made by a test has a file of its own; those tests start
+    // `dartExecutable()`.
+    final runs = RegExp(
+      r'Platform\.resolvedExecutable,\s*(?:const\s*)?(?:<String>)?'
+      r'''\[\s*['"](?:run|test)['"]''',
+    );
+    expect([
+      for (final (path, file) in _testFiles())
+        // Comment lines are left out, their numbers kept.
+        if ([
+              for (final line in file.readAsLinesSync())
+                line.trimLeft().startsWith('//') ? '' : line,
+            ].join('\n')
+            case final text)
+          for (final match in runs.allMatches(text))
+            '$path:${'\n'.allMatches(text.substring(0, match.end)).length + 1}',
+    ], isEmpty);
   });
 
   test('module imports follow the allowed dependency graph', () {
@@ -435,6 +464,11 @@ const Map<String, (int, String)> _knownLongLived = {
     1,
     'at the entry of an isolate, where no request runs',
   ),
+  'database/advisory_lock.dart': (
+    1,
+    'keeps the session of one lock alive while its holder works (the '
+        'migrator, in a command); cancelled when it is released',
+  ),
   'database/database_manager.dart': (1, 'NotifyingDriver.listen, a call'),
   'database/postgres_driver.dart': (
     1,
@@ -449,6 +483,16 @@ const Map<String, (int, String)> _knownLongLived = {
         'when the DatabaseManager is made (no stream, no zone kept)',
   ),
   'foundation/embedded_workers.dart': (4, 'embedded workers, at boot'),
+  'foundation/lock_extensions.dart': (
+    1,
+    'extends the lock of one computation of the cache or one idempotent '
+        'request, in the zone that runs it; cancelled when it ends or the '
+        'application shuts down',
+  ),
+  'foundation/start_stop.dart': (
+    1,
+    'the signals while a server starts, before it serves; cancelled then',
+  ),
   'http/buffered_web_socket.dart': (
     3,
     'per WebSocket connection: the application\'s listen, the server\'s '
@@ -503,7 +547,12 @@ const Map<String, (int, String)> _knownLongLived = {
   'server/coordinator.dart': (
     2,
     'the coordinator and its lag probe (_probeLag), created at boot; the '
-        "channels' timeout sweep runs detached",
+        "channels' timeout sweep is a timer of the root zone",
+  ),
+  'server/memory_watch.dart': (
+    1,
+    'reads the memory of the server from the time it listens until it '
+        'stops, in the main isolate',
   ),
   'server/process_supervisor.dart': (
     6,
@@ -528,20 +577,29 @@ const Map<String, String> _knownFutureFields = {
   'broadcasting/cluster.dart:_loop':
       'the relay loop, awaited only by close() at shutdown',
   'broadcasting/cluster.dart:_wake': 'wakes the relay loop; one owner',
+  'cache/cache.dart:_turn':
+      'completed with no error, by a joined caller in its finally',
   'cache/stores.dart:_lastRun':
       'background prune: never fails (catchError), awaited by tests only',
   'cache/stores.dart:_pruning': 'background prune: never fails (catchError)',
+  'cache/stores.dart:_turns':
+      'one call after the other: completed with no error',
   'cache/stores.dart:done': 'completed with no error',
   'cache/stores.dart:next': 'completed with no error',
   'concurrency/compute_pool.dart:completer': 'one worker spawn, one owner',
   'concurrency/compute_pool.dart:_stopped': 'completed with no error',
+  'database/database_manager.dart:_done': 'completed with no error',
+  'database/database_manager.dart:_waiting': 'completed with no error',
   'database/database_manager.dart:last': 'a chain that never fails',
+  'database/orm/model.dart:_allowed':
+      'completed with a value; kept only during one synchronous call',
   'database/orm/model.dart:future': 'per object, one owner',
   'database/orphaned_session_ender.dart:_running':
       'endings under way: each tracked future catches its error, never fails',
   'database/sqlite_driver.dart:_transactionQueue': 'a chain that never fails',
   'database/sqlite_driver.dart:_activeDone': 'completed with no error',
-  'foundation/application.dart:_booting': 'boot, in one zone',
+  'queue/queue_manager.dart:settled': 'completed with no error',
+  'server/supervisor.dart:releasing': 'in one zone; it never fails',
   'foundation/embedded_workers.dart:_stopped':
       'the first stop, completing without an error for later callers',
   'foundation/embedded_workers.dart:_spawning':
@@ -594,6 +652,9 @@ const Map<String, String> _knownFutureFields = {
       'a sub-minute tick of the scheduler (_Tick), one owner; completed '
       'with no error',
   'schedule/schedule.dart:_sleepers': 'completed with no error, by stop()',
+  'schedule/schedule.dart:_writes':
+      'the notes of one minute run, awaited by it alone; _write catches every '
+      'error: never fails',
   'server/broadcast.dart:_leaving':
       '_unregister catches every error: never fails',
   'server/coordinator.dart:completer': 'per call, completed by its reply',

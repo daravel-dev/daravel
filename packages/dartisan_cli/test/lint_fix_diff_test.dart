@@ -5,6 +5,7 @@ import 'package:dartisan_cli/dartisan_cli.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
+import '../../daravel/test/support/growth.dart';
 import '../../daravel/test/support/temp_directory.dart';
 
 /// The diff `dartisan lint --fix --dry-run` prints (#360): Myers' shortest
@@ -165,15 +166,22 @@ void main() {
     expect(machineFields('plain'), ['plain']);
   });
 
-  test('two fixes far apart in a long file stay cheap', () {
+  test('two fixes far apart in a long file stay cheap', () async {
     // A table of N × M cells took 3.9 GB and 16 s for 20 000 lines.
-    final before = [for (var i = 0; i < 20000; i++) 'line $i'];
-    final after = [...before]
-      ..[0] = 'fixed 0'
-      ..[19999] = 'fixed 19999';
-    final watch = Stopwatch()..start();
-    final diff = lintFixDiff('a.dart', before.join('\n'), after.join('\n'));
-    expect(watch.elapsedMilliseconds, lessThan(1000));
+    (String, String) versions(int n) {
+      final before = [for (var i = 0; i < n; i++) 'line $i'];
+      final after = [...before]
+        ..[0] = 'fixed 0'
+        ..[n - 1] = 'fixed ${n - 1}';
+      return (before.join('\n'), after.join('\n'));
+    }
+
+    await expectLinear(20000, within: const Duration(seconds: 1), (n) {
+      final (before, after) = versions(n);
+      return () => lintFixDiff('a.dart', before, after);
+    });
+    final (before, after) = versions(20000);
+    final diff = lintFixDiff('a.dart', before, after);
     expect(diff, contains('@@ 1 @@\n-line 0\n+fixed 0\n'));
     expect(diff, contains('@@ 20000 @@\n-line 19999\n+fixed 19999\n'));
   });

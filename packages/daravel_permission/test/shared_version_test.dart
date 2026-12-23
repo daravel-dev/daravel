@@ -467,6 +467,24 @@ void main() {
       expect(await admin(b), 403);
     });
 
+    test('a server that has not read the version yet announces its change '
+        'too', () async {
+      final shared = SwitchedStore();
+      final a = await server(shared: shared);
+      await seed(a);
+      expect(await admin(a), 200);
+      final started = await server(shared: shared);
+      shared.down = true;
+      await expectLater(revoke(started), throwsA(isA<SocketException>()));
+      shared.down = false;
+      expect(await admin(started), 403);
+      await nextRead();
+      // Told at the latest with its next read of the version.
+      await admin(started);
+      await nextRead();
+      expect(await admin(a), 403);
+    });
+
     test('what another server changes meanwhile is seen within the interval '
         'too, in one outage after the other', () async {
       final shared = SwitchedStore();
@@ -486,6 +504,40 @@ void main() {
         await admin(a);
       }
     });
+  });
+
+  test('isolates that keep near copies of the process store see a change at '
+      'once, and go on seeing it', () async {
+    final channel = LocalCoordinatorChannel(createStandardCoordinator());
+    Future<Application> isolate() => server(
+      cacheStore: 'process',
+      coordinator: channel,
+      env: const {'CACHE_PROCESS_L1_TTL': '60s'},
+    );
+    final a = await isolate();
+    await seed(a);
+    final b = await isolate();
+    Future<List<int>> both(int id) async => [
+      await admin(a, id: id),
+      await admin(b, id: id),
+    ];
+    // Read twice, so that both have a near copy of the version.
+    expect(await both(1), [200, 200]);
+    await nextRead();
+    expect(await both(1), [200, 200]);
+
+    await revoke(a);
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    expect(await both(1), [403, 403]);
+    await nextRead();
+    expect(await both(1), [403, 403]);
+
+    // A cleared cache has no version: the change after it is seen too.
+    await a.run(() => Cache.store().flush());
+    expect(await both(2), [200, 200]);
+    await revoke(b, id: 2);
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    expect(await both(2), [403, 403]);
   });
 
   test('checks read the shared version at most once a second and write '

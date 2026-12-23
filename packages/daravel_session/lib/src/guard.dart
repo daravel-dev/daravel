@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:crypto/crypto.dart';
 import 'package:daravel/daravel.dart';
 
+import 'idempotent_route.dart';
 import 'session.dart';
 
 /// Laravel's `SessionGuard`: the user id lives in the session under the same
@@ -29,7 +30,14 @@ final class SessionGuard<T extends Authenticatable> extends RequestGuard<T>
   final String? hashKey;
 
   /// Laravel's `getName()`.
-  String get sessionKey => 'login_${name}_$_classHash';
+  String get sessionKey => sessionKeyOf(name);
+
+  /// The [sessionKey] of the guard called [name].
+  static String sessionKeyOf(String name) => 'login_${name}_$_classHash';
+
+  /// Whether a session holds a user of some session guard under [key].
+  static bool isSessionKey(String key) =>
+      key.startsWith('login_') && key.endsWith('_$_classHash');
 
   /// Laravel's `getRecallerName()`.
   String get recallerName => 'remember_${name}_$_classHash';
@@ -67,22 +75,29 @@ final class SessionGuard<T extends Authenticatable> extends RequestGuard<T>
     if (session == null || request.attributes[_loggedOutAttribute] == true) {
       return null;
     }
-    final id = session.get<Object>(sessionKey);
+    final outage = session.outage;
+    // One that could not be read may still know a user of this guard.
+    final id = session.isUnavailable ? null : session.get<Object>(sessionKey);
     final user = id == null ? null : await provider!.retrieveById(id);
     if (user != null) {
       return user;
     }
-    final remembered = await _userFromRecaller(request);
+    final remembered = outage == null
+        ? await _userFromRecaller(request)
+        // The users may be out of reach with the sessions.
+        : await ServiceUnavailableHttpException.guard(
+            () => _userFromRecaller(request),
+          );
     if (remembered != null) {
       request.attributes[_viaRememberAttribute] = true;
       // A read-only session (a polling route) keeps its id: the user is
-      // known for this request, and the next page logs them in.
-      if (!session.isReadOnly && !session.isLeftAlone) {
+      // known for this request, and the next page logs them in. So does one
+      // that could not be read, which may be there again by then.
+      if (!session.isReadOnly && !session.isUnavailable) {
         await _updateSession(session, remembered);
       }
-    } else if (id == null && session.outage != null) {
-      // Whether the session has a user is not known.
-      throw session.outage!;
+    } else if (id == null && outage != null) {
+      throw outage;
     }
     return remembered;
   }
@@ -90,11 +105,8 @@ final class SessionGuard<T extends Authenticatable> extends RequestGuard<T>
   /// `userFromRecaller`: `id|token|hash`. From Laravel 12 the hash must
   /// be the password's HMAC, or the bare hash older versions wrote.
   Future<T?> _userFromRecaller(Request request) async {
-    final segments = request.cookie(recallerName)?.split('|');
-    if (segments == null ||
-        segments.length < 3 ||
-        segments[0].trim().isEmpty ||
-        segments[1].trim().isEmpty) {
+    final segments = _recallerSegments(request.cookie(recallerName));
+    if (segments == null) {
       return null;
     }
     final Object id = int.tryParse(segments[0]) ?? segments[0];
@@ -110,6 +122,16 @@ final class SessionGuard<T extends Authenticatable> extends RequestGuard<T>
             constantTimeEquals(password, segments[2])
         ? user
         : null;
+  }
+
+  static List<String>? _recallerSegments(String? recaller) {
+    final segments = recaller?.split('|');
+    return segments == null ||
+            segments.length < 3 ||
+            segments[0].trim().isEmpty ||
+            segments[1].trim().isEmpty
+        ? null
+        : segments;
   }
 
   Future<void> _updateSession(Session session, T user) async {
@@ -144,9 +166,16 @@ final class SessionGuard<T extends Authenticatable> extends RequestGuard<T>
   /// On a read-only session (`session.read`) it is a write: refused in
   /// debug mode, otherwise logged, and the user is logged in for this
   /// request only, without a remember cookie or a new remember token.
+  ///
+  /// Without [remember], the remember cookie of another user is forgotten;
+  /// one of [user] stays, as in Laravel.
+  ///
+  /// When the session could not be read ([Session.isUnavailable]) the login
+  /// makes a new one, which holds [user] alone. The old one is left as it is,
+  /// until its lifetime is over.
   @override
   Future<void> login(T user, {bool remember = false}) async {
-    final session = _session;
+    final session = _session..startAnew();
     AuthScope.request()?.attributes.remove(_loggedOutAttribute);
     await _updateSession(session, user);
     // Laravel 12 added this entry; older versions keep none on login.
@@ -158,10 +187,27 @@ final class SessionGuard<T extends Authenticatable> extends RequestGuard<T>
     }
     // A read-only session writes nothing, the user's remember token
     // included: the login holds for this request only.
-    if (remember && !session.isReadOnly) {
-      await _queueRecaller(session, user);
+    if (!session.isReadOnly) {
+      if (remember) {
+        await _queueRecaller(session, user);
+      } else {
+        _forgetRecallerOfAnother(session, user);
+      }
     }
     setUser(user);
+  }
+
+  /// Laravel keeps the cookie of whoever used the browser before. It would
+  /// log them in once the session of [user] is over or cannot be read. Their
+  /// remember token stays: it is that of their other devices too.
+  void _forgetRecallerOfAnother(Session session, T user) {
+    final queued = session.queuedCookies[recallerName];
+    final segments = _recallerSegments(
+      queued == null ? AuthScope.request()?.cookie(recallerName) : queued.$1,
+    );
+    if (segments != null && segments[0] != '${user.authIdentifier}') {
+      session.queuedCookies[recallerName] = (null, null);
+    }
   }
 
   Future<void> _queueRecaller(Session session, T user) async {
@@ -191,15 +237,19 @@ final class SessionGuard<T extends Authenticatable> extends RequestGuard<T>
   /// too on a logout route. A session that could not be read cannot be ended:
   /// a [ServiceUnavailableHttpException].
   ///
+  /// Runs to its end also when the request is cancelled meanwhile: of half a
+  /// logout, a new remember token may be all there is.
+  ///
   /// On a read-only session (`session.read`) it is a write like any other:
   /// refused in debug mode, otherwise logged, and the user is forgotten
   /// for this request only. The remember cookie and the remember token in
   /// the database are left as they are.
   @override
-  Future<void> logout() async {
+  Future<void> logout() => CancellationToken.uncancellable(() async {
     final session = _session..checkEnds();
     final current = await user();
     session.forget(sessionKey);
+    warnOfIdempotentRoute();
     AuthScope.request()?.attributes[_loggedOutAttribute] = true;
     if (session.isReadOnly) {
       forgetUser();
@@ -216,7 +266,7 @@ final class SessionGuard<T extends Authenticatable> extends RequestGuard<T>
     // log in again with the old one.
     await session.migrate(destroy: true);
     forgetUser();
-  }
+  });
 
   /// Laravel's `hashPasswordForCookie`.
   String hashPasswordForCookie(String passwordHash) => Hmac(

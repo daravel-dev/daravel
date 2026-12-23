@@ -584,6 +584,25 @@ export 'user.dart';
     });
   });
 
+  test('make:policy --model refuses every ability until it is decided', () {
+    Generator(paths).policy('OrderPolicy', model: 'Order');
+    final policy = File(p.join(root.path, 'lib/app/policies/order_policy.dart'))
+        .readAsStringSync();
+    final answers = {
+      for (final m in RegExp(
+        r'Object\? (\w+)\([^)]*\) =>\s*([^;]+);',
+      ).allMatches(policy))
+        m.group(1): m.group(2),
+    };
+    expect(answers, {
+      'viewAny': 'false',
+      'view': 'false',
+      'create': 'false',
+      'update': 'false',
+      'delete': 'false',
+    });
+  });
+
   test('ModelsBarrel.add keeps the exports sorted and once each', () {
     const empty = 'library;\n\n// <dartisan:exports>\n// </dartisan:exports>\n';
     final one = ModelsBarrel.add(empty, 'user.dart')!;
@@ -657,8 +676,10 @@ export 'user.dart';
         expect(
           source,
           contains(
-            '  List<String> get tags => '
-            '[HorizonTags.model(candidate), HorizonTags.model(exam)];',
+            '  List<String> get tags => [\n'
+            '    HorizonTags.model(candidate),\n'
+            '    HorizonTags.model(exam),\n'
+            '  ];\n',
           ),
         );
         expect(
@@ -693,10 +714,7 @@ final class SendReminder extends Job {
   static const String name = 'send-reminder';
 
   factory SendReminder.fromJson(Map<String, Object?> json) => SendReminder(
-    candidate: ModelRef<User>(
-      () => User.definition,
-      json['candidate']!,
-    ),
+    candidate: ModelRef<User>(() => User.definition, json['candidate']!),
   );
 
   /// The [User], saved as its id and loaded fresh when the job runs.
@@ -715,9 +733,7 @@ final class SendReminder extends Job {
   List<String> get tags => ['User:${candidate.id}'];
 
   @override
-  Map<String, Object?> toJson() => {
-    'candidate': candidate.toJson(),
-  };
+  Map<String, Object?> toJson() => {'candidate': candidate.toJson()};
 
   @override
   Future<void> handle(JobContext ctx) async {

@@ -39,17 +39,23 @@ import 'session.dart';
 /// first, a refused body). A session middleware nested inside it (the
 /// `web` group's) makes it read-only as soon as it runs, so that the CSRF
 /// middleware after it sets no `XSRF-TOKEN` cookie either.
+/// While the store of the sessions cannot be read (the `redis` and `cache`
+/// drivers), the session is [Session.isUnavailable]: a request that reads
+/// or changes it gets 503, one that never does is served, and neither
+/// writes anything or sets a cookie, so the stored session and the
+/// browser's cookies are as they were once the store is back. A login makes a
+/// new session all the same, and a remember cookie says who the user is.
+///
+/// When the store is lost between the read and the save, the route has run.
+/// A request that changed its session gets 503 all the same, without a
+/// cookie: the change is lost, and an answer that says "logged in" would be
+/// wrong. One that did not has its answer, for nothing of it is lost.
 ///
 /// A session that ended while a slow request ran (a logout, or a login, in
 /// another request) stays ended: that request's session is not saved, and
 /// its response sets neither the session's cookie nor `XSRF-TOKEN`
 /// ([Session.isGone]). An id the store does not know is never taken from the
 /// cookie: the visitor gets a session with a new one.
-///
-/// While the store of the sessions cannot be read, a page runs without a
-/// user, and the guard throws a 503 where the user is asked for. The stored
-/// session and the browser's cookies stay as they are; a page that changed
-/// its session gets the 503 too, since the change is lost.
 ///
 /// A change to a read-only session stays in the request; in debug mode
 /// (`APP_DEBUG`) it throws a [StateError], so a route is not marked
@@ -92,10 +98,15 @@ final class StartSessionMiddleware implements RunsBeforeBindings {
     final manager = App.make<SessionManager>();
     final config = manager.config;
     final session = manager.session(request.cookie(config.cookie));
-    await session.start();
+    ServiceUnavailableHttpException? unread;
+    try {
+      await session.start();
+    } on ServiceUnavailableHttpException catch (error) {
+      unread = error;
+    }
     // `TestClient.withSession`: put there in process, never by a client.
     final seed = request.attributes.remove(SessionStore.seedAttribute);
-    if (seed is Map<String, Object?>) {
+    if (seed is Map<String, Object?> && unread == null) {
       seed.forEach(session.put);
     }
     request.attributes[RequestSession.sessionAttribute] = session;
@@ -106,10 +117,21 @@ final class StartSessionMiddleware implements RunsBeforeBindings {
     auth.resolved.removeWhere((guard) => auth.users[guard] == null);
     if (_readsOnly(request)) {
       session.makeReadOnly(onWrite: (change) => _onWrite(request, change));
-      return next(request);
     }
 
     final response = await next(request);
+    // Unless a login made a new one, there is nothing to save.
+    if (unread != null && session.isUnavailable) {
+      if (response.status < 500) {
+        // One that touched the session is in the log as a 503 already.
+        _served(
+          request,
+          'without its session, which could not be read',
+          unread,
+        );
+      }
+      return response;
+    }
     // Started before routing (a global middleware), this one did not know
     // the route. It is bound now, also when the response came before the
     // route's `session.read` ran.
@@ -121,19 +143,32 @@ final class StartSessionMiddleware implements RunsBeforeBindings {
     }
     await _collectGarbage(manager, config);
 
-    if (!session.isLeftAlone &&
+    final visited =
         request.method == 'GET' &&
         request.route != null &&
         !_isAjax(request) &&
-        request.header('purpose') != 'prefetch') {
+        request.header('purpose') != 'prefetch';
+    if (visited) {
       session.previousUrl = request.url;
     }
-    await session.save(request: request);
+    try {
+      await session.save(request: request);
+    } on ServiceUnavailableHttpException catch (error) {
+      if (session.lostChanges(visited: visited)) {
+        // A login, a cart, a flashed message is gone: the answer the route
+        // made says otherwise.
+        rethrow;
+      }
+      _served(
+        request,
+        'without renewing its session, which could not be saved',
+        error,
+      );
+    }
     // The session ended while this request ran: its cookies are of no use,
     // and would put out those of the request that ended it. The CSRF
     // middleware could not know.
-    final keepsCookies = session.isGone || session.isLeftAlone;
-    var result = keepsCookies ? _withoutXsrfCookie(response) : response;
+    var result = session.isGone ? _withoutXsrfCookie(response) : response;
     for (final MapEntry(key: name, value: (value, maxAge))
         in session.queuedCookies.entries) {
       result = value == null
@@ -150,7 +185,7 @@ final class StartSessionMiddleware implements RunsBeforeBindings {
               partitioned: config.partitioned,
             );
     }
-    if (keepsCookies) {
+    if (session.isGone) {
       return result;
     }
     return result.withCookie(
@@ -176,6 +211,13 @@ final class StartSessionMiddleware implements RunsBeforeBindings {
         ? response
         : response.withHeaderList('set-cookie', kept);
   }
+
+  static void _served(Request request, String how, Object error) =>
+      Log.logger.warning(
+        'Served ${request.methodText} ${request.route?.path ?? '(no route)'} '
+        '$how',
+        <String, Object?>{'error': redactUrlInText('$error')},
+      );
 
   /// Sweeps for a request that wins the lottery: a handler that
   /// [SweepsInRounds] detached ([SessionGarbageCollector]), any other in
@@ -399,8 +441,9 @@ final class VerifyCsrfTokenMiddleware implements RunsBeforeBindings {
         await _tokensMatch(request, session)) {
       final response = await next(request);
       // A read-only session sets no cookie: a poll that ends after a
-      // logout would put the old token back.
-      if (!addHttpCookie || session.isReadOnly) {
+      // logout would put the old token back. One that could not be read has
+      // no token to set.
+      if (!addHttpCookie || session.isReadOnly || session.isUnavailable) {
         return response;
       }
       final config = App.make<SessionManager>().config;

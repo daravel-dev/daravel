@@ -4,6 +4,8 @@ import 'dart:io';
 import 'package:daravel/daravel.dart';
 import 'package:test/test.dart';
 
+import '../support/growth.dart';
+
 /// One row of `fixtures/laravel_dependent_others.json`.
 typedef _Row = ({
   String rule,
@@ -166,17 +168,18 @@ void main() {
     expect(errors.keys, ['items.0.x', 'items.2.x', 'items.3.x']);
   });
 
-  // One other field of a million digits and 4 000 attributes that depend on
-  // it: the digits are read once, not once for each attribute.
+  // One other field of many digits and many attributes that depend on it:
+  // the digits are read once, not once for each attribute (which took
+  // seconds for a million and 4 000). Both grow together here, so reading
+  // them once is linear and reading them for each attribute quadratic.
   test('a long other field is read as a number once', () async {
-    final data = {
-      'b': '9' * 1000000,
-      'items': [for (var i = 0; i < 4000; i++) <String, Object?>{}],
-    };
-    final rules = {'items.*.x': 'accepted_if:b,1,2,3'};
-    final watch = Stopwatch()..start();
-    expect(await Validator(data, rules).run(), isEmpty);
-    // Reading the digits for each attribute and value took seconds.
-    expect(watch.elapsed, lessThan(const Duration(seconds: 2)));
+    const rules = {'items.*.x': 'accepted_if:b,1,2,3'};
+    await expectLinear(4000, within: const Duration(seconds: 2), (n) {
+      final data = {
+        'b': '9' * (250 * n),
+        'items': [for (var i = 0; i < n; i++) <String, Object?>{}],
+      };
+      return () async => expect(await Validator(data, rules).run(), isEmpty);
+    });
   });
 }

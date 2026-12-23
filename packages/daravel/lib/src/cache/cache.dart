@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:isolate';
 import 'dart:math';
 
 import '../foundation/clock.dart';
@@ -13,7 +14,9 @@ import '../foundation/config.dart';
 import '../foundation/cancellation.dart';
 import '../foundation/env.dart';
 import '../foundation/exceptions.dart';
+import '../foundation/lock_extensions.dart';
 import '../foundation/shared_result.dart';
+import '../foundation/wait_marks.dart';
 import '../server/coordinator.dart';
 import 'stores.dart';
 import 'tags.dart';
@@ -103,6 +106,39 @@ abstract interface class StrictReadCacheStore implements CacheStore {
   Future<Map<String, Object?>> manyStrict(List<String> keys);
 }
 
+/// What [StrictReadCacheStore.getStrict] throws for an entry that is there
+/// and cannot be understood: a file of the `file` store that a power loss
+/// left empty or cut off. Unlike an outage it does not pass: the value is
+/// lost, and the entry stays until a write or `forget` replaces it, or until
+/// its time to live ends where that can still be read. `get` takes it for a
+/// miss.
+///
+/// Whoever reads strictly decides what it means. A revocation or a used
+/// nonce was there, so the answer is not "never seen"; a lost session is one
+/// that ended.
+final class DamagedCacheEntryException implements Exception {
+  /// The entry kept at [location] is damaged.
+  const DamagedCacheEntryException(this.location);
+
+  /// Where the store keeps the entry (the path of its file). Not the key,
+  /// which may be a secret, such as the id of a session.
+  final String location;
+
+  @override
+  String toString() =>
+      'DamagedCacheEntryException: the cache entry $location is damaged '
+      '(empty, cut off or not one of this store)';
+}
+
+/// What a store throws, from [StrictReadCacheStore.getStrict], a write or a
+/// lock, when it cannot be reached or says that it cannot serve now
+/// (daravel_redis's `RedisConnectionException` and
+/// `RedisUnavailableException`), as opposed to one that refused what it was
+/// asked. [CacheRepository.remember] and [CacheRepository.flexible] then
+/// compute without the store; a store of your own gets the same by throwing
+/// an exception that implements this.
+abstract interface class CacheUnreachableException implements Exception {}
+
 /// A store whose locks live apart from its values, so `flush()` keeps them
 /// (Laravel's `ArrayStore` and `DatabaseStore` flush keep their locks):
 /// [flushLocks] releases every lock, whoever holds it.
@@ -169,6 +205,21 @@ final class LockTimeoutException extends DaravelException {
       );
 }
 
+/// [CacheRepository.flexible] found a value under its key that is not of the
+/// type it was asked for: told to [CacheRepository.onRefreshError], once per
+/// type and isolate, never thrown.
+final class CacheTypeException extends DaravelException {
+  /// [found] is stored under [key], and [wanted] was asked for.
+  CacheTypeException(String key, Type found, Type wanted)
+    : super(
+        'Cache.flexible found a $found under [$key] and was asked for a '
+        '$wanted, so its callback runs on every call. A store that keeps '
+        'JSON (redis, file, database) gives a collection back without its '
+        'types: ask for List<Object?> or Map<String, Object?> and cast what '
+        'you get.',
+      );
+}
+
 /// An atomic lock (Laravel `Cache::lock`). Semantics are **fail-closed**:
 /// a coordinator error surfaces as an exception instead of a false "got it".
 final class Lock {
@@ -222,6 +273,21 @@ final class Lock {
     FutureOr<T> Function() callback, {
     Duration interval = const Duration(milliseconds: 100),
   }) async {
+    final mark = WaitMark.enter(WaitKind.lock, name);
+    try {
+      await _acquireWithin(timeout, interval);
+    } finally {
+      mark?.leave();
+    }
+    try {
+      return await callback();
+    } finally {
+      await release();
+    }
+  }
+
+  /// The wait of [block]: returns once the lock is held.
+  Future<void> _acquireWithin(Duration timeout, Duration interval) async {
     final token = CancellationToken.current;
     // A Stopwatch: the wait is wall time, and neither a frozen `Clock` nor
     // a system clock change may stretch or cut it.
@@ -238,17 +304,12 @@ final class Lock {
           }
           token.throwIfCancelled();
         }
-        break;
+        return;
       }
       if (waited.elapsed >= timeout) {
         throw LockTimeoutException(name, timeout);
       }
       await _pause(interval, token);
-    }
-    try {
-      return await callback();
-    } finally {
-      await release();
     }
   }
 
@@ -271,8 +332,17 @@ final class Lock {
     }
   }
 
-  /// Takes the lock if it is free; returns whether it did.
-  Future<bool> acquire() => _store.acquireLock(name, owner, ttl);
+  /// Takes the lock if it is free; returns whether it did. Under a
+  /// [CancellationToken] already cancelled it throws
+  /// [OperationCancelledException] instead.
+  Future<bool> acquire() async {
+    CancellationToken.current?.throwIfCancelled();
+    // Cancelled half-way, a store that needs several queries would leave a
+    // lock behind that nobody knows of.
+    return CancellationToken.uncancellable(
+      () => _store.acquireLock(name, owner, ttl),
+    );
+  }
 
   Future<bool> _tryAcquire() async {
     try {
@@ -282,8 +352,10 @@ final class Lock {
     }
   }
 
-  /// Releases only when this instance owns the lock.
-  Future<bool> release() => _store.releaseLock(name, owner);
+  /// Releases only when this instance owns the lock. Work that was
+  /// cancelled still gives its locks back.
+  Future<bool> release() =>
+      CancellationToken.uncancellable(() => _store.releaseLock(name, owner));
 
   /// Makes the lock last [ttl] (the lock's own [ttl] unless given) from
   /// now, when [owner] still holds it; returns whether it did. The owner
@@ -316,7 +388,8 @@ final class Lock {
   }
 
   /// Releases the lock whoever holds it.
-  Future<void> forceRelease() => _store.forceReleaseLock(name);
+  Future<void> forceRelease() =>
+      CancellationToken.uncancellable(() => _store.forceReleaseLock(name));
 
   /// The current owner, or null when the lock is free.
   Future<String?> currentOwner() => _store.lockOwner(name);
@@ -503,6 +576,7 @@ final class CacheRepository {
     this.name,
     this.events,
     this._tagNames = const [],
+    this._taggedOn,
   }) : prefix = switch (store) {
          final CachePrefixShaping shaping => shaping.shapePrefix(prefix),
          _ => prefix,
@@ -528,6 +602,12 @@ final class CacheRepository {
   /// The tags of a repository made by [tags], as the events report them.
   final List<String> _tagNames;
 
+  /// For a repository made by [tags]: the store under its tagged one, and
+  /// what sets its keys apart there. An application calls `Cache.tags` for
+  /// each use, and each call makes a tagged store of its own, so what the
+  /// calls share in this isolate ([_shareMiss]) is kept with this one.
+  final (CacheStore store, String namespace)? _taggedOn;
+
   int _eventsRevision = -1;
   bool _hitListened = false;
   bool _missListened = false;
@@ -535,7 +615,7 @@ final class CacheRepository {
   /// Receives the error of a background [flexible] refresh, with the key
   /// (the application logs it as a warning). The caller already has the
   /// stale value, so the error is not thrown anywhere; without this
-  /// handler it is dropped.
+  /// handler it is dropped. A [CacheTypeException] comes here too.
   final void Function(String key, Object error, StackTrace stack)?
   onRefreshError;
 
@@ -547,11 +627,16 @@ final class CacheRepository {
   /// Per isolate and store: the [remember] computations in flight, so N
   /// concurrent misses of a key in one isolate share one.
   ///
-  /// Each is a [SharedResult]: concurrent misses come from different
+  /// Each holds a [SharedResult]: concurrent misses come from different
   /// requests, and a failing loader must reach all of them (as a future
   /// failing in one request's zone, it would hang the others).
-  static final Expando<Map<String, SharedResult<Object?>>> _remembering =
-      Expando<Map<String, SharedResult<Object?>>>('remember');
+  static final Expando<Map<String, _Miss>> _remembering =
+      Expando<Map<String, _Miss>>('remember');
+
+  /// The same for the misses of [flexible], apart: the two store a value in
+  /// different shapes, so one cannot take the other's.
+  static final Expando<Map<String, _Miss>> _flexing =
+      Expando<Map<String, _Miss>>('flexible miss');
 
   /// Per isolate and store: the keys whose [flexible] refresh is running
   /// in this isolate, which skips the lock round trip for them.
@@ -634,6 +719,7 @@ final class CacheRepository {
       name: name,
       events: events,
       tagNames: names,
+      taggedOn: (store, '$prefix\x00${names.join('\x00')}\x00'),
     );
   }
 
@@ -696,6 +782,37 @@ final class CacheRepository {
     return value is T ? value : null;
   }
 
+  /// The read of [remember] and [flexible]: as [get], a store that cannot
+  /// be read is a miss, and `down` says that it cannot be reached.
+  Future<({Object? value, bool down})> _probe(String key) async {
+    final full = _key(key);
+    final store = this.store;
+    Object? value;
+    var down = false;
+    if (store is StrictReadCacheStore) {
+      try {
+        value = await store.getStrict(full);
+      } on CacheUnreachableException {
+        down = true;
+      } on Exception {
+        value = await store.get(full); // What the store makes of it.
+      }
+    } else {
+      value = await store.get(full);
+    }
+    return (value: value, down: down);
+  }
+
+  /// Stores what [remember] or [flexible] computed; a store that is gone
+  /// by now keeps nothing, and the caller has its value.
+  Future<void> _keep(String key, Object? value, Duration? ttl) async {
+    try {
+      await put(key, value, ttl: ttl);
+    } on CacheUnreachableException {
+      // The next call computes again.
+    }
+  }
+
   /// Whether [key] holds a value.
   @pragma('vm:prefer-inline')
   Future<bool> has(String key) => _listened ? _hasHeard(key) : _has(key);
@@ -749,6 +866,16 @@ final class CacheRepository {
       await _dispatchRead(key, value);
     }
     return value is T ? value : fallback;
+  }
+
+  /// [DatabaseStore.getLocked] of [store], which must be one.
+  @internal
+  Future<({bool found, Object? value})> getLocked(String key) async {
+    final read = await (store as DatabaseStore).getLocked(_key(key));
+    if (_counted(read.value)) {
+      await _dispatchRead(key, read.value);
+    }
+    return read;
   }
 
   /// [many], as strict as [getStrict].
@@ -814,6 +941,47 @@ final class CacheRepository {
   /// Adds [by] to the integer under [key].
   Future<int> increment(String key, [int by = 1]) =>
       store.increment(_key(key), by);
+
+  /// Raises the counter [key] and answers what it is then: more than any call
+  /// before it got, and more than [above]. A missing counter begins at
+  /// [start], and lives for [ttl].
+  @internal
+  Future<int> raise(
+    String key,
+    int start, {
+    required Duration ttl,
+    int above = 0,
+  }) async {
+    if (store case final DatabaseStore store) {
+      final floor = start > above ? start : above + 1;
+      return store.raise(_key(key), floor, ttl: ttl);
+    }
+    await add(key, start, ttl: ttl);
+    var next = await increment(key);
+    if (next == 1) {
+      // It ended between the two: the new one has no end and no start.
+      await touch(key, ttl);
+      next = await increment(key, start);
+    }
+    return next > above ? next : await increment(key, above + 1 - next);
+  }
+
+  /// Stores [value] under [key], which held [current] (null: nothing) when it
+  /// was read, and answers whether it did: false when the `database` store
+  /// holds another value by now. The other stores do not look.
+  @internal
+  Future<bool> putOver(
+    String key,
+    Object? current,
+    Object? value, {
+    required Duration ttl,
+  }) async {
+    if (store case final DatabaseStore store) {
+      return store.putOver(_key(key), current, value, ttl: ttl);
+    }
+    await put(key, value, ttl: ttl);
+    return true;
+  }
 
   /// Subtracts [by] from the integer under [key].
   Future<int> decrement(String key, [int by = 1]) =>
@@ -902,60 +1070,154 @@ final class CacheRepository {
   /// with jitter, and take the lock over when its holder released it
   /// without storing a value; after [lockTimeout] they throw
   /// [LockTimeoutException].
+  ///
+  /// The lock is taken for [lockTimeout] and extended while [compute] runs
+  /// (up to 30 times that long, so one that never ends does not keep the
+  /// key for good), so a slow [compute] is not started a second time. Two
+  /// cases remain where it can be: a [compute] that keeps its isolate busy
+  /// without a pause for longer than [lockTimeout], and a lock store that
+  /// is no [LockRefreshingCacheStore]. One that never ends holds up the
+  /// callers of its isolate as long: give what it waits for a timeout of
+  /// its own. Give [lockTimeout] the time
+  /// [compute] needs: a caller that waits longer throws.
+  ///
+  /// A caller that waited for the computation of another in its isolate gets
+  /// a copy of the value, with its types, so what one changes the others do
+  /// not see. Only a store that hands out the object it keeps (`memory`,
+  /// `process` in its own isolate with a value that is not JSON-shaped)
+  /// gives them that object, as [get] does then, and a value that cannot be
+  /// sent to another isolate is not copied either.
+  ///
+  /// A caller inside `DB.transaction` computes a missing value for itself,
+  /// without the lock, and stores it: the one it would wait for may need the
+  /// connection its transaction holds.
+  ///
+  /// While the store cannot be reached ([CacheUnreachableException]), the
+  /// value is computed without the lock and is not stored: once at a time
+  /// per isolate, and at the same time in several.
   Future<T> remember<T>(
     String key,
     Duration? ttl,
     FutureOr<T> Function() compute, {
     Duration lockTimeout = const Duration(seconds: 10),
   }) async {
-    final cached = await get<T>(key);
-    if (cached != null) {
-      return cached;
+    final (value: cached, :down) = await _probe(key);
+    if (_counted(cached)) {
+      await _dispatchRead(key, cached);
     }
-    final inFlight = _remembering[store] ??= <String, SharedResult<Object?>>{};
-    final full = _key(key);
+    if (cached case final T hit when hit != null) {
+      return hit;
+    }
+    if (_inTransaction) {
+      final value = await compute();
+      if (!down) {
+        await _keep(key, value, ttl);
+      }
+      return value;
+    }
+    return _shareMiss<T>(
+      _remembering,
+      key,
+      lockTimeout,
+      () async => down
+          ? await compute()
+          : await _rememberMiss<T>(key, ttl, compute, lockTimeout),
+    );
+  }
+
+  /// Whether the caller is inside `DB.transaction`, and so computes a missing
+  /// value for itself, without a lock. Whoever computes may be waiting for
+  /// the connection of this caller's transaction: with a pool full of them,
+  /// all would only time out. And what it computes for others would fail
+  /// them when its transaction is cancelled.
+  static bool get _inTransaction =>
+      Zone.current[DatabaseManager.depthKey] != null;
+
+  /// What [miss] computes, or the same computation of [key] already running
+  /// in this isolate ([_Miss]), unless it has run for longer than its lock
+  /// is held at most.
+  Future<T> _shareMiss<T>(
+    Expando<Map<String, _Miss>> misses,
+    String key,
+    Duration lockTimeout,
+    Future<T> Function() miss,
+  ) async {
+    final (store, namespace) = _taggedOn ?? (this.store, prefix);
+    final full = '$namespace$key';
+    final inFlight = misses[store] ??= <String, _Miss>{};
     final shared = inFlight[full];
-    if (shared != null) {
-      final value = await shared.value;
+    if (shared != null && shared.isOpen) {
+      final value = await shared.join();
       if (value is T) {
         return value;
       }
     }
-    final mine = SharedResult<Object?>(
-      () => _rememberMiss<T>(key, ttl, compute, lockTimeout),
+    late final _Miss mine;
+    mine = _Miss(
+      miss,
+      limit: lockTimeout * _maxExtension,
+      keepsObject: (value) => _keepsObject(store, value),
+      onEnd: () {
+        if (identical(inFlight[full], mine)) {
+          inFlight.remove(full);
+        }
+      },
     );
     inFlight[full] = mine;
-    try {
-      return await mine.value as T;
-    } finally {
-      if (identical(inFlight[full], mine)) {
-        inFlight.remove(full);
-      }
-    }
+    return await mine.value as T;
   }
 
+  /// Whether a read of [store] in this isolate gives the very object that
+  /// was stored, [value], and not one of its own to each caller: a store in
+  /// the isolate's memory, and the `process` store whose coordinator is in
+  /// this isolate, with a value that does not cross to it as JSON.
+  static bool _keepsObject(CacheStore store, Object? value) =>
+      store.scope == StateScope.isolate ||
+      store is ProcessStore &&
+          !store.channel.isRemote &&
+          !ProcessStore.isJsonShaped(value);
+
+  /// [usable] says whether a value found meanwhile will do (any, unless
+  /// given).
   Future<T> _rememberMiss<T>(
     String key,
     Duration? ttl,
     FutureOr<T> Function() compute,
-    Duration lockTimeout,
-  ) async {
+    Duration lockTimeout, {
+    bool Function(T value)? usable,
+  }) async {
     final guard = lock('remember:$key', ttl: lockTimeout);
     // Wall time, not `Clock`: a frozen clock must not make waiting endless.
     final waited = Stopwatch()..start();
     var interval = 10;
     while (true) {
-      if (await guard.acquire()) {
+      final bool acquired;
+      try {
+        acquired = await guard.acquire();
+      } on CacheUnreachableException {
+        // Nobody can hold the lock. The values may be on another server
+        // than the locks, so what is computed is still offered to them.
+        final value = await compute();
+        await _keep(key, value, ttl);
+        return value;
+      }
+      if (acquired) {
+        final extending = _extend(guard);
         try {
           final again = await _recheck<T>(key);
-          if (again != null) {
+          if (again != null && (usable == null || usable(again))) {
             return again;
           }
           final value = await compute();
-          await put(key, value, ttl: ttl);
+          await _keep(key, value, ttl);
           return value;
         } finally {
-          await guard.release();
+          extending?.cancel();
+          try {
+            await guard.release();
+          } on CacheUnreachableException {
+            unawaited(_releaseLater(guard));
+          }
         }
       }
       if (waited.elapsed >= lockTimeout) {
@@ -969,10 +1231,72 @@ final class CacheRepository {
       );
       interval = min(interval * 2, 100);
       final value = await _recheck<T>(key);
-      if (value != null) {
+      if (value != null && (usable == null || usable(value))) {
         return value;
       }
     }
+  }
+
+  /// Gives [guard] back once its store answers again: every caller of the
+  /// key would wait for the end of a lock that guards nothing. Until that
+  /// end, after which there is nothing to give back; the store checks the
+  /// owner, so a lock another caller took meanwhile stays.
+  static Future<void> _releaseLater(Lock guard) async {
+    final waited = Stopwatch()..start();
+    for (
+      var wait = 100;
+      waited.elapsed < guard.ttl;
+      wait = min(wait * 2, 1000)
+    ) {
+      await Future<void>.delayed(Duration(milliseconds: wait));
+      try {
+        await guard.release();
+        return;
+      } on CacheUnreachableException {
+        // Not yet.
+      } on Object {
+        return; // Closed meanwhile: it ends with its time to live.
+      }
+    }
+  }
+
+  /// How many times its TTL a lock is held at most by [_extend].
+  static const int _maxExtension = 30;
+
+  /// Extends [guard], just taken, until the timer is cancelled: three times
+  /// per TTL, so one refresh that fails or is late does not lose it. Null
+  /// when its store cannot. Safe against a lock lost meanwhile (this isolate
+  /// stood still): a refresh checks the owner in the same step and never
+  /// takes a lock back, and one that arrives after the release finds none.
+  static Timer? _extend(Lock guard) {
+    final every = guard.ttl ~/ 3;
+    if (guard._store is! LockRefreshingCacheStore ||
+        every < const Duration(milliseconds: 1)) {
+      return null;
+    }
+    // Wall time, as the wait for the lock.
+    final held = Stopwatch()..start();
+    var asking = false;
+    return LockExtensions.periodic(every, (timer) async {
+      if (held.elapsed >= guard.ttl * _maxExtension) {
+        timer.cancel();
+        return;
+      }
+      if (asking) {
+        return;
+      }
+      asking = true;
+      try {
+        if (!await guard.refresh()) {
+          timer.cancel();
+        }
+      } on Object {
+        // The store did not answer: the next turn asks again, and the lock
+        // expires as it would have.
+      } finally {
+        asking = false;
+      }
+    });
   }
 
   static final Random _jitter = Random();
@@ -985,55 +1309,122 @@ final class CacheRepository {
   /// `fresh`, served stale and refreshed in the background until `stale`,
   /// recomputed inline afterwards.
   ///
+  /// With nothing stored, or a value past `stale`, one caller computes and
+  /// the others wait for its value, as in [remember]: the same lock,
+  /// [lockTimeout], errors and copies. Unlike there, a null is a value: it
+  /// is stored and served.
+  ///
+  /// A stored value that is not a [T] is computed again on every call, by
+  /// every caller for itself, and [onRefreshError] gets a
+  /// [CacheTypeException]: a typed collection
+  /// (`List<Map<String, Object?>>`) on a store that keeps JSON.
+  ///
   /// The background refresh runs once at a time per key (a lock across
   /// isolates, and no lock call at all while this isolate already refreshes
   /// it). Its error goes to [onRefreshError], never to the zone (where it
   /// would end a script or an isolate), and the key is not refreshed again
   /// for [refreshBackoff], so a failing loader is not run on every stale
-  /// hit.
+  /// hit. While the store cannot be reached, the value is computed as
+  /// [remember] does then.
   Future<T> flexible<T>(
     String key,
     (Duration fresh, Duration stale) window,
-    FutureOr<T> Function() compute,
-  ) async {
+    FutureOr<T> Function() compute, {
+    Duration lockTimeout = const Duration(seconds: 10),
+  }) async {
     final (fresh, stale) = window;
-    final raw = await store.get(_key(key));
+    final (value: raw, :down) = await _probe(key);
     if (_counted(raw)) {
       // The value, not the map that keeps it with the time it was made.
       await _dispatchRead(key, raw is Map<String, Object?> ? raw['v'] : raw);
     }
-    final now = Clock.now().toUtc().millisecondsSinceEpoch;
-    if (raw is Map<String, Object?> && raw['v'] is T && raw['c'] is int) {
-      final age = Duration(milliseconds: now - (raw['c'] as int));
-      if (age < fresh) {
-        return raw['v'] as T;
-      }
-      if (age < stale) {
+    final age = _flexibleAge<T>(raw);
+    if (age != null && age < stale) {
+      if (age >= fresh) {
         _scheduleRefresh(key, stale, compute);
-        return raw['v'] as T;
       }
+      return (raw! as Map<String, Object?>)['v'] as T;
     }
-    final value = await compute();
-    await store.put(_key(key), <String, Object?>{
-      'v': value,
-      'c': now,
-    }, ttl: stale);
-    stats._writes++;
-    return value;
+    if (_inTransaction) {
+      final value = await compute();
+      if (!down) {
+        await _keep(key, <String, Object?>{
+          'v': value,
+          'c': Clock.now().toUtc().millisecondsSinceEpoch,
+        }, stale);
+      }
+      return value;
+    }
+    return _shareMiss<T>(_flexing, key, lockTimeout, () async {
+      if (down) {
+        return compute();
+      }
+      Future<Map<String, Object?>> make() async => <String, Object?>{
+        'v': await compute(),
+        'c': Clock.now().toUtc().millisecondsSinceEpoch,
+      };
+      Map<String, Object?> entry;
+      try {
+        entry = await _rememberMiss<Map<String, Object?>>(
+          key,
+          stale,
+          make,
+          lockTimeout,
+          usable: (entry) {
+            final value = entry['v'];
+            if (value is! T && entry['c'] is int) {
+              throw CacheTypeException(key, value.runtimeType, T);
+            }
+            final age = _flexibleAge<T>(entry);
+            return age != null && age < stale;
+          },
+        );
+      } on CacheTypeException catch (error, stack) {
+        // No caller can use what another stores: to wait in turn for it
+        // would only end in a LockTimeoutException.
+        if (_mistyped.add(T)) {
+          _reportRefreshError(key, error, stack);
+        }
+        entry = await make();
+        await _keep(key, entry, stale);
+      }
+      return entry['v'] as T;
+    });
   }
+
+  /// The types a [CacheTypeException] was reported for in this isolate.
+  static final Set<Type> _mistyped = <Type>{};
+
+  /// How long ago [flexible] stored [raw], or null when it is not an entry
+  /// of its with a [T].
+  static Duration? _flexibleAge<T>(Object? raw) =>
+      raw is Map<String, Object?> && raw['v'] is T && raw['c'] is int
+      ? Duration(
+          milliseconds:
+              Clock.now().toUtc().millisecondsSinceEpoch - (raw['c']! as int),
+        )
+      : null;
 
   void _scheduleRefresh<T>(
     String key,
     Duration stale,
     FutureOr<T> Function() compute,
   ) {
+    final (store, namespace) = _taggedOn ?? (this.store, prefix);
     final refreshing = _refreshing[store] ??= <String>{};
-    final full = _key(key);
+    final full = '$namespace$key';
     if (!refreshing.add(full)) {
       return; // Already refreshing in this isolate.
     }
-    unawaited(
-      _refresh(key, stale, compute).whenComplete(() => refreshing.remove(full)),
+    // No part of a transaction the caller is in: that one would end without
+    // waiting for it, or roll back over a transaction [compute] still runs.
+    // Nor cancelled with the caller, which got its value already. In this
+    // order: the zone outside the transaction has the caller's token again.
+    DatabaseManager.outsideTransactions.run(
+      () => unawaited(
+        CancellationToken.uncancellable(() => _refresh(key, stale, compute))
+            .whenComplete(() => refreshing.remove(full)),
+      ),
     );
   }
 
@@ -1052,6 +1443,7 @@ final class CacheRepository {
       _reportRefreshError(key, error, stack);
       return;
     }
+    final extending = _extend(guard);
     var failed = false;
     try {
       final value = await compute();
@@ -1064,6 +1456,7 @@ final class CacheRepository {
       failed = true;
       _reportRefreshError(key, error, stack);
     } finally {
+      extending?.cancel();
       try {
         if (failed && refreshBackoff > Duration.zero) {
           // Taken again by its owner: the guard now ends after the backoff.
@@ -1101,6 +1494,106 @@ final class CacheRepository {
     ttl: ttl,
     owner: owner,
   );
+}
+
+/// One computation of a missing value, and what the callers that wait for it
+/// get: each an object of its own, as a read of the store would give, so
+/// that what one request changes is not in the answer of another.
+///
+/// A copy, not a read of the store: the store may be gone, or have dropped
+/// the value, and one that keeps JSON gives back other types than were
+/// computed (a `List<dynamic>` for a `List<Map<String, Object?>>`).
+final class _Miss {
+  /// Starts [compute] now. [keepsObject] says of its value that the store
+  /// hands out that very object, which the callers then share as well;
+  /// [onEnd] runs when nobody may [join] any more.
+  _Miss(
+    Future<Object?> Function() compute, {
+    required this.limit,
+    required bool Function(Object? value) keepsObject,
+    required void Function() onEnd,
+  }) {
+    _result = SharedResult<Object?>(() async {
+      try {
+        final value = await compute();
+        // Now, before the first caller has the value and changes it.
+        if (_waiting > 0 && !_isImmutable(value) && !keepsObject(value)) {
+          _untouched = await _copy(value);
+        }
+        return value;
+      } finally {
+        onEnd();
+      }
+    });
+  }
+
+  /// For how long others may join, [Duration.zero] for as long as it runs.
+  final Duration limit;
+  final Stopwatch _running = Stopwatch()..start();
+  late final SharedResult<Object?> _result;
+
+  /// The callers that joined and have no value yet.
+  int _waiting = 0;
+
+  /// A copy of the value that no caller has, to make theirs from; null when
+  /// they share the value itself.
+  Object? _untouched;
+
+  /// Completes when the caller before has its copy.
+  Future<void> _turn = Future<void>.value();
+
+  /// Whether a caller may still [join]: one that never ends would hold up
+  /// every later caller for good.
+  bool get isOpen => limit == Duration.zero || _running.elapsed < limit;
+
+  /// The value, for the caller that started it.
+  Future<Object?> get value => _result.value;
+
+  /// The value, for a caller that came meanwhile.
+  Future<Object?> join() async {
+    _waiting++;
+    final value = await _result.value;
+    final untouched = _untouched;
+    if (untouched == null) {
+      return value;
+    }
+    // One after the other: a hundred copies of a large value at once would
+    // hold up everything else in the isolate.
+    final before = _turn;
+    final done = Completer<void>();
+    _turn = done.future;
+    await before;
+    try {
+      // The last one needs no copy: nobody makes another from this one.
+      return --_waiting == 0 ? untouched : await _copy(untouched) ?? value;
+    } finally {
+      done.complete();
+    }
+  }
+
+  static bool _isImmutable(Object? value) =>
+      value == null || value is String || value is num || value is bool;
+
+  /// [value] copied as a message to another isolate is, to any depth and
+  /// with every type kept: what the `process` store does to a value of a
+  /// server with several isolates. About 14 ms for 1 MB of small rows,
+  /// against 25 ms to decode them from JSON (Dart 3.14 AOT, measured). Null
+  /// for one that cannot be sent (it holds a socket, a port).
+  static Future<Object?> _copy(Object? value) {
+    final copy = Completer<Object?>();
+    final port = RawReceivePort();
+    port.handler = (Object? message) {
+      port.close();
+      copy.complete(message);
+    };
+    try {
+      port.sendPort.send(value);
+    } on ArgumentError {
+      port.close();
+      copy.complete();
+    }
+    return copy.future;
+  }
 }
 
 /// A cache event (Laravel's `Illuminate\Cache\Events\CacheEvent`): the

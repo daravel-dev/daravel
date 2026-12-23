@@ -5,20 +5,27 @@ import 'package:crypto/crypto.dart' show sha1;
 import 'package:daravel/daravel.dart';
 import 'package:path/path.dart' as p;
 
+import 'guard.dart';
 import 'session.dart';
+import 'session_file.dart';
 
 /// Where sessions are kept (PHP's `SessionHandlerInterface`, as Laravel's
 /// handlers implement it). [read] returns the serialized payload, or
 /// `null` for a missing or expired session.
 abstract interface class SessionHandler {
-  /// The payload of session [id], or null when there is none. A store that
-  /// cannot be read is an error, not null: the visitor would pass for a
-  /// guest. After a [ServiceUnavailableHttpException] a page that asks for
-  /// no user and leaves its session alone is still served; any other error
-  /// fails the request.
+  /// The payload of session [id], or null when there is none.
+  ///
+  /// A handler whose store cannot be reached must not answer null: the
+  /// request would run as a guest's, and its empty session would be saved
+  /// over the stored one. One that throws a
+  /// [ServiceUnavailableHttpException] lets [StartSessionMiddleware] serve
+  /// the pages that never touch the session and answer 503 for the rest;
+  /// any other error fails the request.
   Future<String?> read(String id);
 
-  /// Stores [payload] as session [id].
+  /// Stores [payload] as session [id]. A [ServiceUnavailableHttpException]
+  /// says that the store is gone: a request that did not change its session
+  /// is answered all the same, any other gets the 503.
   Future<void> write(String id, String payload, {Request? request});
 
   /// Deletes session [id].
@@ -104,48 +111,37 @@ final class FileSessionHandler
 
   /// The session, or null when its file is missing, expired, or deleted
   /// while being read (a sweep in another isolate or process, or Laravel's).
+  /// Access refused on a file that stays is an error.
   @override
   Future<String?> read(String id) async {
     final file = _file(id);
     try {
-      final modified = await file.lastModified();
-      if (Clock.now().difference(modified) > lifetime) {
-        return null;
-      }
-      return await file.readAsString();
-    } on FileSystemException catch (error) {
-      if (await _goneOrGoing(file, error)) {
-        return null;
-      }
-      rethrow;
+      return await whileBusy(() async {
+        final modified = await file.lastModified();
+        return Clock.now().difference(modified) > lifetime
+            ? null
+            : await file.readAsString();
+      });
+    } on PathNotFoundException {
+      return null;
     }
   }
 
+  /// Writes a file beside the session's and renames it over that one: a
+  /// request that reads meanwhile gets the old session or the new one, not an
+  /// empty file.
   @override
   Future<void> write(String id, String payload, {Request? request}) async {
     final file = _file(id);
     file.parent.createSync(recursive: true);
-    await file.writeAsString(payload, flush: true);
+    await replaceFile(file, payload);
   }
 
-  /// Writes over the session's file if it is there. The look and the open
-  /// have nothing of this isolate between them; a deletion after them takes
-  /// the file with what is written to it.
+  /// As [write], where the session's file still is. The look and the rename
+  /// have nothing of this isolate between them.
   @override
-  Future<bool> replace(String id, String payload, {Request? request}) async {
-    final file = _file(id);
-    if (!file.existsSync()) {
-      return false;
-    }
-    final open = file.openSync(mode: FileMode.writeOnly);
-    try {
-      await open.writeString(payload);
-      await open.flush();
-    } finally {
-      await open.close();
-    }
-    return true;
-  }
+  Future<bool> replace(String id, String payload, {Request? request}) =>
+      replaceFile(_file(id), payload, replacing: true);
 
   /// Deletes the session's file; one that is gone already, or being deleted
   /// by a sweep elsewhere, is done (as Laravel's `Filesystem::delete`).
@@ -160,15 +156,7 @@ final class FileSessionHandler
     if (Platform.isWindows) {
       return _removeInTurn(file, id);
     }
-    try {
-      await file.delete();
-      return true;
-    } on FileSystemException catch (error) {
-      if (!await _goneOrGoing(file, error)) {
-        rethrow;
-      }
-      return false;
-    }
+    return deleteOnce(file, turns: File(p.join(directory, _turnsName)));
   }
 
   /// [remove] on Windows, where two deletes of one file at the same moment
@@ -182,6 +170,10 @@ final class FileSessionHandler
   ///
   /// A file that another request has open cannot be deleted for that moment,
   /// so that is tried again. The whole call gives up after [_busyTimeout].
+  ///
+  /// Where the lock file cannot be opened (another user made it), the deletes
+  /// of this isolate alone go one after the other: a logout that two requests
+  /// take for theirs is better than one that never succeeds.
   Future<bool> _removeInTurn(File file, String id) async {
     if (!await file.exists()) {
       return false;
@@ -195,6 +187,8 @@ final class FileSessionHandler
       handle = await turns.open(mode: FileMode.append);
     } on PathNotFoundException {
       return false; // The directory went meanwhile.
+    } on FileSystemException {
+      return deleteOnce(file, turns: turns, inTurn: true);
     }
     try {
       final waited = Stopwatch()..start();
@@ -239,29 +233,6 @@ final class FileSessionHandler
   /// for another reason, before that is an error.
   static const Duration _busyTimeout = Duration(seconds: 5);
 
-  /// Whether [error] on [file] means the file is gone or going: not found,
-  /// or refused while another isolate or process deletes it (Windows
-  /// refuses access to a file whose deletion is pending), which shows as
-  /// the file disappearing within a few milliseconds. Access refused on a
-  /// file that stays is an error.
-  static Future<bool> _goneOrGoing(File file, FileSystemException error) async {
-    if (error is PathNotFoundException) {
-      return true;
-    }
-    // Elsewhere it is a directory this user cannot enter, where every file
-    // seems to be missing.
-    if (error is! PathAccessException || !Platform.isWindows) {
-      return false;
-    }
-    for (var i = 0; i < 20; i++) {
-      if (!await file.exists()) {
-        return true;
-      }
-      await Future<void>.delayed(const Duration(milliseconds: 5));
-    }
-    return false;
-  }
-
   /// One bounded round: skips the [gcPosition] entries examined before,
   /// then deletes the expired files among the next [gcBatch] (or as many as
   /// [gcBudget] allows), all asynchronously, so a directory of many files
@@ -271,7 +242,8 @@ final class FileSessionHandler
   /// ahead of the resume position move the listing up, so some expired
   /// files are reached only on the next pass. Names starting with `.`
   /// (`.gitignore`, `.gitkeep`) are never deleted, as Laravel's
-  /// `ignoreDotFiles(true)`.
+  /// `ignoreDotFiles(true)`, but for a file that [write] was writing when its
+  /// process died an hour ago or more.
   @override
   Future<void> gc(Duration lifetime) async {
     final dir = Directory(directory);
@@ -298,13 +270,16 @@ final class FileSessionHandler
         break;
       }
       examined++;
-      if (entry is! File || p.basename(entry.path).startsWith('.')) {
+      if (entry is! File) {
         continue;
       }
+      final name = p.basename(entry.path);
       try {
         final stat = await entry.stat();
         if (stat.type == FileSystemEntityType.file &&
-            stat.modified.isBefore(cutoff)) {
+            (name.startsWith('.')
+                ? isLeftBehind(name, stat.modified)
+                : stat.modified.isBefore(cutoff))) {
           await entry.delete();
           deleted++;
         }
@@ -348,8 +323,11 @@ final class DatabaseSessionHandler implements ReplacingSessionHandler {
     if (row == null) {
       return null;
     }
+    // One that is there and is no number counts as over.
     final lastActivity = _int(row['last_activity']);
-    if (lastActivity != null && lastActivity < _now - lifetime.inSeconds) {
+    if (lastActivity == null
+        ? row['last_activity'] != null
+        : lastActivity < _now - lifetime.inSeconds) {
       return null;
     }
     final payload = row['payload'];
@@ -446,16 +424,34 @@ final class DatabaseSessionHandler implements ReplacingSessionHandler {
   }
 
   /// `user_id`, the authenticated user's id (Laravel's `Guard::id()`), null
-  /// for a guest. Nothing without a guard, or when the guard cannot read the
-  /// user: the response is made by now, so that is no reason to fail it,
-  /// and the row keeps the user it has.
+  /// for a guest: the default guard's, or when that is no session guard, the
+  /// one a session guard logged in to this session. Nothing without a guard,
+  /// or when the guard cannot read the user: the response is made by now, so
+  /// that is no reason to fail it, and the row keeps the user it has.
   Future<Map<String, Object?>> _user() async {
     try {
       final auth = Container.current.tryMake<AuthManager>();
-      return {if (auth != null) 'user_id': await auth.id()};
+      return {
+        if (auth != null)
+          'user_id':
+              await auth.id() ??
+              (auth.guard() is SessionGuard ? null : _loggedIn()),
+      };
     } on Object {
       return const {};
     }
+  }
+
+  static Object? _loggedIn() {
+    final session = Session.current;
+    if (session != null) {
+      for (final MapEntry(:key, :value) in session.all.entries) {
+        if (SessionGuard.isSessionKey(key)) {
+          return value;
+        }
+      }
+    }
+    return null;
   }
 
   static int? _int(Object? value) => switch (value) {
@@ -487,37 +483,36 @@ final class CacheSessionHandler implements ReplacingSessionHandler {
   /// How long a session lasts (the entry's TTL).
   final Duration lifetime;
 
-  /// The session. A store that answers a miss while it cannot be read
-  /// ([StrictReadCacheStore]) is asked strictly, and then throws a
-  /// [ServiceUnavailableHttpException]: a session that may well be there is
-  /// not a missing one.
+  /// The session, read strictly ([CacheRepository.getStrict]): a cache that
+  /// cannot be read is a [ServiceUnavailableHttpException], not a missing
+  /// session. An entry that is damaged is one: what it held is lost, and an
+  /// error would refuse its visitor for as long as the cookie lives. The
+  /// visitor gets a session with a new id.
   @override
-  Future<String?> read(String id) async {
-    final Object? value;
-    if (cache.store case final StrictReadCacheStore store) {
-      try {
-        value = await store.getStrict('${cache.prefix}$id');
-      } on Exception catch (error, stack) {
-        Error.throwWithStackTrace(
-          ServiceUnavailableHttpException('Service Unavailable', error),
-          stack,
-        );
-      }
-    } else {
-      value = await cache.get<Object>(id);
-    }
-    return value is String ? value : null;
-  }
+  Future<String?> read(String id) =>
+      ServiceUnavailableHttpException.guard(() async {
+        try {
+          return await cache.getStrict<String>(id);
+        } on DamagedCacheEntryException {
+          return null;
+        }
+      });
 
+  /// Stores the session; a [ServiceUnavailableHttpException] when the cache
+  /// does not take it, as from [destroy].
   @override
   Future<void> write(String id, String payload, {Request? request}) =>
-      cache.put(id, payload, ttl: lifetime);
+      ServiceUnavailableHttpException.guard(
+        () => cache.put(id, payload, ttl: lifetime),
+      );
 
   /// As [write], where the cache still holds the session
   /// ([CacheRepository.replace]).
   @override
   Future<bool> replace(String id, String payload, {Request? request}) =>
-      cache.replace(id, payload, ttl: lifetime);
+      ServiceUnavailableHttpException.guard(
+        () => cache.replace(id, payload, ttl: lifetime),
+      );
 
   @override
   Future<void> destroy(String id) async {
@@ -525,7 +520,8 @@ final class CacheSessionHandler implements ReplacingSessionHandler {
   }
 
   @override
-  Future<bool> remove(String id) => cache.forget(id);
+  Future<bool> remove(String id) =>
+      ServiceUnavailableHttpException.guard(() => cache.forget(id));
 
   /// Nothing to do: the store expires sessions (Laravel returns 0).
   @override

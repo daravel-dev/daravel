@@ -719,15 +719,19 @@ final class Scheduler {
   /// time (the run waits for it) unless its task travels the clock itself;
   /// a background tick runs beside the frozen clock and skips the ticks
   /// that come while it is still running.
-  Future<List<TaskRunResult>> run([DateTime? now]) {
-    final results = _run(now);
+  Future<List<TaskRunResult>> run([DateTime? now]) => _track(_run(now));
+
+  /// [results] of a run under way, which a drain waits for.
+  Future<List<TaskRunResult>> _track(Future<List<TaskRunResult>> results) {
     final tracked = results.then<void>((_) {}, onError: (Object _) {});
     _ticks.add(tracked);
     unawaited(tracked.whenComplete(() => _ticks.remove(tracked)));
     return results;
   }
 
-  Future<List<TaskRunResult>> _run(DateTime? now) async {
+  /// [run]. With [notes], each minute task is noted there as it begins, and
+  /// one that is noted already is left out.
+  Future<List<TaskRunResult>> _run(DateTime? now, {_MinuteNotes? notes}) async {
     final at = (now ?? _clock()).toUtc();
     final repeating = [
       for (final task in schedule.tasks)
@@ -736,20 +740,25 @@ final class Scheduler {
     final repeats = repeating.isEmpty || _stop ? null : _repeat(repeating, at);
     final results = <TaskRunResult>[];
     for (final task in schedule.tasks) {
+      if (task.isRepeatable || !task.isDue(at)) {
+        continue;
+      }
       if (_stop) {
         break;
       }
-      if (task.isRepeatable || !task.isDue(at)) {
+      if (notes != null && await notes.hasBegun(task)) {
         continue;
       }
       TaskRunResult result;
       try {
-        result = await runTask(task, at: at);
+        result = await _runTask(task, at, starting: () => notes?.begin(task));
       } on Object catch (error, stackTrace) {
         result = await _couldNotStart(task, error, stackTrace);
       }
       results.add(_reported(result));
     }
+    // Before the process ends; each gives up after a while.
+    await notes?.written();
     if (repeats != null) {
       results.addAll(await repeats);
     }
@@ -1036,7 +1045,15 @@ final class Scheduler {
     }
     try {
       // Zero only where there is still no count.
-      await store.add(interruptKey, 0);
+      if (!await store.add(interruptKey, 0)) {
+        try {
+          await store.getStrict<int>(interruptKey);
+        } on DamagedCacheEntryException {
+          // The count is lost. The next interrupt counts from zero again;
+          // a zero written here could hide one that has just been counted.
+          return 0;
+        }
+      }
     } on Object catch (error, stackTrace) {
       logger?.error(
         'Could not write the schedule interrupt signal',
@@ -1087,8 +1104,16 @@ final class Scheduler {
   /// Runs one task regardless of its schedule (`schedule:test`), as part of
   /// the run started at [at] (default: now), which names the minute of an
   /// `onOneServer` lock.
-  Future<TaskRunResult> runTask(ScheduledTask task, {DateTime? at}) async {
-    final begun = await _begin(task, at ?? _clock());
+  Future<TaskRunResult> runTask(ScheduledTask task, {DateTime? at}) =>
+      _runTask(task, at ?? _clock());
+
+  /// [runTask]; [starting] is called right before the execution starts.
+  Future<TaskRunResult> _runTask(
+    ScheduledTask task,
+    DateTime at, {
+    void Function()? starting,
+  }) async {
+    final begun = await _begin(task, at, starting: starting);
     final execution = begun.execution;
     if (execution == null) {
       return begun.skipped!;
@@ -1391,20 +1416,60 @@ final class Scheduler {
   /// ([run]), and a tick that finds the task's previous one still running,
   /// in this minute's run or the one before, is skipped.
   ///
+  /// It starts at once, in the minute under way, so a restart that takes
+  /// longer than the rest of a minute loses none (Laravel's `schedule:work`
+  /// waits for the next second 0). Each minute task is noted in
+  /// [signalStore] as it begins; a scheduler started on the same machine
+  /// within the minute, after this one or beside it, leaves out those that
+  /// are noted and runs the others, without waiting for one that still runs
+  /// in the other scheduler. When in doubt it runs a task again
+  /// rather than losing it: without a store the new one can read (one in the
+  /// process's memory, one that is down, a machine with another host name),
+  /// and for tasks that cannot be told apart (closures without a name).
+  /// `onOneServer` tasks run once either way. Sub-minute tasks go on with
+  /// the current tick.
+  ///
   /// Once stopped it waits for the tasks under way, background ones
   /// included, for the drain [stop] was given; tasks still running then
   /// have their overlap locks released (the process is about to end them)
   /// rather than holding them until they expire.
   Future<void> work({Duration? tick}) async {
     _stop = false;
+    // A frozen clock starts many schedulers in one minute: a test, not a
+    // restart.
+    final store = _readsClock && Clock.isFaked ? null : signalStore;
+    // Said once, not each minute that the store is down.
+    var saidUnnoted = false;
+    void unnoted(Object error) {
+      if (!saidUnnoted) {
+        saidUnnoted = true;
+        logger?.warning(
+          'Could not note which scheduled tasks have begun; a scheduler '
+          'started again within a minute runs them again: $error',
+        );
+      }
+    }
+
     String? lastMinute;
     while (!_stop) {
       final now = _clock();
       final minute = _minuteKey(now);
       if (minute != lastMinute) {
+        final notes = store == null
+            ? null
+            : _MinuteNotes(
+                store,
+                schedule.tasks,
+                now,
+                minute,
+                logger,
+                onUnnoted: unnoted,
+                // Only the first minute can have been begun by another.
+                read: lastMinute == null,
+              );
         lastMinute = minute;
         unawaited(
-          run(now).then<void>(
+          _track(_run(now, notes: notes)).then<void>(
             (_) {},
             onError: (Object error, StackTrace stackTrace) => logger?.error(
               'Scheduler tick failed',
@@ -1553,6 +1618,100 @@ final class Scheduler {
   }
 
   static DateTime _utcNow() => Clock.now().toUtc();
+}
+
+/// Which tasks of one minute have begun on this machine, kept in a cache
+/// store for a scheduler that starts within the minute ([Scheduler.work]).
+///
+/// Every doubt is answered with "not begun": a task that runs twice is
+/// better than one that does not run.
+final class _MinuteNotes {
+  _MinuteNotes(
+    this._store,
+    Iterable<ScheduledTask> tasks,
+    DateTime at,
+    this._minute,
+    this._logger, {
+    required this._onUnnoted,
+    required bool read,
+  }) : _reads = read {
+    final shared = <String>{};
+    for (final task in tasks) {
+      if (task.isRepeatable || !task.isDue(at)) {
+        continue;
+      }
+      final String name;
+      try {
+        name = Scheduler.serverLockName(task, at);
+      } on Object {
+        // Its job's data cannot be written: nothing to call it by.
+        continue;
+      }
+      final unnamedClosure =
+          task.action is CallbackAction && task._name == null;
+      if (unnamedClosure || _names.containsValue(name)) {
+        shared.add(name);
+      }
+      _names[task] = name;
+    }
+    // One of them having begun says nothing about the others.
+    _names.removeWhere((_, name) => shared.contains(name));
+  }
+
+  /// How long the store has to answer: a slow one does not hold up the
+  /// tasks of the first minute, nor a stop.
+  static const Duration _patience = Duration(seconds: 2);
+
+  final CacheRepository _store;
+  final String _minute;
+  final Logger? _logger;
+  final void Function(Object error) _onUnnoted;
+  final Map<ScheduledTask, String> _names = {};
+  final List<Future<void>> _writes = [];
+
+  /// Whether another scheduler may have begun tasks of this minute; false
+  /// once the store failed.
+  bool _reads;
+
+  String _key(String name) =>
+      'daravel:schedule:begun:${Platform.localHostname}:$name';
+
+  Future<bool> hasBegun(ScheduledTask task) async {
+    final name = _names[task];
+    if (!_reads || name == null) {
+      return false;
+    }
+    try {
+      return await _store.get<Object>(_key(name)).timeout(_patience) == _minute;
+    } on Object catch (error) {
+      _reads = false;
+      _logger?.warning(
+        'Could not read which tasks of this minute have begun; they all '
+        'run: $error',
+      );
+      return false;
+    }
+  }
+
+  /// Notes that [task] begins, beside its execution.
+  void begin(ScheduledTask task) {
+    if (_names[task] case final name?) {
+      _writes.add(_write(name));
+    }
+  }
+
+  Future<void> _write(String name) async {
+    try {
+      await _store
+          .put(_key(name), _minute, ttl: const Duration(minutes: 2))
+          .timeout(_patience);
+    } on Object catch (error) {
+      _onUnnoted(error);
+    }
+  }
+
+  /// Waits for the notes under way.
+  Future<void> written() => Future.wait(_writes);
 }
 
 /// A tick of a sub-minute task under way ([Scheduler._busy]).

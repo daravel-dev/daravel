@@ -1,15 +1,27 @@
 import 'dart:convert';
+import 'dart:math';
 
 import 'package:daravel/daravel.dart';
+import 'package:meta/meta.dart';
 
 /// Commands to a running Horizon from another process (`horizon:pause`,
 /// `horizon:continue`, `horizon:terminate`), through the cache store the
 /// queue's `queue:restart` signal uses (`QueueManager.signalStore`). The
-/// master reads the key every second; each command carries the moment it
-/// was sent, so it runs once.
+/// master reads the last command every second, and the ones before it when
+/// it is a new one; each command carries the moment it was sent, so it runs
+/// once.
 abstract final class HorizonSignals {
   /// The key of Horizon [name] (`HORIZON_NAME`, `horizon` by default).
   static String key(String name) => 'horizon:$name:command';
+
+  /// The key of the last commands sent to Horizon [name], oldest first:
+  /// those sent between two readings, of which [key] has only the last.
+  static String _recentKey(String name) => 'horizon:$name:commands';
+
+  /// How many commands [_recentKey] keeps, and for how long: far more than
+  /// come between two readings.
+  static const int _recentCommands = 50;
+  static const Duration _recentTtl = Duration(minutes: 5);
 
   /// The key of the mark on job [uuid]: its worker was killed past a
   /// timeout the job fails on. Not per Horizon: whichever worker reserves
@@ -74,10 +86,118 @@ abstract final class HorizonSignals {
     if (store == null) {
       return false;
     }
-    // A string, which every cache store keeps as it is.
-    final at = DateTime.now().microsecondsSinceEpoch;
-    await store.store.forever(key(name), '$command|$at');
+    Future<void> write({required bool alone}) async {
+      final recent = alone
+          ? const <(String, int)>[]
+          : await _recent(store, name);
+      // Later than the one before it, also when that one came from a
+      // machine whose clock is ahead: the master takes only later ones. A
+      // command line of another version writes that one under [key] alone.
+      final before = [
+        if (recent.isNotEmpty) recent.last.$2,
+        if (!alone) ?(await read(store, name))?.$2,
+      ];
+      final at = before.fold(
+        DateTime.now().microsecondsSinceEpoch,
+        (at, last) => max(at, last + 1),
+      );
+      final from = max(0, recent.length + 1 - _recentCommands);
+      // Strings, which every cache store keeps as they are.
+      if (!alone) {
+        await store.store.put(
+          _recentKey(name),
+          jsonEncode([
+            for (final (command, at) in [...recent, (command, at)].skip(from))
+              [command, at],
+          ]),
+          ttl: _recentTtl,
+        );
+      }
+      // Last: the master looks at the others once this one is new.
+      try {
+        await store.store.forever(key(name), '$command|$at');
+      } on Object {
+        // The sender hears that it failed: the next command must not bring
+        // this one along.
+        if (!alone) {
+          await store.store.put(
+            _recentKey(name),
+            jsonEncode([
+              for (final (command, at) in recent) [command, at],
+            ]),
+            ttl: _recentTtl,
+          );
+        }
+        rethrow;
+      }
+    }
+
+    var locked = false;
+    var written = false;
+    try {
+      await store
+          .lock('horizon:$name:commands:lock', ttl: const Duration(seconds: 10))
+          .block(const Duration(seconds: 3), () async {
+            locked = true;
+            await write(alone: false);
+            written = true;
+          });
+    } on Object {
+      if (locked) {
+        // Written, and only the lock was not given back (it ends by
+        // itself): once more would do the command twice.
+        if (written) {
+          return true;
+        }
+        rethrow;
+      }
+      // No lock (another command line was killed while it held it, a store
+      // without a table for locks): rather a command that the next one can
+      // hide than none. A store that is down fails this one too.
+      await write(alone: true);
+    }
     return true;
+  }
+
+  /// The commands sent to Horizon [name] later than [after] (the moment of
+  /// one, as [read] gives it), oldest first.
+  @internal
+  static Future<List<(String, int)>> readSince(
+    CacheRepository? store,
+    String name,
+    int after,
+  ) async {
+    final last = await read(store, name);
+    if (store == null || last == null || last.$2 <= after) {
+      return const [];
+    }
+    return [
+      for (final signal in await _recent(store, name))
+        if (signal.$2 > after && signal.$2 < last.$2) signal,
+      last,
+    ];
+  }
+
+  /// What [_recentKey] holds; empty when it cannot be read as commands.
+  static Future<List<(String, int)>> _recent(
+    CacheRepository store,
+    String name,
+  ) async {
+    final raw = await store.store.get(_recentKey(name));
+    if (raw is! String) {
+      return const [];
+    }
+    final Object? decoded;
+    try {
+      decoded = jsonDecode(raw);
+    } on FormatException {
+      return const [];
+    }
+    return [
+      if (decoded is List<Object?>)
+        for (final entry in decoded)
+          if (entry case [final String command, final int at]) (command, at),
+    ];
   }
 
   /// The last command sent to Horizon [name] and when, or null.

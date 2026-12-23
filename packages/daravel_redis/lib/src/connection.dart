@@ -200,7 +200,8 @@ final class RedisConnection {
   int get inFlight => _pending.length;
 
   /// Sends [args] and returns the reply; an error reply throws
-  /// [RedisCommandException]. [timeout] defaults to the connection's
+  /// [RedisCommandException] ([RedisUnavailableException] when the server
+  /// cannot serve now). [timeout] defaults to the connection's
   /// command timeout; `Duration.zero` waits without limit (blocking
   /// commands).
   ///
@@ -289,7 +290,7 @@ final class RedisConnection {
     }
     final reply = _pending.removeFirst().reply;
     if (value is RespError) {
-      reply.completeError(RedisCommandException(value.message));
+      reply.completeError(RedisUnavailableException.ofReply(value.message));
     } else {
       reply.complete(value);
     }

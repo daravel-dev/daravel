@@ -21,6 +21,20 @@ Application redisApp(int port) =>
         .withRedis()
         .create();
 
+/// A listener that never answers, and who connected to it.
+Future<(int, List<Socket>)> listen() async {
+  final listener = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+  final accepted = <Socket>[];
+  listener.listen(accepted.add);
+  addTearDown(() async {
+    for (final socket in accepted) {
+      socket.destroy();
+    }
+    await listener.close();
+  });
+  return (listener.port, accepted);
+}
+
 /// `withRedis()` connects on first use, not at boot: an application whose
 /// Redis is down or not yet reachable (a command, a deploy step, tests)
 /// boots, and its first Redis command is the first to fail.
@@ -69,5 +83,32 @@ void main() {
     await app.boot().timeout(const Duration(seconds: 10));
     expect(app.container.make<CacheManager>(), isNotNull);
     await app.shutdown();
+  });
+
+  test('RedisManager.close() leaves the manager usable', () async {
+    final (port, _) = await listen();
+    final app = redisApp(port);
+    await app.boot();
+    final manager = app.container.make<RedisManager>();
+    final before = manager.connection();
+    await manager.close();
+    expect(before.isClosed, isTrue);
+    expect(manager.connection().isClosed, isFalse);
+    await app.shutdown();
+  });
+
+  test('a Redis connection asked for while RedisManager.close() closes the '
+      'others is closed at the shutdown', () async {
+    final (port, _) = await listen();
+    final app = redisApp(port);
+    await app.boot();
+    final manager = app.container.make<RedisManager>()..connection();
+    final closing = manager.close();
+    final meanwhile = manager.connection('cache');
+    await closing;
+    expect(manager.clients['cache'], same(meanwhile));
+    expect(meanwhile.isClosed, isFalse);
+    await app.shutdown();
+    expect(meanwhile.isClosed, isTrue);
   });
 }

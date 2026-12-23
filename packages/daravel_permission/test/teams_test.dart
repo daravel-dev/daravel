@@ -237,6 +237,13 @@ void teamTests({String? databaseUrl, bool postgres = false}) {
   Future<void> insertGlobal(String name) =>
       DB.table('roles').insert({'name': name, 'guard_name': 'web'});
 
+  /// Whether a transaction may not read past its snapshot (MariaDB 11.6+,
+  /// `innodb_snapshot_isolation`).
+  Future<bool> snapshotOnly() async =>
+      (await Schema.builder()).grammar.dialect == SqlDialect.mysql &&
+      (await DB.select("SHOW VARIABLES LIKE 'innodb_snapshot_isolation'"))
+          .any((row) => row.values.contains('ON'));
+
   Future<void> insertRole(String name, {int? team, String guard = 'web'}) => DB
       .table('roles')
       .insert({'name': name, 'guard_name': guard, 'team_id': team});
@@ -1833,6 +1840,52 @@ void teamTests({String? databaseUrl, bool postgres = false}) {
     });
   });
 
+  test('a team model without a key (not saved) is refused, not read as no '
+      'team; an explicit null is no team', () async {
+    final app = await migrated();
+    await app.run(() async {
+      final unsaved = throwsA(
+        isA<ArgumentError>().having(
+          (e) => e.message,
+          'message',
+          contains('Save the Team'),
+        ),
+      );
+      Team team() => Team()..setAttr('name', 'Acme');
+      final ana = await member('Ana');
+
+      // It made a global role without a current team, and one of the
+      // current team with one.
+      await expectLater(Role.create('auditor', team: team()), unsaved);
+      setPermissionsTeamId(1);
+      await expectLater(Role.create('auditor', team: team()), unsaved);
+      expect(await DB.table('roles').get(), isEmpty);
+
+      expect(() => setPermissionsTeamId(team()), unsaved);
+      expect(getPermissionsTeamId(), 1, reason: 'left as it was');
+      final role = await Role.create('auditor');
+      await expectLater(Role.findByName('auditor', team: team()), unsaved);
+      await expectLater(
+        Role.findById((role.key! as num).toInt(), team: team()),
+        unsaved,
+      );
+      await ana.assignRole(role);
+      await expectLater(ana.hasRole('auditor', team: team()), unsaved);
+      await expectLater(ana.hasAllPermissions(['a'], team: team()), unsaved);
+
+      // Null: the current team for a role, no team for a check.
+      expect((await Role.create('null', team: null))['team_id'], 1);
+      expect(await ana.hasRole('auditor'), isTrue);
+      expect(await ana.hasRole('auditor', team: null), isFalse);
+      setPermissionsTeamId(null);
+      expect(getPermissionsTeamId(), isNull);
+      expect((await Role.create('null', team: null))['team_id'], isNull);
+
+      final saved = await Team.definition.query().create({'name': 'Acme'});
+      expect((await Role.create('own', team: saved))['team_id'], saved.key);
+    });
+  });
+
   test('the team pinned for the gate is not seen in a scope opened inside '
       "it: there the scope's own team decides", () async {
     final app = await migrated();
@@ -1960,6 +2013,119 @@ void teamTests({String? databaseUrl, bool postgres = false}) {
       expect(await globals('viewer'), 1);
     });
   });
+
+  for (final (kind, env, team) in [
+    ('without teams', const <String, String>{}, null),
+    ('of a team', const {'PERMISSION_TEAMS': 'true'}, 7),
+    ('that is global', const {'PERMISSION_TEAMS': 'true'}, null),
+  ]) {
+    test('a role $kind made on another connection during a transaction is the '
+        'one findOrCreate returns there, and create says it exists', () async {
+      final app = await migrated(env: env);
+      final other = await boot(env: env);
+      addTearDown(() => Role.debugBeforeInsert = null);
+      late Role theirs;
+      // Another request, on a connection of its own, that commits between
+      // the check and the insert.
+      void race(String name) => Role.debugBeforeInsert = () async {
+        Role.debugBeforeInsert = null;
+        theirs = await Zone.root.run(
+          () => other.run(() async {
+            setPermissionsTeamId(team);
+            return Role.create(name);
+          }),
+        );
+      };
+      await app.run(() async {
+        setPermissionsTeamId(team);
+        if (await snapshotOnly()) {
+          // No read of the transaction can see the role: it says so, and
+          // what the transaction wrote before is still there.
+          await DB.transaction(() async {
+            await Permission.create('read');
+            race('auditor');
+            await expectLater(
+              Role.findOrCreate('auditor'),
+              throwsA(isA<RoleAlreadyExists>()),
+            );
+          });
+          expect(await DB.table('permissions').count(), 1);
+          expect((await Role.findOrCreate('auditor')).id, theirs.id);
+          return;
+        }
+        await DB.transaction(() async {
+          race('auditor');
+          final found = await Role.findOrCreate('auditor');
+          expect(found.id, theirs.id);
+          // The transaction is still usable.
+          await Permission.create('read');
+          await found.givePermissionTo('read');
+        });
+        // A transaction of its own: MySQL keeps other inserts into the
+        // table waiting after a refused one.
+        await DB.transaction(() async {
+          race('viewer');
+          await expectLater(
+            Role.create('viewer'),
+            throwsA(isA<RoleAlreadyExists>()),
+          );
+        });
+        expect(await DB.table('roles').count(), 2);
+        final auditor = await Role.findByName('auditor');
+        expect(await auditor.permissionNames(), ['read']);
+      });
+    }, skip: databaseUrl == null ? 'SQLite has one writer at a time' : null);
+  }
+
+  test('a row refused by another unique index is not reported as a role that '
+      'exists', () async {
+    final app = await migrated();
+    await app.run(() async {
+      await insertRole('admin');
+      // An index of the application's own.
+      await DB.statement(
+        'CREATE UNIQUE INDEX roles_one_per_guard ON roles (guard_name)',
+      );
+      final refused = throwsA(isA<UniqueConstraintViolationException>());
+      final inTransaction = await snapshotOnly()
+          ? throwsA(isA<RoleAlreadyExists>())
+          : refused;
+      await expectLater(Role.create('editor'), refused);
+      await expectLater(Role.findOrCreate('editor'), refused);
+      await expectLater(
+        DB.transaction(() => Role.findOrCreate('editor')),
+        inTransaction,
+      );
+      await expectLater(
+        Role.create('admin'),
+        throwsA(isA<RoleAlreadyExists>()),
+      );
+    });
+  });
+
+  test('a sequence left behind by an import with ids is not reported as a '
+      'role that exists', () async {
+    final app = await migrated();
+    await app.run(() async {
+      await DB.table('roles').insert({
+        'id': 1,
+        'name': 'admin',
+        'guard_name': 'web',
+      });
+      await expectLater(
+        Role.findOrCreate('editor'),
+        throwsA(
+          isA<UniqueConstraintViolationException>().having(
+            (e) => e.message,
+            'message',
+            contains('roles_pkey'),
+          ),
+        ),
+      );
+      // The refused insert moved the sequence past the imported row.
+      expect((await Role.findOrCreate('editor')).id, 2);
+    });
+  }, skip: postgres ? null : 'PostgreSQL only: the others count from the rows');
 
   test('the tables keep global role names unique, as they keep a team\'s, '
       'whoever writes to them', () async {

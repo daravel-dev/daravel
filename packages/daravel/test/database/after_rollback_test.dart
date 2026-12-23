@@ -11,7 +11,7 @@ final class _RetryingSqlite implements DatabaseDriver, RetryableErrors {
   _RetryingSqlite(this._inner);
 
   final SqliteDriver _inner;
-  Future<void> Function()? beforeCommit;
+  Future<void> Function()? beforeRollback;
 
   @override
   bool isRetryableError(Object error) =>
@@ -45,9 +45,12 @@ final class _RetryingSqlite implements DatabaseDriver, RetryableErrors {
   @override
   Future<T> transaction<T>(Future<T> Function(QueryExecutor tx) body) =>
       _inner.transaction((tx) async {
-        final result = await body(tx);
-        await beforeCommit?.call();
-        return result;
+        try {
+          return await body(tx);
+        } on Object {
+          await beforeRollback?.call();
+          rethrow;
+        }
       });
 }
 
@@ -91,22 +94,21 @@ void main() {
 
   const limit = Duration(seconds: 2);
 
-  Future<(bool, int)> observe(Zone caller) async {
+  /// Whether this runs in the zone of [caller], and the rows it sees there.
+  /// A callback of a [savepoint] has a zone of its own, right inside the
+  /// caller's and in the same transaction level.
+  Future<(bool, int)> observe(Zone caller, {bool savepoint = false}) async {
     final rows = await db
         .table('items')
         .count()
         .timeout(limit, onTimeout: () => -1);
-    return (identical(Zone.current, caller), rows);
-  }
-
-  // The callbacks of a savepoint have a zone of their own right inside the
-  // caller's, in the same transaction level: their queue in the parent.
-  Future<(bool, int)> observeInTurn(Zone caller) async {
-    final zone = Zone.current;
-    final (_, rows) = await observe(caller);
     const level = DatabaseManager.transactionKey;
+    final zone = Zone.current;
     return (
-      identical(zone.parent, caller) && identical(zone[level], caller[level]),
+      savepoint
+          ? identical(zone.parent, caller) &&
+                identical(zone[level], caller[level])
+          : identical(zone, caller),
       rows,
     );
   }
@@ -124,7 +126,7 @@ void main() {
               db.transaction<void>(() async {
                 await db.statement("INSERT INTO items VALUES ('lost')");
                 db.afterRollback(() async {
-                  seen.add(await observeInTurn(caller));
+                  seen.add(await observe(caller, savepoint: true));
                 });
                 if (timeout) await resume.future;
                 throw failure;
@@ -156,7 +158,7 @@ void main() {
               child = db.transaction(() async {
                 await db.statement("INSERT INTO items VALUES ('child')");
                 db.afterRollback(() async {
-                  seen.add(await observeInTurn(caller));
+                  seen.add(await observe(caller, savepoint: true));
                 });
                 await db.afterCommit(() => fail('abandoned child dispatched'));
                 ready.complete();
@@ -165,14 +167,12 @@ void main() {
               await ready.future;
               if (timeout) await child;
             }, timeout: timeout ? const Duration(milliseconds: 100) : null);
-            if (timeout) {
-              await expectLater(
-                parent,
-                throwsA(isA<TransactionTimeoutException>()),
-              );
-            } else {
-              await parent;
-            }
+            await expectLater(
+              parent,
+              timeout
+                  ? throwsA(isA<TransactionTimeoutException>())
+                  : throwsStateError,
+            );
             resume.complete();
             await expectLater(
               child,
@@ -180,21 +180,18 @@ void main() {
                   ? throwsA(isA<TransactionTimeoutException>())
                   : throwsStateError,
             );
-            expect(seen, [(true, timeout ? 0 : 1)]);
+            expect(seen, [(true, 0)]);
           }
 
           await (baseline ? db.rollbackAfter(outer) : db.transaction(outer))
               .timeout(const Duration(seconds: 4));
-          expect(
-            await db.select('SELECT * FROM items'),
-            hasLength(baseline || timeout ? 0 : 1),
-          );
+          expect(await db.select('SELECT * FROM items'), isEmpty);
         },
       );
     }
   }
 
-  for (final path in ['commit', 'retry', 'baseline', 'baseline failure']) {
+  for (final path in ['return', 'retry', 'baseline', 'baseline failure']) {
     test('abandoned cleanup queries in the caller after $path', () async {
       final caller = Zone.current;
       final ready = Completer<void>();
@@ -223,19 +220,19 @@ void main() {
       final result = path.startsWith('baseline')
           ? db.rollbackAfter(body)
           : db.transaction(body, attempts: 2);
-      if (path == 'baseline failure') {
+      if (path == 'return' || path == 'baseline failure') {
         await expectLater(result.timeout(limit), throwsStateError);
       } else {
         await result.timeout(limit);
       }
       resume.complete();
       await expectLater(child, throwsStateError);
-      expect(seen, [(true, path == 'commit' ? 1 : 0)]);
+      expect(seen, [(true, 0)]);
     });
   }
 
   test(
-    'an abandoned child registering during COMMIT waits for the driver',
+    'an abandoned child registering during ROLLBACK waits for the driver',
     () async {
       final driver = await db.connection() as _RetryingSqlite;
       final caller = Zone.current;
@@ -244,17 +241,17 @@ void main() {
       final seen = <(bool, int)>[];
       late Future<void> child;
       late Zone abandoned;
-      final failure = StateError('commit failed');
+      final failure = StateError('abort');
       var started = false;
-      driver.beforeCommit = () async {
+      driver.beforeRollback = () async {
         abandoned.run(() {
           db.afterRollback(() async {
             started = true;
             seen.add(await observe(caller));
           });
         });
+        await Future<void>.delayed(Duration.zero);
         expect(started, isFalse);
-        throw failure;
       };
       await expectLater(
         db
@@ -266,6 +263,7 @@ void main() {
                 await resume.future;
               });
               await ready.future;
+              throw failure;
             })
             .timeout(limit),
         throwsA(same(failure)),
@@ -503,6 +501,35 @@ void main() {
     expect(await items(), isEmpty);
   });
 
+  test('and wait for work of the transaction that registers one of its own '
+      'late', () async {
+    await limited(
+      () => db.rollbackAfter(() async {
+        final committed = Completer<void>();
+        await db.transaction(() async {
+          await db.statement("INSERT INTO items VALUES ('body')");
+          Future<void> work() async {
+            await committed.future;
+            await db.afterCommit(() async {
+              await db.statement("INSERT INTO items VALUES ('late query')");
+              await db.transaction(
+                () => db.statement("INSERT INTO items VALUES ('late')"),
+              );
+            });
+          }
+
+          final late = work();
+          await db.afterCommit(() {
+            committed.complete();
+            return late;
+          });
+        });
+        expect(await items(), ['body', 'late query', 'late']);
+      }),
+    );
+    expect(await items(), isEmpty);
+  });
+
   test('an after-commit callback that throws inside a test baseline leaves '
       'the committed rows and the baseline usable', () async {
     await limited(
@@ -544,30 +571,32 @@ void main() {
       'before the next savepoint', () async {
     final events = <String>[];
     var attempt = 0;
-    await limited(
-      () => db.transaction(() async {
-        attempt++;
-        final a = db
-            .transaction<void>(() async {
-              db.afterRollback(() async {
-                await db.statement(
-                  "INSERT INTO items VALUES ('undo $attempt')",
-                );
-                events.add('undo $attempt');
-              });
-              throw ArgumentError('no');
-            })
-            .onError<ArgumentError>((_, _) {});
-        await Future.wait([
-          a,
-          db.transaction(() async => events.add('sibling $attempt')),
-        ]);
-        if (attempt == 1) {
-          throw StateError('deadlock');
-        }
-      }, attempts: 2),
-    );
+    await db
+        .transaction(() async {
+          attempt++;
+          final a = db
+              .transaction<void>(() async {
+                db.afterRollback(() async {
+                  await db.statement(
+                    "INSERT INTO items VALUES ('undo $attempt')",
+                  );
+                  events.add('undo $attempt');
+                });
+                throw ArgumentError('no');
+              })
+              .onError<ArgumentError>((_, _) {});
+          await Future.wait([
+            a,
+            db.transaction(() async => events.add('sibling $attempt')),
+          ]);
+          if (attempt == 1) {
+            throw StateError('deadlock');
+          }
+        }, attempts: 2)
+        .timeout(limit);
     expect(events, ['undo 1', 'sibling 1', 'undo 2', 'sibling 2']);
-    expect(await items(), ['undo 2']);
+    expect(await db.select('SELECT name FROM items'), [
+      {'name': 'undo 2'},
+    ]);
   });
 }

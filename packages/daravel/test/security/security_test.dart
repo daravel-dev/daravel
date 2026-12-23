@@ -10,6 +10,7 @@ import 'package:daravel_test/daravel_test.dart';
 import 'package:test/test.dart';
 
 import '../conformance/conformance_app.dart';
+import '../support/growth.dart';
 
 /// Security regression suite (BLUEPRINT_V2 §9.3): injection, spoofing,
 /// limits, token manipulation, traversal, ReDoS and parser fuzzing.
@@ -421,7 +422,7 @@ void main() {
     // BLUEPRINT_V2 §9.3 budget (< 10 ms at 100 KB) depends on the machine,
     // so it is enforced only with DARAVEL_STRICT_TIMING=1. Always enforced:
     // time grows linearly with the input (a backtracking blow-up grows at
-    // least quadratically) and stays far from a hang.
+    // least quadratically).
     final strict = Platform.environment['DARAVEL_STRICT_TIMING'] == '1';
 
     // The fastest of several runs: GC pauses and scheduling only ever add
@@ -442,35 +443,31 @@ void main() {
     for (final rule in rules) {
       test('$rule scales linearly on 100 KB input', () async {
         for (final MapEntry(key: label, value: shape) in shapes.entries) {
-          var small = await fastestMicros(shape(10000), rule);
-          var large = await fastestMicros(shape(100000), rule);
-          double ratio() => large / (small < 50 ? 50 : small);
-          final attempts = ['$small/$large'];
-          // A shared runner can slow down for tens of milliseconds (CPU
-          // contention), longer than the fastest of 7 filters out: after a
-          // short pause, measure again, twice at most, before calling it a
-          // blow-up. A backtracking blow-up is ≈ 100x on every attempt.
-          for (var attempt = 0; attempt < 2 && large > 1000; attempt++) {
-            if (ratio() < 40) {
-              break;
-            }
-            await Future<void>.delayed(const Duration(milliseconds: 200));
-            small = await fastestMicros(shape(10000), rule);
-            large = await fastestMicros(shape(100000), rule);
-            attempts.add('$small/$large');
-          }
-          final reason =
-              '$rule on $label: 10 KB/100 KB in µs, each attempt: '
-              '${attempts.join(', ')}';
-          expect(large, lessThan(250000), reason: reason);
-          // 10x the input: linear ≈ 10x, quadratic ≈ 100x, so 40 keeps a
-          // wide margin both ways. Sub-millisecond timings are noise, so the
-          // ratio is only checked above 1 ms.
-          if (large > 1000) {
-            expect(ratio(), lessThan(40), reason: reason);
-          }
+          const within = Duration(milliseconds: 250);
+          final (:ratio, :large, :spans) = await measureGrowth(
+            100000,
+            within: within,
+            (n) {
+              final data = {'v': shape(n)};
+              return () => Validator(data, {'v': rule}).fails();
+            },
+          );
+          expect(
+            large,
+            lessThan(within.inMicroseconds),
+            reason: '$rule on $label: $spans',
+          );
+          expect(
+            ratio,
+            lessThan(growthLimit),
+            reason: '$rule on $label: $spans',
+          );
           if (strict) {
-            expect(large, lessThan(10000), reason: reason);
+            expect(
+              await fastestMicros(shape(100000), rule),
+              lessThan(10000),
+              reason: '$rule on $label',
+            );
           }
         }
       });

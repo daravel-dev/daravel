@@ -76,10 +76,12 @@ workers share the one of their process. Against `memory`, what changes:
   crosses as the object, copied between isolates, so
   `Cache.get<Map<String, int>>` and `Cache.remember` find it again. Where
   the coordinator is the application's own (one isolate, a command, a
-  test), or from the near copy of `CACHE_PROCESS_L1_TTL`, a read gives the
-  object stored, as with `memory`: do not change it after caching it. With
-  several isolates every read is a copy, also in the isolate that stored
-  it. A value that cannot be sent between isolates (a closure, a socket)
+  test), a read gives the object stored, as with `memory`: do not change
+  it after you cache or read it. With several isolates every read is a
+  copy, also in the isolate that stored it, unless `CACHE_PROCESS_L1_TTL`
+  is set: the near copy is then one object that the reads of an isolate
+  share, in the isolate that stored the value the very object stored, so
+  the same rule holds. A value that cannot be sent between isolates (a closure, a socket)
   fails with several isolates, at once, with the error of the send.
 - The store keeps `CACHE_PROCESS_MAX_ENTRIES` (10 000) values for the
   whole server, the least recently used going first.
@@ -92,15 +94,58 @@ is seen at once in the others.
 default did before 1.30; `APP_ISOLATES=auto` then holds the server to one
 isolate ([Operations](operations.md#app_isolatesauto)).
 
+What `get`, `remember`, `rememberForever` and `flexible` give you is yours
+alone to change on a store that keeps JSON (`redis`, `file`, `database`, and
+`process` for a JSON-shaped value), whether it was stored, you computed it or
+you waited for another caller that did; `memory`, `tiered`, and `process` for
+any other value may give every caller the one object they keep, so copy it
+before you change it.
+Who waited gets a copy with the types the callback gave it, objects of your
+own included, made as a message to another isolate is: a model in it uses the
+database of the application, also when it was loaded through another
+`DatabaseManager`. A value that cannot be sent to another isolate (it holds a
+socket) stays one object for all who waited.
+
 `Cache.flexible` serves the stale value while one background refresh per
 key runs. When that refresh fails, the error is logged (the caller already
 has its value) and the key is not refreshed again for 5 seconds, so a
 failing loader does not run on every request; once the stale window is
-over, the value is computed inline and its error reaches the caller.
+over, or with nothing stored, the value is computed inline and its error
+reaches the caller.
 `Cache.remember` lets one caller compute a missing value: concurrent
 misses in one isolate share that computation, and callers elsewhere poll
 for the value (every 10 ms at first, up to every 100 ms) until it is
-stored or the lock timeout passes.
+stored or the lock timeout passes, which throws `LockTimeoutException`.
+`Cache.flexible` computes a missing value in the same way. With both, a
+caller inside `DB.transaction` computes for itself, without the lock: the one
+it would wait for may need the connection its transaction holds. Ask for an
+expensive value before the transaction, where the misses share it. Laravel's
+`flexible` runs the callback in every caller that misses. The lock timeout is 10 seconds
+(`Cache.store().remember(..., lockTimeout: 30.seconds)`, `flexible` too):
+give it the time the callback needs. While the callback runs its lock is
+extended, up to 30 times the timeout, so a slow one is not started a
+second time elsewhere, unless it keeps its isolate busy for longer than
+the timeout without awaiting anything. A callback that never returns, such
+as a request to another service without a timeout, therefore keeps its key
+for those five minutes: callers elsewhere throw until then, and a caller in
+its isolate that came meanwhile waits for as long as the callback does, for
+good. Give what the callback waits for a timeout.
+
+A store that keeps JSON (`redis`, `file`, `database`) gives a collection back
+without its types: a `List<Map<String, Object?>>`, what
+`DB.table(...).get()` returns, is read as a `List<dynamic>`. Asked for the
+typed one, `Cache.flexible` and `Cache.remember` never find it and compute on
+every call; `flexible` logs a warning that says so. Ask for the untyped one
+and cast it:
+
+```dart
+final rows = await Cache.flexible<List<Object?>>(
+  'stats',
+  (1.minutes, 10.minutes),
+  () => DB.table('stats').get(),
+);
+final typed = rows.cast<Map<String, Object?>>();
+```
 
 Every store counts its reads that found a value or none, the keys written
 and the keys forgotten (`cache_operations_total{store,result}` on
@@ -158,6 +203,16 @@ an expired entry when it is read; keys written once and rarely read again
 cache:prune-expired [store]` (schedule it hourly), by a lottery on 2 in 100
 database writes (as Laravel prunes `cache_locks`) and by a background pass
 of the file store at most once an hour.
+
+The `file` store writes an entry to a temporary file and renames it, so a
+crash of the process or a full disk leaves the old entry, never half of a new
+one. It does not wait for the disk: a power failure can take back the last
+seconds of writes or leave damaged files. `get` and `remember` take such a
+file for a miss, and the next `put` replaces it. `getStrict` throws a
+`DamagedCacheEntryException`, and `add` answers `false`, since the key was
+there, until the file is older than the `ttl` it is given (without one,
+until a `put` or `forget`); a counter starts over. `FileStore.putDurably` waits for the disk (one or more `fsync`s), for
+the few entries that must not be lost.
 
 ## Events
 
@@ -222,18 +277,30 @@ keep the isolate busy with microtasks, so a timer around that loop (a
 - `tries` counts every reservation, including a release by middleware
   (`WithoutOverlapping`, `RateLimitedJob`) or `ctx.release()`. A job reserved
   again after its last try fails with `MaxAttemptsExceededException` without
-  running, as in Laravel, and so does a job reserved after its `retryUntil`;
-  a job released until a lock frees up needs `tries` (or `retryUntil`) that
-  cover the wait. `int? get maxExceptions` fails a job after that many
+  running, as in Laravel, and so does a job reserved after its `retryUntil`
+  (`queue:retry` starts that window again); a job released until a lock frees
+  up needs `tries` (or `retryUntil`) that cover the wait. `int? get maxExceptions` fails a job after that many
   exceptions, however many tries are left. On the database queue `tries: 0`
   (unlimited) ends at 255 attempts, the most Laravel's `attempts` column
   (`TINYINT UNSIGNED`) holds: a job reserved that often fails with
   `MaxAttemptsExceededException` without running, and the jobs behind it
   keep running (Laravel's increment fails there on MySQL).
+- While the store of the `WithoutOverlapping` locks is down, its jobs do not
+  run. Each try then waits 5 seconds before the next, later up to a minute (or
+  the job's `backoff`, when that is longer), and does not count towards
+  `maxExceptions`. It is still a try: `tries` (or `retryUntil`) decides how
+  long an outage such a job outlasts. `RateLimitedJob` counts in the worker's
+  own memory meanwhile.
 - Dart cannot stop a running future, so a handler past its `timeout` keeps
   running. Its `ctx.cancelled` is set, and it runs with `ctx.cancellation` as
   `CancellationToken.current`: a `DB.transaction` it is still in rolls back
-  with `OperationCancelledException` instead of committing, and
+  with `OperationCancelledException` instead of committing. Its next query,
+  `Cache.lock`, `Http` request or dispatch throws that exception and does
+  nothing. Only a dispatch from a `DB.transaction` that has committed is still
+  queued, as the change it belongs to is there. The query the handler is in is
+  stopped on PostgreSQL, MySQL and MariaDB, and the connection of its `Http`
+  request is closed.
+  `token.remaining` is the time left, for a client with a timeout of its own.
   `WithoutOverlapping` keeps its lock until `expiresAfter`. A worker whose job
   timed out and was released stops with exit code 1, so the process manager
   starts a fresh one. A worker that ends for any other reason (`--max-time`,
@@ -244,6 +311,23 @@ keep the isolate busy with microtasks, so a timer around that loop (a
 - A `timeout` is cooperative: it marks the job and cancels what checks
   `ctx.cancelled` or the cancellation token, but it does not stop
   CPU-bound synchronous work.
+- Cancelled work still finishes what must be finished: `lock.release()`, the
+  callbacks of `DB.afterRollback`, those of a transaction that has committed,
+  and work others wait for (the `compute` of `Cache.remember`, the background
+  refresh of `Cache.flexible`). Wrap clean-up of your own that runs a query:
+  `await CancellationToken.uncancellable(() => row.delete())`.
+- Steps that belong together go through `CancellationToken.unbroken`, such as
+  a captured payment and the row that records it: a cancel between two of
+  them no longer stops the rest, and work already cancelled does none.
+  `syncRoles`, a dispatch and the other changes of Daravel that take several
+  steps run this way.
+  It holds for a transaction opened inside it. One opened around it rolls
+  back at the cancel, whatever runs in it: the steps go on, and what they
+  write to that transaction fails or is gone, so the payment is captured
+  without its row. Write `unbroken(() => DB.transaction(...))`, not the other way round.
+- A job of the `sync` queue dispatched by cancelled work is cancelled with
+  it, and is then recorded as failed; dispatched after the cancel, it is
+  refused with `OperationCancelledException`.
 - Code that waits can give up as soon as the token is cancelled rather
   than at its own timeout. `token.whenCancelled` is a future that
   completes on `cancel()`, or at once for a token that is already
@@ -379,11 +463,28 @@ does not stop:
   cannot be read counts as not paused. On PostgreSQL a `LISTEN` that cannot
   be opened, or that drops, is opened again 30 seconds later
   (`DatabaseQueue(listenRetry:)`); meanwhile the worker polls.
-- A push that fails releases the unique-job lock it took and puts back the
-  debounce owner it replaced, so the next dispatch of the unique job is not
-  skipped and the debounced dispatch already queued still runs.
+- A push that fails releases the unique-job lock it took, so the next dispatch
+  of the unique job is not skipped. A debounced dispatch replaces the ones
+  before it only once it is queued, so when its push fails they still run; when
+  the store fails just after the push, that is logged, and both may run; inside
+  a transaction on the connection of the cache table, when that is not the
+  default connection, it is thrown, so that the transaction rolls back. When the
+  lock store is down at that moment too (the queue and the locks in one
+  database that goes away just after the commit), the order is stored, its
+  job is not queued, and its unique lock stays until `uniqueFor` has passed:
+  a later dispatch for that order is skipped until then, for a year when
+  the job sets no `uniqueFor`.
 - On the Redis queue, as on the database queue, a job whose payload does not
   decode is removed and recorded in `failed_jobs`.
+- A finished unique job gives its lock back together with its row when the
+  queue and the locks are in one database, and before it is removed otherwise,
+  as in Laravel. A worker killed in between leaves a job that runs again, not an
+  id that is skipped. When the lock store is down then, or does not answer
+  within five seconds, the job is removed all the same: the worker logs one
+  warning with the job and its key, and tries the release again for an hour, as
+  long as it takes jobs. A dispatch that is skipped
+  because the lock is held is logged at `notice` level, once per id and hour in
+  each isolate, and otherwise at `debug`.
 - `serve` refuses `QUEUE_UNIQUE_LOCK_STORE=memory` with several isolates or
   the embedded queue worker: each isolate would keep locks of its own.
 - `queue:work --memory=128` stops the worker with exit code 12 once the
@@ -407,8 +508,20 @@ on):
   missing model now fails a job at once, as in Laravel, instead of using up its
   tries.
 - `Duration? get debounceFor` runs only the last dispatch of a burst with the same
-  `debounceId`, that long after it. `debounceMaxWait` lets a long burst through,
-  and a job cannot be both debounced and unique.
+  `debounceId`, that long after it. `debounceMaxWait` lets a long burst through:
+  the first dispatch after that time does not wait. It still has to be taken by
+  a worker before the next dispatch replaces it, so with dispatches closer
+  together than the time a job waits for a worker (a backlog, or the 3 seconds
+  between two looks of an idle worker on MySQL, `--sleep`), a burst can run
+  later than that, or only once it ends. A job cannot be both debounced and
+  unique. A dispatch that a newer one
+  replaced does not run after it, whatever its own delay, nor is it tried again:
+  the cache store remembers the newest one until an hour (or ten times
+  `debounceFor`, when that is longer) after the last older one fell due. If the
+  store loses that, or a queue stands still for longer, the older ones run too:
+  a debounced job must be safe to run twice. While that store is down, its jobs
+  wait between tries as those of `WithoutOverlapping` do, and one on its last
+  try runs, replaced or not: with `tries: 1`, the default, that is at once.
 
 ### Pruning failed jobs and batches
 
@@ -566,6 +679,20 @@ a backslash at the end, fails that task with an `ArgumentError`; the other
 tasks run. The task keeps the string as written, as its name in
 `schedule:list` and `onOneServer` locks, and a scheduler given a command
 runner of its own receives the string as written.
+
+`schedule:work` and the embedded scheduler begin with the minute under way,
+so a restart that takes long loses no minute (Laravel's `schedule:work`
+waits for the next full minute). Each task of the minute is noted as it
+begins, and a scheduler that starts on the same machine within that minute,
+after the old one or beside it, runs only the tasks that have not begun. A
+task that had begun is not run again, also when it was cut off, and the new
+scheduler does not wait for one that the old one still runs: a task that needs
+the result of an earlier one has to check for it. The notes are in the default
+cache store, which has to outlive the process (`file`, `database` or
+`redis`); machines that share it need host names of their own. Where a task cannot be recognised it runs again
+rather than not at all: a store that is down, a new container (it has
+another host name), a closure without a name (give it one with `named()`).
+`onOneServer()` keeps a task to one run in all of these.
 
 On `SIGTERM`, `schedule:work`, `schedule:run` and the embedded scheduler
 start nothing new and wait for the tasks under way, background ones

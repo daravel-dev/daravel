@@ -86,25 +86,19 @@ void main() {
     expect(files(), 0);
   });
 
-  test(
-    'of two forgets at once in the file store one alone is true',
-    () async {
-      final base = Directory.systemTemp.createTempSync('daravel_forget');
-      addTearDown(() => base.deleteSync(recursive: true));
-      final [one, two] = [
-        for (var i = 0; i < 2; i++) CacheRepository(FileStore(base.path)),
-      ];
-      for (var i = 0; i < 300; i++) {
-        await one.put('k', i);
-        final done = await Future.wait([one.forget('k'), two.forget('k')]);
-        expect(done..sort((a, b) => a ? -1 : 1), [true, false], reason: '$i');
-      }
-      expect(await one.forget('k'), isFalse);
-    },
-    skip: Platform.isMacOS
-        ? 'macOS can delete one file twice at the same moment'
-        : false,
-  );
+  test('of two forgets at once in the file store one alone is true', () async {
+    final base = Directory.systemTemp.createTempSync('daravel_forget');
+    addTearDown(() => base.deleteSync(recursive: true));
+    final [one, two] = [
+      for (var i = 0; i < 2; i++) CacheRepository(FileStore(base.path)),
+    ];
+    for (var i = 0; i < 300; i++) {
+      await one.put('k', i);
+      final done = await Future.wait([one.forget('k'), two.forget('k')]);
+      expect(done..sort((a, b) => a ? -1 : 1), [true, false], reason: '$i');
+    }
+    expect(await one.forget('k'), isFalse);
+  });
 
   test(
     'of three isolates one alone forgets an entry of the file store',
@@ -126,9 +120,6 @@ void main() {
       );
     },
     timeout: const Timeout(Duration(minutes: 2)),
-    skip: Platform.isMacOS
-        ? 'macOS can delete one file twice at the same moment'
-        : false,
   );
 
   test(

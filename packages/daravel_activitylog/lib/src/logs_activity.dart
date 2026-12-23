@@ -117,8 +117,10 @@ final class ActivityLogObserver<T extends Model> extends ModelObserver<T> {
   @override
   Future<bool?> restoring(T model) => _findCauser(model, 'restored');
 
-  /// Keeps the values before the update: by `updated`, the model's
-  /// original matches its new attributes.
+  /// Keeps the values before the update, read from [Model.original] when
+  /// `updating` runs. By `updated` the original still holds them, as in
+  /// Laravel, but an `updated` observer that ran first and saved the model
+  /// again has synced it.
   @override
   Future<bool?> updating(T model) async {
     await _findCauser(model, 'updated');
@@ -199,7 +201,11 @@ final class ActivityLogObserver<T extends Model> extends ModelObserver<T> {
     return null;
   }
 
-  Future<bool?> _record(T model, String event) async {
+  /// Also in cancelled work: the change is made, and must not be missing.
+  Future<bool?> _record(T model, String event) =>
+      CancellationToken.uncancellable(() => _write(model, event));
+
+  Future<bool?> _write(T model, String event) async {
     final causer = _causers[model]?.remove(event);
     if (!eventsToBeRecorded(model).contains(event)) {
       return null;
@@ -208,8 +214,12 @@ final class ActivityLogObserver<T extends Model> extends ModelObserver<T> {
     final options = logging.activitylogOptions;
     final old = _oldAttributes[model];
     _oldAttributes[model] = null;
-    // What Laravel's getDirty() holds during these events.
-    final changed = model.getChanges().keys;
+    // What Laravel's getDirty() holds during these events: every attribute
+    // on `created` (nothing is original yet), what the update wrote on
+    // `updated`.
+    final changed = event == 'created'
+        ? model.attributes.keys
+        : model.getChanges().keys;
     if (!_shouldLogEvent(logging, event, options, changed)) {
       return null;
     }
@@ -400,10 +410,25 @@ Future<Map<String, Object?>> logChanges(Model model, LogOptions options) async {
   return changes;
 }
 
+/// [attribute] as the model gives it, or PostgreSQL's `infinity` as its text
+/// where a date cast refuses it: the row is already written when this is
+/// read, and what was written must be logged.
+Object? _attribute(Model model, String attribute) {
+  try {
+    return model.getAttr<Object?>(attribute);
+  } on FormatException {
+    final raw = model.attributes[attribute];
+    if (raw == 'infinity' || raw == '-infinity') {
+      return raw;
+    }
+    rethrow;
+  }
+}
+
 Object? _value(Model model, String attribute, {bool raw = false}) {
   final value = raw
       ? model.attributes[attribute]
-      : model.getAttr<Object?>(attribute);
+      : _attribute(model, attribute);
   if (value == null) {
     return null;
   }
@@ -451,7 +476,7 @@ Future<Map<String, Object?>> _relatedValue(
       break;
     }
   }
-  final value = current?.getAttr<Object?>(column);
+  final value = current == null ? null : _attribute(current, column);
   return {
     [...path, column].join('.'): value is DateTime ? jsonDate(value) : value,
   };

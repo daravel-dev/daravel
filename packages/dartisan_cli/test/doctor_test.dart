@@ -1,3 +1,6 @@
+// The HTTP engines are experimental (#762).
+// ignore_for_file: experimental_member_use
+
 import 'dart:convert';
 import 'dart:io';
 
@@ -44,6 +47,28 @@ void main() {
     for (final c in checks)
       if (c.status == CheckStatus.notice) c.title,
   ];
+
+  group('HTTP_CANCEL_ON_TIMEOUT', () {
+    Future<List<String>> noticesWith(
+      String? mode, {
+      String env = 'production',
+    }) async => notices(
+      await diagnose({'APP_ENV': env, 'HTTP_CANCEL_ON_TIMEOUT': ?mode}),
+    ).where((title) => title.startsWith('HTTP_CANCEL_ON_TIMEOUT')).toList();
+
+    test('observe, set or not, is noted in production', () async {
+      for (final mode in [null, '', 'observe']) {
+        expect(await noticesWith(mode), [
+          'HTTP_CANCEL_ON_TIMEOUT=enforce is not set',
+        ], reason: '$mode');
+      }
+    });
+
+    test('enforce is not, nor is anything elsewhere', () async {
+      expect(await noticesWith('enforce'), isEmpty);
+      expect(await noticesWith(null, env: 'local'), isEmpty);
+    });
+  });
 
   group('HTTP_MAX_QUEUE_DELAY in production', () {
     Future<List<String>> noticesWith(String? delay) async => notices(
@@ -133,6 +158,203 @@ void main() {
         notices(checks).where((t) => t.startsWith('HTTP_MAX_QUEUE_DELAY')),
         isEmpty,
       );
+    });
+  });
+
+  group('Native:', () {
+    Future<List<(CheckStatus, String, String?)>> native(
+      Map<String, String> env, {
+      ServerTransport Function(Env env)? engine,
+    }) async => [
+      for (final check in await inProject(
+        () => DoctorCommand(() {
+          final builder = Application.configure(basePath: root.path).withEnv({
+            'APP_ENV': 'local',
+            'APP_KEY': 'base64:${base64.encode(List<int>.filled(32, 7))}',
+            'APP_PORT': '0',
+            'DB_DATABASE': p.join(root.path, 'database.sqlite'),
+            ...env,
+          });
+          if (engine != null) {
+            builder.withHttpEngine('native', engine);
+          }
+          return builder.create();
+        }).diagnose(),
+      ))
+        if (check.title.startsWith('Native:'))
+          (check.status, check.title, check.detail),
+    ];
+
+    test('an application without the package is served by dart:io', () async {
+      expect(await native({}), [
+        (
+          CheckStatus.ok,
+          'Native: HTTP is served by dart:io, the default',
+          null,
+        ),
+      ]);
+    });
+
+    test('names the package, what is behind it and the machine, whether or '
+        'not it is selected', () async {
+      final loads = (
+        CheckStatus.ok,
+        'Native: daravel_fake 1.2.3 loads on this machine',
+        'Library: fake_backend >=2.0.0 <3.0.0 (test_x64, glibc 2.39). '
+            'Experimental.',
+      );
+      expect(await native({}, engine: (_) => _Engine()), [
+        loads,
+        (
+          CheckStatus.ok,
+          'Native: HTTP is served by dart:io',
+          'DARAVEL_ENGINE=native selects the native engine.',
+        ),
+      ]);
+      expect(
+        await native({'DARAVEL_ENGINE': 'native'}, engine: (_) => _Engine()),
+        [
+          loads,
+          (
+            CheckStatus.ok,
+            'Native: HTTP is served by the native engine '
+                '(DARAVEL_ENGINE=native)',
+            null,
+          ),
+        ],
+      );
+    });
+
+    test('a library that does not load: dart:io serves, and why', () async {
+      final checks = await native({
+        'DARAVEL_ENGINE': 'native',
+      }, engine: (_) => _Engine('glibc 2.17 is older than 2.28.'));
+      expect(
+        [for (final (status, title, _) in checks) (status, title)],
+        [
+          (
+            CheckStatus.notice,
+            'Native: daravel_fake 1.2.3 does not run on this machine',
+          ),
+          (
+            CheckStatus.notice,
+            'Native: HTTP is served by dart:io, not by the native engine',
+          ),
+        ],
+      );
+      expect(checks.first.$3, startsWith('glibc 2.17 is older than 2.28.'));
+    });
+
+    test('a DARAVEL_ENGINE the server does not start with is an '
+        'error', () async {
+      final unknown = await native({
+        'DARAVEL_ENGINE': 'relic',
+      }, engine: (_) => _Engine());
+      expect(unknown.single.$1, CheckStatus.error);
+      expect(
+        unknown.single.$3,
+        startsWith('DARAVEL_ENGINE "relic" is not an HTTP engine: use io '),
+      );
+      final missing = await native({'DARAVEL_ENGINE': 'native'});
+      expect(missing.single.$1, CheckStatus.error);
+      expect(missing.single.$3, contains('dartisan install native'));
+    });
+
+    test('what the engine refuses is an error when it is selected, a note '
+        'when dart:io serves', () async {
+      for (final refusal in <Object>[
+        const EnvException('HTTP_NATIVE_INLINE_BODY is -1.'),
+        const ConfigException('HTTP_NATIVE_INLINE_BODY is refused.'),
+      ]) {
+        for (final (selected, status) in [
+          ('native', CheckStatus.error),
+          ('io', CheckStatus.notice),
+          ('', CheckStatus.notice),
+        ]) {
+          final checks = await native({
+            'DARAVEL_ENGINE': selected,
+          }, engine: (env) => throw refusal);
+          final reason = '$selected, ${refusal.runtimeType}';
+          expect(checks.single.$1, status, reason: reason);
+          expect(
+            checks.single.$3,
+            contains('HTTP_NATIVE_INLINE_BODY'),
+            reason: reason,
+          );
+        }
+      }
+    });
+
+    test('a trial bind that fails is a warning when the engine is selected, '
+        'a note when dart:io serves', () async {
+      for (final (selected, status) in [
+        ('native', CheckStatus.warning),
+        ('io', CheckStatus.notice),
+      ]) {
+        final checks = await native({
+          'DARAVEL_ENGINE': selected,
+        }, engine: (_) => _Engine(null, true));
+        expect(checks.single.$1, status, reason: selected);
+        expect(
+          checks.single.$2,
+          'Native: the trial bind of daravel_fake 1.2.3 on the loopback '
+          'address failed',
+        );
+        expect(checks.single.$3, contains('APP_HOST, which was not tried'));
+      }
+    });
+
+    test('an error names the engine that was asked for', () async {
+      final checks = await inProject(
+        () => DoctorCommand(
+          () => Application.configure(basePath: root.path)
+              .withEnv({
+                'APP_ENV': 'local',
+                'DARAVEL_ENGINE': 'other',
+                'DB_DATABASE': p.join(root.path, 'database.sqlite'),
+              })
+              .withHttpEngine(
+                'other',
+                (_) => throw const ConfigException('No key.'),
+              )
+              .create(),
+        ).diagnose(),
+      );
+      final check = checks.singleWhere((c) => c.title.startsWith('Native:'));
+      expect(check.status, CheckStatus.error);
+      expect(
+        check.title,
+        'Native: the server does not start with DARAVEL_ENGINE=other',
+      );
+      expect(check.detail, 'No key.');
+    });
+
+    test('the versions are those pub resolved for the project', () async {
+      for (final (name, version) in [
+        ('daravel_fake', '4.5.6'),
+        ('fake_backend', '2.1.1'),
+      ]) {
+        Directory(p.join(root.path, name)).createSync();
+        File(p.join(root.path, name, 'pubspec.yaml'))
+            .writeAsStringSync('name: $name\nversion: $version\n');
+      }
+      Directory(p.join(root.path, '.dart_tool')).createSync();
+      File(p.join(root.path, '.dart_tool', 'package_config.json'))
+          .writeAsStringSync(
+            jsonEncode({
+              'configVersion': 2,
+              'packages': [
+                for (final name in ['daravel_fake', 'fake_backend'])
+                  {'name': name, 'rootUri': '../$name', 'packageUri': 'lib/'},
+              ],
+            }),
+          );
+      final checks = await native({}, engine: (_) => _Engine());
+      expect(
+        checks.first.$2,
+        'Native: daravel_fake 4.5.6 loads on this machine',
+      );
+      expect(checks.first.$3, startsWith('Library: fake_backend 2.1.1 ('));
     });
   });
 
@@ -1164,8 +1386,7 @@ Future<void> main() async {
     });
 
     test('names the stores that serveWith refuses, store by store', () async {
-      // doctor keeps its own list (Application's is private): the two
-      // must agree on every setting and store.
+      // The two must agree on every setting and store.
       for (final setting in shared.keys) {
         for (final store in [
           'memory',
@@ -1215,6 +1436,229 @@ Future<void> main() async {
             expect(refused, contains('between them: $setting=$named.'));
           }
         }
+      }
+    });
+  });
+
+  group('what serve refuses, by the rule of the server:', () {
+    const shared = {
+      'CACHE_STORE': 'database',
+      'CACHE_LIMITER': 'database',
+      'QUEUE_UNIQUE_LOCK_STORE': 'database',
+    };
+    final names = RegExp(r'between them: (.*?)\. Point them');
+    final own = <String, CacheStore Function(Container c)>{
+      'shared': (c) => DatabaseStore(c.make<DatabaseManager>()),
+      'of each isolate': (_) => MemoryStore(),
+    };
+
+    AppFactory app(
+      Map<String, String> env, {
+      Map<String, CacheStore Function(Container c)> stores = const {},
+      String? idempotent,
+    }) => () {
+      var builder = Application.configure(basePath: root.path).withEnv({
+        'APP_ENV': 'local',
+        'APP_KEY': 'base64:${base64.encode(List<int>.filled(32, 7))}',
+        'APP_PORT': '0',
+        'DB_DATABASE': p.join(root.path, 'database.sqlite'),
+        ...env,
+      });
+      for (final MapEntry(key: name, value: make) in stores.entries) {
+        builder = builder.withCacheStore(name, make);
+      }
+      return builder
+          .withRouting(
+            api: (r) {
+              final route = r.post('/orders', (_) => Response.noContent());
+              if (idempotent != null) {
+                route.idempotent(store: idempotent);
+              }
+            },
+          )
+          .create();
+    };
+
+    /// What `serveWith` throws for the application, which it never serves:
+    /// two isolates over an in-memory database are refused after the stores.
+    Future<String> served(
+      Map<String, String> env, {
+      Map<String, CacheStore Function(Container c)> stores = const {},
+      String? idempotent,
+    }) async {
+      try {
+        await Application.serveWith(
+          app(
+            {...env, 'DB_DATABASE': ':memory:', 'LOG_CHANNEL': 'null'},
+            stores: stores,
+            idempotent: idempotent,
+          ),
+          host: '127.0.0.1',
+          port: 0,
+          isolates: 2,
+        );
+      } on ConfigException catch (error) {
+        return error.message;
+      } finally {
+        Container.setRoot(null);
+      }
+      fail('serveWith was to refuse the in-memory database');
+    }
+
+    test('the stores of APP_PROCESSES and APP_CLUSTERED', () async {
+      final seen = <String>{};
+      final wrong = <String>[];
+      for (final (mode, title) in [
+        ({'APP_PROCESSES': '2'}, 'APP_PROCESSES=2 with per-process state: '),
+        (
+          {'APP_CLUSTERED': 'true'},
+          'APP_CLUSTERED=true with state other instances would not see: ',
+        ),
+      ]) {
+        for (final name in ['memory', 'array', 'process', 'file']) {
+          for (final MapEntry(key: kind, value: make) in {
+            'built in': null,
+            ...own,
+          }.entries) {
+            for (final setting in [...shared.keys, 'idempotent']) {
+              final env = {
+                ...mode,
+                ...shared,
+                if (setting != 'idempotent') setting: name,
+              };
+              final stores = {name: ?make};
+              final idempotent = setting == 'idempotent' ? name : null;
+              final refused = names.firstMatch(
+                await served(env, stores: stores, idempotent: idempotent),
+              )?[1];
+              final checks = await inProject(
+                () => DoctorCommand(
+                  app(env, stores: stores, idempotent: idempotent),
+                ).diagnose(),
+              );
+              final said = [
+                for (final c in checks)
+                  if (c.status == CheckStatus.error &&
+                      c.title.startsWith(title))
+                    c.title.substring(title.length),
+              ].join();
+              if (said != (refused ?? '')) {
+                wrong.add(
+                  '${mode.keys.single} $setting=$name, $kind: '
+                  'serve [$refused], doctor [$said]',
+                );
+              }
+              seen.add('$kind: ${refused != null}');
+            }
+          }
+        }
+      }
+      expect(wrong, isEmpty);
+      expect(
+        seen,
+        containsAll(['built in: true', 'built in: false', 'shared: false']),
+      );
+    });
+
+    test('a store of your own called file that each isolate keeps is noted, '
+        'as serve warns', () async {
+      Future<List<String>> noted(
+        CacheStore Function(Container c)? make, [
+        Map<String, String> env = const {},
+      ]) async => notices(
+        await inProject(
+          () => DoctorCommand(
+            app(
+              {'APP_PROCESSES': '2', ...shared, 'CACHE_STORE': 'file', ...env},
+              stores: {'file': ?make},
+            ),
+          ).diagnose(production: true),
+        ),
+      ).where((title) => title.startsWith('APP_PROCESSES=2')).toList();
+
+      expect(await noted(own['of each isolate']), [
+        'APP_PROCESSES=2 with a cache store of your own called file',
+      ]);
+      expect(await noted(own['shared']), isEmpty);
+      expect(await noted(null), isEmpty);
+      expect(
+        await noted(own['of each isolate'], {
+          'APP_PROCESSES_ALLOW_UNSHARED_STATE': 'true',
+        }),
+        isEmpty,
+      );
+      expect(
+        await noted(own['of each isolate'], {'CACHE_LIMITER': 'process'}),
+        isEmpty,
+        reason: 'serve refuses, and does not come to the warning',
+      );
+    });
+
+    test('an in-memory SQLite database with an embedded worker', () async {
+      const title = 'In-memory SQLite cannot be shared across isolates';
+      for (final (env, refused) in [
+        (const <String, String>{}, false),
+        (const {'SERVER_EMBED_QUEUE': 'true'}, true),
+        (const {'SERVER_EMBED_SCHEDULER': 'true'}, true),
+      ]) {
+        final checks = await diagnose({
+          'APP_ISOLATES': '1',
+          'DB_DATABASE': ':memory:',
+          ...env,
+        });
+        expect(
+          titled(checks, CheckStatus.error).contains(title),
+          refused,
+          reason: '$env',
+        );
+      }
+    });
+
+    test('an embedded worker nothing registered', () async {
+      final checks = await diagnose({'SERVER_EMBED_WORKERS': 'nobody'});
+      final check = checks.singleWhere(
+        (c) => c.title == 'The embedded workers are refused',
+      );
+      expect(check.status, CheckStatus.error);
+      expect(check.detail, contains('Unknown embedded worker [nobody]'));
+    });
+
+    test('a shared store of your own called memory keeps what a JWT guard '
+        'and an idempotent route need', () async {
+      for (final MapEntry(key: kind, value: make) in own.entries) {
+        final checks = await inProject(
+          () => DoctorCommand(
+            () => Application.configure(basePath: root.path)
+                .withEnv({
+                  'APP_ENV': 'production',
+                  'APP_KEY': 'base64:${base64.encode(List<int>.filled(32, 7))}',
+                  'APP_PORT': '0',
+                  'DB_DATABASE': p.join(root.path, 'database.sqlite'),
+                  'CACHE_STORE': 'memory',
+                })
+                .withCacheStore('memory', make)
+                .withAuth(
+                  (auth) => auth.jwt<DoctorUser>(
+                    'jwt',
+                    ModelUserProvider<DoctorUser>(DoctorUser.definition),
+                  ),
+                )
+                .withRouting(
+                  api: (r) => r
+                      .post('/orders', (_) => Response.noContent())
+                      .idempotent(),
+                )
+                .create(),
+          ).diagnose(),
+        );
+        expect(
+          titled(
+            checks,
+            CheckStatus.warning,
+          ).where((title) => title.contains('memory cache store')),
+          hasLength(kind == 'shared' ? 0 : 2),
+          reason: kind,
+        );
       }
     });
   });
@@ -1454,6 +1898,94 @@ Future<void> main() async {
       titled(await diagnose({'APP_ENV': 'production'}), CheckStatus.warning),
       isNot(contains(startsWith('JWT denylist'))),
     );
+  });
+
+  test('production: answers of idempotent routes in a volatile cache store '
+      'warn', () async {
+    Future<List<String>> warnings(
+      Map<String, String> env, {
+      String? store,
+    }) async => [
+      for (final title in titled(
+        await inProject(
+          () => DoctorCommand(
+            () => Application.configure(basePath: root.path)
+                .withEnv({
+                  'APP_ENV': 'production',
+                  'APP_KEY': 'base64:${base64.encode(List<int>.filled(32, 7))}',
+                  'APP_PORT': '0',
+                  'DB_DATABASE': p.join(root.path, 'database.sqlite'),
+                  ...env,
+                })
+                .withRouting(
+                  api: (r) => r
+                      .post('/orders', (_) => Response.noContent())
+                      .idempotent(store: store),
+                )
+                .create(),
+          ).diagnose(),
+        ),
+        CheckStatus.warning,
+      ))
+        if (title.startsWith('Idempotent')) title,
+    ];
+    // Unset is the process store.
+    expect(await warnings(const {}), [
+      'Idempotent routes in the process cache store in production',
+    ]);
+    expect(await warnings(const {'CACHE_STORE': 'database'}), isEmpty);
+    expect(await warnings(const {}, store: 'database'), isEmpty);
+    expect(await warnings(const {'CACHE_STORE': 'database'}, store: 'memory'), [
+      'Idempotent routes in the memory cache store in production',
+    ]);
+    // Without such a route the store does not matter.
+    expect(
+      titled(await diagnose({'APP_ENV': 'production'}), CheckStatus.warning),
+      isNot(contains(startsWith('Idempotent'))),
+    );
+  });
+
+  test('production: an idempotent route that a guest may call without a '
+      'throttle is a notice', () async {
+    Future<Iterable<DoctorCheck>> notices(
+      List<String> middleware, {
+      bool global = false,
+    }) async => (await inProject(
+      () => DoctorCommand(
+        () => Application.configure(basePath: root.path)
+            .withEnv({
+              'APP_ENV': 'production',
+              'APP_KEY': 'base64:${base64.encode(List<int>.filled(32, 7))}',
+              'APP_PORT': '0',
+              'DB_DATABASE': p.join(root.path, 'database.sqlite'),
+              'CACHE_STORE': 'database',
+            })
+            .withMiddleware((m) {
+              m.group('limited', ['throttle:60,1']);
+              if (global) {
+                m.use([
+                  ThrottleMiddleware.fromParams(const ['60', '1']),
+                ]);
+              }
+            })
+            .withRouting(
+              api: (r) => r
+                  .post('/orders', (_) => Response.noContent())
+                  .middleware(middleware)
+                  .idempotent(),
+            )
+            .create(),
+      ).diagnose(),
+    )).where((check) => check.title.startsWith('Idempotent'));
+
+    final open = (await notices(const [])).single;
+    expect(open.status, CheckStatus.notice);
+    expect(open.title, 'Idempotent route without throttle or auth');
+    expect(open.detail, contains('POST /api/orders'));
+    expect(await notices(const ['throttle:60,1']), isEmpty);
+    expect(await notices(const ['limited']), isEmpty);
+    expect(await notices(const ['auth']), isEmpty);
+    expect(await notices(const [], global: true), isEmpty);
   });
 
   test('production: header and multipart limits turned off warn', () async {
@@ -2780,4 +3312,31 @@ final class DoctorUser extends Model with AuthenticatableModel {
 
   @override
   ModelDefinition<DoctorUser> get modelDefinition => DoctorUser.definition;
+}
+
+/// An engine that says why it cannot serve, and is never asked to.
+final class _Engine implements ServerTransport {
+  _Engine([this.reason, this.trialFails = false]);
+
+  final String? reason;
+  final bool trialFails;
+
+  @override
+  ServerTransportInfo get info => const ServerTransportInfo(
+    package: 'daravel_fake',
+    version: '1.2.3',
+    backend: 'fake_backend',
+    backendVersion: '>=2.0.0 <3.0.0',
+    platform: 'test_x64, glibc 2.39',
+  );
+
+  @override
+  Future<String?> unavailableReason() async =>
+      trialFails ? throw const SocketException('No address') : reason;
+
+  @override
+  Future<ServerTransportListener> bind(
+    ServeOptions options,
+    void Function(ServerTransportExchange exchange) onExchange,
+  ) => throw StateError('doctor starts no server');
 }

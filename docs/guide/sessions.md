@@ -88,10 +88,24 @@ the route, which answers `419`. Exempt it with `withSession(csrfExcept:
 | `SESSION_TABLE`, `SESSION_CONNECTION` | `sessions`, default | The `database` driver's table and connection; `SESSION_CONNECTION` is the Redis connection of the `redis` driver |
 | `SESSION_STORE` | `CACHE_STORE` | The cache store of the `cache` driver, Laravel's `session.store` |
 | `SESSION_PATH`, `SESSION_DOMAIN` | `/`, none | Cookie scope |
-| `SESSION_SECURE_COOKIE`, `SESSION_HTTP_ONLY`, `SESSION_SAME_SITE` | `false`, `true`, `lax` | Cookie flags; `SESSION_SAME_SITE=none` needs the secure flag, and under `APP_ENV=production` an `https` `APP_URL` without `SESSION_SECURE_COOKIE=true` logs a warning at boot (a failure of `doctor --production`) |
+| `SESSION_SECURE_COOKIE`, `SESSION_HTTP_ONLY`, `SESSION_SAME_SITE` | `true` with an `https` `APP_URL`, else `false`; `true`; `lax` | Cookie flags; `SESSION_SAME_SITE=none` needs the secure flag, and under `APP_ENV=production` an `https` `APP_URL` with `SESSION_SECURE_COOKIE=false` logs a warning at boot (a failure of `doctor --production`) |
 | `SESSION_ENCRYPT` | `false` | Store the payload encrypted with `Crypt`, as Laravel's `EncryptedStore` (`Crypt::encrypt(serialize($attributes))`) |
 | `SESSION_PARTITIONED_COOKIE` | `false` | `Partitioned` (CHIPS) on the session and `XSRF-TOKEN` cookies, for an application embedded in another site |
 | `SESSION_SERIALIZATION` | `php`, `json` with `COMPAT_LARAVEL_VERSION=13` | Format of new sessions, Laravel's `session.serialization` |
+
+`null` in `SESSION_SECURE_COOKIE`, `SESSION_HTTP_ONLY` or `SESSION_DOMAIN`
+means that it is not set, as in Laravel.
+
+Without `SESSION_SECURE_COOKIE`, the session, `XSRF-TOKEN` and remember-me
+cookies are Secure when `APP_URL` starts with `https://` (before 1.31 they were not). A
+browser drops a Secure cookie that arrives over plain `http`, so a site that
+is reached that way while `APP_URL` says `https` starts a new session on
+every request, and its forms answer `419`: serve it over `https` only, or
+set `SESSION_SECURE_COOKIE=false`. What counts is the scheme the browser
+uses: behind a proxy that terminates TLS the browser is on `https`, and the
+cookie works. Before 1.31 `dartisan install session` wrote
+`SESSION_SECURE_COOKIE=false` to `.env`: remove that line where the site
+runs on `https`.
 
 Both formats are always read, and a stored session is written back in the
 format it has, so Daravel never logs anyone out of a Laravel application
@@ -153,19 +167,53 @@ isolate, and a server of several warns of them; with `APP_PROCESSES` above
 each process keeps ([Operations](operations.md#app_isolatesauto)). Laravel offers the same handler (`CacheBasedSessionHandler`) through
 its `apc`, `memcached`, `dynamodb` and `redis` drivers.
 
-While a `redis`, `tiered` or `file` store cannot be read, a visitor who sent a
-session cookie is not taken for a guest. A request that asks a session guard
-for the user (`auth`, `Auth.user()`, a feature flag, an MCP request,
-`throttle` without a key of its own), logs out, or changed its session gets
-`503 Service Unavailable`. Any other page is served without a user, writes
-nothing and leaves the browser's cookies alone, so its visitor is still logged
-in once the store is back. A `POST` behind the CSRF check is refused with a
-`419`, since the token cannot be compared. A login makes a new session, as
-always: its cookie takes the place of the one whose session could not be read,
-also when the store is back before the response, or when the request then ends
-with an error. With `SESSION_DRIVER=database`, and with `cache` on the
-`database` store, every request that starts a session fails with a `500` while
-the database cannot be read.
+#### When the store is gone
+
+While the store of the `redis` or `cache` driver cannot be read, what a
+session holds is not known, and it is not taken for an empty one. A request
+that reads or changes its session (`Auth.check()`, the `auth` middleware, a
+CSRF token in a form, every `POST` behind `csrf`) gets
+`503 Service Unavailable`. A page of the `web` group that never touches it
+is served, and a warning is logged. The middleware of the route count too:
+`throttle` without a key of its own asks who the user is, to count for the
+user and not the address,
+so with `AUTH_GUARD=web` a page behind it is a `503`, for a
+guest as well. Neither writes to the store or sets a
+cookie, so everyone is still logged in once the store is back.
+`request.session.isUnavailable` lets a page do without:
+
+```dart
+router.get('/', (request) async => {
+  'name': request.session.isUnavailable
+      ? null
+      : request.session.get<String>('name'),
+});
+```
+
+Two things work all the same:
+
+- A visitor with a valid remember cookie is known by it, until the session can
+  be read again. Nothing is written, and the cookies stay as they are.
+- A login makes a new session with a new id, once the store takes it (else it
+  is a `503`). The old one is not touched and stays valid until its lifetime
+  is over; what it held, a cart or the user of another guard, is not in the
+  new one. A login form behind `csrf` still gets the `503`.
+
+A logout gets the `503`, since the session cannot be ended.
+
+When the store is lost between the read and the save at the end of the
+request, the route has run. A request that changed its session (a login, a
+cart, a flashed message) then gets `503` without a cookie, since the change
+is lost and the route's answer says otherwise; what the route did elsewhere,
+in the database, stays done. So does a new visitor, whose session was never
+stored. A request that left its session as it was gets its answer, and a
+warning is logged. Behind a store that takes no writes (a Redis replica),
+this is what every request sees.
+
+Behind a load balancer, none of this is reached while `/up/ready` fails:
+with sessions in Redis, a server leaves the rotation when Redis is down
+([Redis](redis.md)). Set `REDIS_HEALTH_CRITICAL=false` to go on serving the
+pages that do without a session.
 
 ## The session
 
@@ -235,6 +283,14 @@ Every driver of the framework does this in one step (`SET ... XX` in Redis, an
 there a moment is left between the look and the write. A `SessionHandler` of
 your own does it by implementing `ReplacingSessionHandler`; for one that does
 not, the session is read again before it is written.
+
+Log in, log out and call `regenerate(destroy: true)` outside `DB.transaction`.
+With the `database` driver, or the `cache` driver on a `database` store, a
+transaction that rolls back brings the session back under its old id, and a
+copy of the old cookie works again. After a `regenerate(destroy: true)` the
+visitor stays on that old id too: what the request puts in the session after
+the rollback, such as a flash message, is not saved, and the response sets no
+session cookie.
 
 ### Read-only sessions for polling routes
 
@@ -366,8 +422,9 @@ say), with the same new session id and token.
 `attempt(..., remember: true)` also writes Laravel's `remember_web_<sha1>`
 cookie, which needs a nullable `remember_token` column and logs the user in
 on either application once the session is gone; `logout` forgets it and
-changes the token. `guard.viaRemember` tells whether this
-request's user came from that cookie.
+changes the token. A login without `remember` forgets the cookie when it names
+another user, which Laravel does not; one of the same user stays.
+`guard.viaRemember` tells whether this request's user came from that cookie.
 
 A failed validation in the `web` group sends a browser or an Inertia visit
 back, 303 after an Inertia PUT, PATCH or DELETE, with `session.errors` and
@@ -420,6 +477,48 @@ client used (behind a trusted proxy, the forwarded ones,
 `request.isSameOrigin(url)`), so an `http` page of an `https` site is not kept
 either. `redirectIntended` follows only a path of this site (one `/`, not `//`)
 or a URL of its origin, and goes to the fallback otherwise.
+
+### After a password change
+
+A new password does not end the sessions the user has on other devices: they
+stay logged in, whoever holds them, until they log out or the session runs out.
+Daravel has no `AuthenticateSession` middleware or `logoutOtherDevices()` yet.
+End them in the route that changes the password. With
+`SESSION_DRIVER=database` each row names its user: the default guard's, or, when
+that is no session guard, the one a session guard logged in. With session guards
+over different tables of users, the id alone does not say which table it is from:
+
+<!-- include: packages/daravel_session/test/guide_examples_test.dart#session-password -->
+```dart
+// lib/app/http/controllers/password_controller.dart
+final class PasswordController {
+  Future<Object?> update(Request request) async {
+    final data = await request.validate({
+      'current_password': Rules.required().currentPassword(guard: 'web'),
+      'password': Rules.required().string().min(8).confirmed(),
+    });
+    final user = (await Auth.guard('web').user())! as User;
+    user
+      ..setAttr('password', await Hash.make(data.string('password')))
+      // "Remember me" cookies of every device.
+      ..setAttr('remember_token', Str.random(60));
+    await user.save();
+    // Every other device: SESSION_DRIVER=database.
+    await DB
+        .table('sessions')
+        .where('user_id', user.authIdentifier)
+        .where('id', '!=', request.session.id)
+        .delete();
+    return Response.back(request);
+  }
+}
+```
+<!-- /include -->
+
+A request that such a device has running at that moment does not bring its
+session back. The other drivers keep no list of a user's sessions. API tokens
+are apart: `Auth.tokenGuard().revokeAll(user)` deletes them, and a JWT is valid
+until it expires.
 
 ## Not covered
 

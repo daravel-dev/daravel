@@ -1,0 +1,497 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:isolate';
+
+import 'package:daravel/daravel.dart';
+import 'package:daravel/src/server/crash_window.dart';
+import 'package:test/test.dart';
+
+import 'support/free_port.dart';
+
+/// `maxCrashesPerMinute` means the same in both supervisors (#994): the
+/// crash that reaches it stops the server with exit code 1, the ones before
+/// it are started again. Each is driven to exactly that crash.
+void main() {
+  test('both supervisors have the same default', () {
+    final isolates = Supervisor(crashingApp, const ServeOptions());
+    final processes = ProcessSupervisor(
+      executable: 'unused',
+      arguments: const [],
+      options: const ServeOptions(),
+      processes: 1,
+      logger: Logger(minimumLevel: LogLevel.critical),
+    );
+    expect(isolates.maxCrashesPerMinute, 5);
+    expect(processes.maxCrashesPerMinute, isolates.maxCrashesPerMinute);
+  });
+
+  for (final limit in [1, 3]) {
+    test(
+      'Supervisor (isolates) stops at crash $limit of $limit',
+      () => _expectStopsAt(limit, _Isolates.start),
+      timeout: const Timeout(Duration(minutes: 2)),
+      // At the first crash nothing is asked of the port afterwards.
+      onPlatform: limit == 1
+          ? null
+          : const {
+              'windows': Skip(
+                'dart:io there leaves some new connections unanswered once '
+                'an isolate has crashed',
+              ),
+            },
+    );
+
+    test(
+      'ProcessSupervisor stops at crash $limit of $limit',
+      () => _expectStopsAt(limit, _Processes.start),
+      timeout: const Timeout(Duration(minutes: 2)),
+    );
+  }
+
+  group('the crashes of one minute', () {
+    late Duration now;
+    setUp(() => now = Duration.zero);
+    CrashWindow window(int max) => CrashWindow(max, elapsed: () => now);
+    Duration? crash(CrashWindow crashes, Duration at) {
+      now = at;
+      return crashes.add();
+    }
+
+    test('are restarted after 1, 2, 4 and 8 seconds; the fifth is not', () {
+      final crashes = window(5);
+      expect(
+        [for (var i = 0; i < 5; i++) crash(crashes, Duration(seconds: i))],
+        const [
+          Duration(seconds: 1),
+          Duration(seconds: 2),
+          Duration(seconds: 4),
+          Duration(seconds: 8),
+          null,
+        ],
+      );
+      expect(crashes.length, 5);
+    });
+
+    test('wait 32 seconds at most', () {
+      final crashes = window(100);
+      final waits = [
+        for (var i = 0; i < 20; i++) crash(crashes, Duration(seconds: i)),
+      ];
+      expect(waits.skip(5), everyElement(const Duration(seconds: 32)));
+    });
+
+    test('are forgotten a whole minute later, and by a clear', () {
+      const minute = Duration(minutes: 1);
+      const moment = Duration(milliseconds: 1);
+      final crashes = window(2);
+      expect(crash(crashes, Duration.zero), const Duration(seconds: 1));
+      // A minute later to the moment: outside the minute.
+      expect(crash(crashes, minute), const Duration(seconds: 1));
+      crashes.clear();
+      expect(crash(crashes, minute), const Duration(seconds: 1));
+      expect(crash(crashes, minute * 2 - moment), isNull);
+    });
+  });
+
+  group('ProcessSupervisor', () {
+    late MemoryHandler log;
+    late List<_FakeChild> children;
+    late List<(Duration, _FakeTimer)> timers;
+
+    /// Whether the executable is gone.
+    late bool gone;
+    late ServerSocket listener;
+    setUp(() async {
+      log = MemoryHandler();
+      children = [];
+      timers = [];
+      gone = false;
+      listener = await ServerSocket.bind('127.0.0.1', 0);
+      addTearDown(listener.close);
+      listener.listen((socket) => socket.destroy());
+    });
+
+    ProcessSupervisor supervisor() {
+      final made = ProcessSupervisor(
+        executable: 'unused',
+        arguments: const [],
+        options: ServeOptions(host: '127.0.0.1', port: listener.port),
+        processes: 1,
+        logger: Logger(handlers: [log]),
+        handleSignals: false,
+        startProcess:
+            (executable, arguments, {workingDirectory, environment}) async {
+              if (gone) {
+                throw const ProcessException('unused', [], 'no such file');
+              }
+              children.add(_FakeChild());
+              return children.last;
+            },
+      );
+      addTearDown(made.stop);
+      return made;
+    }
+
+    /// Runs [body] with the restarts' timers, those of whole seconds, in the
+    /// test's hands.
+    Future<void> withTimers(Future<void> Function() body) => runZoned(
+      body,
+      zoneSpecification: ZoneSpecification(
+        createTimer: (self, parent, zone, duration, callback) {
+          if (duration < const Duration(seconds: 1) ||
+              duration.inSeconds > 16) {
+            return parent.createTimer(zone, duration, callback);
+          }
+          final timer = _FakeTimer(() => zone.runGuarded(callback));
+          timers.add((duration, timer));
+          return timer;
+        },
+      ),
+    );
+
+    List<int> delays() => [
+      for (final (duration, _) in timers) duration.inSeconds,
+    ];
+
+    test(
+      'a restart that cannot start the program is a crash, tried again '
+      'after a longer delay',
+      () => withTimers(() async {
+        final server = supervisor();
+        await server.start();
+        timers.clear();
+        gone = true;
+        children.single.exit(1);
+        await pumpEventQueue();
+        expect(delays(), [1]);
+        timers.last.$2.fire();
+        await pumpEventQueue();
+        expect(delays(), [1, 2]);
+        expect(server.exitCode, 0);
+        // It is back: the third try starts it.
+        gone = false;
+        timers.last.$2.fire();
+        await pumpEventQueue();
+        expect(children, hasLength(2));
+        expect(delays(), [1, 2]);
+        expect(log.hasLogged(LogLevel.error, 'could not be started'), isTrue);
+      }),
+    );
+
+    test(
+      'gives up on a program that never starts again',
+      () => withTimers(() async {
+        final server = supervisor();
+        await server.start();
+        timers.clear();
+        gone = true;
+        children.single.exit(1);
+        await pumpEventQueue();
+        for (var i = 0; i < 4; i++) {
+          timers.last.$2.fire();
+          await pumpEventQueue();
+        }
+        expect(delays(), [1, 2, 4, 8]);
+        await server.done.timeout(const Duration(seconds: 5));
+        expect(server.exitCode, 1);
+      }),
+    );
+
+    test(
+      'a stop cancels the restart that waits',
+      () => withTimers(() async {
+        final server = supervisor();
+        await server.start();
+        timers.clear();
+        children.single.exit(1);
+        await pumpEventQueue();
+        final restart = timers.single.$2;
+        expect(restart.isActive, isTrue);
+        await server.stop();
+        expect(restart.isActive, isFalse);
+        expect(children, hasLength(1));
+      }),
+    );
+  });
+
+  test('Supervisor: a respawn that cannot spawn its isolate is a crash, '
+      'tried again; a stop cancels the one that waits', () async {
+    final log = MemoryHandler();
+    // A factory that can be sent to an isolate until the test puts a port in
+    // what it captures.
+    final captured = <Object>[];
+    final supervisor = Supervisor(
+      _factory(captured),
+      ServeOptions(
+        host: '127.0.0.1',
+        port: await freePort(),
+        isolates: 1,
+        handleSignals: false,
+        readyTimeout: const Duration(seconds: 60),
+      ),
+      logger: Logger(handlers: [log]),
+    );
+    addTearDown(supervisor.stop);
+    final timers = <Timer>[];
+    await runZoned(
+      () async {
+        await supervisor.start();
+        final unsendable = ReceivePort();
+        addTearDown(unsendable.close);
+        captured.add(unsendable);
+        final server = _Isolates(supervisor, supervisor.ports.single);
+        await server.crash();
+        final deadline = DateTime.now().add(const Duration(seconds: 20));
+        while (!log.hasLogged(LogLevel.warning, 'respawning in 2s') &&
+            DateTime.now().isBefore(deadline)) {
+          await Future<void>.delayed(const Duration(milliseconds: 20));
+        }
+        expect(log.hasLogged(LogLevel.error, 'Respawn of worker 0'), isTrue);
+        expect(log.hasLogged(LogLevel.warning, 'respawning in 2s'), isTrue);
+        final waiting = timers.last;
+        expect(waiting.isActive, isTrue);
+        await supervisor.stop();
+        expect(waiting.isActive, isFalse);
+      },
+      zoneSpecification: ZoneSpecification(
+        createTimer: (self, parent, zone, duration, callback) {
+          final timer = parent.createTimer(zone, duration, callback);
+          if (duration == const Duration(seconds: 2)) {
+            timers.add(timer);
+          }
+          return timer;
+        },
+      ),
+    );
+  }, timeout: const Timeout(Duration(minutes: 2)));
+}
+
+ApplicationFactory _factory(List<Object> captured) => () {
+  // Read, so that the closure holds it.
+  captured.length;
+  return crashingApp();
+};
+
+final class _FakeTimer implements Timer {
+  _FakeTimer(this._callback);
+
+  final void Function() _callback;
+
+  void fire() {
+    if (isActive) {
+      isActive = false;
+      _callback();
+    }
+  }
+
+  @override
+  bool isActive = true;
+
+  @override
+  void cancel() => isActive = false;
+
+  @override
+  int get tick => isActive ? 0 : 1;
+}
+
+/// A server under a supervisor whose only worker the test crashes.
+abstract interface class _Crashing {
+  Future<void> crash();
+
+  /// Completes once the worker that crashed was replaced.
+  Future<void> replaced();
+  Future<void> get done;
+  int get exitCode;
+}
+
+Future<void> _expectStopsAt(
+  int limit,
+  Future<_Crashing> Function(int limit) start,
+) async {
+  final server = await start(limit);
+  var stopped = false;
+  unawaited(server.done.then((_) => stopped = true));
+  for (var crash = 1; crash < limit; crash++) {
+    await server.crash();
+    await server.replaced().timeout(const Duration(seconds: 40));
+    expect(stopped, isFalse, reason: 'stopped at crash $crash of $limit');
+    expect(server.exitCode, 0);
+  }
+  await server.crash();
+  await server.done.timeout(
+    const Duration(seconds: 20),
+    onTimeout: () => fail('still running after crash $limit of $limit'),
+  );
+  expect(server.exitCode, 1);
+}
+
+Application crashingApp() =>
+    Application.configure(basePath: Directory.systemTemp.path)
+        .withEnv({'APP_ENV': 'testing', 'DB_DATABASE': ':memory:'})
+        .withLogLevel(LogLevel.critical)
+        .withRouting(
+          apiPrefix: '',
+          api: (router) => router
+            ..get('/whoami', (_) => '${Isolate.current.hashCode}')
+            ..get('/crash', (_) {
+              Timer(const Duration(milliseconds: 50), Isolate.exit);
+              return 'crashing';
+            }),
+        )
+        .create();
+
+final class _Isolates implements _Crashing {
+  _Isolates(this.supervisor, this.port);
+
+  static Future<_Isolates> start(int limit) async {
+    final port = await freePort();
+    final supervisor = Supervisor(
+      crashingApp,
+      ServeOptions(
+        host: '127.0.0.1',
+        port: port,
+        isolates: 1,
+        handleSignals: false,
+        shutdownTimeout: const Duration(seconds: 5),
+        readyTimeout: const Duration(seconds: 60),
+      ),
+      logger: Logger(minimumLevel: LogLevel.critical),
+      maxCrashesPerMinute: limit,
+    );
+    addTearDown(supervisor.stop);
+    await supervisor.start();
+    return _Isolates(supervisor, port);
+  }
+
+  final Supervisor supervisor;
+  final int port;
+  String? _crashed;
+
+  /// No kept-alive connection: those of a dead isolate stay open.
+  Future<String?> _get(String path) async {
+    final client = HttpClient();
+    try {
+      final request = await client.getUrl(
+        Uri.parse('http://127.0.0.1:$port$path'),
+      );
+      final response = await request.close().timeout(
+        const Duration(seconds: 2),
+      );
+      return await utf8.decodeStream(response);
+    } on IOException {
+      return null;
+    } on TimeoutException {
+      return null;
+    } finally {
+      client.close(force: true);
+    }
+  }
+
+  @override
+  Future<void> crash() async {
+    _crashed = await _get('/whoami');
+    expect(_crashed, isNotNull);
+    expect(await _get('/crash'), 'crashing');
+  }
+
+  @override
+  Future<void> replaced() async {
+    while (true) {
+      final now = await _get('/whoami');
+      if (now != null && now != _crashed) {
+        return;
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+    }
+  }
+
+  @override
+  Future<void> get done => supervisor.done;
+
+  @override
+  int get exitCode => supervisor.exitCode;
+}
+
+final class _Processes implements _Crashing {
+  static Future<_Processes> start(int limit) async {
+    // Something listens on the port of the child: it is ready.
+    final listener = await ServerSocket.bind('127.0.0.1', 0);
+    addTearDown(listener.close);
+    listener.listen((socket) => socket.destroy());
+    final server = _Processes();
+    final supervisor = server.supervisor = ProcessSupervisor(
+      executable: 'unused',
+      arguments: const [],
+      options: ServeOptions(
+        host: '127.0.0.1',
+        port: listener.port,
+        shutdownTimeout: const Duration(seconds: 5),
+      ),
+      processes: 1,
+      logger: Logger(minimumLevel: LogLevel.critical),
+      maxCrashesPerMinute: limit,
+      handleSignals: false,
+      startProcess:
+          (executable, arguments, {workingDirectory, environment}) async {
+            final child = _FakeChild();
+            server.children.add(child);
+            return child;
+          },
+    );
+    addTearDown(supervisor.stop);
+    await supervisor.start();
+    return server;
+  }
+
+  late final ProcessSupervisor supervisor;
+  final List<_FakeChild> children = [];
+
+  @override
+  Future<void> crash() async => children.last.exit(1);
+
+  @override
+  Future<void> replaced() async {
+    final crashed = children.length;
+    while (children.length == crashed) {
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+    }
+  }
+
+  @override
+  Future<void> get done => supervisor.done;
+
+  @override
+  int get exitCode => supervisor.exitCode;
+}
+
+final class _FakeChild implements Process {
+  final Completer<int> _exit = Completer<int>();
+
+  void exit(int code) {
+    if (!_exit.isCompleted) {
+      _exit.complete(code);
+    }
+  }
+
+  @override
+  int get pid => 1;
+
+  @override
+  Future<int> get exitCode => _exit.future;
+
+  @override
+  Stream<List<int>> get stdout => const Stream<List<int>>.empty();
+
+  @override
+  Stream<List<int>> get stderr => const Stream<List<int>>.empty();
+
+  @override
+  IOSink get stdin => throw UnsupportedError('no stdin in a fake child');
+
+  @override
+  bool kill([ProcessSignal signal = ProcessSignal.sigterm]) {
+    exit(0);
+    return true;
+  }
+}

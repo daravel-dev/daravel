@@ -325,8 +325,20 @@ final class S3Client {
   ) async {
     final builder = BytesBuilder(copy: false);
     await readBody(response, builder.add, target, method: method);
-    return utf8.decode(builder.takeBytes(), allowMalformed: true);
+    return _text(builder.takeBytes(), allowMalformed: true);
   }
+
+  /// The XML of an answer. `dart:io` offers gzip with every request, and some
+  /// servers (MinIO) then compress what they say themselves; XML never starts
+  /// with these two bytes. Only here, and not by asking for no compression:
+  /// an object that is gzip itself has to come back as it is stored.
+  static String _text(List<int> body, {bool allowMalformed = false}) =>
+      utf8.decode(
+        body.length > 2 && body[0] == 0x1f && body[1] == 0x8b
+            ? gzip.decode(body)
+            : body,
+        allowMalformed: allowMalformed,
+      );
 
   /// Uploads an object.
   Future<void> putObject(
@@ -378,7 +390,7 @@ final class S3Client {
     );
     // A copy can fail after the 200 has been sent: S3 then answers with an
     // <Error> body.
-    final text = utf8.decode(result.body, allowMalformed: true);
+    final text = _text(result.body, allowMalformed: true);
     if (text.contains('<Error>')) {
       throw S3Exception(
         'S3 copy $from → $to: ${xmlValue(text, 'Message') ?? 'failed'}',
@@ -419,7 +431,7 @@ final class S3Client {
         },
         body: body,
       );
-      for (final error in xmlBlocks(utf8.decode(result.body), 'Error')) {
+      for (final error in xmlBlocks(_text(result.body), 'Error')) {
         if (xmlValue(error, 'Key') case final String key) {
           failed.add(key);
         }
@@ -445,7 +457,7 @@ final class S3Client {
           'continuation-token': ?token,
         },
       );
-      final xml = utf8.decode(result.body);
+      final xml = _text(result.body);
       for (final block in xmlBlocks(xml, 'Contents')) {
         if (xmlValue(block, 'Key') case final String key) {
           keys.add(key);
@@ -474,7 +486,7 @@ final class S3Client {
       query: const {'uploads': ''},
       headers: headers,
     );
-    final id = xmlValue(utf8.decode(result.body), 'UploadId');
+    final id = xmlValue(_text(result.body), 'UploadId');
     if (id == null) {
       throw S3Exception(
         'S3 multipart upload of $key: no UploadId in the response.',
@@ -526,7 +538,7 @@ final class S3Client {
       body: body,
     );
     // Like a copy, completion reports late failures in a 200 body.
-    final text = utf8.decode(result.body, allowMalformed: true);
+    final text = _text(result.body, allowMalformed: true);
     if (text.contains('<Error>')) {
       throw S3Exception(
         'S3 multipart upload of $key: ${xmlValue(text, 'Message') ?? 'failed'}',

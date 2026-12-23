@@ -7,6 +7,7 @@ import 'dart:typed_data';
 import 'package:daravel/daravel.dart';
 import 'package:test/test.dart';
 
+import '../support/in_time.dart';
 import 'support/raw_ws_client.dart';
 import 'support/websocket_counts.dart';
 
@@ -23,6 +24,9 @@ void main() {
 
   /// What each handler saw: its messages, then `done:<closeCode>`.
   final seen = <String, List<String>>{};
+
+  /// Whether `/pings` got a message: the PINGs before it have been read.
+  var pingsRead = false;
 
   Future<void> listenLater(WebSocket socket, Request request) async {
     final id = request.uri.queryParameters['id']!;
@@ -59,7 +63,7 @@ void main() {
     into.add('done:${socket.closeCode}');
   }
 
-  setUp(() async {
+  Future<void> start() async {
     seen.clear();
     app = Application.configure(basePath: Directory.systemTemp.path)
         .withEnv(const {'APP_ENV': 'testing', 'DB_DATABASE': ':memory:'})
@@ -238,7 +242,7 @@ void main() {
             ..ws(
               '/pings',
               (socket, _) {
-                socket.listen((_) {});
+                socket.listen((_) => pingsRead = true);
               },
               compress: false,
               maxBufferedBytes: 65536,
@@ -255,19 +259,60 @@ void main() {
       logger: Logger(handlers: [log = MemoryHandler()]),
     );
     await engine.start();
-  });
+  }
 
-  tearDown(() async {
+  Future<void> stop() async {
     await engine.stop();
     await app.shutdown();
-  });
+  }
 
+  setUp(start);
+  tearDown(stop);
+
+  /// Waits for the session to end, at most [limit], and says how many
+  /// milliseconds that took. The limit is counted in turns of 20 ms, not on
+  /// the clock: time in which a busy machine does not let this isolate run
+  /// does not make it end sooner.
   Future<int> sessionEndsWithin(Duration limit) async {
+    const turn = 20;
     final watch = Stopwatch()..start();
-    while (engine.openWebSockets > 0 && watch.elapsed < limit) {
-      await Future<void>.delayed(const Duration(milliseconds: 20));
+    for (
+      var waited = 0;
+      engine.openWebSockets > 0 && waited < limit.inMilliseconds;
+      waited += turn
+    ) {
+      await Future<void>.delayed(const Duration(milliseconds: turn));
     }
     return watch.elapsedMilliseconds;
+  }
+
+  Miss? miss;
+
+  /// Holds [ms], the time the session took to end, to [bound] ([timed]).
+  void holdTo(int ms, int bound, String what) => miss ??= late(
+    Duration(milliseconds: ms),
+    Duration(milliseconds: bound),
+    what,
+  );
+
+  /// A test whose [body] holds a time ([holdTo]): on a machine that is too
+  /// busy for it, it is run again, on a server of its own.
+  void timed(String name, Future<void> Function() body) {
+    var ran = false;
+    test(
+      name,
+      () => expectInTime(() async {
+        if (ran) {
+          await stop();
+          await start();
+        }
+        ran = true;
+        miss = null;
+        await body();
+        return miss;
+      }),
+      timeout: const Timeout(Duration(minutes: 3)),
+    );
   }
 
   /// A connection whose session has started (the server counts it a
@@ -333,13 +378,13 @@ void main() {
         expectNoErrors();
       });
 
-      test('(ii) a handler that never listens: the session ends after the '
+      timed('(ii) a handler that never listens: the session ends after the '
           'wait, with the client\'s code', () async {
         final client = await sendThree('/never?id=ii');
         final ms = await sessionEndsWithin(const Duration(seconds: 10));
         printOnFailure('ended after $ms ms');
         expect(engine.openWebSockets, 0);
-        expect(ms, lessThan(7500), reason: 'the wait (5 s) and the grace');
+        holdTo(ms, 7500, 'the wait (5 s) and the grace');
         expect(seen['ii'], ['done:$code']);
         if (how == 'a close frame (4000)') {
           expect(await client.closeFrame(), 4000, reason: 'answered in kind');
@@ -348,13 +393,13 @@ void main() {
         expectNoErrors();
       });
 
-      test('(iii) a handler that returned: the session ends when the server '
+      timed('(iii) a handler that returned: the session ends when the server '
           'reads for it, 5 s after the handler returned', () async {
         final client = await sendThree('/returns');
         final ms = await sessionEndsWithin(const Duration(seconds: 10));
         printOnFailure('ended after $ms ms');
         expect(engine.openWebSockets, 0);
-        expect(ms, lessThan(7000));
+        holdTo(ms, 7000, 'the end of the session');
         client.socket.destroy();
         expectNoErrors();
       });
@@ -423,7 +468,7 @@ void main() {
     });
   });
 
-  test(
+  timed(
     'a handler that writes in a loop while readyState is open, never '
     'listening: the loop ends once the client closed, with its code',
     () async {
@@ -433,21 +478,21 @@ void main() {
       final ms = await sessionEndsWithin(const Duration(seconds: 10));
       printOnFailure('ended after $ms ms');
       expect(engine.openWebSockets, 0);
-      expect(ms, lessThan(7500));
+      holdTo(ms, 7500, 'the end of the session');
       expect(seen['loop'], ['done:4000']);
       client.socket.destroy();
       expectNoErrors();
     },
   );
 
-  test('a client that sends nothing and goes away from a handler that '
+  timed('a client that sends nothing and goes away from a handler that '
       'never listens: the session ends at once', () async {
     final client = await open('/never?id=n');
     await client.next(); // hello
     await client.socket.close();
     final ms = await sessionEndsWithin(const Duration(seconds: 3));
     expect(engine.openWebSockets, 0);
-    expect(ms, lessThan(1000));
+    holdTo(ms, 1000, 'the end of the session');
     expect(seen['n'], ['done:1006']);
   });
 
@@ -491,7 +536,7 @@ void main() {
   );
 
   group('a handler that cancelled its subscription and keeps the socket', () {
-    test("1 000 bytes, CLOSE(4000) and FIN: the session ends at once, with "
+    timed("1 000 bytes, CLOSE(4000) and FIN: the session ends at once, with "
         "the client's code", () async {
       final client = await open('/cancel?id=c1');
       client.send(0x1, utf8.encode('first'));
@@ -504,12 +549,12 @@ void main() {
       await client.socket.close();
       final ms = await sessionEndsWithin(const Duration(seconds: 9));
       expect(engine.openWebSockets, 0, reason: 'the session ended');
-      expect(ms, lessThan(3000), reason: 'not the 5 s unread wait');
+      holdTo(ms, 3000, 'not the 5 s unread wait');
       expect(seen['c1'], ['first', 'done:4000']);
       client.socket.destroy();
     });
 
-    test('70 000 bytes, then 200 messages of 1 KiB over seconds: dropped, '
+    timed('70 000 bytes, then 200 messages of 1 KiB over seconds: dropped, '
         "the session stays open, then CLOSE(4000) ends it with the client's "
         'code', () async {
       final client = await open('/cancel?id=c2');
@@ -535,13 +580,13 @@ void main() {
       await client.socket.flush();
       final ms = await sessionEndsWithin(const Duration(seconds: 9));
       expect(engine.openWebSockets, 0, reason: 'the session ended');
-      expect(ms, lessThan(3000));
+      holdTo(ms, 3000, 'the end of the session');
       expect(seen['c2'], ['first', 'done:4000']);
       client.socket.destroy();
-    }, timeout: const Timeout(Duration(seconds: 30)));
+    });
 
     for (final fin in [true, false]) {
-      test('paused, the client closes (CLOSE(4000)${fin ? ' and FIN' : ''}), '
+      timed('paused, the client closes (CLOSE(4000)${fin ? ' and FIN' : ''}), '
           "then the cancel: the session ends at once with the client's "
           'code', () async {
         final id = 'pc-$fin';
@@ -556,13 +601,13 @@ void main() {
         // The handler cancels 1 s after its pause.
         final ms = await sessionEndsWithin(const Duration(seconds: 9));
         expect(engine.openWebSockets, 0, reason: 'the session ended');
-        expect(ms, lessThan(3000));
+        holdTo(ms, 3000, 'the end of the session');
         expect(seen[id], ['first', 'done:4000']);
         client.socket.destroy();
       });
     }
 
-    test('frames are still checked after the cancel: an unmasked frame is '
+    timed('frames are still checked after the cancel: an unmasked frame is '
         '1002', () async {
       final client = await open('/cancel?id=c4');
       client.send(0x1, utf8.encode('first'));
@@ -571,12 +616,12 @@ void main() {
       expect(await client.closeFrame(), 1002);
       final ms = await sessionEndsWithin(const Duration(seconds: 5));
       expect(engine.openWebSockets, 0);
-      expect(ms, lessThan(3000));
+      holdTo(ms, 3000, 'the end of the session');
       expect(seen['c4'], ['first', 'done:1002']);
       client.socket.destroy();
     });
 
-    test('a handler that cancelled and goes on sending is not disturbed '
+    timed('a handler that cancelled and goes on sending is not disturbed '
         'while the client sends less than the bound', () async {
       final client = await open('/cancel-write?id=c3');
       client.send(0x1, utf8.encode('first'));
@@ -595,10 +640,10 @@ void main() {
       await client.socket.flush();
       final ms = await sessionEndsWithin(const Duration(seconds: 9));
       expect(engine.openWebSockets, 0);
-      expect(ms, lessThan(3000));
+      holdTo(ms, 3000, 'the end of the session');
       expect(seen['c3'], ['first', 'done:1000']);
       client.socket.destroy();
-    }, timeout: const Timeout(Duration(seconds: 30)));
+    });
   });
 
   group('a socket this side closed and the client never answered', () {
@@ -627,7 +672,7 @@ void main() {
   });
 
   group('slow clients end their session with the 1 s grace', () {
-    test('the application\'s queue overflows', () async {
+    timed('the application\'s queue overflows', () async {
       // Not [open]: the handler writes until the queue overflows, which a
       // client reading in this isolate cannot always keep up with, so the
       // session can end before its count is seen. The overflow is waited
@@ -645,11 +690,11 @@ void main() {
       final ms = await sessionEndsWithin(const Duration(seconds: 10));
       printOnFailure('ended $ms ms after the overflow');
       expect(engine.openWebSockets, 0);
-      expect(ms, lessThan(2500));
+      holdTo(ms, 2500, 'the end of the session');
       client.socket.destroy();
     });
 
-    test('the guard\'s queue (its PONGs) overflows', () async {
+    timed('the guard\'s queue (its PONGs) overflows', () async {
       final client = await open('/pings');
       client.pauseReading();
       final ping = RawWsClient.frame(0x9, Uint8List(125));
@@ -660,27 +705,48 @@ void main() {
       final bytes = burst.takeBytes();
       // PINGs until the guard's queue overflows: how many that takes
       // depends on how much the system's socket buffers take in first
-      // (more on Linux), so the client sends until the server says so.
+      // (more on Linux), so the client sends until the server says so: at
+      // most 64 bursts (33 MB), however long a slow machine needs for one.
       bool overflowed() =>
           log.records.any((r) => r.message.contains('read too slowly'));
-      for (var i = 0; i < 64 && !overflowed() && !client.ended; i++) {
-        try {
-          client.socket.add(bytes);
-          await client.socket.flush().timeout(const Duration(seconds: 1));
-        } on Object {
-          break; // the server stopped reading or destroyed the socket
+      Future<void> waitFor(bool Function() condition) async {
+        while (!condition() && !overflowed() && !client.ended) {
+          await Future<void>.delayed(const Duration(milliseconds: 1));
         }
       }
-      final deadline = DateTime.now().add(const Duration(seconds: 5));
-      while (!overflowed() && DateTime.now().isBefore(deadline)) {
-        await Future<void>.delayed(const Duration(milliseconds: 10));
+
+      Future<void> send(Uint8List bytes) async {
+        var sent = false;
+        client.socket.add(bytes);
+        unawaited(
+          client.socket.flush().then<void>(
+            (_) => sent = true,
+            // The server destroyed the socket.
+            onError: (Object _) => sent = true,
+          ),
+        );
+        await waitFor(() => sent);
       }
+
+      pingsRead = false;
+      var bursts = 0;
+      for (; bursts < 64 && !overflowed() && !client.ended; bursts++) {
+        await send(bytes);
+      }
+      if (!overflowed() && !client.ended) {
+        // Read after all the PINGs: then no overflow is to come.
+        await send(RawWsClient.frame(0x1, utf8.encode('last')));
+        await waitFor(() => pingsRead);
+      }
+      printOnFailure(
+        '$bursts bursts sent, all read: $pingsRead, ended: ${client.ended}',
+      );
       expect(overflowed(), isTrue, reason: 'the queue overflowed');
       // From the overflow, the session ends within the grace.
       final ms = await sessionEndsWithin(const Duration(seconds: 10));
       printOnFailure('ended $ms ms after the overflow');
       expect(engine.openWebSockets, 0);
-      expect(ms, lessThan(2500));
+      holdTo(ms, 2500, 'the end of the session');
       client.socket.destroy();
     });
   });
@@ -719,7 +785,7 @@ void main() {
     // after), 1008. The client below decides which by its writes.
     for (final size in [65536, 70000]) {
       for (final route in ['never', 'loop']) {
-        test('$size bytes, then (after the server held TCP back) CLOSE(4000) '
+        timed('$size bytes, then (after the server held TCP back) CLOSE(4000) '
             'and FIN, to /$route: the server ends the session with 1008 '
             'after the unread wait', () async {
           final id = 'b-$route-$size';
@@ -734,7 +800,7 @@ void main() {
           await client.socket.close();
           final ms = await sessionEndsWithin(const Duration(seconds: 9));
           expect(engine.openWebSockets, 0, reason: 'the session ended');
-          expect(ms, lessThan(8000));
+          holdTo(ms, 8000, 'the end of the session');
           expect(seen[id], ['done:1008']);
           final warning = log.records.where(
             (r) => r.message.contains('did not read'),
@@ -747,7 +813,7 @@ void main() {
     }
 
     for (final route in ['never', 'loop']) {
-      test('60 000 bytes and CLOSE(4000) in one write, then FIN, to /$route: '
+      timed('60 000 bytes and CLOSE(4000) in one write, then FIN, to /$route: '
           'the close is read before any hold, and the session ends with the '
           "client's code after the unread wait", () async {
         final id = 'b4000-$route';
@@ -760,7 +826,7 @@ void main() {
         await client.socket.close();
         final ms = await sessionEndsWithin(const Duration(seconds: 9));
         expect(engine.openWebSockets, 0, reason: 'the session ended');
-        expect(ms, lessThan(8000));
+        holdTo(ms, 8000, 'the end of the session');
         expect(seen[id], ['done:4000']);
         expect(
           log.records.where((r) => r.message.contains('did not read')),

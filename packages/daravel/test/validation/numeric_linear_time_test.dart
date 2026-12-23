@@ -3,6 +3,8 @@ import 'dart:math';
 import 'package:daravel/daravel.dart';
 import 'package:test/test.dart';
 
+import '../support/growth.dart';
+
 /// The exact-decimal reading of `decimal`, `multiple_of` and
 /// `gt`/`gte`/`lt`/`lte` is linear in the length of the value (`size`,
 /// `min`, `max` and `between` measure with `num.tryParse` and never used
@@ -11,28 +13,6 @@ import 'package:test/test.dart';
 /// 53 s), and `decimal`'s `\d*\.?(\d*)` split a run of digits every way
 /// (100 000 digits and a letter: 89 s). A JSON body may be 1 MiB.
 void main() {
-  /// The fastest of three runs, in microseconds: interference (GC, a busy
-  /// runner) only ever slows a run down.
-  Future<double> micros(Object? value, String rule) async {
-    await Validator({'v': '1'}, {'v': rule}).run();
-    var best = 1 << 62;
-    for (var i = 0; i < 3; i++) {
-      final watch = Stopwatch()..start();
-      await Validator({'v': value}, {'v': rule}).run();
-      if (watch.elapsedMicroseconds < best) {
-        best = watch.elapsedMicroseconds;
-      }
-    }
-    return best.toDouble();
-  }
-
-  // Growth, not a fixed time: from n to 16n characters a linear reading
-  // takes about 16 times as long and the quadratic one took 256 times
-  // (seconds); the limit of 100 sits far from both. A fixed 100 ms failed
-  // on a slow CI runner at 104 ms, and n to 2n under 3 failed there at
-  // 3.5; reading the text allocates in proportion to it, so one step of 4
-  // is noisy, and 16 times the size evens that out.
-  const n = 3125;
   for (final (rule, value) in [
     ('decimal:0,2', (int n) => '${'1' * n}x'),
     ('decimal:0,2', (int n) => '${'1' * (n ~/ 2)}.${'1' * (n ~/ 2)}x'),
@@ -40,19 +20,13 @@ void main() {
     ('multiple_of:5', (int n) => '${' ' * n}x'),
     ('gt:5', (int n) => '${' ' * n}x'),
   ]) {
-    test('$rule on ${value(n).length} and ${value(16 * n).length} '
-        'characters: linear', () async {
-      final small = await micros(value(n), rule);
-      final large = await micros(value(16 * n), rule);
-      final shown =
-          '${(small / 1000).toStringAsFixed(1)} ms, then '
-          '${(large / 1000).toStringAsFixed(1)} ms';
-      // Below 1 ms, timer noise decides the ratio: linear either way.
-      if (large > 1000) {
-        expect(large / small, lessThan(100), reason: shown);
-      }
-      expect(large, lessThan(1000000), reason: '$shown (at most 1 s)');
-    });
+    test(
+      '$rule on ${value(10)}: linear in the length',
+      () => expectLinear(50000, within: const Duration(seconds: 1), (n) {
+        final data = {'v': value(n)};
+        return () => Validator(data, {'v': rule}).run();
+      }),
+    );
   }
 
   // The patterns before and after, on the same strings: both match or

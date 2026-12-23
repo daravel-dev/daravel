@@ -19,6 +19,8 @@ import '../../daravel/test/database/cache_lock_insert_test.dart'
     show cacheLockInsertTests;
 import '../../daravel/test/database/cache_lock_refresh_test.dart'
     show cacheLockRefreshTests;
+import '../../daravel/test/database/cache_replace_race_test.dart'
+    show AfterUpdateDriver, cacheReplaceRaceTests;
 import '../../daravel/test/database/cache_store_concurrency_test.dart';
 import '../../daravel/test/database/date_queries_and_guards_test.dart';
 import '../../daravel/test/database/datetime_precision_test.dart'
@@ -29,16 +31,26 @@ import '../../daravel/test/database/json_column_values_test.dart'
     show jsonColumnValueTests;
 import '../../daravel/test/database/generated_columns_test.dart'
     show generatedColumnTests;
+import '../../daravel/test/database/limited_writes_test.dart'
+    show limitedWriteTests;
+import '../../daravel/test/database/model_lost_updates_test.dart'
+    show modelLostUpdateTests;
+import '../../daravel/test/database/model_uncast_timestamps_test.dart'
+    show uncastTimestampTests;
 import '../../daravel/test/database/orm_eager_limit_test.dart'
     show eagerLimitTests;
 import '../../daravel/test/database/or_where_variants_test.dart'
     show orWhereVariantTests;
 import '../../daravel/test/database/orm_polymorphic_test.dart';
 import '../../daravel/test/database/orm_self_relations_and_aggregates_test.dart';
+import '../../daravel/test/database/paginate_totals_test.dart'
+    show paginationTotalTests;
 import '../../daravel/test/database/pagination_cursor_values_test.dart'
     show cursorValueTests;
 import '../../daravel/test/database/statement_stacking_test.dart'
     show statementStackingTests;
+import '../../daravel/test/database/transaction_cancel_test.dart'
+    show transactionCancelTests;
 import '../../daravel/test/database/transaction_concurrency_test.dart';
 import '../../daravel/test/database/transaction_level_test.dart'
     show transactionLevelTests;
@@ -79,18 +91,36 @@ void main() {
       DatabaseManager(config, drivers: const {'mysql': MySqlDriver.fromConfig});
 
   group('polymorphic relations', () => polymorphicTests(open));
+  group('lost updates (#851)', () => modelLostUpdateTests(open));
+  group('timestamps without a cast', () => uncastTimestampTests(open));
   group('eager-load limit per parent (#869)', () => eagerLimitTests(open));
+  group('writes keep to the query', () => limitedWriteTests(open));
   group(
     'self relations and aggregates',
     () => selfRelationAndAggregateTests(open),
   );
   group('transaction concurrency', () => transactionConcurrencyTests(open));
   group('transaction timeout', () => transactionTimeoutTests(open));
+  group('transaction cancel (#845)', () => transactionCancelTests(open));
   group('transaction level (#532)', () => transactionLevelTests(open));
   group('cache store concurrency', () => cacheStoreConcurrencyTests(open));
   group('cache counter values (LK-1)', () => cacheCounterValueTests(open));
   group('cache lock insert (LK-1)', () => cacheLockInsertTests(open));
   group('cache lock refresh (#565)', () => cacheLockRefreshTests(open));
+  group(
+    'cache replace beside another writer',
+    () => cacheReplaceRaceTests(
+      (after) => DatabaseManager(
+        config,
+        drivers: {
+          'mysql': (name, connection) => AfterUpdateDriver(
+            MySqlDriver.fromConfig(name, connection),
+            after,
+          ),
+        },
+      ),
+    ),
+  );
   group('JSON column values (#531)', () => jsonColumnValueTests(open));
   group('date queries and guards', () => dateQueryAndGuardTests(open));
   group('or* where forms (#542)', () => orWhereVariantTests(open));
@@ -109,6 +139,7 @@ void main() {
     ),
   );
   group('statement stacking (DB-1)', () => statementStackingTests(open));
+  group('pagination totals', () => paginationTotalTests(open));
   group('cursor values', () => cursorValueTests(open));
   group('whereLike (#740)', () => whereLikeTests(open));
   group('generated columns (#541, #478)', () => generatedColumnTests(open));

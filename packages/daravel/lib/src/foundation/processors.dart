@@ -9,12 +9,11 @@ import 'dart:math' as math;
 /// is 48 in a container with `--cpus=2` on a machine with 48. On Linux this
 /// also reads the processors the process may run on (`taskset`,
 /// `--cpuset-cpus`) and its CPU quota (`docker run --cpus`, a Kubernetes CPU
-/// limit, systemd's `CPUQuota=`; cgroup v2). A part of a processor does not
-/// count: 1.5 is 1, and less than one is 1.
+/// limit, systemd's `CPUQuota=`; cgroup v2 and v1). A part of a processor
+/// does not count: 1.5 is 1, and less than one is 1.
 ///
 /// Not seen: a quota the container cannot see itself (one set on its pod
-/// only), a CPU request or weight, which limits nothing, and a quota of
-/// cgroup v1.
+/// only), and a CPU request or weight, which limits nothing.
 /// Read once per isolate.
 final int usableProcessors = readUsableProcessors();
 
@@ -30,23 +29,137 @@ int readUsableProcessors({int? processors, String root = '', bool? linux}) {
     [
       machine,
       ?_affinity(root),
-      ?_tightest(root, 'cpu.max', _limit),
+      ?_tightest(root, 'cpu', unified: _quota, legacy: _legacyQuota),
     ].reduce(math.min),
   );
 }
 
-/// The memory this process may use in bytes: the tightest `memory.max` of
-/// its cgroup (v2) and of the groups around it on Linux (`docker run
-/// --memory`, a Kubernetes memory limit, systemd's `MemoryMax=`); null
-/// without one, on other systems, and when nothing can be read. A limit
-/// the container cannot see itself is not seen, as for
+/// The memory this process may use in bytes: on Linux its memory limit
+/// (`docker run --memory`, a Kubernetes memory limit, systemd's
+/// `MemoryMax=`; cgroup v2 and v1), or the memory of the machine when there
+/// is no limit or a larger one; null on other systems, and when nothing can
+/// be read. A limit the container cannot see itself is not seen, as for
 /// [usableProcessors]. Read once per isolate.
-final int? usableMemory = readMemoryLimit();
+final int? usableMemory = readUsableMemory();
 
 /// Reads [usableMemory]; the arguments are for tests. A file that is
 /// missing or has another form than expected limits nothing.
+int? readUsableMemory({String root = '', bool? linux}) {
+  if (!(linux ?? Platform.isLinux)) {
+    return null;
+  }
+  final limit = readMemoryLimit(root: root, linux: true);
+  final machine = _machineMemory(root);
+  return limit == null || machine == null
+      ? limit ?? machine
+      : math.min(limit, machine);
+}
+
+/// The memory limit of this process in bytes, the size at which it is
+/// killed: the tightest of its cgroup and of the groups around it; null
+/// without one, whatever the machine has ([usableMemory]).
+final int? memoryLimit = readMemoryLimit();
+
+/// Reads [memoryLimit]; the arguments are for tests.
 int? readMemoryLimit({String root = '', bool? linux}) =>
-    (linux ?? Platform.isLinux) ? _tightest(root, 'memory.max', _bytes) : null;
+    (linux ?? Platform.isLinux)
+    ? _tightest(
+        root,
+        'memory',
+        unified: (group) => _bytes('$group/memory.max'),
+        legacy: _legacyBytes,
+      )
+    : null;
+
+/// The memory in use in a group of processes that has a limit, and that
+/// limit, in bytes.
+typedef MemoryUse = ({int used, int limit});
+
+/// How close this process is to being killed for memory: of its cgroup and
+/// the groups around it, the one that has used the largest part of its
+/// limit; null without a limit, or with one the machine cannot reach.
+///
+/// The memory used is what the kernel cannot take back. It counts the page
+/// cache too, which a server that reads or logs a lot fills up to the limit,
+/// and drops it before it kills anything: all of it is left out, also the
+/// `active_file` part, which the working set of Kubernetes counts.
+MemoryUse? readMemoryUse({String root = '', bool? linux}) {
+  if (!(linux ?? Platform.isLinux)) {
+    return null;
+  }
+  final machine = _machineMemory(root);
+  MemoryUse? closest;
+  for (final use in _perGroup(
+    root,
+    'memory',
+    unified: (group) => _memoryUse(
+      group,
+      limit: _bytes('$group/memory.max'),
+      used: 'memory.current',
+      droppable: const {'active_file', 'inactive_file', 'slab_reclaimable'},
+    ),
+    legacy: (group) => _memoryUse(
+      group,
+      limit: _legacyBytes(group),
+      used: 'memory.usage_in_bytes',
+      droppable: const {'total_active_file', 'total_inactive_file'},
+    ),
+  )) {
+    if (machine != null && use.limit >= machine) {
+      continue;
+    }
+    if (closest == null ||
+        use.used / use.limit > closest.used / closest.limit) {
+      closest = use;
+    }
+  }
+  return closest;
+}
+
+MemoryUse? _memoryUse(
+  String group, {
+  required int? limit,
+  required String used,
+  required Set<String> droppable,
+}) {
+  final counted = _bytes('$group/$used');
+  if (limit == null || limit == 0 || counted == null) {
+    return null;
+  }
+  var cached = 0;
+  for (final line in _lines('$group/memory.stat')) {
+    if (line.split(' ') case [final name, final value]
+        when droppable.contains(name)) {
+      cached += int.tryParse(value) ?? 0;
+    }
+  }
+  return (used: math.max(0, counted - cached), limit: limit);
+}
+
+/// The bytes process [pid] holds itself, without the files it maps, which
+/// the kernel can drop; 0 when that cannot be read.
+int readHeldMemory(int pid, {String root = ''}) {
+  var kib = 0;
+  for (final line in _lines('$root/proc/$pid/status')) {
+    kib += int.tryParse(_held.firstMatch(line)?[1] ?? '') ?? 0;
+  }
+  return kib * 1024;
+}
+
+final RegExp _held = RegExp(r'^Rss(?:Anon|Shmem):\s+([0-9]{1,15}) kB');
+
+/// `MemTotal` of `/proc/meminfo`, in bytes.
+int? _machineMemory(String root) {
+  for (final line in _lines('$root/proc/meminfo')) {
+    final kib = int.tryParse(_memTotal.firstMatch(line)?[1] ?? '');
+    if (kib != null && kib > 0) {
+      return kib * 1024;
+    }
+  }
+  return null;
+}
+
+final RegExp _memTotal = RegExp(r'^MemTotal:\s+([0-9]{1,15}) kB');
 
 /// How many processors `Cpus_allowed_list` names, such as `0-1,4`.
 int? _affinity(String root) {
@@ -84,38 +197,75 @@ int? _count(String list) {
 
 final RegExp _range = RegExp(r'^([0-9]{1,9})(?:-([0-9]{1,9}))?$');
 
-/// The smallest value [read] finds in the file [name] of the process's
-/// group and of the groups around it, as far as they are mounted.
-int? _tightest(String root, String name, int? Function(String path) read) {
-  String? group;
+/// The smallest limit of [controller] (`cpu`, `memory`) that [_perGroup]
+/// finds.
+int? _tightest(
+  String root,
+  String controller, {
+  required int? Function(String group) unified,
+  required int? Function(String group) legacy,
+}) => _perGroup(
+  root,
+  controller,
+  unified: unified,
+  legacy: legacy,
+).fold(null, (tightest, limit) => math.min(tightest ?? limit, limit));
+
+/// What is read of [controller] (`cpu`, `memory`) in the process's group
+/// and the groups around it, as far as they are mounted:
+/// [unified] reads the directory of a group in the hierarchy of cgroup v2,
+/// [legacy] one in the controller's own hierarchy of cgroup v1. A machine
+/// can have both (systemd's hybrid mode); a controller is in one of them.
+Iterable<T> _perGroup<T extends Object>(
+  String root,
+  String controller, {
+  required T? Function(String group) unified,
+  required T? Function(String group) legacy,
+}) sync* {
+  String? unifiedGroup;
+  String? legacyGroup;
   for (final line in _lines('$root/proc/self/cgroup')) {
-    if (line.startsWith('0::/')) {
-      group = line.substring(3);
+    // `0::/group` for v2, `4:cpu,cpuacct:/group` for v1.
+    final match = _membership.firstMatch(line);
+    if (match == null) {
+      continue;
+    }
+    if (match[1] == '0' && match[2]!.isEmpty) {
+      unifiedGroup = match[3];
+    } else if (match[2]!.split(',').contains(controller)) {
+      legacyGroup = match[3];
     }
   }
-  if (group == null) {
-    return null;
-  }
-  int? tightest;
   for (final line in _lines('$root/proc/self/mountinfo')) {
     final fields = line.split(' ');
     final separator = fields.indexOf('-');
-    if (separator < 6 || fields.elementAtOrNull(separator + 1) != 'cgroup2') {
+    if (separator < 6) {
       continue;
     }
-    final below = _below(_unescape(fields[3]), group);
+    // After the separator: the type, the source and the options of the
+    // file system, which for v1 name the controllers of the hierarchy.
+    final (group, read) = switch (fields.elementAtOrNull(separator + 1)) {
+      'cgroup2' => (unifiedGroup, unified),
+      'cgroup'
+          when (fields.elementAtOrNull(separator + 3) ?? '')
+              .split(',')
+              .contains(controller) =>
+        (legacyGroup, legacy),
+      _ => (null, unified),
+    };
+    final below = group == null ? null : _below(_unescape(fields[3]), group);
     if (below == null) {
       continue;
     }
     for (final path in _upwards(below)) {
-      final limit = read('$root${_unescape(fields[4])}$path/$name');
-      if (limit != null) {
-        tightest = math.min(tightest ?? limit, limit);
+      if (read('$root${_unescape(fields[4])}$path') case final found?) {
+        yield found;
       }
     }
   }
-  return tightest;
 }
+
+final RegExp _membership = RegExp(r'^([0-9]+):([^:]*):(/.*)$', dotAll: true);
 
 /// The segments of [group] below [mounted], the group at the mount point;
 /// `null` when the mount does not hold it: its limits are those of others.
@@ -152,25 +302,56 @@ Iterable<String> _upwards(List<String> segments) sync* {
   }
 }
 
-/// `<quota> <period>` in microseconds as whole processors; `max` is none.
-int? _limit(String path) {
-  final line = _lines(path).firstOrNull;
+/// `cpu.max` of [group]: `<quota> <period>`; a quota of `max` is none.
+int? _quota(String group) {
+  final line = _lines('$group/cpu.max').firstOrNull;
   if (line == null) {
     return null;
   }
   final [quota, ...rest] = line.trim().split(' ');
-  final used = int.tryParse(quota);
-  final period = rest.isEmpty ? 100000 : int.tryParse(rest.first);
-  if (used == null || period == null || used <= 0 || period <= 0) {
-    return null;
-  }
-  return used ~/ period;
+  return _processors(quota, rest.isEmpty ? '100000' : rest.first);
 }
 
-/// A `memory.max` in bytes (0 is a limit too); `max` is none.
+/// The two files of cgroup v1 for the same; a quota of `-1` is none.
+int? _legacyQuota(String group) => _processors(
+  _lines('$group/cpu.cfs_quota_us').firstOrNull,
+  _lines('$group/cpu.cfs_period_us').firstOrNull,
+);
+
+/// [quota] in each [period], both in microseconds, as whole processors.
+int? _processors(String? quota, String? period) {
+  final used = int.tryParse(quota?.trim() ?? '');
+  final every = int.tryParse(period?.trim() ?? '');
+  if (used == null || every == null || used <= 0 || every <= 0) {
+    return null;
+  }
+  return used ~/ every;
+}
+
+/// The number of bytes in the file at [path] (0 is a limit too); `max` is
+/// none.
 int? _bytes(String path) {
   final bytes = int.tryParse(_lines(path).firstOrNull?.trim() ?? '');
   return bytes == null || bytes < 0 ? null : bytes;
+}
+
+/// `memory.limit_in_bytes` of [group] (cgroup v1), or the smaller limit of
+/// a group around it, which `hierarchical_memory_limit` of `memory.stat`
+/// tells also when that group is not mounted here. Without a limit both
+/// hold the most the kernel counts to: 2^63 less a page or so.
+int? _legacyBytes(String group) {
+  int? tightest;
+  for (final bytes in [
+    _bytes('$group/memory.limit_in_bytes'),
+    for (final line in _lines('$group/memory.stat'))
+      if (line.startsWith('hierarchical_memory_limit '))
+        int.tryParse(line.split(' ').last.trim()),
+  ]) {
+    if (bytes != null && bytes >= 0 && bytes < 1 << 62) {
+      tightest = math.min(tightest ?? bytes, bytes);
+    }
+  }
+  return tightest;
 }
 
 /// `mountinfo` writes a space in a path as `\040`.

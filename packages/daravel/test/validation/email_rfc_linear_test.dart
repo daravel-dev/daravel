@@ -4,6 +4,8 @@ import 'package:daravel/daravel.dart';
 import 'package:daravel/src/validation/email_rfc.dart';
 import 'package:test/test.dart';
 
+import '../support/growth.dart';
+
 /// The egulias port reads an address in time linear in its length. Appending
 /// to a String token by token (the recorded parts, the domain, its labels,
 /// the literal) copied the whole text each time: 100 000 characters took 1
@@ -65,11 +67,6 @@ void main() {
     }
   });
 
-  // Growth, not a wall-clock bound: the time for 100 000 characters over
-  // the time for 6 250, each the fastest of three runs, under 100. Linear
-  // gives about 16, quadratic about 256; a loaded machine slows both sizes
-  // alike. The lexer allocates per token, so one step of 4 read up to 7.3
-  // when a collection fell in it; 16 times the size evens that out.
   group('linear in the length of the address', () {
     final q = String.fromCharCode(0x22);
     final bs = String.fromCharCode(0x5C);
@@ -88,29 +85,15 @@ void main() {
       'distinct non-ASCII label': (n) =>
           'a@${String.fromCharCodes([for (var i = 0; i < n; i++) 0x4E00 + i + (0x4E00 + i >= 0xD800 ? 0x800 : 0)])}.com',
     };
-    Future<int> fastest(String value, String rule) async {
-      var best = 1 << 62;
-      for (var i = 0; i < 3; i++) {
-        final watch = Stopwatch()..start();
-        await Validator({'v': value}, {'v': rule}).run();
-        best = min(best, watch.elapsedMicroseconds);
-      }
-      return best;
-    }
-
     for (final MapEntry(key: name, value: shape) in shapes.entries) {
       for (final rule in ['email:rfc', 'email:strict']) {
-        test('$name, $rule', () async {
-          await fastest(shape(1000), rule);
-          final small = await fastest(shape(6250), rule);
-          final large = await fastest(shape(100000), rule);
-          expect(
-            // Under 5 ms the ratio is timer noise: linear either way.
-            large < 5000 || large / max(small, 1) < 100,
-            isTrue,
-            reason: '6 250: $small µs, 100 000: $large µs',
-          );
-        });
+        test(
+          '$name, $rule',
+          () => expectLinear(100000, (n) {
+            final data = {'v': shape(n)};
+            return () => Validator(data, {'v': rule}).run();
+          }),
+        );
       }
     }
   });

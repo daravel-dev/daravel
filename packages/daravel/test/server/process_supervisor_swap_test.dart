@@ -53,6 +53,13 @@ void main() {
   /// The readiness requests each port got.
   final hits = <int, int>{};
 
+  /// Ports whose children answer their readiness and never end the body.
+  final endless = <int>{};
+
+  /// Ports whose children refuse their readiness before its route answers, as
+  /// a middleware for all requests does: with 403 and without their token.
+  final guarded = <int>{};
+
   /// Ports whose children do not listen.
   final silent = <int>{};
 
@@ -72,6 +79,8 @@ void main() {
     ready.clear();
     hits.clear();
     silent.clear();
+    endless.clear();
+    guarded.clear();
     holdFirstGeneration = null;
     held = 0;
     stubborn = false;
@@ -112,6 +121,11 @@ void main() {
         return;
       }
       hits[at] = (hits[at] ?? 0) + 1;
+      if (guarded.contains(at)) {
+        request.response.statusCode = 403;
+        unawaited(request.response.close());
+        return;
+      }
       final status = ready[at] ?? 200;
       if (status < 0) {
         return;
@@ -122,6 +136,12 @@ void main() {
         request.response.headers.set('x-daravel-process-token', token);
       }
       request.response.statusCode = status;
+      if (endless.contains(at)) {
+        request.response
+          ..bufferOutput = false
+          ..write('ok');
+        return;
+      }
       unawaited(request.response.close());
     });
   }
@@ -251,7 +271,22 @@ void main() {
     expect(manager.ports, [port + 2, port + 3]);
   });
 
-  test('a generation that is not ready in time is killed and the old one '
+  test('a child whose readiness answer never ends is not ready, within the '
+      'ready timeout', () async {
+    final manager = await started(
+      readyTimeout: const Duration(milliseconds: 800),
+    );
+    endless.add(port + 2);
+    final watch = Stopwatch()..start();
+    final result = await manager.swap().timeout(const Duration(seconds: 20));
+    expect(result, isA<SwapRolledBack>());
+    expect((result as SwapRolledBack).reason, contains('${port + 2}'));
+    // Not the five seconds one answer may take.
+    expect(watch.elapsed, lessThan(const Duration(seconds: 4)));
+    expect(manager.generation, 0);
+  });
+
+  test('a generation that is not ready in time is stopped and the old one '
       'serves on', () async {
     final manager = await started(
       readyTimeout: const Duration(milliseconds: 800),
@@ -262,8 +297,12 @@ void main() {
     expect((result as SwapRolledBack).reason, contains('${port + 2}'));
     // What it last answered: a readiness path behind authentication, say.
     expect(result.reason, contains('401'));
-    expect(children[2].signals, [ProcessSignal.sigkill]);
-    expect(children[3].signals, [ProcessSignal.sigkill]);
+    expect(
+      result.reason,
+      contains('(/up/ready) within 0.8s (SERVER_READY_TIMEOUT)'),
+    );
+    expect(children[2].signals, [_stopSignal]);
+    expect(children[3].signals, [_stopSignal]);
     expect(children[0].signals, isEmpty);
     expect(manager.generation, 0);
     expect(manager.ports, [port, port + 1]);
@@ -272,6 +311,57 @@ void main() {
     expect(await manager.swap(), isA<Swapped>());
     expect(manager.generation, 1);
   });
+
+  test('a rollback tells what the readiness answered, not that the last try '
+      'was cut short', () async {
+    // Windows does not refuse a connection to a port that nobody listens on
+    // yet: it tries again after 500 ms.
+    final manager = await started(
+      readyTimeout: Duration(milliseconds: Platform.isWindows ? 1500 : 300),
+    );
+    // Each round: refused at first, then an answer that the end of the time
+    // cuts off.
+    for (var round = 0; round < 8; round++) {
+      ready[port + 2] = 401;
+      hits.clear();
+      final outcome = manager.swap();
+      await pumpUntil(() => (hits[port + 2] ?? 0) >= 1);
+      ready[port + 2] = -1;
+      final reason = (await outcome as SwapRolledBack).reason;
+      expect(reason, contains('last: answered 401'));
+    }
+  });
+
+  test('a rollback lets a new process that listens finish its requests, '
+      'and ends once it has', () async {
+    final manager = await started(
+      readyTimeout: const Duration(milliseconds: 800),
+    );
+    // The proxy sends requests to a process that answers its readiness,
+    // while another one of the generation is not ready.
+    ready[port + 3] = 503;
+    stubborn = true;
+    var over = false;
+    final outcome = manager.swap().whenComplete(() => over = true);
+    await pumpUntil(
+      () => children.length == 4 && children[2].signals.isNotEmpty,
+      timeout: 10,
+    );
+    expect(children[2].signals, [_stopSignal]);
+    await Future<void>.delayed(const Duration(milliseconds: 300));
+    expect(over, isFalse, reason: 'its port is not free yet');
+    expect(
+      (await manager.swap() as SwapRolledBack).reason,
+      contains('already'),
+    );
+    children[2].exit();
+    // The other one ignores the signal: killed after the shutdown timeout.
+    expect(await outcome, isA<SwapRolledBack>());
+    expect(children[2].signals, [_stopSignal]);
+    expect(children[3].signals, [_stopSignal, ProcessSignal.sigkill]);
+    expect(children[0].signals, isEmpty);
+    expect(manager.generation, 0);
+  }, testOn: '!windows');
 
   test(
     'a new child that exits before it is ready rolls back at once',
@@ -315,11 +405,42 @@ void main() {
     expect(outcomes, [isA<Swapped>()]);
   });
 
+  test('after a swap an old child that exits is not restarted, and a new '
+      'child that crashes is restarted from the new executable on its '
+      'bank; the crashes count from the swap', () async {
+    final manager = await started(
+      nextExecutable: () => 'release-2/server',
+      maxCrashesPerMinute: 2,
+    );
+    // One crash of the old generation: restarted, one below the limit.
+    children[1].exit(1);
+    await pumpUntil(() => children.length == 3, timeout: 5);
+    expect(await manager.swap(), isA<Swapped>());
+    expect(children, hasLength(5), reason: 'the old ones exited on SIGTERM');
+    children[4].exit(1);
+    await pumpUntil(() => children.length == 6, timeout: 5);
+    expect(children[5].executable, 'release-2/server');
+    expect(children[5].environment['APP_PORT'], '${port + 3}');
+    expect(children[5].environment['DARAVEL_PROCESS_GENERATION'], '1');
+    expect(
+      children[5].environment['DARAVEL_PROCESS_TOKEN'],
+      allOf(
+        children[3].environment['DARAVEL_PROCESS_TOKEN'],
+        isNot(children[0].environment['DARAVEL_PROCESS_TOKEN']),
+      ),
+    );
+    expect(manager.exitCode, 0);
+    // The old generation is gone: a stop waits for nothing of it.
+    final watch = Stopwatch()..start();
+    await manager.stop();
+    expect(watch.elapsed, lessThan(const Duration(milliseconds: 1500)));
+  });
+
   test('a crash loop of one child leaves the other one serving; that of the '
       'last one stops with exit code 1', () async {
     final log = MemoryHandler();
     final manager = await started(
-      maxCrashesPerMinute: 0,
+      maxCrashesPerMinute: 1,
       logger: Logger(handlers: [log]),
     );
     children[1].exit(255);
@@ -338,7 +459,7 @@ void main() {
   test('a child in a crash loop comes back when it can start again', () async {
     await runZoned(
       () async {
-        await started(maxCrashesPerMinute: 0);
+        await started(maxCrashesPerMinute: 1);
         children[1].exit(255);
         await pumpUntil(() => children.length == 3);
         expect(children[2].environment['APP_PORT'], '${port + 1}');
@@ -360,12 +481,88 @@ void main() {
 
   test('a child that accepts connections and answers nothing does not hold '
       'the server up in a crash loop', () async {
-    final manager = await started(maxCrashesPerMinute: 0);
+    final manager = await started(maxCrashesPerMinute: 1);
     ready[port] = -1;
     children[1].exit(255);
     await manager.done.timeout(const Duration(seconds: 20));
     expect(manager.exitCode, 1);
   });
+
+  test('another server on the port of a child that crashed does not hold the '
+      'server up in a crash loop', () async {
+    final log = MemoryHandler();
+    final manager = await started(
+      maxCrashesPerMinute: 2,
+      logger: Logger(handlers: [log]),
+    );
+    // Its replacement is still booting when the other child crashes.
+    silent.add(port);
+    children[0].exit(255);
+    await foreign(port);
+    await pumpUntil(() => children.length == 3, timeout: 10);
+    children[1].exit(255);
+    await pumpUntil(() => log.hasLogged(LogLevel.error, 'Crash loop'));
+    expect(log.hasLogged(LogLevel.error, 'serves on'), isFalse);
+    await manager.done.timeout(const Duration(seconds: 20));
+    expect(manager.exitCode, 1);
+  });
+
+  test('a child that is not ready, its store down, holds the server up in a '
+      'crash loop', () async {
+    final log = MemoryHandler();
+    final manager = await started(
+      maxCrashesPerMinute: 1,
+      logger: Logger(handlers: [log]),
+    );
+    ready[port] = 503;
+    children[1].exit(255);
+    await pumpUntil(() => log.hasLogged(LogLevel.error, 'process 0 serves on'));
+    expect(children[0].signals, isEmpty);
+    expect(manager.exitCode, 0);
+  });
+
+  test('a child whose readiness answers without its token holds the server up '
+      'in a crash loop of the other one', () async {
+    final log = MemoryHandler();
+    final manager = await started(
+      maxCrashesPerMinute: 2,
+      logger: Logger(handlers: [log]),
+    );
+    guarded.addAll([port, port + 1]);
+    children[1].exit(255);
+    await pumpUntil(() => children.length == 3, timeout: 5);
+    children[2].exit(255);
+    await pumpUntil(() => log.hasLogged(LogLevel.error, 'Crash loop'));
+    expect(
+      log.hasLogged(LogLevel.error, 'process 0 serves on'),
+      isTrue,
+      reason: 'exit code ${manager.exitCode}',
+    );
+    expect(children[0].signals, isEmpty);
+    expect(manager.exitCode, 0);
+  });
+
+  test(
+    'a crash loop asks the child that serves itself, not HTTP_PROXY',
+    () async {
+      // A proxy where nothing listens.
+      final closed = await freePorts();
+      await HttpOverrides.runWithHttpOverrides(() async {
+        final log = MemoryHandler();
+        final manager = await started(
+          maxCrashesPerMinute: 1,
+          logger: Logger(handlers: [log]),
+        );
+        children[1].exit(255);
+        await pumpUntil(() => log.hasLogged(LogLevel.error, 'Crash loop'));
+        expect(
+          log.hasLogged(LogLevel.error, 'process 0 serves on'),
+          isTrue,
+          reason: 'exit code ${manager.exitCode}',
+        );
+      }, _Proxied('PROXY 127.0.0.1:$closed'));
+    },
+  );
 
   group('the directory of a child', () {
     late Directory root;
@@ -433,37 +630,155 @@ void main() {
         isTrue,
       );
     });
+
+    /// The lines in the log files of [directory].
+    String logged(String directory) => [
+      if (Directory(directory).existsSync())
+        for (final file in Directory(directory).listSync().whereType<File>())
+          file.readAsStringSync(),
+    ].join();
+
+    test('takes the log files of the server along', () async {
+      final one = release('one');
+      final two = release('two');
+      String logs(String name) => p.join(root.path, name, 'storage', 'logs');
+      final daily = DailyFileHandler(logs('one'));
+      final manager = await startedIn(
+        p.join(root.path, 'one'),
+        executable: one,
+        nextExecutable: () => two,
+        logger: Logger(handlers: [daily]),
+      );
+      addTearDown(daily.close);
+      manager.logger.info('before');
+      await daily.flush();
+      expect(logged(logs('one')), contains('before'));
+      expect(await manager.swap(), isA<Swapped>());
+      // Its line closes the file in `one`, which Windows would not delete.
+      await daily.flush();
+      Directory(p.join(root.path, 'one')).deleteSync(recursive: true);
+      manager.logger.info('after');
+      await daily.flush();
+      expect(logged(logs('two')), contains('after'));
+      expect(Directory(p.join(root.path, 'one')).existsSync(), isFalse);
+    });
+
+    test('takes the log files of the application along, also right after a '
+        'line', () async {
+      final one = release('one');
+      final two = release('two');
+      String logs(String name) => p.join(root.path, name, 'storage', 'logs');
+      final logger = Logger.fromConfig(
+        const LoggingConfig(channel: 'daily', path: 'storage/logs'),
+        basePath: p.join(root.path, 'one'),
+      );
+      final daily = logger.handlers.whereType<DailyFileHandler>().single;
+      final manager = await startedIn(
+        p.join(root.path, 'one'),
+        executable: one,
+        nextExecutable: () => two,
+        logger: logger,
+      );
+      addTearDown(daily.close);
+      manager.logger.info('before');
+      await daily.flush();
+      expect(logged(logs('one')), contains('before'));
+      expect(await manager.swap(), isA<Swapped>());
+      // Its line closes the file in `one`, which Windows would not delete.
+      await daily.flush();
+      Directory(p.join(root.path, 'one')).deleteSync(recursive: true);
+      manager.logger.info('after');
+      await daily.flush();
+      expect(logged(logs('two')), contains('after'));
+      expect(Directory(p.join(root.path, 'one')).existsSync(), isFalse);
+    });
+
+    test('and makes their directory in a release that has none yet, once the '
+        'one before is gone', () async {
+      final one = release('one');
+      final two = release('two');
+      final logs = p.join(root.path, 'two', 'storage', 'logs');
+      final logger = Logger.fromConfig(
+        const LoggingConfig(channel: 'daily', path: 'storage/logs'),
+        basePath: p.join(root.path, 'one'),
+        // LOG_LEVEL=error: no line of the swap makes the directory before.
+        minimumLevel: LogLevel.error,
+      );
+      final daily = logger.handlers.whereType<DailyFileHandler>().single;
+      final manager = await startedIn(
+        p.join(root.path, 'one'),
+        executable: one,
+        nextExecutable: () => two,
+        logger: logger,
+      );
+      addTearDown(daily.close);
+      expect(await manager.swap(), isA<Swapped>());
+      await daily.flush();
+      expect(Directory(logs).existsSync(), isFalse);
+      Directory(p.join(root.path, 'one')).deleteSync(recursive: true);
+      manager.logger.error('after');
+      await daily.flush();
+      expect(logged(logs), contains('after'));
+      expect(Directory(p.join(root.path, 'one')).existsSync(), isFalse);
+    });
+
+    test('leaves log files outside the release where they are', () async {
+      final one = release('one');
+      final two = release('two');
+      final logs = p.join(root.path, 'logs');
+      final daily = DailyFileHandler(logs);
+      final manager = await startedIn(
+        p.join(root.path, 'one'),
+        executable: one,
+        nextExecutable: () => two,
+        logger: Logger(handlers: [daily]),
+      );
+      addTearDown(daily.close);
+      expect(await manager.swap(), isA<Swapped>());
+      expect(daily.directory, logs);
+    });
   });
 
-  test('after a swap an old child that exits is not restarted, and a new '
-      'child that crashes is restarted from the new executable on its '
-      'bank; the crashes count from the swap', () async {
-    final manager = await started(
-      nextExecutable: () => 'release-2/server',
-      maxCrashesPerMinute: 1,
-    );
-    // One crash of the old generation: restarted, the limit reached.
-    children[1].exit(1);
-    await pumpUntil(() => children.length == 3, timeout: 5);
+  test('the processes a swap replaces are not crashes', () async {
+    final manager = await started(maxCrashesPerMinute: 1);
+    // Each ends two processes, where one crash would stop the server.
     expect(await manager.swap(), isA<Swapped>());
-    expect(children, hasLength(5), reason: 'the old ones exited on SIGTERM');
-    children[4].exit(1);
-    await pumpUntil(() => children.length == 6, timeout: 5);
-    expect(children[5].executable, 'release-2/server');
-    expect(children[5].environment['APP_PORT'], '${port + 3}');
-    expect(children[5].environment['DARAVEL_PROCESS_GENERATION'], '1');
-    expect(
-      children[5].environment['DARAVEL_PROCESS_TOKEN'],
-      allOf(
-        children[3].environment['DARAVEL_PROCESS_TOKEN'],
-        isNot(children[0].environment['DARAVEL_PROCESS_TOKEN']),
-      ),
-    );
+    expect(await manager.swap(), isA<Swapped>());
     expect(manager.exitCode, 0);
-    // The old generation is gone: a stop waits for nothing of it.
-    final watch = Stopwatch()..start();
-    await manager.stop();
-    expect(watch.elapsed, lessThan(const Duration(milliseconds: 1500)));
+    expect(children, hasLength(6), reason: 'no exit was restarted');
+    expect(children.sublist(4).map((c) => c.signals), everyElement(isEmpty));
+  });
+
+  test('a process started again that does not listen in time is killed, which '
+      'is one more crash; one that does is left alone', () async {
+    final log = MemoryHandler();
+    final manager = await started(
+      readyTimeout: const Duration(milliseconds: 600),
+      logger: Logger(handlers: [log]),
+    );
+    // Its boot hangs without exiting.
+    silent.add(port + 1);
+    children[1].exit(1);
+    await pumpUntil(
+      () => children.length == 3 && children[2].exited,
+      timeout: 10,
+    );
+    expect(children[2].signals, [ProcessSignal.sigkill]);
+    expect(
+      log.hasLogged(
+        LogLevel.error,
+        'did not listen on port ${port + 1} within 0.6s '
+        '(SERVER_READY_TIMEOUT)',
+      ),
+      isTrue,
+    );
+    silent.clear();
+    await pumpUntil(() => children.length == 4, timeout: 10);
+    expect(log.hasLogged(LogLevel.error, 'restarting in 2s'), isTrue);
+    await Future<void>.delayed(const Duration(milliseconds: 1000));
+    expect(children[3].signals, isEmpty);
+    expect(children[0].signals, isEmpty);
+    expect(manager.exitCode, 0);
   });
 
   test('an old child that crashed during a swap is not restarted once the '
@@ -512,6 +827,23 @@ void main() {
     expect(result, isA<SwapRolledBack>());
     expect((result as SwapRolledBack).reason, contains('stopping'));
     expect(watch.elapsed, lessThan(const Duration(seconds: 5)));
+  });
+
+  test('stop() during a swap does not wait for a new process that does not '
+      'answer its readiness: the ready one drains', () async {
+    final manager = await started(readyTimeout: const Duration(seconds: 30));
+    ready[port + 3] = -1;
+    final outcome = manager.swap();
+    await pumpUntil(
+      () => hits.containsKey(port + 2) && hits.containsKey(port + 3),
+    );
+    final watch = Stopwatch()..start();
+    await manager.stop();
+    expect(watch.elapsed, lessThan(const Duration(seconds: 2)));
+    expect([
+      for (final child in children) child.signals,
+    ], everyElement([_stopSignal]));
+    expect(await outcome, isA<SwapRolledBack>());
   });
   test('a port of the other bank already in use refuses the swap before '
       'anything starts', () async {
@@ -612,12 +944,17 @@ void main() {
     'a stop that times out kills the generation a swap is starting',
     () async {
       final manager = await started(readyTimeout: const Duration(seconds: 30));
-      // Its readiness never answers: the swap waits on it.
+      // Its readiness never answers, and it ignores the signal.
       ready[port + 2] = -1;
+      stubborn = true;
       final outcome = manager.swap();
       await pumpUntil(() => (hits[port + 2] ?? 0) >= 1);
       await manager.stop();
-      expect(children[2].signals, contains(ProcessSignal.sigkill));
+      // On Windows the first signal is the one nobody can ignore.
+      expect(children[2].signals, [
+        if (!Platform.isWindows) ProcessSignal.sigterm,
+        ProcessSignal.sigkill,
+      ]);
       expect(await outcome, isA<SwapRolledBack>());
     },
     timeout: const Timeout(Duration(seconds: 30)),
@@ -761,4 +1098,15 @@ final class _FakeChild implements Process {
     exit(signal == ProcessSignal.sigkill ? -9 : 0);
     return true;
   }
+}
+
+/// `HTTP_PROXY` in the environment, for the clients of a zone.
+final class _Proxied extends HttpOverrides {
+  _Proxied(this.proxy);
+
+  final String proxy;
+
+  @override
+  String findProxyFromEnvironment(Uri url, Map<String, String>? environment) =>
+      proxy;
 }

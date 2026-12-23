@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 
 import 'package:crypto/crypto.dart' show sha256;
 import 'package:daravel/daravel.dart';
@@ -72,7 +73,11 @@ const _headers = {
 /// #441: the APP_DEBUG error page (Ignition's), as HTML for a browser and
 /// as more JSON keys for an API client; nothing of it without APP_DEBUG.
 void main() {
-  final source = File('test/http/debug_error_page_test.dart');
+  // By the package, as daravel_native runs this file too.
+  final source = File.fromUri(
+    Isolate.resolvePackageUriSync(Uri.parse('package:daravel/daravel.dart'))!
+        .resolve('../test/http/debug_error_page_test.dart'),
+  );
   // The line of the throw in /boom (the text is split so that this line
   // does not match).
   final throwLine =
@@ -171,6 +176,9 @@ void main() {
               '/tree/{token*}',
               (Request request) => throw StateError('in a tree'),
             );
+            router.get('/forbidden', (Request request) {
+              abort(403, 'Not yours.');
+            });
             router.get('/unbound', (Request request) {
               App.make<_Unbound>();
               return 'unreachable';
@@ -506,10 +514,12 @@ void main() {
       }
     });
 
-    test('an HTTP error keeps its own response', () async {
-      final response = await html(await app(), '/nowhere');
-      expect(response.status, 404);
+    test('an HTTP error keeps its own response (but for a request no route '
+        'answers: debug_route_miss_test.dart)', () async {
+      final response = await html(await app(), '/forbidden');
+      expect(response.status, 403);
       expect(response.headers.first('content-type'), 'application/json');
+      expect(response.jsonMap, {'message': 'Not yours.'});
     });
   });
 

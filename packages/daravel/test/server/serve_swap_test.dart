@@ -9,6 +9,7 @@ import 'dart:math';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
+import '../support/compiled_program.dart';
 import '../support/temp_directory.dart';
 
 /// #447: a server of two processes (fixtures/swap_server.dart) swapped to
@@ -20,9 +21,20 @@ import '../support/temp_directory.dart';
 /// the new generation takes requests once it is ready, the old one
 /// drains. A swap to code that never gets ready rolls back, and the
 /// clients see nothing of it.
-void main() {
-  final script = p.join('test', 'server', 'fixtures', 'swap_server.dart');
+void main() =>
+    swapUnderLoad(p.join('test', 'server', 'fixtures', 'swap_server.dart'));
 
+/// The tests, of the server [script] runs with [environment] added;
+/// [banner] is a line it logs when it listens, for the engine
+/// `package:daravel_native` runs this on (#762). [compiled] is false for a
+/// script whose packages have a build hook: a kernel file has no native
+/// library.
+void swapUnderLoad(
+  String script, {
+  Map<String, String> environment = const {},
+  String? banner,
+  bool compiled = true,
+}) {
   Future<int> freePorts() async {
     final random = Random();
     while (true) {
@@ -52,10 +64,13 @@ void main() {
       final version = File(p.join(directory.path, 'version'))
         ..writeAsStringSync('1');
       final port = await freePorts();
+      final program = compiled
+          ? await compileProgram(script, directory)
+          : script;
       final server = await Process.start(
         Platform.resolvedExecutable,
-        [script, '$port'],
-        environment: {'SERVED_DIRECTORY': directory.path},
+        [program, '$port'],
+        environment: {'SERVED_DIRECTORY': directory.path, ...environment},
       );
       final output = <String>[];
       final lines = StreamController<String>.broadcast();
@@ -98,6 +113,9 @@ void main() {
       }
 
       await logged('processes listening', const Duration(minutes: 4));
+      if (banner != null) {
+        expect(output, contains(contains(banner)));
+      }
       final proxy = await _Proxy.start([for (var i = 0; i < 4; i++) port + i]);
       addTearDown(proxy.close);
 
@@ -111,9 +129,9 @@ void main() {
 
       // New code at the launcher's path, then SIGHUP.
       version.writeAsStringSync('2');
-      // On a slow runner the new processes, which compile from source under
-      // the load, can miss the 30 seconds they have to get ready: the swap
-      // rolls back, as it should, and is asked for again.
+      // On a slow runner the new processes can miss the 30 seconds they have
+      // to get ready under the load: the swap rolls back, as it should, and
+      // is asked for again.
       for (var attempt = 1; ; attempt++) {
         output.removeWhere((line) => line.contains(_rolledBack));
         server.kill(ProcessSignal.sighup);
@@ -187,7 +205,9 @@ void main() {
       final directory = await Directory.systemTemp.createTemp('daravel_swap_');
       File(p.join(directory.path, 'version')).writeAsStringSync('1');
       final port = await freePorts();
-      final script = p.join('test', 'server', 'fixtures', 'swap_server.dart');
+      final program = compiled
+          ? await compileProgram(script, directory)
+          : script;
       // Process.start gives a pipe, which nobody takes for a terminal.
       final server = await Process.start(
         '/bin/sh',
@@ -195,10 +215,10 @@ void main() {
           '-c',
           r'exec "$0" "$@" </dev/null',
           Platform.resolvedExecutable,
-          script,
+          program,
           '$port',
         ],
-        environment: {'SERVED_DIRECTORY': directory.path},
+        environment: {'SERVED_DIRECTORY': directory.path, ...environment},
       );
       final output = StringBuffer();
       for (final stream in [server.stdout, server.stderr]) {
@@ -211,7 +231,7 @@ void main() {
           server.kill(ProcessSignal.sigkill);
           await server.exitCode.timeout(const Duration(seconds: 20));
         }
-        await directory.delete(recursive: true);
+        await deleteTempDirectory(directory);
       });
 
       Future<void> logged(String text) async {

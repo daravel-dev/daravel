@@ -136,11 +136,20 @@ a lock when that is the class name of the Laravel job. Laravel names the
 unique lock of a job class that defines `displayName()` by the XXH3-128
 hash of that name; set `Job.uniqueKeyHashesDisplayName` on the Daravel job
 to do the same. Code that reads these keys itself builds them with
-`QueueLockKeys`. While `QueueLockKeys.legacyKeys` is `true`, Daravel also
-takes and writes the key names of the releases before 1.28.0, so a
-rolling deploy from such a release still refuses duplicate dispatches;
-the notes of 1.28.0 in the
-[changelog](https://github.com/daravel-dev/daravel/blob/main/CHANGELOG.md) give the details.
+`QueueLockKeys`. Since 1.31 they are the only names of unique and overlap
+locks; a debounced job is also written under its old name, for workers of 1.28
+to 1.30 during a deploy. The releases before
+1.28 used names of their own, and 1.28 to 1.30 took both. So a rolling
+deploy from 1.27 or earlier goes through one of those first, and every job
+queued by 1.27 or earlier finishes, delayed ones included, before 1.31
+follows; or the queue is drained before the deploy. Otherwise the old and
+the new instances do not see each other's locks: a unique job may be queued
+twice, and a debounced one may run twice or not at all. From 1.28 to 1.30,
+upgrade what dispatches jobs before the workers. Workers of 1.30 or earlier
+run every dispatch of a debounced burst that a later release made, not only
+the newest, until they are upgraded too, and a burst dispatched by both can
+run once for each; in rare cases, on a lock store other than `database`, only
+the older of two dispatches made at once runs.
 
 **Queues.** Both frameworks can use one `jobs` table, but each runs only its
 own jobs: Laravel's payloads carry a PHP-serialized command and Daravel's a

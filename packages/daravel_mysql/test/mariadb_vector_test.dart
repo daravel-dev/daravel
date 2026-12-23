@@ -78,6 +78,32 @@ void main() {
       });
     });
 
+    test(
+      'a plain select keeps the vector, with bindings and without',
+      () async {
+        await app.run(() async {
+          List<double>? vector(Item? item) =>
+              item!.getAttr<List<double>>('embedding');
+
+          // Bindings: a prepared statement, whose rows come in another form.
+          final item = await Item.definition.query().find(2);
+          expect(vector(item), [0.9, 0.1, 0.0]);
+          final all = (await Item.definition.query().get()).toList();
+          expect(vector(all[1]), [0.9, 0.1, 0.0]);
+          final nearest = await Item.definition.query().whereVectorSimilarTo(
+            'embedding',
+            const [0.9, 0.1, 0],
+          ).first();
+          expect(vector(nearest), [0.9, 0.1, 0.0]);
+
+          // More digits than vec_totext prints, written by a model read so.
+          const other = [0.12345679, 0.5, -1.0];
+          await item!.update({'embedding': other});
+          expect(vector(await Item.definition.query().find(2)), other);
+        });
+      },
+    );
+
     test('whereVectorSimilarTo filters and sorts by distance', () async {
       await app.run(() async {
         final rows = await DB.table('vector_items').whereVectorSimilarTo(

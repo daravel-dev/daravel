@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:daravel/daravel.dart';
 import 'package:test/test.dart';
 
+import 'support/engine.dart';
 import 'support/websocket_counts.dart';
 
 /// SQLite that reports, as a pooled driver does, that its selects, inserts
@@ -145,7 +146,10 @@ void main() {
 
       final refused = await get('/fast');
       expect(refused.statusCode, 503);
-      expect(refused.headers.value(HttpHeaders.retryAfterHeader), '1');
+      expect(
+        refused.headers.value(HttpHeaders.retryAfterHeader),
+        anyOf('1', '2', '3'),
+      );
       expect(refused.headers.contentType?.mimeType, 'application/json');
       expect(refused.headers.value(HttpHeaders.cacheControlHeader), 'no-store');
       final body = jsonDecode(await utf8.decodeStream(refused));
@@ -166,6 +170,26 @@ void main() {
       expect(engine.shedRequests, 1);
     },
   );
+
+  test('spreads Retry-After over 1 to 3 seconds, so that the refused clients '
+      'do not return in the same second', () async {
+    final held = [get('/block'), get('/block')];
+    await waitFor(() => engine.inFlight == 2);
+
+    final counts = <String?, int>{};
+    for (var i = 0; i < 9; i++) {
+      final refused = await get('/fast');
+      final after = refused.headers.value(HttpHeaders.retryAfterHeader);
+      counts[after] = (counts[after] ?? 0) + 1;
+      await refused.drain<void>();
+    }
+    expect(counts, {'1': 3, '2': 3, '3': 3});
+
+    gate.complete();
+    for (final response in await Future.wait(held)) {
+      await response.drain<void>();
+    }
+  });
 
   test('never refuses the health probes', () async {
     final held = [get('/block'), get('/block')];
@@ -287,7 +311,7 @@ void main() {
         reason: text,
       );
       if (length.isEmpty) {
-        expect(text, contains('retry-after: 1'), reason: text);
+        expect(text, matches(RegExp(r'retry-after: [123]\r\n')), reason: text);
         expect(text, contains('content-type: application/json'), reason: text);
         expect(text, contains('cache-control: no-store'), reason: text);
       }
@@ -324,6 +348,10 @@ void main() {
   }
 
   test('an open WebSocket holds a socket, not a slot', () async {
+    if (dartIoOnly('WebSockets are served by dart:io only') case final why?) {
+      markTestSkipped(why);
+      return;
+    }
     final socket = await WebSocket.connect(
       'ws://127.0.0.1:${engine.port}/socket',
     );
@@ -431,6 +459,13 @@ void main() {
     });
 
     test('sheds when the event loop falls behind, recovers after', () async {
+      if (dartIoOnly(
+            'relic_native hands over the requests it read in one go together, so a burst is admitted before the first of them has run',
+          )
+          case final why?) {
+        markTestSkipped(why);
+        return;
+      }
       // Start from a loop that has caught up with setUp (boot, two engines
       // binding): on a slow runner its lag alone could shed the first
       // request.
@@ -1289,6 +1324,11 @@ void main() {
     }
 
     test('sheds with 503 and Retry-After once the loop is behind', () async {
+      if (dartIoOnly('relic_native does not report the connections it accepted')
+          case final why?) {
+        markTestSkipped(why);
+        return;
+      }
       // The loop is put behind here, by blocking it once the requests are
       // sent, and not by a flood of slow requests: dart:io accepts a burst
       // of connections a few at a time, a batch a turn of the loop, so
@@ -1360,7 +1400,7 @@ void main() {
                 .trim(),
         };
         expect(head.first, startsWith('HTTP/1.1 503 '), reason: text);
-        expect(headers['retry-after'], '1');
+        expect(headers['retry-after'], anyOf('1', '2', '3'));
         expect(headers['content-type'], startsWith('application/json'));
         expect(headers['transfer-encoding'], 'chunked');
         // One chunk: its size in hex, then the bytes, then the last chunk.

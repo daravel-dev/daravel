@@ -90,7 +90,9 @@ jobs:
           dart run tool/docs/guide_pages_selftest.dart
           dart run tool/docs/includes_selftest.dart
           dart run tool/docs/i18n_selftest.dart
+          dart run tool/docs/llms_selftest.dart
           dart run tool/docs_mcp_fresh_selftest.dart
+          dart run tool/docs_mcp_image_selftest.dart
           dart run tool/docs/generate.dart --check
 
       # The generated files match their generators: a case added to the
@@ -113,6 +115,11 @@ jobs:
           dart run tool/publish_checks.dart
           dart run tool/release_workflows_selftest.dart
 
+      # The gates themselves run before a release, by hand (CONTRIBUTING.md).
+      - name: Self-test of the release gates
+        if: env.DARAVEL_CI_SHARD == '1'
+        run: dart run tool/release/gates_selftest.dart
+
       # Blueprint #136: every package has a sample app (or a planned one) and
       # apps/README.md is the generated matrix.
       - name: Sample applications
@@ -130,7 +137,9 @@ jobs:
           dart run tool/tracked_files_selftest.dart
           dart run tool/tracked_files_check.dart
 
-      # `## Unreleased` stays on main; a new export needs an upgrade note.
+      # `## Unreleased` stays on main; a new export needs an upgrade note,
+      # and so does a name in api/*.txt that is new since the last release,
+      # whose tag this checkout does not have (--fetch-release).
       # On a pull request, HEAD is GitHub's merge commit and HEAD^1 the base;
       # in a merge queue, HEAD is the group's commit and HEAD^1 its base.
       - name: Changelog
@@ -138,29 +147,27 @@ jobs:
         run: |
           dart run tool/changelog_selftest.dart
           case "${{ github.event_name }}" in pull_request|merge_group)
-            dart run tool/changelog_check.dart --base=HEAD^1
+            dart run tool/changelog_check.dart --base=HEAD^1 --fetch-release
             ;;
           *)
-            dart run tool/changelog_check.dart --base=HEAD
+            dart run tool/changelog_check.dart --base=HEAD --fetch-release
             ;;
           esac
 
       # The generator of api/<package>.txt (tool/api/model.dart) gives the
-      # lines its self-test expects. Blocking: a broken generator fails the
-      # build even while the check below only reports.
+      # lines its self-test expects.
       - name: API surface self-test
         if: runner.os == 'Linux' && env.DARAVEL_CI_SDK == 'stable' && env.DARAVEL_CI_SHARD == '3'
         run: dart run tool/api/surface_selftest.dart
 
       # api/<package>.txt lists each package's public API, so that a pull
-      # request shows what it changes there (tool/api/surface.dart). Report
-      # only for now: a stale file is a warning annotation and its diff is
-      # in the step summary; this step becomes blocking (no
-      # continue-on-error) after 1.30.0 final. Once, on Linux with the
-      # stable SDK, the SDK the files are written with.
-      - name: API surface (report only)
+      # request shows what it changes there (tool/api/surface.dart). A
+      # stale file fails the job (its diff is in the step summary): run
+      # `dart run tool/api/surface.dart --write` and commit what it
+      # changes. Once, on Linux with the stable SDK, the SDK the files are
+      # written with.
+      - name: API surface
         if: runner.os == 'Linux' && env.DARAVEL_CI_SDK == 'stable' && env.DARAVEL_CI_SHARD == '3'
-        continue-on-error: true
         run: dart run tool/api/surface.dart --check
 
       # The example applications are what users copy, so they pass the same
@@ -225,7 +232,7 @@ jobs:
           fi
           # Every package runs, so one red run names them all.
           red=""
-          for pkg in packages/daravel packages/daravel_lints packages/daravel_lints_plugin packages/daravel_test packages/daravel_mysql packages/daravel_permission packages/daravel_activitylog packages/daravel_excel packages/daravel_log_viewer packages/daravel_pulse packages/daravel_horizon packages/daravel_reverb packages/daravel_reverb_client packages/daravel_payments packages/daravel_medialibrary packages/daravel_redis packages/daravel_sqlite packages/daravel_postgres packages/daravel_teorion packages/daravel_livekit packages/daravel_google packages/daravel_teobiefy packages/daravel_s3 packages/daravel_scout packages/daravel_session packages/daravel_mcp packages/dartisan_cli apps/daravel_starter apps/virtual_classroom apps/websocket_demo apps/cat_exam_demo apps/horizon_demo apps/reverb_demo apps/mcp_demo apps/docs_mcp; do
+          for pkg in packages/daravel packages/daravel_lints packages/daravel_lints_plugin packages/daravel_test packages/daravel_mysql packages/daravel_permission packages/daravel_activitylog packages/daravel_excel packages/daravel_log_viewer packages/daravel_pulse packages/daravel_horizon packages/daravel_reverb packages/daravel_reverb_client packages/daravel_payments packages/daravel_medialibrary packages/daravel_redis packages/daravel_sqlite packages/daravel_postgres packages/daravel_teorion packages/daravel_livekit packages/daravel_google packages/daravel_teobiefy packages/daravel_s3 packages/daravel_scout packages/daravel_session packages/daravel_mcp packages/daravel_native packages/dartisan_cli apps/daravel_starter apps/virtual_classroom apps/websocket_demo apps/cat_exam_demo apps/horizon_demo apps/reverb_demo apps/mcp_demo apps/docs_mcp; do
             if ! run_shard "$pkg"; then red="$red $pkg"; fi
           done
           if [ -n "$red" ]; then echo "::error::failed:$red"; exit 1; fi
@@ -255,6 +262,22 @@ jobs:
           done
           if [ -n "$red" ]; then echo "::error::failed:$red"; exit 1; fi
 
+      # The same HTTP suites of packages/daravel on the native engine
+      # (daravel_native, #762), through sockets. relic_native's hook
+      # copies a library that ships in the package, so it needs no network;
+      # the engine's own tests (package tests above) run on every OS, these
+      # on Linux.
+      - name: Test the HTTP suites on the native engine
+        if: runner.os == 'Linux' && env.DARAVEL_CI_SDK == 'stable'
+        working-directory: packages/daravel_native
+        env:
+          DARAVEL_ENGINE: native
+          DARAVEL_TEST_TRANSPORT: socket
+        # One file, so its tests are dealt to the shards, not the files.
+        run: |
+          dart test test/daravel_http_suite_test.dart --reporter=expanded \
+            --total-shards="$DARAVEL_CI_SHARDS" --shard-index="$((DARAVEL_CI_SHARD - 1))"
+
       # daravel_reverb_client names the web as a platform: its crypto and the
       # library compiled to JavaScript, where integers are JavaScript numbers.
       # The files that need dart:io are @TestOn('vm'). Chrome is on GitHub's
@@ -267,7 +290,7 @@ jobs:
       - name: Verify pub.dev packaging (dry-run)
         if: runner.os == 'Linux' && env.DARAVEL_CI_SDK == 'stable' && env.DARAVEL_CI_SHARD == '3'
         run: |
-          for pkg in packages/daravel_lints packages/daravel_lints_plugin packages/daravel packages/daravel_test packages/daravel_mysql packages/daravel_permission packages/daravel_activitylog packages/daravel_excel packages/daravel_log_viewer packages/daravel_pulse packages/daravel_horizon packages/daravel_reverb packages/daravel_reverb_client packages/daravel_payments packages/daravel_medialibrary packages/daravel_redis packages/daravel_sqlite packages/daravel_postgres packages/daravel_teorion packages/daravel_livekit packages/daravel_google packages/daravel_teobiefy packages/daravel_s3 packages/daravel_scout packages/daravel_session packages/daravel_mcp packages/dartisan_cli; do
+          for pkg in packages/daravel_lints packages/daravel_lints_plugin packages/daravel packages/daravel_test packages/daravel_mysql packages/daravel_permission packages/daravel_activitylog packages/daravel_excel packages/daravel_log_viewer packages/daravel_pulse packages/daravel_horizon packages/daravel_reverb packages/daravel_reverb_client packages/daravel_payments packages/daravel_medialibrary packages/daravel_redis packages/daravel_sqlite packages/daravel_postgres packages/daravel_teorion packages/daravel_livekit packages/daravel_google packages/daravel_teobiefy packages/daravel_s3 packages/daravel_scout packages/daravel_session packages/daravel_mcp packages/daravel_native packages/dartisan_cli; do
             echo "== $pkg"
             (cd "$pkg" && dart pub publish --dry-run)
           done
@@ -551,11 +574,20 @@ jobs:
           (cd packages/daravel && dart test --tags integration --reporter=expanded)
           (cd packages/daravel && dart test test/notifications --reporter=expanded)
           (cd packages/dartisan_cli && dart test test/db_transfer_test.dart test/doctor_test.dart test/mcp_db_query_test.dart --reporter=expanded)
+          # Alone: it compares the whole database, tables of other files too.
+          (cd packages/dartisan_cli && dart test test/schema_diff_test.dart --reporter=expanded)
           (cd packages/daravel_permission && dart test --tags integration --reporter=expanded)
           (cd packages/daravel_activitylog && dart test --tags integration --reporter=expanded)
+          # One file at a time: each drops and creates the same tables.
+          (cd packages/daravel_payments && dart test --concurrency=1 --reporter=expanded)
+          (cd packages/daravel_medialibrary && dart test test/concurrent_uploads_test.dart --reporter=expanded)
           (cd packages/daravel_teorion && dart test --tags integration --reporter=expanded)
           (cd packages/daravel_scout && dart test --tags integration --reporter=expanded)
           (cd packages/daravel_horizon && dart test --tags integration --reporter=expanded)
+          (cd packages/daravel_pulse && dart test --tags integration --reporter=expanded)
+          # Last: its sweep test migrates the database afresh, and leaves
+          # `sessions` and `migrations` behind.
+          (cd packages/daravel_session && dart test --tags integration --reporter=expanded)
 
   redis:
     # Blueprint #41: Redis and Valkey on every commit.
@@ -800,5 +832,20 @@ jobs:
           (cd packages/daravel_mysql && dart test test/single_statement_test.dart --reporter=expanded)
           (cd packages/daravel_permission && dart test --tags integration --reporter=expanded)
           (cd packages/daravel_activitylog && dart test --tags integration --reporter=expanded)
+          # One file at a time: each drops and creates the same tables.
+          (cd packages/daravel_payments && dart test --concurrency=1 --reporter=expanded)
+          (cd packages/daravel_medialibrary && dart test test/concurrent_uploads_test.dart --reporter=expanded)
           (cd packages/daravel_teorion && dart test --tags integration --reporter=expanded)
+          # VECTOR columns: MariaDB 11.7 or newer.
+          if [[ "${{ matrix.server }}" == mariadb* ]]; then
+            export DARAVEL_TEST_MARIADB_VECTOR="$DARAVEL_TEST_MYSQL"
+            (cd packages/daravel_mysql && dart test test/mariadb_vector_test.dart --reporter=expanded)
+            (cd packages/daravel_scout && dart test test/mariadb_test.dart --reporter=expanded)
+          fi
+          # Its lock-wait tests skip themselves here: they need a server with
+          # --innodb-rollback-on-timeout=ON and SERIALIZABLE, where another
+          # of its tests deadlocks (#989).
+          (cd packages/daravel_pulse && dart test --tags integration --reporter=expanded)
           (cd packages/dartisan_cli && dart test test/db_transfer_test.dart test/doctor_test.dart test/mcp_db_query_test.dart test/model_sync_types_integration_test.dart --reporter=expanded)
+          # Alone, as above, and as root: it makes temporary databases.
+          (cd packages/dartisan_cli && DARAVEL_TEST_MYSQL="$DARAVEL_TEST_MYSQL_ROOT" dart test test/schema_diff_test.dart --reporter=expanded)

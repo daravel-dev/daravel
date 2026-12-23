@@ -1,6 +1,7 @@
 // Run by `horizon_command_exit_test.dart` as a process of its own: the
 // `horizon` command runs a job that blocks its worker for 40 s, this
-// process sends itself SIGTERM, and the command must stop within
+// process sends itself SIGTERM (or, with HORIZON_TEST_STOP=terminate, runs
+// `horizon:terminate`), and the command must stop within
 // HORIZON_SHUTDOWN_TIMEOUT (2 s here, 30 s by default), leaving the job
 // available again rather than reserved until retry_after.
 import 'dart:async';
@@ -96,7 +97,11 @@ Future<void> main() async {
     await Future<void>.delayed(const Duration(milliseconds: 50));
   }
   final watch = Stopwatch()..start();
-  Process.killPid(pid, ProcessSignal.sigterm);
+  if (Platform.environment['HORIZON_TEST_STOP'] == 'terminate') {
+    await dartisan(['horizon:terminate']);
+  } else {
+    Process.killPid(pid, ProcessSignal.sigterm);
+  }
   final int? code;
   try {
     code = await running.timeout(const Duration(seconds: 60));

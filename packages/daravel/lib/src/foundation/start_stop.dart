@@ -1,0 +1,115 @@
+import 'dart:async';
+import 'dart:io';
+
+import '../server/process_supervisor.dart' show watchSupervisorParent;
+
+/// Hears a stop asked for while a server starts, before what serves (the
+/// engine, a supervisor) has signal handlers of its own: `SIGINT`,
+/// `SIGTERM`, and for a child of `APP_PROCESSES` the end of its parent.
+/// Without it a signal during the boot ends the process at once, and what
+/// had booted is never released. Not exported.
+final class StartStop {
+  /// [stop] is called once, when a stop is asked for, with why;
+  /// [onOverdue] when the start has not ended [within] that moment, right
+  /// before the process exits.
+  StartStop({
+    required this.stop,
+    required this.within,
+    required this.onOverdue,
+  });
+
+  /// Begins to stop what has started.
+  final void Function(String why) stop;
+
+  /// How long the stop may take, read when it is asked for: the
+  /// environment that says so is loaded by the boot.
+  final Duration Function() within;
+
+  /// Tells that the stop took longer than [within].
+  final Future<void> Function(Duration within) onOverdue;
+
+  final List<StreamSubscription<ProcessSignal>> _signals = [];
+  Future<void> Function()? _stopWatchingParent;
+  Timer? _deadline;
+
+  /// Whether a stop was asked for: the start goes no further.
+  bool get asked => _asked;
+  bool _asked = false;
+
+  /// What is left of [within] since the stop was asked for.
+  Duration get left {
+    final rest = within() - _sinceAsked.elapsed;
+    return rest.isNegative ? Duration.zero : rest;
+  }
+
+  final Stopwatch _sinceAsked = Stopwatch();
+
+  /// Whether the parent of this process is gone.
+  bool _parentGone = false;
+
+  /// What to do when the parent goes away once the server runs, in place of
+  /// [stop].
+  Future<void> Function()? onParentGone;
+
+  /// Hears the signals until [handOver].
+  void watchSignals() {
+    void on(ProcessSignal signal, String name) => _signals.add(
+      signal.watch().listen((_) => _ask('Received $name while starting')),
+    );
+    on(ProcessSignal.sigint, 'SIGINT');
+    if (!Platform.isWindows) {
+      on(ProcessSignal.sigterm, 'SIGTERM');
+    }
+  }
+
+  /// Hears the end of the parent until [close], in a child of
+  /// `APP_PROCESSES`.
+  void watchParent(Map<String, String> environment) =>
+      _stopWatchingParent = watchSupervisorParent(environment, () async {
+        if (_parentGone) {
+          return;
+        }
+        _parentGone = true;
+        if (onParentGone case final gone?) {
+          _asked = true;
+          await gone();
+        } else {
+          _ask('Parent process is gone');
+        }
+      });
+
+  void _ask(String why) {
+    if (_asked) {
+      return;
+    }
+    _asked = true;
+    _sinceAsked.start();
+    // As the engine and the supervisors do: a second signal ends the
+    // process at once.
+    handOver();
+    final limit = within();
+    _deadline = Timer(limit, () async {
+      await onOverdue(limit);
+      exit(0);
+    });
+    stop(why);
+  }
+
+  /// Leaves the signals to what serves, which watches them by now.
+  void handOver() {
+    for (final subscription in _signals) {
+      unawaited(subscription.cancel());
+    }
+    _signals.clear();
+  }
+
+  /// Hears nothing more, and lets the process go on: a watched stdin would
+  /// keep it running.
+  Future<void> close() async {
+    handOver();
+    _deadline?.cancel();
+    final stopWatchingParent = _stopWatchingParent;
+    _stopWatchingParent = null;
+    await stopWatchingParent?.call();
+  }
+}

@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:meta/meta.dart';
 
 import 'exceptions.dart';
+import 'wait_marks.dart';
 
 /// Builds an instance of [T] using the [Container].
 typedef Factory<T extends Object> = T Function(Container container);
@@ -485,6 +486,14 @@ final class Scope {
 
   /// The owning container.
   final Container container;
+
+  /// The scope of the current zone, if any.
+  @internal
+  static Scope? get current => Zone.current[Container._scopeKey] as Scope?;
+
+  /// The last opened of the waits the scope's work has open.
+  @internal
+  WaitMark? lastWait;
 
   final Map<BindingKey, Object> _instances = {};
   final List<FutureOr<void> Function()> _disposers = [];

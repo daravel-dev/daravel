@@ -144,8 +144,47 @@ void main() {
     );
   }
 
-  test('a denylist is told an end that a MySQL TIMESTAMP holds for a token '
-      'without exp', () async {
+  test('the end written to the cache table fits its 32-bit column', () async {
+    final app = await worker(
+      LocalCoordinatorChannel(createStandardCoordinator()),
+      env: {'JWT_REQUIRED_CLAIMS': '', 'CACHE_STORE': 'database'},
+    );
+    await app.run(() => App.make<Migrator>().run());
+    addTearDown(Clock.restore);
+    // Ten years from here are past 2038-01-19, which MySQL and PostgreSQL
+    // refuse in an INT; SQLite, which this test runs on, does not.
+    Clock.fake(DateTime.utc(2030));
+    await app.run(() async {
+      final guard = Auth.jwtGuard();
+      await guard.invalidate(await guard.codec.sign({'sub': '1', 'jti': 'a'}));
+      final row = await DB.table('cache').first();
+      const twoDays = 2 * 24 * 60 * 60;
+      expect(
+        row!['expiration'],
+        inInclusiveRange(0x7fffffff - twoDays, 0x7fffffff),
+      );
+      expect(await guard.denylist!.contains('a'), isTrue);
+
+      // Past that second the cap would write an id that has expired
+      // already. A wider column, as SQLite's, holds ten years from now; a
+      // narrow one refuses them, so the revocation fails and says so.
+      for (final now in [
+        DateTime.fromMillisecondsSinceEpoch(0x7fffffff * 1000, isUtc: true),
+        DateTime.utc(2039),
+      ]) {
+        Clock.fake(now);
+        final jti = 'at $now';
+        await guard.invalidate(
+          await guard.codec.sign({'sub': '1', 'jti': jti}),
+        );
+        Clock.travelTo(now.add(const Duration(days: 3000)));
+        expect(await guard.denylist!.contains(jti), isTrue, reason: jti);
+      }
+    });
+  });
+
+  test('a denylist is told an end no clock reaches for a token without '
+      'exp', () async {
     final list = _Told();
     final guard = JwtGuard<TestUser>(
       name: 'jwt',
@@ -154,7 +193,7 @@ void main() {
       denylist: list,
     );
     await guard.invalidate(await guard.codec.sign({'sub': '1', 'jti': 'a'}));
-    expect(list.told, {'a': DateTime.utc(2038, 1, 18)});
+    expect(list.told, {'a': DateTime.utc(9999, 12, 31, 23, 59, 59)});
   });
 
   test(

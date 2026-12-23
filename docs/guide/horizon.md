@@ -345,7 +345,9 @@ reserved since stays with that worker, and the master logs that it was no
 longer the killed worker's reservation. A queue driver of your own that
 implements only `ReclaimableQueueDriver` is reclaimed by id, as before.
 Laravel Horizon hands no job back: there a killed worker's job waits for
-`retry_after`.
+`retry_after`. A job whose worker went down while Horizon stops does so too
+when the queue or the store takes longer than the rest of the shutdown
+timeout (two seconds at least).
 
 In a supervisor with `balance` `off` or `simple`, the replacement of a
 worker that was killed or went down starts after a delay: as many seconds

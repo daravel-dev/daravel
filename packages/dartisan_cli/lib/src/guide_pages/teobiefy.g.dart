@@ -124,6 +124,20 @@ application lists them.
   again and repeats the request. A clear body from such a client is
   refused before the handler runs, and a session id the store does not
   know (expired, another server) is `409` even with the legacy key.
+- While that store cannot be reached (Redis is down) a request with a
+  session, and a handshake, is `503`. The session is still good: the client
+  keeps its keys and tries again later. No handler ran. Seal the body anew
+  for that: the store may have kept the old nonce without being able to say
+  so, and a nonce that is sent again is a `406`. A `503` can also come from
+  inside a handler, which may have written before it: repeat a write only on
+  a route with [`.idempotent()`](routing.md#safe-retries).
+- On such a route a repeat is compared by the input that was sealed, so the
+  client sends the same `Idempotency-Key` and seals the body anew for each
+  try. The same goes for `teobiefy.aes` and the profiles below. The answer is
+  kept in clear in the store of the route and sealed again for each repeat,
+  with the key of the session that asks: a client may handshake again between
+  two tries. Without `auth` that is anyone at the same address who has the key
+  and the input, so put the route behind `auth`.
 
 `LIBSODIUM_PAYLOAD_V2_ENABLED=true` seals the zstd bytes directly and adds
 `enc_v: 2`; clients recognise it by zstd's magic number after decrypting.
@@ -258,6 +272,10 @@ without one, are one middleware on a route, and
   and checked as above (`406` for a body that does not open or is sent
   again, `409` for one from a client without a key, and a clear body from
   such a client is refused before the handler). Only the answer changes.
+- A request that sends `X-Session-Id` has its session looked up, and
+  renewed, before the handler on these routes too, so it is a `503` while
+  the session store cannot be reached. A client that wants such a page
+  regardless leaves the header out.
 - An answer left in clear goes as the handler wrote it, `data` included,
   also to a client without a session (a `GET` without a body); the answers
   that stay encrypted still need a session (`409`).

@@ -36,6 +36,13 @@ Future<Object?> createCharge(String apiKey) async {
   batas), `withoutRedirecting()` (redirect dikembalikan sebagai respons;
   secara default sampai lima redirect diikuti, ke host mana pun: milik
   `get` dan `head`, serta `303` dari `post`, dengan `GET`).
+- Sebuah request ikut dengan pekerjaan yang mengirimnya: bila job melewati
+  `timeout`-nya, atau request HTTP melewati timeout-nya dengan
+  `HTTP_CANCEL_ON_TIMEOUT=enforce` ([Operasional](operations.md)), koneksinya
+  ditutup dan panggilannya melempar `OperationCancelledException`, yang tidak
+  diulang oleh `retry`. Pihak lain mungkin sudah menerimanya: kirim
+  idempotency key bersama pembayaran, dan jalankan panggilan yang tidak boleh
+  terputus di dalam `CancellationToken.uncancellable`.
 - `retry(times, delay:, when:)` mencoba hingga `times` kali bila koneksi
   gagal atau respons 4xx/5xx, atau bila `when(response, error)`
   menghendakinya, lalu mengembalikan respons terakhir. `retry` di Laravel
@@ -46,7 +53,14 @@ Future<Object?> createCharge(String apiKey) async {
   menampilkan URL dengan password dan nilai parameter query dan fragment
   yang sensitif (`token`, `api_key`, `signature`, `key[]`,
   `#access_token=`, ...) disamarkan, masing-masing nilai sampai `&` atau
-  `#` berikutnya, sedangkan request tetap menyimpan URL-nya untuk kode.
+  `#` berikutnya. URL ter-percent-encode di dalam nilai atau path yang
+  memuat rahasia seperti itu ditampilkan sebagai `***` seluruhnya
+  (`?next=***`), begitu pula bagian rahasia pada URL webhook Slack atau
+  Discord dan URL bot Telegram (`https://hooks.slack.com/***`). Request
+  tetap menyimpan URL-nya untuk kode. Untuk pesan Anda sendiri,
+  `redactUrl(url)` dan `redactUrlInText(text)` melakukan hal yang sama;
+  `secretPaths: [...secretUrlPaths, 'chat.example.com/hooks/']`
+  menambahkan alamat yang path-nya rahasia untuk panggilan itu.
   Seperti di Laravel, setiap respons gagal diulang secara default.
   `backoff:` menggantikan jeda tetap (`Http.exponentialBackoff()`, atau
   `Http.backoffSequence([...])` untuk `retry(3, [100, 200])` di Laravel),
@@ -76,6 +90,117 @@ Future<Object?> createCharge(String apiKey) async {
   `serverError`, `failed`, `bodyBytes` (body apa adanya, untuk respons
   biner), serta `throwIfFailed` / `throwIfClientError` /
   `throwIfServerError`.
+
+## Saat sebuah layanan mati
+
+Saat sebuah API eksternal menggantung, setiap request Anda yang
+memanggilnya menunggu sampai timeout habis. `breaker()` berhenti memanggil
+layanan yang terus gagal, lalu mencobanya lagi nanti. Fitur ini mati kecuali
+Anda memintanya, dan hanya ada di Daravel: HTTP client Laravel tidak punya
+padanannya.
+
+<!-- include: packages/daravel/test/docs/security_examples_test.dart#http-client-breaker -->
+```dart
+/// Every call to the gateway starts here, so that all share the settings.
+PendingRequest gateway() => Http.baseUrl('https://api.example.com')
+    .timeout(5.seconds)
+    .breaker(
+      service: 'payments',
+      failures: 5,
+      within: 1.minutes,
+      coolDown: 30.seconds,
+      maxConcurrent: 20,
+    );
+
+Future<Object?> chargeStatus(String id) async {
+  try {
+    final response = await gateway().get('/v1/charges/$id');
+    return response.throwIfFailed().json('status');
+  } on HttpBreakerException catch (error) {
+    // Nothing was sent. Without this catch the client gets a 503.
+    return {'status': 'unknown', 'retry_after': error.retryAfter.inSeconds};
+  }
+}
+```
+<!-- /include -->
+
+- **Terbuka** bila paling sedikit `failures` panggilan (5) gagal dalam
+  rentang `within` (1 menit, dihitung per sepersepuluh, jadi bisa 6 detik lebih) dan jumlah itu paling sedikit `share` (0.5,
+  separuh) dari panggilan yang sudah selesai. Yang dihitung gagal adalah
+  error koneksi, timeout, atau jawaban 5xx. 4xx tetap sebuah jawaban, dan
+  error dari kode Anda sendiri, disk, atau lampiran bukan kesalahan layanan
+  itu; timeout tetap dihitung meskipun penyebabnya disk atau lampiran yang
+  lambat. Layanan yang sibuk dengan sedikit error tetap dipakai;
+  `share: 0` membukanya berdasarkan jumlah saja.
+- **Layanan yang mati** setelah satu menit yang sibuk tidak terus dipakai
+  karena keberhasilan lamanya: `share` juga terpenuhi bila terpenuhi pada
+  bagian terakhir rentang itu. Bila semua panggilan gagal, breaker
+  terbuka begitu seperlima `within` (12 detik) berlalu sejak kegagalan
+  pertama dan sudah ada `failures` panggilan yang gagal dalam rentang itu,
+  atau lebih cepat. Satu pemanggil yang menunggu 30 detik untuk setiap
+  panggilan tidak pernah mencapai lima dalam semenit: perpendek
+  `timeout`-nya, atau naikkan `within`.
+  Pada layanan yang
+  menggantung, kegagalan pertama baru muncul saat panggilan pertama kena
+  timeout, jadi buat `timeout` pendek juga untuk pemanggil yang sibuk.
+- **Selama terbuka**, panggilan langsung melempar `HttpBreakerException`
+  dan tidak ada yang dikirim. `service` menyebut nama layanannya dan
+  `retryAfter` menyatakan berapa lama lagi sampai layanan itu dicoba
+  kembali.
+- **Setelah `coolDown`** (30 detik), panggilan berikutnya diteruskan
+  sedangkan yang lain tetap gagal. Jawaban di bawah 500 menutup breaker;
+  satu kegagalan lagi memulai `coolDown` dari awal. Panggilan itu adalah
+  panggilan Anda sendiri, bisa saja sebuah `POST`, bukan health check.
+- **`service`** adalah nama yang dipakai bersama oleh panggilan-panggilan,
+  apa pun URL-nya. Tanpa nama, setiap host dan port dihitung sendiri.
+  Atur sebuah layanan di satu fungsi seperti di atas: pengaturannya
+  mengikuti tiap panggilan, kecuali `within`, yang hanya satu untuk semua
+  panggilan ke layanan itu.
+- **`maxConcurrent`** langsung menolak panggilan selama sebanyak itu
+  panggilan ke layanan tersebut sedang berjalan (`isFull` bernilai true).
+  Secara default tidak ada batas. Pasang batas untuk layanan yang bisa
+  menggantung: breaker baru mengetahuinya saat panggilan pertama kena
+  timeout, dan sebelum itu tidak ada hal lain yang membatasi berapa banyak
+  yang menunggu.
+
+`HttpBreakerException` adalah `ConnectionException`, sehingga kode yang
+sudah punya jalan cadangan saat layanan tidak bisa dijangkau juga
+memakainya di sini. Request yang tidak menangkapnya dijawab
+`503 Service Unavailable` dengan `Retry-After`, dan body-nya tidak menyebut
+nama layanan. `ConnectionException` dari panggilan yang benar-benar dikirim
+tetap menjadi 500.
+
+Dengan `retry`, setiap percobaan dihitung. Begitu breaker terbuka tidak ada
+percobaan lagi, dan panggilan berakhir dengan jawaban atau error dari
+percobaan terakhirnya sendiri. Panggilan yang ditolak sejak awal tidak
+diulang. `sink` termasuk bagian dari panggilannya: unduhan yang terputus
+adalah kegagalan. Untuk beberapa panggilan sekaligus (`Future.wait`),
+masing-masing dihitung.
+
+Setiap isolate menghitung sendiri: dengan 8 worker, masing-masing harus
+melihat cukup kegagalan sendiri sebelum berhenti memanggil, dan masing-masing
+mengirim panggilannya sendiri setelah `coolDown`. `maxConcurrent` juga
+berlaku per isolate. Log berisi satu baris untuk setiap perubahan status dan
+tidak satu pun untuk request yang berakhir dengan `HttpBreakerException`
+(layanan yang penuh memberi peringatan paling banyak sekali semenit), dan `/metrics`
+menampilkan `http_client_breaker_state{service,state}` dan
+`http_client_breaker_refused_total{service,reason}`
+([Operasional](operations.md)).
+
+Panggilan yang terputus karena waktu request atau job-nya habis
+(`HTTP_CANCEL_ON_TIMEOUT=enforce`, job yang melewati `timeout`-nya) dihitung
+gagal bila sudah berjalan 10 detik. Yang lebih singkat tidak dihitung sebagai
+gagal maupun berhasil, karena sisa waktunya mungkin tinggal sesaat; begitu
+pula panggilan yang dibatalkan karena alasan lain. Dengan `observe` panggilan
+itu berjalan sampai `timeout`-nya sendiri, dan hasilnya dihitung. Bila request
+Anda punya waktu kurang dari 10 detik, beri panggilan itu `timeout` yang lebih
+pendek daripada request-nya; bila tidak, layanan yang menggantung tidak pernah
+membuka breaker.
+
+Breaker bekerja dengan `Http.fake` seperti dengan jaringan, dan membaca
+`Clock.now()`, sehingga tes membukanya dengan stub yang gagal dan melewati
+`coolDown` dengan `travel`. `Http.factory.restore()` melupakan semua
+layanan.
 
 ## Unggahan
 
@@ -142,6 +267,8 @@ response.header('content-type');
   besar. Bila salah satunya habis, koneksi ditutup dan tidak ada yang
   disimpan: `sinkToFile` menulis ke file sementara di samping target lalu
   mengganti namanya setelah selesai, dan disk local melakukan hal yang sama.
+  Setelah seluruh body tiba, disk memakai waktu yang ia perlukan untuk
+  menyelesaikannya.
 - Error dari disk atau file, misalnya `FileSystemException`, dilempar apa
   adanya, bukan sebagai `ConnectionException`, dan koneksi ditutup.
 - Dengan `retry`, hanya percobaan yang berhasil yang ditulis.

@@ -352,12 +352,27 @@ abstract final class RegistryPatcher {
     final entries = entriesRegion.lines
         .where((l) => l.trim().isNotEmpty)
         .toList();
-    if (!entries.any((l) => l.trim() == entryLine.trim())) {
+    if (!_holds(entries, entryLine)) {
       entries.add(entryLine);
       result = _replaceRegion(result, entriesStart, entriesEnd, entries);
       changed = true;
     }
     return changed ? result : null;
+  }
+
+  /// Whether [entry] is one of [entries], on one line or wrapped over
+  /// several as `dart format` does with a long one.
+  static bool _holds(List<String> entries, String entry) {
+    if (entries.any((line) => line.trim() == entry.trim())) {
+      return true;
+    }
+    String bare(String code) =>
+        code.replaceAll(RegExp(r'\s'), '').replaceAll(',)', ')');
+    final code = bare(
+      entries.join('\n').replaceAll(RegExp(r'//.*|/\*[\s\S]*?\*/'), ''),
+    );
+    // Not the end of a longer name (`AlsoPrune.new` for `Prune.new`).
+    return RegExp('(?<![\\w\$.])${RegExp.escape(bare(entry))}').hasMatch(code);
   }
 
   /// The [lines] of an imports region and the import [added] to them, in
@@ -1030,11 +1045,7 @@ final class Generator {
     // of the class name), so a fresh request is already in sync.
     final file = _write(
       p.join(paths.requests, '$snake.dart'),
-      syncRequestSource(
-            made,
-            formatter: RegionFormatter.forProject(paths.root),
-          ).source ??
-          made,
+      syncRequestSource(made, formatter: _formatter).source ?? made,
     );
     if (_dependsOn('daravel_test')) {
       _render(
@@ -1386,11 +1397,26 @@ final class Generator {
     }
     if (!dryRun) {
       file.parent.createSync(recursive: true);
-      file.writeAsStringSync(content);
+      file.writeAsStringSync(
+        path.endsWith('.dart') ? _laidOut(content) : content,
+      );
     }
     final result = GeneratedFile(path, overwritten: exists);
     log.add(result);
     return result;
+  }
+
+  /// How `dart format` lays code out in this project.
+  late final RegionFormatter _formatter = RegionFormatter.forProject(
+    paths.root,
+  );
+
+  /// The Dart file [source] as `dart format` leaves it, whatever the length
+  /// of the names put into the stub. A stub of the project that is no valid
+  /// Dart is written as it is.
+  String _laidOut(String source) {
+    final formatted = _formatter.topLevel(source);
+    return _formatter.lastFailure == null ? '$formatted\n' : source;
   }
 
   void _register(
@@ -1421,6 +1447,12 @@ final class Generator {
     }
     if (!changed) {
       return;
+    }
+    // A long name can make the new entry wrap. A registry laid out by hand
+    // is not formatted: that would change lines nobody asked about.
+    final before = existed ? target.readAsStringSync() : template;
+    if (_laidOut(before) == before) {
+      content = _laidOut(content);
     }
     if (!dryRun) {
       target.parent.createSync(recursive: true);

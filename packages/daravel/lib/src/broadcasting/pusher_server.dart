@@ -211,6 +211,30 @@ final class PusherServer {
     observer.published(appOf(topic), watch.elapsed);
   }
 
+  /// The last envelope read.
+  _Frame? _lastFrame;
+
+  /// The frame in [envelope], or null for anything else on the topic, which
+  /// is not for clients.
+  ///
+  /// The broadcaster hands one publish to every connection of this isolate
+  /// as the same string, one connection after the other: it is taken apart
+  /// (and on a presence channel decoded) for the first and kept for the
+  /// rest. A string that is not the last one is only read again.
+  _Frame? _read(String envelope) {
+    final last = _lastFrame;
+    if (last != null && identical(last.envelope, envelope)) {
+      return last;
+    }
+    final newline = envelope.indexOf('\n');
+    return newline < 0 ? null : _lastFrame = _Frame(this, envelope, newline);
+  }
+
+  /// The frames decoded to look for a member event: one a publish on a
+  /// presence channel, not one a connection.
+  @visibleForTesting
+  int framesDecoded = 0;
+
   /// Pusher's channel name rule: at most 164 characters of `A-Z a-z 0-9`
   /// and `_ - = @ , . ;` (prefixes included).
   static bool isValidChannelName(String channel) =>
@@ -607,6 +631,58 @@ final class _CoordinatorChannelState implements ChannelState {
       _coordinator.call(_channels, op, args);
 }
 
+/// What [PusherServer._send] published, read for the connections of this
+/// isolate.
+final class _Frame {
+  _Frame(this._server, this.envelope, int newline)
+    : except = envelope.substring(0, newline),
+      text = envelope.substring(newline + 1);
+
+  final PusherServer _server;
+
+  /// `<except>\n<text>`.
+  final String envelope;
+
+  /// The connection that sent it and does not get it, or empty.
+  final String except;
+
+  /// The frame for the client.
+  final String text;
+
+  /// Who joined or left, when the frame says so (`member_added` and
+  /// `member_removed`); decoded when the first connection of a presence
+  /// channel asks.
+  late final ({String userId, bool joined})? member = _member();
+
+  ({String userId, bool joined})? _member() {
+    _server.framesDecoded++;
+    final message = _decodeMap(text);
+    final joined = switch (message['event']) {
+      'pusher_internal:member_added' => true,
+      'pusher_internal:member_removed' => false,
+      _ => null,
+    };
+    if (joined == null) {
+      return null;
+    }
+    final data = switch (message['data']) {
+      final String text => _decodeMap(text),
+      final Map<String, Object?> map => map,
+      _ => const <String, Object?>{},
+    };
+    return (userId: '${data['user_id']}', joined: joined);
+  }
+}
+
+Map<String, Object?> _decodeMap(String text) {
+  try {
+    final decoded = jsonDecode(text);
+    return decoded is Map<String, Object?> ? decoded : const {};
+  } on FormatException {
+    return const {};
+  }
+}
+
 /// One client connection.
 final class _Connection {
   _Connection(this._server, this._socket, this.id, this._app);
@@ -628,7 +704,7 @@ final class _Connection {
 
   /// Frames of a channel that arrived before its `subscription_succeeded`
   /// went out; sent after it, as Pusher clients expect.
-  final Map<String, List<String>> _early = {};
+  final Map<String, List<_Frame>> _early = {};
 
   /// The members of each presence channel this connection was told about:
   /// its `subscription_succeeded` snapshot, then `member_added` and
@@ -637,7 +713,7 @@ final class _Connection {
   /// never hears that a member it has joined.
   final Map<String, Set<String>> _members = {};
 
-  void _deliver(String channel, String frame) {
+  void _deliver(String channel, _Frame frame) {
     final early = _early[channel];
     if (early != null) {
       early.add(frame);
@@ -645,25 +721,14 @@ final class _Connection {
     }
     final members = _members[channel];
     if (members != null) {
-      final message = _decodeMap(frame);
-      final event = message['event'];
-      if (event == 'pusher_internal:member_added' ||
-          event == 'pusher_internal:member_removed') {
-        final data = switch (message['data']) {
-          final String text => _decodeMap(text),
-          final Map<String, Object?> map => map,
-          _ => const <String, Object?>{},
-        };
-        final userId = '${data['user_id']}';
-        final fresh = event == 'pusher_internal:member_added'
-            ? members.add(userId)
-            : members.remove(userId);
+      if (frame.member case (:final userId, :final joined)) {
+        final fresh = joined ? members.add(userId) : members.remove(userId);
         if (!fresh) {
           return;
         }
       }
     }
-    send(frame);
+    send(frame.text);
   }
 
   void send(String text) {
@@ -820,15 +885,6 @@ final class _Connection {
     return ++_clientEvents <= limit;
   }
 
-  static Map<String, Object?> _decodeMap(String text) {
-    try {
-      final decoded = jsonDecode(text);
-      return decoded is Map<String, Object?> ? decoded : const {};
-    } on FormatException {
-      return const {};
-    }
-  }
-
   Future<void> _subscribe(
     String channel,
     String? auth,
@@ -886,15 +942,10 @@ final class _Connection {
       );
       subscription.messages.listen(
         (envelope) {
-          final newline = envelope.indexOf('\n');
-          // `<except>\n<frame>`, as PusherServer._send publishes it;
-          // anything else on the topic is not a frame for clients.
-          if (newline < 0) {
-            return;
-          }
+          final frame = _server._read(envelope);
           // Not to the connection that sent it.
-          if (envelope.substring(0, newline) != id) {
-            _deliver(channel, envelope.substring(newline + 1));
+          if (frame != null && frame.except != id) {
+            _deliver(channel, frame);
           }
         },
         onError: (Object error) => _server.onError?.call(
@@ -995,7 +1046,7 @@ final class _Connection {
       );
     }
     // Now the frames that arrived meanwhile, after the snapshot they follow.
-    for (final frame in _early.remove(channel) ?? const <String>[]) {
+    for (final frame in _early.remove(channel) ?? const <_Frame>[]) {
       _deliver(channel, frame);
     }
     if (joined['added'] == true) {

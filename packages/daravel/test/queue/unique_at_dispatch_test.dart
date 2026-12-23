@@ -89,7 +89,7 @@ void main() {
     final lock = app.container
         .make<CacheManager>()
         .store('process')
-        .lock('unique:only:$id', ttl: const Duration(seconds: 5));
+        .lock('laravel_unique_job:Only:$id', ttl: const Duration(seconds: 5));
     final free = await lock.acquire();
     if (free) {
       await lock.release();

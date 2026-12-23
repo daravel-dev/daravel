@@ -17,6 +17,9 @@ import '../observability/metrics.dart';
 import 'broadcast.dart';
 import 'channels.dart';
 import 'coordinator.dart';
+import 'crash_window.dart';
+import 'memory_watch.dart';
+import 'ready_timeout.dart';
 import 'worker_reports.dart';
 
 /// Creates an unbooted [Application]. Must be a top-level function (or a
@@ -33,12 +36,17 @@ typedef SupervisorHook = FutureOr<void Function()?> Function(
   Supervisor supervisor,
 );
 
+/// The key `IdempotentMiddleware` keeps an answer under, after the prefix.
+final RegExp _idempotencyRecord = RegExp(r'idempotency:[0-9a-f]{64}$');
+
 /// Builds the standard coordinator: rate limiting, process cache, merged
 /// metrics (with the coordinator's own counters), broadcast fan-out,
 /// channel membership and worker reports.
 ///
 /// [processCacheMaxEntries] bounds the `process` cache store
 /// (`CACHE_PROCESS_MAX_ENTRIES`); the least recently used entries go first.
+/// [onWarning] is told once when that is the stored answer of a
+/// `RouteEntry.idempotent` route: a repeat of its request runs again.
 ///
 /// Revoked JWT ids, when the cache store is in memory, live in a store of
 /// their own ([ProcessCacheService.jwtDenylistServiceName]) of
@@ -58,10 +66,27 @@ Coordinator createStandardCoordinator({
   // are gone when its members are announced as removed.
   final broadcast = BroadcastService();
   var warned = false;
+  var warnedOfAnswer = false;
   return coordinator
     ..register(RateLimitService())
     ..register(
-      ProcessCacheService(MemoryStore(maxEntries: processCacheMaxEntries)),
+      ProcessCacheService(
+        MemoryStore(
+          maxEntries: processCacheMaxEntries,
+          onLiveEviction: (key) {
+            if (!warnedOfAnswer && _idempotencyRecord.hasMatch(key)) {
+              warnedOfAnswer = true;
+              onWarning?.call(
+                'Idempotent routes: the process cache store is full '
+                '($processCacheMaxEntries entries), so a stored answer was '
+                'dropped before its time and a repeat of its request runs '
+                'again. Raise CACHE_PROCESS_MAX_ENTRIES, or use a database '
+                'or Redis cache store (CACHE_STORE, or store: of the route).',
+              );
+            }
+          },
+        ),
+      ),
     )
     ..register(
       ProcessCacheService(
@@ -91,7 +116,7 @@ Coordinator createStandardCoordinator({
 /// Sent by a worker once its server is bound.
 final class WorkerReady {
   /// Worker [index] listens on [port] and takes orders on [control].
-  const WorkerReady(this.index, this.port, this.control);
+  const WorkerReady(this.index, this.port, this.control, {this.transport});
 
   /// The worker's index.
   final int index;
@@ -101,6 +126,20 @@ final class WorkerReady {
 
   /// Where the supervisor sends it orders.
   final SendPort control;
+
+  /// The HTTP engine other than `dart:io` it serves through
+  /// ([ServerEngine.engineName]), or null.
+  final String? transport;
+}
+
+/// Sent by a worker that serves through a [ServerTransport] once that has
+/// let go of its connections: a worker lost before it leaves them, and its
+/// share of the new ones, with the transport ([Supervisor._lostTransport]).
+final class _TransportClosed {
+  const _TransportClosed(this.index, this.generation);
+
+  final int index;
+  final int generation;
 }
 
 /// Sent by a worker when the server sessions of its database connections
@@ -138,7 +177,12 @@ final class WorkerSessions {
 /// drain failed after it was ready.
 final class WorkerFailed {
   /// Worker [index] (its spawn [generation]) failed: [error].
-  const WorkerFailed(this.index, this.error, {this.generation});
+  const WorkerFailed(
+    this.index,
+    this.error, {
+    this.generation,
+    this.releasing = false,
+  });
 
   /// The worker's index.
   final int index;
@@ -150,15 +194,22 @@ final class WorkerFailed {
   /// earlier spawn, which can come in after its replacement was spawned,
   /// does not fail the replacement. Null counts as the current spawn.
   final int? generation;
+
+  /// Whether the worker is still closing what it opened, and sends a
+  /// [WorkerDrained] once it has.
+  final bool releasing;
 }
 
 /// Sent by a worker after draining.
 final class WorkerDrained {
   /// Worker [index] finished its requests and stopped.
-  const WorkerDrained(this.index);
+  const WorkerDrained(this.index, {this.generation});
 
   /// The worker's index.
   final int index;
+
+  /// Which spawn of it, as [WorkerFailed.generation].
+  final int? generation;
 }
 
 /// Sent by a worker whose application asked to be started again
@@ -206,6 +257,10 @@ final class _Worker {
   int? port;
   bool drained = false;
 
+  /// The [ServerTransport] it serves through, from its [WorkerReady] until
+  /// its [_TransportClosed]; null on `dart:io`.
+  String? transport;
+
   /// Whether the supervisor killed it: its server may have drained, but
   /// what it still held (a request in a transaction) stays open.
   bool killed = false;
@@ -225,6 +280,10 @@ final class _Worker {
 
   /// Completes with whether its replacement became ready.
   Completer<bool>? replaced;
+
+  /// Set while a worker that failed to start closes what it opened;
+  /// completes when it has, or has exited.
+  Completer<void>? releasing;
   ReceivePort? exitPort;
   ReceivePort? errorPort;
 }
@@ -325,13 +384,51 @@ final class Supervisor {
   final int maxCrashesPerMinute;
 
   final List<_Worker> _workers = <_Worker>[];
-  final List<DateTime> _crashes = <DateTime>[];
+  late final CrashWindow _crashes = CrashWindow(maxCrashesPerMinute);
   final Completer<void> _done = Completer<void>();
   final List<StreamSubscription<ProcessSignal>> _signals = [];
+
+  /// The respawns that wait for their delay.
+  final Set<Timer> _respawns = <Timer>{};
+
+  /// How long a worker that failed to start may take to close what it
+  /// opened before it is killed: a little more than the application gives
+  /// itself ([Application.failedStartTimeout]).
+  static const Duration _releaseAllowance = Duration(seconds: 12);
   late final ReceivePort _inbox;
   late final SendPort _coordinatorPort;
   bool _stopping = false;
+
+  /// Until every worker is ready, or one has failed.
+  bool _starting = true;
   int _exitCode = 0;
+
+  /// Whether a signal stopped it before every worker was ready, and none had
+  /// failed: [start] throws for a worker that did not get ready any more,
+  /// though nothing is wrong.
+  @internal
+  bool get stoppedWhileStarting => _stoppedWhileStarting;
+  bool _stoppedWhileStarting = false;
+
+  /// Restarts the whole process: the isolates share one heap and one limit.
+  late final MemoryWatch _memory = MemoryWatch(
+    thresholds: options.memory,
+    logger: logger,
+    restart: () {
+      _exitCode = MemoryThresholds.exitCode;
+      return stop();
+    },
+    setReady: (ready) {
+      _unready = !ready;
+      for (final worker in _workers) {
+        worker.control?.send(ready ? 'ready' : 'unready');
+      }
+    },
+  );
+
+  /// Whether the memory makes readiness fail; a worker spawned meanwhile is
+  /// told once it is ready.
+  bool _unready = false;
 
   /// The session endings still running ([_endSessions]): [done] waits for
   /// them, so that what ends them (serveWith's database manager) is not
@@ -351,7 +448,8 @@ final class Supervisor {
   /// those that were killed or died have been ended.
   Future<void> get done => _done.future;
 
-  /// Exit code to use after [done] (1 on crash loop).
+  /// Exit code to use after [done]: 1 on a crash loop,
+  /// [MemoryThresholds.exitCode] when it stopped for its memory.
   int get exitCode => _exitCode;
 
   /// Ports reported by ready workers (all equal with `shared: true`).
@@ -381,6 +479,7 @@ final class Supervisor {
       readiness.add(
         _spawn(worker).catchError((Object error, StackTrace stackTrace) {
           failures.add((error, stackTrace));
+          _starting = false;
         }),
       );
     }
@@ -401,10 +500,12 @@ final class Supervisor {
     if (_stopping) {
       return;
     }
+    _starting = false;
     logger.info(
       'Daravel supervisor: ${options.isolates} workers listening on '
       'http://${options.host}:${ports.isEmpty ? options.port : ports.first}',
     );
+    _memory.start();
   }
 
   /// Boots, serves until stopped and returns the exit code.
@@ -423,6 +524,7 @@ final class Supervisor {
     worker.restarting = false;
     worker.report = null;
     worker.killed = false;
+    worker.transport = null;
     final generation = ++worker.generation;
     final exitPort = ReceivePort();
     final errorPort = ReceivePort();
@@ -452,6 +554,7 @@ final class Supervisor {
       );
     } on Object {
       worker.spawning = false;
+      _ready.remove(worker.index);
       exitPort.close();
       errorPort.close();
       if (_stopping) {
@@ -500,6 +603,17 @@ final class Supervisor {
       // the port once ready and served as a worker nobody tracked,
       // drained or counted, next to the one spawned in its place.
       _ready.remove(worker.index);
+      if (worker.releasing case final releasing?) {
+        await releasing.future.timeout(
+          _releaseAllowance,
+          onTimeout: () => logger.warning(
+            'Worker ${worker.index} failed to start, and did not close what '
+            'it had opened within ${_releaseAllowance.inSeconds}s; killing '
+            'it. $error',
+          ),
+        );
+        worker.releasing = null;
+      }
       exitPort.close();
       errorPort.close();
       worker.exitPort = null;
@@ -516,7 +630,8 @@ final class Supervisor {
       if (error is TimeoutException) {
         throw StateError(
           'Worker ${worker.index} did not become ready within '
-          '${options.readyTimeout.inSeconds}s.',
+          '${readyTimeoutText(options.readyTimeout)}. Set SERVER_READY_TIMEOUT to '
+          'a longer time when its boot needs it.',
         );
       }
       rethrow;
@@ -541,11 +656,20 @@ final class Supervisor {
         final ready = _ready.remove(message.index);
         if (worker == null || ready == null) {
           // Nobody is waiting: a worker killed after its ready timeout
-          // whose message was already in flight. Its ports are dead.
+          // whose message was already in flight. Its ports are dead, but a
+          // transport goes on with it.
+          final transport = message.transport;
+          if (worker != null && transport != null && !_stopping) {
+            _lostTransport(worker, transport);
+          }
           return;
         }
         worker.control = message.control;
         worker.port = message.port;
+        worker.transport = message.transport;
+        if (_unready) {
+          message.control.send('unready');
+        }
         ready.complete();
         worker.replaced?.complete(true);
         worker.replaced = null;
@@ -575,13 +699,21 @@ final class Supervisor {
           );
           return;
         }
+        if (message.releasing) {
+          failed?.releasing = Completer<void>();
+        }
         ready.completeError(
           StateError('Worker ${message.index} failed: ${message.error}'),
         );
         failed?.replaced?.complete(false);
         failed?.replaced = null;
       case WorkerDrained():
-        workerAt(message.index)?.drained = true;
+        final worker = workerAt(message.index);
+        if (worker != null &&
+            (message.generation ?? worker.generation) == worker.generation) {
+          worker.drained = true;
+          _released(worker);
+        }
       case WorkerSessions():
         final worker = workerAt(message.index);
         if (worker != null && worker.generation == message.generation) {
@@ -589,16 +721,34 @@ final class Supervisor {
         }
       case WorkerRestarting():
         workerAt(message.index)?.restarting = true;
+      case _TransportClosed():
+        final worker = workerAt(message.index);
+        if (worker != null && worker.generation == message.generation) {
+          worker.transport = null;
+        }
+    }
+  }
+
+  void _released(_Worker worker) {
+    if (worker.releasing case final releasing? when !releasing.isCompleted) {
+      releasing.complete();
     }
   }
 
   void _onWorkerExit(_Worker worker) {
+    if (worker.releasing != null) {
+      // It failed to start: _spawn, which waits for this, reports that.
+      _released(worker);
+      return;
+    }
     worker.exitPort?.close();
     worker.errorPort?.close();
     if (worker.killed || !worker.drained) {
       // Killed (a rolling restart whose drain timed out: its server may
       // have stopped, but a request still held its transaction) or
-      // crashed: its sockets stay open, and its sessions with them.
+      // crashed: its sockets stay open, and its sessions with them. One
+      // that drained and ended by itself has none open, whatever it last
+      // reported: an open socket keeps its isolate alive.
       _endSessionsLater(
         worker,
         worker.killed ? 'killed after its drain timed out' : 'crashed',
@@ -627,6 +777,10 @@ final class Supervisor {
       _checkAllStopped();
       return;
     }
+    if (worker.transport case final transport?) {
+      _lostTransport(worker, transport);
+      return;
+    }
     if (ready != null) {
       // The readiness future reports it (start() throws, a respawn
       // counts it).
@@ -638,11 +792,8 @@ final class Supervisor {
       unawaited(_respawn(worker));
       return;
     }
-    final now = DateTime.now();
-    _crashes
-      ..add(now)
-      ..removeWhere((t) => now.difference(t) > const Duration(minutes: 1));
-    if (_crashes.length >= maxCrashesPerMinute) {
+    final backoff = _crashes.add();
+    if (backoff == null) {
       logger.error(
         'Crash loop: ${_crashes.length} worker exits within a minute; '
         'shutting down with exit code 1.',
@@ -651,12 +802,40 @@ final class Supervisor {
       unawaited(stop());
       return;
     }
-    final backoff = Duration(seconds: 1 << (_crashes.length - 1).clamp(0, 5));
     logger.warning(
       'Worker ${worker.index} exited unexpectedly; respawning in '
       '${backoff.inSeconds}s.',
     );
-    unawaited(Future<void>.delayed(backoff, () => _respawn(worker)));
+    late final Timer timer;
+    timer = Timer(backoff, () {
+      _respawns.remove(timer);
+      unawaited(_respawn(worker));
+    });
+    _respawns.add(timer);
+  }
+
+  /// Stops the server, with exit code 1 as after a crash loop, when
+  /// [worker] is gone without [transport] having let go of it.
+  ///
+  /// The isolates of a process share one native server there, and it is
+  /// not told of an isolate's end: it goes on handing the lost worker its
+  /// share of the new connections, and nobody ever answers those, a
+  /// replacement notwithstanding. `dart:io` hands them to the isolates
+  /// left. Only the end of the process clears it, so the process manager
+  /// starts the server again.
+  void _lostTransport(_Worker worker, String transport) {
+    logger.error(
+      'Worker ${worker.index} ended without closing the $transport engine, '
+      'which goes on handing it connections that nobody answers: shutting '
+      'down with exit code 1, for the process manager to start the server '
+      'again.',
+    );
+    worker
+      ..transport = null
+      ..replaced?.complete(false)
+      ..replaced = null;
+    _exitCode = 1;
+    unawaited(stop());
   }
 
   Future<void> _respawn(_Worker worker) async {
@@ -680,6 +859,9 @@ final class Supervisor {
   Future<RollingRestart>? _rolling;
   Completer<RollingRestart>? _pendingRoll;
 
+  /// The longest ready timeout asked for the pending round.
+  Duration _pendingTimeout = Duration.zero;
+
   /// Called with the outcome of each [rollingRestart] (the application
   /// dispatches it as [WorkersRestarted]).
   void Function(RollingRestart result)? onRollingRestart;
@@ -689,8 +871,8 @@ final class Supervisor {
   ///
   /// A worker's drain is bounded as at shutdown
   /// ([ServeOptions.shutdownTimeout], then the isolate is killed, as
-  /// [stop] does); [readyTimeout] counts from the moment the old worker
-  /// exited. A replacement that is not ready within it, or that fails,
+  /// [stop] does); [readyTimeout] ([ServeOptions.readyTimeout] when null)
+  /// counts from the moment the old worker exited. A replacement that is not ready within it, or that fails,
   /// ends the round there ([WorkerRestartStatus.timedOut] or
   /// [WorkerRestartStatus.failed]): the workers left keep serving the old
   /// code, and the usual respawn and backoff take care of the failed one.
@@ -699,15 +881,17 @@ final class Supervisor {
   /// skipped.
   ///
   /// One round at a time: called during a round, it runs one more round
-  /// after it (however many calls came meanwhile), whose result the later
-  /// calls get.
-  Future<RollingRestart> rollingRestart({
-    Duration readyTimeout = const Duration(seconds: 30),
-  }) {
+  /// after it (however many calls came meanwhile, with the longest
+  /// [readyTimeout] of theirs), whose result the later calls get.
+  Future<RollingRestart> rollingRestart({Duration? readyTimeout}) {
+    final timeout = readyTimeout ?? options.readyTimeout;
     if (_rolling != null) {
+      if (_pendingRoll == null || timeout > _pendingTimeout) {
+        _pendingTimeout = timeout;
+      }
       return (_pendingRoll ??= Completer<RollingRestart>()).future;
     }
-    final round = _roll(readyTimeout);
+    final round = _roll(timeout);
     _rolling = round;
     unawaited(
       round.whenComplete(() {
@@ -715,7 +899,7 @@ final class Supervisor {
         final pending = _pendingRoll;
         _pendingRoll = null;
         if (pending != null) {
-          pending.complete(rollingRestart(readyTimeout: readyTimeout));
+          pending.complete(rollingRestart(readyTimeout: _pendingTimeout));
         }
       }),
     );
@@ -750,6 +934,8 @@ final class Supervisor {
       if (stopped ||
           _stopping ||
           isolate == null ||
+          // Failed to start, and closes what it had opened.
+          worker.releasing != null ||
           _ready.containsKey(worker.index)) {
         outcomes.add(outcome(WorkerRestartStatus.skipped));
         continue;
@@ -797,7 +983,7 @@ final class Supervisor {
         logger.error(
           'Rolling restart stopped: the replacement of worker '
           '${worker.index} '
-          '${timedOut ? 'was not ready within ${readyTimeout.inSeconds}s' : 'failed'}; '
+          '${timedOut ? 'was not ready within ${readyTimeoutText(readyTimeout)} (SERVER_READY_TIMEOUT)' : 'failed'}; '
           'the other workers keep serving.',
         );
         stopped = true;
@@ -843,6 +1029,12 @@ final class Supervisor {
       return done;
     }
     _stopping = true;
+    _memory.stop();
+    // A timer left would keep the program running after [done].
+    for (final timer in _respawns) {
+      timer.cancel();
+    }
+    _respawns.clear();
     try {
       onStopping?.call();
     } on Object catch (error, stackTrace) {
@@ -933,6 +1125,8 @@ final class Supervisor {
       for (final MapEntry(key: connection, value: ids) in sessions.entries)
         _onConnection(connection, () async {
           for (final (i, id) in ids.indexed) {
+            // The whole id also names the database user or the application.
+            final number = id.split(':').first;
             if (_reassigned.contains(connection)) {
               // A pooler is in between: nothing more is ended on it.
               skipped += ids.length - i;
@@ -961,7 +1155,7 @@ final class Supervisor {
                   if (error is SessionReassignedException) {
                     _markReassigned(
                       connection,
-                      'Worker ${worker.index}: session $id of connection '
+                      'Worker ${worker.index}: session $number of connection '
                       '$connection now serves another client '
                       '(${error.message}): a pooler such as PgBouncer in '
                       'transaction mode seems to be in between, so no '
@@ -985,7 +1179,7 @@ final class Supervisor {
             } on TimeoutException {
               final left = ids.length - i - 1;
               logger.error(
-                'Could not end session $id ($connection) of worker '
+                'Could not end session $number ($connection) of worker '
                 '${worker.index}: no answer within '
                 '${_terminateTimeout.inSeconds}s.',
               );
@@ -1003,7 +1197,7 @@ final class Supervisor {
               } on TimeoutException {
                 _markReassigned(
                   connection,
-                  'Worker ${worker.index}: session $id of connection '
+                  'Worker ${worker.index}: session $number of connection '
                   '$connection still had no answer '
                   '${(_terminateTimeout + _settleCap).inSeconds}s after it '
                   'was asked to end; what it does is not known, so no '
@@ -1013,7 +1207,7 @@ final class Supervisor {
               return;
             } on Object catch (error) {
               logger.error(
-                'Could not end session $id ($connection) of worker '
+                'Could not end session $number ($connection) of worker '
                 '${worker.index}: $error',
               );
             }
@@ -1114,8 +1308,16 @@ final class Supervisor {
     }
   }
 
+  /// Whether `SIGINT` or `SIGTERM` stopped the server: its process is to
+  /// end.
+  @internal
+  bool get stoppedBySignal => _stoppedBySignal;
+  bool _stoppedBySignal = false;
+
   void _onSignal(String name) {
+    _stoppedBySignal = true;
     logger.info('Received $name, draining ${_workers.length} workers...');
+    _stoppedWhileStarting = _starting && !_stopping;
     unawaited(stop());
   }
 
@@ -1135,11 +1337,32 @@ final class Supervisor {
     );
     final Application app;
     _SessionReporter? reporting;
+    var failed = false;
+    void reportFailure(Object error, {bool releasing = false}) {
+      if (!failed) {
+        failed = true;
+        spawn.supervisor.send(
+          WorkerFailed(
+            spawn.index,
+            '$error',
+            generation: spawn.generation,
+            releasing: releasing,
+          ),
+        );
+      }
+    }
+
     try {
       app = guard.create(spawn.factory);
       reporting = _reportSessions(app, spawn);
       final options = spawn.options;
       app
+        // At once, with the sessions open now: closing them may take longer
+        // than the supervisor waits.
+        ..onStartFailed = (error) {
+          reporting?.report();
+          reportFailure(error, releasing: true);
+        }
         ..coordinator = channel
         ..markSupervised()
         // What the server runs, also when `serve` flags rather than the
@@ -1155,8 +1378,9 @@ final class Supervisor {
       await app.boot();
     } catch (error) {
       reporting?.cancel();
+      reportFailure(error);
       spawn.supervisor.send(
-        WorkerFailed(spawn.index, '$error', generation: spawn.generation),
+        WorkerDrained(spawn.index, generation: spawn.generation),
       );
       control.close();
       return;
@@ -1182,33 +1406,55 @@ final class Supervisor {
       accessLog: spawn.options.accessLog,
       drainGrace: spawn.options.drainGrace,
       drainDelay: spawn.options.drainDelay,
+      engine: spawn.options.engine,
     );
     control.listen((Object? message) {
-      if (message == 'drain') {
-        unawaited(app.shutdown());
+      switch (message) {
+        case 'drain':
+          // serve() below ends with it, and reports its failure.
+          app.shutdown().ignore();
+        case 'unready' || 'ready':
+          app.markMemoryHigh(message == 'unready');
       }
     });
     try {
       await app.serve(
         options: engineOptions,
-        onStarted: (engine) => spawn.supervisor.send(
-          WorkerReady(
-            spawn.index,
-            engine.port ?? spawn.options.port,
-            control.sendPort,
-          ),
-        ),
+        onStarted: (engine) {
+          final transport = engine.engineName == ServeOptions.ioEngine
+              ? null
+              : engine.engineName;
+          spawn.supervisor.send(
+            WorkerReady(
+              spawn.index,
+              engine.port ?? spawn.options.port,
+              control.sendPort,
+              transport: transport,
+            ),
+          );
+          if (transport != null) {
+            unawaited(
+              engine.done.then((_) {
+                if (!engine.transportHeld) {
+                  spawn.supervisor.send(
+                    _TransportClosed(spawn.index, spawn.generation),
+                  );
+                }
+              }),
+            );
+          }
+        },
       );
       if (app.restartRequested) {
         spawn.supervisor.send(WorkerRestarting(spawn.index));
       }
     } catch (error) {
-      spawn.supervisor.send(
-        WorkerFailed(spawn.index, '$error', generation: spawn.generation),
-      );
+      reportFailure(error);
     } finally {
       reporting.cancel();
-      spawn.supervisor.send(WorkerDrained(spawn.index));
+      spawn.supervisor.send(
+        WorkerDrained(spawn.index, generation: spawn.generation),
+      );
       channel.close();
       control.close();
     }

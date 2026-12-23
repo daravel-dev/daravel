@@ -331,17 +331,21 @@ with `*`; `If-Modified-Since` is used only without it.
 `CompressResponseMiddleware` gzips bodies of at least 1 KB with a text, JSON,
 XML, SVG or JavaScript type for clients that send `Accept-Encoding: gzip`
 (JSON usually shrinks by 70–90%), sets `Vary: Accept-Encoding` and turns a
-strong `ETag` into a weak one. Streams are left alone. A body of 1 MiB or
-more (`offloadAbove`) is compressed on a worker isolate of `Concurrency`,
-so the other requests of the isolate do not wait for it (about 6 ms per MB
-at the default level); `offloadAbove: null` keeps every body on the event
-loop. When the pool cannot run it (shut down, a worker lost, or refused
-under a bounded `Concurrency.maxQueue`) the body is compressed on the
-event loop instead. With the default, unbounded queue, large bodies wait
-for a free worker. Each isolate's pool spawns up to
-`Concurrency.maxWorkers` workers, so `serve --isolates=N` can run N times
-that many. Behind a proxy that already compresses (Caddy's `encode`, nginx's
-`gzip`), leave it out.
+strong `ETag` into a weak one. A `304` of `cache.headers` gets the same `Vary`
+and weak `ETag` as the compressed `200`, so a cache can refresh its copy; a
+`304` that a handler makes itself is sent as it is. Streams are left alone. A
+body of 1 MiB or more (`offloadAbove`) is compressed on a worker isolate of
+`Concurrency`, so the other requests of the isolate do not wait for it (4 to
+24 ms per MiB at the default level, more the less the body repeats itself);
+`offloadAbove: null` keeps every body on the event loop. A large body waits up
+to 2 seconds for a worker (`HTTP_COMPRESS_OFFLOAD_WAIT`, or `offloadWait` of
+the middleware). When every worker stays busy that long, or a bounded
+`Concurrency.maxQueue` refuses the body, it is sent uncompressed: compressing
+it on the event loop would hold up every other request just when the server is
+busy. When the pool fails (shut down, a worker lost), the body is compressed
+on the event loop. Each isolate's pool spawns up to `Concurrency.maxWorkers`
+workers, so `serve --isolates=N` can run N times that many. Behind a proxy
+that already compresses (Caddy's `encode`, nginx's `gzip`), leave it out.
 
 ```dart
 .withMiddleware((middleware) {
@@ -692,6 +696,16 @@ A disk reads from the start to reach a range, which on S3 means downloading what
 comes before it. Do not build the path of `Response.file` from user input; a
 disk checks its paths.
 
+It checks that a path stays on the disk, not in a folder of it:
+`tenants/1/$name` with `../2/invoice.pdf` as the name is a file of tenant 2, and
+a local disk follows symbolic links. Give each tenant a disk of its own, with
+its folder as the root, rather than a folder on a shared one:
+
+```dart
+final disk = LocalDisk('tenant', 'storage/app/tenants/${tenant.id}');
+return disk.response(name, request: request);
+```
+
 ### Content made for the request
 
 A file that never exists on disk, built for this request, is downloaded
@@ -826,12 +840,39 @@ first application frame) and `frames`, each a place (`file`, `line`,
 request, the queries and the solutions are the page's only, as with
 Laravel, since a JSON body often ends up in an API client's logs; nothing
 is read for it. HTTP errors (404, 403, 422, ...) keep
-their own responses. The page is at most 256 KiB: a larger report is cut
+their own responses, except for a request no route answers (below). The page is at most 256 KiB: a larger report is cut
 down. It is sent with `cache-control: no-store` and a Content-Security-Policy
 that runs only its own script (named by its hash) and allows no `<base>`,
 form posts or framing; a solution's `docs` link is a link only when it is
 `http:` or `https:`. A compiled executable (`dart compile exe`) usually has no sources to
 read, so its frames come without excerpts.
+
+A request no route answers is told what would have worked. A 404 names up
+to three of the nearest paths with their routes: a segment mistyped, one too
+few or too many at an end (a forgotten `/api`), another domain, or a
+constraint the path does not meet. A 405 names the methods and the routes
+that have them. A browser gets it on the error page, with the same status and
+`Allow` header; a JSON client gets it as `solutions` beside the `message` it
+always had:
+
+```json
+{
+    "message": "The route usres could not be found.",
+    "solutions": [
+        {
+            "title": "Did you mean /users?",
+            "description": "The nearest routes: GET|HEAD /users (users.index), POST /users (users.store).",
+            "command": "dartisan route:list"
+        }
+    ]
+}
+```
+
+A renderer you registered for the exception still comes first, and a 404
+that a handler throws (`abort(404)`, `findOrFail`) keeps its body. Without
+`APP_DEBUG` no route is searched for or named, and with
+`APP_ENV=production` never, also not with `APP_ALLOW_DEBUG_IN_PRODUCTION=true`.
+Nor with `APP_ENV=testing`: a test gets the body that production sends.
 
 Solutions are fixes shown on the page: an exception can name its own
 (`implements ProvidesSolution`), a provider registered for a type adds

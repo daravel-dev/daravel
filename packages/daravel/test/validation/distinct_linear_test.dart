@@ -3,6 +3,8 @@ import 'dart:math';
 import 'package:daravel/daravel.dart';
 import 'package:test/test.dart';
 
+import '../support/growth.dart';
+
 /// `distinct` counts the values once per validation run (in
 /// `ValidationContext.memo`) instead of scanning them for every item, which
 /// took time quadratic in their number: 16 000 numbers took 15 s, 16 000
@@ -89,24 +91,6 @@ void main() {
     }
   });
 
-  // Growth, not a wall-clock bound: 16 000 items over 1 000, each the
-  // fastest of three. Linear is about 16, the scan per item about 256. The
-  // work allocates in proportion to the items, so one step of 4 can read 6
-  // or 7 when a collection lands in it; 16 times the size under 100 holds
-  // through that and still fails a quadratic.
-  Future<int> fastest(
-    Map<String, Object?> data,
-    Map<String, Object> rules,
-  ) async {
-    var best = 1 << 62;
-    for (var i = 0; i < 3; i++) {
-      final watch = Stopwatch()..start();
-      await Validator(data, rules).run();
-      best = min(best, watch.elapsedMicroseconds);
-    }
-    return best;
-  }
-
   for (final (name, data, rules) in [
     (
       'scalars',
@@ -151,16 +135,12 @@ void main() {
       <String, Object>{'items.*.tags.*': 'distinct'},
     ),
   ]) {
-    test('linear in the list length: $name', () async {
-      await fastest(data(100), rules);
-      final small = await fastest(data(1000), rules);
-      final large = await fastest(data(16000), rules);
-      expect(
-        // Under 5 ms the ratio is timer noise: linear either way.
-        large < 5000 || large / max(small, 1) < 100,
-        isTrue,
-        reason: '1 000: $small µs, 16 000: $large µs',
-      );
-    });
+    test(
+      'linear in the list length: $name',
+      () => expectLinear(16000, (n) {
+        final input = data(n);
+        return () => Validator(input, rules).run();
+      }),
+    );
   }
 }

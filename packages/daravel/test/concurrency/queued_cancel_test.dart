@@ -89,11 +89,16 @@ void main() {
       final queued = pool.run(marking(ran), token: token);
       final queuedBytes = pool.runBytes(markingBytes(ran), token: token);
       expect(pool.waiting, 2);
+      final failed = [
+        expectLater(queued, cancelled('stop')),
+        expectLater(queuedBytes, cancelled('stop')),
+      ];
       token.cancel('stop');
+      // At once, while the worker is still held.
+      expect(pool.waiting, 0);
+      await Future.wait(failed);
       release();
       expect(await busy, 0);
-      await expectLater(queued, cancelled('stop'));
-      await expectLater(queuedBytes, cancelled('stop'));
       expect(File(ran).existsSync(), isFalse);
       // The worker went back to the pool.
       expect(await pool.run(() => 2), 2);
@@ -107,6 +112,75 @@ void main() {
       await expectLater(pool.run(marking(ran), token: token), cancelled());
       expect(pool.size, 0);
       expect(File(ran).existsSync(), isFalse);
+    });
+
+    test('a cancel ends the wait for a worker that starts, which serves the '
+        'next task', () async {
+      final start = Completer<void>();
+      final pool = ComputePool(() => 1, beforeSpawn: () => start.future);
+      addTearDown(pool.shutdown);
+      final token = CancellationToken();
+      final starting = expectLater(
+        pool.run(marking(ran), token: token),
+        cancelled('stop'),
+      );
+      expect(token.listenerCount, 1);
+      token.cancel('stop');
+      await starting;
+      start.complete();
+      expect(await pool.run(() => 2), 2);
+      expect(pool.size, 1);
+      expect(File(ran).existsSync(), isFalse);
+    });
+
+    test('the token keeps no listener of a wait that ended', () async {
+      final token = CancellationToken();
+      var fail = true;
+      final pool = ComputePool(
+        () => 1,
+        beforeSpawn: () {
+          if (fail) {
+            throw StateError('The worker exited at start.');
+          }
+        },
+      );
+      addTearDown(pool.shutdown);
+      await expectLater(pool.run(() => 1, token: token), throwsStateError);
+      expect(token.listenerCount, 0, reason: 'the start failed');
+      fail = false;
+      expect(await pool.run(() => 1, token: token), 1);
+      expect(token.listenerCount, 0, reason: 'the worker started');
+
+      final busy = pool.run(holding(started, gate));
+      await expectLater(
+        pool.run(
+          () => 1,
+          token: token,
+          queueTimeout: const Duration(milliseconds: 1),
+        ),
+        throwsA(isA<ComputePoolSaturatedError>()),
+      );
+      expect(token.listenerCount, 0, reason: 'the wait ran out');
+      final served = pool.run(() => 1, token: token);
+      expect(token.listenerCount, 1);
+      release();
+      expect(await busy, 0);
+      expect(await served, 1);
+      expect(token.listenerCount, 0, reason: 'a worker came free');
+
+      File(gate).deleteSync();
+      final held = expectLater(
+        pool.run(holding(started, gate)),
+        throwsA(anything),
+      );
+      final stopped = expectLater(
+        pool.run(() => 1, token: token),
+        throwsStateError,
+      );
+      expect(token.listenerCount, 1);
+      await pool.shutdown();
+      await Future.wait([held, stopped]);
+      expect(token.listenerCount, 0, reason: 'the pool was shut down');
     });
 
     test('a running task is left alone', () async {

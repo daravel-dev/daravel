@@ -129,18 +129,19 @@ void main() {
   );
 
   test(
-    'listeners see count and data with bindings, and errors are guarded',
+    'listeners see data and count with bindings, and errors are guarded',
     () async {
       final events = <QueryExecuted>[];
       db.listen(events.add);
       await db
           .table('items')
           .where('id', '>', 1)
-          .paginateJson(columns: ['name']);
+          .paginateJson(columns: ['name'], perPage: 2);
       expect(events, hasLength(2));
-      expect(events.last.sql, contains('SELECT "name"'));
-      expect(events.first.bindings, [1]);
-      expect(events.last.bindings, [1, 15]);
+      expect(events.first.sql, contains('SELECT "name"'));
+      expect(events.first.bindings, [1, 2]);
+      expect(events.last.sql, contains('COUNT('));
+      expect(events.last.bindings, [1]);
       await expectLater(
         db.table('items').paginateJson(columns: ['items.missing']),
         throwsA(isA<QueryException>()),

@@ -114,7 +114,7 @@ final class CoordinatorReport {
       'The coordinator fell behind: messages waited up to '
           '${_ms(queueLagPeak.inMicroseconds / 1e6)} in its event loop'
           '${expired > 0 ? ' and $expired request(s) expired before an answer' : ''}. '
-          'Rate limits fail open meanwhile: move the busiest state to a '
+          'Each isolate counts rate limits alone meanwhile: move the busiest state to a '
           'cluster store (CACHE_LIMITER=redis), or run fewer isolates per '
           'process.',
     if (rejected > 0)

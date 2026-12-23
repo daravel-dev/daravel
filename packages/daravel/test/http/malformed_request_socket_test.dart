@@ -5,11 +5,20 @@ import 'dart:io';
 import 'package:daravel/daravel.dart';
 import 'package:test/test.dart';
 
+import 'support/engine.dart';
+
 /// Requests that `dart:io` accepts but that break while the engine builds
 /// the [Request]: `HttpRequest.requestedUri` parses the `Host` and
 /// `X-Forwarded-*` headers with `Uri.parse`, and [Headers] refuses control
 /// characters. Each must be answered with 400 and must not take the server
 /// (or, under a supervisor, the worker isolate) down with it.
+/// The requests relic_native refuses before Daravel sees them (#762).
+const Set<String> refusedByNative = {
+  'a NUL byte in a header value',
+  'a space in Host',
+  'an unterminated IPv6 literal in Host',
+};
+
 void main() {
   late Application app;
   late ServerEngine engine;
@@ -101,7 +110,10 @@ void main() {
             'the request must be answered or dropped by dart:io, '
             'never left hanging',
       );
-      if (reply.startsWith('HTTP/1.1 400')) {
+      // relic_native answers these with a 400 of its own, without
+      // Daravel's body.
+      if (reply.startsWith('HTTP/1.1 400') &&
+          (testEngine == 'io' || !refusedByNative.contains(label))) {
         expect(reply, contains('{"message":"Malformed request'));
         expect(reply, contains('connection: close'));
       }

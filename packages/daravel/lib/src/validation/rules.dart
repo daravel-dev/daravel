@@ -449,10 +449,14 @@ abstract final class Rules {
   /// `uppercase`: no lower case letters.
   static Rule uppercase() => const UppercaseRule();
 
-  /// `regex`: matches [pattern].
+  /// `regex`: matches [pattern]. A value too long for the regular
+  /// expression engine (millions of characters, or under one million when
+  /// [pattern] captures several groups in a repeat) fails, and costs the
+  /// process memory it does not get back: put `bail` and a `max` first.
   static Rule regex(RegExp pattern) => RegexRule(pattern);
 
-  /// `not_regex`: does not match [pattern].
+  /// `not_regex`: does not match [pattern]. A value too long for the
+  /// regular expression engine fails, as for [regex].
   static Rule notRegex(RegExp pattern) => RegexRule(pattern, negate: true);
 
   /// `min`: at least [value]: the number, the string's length, the list's
@@ -668,6 +672,8 @@ final class PresentRule extends Rule {
   String get name => 'present';
   @override
   bool get implicit => true;
+  @override
+  Map<String, Object?> get schemaHint => const {'required': true};
   @override
   String? passes(ValidationContext c) => c.present ? null : 'present';
 }
@@ -1015,6 +1021,10 @@ final class AcceptanceRule extends Rule {
   bool get implicit => true;
 
   @override
+  Map<String, Object?> get schemaHint =>
+      other == null ? const {'required': true} : const {};
+
+  @override
   Map<String, Object?> parametersFor(ValidationContext context) {
     final other = this.other;
     return other == null
@@ -1239,6 +1249,37 @@ abstract class _PatternRule extends Rule {
   }
 }
 
+/// A rule for a value made of certain characters only, whose [pattern] is
+/// `^[...]+$`. The engine keeps a stack for it that grows with the text,
+/// and gives up from about 4 200 000 characters (see [RegexRule]), so a
+/// long value is matched in slices.
+abstract class _CharactersRule extends _PatternRule {
+  const _CharactersRule();
+
+  static const int _slice = 1 << 16;
+
+  @override
+  String? passes(ValidationContext c) {
+    final value = c.value;
+    if (value is! String || value.length <= _slice) {
+      return super.passes(c);
+    }
+    for (var start = 0; start < value.length;) {
+      var end = min(start + _slice, value.length);
+      // Not between the two halves of a surrogate pair.
+      if (end < value.length &&
+          (value.codeUnitAt(end - 1) & 0xFC00) == 0xD800) {
+        end--;
+      }
+      if (!pattern.hasMatch(value.substring(start, end))) {
+        return name;
+      }
+      start = end;
+    }
+    return null;
+  }
+}
+
 /// `email` and `email:rfc,dns,...`: see [Rules.email].
 ///
 /// As Laravel's `validateEmail`: the value is a string without `\r` or
@@ -1367,7 +1408,10 @@ final class ActiveUrlRule extends Rule {
       return name;
     }
     final host = phpUrlHost(value);
-    if (host == null || !_dnsName.hasMatch(host) || isIpLiteral(host)) {
+    if (host == null ||
+        host.length > maxHostLength ||
+        !_dnsName.hasMatch(host) ||
+        isIpLiteral(host)) {
       return name;
     }
     final ascii = toAsciiHost(host);
@@ -1497,7 +1541,7 @@ final class JsonRule extends Rule {
 }
 
 /// `alpha`: see [Rules.alpha].
-final class AlphaRule extends _PatternRule {
+final class AlphaRule extends _CharactersRule {
   /// The alpha rule; use [Rules.alpha].
   const AlphaRule();
   static final RegExp _alpha = RegExp(r'^[\p{L}\p{M}]+$', unicode: true);
@@ -1508,7 +1552,7 @@ final class AlphaRule extends _PatternRule {
 }
 
 /// `alpha_num`: see [Rules.alphaNum].
-final class AlphaNumRule extends _PatternRule {
+final class AlphaNumRule extends _CharactersRule {
   /// The alpha_num rule; use [Rules.alphaNum].
   const AlphaNumRule();
   static final RegExp _alphaNum = RegExp(
@@ -1522,7 +1566,7 @@ final class AlphaNumRule extends _PatternRule {
 }
 
 /// `alpha_dash`: see [Rules.alphaDash].
-final class AlphaDashRule extends _PatternRule {
+final class AlphaDashRule extends _CharactersRule {
   /// The alpha_dash rule; use [Rules.alphaDash].
   const AlphaDashRule();
   static final RegExp _alphaDash = RegExp(
@@ -1573,6 +1617,12 @@ final class UppercaseRule extends Rule {
 }
 
 /// `regex` and `not_regex`: see [Rules.regex].
+///
+/// The regular expression engine keeps a stack of its own, up to 64 MiB,
+/// that grows with the text a repeat such as `[a-z]+` matches. When it is
+/// full, the engine throws a [StackOverflowError] and the process never
+/// gets those 64 MiB back (Dart 3.14). The value fails then, and a warning
+/// says so.
 final class RegexRule extends Rule {
   /// Matches [pattern], or must not when [negate].
   const RegexRule(this.pattern, {this.negate = false});
@@ -1593,8 +1643,31 @@ final class RegexRule extends Rule {
     if (value is! String) {
       return name;
     }
-    final matches = pattern.hasMatch(value);
+    final bool matches;
+    try {
+      matches = pattern.hasMatch(value);
+    } on StackOverflowError {
+      _warnGaveUp(c, value.length);
+      // Of `not_regex` too: whether the value holds what the pattern
+      // refuses is not known.
+      return name;
+    }
     return matches != negate ? null : name;
+  }
+
+  void _warnGaveUp(ValidationContext context, int length) {
+    final message =
+        'Validation: the $name rule of "${context.pattern}" gave up on a '
+        'value of $length characters, which fails. Each such value costs '
+        'the process about 64 MiB until it ends: bound the length first '
+        '(bail|max:10000|$name:...).';
+    final logger = (context.container ?? Container.currentOrNull)
+        ?.tryMake<Logger>();
+    if (logger == null) {
+      stderr.writeln(message);
+    } else {
+      logger.warning(message);
+    }
   }
 }
 
@@ -1766,6 +1839,8 @@ final class DigitsRule extends Rule {
   @override
   Map<String, Object?> get parameters => {'digits': length};
   @override
+  Map<String, Object?> get schemaHint => {'pattern': '^\\d{$length}\$'};
+  @override
   String? passes(ValidationContext c) {
     final text = '${c.value}';
     return text.length == length && _onlyDigits(text) ? null : 'digits';
@@ -1802,6 +1877,8 @@ final class DigitsBetweenRule extends Rule {
   String get name => 'digits_between';
   @override
   Map<String, Object?> get parameters => {'min': min, 'max': max};
+  @override
+  Map<String, Object?> get schemaHint => {'pattern': '^\\d{$min,$max}\$'};
   @override
   String? passes(ValidationContext c) {
     final text = '${c.value}';
@@ -1869,17 +1946,6 @@ final class DistinctRule extends Rule {
 
   /// `distinct:ignore_case`: strings equal whatever their case.
   final bool ignoreCase;
-
-  /// The depth to which 1.27.8 compared a list or map by its content. It is
-  /// not read any more: `distinct` reads nothing below the last part of its
-  /// pattern, however deep a value is. The name stays so that code written
-  /// against 1.27.8 compiles.
-  @Deprecated(
-    'Not read any more: distinct reads nothing below the last part of its '
-    'pattern. The name stays only so that code written against 1.27.8 '
-    'compiles.',
-  )
-  static const int distinctKeyDepth = 512;
 
   @override
   String get name => 'distinct';
@@ -2442,9 +2508,14 @@ bool? _hasAffix(Object? value, List<String> affixes, {required bool start}) {
 /// Parses ISO-8601 dates/datetimes and `yyyy-MM-dd`.
 DateTime? parseDate(Object? value) => switch (value) {
   DateTime() => value,
-  String() => DateTime.tryParse(value.trim()),
+  String() => _parseDateText(value.trim()),
   _ => null,
 };
+
+/// No date is longer than this: [DateTime.tryParse] reads with a pattern,
+/// on which the engine gives up for millions of digits (see [RegexRule]).
+DateTime? _parseDateText(String text) =>
+    text.length > 1 << 20 ? null : DateTime.tryParse(text);
 
 /// `date`: see [Rules.date].
 final class DateRule extends Rule {

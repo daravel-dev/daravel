@@ -1,7 +1,14 @@
+// `doctor` reports on the HTTP engines, experimental while they are (#762).
+// ignore_for_file: experimental_member_use
+
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:analyzer/dart/analysis/utilities.dart' show parseString;
+import 'package:analyzer/dart/ast/ast.dart'
+    show ArgumentList, NamedArgument, SimpleStringLiteral;
+import 'package:analyzer/dart/ast/visitor.dart' show RecursiveAstVisitor;
 import 'package:args/command_runner.dart';
 import 'package:daravel/daravel.dart';
 import 'package:daravel_lints/daravel_lints.dart';
@@ -14,7 +21,7 @@ import 'address_in_use.dart';
 import 'bundle_include.dart';
 import 'live_report.dart';
 import 'names_sync.dart';
-import 'pinned_socket.dart';
+import 'pinned_connection.dart';
 import 'region_format.dart';
 import 'runner_environment.dart' show mcpBuildLockVariable;
 
@@ -147,6 +154,156 @@ final class DoctorCheck {
     .warning => '[warn]',
     .error => '[FAIL]',
   };
+}
+
+/// The "Native" checks: which HTTP engine a server with [serve] would use
+/// (`DARAVEL_ENGINE`), and why it is `dart:io` when another was asked for;
+/// for that engine, or the native one when it is registered and `dart:io`
+/// serves, its package, the library behind it and whether that loads in this
+/// process. A server that serves with `dart:io` starts whatever is wrong
+/// with the engine: a note, which does not fail `--production`. A value it
+/// does not start with is an error.
+///
+/// [root] is the project, whose resolved packages tell the exact versions;
+/// null in a build bundle, which has no list of them.
+Future<List<DoctorCheck>> _nativeChecks(
+  Application app,
+  ServeOptions serve,
+  String? root,
+) async {
+  const native = 'native';
+  final String name;
+  final ServerTransport? engine;
+  final wanted = (serve.engine ?? Platform.environment['DARAVEL_ENGINE'])
+      ?.trim();
+  final asked =
+      wanted != null && wanted.isNotEmpty && wanted != ServeOptions.ioEngine;
+  try {
+    final selected = app.selectHttpEngine(serve.engine);
+    name = selected?.$1 ?? native;
+    engine = selected?.$2 ?? app.httpEngine(native);
+    if (engine == null) {
+      return const [
+        DoctorCheck(
+          CheckStatus.ok,
+          'Native: HTTP is served by dart:io, the default',
+        ),
+      ];
+    }
+    final info = engine.info;
+    final package =
+        '${info.package} '
+        '${_resolvedVersion(root, info.package) ?? info.version}';
+    final backend =
+        '${info.backend} '
+        '${_resolvedVersion(root, info.backend) ?? info.backendVersion}';
+    final String? reason;
+    try {
+      reason = await engine.unavailableReason();
+    } on SocketException catch (error) {
+      return [
+        DoctorCheck(
+          asked ? CheckStatus.warning : CheckStatus.notice,
+          'Native: the trial bind of $package on the loopback address failed',
+          '$error. The server binds APP_HOST, which was not tried. '
+              'Library: $backend (${info.platform}). Experimental.',
+        ),
+      ];
+    }
+    return [
+      reason == null
+          ? DoctorCheck(
+              CheckStatus.ok,
+              'Native: $package loads on this machine',
+              'Library: $backend (${info.platform}). Experimental.',
+            )
+          : DoctorCheck(
+              CheckStatus.notice,
+              'Native: $package does not run on this machine',
+              '$reason\n         Library: $backend (${info.platform}). '
+                  'Experimental.',
+            ),
+      if (selected == null)
+        const DoctorCheck(
+          CheckStatus.ok,
+          'Native: HTTP is served by dart:io',
+          'DARAVEL_ENGINE=native selects the native engine.',
+        )
+      else if (reason == null)
+        DoctorCheck(
+          CheckStatus.ok,
+          'Native: HTTP is served by the $name engine '
+          '(DARAVEL_ENGINE=$name)',
+        )
+      else
+        DoctorCheck(
+          CheckStatus.notice,
+          'Native: HTTP is served by dart:io, not by the $name engine',
+          'DARAVEL_ENGINE=$name is set, and the server falls back for the '
+              'reason above.',
+        ),
+    ];
+  } on Object catch (error) {
+    // A name nothing is registered under, or what the engine's factory or
+    // its trial start refuses (HTTP_NATIVE_INLINE_BODY=-1).
+    final why = error is ConfigException ? error.message : '$error';
+    return [
+      if (asked)
+        DoctorCheck(
+          CheckStatus.error,
+          'Native: the server does not start with DARAVEL_ENGINE=$wanted',
+          why,
+        )
+      else
+        DoctorCheck(
+          CheckStatus.notice,
+          'Native: HTTP is served by dart:io, and the native engine would '
+          'not start',
+          why,
+        ),
+    ];
+  }
+}
+
+/// The version of [package] that `dart pub get` resolved in the project at
+/// [root], from the pubspec `package_config.json` points to; null when that
+/// is not known.
+String? _resolvedVersion(String? root, String package) {
+  if (root == null) {
+    return null;
+  }
+  try {
+    // Of the workspace, for a member of one.
+    for (var directory = Directory(root).absolute; ;) {
+      final file = File(
+        p.join(directory.path, '.dart_tool', 'package_config.json'),
+      );
+      if (file.existsSync()) {
+        final config = jsonDecode(file.readAsStringSync());
+        for (final entry in (config as Map)['packages'] as List) {
+          if ((entry as Map)['name'] == package) {
+            final uri = '${entry['rootUri']}';
+            final pubspec = file.uri
+                .resolve(uri.endsWith('/') ? uri : '$uri/')
+                .resolve('pubspec.yaml');
+            return RegExp(
+              r'^version:\s*(\S+)',
+              multiLine: true,
+            ).firstMatch(File.fromUri(pubspec).readAsStringSync())?.group(1);
+          }
+        }
+        return null;
+      }
+      final parent = directory.parent;
+      if (parent.path == directory.path) {
+        return null;
+      }
+      directory = parent;
+    }
+  } on Object {
+    // Not a reason to fail: the caller has the version it was built for.
+    return null;
+  }
 }
 
 /// `.dart_tool/package_config.json` written by `dart pub get` on another
@@ -794,7 +951,7 @@ final class DoctorCommand extends DaravelCommand {
       ..findProxy = (_) => 'DIRECT';
     if (pinned case final addresses?) {
       client.connectionFactory = (uri, _, _) =>
-          _pinnedConnection(uri, addresses);
+          pinnedConnection(uri, addresses, timeout: _connectTimeout);
     }
     var failed = 0;
     var incomplete = false;
@@ -912,94 +1069,6 @@ final class DoctorCommand extends DaravelCommand {
   }
 
   static const _connectTimeout = Duration(seconds: 5);
-
-  /// A connection to [uri]'s port at the first of [addresses] that takes
-  /// it, with TLS over it for https (the certificate checked against
-  /// [uri]'s host): `localhost` is not looked up again, so the token goes
-  /// only to an address that was checked.
-  static Future<ConnectionTask<Socket>> _pinnedConnection(
-    Uri uri,
-    List<InternetAddress> addresses,
-  ) async {
-    var cancelled = false;
-    void Function()? cancelTcp;
-    RawSocket? handshaking;
-
-    void cancel() {
-      if (cancelled) {
-        return;
-      }
-      cancelled = true;
-      cancelTcp?.call();
-      handshaking?.close().ignore();
-    }
-
-    Future<T> connect<T>(
-      Future<ConnectionTask<T>> Function(InternetAddress, int) open,
-    ) async {
-      SocketException? failure;
-      for (final address in addresses) {
-        if (cancelled) {
-          break;
-        }
-        try {
-          final task = await open(address, uri.port);
-          cancelTcp = task.cancel;
-          if (cancelled) {
-            task.cancel();
-          }
-          return await task.socket;
-        } on SocketException catch (error) {
-          failure = error;
-        } finally {
-          cancelTcp = null;
-        }
-      }
-      throw failure ?? const SocketException('Connection cancelled');
-    }
-
-    Future<Socket> start() async {
-      if (!uri.isScheme('https')) {
-        final socket = await connect(Socket.startConnect);
-        if (cancelled) {
-          socket.destroy();
-          throw const SocketException('Connection cancelled');
-        }
-        return socket;
-      }
-
-      // SecureSocket.secure detaches the transport. Keep the raw socket
-      // reachable until TLS finishes so cancellation can close it.
-      final raw = await connect(RawSocket.startConnect);
-      handshaking = raw;
-      try {
-        if (cancelled) {
-          throw const SocketException('Connection cancelled');
-        }
-        final secure = await RawSecureSocket.secure(raw, host: uri.host);
-        if (cancelled) {
-          secure.close().ignore();
-          throw const SocketException('Connection cancelled');
-        }
-        return PinnedSecureSocket(secure);
-      } on Object {
-        raw.close().ignore();
-        rethrow;
-      } finally {
-        handshaking = null;
-      }
-    }
-
-    // One deadline covers all TCP attempts and the TLS handshake.
-    final socket = start().timeout(
-      _connectTimeout,
-      onTimeout: () {
-        cancel();
-        throw TimeoutException('Connection timed out', _connectTimeout);
-      },
-    );
-    return ConnectionTask.fromSocket(socket, cancel);
-  }
 
   /// What went wrong asking a server, without the exception's text.
   static String _askFailure(Object error) => switch (error) {
@@ -1313,6 +1382,7 @@ final class DoctorCommand extends DaravelCommand {
           ),
         );
       }
+      checks.addAll(await _nativeChecks(app, serve, paths?.root));
     }
     // What serve warns of once with APP_PROCESSES.
     if (processes != null) {
@@ -1379,18 +1449,10 @@ final class DoctorCommand extends DaravelCommand {
         ),
       );
     }
-    if (production && processes != null) {
-      try {
-        checks.addAll(_topologyChecks(app, serve?.isolates, processes, cores));
-      } on EnvException catch (error) {
-        // Its opt-out cannot be read: serve refuses it.
-        checks.add(
-          DoctorCheck(
-            CheckStatus.error,
-            'The process settings are refused',
-            error.message,
-          ),
-        );
+    if (processes != null) {
+      checks.addAll(_processChecks(app, processes));
+      if (production && serve != null) {
+        checks.addAll(_topologyChecks(serve.isolates, processes, cores));
       }
     }
     final logLevel = LogLevel.parse(env.string('LOG_LEVEL', 'debug'));
@@ -1405,17 +1467,27 @@ final class DoctorCommand extends DaravelCommand {
         ),
       );
     }
-    if (connection?.driver == 'sqlite' &&
-        connection?.database == ':memory:' &&
-        serve != null &&
-        serve.isolates > 1) {
-      checks.add(
-        const DoctorCheck(
-          CheckStatus.error,
-          'In-memory SQLite cannot be shared across isolates',
-          'Use a file database or APP_ISOLATES=1.',
-        ),
-      );
+    if (serve != null) {
+      // ignore: invalid_use_of_internal_member (the rule of the server)
+      if (app.inMemoryDatabaseRefusal(serve) case final refused?) {
+        checks.add(
+          DoctorCheck(
+            CheckStatus.error,
+            'In-memory SQLite cannot be shared across isolates',
+            refused,
+          ),
+        );
+      }
+      // ignore: invalid_use_of_internal_member (the rule of the server)
+      if (app.embeddedWorkersRefusal(serve) case final refused?) {
+        checks.add(
+          DoctorCheck(
+            CheckStatus.error,
+            'The embedded workers are refused',
+            refused,
+          ),
+        );
+      }
     }
 
     if (serve != null) {
@@ -1494,24 +1566,6 @@ final class DoctorCommand extends DaravelCommand {
     return checks;
   }
 
-  /// The settings among `CACHE_STORE`, `CACHE_LIMITER` and
-  /// `QUEUE_UNIQUE_LOCK_STORE` that name a store in [local], as
-  /// `NAME=store`, as `Application.serveWith` lists them (its list is
-  /// private; doctor_test.dart checks that the two agree). An unset
-  /// `CACHE_LIMITER` is the `process` store.
-  static List<String> _unsharedStores(Application app, Set<String> local) {
-    final cache = app.config.section<CacheConfig>();
-    final queue = app.config.section<QueueConfig>();
-    return <String>[
-      if (local.contains(cache.defaultStore))
-        'CACHE_STORE=${cache.defaultStore}',
-      if (cache.limiter == null || local.contains(cache.limiter))
-        'CACHE_LIMITER=${cache.limiter ?? 'process'}',
-      if (local.contains(queue.uniqueLockStore))
-        'QUEUE_UNIQUE_LOCK_STORE=${queue.uniqueLockStore}',
-    ];
-  }
-
   /// `APP_CLUSTERED=true` (#734): the stores `serveWith` refuses there, in
   /// every environment, are an error, as they are for `serve`. Unset, a
   /// production server only logs a warning, which doctor leaves out:
@@ -1538,12 +1592,8 @@ final class DoctorCommand extends DaravelCommand {
       return const [];
     }
     // In the order of serve: the opt-out is read only for unshared stores.
-    final unshared = _unsharedStores(app, const {
-      'array',
-      'memory',
-      'process',
-      'file',
-    });
+    // ignore: invalid_use_of_internal_member (the rule of the server)
+    final unshared = app.storesNotShared(instances: true);
     if (unshared.isEmpty) {
       return const [];
     }
@@ -1574,22 +1624,58 @@ final class DoctorCommand extends DaravelCommand {
     ];
   }
 
+  /// The stores `serve` refuses with [processes] above 1 (ADR-027), in
+  /// every environment, are an error, as they are there. What it only warns
+  /// of when it starts is a notice.
+  static List<DoctorCheck> _processChecks(Application app, int processes) {
+    if (processes <= 1) {
+      return const [];
+    }
+    try {
+      if (app.env.boolean('APP_PROCESSES_ALLOW_UNSHARED_STATE')) {
+        return const [];
+      }
+    } on EnvException catch (error) {
+      return [
+        DoctorCheck(
+          CheckStatus.error,
+          'The process settings are refused',
+          error.message,
+        ),
+      ];
+    }
+    // ignore: invalid_use_of_internal_member (the rule of the server)
+    final unshared = app.storesNotShared(instances: false);
+    if (unshared.isNotEmpty) {
+      return [
+        DoctorCheck(
+          CheckStatus.error,
+          'APP_PROCESSES=$processes with per-process state: '
+              '${unshared.join(', ')}',
+          'serve refuses to start: point these at database or redis, or '
+              'set APP_PROCESSES_ALLOW_UNSHARED_STATE=true to accept '
+              'per-process caches, rate limits and locks.',
+        ),
+      ];
+    }
+    // ignore: invalid_use_of_internal_member (the rule of the server)
+    final advice = app.ownFileStoreAdvice(processes);
+    return [
+      if (advice != null)
+        DoctorCheck(
+          CheckStatus.notice,
+          'APP_PROCESSES=$processes with a cache store of your own called file',
+          advice,
+        ),
+    ];
+  }
+
   /// `--production` only (ADR-031): how to spread [isolates] over
-  /// processes, and the VM option for allocation-heavy endpoints. The
-  /// advice is a notice; stores that `serve` refuses under
-  /// `APP_PROCESSES > 1` (ADR-027) are an error, as they are there.
-  ///
-  /// [isolates] is null when `serve` refuses its settings: only the store
-  /// check, which does not need it, runs then.
-  List<DoctorCheck> _topologyChecks(
-    Application app,
-    int? isolates,
-    int processes,
-    int cores,
-  ) {
-    final env = app.env;
+  /// processes, and the VM option for allocation-heavy endpoints. Advice,
+  /// so notices.
+  List<DoctorCheck> _topologyChecks(int isolates, int processes, int cores) {
     final checks = <DoctorCheck>[];
-    if (isolates != null && processes <= 1 && isolates >= 4) {
+    if (processes <= 1 && isolates >= 4) {
       final suggested = cores ~/ 2 < 1 ? 1 : cores ~/ 2;
       checks.add(
         DoctorCheck(
@@ -1603,23 +1689,7 @@ final class DoctorCommand extends DaravelCommand {
         ),
       );
     }
-    if (processes > 1 && !env.boolean('APP_PROCESSES_ALLOW_UNSHARED_STATE')) {
-      // The same stores Application._ensureProcessesShareState refuses.
-      final unshared = _unsharedStores(app, const {'memory', 'process'});
-      if (unshared.isNotEmpty) {
-        checks.add(
-          DoctorCheck(
-            CheckStatus.error,
-            'APP_PROCESSES=$processes with per-process state: '
-                '${unshared.join(', ')}',
-            'serve refuses to start: point these at database or redis, or '
-                'set APP_PROCESSES_ALLOW_UNSHARED_STATE=true to accept '
-                'per-process caches, rate limits and locks.',
-          ),
-        );
-      }
-    }
-    if (isolates != null && (isolates > 1 || processes > 1)) {
+    if (isolates > 1 || processes > 1) {
       checks.add(
         const DoctorCheck(
           CheckStatus.notice,
@@ -1674,6 +1744,22 @@ final class DoctorCommand extends DaravelCommand {
         );
       }
     }
+    try {
+      if (CancelOnTimeout.fromEnv(app.env) == .observe) {
+        checks.add(
+          const DoctorCheck(
+            CheckStatus.notice,
+            'HTTP_CANCEL_ON_TIMEOUT=enforce is not set',
+            'The work of a request answered 503 at its timeout runs on, with '
+                'its connection, and may still write. enforce cancels it: '
+                'see first which routes the "timed out after" log lines '
+                'name.',
+          ),
+        );
+      }
+    } on ConfigException {
+      // Refused at serve; not a note.
+    }
     final key = app.env.maybeString('APP_KEY') ?? '';
     if (key.isEmpty) {
       checks.add(
@@ -1693,7 +1779,12 @@ final class DoctorCommand extends DaravelCommand {
       (name) => auth.guard(name) is JwtGuard<Authenticatable>,
     );
     final cacheStore = app.config.section<CacheConfig>().defaultStore;
-    if (hasJwt && (cacheStore == 'memory' || cacheStore == 'process')) {
+    // A store of the application's own may have one of these names.
+    bool isVolatile(String store) =>
+        const {'memory', 'process'}.contains(store) &&
+        // ignore: invalid_use_of_internal_member (the rule of the server)
+        !app.isOwnSharedStore(store);
+    if (hasJwt && isVolatile(cacheStore)) {
       checks.add(
         DoctorCheck(
           CheckStatus.warning,
@@ -1702,6 +1793,48 @@ final class DoctorCommand extends DaravelCommand {
               'evicts entries (CACHE_PROCESS_MAX_ENTRIES). Set '
               'CACHE_STORE=database (Laravel\'s cache table) or redis, or '
               'pass the JWT guard a persistent denylist.',
+        ),
+      );
+    }
+    // The answers of idempotent routes are lost in the same two ways, and
+    // then a repeated request runs again.
+    final volatile = {
+      for (final route in app.router.routes)
+        if (route.idempotency case final idempotency?)
+          idempotency.store ?? cacheStore,
+    }.where(isVolatile);
+    for (final store in volatile) {
+      checks.add(
+        DoctorCheck(
+          CheckStatus.warning,
+          'Idempotent routes in the $store cache store in production',
+          'Stored answers are forgotten on restart and when the store is '
+              'full, and a repeated request then runs again. Set '
+              'CACHE_STORE=database or redis, or name such a store in '
+              'idempotent(store:).',
+        ),
+      );
+    }
+    // Each key a client makes up keeps one answer for the ttl.
+    bool limits(Middleware m) =>
+        m is ThrottleMiddleware || m is AuthenticateMiddleware;
+    final open = app.kernel.middleware.orderedGlobal.any(limits)
+        ? const <String>[]
+        : [
+            for (final route in app.router.routes)
+              if (route.idempotency != null &&
+                  !route.resolvedMiddleware.any(limits))
+                '${route.methods.join('|')} ${route.path}',
+          ];
+    if (open.isNotEmpty) {
+      checks.add(
+        DoctorCheck(
+          CheckStatus.notice,
+          'Idempotent route without throttle or auth',
+          '${open.join(', ')}: each new Idempotency-Key keeps one answer in '
+              'the cache store, and nothing the framework knows limits how '
+              'many a guest sends. Add the throttle middleware, which runs '
+              'first.',
         ),
       );
     }
@@ -2906,7 +3039,7 @@ final class ModelSyncCommand extends DaravelCommand {
         negatable: false,
         help:
             'Write nothing; exit 1 when a model is out of date with the '
-            'schema (for CI).',
+            'schema or its table does not exist (for CI).',
       )
       ..addFlag(
         'typed-ids',
@@ -2927,6 +3060,22 @@ final class ModelSyncCommand extends DaravelCommand {
     return custom.existsSync()
         ? custom.readAsStringSync()
         : builtInStubs['model.id']!;
+  }
+
+  /// Whether the model in [source] names a connection other than the
+  /// default one of [db]. Only what its `ModelDefinition(...)` is given
+  /// counts: a column or another query's argument can be called
+  /// `connection` too. A value that is not a plain string counts as another.
+  static bool _ownConnection(String source, DatabaseManager db) {
+    final found = _DefinitionConnection();
+    parseString(content: source, throwIfDiagnostics: false).unit.accept(found);
+    final argument = found.argument;
+    return argument != null &&
+        switch (argument.argumentExpression) {
+          SimpleStringLiteral(:final value) =>
+            value != db.config.defaultConnection,
+          _ => true,
+        };
   }
 
   @override
@@ -3100,15 +3249,29 @@ regions.''';
     var synced = 0;
     var withPaths = 0;
     var stale = 0;
+    var withoutTable = 0;
     for (final (:file, :source, :model, :columns, :typed) in models) {
       if (only.isNotEmpty &&
           !only.contains(p.basenameWithoutExtension(file.path))) {
         continue;
       }
       if (columns == null) {
+        // The schema read is the default connection's, so the table of a
+        // model with a connection of its own is no failure; neither is a
+        // model without the region, which is never written.
+        if (_ownConnection(source, App.make<DatabaseManager>())) {
+          stdout.writeln(
+            '${model.className}: table [${model.table}] is not on the default '
+            'connection, the only one model:sync reads; skipped.',
+          );
+          continue;
+        }
         stdout.writeln(
           '${model.className}: table [${model.table}] does not exist; run migrate first.',
         );
+        if (source.contains('// <dartisan:accessors>')) {
+          withoutTable++;
+        }
         continue;
       }
       var foreign = (
@@ -3214,9 +3377,28 @@ regions.''';
     if (synced == 0 && only.isEmpty) {
       stdout.writeln('No models synced.');
     }
-    return stale == 0 && missing.isEmpty && (synced > 0 || only.isEmpty)
+    return stale == 0 &&
+            withoutTable == 0 &&
+            missing.isEmpty &&
+            (synced > 0 || only.isEmpty)
         ? 0
         : 1;
+  }
+}
+
+/// Finds the `connection:` argument of `ModelDefinition<X>(...)`.
+final class _DefinitionConnection extends RecursiveAstVisitor<void> {
+  NamedArgument? argument;
+
+  @override
+  void visitArgumentList(ArgumentList node) {
+    if (node.parent?.beginToken.lexeme == 'ModelDefinition') {
+      argument ??= node.arguments
+          .whereType<NamedArgument>()
+          .where((a) => a.name.lexeme == 'connection')
+          .firstOrNull;
+    }
+    super.visitArgumentList(node);
   }
 }
 

@@ -1,9 +1,13 @@
 import 'dart:async';
+import 'dart:collection' show UnmodifiableMapBase;
+import 'dart:convert' show jsonDecode;
+import 'dart:math' as math;
 import 'dart:typed_data';
 
 import '../../foundation/clock.dart';
 
 import 'package:collection/collection.dart';
+import 'package:meta/meta.dart';
 
 import '../../foundation/container.dart';
 import '../../http/http_exceptions.dart';
@@ -13,6 +17,7 @@ import '../database_manager.dart';
 import '../query/query_ast.dart';
 import '../query_executor.dart';
 import 'casts.dart';
+import 'discarded_attributes.dart';
 import 'generated_columns.dart';
 import 'keys.dart';
 import 'model_collection.dart';
@@ -148,6 +153,128 @@ final class _GroupLoad {
   late final Future<void> future;
 }
 
+/// Whether [value] is an object an application can edit in place: JSON or an
+/// array the driver decoded, or bytes. Text and numbers are told first: they
+/// are most values, and the cheaper test.
+bool _isMutable(Object? value) =>
+    value is! String && value is! num && (value is List || value is Map);
+
+/// [value], or its copy when it can be edited in place, at any depth. A
+/// map becomes one of string keys as `jsonDecode` gives, or of any keys:
+/// nothing copies a map with its type. A list keeps its type (bytes stay a
+/// [Uint8List]), or becomes a `List<Object?>` when it cannot hold the copy
+/// of an element, as a `List<Map<String, int>>` cannot.
+Object? _copied(Object? value) {
+  switch (value) {
+    case final List<Object?> list:
+      var copy = list.sublist(0);
+      if (list is! TypedData) {
+        for (var i = 0; i < copy.length; i++) {
+          if (_isMutable(copy[i])) {
+            final element = _copied(copy[i]);
+            // Nothing tells what a list can hold but storing it.
+            try {
+              copy[i] = element;
+            } on TypeError {
+              copy = List<Object?>.of(copy);
+              copy[i] = element;
+            }
+          }
+        }
+      }
+      return copy;
+    case final Map<Object?, Object?> map:
+      final copy = map is Map<String, Object?>
+          ? Map<String, dynamic>.of(map)
+          : Map<Object?, Object?>.of(map);
+      // Keys stay as they are, so the entries can be walked meanwhile.
+      for (final MapEntry(:key, :value) in copy.entries) {
+        if (_isMutable(value)) {
+          copy[key] = _copied(value);
+        }
+      }
+      return copy;
+    default:
+      return value;
+  }
+}
+
+/// [value] of an attribute for a caller: a copy when it is the very object
+/// the model's original holds ([original]). An edit in place would change
+/// both, and setting the value back would be no change: it would never
+/// reach the row (#851).
+Object? _lent(Object? value, Object? original) =>
+    _isMutable(value) && identical(value, original) ? _copied(value) : value;
+
+/// Whether [copy], from [_copied], equals [value] and has its types, at
+/// any depth: whether code that reads [value] by its type can be given it.
+bool _isTwin(Object? value, Object? copy) {
+  if (!_isMutable(value)) {
+    return value == copy;
+  }
+  if (value.runtimeType != copy.runtimeType) {
+    return false;
+  }
+  if (value is List && copy is List) {
+    if (value.length != copy.length) {
+      return false;
+    }
+    for (var i = 0; i < value.length; i++) {
+      if (!_isTwin(value[i], copy[i])) {
+        return false;
+      }
+    }
+    return true;
+  }
+  return value is Map &&
+      copy is Map &&
+      value.length == copy.length &&
+      value.entries.every(
+        (entry) =>
+            copy.containsKey(entry.key) &&
+            _isTwin(entry.value, copy[entry.key]),
+      );
+}
+
+/// Attributes for a caller, read-only: each value as [_lent] gives it.
+final class _LentAttributes extends UnmodifiableMapBase<String, Object?> {
+  _LentAttributes(this._values, this._original);
+
+  final Map<String, Object?> _values;
+  final Map<String, Object?> _original;
+
+  @override
+  Object? operator [](Object? key) {
+    final value = _values[key];
+    return _isMutable(value) ? _lent(value, _original[key]) : value;
+  }
+
+  @override
+  Iterable<String> get keys => _values.keys;
+
+  @override
+  void forEach(void Function(String key, Object? value) action) =>
+      _values.forEach(
+        (key, value) => action(
+          key,
+          _isMutable(value) ? _lent(value, _original[key]) : value,
+        ),
+      );
+
+  @override
+  Iterable<MapEntry<String, Object?>> get entries => _values.entries.map(
+    (entry) => _isMutable(entry.value)
+        ? MapEntry(entry.key, _lent(entry.value, _original[entry.key]))
+        : entry,
+  );
+
+  @override
+  int get length => _values.length;
+
+  @override
+  bool containsKey(Object? key) => _values.containsKey(key);
+}
+
 /// Base for Hybrid Active Record models (ADR-006): an attribute bag with
 /// typed accessors written by the developer (or `dartisan make:model`),
 /// dirty tracking, casts, timestamps, soft deletes, relations and events.
@@ -167,8 +294,11 @@ abstract base class Model implements JsonSerializable, Responsable {
   /// An empty model; `ModelDefinition.factory` creates models through it.
   Model();
 
-  /// When true, assigning a guarded attribute throws instead of being
-  /// silently dropped (recommended outside production).
+  /// Laravel's `Model::preventSilentlyDiscardingAttributes()`: when true,
+  /// mass assigning an attribute that is not fillable throws a
+  /// [MassAssignmentException] instead of dropping it. When false, it is
+  /// dropped; in debug mode and with `APP_ENV=testing` a warning in the log
+  /// names it, once per model and attribute.
   static bool preventSilentlyDiscardingAttributes = false;
 
   /// Laravel's `Model::automaticallyEagerLoadRelationships()`: `load('author')`
@@ -253,6 +383,30 @@ abstract base class Model implements JsonSerializable, Responsable {
     modelDefinition.attributes,
   );
   bool _attributesShared = false;
+
+  // What the row holds, from the moment a save or increment wrote it until
+  // its observers have run and `_original` takes it: they still see the
+  // state before the write, while a save, increment or [keyForSaveQuery] in
+  // one of them goes by the row. Null otherwise. Replaced, never changed
+  // in place, as `_original` is.
+  Map<String, Object?>? _written;
+  Map<String, Object?> get _row => _written ?? _original;
+
+  // Columns written by a save whose observer then threw: the row holds
+  // the value or, when a transaction rolled back, the one before. The next
+  // save writes them whatever they are.
+  Set<String> _unsure = const {};
+
+  // The keys the row may have after such a save changed it: the one from
+  // before and the new one. [_findRow] asks the database which. Null when
+  // the key is known.
+  Set<Object?>? _unsureKeys;
+
+  // The keys the row had and got in the writes whose observers are running,
+  // [_writing] of them, one inside the other. When one throws, a rollback
+  // can have put the row back to any of them.
+  Set<Object?> _keysWritten = const {};
+  int _writing = 0;
   // The same for [relations]: [_writableRelations] copies a shared map.
   Map<String, Object?> _relations = <String, Object?>{};
   bool _relationsShared = false;
@@ -286,16 +440,17 @@ abstract base class Model implements JsonSerializable, Responsable {
   // ---------------------------------------------------------------------------
 
   /// Raw stored attributes (after `set` casts), read-only. The map does not
-  /// change after it is returned: a later write goes to a copy.
+  /// change after it is returned: a later write goes to a copy. A list or
+  /// map in it (JSON and arrays on PostgreSQL, bytes) is a copy too: set it
+  /// back to change the attribute.
   Map<String, Object?> get attributes {
     _attributesShared = true;
-    return UnmodifiableMapView<String, Object?>(_attributes);
+    return _LentAttributes(_attributes, _original);
   }
 
   /// Attributes as last synced with the database, read-only. The map does
   /// not change after it is returned.
-  Map<String, Object?> get original =>
-      UnmodifiableMapView<String, Object?>(_original);
+  Map<String, Object?> get original => _LentAttributes(_original, _original);
 
   /// Loaded relations by name, read-only. The map does not change after it
   /// is returned: a later [setRelation] goes to a copy.
@@ -349,6 +504,9 @@ abstract base class Model implements JsonSerializable, Responsable {
     _attributes = attributes;
     _original = attributes;
     _attributesShared = true;
+    _written = null;
+    _unsure = const {};
+    _unsureKeys = null;
     exists = true;
     _db = db;
     if (pivotColumns != null) {
@@ -363,14 +521,40 @@ abstract base class Model implements JsonSerializable, Responsable {
   /// range, as MySQL and MariaDB always give it and SQLite when stored so),
   /// as Laravel's `attributesToArray` does not call `getAttribute`: an
   /// accessor is the hook for that.
+  ///
+  /// The timestamps ([ModelDefinition.createdAt], `updatedAt`, and
+  /// `deletedAt` with soft deletes) without a cast are read as a [DateTime]
+  /// when [R] is one, also from the text SQLite and MySQL give; any other
+  /// [R] gets what the model holds.
   R getAttr<R>(String key) {
     final accessor = modelDefinition.accessors[key];
     if (accessor != null) {
       return accessor(this) as R;
     }
-    final raw = _attributes[key];
+    var raw = _attributes[key];
     final cast = modelDefinition.casts[key];
+    // A vector cast builds a list of its own.
+    if (_isMutable(raw) && cast is! VectorCast) {
+      final lent = _lent(raw, _original[key]);
+      // No copy has the type of a `Map<String, int>`, which a default of
+      // the definition or a row given to [hydrateFrom] can hold (no driver
+      // gives one). Code that reads it by that type, a custom cast too,
+      // gets the object itself, as [_original] holds it: an edit in place
+      // that is set back is no change then.
+      final fits = cast == null || cast is JsonCast
+          ? lent is R
+          // The copy of bytes always fits; a view of them has a type of its
+          // own.
+          : raw is TypedData || lent.runtimeType == raw.runtimeType;
+      raw = fits ? lent : raw;
+    }
     final value = cast == null ? raw : cast.get(raw);
+    // The text SQLite and MySQL give for a timestamp the model writes, for
+    // a caller that asks for a date, as Laravel's getDates gives one. The
+    // model holds a DateTime until the row is read again.
+    if (value is String && value is! R && cast == null && _isTimestamp(key)) {
+      return (castDateTime(value) ?? value) as R;
+    }
     // Laravel's getDates and `datetime` casts give a Carbon; only an uncast
     // column keeps the driver's text.
     return (value is DatabaseDateTime && (cast != null || _isTimestamp(key))
@@ -419,6 +603,7 @@ abstract base class Model implements JsonSerializable, Responsable {
   /// generated columns of `ModelDefinition.generated` are ignored, never
   /// refused, so the attributes of another model can be given whole.
   Model fill(Map<String, Object?> attributes) {
+    List<String>? discarded;
     for (final entry in attributes.entries) {
       if (modelDefinition.isGenerated(entry.key)) {
         continue;
@@ -428,7 +613,16 @@ abstract base class Model implements JsonSerializable, Responsable {
       } else if (preventSilentlyDiscardingAttributes ||
           modelDefinition.totallyGuarded) {
         throw MassAssignmentException(entry.key, table);
+      } else {
+        (discarded ??= <String>[]).add(entry.key);
       }
+    }
+    if (discarded != null) {
+      DiscardedAttributes.current?.report(
+        runtimeType,
+        discarded,
+        fillable: modelDefinition.fillable.isNotEmpty,
+      );
     }
     return this;
   }
@@ -439,63 +633,321 @@ abstract base class Model implements JsonSerializable, Responsable {
     return this;
   }
 
-  /// Whether [key] (or any attribute) differs from the database. A
+  /// Whether [key] (or any attribute) differs from the database, compared
+  /// as Laravel's `originalIsEquivalent` compares (see [getDirty]). A
   /// generated column ([ModelDefinition.generated]) is never dirty: a save
   /// does not write it.
   bool isDirty([String? key]) {
     if (key != null) {
-      if (modelDefinition.isGenerated(key)) {
-        return false;
-      }
-      return !const DeepCollectionEquality().equals(
-            _attributes[key],
-            _original[key],
-          ) ||
-          (_attributes.containsKey(key) != _original.containsKey(key));
+      // Laravel's array_key_exists($key, getDirty()).
+      return _attributes.containsKey(key) &&
+          !modelDefinition.isGenerated(key) &&
+          !_isEquivalent(modelDefinition, key, _original);
     }
-    return getDirty().isNotEmpty;
+    if (identical(_attributes, _original)) {
+      return false;
+    }
+    final definition = modelDefinition;
+    return _attributes.keys.any((key) => _differs(definition, key, _original));
   }
 
   /// Whether [key] (or any attribute when null) is unchanged since the model
   /// was loaded or saved.
   bool isClean([String? key]) => !isDirty(key);
 
-  /// Attributes that changed since the last sync, without the generated
-  /// columns ([ModelDefinition.generated]), which a save does not write.
+  /// Attributes that changed since the last sync, compared as Laravel's
+  /// `originalIsEquivalent` compares a value with the one read:
+  ///
+  /// - a date cast as it writes the value, so `2026-01-02T03:04:05Z` read
+  ///   and the same instant set are equal, within the second (within what
+  ///   [ModelDefinition.dateFormat] writes when the model has one);
+  /// - the timestamps, and `deleted_at` with soft deletes, without a cast
+  ///   as instants, to the microsecond (or as `dateFormat` writes them);
+  /// - a [Cast.json] value decoded, as PHP arrays: keys in the same order,
+  ///   numbers of the same kind (`1.0` is not `1`);
+  /// - a [Cast.decimal] value within 4 `PHP_FLOAT_EPSILON` of the other,
+  ///   and below 1 within that part of it, so a small value still changes;
+  /// - an integer, boolean, string, [Cast.decimalString] or vector cast's
+  ///   value as the cast reads it (`1` and `true` for a boolean, `1.5` and
+  ///   `"1.50"` at two places);
+  /// - other values, those of [Cast.enumeration] and [Cast.custom] too, as
+  ///   they are stored, or numbers by their text (`5` and `"5"` are equal,
+  ///   `"05"` is not).
+  ///
+  /// A value none of these can read is a change.
+  ///
+  /// The generated columns ([ModelDefinition.generated]), which a save does
+  /// not write, are left out.
   Map<String, Object?> getDirty() {
+    // The very map read or last synced: nothing was written since.
+    if (identical(_attributes, _original)) {
+      return <String, Object?>{};
+    }
     final definition = modelDefinition;
-    final generated = definition.generated.isNotEmpty;
     return {
       for (final entry in _attributes.entries)
-        if ((!_original.containsKey(entry.key) ||
-                !const DeepCollectionEquality().equals(
-                  entry.value,
-                  _original[entry.key],
-                )) &&
-            !(generated && definition.isGenerated(entry.key)))
-          entry.key: entry.value,
+        if (_differs(definition, entry.key, _original))
+          entry.key: _copied(entry.value),
     };
+  }
+
+  /// What a save has to write: the attributes that differ from the row, or
+  /// that it may not hold ([_unsure]), with a copy of each list and map.
+  Map<String, Object?> _changesToRow() {
+    final row = _row;
+    if (_unsure.isEmpty && identical(_attributes, row)) {
+      return const {};
+    }
+    final definition = modelDefinition;
+    return {
+      for (final entry in _attributes.entries)
+        if (_unsure.contains(entry.key) || _differs(definition, entry.key, row))
+          entry.key: _copied(entry.value),
+    };
+  }
+
+  /// [copies] of attributes for a statement: with the list or map the
+  /// model holds where its copy lost a type, for a driver that goes by the
+  /// types, as `package:postgres` does for an array of maps.
+  Map<String, Object?> _forDriver(Map<String, Object?> copies) => _forWrite(
+    copies.values.any(_isMutable)
+        ? {
+            for (final MapEntry(:key, :value) in copies.entries)
+              key: _isMutable(value) && !_isTwin(_attributes[key], value)
+                  ? _attributes[key]
+                  : value,
+          }
+        : copies,
+  );
+
+  /// Whether [key], an attribute the model holds, differs from [state]
+  /// ([_original] or [_row]); [definition] is the [modelDefinition], read
+  /// once for all of them.
+  bool _differs(
+    ModelDefinition<Model> definition,
+    String key,
+    Map<String, Object?> state,
+  ) => !_isEquivalent(definition, key, state) && !definition.isGenerated(key);
+
+  /// Laravel's `originalIsEquivalent($key)` (12.x), for an attribute the
+  /// model holds and its value in [state]. Where Laravel would take a
+  /// change for none and lose it, this does not: dates and numbers nothing
+  /// can read, and decimals near zero.
+  bool _isEquivalent(
+    ModelDefinition<Model> definition,
+    String key,
+    Map<String, Object?> state,
+  ) {
+    final attribute = _attributes[key];
+    final original = state[key];
+    if (original == null && !state.containsKey(key)) {
+      return false;
+    }
+    if (identical(attribute, original) ||
+        const DeepCollectionEquality().equals(attribute, original)) {
+      return true;
+    }
+    if (attribute == null || original == null) {
+      return false;
+    }
+    final cast = definition.casts[key];
+    try {
+      // Numbers are compared as numbers below, not as epochs.
+      if ((_isDateCast(cast) || (cast == null && _isTimestamp(key))) &&
+          attribute is! num &&
+          original is! num) {
+        final storage = cast ?? Cast.dateTime;
+        final (a, b) = (storage.get(attribute), storage.get(original));
+        if (a is DateTime && b is DateTime) {
+          final format = definition.dateFormat;
+          if (cast == null && format == null) {
+            return a.isAtSameMomentAs(b);
+          }
+          // fromDateTime(): both as the cast writes them.
+          return format == null
+              ? storage.set(a) == storage.set(b)
+              : setWithDateFormat(storage, a, format) ==
+                    setWithDateFormat(storage, b, format);
+        }
+      }
+      switch (cast) {
+        case JsonCast():
+          return _phpIdentical(_decodedJson(attribute), _decodedJson(original));
+        case DoubleCast():
+          final (a, b) = (cast.get(attribute), cast.get(original));
+          return a is num && b is num && _sameDecimal(a, b);
+        case IntCast() ||
+            BoolCast() ||
+            StringCast() ||
+            DecimalStringCast() ||
+            VectorCast():
+          // A primitive cast: castAttribute() of both, compared with ===.
+          return _phpIdentical(cast!.get(attribute), cast.get(original));
+        default:
+          break;
+      }
+    } on Object {
+      // One of them is not what the cast reads.
+      return false;
+    }
+    // is_numeric() of both, and their text compared: two strings are that
+    // text, and differ.
+    if (attribute is String && original is String) {
+      return false;
+    }
+    final a = _numericTextOf(attribute);
+    return a != null && a == _numericTextOf(original);
+  }
+
+  /// PHP's `PHP_FLOAT_EPSILON`: 2.220446049250313E-16.
+  static const double _phpFloatEpsilon = 2.220446049250313e-16;
+
+  /// Laravel's `abs($a - $b) < PHP_FLOAT_EPSILON * 4`, with the tolerance
+  /// scaled down below 1: as it stands it takes 0 and 1e-16, or two small
+  /// values of a `DECIMAL(36,18)`, for equal.
+  static bool _sameDecimal(num a, num b) {
+    final size = math.min(1, math.max(a.abs(), b.abs()));
+    return a == b || (a - b).abs() < _phpFloatEpsilon * 4 * size;
+  }
+
+  static bool _isDateCast(Cast? cast) =>
+      cast is DateTimeCast ||
+      cast is DateCast ||
+      cast is DateTimeFormatCast ||
+      cast is ZonedDateTimeCast ||
+      cast is ZonedDateCast;
+
+  /// A JSON attribute's value, decoded when it is JSON text.
+  static Object? _decodedJson(Object? value) =>
+      value is String ? jsonDecode(value) : value;
+
+  /// PHP's `===` on decoded values: maps (PHP arrays) with the same keys in
+  /// the same order, lists alike, and numbers of the same kind.
+  static bool _phpIdentical(Object? a, Object? b) {
+    if (a is Map && b is Map) {
+      if (a.length != b.length) {
+        return false;
+      }
+      final aKeys = a.keys.toList();
+      final bKeys = b.keys.toList();
+      for (var i = 0; i < aKeys.length; i++) {
+        if (aKeys[i] != bKeys[i] || !_phpIdentical(a[aKeys[i]], b[bKeys[i]])) {
+          return false;
+        }
+      }
+      return true;
+    }
+    if (a is List && b is List) {
+      if (a.length != b.length) {
+        return false;
+      }
+      for (var i = 0; i < a.length; i++) {
+        if (!_phpIdentical(a[i], b[i])) {
+          return false;
+        }
+      }
+      return true;
+    }
+    if (a is num && b is num) {
+      return (a is int) == (b is int) && a == b;
+    }
+    return a == b;
+  }
+
+  /// [value]'s text when PHP's `is_numeric()` takes it; null otherwise. A
+  /// string is its own text; a float is written by [_floatText] (`5.0` as
+  /// `5`, `1e15` as `1.0E+15`).
+  static String? _numericTextOf(Object? value) => switch (value) {
+    int() => '$value',
+    double() => _floatText(value),
+    String() when _numericText.hasMatch(_phpTrim(value)) => value,
+    _ => null,
+  };
+
+  /// A float as the shortest digits that read back as it, without a `.0`:
+  /// in fixed notation from 1e-4 up to 1e15, otherwise as `d.dE+x`, as
+  /// PHP's `(string)` writes it. That one, which Laravel compares, keeps
+  /// only 14 digits (`precision`): 0.1 + 0.2 is `0.3` there, and a change
+  /// between the two is lost. Here two different floats never share a text.
+  static String _floatText(double value) {
+    if (value.isNaN) {
+      return 'NAN';
+    }
+    if (value.isInfinite) {
+      return value.isNegative ? '-INF' : 'INF';
+    }
+    if (value == 0) {
+      return value.isNegative ? '-0' : '0';
+    }
+    // `d.ddde+x`: the shortest round-trip digits and the exponent.
+    final exponential = value.abs().toStringAsExponential();
+    final e = exponential.indexOf('e');
+    final digits = exponential.substring(0, e).replaceAll('.', '');
+    final exponent = int.parse(exponential.substring(e + 1));
+    final sign = value.isNegative ? '-' : '';
+    if (exponent < -4 || exponent >= 15) {
+      final fraction = digits.length > 1 ? digits.substring(1) : '0';
+      return '$sign${digits[0]}.${fraction}E'
+          '${exponent < 0 ? '-' : '+'}${exponent.abs()}';
+    }
+    if (exponent < 0) {
+      return '${sign}0.${'0' * (-exponent - 1)}$digits';
+    }
+    if (digits.length <= exponent + 1) {
+      return '$sign${digits.padRight(exponent + 1, '0')}';
+    }
+    return '$sign${digits.substring(0, exponent + 1)}.'
+        '${digits.substring(exponent + 1)}';
   }
 
   Map<String, Object?> _changes = const {};
 
-  /// Attributes changed by the last `save()`, `increment()` or
-  /// `decrement()`.
+  /// Whether the last update by `save()`, `increment()` or `decrement()`
+  /// changed [key] (any attribute without it); see [getChanges].
   bool wasChanged([String? key]) =>
       key == null ? _changes.isNotEmpty : _changes.containsKey(key);
 
-  /// The attributes the last `save()`, `increment()` or `decrement()`
-  /// wrote (Laravel's `getChanges()`): what an `updated` or `created`
-  /// observer sees changed. After `save()` [original] already matches
-  /// [attributes] when they run; after an increment it still holds the
+  /// The attributes the last update by `save()`, `increment()` or
+  /// `decrement()` wrote (Laravel's `getChanges()`): what an `updated`
+  /// observer sees changed. A `save()` with nothing dirty keeps them, and
+  /// an insert leaves them as they were (none on a new model, so a
+  /// `created` observer reads [attributes], or [wasRecentlyCreated]).
+  /// When `created`, `updated` and `saved` observers of `save()` run,
+  /// [original] still holds the values before the save, as in Laravel; it
+  /// is synced after `saved`. After an increment it still holds the
   /// incremented column's value from before, as in Laravel, and the
   /// `updated_at` the call wrote.
-  Map<String, Object?> getChanges() => Map.unmodifiable(_changes);
+  Map<String, Object?> getChanges() => _LentAttributes(_changes, _changes);
 
   /// Marks the current attributes as the persisted state.
   void syncOriginal() {
-    _original = _attributes;
-    _attributesShared = true;
+    if (_attributes.values.any(_isMutable)) {
+      _takeAsOriginal({
+        for (final MapEntry(:key, :value) in _attributes.entries)
+          key: _copied(value),
+      });
+    } else {
+      _original = _attributes;
+      _attributesShared = true;
+    }
+    _written = null;
+    _unsure = const {};
+    _unsureKeys = null;
+  }
+
+  /// Makes [row], whose lists and maps are the model's own, the original.
+  /// The attributes take those too, so an edit in place of the object an
+  /// application set is no change once it is saved, as none is of one that
+  /// was read. (One with a list or map in it of another type than [_copied]
+  /// gives stays, for the code that reads it by that type; an edit of it is
+  /// a change.)
+  void _takeAsOriginal(Map<String, Object?> row) {
+    _original = row;
+    for (final MapEntry(:key, :value) in row.entries) {
+      if (_isMutable(value) && _isTwin(_attributes[key], value)) {
+        _writableAttributes[key] = value;
+      }
+    }
   }
 
   // ---------------------------------------------------------------------------
@@ -506,13 +958,76 @@ abstract base class Model implements JsonSerializable, Responsable {
 
   /// The key a model that exists finds its row by (Laravel's
   /// `getKeyForSaveQuery()` and `getKeyForSelectQuery()`): the one it was
-  /// read or last saved with, or its current [key] when it holds none.
+  /// read or last saved with, or its current [key] when it holds none. In
+  /// the observers of a save that changed the key it is the new one, where
+  /// Laravel's still names the row that is gone.
   ///
   /// [save], [delete], [forceDelete], [refresh], [fresh] and [increment]
   /// go by it, so a key changed on the model and not yet saved is written
   /// to that row, never used to pick another one. Code that cleans up
   /// after a delete (pivot rows, files, logs) should name the row by it.
-  Object? get keyForSaveQuery => _original[modelDefinition.primaryKey] ?? key;
+  ///
+  /// After a save that changed the key and whose observer threw it is the
+  /// key from before, as in Laravel, though the row has the new one unless
+  /// a transaction rolled the write back. The next of the methods above
+  /// looks which key has a row, before its observers run, and this is that
+  /// key from then on.
+  Object? get keyForSaveQuery => _row[modelDefinition.primaryKey] ?? key;
+
+  /// Finds the row of a model whose save changed the key and then threw
+  /// ([_unsureKeys]), so [keyForSaveQuery] names it; false when it is gone.
+  /// Called only for such a model: any other write starts without waiting.
+  ///
+  /// Asked with a query of its own, not told from the rows a write changed:
+  /// MySQL does not count a row that held the values already, and a write
+  /// by the wrong key would reach another row that has taken it.
+  Future<bool> _findRow() async {
+    final keys = _unsureKeys!;
+    final primaryKey = modelDefinition.primaryKey;
+    final found = await _query().builder
+        .select([primaryKey])
+        .whereIn(primaryKey, [...keys])
+        .limit(2)
+        .get();
+    if (found.isEmpty) {
+      return false;
+    }
+    if (found.length > 1) {
+      throw StateError(
+        'The last save() of this $table model changed its $primaryKey and '
+        'then threw, and there is a row for each of ${keys.join(' and ')}: '
+        'read the model again by its key.',
+      );
+    }
+    final key = found.single[primaryKey];
+    if (_written case final row?) {
+      _written = {...row, primaryKey: key};
+    } else {
+      _original = {..._original, primaryKey: key};
+    }
+    _settle([primaryKey]);
+    _unsureKeys = null;
+    return true;
+  }
+
+  /// [_findRow] for a write that must reach the row.
+  Future<void> _requireRow() async {
+    final keys = [..._unsureKeys!];
+    if (!await _findRow()) {
+      throw ModelNotFoundException(modelDefinition.morphClass, keys);
+    }
+  }
+
+  /// Ends a write counted in [_writing]. When it [threw], the row can have
+  /// any key it had since the outermost one began.
+  void _endWrite({bool threw = false}) {
+    if (threw && _keysWritten.isNotEmpty) {
+      _unsureKeys = {...?_unsureKeys, ..._keysWritten};
+    }
+    if (--_writing == 0) {
+      _keysWritten = const {};
+    }
+  }
 
   /// Inserts or updates the model. Returns `false` when an observer cancels.
   ///
@@ -526,85 +1041,180 @@ abstract base class Model implements JsonSerializable, Responsable {
   /// A model that [exists] updates the row it was read or last saved as,
   /// as Laravel does: a key changed on the model is written to that row,
   /// not used to pick another one.
+  ///
+  /// As in Laravel, `created`, `updated` and `saved` observers see the
+  /// values before the save in [original], and [isDirty] true for what it
+  /// wrote. Then, unlike in Laravel, only what was written becomes the
+  /// original: a value one of them set stays dirty, for the next save. A
+  /// save inside an observer writes what the row does not hold yet.
+  ///
+  /// The save after one that changed the key and whose observer threw
+  /// first asks the database which key the row has: the new one, or the
+  /// one from before when a transaction rolled the write back. It throws a
+  /// [ModelNotFoundException] when neither has a row, and a [StateError]
+  /// when both do. So do [increment] and a soft delete.
   Future<bool> save() async {
+    if (exists && _unsureKeys != null) {
+      await _requireRow();
+    }
     if (!await _fire(ModelEvent.saving)) {
       return false;
     }
-    if (exists) {
-      if (getDirty().isEmpty) {
-        _changes = const {};
-        _dropUnwrittenGenerated();
-        return _fire(ModelEvent.saved);
-      }
+    if (!exists) {
+      return _insert();
+    }
+    if (_hasUnsaved) {
       if (!await _fire(ModelEvent.updating)) {
         return false;
       }
-      if (modelDefinition.timestamps && !isDirty(modelDefinition.updatedAt)) {
-        setAttr(modelDefinition.updatedAt, _now());
-      }
-      final changes = getDirty();
-      await _query()
-          .whereKey(keyForSaveQuery)
-          .builder
-          .update(_forWrite(changes));
-      _changes = changes;
-      _dropUnwrittenGenerated();
-      syncOriginal();
-      await _fire(ModelEvent.updated);
-    } else {
-      if (!await _fire(ModelEvent.creating)) {
-        return false;
-      }
-      if (modelDefinition.timestamps) {
-        final now = _now();
-        if (!_attributes.containsKey(modelDefinition.createdAt) ||
-            _attributes[modelDefinition.createdAt] == null) {
-          setAttr(modelDefinition.createdAt, now);
+      // Not when an observer put the values back or saved them itself.
+      if (_hasUnsaved) {
+        if (modelDefinition.timestamps &&
+            !_isUnsaved(modelDefinition.updatedAt)) {
+          setAttr(modelDefinition.updatedAt, _now());
         }
-        if (!_attributes.containsKey(modelDefinition.updatedAt) ||
-            _attributes[modelDefinition.updatedAt] == null) {
-          setAttr(modelDefinition.updatedAt, now);
+        final changes = _changesToRow();
+        final key = keyForSaveQuery;
+        await _query().whereKey(key).builder.update(_forDriver(changes));
+        if (changes[modelDefinition.primaryKey] case final newKey?) {
+          _keysWritten = {..._keysWritten, key, newKey};
         }
+        _changes = changes;
+        return _afterWrite(changes, ModelEvent.updated);
       }
-      if (key == null) {
-        switch (modelDefinition.keyType) {
-          case .uuid:
-            _writableAttributes[modelDefinition.primaryKey] =
-                KeyGenerator.uuid();
-          case .ulid:
-            _writableAttributes[modelDefinition.primaryKey] =
-                KeyGenerator.ulid();
-          case .manualInt:
-            throw StateError(
-              '${modelDefinition.table}.${modelDefinition.primaryKey} is '
-              'not generated: set it before saving.',
-            );
-          case .autoInt:
-          case .string:
-            break;
-        }
-      }
-      final values = _withoutGenerated(_attributes);
-      if (modelDefinition.keyType == .autoInt) {
-        final id = await _query().builder.insertGetId(
-          _forWrite(values),
-          idColumn: modelDefinition.primaryKey,
-        );
-        if (id != null) {
-          _writableAttributes[modelDefinition.primaryKey] = id;
-        }
-      } else {
-        await _query().builder.insert(_forWrite(values));
-      }
-      exists = true;
-      wasRecentlyCreated = true;
-      _changes = _withoutGenerated(_attributes);
-      _dropUnwrittenGenerated();
-      syncOriginal();
-      await _fire(ModelEvent.created);
     }
-    await _touchOwners();
-    return _fire(ModelEvent.saved);
+    // Nothing dirty: nothing written, and the changes stay those of the
+    // last write, as Laravel's save() keeps them.
+    _dropUnwrittenGenerated();
+    return _finishSave(wrote: false);
+  }
+
+  /// The insert of [save].
+  Future<bool> _insert() async {
+    if (!await _fire(ModelEvent.creating)) {
+      return false;
+    }
+    if (modelDefinition.timestamps) {
+      // Each column the model did not set, as Laravel's
+      // updateTimestamps() stamps it: one set, even to null, is kept.
+      final now = _now();
+      if (!isDirty(modelDefinition.createdAt)) {
+        setAttr(modelDefinition.createdAt, now);
+      }
+      if (!isDirty(modelDefinition.updatedAt)) {
+        setAttr(modelDefinition.updatedAt, now);
+      }
+    }
+    if (key == null) {
+      switch (modelDefinition.keyType) {
+        case .uuid:
+          _writableAttributes[modelDefinition.primaryKey] = KeyGenerator.uuid();
+        case .ulid:
+          _writableAttributes[modelDefinition.primaryKey] = KeyGenerator.ulid();
+        case .manualInt:
+          throw StateError(
+            '${modelDefinition.table}.${modelDefinition.primaryKey} is '
+            'not generated: set it before saving.',
+          );
+        case .autoInt:
+        case .string:
+          break;
+      }
+    }
+    final values = _withoutGenerated(_attributes);
+    for (final MapEntry(:key, :value) in values.entries) {
+      if (_isMutable(value)) {
+        values[key] = _copied(value);
+      }
+    }
+    final row = _forDriver(values);
+    if (modelDefinition.keyType == .autoInt) {
+      final id = await _query().builder.insertGetId(
+        row,
+        idColumn: modelDefinition.primaryKey,
+      );
+      if (id != null) {
+        _writableAttributes[modelDefinition.primaryKey] = id;
+        values[modelDefinition.primaryKey] = id;
+      }
+    } else {
+      await _query().builder.insert(row);
+    }
+    exists = true;
+    wasRecentlyCreated = true;
+    // Those of a row this model had before it was deleted.
+    _unsureKeys = null;
+    // The changes stay as they were, as Laravel's insert leaves them (none
+    // for a new model): getChanges() reports updates; wasRecentlyCreated
+    // tells an insert.
+    return _afterWrite(values, ModelEvent.created);
+  }
+
+  /// The rest of a save that wrote [written]: [event], then [_finishSave].
+  Future<bool> _afterWrite(
+    Map<String, Object?> written,
+    ModelEvent event,
+  ) async {
+    // Not null in a save inside an observer of another.
+    final before = _written;
+    _written = _row.isEmpty ? written : {..._row, ...written};
+    _settle(written.keys);
+    _dropUnwrittenGenerated();
+    _writing++;
+    try {
+      await _fire(event);
+      final saved = await _finishSave(wrote: true);
+      _endWrite();
+      return saved;
+    } on Object {
+      _written = before;
+      _unsure = {..._unsure, ...written.keys};
+      _endWrite(threw: true);
+      rethrow;
+    }
+  }
+
+  /// Laravel's `finishSave()`: `saved`, then the owners touched when the
+  /// save [wrote] something, then the original synced: with what was
+  /// written, where Laravel takes every attribute.
+  Future<bool> _finishSave({required bool wrote}) async {
+    final saved = await _fire(ModelEvent.saved);
+    if (wrote) {
+      await _touchOwners();
+    }
+    // Again, for a value an observer set.
+    _dropUnwrittenGenerated();
+    if (_written case final row?) {
+      _takeAsOriginal(row);
+      _written = null;
+    }
+    return saved;
+  }
+
+  /// Whether a save has something to write ([_changesToRow]).
+  bool get _hasUnsaved =>
+      _unsure.isNotEmpty || _attributes.keys.any(_isUnsaved);
+
+  /// Whether the model holds a value for [key] that the row does not.
+  bool _isUnsaved(String key) =>
+      !identical(_attributes, _row) &&
+      _attributes.containsKey(key) &&
+      _differs(modelDefinition, key, _row);
+
+  /// Takes [columns], just written, out of [_unsure].
+  void _settle(Iterable<String> columns) {
+    if (_unsure.isNotEmpty) {
+      _unsure = _unsure.difference(columns.toSet());
+    }
+  }
+
+  /// Marks [values], which a statement wrote, saved at once, also for a
+  /// save whose observers are running.
+  void _markSaved(Map<String, Object?> values) {
+    _original = {..._original, ...values};
+    if (_written case final row?) {
+      _written = {...row, ...values};
+    }
   }
 
   /// [attributes] without the generated columns, which the database
@@ -678,6 +1288,9 @@ abstract base class Model implements JsonSerializable, Responsable {
     if (!exists) {
       return false;
     }
+    if (_unsureKeys != null) {
+      modelDefinition.softDeletes ? await _requireRow() : await _findRow();
+    }
     if (!await _fire(ModelEvent.deleting)) {
       return false;
     }
@@ -696,7 +1309,7 @@ abstract base class Model implements JsonSerializable, Responsable {
           .whereKey(keyForSaveQuery)
           .builder
           .update(_forWrite(written));
-      _original = {..._original, ...written};
+      _markSaved(written);
     } else {
       await _query().whereKey(keyForSaveQuery).builder.delete();
       exists = false;
@@ -711,6 +1324,9 @@ abstract base class Model implements JsonSerializable, Responsable {
     if (!exists) {
       return false;
     }
+    if (_unsureKeys != null) {
+      await _findRow();
+    }
     if (!await _fire(ModelEvent.forceDeleting)) {
       return false;
     }
@@ -724,6 +1340,9 @@ abstract base class Model implements JsonSerializable, Responsable {
   Future<bool> restore() async {
     if (!modelDefinition.softDeletes) {
       throw StateError('Model [$table] does not use soft deletes.');
+    }
+    if (exists && _unsureKeys != null) {
+      await _requireRow();
     }
     if (!await _fire(ModelEvent.restoring)) {
       return false;
@@ -744,6 +1363,9 @@ abstract base class Model implements JsonSerializable, Responsable {
   /// ([ModelDefinition.generated]) come back as the database computed
   /// them.
   Future<Model> refresh() async {
+    if (_unsureKeys != null) {
+      await _requireRow();
+    }
     final key = keyForSaveQuery;
     final fresh = await _query().withTrashed().whereKey(key).first();
     if (fresh == null) {
@@ -758,8 +1380,9 @@ abstract base class Model implements JsonSerializable, Responsable {
 
   /// A fresh copy from the database (or `null` when gone) of the row the
   /// model was read or last saved as.
-  Future<Model?> fresh() =>
-      _query().withTrashed().whereKey(keyForSaveQuery).first();
+  Future<Model?> fresh() async => _unsureKeys == null || await _findRow()
+      ? await _query().withTrashed().whereKey(keyForSaveQuery).first()
+      : null;
 
   /// Updates the `updated_at` timestamp.
   Future<bool> touch() async {
@@ -783,9 +1406,15 @@ abstract base class Model implements JsonSerializable, Responsable {
   /// gives for [column] is written instead, as in the query builder.
   /// [extra] is written as the model held it before `updating` (after its
   /// casts and mutators). `updated` fires next, with [column] still dirty;
-  /// then [column] is marked saved with the value the model holds then, as
-  /// Laravel's `syncOriginalAttribute`. The rest of [extra] stays dirty,
-  /// as in Laravel. `saving` and `saved` do not fire; [withoutEvents] runs it
+  /// then [column] is marked saved with the value the write left in the
+  /// row: the model's own from before `updated`, as Laravel's
+  /// `syncOriginalAttribute`, unless [column] had an unsaved value before
+  /// the call or an `updating` observer set one. That value was not written
+  /// (the database added [amount] to the row's), so, unlike in Laravel, it
+  /// stays dirty for the next [save]. When an `updating` observer saved or
+  /// refreshed the model, the database raises the value the model then
+  /// holds, and the model takes the sum. The rest of [extra] stays dirty, as
+  /// in Laravel. `saving` and `saved` do not fire; [withoutEvents] runs it
   /// without events.
   ///
   /// Beyond Laravel: `updated_at` is set on the model as [save] sets it
@@ -818,6 +1447,15 @@ abstract base class Model implements JsonSerializable, Responsable {
     refuseGeneratedColumns(modelDefinition, [column], 'increment()', 'column');
     refuseGeneratedColumns(modelDefinition, extra.keys, 'increment()', 'extra');
     if (!exists) {
+      if (this.key == null) {
+        // No row to write: Laravel's query would raise every row of the
+        // table, and a write by the null key raises none while the model
+        // took the value as saved.
+        throw StateError(
+          'increment() or decrement() of a ${modelDefinition.table} model '
+          'that does not exist and has no key: save it first.',
+        );
+      }
       return _incrementByCurrentKey(column, amount, extra);
     }
     final definition = modelDefinition;
@@ -874,26 +1512,38 @@ abstract base class Model implements JsonSerializable, Responsable {
     // The row as it was read or last saved, as Laravel's
     // getKeyForSaveQuery: neither [extra], an observer nor an unsaved
     // change of the key moves the write to another row.
+    if (_unsureKeys != null) {
+      await _requireRow();
+    }
     final key = keyForSaveQuery;
     // Both maps are replaced, never changed in place, so these references
     // are the state to go back to; the attributes are copied.
     final originalBefore = _original;
+    final writtenBefore = _written;
     final changesBefore = _changes;
     final before = Map<String, Object?>.of(_attributes);
     final recentlyCreated = wasRecentlyCreated;
     void restoreSaved() {
       _original = originalBefore;
+      _written = writtenBefore;
       _changes = changesBefore;
       exists = true;
       wasRecentlyCreated = recentlyCreated;
     }
 
     final written = {column, ...given.keys};
+    // The model's sum is the row's only when both started from one value
+    // and no observer set another.
+    final wasUnsaved = _unsure.contains(column) || _isUnsaved(column);
+    final rowBefore = _row;
+    // What the write leaves in [column], once it ran.
+    final ({Object? value})? rowColumn;
     // Whether this call set the updated_at it writes, and its value: not
     // when timestamps are off, even for a column of that name.
     var stamped = false;
     Object? stamp;
     final int affected;
+    _writing++;
     try {
       // Read before the map is made writable: a cast or accessor that
       // reads [attributes] must not see it change afterwards.
@@ -911,9 +1561,21 @@ abstract base class Model implements JsonSerializable, Responsable {
       final extraValues = {
         for (final name in given.keys) name: _attributes[name],
       };
+      final sum = _attributes[column];
       if (!await _fire(ModelEvent.updating)) {
+        _endWrite();
         return 0;
       }
+      // An updating observer saved or refreshed the model: the row holds
+      // the model's value, and the statement raises that one.
+      // Told by the saved state, not by equal values: an observer can also
+      // set the column back to the value read, which is a change to keep.
+      final raisesModels =
+          !identical(_row, rowBefore) &&
+          !given.containsKey(column) &&
+          _attributes.containsKey(column) &&
+          !_unsure.contains(column) &&
+          !_isUnsaved(column);
       if (definition.timestamps) {
         // The updated_at written: the one [extra] gives, as given, or the
         // model's, set now unless an observer made it dirty. Either is
@@ -921,7 +1583,7 @@ abstract base class Model implements JsonSerializable, Responsable {
         if (extraValues.containsKey(definition.updatedAt)) {
           stamp = extraValues[definition.updatedAt];
         } else {
-          if (!isDirty(definition.updatedAt)) {
+          if (!_isUnsaved(definition.updatedAt)) {
             setAttr(definition.updatedAt, _now());
           }
           written.add(definition.updatedAt);
@@ -940,14 +1602,23 @@ abstract base class Model implements JsonSerializable, Responsable {
               if (stamped) definition.updatedAt: stamp,
             }),
           );
+      rowColumn = extraValues.containsKey(column)
+          ? (value: extraValues[column])
+          : wasUnsaved || raisesModels || !identical(_attributes[column], sum)
+          ? _rowIncremented(column, amount)
+          : (value: sum);
+      if (raisesModels && rowColumn != null) {
+        _writableAttributes[column] = rowColumn.value;
+      }
     } on Object {
       _attributes = before;
       _attributesShared = false;
       restoreSaved();
+      _endWrite(threw: true);
       rethrow;
     }
     try {
-      final dirty = getDirty();
+      final dirty = _changesToRow();
       _changes = {
         for (final name in written)
           if (dirty.containsKey(name)) name: dirty[name],
@@ -955,18 +1626,67 @@ abstract base class Model implements JsonSerializable, Responsable {
       // The updated_at written is saved before `updated` runs, so a later
       // write an observer makes saves its own over it.
       if (stamped) {
-        _original = {..._original, definition.updatedAt: stamp};
+        _markSaved({definition.updatedAt: stamp});
+      }
+      _written = _withColumn(_row, column, rowColumn);
+      if (!wasUnsaved || given.containsKey(column)) {
+        _settle([column]);
       }
       await _fire(ModelEvent.updated);
     } on Object {
       restoreSaved();
+      // The row holds the sum, unless a transaction rolled back.
+      _unsure = {..._unsure, column};
+      _endWrite(threw: true);
       rethrow;
     }
-    // [column] as the model holds it now, as Laravel's
-    // syncOriginalAttribute (a quiet increment an `updated` observer ran
-    // is kept).
-    _original = {..._original, column: _attributes[column]};
+    // [column] as written, by this call or by a quiet increment an
+    // `updated` observer ran: a value that was unsaved before the call, or
+    // that an observer set, stays dirty, where Laravel's
+    // syncOriginalAttribute takes it for saved. A save the observer ran has
+    // synced it all.
+    if (_written case final row?) {
+      _original = _withColumn(
+        _original,
+        column,
+        row.containsKey(column) ? (value: row[column]) : null,
+      );
+      if (writtenBefore == null) {
+        _written = null;
+      }
+    }
+    _endWrite();
     return affected;
+  }
+
+  /// [state] with [value] for [column], or without [column] when null.
+  static Map<String, Object?> _withColumn(
+    Map<String, Object?> state,
+    String column,
+    ({Object? value})? value,
+  ) => value == null
+      ? ({...state}..remove(column))
+      : {...state, column: value.value};
+
+  /// What the row holds in [column] once the database added [amount] to
+  /// what the model read there: a `NULL` stays `NULL`. Null when the model
+  /// did not read the column, or read what it cannot add to.
+  ({Object? value})? _rowIncremented(String column, num amount) {
+    if (!_row.containsKey(column)) {
+      return null;
+    }
+    final cast = modelDefinition.casts[column];
+    try {
+      final raw = _row[column];
+      final value = cast == null ? raw : cast.get(raw);
+      if (value == null) {
+        return (value: null);
+      }
+      final sum = _sum(column, value, amount);
+      return (value: cast == null ? sum : cast.set(sum));
+    } on Object {
+      return null;
+    }
   }
 
   /// [column] once [increment] added [amount], or null when the model
@@ -986,9 +1706,11 @@ abstract base class Model implements JsonSerializable, Responsable {
       return null;
     }
     final value = getAttr<Object?>(column);
-    if (value == null) {
-      return null;
-    }
+    return value == null ? null : _sum(column, value, amount);
+  }
+
+  /// [value] of [column] plus [amount], as [_incremented] describes.
+  Object _sum(String column, Object value, num amount) {
     final String? text = switch (value) {
       num() => null,
       final String raw => _phpTrim(raw),
@@ -999,7 +1721,7 @@ abstract base class Model implements JsonSerializable, Responsable {
     }
     final cast = modelDefinition.casts[column];
     if (cast is DecimalStringCast && text != null) {
-      return cast.set(_decimalSum(text, amount));
+      return cast.set(_decimalSum(text, amount))!;
     }
     final current = text == null
         ? value as num
@@ -1139,23 +1861,36 @@ abstract base class Model implements JsonSerializable, Responsable {
     Map<String, Object?> extra = const {},
   ]) => increment(column, -amount, extra);
 
-  /// Copy without key, timestamps and generated columns
-  /// ([ModelDefinition.generated]) (Laravel `replicate`).
+  /// A copy that does not exist yet (Laravel's `replicate`): the
+  /// attributes without the key, the timestamps, the generated columns
+  /// ([ModelDefinition.generated]), the through key alias of a
+  /// has-many-through read and [except], and the loaded relations.
+  ///
+  /// `deleted_at` is left out only on a model with soft deletes, so the
+  /// copy is not born trashed (Laravel copies it there too); on another
+  /// model it is a column like any other. The relations are copied as
+  /// Laravel's `setRelations($this->relations)` does: the same related
+  /// models, in a map of the copy's own.
   Model replicate({List<String> except = const []}) {
     final copy = modelDefinition.factory()..attachDatabase(_db);
     final skip = {
       modelDefinition.primaryKey,
       modelDefinition.createdAt,
       modelDefinition.updatedAt,
-      modelDefinition.deletedAt,
+      if (modelDefinition.softDeletes) modelDefinition.deletedAt,
+      HasManyThrough.throughKeyAlias,
       ...except,
     };
     for (final entry in _attributes.entries) {
       if (!skip.contains(entry.key) &&
           !modelDefinition.isGenerated(entry.key)) {
-        copy._writableAttributes[entry.key] = entry.value;
+        copy._writableAttributes[entry.key] = _lent(
+          entry.value,
+          _original[entry.key],
+        );
       }
     }
+    copy._relations = Map<String, Object?>.of(_relations);
     return copy;
   }
 
@@ -1341,7 +2076,33 @@ abstract base class Model implements JsonSerializable, Responsable {
   }
 
   /// Fires [event] (used by queries for `retrieved`).
-  Future<bool> fireEvent(ModelEvent event) => _fire(event);
+  Future<bool> fireEvent(ModelEvent event) {
+    final allowed = _allowed;
+    if (allowed != null &&
+        (modelDefinition.observers.isEmpty || !_eventsEnabled)) {
+      return allowed;
+    }
+    return _fire(event);
+  }
+
+  /// What [fireEvent] returns when nobody observes, while [fireRetrieved]
+  /// calls it: set and cleared within that one synchronous call.
+  static Future<bool>? _allowed;
+
+  /// Fires `retrieved` on [model], one of many a query read. Returns null
+  /// when there is nothing to wait for, without making a future (#750).
+  /// [allowed] is a future of `true` that the query made in its own zone,
+  /// for an overridden [fireEvent] that waits for `super.fireEvent`.
+  @internal
+  static Future<bool>? fireRetrieved(Model model, Future<bool> allowed) {
+    _allowed = allowed;
+    try {
+      final fired = model.fireEvent(ModelEvent.retrieved);
+      return identical(fired, allowed) ? null : fired;
+    } finally {
+      _allowed = null;
+    }
+  }
 
   /// Runs [body] with model events disabled.
   Future<R> withoutEvents<R>(Future<R> Function() body) async {
@@ -1394,7 +2155,6 @@ abstract base class Model implements JsonSerializable, Responsable {
   /// [Cast.dateTimeFormat] attribute is written in its format, in UTC.
   @override
   Map<String, Object?> toJson() {
-    final result = <String, Object?>{};
     // What `makeVisible` named joins the `visible` list of a model that has
     // one. Without such a list every attribute is visible, and the names
     // must not become a list of their own (`HidesAttributes::makeVisible`).
@@ -1411,9 +2171,20 @@ abstract base class Model implements JsonSerializable, Responsable {
     bool show(String key) =>
         (visible.isEmpty || visible.contains(key)) && !hidden.contains(key);
 
-    for (final MapEntry(:key, value: raw) in _attributes.entries) {
-      if (show(key)) {
-        result[key] = _serializeAttribute(key, raw);
+    // When every attribute shows, a copy of them in one block, in which only
+    // the values JSON writes differently are written over (#750). A shared
+    // map does not change while an accessor or a cast runs.
+    final attributes = _attributes;
+    final copied = _attributesShared && visible.isEmpty && hidden.isEmpty;
+    final result = copied
+        ? Map<String, Object?>.of(attributes)
+        : <String, Object?>{};
+    for (final MapEntry(:key, value: raw) in attributes.entries) {
+      if (copied || show(key)) {
+        final value = _serializeAttribute(key, raw);
+        if (!copied || !identical(value, raw)) {
+          result[key] = value;
+        }
       }
     }
     if (modelDefinition.appends.isNotEmpty || _appendsExtra.isNotEmpty) {

@@ -5,6 +5,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:daravel/daravel.dart';
+import 'package:sqlite3/sqlite3.dart' show SqliteException;
 import 'package:test/test.dart';
 
 final List<String> log = <String>[];
@@ -16,7 +17,8 @@ final class Plain extends Job {
   @override
   String get jobName => 'plain';
   @override
-  String? get uniqueId => name == 'unique' ? 'u' : null;
+  String? get uniqueId =>
+      name.startsWith('unique') ? name.replaceFirst('unique', 'u') : null;
   @override
   Map<String, Object?> toJson() => {'name': name, 'fail': fail};
   @override
@@ -26,6 +28,42 @@ final class Plain extends Job {
       throw StateError('boom');
     }
   }
+}
+
+/// Runs alone; an attempt that finds another one gives up.
+final class Alone extends Job {
+  const Alone();
+  @override
+  String get jobName => 'alone';
+  @override
+  List<JobMiddleware> get middleware => const [
+    WithoutOverlapping(
+      'alone',
+      dontRelease: true,
+      expiresAfter: Duration(hours: 1),
+    ),
+  ];
+  @override
+  Map<String, Object?> toJson() => const {};
+  @override
+  Future<void> handle(JobContext ctx) async => log.add('alone');
+}
+
+/// Runs alone, tried for an hour; one exception of its own fails it.
+final class Patient extends Job {
+  const Patient();
+  @override
+  String get jobName => 'patient';
+  @override
+  Duration? get retryUntil => const Duration(hours: 1);
+  @override
+  int? get maxExceptions => 1;
+  @override
+  List<JobMiddleware> get middleware => const [WithoutOverlapping('patient')];
+  @override
+  Map<String, Object?> toJson() => const {};
+  @override
+  Future<void> handle(JobContext ctx) async => log.add('patient');
 }
 
 final class Saved extends Job {
@@ -48,15 +86,23 @@ final List<JobDefinition> definitions = [
     'plain',
     (j) => Plain(j['name']! as String, fail: j['fail']! as bool),
   ),
+  JobDefinition('alone', (_) => const Alone()),
+  JobDefinition('patient', (_) => const Patient()),
   JobDefinition('saved', (j) => Saved(j['value']! as int)),
 ];
 
 /// A memory store whose reads throw while [failing].
 final class FlakyStore implements CacheStore {
-  final MemoryStore inner = MemoryStore();
+  CacheStore inner = MemoryStore();
   bool failing = false;
   int reads = 0;
+
+  /// While a read of a key is under way.
+  Future<void> Function(String key)? onGet;
   Future<void> Function()? beforeAcquire;
+
+  /// Between the lock taken in the store and the answer the caller gets.
+  Future<void> Function()? afterAcquire;
   Future<void> Function()? beforeRelease;
 
   void _check() {
@@ -71,6 +117,7 @@ final class FlakyStore implements CacheStore {
   @override
   Future<Object?> get(String key) async {
     _check();
+    await onGet?.call(key);
     return inner.get(key);
   }
 
@@ -98,7 +145,9 @@ final class FlakyStore implements CacheStore {
   @override
   Future<bool> acquireLock(String name, String owner, Duration ttl) async {
     await beforeAcquire?.call();
-    return inner.acquireLock(name, owner, ttl);
+    final taken = await inner.acquireLock(name, owner, ttl);
+    await afterAcquire?.call();
+    return taken;
   }
 
   @override
@@ -221,16 +270,63 @@ final class FakeNotifying implements NotifyingDriver {
       throw UnimplementedError();
 }
 
+/// SQLite in memory that waits before each COMMIT for [beforeCommit].
+final class _GatedCommit implements DatabaseDriver {
+  _GatedCommit(this._inner);
+
+  final SqliteDriver _inner;
+  Future<void> Function()? beforeCommit;
+
+  @override
+  SqlDialect get dialect => _inner.dialect;
+  @override
+  String get name => _inner.name;
+  @override
+  bool get isConnected => _inner.isConnected;
+  @override
+  Future<void> connect() => _inner.connect();
+  @override
+  Future<void> close() => _inner.close();
+  @override
+  Future<List<Map<String, Object?>>> select(
+    String sql, [
+    List<Object?> bindings = const <Object?>[],
+  ]) => _inner.select(sql, bindings);
+  @override
+  Future<int> execute(
+    String sql, [
+    List<Object?> bindings = const <Object?>[],
+  ]) => _inner.execute(sql, bindings);
+  @override
+  Future<Object?> insertGetId(
+    String sql, [
+    List<Object?> bindings = const <Object?>[],
+  ]) => _inner.insertGetId(sql, bindings);
+  @override
+  Future<T> transaction<T>(Future<T> Function(QueryExecutor tx) body) =>
+      _inner.transaction((tx) async {
+        final result = await body(tx);
+        final wait = beforeCommit;
+        beforeCommit = null;
+        await wait?.call();
+        return result;
+      });
+}
+
 void main() {
   Application? app;
+  _GatedCommit? gated;
   late FlakyStore flaky;
   late Unreliable unreliable;
 
-  Future<void> boot([Map<String, String> env = const {}]) async {
+  Future<void> boot([
+    Map<String, String> env = const {},
+    bool gateCommits = false,
+  ]) async {
     log.clear();
     flaky = FlakyStore();
     unreliable = Unreliable();
-    app =
+    final builder =
         Application.configure(
               basePath: Directory.systemTemp
                   .createTempSync('daravel_bookkeeping_')
@@ -244,8 +340,16 @@ void main() {
             })
             .withCacheStore('flaky', (_) => flaky)
             .withQueueDriver('unreliable', (_) => unreliable)
-            .withJobs(definitions)
-            .create();
+            .withMigrations(const [CreateCacheTable()])
+            .withJobs(definitions);
+    if (gateCommits) {
+      builder.withDatabaseDriver(
+        'sqlite',
+        (name, connection) =>
+            gated = _GatedCommit(SqliteDriver.fromConfig(name, connection)),
+      );
+    }
+    app = builder.create();
     await app!.boot();
   }
 
@@ -301,6 +405,44 @@ void main() {
       expect(log, ['plain:a', 'plain:b']);
       expect(flaky.reads, greaterThan(2));
       spy.assertLogged(LogLevel.error, 'queue:restart signal');
+    });
+  });
+
+  test('a worker told to stop while it reads the pause flag takes no '
+      'further job (#1038)', () async {
+    await boot({'QUEUE_SIGNAL_STORE': 'flaky'});
+    await app!.run(() async {
+      await Queue.push(const Plain('left'));
+      final worker = QueueWorker(Queue.manager);
+      flaky.onGet = (key) async {
+        if (key.contains('paused')) {
+          worker.stop();
+        }
+      };
+      expect(await worker.run(const WorkerOptions()), 0);
+      expect(worker.processed, 0);
+      expect(await Queue.size(), 1);
+      // A single job is not a run: it is taken after a stop too.
+      flaky.onGet = null;
+      final driver = Queue.connection();
+      expect(await worker.runNextJob(driver, const WorkerOptions()), isTrue);
+    });
+  });
+
+  test('a worker told to stop while it reads the restart signal does not '
+      'wait for work first (#1038)', () async {
+    await boot({'QUEUE_SIGNAL_STORE': 'flaky'});
+    await app!.run(() async {
+      final worker = QueueWorker(Queue.manager);
+      var reads = 0;
+      flaky.onGet = (key) async {
+        // The first is the one at the start of the run.
+        if (key.contains('restart') && ++reads == 2) {
+          worker.stop();
+        }
+      };
+      final run = worker.run(const WorkerOptions(sleep: Duration(minutes: 1)));
+      expect(await run.timeout(const Duration(seconds: 5)), 0);
     });
   });
 
@@ -391,6 +533,705 @@ void main() {
     });
   }, timeout: const Timeout(Duration(seconds: 6)));
 
+  group('a dispatch nobody awaits, its lock being taken when the body '
+      'returns', () {
+    test('is queued by the commit, with the locks in the database', () async {
+      await boot({'QUEUE_UNIQUE_LOCK_STORE': 'database'});
+      await app!.run(() async {
+        await App.make<Migrator>().run();
+        final spy = Log.spy();
+        // One turn later each time, to return at every point of the take.
+        for (var turns = 0; turns < 120; turns++) {
+          await Queue.manager.connection('memory').clear('default');
+          await DB.table('cache_locks').delete();
+          await DB.transaction(() async {
+            unawaited(Queue.dispatch(const Plain('unique')));
+            for (var i = 0; i < turns; i++) {
+              await null;
+            }
+          });
+          await Future<void>.delayed(Duration.zero);
+          expect(await Queue.size(), 1, reason: '$turns turns');
+        }
+        expect(spy.matching(LogLevel.error), isEmpty);
+      });
+    });
+
+    test('rolls back when the store never answers', () async {
+      await boot({'QUEUE_UNIQUE_LOCK_STORE': 'flaky'});
+      await app!.run(() async {
+        final asked = Completer<void>();
+        flaky.beforeAcquire = () {
+          asked.complete();
+          return Completer<void>().future;
+        };
+        await runZoned(
+          () => expectLater(
+            DB.transaction(() async {
+              Queue.dispatch(const Plain('unique')).ignore();
+              await asked.future;
+            }),
+            throwsA(
+              isA<StateError>().having(
+                (e) => e.message,
+                'message',
+                contains('Plain'),
+              ),
+            ),
+          ),
+          zoneSpecification: ZoneSpecification(
+            createTimer: (self, parent, zone, duration, callback) =>
+                parent.createTimer(
+                  zone,
+                  duration > const Duration(seconds: 9)
+                      ? const Duration(milliseconds: 20)
+                      : duration,
+                  callback,
+                ),
+          ),
+        );
+      });
+    });
+
+    test('waits ten seconds for all its locks, not for each', () async {
+      await boot({'QUEUE_UNIQUE_LOCK_STORE': 'flaky'});
+      await app!.run(() async {
+        const slow = Duration(milliseconds: 300);
+        final waits = <Duration>[];
+        var asked = 0;
+        flaky.beforeAcquire = () => switch (++asked) {
+          1 => Future<void>.delayed(slow),
+          2 => Completer<void>().future, // The other job.
+          _ => Future<void>.value(),
+        };
+        await runZoned(
+          () => expectLater(
+            DB.transaction(() async {
+              Queue.dispatch(const Plain('unique')).ignore();
+              Queue.dispatch(const Plain('unique two')).ignore();
+            }),
+            throwsStateError,
+          ),
+          zoneSpecification: ZoneSpecification(
+            createTimer: (self, parent, zone, duration, callback) {
+              if (duration < const Duration(seconds: 5)) {
+                return parent.createTimer(zone, duration, callback);
+              }
+              waits.add(duration);
+              return parent.createTimer(
+                zone,
+                waits.length == 2 ? const Duration(milliseconds: 20) : duration,
+                callback,
+              );
+            },
+          ),
+        );
+        expect(waits, hasLength(2));
+        expect(waits.last, lessThan(waits.first - slow ~/ 2));
+      });
+    });
+  }, timeout: const Timeout(Duration(seconds: 20)));
+
+  // Issue #1025: a timer started in a body that rolled back loses every
+  // push of its own; the log says so.
+  group('a push that its rolled-back transaction drops is logged', () {
+    const reason = 'has rolled back';
+
+    test('late, after the rollback, and not after a commit', () async {
+      await boot();
+      await app!.run(() async {
+        final spy = Log.spy();
+        for (final commit in [true, false]) {
+          final resume = Completer<void>();
+          late Future<Object?> later;
+          final done = DB.transaction(() async {
+            later = resume.future.then(
+              (_) => Queue.manager.push(const Plain('late')),
+            );
+            if (!commit) {
+              // Not late: dropped as expected, without a line.
+              await Queue.manager.push(const Plain('in time'));
+              throw StateError('abort');
+            }
+          });
+          await (commit ? done : expectLater(done, throwsStateError));
+          expect(spy.matching(LogLevel.debug, reason), isEmpty);
+          resume.complete();
+          expect(await later, commit ? isNotNull : isNull);
+        }
+        expect(await Queue.size(), 1);
+        final lines = spy.matching(LogLevel.debug, reason);
+        expect(lines, hasLength(1));
+        expect(lines.single.message, contains('Plain'));
+      });
+    });
+
+    test('while it was taking its unique lock', () async {
+      await boot({'QUEUE_UNIQUE_LOCK_STORE': 'flaky'});
+      await app!.run(() async {
+        final spy = Log.spy();
+        final acquiring = Completer<void>();
+        final answer = Completer<void>();
+        flaky.beforeAcquire = () {
+          flaky.beforeAcquire = null;
+          acquiring.complete();
+          return answer.future;
+        };
+        late Future<Object?> push;
+        await expectLater(
+          DB.transaction(() async {
+            push = Queue.manager.push(const Plain('unique'));
+            await acquiring.future;
+            throw StateError('abort');
+          }),
+          throwsStateError,
+        );
+        answer.complete();
+        expect(await push, isNull);
+        final lines = spy.matching(LogLevel.debug, reason);
+        expect(lines.single.message, contains('Plain'));
+      });
+    });
+
+    test('an after-commit callback of the application', () async {
+      await boot();
+      await app!.run(() async {
+        final spy = Log.spy();
+        late Zone ended;
+        await expectLater(
+          DB.transaction<void>(() async {
+            ended = Zone.current;
+            throw StateError('abort');
+          }),
+          throwsStateError,
+        );
+        await ended.run(
+          () => DB.manager.afterCommit(() => fail('it rolled back')),
+        );
+        spy.assertLogged(LogLevel.debug, 'after-commit callback');
+        expect(spy.matching(LogLevel.debug, reason), hasLength(1));
+      });
+    });
+  });
+
+  // Issue #1024: the lock of a push whose transaction rolled back, still
+  // being taken, made the next push of that id look like a duplicate.
+  group('a unique push still taking its lock when its transaction rolls '
+      'back does not cost the next push', () {
+    const job = Plain('unique');
+
+    /// Holds the answer of the first acquire until the completer completes.
+    (Future<void> taken, Completer<void> answer) holdFirstAnswer() {
+      final taken = Completer<void>();
+      final answer = Completer<void>();
+      flaky.afterAcquire = () async {
+        flaky.afterAcquire = null;
+        taken.complete();
+        return answer.future;
+      };
+      return (taken.future, answer);
+    }
+
+    void answerSoon(Completer<void> answer) =>
+        Timer(const Duration(milliseconds: 50), answer.complete);
+
+    test('a retry of transaction(attempts:)', () async {
+      await boot({'QUEUE_UNIQUE_LOCK_STORE': 'flaky'});
+      await app!.run(() async {
+        final (taken, answer) = holdFirstAnswer();
+        late Future<void> first;
+        var attempts = 0;
+        await DB.transaction(() async {
+          if (++attempts == 1) {
+            first = Queue.manager.push(job, afterCommit: true);
+            await taken;
+            throw SqliteException(extendedResultCode: 5, message: 'busy');
+          }
+          answerSoon(answer);
+          await Queue.manager.push(job, afterCommit: true);
+        }, attempts: 2);
+        await first;
+        expect(attempts, 2);
+        expect(await Queue.size(), 1);
+        // Still pending: the second attempt holds the lock.
+        expect(await Queue.push(job), isNull);
+      });
+    });
+
+    test('its release still running', () async {
+      await boot({'QUEUE_UNIQUE_LOCK_STORE': 'flaky'});
+      await app!.run(() async {
+        final (taken, answer) = holdFirstAnswer();
+        flaky.beforeRelease = () {
+          flaky.beforeRelease = null;
+          return Future<void>.delayed(const Duration(milliseconds: 50));
+        };
+        late Future<void> first;
+        await expectLater(
+          DB.transaction(() async {
+            first = Queue.manager.push(job, afterCommit: true);
+            await taken;
+            throw StateError('abort');
+          }),
+          throwsStateError,
+        );
+        answer.complete();
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+        await DB.transaction(() => Queue.manager.push(job, afterCommit: true));
+        await first;
+        expect(await Queue.size(), 1);
+      });
+    });
+
+    test('a savepoint whose error the parent caught', () async {
+      await boot({'QUEUE_UNIQUE_LOCK_STORE': 'flaky'});
+      await app!.run(() async {
+        final (taken, answer) = holdFirstAnswer();
+        late Future<void> first;
+        await DB.transaction(() async {
+          await expectLater(
+            DB.transaction(() async {
+              first = Queue.manager.push(job, afterCommit: true);
+              await taken;
+              throw StateError('abort');
+            }),
+            throwsStateError,
+          );
+          answerSoon(answer);
+          await Queue.manager.push(job, afterCommit: true);
+        });
+        await first;
+        expect(await Queue.size(), 1);
+      });
+    });
+
+    for (final again in ['in a transaction', 'outside one']) {
+      test('a timeout, then a push $again', () async {
+        await boot({'QUEUE_UNIQUE_LOCK_STORE': 'flaky'});
+        await app!.run(() async {
+          final (_, answer) = holdFirstAnswer();
+          late Future<void> first;
+          await expectLater(
+            DB
+                .transaction(
+                  () => first = Queue.manager.push(job, afterCommit: true),
+                  timeout: const Duration(milliseconds: 50),
+                )
+                // Not held up by the store that has not answered.
+                .timeout(const Duration(seconds: 2)),
+            throwsA(isA<TransactionTimeoutException>()),
+          );
+          answerSoon(answer);
+          if (again == 'outside one') {
+            expect(await Queue.push(job), isNotNull);
+          } else {
+            await DB.transaction(
+              () => Queue.manager.push(job, afterCommit: true),
+            );
+          }
+          await first;
+          expect(await Queue.size(), 1);
+        });
+      });
+    }
+
+    for (final nested in [false, true]) {
+      test(
+        'a lock in the database of the ${nested ? 'savepoint' : 'transaction'}'
+        ': given back by a query that can still run',
+        () async {
+          await boot({'QUEUE_UNIQUE_LOCK_STORE': 'flaky'});
+          await app!.run(() async {
+            await App.make<Migrator>().run();
+            flaky.inner = DatabaseStore(DB.manager);
+            final spy = Log.spy();
+            final (taken, answer) = holdFirstAnswer();
+            late Future<void> first;
+            Future<void> twice() async {
+              await expectLater(
+                DB.transaction(() async {
+                  first = Queue.manager.push(job, afterCommit: true);
+                  await taken;
+                  throw StateError('abort');
+                }),
+                throwsStateError,
+              );
+              answerSoon(answer);
+              await Queue.manager.push(job, afterCommit: true);
+            }
+
+            await (nested ? DB.transaction(twice) : twice()).timeout(
+              const Duration(seconds: 5),
+            );
+            await first;
+            expect(await Queue.size(), 1);
+            expect(spy.matching(LogLevel.error), isEmpty);
+          });
+        },
+      );
+    }
+
+    test('its lock queued behind a nested call that hangs past the '
+        'timeout', () async {
+      await boot({'QUEUE_UNIQUE_LOCK_STORE': 'database'});
+      await app!.run(() async {
+        await App.make<Migrator>().run();
+        final hung = Completer<void>();
+        await expectLater(
+          DB.transaction(() async {
+            Queue.dispatch(job).ignore();
+            await DB.transaction(() => hung.future);
+          }, timeout: const Duration(milliseconds: 50)),
+          throwsA(isA<TransactionTimeoutException>()),
+        );
+        final next = DB.transaction(
+          () => Queue.manager.push(job, afterCommit: true),
+        );
+        await next.timeout(const Duration(seconds: 2));
+        expect(await Queue.size(), 1);
+        hung.complete();
+      });
+    });
+
+    test('its release waiting for the COMMIT of the parent', () async {
+      await boot({'QUEUE_UNIQUE_LOCK_STORE': 'flaky'}, true);
+      await app!.run(() async {
+        final (taken, answer) = holdFirstAnswer();
+        final committing = Completer<void>();
+        final commit = Completer<void>();
+        late Future<void> first;
+        final parent = DB.transaction(() async {
+          await expectLater(
+            DB.transaction(() async {
+              first = Queue.manager.push(job, afterCommit: true);
+              await taken;
+              throw StateError('abort');
+            }),
+            throwsStateError,
+          );
+          gated!.beforeCommit = () {
+            committing.complete();
+            return commit.future;
+          };
+        });
+        // Another request.
+        final other = committing.future.then((_) => Queue.push(job));
+        await committing.future;
+        answer.complete();
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        commit.complete();
+        await parent;
+        await first;
+        expect(await other, isNotNull);
+        expect(await Queue.size(), 1);
+      });
+    });
+
+    for (final where in ['in a transaction', 'outside one']) {
+      test('a push $where that waits for it stops when its request is '
+          'cancelled, and the lock is given back', () async {
+        await boot({'QUEUE_UNIQUE_LOCK_STORE': 'flaky'});
+        await app!.run(() async {
+          final (taken, answer) = holdFirstAnswer();
+          late Future<void> first;
+          await expectLater(
+            DB.transaction(() async {
+              first = Queue.manager.push(job, afterCommit: true);
+              await taken;
+              throw StateError('abort');
+            }),
+            throwsStateError,
+          );
+          final token = CancellationToken();
+          final second = token.run(
+            () => where == 'outside one'
+                ? Queue.push(job)
+                : DB.transaction(
+                    () => Queue.manager.push(job, afterCommit: true),
+                  ),
+          );
+          Object? ended;
+          final settled = second.then<void>(
+            (_) => ended = 'no error',
+            onError: (Object error) => ended = error,
+          );
+          await Future<void>.delayed(const Duration(milliseconds: 20));
+          expect(ended, isNull, reason: 'it waits');
+          token.cancel('the request timed out');
+          await settled.timeout(const Duration(seconds: 2));
+          expect(ended, isA<OperationCancelledException>());
+          expect(token.listenerCount, 0);
+
+          // The store answers at last: a job of another request is queued.
+          answer.complete();
+          await first;
+          expect(await Queue.push(job), isNotNull);
+          expect(await Queue.size(), 1);
+        });
+      });
+    }
+
+    for (final awaited in [true, false]) {
+      test('a request cancelled while its own ${awaited ? '' : 'un-awaited '}'
+          'push takes the lock', () async {
+        await boot({'QUEUE_UNIQUE_LOCK_STORE': 'flaky'});
+        await app!.run(() async {
+          final (taken, answer) = holdFirstAnswer();
+          final token = CancellationToken();
+          late Future<void> push;
+          final request = token.run(
+            () => DB.transaction(() async {
+              push = Queue.manager.push(job, afterCommit: true);
+              if (awaited) {
+                await push;
+              }
+            }),
+          );
+          await taken;
+          token.cancel('the request timed out');
+          // The cancel, not the StateError of a body that returned early,
+          // and at once: not when the store answers.
+          await expectLater(
+            request.timeout(const Duration(seconds: 2)),
+            throwsA(isA<OperationCancelledException>()),
+          );
+          answer.complete();
+          await push;
+          expect(await Queue.size(), 0);
+          expect(await Queue.push(job), isNotNull, reason: 'the lock is free');
+        });
+      });
+    }
+
+    test('a store that never answers: the next push fails instead of '
+        'waiting for ever or being skipped', () async {
+      await boot({'QUEUE_UNIQUE_LOCK_STORE': 'flaky'});
+      await app!.run(() async {
+        final (taken, _) = holdFirstAnswer();
+        final committed = <String>[];
+        await expectLater(
+          DB.transaction(() async {
+            Queue.manager.push(job, afterCommit: true).ignore();
+            await taken;
+            throw StateError('abort');
+          }),
+          throwsStateError,
+        );
+        // The wait's own timer, without its ten seconds.
+        await runZoned(
+          () => expectLater(
+            DB.transaction(() async {
+              await DB.manager.afterCommit(() => committed.add('committed'));
+              await Queue.manager.push(job, afterCommit: true);
+            }),
+            throwsA(isA<TimeoutException>()),
+          ),
+          zoneSpecification: ZoneSpecification(
+            createTimer: (self, parent, zone, duration, callback) =>
+                parent.createTimer(
+                  zone,
+                  duration == const Duration(seconds: 10)
+                      ? const Duration(milliseconds: 20)
+                      : duration,
+                  callback,
+                ),
+          ),
+        );
+        expect(committed, isEmpty);
+        expect(await Queue.size(), 0);
+      });
+    });
+
+    test('a push of a transaction still open is still a duplicate', () async {
+      await boot({'QUEUE_UNIQUE_LOCK_STORE': 'flaky'});
+      await app!.run(() async {
+        final (taken, answer) = holdFirstAnswer();
+        final first = DB.transaction(
+          () => Queue.manager.push(job, afterCommit: true),
+        );
+        await taken;
+        expect(
+          await Queue.push(job).timeout(const Duration(seconds: 2)),
+          isNull,
+        );
+        answer.complete();
+        await first;
+        expect(await Queue.size(), 1);
+      });
+    });
+  }, timeout: const Timeout(Duration(seconds: 15)));
+
+  // The key used to stay behind for `uniqueFor` when the store had taken it
+  // and only its answer was lost.
+  group('an error while a lock is taken gives its key back', () {
+    const job = Plain('unique');
+
+    /// The next acquire throws, once it is [when]'s turn. With [taken] the
+    /// store has the key by then, and only its answer is lost.
+    void failNext({bool taken = false, Future<void>? when}) {
+      Future<void> hook() async {
+        flaky.beforeAcquire = flaky.afterAcquire = null;
+        await when;
+        throw const SocketException('Connection reset');
+      }
+
+      taken ? flaky.afterAcquire = hook : flaky.beforeAcquire = hook;
+    }
+
+    for (final taken in [false, true]) {
+      final how = taken ? 'its answer lost' : 'refused';
+      test('of a push ($how)', () async {
+        await boot({'QUEUE_UNIQUE_LOCK_STORE': 'flaky'});
+        await app!.run(() async {
+          failNext(taken: taken);
+          await expectLater(Queue.push(job), throwsA(isA<SocketException>()));
+          expect(await Queue.push(job), isNotNull);
+        });
+      });
+
+      test('of a push in a transaction ($how)', () async {
+        await boot({'QUEUE_UNIQUE_LOCK_STORE': 'flaky'});
+        await app!.run(() async {
+          failNext(taken: taken);
+          await expectLater(
+            DB.transaction(() => Queue.manager.push(job, afterCommit: true)),
+            throwsA(isA<SocketException>()),
+          );
+          expect(await Queue.push(job), isNotNull);
+        });
+      });
+    }
+
+    test('also when the transaction ended with it: the push fails at once, '
+        'and so does its transaction', () async {
+      await boot({'QUEUE_UNIQUE_LOCK_STORE': 'flaky'});
+      await app!.run(() async {
+        flaky.beforeAcquire = () async {
+          flaky.beforeAcquire = null;
+          // As a deadlock does on MySQL: the transaction is gone, and with
+          // it the savepoint the lock was being taken in.
+          await DB.transaction(() async {
+            await DB.unprepared('ROLLBACK');
+            throw const SocketException('Connection reset');
+          });
+        };
+        await expectLater(
+          DB
+              .transaction(() => Queue.manager.push(job, afterCommit: true))
+              .timeout(const Duration(seconds: 2)),
+          throwsA(
+            isA<Exception>().having(
+              (e) => e,
+              'type',
+              isNot(isA<TimeoutException>()),
+            ),
+          ),
+        );
+        expect(await Queue.push(job), isNotNull);
+      });
+    });
+
+    for (final taken in [false, true]) {
+      final how = taken ? 'its answer lost' : 'refused';
+      test('of a push whose transaction timed out meanwhile, with the locks '
+          'in its database ($how)', () async {
+        await boot({'QUEUE_UNIQUE_LOCK_STORE': 'flaky'});
+        await app!.run(() async {
+          await App.make<Migrator>().run();
+          flaky.inner = DatabaseStore(DB.manager);
+          final spy = Log.spy();
+          final answer = Completer<void>();
+          failNext(taken: taken, when: answer.future);
+          late Future<void> push;
+          await expectLater(
+            DB.transaction(
+              () => push = Queue.manager.push(job, afterCommit: true),
+              timeout: const Duration(milliseconds: 50),
+            ),
+            throwsA(isA<TransactionTimeoutException>()),
+          );
+          answer.complete();
+          await expectLater(push, throwsA(isA<SocketException>()));
+          // The body's own error, which its transaction no longer waits
+          // for; none of giving the key back.
+          expect(spy.matching(LogLevel.error).map((record) => record.error), [
+            isA<SocketException>(),
+          ]);
+          expect(await Queue.push(job), isNotNull);
+        });
+      });
+
+      test('of WithoutOverlapping: the next attempt runs ($how)', () async {
+        await boot({'QUEUE_UNIQUE_LOCK_STORE': 'flaky'});
+        await app!.run(() async {
+          await Queue.push(const Alone());
+          failNext(taken: taken);
+          final worker = QueueWorker(Queue.manager);
+          const options = WorkerOptions(stopWhenEmpty: true, tries: 2);
+          await worker.run(options);
+          expect(log, isEmpty);
+          Clock.travel(const Duration(seconds: 5));
+          addTearDown(Clock.restore);
+          await worker.run(options);
+          expect(log, ['alone']);
+        });
+      });
+    }
+  }, timeout: const Timeout(Duration(seconds: 15)));
+
+  group('a lock store that is down', () {
+    test('does not use up the tries of a WithoutOverlapping job: each waits, '
+        'and none counts as an exception of the job', () async {
+      await boot({'QUEUE_UNIQUE_LOCK_STORE': 'flaky'});
+      Clock.travelTo(DateTime.utc(2027, 1, 4, 7, 30));
+      addTearDown(Clock.restore);
+      await app!.run(() async {
+        var asked = 0;
+        flaky.beforeAcquire = () {
+          asked++;
+          throw const SocketException('Connection refused');
+        };
+        await Queue.push(const Patient());
+        Future<void> work() =>
+            QueueWorker(Queue.manager)
+                .run(const WorkerOptions(stopWhenEmpty: true));
+        // Forty minutes, a worker that looks every ten seconds.
+        for (var i = 0; i < 240; i++) {
+          await work();
+          Clock.travel(const Duration(seconds: 10));
+        }
+        expect(log, isEmpty);
+        expect(await Queue.manager.processor.failedJobs.all(), isEmpty);
+        // 5, 10, 20 and 40 seconds, then a minute each.
+        expect(asked, inInclusiveRange(35, 50));
+
+        flaky.beforeAcquire = null;
+        Clock.travel(const Duration(minutes: 1));
+        await work();
+        expect(log, ['patient']);
+        expect(await Queue.manager.processor.failedJobs.all(), isEmpty);
+      });
+    });
+
+    test('when a WithoutOverlapping job ends does not run it again', () async {
+      await boot({'QUEUE_UNIQUE_LOCK_STORE': 'flaky'});
+      await app!.run(() async {
+        final spy = Log.spy();
+        flaky.beforeRelease = () =>
+            throw const SocketException('Connection refused');
+        await Queue.push(const Patient());
+        await QueueWorker(Queue.manager)
+            .run(const WorkerOptions(stopWhenEmpty: true));
+        expect(log, ['patient']);
+        expect(await Queue.size(), 0);
+        expect(
+          spy.matching(LogLevel.warning).map((record) => record.message),
+          contains(contains('could not be released')),
+        );
+      });
+    });
+  });
+
   group('a push that fails', () {
     test('releases the unique lock', () async {
       await boot();
@@ -438,14 +1279,15 @@ void main() {
   });
 
   test('a unique-lock store of one isolate cannot serve several', () async {
-    await boot({
-      'QUEUE_CONNECTION': 'database',
-      'QUEUE_UNIQUE_LOCK_STORE': 'memory',
-    });
     for (final options in const [
       ServeOptions(isolates: 2, port: 0),
       ServeOptions(embedQueue: true, port: 0),
     ]) {
+      // An application each: a start that is refused releases it.
+      await boot({
+        'QUEUE_CONNECTION': 'database',
+        'QUEUE_UNIQUE_LOCK_STORE': 'memory',
+      });
       await expectLater(
         app!.serve(options: options),
         throwsA(

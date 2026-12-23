@@ -6,6 +6,7 @@ import 'conventions.dart';
 import 'guide_pages.dart';
 import 'includes.dart';
 import 'landing.dart';
+import 'llms.dart';
 import 'i18n.dart';
 import 'site.dart';
 
@@ -27,7 +28,8 @@ import 'site.dart';
 ///    `mcp:serve`, AGENTS.md and mcp.daravel.dev.
 /// 4. Builds the site into `build/site`: the landing pages, and the guide
 ///    of this checkout as `docs/<version>/` (sidebar from
-///    `docs/guide/navigation.yaml`, versions from `docs/versions.yaml`).
+///    `docs/guide/navigation.yaml`, versions from `docs/versions.yaml`),
+///    with each English page also as Markdown, and `llms.txt`.
 ///    `--keep` adds to an existing build, so the docs workflow can build
 ///    every version from its own branch into one site.
 void main(List<String> args) {
@@ -190,7 +192,13 @@ void main(List<String> args) {
     return;
   }
   final localNav = readNavigation(File('docs/guide/navigation.yaml'));
-  final problems = checkNavigation(guide, localNav);
+  final problems = [
+    ...checkNavigation(guide, localNav),
+    ...checkIndexLines(
+      File('docs/guide/index.md').readAsStringSync(),
+      localNav,
+    ),
+  ];
   if (problems.isNotEmpty) {
     stderr.writeln(problems.join('\n'));
     exitCode = 1;
@@ -229,6 +237,8 @@ void main(List<String> args) {
   final out = Directory(option('out') ?? 'build/site');
   final pages = buildSite(
     guide: siteGuide,
+    // The conventions of the same branch as the guide.
+    conventions: File('${siteGuide.parent.path}/conventions.md'),
     out: out,
     version: version,
     defaultVersion: defaultVersion,

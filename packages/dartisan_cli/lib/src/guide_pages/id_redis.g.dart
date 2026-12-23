@@ -100,11 +100,23 @@ cache dari Daravel (`dartisan cache:clear`), bukan dari Laravel.
 | `REDIS_SENTINEL_USERNAME`, `REDIS_SENTINEL_PASSWORD` | tidak ada | Kredensial Sentinel itu sendiri |
 | `REDIS_SERIALIZER` | `json` | `php` menulis nilai cache seperti `serialize()` dari Laravel; keduanya selalu bisa dibaca |
 | `REDIS_TIERED_MAX_KEYS`, `REDIS_TIERED_TTL` | `10000`, `60s` | Entri store `tiered` per isolate dan umur terpanjangnya |
+| `REDIS_HEALTH_CRITICAL` | menurut pemakaian | `true` membuat `/up/ready` gagal selama Redis mati, `false` tidak pernah lagi setelah Redis pernah tercapai; bila tidak di-set, ditentukan oleh apa yang disimpan di Redis (di bawah) |
 | `QUEUE_REDIS_ENGINE` | `list` | `stream` menyimpan job di stream dengan consumer group |
 | `QUEUE_REDIS_NAMESPACE` | `daravel` | Ruang key untuk queue, terpisah dari `queues:` dari Laravel |
 
-`/up/ready` mendapat pengecekan `redis` (`PING`). Password tidak pernah
-muncul di log maupun error.
+`/up/ready` mendapat pengecekan `redis` (`PING` di koneksi `default`, dan di
+koneksi yang menyimpan hal-hal berikut). Kegagalannya mengeluarkan
+sebuah instance dari rotasi hanya bila tidak ada request yang bisa
+diautentikasi tanpa Redis: session disimpan di sana (`SESSION_DRIVER=redis`,
+atau `cache` di store `redis` atau `tiered`), atau ada guard JWT dengan
+`CACHE_STORE=redis` atau `tiered`, yang denylist-nya ada di sana. Tanpa
+aturan ini, semua instance keluar dari load balancer sekaligus karena cache
+yang sebenarnya tidak mutlak diperlukan; sekarang jawabannya tetap `200`
+dengan `"status": "degraded"`. Server yang belum pernah mencapai Redis sejak
+dijalankan tetap dianggap belum siap, sehingga `REDIS_URL` yang salah tidak
+lolos deployment. Queue di Redis tidak dihitung: hanya request yang mem-push
+job yang gagal. `REDIS_HEALTH_CRITICAL=true` atau `false` menggantikan
+aturan ini. Password tidak pernah muncul di log maupun error.
 
 ## Sentinel dan Cluster
 
@@ -123,6 +135,11 @@ sudah diturunkan (`READONLY`) tidak sempat berjalan dan dikirim ulang ke
 master baru. Penulisan yang diterima master lama sesaat sebelum Sentinel
 menurunkannya bisa hilang: jendela itu berasal dari replikasi asinkron
 Redis.
+
+Tanpa Sentinel, alamat yang berpindah ke master baru (endpoint primary milik
+layanan terkelola, sebuah proxy) bekerja dengan cara yang sama: saat dijawab
+`READONLY` atau `MASTERDOWN`, client menyambung lagi ke alamat itu dan
+mengirim perintahnya sekali lagi, paling banyak satu koneksi baru per detik.
 
 Di cluster, setiap perintah dikirim ke master hash slot key-nya, berdasarkan
 slot map yang dibaca dengan `CLUSTER SLOTS` dan dikoreksi oleh `MOVED` dan
@@ -154,7 +171,9 @@ nilai-nilai itu yang di-broadcast; lock dan rate limit tetap ke store
 tidak mendukungnya, setiap pembacaan langsung ke Redis. Sebuah entri hidup
 paling lama `REDIS_TIERED_TTL` dan mengikuti time to live key-nya sendiri;
 paling banyak `REDIS_TIERED_MAX_KEYS` yang disimpan, dan yang paling lama
-tidak dibaca keluar lebih dulu.
+tidak dibaca keluar lebih dulu. Pembacaan dari L1 memberi objek yang disimpan
+di sana, objek yang sama bagi setiap pemanggil di isolate itu: salin list atau
+map sebelum mengubahnya.
 
 ## Cache tags
 
@@ -317,14 +336,28 @@ tidak ikut mengompilasi CLI.
 ## Jaminan
 
 - **Pembacaan cache fail-open:** saat Redis mati, pembacaan dianggap miss
-  dan aplikasi menjawab dari sumber aslinya. Penulisan melempar exception.
+  dan aplikasi menjawab dari sumber aslinya. `Cache.remember`,
+  `rememberForever`, dan `flexible` menghitung tanpa lock dan tidak menyimpan
+  apa pun: satu per satu per isolate untuk sebuah key, jadi beban sumbernya
+  lebih besar dari biasanya. Penulisan Anda sendiri (`Cache.put`), juga lock
+  dan job yang di-push, melempar exception. Request yang tidak menangkapnya
+  dijawab `503` dengan `Retry-After` dan `{"message": "Service
+  Unavailable"}` (dengan `APP_DEBUG=true`, halaman error yang menyebutkan
+  penyebabnya), dan log mendapat paling banyak satu baris per detik.
+  `exceptions.unavailable<SearchDown>()` di `withExceptions` melakukan hal
+  yang sama untuk error Anda sendiri.
   Bila sebuah miss menentukan sesuatu (apakah token ini sudah dicabut?),
   baca dengan `Cache.store().getStrict(key)` atau `manyStrict(keys)`, yang
-  melempar exception. Denylist JWT dan session memakainya, dan guard-nya lalu
-  menjawab `503` ([Autentikasi](auth.md#jwt),
-  [Session](sessions.md#driver-redis-dan-cache)). Store buatan sendiri yang
-  membungkus store lain mengimplementasikan `StrictReadCacheStore` untuk
-  meneruskannya.
+  melempar exception; denylist JWT memakainya, dan guard-nya lalu menjawab
+  `503` ([Autentikasi](auth.md#jwt)). Store buatan sendiri yang membungkus
+  store lain mengimplementasikan `StrictReadCacheStore` untuk meneruskannya.
+- **Redis yang menjawab tetapi tidak bisa melayani juga dianggap mati.**
+  Selama ia memuat data setelah restart (`LOADING`), menjadi replica dan
+  tetap begitu (`READONLY` untuk penulisan dan lock, `MASTERDOWN`), atau
+  cluster-nya mati (`CLUSTERDOWN`), perintah melempar
+  `RedisUnavailableException`, dan semua yang di atas berlaku seperti pada
+  koneksi yang putus. Jawaban error lain (`WRONGTYPE`, `NOAUTH`, `OOM`)
+  tetap error, juga untuk pembacaan.
 - **Lock fail-closed** dan dimiliki pemiliknya, seperti `RedisLock` dari
   Laravel. Ini lock satu instance, bukan Redlock: failover dengan replikasi
   asinkron bisa menghilangkannya. Untuk pekerjaan yang tidak boleh berjalan

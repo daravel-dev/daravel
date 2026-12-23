@@ -10,6 +10,7 @@ import '../database/connection_waits.dart';
 import '../foundation/application.dart';
 import '../foundation/env.dart';
 import '../foundation/processors.dart';
+import '../foundation/retry_after.dart';
 import '../foundation/shared_result.dart';
 import '../logging/logger.dart';
 import 'direct_local_request.dart';
@@ -26,7 +27,10 @@ import 'request.dart';
 import 'request_framing.dart';
 import 'realtime.dart';
 import 'response.dart';
+import 'server_transport.dart';
 import 'websocket_guard.dart';
+
+part 'transport_serving.dart';
 
 /// A group of embedded queue workers (`SERVER_EMBED_QUEUE_WORKERS`):
 /// [processes] isolates beside the HTTP server, each a `queue:work` on
@@ -115,6 +119,93 @@ final class EmbeddedQueueWorkers {
       '${queues.join(',')}${processes == 1 ? '' : '*$processes'}';
 }
 
+/// When a server that nears the memory limit of its container warns, and
+/// when it restarts (`SERVER_MEMORY_*`), in percent of the limit.
+///
+/// At the limit the kernel kills the process: every isolate, and every
+/// request in flight. `Application.serveWith` and [Supervisor] read the
+/// memory in use (without the page cache, which the kernel drops first)
+/// every five seconds, and act on five readings in a row. Without a limit
+/// of a cgroup (another system than Linux, a server that may use the whole
+/// machine) nothing is read.
+final class MemoryThresholds {
+  /// Warns at [warnPercent] and restarts at [restartPercent]; null is never.
+  const MemoryThresholds({
+    this.warnPercent = 80,
+    this.restartPercent,
+    this.failReadiness = false,
+  }) : assert(
+         !failReadiness || (warnPercent != null && restartPercent != null),
+         'failReadiness needs warnPercent and restartPercent',
+       );
+
+  /// Reads `SERVER_MEMORY_WARN_PERCENT` (80), `SERVER_MEMORY_RESTART_PERCENT`
+  /// (off) and `SERVER_MEMORY_FAIL_READINESS` (false); `0` is never. A child
+  /// of `APP_PROCESSES` watches nothing: its supervisor does, for all.
+  factory MemoryThresholds.fromEnv(Env env) {
+    if (env.has('DARAVEL_PROCESS_INDEX')) {
+      return never;
+    }
+    const warnAt = 'SERVER_MEMORY_WARN_PERCENT';
+    const restartAt = 'SERVER_MEMORY_RESTART_PERCENT';
+    const unready = 'SERVER_MEMORY_FAIL_READINESS';
+    int? percent(String name, int fallback) {
+      final value = env.integer(name, fallback);
+      if (value < 0 || value > 100) {
+        throw ArgumentError.value(value, name, 'must be from 0 (off) to 100');
+      }
+      return value == 0 ? null : value;
+    }
+
+    final warn = percent(warnAt, 80);
+    final restart = percent(restartAt, 0);
+    final failReadiness = env.boolean(unready);
+    if (warn != null && restart != null && restart <= warn) {
+      throw ArgumentError.value(
+        restart,
+        restartAt,
+        'must be above $warnAt ($warn)',
+      );
+    }
+    if (failReadiness && (warn == null || restart == null)) {
+      // With no requests its memory need not fall again: only the restart
+      // brings the instance back.
+      throw ArgumentError.value(true, unready, 'needs $warnAt and $restartAt');
+    }
+    return MemoryThresholds(
+      warnPercent: warn,
+      restartPercent: restart,
+      failReadiness: failReadiness,
+    );
+  }
+
+  /// Watches nothing.
+  static const MemoryThresholds never = MemoryThresholds(warnPercent: null);
+
+  /// The exit code of a server that stopped at [restartPercent], for its
+  /// process manager to start it again: that of `queue:work --memory`.
+  static const int exitCode = 12;
+
+  /// Logs one warning from this part of the limit on.
+  final int? warnPercent;
+
+  /// Drains as on `SIGTERM` and exits with [exitCode] from this part on; the
+  /// supervisor of `APP_PROCESSES` replaces the process that holds the most
+  /// memory instead, one at a time.
+  final int? restartPercent;
+
+  /// Whether `/up/ready` fails from [warnPercent] on, so that a load
+  /// balancer stops sending requests before the restart, which then comes
+  /// after a minute at the latest. Only with other instances to take them.
+  /// The processes of `APP_PROCESSES` ignore it: one at a time fails its
+  /// readiness, while it drains.
+  final bool failReadiness;
+
+  /// The first of the two, or null when neither is set.
+  @internal
+  int? get first => warnPercent ?? restartPercent;
+}
+
 /// Options for [Application.serve].
 final class ServeOptions {
   /// Options for serving; the defaults come from `.env` through
@@ -144,7 +235,12 @@ final class ServeOptions {
     this.accessLog = true,
     this.drainGrace = const Duration(milliseconds: 250),
     this.drainDelay = Duration.zero,
+    this.engine,
+    this.memory = const MemoryThresholds(),
   });
+
+  /// The [engine] that is `dart:io`'s, the default.
+  static const String ioEngine = 'io';
 
   /// The body limit a request starts with: [Request.defaultMaxBodyBytes]
   /// (50 MiB, the widest limit `BodyLimitsMiddleware` applies).
@@ -214,6 +310,8 @@ final class ServeOptions {
         const Duration(seconds: 30),
       ),
       drainDelay: env.duration('SHUTDOWN_DRAIN_DELAY', Duration.zero),
+      memory: MemoryThresholds.fromEnv(env),
+      readyTimeout: _readyTimeoutFromEnv(env),
       requestTimeout: env.duration(
         'HTTP_REQUEST_TIMEOUT',
         const Duration(seconds: 30),
@@ -264,8 +362,25 @@ final class ServeOptions {
       ),
       maxHeaders: _limitFromEnv(env, 'HTTP_MAX_HEADERS', defaultMaxHeaders),
       accessLog: env.boolean('HTTP_ACCESS_LOG', true),
+      engine: env.maybeString('DARAVEL_ENGINE'),
       handleSignals: handleSignals,
     );
+  }
+
+  /// `SERVER_READY_TIMEOUT`: 30 seconds when unset or empty. No worker is
+  /// ready in no time, so `0` would end every start: it is refused rather
+  /// than read as "no limit", which `0` means for other settings.
+  static Duration _readyTimeoutFromEnv(Env env) {
+    const name = 'SERVER_READY_TIMEOUT';
+    final value = env.duration(name, const Duration(seconds: 30));
+    if (value <= Duration.zero) {
+      throw ArgumentError.value(
+        env.maybeString(name),
+        name,
+        'must be longer than 0, such as 90s or 2m',
+      );
+    }
+    return value;
   }
 
   /// A limit from [name]: unset means [fallback], `0` no limit.
@@ -422,6 +537,12 @@ final class ServeOptions {
   /// half of it (a longer one is cut, with a warning at the start).
   final Duration drainDelay;
 
+  /// When the server warns of its memory, and when it restarts
+  /// (`SERVER_MEMORY_WARN_PERCENT`, `SERVER_MEMORY_RESTART_PERCENT`).
+  /// `Application.serveWith` and the supervisors read it; a
+  /// [ServerEngine] on its own does not.
+  final MemoryThresholds memory;
+
   /// Default handler timeout (routes may override with `RouteEntry.timeout`);
   /// `null` disables it.
   final Duration? requestTimeout;
@@ -430,7 +551,10 @@ final class ServeOptions {
   /// supervisor leave signals to the supervisor).
   final bool handleSignals;
 
-  /// How long the supervisor waits for every worker to bind.
+  /// How long the supervisor waits for a worker isolate to boot and bind
+  /// the port, at the start and after a restart, and that of `APP_PROCESSES`
+  /// for a process, at the start and in a swap (`SERVER_READY_TIMEOUT`,
+  /// 30 s).
   final Duration readyTimeout;
 
   /// Runs a queue worker in its own isolate next to the HTTP workers
@@ -467,7 +591,7 @@ final class ServeOptions {
 
   /// Load shedding (`HTTP_MAX_IN_FLIGHT`, `serve --max-in-flight`): the
   /// most requests one worker isolate handles at once. Beyond it a request
-  /// is refused at once with `503 Service Unavailable` and `Retry-After: 1`,
+  /// is refused at once with `503 Service Unavailable` and `Retry-After`,
   /// before routing, middleware or a request scope run, so an overloaded
   /// worker fails fast instead of queueing until every client times out.
   /// The health probes are never refused. `null` (the default) sets no
@@ -581,6 +705,18 @@ final class ServeOptions {
   /// request, and `LOG_LEVEL=notice` would hide application `info` logs
   /// too.
   final bool accessLog;
+
+  /// The HTTP engine (`DARAVEL_ENGINE`): [ioEngine] (`dart:io`, the
+  /// default), or the name an application registered a [ServerTransport]
+  /// under with `ApplicationBuilder.withHttpEngine`, such as
+  /// `native`, which `withNativeEngine()` of `package:daravel_native`
+  /// registers (experimental). `null` reads `DARAVEL_ENGINE` from the process
+  /// environment, so a server started with these options directly (the
+  /// testing toolkit's socket transport) follows it too. A name no
+  /// transport was registered under is a [ConfigException] at the start; a
+  /// transport that cannot serve in this process logs a warning once, and
+  /// `dart:io` serves.
+  final String? engine;
 }
 
 /// Why a production server with one HTTP isolate on a machine with several
@@ -870,6 +1006,21 @@ final class ServerEngine {
   }
 
   GracefulServerSocket? _socket;
+
+  /// What a [ServerTransport] listens with, when one serves (#762).
+  ServerTransportListener? _listener;
+  String? _transportName;
+
+  /// Whether the [ServerTransport] failed to close: it may still hold
+  /// connections of this isolate, which the supervisor then counts as lost
+  /// to it.
+  @internal
+  bool get transportHeld => _transportHeld;
+  bool _transportHeld = false;
+
+  /// The engine warnings logged in this isolate ([ServeOptions.engine]),
+  /// each once however many servers it runs.
+  static final Set<String> _engineWarnings = <String>{};
   final Completer<void> _done = Completer<void>();
   final List<StreamSubscription<ProcessSignal>> _signals =
       <StreamSubscription<ProcessSignal>>[];
@@ -1289,16 +1440,22 @@ final class ServerEngine {
   /// would get the worker restarted, which is the opposite of help) or
   /// `/metrics`.
   bool _mustShed(HttpRequest httpRequest) {
-    final limit = options.maxInFlight;
-    final delay = options.maxQueueDelay;
-    final overloaded =
-        (limit != null && _inFlight >= limit) ||
-        (delay != null && _queueDelayUs() > delay.inMicroseconds);
+    if (!_overloaded) {
+      return false;
+    }
     final path = httpRequest.uri.path;
-    return overloaded &&
-        !_neverShed.contains(path) &&
+    return !_neverShed.contains(path) &&
         !_isPublish(path) &&
         !_doctorAsked(httpRequest);
+  }
+
+  /// Whether [ServeOptions.maxInFlight] or [ServeOptions.maxQueueDelay] is
+  /// reached.
+  bool get _overloaded {
+    final limit = options.maxInFlight;
+    final delay = options.maxQueueDelay;
+    return (limit != null && _inFlight >= limit) ||
+        (delay != null && _queueDelayUs() > delay.inMicroseconds);
   }
 
   /// A broadcast another server is publishing through this one
@@ -1457,6 +1614,40 @@ final class ServerEngine {
       httpRequest.response.persistentConnection = false;
     }
     final body = _discardBody(httpRequest);
+    _countShed(httpRequest.method, httpRequest.uri.path);
+    if (body != null) {
+      final refusal = Response(
+        status: HttpStatus.serviceUnavailable,
+        headers: Headers(<String, Object>{
+          'content-type': 'application/json',
+          'retry-after': RetryAfterSpread.next(),
+          'cache-control': 'no-store',
+        }),
+        body: BytesBody(utf8.encode('{"message":"Service Unavailable"}')),
+      );
+      unawaited(
+        _writeClosing(httpRequest, refusal).catchError((Object _) {
+          // Client gone.
+        }),
+      );
+      return;
+    }
+    final response = httpRequest.response
+      ..statusCode = HttpStatus.serviceUnavailable
+      ..headers.contentType = ContentType.json
+      ..headers.set(HttpHeaders.retryAfterHeader, RetryAfterSpread.next())
+      ..headers.set(HttpHeaders.cacheControlHeader, 'no-store');
+    response.write('{"message":"Service Unavailable"}');
+    unawaited(
+      response.close().catchError((Object _) {
+        // Client gone.
+      }),
+    );
+  }
+
+  /// Counts a request refused by load shedding and logs why, once a second
+  /// at most.
+  void _countShed(String method, String path) {
     _shed++;
     onShed?.call();
     final now = DateTime.now().millisecondsSinceEpoch;
@@ -1493,47 +1684,28 @@ final class ServerEngine {
       }
       logger.warning(
         'Load shedding: $reason; refused '
-        '${Request.methodTextOf(httpRequest.method)} '
-        '${httpRequest.uri.path} with 503 '
+        '${Request.methodTextOf(method)} '
+        '$path with 503 '
         '($_shed refused so far).',
       );
     }
-    if (body != null) {
-      final refusal = Response(
-        status: HttpStatus.serviceUnavailable,
-        headers: Headers(const <String, Object>{
-          'content-type': 'application/json',
-          'retry-after': '1',
-          'cache-control': 'no-store',
-        }),
-        body: BytesBody(utf8.encode('{"message":"Service Unavailable"}')),
-      );
-      unawaited(
-        _writeClosing(httpRequest, refusal).catchError((Object _) {
-          // Client gone.
-        }),
-      );
-      return;
-    }
-    final response = httpRequest.response
-      ..statusCode = HttpStatus.serviceUnavailable
-      ..headers.contentType = ContentType.json
-      ..headers.set(HttpHeaders.retryAfterHeader, '1')
-      ..headers.set(HttpHeaders.cacheControlHeader, 'no-store');
-    response.write('{"message":"Service Unavailable"}');
-    unawaited(
-      response.close().catchError((Object _) {
-        // Client gone.
-      }),
-    );
   }
 
   /// The bound port (useful when `port: 0` was requested).
-  int? get port => _server?.port;
+  int? get port => _server?.port ?? _listener?.port;
+
+  /// The engine serving: [ServeOptions.ioEngine] for `dart:io`, or the
+  /// name of the [ServerTransport] (`native`); `null` before [start].
+  String? get engineName => _listener != null
+      ? _transportName
+      : _server != null
+      ? ServeOptions.ioEngine
+      : null;
 
   /// How many connections this engine accepted since [start]: it only
   /// grows, and is not the number of connections open now (a connection
-  /// closed long ago still counts). For metrics and tests.
+  /// closed long ago still counts). For metrics and tests. Always 0 on a
+  /// [ServerTransport], which does not report it.
   int get acceptedConnections => _socket?.accepted ?? 0;
 
   /// Binds and starts listening.
@@ -1614,8 +1786,14 @@ final class ServerEngine {
   }
 
   Future<void> _start() async {
-    if (_server != null) {
+    if (_server != null || _listener != null) {
       throw StateError('ServerEngine is already running.');
+    }
+    if (app.selectHttpEngine(options.engine)
+        case (final name, final transport)?) {
+      if (await _startTransport(name, transport)) {
+        return;
+      }
     }
     // Through a socket whose stream outlives its accepting, so a drain can
     // stop new connections and still answer those just accepted.
@@ -2002,11 +2180,12 @@ final class ServerEngine {
       _idle?.complete();
       _idle = null;
     }
-    return _askedFromRequest() ? _closed.future : done;
+    return askedFromRequest ? _closed.future : done;
   }
 
   /// Whether the code running now belongs to a request in flight here.
-  bool _askedFromRequest() {
+  @internal
+  bool get askedFromRequest {
     if (_requestZones.isEmpty) {
       return false;
     }
@@ -2050,6 +2229,7 @@ final class ServerEngine {
           in _sockets.entries.toList()) {
         _closeGoingAway(socket, spread);
       }
+      await _stopTransport(force: force);
       final server = _server;
       if (server != null) {
         // Readiness already fails (markDraining above). After drainDelay,
@@ -2184,7 +2364,14 @@ final class ServerEngine {
     }
   }
 
+  /// Whether `SIGINT` or `SIGTERM` stopped this server: its process is to
+  /// end.
+  @internal
+  bool get stoppedBySignal => _stoppedBySignal;
+  bool _stoppedBySignal = false;
+
   void _onSignal(String name) {
+    _stoppedBySignal = true;
     logger.info('Received $name, shutting down gracefully...');
     unawaited(stop());
   }
@@ -2225,18 +2412,28 @@ final class ServerEngine {
   /// [ServeOptions.maxHeaderLineBytes] (the largest header's name and size,
   /// never its value), or `null` within both. One pass over what `dart:io`
   /// parsed already; header strings hold one character per byte received.
-  String? _headersTooLarge(HttpRequest httpRequest) {
+  String? _headersTooLarge(HttpRequest httpRequest) => _headersOverLimit(
+    httpRequest.method.length + httpRequest.uri.toString().length,
+    httpRequest.headers.forEach,
+  );
+
+  /// [_headersTooLarge] for a request line of [lineBytes] (the method and
+  /// the target) and the headers [forEach] goes through.
+  String? _headersOverLimit(
+    int lineBytes,
+    void Function(void Function(String name, List<String> values)) forEach,
+  ) {
     final total = options.maxHeaderBytes;
     final line = options.maxHeaderLineBytes;
     final count = options.maxHeaders;
     if (total == null && line == null && count == null) {
       return null;
     }
-    var size = httpRequest.method.length + httpRequest.uri.toString().length;
+    var size = lineBytes;
     var headers = 0;
     var largest = '';
     var largestSize = 0;
-    httpRequest.headers.forEach((name, values) {
+    forEach((name, values) {
       for (final value in values) {
         headers++;
         final header = name.length + value.length;
@@ -2279,17 +2476,7 @@ final class ServerEngine {
   /// large headers in a loop does not fill the log.
   void _refuseHeaders(HttpRequest httpRequest, String reason) {
     _discardBody(httpRequest);
-    _headerRefusals++;
-    final now = DateTime.now().millisecondsSinceEpoch;
-    if (now - _lastHeaderLogMs >= 1000) {
-      _lastHeaderLogMs = now;
-      logger.warning(
-        'Request headers too large: $reason; refused '
-        '${loggable(httpRequest.method)} ${loggable(httpRequest.uri.path)} '
-        'with 431 '
-        '($_headerRefusals refused so far).',
-      );
-    }
+    _countHeaderRefusal(httpRequest.method, httpRequest.uri.path, reason);
     try {
       final response = httpRequest.response
         ..statusCode = HttpStatus.requestHeaderFieldsTooLarge
@@ -2308,6 +2495,21 @@ final class ServerEngine {
       );
     } on Object {
       // The socket is gone: nothing left to do.
+    }
+  }
+
+  /// Counts a `431` and logs it, once a second at most.
+  void _countHeaderRefusal(String method, String path, String reason) {
+    _headerRefusals++;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    if (now - _lastHeaderLogMs >= 1000) {
+      _lastHeaderLogMs = now;
+      logger.warning(
+        'Request headers too large: $reason; refused '
+        '${loggable(method)} ${loggable(path)} '
+        'with 431 '
+        '($_headerRefusals refused so far).',
+      );
     }
   }
 

@@ -47,6 +47,55 @@ void main() {
     });
   });
 
+  group('S3Disk, a server that compresses its answers', () {
+    late FakeS3 s3;
+    tearDown(() => s3.close());
+    diskContract(() async {
+      s3 = (await FakeS3.start())..compresses = true;
+      return S3Disk(
+        's3',
+        S3Disk.fromConfig('s3', s3.config()).client,
+        partSize: 8 * 1024,
+      );
+    });
+
+    test('the code and message of an error are read', () async {
+      s3 = (await FakeS3.start())..compresses = true;
+      final client = S3Client(
+        signer: s3.signer,
+        bucket: 'missing',
+        endpoint: s3.endpoint,
+        pathStyle: true,
+      );
+      addTearDown(client.close);
+      await expectLater(
+        client.listObjects(''),
+        throwsA(
+          isA<S3Exception>()
+              .having((e) => e.code, 'code', 'NoSuchBucket')
+              .having((e) => '$e', 'message', contains('No such bucket.')),
+        ),
+      );
+    });
+
+    test('an object that is gzip itself comes back byte for byte', () async {
+      s3 = (await FakeS3.start())..compresses = true;
+      final disk = S3Disk.fromConfig('s3', s3.config());
+      addTearDown(disk.client.close);
+      final packed = gzip.encode(utf8.encode('{"packed": true}'));
+      await disk.put('data.json.gz', packed);
+      s3.fault = (request) async {
+        // Stored with `Content-Encoding: gzip`, and sent with it.
+        request.response
+          ..headers.set('content-encoding', 'gzip')
+          ..add(packed);
+        await request.response.close();
+        return true;
+      };
+      expect(await disk.getBytes('data.json.gz'), packed);
+    });
+  });
+
   group('S3Disk on the wire', () {
     late FakeS3 s3;
     late S3Disk disk;

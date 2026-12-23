@@ -22,6 +22,7 @@ Application timersApp() =>
 final class _HeldDriver implements QueueDriver {
   Completer<void>? hold;
   int sizes = 0;
+  int waits = 0;
 
   @override
   String get name => 'held';
@@ -34,8 +35,10 @@ final class _HeldDriver implements QueueDriver {
   }
 
   @override
-  Future<Duration?> oldestWait(String queue) async =>
-      const Duration(minutes: 5);
+  Future<Duration?> oldestWait(String queue) async {
+    waits++;
+    return const Duration(minutes: 5);
+  }
 
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
@@ -46,6 +49,7 @@ final class _HeldDriver implements QueueDriver {
 final class _HeldStore implements CacheStore {
   final Map<String, Object?> values = {};
   Completer<void>? hold;
+  bool down = false;
   int reads = 0;
 
   @override
@@ -54,6 +58,9 @@ final class _HeldStore implements CacheStore {
   @override
   Future<Object?> get(String key) async {
     reads++;
+    if (down) {
+      throw const SocketException('Connection refused');
+    }
     await hold?.future;
     return values[key];
   }
@@ -69,9 +76,47 @@ final class _HeldStore implements CacheStore {
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
-/// Counts the snapshots the master asks its store for.
+/// A store that takes locks and fails to release them, and that fails to
+/// keep a value for ever while [refuseKey].
+final class _KeepsLocks implements CacheStore {
+  final Map<String, Object?> values = {};
+  bool refuseKey = false;
+
+  @override
+  StateScope get scope => StateScope.process;
+
+  @override
+  Future<Object?> get(String key) async => values[key];
+
+  @override
+  Future<void> forever(String key, Object? value) async {
+    if (refuseKey) {
+      throw const SocketException('Connection reset');
+    }
+    values[key] = value;
+  }
+
+  @override
+  Future<void> put(String key, Object? value, {Duration? ttl}) async =>
+      values[key] = value;
+
+  @override
+  Future<bool> acquireLock(String name, String owner, Duration ttl) async =>
+      true;
+
+  @override
+  Future<bool> releaseLock(String name, String owner) =>
+      throw const SocketException('Connection reset');
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+/// Counts the snapshots the master asks its store for; each answers only
+/// once [hold] completes.
 final class _CountingChannel implements CoordinatorChannel {
   int snapshots = 0;
+  Completer<void>? hold;
 
   @override
   StateScope get scope => StateScope.process;
@@ -88,6 +133,7 @@ final class _CountingChannel implements CoordinatorChannel {
   }) async {
     if (op == 'snapshot') {
       snapshots++;
+      await hold?.future;
     }
     return op == 'rates' ? '{"per_second":0,"avg_ms":null}' : null;
   }
@@ -133,6 +179,45 @@ void main() {
     addTearDown(() => master.stop(timeout: const Duration(seconds: 20)));
     await expectLater(master.start(), throwsA(anything));
     expect(master.workers('s'), isEmpty, reason: 'no worker without isolate');
+  });
+
+  test('an evaluation under way when the master stops asks the queue nothing '
+      'more after it, and a second stop does not wait for it again', () async {
+    final driver = _HeldDriver();
+    final master = HorizonMaster(
+      timersApp,
+      const HorizonConfig(
+        plans: [
+          SupervisorPlan(
+            name: SupervisorName('s'),
+            queues: [QueueName('a')],
+            balance: BalanceStrategy.auto,
+            minProcesses: 1,
+            maxProcesses: 1,
+            balanceCooldown: Duration(milliseconds: 50),
+            sleep: Duration(milliseconds: 50),
+          ),
+        ],
+        heartbeat: Duration(seconds: 1),
+      ),
+      driver: (_) => driver,
+      logger: Logger(minimumLevel: LogLevel.critical),
+      store: _CountingChannel(),
+    );
+    await master.start();
+    await until(() => master.workers('s').every((w) => w.ready), 'the worker');
+    final hold = driver.hold = Completer<void>();
+    final before = driver.sizes;
+    await until(() => driver.sizes > before, 'an evaluation');
+    await master.stop(timeout: const Duration(seconds: 1));
+    final again = Stopwatch()..start();
+    await master.stop(timeout: const Duration(seconds: 20));
+    expect(again.elapsed, lessThan(const Duration(seconds: 1)));
+
+    final waits = driver.waits;
+    hold.complete();
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    expect(driver.waits, waits);
   });
 
   test('a balance slower than its cooldown does not overlap the next one: '
@@ -217,6 +302,107 @@ void main() {
       reason: 'the target, not more',
     );
   }, timeout: const Timeout(Duration(minutes: 2)));
+
+  HorizonMaster idle(
+    CacheStore signals,
+    CoordinatorChannel channel, [
+    void Function()? onTerminate,
+  ]) => HorizonMaster(
+    timersApp,
+    const HorizonConfig(
+      plans: [
+        SupervisorPlan(
+          name: SupervisorName('s'),
+          queues: [QueueName('a')],
+          minProcesses: 0,
+          maxProcesses: 1,
+        ),
+      ],
+      heartbeat: Duration(seconds: 1),
+    ),
+    driver: (_) => _HeldDriver(),
+    logger: Logger(minimumLevel: LogLevel.critical),
+    store: channel,
+    signals: CacheRepository(signals),
+    onTerminate: onTerminate,
+  );
+
+  test('a master that cannot read the signals at its start does not obey the '
+      'command that stopped the one before it', () async {
+    final signals = _HeldStore();
+    final repository = CacheRepository(signals);
+    await HorizonSignals.send(repository, 'horizon', 'terminate');
+    final channel = _CountingChannel();
+    var terminated = false;
+    final master = idle(signals, channel, () => terminated = true);
+    addTearDown(() => master.stop(timeout: const Duration(seconds: 20)));
+    signals.down = true;
+    await master.start();
+    signals.down = false;
+    final reads = signals.reads;
+    await until(() => signals.reads > reads + 1, 'two polls');
+    expect(terminated, isFalse);
+    // Later ones are its own.
+    await HorizonSignals.send(repository, 'horizon', 'snapshot');
+    await until(() => channel.snapshots == 1, 'the snapshot');
+  }, timeout: const Timeout(Duration(minutes: 2)));
+
+  test('two snapshot commands read together run one after the other', () async {
+    final signals = MemoryStore();
+    final repository = CacheRepository(signals);
+    final channel = _CountingChannel()..hold = Completer<void>();
+    final master = idle(signals, channel);
+    addTearDown(() => master.stop(timeout: const Duration(seconds: 20)));
+    await master.start();
+    await HorizonSignals.send(repository, 'horizon', 'snapshot');
+    await HorizonSignals.send(repository, 'horizon', 'snapshot');
+    await until(() => channel.snapshots == 1, 'the first snapshot');
+    await Future<void>.delayed(const Duration(milliseconds: 1500));
+    expect(channel.snapshots, 1, reason: 'the first is under way');
+    channel.hold!.complete();
+    await until(() => channel.snapshots == 2, 'the second snapshot');
+  }, timeout: const Timeout(Duration(minutes: 2)));
+
+  test('a command is later than one a command line of an earlier version sent '
+      'from a machine whose clock is ahead', () async {
+    final store = CacheRepository(MemoryStore());
+    final ahead = DateTime.now()
+        .add(const Duration(minutes: 3))
+        .microsecondsSinceEpoch;
+    await store.store.forever(HorizonSignals.key('horizon'), 'pause|$ahead');
+    await HorizonSignals.send(store, 'horizon', 'continue');
+    expect(
+      [
+        for (final (command, _) in await HorizonSignals.readSince(
+          store,
+          'horizon',
+          ahead,
+        ))
+          command,
+      ],
+      ['continue'],
+    );
+  });
+
+  test('a command that could not be sent does not come along with the next '
+      'one', () async {
+    final signals = _KeepsLocks()..refuseKey = true;
+    final store = CacheRepository(signals);
+    await expectLater(
+      HorizonSignals.send(store, 'horizon', 'terminate'),
+      throwsA(isA<SocketException>()),
+    );
+    signals.refuseKey = false;
+    await HorizonSignals.send(store, 'horizon', 'snapshot');
+    final commands = await HorizonSignals.readSince(store, 'horizon', 0);
+    expect([for (final (command, _) in commands) command], ['snapshot']);
+  });
+
+  test('a command whose lock cannot be given back is sent once', () async {
+    final store = CacheRepository(_KeepsLocks());
+    await HorizonSignals.send(store, 'horizon', 'snapshot');
+    expect(await HorizonSignals.readSince(store, 'horizon', 0), hasLength(1));
+  });
 
   test('a poll slower than its second does not run a command twice', () async {
     final signals = _HeldStore();

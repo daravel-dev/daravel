@@ -238,7 +238,7 @@ atau permission dicek di server yang membuat perubahan. Setelah perintah
 yang gagal dengan cara ini, jalankan `dartisan permission:cache-reset`.
 
 ## Teams
-<!-- sha256:0105d6b9c7a2 -->
+<!-- sha256:416741fe0562 -->
 
 Dengan `PERMISSION_TEAMS=true` (`permission.teams` di Spatie), role dan
 pemberiannya menjadi milik team, untuk aplikasi tempat seorang user menjadi
@@ -269,7 +269,10 @@ negatif, melempar `ArgumentError` alih-alih sampai ke database, yang bisa
 memotong `'7-west'` menjadi `7` (dan MySQL menulis `-1` sebagai `0`).
 Hal yang sama berlaku untuk team yang diberikan sebagai `team:` ke
 pengecekan, pencarian, atau `Role.create`, dan `--team` pada perintah
-hanya menerima angka desimal (bukan `0x7` atau `+7`).
+hanya menerima angka desimal (bukan `0x7` atau `+7`). Model team yang
+belum disimpan tidak punya key dan juga melempar `ArgumentError`; hanya
+`null` yang berarti tanpa team, atau team saat ini di `Role.create` dan
+pencarian.
 
 Team dengan key UUID (atau teks lain) belum didukung: kolom team bertipe
 `unsignedBigInteger`, dan mengganti tipe kolom di migration saja tidak
@@ -287,7 +290,11 @@ barisnya).
   lain; sebuah team boleh punya role sendiri dengan nama itu. Tabelnya
   tetap menjaga itu saat dua request membuat role yang sama bersamaan:
   `Role.create` yang kedua melempar `RoleAlreadyExists`, dan
-  `findOrCreate` mengembalikan role yang dibuat request lain itu.
+  `findOrCreate` mengembalikan role yang dibuat request lain itu. Satu
+  pengecualian: transaksi di MariaDB 11.6 ke atas
+  (`innodb_snapshot_isolation`) tidak bisa membaca role yang di-commit
+  setelah transaksi itu dimulai. Di sana `findOrCreate` melempar
+  `RoleAlreadyExists`, jadi panggil sebelum transaksi.
 - Bila team punya role sendiri dengan nama yang sama dengan role global,
   `findByName`, `findOrCreate`, dan nama yang diberikan ke `assignRole`
   mengambil role milik team; team lain mendapat role global. Spatie

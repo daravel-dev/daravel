@@ -86,12 +86,73 @@ void main() {
     });
 
     test('in a store of one process, warn at boot', () {
-      final found = issues({
-        'QUEUE_CONNECTION': 'database',
-        'QUEUE_UNIQUE_LOCK_STORE': 'process',
-      });
-      expect(found.single.level, ConfigIssueLevel.warning);
-      expect(found.single.message, contains('queue:work'));
+      for (final store in ['process', 'memory', 'array', 'file']) {
+        final found = issues({
+          'QUEUE_CONNECTION': 'database',
+          'QUEUE_UNIQUE_LOCK_STORE': store,
+        });
+        expect(found.single.level, ConfigIssueLevel.warning, reason: store);
+        expect(found.single.message, contains('queue:work'));
+      }
+    });
+
+    test('in a store of the application with the name of a built-in one, warn '
+        'unless every server shares it', () async {
+      for (final (setting, name) in [
+        ('array', 'array'),
+        ('array', 'memory'),
+        ('file', 'file'),
+      ]) {
+        // Null: a store that cannot be built is not known to be shared.
+        for (final shared in [true, false, null]) {
+          final logs = dir.createTempSync('logs');
+          final app = Application.configure(basePath: dir.path)
+              .withEnv({
+                'APP_ENV': 'testing',
+                'LOG_CHANNEL': 'daily',
+                'LOG_PATH': logs.path,
+                'DB_CONNECTION': 'sqlite',
+                'DB_DATABASE': ':memory:',
+                'QUEUE_CONNECTION': 'database',
+                'QUEUE_UNIQUE_LOCK_STORE': setting,
+              })
+              .withCacheStore(
+                name,
+                (c) => switch (shared) {
+                  true => DatabaseStore(c.make<DatabaseManager>()),
+                  false => MemoryStore(),
+                  null => throw StateError('no store'),
+                },
+              )
+              .create();
+          apps.add(app);
+          await app.boot();
+          List<Object?> found(Iterable<String> messages) => [
+            for (final message in messages)
+              if (message.contains('QUEUE_UNIQUE_LOCK_STORE=')) message,
+          ];
+          // As `dartisan doctor` asks, of the booted application.
+          expect(
+            found([
+              for (final check in app.configChecks)
+                for (final issue in check(app.env, app.config)) issue.message,
+            ]),
+            hasLength(shared ?? false ? 0 : 1),
+            reason: '$setting $name shared: $shared',
+          );
+          // Written by now.
+          await app.shutdown();
+          apps.remove(app);
+          expect(
+            found([
+              for (final file in logs.listSync().whereType<File>())
+                ...file.readAsLinesSync(),
+            ]),
+            hasLength(shared ?? false ? 0 : 1),
+            reason: '$setting $name shared: $shared',
+          );
+        }
+      }
     });
   });
 }

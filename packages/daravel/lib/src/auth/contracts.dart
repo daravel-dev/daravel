@@ -322,31 +322,21 @@ final class AuthState {
   /// The token of each guard, by the guard's name.
   final Map<String, Object> _tokens = <String, Object>{};
 
-  /// What was assigned to [token]: it belongs to no guard.
-  Object? _unowned;
-
   /// The resolve, innermost, that was running where each guard's token was
   /// kept; no entry for a token kept outside every resolve.
   final Map<String, _Resolving> _tokenBy = <String, _Resolving>{};
-
-  /// The resolve that was running where [_unowned] was assigned, if any.
-  _Resolving? _unownedBy;
 
   /// The user set on each guard ([RequestGuard.setUser]) by code running
   /// inside no resolve of that guard: a resolve in flight leaves that user,
   /// for as long as it is the very object the guard holds.
   final Map<String, Authenticatable> _set = <String, Authenticatable>{};
 
-  /// Forgets the token of [guard], and the value assigned to [token], when
-  /// [forget] says so for the resolve that was running where it was kept.
+  /// Forgets the token of [guard] when [forget] says so for the resolve that
+  /// was running where it was kept.
   void _forgetWhere(String guard, bool Function(_Resolving? by) forget) {
     if (_tokens.containsKey(guard) && forget(_tokenBy[guard])) {
       _tokens.remove(guard);
       _tokenBy.remove(guard);
-    }
-    if (_unowned != null && forget(_unownedBy)) {
-      _unowned = null;
-      _unownedBy = null;
     }
   }
 
@@ -371,49 +361,6 @@ final class AuthState {
       _tokenBy.remove(guard);
     } else {
       _tokenBy[guard] = by;
-    }
-  }
-
-  /// A token without a guard's name: what was assigned to it, or else the
-  /// token of [activeGuard], or, while no guard is active, the token of the
-  /// only guard that holds one (null when several do).
-  ///
-  /// Assigning a value keeps it apart from every guard's token: no guard of
-  /// the framework reads it, and [RequestGuard.forgetUser] of a guard built
-  /// on [RequestGuard] drops it.
-  ///
-  /// Assigning null forgets the token of every guard as well: a guard that
-  /// has authenticated the request keeps its user but answers as without a
-  /// token (`tokenCan` is false, `revokeCurrent` and `invalidate()` revoke
-  /// nothing), and only a guard asked afterwards for the first time, or
-  /// again after its `forgetUser()`, authenticates with the token the
-  /// request carries for it.
-  @Deprecated(
-    'One value cannot serve several guards. Ask the guard '
-    '(TokenGuard.currentAccessToken, JwtGuard.claims), or keep the token '
-    'of a guard of your own with setToken(name, token) and tokenOf(name).',
-  )
-  Object? get token {
-    final active = activeGuard;
-    return _unowned ??
-        (active != null
-            ? _tokens[active]
-            : _tokens.length == 1
-            ? _tokens.values.single
-            : null);
-  }
-
-  @Deprecated(
-    'One value cannot serve several guards. Keep the token of a guard with '
-    'setToken(name, token), and forget it with setToken(name, null) or the '
-    "guard's forgetUser().",
-  )
-  set token(Object? value) {
-    _unowned = value;
-    _unownedBy = value == null ? null : _Resolving.current(this);
-    if (value == null) {
-      _tokens.clear();
-      _tokenBy.clear();
     }
   }
 }
@@ -535,8 +482,7 @@ abstract base class RequestGuard<T extends Authenticatable>
 
   /// Sets the user of this guard for the current request/scope. When the
   /// guard holds another user, it forgets the token it authenticated that
-  /// user with, and the value assigned to the deprecated [AuthState.token],
-  /// as [forgetUser] does: `currentAccessToken()`, `tokenCan`,
+  /// user with, as [forgetUser] does: `currentAccessToken()`, `tokenCan`,
   /// `revokeCurrent`, `claims()` and `invalidate()` answer as without a
   /// token for [user].
   ///
@@ -550,7 +496,7 @@ abstract base class RequestGuard<T extends Authenticatable>
     final state = AuthScope.state();
     final previous = state.users[name];
     if (previous != null && !_sameUser(previous, user)) {
-      _forgetToken(state);
+      state.setToken(name, null);
     }
     state.users[name] = user;
     state.resolved.add(name);
@@ -567,13 +513,7 @@ abstract base class RequestGuard<T extends Authenticatable>
     state.users.remove(name);
     state.resolved.remove(name);
     state._set.remove(name);
-    _forgetToken(state);
-  }
-
-  /// Forgets this guard's token and the value assigned to [AuthState.token].
-  void _forgetToken(AuthState state) {
     state.setToken(name, null);
-    state._unowned = null;
   }
 }
 

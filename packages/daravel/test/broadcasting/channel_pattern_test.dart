@@ -6,6 +6,8 @@ import 'dart:math';
 import 'package:daravel/src/broadcasting/channel_registry.dart';
 import 'package:test/test.dart';
 
+import '../support/growth.dart';
+
 /// What `ChannelRegistry.channel` compiled a pattern to before: Laravel's
 /// `/^…$/` with `([^.]+)` for each placeholder.
 List<String>? oldMatch(String pattern, String name) {
@@ -74,50 +76,23 @@ void main() {
     expect(ChannelPattern('orders.{id}').names, ['id']);
   });
 
-  // Time for n, 8n and 64n characters on a name that does not match. The
-  // matcher allocates a table in proportion to the name, and the step
-  // that crosses an allocation threshold jumps (x7 to x13 for 4n, 12 500
-  // to 50 000 characters on a laptop, 50 000 to 200 000 on a macOS runner;
-  // 16n reached x103 on a Linux runner). So only the second step, 8n to
-  // 64n, past the threshold, is judged: about 8 when linear, 64 for the
-  // regular expression it replaced (two placeholders; three: 512). The
-  // limit of 32 sits between. The first step is only shown.
+  // On a name that does not match.
   group('linear in the name', () {
-    /// The fastest of three runs: interference only slows a run down.
-    double ms(ChannelPattern pattern, String name) {
-      pattern.match(name);
-      var best = double.infinity;
-      for (var i = 0; i < 3; i++) {
-        final watch = Stopwatch()..start();
-        pattern.match(name);
-        final time = watch.elapsedMicroseconds / 1000;
-        if (time < best) {
-          best = time;
-        }
-      }
-      return best;
-    }
-
     for (final (label, pattern, name) in [
       ('pair.{a}{b}', 'pair.{a}{b}', (int n) => 'pair.${'a' * n}.'),
       ('dash-{a}-{b}', 'dash-{a}-{b}', (int n) => 'dash-${'-' * n}.'),
       ('triple.{a}{b}{c}', 'triple.{a}{b}{c}', (int n) => 'triple.${'a' * n}.'),
     ]) {
-      test(label, () {
+      test(label, () async {
         final compiled = ChannelPattern(pattern);
         expect(compiled.match(name(10)), isNull);
-        final small = ms(compiled, name(12500));
-        final middle = ms(compiled, name(100000));
-        final large = ms(compiled, name(800000));
-        final shown =
-            '12 500 chars: ${small.toStringAsFixed(1)} ms, '
-            '100 000: ${middle.toStringAsFixed(1)} ms '
-            '(x${(middle / small).toStringAsFixed(1)}), '
-            '800 000: ${large.toStringAsFixed(1)} ms '
-            '(x${(large / middle).toStringAsFixed(1)})';
-        expect(large / middle, lessThan(32), reason: shown);
-        // About 0.1 to 0.4 s linear; the regular expression took hours.
-        expect(large, lessThan(5000), reason: '800 000 characters; $shown');
+        // Where the matcher's table outgrows an ordinary allocation, a
+        // character costs several times as much: at 33 000 characters here,
+        // before 200 000 on macOS. Both sizes are past that.
+        await expectLinear(3200000, within: const Duration(seconds: 5), (n) {
+          final long = name(n);
+          return () => compiled.match(long);
+        });
       });
     }
   });

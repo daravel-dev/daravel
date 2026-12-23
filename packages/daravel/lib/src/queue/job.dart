@@ -1,14 +1,18 @@
 import 'dart:async';
 
+import 'package:meta/meta.dart';
+
 import '../cache/cache.dart';
 import '../database/orm/model.dart';
 import '../database/orm/model_definition.dart';
 import '../foundation/cancellation.dart';
+import '../foundation/past_deadline.dart';
 import '../foundation/config.dart';
 import '../foundation/container.dart';
 import '../foundation/exceptions.dart';
 import '../foundation/xxh128.dart';
 import '../http/rate_limiter.dart';
+import '../logging/logger.dart';
 import 'queue_manager.dart';
 
 /// A unit of background work (BLUEPRINT_V2 §7.9.1). Jobs are plain Dart
@@ -83,7 +87,9 @@ abstract class Job {
   /// it. Cannot be combined with [uniqueId].
   Duration? get debounceFor => null;
 
-  /// Runs at the latest this long after the first of a burst.
+  /// Lets a long burst through: the first dispatch this long after the
+  /// burst's first one does not wait [debounceFor]. It runs once a worker
+  /// takes it, unless the next dispatch replaces it before that.
   Duration? get debounceMaxWait => null;
 
   /// The id that groups debounced dispatches; empty for no debounce.
@@ -242,22 +248,41 @@ final class JobContext {
   /// Effective maximum attempts (`null` = unlimited).
   final int? maxTries;
 
-  /// Cancelled when the handler exceeded its timeout. The handler runs with
-  /// it as [CancellationToken.current], so a `DB.transaction` it is still
-  /// in rolls back instead of committing.
+  /// Cancelled when the handler exceeded its timeout and, for a job of the
+  /// `sync` queue, with the work that dispatched it. The handler runs with it
+  /// as [CancellationToken.current], so a `DB.transaction` it is still in
+  /// rolls back instead of committing, and its next query throws
+  /// [OperationCancelledException].
   final CancellationToken cancellation = CancellationToken();
 
   /// Set when the handler exceeded its timeout; long loops should check it
-  /// and return early (Dart cannot kill a running Future). From then on its
-  /// transactions roll back instead of committing ([cancellation]).
+  /// and return early (Dart cannot kill a running Future). From then on it
+  /// runs no query and commits no transaction ([cancellation]).
   bool get cancelled => cancellation.isCancelled;
 
   /// Setting it to true cancels [cancellation]; it cannot be undone.
   set cancelled(bool value) {
     if (value) {
-      cancellation.cancel('Job attempt $attempt of $id was given up');
+      abandoned = true;
+      cancellation.cancel(givenUp);
     }
   }
+
+  /// Why [cancellation] is cancelled at the job's timeout.
+  @internal
+  PastDeadline get givenUp =>
+      PastDeadline('Job attempt $attempt of $id was given up');
+
+  /// Whether nobody waits for the handler any more, which may still run. A
+  /// `sync` job cancelled with the work around it is not: that work waits
+  /// for its end.
+  @internal
+  bool abandoned = false;
+
+  /// Set by [WithoutOverlapping] when its lock store failed before the job
+  /// ran. The outage is not the job's fault: the next try waits for it.
+  @internal
+  bool lockStoreFailed = false;
 
   Duration? _release;
   bool _delete = false;
@@ -338,33 +363,30 @@ final class WithoutOverlapping implements JobMiddleware {
               .section<QueueConfig>()
               .uniqueLockStore,
     );
-    // The previous release's key first, then Laravel's (ADR-041): an
-    // instance of either release excludes the other during a deploy.
-    final locks = [
-      if (QueueLockKeys.legacyKeys)
-        cache.lock(
-          QueueLockKeys.legacyOverlap(job.jobName, key, shared: shared),
-          ttl: expiresAfter,
-        ),
-      cache.lock(
-        QueueLockKeys.overlap(job.displayName, key, shared: shared),
-        ttl: expiresAfter,
-      ),
-    ];
-    final held = <Lock>[];
-    for (final lock in locks) {
-      if (!await lock.acquire()) {
-        for (final taken in held.reversed) {
-          await taken.release();
-        }
-        if (dontRelease) {
-          ctx.delete();
-        } else {
-          ctx.release(releaseAfter);
-        }
-        return;
+    final lock = cache.lock(
+      QueueLockKeys.overlap(job.displayName, key, shared: shared),
+      ttl: expiresAfter,
+    );
+    final bool acquired;
+    try {
+      acquired = await lock.acquire();
+    } catch (_) {
+      // The store may have it, and only its answer is lost.
+      try {
+        await lock.release();
+      } on Object {
+        // The error of the acquire says what went wrong.
       }
-      held.add(lock);
+      ctx.lockStoreFailed = true;
+      rethrow;
+    }
+    if (!acquired) {
+      if (dontRelease) {
+        ctx.delete();
+      } else {
+        ctx.release(releaseAfter);
+      }
+      return;
     }
     try {
       await next();
@@ -372,11 +394,23 @@ final class WithoutOverlapping implements JobMiddleware {
       // A handler past its timeout still runs: its lock stays until
       // [expiresAfter], as when Laravel kills the worker, so the retry does
       // not run next to it.
-      if (!ctx.cancelled) {
-        for (final lock in held.reversed) {
-          await lock.release();
-        }
+      if (!ctx.abandoned) {
+        await _release(lock, job);
       }
+    }
+  }
+
+  /// Releases [lock] of [job], which has run: a store that fails now neither
+  /// makes it run again nor hides the error it ended with.
+  Future<void> _release(Lock lock, Job job) async {
+    try {
+      await lock.release().timeout(const Duration(seconds: 5));
+    } on Object catch (error) {
+      Container.current.make<Logger>().warning(
+        'The WithoutOverlapping lock of ${job.displayName} [$key] could not '
+        'be released; it ends by itself ${expiresAfter.inSeconds}s after it '
+        'was taken: $error',
+      );
     }
   }
 }
@@ -467,31 +501,7 @@ final class ModelRef<T extends Model> {
 /// [Job.uniqueKeyHashesDisplayName]: the unique lock is then
 /// [unique] with `hashed: true`, named by the XXH3-128 hex of the display
 /// name.
-///
-/// Until [legacyKeys] is removed (ADR-041: the minor release after 1.28.0),
-/// the keys Daravel used before (`unique:<jobName>:<id>`,
-/// `overlap:[<jobName>:]<key>`, `debounced_job:<jobName>:<id>`) are taken
-/// and written too, so an instance of the previous release, still running
-/// during a rolling deploy, and a new one exclude each other in both
-/// directions.
 abstract final class QueueLockKeys {
-  /// Whether the keys of the previous release are taken and written too
-  /// (the transition of ADR-041). Removed in the minor release after
-  /// 1.28.0.
-  static const bool legacyKeys = true;
-
-  /// How long a previous-release key taken by this release lives at most
-  /// (its own TTL when shorter). Such a key only refuses the previous
-  /// release's dispatches during a deploy; a worker of the previous release
-  /// does not know it and leaves it behind when it finishes a job this
-  /// release dispatched, so without this bound the id stayed refused for
-  /// the job's `uniqueFor` (365 days for 0). ADR-041.
-  static const Duration legacyWindow = Duration(hours: 1);
-
-  /// [ttl] bounded by [legacyWindow].
-  static Duration legacyTtl(Duration ttl) =>
-      ttl < legacyWindow ? ttl : legacyWindow;
-
   /// The unique lock of [displayName] with [uniqueId]; [hashed] names the
   /// job by the XXH3-128 hex of [displayName], as Laravel does for a job
   /// class that defines `displayName()` ([Job.uniqueKeyHashesDisplayName]).
@@ -503,10 +513,6 @@ abstract final class QueueLockKeys {
       'laravel_unique_job:${hashed ? Xxh128.hex(displayName) : displayName}'
       ':$uniqueId';
 
-  /// The unique lock of the previous release.
-  static String legacyUnique(String jobName, String uniqueId) =>
-      'unique:$jobName:$uniqueId';
-
   /// The `WithoutOverlapping` lock of [key]: shared across job classes, or
   /// of [displayName] only.
   static String overlap(
@@ -517,51 +523,7 @@ abstract final class QueueLockKeys {
       ? 'laravel-queue-overlap:$key'
       : 'laravel-queue-overlap:$displayName:$key';
 
-  /// The `WithoutOverlapping` lock of the previous release.
-  static String legacyOverlap(
-    String jobName,
-    String key, {
-    bool shared = false,
-  }) => shared ? 'overlap:$key' : 'overlap:$jobName:$key';
-
   /// The debounce owner of [displayName] with [debounceId].
   static String debounce(String displayName, String debounceId) =>
       'laravel_debounced_job:$displayName:$debounceId';
-
-  /// The debounce owner of the previous release.
-  static String legacyDebounce(String jobName, String debounceId) =>
-      'debounced_job:$jobName:$debounceId';
-
-  /// Both unique-lock keys of a queued job from its payload's
-  /// [uniqueKey] (in either format), [displayName] and [jobName]: what a
-  /// worker releases, whichever release dispatched it. The current format
-  /// names the job by [displayName] or by its XXH3-128 hex
-  /// ([Job.uniqueKeyHashesDisplayName]); a key of the previous release
-  /// releases both current forms, as that release could not tell which
-  /// one this one takes. Just [uniqueKey] when it is in no known format.
-  static List<String> uniqueKeysOf(
-    String uniqueKey, {
-    required String displayName,
-    required String jobName,
-  }) {
-    final legacy = 'unique:$jobName:';
-    for (final current in [
-      'laravel_unique_job:$displayName:',
-      'laravel_unique_job:${Xxh128.hex(displayName)}:',
-    ]) {
-      if (uniqueKey.startsWith(current)) {
-        final id = uniqueKey.substring(current.length);
-        return [uniqueKey, if (legacyKeys) legacyUnique(jobName, id)];
-      }
-    }
-    if (uniqueKey.startsWith(legacy)) {
-      final id = uniqueKey.substring(legacy.length);
-      return [
-        unique(displayName, id),
-        unique(displayName, id, hashed: true),
-        uniqueKey,
-      ];
-    }
-    return [uniqueKey];
-  }
 }

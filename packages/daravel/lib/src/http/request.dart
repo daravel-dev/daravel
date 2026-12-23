@@ -8,6 +8,7 @@ import 'dart:typed_data';
 
 import 'package:meta/meta.dart';
 
+import '../foundation/cancellation.dart';
 import '../foundation/slashes.dart';
 import '../foundation/container.dart';
 import '../foundation/env.dart';
@@ -28,6 +29,7 @@ import 'host_header.dart';
 import 'http_exceptions.dart';
 import 'json_nesting.dart';
 import 'multipart.dart';
+import 'server_transport.dart';
 import 'uploaded_file.dart';
 
 /// Rewrites an input value; used by `TrimStrings` and
@@ -104,6 +106,42 @@ final class Request {
       id: id,
       protocolVersion: httpRequest.protocolVersion,
       bodyStream: httpRequest,
+    );
+  }
+
+  /// A request a `ServerTransport` read ([exchange]), checked as
+  /// [Request.fromHttpRequest] checks one from `dart:io`: the URI from the
+  /// target, `Host` and [listenerAuthority], a malformed one a
+  /// [BadRequestHttpException]. Its body is the one the transport read
+  /// already, or the stream it reads it from.
+  @internal
+  factory Request.fromTransport(
+    ServerTransportExchange exchange, {
+    required String id,
+    String listenerAuthority = 'localhost',
+  }) {
+    final Uri uri;
+    final headers = exchange.headers;
+    try {
+      uri = _requestUri(
+        exchange.target,
+        headers.all('host'),
+        secure: false,
+        listenerAuthority: listenerAuthority,
+      );
+    } on FormatException {
+      throw const BadRequestHttpException('Malformed request URI or Host.');
+    }
+    final body = exchange.body;
+    return Request._(
+      method: _methodOf(exchange.method),
+      uri: uri,
+      headers: headers,
+      remoteAddress: exchange.remoteAddress,
+      id: id,
+      protocolVersion: exchange.protocolVersion,
+      bodyStream: body == null ? exchange.bodyStream : null,
+      bodyBytes: body,
     );
   }
 
@@ -753,6 +791,15 @@ final class Request {
         : Map.unmodifiable(params);
   }
 
+  /// Cancelled when the request runs past its timeout and
+  /// `HTTP_CANCEL_ON_TIMEOUT` is `enforce`; with `observe` it never is. The
+  /// handler and the route's middleware run with it as
+  /// [CancellationToken.current], so queries and transactions follow it by
+  /// themselves: a long loop of the handler's own checks
+  /// `request.cancellation.throwIfCancelled()`.
+  CancellationToken get cancellation => _cancellation ??= CancellationToken();
+  CancellationToken? _cancellation;
+
   /// [bindRoute] for the kernel, whose [params] is a map of its own, fresh
   /// for this request and changed by nothing after: held behind an
   /// unmodifiable view instead of copied.
@@ -763,6 +810,19 @@ final class Request {
         ? const <String, String>{}
         : UnmodifiableMapView(params);
   }
+
+  /// Whether the route's handler was called, which may have written something
+  /// by now. Not yet while the middleware or the declared validation runs.
+  @internal
+  bool handlerBegan = false;
+
+  /// Whether `RouteEntry.idempotent()` refused this request before its
+  /// handler, since its cache store failed inside a transaction around the
+  /// route. That transaction can be lost with it (a deadlock), and then
+  /// fails for itself once the refusal is on its way: what it throws is
+  /// answered as the refusal, a `503`.
+  @internal
+  bool refusedInTransaction = false;
 
   /// First value of header [name].
   String? header(String name) => headers.first(name);
@@ -874,6 +934,9 @@ final class Request {
               controller.addError(_bodyReadError(error), stackTrace),
           onDone: () {
             _abortRead = null;
+            if (total == 0) {
+              _bodyStreamedAway = false; // There was none.
+            }
             unawaited(controller.close());
           },
         );
@@ -970,7 +1033,18 @@ final class Request {
   ///
   /// The call claims the body (see [hasUnreadBody]) even before the
   /// stream is listened to.
-  Stream<List<int>> bodyStream() => _limitedBody();
+  Stream<List<int>> bodyStream() {
+    if (_bodyBytes == null && _bodyStream != null && contentLength != 0) {
+      _bodyStreamedAway = true;
+    }
+    return _limitedBody();
+  }
+
+  /// Whether [bodyStream] gave a body away that nothing else has: [bytes] and
+  /// [body] are empty since, though the client sent one.
+  @internal
+  bool get bodyStreamedAway => _bodyStreamedAway;
+  bool _bodyStreamedAway = false;
 
   /// The body as a stream that never exceeds [maxBodyBytes] (multipart
   /// bodies are parsed as they arrive instead of being buffered).

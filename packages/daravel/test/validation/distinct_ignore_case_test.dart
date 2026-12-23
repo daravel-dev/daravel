@@ -1,7 +1,7 @@
-import 'dart:math';
-
 import 'package:daravel/daravel.dart';
 import 'package:test/test.dart';
+
+import '../support/growth.dart';
 
 /// `distinct:ignore_case` as Laravel 13 decides it
 /// (`src/Illuminate/Validation/Concerns/ValidatesAttributes.php`, read at
@@ -895,37 +895,6 @@ void main() {
   group('the work is linear', () {
     const rules = {'items.*': 'distinct:ignore_case'};
 
-    Future<int> micros(List<Object?> items, {int times = 1}) async {
-      final watch = Stopwatch()..start();
-      for (var i = 0; i < times; i++) {
-        await Validator({'items': items}, rules).run();
-      }
-      return watch.elapsedMicroseconds;
-    }
-
-    // How many times as long the large list takes as the small one, a
-    // quarter of its size. The small list is validated four times in one
-    // timed span, so the two spans are about as long and a busy machine
-    // takes about as much from each. Timed once under load, the small list
-    // often took no longer than on an idle machine, half its usual time
-    // under that load, and the large list rarely did: that is how the
-    // ratio passed 10 (#583). A first run of each warms the code up; then
-    // the fastest of five spans of each, taken in turns.
-    Future<({double ratio, String spans})> growth(
-      List<Object?> small,
-      List<Object?> large,
-    ) async {
-      await micros(small);
-      await micros(large);
-      var few = 1 << 62;
-      var many = 1 << 62;
-      for (var run = 0; run < 5; run++) {
-        few = min(few, await micros(small, times: 4));
-        many = min(many, await micros(large));
-      }
-      return (ratio: 4 * many / few, spans: '$few/$many');
-    }
-
     final zhe = String.fromCharCode(0x416);
     final ya = String.fromCharCode(0x42F);
     final shapes = <String, Object? Function(int)>{
@@ -938,30 +907,13 @@ void main() {
     };
     for (final MapEntry(:key, :value) in shapes.entries) {
       test(
-        '$key: four times the items take less than 10 times as long',
-        () async {
-          final small = [for (var i = 0; i < 2500; i++) value(i)];
-          final large = [for (var i = 0; i < 10000; i++) value(i)];
-          var (:ratio, :spans) = await growth(small, large);
-          final attempts = [spans];
-          // A busy runner can still slow one span more than the other:
-          // after a short pause, measure again, twice at most, as the ReDoS
-          // check of security_test.dart does. Quadratic work is over the
-          // bound on every attempt, so it still fails.
-          for (var attempt = 0; attempt < 2 && ratio >= 10; attempt++) {
-            await Future<void>.delayed(const Duration(milliseconds: 200));
-            (:ratio, :spans) = await growth(small, large);
-            attempts.add(spans);
-          }
-          // Linear work is 4 times, quadratic 16.
-          expect(
-            ratio,
-            lessThan(10),
-            reason:
-                'µs for 4 x 2 500 items/10 000 items, each attempt: '
-                '${attempts.join(', ')}',
-          );
-        },
+        key,
+        () => expectLinear(16000, (n) {
+          final data = {
+            'items': [for (var i = 0; i < n; i++) value(i)],
+          };
+          return () => Validator(data, rules).run();
+        }),
       );
     }
   });

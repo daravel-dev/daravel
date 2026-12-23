@@ -5,6 +5,9 @@ import 'package:daravel/daravel.dart';
 import 'package:daravel/src/validation/php_email_filter.dart';
 import 'package:test/test.dart';
 
+import '../support/in_time.dart';
+import '../support/own_time.dart';
+
 /// `email:filter` and `email:filter_unicode` against PHP itself: every case
 /// of `fixtures/php_filter_email.json` was run through
 /// `filter_var($email, FILTER_VALIDATE_EMAIL)` and with
@@ -88,13 +91,15 @@ void main() {
             shape(320).substring(0, 320),
           ];
           for (final input in inputs) {
-            final watch = Stopwatch()..start();
-            await check(input);
-            expect(
-              watch.elapsedMilliseconds,
-              lessThan(50),
-              reason: '${input.length} characters',
-            );
+            await expectInTime(() async {
+              final time = OwnTime();
+              await check(input);
+              return late(
+                Duration(microseconds: time.elapsedMicroseconds),
+                const Duration(milliseconds: 50),
+                '${input.length} characters',
+              );
+            });
           }
         });
       }

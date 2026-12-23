@@ -71,57 +71,43 @@ void main() {
     expect(errors, isEmpty, reason: '${errors.take(3)}');
   }, timeout: const Timeout(Duration(minutes: 3)));
 
-  test(
-    'of two removes at once one alone is true',
-    () async {
-      final [one, two] = [
-        for (var i = 0; i < 2; i++)
-          FileSessionHandler(dir.path, lifetime: const Duration(hours: 2)),
-      ];
-      for (var i = 0; i < 300; i++) {
-        await one.write('session', 'a:0:{}');
-        final done = await Future.wait([
-          one.remove('session'),
-          two.remove('session'),
-        ]);
-        expect(done..sort((a, b) => a ? -1 : 1), [true, false], reason: '$i');
-      }
-      expect(await one.remove('session'), isFalse);
-      // Windows has one file for the order of all removes, a dotfile: neither
-      // sweep, Laravel's or this one, takes it for a session.
-      expect(
-        dir.listSync().map((file) => p.basename(file.path)),
-        everyElement(startsWith('.')),
-      );
-    },
-    timeout: const Timeout(Duration(minutes: 2)),
-    skip: Platform.isMacOS
-        ? 'macOS can delete one file twice at the same moment'
-        : false,
-  );
-
-  test(
-    'of three isolates one alone removes a session',
-    () async {
-      final path = dir.path;
-      final handler = FileSessionHandler(path, lifetime: _day);
-      for (var i = 0; i < 200; i++) {
-        await handler.write('session$i', 'a:0:{}');
-      }
-      final start = DateTime.now().add(const Duration(seconds: 1));
-      final won = await Future.wait([
-        for (var i = 0; i < 3; i++) Isolate.run(() => _removeAll(path, start)),
+  test('of two removes at once one alone is true', () async {
+    final [one, two] = [
+      for (var i = 0; i < 2; i++)
+        FileSessionHandler(dir.path, lifetime: const Duration(hours: 2)),
+    ];
+    for (var i = 0; i < 300; i++) {
+      await one.write('session', 'a:0:{}');
+      final done = await Future.wait([
+        one.remove('session'),
+        two.remove('session'),
       ]);
-      expect(
-        won.expand((ids) => ids).toList()..sort(),
-        [for (var i = 0; i < 200; i++) 'session$i']..sort(),
-      );
-    },
-    timeout: const Timeout(Duration(minutes: 2)),
-    skip: Platform.isMacOS
-        ? 'macOS can delete one file twice at the same moment'
-        : false,
-  );
+      expect(done..sort((a, b) => a ? -1 : 1), [true, false], reason: '$i');
+    }
+    expect(await one.remove('session'), isFalse);
+    // Windows has one file for the order of all removes, a dotfile: neither
+    // sweep, Laravel's or this one, takes it for a session.
+    expect(
+      dir.listSync().map((file) => p.basename(file.path)),
+      everyElement(startsWith('.')),
+    );
+  }, timeout: const Timeout(Duration(minutes: 2)));
+
+  test('of three isolates one alone removes a session', () async {
+    final path = dir.path;
+    final handler = FileSessionHandler(path, lifetime: _day);
+    for (var i = 0; i < 200; i++) {
+      await handler.write('session$i', 'a:0:{}');
+    }
+    final start = DateTime.now().add(const Duration(seconds: 1));
+    final won = await Future.wait([
+      for (var i = 0; i < 3; i++) Isolate.run(() => _removeAll(path, start)),
+    ]);
+    expect(
+      won.expand((ids) => ids).toList()..sort(),
+      [for (var i = 0; i < 200; i++) 'session$i']..sort(),
+    );
+  }, timeout: const Timeout(Duration(minutes: 2)));
 
   test('a session that is being read is removed all the same', () async {
     final handler = FileSessionHandler(

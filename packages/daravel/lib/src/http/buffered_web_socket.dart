@@ -202,7 +202,11 @@ final class BufferedWebSocket extends Stream<dynamic> implements WebSocket {
   Duration? get pingInterval => _inner.pingInterval;
 
   @override
-  set pingInterval(Duration? interval) => _inner.pingInterval = interval;
+  set pingInterval(Duration? interval) {
+    if (!_closing) {
+      _inner.pingInterval = interval;
+    }
+  }
 
   @override
   int get readyState => _closing && _inner.readyState == WebSocket.open
@@ -366,6 +370,12 @@ final class BufferedWebSocket extends Stream<dynamic> implements WebSocket {
     Duration grace = closeGrace,
   }) async {
     _closing = true;
+    // `dart:io` leaves its ping timer running after a close when the reader
+    // stopped as well (a `break` out of `await for`): it held the process
+    // for up to two intervals after the server had stopped. The close has
+    // its own limits.
+    final ping = _inner.pingInterval;
+    _inner.pingInterval = null;
     onClosing?.call();
     if (!_listened && _drain == null) {
       // Closed with nobody reading: a listen from now on gets the end
@@ -396,6 +406,11 @@ final class BufferedWebSocket extends Stream<dynamic> implements WebSocket {
     }
     try {
       await _closeWhenUnbound(code, reason, drop: drop);
+    } on WebSocketException {
+      // A code that `dart:io` refuses: nothing was closed, and only the
+      // pings find out that the client is gone.
+      _inner.pingInterval = ping;
+      rethrow;
     } finally {
       _onTaken.remove(restart);
       giveUp.cancel();

@@ -185,11 +185,170 @@ void main() {
     });
   });
 
+  group('a time limit', () {
+    void wait(Duration time) {
+      final watch = Stopwatch()..start();
+      while (watch.elapsed < time) {}
+    }
+
+    test('cancels the token at the first check after it passed', () {
+      final token = CancellationToken()
+        ..expireIn(const Duration(milliseconds: 200), 'too late');
+      final reasons = <Object?>[];
+      token.onCancel(() => reasons.add(token.reason));
+      token.throwIfCancelled();
+      expect(
+        token.remaining,
+        lessThanOrEqualTo(const Duration(milliseconds: 200)),
+      );
+      wait(const Duration(milliseconds: 201));
+      expect(token.remaining, Duration.zero);
+      expect(token.isCancelled, isFalse, reason: 'nobody checked');
+      expect(
+        token.throwIfCancelled,
+        throwsA(
+          isA<OperationCancelledException>().having(
+            (e) => e.reason,
+            'reason',
+            'too late',
+          ),
+        ),
+      );
+      expect(reasons, ['too late']);
+      expect(token.expired, isTrue);
+    });
+
+    test('has passed when a timer for what remains fires', () async {
+      // Timers count whole milliseconds: one of 1.9 ms fires after 1.
+      for (var i = 0; i < 200; i++) {
+        final token = CancellationToken()
+          ..expireIn(Duration(microseconds: 1005 + i * 5), 'too late');
+        await Future<void>.delayed(token.remaining!);
+        expect(
+          token.throwIfCancelled,
+          throwsA(isA<OperationCancelledException>()),
+          reason: 'round $i',
+        );
+      }
+    });
+
+    test('is gone once disarmed', () {
+      final token = CancellationToken()
+        ..expireIn(Duration.zero, 'too late')
+        ..disarm();
+      expect(token.remaining, isNull);
+      token.throwIfCancelled();
+    });
+
+    test('is none without one, and stays out of an explicit cancel', () {
+      final token = CancellationToken();
+      expect(token.remaining, isNull);
+      token
+        ..expireIn(const Duration(hours: 1), 'too late')
+        ..cancel('gone');
+      expect(token.throwIfCancelled, throwsA(isA<Object>()));
+      expect((token.reason, token.expired), ('gone', false));
+    });
+
+    test('of work inside other work is the shorter of the two', () {
+      final outer = CancellationToken()
+        ..expireIn(const Duration(minutes: 1), 'outer');
+      final inner = CancellationToken()
+        ..expireIn(const Duration(hours: 1), 'inner')
+        ..follow(outer);
+      expect(inner.remaining, lessThanOrEqualTo(const Duration(minutes: 1)));
+      inner.expireIn(const Duration(seconds: 1), 'inner');
+      expect(inner.remaining, lessThanOrEqualTo(const Duration(seconds: 1)));
+
+      // The outer one's time is up: both are cancelled, by its reason.
+      outer.expireIn(Duration.zero, 'outer');
+      expect(
+        inner.throwIfCancelled,
+        throwsA(isA<OperationCancelledException>()),
+      );
+      expect((outer.isCancelled, outer.expired), (true, true));
+      expect((inner.reason, inner.expired), ('outer', false));
+    });
+
+    test('of its own does not end the work around it', () {
+      final outer = CancellationToken();
+      final inner = CancellationToken()
+        ..follow(outer)
+        ..expireIn(Duration.zero, 'inner');
+      expect(
+        inner.throwIfCancelled,
+        throwsA(isA<OperationCancelledException>()),
+      );
+      expect(outer.isCancelled, isFalse);
+    });
+
+    test('unfollow ends both the limit and the cancel of the other', () {
+      final outer = CancellationToken()
+        ..expireIn(const Duration(minutes: 1), 'outer');
+      final inner = CancellationToken()
+        ..follow(outer)
+        ..unfollow();
+      expect(outer.listenerCount, 0);
+      expect(inner.remaining, isNull);
+      outer.cancel();
+      expect(inner.isCancelled, isFalse);
+    });
+  });
+
   test('run and throwIfCancelled work as before', () {
     final token = CancellationToken();
     expect(token.run(() => CancellationToken.current), same(token));
     token.throwIfCancelled();
     token.cancel('gone');
     expect(token.throwIfCancelled, throwsA(isA<OperationCancelledException>()));
+  });
+
+  group('unbroken', () {
+    test('goes on after a cancel between two steps', () async {
+      final token = CancellationToken();
+      final done = <String>[];
+      await token.run(
+        () => CancellationToken.unbroken(() async {
+          done.add('first');
+          token.cancel('timeout');
+          await Future<void>.value();
+          CancellationToken.current?.throwIfCancelled();
+          done.add('second');
+        }),
+      );
+      expect(done, ['first', 'second']);
+    });
+
+    test('does none of the steps of work already cancelled', () {
+      final token = CancellationToken()..cancel('timeout');
+      expect(
+        () => token.run(() => CancellationToken.unbroken(() => fail('ran'))),
+        throwsA(isA<OperationCancelledException>()),
+      );
+    });
+
+    test('does none once the time of the work is up', () async {
+      final token = CancellationToken()
+        ..expireIn(const Duration(milliseconds: 1), 'timeout');
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+      expect(
+        () => token.run(() => CancellationToken.unbroken(() => fail('ran'))),
+        throwsA(isA<OperationCancelledException>()),
+      );
+    });
+
+    test('is a plain call without a token, or in one around it', () {
+      expect(CancellationToken.unbroken(() => 1), 1);
+      final token = CancellationToken();
+      expect(
+        token.run(
+          () => CancellationToken.unbroken(() {
+            token.cancel();
+            return CancellationToken.unbroken(() => 2);
+          }),
+        ),
+        2,
+      );
+    });
   });
 }

@@ -24,9 +24,10 @@ void main() {
           .whereType<File>()
           .firstWhere((f) => f.readAsStringSync().contains('"v":1'));
       file.writeAsStringSync('{"v":');
-      expect(await store.getStrict('a'), isNull, reason: 'damaged: no entry');
+      final damaged = throwsA(isA<DamagedCacheEntryException>());
+      await expectLater(store.getStrict('a'), damaged);
       file.writeAsBytesSync([0xff, 0xfe]);
-      expect(await store.getStrict('a'), isNull, reason: 'not text');
+      await expectLater(store.getStrict('a'), damaged, reason: 'not text');
 
       // For root too, whom permissions do not stop.
       file.deleteSync();

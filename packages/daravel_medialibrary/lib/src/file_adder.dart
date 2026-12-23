@@ -522,19 +522,27 @@ final class FileAdder {
           await media.save();
         }
       }
+      // The last moment to undo it; what follows is done to its end.
+      CancellationToken.current?.throwIfCancelled();
     } on Object {
       await sniffed?.cancel();
       // No row without its file, no file without its row.
       try {
-        await target.deleteDirectory(media.directory);
+        await CancellationToken.uncancellable(
+          () => target.deleteDirectory(media.directory),
+        );
       } on Object {
         // The disk failed again: the row still goes, and the error that
         // stopped the write is the one thrown.
       }
-      await Media.query().whereKey(media.id).builder.delete();
+      await CancellationToken.uncancellable(
+        () => Media.query().whereKey(media.id).builder.delete(),
+      );
       rethrow;
     }
-    return _stored(media, mediaCollection);
+    return CancellationToken.uncancellable(
+      () => _stored(media, mediaCollection),
+    );
   }
 
   /// The row of a new media in [collection], not saved yet.
@@ -578,8 +586,9 @@ final class FileAdder {
   /// What follows a stored file: the collection's size limit, the
   /// conversions, and the row as they left it.
   Future<Media> _stored(Media media, MediaCollection collection) async {
+    DB.afterRollback(() => _forgetFiles(media));
     rememberLoadedMedia(_subject, media);
-    await _applyCollectionSizeLimit(collection);
+    await _applyCollectionSizeLimit(collection, media);
     await performUploadConversions(media, _subject);
     // A queued conversion on the sync queue updated another instance of
     // the row.
@@ -587,6 +596,15 @@ final class FileAdder {
     rememberLoadedMedia(_subject, stored);
     return stored;
   }
+
+  /// Deletes the files of [media], whose row a rollback took away, unless
+  /// SQLite has given its number to another row since. In a transaction, so
+  /// that none gets it while the files go.
+  static Future<void> _forgetFiles(Media media) => DB.transaction(() async {
+    if (!await Media.query().whereKey(media.id).exists()) {
+      await media.removeFiles();
+    }
+  });
 
   /// Adds the file of a presigned upload: on its own disk only, once while
   /// its media exists (the media takes the upload's UUID, which the
@@ -685,22 +703,32 @@ final class FileAdder {
         media.setAttr('size', size);
         await media.save();
       }
+      CancellationToken.current?.throwIfCancelled(); // As in [_store].
     } on Object {
       try {
-        await target.deleteDirectory(media.directory);
+        await CancellationToken.uncancellable(
+          () => target.deleteDirectory(media.directory),
+        );
       } on Object {
         // The error that stopped the copy is the one thrown.
       }
-      await Media.query().whereKey(media.id).builder.delete();
+      await CancellationToken.uncancellable(
+        () => Media.query().whereKey(media.id).builder.delete(),
+      );
       rethrow;
     }
-    try {
-      await target.delete(claim.path);
-    } on Object {
-      // Added: the row's UUID refuses the token from now on, and the
-      // lifecycle rule removes the staged file.
-    }
-    return _stored(media, mediaCollection);
+    return CancellationToken.uncancellable(() async {
+      // Not before the commit: a rollback takes the media away again.
+      await DB.manager.afterCommit(() async {
+        try {
+          await target.delete(claim.path);
+        } on Object {
+          // Added: the row's UUID refuses the token from now on, and the
+          // lifecycle rule removes the staged file.
+        }
+      });
+      return _stored(media, mediaCollection);
+    });
   }
 
   void _guardAccepted(
@@ -757,8 +785,13 @@ final class FileAdder {
         : bytes;
   }
 
-  /// Keeps the newest `collectionSizeLimit` media of the collection.
-  Future<void> _applyCollectionSizeLimit(MediaCollection collection) async {
+  /// Keeps the newest `collectionSizeLimit` media of the collection, as far
+  /// as [added]: one added later may still wait for its file, and applies the
+  /// limit itself once it has it.
+  Future<void> _applyCollectionSizeLimit(
+    MediaCollection collection,
+    Media added,
+  ) async {
     final limit = collection.collectionSizeLimit;
     if (limit == null) {
       return;
@@ -768,6 +801,7 @@ final class FileAdder {
     final items = await _subject
         .media()
         .where('collection_name', collection.name)
+        .where('id', '<=', added.id)
         .orderBy('order_column')
         .orderBy('id')
         .get();

@@ -124,6 +124,7 @@ final class HorizonCommand extends DaravelCommand {
         middleware: app.kernel.middleware,
         exceptions: app.kernel.exceptions,
         logger: app.logger,
+        cancelOnTimeout: app.kernel.cancelOnTimeout,
       ),
       logger: app.logger,
     );
@@ -215,7 +216,7 @@ final class HorizonCommand extends DaravelCommand {
             done.complete();
           }
         },
-      );
+      )..shutdownTimeout = config.shutdownTimeout;
       await master.start();
       stdout.writeln(
         'Horizon started: ${[for (final p in config.plans) p.name.value].join(', ')}.',

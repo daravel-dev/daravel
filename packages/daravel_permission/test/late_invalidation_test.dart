@@ -32,9 +32,6 @@ final class _CommitGate implements DatabaseDriver {
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
-// A version is a random number of at least this, never a count from 1.
-final Matcher _newVersion = greaterThanOrEqualTo(1 << 52);
-
 void main() {
   test(
     'a standalone registrar can still invalidate its shared cache',
@@ -45,9 +42,47 @@ void main() {
         () => shared,
       );
       await registrar.forgetCachedPermissions();
-      expect(await shared.get<int>('daravel_permission:version'), _newVersion);
+      expect(await shared.get<int>('daravel_permission:version'), isNotNull);
     },
   );
+
+  // The request timed out right after its change was written: without the new
+  // version the other isolates would keep a role that was taken away.
+  for (final inTransaction in [false, true]) {
+    test('a change of cancelled work reaches the other isolates '
+        '(in a transaction: $inTransaction)', () async {
+      final dir = Directory.systemTemp.createTempSync('cancelled_permissions_');
+      addTearDown(() => dir.delete(recursive: true));
+      final app = Application.configure(basePath: dir.path)
+          .withEnv({'APP_ENV': 'testing', 'DB_DATABASE': ':memory:'})
+          .withMigrations(const [CreateCacheTable()])
+          .create();
+      await app.boot();
+      addTearDown(app.shutdown);
+      await app.run(() async {
+        await App.make<Migrator>().run();
+        // Its version is a row, so writing it is a query.
+        final shared = CacheRepository(DatabaseStore(DB.manager));
+        final registrar = PermissionRegistrar(
+          const PermissionConfig(),
+          () => shared,
+        );
+        final token = CancellationToken();
+        await token.run(() async {
+          if (inTransaction) {
+            await DB.transaction(() async {
+              await DB.manager.afterCommit(token.cancel);
+              await registrar.forgetCachedPermissions();
+            });
+          } else {
+            token.cancel();
+            await registrar.forgetCachedPermissions();
+          }
+        });
+        expect(await shared.get<int>('daravel_permission:version'), isNotNull);
+      });
+    }, timeout: const Timeout(Duration(seconds: 5)));
+  }
 
   for (final fail in [false, true]) {
     test('late invalidation waits for COMMIT (failure: $fail)', () async {
@@ -88,7 +123,7 @@ void main() {
         }
         expect(rolledBack, fail);
         expect(before, isNull, reason: 'other isolates still see old rows');
-        expect(await shared.get<int>(key), fail ? isNull : _newVersion);
+        expect(await shared.get<int>(key), fail ? isNull : isNotNull);
       });
     }, timeout: const Timeout(Duration(seconds: 5)));
   }

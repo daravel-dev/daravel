@@ -1,5 +1,5 @@
 <!-- source: README.md -->
-<!-- sha256:cd59a5282ff0 -->
+<!-- sha256:2697e7297182 -->
 <img src="https://raw.githubusercontent.com/daravel-dev/daravel/main/docs/brand/png/daravel-icon-128.png" alt="Daravel" width="64" align="right">
 
 # daravel_session
@@ -50,7 +50,8 @@ await session.invalidate();        // logout
 ```
 
 - `SESSION_DRIVER=database|file|array` (default `database`), `SESSION_LIFETIME=120`,
-  `SESSION_COOKIE` (`<nama app>_session`), `SESSION_SECURE_COOKIE`,
+  `SESSION_COOKIE` (`<nama app>_session`), `SESSION_SECURE_COOKIE` (`true`
+  bila tidak diisi dan `APP_URL` memakai `https`),
   `SESSION_SAME_SITE=lax`, seperti `config/session.php` Laravel.
 - Cookie dienkripsi dengan `Crypt` dan prefix nilai Laravel; cookie yang
   gagal didekripsi dibuang.

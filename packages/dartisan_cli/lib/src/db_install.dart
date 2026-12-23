@@ -5,7 +5,7 @@ import 'package:daravel/daravel.dart' show daravelVersion;
 import 'package:path/path.dart' as p;
 
 import 'generator.dart';
-import 'pub_commands.dart' show addPathDependency, daravelPath;
+import 'pub_commands.dart' show addPathDependency, checkoutNeeds, daravelPath;
 
 /// A database driver package `db:install` can add.
 final class DriverPackage {
@@ -265,7 +265,12 @@ final class DbInstallCommand extends Command<int> {
     // pub:add does for the other packages (#483).
     final local = daravelPath(pubspecText);
     final withDependency = local != null
-        ? addPathDependency(pubspecText, driver.package, local)
+        ? addPathDependency(
+            pubspecText,
+            driver.package,
+            local,
+            needs: checkoutNeeds(root, local, driver.package),
+          )
         : addDependency(pubspecText, driver.package, '^$daravelVersion');
     if (withDependency != pubspecText) {
       pubspec.writeAsStringSync(withDependency);

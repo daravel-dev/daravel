@@ -4,11 +4,14 @@ import 'dart:math' as math;
 
 import '../foundation/clock.dart';
 
+import 'package:meta/meta.dart';
 import 'package:uuid/uuid.dart';
 
 import '../database/database_manager.dart';
 import '../database/orm/casts.dart';
+import '../foundation/cancellation.dart';
 import '../foundation/exceptions.dart';
+import '../foundation/wait_marks.dart';
 import '../logging/context.dart';
 import '../logging/logger.dart';
 import '../database/query/query_builder.dart';
@@ -36,6 +39,7 @@ final class JobPayload {
     required this.pushedAt,
     this.retryUntil,
     this.uniqueKey,
+    this.uniqueOwner,
     this.debounceOwner,
     this.tags = const <String>[],
     this.context,
@@ -47,6 +51,7 @@ final class JobPayload {
     String? uuid,
     DateTime? now,
     String? uniqueKey,
+    String? uniqueOwner,
     String? debounceOwner,
   }) {
     final pushed = (now ?? Clock.now().toUtc()).millisecondsSinceEpoch ~/ 1000;
@@ -64,6 +69,7 @@ final class JobPayload {
       pushedAt: pushed,
       retryUntil: retryUntil == null ? null : pushed + retryUntil.inSeconds,
       uniqueKey: uniqueKey,
+      uniqueOwner: uniqueOwner,
       debounceOwner: debounceOwner,
       tags: List.unmodifiable(job.tags),
       // The dispatching request's Context travels with the job.
@@ -87,7 +93,9 @@ final class JobPayload {
     pushedAt: (json['pushedAt'] as num?)?.toInt() ?? 0,
     retryUntil: (json['retryUntil'] as num?)?.toInt(),
     uniqueKey: json['uniqueKey'] as String?,
-    debounceOwner: json['debounceOwner'] as String?,
+    uniqueOwner: json['uniqueOwner'] as String?,
+    debounceOwner:
+        (json['debounceDispatch'] ?? json['debounceOwner']) as String?,
     tags: [
       for (final tag in (json['tags'] as List<Object?>?) ?? const <Object?>[])
         if (tag is String) tag,
@@ -152,7 +160,15 @@ final class JobPayload {
   /// Unique-job lock key to release after processing.
   final String? uniqueKey;
 
+  /// Who holds the lock of [uniqueKey]: this dispatch. Null in a payload of
+  /// 1.30 or earlier.
+  final String? uniqueOwner;
+
   /// The dispatch this payload belongs to; see [Job.debounceFor].
+  ///
+  /// Written as `debounceDispatch`. The workers up to 1.30 read
+  /// `debounceOwner` and drop the job unless the cache names it as the newest
+  /// by then, which it may not yet: without that field they run it.
   final String? debounceOwner;
 
   /// Monitoring tags ([Job.tags]; Laravel Horizon's `tags` payload key).
@@ -175,7 +191,8 @@ final class JobPayload {
     'retryUntil': retryUntil,
     'pushedAt': pushedAt,
     'uniqueKey': uniqueKey,
-    if (debounceOwner != null) 'debounceOwner': debounceOwner,
+    if (uniqueOwner != null) 'uniqueOwner': uniqueOwner,
+    'debounceDispatch': ?debounceOwner,
     'tags': tags,
     if (context != null) 'context': context,
     'data': data,
@@ -865,7 +882,8 @@ final class DatabaseQueue
   /// There `attempts` no longer grows, so it no longer tells two
   /// reservations of that row apart as the ownership token; the row is
   /// failed on its next reservation anyway.
-  static const int _maxAttempts = 255;
+  @internal
+  static const int maxAttempts = 255;
 
   /// Whether [raw] was pushed by Laravel rather than Daravel.
   ///
@@ -932,10 +950,16 @@ final class DatabaseQueue
     // Wakes idle workers on every machine (PostgreSQL; sent at commit when
     // pushed inside a transaction). Delayed jobs wait for their time.
     if (delay == null || delay <= Duration.zero) {
-      await db.notify(_channel, queue, connection);
+      await _wake(queue);
     }
     return id!;
   }
+
+  /// Tells the workers of [queue]. Also in cancelled work: the job is there,
+  /// and a dispatch that threw now would be made again by its caller.
+  Future<void> _wake(String queue) => CancellationToken.uncancellable(
+    () => db.notify(_channel, queue, connection),
+  );
 
   /// The notification channel of this jobs table.
   String get _channel => 'daravel_queue_$table';
@@ -1147,14 +1171,14 @@ final class DatabaseQueue
       }
       prefix = false;
       final attempts = (row['attempts'] as num).toInt();
-      final exhausted = attempts >= _maxAttempts;
+      final exhausted = attempts >= maxAttempts;
       final previousReserved = row['reserved_at'];
       final int claimed;
       try {
         // The claim compares what this worker read (#766): a row another
         // worker reserved, ran and released since then (`release` keeps
         // `attempts`, clears `reserved_at` and sets `available_at`) has
-        // other `attempts` or, at [_maxAttempts] where they no longer
+        // other `attempts` or, at [maxAttempts] where they no longer
         // grow, an `available_at` not due yet when released with a delay;
         // it is passed over as one taken first. A stale reservation read
         // must still be the same one: its `reserved_at`, and its
@@ -1323,12 +1347,21 @@ final class DatabaseQueue
   /// reservation ([_owned]); otherwise it does nothing and warns once.
   /// Stricter than Laravel, whose `deleteAndRelease` checks only that the
   /// row exists.
+  ///
+  /// `available_at` counts whole seconds. A [delay] with part of a second
+  /// (the rest of a rate limit window) ends at the next whole one, never
+  /// before it: a job taken again before its window ends loses a try each
+  /// time.
   @override
   Future<void> release(QueuedJob job, Duration delay) =>
       _whileReserved(() async {
         final updated = await _owned(job).update(<String, Object?>{
           'reserved_at': null,
-          'available_at': _now + delay.inSeconds,
+          'available_at': delay == Duration(seconds: delay.inSeconds)
+              ? _now + delay.inSeconds
+              : (_clock().add(delay).microsecondsSinceEpoch /
+                        Duration.microsecondsPerSecond)
+                    .ceil(),
         });
         if (updated == 0) {
           _notOwner(job, 'release');
@@ -1373,7 +1406,13 @@ final class DatabaseQueue
   /// again. That job then runs again, as it would have without the retry;
   /// beyond the bound it may run again too. Both are the queue's
   /// at-least-once guarantee, as in Laravel: jobs must be idempotent.
+  ///
+  /// Not in a transaction: a deadlock there has ended all of it, so every
+  /// other try would fail too. Who opened it runs it again.
   Future<void> _whileReserved(Future<void> Function() body) async {
+    if (db.inTransactionOn(connection)) {
+      return body();
+    }
     final watch = Stopwatch()..start();
     final limit = retryAfter ~/ 2;
     var wait = DatabaseManager.retryBaseDelay;
@@ -1475,7 +1514,7 @@ final class DatabaseQueue
 
   /// [reclaim], only while the row's `attempts` are [attempts]: a row
   /// another worker reserved since (`attempts` + 1) is left alone. At 255
-  /// `attempts` no longer grows ([_maxAttempts]), so there a later
+  /// `attempts` no longer grows ([maxAttempts]), so there a later
   /// reservation also matches; that row is failed at its next reservation
   /// anyway.
   @override
@@ -1498,7 +1537,7 @@ final class DatabaseQueue
       'available_at': _now,
     });
     if (reclaimed > 0) {
-      await db.notify(_channel, queue, connection);
+      await _wake(queue);
     }
     return reclaimed > 0;
   }
@@ -1534,7 +1573,15 @@ final class SyncQueue implements NonDatabaseQueueDriver {
     if (run == null) {
       throw StateError('SyncQueue has no processor attached.');
     }
-    await run(payload, queue);
+    // The job would run in work that was given up. Refused here, not failed:
+    // like a query, it did not start.
+    CancellationToken.current?.throwIfCancelled();
+    final mark = WaitMark.enter(WaitKind.syncJob, payload.displayName);
+    try {
+      await run(payload, queue);
+    } finally {
+      mark?.leave();
+    }
     return id;
   }
 
@@ -2018,9 +2065,7 @@ void _checkChunkSize(int size) {
 /// methods loop over `limit(1000)->delete()` until one deletes nothing, so
 /// a large table is never held under one long lock. Each round reads the
 /// `id` of up to [chunkSize] matching rows and deletes those that still
-/// match, in a statement of its own: `QueryBuilder.delete` takes no limit,
-/// and MySQL refuses `LIMIT` in an `IN` subquery. Returns how many rows
-/// were deleted.
+/// match, in a statement of its own. Returns how many rows were deleted.
 Future<int> _deleteInChunks(
   QueryBuilder Function() query,
   int chunkSize,

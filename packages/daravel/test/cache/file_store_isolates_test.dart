@@ -31,12 +31,7 @@ void main() {
     expect(tally.increments, isolates * increments);
     expect(await store.get('counter'), tally.increments);
     expect(tally.added, contestedKeys, reason: 'one add of a key wins');
-    // macOS can delete one file twice at the same moment.
-    expect(
-      tally.forgotten,
-      Platform.isMacOS ? greaterThanOrEqualTo(contestedKeys) : contestedKeys,
-      reason: 'one forget of a key wins',
-    );
+    expect(tally.forgotten, contestedKeys, reason: 'one forget of a key wins');
     expect(tally.locked, contestedKeys, reason: 'one owner of a lock');
     expect(tally.allowed, rateLimit, reason: 'the limit holds');
   }
@@ -133,7 +128,8 @@ void main() {
       await holder.stdout
           .transform(utf8.decoder)
           .transform(const LineSplitter())
-          .first,
+          .first
+          .timeout(const Duration(minutes: 3)),
       'held',
     );
     var done = false;
@@ -146,7 +142,8 @@ void main() {
     expect(done, isFalse);
     holder.kill(ProcessSignal.sigkill);
     expect(await waiting.timeout(const Duration(seconds: 5)), 2);
-  });
+    // The program is compiled first, half a minute on a busy machine.
+  }, timeout: const Timeout(Duration(minutes: 4)));
 
   test('an isolate that never lets a key rest does not keep it', () async {
     final busy = await Isolate.spawn(_hammer, cache);

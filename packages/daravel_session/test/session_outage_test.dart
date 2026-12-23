@@ -33,11 +33,16 @@ void main() {
           'DB_DATABASE': ':memory:',
           'SESSION_DRIVER': 'cache',
           'SESSION_STORE': 'shared',
-          'SESSION_LOTTERY': '0,100',
           'PENNANT_STORE': 'database',
           ...env,
         })
         .withLogLevel(LogLevel.emergency)
+        .withRateLimits(
+          (limiter) => limiter.define(
+            'by-ip',
+            (request) => Limit.perMinute(60).by(request.ip),
+          ),
+        )
         .withSession(csrfExcept: const ['*'])
         .withMiddleware((middleware) => middleware.use(global))
         .withMigrations(const [CreateFeaturesTable()])
@@ -54,6 +59,10 @@ void main() {
             router
               ..get('/login', (_) async {
                 await web().login(await ann());
+                return 'in';
+              })
+              ..get('/login/ben', (_) async {
+                await web().login((await guard.query().find(2))!);
                 return 'in';
               })
               ..get('/remember', (_) async {
@@ -106,6 +115,8 @@ void main() {
                 return 'on';
               });
             router.get('/private', (_) => 'private').middleware(['auth:web']);
+            router.get('/by-user', (_) => 'ok').middleware(['throttle:60,1']);
+            router.get('/by-ip', (_) => 'ok').middleware(['throttle:by-ip']);
             router.get('/poll', (_) => 'poll').middleware(const [
               'session.read',
             ]);
@@ -124,6 +135,7 @@ void main() {
         'password TEXT, remember_token TEXT)',
       );
       await DB.table('users').insert({'name': 'Ann', 'password': 'x'});
+      await DB.table('users').insert({'name': 'Ben', 'password': 'x'});
     });
     return app;
   }
@@ -222,11 +234,11 @@ void main() {
   test('a page that changes its session is told that it is lost', () async {
     await outage();
     final held = shared.held;
-    during = () => shared.down = false;
     final response = await send('/put');
     expect(response.status, 503);
     expect(response.headers.all('set-cookie'), isEmpty);
     expect(shared.held, held);
+    shared.down = false;
     expect(await me(), contains('1'));
   });
 
@@ -234,6 +246,46 @@ void main() {
     await outage();
     expect(await status('/me'), 503);
     expect(await status('/private'), 503);
+  });
+
+  test('a throttle without a key of its own asks for the user: a 503, for a '
+      'visitor without a cookie too; one with its own key does not', () async {
+    await outage();
+    expect(await status('/by-user'), 503);
+    expect(await status('/by-ip'), 200);
+
+    cookies = {};
+    expect(await status('/by-user'), 503);
+    expect(await status('/by-ip'), 200);
+  });
+
+  test('a remember cookie of who used the browser before is not the user of '
+      'who logged in later', () async {
+    app = await boot(const {});
+    expect(await status('/remember'), 200);
+    expect(await status('/login/ben'), 200);
+    expect(await me(), contains('2'));
+
+    shared.down = true;
+    expect(await status('/me'), 503);
+    shared.down = false;
+    expect(await me(), contains('2'));
+  });
+
+  test('a login that the store does not take leaves the remember cookie of '
+      'another user', () async {
+    await outage(login: '/remember');
+    final before = {...cookies};
+    expect(await status('/login/ben'), 503);
+    expect(cookies, before);
+
+    // The store is back for the new session of the login.
+    shared
+      ..down = false
+      ..failRead = 1;
+    expect(await status('/login/ben'), 200);
+    expect(cookies.keys, isNot(contains(startsWith('remember_'))));
+    expect(await me(), contains('2'));
   });
 
   test('a read-only session, also with a remember cookie', () async {
@@ -295,16 +347,23 @@ void main() {
     });
   });
 
-  test('a visitor without a session is a guest, store or not', () async {
-    app = await boot(const {});
-    shared.down = true;
-    // The new session cannot be saved, as before; the flag is a guest's.
-    expect(await status('/beta', method: 'POST'), 500);
-    expect(await flags(), hasLength(1));
-    during = () => shared.down = false;
-    expect(await status('/page'), 200);
-    expect(cookies, contains('my_app_session'));
-  });
+  test(
+    'a visitor without a session is a guest once the store is back',
+    () async {
+      app = await boot(const {});
+      shared.down = true;
+      // Nor is the session of a visitor without one read, so it is a 503.
+      expect(await status('/beta', method: 'POST'), 503);
+      expect(await flags(), isEmpty);
+      expect(await status('/page'), 200);
+      expect(cookies, isEmpty);
+
+      shared.down = false;
+      expect(await status('/beta', method: 'POST'), 200);
+      expect(await flags(), hasLength(1));
+      expect(cookies, contains('my_app_session'));
+    },
+  );
 
   test('a logout that cannot end the session says so', () async {
     await outage();
@@ -339,7 +398,7 @@ void main() {
   test('a login makes a new session; another guard is still unknown', () async {
     await outage();
     final before = cookies['my_app_session']!;
-    expect(await status('/login'), 500, reason: 'nowhere to store it');
+    expect(await status('/login'), 503, reason: 'nowhere to store it');
     expect(cookies['my_app_session'], before);
 
     // The login did succeed: its session is stored and sent, also with the

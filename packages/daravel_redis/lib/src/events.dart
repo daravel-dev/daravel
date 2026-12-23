@@ -5,7 +5,6 @@ import 'package:daravel/daravel.dart';
 
 import 'client.dart';
 import 'connection.dart';
-import 'resp.dart';
 
 /// One stream entry: its id and fields.
 typedef _Entry = ({String id, Map<String, String> fields});
@@ -259,8 +258,12 @@ final class _Tail {
               _controller.add(entry);
             }
           }
-        } on RedisConnectionException {
+        } on CacheUnreachableException {
+          // Gone, or it cannot serve now (it loads its data set after the
+          // restart that ended the last connection).
+          final connection = _connection;
           _connection = null;
+          await connection?.close();
           if (!_stopped) {
             await Future<void>.delayed(const Duration(milliseconds: 200));
           }

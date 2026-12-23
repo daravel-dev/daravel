@@ -4,6 +4,7 @@ import 'package:daravel/daravel.dart';
 import 'package:daravel_lints/daravel_lints.dart' show InvalidValidationRule;
 import 'package:test/test.dart';
 
+import '../support/growth.dart';
 import 'support/counting.dart';
 import 'support/rule_catalog.dart';
 
@@ -29,8 +30,7 @@ import 'support/rule_catalog.dart';
 ///
 /// The length of a value is the second dimension: a list or a map as the
 /// value is counted like the items; a string cannot be wrapped, so it is
-/// timed ([_timeGrowth]), as a ratio between two lengths and only above a
-/// noise floor.
+/// timed ([_timeGrowth]), as a ratio between two lengths.
 ///
 /// A rule measured over the bound has to be listed in [_overTheBound] with
 /// its reason, and the cells measured over it must be exactly the listed
@@ -261,25 +261,24 @@ void main() {
   });
 
   group('the length of a value', () {
-    var timedRules = 0;
     for (final MapEntry(key: name, value: entry) in catalog.entries) {
       final long = entry.long;
       if (long == null || _cannotRun.containsKey(name)) {
         continue;
       }
       final timed = long(_factor) is String;
-      if (timed) {
-        timedRules++;
-      }
       test('$name, ${timed ? 'timed' : 'counted'}', () async {
         final over = <_Cell, String>{};
         if (timed) {
           final cell = (name, _valueLength, _valueLength, _Measure.time.name);
-          final (:compared, :ratio) = await _timeGrowth(entry, environment);
-          report.timed[name] = compared;
+          final (:ratio, large: _, :spans) = await _timeGrowth(
+            entry,
+            environment,
+            length: _lengthOf(name),
+          );
           report.ratios[cell] = ratio;
-          if (compared && ratio > _timeBound) {
-            over[cell] = _times(ratio);
+          if (ratio > _lengthOf(name).limit) {
+            over[cell] = '$spans, ${_times(ratio)}';
           }
         } else {
           final cell = (name, _valueLength, _valueLength, _Measure.reads.name);
@@ -300,24 +299,14 @@ void main() {
       });
     }
 
-    // A time under the noise floor is not compared, so on a machine fast
-    // enough to keep every rule under it the timed tests above would pass
-    // without having compared anything. Declared last: it speaks once
-    // every timed rule has run, and not for a run of some of them.
-    test('the timed rules: some were compared by their ratio', () {
-      if (report.timed.length < timedRules) {
-        markTestSkipped('needs every timed rule to have run');
-        return;
-      }
-      expect(
-        report.timed.values.where((compared) => compared),
-        isNotEmpty,
-        reason:
-            'No rule took the noise floor ($_noiseFloor microseconds) on '
-            'its value of ${_characters * _lengthFactor} characters, so no '
-            'two times were compared and the timed tests checked nothing. '
-            'The lengths are too small for this machine: raise _characters.',
+    // What the timed tests above would miss, they would miss without a word.
+    test('the timed measure finds a rule quadratic in its value', () async {
+      final (:ratio, large: _, :spans) = await _timeGrowth(
+        RuleCase(_Quadratic(), long: (length) => 'a' * length),
+        environment,
+        patience: const Duration(seconds: 2),
       );
+      expect(ratio, greaterThan(_length.limit), reason: spans);
     });
   });
 }
@@ -337,25 +326,36 @@ const double _bound = 4.5;
 /// every item: below it the count is not looking at the items at all.
 const double _seen = _factor * 0.75;
 
-/// The characters of the shorter timed value. With [_lengthFactor], long
-/// enough for the longer value to take the slower rules several times
-/// [_noiseFloor] on any machine: a rule under the floor is not compared.
-const int _characters = 16000;
+/// How the time of a rule is measured: from an eighth of [characters] to
+/// all of them, and the most it may grow over that step (linear 8,
+/// quadratic 64).
+typedef _Length = ({int characters, double limit});
 
-/// How much longer the longer timed value is: two steps of [_factor]. One
-/// step is too noisy for a time (reading text allocates in proportion to
-/// it, and a collection that falls in the longer run doubles it); over two
-/// steps that evens out.
-const int _lengthFactor = _factor * _factor;
+/// Both values are larger than a processor's cache, so that reading one
+/// character costs the same in each. A rule that reads its value again only
+/// once for every 256 000 characters is over the limit.
+const _Length _length = (characters: 4000000, limit: 16);
 
-/// Below this many microseconds for the longer value the ratio is timer
-/// noise: linear either way.
-const int _noiseFloor = 1000;
+/// For the rules that match the value with a repeated class: the engine
+/// keeps a stack that grows with the text, and past a million characters
+/// that alone takes longer for each of them.
+const _Length _patternLength = (characters: 1024000, limit: 12);
 
-/// The most a time may grow from the shorter value to the longer. Wide on
-/// purpose, as a time is not a count: linear is about [_lengthFactor], once
-/// for each character about [_lengthFactor] squared.
-const double _timeBound = 100;
+const Set<String> _patternRules = {
+  'alpha',
+  'alpha_num',
+  'alpha_dash',
+  'regex',
+  'date',
+  'date_equals',
+  'before',
+  'before_or_equal',
+  'after',
+  'after_or_equal',
+};
+
+_Length _lengthOf(String name) =>
+    _patternRules.contains(name) ? _patternLength : _length;
 
 /// The variants of the input.
 enum _Variant {
@@ -513,49 +513,51 @@ Map<String, Object?> _longInput(RuleCase entry, int length) => {
   ...entry.root(1),
 };
 
-/// How many times longer validating a string of [_lengthFactor] times the
-/// characters takes ([ratio]), and whether the two times were [compared]
-/// at all: the rule fails when they were and the ratio is over
-/// [_timeBound].
-///
-/// A time is not a count, so no time is a bound here: each one is the
-/// median of five runs, the two lengths are compared as a ratio, a longer
-/// run under [_noiseFloor] is not compared at all, and a ratio over the
-/// bound is measured again before it counts (twice more: one run beside a
-/// busy neighbour does not decide).
-Future<({bool compared, double ratio})> _timeGrowth(
+/// How many times longer validating the longer value of [_lengthOf] takes:
+/// the rule fails when that is over the limit.
+Future<Growth> _timeGrowth(
   RuleCase entry,
-  RuleEnvironment environment,
-) async {
-  Future<int> median(int length) async {
+  RuleEnvironment environment, {
+  _Length length = _length,
+  Duration patience = const Duration(seconds: 10),
+}) => measureGrowth(
+  length.characters,
+  factor: 8,
+  limit: length.limit,
+  patience: patience,
+  (length) {
     final data = _longInput(entry, length);
-    final times = <int>[];
-    for (var i = 0; i < 5; i++) {
-      final watch = Stopwatch()..start();
+    return () async {
       final validator = Validator(data, {
         ruleKey: entry.rules,
       }, container: environment.container);
       await validator.run();
-      validator.validated();
-      times.add(watch.elapsedMicroseconds);
-    }
-    return (times..sort())[2];
-  }
+      return validator.validated();
+    };
+  },
+);
 
-  await median(_characters);
-  var ratio = 0.0;
-  for (var attempt = 0; attempt < 3; attempt++) {
-    final short = await median(_characters);
-    final long = await median(_characters * _lengthFactor);
-    ratio = long / max(short, 1);
-    if (long < _noiseFloor) {
-      return (compared: false, ratio: ratio);
+/// A rule that reads its value with a pattern and then again, whole, once
+/// for every 64 000 characters of it: quadratic work that costs little.
+final class _Quadratic extends Rule {
+  static final RegExp _letters = RegExp(r'^[a-z]*$');
+
+  @override
+  String get name => 'quadratic';
+
+  @override
+  String? passes(ValidationContext context) {
+    final value = context.value! as String;
+    if (!_letters.hasMatch(value)) {
+      return name;
     }
-    if (ratio <= _timeBound) {
-      break;
+    for (var i = 0; i < value.length; i += 64000) {
+      if (value.contains('b')) {
+        return name;
+      }
     }
+    return null;
   }
-  return (compared: true, ratio: ratio);
 }
 
 String _times(double ratio) => '${ratio.toStringAsFixed(1)} times';
@@ -567,10 +569,6 @@ final class _Report {
   /// The cells measured over their bound.
   final Set<_Cell> over = {};
   final Map<String, String> cannotRun = {};
-
-  /// The timed rules, and whether the two times of each were compared (the
-  /// longer value took the noise floor or more).
-  final Map<String, bool> timed = {};
 
   String summary(Map<_Cell, String> listed) {
     final out = StringBuffer('Linearity of the validation rules\n');
@@ -592,34 +590,12 @@ final class _Report {
       final label = variant == _valueLength
           ? 'value length, $measure'
           : '$variant, $shape, $measure';
-      if (measure == _Measure.time.name) {
-        // What the timed part covered: a rule under the noise floor was
-        // run, and not compared.
-        final compared = [
-          for (final cell in cells)
-            if (timed[cell.key.$1] ?? false) cell,
-        ];
+      out.write('  $label: ${within.length} rules within the bound');
+      if (within.isNotEmpty) {
         out.write(
-          '  $label: ${cells.length} rules timed, ${compared.length} of '
-          'them compared by their ratio',
+          ' (${_times(within.reduce(min))} to '
+          '${_times(within.reduce(max))})',
         );
-        if (compared.isNotEmpty) {
-          final values = [for (final cell in compared) cell.value];
-          out.write(
-            ' (${_times(values.reduce(min))} to '
-            '${_times(values.reduce(max))}): '
-            '${compared.map((cell) => cell.key.$1).join(', ')}',
-          );
-        }
-        out.write('; the others ran under the noise floor');
-      } else {
-        out.write('  $label: ${within.length} rules within the bound');
-        if (within.isNotEmpty) {
-          out.write(
-            ' (${_times(within.reduce(min))} to '
-            '${_times(within.reduce(max))})',
-          );
-        }
       }
       if (beyond.isNotEmpty) {
         final values = [for (final cell in beyond) cell.value];

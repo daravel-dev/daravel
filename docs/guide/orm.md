@@ -44,7 +44,23 @@ Other options: `primaryKey`, `keyType` (auto-increment, UUID, ULID, string or `m
 `connection`, `guarded`, `visible`, `appends`, `timestamps` and the
 `createdAt` / `updatedAt` / `deletedAt` column names, `perPage`, `touches`,
 `withRelations` (Eloquent's `$with`) and `morphClass` (the Laravel class
-name stored in polymorphic columns, `App\Models\User` by default).
+name stored in polymorphic columns, `App\Models\User` by default). With
+`timestamps`, an insert stamps `createdAt` and `updatedAt` unless the
+model set them, as Laravel does: one set to `null` stays `null`.
+
+### Mass assignment
+
+`create`, `update` and `fill` write only what `fillable` lists (or all but
+what `guarded` lists) and drop the rest, as in Laravel. In debug mode and in
+tests (`APP_ENV=testing`) a warning in the log names what was dropped, once
+per model and attribute. The way out depends on who sets the value:
+
+- a request may set it: add it to `fillable`;
+- only your code sets it (a role, an owner): assign it,
+  `user['role'] = 'admin'`, or use `forceFill`.
+
+`Model.preventSilentlyDiscardingAttributes = true` at boot throws a
+`MassAssignmentException` instead.
 
 ### Generated columns
 
@@ -104,7 +120,10 @@ that must stay a string is encoded first: `jsonEncode(value)`. `accessors:` and 
 and `dartisan model:sync` writes typed getters and setters from the table, so
 `user.email` is a `String` checked by the compiler. The types follow the
 database: on PostgreSQL a `timestamp` column is a `DateTime`, on SQLite and
-MySQL it needs `Cast.dateTime`. A `decimal` column without a cast is
+MySQL it needs `Cast.dateTime`. The model's own `created_at`, `updated_at`
+and, with soft deletes, `deleted_at` need no cast for that: their accessors
+are `DateTime` on every database, as Laravel's `getDates()` gives them. A
+`decimal` column without a cast is
 `Object?`, because MySQL returns it as a string and SQLite as a number;
 `Cast.decimalString(2)` makes it a `String` on every database.
 
@@ -139,7 +158,67 @@ columns.
 `model.attributes`, `model.original` and `model.relations` are read-only
 maps that stay as they were when returned, like the PHP array Laravel's
 `getAttributes()` returns. Reading them copies nothing: the model shares
-its map with them and copies it at its next write.
+its map with them and copies it at its next write. A list, map or bytes
+read from a loaded model is a copy, and so is a default read from a new
+one, so edit it and set it back:
+
+```dart
+final meta = post.getAttr<Map<String, Object?>>('meta');
+meta['views'] = 2;
+post.setAttr('meta', meta); // without this, nothing is saved
+await post.save();
+```
+
+Each read of a JSON or binary attribute copies the whole value, or decodes
+its text, so read it once into a local variable before a loop. A default of
+a narrower type, such as `<String, int>{}`, that is read by that type is the
+definition's own object, since no copy has its type: set a new map instead
+of editing it.
+
+### Dirty state
+
+`isDirty()`, `getDirty()` and `isClean()` compare an attribute with the
+value read as Laravel's `originalIsEquivalent` does, so a value read in
+another form is not a change:
+
+- A date cast is compared as it writes the date: `2026-01-02T03:04:05Z`
+  read and the same instant set are equal, within the second, or within
+  the fraction the model's `dateFormat` writes. `created_at`, `updated_at`
+  and, with soft deletes, `deleted_at` without a cast are compared as
+  instants, to the microsecond when there is no `dateFormat`.
+- `Cast.json` is compared decoded, as PHP arrays: `{"a": 1}` read and
+  `{'a': 1}` set are equal, but keys in another order or `1.0` for `1` are
+  a change, as in Laravel.
+- `Cast.decimal` is compared within `4 * PHP_FLOAT_EPSILON` (for values
+  below 1, within that part of the value), and `Cast.decimalString` at its
+  scale (`1.5` read, `"1.50"` set).
+- `Cast.integer`, `boolean`, `string` and `vector` compare what the cast
+  reads (`1` read, `true` set).
+- Without a cast, numbers compare by their text: `5` and `"5"` are equal,
+  `"05"`, `" 5"` and `"5.0"` are not. `Cast.enumeration` and `Cast.custom`
+  compare what they store in the same way.
+- A value the cast cannot read (`"soon"` in a date) is a change.
+
+Since a cast compares what it reads or writes, as in Laravel, a stored
+value with more in it than the cast keeps is equal to one without, and is
+not rewritten: `Cast.integer` over a stored `5.5` equals `5`,
+`Cast.decimalString(2)` over `1.501` equals `1.5`, and `Cast.date` over
+`2026-01-02 10:00:00` equals any time of that day.
+
+`getChanges()` and `wasChanged()` report the last update: a `save()` with
+nothing dirty keeps them, and an insert leaves them empty on a new model,
+so a `created` observer reads `attributes` (or `wasRecentlyCreated`).
+As in Laravel's `finishSave()`, `save()` fires `created` or `updated`, then
+`saved`, then touches the `touches` owners if it wrote something, and only
+then syncs the original: those observers see `isDirty()` true for what the
+save wrote and `original` as it was before. Only what the save wrote
+becomes the original, so a value one of them sets stays dirty and the next
+`save()` writes it. A `save()` inside an observer writes only what the row
+does not hold yet. When an `updating` observer leaves nothing dirty,
+nothing is written and `updated` does not fire.
+`replicate()` copies the attributes but the key and the timestamps (and
+`deleted_at` with soft deletes), and the loaded relations: the same
+related models, in a map of the copy's own.
 
 ### Serialization
 
@@ -649,8 +728,10 @@ listed types, where Laravel reads the distinct types from the table.
   and `decrement()` fire `updating` and `updated` (not `saving` and
   `saved`), as Laravel's do, and write the row by the key the model was
   read or last saved with (its current key when it was read without one),
-  without global scopes; a model that does not exist is written without
-  events.
+  without global scopes; a model that does not exist is written by the
+  key it holds, without events, and one without a key throws a
+  `StateError` (save it first) where Laravel would raise every row of the
+  table.
   `model.withoutEvents(() => model.increment('views'))` keeps them quiet;
   an `updating` or `updated` observer that increments the model it observes
   needs that form, or it runs again for its own write. As in Laravel, the
@@ -704,6 +785,58 @@ listed types, where Laravel reads the distinct types from the table.
   `model.increment`) are for observers, and `DB.table(...)` and the query
   builder under a model query (`query.builder.update(...)`) are not model
   queries: none of them runs the guards. Laravel has no equivalent.
+
+## Differences from Laravel
+
+The model's state follows Eloquent's, checked against Laravel 12 by a
+conformance test. These differences are deliberate:
+
+- **A cast applies when a value is set.** The attribute holds what the cast
+  gives (`'5'` set on `Cast.integer` is held as `5`, `1.5` on
+  `Cast.decimalString(2)` as `"1.50"`), and that is what `getDirty()`
+  lists and `save()` writes; Laravel holds the value as given and casts it
+  to read and compare.
+- **A date given with an offset is stored as its instant in UTC**; Laravel
+  stores its wall clock in that offset. `Cast.date` stores `Y-m-d`, where
+  Laravel stores `Y-m-d H:i:s`.
+- **Timestamps are held as `DateTime`.** `created_at`, `updated_at`,
+  `deleted_at` and a `DateTime` set on a column without a date cast stay a
+  `DateTime` until the row is read again; Laravel holds the text.
+- **JSON keeps `1.0`.** Laravel writes a float without a fraction as an
+  integer (`1.0` as `1`); Daravel writes `1.0`.
+- **A string that is JSON text stays as it is** on `Cast.json` (see
+  [Attributes](#attributes)); Laravel encodes every string.
+- **A change is not taken for saved when it was not written.** Laravel
+  loses these; Daravel writes them:
+  - a value set by a `created`, `updated` or `saved` observer stays dirty,
+    where Laravel's `finishSave()` syncs it as if it was saved (its column
+    of an `increment()` too);
+  - a save inside such an observer compares with what the row holds, so a
+    value put back to the one before the save is written, and it finds the
+    row of a save that changed the key;
+  - a value set for a column and not saved when `increment()` raises it, or
+    set by an `updating` observer of the increment, stays dirty: the
+    database added to what the row held (`hits` 1 in the row and 50 on the
+    model become 2 and 51), and the next `save()` writes the model's.
+    Laravel marks the column saved;
+  - after a save whose observer threw, the next one writes the same columns
+    again, also a value put back to the one before. When that save changed
+    the key, the next `save()`, `increment()`, `delete()`, `refresh()` or
+    `fresh()` asks the database which key the row has, the new one or,
+    after a rollback, the one from before; Laravel takes the one from
+    before, and changes no row. With no row for either, `save()`,
+    `increment()` and a soft delete throw a `ModelNotFoundException`, and
+    with a row for each all of them throw a `StateError`;
+  - `Cast.decimal` sees a change near zero (`0.0` to `1e-16`), and numbers
+    without a cast compare by all their digits, where PHP's text keeps 14.
+- **`increment()` and `decrement()`** name in `getChanges()` only the
+  columns they wrote, set `updated_at` on the model and mark it saved;
+  Laravel syncs every dirty attribute and writes `updated_at` to the row
+  only. On a model that does not exist and has no key they throw a
+  `StateError`, where Laravel would raise every row of the table. A
+  `Cast.decimalString` sum is held as the cast writes it (`"2.50"`).
+- **`replicate()` of a model with soft deletes** leaves `deleted_at` out,
+  so the copy is not born trashed; Laravel copies it.
 
 ## Laravel equivalents
 

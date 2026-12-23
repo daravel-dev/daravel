@@ -86,7 +86,7 @@ route itu, yang menjawab `419`. Bebaskan route itu dengan
 itu, atau `webMiddleware:`.
 
 ## Pengaturan
-<!-- sha256:d91137eae64e -->
+<!-- sha256:0120aaa194ca -->
 
 | Variabel | Default | Fungsi |
 | :-- | :-- | :-- |
@@ -97,10 +97,24 @@ itu, atau `webMiddleware:`.
 | `SESSION_TABLE`, `SESSION_CONNECTION` | `sessions`, default | Tabel dan koneksi driver `database`; `SESSION_CONNECTION` juga koneksi Redis untuk driver `redis` |
 | `SESSION_STORE` | `CACHE_STORE` | Penyimpanan cache untuk driver `cache`, `session.store` dari Laravel |
 | `SESSION_PATH`, `SESSION_DOMAIN` | `/`, tidak ada | Cakupan cookie |
-| `SESSION_SECURE_COOKIE`, `SESSION_HTTP_ONLY`, `SESSION_SAME_SITE` | `false`, `true`, `lax` | Flag cookie; `SESSION_SAME_SITE=none` butuh flag secure, dan dengan `APP_ENV=production` `APP_URL` `https` tanpa `SESSION_SECURE_COOKIE=true` mencatat peringatan saat boot (kegagalan `doctor --production`) |
+| `SESSION_SECURE_COOKIE`, `SESSION_HTTP_ONLY`, `SESSION_SAME_SITE` | `true` dengan `APP_URL` `https`, selain itu `false`; `true`; `lax` | Flag cookie; `SESSION_SAME_SITE=none` butuh flag secure, dan dengan `APP_ENV=production` `APP_URL` `https` dengan `SESSION_SECURE_COOKIE=false` mencatat peringatan saat boot (kegagalan `doctor --production`) |
 | `SESSION_ENCRYPT` | `false` | Simpan payload terenkripsi dengan `Crypt`, seperti `EncryptedStore` Laravel (`Crypt::encrypt(serialize($attributes))`) |
 | `SESSION_PARTITIONED_COOKIE` | `false` | `Partitioned` (CHIPS) pada cookie session dan `XSRF-TOKEN`, untuk aplikasi yang disematkan di situs lain |
 | `SESSION_SERIALIZATION` | `php`, `json` dengan `COMPAT_LARAVEL_VERSION=13` | Format session baru, `session.serialization` dari Laravel |
+
+`null` di `SESSION_SECURE_COOKIE`, `SESSION_HTTP_ONLY`, atau `SESSION_DOMAIN`
+berarti tidak diisi, seperti di Laravel.
+
+Tanpa `SESSION_SECURE_COOKIE`, cookie session, `XSRF-TOKEN`, dan remember-me
+bersifat Secure bila `APP_URL` diawali `https://` (sebelum 1.31 tidak). Browser membuang cookie
+Secure yang datang lewat `http` biasa, jadi situs yang dibuka lewat `http`
+padahal `APP_URL`-nya `https` memulai session baru di setiap request, dan
+form-nya dijawab `419`: layani situs itu lewat `https` saja, atau isi
+`SESSION_SECURE_COOKIE=false`. Yang menentukan adalah skema yang dipakai
+browser: di belakang proxy yang mengakhiri TLS, browser tetap memakai `https`,
+dan cookie-nya berfungsi. Sebelum 1.31, `dartisan install session` menulis
+`SESSION_SECURE_COOKIE=false` ke `.env`: hapus baris itu di tempat situsnya
+berjalan dengan `https`.
 
 Kedua format selalu dibaca, dan session yang tersimpan ditulis kembali dalam
 format aslinya, sehingga Daravel tidak pernah me-logout pengguna dari aplikasi
@@ -127,7 +141,7 @@ membandingkan waktu modifikasi berkas dengan `Clock.now()`, jadi `travel()`
 di uji membuat berkas menua.
 
 ### Driver redis dan cache
-<!-- sha256:85f667c9d049 -->
+<!-- sha256:a02cfde71e08 -->
 
 `SESSION_DRIVER=redis` membutuhkan `daravel_redis` dan `withRedis()` di
 samping `withSession()`, dengan urutan mana pun. Driver ini sama dengan driver
@@ -169,20 +183,58 @@ driver `cache` di penyimpanan `process`, yang disimpan tiap proses
 handler yang sama (`CacheBasedSessionHandler`) melalui driver `apc`,
 `memcached`, `dynamodb`, dan `redis`.
 
-Selama store `redis`, `tiered`, atau `file` tidak bisa dibaca, pengunjung yang
-mengirim cookie session tidak dianggap sebagai tamu. Request yang menanyakan
-user ke guard session (`auth`, `Auth.user()`, feature flag, request MCP,
-`throttle` tanpa key sendiri), yang logout, atau yang mengubah session-nya
-dijawab `503 Service Unavailable`. Halaman lain tetap disajikan tanpa user,
-tidak menulis apa pun, dan tidak mengubah cookie di browser, sehingga
-pengunjungnya masih login setelah penyimpanan itu kembali. `POST` di balik
-pemeriksaan CSRF ditolak dengan `419`, karena token-nya tidak bisa
-dibandingkan. Login membuat session baru, seperti biasa: cookie-nya
-menggantikan cookie milik session yang tidak bisa dibaca, juga bila store
-sudah kembali sebelum response dikirim, atau bila request itu kemudian
-berakhir dengan error. Dengan `SESSION_DRIVER=database`, dan dengan `cache` di
-store `database`, setiap request yang memulai session gagal dengan `500`
-selama database tidak bisa dibaca.
+#### Saat penyimpanannya mati
+<!-- sha256:187f142d418d -->
+
+Selama penyimpanan driver `redis` atau `cache` tidak bisa dibaca, isi sebuah
+session tidak diketahui, dan session itu tidak dianggap kosong. Request yang
+membaca atau mengubah session-nya (`Auth.check()`, middleware `auth`, token
+CSRF di sebuah form, setiap `POST` di belakang `csrf`) dijawab
+`503 Service Unavailable`. Halaman di grup `web` yang tidak pernah
+menyentuhnya tetap disajikan, dan sebuah peringatan dicatat di log. Middleware
+milik route ikut dihitung: `throttle` tanpa key sendiri
+menanyakan siapa user-nya, agar yang
+dihitung adalah user dan bukan alamatnya, jadi dengan `AUTH_GUARD=web`
+halaman di belakangnya dijawab `503`, juga untuk tamu. Keduanya
+tidak menulis ke penyimpanan dan tidak mengirim cookie, jadi semua orang
+masih login setelah penyimpanan itu kembali. Dengan
+`request.session.isUnavailable`, sebuah halaman bisa berjalan tanpanya:
+
+```dart
+router.get('/', (request) async => {
+  'name': request.session.isUnavailable
+      ? null
+      : request.session.get<String>('name'),
+});
+```
+
+Dua hal tetap berjalan:
+
+- Pengunjung dengan cookie remember yang sah dikenali dari cookie itu, sampai
+  session bisa dibaca lagi. Tidak ada yang ditulis, dan cookie-nya tetap
+  seperti semula.
+- Login membuat session baru dengan id baru, begitu penyimpanan menerimanya
+  (bila tidak, jawabannya `503`). Session yang lama tidak disentuh dan tetap
+  berlaku sampai masa berlakunya habis; isinya, seperti keranjang atau user
+  milik guard lain, tidak ikut ke session baru. Form login di belakang `csrf`
+  tetap dijawab `503`.
+
+Logout dijawab `503`, karena session-nya tidak bisa diakhiri.
+
+Bila penyimpanannya hilang di antara pembacaan dan penyimpanan session di
+akhir request, route-nya sudah berjalan. Request yang mengubah session-nya
+(login, keranjang, pesan flash) lalu dijawab `503` tanpa cookie, karena
+perubahannya hilang sedangkan jawaban route mengatakan sebaliknya; apa yang
+dikerjakan route di tempat lain, di database, tetap tersimpan. Pengunjung
+baru, yang session-nya belum pernah tersimpan, juga dijawab `503`. Request
+yang tidak mengubah session-nya mendapat jawabannya, dan sebuah peringatan
+dicatat di log. Pada penyimpanan yang tidak menerima penulisan (replica
+Redis), inilah yang dialami setiap request.
+
+Di belakang load balancer, semua ini tidak tercapai selama `/up/ready`
+gagal: dengan session di Redis, server keluar dari rotasi saat Redis mati
+([Redis](redis.md)). Atur `REDIS_HEALTH_CRITICAL=false` agar halaman yang
+bisa berjalan tanpa session tetap disajikan.
 
 ## Session
 <!-- sha256:8fcd8cfb108d -->
@@ -229,7 +281,7 @@ tingkat secara default (`unserialize_max_depth`): session yang ditulis
 aplikasi Laravel dengan 1025 sampai 4096 tingkat tidak dibaca di sini.
 
 ### Session yang berakhir selagi request berjalan
-<!-- sha256:50ec6af291db -->
+<!-- sha256:98550174dc0f -->
 
 Logout (`guard.logout()`, `session.invalidate()`) dan login mengakhiri session
 dengan id lamanya. Request yang lebih lambat dan sudah memuat session itu tidak
@@ -253,9 +305,17 @@ mendapat session dengan id baru.
 
 Semua driver milik framework melakukannya dalam satu langkah (`SET ... XX` di
 Redis, `UPDATE` di database), kecuali driver `file` dan cache store `file`:
-di sana tersisa jeda singkat antara pemeriksaan dan penulisan.
-`SessionHandler` buatan Anda melakukannya dengan mengimplementasikan
-`ReplacingSessionHandler`; tanpa itu, session dibaca lagi sebelum ditulis.
+di sana tersisa jeda singkat antara pemeriksaan dan penulisan. `SessionHandler` buatan
+Anda melakukannya dengan mengimplementasikan `ReplacingSessionHandler`; tanpa
+itu, session dibaca lagi sebelum ditulis.
+
+Lakukan login, logout, dan `regenerate(destroy: true)` di luar
+`DB.transaction`. Dengan driver `database`, atau driver `cache` di atas store
+`database`, transaksi yang di-rollback mengembalikan session dengan id lamanya,
+dan salinan cookie lama berlaku lagi. Setelah `regenerate(destroy: true)`,
+pengunjung juga tetap memakai id lama itu: apa pun yang dimasukkan request ke
+session setelah rollback, misalnya pesan flash, tidak disimpan, dan responsnya
+tidak memasang cookie session.
 
 ### Session read-only untuk route polling
 <!-- sha256:8317f47b7e8b -->
@@ -338,7 +398,7 @@ bisa ditaruh di `api:` atau `then:`, di luar route web.
 ```
 
 ## Login
-<!-- sha256:126ea57cf528 -->
+<!-- sha256:4efe1be4cd6d -->
 
 `SessionGuard` adalah session guard Laravel. Guard ini menyimpan id user pada
 key `login_web_<sha1>` yang sama, sehingga user yang login di salah satu
@@ -395,7 +455,9 @@ setelah registrasi), dengan id session dan token baru yang sama.
 `attempt(..., remember: true)` juga menulis cookie `remember_web_<sha1>` dari
 Laravel. Cookie ini butuh kolom `remember_token` yang nullable, dan me-login-kan
 user di kedua aplikasi setelah session habis; `logout` menghapusnya dan
-mengganti token.
+mengganti token. Login tanpa `remember` menghapus cookie itu bila cookie-nya
+milik user lain, yang tidak dilakukan Laravel; cookie milik user yang sama tetap
+ada.
 `guard.viaRemember` memberi tahu apakah user request ini berasal dari cookie itu.
 
 Validasi yang gagal di grup `web` mengembalikan browser atau kunjungan Inertia
@@ -451,6 +513,50 @@ dipakai klien (di belakang proxy tepercaya, yang diteruskan,
 `request.isSameOrigin(url)`), sehingga halaman `http` dari situs `https` juga
 tidak disimpan. `redirectIntended` hanya mengikuti path situs ini (satu `/`,
 bukan `//`) atau URL dari origin-nya, dan ke fallback bila tidak.
+
+### Setelah password diganti
+<!-- sha256:31519c43c551 -->
+
+Password baru tidak mengakhiri session user di perangkat lain: siapa pun yang
+memegangnya tetap login sampai ia logout atau session-nya habis. Daravel belum
+punya middleware `AuthenticateSession` maupun `logoutOtherDevices()`. Akhiri
+session itu di route yang mengganti password. Dengan
+`SESSION_DRIVER=database`, setiap baris menyebut user-nya: milik guard default,
+atau, bila itu bukan guard session, user yang login lewat guard session. Bila
+beberapa guard session memakai tabel user yang berbeda, id saja tidak memberi
+tahu asal tabelnya:
+
+<!-- include: packages/daravel_session/test/guide_examples_test.dart#session-password -->
+```dart
+// lib/app/http/controllers/password_controller.dart
+final class PasswordController {
+  Future<Object?> update(Request request) async {
+    final data = await request.validate({
+      'current_password': Rules.required().currentPassword(guard: 'web'),
+      'password': Rules.required().string().min(8).confirmed(),
+    });
+    final user = (await Auth.guard('web').user())! as User;
+    user
+      ..setAttr('password', await Hash.make(data.string('password')))
+      // "Remember me" cookies of every device.
+      ..setAttr('remember_token', Str.random(60));
+    await user.save();
+    // Every other device: SESSION_DRIVER=database.
+    await DB
+        .table('sessions')
+        .where('user_id', user.authIdentifier)
+        .where('id', '!=', request.session.id)
+        .delete();
+    return Response.back(request);
+  }
+}
+```
+<!-- /include -->
+
+Request yang saat itu sedang berjalan di perangkat tersebut tidak menghidupkan
+session-nya lagi. Driver lain tidak menyimpan daftar session milik satu user.
+Token API terpisah: `Auth.tokenGuard().revokeAll(user)` menghapusnya, sedangkan
+JWT berlaku sampai masa berlakunya habis.
 
 ## Belum tercakup
 <!-- sha256:667357722420 -->

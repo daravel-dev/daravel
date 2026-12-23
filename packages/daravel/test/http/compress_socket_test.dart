@@ -77,11 +77,15 @@ void main() {
     expect(jsonDecode(utf8.decode(plainBytes)), big);
 
     final etag = response.headers.value('etag')!;
-    final (notModified, empty) = await send(
-      'GET',
-      headers: {'accept-encoding': 'gzip', 'if-none-match': etag},
-    );
-    expect(notModified.statusCode, 304);
-    expect(empty, isEmpty);
+    for (final method in ['GET', 'HEAD']) {
+      final (notModified, empty) = await send(
+        method,
+        headers: {'accept-encoding': 'gzip', 'if-none-match': etag},
+      );
+      expect(notModified.statusCode, 304);
+      expect(empty, isEmpty);
+      expect(notModified.headers.value('etag'), etag);
+      expect(notModified.headers.value('vary'), 'Accept-Encoding');
+    }
   });
 }

@@ -147,7 +147,6 @@ const List<PackageManifest> officialPackages = [
     env: [
       'SESSION_DRIVER=database',
       'SESSION_LIFETIME=120',
-      'SESSION_SECURE_COOKIE=false',
       'SESSION_SAME_SITE=lax',
     ],
     next: [
@@ -467,6 +466,19 @@ const List<PackageManifest> officialPackages = [
     next: [
       "router.post('/api/v1/session-key', Teobiefy.handshake)",
       "Protect routes with the `teobiefy` middleware.",
+    ],
+  ),
+  PackageManifest(
+    package: 'daravel_native',
+    title: 'Native engine',
+    category: 'Server',
+    description: 'Experimental native HTTP engine, for use behind a proxy',
+    aliases: ['native', 'engine'],
+    registration: ['.withNativeEngine()'],
+    env: ['DARAVEL_ENGINE=native', 'HTTP_NATIVE_CHUNKED_BODIES=false'],
+    next: [
+      'DARAVEL_ENGINE=native in .env selects it; io, or nothing, is dart:io.',
+      'Build with `dart build cli`: `dart compile exe` cannot run build hooks.',
     ],
   ),
   PackageManifest(

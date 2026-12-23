@@ -43,6 +43,74 @@ final class BillingServiceProvider extends ServiceProvider {
 ```
 <!-- /include -->
 
+What `boot()` starts, `shutdown()` stops:
+
+<!-- include: packages/daravel/test/docs/foundation_examples_test.dart#architecture-provider-shutdown -->
+```dart
+final class ExchangeRateServiceProvider extends ServiceProvider {
+  Timer? _refresh;
+
+  @override
+  void boot(Container container) {
+    _refresh = Timer.periodic(
+      const Duration(minutes: 5),
+      (_) => unawaited(container.make<ExchangeRates>().refresh()),
+    );
+  }
+
+  @override
+  void shutdown(Container container) => _refresh?.cancel();
+}
+```
+<!-- /include -->
+
+`shutdown()` runs when the application shuts down, and also when a later
+provider, or a later step of the boot, fails. Only the providers whose
+`boot()` completed are called, the last one first, while the database, the
+cache and the logger still work. A provider that throws half-way through its
+own `boot()` releases what it started itself. What a provider keeps in a
+field belongs to one application, so create it in `createApp()`, as above,
+rather than sharing one.
+
+What a binding opens when it is first resolved, and what is left to write at
+the end, belong in a `withShutdown` hook, which also runs when the boot did not
+complete:
+
+<!-- include: packages/daravel/test/docs/foundation_examples_test.dart#architecture-shutdown -->
+```dart
+// bootstrap/app.dart
+.withShutdown((c) async => c.resolved<AuditTrail>()?.flush())
+.withShutdown(
+  (c) async => c.resolved<SearchClient>()?.close(),
+  phase: ShutdownPhase.close,
+)
+```
+<!-- /include -->
+
+`c.resolved<T>()` gives a singleton that was made, under the type it was bound
+as, and null for one that never was. An application stops in this order,
+whatever the order of the calls in `bootstrap/app.dart`:
+
+1. the timers and loops of `runDetached`, then the providers: nothing
+   produces new work;
+2. the hooks of `ShutdownPhase.flush` (the default), which write or send what
+   is left while every client is open;
+3. the framework's own clients (broadcasting, mail, HTTP), then the hooks of
+   `ShutdownPhase.close`, which close a client;
+4. the database connections, then the logger.
+
+Within a phase, the hook added last runs first. That matters for two hooks of
+the first phase that use each other: `withPulse()` before `withHorizon()`
+lets Pulse record a slow query of Horizon's last write.
+
+A provider or a hook that throws does not keep the others from running:
+`Application.shutdown()` throws the first failure once all of them have run,
+and logs the others. When the boot itself failed, or the server refused to
+start, its error is the one you see. What was opened is then given ten seconds
+to close, and each step left after them half a second more. A worker isolate
+that is not ready within `SERVER_READY_TIMEOUT` is killed without any of this;
+one whose boot fails gets twelve seconds.
+
 `DeferredServiceProvider` registers its bindings the first time one of its
 types is resolved.
 
@@ -126,7 +194,8 @@ coordinator in the supervisor's main isolate, and the workers send it
 messages: rate limits (`throttle:60,1` means 60 per minute for the whole
 server, not per worker), the `process` cache store, atomic locks and merged
 metrics. Every store declares its scope (`isolate`, `process` or
-`cluster`); rate limiting fails open, locks fail closed.
+`cluster`); a rate limit whose store is gone is counted
+by the server itself, locks fail closed.
 
 That state is one process's. `StateScope.process` fits one server or
 container scaled up with `APP_ISOLATES=N`: every worker shares the rate

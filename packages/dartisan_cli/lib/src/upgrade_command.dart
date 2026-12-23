@@ -29,6 +29,7 @@ const List<String> daravelPackages = [
   'daravel_mysql',
   'daravel_sqlite',
   'daravel_postgres',
+  'daravel_native',
   'daravel_permission',
   'daravel_activitylog',
   'daravel_excel',
@@ -511,12 +512,14 @@ final class UpgradeCommand extends Command<int> {
 /// What the move from [from] to [to] may need in the project at [root]
 /// besides its constraints, one line each: an `HTTP_MAX_QUEUE_DELAY`
 /// below the 500ms default in an `.env` or `.env.*` file (from 1.29 on it
-/// also counts queries waiting for a pooled connection), and a test under
-/// `test/` that names [from] beside `daravelVersion` (it may pin it) when
-/// [to] is another version.
+/// also counts queries waiting for a pooled connection), a Dart file that
+/// names an API or a command 1.31 removed when the move crosses 1.31, and a
+/// test under `test/` that names [from] beside `daravelVersion` (it may pin
+/// it) when [to] is another version.
 ///
 /// The notes are advice after an upgrade that is done: a file it cannot
-/// read or parse is left out, and links are not followed into `test/`.
+/// read or parse is left out, and links are not followed, into `test/` or
+/// any other directory.
 /// An `.env` that is a link (a deploy often shares one) is read.
 ///
 /// The `${VAR}` of an .env file are expanded as `Env.load` expands them:
@@ -530,13 +533,20 @@ List<String> upgradeNotes(
 }) {
   final platform = environment ?? Platform.environment;
   final notes = <String>[];
-  final target = RegExp(r'^(\d+)\.(\d+)\.').firstMatch(to);
-  // A number too large for an int is a version past 1.29 too.
-  final major = int.tryParse(target?.group(1) ?? '0');
-  final minor = int.tryParse(target?.group(2) ?? '0');
-  if (major == null ||
-      major > 1 ||
-      (major == 1 && (minor == null || minor >= 29))) {
+
+  /// Whether [version] is of 1.[release] or later, a pre-release of it
+  /// included.
+  bool reaches(String version, int release) {
+    final numbers = RegExp(r'^(\d+)\.(\d+)\.').firstMatch(version);
+    // A number too large for an int is a later version too.
+    final major = int.tryParse(numbers?.group(1) ?? '0');
+    final minor = int.tryParse(numbers?.group(2) ?? '0');
+    return major == null ||
+        major > 1 ||
+        (major == 1 && (minor == null || minor >= release));
+  }
+
+  if (reaches(to, 29)) {
     final envFiles = <File>[];
     try {
       for (final entry in Directory(root).listSync(followLinks: false)) {
@@ -592,35 +602,27 @@ List<String> upgradeNotes(
       }
     }
   }
+  if (reaches(to, 31) && (from == null || !reaches(from, 31))) {
+    for (final file in _dartFiles(root)) {
+      final String text;
+      try {
+        text = file.readAsStringSync();
+      } on Exception {
+        continue;
+      }
+      for (final (pattern, note) in _removedIn131) {
+        if (pattern.hasMatch(text)) {
+          notes.add('${p.relative(file.path, from: root)}: $note');
+        }
+      }
+    }
+  }
   final testsPath = p.join(root, 'test');
   if (from != null &&
       from != to &&
       FileSystemEntity.isDirectorySync(testsPath) &&
       !FileSystemEntity.isLinkSync(testsPath)) {
-    // Directory by directory, so one it cannot list leaves the others.
-    final files = <File>[];
-    final directories = [Directory(testsPath)];
-    while (directories.isNotEmpty) {
-      final List<FileSystemEntity> entries;
-      try {
-        entries = directories.removeLast().listSync(followLinks: false);
-      } on FileSystemException {
-        continue;
-      }
-      for (final entry in entries) {
-        if (entry is Directory) {
-          directories.add(entry);
-        } else if (entry is File &&
-            entry.path.endsWith('.dart') &&
-            // Listed as a File too, a named pipe or a socket would block
-            // the read below.
-            FileSystemEntity.typeSync(entry.path, followLinks: false) ==
-                FileSystemEntityType.file) {
-          files.add(entry);
-        }
-      }
-    }
-    files.sort((a, b) => a.path.compareTo(b.path));
+    final files = _dartFiles(testsPath);
     for (final file in files) {
       final String text;
       try {
@@ -639,6 +641,101 @@ List<String> upgradeNotes(
     }
   }
   return notes;
+}
+
+/// What 1.31 removed, as a Dart file names it, and what to do about it.
+/// Only names no application is likely to have of its own; the analyzer
+/// finds the rest.
+final List<(RegExp, String)> _removedIn131 = [
+  (
+    RegExp(r'\bAuthManager\([^;]*\bonWarning\s*:'),
+    'may pass onWarning: to AuthManager, which 1.31 removed; '
+        '`dart fix --apply` drops the argument.',
+  ),
+  (
+    RegExp(r'\bAuthScope\s*\.\s*state\(\)\s*\.{1,2}\s*token\b'),
+    'AuthState.token is removed in 1.31; ask the guard '
+        '(TokenGuard.currentAccessToken, JwtGuard.claims), or use '
+        'setToken(name, token) and tokenOf(name).',
+  ),
+  (
+    RegExp(r'\bDistinctRule\s*\.\s*distinctKeyDepth\b'),
+    'DistinctRule.distinctKeyDepth is removed in 1.31; nothing read it.',
+  ),
+  (
+    RegExp(r'\bmcpRefusedCommands\b'),
+    'mcpRefusedCommands is removed in 1.31; `dart fix --apply` writes '
+        'mcpNeverOffered, but not behind an import prefix or in a `show`.',
+  ),
+  (
+    RegExp(r'\bmcpProductionRefused\b'),
+    'mcpProductionRefused is removed in 1.31; use '
+        'mcpProductionOnlyInTerminal, which names more commands.',
+  ),
+  (
+    RegExp(
+      r'\b(?:DaragicExportCommand|buildDam|damLock|damSections|'
+      r'damUnsupported|damVersion)\b|\bdaragic:export\b',
+    ),
+    '`dartisan daragic:export` and its library are removed in 1.31; the '
+        '`routes`, `schema` and `models` tools of `dartisan mcp:serve` '
+        'answer the same questions.',
+  ),
+  (
+    RegExp(
+      r'\bQueueLockKeys\s*\.\s*(?:legacyKeys|legacyWindow|legacyTtl|'
+      r'legacyUnique|legacyOverlap|legacyDebounce|uniqueKeysOf)\b|'
+      r'\bJobProcessor\s*\.\s*legacyDebounceKey\b',
+    ),
+    'the lock names of 1.27 and earlier (QueueLockKeys.legacy*, uniqueKeysOf, '
+        'JobProcessor.legacyDebounceKey) are removed in 1.31; '
+        'QueueLockKeys.unique, overlap and debounce build the names in use.',
+  ),
+  (
+    RegExp(r'\btypedef Page<T> = ApiPage<T>;'),
+    'the client `dartisan client:flutter` writes from 1.31 on has no Page; '
+        'use ApiPage.',
+  ),
+];
+
+/// The Dart files under [path], by path. Links are not followed, and
+/// hidden directories, `build`, `node_modules` and a pub cache hold no
+/// source of the project.
+List<File> _dartFiles(String path) {
+  // Directory by directory, so one it cannot list leaves the others.
+  final files = <File>[];
+  final directories = [Directory(path)];
+  while (directories.isNotEmpty) {
+    final directory = directories.removeLast();
+    final List<FileSystemEntity> entries;
+    try {
+      // CI often sets PUB_CACHE to a directory of the project.
+      if (Directory(p.join(directory.path, 'hosted', 'pub.dev')).existsSync()) {
+        continue;
+      }
+      entries = directory.listSync(followLinks: false);
+    } on FileSystemException {
+      continue;
+    }
+    for (final entry in entries) {
+      if (entry is Directory) {
+        final name = p.basename(entry.path);
+        if (!name.startsWith('.') &&
+            name != 'build' &&
+            name != 'node_modules') {
+          directories.add(entry);
+        }
+      } else if (entry is File &&
+          entry.path.endsWith('.dart') &&
+          // Listed as a File too, a named pipe or a socket would block
+          // the read of the file.
+          FileSystemEntity.typeSync(entry.path, followLinks: false) ==
+              FileSystemEntityType.file) {
+        files.add(entry);
+      }
+    }
+  }
+  return files..sort((a, b) => a.path.compareTo(b.path));
 }
 
 /// The project's `pubspec.lock`, or its pub workspace's.

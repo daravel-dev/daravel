@@ -16,9 +16,16 @@ Application hangingApp() =>
           'QUEUE_CONNECTION': 'sync',
         })
         .withLogLevel(LogLevel.error)
-        .withShutdown((_) => Completer<void>().future)
+        .withProviders(const [_NeverReleased()])
         .withEmbeddedWorker('short', (app, control) async => 0)
         .create();
+
+final class _NeverReleased extends ServiceProvider {
+  const _NeverReleased();
+
+  @override
+  Future<void> shutdown(Container container) => Completer<void>().future;
+}
 
 void main() {
   test(

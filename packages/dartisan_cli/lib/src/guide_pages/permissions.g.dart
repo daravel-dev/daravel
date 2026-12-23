@@ -251,7 +251,9 @@ read as one, and any other text, or a negative key, throws an
 `ArgumentError` rather than reach the database, which could cut `'7-west'`
 to `7` (and MySQL writes `-1` as `0`). The same holds for a team
 given as `team:` to a check, a lookup or `Role.create`, and `--team` of
-the commands takes decimal digits only (not `0x7` or `+7`).
+the commands takes decimal digits only (not `0x7` or `+7`). A team model
+that was not saved has no key and throws an `ArgumentError` too; only
+`null` means no team, or in `Role.create` and the lookups the current one.
 
 Teams keyed by UUIDs (or any other text) are not supported yet: the team
 columns are `unsignedBigInteger`, and changing the migration's column type
@@ -267,7 +269,10 @@ reaches a query. Map each tenant to an integer key (its row id) for now.
   be taken by another global role; a team may keep a role of its own by
   that name. The tables hold to it when two requests create the role at
   once: the second `Role.create` throws `RoleAlreadyExists`, and
-  `findOrCreate` returns the role the other made.
+  `findOrCreate` returns the role the other made. The one exception is a
+  transaction on MariaDB 11.6 or later (`innodb_snapshot_isolation`),
+  which cannot read a role committed after it began: `findOrCreate` throws
+  `RoleAlreadyExists` there, so call it before the transaction.
 - When the team has a role of its own by the name of a global one,
   `findByName`, `findOrCreate` and a name given to `assignRole` take the
   team's; other teams get the global one. Spatie takes whichever of the

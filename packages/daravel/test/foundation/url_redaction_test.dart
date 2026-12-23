@@ -3,6 +3,8 @@ import 'dart:io';
 import 'package:daravel/daravel.dart';
 import 'package:test/test.dart';
 
+import '../support/growth.dart';
+
 /// Shared URL redaction supports database, Redis, and upstream messages
 /// without requiring a valid URL.
 void main() {
@@ -500,8 +502,8 @@ void main() {
         redactUrlInText('pgsql://u:PASS@h,redis://u:OTHER@h'),
         'pgsql://u:***@h,redis://u:***@h',
       );
-      // Before the query only: nested in one, an `&` or `;` may end the
-      // user info or begin the next pair, and a pair keeps its name.
+      // Nested in a query, an `&` or `;` may be part of the user info or
+      // begin the next pair, and a pair keeps its name.
       for (final (input, masked) in [
         (
           'https://a/?next=https://b&password=user@S3cret',
@@ -531,6 +533,138 @@ void main() {
         'failed redis://***@h,redis://***@h2',
       );
       expect(redactUrlInText('redis://se://PASS@h'), 'redis://se:***@h');
+    });
+
+    test('a nested URL with a port does not hide the next pair (#1000)', () {
+      for (final (url, expected) in [
+        // The `&` begins a pair or is part of a password `443&password=…`:
+        // both are masked, and with them the name between.
+        ('?next=https://b:443&password=user@$secret', '?next=https://b:***'),
+        (
+          '?next=https://b:443&password=user@$secret&page=2',
+          '?next=https://b:***&page=2',
+        ),
+        (
+          '?next=https://b:443/logo@2x.png&password=user@$secret',
+          '?next=https://b:***',
+        ),
+        ('#next=https://b:443;token%3Du@$secret', '#next=https://b:***'),
+        (
+          '?next=https://[::1]:443/x@y;token%3Du@$secret',
+          '?next=https://[::1]:***',
+        ),
+        // A sensitive value goes on after the password in it.
+        ('?dsn=redis://u:p&w@h/$secret', '?dsn=***'),
+        // The name that shows only decoded is never a part of a password.
+        ('?next=https://u:$secret;token%3Dx@b', '?next=https://u:***'),
+        // Base64 padding after an encoded `=`.
+        ('?token%3D$secret==', '?token=***'),
+      ]) {
+        final whole = 'https://a/$url';
+        expect(redactUrl(whole), 'https://a/$expected', reason: whole);
+        expect(redactUrlInText(whole), 'https://a/$expected', reason: whole);
+      }
+    });
+
+    test('in text, a lone user nested in a query is masked (#1000)', () {
+      for (final (text, expected) in [
+        ('?next=redis://$secret@cache:6379', '?next=redis://***@cache:6379'),
+        (
+          '?next=redis://pa;$secret@cache:6379&token=u@v',
+          '?next=redis://***@cache:***',
+        ),
+        (
+          '?next=redis://$secret==@cache:6379&page=2',
+          '?next=redis://***@cache:6379&page=2',
+        ),
+        ('?next=redis://pa&x=$secret@cache', '?next=redis://***@cache'),
+        ('?next=https://pa&x=$secret@h/o/r.git', '?next=https://***@h/o/r.git'),
+        ('?next=https://pa;$secret==@h', '?next=https://***@h'),
+        ('#next=https://$secret@h/o/r.git', '#next=https://***@h/o/r.git'),
+        (
+          '?next=https://$secret@h&email=a@b.com',
+          '?next=https://***@h&email=a@b.com',
+        ),
+      ]) {
+        expect(
+          redactUrlInText('GET https://a/$text failed'),
+          'GET https://a/$expected failed',
+          reason: text,
+        );
+      }
+    });
+
+    test('only a whole scheme of the web reads `&name=value@host` as a '
+        'pair', () {
+      for (final scheme in ['git+https', 'my-http', 'amqp.ws', 's1wss']) {
+        final text = 'https://a/?next=$scheme://pa&x=$secret@cache';
+        expect(
+          redactUrlInText(text),
+          'https://a/?next=$scheme://***@cache',
+          reason: text,
+        );
+      }
+      // What stands before the first letter is not part of the scheme.
+      for (final scheme in ['https', 'HTTP', 'ws', 'wss', '1https']) {
+        final text = 'https://a/?next=$scheme://b&email=a@b.com';
+        expect(redactUrlInText(text), text);
+      }
+    });
+
+    test('a `?` or `#` in a password begins no query for the URLs after '
+        'it', () {
+      for (final c in ['?', '#']) {
+        expect(
+          redactUrlInText('pgsql://u:p${c}q@h1/db,https://pa&x=$secret@h2'),
+          'pgsql://u:***@h1/db,https://***@h2',
+        );
+        // One after the password does.
+        final nested = 'h1/db${c}next=https://b&email=a@b.com';
+        expect(
+          redactUrlInText('pgsql://u:p${c}q@$nested'),
+          'pgsql://u:***@$nested',
+        );
+      }
+    });
+
+    test('a lone user before a port, with another `@` after it (#1000)', () {
+      for (final separator in ['|owner=', ',owner=', '\u00a0', ';']) {
+        final rest = 'S3cret@cache:6379${separator}ops@example.org';
+        const expected = 'redis://***@cache:***@example.org';
+        expect(
+          redactUrlInText('REDIS_URL=redis://$rest'),
+          'REDIS_URL=$expected',
+        );
+        expect(
+          redactUrlPassword('redis://$rest', loneUserIsPassword: true),
+          expected,
+        );
+        expect(redactUrl('redis://$rest', loneUserIsPassword: true), expected);
+      }
+      // A user that is an e-mail address, and its password.
+      expect(
+        redactUrlInText('pgsql://ops@example.org:$secret@db/shop'),
+        'pgsql://***@example.org:***@db/shop',
+      );
+    });
+
+    test('ordinary nested URLs and pairs stay whole', () {
+      for (final url in [
+        'https://a/?next=https://b:443&page=2',
+        'https://a/?next=https://b:443/x&email=a@b.com',
+        'https://a/?next=https://b&email=a@b.com',
+        'https://a/?next=https://b&email%3Da@b.com',
+        'https://a/?next=https://b;contact=ops@example.com',
+        'https://a/?next=https://b.example.com/files/a@2x.png&page=1',
+        'https://a/?next=https://b/cb?email=a@b.com&page=1',
+        'https://a/?next=//b/x&email=a@b.com',
+        'https://a/?next=https://[::1]:8080/x&email=a@b.com#top',
+        'https://a/?q=a&b;c=d&email=a@b.com&at=12:30',
+        'https://a/?next=redis://cache:6379&page=2',
+      ]) {
+        expect(redactUrl(url), url);
+        expect(redactUrlInText(url), url);
+      }
     });
 
     test("`'`, `(` and `)` do not end a URL in text", () {
@@ -672,12 +806,7 @@ void main() {
       );
       // A fragment without `=` is left alone.
       expect(redactUrl('https://h/p#$secret'), 'https://h/p#$secret');
-      // Encoded nested URLs and pre-query matrix parameters are outside
-      // pair scanning.
-      expect(
-        redactUrl('https://h/p?next=https%3A%2F%2Fu%3Aopaque%40other'),
-        'https://h/p?next=https%3A%2F%2Fu%3Aopaque%40other',
-      );
+      // Pre-query matrix parameters are outside pair scanning.
       expect(redactUrl('https://h/p;page=2'), 'https://h/p;page=2');
       // Scheme-like text in a password is included in its masked span.
       expect(redactUrl('redis://se://$secret@h'), 'redis://se:***@h');
@@ -694,48 +823,56 @@ void main() {
       }
     });
 
-    test('1 MiB of each shape takes one pass', () {
-      const mib = 1024 * 1024;
-      for (final url in [
-        'https://h/p?${'a=b&' * (mib ~/ 4)}',
-        'https://h/p?${'a=b;' * (mib ~/ 4)}token=$secret',
-        'https://${'u' * mib}:$secret@h/db',
-        'https://h/${'a@' * (mib ~/ 2)}',
-        'pgsql://u:${'/' * mib}$secret@h',
-        'https://h/p#${'x=1&' * (mib ~/ 4)}',
-        'https://h/p?${'%ZZ' * (mib ~/ 3)}token=$secret',
-      ]) {
-        final watch = Stopwatch()..start();
-        final masked = redactUrl(url);
-        expect(watch.elapsed, lessThan(const Duration(seconds: 2)));
-        expect(masked, isNot(contains(secret)), reason: url.substring(0, 40));
-      }
-    });
+    group('one pass up to 1 MiB of', () {
+      void onePass(
+        String name,
+        String Function(int n) build,
+        String Function(String text) redact,
+      ) => test(name, () async {
+        const mib = 1 << 20;
+        // How the processor time of this isolate grows with the text: an
+        // eighth first, where quadratic work ends soon.
+        for (final size in [mib ~/ 8, mib]) {
+          await expectLinear(size, within: const Duration(seconds: 2), (n) {
+            final text = build(n);
+            return () => redact(text);
+          });
+        }
+        expect(redact(build(mib)), isNot(contains(secret)));
+      }, timeout: const Timeout(Duration(minutes: 2)));
 
-    test('1 MiB of URLs side by side or nested takes one pass', () {
-      const mib = 1024 * 1024;
-      for (final text in [
-        '${'a://' * (mib ~/ 4)}u:$secret@h',
-        'pgsql://u:$secret@h' * (mib ~/ 20),
-        '${'x://h:1/' * (mib ~/ 8)}u:$secret@h',
-        '${'a://b/' * (mib ~/ 6)}c:$secret@h',
-        'https://h/p?next=${'a://' * (mib ~/ 4)}&token=$secret',
-        '${'x://a/b:c@d;' * (mib ~/ 12)}x://a/app:$secret@h',
-      ]) {
-        final watch = Stopwatch()..start();
-        final masked = redactUrlInText(text);
-        expect(watch.elapsed, lessThan(const Duration(seconds: 2)));
-        expect(masked, isNot(contains(secret)), reason: text.substring(0, 40));
-      }
-      for (final url in [
-        'https://h:1/${'a://' * (mib ~/ 4)}u:$secret@h',
-        'https://h/r/${'x://a/b:c@d/' * (mib ~/ 12)}x://u:$secret@h',
-      ]) {
-        final watch = Stopwatch()..start();
-        final masked = redactUrl(url);
-        expect(watch.elapsed, lessThan(const Duration(seconds: 2)));
-        expect(masked, isNot(contains(secret)), reason: url.substring(0, 40));
-      }
+      final urls = <String, String Function(int)>{
+        'pairs': (n) => 'https://h/p?${'a=b&' * (n ~/ 4)}',
+        'pairs split by `;`, a token last': (n) =>
+            'https://h/p?${'a=b;' * (n ~/ 4)}token=$secret',
+        'a user name': (n) => 'https://${'u' * n}:$secret@h/db',
+        '@ in a path': (n) => 'https://h/${'a@' * (n ~/ 2)}',
+        'slashes in a password': (n) => 'pgsql://u:${'/' * n}$secret@h',
+        'pairs in a fragment': (n) => 'https://h/p#${'x=1&' * (n ~/ 4)}',
+        'broken escapes, a token last': (n) =>
+            'https://h/p?${'%ZZ' * (n ~/ 3)}token=$secret',
+        'schemes in a path': (n) =>
+            'https://h:1/${'a://' * (n ~/ 4)}u:$secret@h',
+        'nested URLs with user info': (n) =>
+            'https://h/r/${'x://a/b:c@d/' * (n ~/ 12)}x://u:$secret@h',
+      };
+      final texts = <String, String Function(int)>{
+        'schemes before one authority': (n) =>
+            '${'a://' * (n ~/ 4)}u:$secret@h',
+        'URLs side by side': (n) => 'pgsql://u:$secret@h' * (n ~/ 20),
+        'URLs with a port, a password last': (n) =>
+            '${'x://h:1/' * (n ~/ 8)}u:$secret@h',
+        'URLs with a path, a password last': (n) =>
+            '${'a://b/' * (n ~/ 6)}c:$secret@h',
+        'schemes in a pair': (n) =>
+            'https://h/p?next=${'a://' * (n ~/ 4)}&token=$secret',
+        'URLs split by `;`': (n) =>
+            '${'x://a/b:c@d;' * (n ~/ 12)}x://a/app:$secret@h',
+      };
+      urls.forEach((name, build) => onePass(name, build, redactUrl));
+      texts.forEach(
+        (name, build) => onePass('$name, in text', build, redactUrlInText),
+      );
     });
   });
 

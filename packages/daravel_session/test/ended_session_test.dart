@@ -9,9 +9,11 @@ import 'package:test/test.dart';
 
 /// A session that ended while another request ran with it: the slower one
 /// must not bring it back, and what worked for parallel requests before
-/// still does. In every driver, and with a handler of the application's own.
+/// still does. In every driver, and with a handler of the application's own;
+/// what is kept in the database on PostgreSQL too, with `DARAVEL_TEST_PG`.
 void main() {
-  const drivers = <String, Map<String, String>>{
+  final pg = Platform.environment['DARAVEL_TEST_PG'];
+  final drivers = <String, Map<String, String>>{
     'file': {'SESSION_DRIVER': 'file'},
     'database': {'SESSION_DRIVER': 'database'},
     'array': {'SESSION_DRIVER': 'array'},
@@ -29,26 +31,44 @@ void main() {
       'SESSION_STORE': 'process',
     },
     'a handler that cannot replace': {'SESSION_DRIVER': 'plain'},
+    if (pg != null && pg.isNotEmpty) ...{
+      'database on PostgreSQL': {'SESSION_DRIVER': 'database', ..._onPg(pg)},
+      'cache, database store on PostgreSQL': {
+        'SESSION_DRIVER': 'cache',
+        'SESSION_STORE': 'database',
+        ..._onPg(pg),
+      },
+    },
   };
 
   for (final MapEntry(key: driver, value: env) in drivers.entries) {
-    group(driver, () {
+    final onPg = env['DB_CONNECTION'] == 'pgsql';
+    group(driver, tags: onPg ? 'integration' : null, () {
       late Application app;
       late Map<String, Completer<void>> gates;
       late Map<String, Completer<void>> entered;
 
-      setUp(() async {
+      Future<void> start([Map<String, String> more = const {}]) async {
         gates = {};
         entered = {};
         final base = Directory.systemTemp.createTempSync('daravel_ended');
         addTearDown(() => base.deleteSync(recursive: true));
-        app = _app(base.path, env, (gate) async {
+        final started = app = _app(base.path, {...env, ...more}, (gate) async {
           entered[gate]?.complete();
           await gates[gate]?.future;
         });
         await app.boot();
-        addTearDown(app.shutdown);
-        await app.run(() async {
+        addTearDown(started.shutdown);
+        await started.run(() async {
+          if (onPg) {
+            addTearDown(
+              () => started.run(
+                () => DB.statement('DROP SCHEMA IF EXISTS $_schema CASCADE'),
+              ),
+            );
+            await DB.statement('DROP SCHEMA IF EXISTS $_schema CASCADE');
+            await DB.statement('CREATE SCHEMA $_schema');
+          }
           await App.make<Migrator>().run();
           for (final name in ['Ann', 'Bob']) {
             await DB.table('users').insert({
@@ -58,7 +78,9 @@ void main() {
             });
           }
         });
-      });
+      }
+
+      setUp(start);
 
       Future<Response> get(String path, _Jar jar) => jar.send(app, path);
 
@@ -196,6 +218,71 @@ void main() {
         }
       });
 
+      test('also with several guards, whose session moves meanwhile', () async {
+        // One guard after the other, and `session.invalidate()` at the end
+        // or alone.
+        for (final path in ['/logout', '/logout-both', '/invalidate']) {
+          for (final logoutLast in [true, false]) {
+            final jar = _Jar();
+            await get('/login?id=1', jar);
+            await get('/login-admin?id=2', jar);
+            expect(await body('/who-all', jar), 'web 1 admin 2');
+            final (moving, out) = (jar.copy(), jar.copy());
+            final logout = await slow('$path?gate=a', out);
+            final move = await slow('/regenerate-at-once?gate=b', moving);
+            for (final finish in logoutLast ? [move, logout] : [logout, move]) {
+              expect((await finish()).status, 200);
+            }
+            final reason = '$path, logout last: $logoutLast';
+            expect(await body('/who-all', moving), 'guest', reason: reason);
+            expect(await body('/who-all', out), 'guest', reason: reason);
+          }
+        }
+      });
+
+      test('a guard that stays logged in keeps its session', () async {
+        final jar = _Jar();
+        await get('/login?id=1', jar);
+        await get('/login-admin?id=2', jar);
+        await get('/put?key=cart&value=full', jar);
+        await get('/logout-guard-only', jar);
+        expect(await body('/who-all', jar), 'admin 2');
+        expect(await body('/value?key=cart', jar), 'full');
+      });
+
+      test('a new id in a transaction that rolls back', () async {
+        // The store of the session is in the transaction: what the guide says
+        // of the `database` driver and the `database` cache store.
+        final undone = driver.contains('database');
+        for (final (what, who) in [
+          ('regenerate', 'web 1'),
+          ('login', 'web 2'),
+          ('invalidate', 'guest'),
+        ]) {
+          final jar = _Jar();
+          await get('/login?id=1', jar);
+          final old = jar.copy();
+          final response = await get('/rolled-back?do=$what&id=2', jar);
+          final lost = undone && what == 'regenerate';
+          expect(
+            response.headers.all('set-cookie'),
+            lost ? isEmpty : isNotEmpty,
+            reason: what,
+          );
+          expect(
+            await body('/value?key=note', jar),
+            lost ? 'none' : 'failed',
+            reason: what,
+          );
+          expect(await body('/who-all', jar), who, reason: what);
+          expect(
+            await body('/who-all', old),
+            undone ? 'web 1' : 'guest',
+            reason: 'the old id after $what',
+          );
+        }
+      });
+
       test('but not the login of another user there', () async {
         final jar = _Jar();
         await get('/login?id=1', jar);
@@ -219,7 +306,68 @@ void main() {
         expect(await body('/who', jar), 'web 1');
       });
 
-      if (driver == 'database') {
+      for (final mode in ['observe', 'enforce']) {
+        test('a request that goes on after its timeout does not undo a logout '
+            '(HTTP_CANCEL_ON_TIMEOUT=$mode)', () async {
+          await start({'HTTP_CANCEL_ON_TIMEOUT': mode});
+          for (final work in ['put', 'regenerate', 'regenerate-first']) {
+            final jar = _Jar();
+            await get('/login?id=1', jar);
+            final stolen = jar.copy();
+            final finish = await slow('/timed?gate=a&work=$work', jar.copy());
+            // Answered while its work still waits.
+            await Future<void>.delayed(const Duration(milliseconds: 350));
+            await get('/logout', jar);
+            final late = await finish();
+            await Future<void>.delayed(const Duration(milliseconds: 50));
+
+            expect(late.status, 503, reason: work);
+            expect(late.headers.all('set-cookie'), isEmpty, reason: work);
+            expect(await body('/who', stolen), 'guest', reason: work);
+            expect(await body('/who', jar), 'guest', reason: work);
+          }
+        });
+
+        test('a logout called after the timeout of its request does not '
+            'happen (HTTP_CANCEL_ON_TIMEOUT=$mode)', () async {
+          await start({'HTTP_CANCEL_ON_TIMEOUT': mode});
+          final jar = _Jar();
+          await get('/login?id=1', jar);
+          final finish = await slow('/timed?gate=a&work=logout', jar);
+          await Future<void>.delayed(const Duration(milliseconds: 350));
+          final late = await finish();
+          await Future<void>.delayed(const Duration(milliseconds: 50));
+
+          expect(late.status, 503);
+          expect(await body('/who', jar), 'web 1');
+        });
+      }
+
+      for (final mode in ['observe', 'enforce']) {
+        test('a logout that goes on after its timeout ends the session '
+            '(HTTP_CANCEL_ON_TIMEOUT=$mode)', () async {
+          await start({'HTTP_CANCEL_ON_TIMEOUT': mode});
+          final jar = _Jar();
+          await get('/login?id=1', jar);
+          final stolen = jar.copy();
+          final finish = await slow('/logout-timed?gate=token', jar);
+          await Future<void>.delayed(const Duration(milliseconds: 350));
+          expect((await finish()).status, 503);
+          await Future<void>.delayed(const Duration(milliseconds: 50));
+          expect(await body('/who', stolen), 'guest');
+        });
+      }
+
+      test('session.invalidate() ends the session for cancelled work '
+          'too', () async {
+        final jar = _Jar();
+        await get('/login?id=1', jar);
+        final stolen = jar.copy();
+        await get('/invalidate-cancelled', jar);
+        expect(await body('/who', stolen), 'guest');
+      });
+
+      if (env['SESSION_DRIVER'] == 'database') {
         test('one row per user is enough to change the id', () async {
           await app.run(
             () => DB.statement(
@@ -657,6 +805,15 @@ final class _Jar {
   }
 }
 
+/// A schema of its own: other test files use the same database.
+const String _schema = 'daravel_ended_session';
+
+Map<String, String> _onPg(String url) => {
+  'DB_CONNECTION': 'pgsql',
+  'DB_URL': url,
+  'DB_SEARCH_PATH': _schema,
+};
+
 Application _app(
   String base,
   Map<String, String> env,
@@ -668,7 +825,6 @@ Application _app(
       'AUTH_GUARD': 'web',
       'APP_KEY': 'base64:AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=',
       'DB_DATABASE': ':memory:',
-      'SESSION_LOTTERY': '0,100',
       ...env,
     })
     .withLogLevel(LogLevel.emergency)
@@ -713,6 +869,43 @@ Application _app(
             request.session.regenerateToken();
             return 'out';
           })
+          ..get('/rolled-back', (Request request) async {
+            final session = request.session;
+            await expectLater(
+              DB.transaction(() async {
+                await switch (request.query['do']) {
+                  'regenerate' => session.regenerate(destroy: true),
+                  'login' => guard('web').login(await user(request)),
+                  _ => session.invalidate(),
+                };
+                throw StateError('rolls back');
+              }),
+              throwsStateError,
+            );
+            session.flash('note', 'failed');
+            return 'done';
+          })
+          ..get('/logout-both', (Request request) async {
+            await wait(request.query['gate']);
+            await guard('web').logout();
+            await guard('admin').logout();
+            await request.session.invalidate();
+            return 'out';
+          })
+          ..get('/invalidate', (Request request) async {
+            await wait(request.query['gate']);
+            await request.session.invalidate();
+            return 'out';
+          })
+          ..get('/logout-timed', (_) async {
+            await guard('web').logout();
+            return 'out';
+          }).timeout(const Duration(milliseconds: 300))
+          ..get('/invalidate-cancelled', (Request request) async {
+            final token = CancellationToken()..cancel('no longer wanted');
+            await token.run(request.session.invalidate);
+            return 'out';
+          })
           ..get('/logout-guard-only', (_) async {
             await guard('web').logout();
             return 'out';
@@ -723,6 +916,23 @@ Application _app(
             request.session.put('slow', request.query['gate']);
             return 'slow $id';
           })
+          ..get('/timed', (Request request) async {
+            final work = request.query['work'];
+            await Auth.guard('web').id();
+            if (work == 'regenerate-first') {
+              await request.session.regenerate();
+            }
+            await wait(request.query['gate']);
+            if (work == 'logout') {
+              await guard('web').logout();
+              await request.session.invalidate();
+            }
+            if (work == 'regenerate') {
+              await request.session.regenerate(destroy: true);
+            }
+            request.session.put('slow', work);
+            return 'late';
+          }).timeout(const Duration(milliseconds: 300))
           ..get('/regenerate', (Request request) async {
             await wait(request.query['gate']);
             await request.session.regenerate(destroy: true);

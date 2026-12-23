@@ -6,6 +6,8 @@ import 'package:daravel/daravel.dart';
 import 'package:daravel/src/validation/php_compare.dart';
 import 'package:test/test.dart';
 
+import '../support/growth.dart';
+
 /// `phpNumeric` (behind `distinct` and `in_array`) and the digit rules
 /// read their value one code unit at a time. The regular expressions they
 /// used before kept a backtracking entry per repeat and threw a
@@ -170,21 +172,6 @@ void main() {
     }
   });
 
-  // Growth: the fastest of three at n, 8n and 64n characters; linear is 8
-  // per step.
-  Future<int> fastest(
-    Map<String, Object?> data,
-    Map<String, Object> rules,
-  ) async {
-    var best = 1 << 62;
-    for (var i = 0; i < 3; i++) {
-      final watch = Stopwatch()..start();
-      await Validator(data, rules).run();
-      best = min(best, watch.elapsedMicroseconds);
-    }
-    return best;
-  }
-
   for (final (name, make) in [
     (
       'distinct',
@@ -208,14 +195,12 @@ void main() {
           (<String, Object?>{'f': v}, <String, Object>{'f': 'min_digits:5'}),
     ),
   ]) {
-    test('$name grows linearly', () async {
-      const n = 8000;
-      final times = <int>[];
-      for (final size in [n, 8 * n, 64 * n]) {
-        final (data, rules) = make('1' * size);
-        times.add(await fastest(data, rules));
-      }
-      expect(times[2] / max(times[1], 2000), lessThan(32), reason: '$times');
-    });
+    test(
+      '$name grows linearly',
+      () => expectLinear(512000, (n) {
+        final (data, rules) = make('1' * n);
+        return () => Validator(data, rules).run();
+      }),
+    );
   }
 }

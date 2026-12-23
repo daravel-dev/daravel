@@ -266,6 +266,21 @@ What does not change:
 `Cast.dateIn` a `DateTime` accessor, and leaves the `casts:` map as it is
 written.
 
+PostgreSQL's `infinity` and `-infinity`, in a `date`, `timestamp` or
+`timestamptz`, are not dates a `DateTime` can hold. A row gives them as text,
+`'infinity'`, as PDO does, also inside an array beside its `DateTime`s. A date
+cast throws a `FormatException` for them, as Carbon does in Laravel, and so
+does `toJson` of that model. For a column that holds them, leave the cast out,
+or say what they mean to the application:
+
+```dart
+// Never ends: null.
+'ends_at': Cast.custom<Object>(
+  get: (raw) => raw == 'infinity' ? null : Cast.dateTime.get(raw),
+  set: Cast.dateTime.set,
+),
+```
+
 ## Drivers and connections
 
 Each database client is a package. MySQL and MariaDB already work this way.
@@ -697,10 +712,13 @@ databases.
 
 ### Statement timeouts on MySQL and MariaDB
 
-`DB_QUERY_TIMEOUT` (30 s) bounds each statement. On MySQL and MariaDB the
-server enforces it: each pooled connection sets it once, with no second
-connection to the server. A statement the timeout stops fails with
-`StatementTimeoutException` (as the `previous` of the `QueryException`)
+`DB_QUERY_TIMEOUT` (30 s) bounds each statement, except a script run with
+`DB.unprepared` on PostgreSQL: only the timeout of the job or request that
+runs it, or a `SET statement_timeout` in the script, ends that one. On
+MySQL and MariaDB the server enforces it: each pooled connection sets it
+once, with no second connection to the server. A statement the timeout
+stops fails with `StatementTimeoutException` (as the `previous` of the
+`QueryException`)
 and is never retried. In `server` mode with a timeout of 1.5 s or more,
 the default among them, a wait for a row lock ends before that, with
 error 1205, which is retried (see below).
@@ -711,7 +729,10 @@ error 1205, which is retried (see below).
 | `client` | `KILL QUERY` through a second connection, as before | For a database user that may not `SET SESSION` these variables; the driver also falls back to it, with one warning, when the server refuses |
 
 Inside a transaction only the server bounds a statement: a client timeout
-would leave the `ROLLBACK` queued behind it. Each connection also sets
+would leave the `ROLLBACK` queued behind it. The timeout of the job or request
+a statement belongs to works in both modes, inside a transaction too: `KILL
+QUERY` through a second connection stops the statement
+([Operations](operations.md#requests-past-their-timeout)). Each connection also sets
 `innodb_lock_wait_timeout` (the server's default is 50 s), so a statement
 waiting for a row lock, a write or a locking read (`lockForUpdate`,
 `sharedLock`), fails with error 1205, which `transaction(attempts:)`
@@ -829,6 +850,60 @@ and a Daravel app can share one ledger. Commands: `migrate`,
 row, unless it overrides `bool get withinTransaction` with false
 (Laravel's `$withinTransaction`).
 
+Only one process at a time migrates a database. `migrate`,
+`migrate:rollback`, `migrate:reset` and `migrate:fresh` hold a lock of the
+database from beginning to end, so when two releases start at once, or every
+container runs `migrate` as it starts, the second waits and then finds
+nothing to migrate. It waits up to `DB_MIGRATION_LOCK_TIMEOUT` seconds (60);
+then the command fails with exit code 1 and has changed nothing. Give it more
+than your longest migration takes, `0` to fail at once, or `off` for no lock.
+In code the lock is in `Migrator`; `migrator.locked(...)` keeps it between
+several steps. Seeding (`--seed`) runs after the lock is released.
+
+| Database | The lock |
+| --- | --- |
+| PostgreSQL | An advisory lock (`pg_try_advisory_xact_lock`) in a transaction that stays open, idle, on a connection of its own, one key per schema |
+| MySQL, MariaDB | `GET_LOCK` on a connection of its own, one name per database |
+| SQLite | An exclusive lock on an empty file beside the database, `database.sqlite-migrate`, which stays there; an in-memory database needs none |
+
+- On PostgreSQL applications or tenants that share a database, each with its
+  own schema (`DB_SEARCH_PATH`), migrate at the same time. The schema is the
+  one the `migrations` table is created in, the first of the search path that
+  exists.
+- On SQLite every user that migrates has to be able to write
+  `database.sqlite-migrate` and its directory. A run that may not is refused
+  and names the file: a file that `root` left behind is the usual case.
+- The lock's connection comes on top of `DB_POOL_SIZE`: a migration works with
+  a pool of one, and the server has to accept one connection more.
+- A process that is killed leaves no lock behind: the lock ends with its
+  connection. The server may still be running the last statement of the killed
+  process, though; look before you start a long `CREATE INDEX` again.
+- A host that vanishes (power, network) closes no connection. PostgreSQL,
+  MySQL and MariaDB end the lock after five minutes in which they heard
+  nothing; a live process answers for itself every 30 seconds. A migration
+  that computes for five minutes without awaiting anything is silent too:
+  the command then stops before the next migration.
+- When the lock's connection breaks during a migration, that migration
+  finishes and the command stops before the next one.
+- PgBouncer in transaction mode is safe, because the lock belongs to a
+  transaction and not to a session; its `idle_transaction_timeout`, when set,
+  has to be longer than your migrations. Its pool needs two server
+  connections for each release that migrates, one for the lock and one for the
+  migrations, and one more for each that waits: ten tenants with a schema of
+  their own that migrate at once need twenty. With a single one `migrate`
+  fails within 10 seconds (in session mode after `DB_MIGRATION_LOCK_TIMEOUT`)
+  and has changed nothing: raise `default_pool_size`, migrate past PgBouncer, or
+  set `DB_MIGRATION_LOCK_TIMEOUT=off`. In statement mode no transaction works,
+  the lock's included: migrate past PgBouncer.
+- `GET_LOCK` is known to one server only: migrate through one node of a
+  Galera cluster. A cluster that refuses it (`pxc_strict_mode=ENFORCING`)
+  needs `off`. Migrate against the primary, never a read replica: a replica
+  has locks of its own.
+
+Laravel's `migrate --isolated` is opt-in, covers `migrate` only, keeps its
+lock in the cache (which the servers must share) for an hour at most, and
+the second command ends at once, with success, while the first still works.
+
 On SQLite, a change `ALTER TABLE` cannot make (`change()`, a new unique
 column or foreign key, ...) rebuilds the table: Daravel copies the rows
 aside, drops the table, creates it again and copies the rows back. With
@@ -848,6 +923,49 @@ whose children have rows with an `ON DELETE` action now gets the
 the child rows first, or write that test with `test` and
 `migrateFresh()` (Laravel's `DatabaseMigrations`), which wraps no
 transaction.
+
+A rebuild changes what the migration names and keeps the rest of the table
+as it was written, where Laravel keeps the columns, the primary key, the
+foreign keys and the columns of the indexes:
+
+- Indexes are created again from their own SQL, with their `WHERE`,
+  expressions, `DESC` and `COLLATE`; triggers too. Views stay.
+- `CHECK` (the values of an `enumeration` too), `COLLATE`, `UNIQUE`,
+  composite primary keys, foreign keys with their actions, `STRICT` and
+  `WITHOUT ROWID` stay, and so do rowids and the `AUTOINCREMENT` counter.
+- `change()` states the type, `nullable()`, the default and
+  `autoIncrement` of a column again, as in Laravel. Its primary key,
+  `UNIQUE`, foreign key, collation and `CHECK`s stay; only the list of an
+  `enumeration` is replaced.
+- `renameColumn` renames the column in indexes, triggers, views and the
+  foreign keys of other tables. In a rebuild it needs SQLite 3.25.
+- `dropColumn` drops the indexes, `UNIQUE`s and foreign keys that have the
+  column. When an index reads it in its `WHERE` or in an expression, or a
+  trigger or a view reads it, the change fails with a `StateError` that
+  names the object and changes nothing: drop that object first (an index
+  also in the same change), and create it again afterwards. A column of a
+  composite primary key cannot be dropped.
+
+When a rebuild fails, for example on a row the new table refuses, the
+table is as it was before. Virtual tables cannot be rebuilt.
+
+On PostgreSQL the values of an `enumeration` are a `CHECK` of the table.
+`enumeration(...).change()` replaces it, which fails with `23514` when a row
+has a value the new list leaves out, and `change()` to another type drops
+it. Daravel knows its constraint by the column (`VARCHAR(255)`), the
+automatic name (`<table>_<column>_check`) and the content, no more than a
+list of values. A constraint under another name stays, and has to be dropped
+or changed in the migration, and so does the check of a table or column that
+was renamed in an earlier change, which keeps the name it was made with. A
+list of your own on a `string` column that you added without a name
+(`ADD CHECK (kind IN ('x', 'y'))`) looks the same as Daravel's and is dropped
+by a `change()` of that column. To keep it, give it another name in a new
+migration dated before the change
+(`ALTER TABLE posts RENAME CONSTRAINT posts_kind_check TO posts_kind_known`),
+or add it again in a new one after a change that has run. Editing a migration
+that production has run helps new databases only. When a list goes and none
+takes its place, `migrate` prints the constraint and the statement that puts
+it back. More in [Upgrading](upgrading.md#postgresql).
 
 ### Generated columns
 
@@ -1079,6 +1197,10 @@ application no longer accepts, say an accessor whose type changed, is
 repaired by syncing again.
 
 - `--check` writes nothing and exits 1 when a model is out of date (CI).
+- A model whose table does not exist cannot be synced: the run says so,
+  writes the others and exits 1, so run `dartisan migrate` first, in CI too.
+  It reads the default connection; a model with a `connection:` of its own
+  is skipped when its table is not there, and that is no failure.
 - A generated column (`ColumnInfo.generation`) gets a getter and a `cols`
   entry, but no setter and no `createWith`, `makeWith`, `fillWith` or
   `updateWith` parameter: the database computes it and refuses a value
@@ -1240,7 +1362,7 @@ if (DB.inApplicationTransaction) {
 ```
 
 Dart can run several things at once inside one transaction, which PHP
-cannot, so two rules keep it safe:
+cannot, so three rules keep it safe:
 
 - Nested transactions started together (`Future.wait([DB.transaction(...),
   DB.transaction(...)])`) run one after the other, because savepoints on a
@@ -1255,6 +1377,19 @@ cannot, so two rules keep it safe:
   `await` every query inside `DB.transaction`; `dartisan lint`
   (`unawaited_in_db_transaction`) points out the ones that are not,
   including `unawaited(...)` and `.ignore()`.
+  A nested `DB.transaction` still open when the body around it returns
+  rolls that body back too: `DB.transaction` throws a `StateError` naming
+  the open savepoint, runs the rollback callbacks and sends no job, because
+  the nested work has no outcome yet.
+- The callbacks of a nested transaction (`DB.afterRollback`, and
+  `afterCommit` in a `refreshDatabase` test) run first: later queries and
+  nested transactions of the body around it wait until they have ended. So
+  do not wait in a callback, or in a transaction it starts, for work of that
+  body (a query, a `Cache.remember` it has begun, a nested transaction, a
+  server the test started that reads the database): each waits for the
+  other, until the `timeout:` of the transaction or for ever. `await` a
+  transaction that a callback starts, and do what needs the body after the
+  nested `DB.transaction` has returned.
 
 A transaction holds its connection until it ends, so a body waiting on a
 slow external call can empty the pool. `DB.transaction(fn, timeout:
@@ -1359,6 +1494,103 @@ final same = await Post.query()
     .get();
 ```
 <!-- /include -->
+
+### Selling the last one once
+
+Two buyers who read `stock` at the same moment both see 1, so a check in
+Dart before the update sells the product twice. Put the condition into the
+`UPDATE`: the database checks and subtracts in one step, one buyer after the
+other.
+
+<!-- include: packages/daravel/test/docs/database_examples_test.dart#conditional-decrement -->
+```dart
+Future<Order> placeOrder(User user, Product product, int quantity) =>
+    DB.transaction(() async {
+      final changed = await Product.query()
+          .where(Product.cols.id.eq(product.id))
+          .where(Product.cols.stock.gte(quantity))
+          .decrement(Product.cols.stock, quantity);
+      abortIf(changed == 0, 409, 'Not enough in stock.');
+
+      return Order.create({
+        'user_id': user.id,
+        'total': product.price * quantity,
+      });
+    });
+```
+<!-- /include -->
+
+`increment` and `decrement` on a query return the number of rows they
+changed, as in Laravel: here 1 when the stock was enough, and 0 when it was
+not (or the product is gone). `abortIf` throws, so the transaction rolls
+back and no order is written. Three more things to know:
+
+- Validate that `quantity` is at least 1 (`Rules.required().integer().min(1)`):
+  a negative one passes the condition and adds stock.
+- `product.decrement('stock')` on a model has no such condition.
+- `product.stock` still holds the value read before; `await
+  product.refresh()` reads the new one.
+
+### Updating or deleting some of the rows
+
+`update`, `increment`, `decrement` and `delete` on a query write the rows of
+its own table that `get()` would return: a `limit` with its order, an
+`offset` and the joins count, on `DB.table(...)`, on model queries (soft
+deletes, `restore` and `forceDelete` too) and on relation queries.
+
+<!-- include: packages/daravel/test/docs/database_examples_test.dart#some-of-the-rows -->
+```dart
+// The oldest draft, and no other.
+final deleted = await Post.query()
+    .where(Post.cols.published.eq(false))
+    .orderBy(Post.cols.id)
+    .limit(1)
+    .delete();
+// The posts of one author, found through another table.
+final published = await Post.query()
+    .join('users', 'users.id', '=', 'posts.user_id')
+    .where(User.cols.email.eq('budi@example.com'))
+    .update({'published': true});
+```
+<!-- /include -->
+
+| Database | With a limit | With a join |
+| :-- | :-- | :-- |
+| MySQL, MariaDB | `DELETE ... ORDER BY ... LIMIT` | `DELETE posts FROM posts INNER JOIN ...` |
+| SQLite | the rows by their `_rowid_`, from a subquery | the same |
+| PostgreSQL | the rows by `tableoid` and `ctid`, from a subquery that locks them | the same |
+
+What the statement cannot honour throws an `UnsupportedError`, and nothing is
+written:
+
+- `groupBy`, `having`, `union`, `fromSub`, `distinct` with a limit or an
+  offset, and `lockForUpdate` or `sharedLock` with a join;
+- a limit or an offset with an order by the number of a selected column
+  (`orderByRaw('1')`), or by a selected alias beside an aggregate;
+- over a join, a value for a column of another table
+  (`update({'users.name': 'x'})`): only the query's own table is written;
+- on MySQL and MariaDB, `offset`, a limit with a join, and a limit with an
+  order by a selected alias (`withCount`);
+- on PostgreSQL, `rightJoin`.
+
+Read the keys first in these cases (`pluck('id')`), and write the rows with
+`whereIn('id', keys)`. A SQLite table made `WITHOUT ROWID` has no `_rowid_`: a
+limit or a join on it is a `QueryException` that names that column. An order
+without a limit or an offset is left out, and the selected columns are only
+read when the order names one.
+
+Workers that claim rows with `where(...).limit(10).update(...)` at the same
+time take different rows. PostgreSQL needs two statements for a write with a
+limit, an offset or a join, in one transaction: the first locks the rows, the
+second writes them. Inside `DB.transaction` they run in a savepoint.
+
+Three things the query builder cannot see. A SQLite table that declares a
+column of its own named `_rowid_` hides the row's address: a limit or a join
+writes every row with the same value there. A PostgreSQL foreign table over a
+partitioned remote table has the same address for rows of different
+partitions. And a selected function that returns several rows (`unnest`) does
+not count: a limit counts the rows of the table. Write by key in these cases
+too.
 
 ## Matching a pattern
 
@@ -1575,11 +1807,13 @@ final nearest = await Document.query()
 `orderByVectorDistance` and `selectVectorDistance` are the parts of it. `Cast.vector`
 reads the column as a `List<double>`.
 
-On MariaDB, read a vector with `selectVector`. The client reads the column's bytes
-as text, so a plain `SELECT *` does not keep them:
+A plain `SELECT *` reads the column too. On MariaDB the row then holds the vector's
+bytes (little-endian float32), which `Cast.vector` reads; without the cast,
+`selectVector` gives the vector as text there (`[0.9,0.1,0]`), rounded to six
+significant digits:
 
 ```dart
-final document = await Document.query()
+final row = await DB.table('documents')
     .selectVector('embedding')
     .where('id', id)
     .first();
@@ -1609,6 +1843,15 @@ await DB.unprepared('''
 
 Nothing is bound in `DB.unprepared`, so never put input in its SQL;
 `dartisan lint` flags interpolation there as everywhere else.
+
+A transaction that a script or a procedure (`CALL`) starts must end in the
+same call; `DB.transaction` is the way to spread one over several. Outside
+`DB.transaction`, PostgreSQL rolls back one left open, and the call fails.
+MySQL and MariaDB roll it back only when a `DB.unprepared` script fails. A
+script that ends without its `COMMIT`, or a procedure that returns or fails
+before its own, leaves the transaction open on the pooled connection, for
+whichever query gets that connection next. On
+SQLite, which has one connection, it stays open for the queries that follow.
 
 The placeholders of raw SQL with bindings (`?`, `:name`) are found by a
 scan that knows quotes but not MySQL's backslash escape (`'it\'s'`) or
@@ -1703,6 +1946,11 @@ errors) run the whole callback again. When an exception implements
 attempts it waits a random 2 to 250 ms, holding no connection, so isolates that
 collided do not collide again. A frozen test clock retries at once.
 
+Load the models you change inside the callback. A rollback undoes the rows, not
+the objects: a model loaded outside counts as saved after the first attempt, so
+in the second its `save()` finds nothing to write and the transaction commits
+without the change, while `n = n + 1` is counted twice.
+
 On MySQL and MariaDB, a deadlock (and error 1020 on MariaDB 11.6 or newer, for a
 row changed since the transaction first read) undoes the whole transaction, so
 catch it around `DB.transaction`, not inside: after it, every later statement
@@ -1743,9 +1991,8 @@ server gives a number again once its session is gone:
   backend only when all three still match. A backend that started then but
   carries another name now serves another client, as behind a pooler such
   as PgBouncer: nothing of that connection is ended, then or later, and the
-  supervisor logs one warning saying so. That statement also reads the name
-  the backend carries now, so no second statement can hold the warning
-  back.
+  supervisor logs one warning saying so. That statement itself tells that
+  the name changed, so no second statement can hold the warning back.
 - MySQL and MariaDB: an id holds the connection id, the server's identity
   (`@@server_uuid`, MariaDB's `@@server_uid`), the connection's tag and
   the user as the process list shows it (a user named
@@ -1858,7 +2105,16 @@ the isolate. `DB.listen`, `DB.listenTransactions` and
 When every pooled connection stays busy for `DB_CONNECT_TIMEOUT`, a query or
 transaction throws `PoolExhaustedException` (a `QueryException`) on
 PostgreSQL, MySQL and MariaDB: the pool is too small for the load, or
-transactions hold their connections too long, not a slow query.
+transactions hold their connections too long, not a slow query. A request
+that does not catch it is answered as [load
+shedding](deployment.md#load-shedding) answers, `503` with `Retry-After` and
+`{"message": "Service Unavailable"}` (with `APP_DEBUG=true`, the error page),
+and the log gets one line a second at most, which counts the others
+(`suppressed`). A client that retries a `503`
+by itself may repeat what the request did before the query that found no
+connection, as it may after any `5xx`: keep such writes in one transaction,
+which gets its connection first. In a job or a command it is an error like
+any other.
 
 For a time budget rather than single slow queries, Laravel's
 `whenQueryingForLongerThan` adds up the queries of each request, job or
@@ -2003,6 +2259,35 @@ with Laravel's sliding window and `page` numbers, `current_page_url` for
 simple pagination, and cursors encoded like Laravel's `Cursor::encode()` so
 a cursor issued by either framework works in the other. Use
 `withQueryString()` or `appends({...})` to keep extra query parameters.
+
+`paginate()` runs `COUNT(*)` for the total only when it has to. It reads
+the first page before it counts, and a first page that is not full (an
+empty one too) is every row there is, so its count is left out. Later pages
+are counted first, and so is a query with `groupBy`, `having`, `distinct`,
+a union, raw SQL in the selection or the order, or a row lock. Laravel
+always counts first; the JSON is the same. A test that expects an exact
+number of queries (`DB.withQueryCount`) sees one less for such a first page.
+
+The total is the number of rows the query returns over all pages. For
+`groupBy` it is the number of groups, for `having` what it keeps, and for
+`distinct` or a union the rows that are left: these are counted as
+`SELECT COUNT(*) FROM (<the query>)`. MySQL and MariaDB refuse such a
+subquery when it selects two columns of one name (`posts.id` and
+`users.id`, or, with `distinct()` or a union, `*` over a join): select the columns, with an alias for one
+of the two. Raw SQL that changes the number of rows is
+not seen, so write `distinct()`, not `selectRaw('DISTINCT kind')`. With
+`lockForUpdate()` or `sharedLock()` PostgreSQL locks the rows of the page
+only; MySQL and MariaDB lock every row they count, as in Laravel.
+
+`count()` and the other aggregates read a union, or a query with `having`,
+the same way: `sum('total')` adds up the `total` column of its rows, and
+its `limit` holds. Raw SQL (`sum(DB.raw('n * 2'))`) reads those rows too, and
+over a join without a `select()` they hold the columns of the query's own
+table alone: write `sum('item_id')`, or select what is summed. `distinct().count()` is the number of distinct rows.
+Laravel ignores the `distinct()` there and in the total of `paginate()`.
+After `groupBy()` alone, `count()` is the count of the first group, as in
+Laravel; the number of groups is `(await query.get()).length`, or the total
+of a page.
 
 For a read endpoint that serves raw columns, return
 `DB.table('users').orderBy('id').paginateJson(columns: ['id', 'name'])`.

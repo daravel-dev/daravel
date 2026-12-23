@@ -1,5 +1,5 @@
 <!-- source: testing.md -->
-<!-- sha256:cce5eadfc6f7 -->
+<!-- sha256:d317462c89d1 -->
 # Testing
 
 `package:daravel_test` menjalankan aplikasi Anda tanpa membuka socket:
@@ -38,6 +38,8 @@
   tidak ([Database](database.md#query)).
 - Fake: `Event.fake()`, `Queue.fake()`, `Storage.fake()`, dengan
   `assertDispatched`, `assertPushed`, ...
+- Gangguan: `Storm` membuat Redis, database, atau upstream gagal selama satu
+  test ([di bawah](#saat-ada-yang-gagal)).
 - Waktu: `freezeTime()`, `travel(duration)`, `travelTo(time)`; waktu domain
   membaca `Clock.now()`.
 - Command: `db.dartisan(commands, ['stock:report'])` menjalankan sebuah
@@ -52,7 +54,9 @@
   test seperti itu.
 
 Jalankan suite-nya dengan `dartisan test` (`--coverage` menulis
-`coverage/`).
+`coverage/`), atau bersama semua yang harus dilewati sebuah perubahan,
+termasuk format dan analisis, lewat
+[`dartisan check`](dartisan.md#memeriksa-perubahan).
 
 ### Aplikasi untuk test
 <!-- sha256:83582e0ed7da -->
@@ -125,6 +129,27 @@ bernama `mysql`, menjadi SQLite di memori):
 Nilai `DB_*` lain yang dibaca koneksi server (`DB_PORT`, `DB_USERNAME`,
 `DB_PASSWORD`) diambil dari `.env`, `.env.testing` atau environment proses
 kecuali `env` memberikannya.
+
+### Fake
+<!-- sha256:faafe371cc38 -->
+
+Laravel memanggil assertion pada facade (`Queue::assertPushed`). Di sini
+`Queue.fake()` mengembalikan fake-nya, dan assertion adalah method dari objek
+yang dikembalikan itu; tidak ada `Queue.assertPushed`:
+
+<!-- include: packages/daravel/test/docs/guide_examples_test.dart#queue-fake -->
+```dart
+final jobs = Queue.fake();
+await Queue.dispatch(const PublishPost(1)).onQueue('posts');
+jobs.assertPushed<PublishPost>((job) => job.postId == 1);
+```
+<!-- /include -->
+
+`Event.fake()`, `Mail.fake()`, dan `Notification.fake()` bekerja dengan cara
+yang sama. Semuanya berlaku untuk aplikasi pada scope saat ini, jadi panggil
+di dalam `app.run(...)` atau `db.test`. Untuk request dari `TestClient`:
+`final jobs = await app.run(() async => Queue.fake());`, lalu request-nya,
+lalu `jobs.assertPushed<PublishPost>()`.
 
 ## Path JSON
 <!-- sha256:863a0a4a5434 -->
@@ -356,6 +381,71 @@ header yang tidak bisa dikirim `HttpClient` (nilai non-ASCII, seperti pada
 fuzzing). Di bawah `refreshDatabase`, server berjalan di dalam transaksi
 milik test. Menjalankan suite dengan kedua cara di CI menangkap apa yang
 tidak terlihat oleh test di dalam proses.
+
+## Saat ada yang gagal
+<!-- sha256:60cd8a1a7bc5 -->
+
+Apa jawaban aplikasi saat Redis, database, atau penyedia pembayarannya mati,
+dan apakah aplikasi pulih tanpa di-restart? `Storm` membuat semuanya gagal di
+dalam test biasa, tanpa Docker, dan mengembalikannya saat test selesai:
+
+<!-- include: packages/daravel_redis/test/storm/guide_examples_test.dart#storm-redis -->
+```dart
+test('the shop goes on without its cache', () async {
+  final redis = await TestRedis.start();
+  final app = await bootTestApp(
+    createApp,
+    env: {'CACHE_STORE': 'redis', 'REDIS_URL': redis.url},
+  );
+  addTearDown(app.shutdown);
+  final client = TestClient(app);
+
+  final storm = await Storm.redisDown(redis);
+  (await client.get('/products')).assertOk();
+
+  await storm.end(); // Redis is back, and nobody restarted
+  (await client.get('/products')).assertOk();
+});
+```
+<!-- /include -->
+
+`TestRedis` adalah Redis kecil di dalam proses test, untuk cache beserta
+lock-nya, session, denylist JWT, dan `throttle`. Perintah lain (queue di
+Redis, `Cache.tags`) dijawab dengan error yang menyebut nama perintahnya:
+uji fitur itu di server sungguhan. `Storm.redisDown(redis, outage:
+RedisOutage.silent)` menerima koneksi tetapi tidak pernah menjawab, seperti
+server yang macet; perintah yang sudah dikirim baru dijalankan saat server
+kembali. `RedisOutage.dropped` langsung memutus koneksi. Pakai
+`REDIS_COMMAND_TIMEOUT` yang pendek untuk Redis yang diam.
+
+<!-- include: packages/daravel_redis/test/storm/guide_examples_test.dart#storm-others -->
+```dart
+final upstream = await Storm.hungUpstream(app, 'api.pay.test/*');
+(await client.post('/checkout')).assertStatus(503);
+expect(upstream.hits, 1);
+
+Storm.slowDatabase(app, 200.milliseconds);
+(await client.get('/orders')).assertOk();
+
+Storm.exhaustedPool(app);
+(await client.get('/orders')).assertStatus(503);
+```
+<!-- /include -->
+
+- `Storm.slowDatabase(app, delay)` menambahkan jeda pada setiap statement dan
+  pada awal setiap transaksi.
+- `Storm.exhaustedPool(app)` membuat tidak ada statement atau transaksi yang
+  mendapat koneksi, juga di SQLite dalam memori. Transaksi yang sudah dimulai
+  aplikasi tetap berjalan; transaksi milik `refreshDatabase` tidak dihitung.
+- `Storm.hungUpstream(app, pattern)` menerima request `Http` ke URL tersebut
+  dan tidak pernah menjawab, juga bila `Http.fake` punya jawaban untuknya,
+  sehingga yang terlihat adalah timeout yang dipasang kode Anda.
+
+`end()` mengakhiri gangguan sebelum test selesai; panggil sebelum
+`assertDatabaseHas`, yang juga akan menemui pool penuh. `hits` menghitung
+berapa kali aplikasi terkena gangguan itu, sehingga test yang tidak pernah
+mengenainya tidak lolos secara kebetulan; nilainya null untuk Redis yang
+menolak koneksi, karena di sana tidak ada yang menghitung.
 
 ## Di browser (Playwright)
 <!-- sha256:cf4a6745de13 -->

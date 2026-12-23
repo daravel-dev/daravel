@@ -327,7 +327,9 @@ final class NewCommand extends Command<int> {
       ..addFlag(
         'mcp',
         negatable: false,
-        help: 'Also write .mcp.json and AGENTS.md for AI coding agents.',
+        help:
+            'Also register the MCP server for AI coding agents (.mcp.json); '
+            'AGENTS.md is always written.',
       )
       ..addFlag(
         'force',
@@ -434,8 +436,10 @@ or create the project with the published CLI
     }
     if (r['mcp'] as bool) {
       installMcp(directory);
+    } else {
+      writeAgentGuidelines(directory);
     }
-    stdout.writeln('Created ${files.length} files in ${r.rest.first}.');
+    stdout.writeln('Created ${files.length + 1} files in ${r.rest.first}.');
     if (!(r['no-pub'] as bool)) {
       final pub = await Process.run(dartExecutable(), const [
         'pub',
@@ -499,14 +503,23 @@ linter:
     - prefer_final_locals
     - unawaited_futures
 
-# Opt-in Daravel lints, read by `dartisan lint` and `expectLintClean()`:
-# rules as a `Rules` chain, model columns as their typed tokens
-# (`User.cols.email`), and computed column names as `SqlIdentifier`s.
+# Opt-in Daravel lints, read by `dartisan lint` and `expectLintClean()`
+# (test/architecture_test.dart): rules as a `Rules` chain, model columns as
+# their typed tokens (`User.cols.email`), and computed column names as
+# `SqlIdentifier`s. `dartisan lint --fix` rewrites the strings. The first
+# two are a choice of style: set them to false to write strings, as in
+# Laravel. The third keeps a client's input out of SQL: leave it on.
 daravel_lints:
   diagnostics:
     string_validation_rule: true
     string_column_name: true
     prefer_sql_identifier: true
+
+# The same rules in the editor, as you type, come from a plugin:
+# https://pub.dev/packages/daravel_lints_plugin. It is not on by default:
+# `dart analyze` takes several seconds more with it, reports nothing when
+# the plugin cannot be downloaded, and takes its version apart from
+# pubspec.lock. `dartisan check` runs the rules without it.
 ''';
 
 const String _gitignore = r'''
@@ -540,6 +553,10 @@ APP_PORT=8000
 # CACHE_STORE, CACHE_LIMITER or QUEUE_UNIQUE_LOCK_STORE is not shared;
 # unset, production warns; false checks nothing
 # APP_CLUSTERED=
+# Near the container's memory limit, in percent of it: a warning in the log,
+# and a drain with exit code 12 for the process manager to start it again
+# SERVER_MEMORY_WARN_PERCENT=80
+# SERVER_MEMORY_RESTART_PERCENT=0
 # Load shedding: 503 + Retry-After while a worker's event loop is late, or
 # its queries keep waiting for a pooled database connection, by more than
 # this (500ms in production when unset; 0 or off for none)
@@ -550,6 +567,10 @@ APP_PORT=8000
 # the connections of a busy database, and none otherwise. A number fixes it;
 # 0 or off for no limit
 # HTTP_MAX_CONCURRENCY=auto
+# The work of a request answered 503 at its timeout: enforce cancels it, so
+# its transaction rolls back and its connection is free; observe, the default
+# when unset, lets it run on and logs what it waited on
+HTTP_CANCEL_ON_TIMEOUT=enforce
 # Request body limit in bytes (50 MiB; 0 for none), and the lower limits of
 # JSON and form bodies (1 MiB each; 0 for none of their own).
 # BodyLimitsMiddleware replaces the JSON and form limits with its own, never
@@ -571,6 +592,9 @@ APP_PORT=8000
 # HTTP_MULTIPART_MAX_PART_HEADERS=100
 # Seconds a keep-alive connection may sit idle before the server closes it.
 # HTTP_IDLE_TIMEOUT=60
+# How long a response of 1 MiB or more waits for a free worker isolate of
+# CompressResponseMiddleware before it is sent uncompressed.
+# HTTP_COMPRESS_OFFLOAD_WAIT=2s
 
 DB_CONNECTION=sqlite
 DB_DATABASE=database/database.sqlite
@@ -578,6 +602,11 @@ DB_DATABASE=database/database.sqlite
 # (0 for none).
 # DB_CONNECT_TIMEOUT=10
 # DB_QUERY_TIMEOUT=30
+# Seconds `dartisan migrate` waits while another release migrates this
+# database (0 to fail at once, off for no lock).
+# DB_MIGRATION_LOCK_TIMEOUT=60
+# Log each database connection that opens or closes, at debug.
+# DB_LOG_CONNECTIONS=true
 # MySQL and MariaDB: prepared statements each pooled connection keeps (32).
 # More saves preparing a hot path's statements again, but the server holds
 # them all, and every connection of every process and instance shares its
@@ -612,6 +641,7 @@ A [Daravel](https://github.com/daravel-dev/daravel) application.
 ```bash
 dartisan migrate --seed
 dartisan serve --watch           # hot reload, http://127.0.0.1:8000
+dartisan check                   # all a change must pass; --fix repairs what it can
 dartisan test                    # = dart test
 dartisan test --conformance      # Laravel wire-format contract
 dartisan build --docker          # native bundle + Dockerfile
@@ -697,8 +727,8 @@ Application createApp({String? basePath, Map<String, String>? env}) =>
             // Lowercased, as in Breeze's LoginRequest; an array or an
             // object sent as the email reads as ''.
             final email = (await request.string('email')).toLowerCase();
-            // While the limits cannot be counted (Redis is down, say), a
-            // login is refused rather than tried without limit.
+            // While the store of the limits is down (Redis, say), a login is
+            // refused, not counted by each server for itself.
             return Limit.perMinute(5).by('$email|${request.ip}').failsClosed();
           });
           limiter.define(
@@ -1627,9 +1657,14 @@ jobs:
         with:
           path: .dart_tool/hooks_runner/shared/sqlite3/build/download-*
           key: sqlite3-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pubspec.lock') }}
-      - run: dart format --output=none --set-exit-if-changed .
-      - run: dart analyze --fatal-infos
-      - run: dart test
+      # The environment and the database of a development machine:
+      # model:sync compares the models with the migrated tables, and
+      # names:sync the names with the routes of that environment.
+      - run: cp .env.example .env
+      - run: dart run bin/dartisan.dart migrate
+      # Generated code, lints, format, analysis and tests: what
+      # `dartisan check` runs on your machine.
+      - run: dart run bin/dartisan.dart check
       - name: Laravel conformance
         run: dart run bin/dartisan.dart test --conformance
       - name: Native bundle

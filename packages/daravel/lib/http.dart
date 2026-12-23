@@ -5,6 +5,7 @@
 /// `UniqueRule`, `ModelNotFoundException`, `CorsMiddleware`, ...).
 library;
 
+export 'src/http/cancel_on_timeout.dart';
 export 'src/http/client.dart';
 export 'src/http/error_report.dart'
     show
@@ -31,6 +32,7 @@ export 'src/http/static_files.dart';
 export 'src/http/uploaded_file.dart';
 export 'src/http/response.dart';
 export 'src/http/server_engine.dart';
+export 'src/http/server_transport.dart';
 export 'src/http/session_store.dart';
 export 'src/http/middleware/cache_headers.dart';
 export 'src/http/middleware/body_limits.dart';

@@ -143,10 +143,22 @@ aplikasi berbagi lock bila nilainya adalah nama class job Laravel. Laravel
 menamai lock unik class job yang mendefinisikan `displayName()` dengan hash
 XXH3-128 dari nama itu; set `Job.uniqueKeyHashesDisplayName` pada job
 Daravel agar melakukan hal yang sama. Kode yang membaca key ini sendiri
-menyusunnya dengan `QueueLockKeys`. Selama `QueueLockKeys.legacyKeys`
-bernilai `true`, Daravel juga mengambil dan menulis nama key rilis sebelum
-1.28.0, sehingga rolling deploy dari rilis seperti itu tetap menolak
-dispatch ganda; catatan 1.28.0 di [changelog](https://github.com/daravel-dev/daravel/blob/main/CHANGELOG.md) memuat rinciannya.
+menyusunnya dengan `QueueLockKeys`. Sejak 1.31 lock unik dan
+overlap hanya memakai nama-nama ini; job yang di-debounce masih ditulis juga
+dengan nama lamanya, untuk worker 1.28 sampai 1.30 selama deploy. Rilis sebelum 1.28 memakai nama sendiri, dan 1.28 sampai 1.30
+mengambil keduanya. Jadi rolling deploy dari 1.27 atau yang lebih lama
+melewati salah satu rilis itu dulu, lalu semua job yang masuk queue dari 1.27
+atau yang lebih lama diselesaikan, termasuk yang ditunda, sebelum naik ke
+1.31; atau queue dikosongkan sebelum deploy. Bila tidak, instance lama dan
+baru tidak melihat lock satu sama lain: job unik bisa masuk queue dua kali,
+dan job yang di-debounce bisa berjalan dua kali atau tidak sama sekali. Dari
+1.28 sampai 1.30, upgrade dulu yang men-dispatch job, baru worker-nya. Worker
+1.30 atau yang lebih lama menjalankan setiap dispatch dari satu burst
+debounced yang dibuat rilis setelahnya, bukan hanya yang terbaru, sampai
+worker itu ikut di-upgrade, dan burst yang di-dispatch oleh keduanya bisa
+berjalan satu kali untuk masing-masing; dalam kasus yang jarang, pada
+penyimpanan lock selain `database`, hanya yang lebih lama dari dua dispatch
+yang dibuat bersamaan yang berjalan.
 
 **Queue.** Kedua framework bisa memakai satu tabel `jobs`, tetapi
 masing-masing hanya menjalankan job miliknya sendiri: payload Laravel

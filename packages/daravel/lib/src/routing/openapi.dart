@@ -1,4 +1,5 @@
 import 'radix_tree.dart';
+import '../support/idempotent_middleware.dart';
 import '../validation/schema.dart';
 import 'route_entry.dart';
 
@@ -11,7 +12,9 @@ import 'route_entry.dart';
 /// writes, query parameters for reads) and responses from `.returns(...)`,
 /// wrapped in Laravel's resource and paginator envelopes. Middleware drives
 /// the documented error responses: `auth` adds bearer security and 401,
-/// `can:` adds 403, `throttle` adds 429, validation adds 422. They are read
+/// `can:` adds 403, `throttle` adds 429, validation adds 422, and
+/// `.idempotent()` the `Idempotency-Key` header with 400, 409, 422 and 503.
+/// They are read
 /// from the middleware that run on a compiled route
 /// ([RouteEntry.runningMiddlewareEntries]: middleware groups written out,
 /// also a group inside a group), so an `auth` that a group brings in
@@ -32,6 +35,7 @@ Map<String, Object?> buildOpenApi(
   final paths = <String, Map<String, Object?>>{};
   final schemas = <String, Object?>{};
   var usesAuth = false;
+  var usesKeys = false;
   for (final route in routes) {
     // The framework's own pages (the live `/docs/api` reference).
     // WebSocket endpoints are not HTTP operations OpenAPI can describe.
@@ -51,6 +55,7 @@ Map<String, Object?> buildOpenApi(
       (m) => m == 'auth' || m.startsWith('auth:'),
     );
     usesAuth = usesAuth || authenticated;
+    usesKeys = usesKeys || route.idempotency != null;
     final rules = route.documentedRules();
     final input = rules == null ? null : rulesToJsonSchema(rules);
     for (final method in route.methods) {
@@ -60,6 +65,8 @@ Map<String, Object?> buildOpenApi(
       final lower = method.toLowerCase();
       final write = const {'post', 'put', 'patch'}.contains(lower);
       final validates = write || input != null;
+      // What the middleware passes by, a read, has no key.
+      final key = lower == 'get' ? null : route.idempotency;
       final declared = route.declaredResponse;
       final status =
           declared?.status ??
@@ -75,7 +82,9 @@ Map<String, Object?> buildOpenApi(
         if (route.summaryText != null) 'summary': route.summaryText,
         'tags': route.tagList.isNotEmpty ? route.tagList : [_tag(path)],
         if (route.actionName != null) 'x-daravel-action': route.actionName,
-        if (route.parameterNames.isNotEmpty || queryProperties.isNotEmpty)
+        if (route.parameterNames.isNotEmpty ||
+            queryProperties.isNotEmpty ||
+            key != null)
           'parameters': [
             for (final name in route.parameterNames)
               <String, Object?>{
@@ -94,6 +103,16 @@ Map<String, Object?> buildOpenApi(
                 'in': 'query',
                 'required': queryRequired.contains(name),
                 'schema': schema,
+              },
+            if (key != null)
+              <String, Object?>{
+                'name': IdempotentMiddleware.header,
+                'in': 'header',
+                'required': key.required,
+                'description':
+                    'A random key per request, the same in its retries: a '
+                    'repeat gets the first answer and does not run again.',
+                'schema': {'type': 'string', 'minLength': 1, 'maxLength': 257},
               },
           ],
         if (write)
@@ -134,6 +153,8 @@ Map<String, Object?> buildOpenApi(
                 },
               },
           },
+          if (key != null)
+            '400': {r'$ref': '#/components/responses/IdempotencyKeyInvalid'},
           if (authenticated)
             '401': {r'$ref': '#/components/responses/Unauthenticated'},
           if (aliases.any((m) => m.startsWith('can:')) ||
@@ -141,10 +162,14 @@ Map<String, Object?> buildOpenApi(
             '403': {r'$ref': '#/components/responses/Forbidden'},
           if (route.parameterNames.isNotEmpty)
             '404': {r'$ref': '#/components/responses/NotFound'},
-          if (validates)
+          if (key != null)
+            '409': {r'$ref': '#/components/responses/IdempotencyConflict'},
+          if (validates || key != null)
             '422': {r'$ref': '#/components/responses/ValidationError'},
           if (aliases.any((m) => m.startsWith('throttle')))
             '429': {r'$ref': '#/components/responses/TooManyRequests'},
+          if (key != null)
+            '503': {r'$ref': '#/components/responses/IdempotencyUnavailable'},
         },
       };
       (paths[path] ??= <String, Object?>{})[lower] = operation;
@@ -186,6 +211,20 @@ Map<String, Object?> buildOpenApi(
         'Forbidden': response('This action is unauthorized.'),
         'NotFound': response('Not Found'),
         'TooManyRequests': response('Too Many Attempts.'),
+        if (usesKeys) ...{
+          'IdempotencyKeyInvalid': response(
+            'The Idempotency-Key header is missing or malformed.',
+          ),
+          'IdempotencyConflict': response(
+            'A request with this Idempotency-Key is still running (come back '
+            'after Retry-After), or its answer was not stored.',
+          ),
+          'IdempotencyUnavailable': response(
+            'The request was refused before it ran; send it again. With the '
+            'header Idempotency-Replayed it ran and failed before: this key '
+            'gets no other answer.',
+          ),
+        },
         'ValidationError': response('The given data was invalid.', {
           'type': 'object',
           'required': ['message', 'errors'],

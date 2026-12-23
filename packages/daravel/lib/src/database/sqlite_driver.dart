@@ -6,6 +6,9 @@ import 'dart:typed_data';
 import 'package:meta/meta.dart';
 import 'package:sqlite3/sqlite3.dart';
 
+import '../foundation/cancellation.dart';
+import '../foundation/exceptions.dart';
+import 'advisory_lock.dart';
 import 'column_rows.dart';
 import 'database_config.dart';
 import 'orm/casts.dart' show formatDateTime;
@@ -29,6 +32,7 @@ final class SqliteDriver
         ColumnSelect,
         QueryErrors,
         RetryableErrors,
+        AdvisoryLockingDriver,
         UnpreparedExecutor {
   /// SQLITE_CONSTRAINT_UNIQUE (2067) and SQLITE_CONSTRAINT_PRIMARYKEY
   /// (1555), as Laravel matches "UNIQUE constraint failed".
@@ -114,6 +118,7 @@ final class SqliteDriver
   /// open, at most [busyTimeout] for each: a query started outside a
   /// transaction and awaited inside it would otherwise wait for ever.
   Future<void> _waitTurn() async {
+    final token = CancellationToken.current;
     while (true) {
       final done = _activeDone;
       if (done == null || identical(Zone.current[_zoneKey], _activeToken)) {
@@ -121,6 +126,8 @@ final class SqliteDriver
       }
       try {
         await done.future.timeout(busyTimeout);
+        // Given up while it waited: its turn goes to the next.
+        token?.throwIfCancelled();
       } on TimeoutException {
         throw SqliteException(
           extendedResultCode: 5, // SQLITE_BUSY
@@ -224,6 +231,94 @@ final class SqliteDriver
   Future<void> close() async {
     _db?.close();
     _db = null;
+  }
+
+  /// The lock of a second SQLite file beside the database,
+  /// `<path>-<name>`, held by an open `BEGIN EXCLUSIVE` on it.
+  ///
+  /// SQLite has no named locks, and its write lock on the database itself
+  /// would shut out the work this one guards. SQLite's own locking does for
+  /// the second file what a file lock of `dart:io` does not: it also holds
+  /// between two connections of one process. The operating system drops it
+  /// with the process. The file stays, empty: deleting it could leave two
+  /// holders, one on the deleted file and one on the next.
+  ///
+  /// An in-memory database has no such file: its lock is always free. A
+  /// `file:` URI may name either, depending on how SQLite was built, so the
+  /// open connection is asked for its file.
+  ///
+  /// [ConfigException] when this user may not write the lock file, also one
+  /// that another user's run left behind: SQLite would open it for reading,
+  /// where `BEGIN EXCLUSIVE` succeeds for everybody.
+  @override
+  Future<AdvisoryLock?> advisoryLock(
+    String name, {
+    required Duration wait,
+    void Function()? onWait,
+  }) async {
+    AdvisoryLock.checkedName(name);
+    final database = _setsFilePragmas
+        ? path
+        : '${_database.select('PRAGMA database_list').first['file'] ?? ''}';
+    if (database.isEmpty) {
+      return AdvisoryLock(
+        check: () async => true,
+        release: () async {},
+        keepAlive: null,
+      );
+    }
+    // The file behind a link: two paths to one database are one lock.
+    final file = File(database);
+    final target =
+        '${file.existsSync() ? file.resolveSymbolicLinksSync() : database}'
+        '-$name';
+    Never refused(SqliteException error) => throw ConfigException(
+      'The lock file [$target] beside the SQLite database cannot be written '
+      '(${error.message}). Let this user write to it and to its directory, '
+      'or, for migrations, set DB_MIGRATION_LOCK_TIMEOUT=off to run without '
+      'the lock.',
+    );
+    final Database lock;
+    try {
+      lock = sqlite3.open(target);
+    } on SqliteException catch (error) {
+      refused(error);
+    }
+    try {
+      final taken = await AdvisoryLock.poll(
+        () async {
+          try {
+            // Without a busy timeout, which would stop the isolate. The last
+            // statement is refused on a file opened for reading; its change
+            // is never committed, nor its journal written beside the file.
+            lock
+              ..execute('PRAGMA journal_mode = MEMORY')
+              ..execute('BEGIN EXCLUSIVE')
+              ..execute('PRAGMA user_version = 1');
+            return true;
+          } on SqliteException catch (error) {
+            if (isRetryableError(error)) {
+              return false;
+            }
+            refused(error);
+          }
+        },
+        wait: wait,
+        onWait: onWait,
+      );
+      if (!taken) {
+        lock.close();
+        return null;
+      }
+    } catch (_) {
+      lock.close();
+      rethrow;
+    }
+    return AdvisoryLock(
+      check: () async => true,
+      release: () async => lock.close(),
+      keepAlive: null,
+    );
   }
 
   Database get _database {
@@ -393,8 +488,10 @@ final class SqliteDriver
     final previous = _transactionQueue;
     final release = Completer<void>();
     _transactionQueue = release.future;
+    final cancellation = CancellationToken.current;
     return previous
         .then((_) async {
+          cancellation?.throwIfCancelled();
           // SQLite calls are synchronous, so nothing else runs between this
           // point and BEGIN: queries outside the transaction see the token
           // before the transaction has written anything.

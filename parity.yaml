@@ -33,6 +33,7 @@ sections:
       - { php: "->whereUuid('id')", dart: ".whereUuid('id')", symbol: RouteEntry.whereUuid }
       - { php: "public function store(StorePostRequest $request)", dart: ".validates(const StorePostRequest())", symbol: RouteEntry.validates, note: "Validated before the handler; read with request.validated()." }
       - { php: "$request->validated()", dart: "request.validated()", symbol: Request.validated }
+      - { php: "(none in core; third-party packages)", dart: ".idempotent()", symbol: RouteEntry.idempotent, note: "Daravel only: a request repeated with the same Idempotency-Key gets the first answer and does not run again." }
       - { php: "(Scribe / Scramble response annotations)", dart: ".returns(schema, name:, shape:)", symbol: RouteEntry.returns, note: "Used by dartisan openapi:generate." }
       - { php: "route('users.show', ['id' => 1])", dart: "router.url('users.show', {'id': 1})", symbol: Router.url }
       - { php: "route('users.show', $user) (names checked by the IDE plugin)", dart: "Routes.usersShow(user: user), written by dartisan names:sync", symbol: routeUrl, note: "names:sync boots the application for inspection (Application.bootForInspection): no connection, nothing sent." }
@@ -370,6 +371,7 @@ sections:
       - { php: "$model->getChanges()", dart: "model.getChanges()", symbol: Model.getChanges }
       - { php: "$model->refresh() / fresh()", dart: "await model.refresh() / fresh()", symbol: Model.refresh, async: true }
       - { php: "$model->load('posts')", dart: "await model.load('posts')", symbol: Model.load, async: true }
+      - { php: "Model::preventSilentlyDiscardingAttributes()", dart: "Model.preventSilentlyDiscardingAttributes = true", symbol: Model.preventSilentlyDiscardingAttributes, note: "While it is off, debug mode and tests log a warning that names the dropped attributes." }
       - { php: "Model::automaticallyEagerLoadRelationships()", dart: "Model.automaticallyEagerLoad = true", symbol: Model.automaticallyEagerLoad, note: "through load and loadMissing: related never queries" }
       - { php: "->withRelationshipAutoloading()", dart: ".withRelationshipAutoloading()", symbol: ModelQuery.withRelationshipAutoloading }
       - { php: "$model->toArray() / toJson()", dart: "model.toJson()", symbol: Model.toJson }
@@ -421,6 +423,7 @@ sections:
       - { php: "$table->timestamps() / softDeletes() / rememberToken()", dart: "table.timestamps() / softDeletes() / rememberToken()", symbol: Blueprint.softDeletes }
       - { php: "$table->integer('n')->virtualAs($expression) / storedAs($expression)", dart: "table.integer('n').virtualAs(expression) / storedAs(expression)", symbol: ColumnDefinition.storedAs, note: "PostgreSQL gets storedAs only, as in Laravel; MariaDB needs nullable() on a generated column." }
       - { php: "return new class extends Migration { up / down }", dart: "final class CreateX extends Migration { up / down }", symbol: Migration }
+      - { php: "php artisan migrate --isolated", dart: "dartisan migrate", symbol: Migrator.locked, note: "Always on, for migrate:rollback, migrate:reset and migrate:fresh too, and held in the database itself (PostgreSQL advisory lock, MySQL GET_LOCK, a lock file beside SQLite) instead of the cache. The second command waits up to DB_MIGRATION_LOCK_TIMEOUT seconds (60) for the first to finish, then finds nothing to migrate, or fails with exit code 1; Laravel's ends at once with exit code 0 (or the one given to --isolated) while the first still runs." }
       - { php: "class DatabaseSeeder extends Seeder", dart: "final class DatabaseSeeder extends Seeder", symbol: Seeder }
       - { php: "User::factory()->count(3)->create()", dart: "UserFactory().count(3).create()", symbol: ModelFactory }
 
@@ -454,7 +457,7 @@ sections:
     symbols:
       - { php: "Cache::get / put / forget / has", dart: "await Cache.get / put / forget / has", symbol: Cache.put, async: true }
       - { php: "Cache::remember($key, $ttl, fn)", dart: "await Cache.remember(key, ttl, () async {...})", symbol: Cache.remember, async: true }
-      - { php: "Cache::flexible($key, [$fresh, $stale], fn)", dart: "await Cache.flexible(...)", symbol: Cache.flexible, async: true }
+      - { php: "Cache::flexible($key, [$fresh, $stale], fn)", dart: "await Cache.flexible(...)", symbol: Cache.flexible, async: true, note: "With nothing stored one caller computes and the others wait for its value, as remember does; Laravel runs the callback in every caller that misses." }
       - { php: "Event::listen(CacheHit::class / CacheMissed::class, fn)", dart: "Event.listen<CacheHit>(fn) / Event.listen<CacheMissed>(fn)", symbol: CacheHit, note: "Dispatched by every read (get, has, many, remember, flexible) while one of them, or CacheEvent, is listened to; a read nobody listens to dispatches nothing. KeyWritten and KeyForgotten are not dispatched: cache_operations_total on /metrics counts writes and forgets by store." }
       - { php: "Cache::tags(['people'])->put($key, $value, $ttl)", dart: "await Cache.tags(['people']).put(key, value, ttl: ttl)", symbol: Cache.tags, async: true, note: "memory, process and redis stores (Laravel's layout on Redis); file and database cannot tag, as in Laravel." }
       - { php: "Cache::lock('name', 10)->get(fn)", dart: "await Cache.lock('name', ...)", symbol: Cache.lock, note: "On the file store the lock holds across processes sharing the directory (a lock file) and across each process's isolates (the coordinator), both taken and released together." }
@@ -533,6 +536,7 @@ sections:
       - { php: "Http::retry(3, 100, fn ($exception, $request) => ...)", dart: "Http.retry(3, when: (response, error) => ...)", symbol: PendingRequest.retry, note: "Every failed response is retried by default, as in Laravel; when: Http.retryOnConnectionOr5xx leaves other 4xx alone." }
       - { php: "(none)", dart: "Http.retry(5, backoff: Http.exponentialBackoff(), jitter: 0.2, honorRetryAfter: true)", symbol: Http.exponentialBackoff, note: "Daravel-only: exponential waits, jitter and Retry-After on 429/503." }
       - { php: "Http::withoutRedirecting()->get($url)", dart: "await Http.withoutRedirecting().get(url)", symbol: PendingRequest.withoutRedirecting, async: true, note: "The 3xx is the response. Without it up to five redirects of a GET or HEAD, and the 303 of a POST, are followed." }
+      - { php: "(none)", dart: "Http.breaker(service: 'payments', failures: 5, coolDown: 30.seconds, maxConcurrent: 20)", symbol: PendingRequest.breaker, note: "Daravel-only: calls to a service that keeps failing (5 failures a minute that are half of its calls) throw HttpBreakerException at once (503 with Retry-After when uncaught) until one call after the cool-down succeeds; counted per isolate." }
       - { php: "Http::fake([...]) / Http::assertSent(...)", dart: "Http.fake({...}).assertSent(...)", symbol: Http.fake }
       - { php: "Http::attach('file', fopen($path, 'r'), 'photo.jpg')->post($url, $data)", dart: "await Http.attach('file', File(path), filename: 'photo.jpg').post(url, form: data)", symbol: PendingRequest.attach, async: true, note: "Streamed: a File or Stream is read as the connection sends it; exact Content-Length when every length is known, else chunked. A request with a Stream part is not retried." }
       - { php: "Http::assertSent(fn ($request) => $request->hasFile('file', $contents, $name))", dart: "http.assertSent((request) => request.hasFile('file', contents: contents, filename: name))", symbol: ClientRequest.hasFile, note: "The fake reads every part into request.parts (ClientPart)." }

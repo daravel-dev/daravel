@@ -5,6 +5,8 @@ import 'package:daravel/daravel.dart';
 import 'package:daravel/src/validation/input_path.dart';
 import 'package:test/test.dart';
 
+import '../support/growth.dart';
+
 /// `in_array` on values nested very deep and on values that contain
 /// themselves.
 ///
@@ -498,7 +500,7 @@ void main() {
 
   group('the cost', () {
     // One walk, without the validator around it.
-    int micros(Map<String, Object?> data, String other) {
+    Work walk(Map<String, Object?> data, String other) {
       final rule = InArrayRule(other);
       final context = ValidationContext(
         attribute: 'value',
@@ -507,36 +509,22 @@ void main() {
         present: true,
         data: data,
       );
-      var best = 1 << 62;
-      for (var i = 0; i < 5; i++) {
-        final watch = Stopwatch()..start();
-        rule.passes(context);
-        best = min(best, watch.elapsedMicroseconds);
-      }
-      return best;
+      return () => rule.passes(context);
     }
 
-    // Growth, not a wall-clock bound. Eight times the depth is eight times
-    // the work when one key is written, at the leaf; a key written at every
-    // level is text growing with the square of the depth, 64 times.
+    // The work grows with the depth when one key is written, at the leaf; a
+    // key written at every level is text growing with the square of it.
     for (final (name, chain) in <(String, Object? Function(int))>[
       ('lists', nestedList),
       ('maps', nestedMap),
     ]) {
-      test('a chain of $name: linear in its depth', () {
-        micros({'others': chain(500)}, 'others.*');
-        final small = micros({'others': chain(2000)}, 'others.*');
-        final large = micros({'others': chain(16000)}, 'others.*');
-        expect(
-          large / max(small, 1),
-          lessThan(30),
-          reason: '2 000 levels: $small us, 16 000: $large us',
-        );
-      });
+      test(
+        'a chain of $name: linear in its depth',
+        () =>
+            expectLinear(16000, (n) => walk({'others': chain(n)}, 'others.*')),
+      );
     }
 
-    // 16 000 items over 1 000, as `in_array_linear_test.dart`: linear is
-    // about 16.
     for (final (name, other, item) in <(String, String, Object? Function(int))>[
       ('numbers', 'others.*', (i) => i),
       ('maps', 'others.*.id', (i) => {'id': i, 'name': 'n$i'}),
@@ -548,20 +536,15 @@ void main() {
         },
       ),
     ]) {
-      test('a wide list of $name: linear in its length', () {
-        Map<String, Object?> data(int n) => {
-          'others': [for (var i = 0; i < n; i++) item(i)],
-        };
-        micros(data(100), other);
-        final small = micros(data(1000), other);
-        final large = micros(data(16000), other);
-        expect(
-          // Under 5 ms the ratio is timer noise: linear either way.
-          large < 5000 || large / max(small, 1) < 100,
-          isTrue,
-          reason: '1 000: $small us, 16 000: $large us',
-        );
-      });
+      test(
+        'a wide list of $name: linear in its length',
+        () => expectLinear(
+          16000,
+          (n) => walk({
+            'others': [for (var i = 0; i < n; i++) item(i)],
+          }, other),
+        ),
+      );
     }
   });
 }

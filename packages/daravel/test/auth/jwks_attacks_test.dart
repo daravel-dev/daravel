@@ -659,9 +659,12 @@ void main() {
         );
       }
       expect(fetches, 3, reason: 'at 0, 5 and 10 seconds');
-      // And its first answer is taken.
+      // And its first answer is taken, by the requests after the one that
+      // asked, which does not wait.
       answer = null;
       now = testNow.add(const Duration(seconds: 15));
+      await v.verify(tokenOf()).then<void>((_) {}, onError: (_) {});
+      await pumpEventQueue();
       expect((await v.verify(tokenOf())).subject, 'user-1');
     });
 

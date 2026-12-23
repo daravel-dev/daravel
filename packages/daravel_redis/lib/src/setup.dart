@@ -37,6 +37,9 @@ extension RedisApplicationBuilder on ApplicationBuilder {
   ///   a boot warning when a public host is reached without TLS.
   ///
   /// Nothing connects until something uses Redis.
+  ///
+  /// The check is critical, so that `/up/ready` fails with it, when requests
+  /// are authenticated through Redis ([RedisConfig.healthCritical]).
   ApplicationBuilder withRedis() => withConfig<RedisConfig>(RedisConfig.fromEnv)
       .withConfigCheck(RedisConfig.check)
       .withConfigCheck(checkRedisSessions)
@@ -106,14 +109,86 @@ extension RedisApplicationBuilder on ApplicationBuilder {
           ),
         );
       })
-      .withHealthChecks([
-        CallbackHealthCheck('redis', () async {
-          final watch = Stopwatch()..start();
-          await Redis.command(['PING']);
-          return HealthResult.ok({'ms': watch.elapsedMicroseconds / 1000});
-        }),
-      ])
-      .withShutdown((c) async => c.resolved<RedisManager>()?.close());
+      .withHealthChecks(const [_RedisHealthCheck()])
+      // After what still writes to it (Horizon's last records), whichever of
+      // the two comes first in the builder.
+      .withShutdown(
+        (c) async => c.resolved<RedisManager>()?.close(),
+        phase: ShutdownPhase.close,
+      );
+}
+
+/// `PING` on the default connection, and on those that requests are
+/// authenticated through, which may be other servers.
+final class _RedisHealthCheck implements LeveledHealthCheck {
+  const _RedisHealthCheck();
+
+  @override
+  String get name => 'redis';
+
+  @override
+  Future<HealthResult> check() async {
+    final watch = Stopwatch()..start();
+    Iterable<RedisClient> authenticating;
+    try {
+      authenticating = _authenticating(Container.current);
+    } on Object {
+      // They cannot be told: [critical] throws too, and counts as true.
+      authenticating = const [];
+    }
+    await Future.wait([
+      for (final client in {Redis.connection(), ...authenticating})
+        client.command(['PING']),
+    ]);
+    return HealthResult.ok({'ms': watch.elapsedMicroseconds / 1000});
+  }
+
+  @override
+  bool get critical {
+    final container = Container.current;
+    return container
+            .make<ConfigRepository>()
+            .section<RedisConfig>()
+            .healthCritical ??
+        _authenticating(container).isNotEmpty;
+  }
+}
+
+/// The connections without which a request cannot tell who sent it: its
+/// session, or the JWT ids that were revoked, are there. A queue in Redis
+/// is no reason: only the requests that push a job fail.
+Set<RedisClient> _authenticating(Container container) {
+  final config = container.make<ConfigRepository>();
+  final clients = <RedisClient>{};
+  void add(CacheStore store) {
+    if (store is RedisStore) {
+      clients.add(store.client);
+    } else if (store is TieredStore) {
+      clients.add(store.shared.client);
+    }
+  }
+
+  if (config.hasSection<SessionConfig>()) {
+    final session = config.section<SessionConfig>();
+    if (session.driver == 'redis') {
+      clients.add(
+        container.make<RedisManager>().connection(
+          session.connection ?? 'default',
+        ),
+      );
+    } else if (session.driver == 'cache') {
+      add(container.make<CacheManager>().store(session.store).store);
+    }
+  }
+  final auth = container.make<AuthManager>();
+  for (final guard in auth.guardNames.map(auth.guard)) {
+    if (guard is JwtGuard) {
+      if (guard.denylist case final CacheJwtDenylist denylist) {
+        add(denylist.store);
+      }
+    }
+  }
+  return clients;
 }
 
 /// `HORIZON_STORE=redis`: on `HORIZON_STORE_CONNECTION` (the default

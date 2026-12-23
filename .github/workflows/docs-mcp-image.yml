@@ -1,0 +1,156 @@
+name: Docs MCP image
+
+# The image of https://mcp.daravel.dev (apps/docs_mcp), for linux/amd64 and
+# linux/arm64: ghcr.io/daravel-dev/docs-mcp, tagged with the revision it was
+# built from and `latest`. The server only pulls it, so it needs neither
+# Dart nor this repository.
+#
+# Each platform is built and checked on a runner of its own, by jobs that can
+# only read. The job that holds the write token starts when both passed, and
+# it runs nothing of the repository or of the image: it pushes the files the
+# checks ran on. No pull request starts this workflow, and in a fork no job
+# runs. By hand on another branch than main it builds and checks only.
+#
+# It runs by hand only: nothing is published before the maintainer has decided
+# on the public image. What it holds changes with the guide, the packages of
+# apps/docs_mcp and a new stable tag: run it after those.
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+# One after the other. Of the runs that wait, GitHub keeps the newest.
+concurrency:
+  group: docs-mcp-image-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build and check (${{ matrix.arch }})
+    if: github.repository == 'daravel-dev/daravel'
+    strategy:
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    env:
+      IMAGE: docs-mcp:${{ matrix.arch }}
+    steps:
+      # In full: the release guides come from the tags.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Guides of the three newest stable minors
+        run: tool/ci/docs_mcp_versions.sh apps/docs_mcp/versions
+
+      # Without BuildKit's own attestation, so that the result is one plain
+      # manifest per platform; `publish` attests the image as a whole.
+      - name: Build
+        run: |
+          build() {
+            docker build --provenance=false --platform "linux/${{ matrix.arch }}" \
+              -f apps/docs_mcp/Dockerfile \
+              --build-arg DARAVEL_REVISION="$GITHUB_SHA" \
+              --build-arg DARAVEL_BUILT_AT="$(date -u +%FT%TZ)" \
+              --label org.opencontainers.image.source="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+              --label org.opencontainers.image.revision="$GITHUB_SHA" \
+              -t "$IMAGE" .
+          }
+          # One retry: it downloads packages, and SQLite (see ci.yml).
+          build || build
+
+      # With the limits it runs under in production, but the rate limit:
+      # the check reads every page.
+      - name: Start
+        run: |
+          key=$(docker run --rm "$IMAGE" /app/bin/dartisan key:generate --show)
+          docker run -d --name docs-mcp --network host --memory 512m \
+            --cap-drop ALL --security-opt no-new-privileges \
+            -e APP_KEY="$key" -e APP_PORT=18881 -e DOCS_MCP_RATE_LIMIT=1000000 \
+            "$IMAGE"
+          curl --fail --silent --show-error --output /dev/null --max-time 5 \
+            --retry 30 --retry-delay 1 --retry-all-errors \
+            http://127.0.0.1:18881/up/ready
+
+      - uses: dart-lang/setup-dart@2286a0c042b44434fe26d292bbce8d34f7ec662b # v1
+        with:
+          sdk: stable
+      - run: dart pub get
+      - name: Compare every page with the source
+        run: dart tool/docs_mcp_image_check.dart http://127.0.0.1:18881 "$GITHUB_SHA"
+
+      - name: Log of the server
+        if: failure()
+        run: docker logs --tail 50 docs-mcp
+
+      - name: Save the image
+        run: docker save -o "$RUNNER_TEMP/docs-mcp-${{ matrix.arch }}.tar" "$IMAGE"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: docs-mcp-${{ matrix.arch }}
+          path: ${{ runner.temp }}/docs-mcp-${{ matrix.arch }}.tar
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    name: Publish
+    needs: build
+    if: github.repository == 'daravel-dev/daravel' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      packages: write
+      contents: read # to compare two commits
+      # Both for the provenance.
+      id-token: write
+      attestations: write
+    env:
+      IMAGE: ghcr.io/daravel-dev/docs-mcp
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: docs-mcp-*
+          merge-multiple: true
+          path: images
+
+      # The platforms first, under tags of their own, then the two tags
+      # people use, which name both. A run of an older commit that is started
+      # again leaves `latest` on the newer one.
+      - name: Push
+        id: push
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          for arch in amd64 arm64; do
+            docker load -i "images/docs-mcp-$arch.tar"
+            docker tag "docs-mcp:$arch" "$IMAGE:$GITHUB_SHA-$arch"
+            docker push "$IMAGE:$GITHUB_SHA-$arch"
+          done
+          tags=(-t "$IMAGE:$GITHUB_SHA" -t "$IMAGE:latest")
+          if latest=$(docker buildx imagetools inspect "$IMAGE:latest" --format '{{index (index .Image "linux/amd64").Config.Labels "org.opencontainers.image.revision"}}'); then
+            order=$(gh api "repos/$GITHUB_REPOSITORY/compare/$latest...$GITHUB_SHA" --jq .status)
+            if [ "$order" = behind ]; then
+              echo "::notice::latest is $latest, newer than this commit: it stays."
+              tags=(-t "$IMAGE:$GITHUB_SHA")
+            fi
+          fi
+          docker buildx imagetools create "${tags[@]}" \
+            "$IMAGE:$GITHUB_SHA-amd64" "$IMAGE:$GITHUB_SHA-arm64"
+          docker buildx imagetools inspect "$IMAGE:$GITHUB_SHA" | tee -a "$GITHUB_STEP_SUMMARY"
+          digest=$(docker buildx imagetools inspect "$IMAGE:$GITHUB_SHA" --format '{{.Manifest.Digest}}')
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+
+      # `gh attestation verify oci://ghcr.io/daravel-dev/docs-mcp:latest -R daravel-dev/daravel`
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.push.outputs.digest }}

@@ -38,6 +38,26 @@ final class FakeRedis {
   /// The commands answered, their names in upper case.
   final List<String> commands = [];
 
+  /// How many connections were accepted.
+  int connections = 0;
+
+  /// Answers a command in place of the server when it returns a reply
+  /// (`-LOADING ...`, without the line end); null leaves it to the server.
+  /// [connection] counts from 1, in the order they were accepted.
+  String? Function(List<String> args, int connection)? answer;
+
+  /// What [answer] returns for a command that gets its reply later, by
+  /// [say].
+  static const String later = 'later';
+
+  final Map<int, Socket> _byNumber = {};
+
+  /// Sends [replies] (`+OK`, without the line ends) to [connection] at once,
+  /// for commands that [answer] put off.
+  void say(int connection, List<String> replies) => _byNumber[connection]!.add(
+    latin1.encode([for (final reply in replies) '$reply\r\n'].join()),
+  );
+
   /// The port, the same after [stop] and [start].
   int get port => _port;
 
@@ -87,6 +107,10 @@ final class FakeRedis {
       return;
     }
     _sockets.add(socket);
+    final connection = ++connections;
+    _byNumber[connection] = socket;
+    // Each reply on its own, as it is said, not held back for the next.
+    socket.setOption(SocketOption.tcpNoDelay, true);
     // A write to a client that went away: its own socket reports it.
     socket.done.ignore();
     var buffer = '';
@@ -103,7 +127,11 @@ final class FakeRedis {
           }
           buffer = buffer.substring(parsed.$2);
           commands.add(parsed.$1.first.toUpperCase());
-          socket.add(latin1.encode(_run(parsed.$1)));
+          final own = answer?.call(parsed.$1, connection);
+          if (own == later) {
+            continue;
+          }
+          socket.add(latin1.encode(own == null ? _run(parsed.$1) : '$own\r\n'));
         }
       },
       onDone: () => _sockets.remove(socket),

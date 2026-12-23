@@ -173,6 +173,31 @@ final class Order extends Model {
   );
 }
 
+final class Product extends Model {
+  static final ModelDefinition<Product> definition = ModelDefinition<Product>(
+    table: 'products',
+    factory: Product.new,
+    fillable: ['price', 'stock'],
+    timestamps: false,
+  );
+
+  @override
+  ModelDefinition<Product> get modelDefinition => Product.definition;
+
+  static ModelQuery<Product> query() => definition.query();
+  static Future<Product> create(Map<String, Object?> attributes) =>
+      query().create(attributes);
+
+  static const cols = (
+    id: ModelColumn<Product, int>('id'),
+    stock: ModelColumn<Product, int>('stock'),
+  );
+
+  int get id => getAttr('id');
+  int get price => getAttr('price');
+  int get stock => getAttr('stock');
+}
+
 /// The relations of [User] after any relation path that ends at one.
 extension UserRelationPath<Root extends Model> on RelationToken<Root, User> {
   RelationToken<Root, Post> get posts => nested(User.rels.posts);
@@ -234,11 +259,17 @@ final class CreateExampleTables extends Migration {
       table.boolean('paid').defaultTo(false);
       table.timestamps();
     });
+    await schema.create('products', (table) {
+      table.id();
+      table.integer('price');
+      table.integer('stock');
+    });
   }
 
   @override
   Future<void> down(SchemaBuilder schema) async {
     for (final table in const [
+      'products',
       'orders',
       'comments',
       'posts',
@@ -318,6 +349,16 @@ void main() {
     }
   }
 
+  test('a delete keeps to its limit, an update to its join', () async {
+    await app.run(() async {
+      await seed();
+      expect(await someOfTheRows(), (1, 1));
+      final posts = await Post.query().orderBy('id').get();
+      expect(posts.map((post) => post.title), ['Hello', 'Budi draft']);
+      expect(await Post.query().where(Post.cols.published.eq(true)).count(), 2);
+    });
+  });
+
   test('a unique index the rule did not see answers 422', () async {
     final client = TestClient(app);
     (await client.post(
@@ -380,6 +421,33 @@ void main() {
       expect(drafts, ['Ana draft']);
       expect(hello, ['Hello']);
       expect(all, ['Hello', 'Ana draft']);
+    });
+  });
+
+  test('a conditional decrement sells no more than there is', () async {
+    await app.run(() async {
+      await seed();
+      final cici = await User.findOrFail(3);
+      final product = await Product.create({'price': 5, 'stock': 3});
+      final before = await Order.query().count();
+      // Four buyers at once, one each, and three in stock.
+      final answers = await Future.wait([
+        for (var i = 0; i < 4; i++)
+          placeOrder(
+            cici,
+            product,
+            1,
+          ).then<Object>((order) => order, onError: (Object error) => error),
+      ]);
+      expect(answers.whereType<Order>(), hasLength(3));
+      expect(
+        answers.whereType<HttpException>().single.status,
+        409,
+        reason: '$answers',
+      );
+      await product.refresh();
+      expect(product.stock, 0);
+      expect(await Order.query().count(), before + 3);
     });
   });
 
@@ -469,6 +537,41 @@ Future<(Object, Object, Object)> mutableBuilder() async {
   final all = await base.pluck('title'); // ['Hello', 'Ana draft']
   // #endregion mutable-builder
   return (drafts, hello, all);
+}
+
+/// database.md, "Selling the last one once".
+// #region conditional-decrement
+Future<Order> placeOrder(User user, Product product, int quantity) =>
+    DB.transaction(() async {
+      final changed = await Product.query()
+          .where(Product.cols.id.eq(product.id))
+          .where(Product.cols.stock.gte(quantity))
+          .decrement(Product.cols.stock, quantity);
+      abortIf(changed == 0, 409, 'Not enough in stock.');
+
+      return Order.create({
+        'user_id': user.id,
+        'total': product.price * quantity,
+      });
+    });
+// #endregion conditional-decrement
+
+/// database.md, "Updating or deleting some of the rows".
+Future<(int, int)> someOfTheRows() async {
+  // #region some-of-the-rows
+  // The oldest draft, and no other.
+  final deleted = await Post.query()
+      .where(Post.cols.published.eq(false))
+      .orderBy(Post.cols.id)
+      .limit(1)
+      .delete();
+  // The posts of one author, found through another table.
+  final published = await Post.query()
+      .join('users', 'users.id', '=', 'posts.user_id')
+      .where(User.cols.email.eq('budi@example.com'))
+      .update({'published': true});
+  // #endregion some-of-the-rows
+  return (deleted, published);
 }
 
 /// database.md, "Nested conditions".

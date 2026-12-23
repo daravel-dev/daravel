@@ -5,6 +5,8 @@ import 'package:daravel/src/validation/dns.dart';
 import 'package:daravel_test/daravel_test.dart';
 import 'package:test/test.dart';
 
+import '../support/growth.dart';
+
 /// `toAsciiHost` refuses a name that cannot fit before [punycode] runs:
 /// punycode takes time quadratic in the distinct code points of a label
 /// (16 000 of them took 4 s), and `email:dns` hands it the domain of the
@@ -75,44 +77,34 @@ void main() {
     }
   });
 
-  // Growth, not a wall-clock bound: the time for 16 000 distinct code points
-  // over the time for 1 000, each the fastest of three, under 100. Punycode
-  // before the refusal grew about 16 times for 4 times the code points
-  // (267 ms and 4 143 ms), so about 256 for 16 times; linear is about 16.
-  // The work allocates in proportion to the input, which makes one step of
-  // 4 noisy; when both are under a few milliseconds the ratio is noise.
-  Future<int> fastest(Future<void> Function() run) async {
-    var best = 1 << 62;
-    for (var i = 0; i < 3; i++) {
-      final watch = Stopwatch()..start();
-      await run();
-      best = min(best, watch.elapsedMicroseconds);
-    }
-    return best;
-  }
-
-  void linear(String name, Future<void> Function(String label) run) {
-    test('$name: linear in the distinct code points of a label', () async {
-      await run(distinct(100));
-      final small = await fastest(() => run(distinct(1000)));
-      final large = await fastest(() => run(distinct(16000)));
-      expect(
-        large < 5000 || large / max(small, 1) < 100,
-        isTrue,
-        reason: '1 000: $small µs, 16 000: $large µs',
-      );
-    });
+  void linear(String name, Work Function(String label) prepare) {
+    test(
+      '$name: linear in the distinct code points of a label',
+      () => expectLinear(16000, (n) => prepare(distinct(n))),
+    );
   }
 
   final container = Container()..instance<DnsResolver>(FakeDnsResolver());
   Future<void> validate(String value, String rule) =>
       Validator({'v': value}, {'v': rule}, container: container).run();
 
-  linear('toAsciiHost', (label) async => toAsciiHost('$label.com'));
-  linear('email:dns', (label) => validate('a@$label.com', 'email:dns'));
+  linear(
+    'toAsciiHost',
+    (label) =>
+        () => toAsciiHost('$label.com'),
+  );
+  linear(
+    'email:dns',
+    (label) =>
+        () => validate('a@$label.com', 'email:dns'),
+  );
   // active_url fails a non-ASCII host without a lookup (Laravel asks for
   // it as written), so it never reaches punycode; kept so it stays that way.
-  linear('active_url', (label) => validate('http://$label.com', 'active_url'));
+  linear(
+    'active_url',
+    (label) =>
+        () => validate('http://$label.com', 'active_url'),
+  );
 
   // parse_url's host and the name pattern on long hosts: dots, '@', ':', a
   // long label, a bad character at the end.
@@ -124,16 +116,13 @@ void main() {
     ('no scheme, a port', (int n) => '${'a' * n}:80'),
     ('labels then a bad character', (int n) => 'http://${'a.' * (n ~/ 2)}!/'),
   ]) {
-    test('active_url: linear in the length of the host, $name', () async {
-      await validate(url(1000), 'active_url');
-      final small = await fastest(() => validate(url(6250), 'active_url'));
-      final large = await fastest(() => validate(url(100000), 'active_url'));
-      expect(
-        large < 5000 || large / max(small, 1) < 100,
-        isTrue,
-        reason: '6 250: $small µs, 100 000: $large µs',
-      );
-    });
+    test(
+      'active_url: linear in the length of the host, $name',
+      () => expectLinear(100000, (n) {
+        final host = url(n);
+        return () => validate(host, 'active_url');
+      }),
+    );
   }
 
   test('100 000 distinct code points end at once', () async {

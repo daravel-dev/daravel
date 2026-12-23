@@ -378,6 +378,37 @@ void main() {
       });
     });
 
+    test(
+      'a payload the file store cannot read is an error, not "up"',
+      () async {
+        final dir = base();
+        final cache = CacheRepository(FileStore(dir.path, pruneInterval: null));
+        final mode = CacheBasedMaintenanceMode(cache);
+        expect(await mode.active(), isFalse);
+        expect(await mode.read(), isNull);
+        await mode.activate(MaintenanceModeDriver.payload());
+        final middleware = PreventRequestsDuringMaintenance.using(
+          mode,
+          checkInterval: Duration.zero,
+        );
+        expect(await send(middleware), 503);
+
+        // A directory in its place: there, and not readable, for root too.
+        final file = dir
+            .listSync(recursive: true)
+            .whereType<File>()
+            .singleWhere((f) => f.path.endsWith('.json'));
+        file.deleteSync();
+        Directory(file.path).createSync();
+        expect(await sendAfterRead(middleware), 503);
+        await expectLater(mode.active(), throwsA(isA<FileSystemException>()));
+        await expectLater(
+          mode.deactivate(),
+          throwsA(isA<FileSystemException>()),
+        );
+      },
+    );
+
     test('before any read succeeds, it answers as down (fails closed); '
         'health stays open', () async {
       final app = await boot(base());
@@ -402,6 +433,47 @@ void main() {
           logs.records.firstWhere((r) => r.level == LogLevel.error).message,
           contains('answers as down'),
         );
+
+        // Nobody asked for this 503: the handler logs it, unlike one of
+        // `down`.
+        Future<int> logged() async {
+          final before = logs.records.length;
+          try {
+            await middleware.handle(
+              Request.fake(path: '/x'),
+              (_) async => Response.text('ok'),
+            );
+          } on HttpException catch (error, stack) {
+            await app.exceptions.handle(error, stack, Request.fake());
+          }
+          return logs.records.length - before;
+        }
+
+        app.exceptions.logger = app.container.make<Logger>();
+        expect(await logged(), 1);
+      });
+    });
+
+    test('a 503 of a state that was read is not logged', () async {
+      final app = await boot(base());
+      final driver = _FlakyDriver()..state = const <String, Object?>{};
+      final middleware = PreventRequestsDuringMaintenance.using(driver);
+      await app.run(() async {
+        final logs = Log.spy();
+        app.exceptions.logger = app.container.make<Logger>();
+        await expectLater(
+          Future.sync(
+            () => middleware.handle(
+              Request.fake(path: '/x'),
+              (_) async => Response.text('ok'),
+            ),
+          ).onError<HttpException>(
+            (error, stack) =>
+                app.exceptions.handle(error, stack, Request.fake()),
+          ),
+          completion(isA<Response>().having((r) => r.status, 'status', 503)),
+        );
+        expect(logs.records, isEmpty);
       });
     });
 

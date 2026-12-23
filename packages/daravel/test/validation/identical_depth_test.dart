@@ -5,6 +5,8 @@ import 'package:daravel/daravel.dart';
 import 'package:daravel/src/validation/php_compare.dart';
 import 'package:test/test.dart';
 
+import '../support/growth.dart';
+
 /// Two whole values compared, on values nested very deep and on values
 /// that contain themselves.
 ///
@@ -744,39 +746,25 @@ void main() {
         ) ==
         null;
 
-    // One comparison of [a] with [b]: the best of nine.
-    int micros(Object? a, Object? b, [bool Function(Object?, Object?)? equal]) {
-      var best = 1 << 62;
-      for (var i = 0; i < 9; i++) {
-        final watch = Stopwatch()..start();
-        (equal ?? same)(a, b);
-        best = min(best, watch.elapsedMicroseconds);
-      }
-      return best;
-    }
-
-    // Growth, not a wall-clock bound. Eight times the depth is eight times
-    // the work when a pair met again is looked up in a set; searching the
-    // pairs one by one at every level is 64 times.
+    // The work grows with the depth when a pair met again is looked up in a
+    // set; searching the pairs one by one at every level is quadratic.
     for (final (name, chain) in <(String, Object? Function(int, [Object?]))>[
       ('lists', nestedList),
       ('maps', nestedMap),
     ]) {
-      test('a chain of $name: linear in its depth', () {
-        micros(chain(500), chain(500));
-        final small = micros(chain(2000), chain(2000));
-        final large = micros(chain(16000), chain(16000));
-        expect(
-          large / max(small, 1),
-          lessThan(30),
-          reason: '2 000 levels: $small us, 16 000: $large us',
-        );
-      });
+      test(
+        'a chain of $name: linear in its depth',
+        () => expectLinear(16000, (n) {
+          final a = chain(n);
+          final b = chain(n);
+          return () => same(a, b);
+        }),
+      );
     }
 
-    // Eight times the entries is eight times the work when the two arrays
-    // are read side by side; finding the other array's key by its place,
-    // or in the list of its keys, at every entry is 64 times.
+    // The work grows with the entries when the two arrays are read side by
+    // side; finding the other array's key by its place, or in the list of
+    // its keys, at every entry is quadratic.
     for (final (shape, wide) in <(String, Object? Function(int))>[
       ('list', (n) => [for (var i = 0; i < n; i++) i]),
       ('map', (n) => {for (var i = 0; i < n; i++) 'k$i': i}),
@@ -786,19 +774,14 @@ void main() {
         ('phpIdentical', phpIdentical),
         ('phpLooseEquals', phpLooseEquals),
       ]) {
-        test('$name of a wide $shape: linear in its size', () {
-          // Once at the size measured first, so that both are measured on
-          // code as the VM has it after some thousands of entries.
-          micros(wide(4000), wide(4000), equal);
-          final small = micros(wide(4000), wide(4000), equal);
-          final large = micros(wide(32000), wide(32000), equal);
-          expect(
-            // Under 5 ms the ratio is timer noise: linear either way.
-            large < 5000 || large / max(small, 1) < 30,
-            isTrue,
-            reason: '4 000 entries: $small us, 32 000: $large us',
-          );
-        });
+        test(
+          '$name of a wide $shape: linear in its size',
+          () => expectLinear(32000, (n) {
+            final a = wide(n);
+            final b = wide(n);
+            return () => equal(a, b);
+          }),
+        );
       }
     }
   });

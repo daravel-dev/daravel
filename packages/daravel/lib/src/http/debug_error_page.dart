@@ -11,9 +11,13 @@ import 'response.dart';
 /// then reduced to the exception alone.
 const int debugErrorPageLimit = 256 * 1024;
 
-/// The `APP_DEBUG` error page of [report], as a 500 `text/html` response
+/// The `APP_DEBUG` error page of [report], as a [status] `text/html` response
 /// that is never cached and loads nothing from elsewhere.
-Response debugErrorPageResponse(ErrorReport report) {
+Response debugErrorPageResponse(
+  ErrorReport report, {
+  int status = 500,
+  Map<String, String> headers = const <String, String>{},
+}) {
   var bytes = utf8.encode(renderDebugErrorPage(report));
   if (bytes.length > debugErrorPageLimit) {
     bytes = utf8.encode(renderDebugErrorPage(report.compact()));
@@ -22,8 +26,9 @@ Response debugErrorPageResponse(ErrorReport report) {
     bytes = utf8.encode(_minimal(report));
   }
   return Response(
-    status: 500,
+    status: status,
     headers: Headers(<String, Object>{
+      ...headers,
       'content-type': 'text/html; charset=utf-8',
       'cache-control': 'no-store',
       'content-security-policy': _policy,
@@ -94,21 +99,23 @@ String debugErrorMarkdown(ErrorReport report) {
     }
     out.writeln();
   }
-  out
-    ..writeln('## Stack trace')
-    ..writeln();
-  for (final (i, frame) in report.frames.indexed) {
-    out.writeln(
-      '${i + 1}. `${frame.member}` at `${frame.location}'
-      '${frame.column == null ? '' : ':${frame.column}'}`'
-      '${frame.application ? '' : ' (framework)'}',
-    );
+  if (report.frames.isNotEmpty) {
+    out
+      ..writeln('## Stack trace')
+      ..writeln();
+    for (final (i, frame) in report.frames.indexed) {
+      out.writeln(
+        '${i + 1}. `${frame.member}` at `${frame.location}'
+        '${frame.column == null ? '' : ':${frame.column}'}`'
+        '${frame.application ? '' : ' (framework)'}',
+      );
+    }
+    if (report.droppedFrames > 0) {
+      out.writeln('- ... ${report.droppedFrames} more frames');
+    }
+    out.writeln();
   }
-  if (report.droppedFrames > 0) {
-    out.writeln('- ... ${report.droppedFrames} more frames');
-  }
   out
-    ..writeln()
     ..writeln('## Request')
     ..writeln()
     ..writeln('`${request['method']} ${request['url']}`')
@@ -205,34 +212,37 @@ String renderDebugErrorPage(ErrorReport report) {
     out.write('</section>');
   }
 
-  out.write('<section><h2>Stack trace</h2><ol class="frames">');
-  for (final frame in report.frames) {
-    final open = identical(frame, top) ? ' open' : '';
-    out
-      ..write('<li class="${frame.application ? 'app' : 'vendor'}">')
-      ..write('<details$open><summary><code>${e(frame.member)}</code> ')
-      ..write('<span class="file">${e(frame.location)}')
-      ..write('${frame.column == null ? '' : ':${frame.column}'}</span>')
-      ..write('</summary>');
-    if (frame.excerpt.isNotEmpty) {
-      out.write('<pre class="code">');
-      for (final (number, line) in frame.excerpt) {
-        final here = number == frame.line ? ' class="here"' : '';
-        out.write(
-          '<span$here><b>${'$number'.padLeft(5)}</b> ${e(line)}\n</span>',
-        );
+  // None for a request no route answers.
+  if (report.frames.isNotEmpty) {
+    out.write('<section><h2>Stack trace</h2><ol class="frames">');
+    for (final frame in report.frames) {
+      final open = identical(frame, top) ? ' open' : '';
+      out
+        ..write('<li class="${frame.application ? 'app' : 'vendor'}">')
+        ..write('<details$open><summary><code>${e(frame.member)}</code> ')
+        ..write('<span class="file">${e(frame.location)}')
+        ..write('${frame.column == null ? '' : ':${frame.column}'}</span>')
+        ..write('</summary>');
+      if (frame.excerpt.isNotEmpty) {
+        out.write('<pre class="code">');
+        for (final (number, line) in frame.excerpt) {
+          final here = number == frame.line ? ' class="here"' : '';
+          out.write(
+            '<span$here><b>${'$number'.padLeft(5)}</b> ${e(line)}\n</span>',
+          );
+        }
+        out.write('</pre>');
+      } else {
+        out.write('<p class="none">No source to show.</p>');
       }
-      out.write('</pre>');
-    } else {
-      out.write('<p class="none">No source to show.</p>');
+      out.write('</details></li>');
     }
-    out.write('</details></li>');
+    out.write('</ol>');
+    if (report.droppedFrames > 0) {
+      out.write('<p class="none">${report.droppedFrames} more frames.</p>');
+    }
+    out.write('</section>');
   }
-  out.write('</ol>');
-  if (report.droppedFrames > 0) {
-    out.write('<p class="none">${report.droppedFrames} more frames.</p>');
-  }
-  out.write('</section>');
 
   out.write('<section><h2>Request</h2><table>');
   void row(String name, Object? value) =>

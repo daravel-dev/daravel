@@ -429,7 +429,7 @@ final class Post extends Model with AuthenticatableModel {
           "  bool get isDraft => getAttr('is_draft');",
           "  Object? get archived => getAttr('archived');",
           "  Object? get meta => getAttr('meta');",
-          "  String? get createdAt => getAttr('created_at');",
+          "  DateTime? get createdAt => getAttr('created_at');",
         ]),
       );
       expect(plan.lines, isNot(contains(contains('set id('))));
@@ -455,7 +455,7 @@ final class Post extends Model with AuthenticatableModel {
           contains('remember_token'),
           contains('Cast.boolean'),
           contains('Cast.json'),
-          contains('Cast.dateTime'),
+          isNot(contains('Cast.dateTime')),
         ),
       );
     });
@@ -815,6 +815,21 @@ final class Score extends Model {
       expect(block(starter), block(files['.env.example']!));
     });
 
+    test('the template and the starter cancel the work of a request past its '
+        'timeout', () {
+      final files = newProjectFiles(
+        package: 'blog',
+        appName: 'Blog',
+        source: const PathSource('/repo'),
+      );
+      final starter = File(
+        p.join(repoRoot, 'apps', 'daravel_starter', '.env.example'),
+      ).readAsStringSync();
+      for (final env in [files['.env']!, files['.env.example']!, starter]) {
+        expect(parseEnvKeys(env)['HTTP_CANCEL_ON_TIMEOUT'], 'enforce');
+      }
+    });
+
     test('the template and the starter leave APP_ISOLATES unset: auto, '
         'with the opt-out said', () {
       final files = newProjectFiles(
@@ -1141,7 +1156,7 @@ final class Score extends Model {
         ['migrate', '--seed'],
         ['migrate', '--help'],
         ['serve', '--watch'],
-        ['make:model', 'Post'],
+        ['make:e2e', 'login'],
       ]) {
         expect(
           GlobalDartisanRunner.delegates(args, inProject: true),
@@ -1166,8 +1181,14 @@ final class Score extends Model {
       );
     });
 
-    test('request:sync runs from the project package, not its CLI', () {
+    test('request:sync and the generators run from the project package, '
+        'not its CLI', () {
       for (final args in [
+        ['make:model', 'Post', '-m'],
+        ['make:migration', 'create_posts_table'],
+        ['make:policy', '--help'],
+        ['help', 'make:test'],
+        ['stub:publish'],
         ['request:sync'],
         ['request:sync', 'StoreNoteRequest', '--check'],
         ['help', 'request:sync'],
@@ -1435,14 +1456,23 @@ final class Score extends Model {
             (s) => '${s['uses']}'.startsWith('actions/cache/save@'),
             'keeping the library',
           ),
-          indexWhere((s) => s['run'] == 'dart test', 'dart test'),
+          indexWhere(
+            (s) => s['run'] == 'dart run bin/dartisan.dart migrate',
+            'migrating, which model:sync --check needs',
+          ),
+          indexWhere(
+            (s) => s['run'] == 'dart run bin/dartisan.dart check',
+            'dartisan check',
+          ),
         ];
         expect(
           order,
           [...order]..sort(),
-          reason: '$template: pub get, restore, hook, save, then dart test',
+          reason:
+              '$template: pub get, restore, hook, save, migrate, then '
+              'dartisan check',
         );
-        final [_, restore, hook, save, _] = order;
+        final [_, restore, hook, save, _, _] = order;
         final restoreStep = steps[restore];
         final saveStep = steps[save];
         for (final step in [restoreStep, saveStep]) {

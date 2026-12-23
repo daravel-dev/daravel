@@ -325,7 +325,7 @@ void main() {
         .where((line) => !line.trimLeft().startsWith('//'))
         .join('\n');
     // Commands, comments, rule and table names, and paths.
-    final notDart = RegExp(r'^(dartisan|dart) |^// |^[a-z]+(_[a-z]+)+$|/');
+    final notDart = RegExp(r'^(dartisan|dart) |^--|^// |^[a-z]+(_[a-z]+)+$|/');
     final spans = [
       for (final span in RegExp('`([^`]+)`').allMatches(prose)) span[1]!,
     ];
