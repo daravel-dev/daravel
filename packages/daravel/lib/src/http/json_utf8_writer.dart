@@ -40,6 +40,7 @@ import 'package:meta/meta.dart';
 
 import '../database/column_rows.dart';
 import '../database/orm/model.dart';
+import '../database/result_buffer.dart';
 
 /// The UTF-8 bytes of `jsonEncode(value, toEncodable: toEncodable)`, written
 /// in one pass without the intermediate string: the bytes of
@@ -329,33 +330,87 @@ final class JsonUtf8Writer {
   /// for any other text, a field out of range among it.
   bool writeSqlDate(String text, {required bool dateOnly}) {
     final length = text.length;
+    if (length < 10 || length > 26) {
+      return false;
+    }
+    _ensure(_dateRoom);
+    final out = _buffer;
+    final at = _length + 1;
+    var units = 0;
+    for (var i = 0; i < length; i++) {
+      final unit = text.codeUnitAt(i);
+      units |= unit;
+      out[at + i] = unit;
+    }
+    // A unit past a byte would have lost its upper half.
+    return units < 0x80 && _finishDate(length, dateOnly);
+  }
+
+  /// [writeSqlDate] for a date of [buffer], as text or as PostgreSQL and
+  /// MySQL send it.
+  bool writeDateCell(
+    ResultBuffer buffer,
+    int row,
+    int column, {
+    required bool dateOnly,
+  }) {
+    _ensure(_dateRoom);
+    final out = _buffer;
+    final at = _length + 1;
+    final kind = buffer.kindOf(column);
+    if (kind == CellKind.text) {
+      final start = buffer.startOf(row, column);
+      final length = buffer.endOf(row, column) - start;
+      if (length < 10 || length > 26) {
+        return false;
+      }
+      final bytes = buffer.bytes;
+      for (var i = 0; i < length; i++) {
+        out[at + i] = bytes[start + i];
+      }
+      return _finishDate(length, dateOnly);
+    }
+    var end = buffer.putAscii(row, column, out, at);
+    if (end < 0) {
+      return false;
+    }
+    if (kind == CellKind.pgTimestampTz) {
+      end -= 3; // +00
+    }
+    return _finishDate(end - at, dateOnly);
+  }
+
+  /// A date with its quotes, and what [ResultBuffer.putAscii] asks for.
+  static const int _dateRoom = ResultBuffer.asciiRoom + 2;
+
+  /// Makes the [length] bytes of an SQL date behind the next byte the JSON
+  /// of it; false when they are none.
+  bool _finishDate(int length, bool dateOnly) {
     if (length != 10 && (length < 19 || length == 20 || length > 26)) {
       return false;
     }
-    _ensure(32);
     final out = _buffer;
-    // The text's own offsets, behind the quote.
     final at = _length + 1;
-    final year = _digits(text, out, at, 0, 4);
-    final month = _digits(text, out, at, 5, 7);
-    final day = _digits(text, out, at, 8, 10);
+    final year = _digits(out, at, 4);
+    final month = _digits(out, at + 5, 2);
+    final day = _digits(out, at + 8, 2);
     if (year < 0 ||
         month < 1 ||
         month > 12 ||
         day < 1 ||
         day > 28 && day > _daysIn(year, month) ||
-        text.codeUnitAt(4) != 0x2D ||
-        text.codeUnitAt(7) != 0x2D) {
+        out[at + 4] != 0x2D ||
+        out[at + 7] != 0x2D) {
       return false;
     }
     if (length > 10) {
-      final separator = text.codeUnitAt(10);
-      final hour = _digits(text, out, at, 11, 13);
-      final minute = _digits(text, out, at, 14, 16);
-      final second = _digits(text, out, at, 17, 19);
+      final separator = out[at + 10];
+      final hour = _digits(out, at + 11, 2);
+      final minute = _digits(out, at + 14, 2);
+      final second = _digits(out, at + 17, 2);
       if (separator != 0x20 && separator != 0x54 ||
-          text.codeUnitAt(13) != 0x3A ||
-          text.codeUnitAt(16) != 0x3A ||
+          out[at + 13] != 0x3A ||
+          out[at + 16] != 0x3A ||
           hour < 0 ||
           hour > 23 ||
           minute < 0 ||
@@ -365,22 +420,19 @@ final class JsonUtf8Writer {
         return false;
       }
       if (length > 19 &&
-          (text.codeUnitAt(19) != 0x2E ||
-              _digits(text, out, at, 20, length) < 0)) {
+          (out[at + 19] != 0x2E || _digits(out, at + 20, length - 20) < 0)) {
         return false;
       }
     }
     out[at - 1] = 0x22; // "
-    out[at + 4] = 0x2D; // -
-    out[at + 7] = 0x2D;
     out[at + 10] = 0x54; // T
     if (dateOnly || length == 10) {
       out[at + 11] = out[at + 12] = 0x30;
+      out[at + 13] = 0x3A; // :
       out[at + 14] = out[at + 15] = 0x30;
+      out[at + 16] = 0x3A;
       out[at + 17] = out[at + 18] = 0x30;
     }
-    out[at + 13] = 0x3A; // :
-    out[at + 16] = 0x3A;
     out[at + 19] = 0x2E; // .
     for (var i = dateOnly || length <= 19 ? 20 : length; i < 26; i++) {
       out[at + i] = 0x30;
@@ -391,20 +443,134 @@ final class JsonUtf8Writer {
     return true;
   }
 
-  /// Copies the ASCII digits of [text] from [from] to [to] behind [at] and
-  /// returns the number they write, or -1 on the first that is none.
+  /// The number that [count] ASCII digits from [at] on write, or -1 when one
+  /// is none.
   @pragma('vm:prefer-inline')
-  static int _digits(String text, Uint8List out, int at, int from, int to) {
+  static int _digits(Uint8List bytes, int at, int count) {
     var value = 0;
-    for (var i = from; i < to; i++) {
-      final digit = text.codeUnitAt(i) - 0x30;
+    for (var i = at; i < at + count; i++) {
+      final digit = bytes[i] - 0x30;
       if (digit < 0 || digit > 9) {
         return -1;
       }
-      out[at + i] = 0x30 + digit;
       value = value * 10 + digit;
     }
     return value;
+  }
+
+  /// Writes a number of [buffer], or with [quoted] the text of a date; false,
+  /// with nothing written, where [ResultBuffer.putAscii] gives none.
+  bool writeAsciiCell(
+    ResultBuffer buffer,
+    int row,
+    int column, {
+    required bool quoted,
+  }) {
+    _ensure(_dateRoom);
+    if (!quoted) {
+      final end = buffer.putAscii(row, column, _buffer, _length);
+      if (end < 0) {
+        return false;
+      }
+      _length = end;
+      return true;
+    }
+    final end = buffer.putAscii(row, column, _buffer, _length + 1);
+    if (end < 0) {
+      return false;
+    }
+    _buffer[_length] = 0x22; // "
+    _buffer[end] = 0x22;
+    _length = end + 1;
+    return true;
+  }
+
+  /// Writes a UTF-8 text of [buffer] as a string. False, with nothing
+  /// written, for bytes that are no UTF-8, and for a text that starts with a
+  /// byte order mark, which its value is without.
+  bool writeTextCell(ResultBuffer buffer, int row, int column) {
+    final bytes = buffer.bytes;
+    var i = buffer.startOf(row, column);
+    final end = buffer.endOf(row, column);
+    _ensure(end - i + 2);
+    var out = _buffer;
+    var at = _length;
+    out[at++] = 0x22; // "
+    for (; i < end; i++) {
+      final byte = bytes[i];
+      if (byte < 0x20 || byte >= 0x80 || byte == 0x22 || byte == 0x5C) {
+        break;
+      }
+      out[at++] = byte;
+    }
+    if (i < end) {
+      if (bytes[i] == 0xEF &&
+          i == buffer.startOf(row, column) &&
+          end - i > 2 &&
+          bytes[i + 1] == 0xBB &&
+          bytes[i + 2] == 0xBF) {
+        return false;
+      }
+      // Six bytes at most for one, and the quote.
+      _ensure(at - _length + (end - i) * 6 + 1);
+      out = _buffer;
+      while (i < end) {
+        final byte = bytes[i++];
+        if (byte >= 0x80) {
+          final more = _continuation(bytes, i, end, byte);
+          if (more < 0) {
+            return false;
+          }
+          out[at++] = byte;
+          for (final last = i + more; i < last; i++) {
+            out[at++] = bytes[i];
+          }
+        } else if (byte < 0x20 || byte == 0x22 || byte == 0x5C) {
+          at = _putEscape(out, at, byte);
+        } else {
+          out[at++] = byte;
+        }
+      }
+    }
+    out[at++] = 0x22; // "
+    _length = at;
+    return true;
+  }
+
+  /// How many bytes from [at] on belong to the character that [first] starts,
+  /// or -1 when they do not make one (Unicode, table 3-7).
+  static int _continuation(Uint8List bytes, int at, int end, int first) {
+    final int count;
+    var lowest = 0x80;
+    var highest = 0xBF;
+    if (first < 0xC2 || first > 0xF4) {
+      return -1;
+    } else if (first < 0xE0) {
+      count = 1;
+    } else if (first < 0xF0) {
+      count = 2;
+      if (first == 0xE0) {
+        lowest = 0xA0;
+      } else if (first == 0xED) {
+        highest = 0x9F; // The surrogates.
+      }
+    } else {
+      count = 3;
+      if (first == 0xF0) {
+        lowest = 0x90;
+      } else if (first == 0xF4) {
+        highest = 0x8F;
+      }
+    }
+    if (at + count > end || bytes[at] < lowest || bytes[at] > highest) {
+      return -1;
+    }
+    for (var i = at + 1; i < at + count; i++) {
+      if (bytes[i] & 0xC0 != 0x80) {
+        return -1;
+      }
+    }
+    return count;
   }
 
   static int _daysIn(int year, int month) => month == 2
@@ -688,27 +854,7 @@ final class JsonUtf8Writer {
             buffer[position++] = unit;
             continue;
           }
-          buffer[position++] = 0x5C; // \
-          switch (unit) {
-            case 0x22 || 0x5C:
-              buffer[position++] = unit;
-            case 0x08:
-              buffer[position++] = 0x62; // b
-            case 0x09:
-              buffer[position++] = 0x74; // t
-            case 0x0A:
-              buffer[position++] = 0x6E; // n
-            case 0x0C:
-              buffer[position++] = 0x66; // f
-            case 0x0D:
-              buffer[position++] = 0x72; // r
-            default:
-              buffer[position++] = 0x75; // u
-              buffer[position++] = 0x30;
-              buffer[position++] = 0x30;
-              buffer[position++] = _hexDigit(unit >> 4);
-              buffer[position++] = _hexDigit(unit & 0xF);
-          }
+          position = _putEscape(buffer, position, unit);
         } else if (unit < 0x800) {
           buffer[position++] = 0xC0 | (unit >> 6);
           buffer[position++] = 0x80 | (unit & 0x3F);
@@ -740,6 +886,33 @@ final class JsonUtf8Writer {
       }
       _length = position;
     }
+  }
+
+  /// Writes the escape of [unit], below 0x20, a quote or a backslash, and
+  /// gives the place after it.
+  static int _putEscape(Uint8List out, int at, int unit) {
+    out[at++] = 0x5C; // \
+    switch (unit) {
+      case 0x22 || 0x5C:
+        out[at++] = unit;
+      case 0x08:
+        out[at++] = 0x62; // b
+      case 0x09:
+        out[at++] = 0x74; // t
+      case 0x0A:
+        out[at++] = 0x6E; // n
+      case 0x0C:
+        out[at++] = 0x66; // f
+      case 0x0D:
+        out[at++] = 0x72; // r
+      default:
+        out[at++] = 0x75; // u
+        out[at++] = 0x30;
+        out[at++] = 0x30;
+        out[at++] = _hexDigit(unit >> 4);
+        out[at++] = _hexDigit(unit & 0xF);
+    }
+    return at;
   }
 
   /// `0-9a-f`, lower case as `dart:convert` writes.

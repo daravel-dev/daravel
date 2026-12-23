@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:math';
 
 import 'package:daravel/daravel.dart';
 import 'package:daravel/src/database/column_rows.dart';
@@ -6,6 +7,7 @@ import 'package:daravel/src/http/json_utf8_writer.dart';
 import 'package:test/test.dart';
 
 import '../support/json_graphs.dart';
+import '../support/wire_rows.dart';
 
 /// The models of rows read by position, which write themselves.
 List<GraphModel> _byPosition(
@@ -83,5 +85,36 @@ void main() {
     }
     // Graphs that fail are among them, and are not most of them.
     expect(failed, inInclusiveRange(seeds ~/ 100, seeds ~/ 2));
+  });
+
+  test('and from the bytes a server sent, whatever they are', () {
+    // The same results for both, made anew: a graph draws from [seed] again.
+    _Hydrate from(int seed, {required bool bytes}) {
+      final random = Random(seed);
+      return (definition, names, rows) {
+        final wire = wireRows(random, names, rows.length);
+        return bytes
+            ? definition.hydrateAll(wire)
+            : [
+                for (var i = 0; i < wire.length; i++)
+                  definition.hydrate(
+                    Map.fromIterables(names, [
+                      for (var c = 0; c < names.length; c++) wire.value(i, c),
+                    ]),
+                  ),
+              ];
+      };
+    }
+
+    for (var seed = 0; seed < 20000; seed++) {
+      final expected = _outcome(seed, from(seed, bytes: false), before);
+      if (expected != null) {
+        expect(
+          _outcome(seed, from(seed, bytes: true), direct),
+          expected,
+          reason: 'seed $seed',
+        );
+      }
+    }
   });
 }

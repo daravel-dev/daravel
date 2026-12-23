@@ -384,13 +384,19 @@ bool _writeModel(Model model, JsonUtf8Writer out) {
   var live = false;
   if (attributes is RowMap && attributes.columns != null) {
     final table = attributes.columns!;
-    final cells = attributes.cells;
+    final buffer = attributes.buffer;
+    final row = attributes.row;
     final columns = plan.table(table);
     for (var i = 0; i < columns.length; i++) {
       final column = columns[i];
       if (shows == null ? column.shown : shows(table.names[i])) {
-        final raw = cells[i];
         out.writeKey(column.key);
+        if (buffer != null &&
+            !live &&
+            _writeCell(column.kind, buffer, row, i, out)) {
+          continue;
+        }
+        final raw = attributes.cell(i);
         if (live || !_writeRaw(column.kind, raw, out)) {
           live =
               _writeAny(model, table.names[i], column, raw, out, plans) || live;
@@ -535,6 +541,52 @@ void _writeRelation(Object? value, JsonUtf8Writer out, _JsonPlans plans) {
       final json = Model._serialize(value);
       plans.clear();
       out.writeValue(json);
+  }
+}
+
+/// Writes a cell of [buffer] from its bytes, without making its value; false,
+/// with nothing written, for one whose value has to be made. What is written
+/// is what [_writeRaw] writes for that value.
+bool _writeCell(
+  _JsonKind kind,
+  ResultBuffer buffer,
+  int row,
+  int column,
+  JsonUtf8Writer out,
+) {
+  if (kind == .any) {
+    return false;
+  }
+  if (buffer.isNull(row, column)) {
+    out.writeNull();
+    return true;
+  }
+  final cell = buffer.kindOf(column);
+  switch (kind) {
+    case .plain || .string:
+      if (cell == CellKind.text) {
+        return out.writeTextCell(buffer, row, column);
+      }
+      // PostgreSQL's dates are no strings, but are written as their text
+      // where no cast reads them.
+      if (cell >= CellKind.mysqlDate ||
+          kind == .plain && cell >= CellKind.pgDate) {
+        return out.writeAsciiCell(buffer, row, column, quoted: true);
+      }
+      return kind == .plain &&
+          cell >= CellKind.digits &&
+          cell != CellKind.boolean &&
+          out.writeAsciiCell(buffer, row, column, quoted: false);
+    case .integer:
+      return cell >= CellKind.digits &&
+          cell < CellKind.pgDate &&
+          cell != CellKind.boolean &&
+          out.writeAsciiCell(buffer, row, column, quoted: false);
+    case .dateTime || .date:
+      return (cell == CellKind.text || cell >= CellKind.pgDate) &&
+          out.writeDateCell(buffer, row, column, dateOnly: kind == .date);
+    case .double || .boolean || .any:
+      return false;
   }
 }
 

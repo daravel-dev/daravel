@@ -18,6 +18,7 @@ import '../column_rows.dart';
 import '../database_manager.dart';
 import '../query/query_ast.dart';
 import '../query_executor.dart';
+import '../result_buffer.dart';
 import 'casts.dart';
 import 'discarded_attributes.dart';
 import 'generated_columns.dart';
@@ -537,8 +538,8 @@ abstract base class Model extends _ModelHooks {
   void _hydrateFrom(Map<String, Object?> row, DatabaseManager? db) {
     if (row is RowMap) {
       if (row.columns case final columns? when !columns.hasPivot) {
-        // Cells nobody writes to: no copy, only a map of its own for them.
-        return _takeRow(RowMap(columns, row.cells), _refOf(db));
+        // Cells nobody writes to: no copy, only a view of its own.
+        return _takeRow(row.view(), _refOf(db));
       }
     }
     // One copy of the row, which `_original` shares until the first write.
@@ -570,6 +571,13 @@ abstract base class Model extends _ModelHooks {
     List<Map<String, Object?>> rows,
     DatabaseManager? db,
   ) {
+    if (rows is ResultBuffer && !rows.columns.hasPivot) {
+      final manager = _refOf(db);
+      return [
+        for (var i = 0; i < rows.length; i++)
+          _hydrated(definition.factory(), RowMap.at(rows, i), manager, db),
+      ];
+    }
     if (rows is! ColumnRows || rows.columns.hasPivot) {
       return [for (final row in rows) definition.hydrate(row, db: db)];
     }
@@ -579,6 +587,14 @@ abstract base class Model extends _ModelHooks {
       for (final cells in rows.rows)
         _hydrated(definition.factory(), RowMap(columns, cells), manager, db),
     ];
+  }
+
+  /// The value of the column [name] of [model] as it is held, without the
+  /// view [attributes] makes for whoever may change it.
+  @internal
+  static Object? column(Model model, String name) {
+    final value = model._attributes[name];
+    return _isMutable(value) ? model.attributes[name] : value;
   }
 
   static T _hydrated<T extends Model>(
