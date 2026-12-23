@@ -5,4 +5,5 @@
 
 ### Upgrade notes
 
+- Breaking: on SQLite, `whereJsonContains(column, 'dark')` looks for a plain value in a list, or as the whole JSON value, and compares its type, as PostgreSQL and MySQL do. It also matched the value of any key of an object (`{"theme": "dark"}`), and `1` matched `true`. Name the key instead: `where('settings->theme', 'dark')` or `whereJsonContains('settings', {'theme': 'dark'})`.
 - Breaking: on SQLite, `whereJsonContains(column, value, not: true)` leaves out the rows whose column or path is `NULL`, as PostgreSQL and MySQL do. To keep them, group it with a `whereNull`: `where((QueryBuilder q) => q.whereJsonContains('tags', 'a', not: true).orWhereNull('tags'))`.

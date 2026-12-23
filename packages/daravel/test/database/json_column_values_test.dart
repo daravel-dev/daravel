@@ -183,6 +183,37 @@ void jsonColumnValueTests(DatabaseOpener open) {
       );
     });
 
+    test('a plain value is an element of a list, not of an object, and of '
+        'its own type', () async {
+      await db.table(table).delete();
+      await db.table(table).insert([
+        {
+          'name': 'object',
+          'meta': {'theme': 'dark', 'on': true, 'n': 1},
+        },
+        {
+          'name': 'list',
+          'meta': {
+            'list': ['dark', true, 2],
+          },
+        },
+      ]);
+      expect(await names('dark'), isEmpty);
+      expect(await names('dark', not: true), ['object', 'list']);
+      Future<Object?> listed(Object? value) => db
+          .table(table)
+          .whereJsonContains('meta', {
+            'list': [value],
+          })
+          .pluck('name');
+      expect(await listed('dark'), ['list']);
+      expect(await listed(true), ['list']);
+      expect(await listed(false), isEmpty);
+      expect(await listed(2), ['list']);
+      expect(await listed(1), isEmpty);
+      expect(await listed('2'), isEmpty);
+    });
+
     test('looks for a map or a list among plain values', () async {
       if (db.dialectOf().isMySqlFamily) {
         // MariaDB 11.4 finds an object in a list of strings.

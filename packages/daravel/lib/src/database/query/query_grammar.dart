@@ -1222,6 +1222,11 @@ final class SqliteQueryGrammar extends QueryGrammar {
       null => "$each.type = 'null'",
       Map() ||
       List() => _contains('$each.value', '$each.type', value, depth + 1, c),
+      // By type too: `json_each` gives true as 1, and a list as its text.
+      final bool flag => "$each.type = '$flag'",
+      num() =>
+        "$each.value = ${c.bind(value)} AND $each.type IN ('integer', 'real')",
+      String() => "$each.value = ${c.bind(value)} AND $each.type = 'text'",
       _ => '$each.value = ${c.bind(value)}',
     };
     // A CASE, so that text which is no JSON of its own is never read as it.
@@ -1237,7 +1242,8 @@ final class SqliteQueryGrammar extends QueryGrammar {
       final List<Object?> list => all('array', [
         for (final value in list) any(matches(value)),
       ]),
-      _ => any(matches(candidate)),
+      // `json_each` lists the values of an object too, which holds none.
+      _ => "$type <> 'object' AND ${any(matches(candidate))}",
     };
   }
 
