@@ -149,8 +149,32 @@ final class PusherServer {
     });
   }
 
+  /// The connections being served, each until it has left its channels.
+  final Set<Future<void>> _serving = {};
+
+  /// Completes with the first call to the channels' state that fails once
+  /// [close] waits.
+  Completer<void>? _stateFailed;
+
   /// Stops relaying (application shutdown).
-  Future<void> close() async => relay?.close();
+  ///
+  /// The connections still open first leave their channels, for which the
+  /// others get `member_removed`: the server has told each to go within the
+  /// drain spread, and what holds the channels' state closes after this
+  /// (Redis, the database, a worker's channel to the coordinator). In a
+  /// server that keeps the state itself there is nobody left to tell. The
+  /// wait takes at most [within], and ends once the state fails: with a
+  /// Redis that is down nobody can leave, and the stop takes no longer.
+  Future<void> close({Duration? within}) async {
+    if ((relay != null || _coordinator.isRemote) && _serving.isNotEmpty) {
+      final failed = _stateFailed = Completer<void>();
+      final left = Future.any([Future.wait(_serving), failed.future]);
+      await (within == null
+          ? left
+          : left.timeout(within, onTimeout: () => const <void>[]));
+    }
+    await relay?.close();
+  }
 
   /// The close code of a client too slow to read what it is sent (Pusher's
   /// 4100, "over capacity": reconnect after a backoff).
@@ -253,14 +277,37 @@ final class PusherServer {
       channel.startsWith('private-cache-') ||
       channel.startsWith('presence-cache-');
 
-  Future<Object?> _call(ChannelsOp call) =>
-      _state.call(call.name, call.toArgs());
+  Future<Object?> _call(ChannelsOp call) async {
+    try {
+      return await _state.call(call.name, call.toArgs());
+    } on Object {
+      if (_stateFailed case final failed? when !failed.isCompleted) {
+        failed.complete();
+      }
+      rethrow;
+    }
+  }
 
   // ---------------------------------------------------------------------
   // WebSocket connections (`/app/{key}`).
 
   /// Serves one client connection until it closes.
   Future<void> connect(WebSocket socket, Request request, String appKey) async {
+    final ended = Completer<void>();
+    _serving.add(ended.future);
+    try {
+      await _connect(socket, request, appKey);
+    } finally {
+      _serving.remove(ended.future);
+      ended.complete();
+    }
+  }
+
+  Future<void> _connect(
+    WebSocket socket,
+    Request request,
+    String appKey,
+  ) async {
     final BroadcastApp? app;
     try {
       app = await apps.byKey(appKey);

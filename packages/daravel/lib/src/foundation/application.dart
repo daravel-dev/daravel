@@ -4366,10 +4366,14 @@ final class Application {
   /// release (serveWith limits what follows there).
   void Function(ServerEngine engine)? _onServed;
 
+  /// Runs since the server started to stop.
+  Stopwatch? _sinceStopping;
+
   /// Tells this application its server has started to stop: marks it
   /// draining, then calls what serveWith registered. For the server.
   @internal
   void serverStopping() {
+    _sinceStopping ??= Stopwatch()..start();
     markDraining();
     _onServerStopping?.call();
   }
@@ -4511,10 +4515,18 @@ final class Application {
     // Nothing sends any more: the clients close, those of the framework
     // before those of the packages, which some of them use (a broadcaster
     // on Redis).
-    await step(
-      'the broadcasting server',
-      () => container.resolved<BroadcastManager>()?.server?.close(),
-    );
+    await step('the broadcasting server', () {
+      // A server that stopped has told its connections to go: they have what
+      // its drain left of the shutdown timeout. Nobody told those of a server
+      // that still runs (an engine of the caller's own), so no wait for them.
+      final stopping = _sinceStopping;
+      final left = stopping == null
+          ? Duration.zero
+          : _shutdownTimeout(_servedTimeout) - stopping.elapsed;
+      return container.resolved<BroadcastManager>()?.server?.close(
+        within: left.isNegative ? Duration.zero : left,
+      );
+    });
     await step(
       'the broadcaster',
       () => container.resolved<Broadcaster>()?.close(),

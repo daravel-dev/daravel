@@ -462,7 +462,7 @@ Laravel (dengan `encryption_master_key_base64`) dan Daravel mengenkripsi
 dengan cara yang sama.
 
 ## Beberapa server
-<!-- sha256:d5fa7c094726 -->
+<!-- sha256:dc853f1c345e -->
 
 ```dotenv
 REVERB_SCALING_ENABLED=true
@@ -490,6 +490,15 @@ selama 30 detik (karena crash) tidak dihitung lagi dan dihapus semenit
 kemudian, dan worker yang dijalankan ulang dengan nama yang sama
 menghapusnya saat mulai. Koneksi yang subscribe lagi ke channel yang sudah
 diikutinya tetap dihitung satu anggota.
+
+Server yang berhenti membawa serta anggotanya: ia menunggu koneksinya
+tertutup (`REVERB_DRAIN_SPREAD`, di dalam batas shutdown timeout) sebelum
+menutup Redis atau database, sehingga client di server lain menerima
+`member_removed` untuk setiap anggota itu. Server yang dimatikan paksa, atau
+yang Redis atau database-nya sedang mati ketika ia berhenti, tidak bisa
+melakukannya: anggotanya tidak dihitung lagi setelah 30 detik di atas, dan
+client yang sudah berada di channel itu tetap menampilkannya sampai
+subscribe lagi. Jaga `REVERB_DRAIN_SPREAD` jauh di bawah `SHUTDOWN_TIMEOUT`.
 
 Dengan [daravel_redis](redis.md), `REVERB_SCALING_DRIVER=redis` membagi
 hal yang sama lewat Redis: frame lewat Pub/Sub, anggota dan channel cache

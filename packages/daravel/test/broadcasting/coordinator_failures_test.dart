@@ -129,6 +129,68 @@ void main() {
       expect(errors, ['Connection ${client.socketId} could not leave a']);
     });
 
+    group('close(), at the application\'s shutdown,', () {
+      Future<_Client> subscribed(String name) async {
+        final client = await connect();
+        await client.next();
+        client.subscribe(name);
+        expect(
+          (await client.next())['event'],
+          'pusher_internal:subscription_succeeded',
+        );
+        return client;
+      }
+
+      test('waits until the open connections have left', () async {
+        final client = await subscribed('a');
+        var closed = false;
+        final closing = pusher
+            .close(within: const Duration(seconds: 20))
+            .then((_) => closed = true);
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+        expect(closed, isFalse);
+        expect(relay.closed, isFalse, reason: 'it carries member_removed');
+        await client.socket.close();
+        await closing;
+        expect((await info('a'))['occupied'], isFalse);
+        expect(relay.closed, isTrue);
+      });
+
+      test('waits no longer than it may', () async {
+        final client = await subscribed('a');
+        await pusher
+            .close(within: const Duration(milliseconds: 100))
+            .timeout(const Duration(seconds: 10));
+        expect(relay.closed, isTrue);
+        await client.socket.close();
+        await Future.wait(sessions);
+      });
+
+      test('stops waiting once the state fails, not for a failure of '
+          'before', () async {
+        final (failing, staying) = (
+          await subscribed('a'),
+          await subscribed('b'),
+        );
+        // Of before: a join that failed, whose client is gone.
+        channel.failNext('channels', 'join');
+        (await connect()).subscribe('c');
+        await sessions.last;
+        var closed = false;
+        final closing = pusher
+            .close(within: const Duration(minutes: 1))
+            .then((_) => closed = true);
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+        expect(closed, isFalse);
+        channel.failAlways('channels', 'leave', channel: 'a');
+        await failing.socket.close();
+        await closing.timeout(const Duration(seconds: 10));
+        expect(relay.closed, isTrue);
+        await staying.socket.close();
+        await Future.wait(sessions);
+      });
+    });
+
     test('a coordinator failure while handling a message closes the socket '
         'with 4100', () async {
       final client = await connect();
@@ -339,7 +401,9 @@ final class _FlakyRelay implements BroadcastRelay {
   Future<void> send(String channel, String envelope) async {}
 
   @override
-  Future<void> close() async {}
+  Future<void> close() async => closed = true;
+
+  bool closed = false;
 }
 
 final class _Client {
