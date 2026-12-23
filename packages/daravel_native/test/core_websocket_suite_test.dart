@@ -1,5 +1,6 @@
 // As daravel_http_suite_test.dart: Daravel's WebSocket and realtime tests, on
-// the engine's own core. relic_native does not serve WebSockets.
+// the engine's own core. relic_native does not serve WebSockets. Left out:
+// websocket_guard_memory_test.dart, which starts a server process of its own.
 // ignore_for_file: experimental_member_use
 @Timeout(Duration(minutes: 2))
 library;
@@ -24,8 +25,6 @@ import '../../daravel/test/http/websocket_deflate_offer_test.dart'
 import '../../daravel/test/http/websocket_guard_test.dart' as websocket_guard;
 import '../../daravel/test/http/websocket_guard_differential_test.dart'
     as websocket_guard_differential;
-import '../../daravel/test/http/websocket_guard_memory_test.dart'
-    as websocket_guard_memory;
 import '../../daravel/test/http/websocket_guard_protocol_test.dart'
     as websocket_guard_protocol;
 import '../../daravel/test/http/websocket_handshake_headers_test.dart'
@@ -81,7 +80,6 @@ void main() {
     'http/websocket_guard_differential_test.dart',
     websocket_guard_differential.main,
   );
-  group('http/websocket_guard_memory_test.dart', websocket_guard_memory.main);
   group(
     'http/websocket_guard_protocol_test.dart',
     websocket_guard_protocol.main,

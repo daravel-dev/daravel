@@ -5,8 +5,8 @@
 // packages/daravel/test/http/support/engine.dart), with the reason the
 // deployment guide lists. The files of packages/daravel_session that send
 // requests run too: what a browser gets of a session is headers. Left out:
-// the WebSocket and realtime files (WebSockets are served by dart:io
-// only), the framing filter in front of dart:io's parser, the HTTP
+// the WebSocket and realtime files (core_websocket_suite_test.dart, on the
+// backend that serves them), the framing filter in front of dart:io's parser, the HTTP
 // client's own files, and those that start a server process of their own
 // (native_stop_test.dart and native_swap_test.dart run some). A new file of packages/daravel/test/http that serves
 // through a socket goes in here too: it tells whether the transport's side

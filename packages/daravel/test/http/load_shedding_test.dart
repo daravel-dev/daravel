@@ -460,7 +460,7 @@ void main() {
 
     test('sheds when the event loop falls behind, recovers after', () async {
       if (dartIoOnly(
-            'relic_native hands over the requests it read in one go together, so a burst is admitted before the first of them has run',
+            'the native engine hands over the requests it read in one go together, so a burst is admitted before the first of them has run',
           )
           case final why?) {
         markTestSkipped(why);
@@ -1324,7 +1324,7 @@ void main() {
     }
 
     test('sheds with 503 and Retry-After once the loop is behind', () async {
-      if (dartIoOnly('relic_native does not report the connections it accepted')
+      if (dartIoOnly('the native engine does not report the connections it accepted')
           case final why?) {
         markTestSkipped(why);
         return;

@@ -85,7 +85,7 @@ pub fn head(b: &[u8], fields: usize) -> Result<Head, u16> {
         return Err(400);
     };
     let mut length = None;
-    let mut chunked = false;
+    let (mut coded, mut chunked) = (false, false);
     let mut close = false;
     let mut keep = false;
     let mut expect = false;
@@ -110,17 +110,22 @@ pub fn head(b: &[u8], fields: usize) -> Result<Head, u16> {
                 length = Some(v.iter().fold(0u64, |a, c| a * 10 + (c - b'0') as u64));
             }
             17 if n.eq_ignore_ascii_case(b"transfer-encoding") => {
-                if chunked || !v.trim_ascii().eq_ignore_ascii_case(b"chunked") {
-                    return Err(400);
+                coded = true;
+                for coding in v.split(|c| *c == b',').map(<[u8]>::trim_ascii) {
+                    // Nothing comes after the chunks (RFC 9112, 6.1). A
+                    // coding before them is the application's to undo.
+                    if chunked || coding.is_empty() {
+                        return Err(400);
+                    }
+                    chunked = coding.eq_ignore_ascii_case(b"chunked");
                 }
-                chunked = true;
             }
             _ => {}
         }
         headers.push((range(b, n), range(b, v)));
     }
     // One reader would take the length, another the chunks.
-    if chunked && (length.is_some() || minor == 0) || hosts > 1 || (hosts == 0 && minor == 1) {
+    if coded != chunked || chunked && (length.is_some() || minor == 0) || hosts > 1 || (hosts == 0 && minor == 1) {
         return Err(400);
     }
     let framing = match length {
@@ -334,7 +339,10 @@ mod tests {
             "content-length: 0x5",
             "content-length: ",
             "content-length: 99999999999999999",
-            "transfer-encoding: gzip, chunked",
+            "transfer-encoding: gzip",
+            "transfer-encoding: chunked, gzip",
+            "transfer-encoding: chunked, chunked",
+            "transfer-encoding: chunked,",
             "transfer-encoding: chunked\ntransfer-encoding: chunked",
             "transfer-encoding: xchunked",
             "content-length : 5",
@@ -345,6 +353,10 @@ mod tests {
         }
         assert_eq!(req("POST / HTTP/1.0\ntransfer-encoding: chunked\n\n").unwrap_err(), 400);
         assert_eq!(req("GET / HTTP/1.1\n\n").unwrap_err(), 400);
+        for h in ["Chunked", "gzip, chunked", "gzip\ntransfer-encoding: chunked"] {
+            let head = req(&format!("POST / HTTP/1.1\nhost: a\ntransfer-encoding: {h}\n\n")).unwrap();
+            assert!(matches!(head.framing, Framing::Chunked), "{h}");
+        }
     }
 
     #[test]
