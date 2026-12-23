@@ -119,6 +119,21 @@ void main() {
       }
     });
 
+    test('the URL of a wildcard whose value begins with a slash', () async {
+      final signed = router().signedUrl(
+        'page',
+        params: {'path': '/one.sign.test/export'},
+        absolute: false,
+      );
+      expect(signed, startsWith('/one.sign.test/export?signature='));
+      expect(
+        await get(signed, host: 'plain.test'),
+        answers(200, 'page one.sign.test/export'),
+      );
+      final query = signed.substring(signed.indexOf('?'));
+      expect((await get('/export$query', host: 'one.sign.test')).$1, 403);
+    });
+
     test('a path that begins with two slashes is not signed', () async {
       const text = '//one.sign.test/export';
       final signature = signatureOf(text);

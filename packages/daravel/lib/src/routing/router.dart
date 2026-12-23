@@ -906,6 +906,12 @@ final class Router {
   /// appending [query]. Optional parameters may be omitted; with [absolute]
   /// the [baseUrl] is prepended.
   ///
+  /// An empty value of a parameter is a missing one, as in Laravel, because
+  /// no route matches it. The empty segments of a wildcard's value (`/a//b`)
+  /// are left out, as the route receives it without them, so no path begins
+  /// with `//`. A `.` or `..` segment, which a client resolves before it
+  /// sends the request, is an [ArgumentError].
+  ///
   /// A route with a domain gets an absolute URL on its host. A parameter of
   /// that host must be one the route answers: one label of a host name that
   /// satisfies its `where`; any other is an [ArgumentError].
@@ -942,8 +948,15 @@ final class Router {
         segments.add(segment);
         continue;
       }
-      final value = params[paramName] ?? route.defaultValues[paramName];
-      if (value == null) {
+      final isWildcard = RadixTree.wildcardName(segment) != null;
+      var parts = _pathParts(params[paramName], isWildcard: isWildcard);
+      if (parts.isEmpty) {
+        parts = _pathParts(
+          route.defaultValues[paramName],
+          isWildcard: isWildcard,
+        );
+      }
+      if (parts.isEmpty) {
         if (RadixTree.isOptional(segment)) {
           continue;
         }
@@ -951,13 +964,16 @@ final class Router {
           'Missing required parameter [$paramName] for route [$name].',
         );
       }
+      if (parts.contains('.') || parts.contains('..')) {
+        throw ArgumentError.value(
+          parts.join('/'),
+          paramName,
+          'The route [$name] has no URL for a path segment "." or "..": '
+          'a client resolves it, escaped or not, to another path',
+        );
+      }
       inPath.add(paramName);
-      final isWildcard = RadixTree.wildcardName(segment) != null;
-      segments.add(
-        isWildcard
-            ? '$value'.split('/').map(Uri.encodeComponent).join('/')
-            : Uri.encodeComponent('$value'),
-      );
+      segments.addAll(parts.map(Uri.encodeComponent));
     }
     var path = '/${segments.join('/')}';
     final queryString = Uri(
@@ -981,6 +997,17 @@ final class Router {
     );
     _checkHost(route, name, domain, host, inPath);
     return (host: host, path: path);
+  }
+
+  /// The path segments [value] fills: one, or those of a wildcard's value
+  /// without the empty ones, which a request's path is matched without too.
+  /// None for null and for an empty value, which no route matches.
+  static List<String> _pathParts(Object? value, {required bool isWildcard}) {
+    final text = '${value ?? ''}';
+    return [
+      for (final part in isWildcard ? text.split('/') : [text])
+        if (part.isNotEmpty) part,
+    ];
   }
 
   /// Refuses a [host] on which [route] would not answer, read as a request
