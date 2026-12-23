@@ -711,6 +711,16 @@ final class QueryExceptionExecutor
     StackTrace stack,
     Future<Object?>? told,
   ) {
+    // Before the mark goes: a driver stops a query the moment the time of its
+    // work is up. When that is found out here first, it was this query that
+    // the work waited for.
+    if (CancellationToken.current case final work? when !work.isCancelled) {
+      try {
+        work.throwIfCancelled();
+      } on OperationCancelledException {
+        // Told below, for an error that is none of the work itself.
+      }
+    }
     mark?.leave();
     if (error is! Exception ||
         error is QueryException ||

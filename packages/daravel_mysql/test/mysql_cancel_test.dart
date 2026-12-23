@@ -394,11 +394,7 @@ void main() {
         'mode': 'enforce',
         'waiting_on': waitingOn,
       });
-      // At `/sleep-long` the driver's own limit and the sweep come at the same
-      // moment. When the driver is first, its query is over before the timeout
-      // is reported, as one of the handler.
-      expect(timeouts('query'), anyOf(4, 5));
-      expect(timeouts('query') + timeouts('handler'), 5);
+      expect([timeouts('query'), timeouts('handler')], [5, 0]);
     });
 
     test('what a request leaves running when it has answered in time has no '
