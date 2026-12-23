@@ -2,6 +2,8 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:daravel/daravel.dart';
+import 'package:postgres/postgres.dart' as pg;
+import 'package:sqlite3/sqlite3.dart' show SqliteException, sqlite3;
 import 'package:test/test.dart';
 
 import 'support/test_databases.dart';
@@ -297,6 +299,33 @@ void nestedConnectionTests(TwoConnections open) {
       expect(await ids('b'), [1, 2]);
     });
 
+    test('by its timeout: b does not wait for its savepoint on a', () async {
+      late Future<void> inner;
+      Object? told;
+      await expectLater(
+        db.transaction(
+          () => inner = on('b', () async {
+            await insert('b', 1);
+            try {
+              await on('a', () => Completer<void>().future);
+            } on TransactionTimeoutException catch (error) {
+              told = error;
+            }
+            await insert('b', 2);
+          }),
+          connection: 'a',
+          timeout: const Duration(milliseconds: 100),
+        ),
+        throwsA(isA<TransactionTimeoutException>()),
+      );
+      await inner;
+      expect(told, isA<TransactionTimeoutException>());
+      expect(await rows(), [
+        isEmpty,
+        [1, 2],
+      ]);
+    }, timeout: const Timeout(Duration(seconds: 20)));
+
     test('by returning without it: a commits, and is over for b', () async {
       final wait = Completer<void>();
       late Future<void> inner;
@@ -324,20 +353,23 @@ void nestedConnectionTests(TwoConnections open) {
       await expectLater(
         on('a', () async {
           final begun = Completer<void>();
-          inner = on(
-            'b',
-            () => on('a', () async {
-              await insert('a', 1);
-              begun.complete();
-              await wait.future;
-            }),
+          inner = expectLater(
+            on(
+              'b',
+              () => on('a', () async {
+                await insert('a', 1);
+                begun.complete();
+                await wait.future;
+              }),
+            ),
+            throwsStateError,
           );
           await begun.future;
         }),
         throwsStateError,
       );
+      await inner;
       wait.complete();
-      await expectLater(inner, throwsStateError);
       expect(await ids('a'), isEmpty);
     });
   });
@@ -400,6 +432,46 @@ void nestedConnectionTests(TwoConnections open) {
         throwsA(isA<UniqueConstraintViolationException>()),
       );
       expect(await rows(), [isEmpty, isEmpty]);
+    });
+
+    test('and that fails rolls a back, also when b threw', () async {
+      await expectLater(
+        on('a', () async {
+          await insert('a', 1);
+          await expectLater(
+            on('b', () async {
+              insert('a', 1).ignore();
+              throw const FormatException('b');
+            }),
+            throwsFormatException,
+          );
+          // Time for the answer, which nobody awaits.
+          await Future<void>.delayed(const Duration(milliseconds: 100));
+        }),
+        throwsA(isA<UniqueConstraintViolationException>()),
+      );
+      expect(await rows(), [isEmpty, isEmpty]);
+    });
+
+    test('is the whole of it, also of an updateOrInsert', () async {
+      await on('a', () async {
+        final wait = Completer<void>();
+        final savepoint = on('a', () async {
+          await insert('a', 1);
+          await wait.future;
+        });
+        await on('b', () async {
+          final values = {'id': 2};
+          final query = db.table(tables['a']!, connection: 'a');
+          query.updateOrInsert(values).ignore();
+          // What it writes is what it was called with.
+          values['id'] = 3;
+          query.from('no_such_table');
+        });
+        wait.complete();
+        await savepoint;
+      });
+      expect(await ids('a'), [1, 2]);
     });
 
     test('but one the body of b awaited and caught is no failure', () async {
@@ -628,6 +700,45 @@ void nestedConnectionTests(TwoConnections open) {
         [1],
       ]);
     });
+
+    /// An error of a that b would try again after, were it one of b.
+    Future<Never> lost() async =>
+        throw QueryException('a', 'x', const [], switch (db.dialectOf('b')) {
+          SqlDialect.sqlite => SqliteException(
+            extendedResultCode: 5,
+            message: 'busy',
+          ),
+          _ => _Lost(),
+        });
+
+    test('is no reason for b to try again in the wrapper of a test', () async {
+      for (final wrapped in ['a', 'b']) {
+        var tries = 0;
+        await expectLater(
+          db.rollbackAfter(
+            () => db.transaction(connection: 'b', attempts: 3, () {
+              tries++;
+              return lost();
+            }),
+            connection: wrapped,
+          ),
+          throwsA(isA<QueryException>()),
+        );
+        expect(tries, 1, reason: 'the wrapper is on $wrapped');
+      }
+    });
+
+    test('nor without a transaction around it', () async {
+      var tries = 0;
+      await expectLater(
+        db.transaction(connection: 'b', attempts: 3, () {
+          tries++;
+          return lost();
+        }),
+        throwsA(isA<QueryException>()),
+      );
+      expect(tries, 1);
+    });
   });
 
   group('what the body of b began ends with b:', () {
@@ -814,6 +925,144 @@ void nestedConnectionTests(TwoConnections open) {
       ]);
     }, timeout: const Timeout(Duration(seconds: 20)));
 
+    test('work held open for a is refused, and no failure of a', () async {
+      Object? told;
+      await on('a', () async {
+        await expectLater(
+          on('b', () async {
+            final begun = Completer<void>();
+            on('a', () async {
+              begun.complete();
+              await Completer<void>().future;
+            }).ignore();
+            await begun.future;
+            // As a dispatch that nobody awaits.
+            unawaited(
+              db
+                  .holdOpen(
+                    () => insert('a', 1),
+                    connection: 'a',
+                    unheard: () => true,
+                  )
+                  .then<void>((_) {}, onError: (Object error) => told = error),
+            );
+            await Completer<void>().future;
+          }, timeout: const Duration(milliseconds: 100)),
+          throwsA(isA<TransactionTimeoutException>()),
+        );
+        await insert('a', 2);
+      });
+      expect(told, isA<TransactionTimeoutException>());
+      expect(await ids('a'), [2]);
+    }, timeout: const Timeout(Duration(seconds: 20)));
+
+    test('a query that waits for a connection is not sent', () async {
+      final hold = Completer<void>();
+      // Every connection of a, whatever its pool.
+      final others = [for (var i = 0; i < 3; i++) on('a', () => hold.future)];
+      late Future<void> waiting;
+      late Future<void> begins;
+      var begun = false;
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      await expectLater(
+        on('b', () async {
+          waiting = expectLater(
+            insert('a', 1),
+            throwsA(isA<TransactionTimeoutException>()),
+          );
+          begins = expectLater(
+            on('a', () async {
+              begun = true;
+              await insert('a', 2);
+            }),
+            throwsA(isA<TransactionTimeoutException>()),
+          );
+          await waiting;
+        }, timeout: const Duration(milliseconds: 100)),
+        throwsA(isA<TransactionTimeoutException>()),
+      );
+      hold.complete();
+      await Future.wait(others);
+      await waiting;
+      await begins;
+      expect(begun, isFalse);
+      expect(await ids('a'), isEmpty);
+      // Its connection went back to the pool.
+      await Future.wait([for (var id = 3; id < 9; id++) insert('a', id)]);
+      expect(await ids('a'), [3, 4, 5, 6, 7, 8]);
+    }, timeout: const Timeout(Duration(seconds: 20)));
+
+    test('a broken savepoint on a whose body hangs', () async {
+      await expectLater(
+        on('a', () async {
+          await insert('a', 1);
+          await expectLater(
+            on('b', () async {
+              await insert('b', 1);
+              await on('a', () async {
+                await expectLater(
+                  on('a', () async {
+                    await db.unprepared('ROLLBACK', 'a');
+                    throw const FormatException('the savepoint');
+                  }),
+                  throwsFormatException,
+                );
+                await Completer<void>().future;
+              });
+            }, timeout: const Duration(milliseconds: 100)),
+            throwsA(isA<TransactionTimeoutException>()),
+          );
+        }),
+        throwsStateError,
+      );
+      expect(await rows(), [isEmpty, isEmpty]);
+    }, timeout: const Timeout(Duration(seconds: 20)));
+
+    test('a rollback callback that writes on b is not undone with b', () async {
+      // The turns of the event loop from the callback before it to the cancel:
+      // in some, b has ended for the body but not yet in the database.
+      for (var turns = 0; turns < 16; turns++) {
+        final token = CancellationToken();
+        final done = Completer<bool>();
+        Future<void> cancel() async {
+          for (var turn = 0; turn < turns; turn++) {
+            await null;
+          }
+          token.cancel();
+        }
+
+        await on('a', () async {
+          await token
+              .run(
+                () => on('b', () async {
+                  await insert('b', 100 + turns);
+                  await on('a', () async {
+                    db
+                      ..afterRollback(() => unawaited(cancel()))
+                      ..afterRollback(() async {
+                        final isAfter = token.isCancelled;
+                        try {
+                          await insert('b', turns);
+                          done.complete(isAfter);
+                        } on Object {
+                          done.complete(false);
+                        }
+                      });
+                    throw const FormatException('the savepoint');
+                  });
+                }),
+              )
+              .then<void>((_) {}, onError: (Object _) {});
+          await insert('a', turns);
+        });
+        if (await done.future) {
+          expect(await ids('b'), contains(turns), reason: '$turns turns');
+        }
+        expect(await ids('b'), isNot(contains(100 + turns)));
+        expect(await ids('a'), contains(turns));
+      }
+    }, timeout: const Timeout(Duration(seconds: 20)));
+
     test('by an error, with an open savepoint on a', () async {
       Object? told;
       await on('a', () async {
@@ -863,6 +1112,61 @@ void nestedConnectionTests(TwoConnections open) {
   });
 }
 
+/// A deadlock as PostgreSQL tells it.
+final class _Lost implements pg.ServerException {
+  @override
+  String get code => '40P01';
+
+  @override
+  Object? noSuchMethod(Invocation invocation) => null;
+
+  @override
+  String toString() => 'lost';
+}
+
+/// [inner], whose statements in a transaction are noted in [log], and whose
+/// `COMMIT` takes until [commits].
+final class _LoggedDriver implements DatabaseDriver {
+  _LoggedDriver(this.inner, this.log, [this.commits]);
+  final SqliteDriver inner;
+  final List<String> log;
+  final Future<void>? commits;
+
+  @override
+  SqlDialect get dialect => inner.dialect;
+  @override
+  String get name => inner.name;
+  @override
+  bool get isConnected => inner.isConnected;
+  @override
+  Future<void> connect() => inner.connect();
+  @override
+  Future<void> close() => inner.close();
+  @override
+  Future<List<Map<String, Object?>>> select(
+    String sql, [
+    List<Object?> bindings = const [],
+  ]) => inner.select(sql, bindings);
+  @override
+  Future<int> execute(String sql, [List<Object?> bindings = const []]) {
+    log.add('$name $sql');
+    return inner.execute(sql, bindings);
+  }
+
+  @override
+  Future<Object?> insertGetId(
+    String sql, [
+    List<Object?> bindings = const [],
+  ]) => inner.insertGetId(sql, bindings);
+  @override
+  Future<T> transaction<T>(Future<T> Function(QueryExecutor tx) body) =>
+      inner.transaction((_) async {
+        final result = await body(this);
+        await commits;
+        return result;
+      });
+}
+
 ConnectionConfig sqliteFile(String path) =>
     ConnectionConfig(driver: 'sqlite', database: path);
 
@@ -894,6 +1198,143 @@ void main() {
       () => twoConnections(newSqliteFile(), newSqliteFile()),
     ),
   );
+
+  test(
+    'a savepoint is not released once the body that began it ended',
+    () async {
+      // The turns of the event loop between the two: any number.
+      for (var turns = 0; turns < 12; turns++) {
+        final log = <String>[];
+        final db = twoConnections(
+          newSqliteFile(),
+          newSqliteFile(),
+          drivers: {
+            'sqlite': (name, config) =>
+                _LoggedDriver(SqliteDriver.fromConfig(name, config), log),
+          },
+        );
+        addTearDown(db.closeAll);
+        final token = CancellationToken();
+        await db.transaction(connection: 'a', () async {
+          final through = Completer<void>();
+          final savepoint = Completer<void>();
+          final b = token.run(
+            () => db.transaction(connection: 'b', () async {
+              db
+                  .transaction(connection: 'a', () => through.future)
+                  .whenComplete(savepoint.complete)
+                  .ignore();
+              await Completer<void>().future;
+            }),
+          );
+          while (!log.any((sql) => sql.startsWith('a SAVEPOINT'))) {
+            await Future<void>.delayed(Duration.zero);
+          }
+          through.complete();
+          for (var turn = 0; turn < turns; turn++) {
+            await null;
+          }
+          final released = log.any((sql) => sql.startsWith('a RELEASE'));
+          log.clear();
+          token.cancel();
+          await expectLater(b, throwsA(isA<OperationCancelledException>()));
+          await savepoint.future;
+          expect(
+            log.where((sql) => sql.startsWith('a ')),
+            released ? isEmpty : [startsWith('a ROLLBACK TO')],
+            reason: 'after $turns turns',
+          );
+        });
+      }
+    },
+  );
+
+  test('a rollback callback at once steps out of b while b commits', () async {
+    final commits = Completer<void>();
+    final db = twoConnections(
+      newSqliteFile(),
+      newSqliteFile(),
+      drivers: {
+        'sqlite': (name, config) => _LoggedDriver(
+          SqliteDriver.fromConfig(name, config),
+          [],
+          name == 'b' ? commits.future : null,
+        ),
+      },
+    );
+    addTearDown(db.closeAll);
+    await db.statement('CREATE TABLE rows_a (id INTEGER)');
+    Object? failure;
+    await db.transaction(connection: 'a', () async {
+      final b = db.transaction(connection: 'b', () async {
+        final begun = Completer<void>();
+        db.transaction(connection: 'a', () async {
+          db.afterRollbackAtOnce(() async {
+            try {
+              await db.table('rows_a').insert({'id': 1});
+            } on Object catch (error) {
+              failure = error;
+            }
+            commits.complete();
+          });
+          begun.complete();
+          await Completer<void>().future;
+        }).ignore();
+        await begun.future;
+      });
+      await b;
+    });
+    expect(failure, isNull);
+    expect(await db.table('rows_a').count(), 1);
+  });
+
+  test('a transaction that cannot begin is tried again there only', () async {
+    final file = newSqliteFile();
+    final db = DatabaseManager(
+      DatabaseConfig(
+        defaultConnection: 'a',
+        connections: {
+          'a': newSqliteFile(),
+          'b': newSqliteFile(),
+          'c': ConnectionConfig(
+            driver: 'sqlite',
+            database: file.database,
+            options: const {'busy_timeout': 0},
+          ),
+        },
+      ),
+    );
+    addTearDown(db.closeAll);
+    await db.statement('CREATE TABLE rows_a (id INTEGER)');
+    await db.statement('CREATE TABLE rows_c (id INTEGER)', null, 'c');
+    final other = sqlite3.open(file.database)..execute('BEGIN IMMEDIATE');
+    addTearDown(other.close);
+    for (final around in [true, false]) {
+      var tries = 0;
+      Future<void> b() =>
+          db.transaction(connection: 'b', attempts: 3, () async {
+            tries++;
+            if (around) {
+              await db.table('rows_a').insert({'id': tries});
+            }
+            await db.transaction(() async {}, connection: 'c');
+          });
+      await db.transaction(() async {
+        await expectLater(
+          around ? b() : DatabaseManager.outsideTransactions.run(b),
+          throwsA(isA<Exception>()),
+        );
+      });
+      expect(tries, 1, reason: 'inside a: $around');
+    }
+    expect(await db.table('rows_a').count(), 1);
+    // By itself it is tried as often as it says.
+    var waits = 0;
+    db.listenTransactions((_) => waits++);
+    Timer(const Duration(milliseconds: 20), () => other.execute('ROLLBACK'));
+    await db.transaction(() async {}, connection: 'c', attempts: 10);
+    expect(waits, 2);
+  });
   final url = Platform.environment['DARAVEL_TEST_PG'];
   if (url != null && url.isNotEmpty) {
     for (final pool in [1, 3]) {

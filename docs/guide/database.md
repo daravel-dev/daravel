@@ -576,8 +576,9 @@ Two databases do not commit together, so mind the order:
 - `attempts:` retries a transaction, not a savepoint. When the inner
   transaction is retried, its body runs again, and what the failed attempt
   wrote on the outer connection stays. Write there after the inner one has
-  returned. The inner one is retried only for an error of its own connection;
-  one of the outer connection goes on to the outer transaction.
+  returned. A transaction is retried only for an error of its own connection:
+  a deadlock on the outer one goes on to the outer transaction, and for a
+  deadlock on the inner one the inner transaction needs `attempts:` itself.
 - A savepoint on the outer connection ends with the inner body that opened it.
   When that body is given up (its `timeout:` passed, or it was cancelled),
   fails, or returns without `await`ing the savepoint, the savepoint rolls back
@@ -588,7 +589,7 @@ Two databases do not commit together, so mind the order:
 - When the outer transaction ends first (its `timeout:` passed, or its body
   did not `await` the inner one), the inner one goes on and commits or rolls
   back by itself. Whatever names the outer connection there throws the same
-  errors.
+  errors, and so does a savepoint on it that the inner body is waiting for.
 - A query on the outer connection that the inner body called and did not
   `await` is finished, and the outer transaction waits for it. If it fails,
   the outer one rolls back, while the inner one may have committed.

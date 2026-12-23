@@ -1612,7 +1612,8 @@ final class MySqlDriver
           // Given up while it waited: the connection goes straight back. As
           // the caller's error, not the pool's, which would test it.
           token?.throwIfCancelled();
-        } on OperationCancelledException catch (error, stack) {
+          TransactionLevel.throwIfGivenUp();
+        } on Object catch (error, stack) {
           pool.giveBack(lent);
           result.completeError(error, stack);
           return;

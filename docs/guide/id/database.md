@@ -550,7 +550,7 @@ yang sama, hanya blok key-nya yang disimpan, dan client sendiri menolak
 modulus di bawah 1024 bit.
 
 ### Beberapa database sekaligus
-<!-- sha256:a9f2a1e7f99a -->
+<!-- sha256:bbaf4da3f75f -->
 
 Key `DB_*` mengonfigurasi satu database. Tambahkan yang lain dengan
 pengaturannya sendiri di `bootstrap/app.dart`, misalnya dari URL dalam
@@ -616,8 +616,9 @@ Dua database tidak di-commit bersamaan, jadi perhatikan urutannya:
 - `attempts:` mengulang transaksi, bukan savepoint. Saat transaksi dalam
   diulang, body-nya berjalan lagi, dan apa yang ditulis percobaan yang gagal di
   koneksi luar tetap ada. Tulislah di sana setelah transaksi dalam selesai.
-  Transaksi dalam hanya diulang untuk error di koneksinya sendiri; error di
-  koneksi luar diteruskan ke transaksi luar.
+  Transaksi hanya diulang untuk error di koneksinya sendiri: deadlock di
+  koneksi luar diteruskan ke transaksi luar, sedangkan untuk deadlock di
+  koneksi dalam, transaksi dalam itulah yang memerlukan `attempts:`.
 - Savepoint di koneksi luar berakhir bersama body transaksi dalam yang
   membukanya. Jika body itu dihentikan (`timeout:`-nya terlampaui, atau
   dibatalkan), gagal, atau selesai tanpa meng-`await` savepoint tersebut,
@@ -628,7 +629,8 @@ Dua database tidak di-commit bersamaan, jadi perhatikan urutannya:
 - Jika transaksi luar berakhir lebih dulu (`timeout:`-nya terlampaui, atau
   body-nya tidak meng-`await` transaksi dalam), transaksi dalam tetap berjalan
   dan di-commit atau di-rollback sendiri. Apa pun di sana yang menyebut koneksi
-  luar akan melempar error yang sama.
+  luar akan melempar error yang sama, termasuk savepoint di koneksi itu yang
+  sedang ditunggu body transaksi dalam.
 - Query di koneksi luar yang sudah dipanggil body transaksi dalam tanpa
   `await` tetap diselesaikan, dan transaksi luar menunggunya. Jika query itu
   gagal, transaksi luar di-rollback, sedangkan transaksi dalam mungkin sudah
