@@ -340,6 +340,10 @@ final class Echo {
       unawaited(previous.sink.close(1000));
     }
     _setState(EchoConnectionState.connecting);
+    // A listener may have called [disconnect], and [connect] after it.
+    if (_state != EchoConnectionState.connecting || _socket != null) {
+      return;
+    }
     final WebSocketChannel socket;
     try {
       socket = _connector(uri);

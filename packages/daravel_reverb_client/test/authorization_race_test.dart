@@ -375,6 +375,33 @@ void main() {
     await until(() => server.sockets.isEmpty, 'closed');
   });
 
+  for (final again in [false, true]) {
+    test('disconnect() ${again ? 'and connect() ' : ''}from a listener of '
+        '`connecting`: ${again ? 'one connection' : 'none'}', () async {
+      final echo = Echo.reverb(key: 'k', host: server.host, autoConnect: false);
+      addTearDown(echo.disconnect);
+      var first = true;
+      echo.onConnectionStateChange.listen((state) {
+        if (first && state == EchoConnectionState.connecting) {
+          first = false;
+          echo.disconnect();
+          if (again) {
+            echo.connect();
+          }
+        }
+      });
+      echo.connect();
+      await settle();
+      expect(server.connections, hasLength(again ? 1 : 0));
+      expect(
+        echo.connectionState,
+        again
+            ? EchoConnectionState.connected
+            : EchoConnectionState.disconnected,
+      );
+    });
+  }
+
   test('disconnect() leaves no channel subscribed or pending', () async {
     final echo = Echo.reverb(key: 'k', host: server.host);
     addTearDown(echo.disconnect);
