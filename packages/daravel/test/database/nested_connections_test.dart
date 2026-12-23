@@ -1110,6 +1110,63 @@ void nestedConnectionTests(TwoConnections open) {
       expect(await ids('a'), [3, 4, 5, 6, 7, 8]);
     }, timeout: const Timeout(Duration(seconds: 20)));
 
+    test('a query that something else held back is not sent', () async {
+      final hold = Completer<void>();
+      addTearDown(
+        db.obstruct(
+          (name, {required holdsConnection}) =>
+              name == 'a' ? hold.future : Future.value(),
+        ),
+      );
+      String sql(int id) => 'INSERT INTO ${tables['a']} (id) VALUES ($id)';
+      final executor = await db.executor('a');
+      late List<Future<void>> held;
+      await expectLater(
+        on('b', () async {
+          held = [
+            for (final query in <Future<void> Function()>[
+              () => insert('a', 1),
+              () => db.statement(sql(2), null, 'a'),
+              () => db.unprepared(sql(3), 'a'),
+              () => db.table(tables['a']!).insertGetId({'id': 4}),
+              () => executor.execute(sql(5)),
+              () => executor.select('SELECT 1'),
+              () => executor.insertGetId(sql(6)),
+            ])
+              expectLater(query(), throwsA(isA<TransactionTimeoutException>())),
+          ];
+          await Completer<void>().future;
+        }, timeout: const Duration(milliseconds: 100)),
+        throwsA(isA<TransactionTimeoutException>()),
+      );
+      hold.complete();
+      await Future.wait(held);
+      expect(await ids('a'), isEmpty);
+    }, timeout: const Timeout(Duration(seconds: 20)));
+
+    test('an executor from before that asks again is not heard', () async {
+      final ended = Completer<void>();
+      late Future<void> late;
+      await expectLater(
+        on('b', () async {
+          final executor = await db.executor('a');
+          late = expectLater(
+            ended.future.then(
+              (_) => executor.execute(
+                'INSERT INTO ${tables['a']} (id) VALUES (1)',
+              ),
+            ),
+            throwsA(isA<TransactionTimeoutException>()),
+          );
+          await Completer<void>().future;
+        }, timeout: const Duration(milliseconds: 100)),
+        throwsA(isA<TransactionTimeoutException>()),
+      );
+      ended.complete();
+      await late;
+      expect(await ids('a'), isEmpty);
+    }, timeout: const Timeout(Duration(seconds: 20)));
+
     test('a broken savepoint on a whose body hangs', () async {
       await expectLater(
         on('a', () async {
@@ -1524,6 +1581,43 @@ void main() {
     savepoint.complete();
     await expectLater(b, throwsA(isA<TransactionTimeoutException>()));
     expect(called, isFalse);
+  }, timeout: const Timeout(Duration(seconds: 20)));
+
+  test('the second try of an insertGetId is not sent for a body that was '
+      'given up', () async {
+    final db = twoConnections(newSqliteFile(), newSqliteFile());
+    addTearDown(db.closeAll);
+    await db.statement(
+      'CREATE TABLE items (uid INTEGER PRIMARY KEY, name TEXT)',
+    );
+    // Held back: the question for the key (1), or the insert after it (2).
+    for (final at in [1, 2]) {
+      final hold = Completer<void>();
+      var queries = 0;
+      final remove = db.obstruct(
+        (name, {required holdsConnection}) =>
+            name == 'a' && queries++ == at ? hold.future : Future.value(),
+      );
+      late Future<void> id;
+      await expectLater(
+        db.transaction(
+          connection: 'b',
+          timeout: const Duration(milliseconds: 50),
+          () async {
+            id = expectLater(
+              db.table('items').insertGetId({'name': 'x'}),
+              throwsA(isA<TransactionTimeoutException>()),
+            );
+            await Completer<void>().future;
+          },
+        ),
+        throwsA(isA<TransactionTimeoutException>()),
+      );
+      hold.complete();
+      await id;
+      remove();
+      expect(await db.table('items').count(), 0, reason: 'query $at');
+    }
   }, timeout: const Timeout(Duration(seconds: 20)));
 
   test('a rollback callback at once steps out of b while b commits', () async {

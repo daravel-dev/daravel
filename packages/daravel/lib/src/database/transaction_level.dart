@@ -14,12 +14,16 @@ abstract interface class TransactionLevel {
   /// Where a zone has it.
   static const Symbol zoneKey = #daravel.txScope;
 
-  /// For a driver to call when a statement outside its transactions has waited
-  /// (for a connection of the pool, for its turn): throws the error with which
-  /// the `DB.transaction` around it, on another connection, was given up
+  /// For a driver to call right before it sends a statement outside its
+  /// transactions, whatever that has waited for (a connection of the pool, its
+  /// turn, something before the driver): throws the error with which the
+  /// `DB.transaction` around it, on another connection, was given up
   /// meanwhile. Nobody asks for the statement any more.
   static void throwIfGivenUp() {
-    if (current case final GivenUpLevel level) {
+    // Not through [current]: each query of an application asks this, most of
+    // them outside every transaction.
+    final Object? level = Zone.current[zoneKey];
+    if (level != null && level is GivenUpLevel) {
       level.throwIfGivenUp();
     }
   }

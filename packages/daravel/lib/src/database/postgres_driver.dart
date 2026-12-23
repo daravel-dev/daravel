@@ -1335,9 +1335,7 @@ final class PostgresDriver
       try {
         _connected(since - asked, probe, poolWait);
         ended?.call(connected: true);
-        if (ready == null) {
-          TransactionLevel.throwIfGivenUp();
-        }
+        TransactionLevel.throwIfGivenUp();
         final result = await _limited(
           (timeout, work) => run(connection, timeout, work),
           limit,

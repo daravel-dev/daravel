@@ -1517,8 +1517,10 @@ final class MySqlDriver
     bool ownTransaction = false,
   }) async {
     final pool = _session;
-    // Before a connection is asked for: this work was given up.
+    // Before a connection is asked for: this work was given up. One that has
+    // to wait for the connection asks again after that.
     CancellationToken.current?.throwIfCancelled();
+    TransactionLevel.throwIfGivenUp();
     _inFlight++;
     try {
       final ready = pool.takeReady();

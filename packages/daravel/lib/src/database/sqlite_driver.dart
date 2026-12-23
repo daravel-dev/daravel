@@ -174,6 +174,15 @@ final class SqliteDriver
 
   bool get _mustWait => _activeDone != null && !_isInside;
 
+  /// For every statement, in the turn that runs it, whatever it waited for: one
+  /// outside a transaction has no level that would refuse it.
+  @pragma('vm:prefer-inline')
+  void _ensureWanted() {
+    if (_activeDone == null) {
+      TransactionLevel.throwIfGivenUp();
+    }
+  }
+
   /// Notes that SQLite has ended the open transaction at [error].
   void _noteGone(SqliteException error) {
     if (_goneBy == null && _activeDone != null && rolledBackItself) {
@@ -393,6 +402,7 @@ final class SqliteDriver
     if (_mustWait) {
       await _waitTurn();
     }
+    _ensureWanted();
     final result = _oneStatement(
       sql,
       () => _database.select(sql, _normalize(bindings)),
@@ -416,6 +426,7 @@ final class SqliteDriver
     if (_mustWait) {
       await _waitTurn();
     }
+    _ensureWanted();
     final result = _oneStatement(
       sql,
       () => _database.select(sql, _normalize(bindings)),
@@ -455,6 +466,7 @@ final class SqliteDriver
     if (_mustWait) {
       await _waitTurn();
     }
+    _ensureWanted();
     final db = _database;
     // Nothing ran: 0, not the count of the statement before.
     return _runOne(db, sql, bindings) ? db.updatedRows : 0;
@@ -468,6 +480,7 @@ final class SqliteDriver
     if (_mustWait) {
       await _waitTurn();
     }
+    _ensureWanted();
     final db = _database;
     // Nothing ran: no id, not the one of the statement before.
     return _runOne(db, sql, bindings) ? db.lastInsertRowId : null;
@@ -480,6 +493,7 @@ final class SqliteDriver
     if (_mustWait) {
       await _waitTurn();
     }
+    _ensureWanted();
     _checkNoNul(sql);
     final db = _database;
     try {
