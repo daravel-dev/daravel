@@ -1737,9 +1737,11 @@ juga untuk `delete`: role yang hanya boleh menghapus mendapat `QueryException`
 (`permission denied`). Dengan row level security, `delete` dengan limit melewati
 baris yang tidak boleh di-update role itu menurut policy mana pun, tanpa error.
 
-Tiga hal tidak terlihat oleh query builder. Tabel SQLite yang mendeklarasikan
-kolomnya sendiri bernama `_rowid_` menutupi alamat barisnya: limit atau join
-menulis semua baris yang nilainya sama di kolom itu. Foreign table PostgreSQL
+Tabel SQLite yang punya kolom sendiri bernama `_rowid_`, `rowid`, dan `oid`,
+ketiganya, menutupi alamat barisnya: limit atau join padanya menghasilkan
+`UnsupportedError`.
+
+Dua hal tidak terlihat oleh query builder. Foreign table PostgreSQL
 di atas tabel remote yang dipartisi punya alamat yang sama untuk baris dari
 partisi yang berbeda. Dan fungsi yang di-select dan mengembalikan beberapa
 baris (`unnest`) tidak dihitung: limit menghitung baris tabelnya. Dalam kasus

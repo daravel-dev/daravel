@@ -463,6 +463,12 @@ final class QueryAst {
   @internal
   GroupLimit? groupLimit;
 
+  /// The name by which SQLite gives the address of a row of [table], when
+  /// a write needs it: another than `_rowid_` when the table has a column of
+  /// that name (internal to the writes).
+  @internal
+  String rowAddress = '_rowid_';
+
   /// The row lock.
   LockMode lock = LockMode.none;
 
@@ -481,6 +487,7 @@ final class QueryAst {
       ..limit = limit
       ..offset = offset
       ..groupLimit = groupLimit
+      ..rowAddress = rowAddress
       ..lock = lock
       ..aggregate = aggregate;
     copy.columns.addAll(columns);

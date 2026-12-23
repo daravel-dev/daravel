@@ -1651,9 +1651,11 @@ needs `SELECT` on the table and `UPDATE` on at least one of its columns, for a
 denied`). With row level security, a limited `delete` passes over the rows that
 no policy lets the role update, without an error.
 
-Three things the query builder cannot see. A SQLite table that declares a
-column of its own named `_rowid_` hides the row's address: a limit or a join
-writes every row with the same value there. A PostgreSQL foreign table over a
+A SQLite table with columns of its own named `_rowid_`, `rowid` and `oid`, all
+three, hides the address of its rows: a limit or a join on it is an
+`UnsupportedError`.
+
+Two things the query builder cannot see. A PostgreSQL foreign table over a
 partitioned remote table has the same address for rows of different
 partitions. And a selected function that returns several rows (`unnest`) does
 not count: a limit counts the rows of the table. Write by key in these cases

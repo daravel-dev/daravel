@@ -2144,7 +2144,25 @@ final class QueryBuilder {
     final executor = await _db.executor(_connection);
     final grammar = QueryGrammar.forDialect(executor.dialect);
     // Compiled first: what it refuses is refused before a row is locked.
-    final write = compile(grammar, null);
+    var write = compile(grammar, null);
+    if (grammar.compileAddressColumns(query) case final columns?) {
+      final hidden = {
+        for (final row in await executor.select(columns.sql, columns.bindings))
+          row['name'],
+      };
+      if (hidden.contains(query.rowAddress)) {
+        query.rowAddress = const ['rowid', 'oid'].firstWhere(
+          (name) => !hidden.contains(name),
+          orElse: () => throw UnsupportedError(
+            'An update or delete with a limit, an offset or a join cannot tell '
+            'the rows of [${query.table}] apart, which has columns named '
+            '_rowid_, rowid and oid, and nothing was written. Write by its '
+            'key.',
+          ),
+        );
+        write = compile(grammar, null);
+      }
+    }
     final lock = grammar.compileWriteLock(query, delete: delete);
     if (lock == null) {
       return executor.execute(write.sql, write.bindings);
