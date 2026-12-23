@@ -806,6 +806,11 @@ void teorionTests({String? databaseUrl}) {
     const old = 'Old post';
 
     test('a sort by columns of the rows reaches every row', () async {
+      // Of one second: the rows may be written across the start of another,
+      // and `created_at` has no fraction.
+      await app.run(
+        () => DB.table('posts').update({'created_at': '2026-01-02 03:04:05'}),
+      );
       expect(await walk('sort=-views'), [launch, tips, notes]);
       expect(await walk('sort=is_active,id'), [launch, tips, notes]);
       expect(await walk('sort=-created_at,id'), [tips, notes, launch]);
