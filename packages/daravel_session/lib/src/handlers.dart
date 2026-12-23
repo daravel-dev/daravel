@@ -426,14 +426,24 @@ final class CacheSessionHandler implements RenewingSessionHandler {
   /// error would refuse its visitor for as long as the cookie lives. The
   /// visitor gets a session with a new id.
   @override
-  Future<String?> read(String id) =>
-      ServiceUnavailableHttpException.guard(() async {
-        try {
-          return await cache.getStrict<String>(id);
-        } on DamagedCacheEntryException {
-          return null;
-        }
-      });
+  Future<String?> read(String id) async {
+    try {
+      return await cache.getStrict<String>(id);
+    } on DamagedCacheEntryException {
+      return null;
+    } on ServiceUnavailableHttpException {
+      rethrow;
+    } on Exception catch (error, stack) {
+      _unavailable(error, stack);
+    }
+  }
+
+  /// What [ServiceUnavailableHttpException.guard] makes of [error].
+  static Never _unavailable(Exception error, StackTrace stack) =>
+      Error.throwWithStackTrace(
+        ServiceUnavailableHttpException('Service Unavailable', error),
+        stack,
+      );
 
   /// Stores the session; a [ServiceUnavailableHttpException] when the cache
   /// does not take it, as from [destroy].
@@ -479,10 +489,7 @@ final class CacheSessionHandler implements RenewingSessionHandler {
       _refused = false;
       return renewed;
     } on CacheUnreachableException catch (error, stack) {
-      Error.throwWithStackTrace(
-        ServiceUnavailableHttpException('Service Unavailable', error),
-        stack,
-      );
+      _unavailable(error, stack);
     } on Exception {
       // A Redis user without `PEXPIRE`, which 1.32 did not need here. Not
       // asked again once the write went through.
