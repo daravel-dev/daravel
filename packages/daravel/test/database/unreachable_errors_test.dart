@@ -2,6 +2,8 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:daravel/daravel.dart';
+import 'package:daravel/src/database/postgres/pg_errors.dart'
+    show unknownCommit;
 import 'package:postgres/postgres.dart' as pg;
 import 'package:test/test.dart';
 
@@ -55,6 +57,8 @@ void main() {
       'Connection is closing down',
       'Socket error: SocketException: Broken pipe',
       'The underlying socket to Postgres has been closed unexpectedly.',
+      'The connection was closed: a read that shared it was not answered in '
+          'time.',
     ]) {
       expect(driver.isUnreachable(pg.PgException(text)), isTrue, reason: text);
     }
@@ -70,6 +74,14 @@ void main() {
       isTrue,
     );
     expect(driver.isUnreachable(TimeoutException('Query timed out')), isFalse);
+    // Not when it was a COMMIT, which may have happened.
+    for (final cause in [
+      pg.PgException('Connection is closing down'),
+      TimeoutException('Failed to acquire connection.'),
+      const SocketException('Connection reset'),
+    ]) {
+      expect(driver.isUnreachable(unknownCommit(cause)), isFalse);
+    }
   });
 
   for (final client in PostgresClient.values) {

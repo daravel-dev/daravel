@@ -166,6 +166,13 @@ final class ServerProxy {
   /// the server gets it, and its answer never arrives.
   String? cutAfter;
 
+  /// Keeps this text (in any case) from the server when a client sends it, and
+  /// everything after it on that connection, which stays open; [onHeld] is
+  /// told.
+  String? holdAt;
+  void Function()? onHeld;
+  final Set<Socket> _held = {};
+
   int get port => _server.port;
 
   /// Ends every connection and refuses new ones, until [back].
@@ -185,7 +192,15 @@ final class ServerProxy {
 
   void _forward(Socket from, Socket to, {bool toServer = false}) => from.listen(
     (bytes) {
-      if (silent) {
+      if (silent || _held.contains(from)) {
+        return;
+      }
+      if (holdAt case final text?
+          when toServer &&
+              latin1.decode(bytes).toLowerCase().contains(text.toLowerCase())) {
+        holdAt = null;
+        _held.add(from);
+        onHeld?.call();
         return;
       }
       to.add(bytes);

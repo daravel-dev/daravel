@@ -35,12 +35,19 @@ void main() {
     test('database outage (DARAVEL_TEST_PG not set)', () {}, skip: true);
     return;
   }
-  for (final client in ['daravel', 'package']) {
+  for (final (client, shared) in [
+    ('daravel', false),
+    ('daravel', true),
+    ('package', false),
+  ]) {
     group(
-      'PostgreSQL, client $client',
+      'PostgreSQL, client $client${shared ? ', shared reads' : ''}',
       () => databaseOutageTests(
-        StoreServer.postgres(url, 'outage_$client'),
-        env: {'DB_PGSQL_CLIENT': client},
+        StoreServer.postgres(url, 'outage_$client${shared ? '_shared' : ''}'),
+        env: {
+          'DB_PGSQL_CLIENT': client,
+          if (shared) 'DB_PGSQL_SHARED_READS': '8',
+        },
         sleep: 'SELECT pg_sleep(5)',
         slowWrite: "INSERT INTO orders (item) SELECT 'slow' FROM pg_sleep(5)",
         endsWithWord: true,
@@ -49,6 +56,20 @@ void main() {
             'SELECT pg_terminate_backend(pid) FROM pg_stat_activity '
             "WHERE query LIKE '%pg_sleep(5)' "
             'AND datname = current_database()',
+      ),
+    );
+  }
+
+  group(
+    'PostgreSQL, reads that share a connection',
+    () => sharedReadTests(StoreServer.postgres(url, 'outage_lines')),
+  );
+  for (final client in ['daravel', 'package']) {
+    group(
+      'PostgreSQL, a kept statement, client $client',
+      () => keptStatementTests(
+        StoreServer.postgres(url, 'outage_kept_$client'),
+        client: client,
       ),
     );
   }
@@ -64,6 +85,166 @@ void main() {
       drop: 'DROP ROLE $limitedUser',
     ),
   );
+}
+
+/// Ends every session of the applications under test, with a word of the
+/// server.
+const String endSessions =
+    'SELECT pg_terminate_backend(pid) FROM pg_stat_activity '
+    'WHERE pid <> pg_backend_pid() AND datname = current_database()';
+
+/// Reads that share a connection (`DB_PGSQL_SHARED_READS`): all of them only
+/// read, so none of them is in doubt, whatever becomes of the connection.
+void sharedReadTests(StoreServer server) {
+  server.prepare();
+  const env = {'DB_PGSQL_SHARED_READS': '8', 'DB_POOL_SIZE': '1'};
+
+  Future<List<int>> statuses(Iterable<Future<TestResponse>> answers) async => [
+    for (final answer in await Future.wait(answers))
+      () {
+        expect(
+          answer.headers['retry-after'],
+          answer.status == 503 ? isNotNull : isNull,
+        );
+        return answer.status;
+      }(),
+  ];
+
+  test('lost with several on it: 503 for each', () async {
+    final proxy = await server.proxy();
+    final outage = await _Outage.boot(server, proxy: proxy, env: env);
+    for (var round = 0; round < 5; round++) {
+      await outage.expectBack();
+      for (var i = 0; i < 3; i++) {
+        // Alone until it is known to be short.
+        expect((await outage.client.get('/find/warm')).status, 200);
+      }
+      // The first goes alone; the others wait for it and go together.
+      proxy.cutAfter = 'last';
+      final got = await statuses([
+        for (var i = 0; i < 6; i++) outage.client.get('/find/one$i'),
+        outage.client.get('/find/last'),
+      ]);
+      expect(proxy.cutAfter, isNull);
+      expect(got, everyElement(anyOf(200, 503)));
+      expect(
+        got.where((status) => status == 503).length,
+        greaterThan(1),
+        reason: 'one connection, so more than one can only have shared it',
+      );
+    }
+  });
+
+  test('ended by the server: 503, or an answer of another connection, and no '
+      'write behind them is there after a 503', () async {
+    final proxy = await server.proxy();
+    final outage = await _Outage.boot(server, proxy: proxy, env: env);
+    final admin = await server.boot();
+    var saved = 0, inDoubt = 0;
+    for (var round = 0; round < 10; round++) {
+      await outage.expectBack();
+      for (var i = 0; i < 3; i++) {
+        await outage.client.get('/find/warm');
+      }
+      final reads = [
+        for (var i = 0; i < 12; i++) outage.client.get('/find/lamp'),
+      ];
+      final writes = [for (var i = 0; i < 4; i++) outage.client.get('/insert')];
+      await Future<void>.delayed(Duration(microseconds: 500 * round));
+      final ending = admin.run(() => DB.unprepared(endSessions));
+      if (round.isOdd) {
+        // Also what they are sent on next.
+        proxy.away();
+      }
+      expect(await statuses(reads), everyElement(anyOf(200, 503)));
+      for (final status in await statuses(writes)) {
+        expect(status, anyOf(200, 500, 503));
+        saved += status == 200 ? 1 : 0;
+        inDoubt += status == 500 ? 1 : 0;
+      }
+      await ending;
+      proxy.back();
+    }
+    expect(
+      await outage.countOf(server, 'lamp'),
+      inInclusiveRange(saved, saved + inDoubt),
+    );
+  });
+}
+
+/// A statement that a connection keeps and that the server no longer has: our
+/// own client prepares it again and sends it a second time by itself. What
+/// happened to that last try is what counts, for the first ran nothing.
+void keptStatementTests(StoreServer server, {required String client}) {
+  server.prepare();
+  final sendsAgain = client == 'daravel';
+  final env = {'DB_PGSQL_CLIENT': client, 'DB_POOL_SIZE': '1'};
+
+  /// An application whose one connection keeps the statements of [paths].
+  Future<(_Outage, ServerProxy)> keeping(List<String> paths) async {
+    final proxy = await server.proxy();
+    final outage = await _Outage.boot(server, proxy: proxy, env: env);
+    for (var i = 0; i < 4; i++) {
+      for (final path in paths) {
+        expect((await outage.client.get(path)).status, 200);
+      }
+    }
+    if (sendsAgain) {
+      // They go by their name now, without their text.
+      proxy.cutAfter = '"orders"';
+      for (final path in paths) {
+        expect((await outage.client.get(path)).status, 200);
+      }
+      expect(proxy.cutAfter, isNotNull);
+      proxy.cutAfter = null;
+    }
+    return (outage, proxy);
+  }
+
+  test('lost at once: a write may have run, a read is a 503', () async {
+    final (outage, proxy) = await keeping(['/insert', '/find/lamp']);
+    proxy.cutAfter = 'lamp';
+    await outage.expectMayHaveRun('/insert');
+    expect(proxy.cutAfter, isNull);
+    expect(await outage.countOf(server, 'lamp'), sendsAgain ? 6 : 5);
+    await outage.expectBack();
+    proxy.cutAfter = 'lamp';
+    await outage.expectUnavailable('/find/lamp');
+    expect(proxy.cutAfter, isNull);
+  });
+
+  test('prepared again and then lost: a write may have run', () async {
+    final (outage, proxy) = await keeping(['/insert']);
+    expect((await outage.client.get('/forget')).status, 200);
+    // The first try has the name of the statement, the second its text.
+    proxy.cutAfter = 'insert into';
+    await outage.expectMayHaveRun('/insert');
+    expect(proxy.cutAfter, isNull);
+    expect(await outage.countOf(server, 'lamp'), 6);
+  }, skip: sendsAgain ? null : 'this client sends nothing by itself');
+
+  test('prepared again, and the server ends the session before it has it: '
+      '503, and it is not there', () async {
+    final (outage, proxy) = await keeping(['/insert']);
+    final admin = await server.boot();
+    expect((await outage.client.get('/forget')).status, 200);
+    proxy
+      ..holdAt = 'insert into'
+      ..onHeld = () {
+        unawaited(admin.run(() => DB.unprepared(endSessions)));
+      };
+    await outage.expectUnavailable('/insert');
+    expect(proxy.holdAt, isNull);
+    expect(await outage.countOf(server, 'lamp'), 5);
+  }, skip: sendsAgain ? null : 'this client sends nothing by itself');
+
+  test('prepared again and then lost: a read is a 503', () async {
+    final (outage, proxy) = await keeping(['/find/lamp']);
+    expect((await outage.client.get('/forget')).status, 200);
+    proxy.cutAfter = 'from "orders"';
+    await outage.expectUnavailable('/find/lamp');
+    expect(proxy.cutAfter, isNull);
+  }, skip: sendsAgain ? null : 'this client sends nothing by itself');
 }
 
 /// The account of [connectionLimitTests], with the password `secret`.
@@ -511,6 +692,21 @@ final class _Outage {
             (_) =>
                 DB.select('WITH o AS (SELECT * FROM orders) SELECT * FROM o'),
           )
+          ..get(
+            '/find/{item}',
+            (request) => DB
+                .table('orders')
+                .where('item', request.param('item'))
+                .limit(5)
+                .get(),
+          )
+          // The client does not see that its statements are gone.
+          ..get('/forget', (_) async {
+            await DB.unprepared(
+              r"DO $$ BEGIN EXECUTE 'DEALLOCATE ALL'; END $$",
+            );
+            return 'done';
+          })
           ..get('/insert', (_) async {
             await DB.table('orders').insert({'item': 'lamp'});
             return 'done';
