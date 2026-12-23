@@ -1474,7 +1474,8 @@ ctor MemoryQueue.new generative
 ctor MemoryQueue.new(clock:) optional DateTime Function()?
 ctor MemoryRateLimitStore.new generative
 ctor MemoryRateLimitStore.new(clock:) optional DateTime Function()?
-ctor MemoryRateLimitStore.new(maxKeys:) optional int = 100000
+ctor MemoryRateLimitStore.new(maxKeys:) optional int = defaultMaxKeys
+ctor MemoryRateLimitStore.new(onLiveEviction:) optional void Function()?
 ctor MemoryStore.new generative
 ctor MemoryStore.new(clock:) optional DateTime Function()?
 ctor MemoryStore.new(maxEntries:) optional int = 10000
@@ -9990,6 +9991,7 @@ member MemoryRateLimitStore.availableInSync(1) required int
 member MemoryRateLimitStore.availableInSync(2) required Duration
 member MemoryRateLimitStore.clear method -> Future<void>
 member MemoryRateLimitStore.clear(0) required String
+member MemoryRateLimitStore.defaultMaxKeys field static const int
 member MemoryRateLimitStore.flush method -> Future<void>
 member MemoryRateLimitStore.maxKeys field final int
 member MemoryRateLimitStore.releaseSync method -> int
