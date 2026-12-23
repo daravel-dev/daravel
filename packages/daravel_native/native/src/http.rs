@@ -588,10 +588,17 @@ impl Https {
             let _ = cx.registry.deregister(&mut l);
             drop(l); // Before the lease.
         }
-        for c in self.list.iter_mut().flatten() {
+        for k in 0..self.list.len() {
+            if self.between(k) {
+                // Of those just taken in. The poll may come to them only when
+                // their time is over: it tells of so many at once.
+                self.read(k, true, cx);
+            }
             // It has just connected, or sent half a head: the rest is on the
             // way, or never comes.
-            if matches!(c.rx, Rx::Head(..)) {
+            if let Some(c) = self.conn(k)
+                && matches!(c.rx, Rx::Head(..))
+            {
                 c.deadline = c.deadline.min(cx.now + FIRST);
             }
         }

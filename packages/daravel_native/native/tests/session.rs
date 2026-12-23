@@ -1504,6 +1504,26 @@ fn a_stop_takes_in_all_who_connected_before_it() {
     assert_eq!(served, 300);
 }
 
+/// More of them than the system tells of at once, and a slow turn after the
+/// stop: whose request has come by then is not cut for saying nothing.
+#[test]
+fn a_stop_reads_all_whom_it_takes_in() {
+    let _alone = CROWD.lock();
+    let mut lab = Lab::with(|l| l.connections = 2000);
+    for _ in 0..600 {
+        // Gone before its turn, so that it costs this process no descriptor.
+        lab.client().write_all(GET).unwrap();
+    }
+    // As Dart says it between two turns: the core only takes.
+    assert_ne!(lab.core.turn(&record(4, &[]), &mut [], Duration::ZERO), BROKEN);
+    std::thread::sleep(Duration::from_millis(300));
+    let mut served = 0;
+    for _ in 0..20 {
+        served += lab.turn().iter().filter(|s| s.kind == 1).count();
+    }
+    assert_eq!(served, 600);
+}
+
 /// A socket that sends so much that nobody else has room.
 fn crowded(lab: &mut Lab) -> TcpStream {
     lab.room = 100 << 10;
