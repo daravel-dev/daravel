@@ -1450,8 +1450,6 @@ final class QueryBuilder {
     ..limit = null
     ..offset = null;
 
-  static final RegExp _asAlias = RegExp(r'\s+as\s+', caseSensitive: false);
-
   /// [aggregate] over the rows that [rows] returns, as a subquery.
   static QueryAst _over(QueryAst rows, AggregateClause aggregate) {
     var column = aggregate.column;
@@ -1467,9 +1465,7 @@ final class QueryBuilder {
       } else if (column is String && column != '*') {
         rows.columns.add(column);
       } else if (rows.joins.isNotEmpty && !rows.distinct) {
-        // The alias may be in the table's name: `posts as p`.
-        final name = rows.tableAlias ?? rows.table.split(_asAlias).last.trim();
-        rows.columns.add('$name.*');
+        rows.columns.add('${rows.tableName}.*');
       }
     }
     return QueryAst('aggregate_table')
@@ -1999,6 +1995,14 @@ final class QueryBuilder {
   }
 
   /// Updates the matching rows with [values] and returns how many changed.
+  ///
+  /// This, [increment], [decrement] and [delete] write the rows of the
+  /// query's own table that [get] would return: its joins, [limit] and
+  /// [offset] count, and so does the order with a limit. What the statement
+  /// cannot honour is an [UnsupportedError] before anything is written:
+  /// [groupBy], [having], [union], [fromSub], [distinct] with a limit, a
+  /// row lock with a join, [rightJoin] on PostgreSQL and, on MySQL and
+  /// MariaDB, [offset] and a limit with a join.
   Future<int> update(Map<String, Object?> values) async {
     final executor = await _db.executor(_connection);
     final compiled = QueryGrammar.forDialect(executor.dialect)
@@ -2054,9 +2058,11 @@ final class QueryBuilder {
   }
 
   /// Deletes the matching rows, or the row with `id` [id], and returns how
-  /// many were deleted.
+  /// many were deleted. Which rows match, and what is refused: as [update].
   Future<int> delete([Object? id]) async {
-    final q = id == null ? this : clone().where('id', id);
+    // Over a join a bare `id` would be ambiguous.
+    final key = _ast.joins.isEmpty ? 'id' : '${_ast.tableName}.id';
+    final q = id == null ? this : clone().where(key, id);
     final executor = await _db.executor(_connection);
     final compiled = QueryGrammar.forDialect(executor.dialect)
         .compileDelete(q._ast);

@@ -31,6 +31,8 @@ import '../../daravel/test/database/json_column_values_test.dart'
     show jsonColumnValueTests;
 import '../../daravel/test/database/generated_columns_test.dart'
     show generatedColumnTests;
+import '../../daravel/test/database/limited_writes_test.dart'
+    show limitedWriteTests;
 import '../../daravel/test/database/model_lost_updates_test.dart'
     show modelLostUpdateTests;
 import '../../daravel/test/database/model_uncast_timestamps_test.dart'
@@ -92,6 +94,7 @@ void main() {
   group('lost updates (#851)', () => modelLostUpdateTests(open));
   group('timestamps without a cast', () => uncastTimestampTests(open));
   group('eager-load limit per parent (#869)', () => eagerLimitTests(open));
+  group('writes keep to the query', () => limitedWriteTests(open));
   group(
     'self relations and aggregates',
     () => selfRelationAndAggregateTests(open),

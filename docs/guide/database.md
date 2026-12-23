@@ -1527,6 +1527,54 @@ back and no order is written. Three more things to know:
 - `product.stock` still holds the value read before; `await
   product.refresh()` reads the new one.
 
+### Updating or deleting some of the rows
+
+`update`, `increment`, `decrement` and `delete` on a query write the rows of
+its own table that `get()` would return: a `limit` with its order, an
+`offset` and the joins count, on `DB.table(...)`, on model queries (soft
+deletes, `restore` and `forceDelete` too) and on relation queries.
+
+<!-- include: packages/daravel/test/docs/database_examples_test.dart#some-of-the-rows -->
+```dart
+// The oldest draft, and no other.
+final deleted = await Post.query()
+    .where(Post.cols.published.eq(false))
+    .orderBy(Post.cols.id)
+    .limit(1)
+    .delete();
+// The posts of one author, found through another table.
+final published = await Post.query()
+    .join('users', 'users.id', '=', 'posts.user_id')
+    .where(User.cols.email.eq('budi@example.com'))
+    .update({'published': true});
+```
+<!-- /include -->
+
+| Database | With a limit | With a join |
+| :-- | :-- | :-- |
+| MySQL, MariaDB | `DELETE ... ORDER BY ... LIMIT` | `DELETE posts FROM posts INNER JOIN ...` |
+| SQLite | the rows by their `_rowid_`, from a subquery | the same |
+| PostgreSQL | the rows by `tableoid` and `ctid`, from a subquery that locks them (`FOR UPDATE`) | the same |
+
+What the statement cannot honour throws an `UnsupportedError`, and nothing is
+written:
+
+- `groupBy`, `having`, `union`, `fromSub`, `distinct` with a limit or an
+  offset, and `lockForUpdate` or `sharedLock` with a join;
+- on MySQL and MariaDB, `offset`, and a limit with a join;
+- on PostgreSQL, `rightJoin`.
+
+Read the keys first in these cases (`pluck('id')`), and write the rows with
+`whereIn('id', keys)`. A SQLite table made `WITHOUT ROWID` has no `_rowid_`: a
+limit or a join on it is a `QueryException` that names that column. The selected
+columns and an order without a limit change nothing in which rows are written,
+and are left out.
+
+Workers that claim rows with `where(...).limit(10).update(...)` at the same
+time take different rows. On PostgreSQL a row that another transaction changed
+while the statement ran can be left for the next one: fewer rows than the
+limit, never others.
+
 ## Matching a pattern
 
 `whereLike(column, pattern)` keeps the rows whose column matches a `LIKE`

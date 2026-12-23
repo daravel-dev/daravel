@@ -740,12 +740,22 @@ abstract class QueryGrammar {
     List<String> update,
   );
 
-  /// The `UPDATE` of [query]'s rows with [values].
+  /// The `UPDATE` of [query]'s rows with [values]: the rows the query
+  /// describes, as [compileDelete].
+  ///
+  /// Over a join MySQL could write a column of another table: a bare name
+  /// is one of the query's own table there too.
   CompiledQuery compileUpdate(QueryAst query, Map<String, Object?> values) {
+    _refuseUnwritable(query);
     final c = Compilation(this);
+    final table = _writeTable(query, c);
+    final own = dialect.isMySqlFamily && query.joins.isNotEmpty;
     final json = <String, List<(List<String>, Object?)>>{};
     final sets = <String>[];
-    for (final MapEntry(:key, :value) in values.entries) {
+    for (final MapEntry(key: name, :value) in values.entries) {
+      final key = own && !name.contains('.')
+          ? '${query.tableName}.$name'
+          : name;
       if (key.contains('->')) {
         final (column, path) = _jsonParts(key);
         (json[column] ??= []).add((path, value));
@@ -757,25 +767,158 @@ abstract class QueryGrammar {
     for (final MapEntry(:key, :value) in json.entries) {
       sets.add('$key = ${jsonUpdate(key, value, c)}');
     }
-    final buffer = StringBuffer(
-      'UPDATE ${wrap(query.table)} SET ${sets.join(', ')}',
+    return CompiledQuery(
+      'UPDATE $table SET ${sets.join(', ')}${_writeWhere(query, c)}',
+      c.bindings,
     );
-    final where = _wheres(query.wheres, c);
-    if (where.isNotEmpty) {
-      buffer.write(' WHERE $where');
-    }
-    return CompiledQuery(buffer.toString(), c.bindings);
   }
 
-  /// The `DELETE` of [query]'s rows.
+  /// The `DELETE` of [query]'s rows: those of its own table that a select
+  /// with its wheres, joins, limit and offset returns. What it holds that
+  /// changes these rows and that the statement cannot say is an
+  /// [UnsupportedError].
   CompiledQuery compileDelete(QueryAst query) {
+    _refuseUnwritable(query);
     final c = Compilation(this);
-    final buffer = StringBuffer('DELETE FROM ${wrap(query.table)}');
-    final where = _wheres(query.wheres, c);
-    if (where.isNotEmpty) {
-      buffer.write(' WHERE $where');
+    final own = dialect.isMySqlFamily && query.joins.isNotEmpty
+        ? '${wrap(query.tableName)} '
+        : '';
+    return CompiledQuery(
+      'DELETE ${own}FROM ${_writeTable(query, c)}${_writeWhere(query, c)}',
+      c.bindings,
+    );
+  }
+
+  /// Throws for what [query] holds that an update or a delete would drop
+  /// although it changes which rows are meant. An order without a limit,
+  /// the selected columns, a `DISTINCT` of every row and the lock of the
+  /// rows written (which the write takes itself) do not.
+  void _refuseUnwritable(QueryAst query) {
+    final bounded = query.limit != null || query.offset != null;
+    final joined = query.joins.isNotEmpty;
+    final what = query.fromSubQuery != null
+        ? 'fromSub()'
+        : query.groups.isNotEmpty
+        ? 'groupBy()'
+        : query.havings.isNotEmpty
+        ? 'having()'
+        : query.unions.isNotEmpty
+        ? 'union()'
+        : query.distinct && bounded
+        ? 'distinct() with a limit or offset'
+        : query.lock != LockMode.none && joined
+        ? 'a row lock with a join'
+        : dialect == SqlDialect.postgres &&
+              query.joins.any((join) => join.type == JoinType.right)
+        ? 'rightJoin() on PostgreSQL'
+        : dialect.isMySqlFamily && query.offset != null
+        ? 'offset() on MySQL and MariaDB'
+        : dialect.isMySqlFamily && query.limit != null && joined
+        ? 'limit() with a join on MySQL and MariaDB'
+        : null;
+    if (what != null) {
+      throw UnsupportedError(
+        'An update or delete cannot honour $what, and nothing was written. '
+        "Read the keys of the rows first (pluck('id')) and write those "
+        "(whereIn('id', keys)).",
+      );
     }
-    return CompiledQuery(buffer.toString(), c.bindings);
+  }
+
+  /// Whether an update or a delete of [query] needs more than its wheres.
+  static bool _narrowed(QueryAst query) =>
+      query.joins.isNotEmpty || query.limit != null || query.offset != null;
+
+  /// The table an update or a delete of [query] writes; on MySQL with its
+  /// joins (Laravel's `compileUpdateWithJoins`, `compileDeleteWithJoins`).
+  String _writeTable(QueryAst query, Compilation c) {
+    if (!_narrowed(query)) {
+      return wrap(query.table);
+    }
+    final joins = dialect.isMySqlFamily
+        ? query.joins.map((join) => _join(join, c)).join()
+        : '';
+    return '${_from(query, c)}$joins';
+  }
+
+  /// What follows the table, or the values, of an update or a delete.
+  String _writeWhere(QueryAst query, Compilation c) {
+    if (_narrowed(query) && !dialect.isMySqlFamily) {
+      return ' WHERE ${_picked(query, c)}';
+    }
+    final where = _wheres(query.wheres, c);
+    final order = query.limit == null || query.orders.isEmpty
+        ? ''
+        : ' ORDER BY ${query.orders.map((o) => _order(o, c)).join(', ')}';
+    return '${where.isEmpty ? '' : ' WHERE $where'}$order'
+        '${compileLimitOffset(query.limit, null, c)}';
+  }
+
+  /// Whether an order of [query] reads an alias it selects (a `withCount`
+  /// column), in any letter case.
+  static bool _ordersByAlias(QueryAst query) {
+    final aliases = {
+      for (final name in Projection(query.columns, query.tableName).aliases)
+        name.toLowerCase(),
+    };
+    return query.orders.any((order) {
+      final sql = switch (order) {
+        OrderClause(:final raw?) => raw.sql,
+        OrderClause(column: RawExpression(:final sql)) => sql,
+        _ => '${order.column}',
+      };
+      return Projection.namesIn(sql.toLowerCase()).any(aliases.contains);
+    });
+  }
+
+  /// The condition that a row is one [query] selects, on SQLite and
+  /// PostgreSQL: they have no join, order or limit in a write. As in
+  /// Laravel the row is known by its physical address, with three
+  /// differences:
+  /// - SQLite: `_rowid_`, as a table may have a column named `rowid`.
+  /// - PostgreSQL: the `tableoid` too, as the partitions of a table repeat
+  ///   each other's `ctid`.
+  /// - PostgreSQL: the rows are locked as they are picked. One that another
+  ///   transaction changes meanwhile is looked at again, and the next is
+  ///   taken when it no longer matches; without the lock, two workers
+  ///   would pick the same rows.
+  ///
+  /// In a `WITH`, which is computed once: as a plain subquery the rows of a
+  /// random order or of a locking select could be picked again for each row
+  /// of the table, more than the limit in all.
+  String _picked(QueryAst query, Compilation c) {
+    final sqlite = dialect == SqlDialect.sqlite;
+    final address = [
+      for (final column in sqlite ? ['_rowid_'] : ['tableoid', 'ctid'])
+        '${query.tableName}.$column',
+    ];
+    final names = [
+      for (var i = 0; i < address.length; i++)
+        '${GroupLimit.reservedPrefix}row_$i',
+    ];
+    final pick = query.clone()
+      ..distinct = false
+      ..lock = LockMode.none;
+    if (query.limit == null && query.offset == null) {
+      pick.orders.clear();
+    } else if (sqlite) {
+      // SQLite takes no offset without a limit.
+      pick.limit ??= -1;
+    }
+    final ordersByAlias = _ordersByAlias(pick);
+    pick.columns
+      ..clear()
+      ..addAll([
+        for (final (i, column) in address.indexed) '$column as ${names[i]}',
+        if (ordersByAlias) ...query.columns,
+      ]);
+    final lock = sqlite
+        ? ''
+        : ' FOR UPDATE OF ${_quote(query.tableName.split('.').last)}';
+    final rows = _quote('${GroupLimit.reservedPrefix}picked');
+    return '(${address.map(wrap).join(', ')}) IN '
+        '(WITH $rows AS (${_select(pick, c)}$lock) '
+        'SELECT ${names.map(_quote).join(', ')} FROM $rows)';
   }
 
   /// The statement emptying [table].
