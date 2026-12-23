@@ -4,6 +4,8 @@ import 'dart:io';
 import 'package:daravel/daravel.dart';
 import 'package:test/test.dart';
 
+import 'support/scope_openers.dart';
+
 /// Belongs to one request.
 class Visitor {
   Visitor(this.name);
@@ -37,6 +39,12 @@ Matcher _refuses(List<String> names) => throwsA(
 );
 
 void main() {
+  for (final MapEntry(key: name, value: open) in scopeOpeners.entries) {
+    group('$name:', () => _tests(open));
+  }
+}
+
+void _tests(ScopeOpener open) {
   late Container c;
 
   setUp(() {
@@ -47,14 +55,14 @@ void main() {
   group('a singleton made for the first time in a request', () {
     test('is refused a scoped binding, by the name of both', () async {
       c.singleton<Greeter>((c) => Greeter(c()));
-      await c.runScoped('A', (_) {
+      await open(c, 'A', (_) {
         expect(() => c.make<Greeter>(), _refuses(['Visitor', 'Greeter']));
       });
     });
 
     test('is refused one the request has made already', () async {
       c.singleton<Greeter>((c) => Greeter(c()));
-      await c.runScoped('A', (_) {
+      await open(c, 'A', (_) {
         expect(c.make<Visitor>().name, 'A');
         expect(() => c.make<Greeter>(), _refuses(['Visitor', 'Greeter']));
       });
@@ -62,7 +70,7 @@ void main() {
 
     test('is refused what the request put in its scope', () async {
       c.singleton<Greeter>((c) => Greeter(c.make<Visitor>(name: 'put')));
-      await c.runScoped('A', (scope) {
+      await open(c, 'A', (scope) {
         scope.put(Visitor('A'), name: 'put');
         expect(() => c.make<Greeter>(), _refuses(['Visitor', 'Greeter']));
       });
@@ -76,7 +84,7 @@ void main() {
           c.currentScope!.put<Visitor>(visitor);
           return Helper(visitor);
         });
-      await c.runScoped('A', (scope) {
+      await open(c, 'A', (scope) {
         scope.put(Visitor('A'));
         expect(() => c.make<Greeter>(), _refuses(['Visitor', 'Greeter']));
         expect(() => c.make<Helper>(), _refuses(['Visitor', 'Helper']));
@@ -91,7 +99,7 @@ void main() {
           (_) => Helper(Visitor(AuthScope.state().toString())),
         )
         ..singleton<List<String>>((_) => [Context.get<String>('tenant')!]);
-      await c.runScoped('A', (scope) {
+      await open(c, 'A', (scope) {
         scope.put<Request>(Request.fake(path: '/a'));
         Context.add('tenant', 'a');
         expect(() => c.make<Greeter>(), _refuses(['Request', 'Greeter']));
@@ -107,7 +115,7 @@ void main() {
       c
         ..bind<Helper>((c) => Helper(c()))
         ..singleton<Greeter>((c) => Greeter(c.make<Helper>().visitor));
-      await c.runScoped('A', (_) {
+      await open(c, 'A', (_) {
         expect(c.make<Helper>().visitor.name, 'A');
         expect(
           () => c.make<Greeter>(),
@@ -121,12 +129,12 @@ void main() {
       c
         ..singleton<Greeter>((_) => Greeter(Visitor('nobody')))
         ..extend<Greeter>(decorate);
-      await c.runScoped('A', (_) {
+      await open(c, 'A', (_) {
         expect(() => c.make<Greeter>(), _refuses(['Visitor', 'Greeter']));
       });
       c.singleton<Greeter>((_) => Greeter(Visitor('nobody')), name: 'made');
       final made = c.make<Greeter>(name: 'made');
-      await c.runScoped('A', (_) {
+      await open(c, 'A', (_) {
         expect(
           () => c.extend<Greeter>(decorate, name: 'made'),
           _refuses(['Visitor', 'Greeter']),
@@ -142,7 +150,7 @@ void main() {
           (c) => Greeter(refuse ? c.make<Visitor>() : Visitor('nobody')),
         )
         ..scoped<Helper>((c) => Helper(c()));
-      await c.runScoped('A', (_) {
+      await open(c, 'A', (_) {
         expect(() => c.make<Greeter>(), throwsA(isA<ScopeRequiredException>()));
         expect(c.resolved<Greeter>(), isNull);
         expect(c.make<Helper>().visitor.name, 'A');
@@ -162,7 +170,7 @@ void main() {
       });
       final gate = Completer<void>();
       final late = Completer<Object>();
-      await c.runScoped('A', (_) {
+      await open(c, 'A', (_) {
         unawaited(
           gate.future.then((_) {
             try {
@@ -183,7 +191,7 @@ void main() {
     c.singleton<LazyGreeter>(LazyGreeter.new);
     final names = [
       for (final name in ['A', 'B'])
-        await c.runScoped(name, (_) => c.make<LazyGreeter>().greet()),
+        await open(c, name, (_) => c.make<LazyGreeter>().greet()),
     ];
     expect(names, ['A', 'B']);
   });
@@ -195,7 +203,7 @@ void main() {
         c.make<LazyGreeter>();
         return Helper(c());
       });
-    final helper = await c.runScoped('A', (_) => c.make<Helper>());
+    final helper = await open(c, 'A', (_) => c.make<Helper>());
     expect(helper.visitor.name, 'A');
   });
 
@@ -207,7 +215,7 @@ void main() {
       });
       return Greeter(Visitor('nobody'));
     });
-    await c.runScoped('A', (_) => c.make<Greeter>());
+    await open(c, 'A', (_) => c.make<Greeter>());
     expect(seen, 'own');
   });
 
@@ -223,7 +231,7 @@ void main() {
       DB.totalQueryDuration;
       return Greeter(Visitor(currentLocale()));
     });
-    await app.container.runScoped('A', (_) {
+    await open(app.container, 'A', (_) {
       Context.add('tenant', 'a');
       expect(app.container.make<Greeter>().visitor.name, 'en');
       expect(
@@ -235,7 +243,7 @@ void main() {
 
   test('a locale the request chose is not given to a singleton', () async {
     c.singleton<Greeter>((_) => Greeter(Visitor(currentLocale())));
-    await runWith(c, () {
+    await open(c, 'A', (_) {
       setCurrentLocale('id');
       expect(() => c.make<Greeter>(), _refuses(['ActiveLocale', 'Greeter']));
     });
@@ -245,11 +253,11 @@ void main() {
     c
       ..singleton<Helper>((c) => Helper(c()), keepsScoped: true)
       ..singleton<Greeter>((c) => Greeter(c()));
-    await c.runScoped('A', (_) {
+    await open(c, 'A', (_) {
       expect(c.make<Helper>().visitor.name, 'A');
       expect(() => c.make<Greeter>(), throwsA(isA<ScopeRequiredException>()));
     });
-    await c.runScoped('B', (_) {
+    await open(c, 'B', (_) {
       expect(c.make<Helper>().visitor.name, 'A');
     });
     // Another singleton made for it is under the rule itself.
@@ -260,11 +268,8 @@ void main() {
         (c) => Helper(c.make<Greeter>().visitor),
         keepsScoped: true,
       );
-    await other.runScoped('A', (_) {
+    await open(other, 'A', (_) {
       expect(() => other.make<Helper>(), _refuses(['Visitor', 'Greeter']));
     });
   });
 }
-
-Future<void> runWith(Container c, void Function() body) =>
-    c.runScoped('A', (_) => body());

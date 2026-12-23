@@ -179,6 +179,8 @@ import '../../daravel/test/http/cache_unreachable_answer_test.dart'
     as http_cache_unreachable_answer;
 import '../../daravel/test/http/pool_exhausted_answer_test.dart'
     as http_pool_exhausted_answer;
+import '../../daravel/test/http/singleton_scope_socket_test.dart'
+    as http_singleton_scope_socket;
 import '../../daravel/test/http/request_timeout_report_test.dart'
     as http_request_timeout_report;
 import '../../daravel/test/conformance/http_conformance_test.dart'
@@ -421,6 +423,10 @@ void main() {
   group(
     'http/pool_exhausted_answer_test.dart',
     http_pool_exhausted_answer.main,
+  );
+  group(
+    'http/singleton_scope_socket_test.dart',
+    http_singleton_scope_socket.main,
   );
   group(
     'http/request_timeout_report_test.dart',
