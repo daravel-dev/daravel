@@ -40,8 +40,9 @@ import '../logging/logger.dart';
 /// transaction that a middleware opened around the route, it is written, and
 /// the key given back, once that has committed; after a rollback there is no
 /// record, and a repeat runs the handler. When nobody knows whether it
-/// committed ([UnknownCommitException]), the record says that, and a repeat
-/// gets a 409.
+/// committed ([UnknownCommitException]), or whether a write of the handler
+/// outside of it happened ([UnknownWriteException]), the record says that, and
+/// a repeat gets a 409.
 final class IdempotentMiddleware implements Middleware {
   /// See `RouteEntry.idempotent` for the arguments.
   const IdempotentMiddleware({

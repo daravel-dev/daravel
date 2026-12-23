@@ -1804,10 +1804,18 @@ final class DatabaseManager {
   @internal
   static bool get isRollbackUnknown => Zone.current[_unknownKey] == true;
 
-  /// Whether [error] is an [UnknownCommitException], or was caused by one.
+  /// Whether nobody knows if what [error] ended is saved: it is an
+  /// [UnknownCommitException] or an [UnknownWriteException], or was caused by
+  /// one.
   @internal
-  static bool isUnknownCommit(Object? error) =>
-      error != null && _causeOf(error) is UnknownCommitException;
+  static bool isUnknownCommit(Object? error) {
+    if (error == null) {
+      return false;
+    }
+    final ended = _endedBy(error);
+    return ended is UnknownWriteException ||
+        _causeOf(ended) is UnknownCommitException;
+  }
 
   /// Also in cancelled work, whose transaction rolls back because of that.
   Future<void> _runRollbackCallbacks(
@@ -2033,16 +2041,21 @@ final class DatabaseManager {
   /// What the driver threw. A package may wrap the statement failure with more
   /// context.
   static Object _causeOf(Object error) {
-    final failure = error is TransactionFailure ? error.cause : error;
-    final ended = failure is _TransactionGone ? failure.cause : failure;
+    final ended = _endedBy(error);
     return ended is QueryException ? ended.previous : ended;
   }
 
+  /// The error of the query, or of the driver, that [error] is around.
+  static Object _endedBy(Object error) {
+    final failure = error is TransactionFailure ? error.cause : error;
+    return failure is _TransactionGone ? failure.cause : failure;
+  }
+
   static bool _isRetryable(DatabaseDriver driver, Object error) {
-    final cause = _causeOf(error);
-    if (cause is UnknownCommitException) {
+    if (isUnknownCommit(error)) {
       return false; // Its work may be there already.
     }
+    final cause = _causeOf(error);
     return PostgresDriver.isRetryable(cause) ||
         switch (driver) {
           final RetryableErrors retryable => retryable.isRetryableError(cause),

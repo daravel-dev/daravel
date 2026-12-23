@@ -74,7 +74,8 @@ final class _SolutionProvider<T extends Object> {
 /// wrong with the request. They are answered as load shedding answers,
 /// `503` with `Retry-After` and `{"message": "Service Unavailable"}`.
 ///
-/// A write that may have happened ([UnknownWriteException]) is none of them,
+/// A write that may have happened ([UnknownWriteException], and
+/// [UnknownCommitException] for the `COMMIT` of a transaction) is none of them,
 /// whatever error is around it: it is a `500` that does not ask the client for
 /// another try, for that would write twice. So is an outage that came when
 /// something was saved for certain: in work after the commit of a transaction
@@ -452,13 +453,16 @@ final class ExceptionHandler {
   }
 
   /// The write that may have happened and that [error] is, or is around.
-  static UnknownWriteException? _lostWrite(Object error) {
+  static Object? _lostWrite(Object error) {
     // A lost transaction may be within the error of a session.
     var one = error;
-    for (var depth = 0; depth < 4 && one is! UnknownWriteException; depth++) {
+    for (var depth = 0; depth < 4; depth++) {
+      if (DatabaseManager.isUnknownCommit(one)) {
+        return one;
+      }
       one = _causeOf(one);
     }
-    return one is UnknownWriteException ? one : null;
+    return null;
   }
 
   /// Whether [error] must not ask the client for another try, although it is of

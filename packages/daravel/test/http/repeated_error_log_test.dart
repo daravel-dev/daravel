@@ -59,6 +59,14 @@ void main() {
                 'Service Unavailable',
                 unknown(),
               ),
+            )
+            ..get('/commit', (_) => throw const _LostCommit())
+            ..get(
+              '/commit-within',
+              (_) => throw const ServiceUnavailableHttpException(
+                'Service Unavailable',
+                _LostCommit(),
+              ),
             ),
         )
         .create();
@@ -189,6 +197,20 @@ void main() {
     expect(reported, hasLength(24));
   });
 
+  test('so is a COMMIT without an answer', () async {
+    for (final path in ['/commit', '/commit-within']) {
+      final answer = await client.get(path);
+      expect(answer.status, 500, reason: path);
+      expect(answer.headers['retry-after'], isNull, reason: path);
+      expect(jsonDecode(answer.body), {'message': 'Server Error'});
+    }
+    await send('/commit', 10);
+    expect(log.records, hasLength(1));
+    await nextSecond();
+    await send('/commit-within', 1);
+    expect(log.records.last.context['suppressed'], 11);
+  });
+
   test('the exception names the connection, and the SQL when there is one, '
       'without its values', () {
     final open = DatabaseUnreachableException(
@@ -206,4 +228,14 @@ void main() {
     expect('$lost', isNot(contains('secret')));
     expect(lost, isA<QueryException>());
   });
+}
+
+final class _LostCommit implements UnknownCommitException {
+  const _LostCommit();
+
+  @override
+  Object get cause => const SocketException('Connection reset');
+
+  @override
+  String toString() => 'Lost during COMMIT';
 }
