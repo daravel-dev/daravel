@@ -11,6 +11,7 @@ export 'src/database/column_rows.dart'
 export 'src/database/postgres/pg_alarm.dart' show PgAlarm, never, pgNow;
 export 'src/database/postgres/pg_shared_reads.dart'
     show PgReadHistory, PgRoundTrip;
+export 'src/database/query_executor.dart' show fullServerWarning;
 export 'src/database/result_buffer.dart' show CellKind, ResultBuffer;
 export 'src/database/row_buffer.dart' show RowBuffer, RowBufferSize;
 export 'src/database/statement_cache.dart' show StatementCache;

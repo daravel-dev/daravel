@@ -6,6 +6,11 @@ import 'package:postgres/postgres.dart' as pg;
 
 import '../query_executor.dart' show UnknownCommitException;
 
+/// Whether [error] is the server saying that it has no connection left to
+/// give: its own limit (`max_connections`), or one of the role or database.
+bool hasNoConnectionLeft(Object error) =>
+    error is pg.ServerException && error.code == '53300';
+
 /// An error the server sent, as `package:postgres` gives it: the driver, the
 /// ORM and applications ask for its class and its `code`.
 base class PgServerError implements pg.ServerException {

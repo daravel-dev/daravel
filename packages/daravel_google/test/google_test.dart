@@ -1,3 +1,5 @@
+// ignore_for_file: invalid_use_of_internal_member
+
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
@@ -530,6 +532,18 @@ void main() {
             .create();
         await app.boot();
         addTearDown(app.shutdown);
+        // Each singleton, made for the first time by a request.
+        await app.container.runScoped<void>('request', (scope) {
+          scope.put<Request>(Request.fake(path: '/first'));
+          final factories = app.container.singletonFactories;
+          for (final type in [
+            GoogleOAuth,
+            GoogleServiceAccount,
+            ServiceAccountCredentialsCache,
+          ]) {
+            expect(factories[BindingKey(type)]!(), isNotNull);
+          }
+        });
         final credentials = await app.run(() {
           app.container.make<HttpClientFactory>().fake({
             GoogleServiceAccount.defaultTokenUri: Http.response({

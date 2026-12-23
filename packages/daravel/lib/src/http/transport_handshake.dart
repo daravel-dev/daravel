@@ -10,6 +10,25 @@ import 'http_exceptions.dart' show reasonPhrases;
 import 'request.dart';
 import 'server_transport.dart';
 
+/// `isWebSocketUpgrade`, for a request that is only [method], [version] and
+/// [headers] yet.
+@internal
+bool asksForWebSocket(String method, String version, Headers headers) {
+  if (method != 'GET' || version != '1.1') {
+    return false;
+  }
+  final upgrade = headers.all('upgrade');
+  return upgrade.length == 1 &&
+      upgrade.single.toLowerCase() == 'websocket' &&
+      headers
+          .all('connection')
+          .any(
+            (line) => line
+                .split(',')
+                .any((token) => token.trim().toLowerCase() == 'upgrade'),
+          );
+}
+
 /// A request for a WebSocket on a [ServerTransport], as the [HttpRequest]
 /// that `WebSocketTransformer.upgrade` reads: the server upgrades it as one
 /// of `dart:io`, limits and refusals included. It has what an upgrade uses

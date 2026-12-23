@@ -597,6 +597,29 @@ void main() {
       expect(server.asked, hasLength(4));
     });
 
+    test('is left alone when the server has no other connection to give: there '
+        'is no room, though the pool may be larger', () async {
+      final server = _Server();
+      final driver = await open(server, pool: 2);
+      server
+        ..room = 1
+        ..hold();
+      final first = ask(driver, 0);
+      await until(() => server.asked.length == 1);
+      final slow = ask(driver, 1);
+      await until(() => server.refused == 1);
+      final others = [for (var i = 10; i < 13; i++) ask(driver, i)];
+      server.release();
+      expect(await first, 0);
+      await until(() => server.asked.length == 5);
+      server.holdOnly({1});
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+      expect(server.cancels, 0);
+      server.open();
+      expect(await all([slow, ...others]), [1, 10, 11, 12]);
+      expect(server.asked, hasLength(5));
+    });
+
     test('is not cancelled for those that were not sent: they go elsewhere, '
         'once', () async {
       final server = _Server();
@@ -1523,6 +1546,10 @@ final class _Server {
   /// Lets nobody in until it completes.
   Completer<void>? login;
 
+  /// How many sessions it lets in, and how many more it has refused.
+  int room = 1 << 30;
+  int refused = 0;
+
   void drop() {
     for (final session in _open) {
       session.socket.destroy();
@@ -1576,6 +1603,14 @@ final class _Server {
       onBatch: (session, type) {
         if (type == '') {
           session.messages.clear();
+          if (_open.length >= room) {
+            refused++;
+            session.send(
+              Reply.error('53300', 'too many clients', severity: 'FATAL'),
+            );
+            unawaited(session.socket.close());
+            return;
+          }
           final welcome = Reply.trustedWith(_open.length);
           _open.add(session);
           under[session] = {};

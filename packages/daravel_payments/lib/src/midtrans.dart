@@ -312,7 +312,10 @@ final class MidtransGateway implements PaymentGateway {
       final batch = _Batch()..keys.add(key);
       final lookups = _OrderLookups(batch);
       _lookups[orderId] = lookups;
-      batch.run = SharedResult(() => _runBatch(orderId, lookups, batch));
+      batch.run = SharedResult.detached(
+        () => _runBatch(orderId, lookups, batch),
+        name: 'midtrans lookup',
+      );
       _releaseAfter(orderId, lookups, batch);
       return _outcome(batch, key);
     }
@@ -321,10 +324,10 @@ final class MidtransGateway implements PaymentGateway {
       final previous = state.active;
       final batch = next = _Batch()..keys.add(key);
       state.next = batch;
-      batch.run = SharedResult(() async {
+      batch.run = SharedResult.detached(() async {
         await previous.run.done;
         return _runBatch(orderId, state, batch);
-      });
+      }, name: 'midtrans lookup');
       _releaseAfter(orderId, state, batch);
       return _outcome(batch, key);
     }

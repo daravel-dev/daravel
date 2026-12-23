@@ -816,9 +816,9 @@ final class RequestFramingSocket extends Stream<Uint8List> implements Socket {
   /// several times what its answer is worth, and a server that is given five
   /// times what it can do spends its processor on refusals.
   ///
-  /// Asked only about a request that arrived whole, in one piece, while
-  /// `dart:io` waits for the next one of its connection (it reads nothing
-  /// while a response is under way), and only while [_mayRefuse].
+  /// Asked only about a request that arrived whole, in one piece, on a
+  /// connection where nothing else is to be answered ([_isAnswered]), and
+  /// only while [_mayRefuse].
   final Uint8List? Function(Uint8List request)? _refusal;
 
   /// Whether requests are refused at all just now, or always without it:
@@ -848,6 +848,41 @@ final class RequestFramingSocket extends Stream<Uint8List> implements Socket {
   /// memory. So every [_mostUnseen] requests one is left to `dart:io`.
   int _unseen = 0;
   static const int _mostUnseen = 32;
+
+  /// The requests of this connection that were answered: those `dart:io` was
+  /// given, once their answer is flushed ([answered]), and those refused here.
+  int _answers = 0;
+
+  /// Whether every request that came was answered. `dart:io` reads one
+  /// request ahead while an answer is under way, so a client that sends
+  /// several at once would otherwise get a refusal before the answer to an
+  /// earlier one, or in the middle of it.
+  ///
+  /// An answer nobody told of counts as under way for good, and `dart:io`
+  /// gets all that follows: after an upgrade, a failed write, or a request
+  /// that `dart:io` read later than it was given ([handing]).
+  bool get _isAnswered => _framing._isBetween && _framing._whole == _answers;
+
+  /// The connection that `dart:io` is being given bytes of right now: a
+  /// request it hands to its listener meanwhile, which it does before it
+  /// returns, is this one's. `null` for one that waited behind another.
+  static RequestFramingSocket? get handing => _handing;
+  // Closed with its connection.
+  // ignore: close_sinks
+  static RequestFramingSocket? _handing;
+
+  /// The answer to a request that came while this was [handing] is written
+  /// and flushed. Called once for each, or never.
+  void answered() => _answers++;
+
+  void _hand(EventSink<Uint8List> sink, Uint8List bytes) {
+    _handing = this;
+    try {
+      sink.add(bytes);
+    } finally {
+      _handing = null;
+    }
+  }
 
   /// Whether [close] or [destroy] was called: nothing is written any more.
   bool _ending = false;
@@ -993,15 +1028,17 @@ final class RequestFramingSocket extends Stream<Uint8List> implements Socket {
               _unseen = 0;
               _seenUs = _lastTickUs;
               if (_framing.take(bytes) case final handed?) {
-                sink.add(handed);
+                _hand(sink, handed);
               }
               return;
             }
+            final isAnswered = _isAnswered;
             final (:handed, :isWhole) = _framing.takeWhole(bytes);
             if (isWhole) {
-              if (_mayRefuse) {
+              if (isAnswered && _mayRefuse) {
                 if (refusal(bytes) case final answer?) {
                   _unseen++;
+                  _answers++;
                   // Client gone.
                   _inner.done.ignore();
                   _inner.add(answer);
@@ -1012,7 +1049,7 @@ final class RequestFramingSocket extends Stream<Uint8List> implements Socket {
               _seenUs = _clock.elapsedMicroseconds;
             }
             if (handed != null) {
-              sink.add(handed);
+              _hand(sink, handed);
             }
           },
           handleDone: (sink) {

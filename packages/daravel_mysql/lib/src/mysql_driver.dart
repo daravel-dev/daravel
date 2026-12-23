@@ -1373,6 +1373,7 @@ final class MySqlDriver
       timeZone: sessionTimeZone,
       onConnectionOpen: _configure,
       connectAttributes: _connectAttributes,
+      onFull: _serverIsFull,
       autoPreparedStatementCacheCapacity: statementCacheSize,
     );
     _opening = pool;
@@ -1387,15 +1388,42 @@ final class MySqlDriver
         // kept.
         throw MySQLClientException('Connection closed');
       }
-    } catch (_) {
+    } catch (error, stack) {
       await pool.close();
-      rethrow;
+      if (!my.MySQLConnectionPool.hasNoConnectionLeft(error)) {
+        rethrow;
+      }
+      Error.throwWithStackTrace(
+        PoolExhaustedException.refused(name, error, sql: 'SELECT 1'),
+        stack,
+      );
     } finally {
       _wasClosed = !identical(_opening, pool);
       if (!_wasClosed) _opening = null;
     }
     _pool = pool;
     await _reportSessionOffset(pool);
+  }
+
+  /// When the pool last said that the server has no connection left.
+  Stopwatch? _saidFull;
+
+  /// The server refused the pool another connection, which goes on with the
+  /// [connections] it has: said once a minute.
+  void _serverIsFull(int connections, Object refusal) {
+    if (_saidFull case final said? when said.elapsed.inSeconds < 60) {
+      return;
+    }
+    _saidFull = Stopwatch()..start();
+    final void Function(String) warn = onWarning ?? stderr.writeln;
+    warn(
+      fullServerWarning(
+        name,
+        refusal,
+        connections: connections,
+        wanted: maxConnections,
+      ),
+    );
   }
 
   /// `GET_LOCK` on a connection of its own. Its names are the server's, not
@@ -2086,9 +2114,7 @@ final class MySqlDriver
           ..suspect = turn
           ..uses = _uses;
         next = min(next, now + 1000);
-      } else if (pool.idleConnectionsQty == 0 &&
-          pool.allConnectionsQty >= maxConnections &&
-          _uses == sent.uses) {
+      } else if (!pool.hasRoom && _uses == sent.uses) {
         // No other gets on either: the server is slow, not this read.
         next = min(next, now + PgReadHistory.longPatience);
       } else if (sent.stopped != turn) {
@@ -2272,7 +2298,17 @@ final class MySqlDriver
             }
             _endWait(wait);
             ended?.call(connected: false);
-            result.completeError(error, stack);
+            result.completeError(
+              my.MySQLConnectionPool.hasNoConnectionLeft(error)
+                  ? PoolExhaustedException.refused(
+                      name,
+                      error,
+                      sql: sql,
+                      bindings: bindings,
+                    )
+                  : error,
+              stack,
+            );
           },
         );
     return result.future;

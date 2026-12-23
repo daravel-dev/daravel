@@ -299,7 +299,9 @@ void main() {
       int pool = 2,
       bool second = false,
       bool heeds = true,
+      int? room,
     }) async {
+      server.room = room ?? server.room;
       server.other = (_, text) {
         if (text.contains('CONNECTION_ID() AS id')) {
           return MySqlReply.texts({'id': '1', 'user': 'u'});
@@ -373,6 +375,18 @@ void main() {
       final (got, all, free) = await run(pool: 1);
       await Future<void>.delayed(const Duration(milliseconds: 300));
       expect([got.length, server.kills], [0, 0]);
+      free.complete();
+      await all;
+      expect(got, {1: 1, 2: 2, 3: 3, 4: 4});
+      expect(server.asked.where((value) => value == 2), hasLength(1));
+    });
+
+    test('is left alone when the server has no other connection to give: there '
+        'is no room, though the pool may be larger', () async {
+      final (got, all, free) = await run(room: 1);
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+      // The pool asked for a second one, and no KILL for another.
+      expect([got.length, server.refused], [0, 1]);
       free.complete();
       await all;
       expect(got, {1: 1, 2: 2, 3: 3, 4: 4});

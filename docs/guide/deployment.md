@@ -982,10 +982,15 @@ That begins only when the line shows that more comes than the worker can do:
 
 - it grew over two windows of 50 ms in a row, comparing the shortest line of
   each, and one more request would wait longer than the limit, or
-- the first in line has waited longer than the limit. (With `auto`, longer
+- the first in line has waited longer than the limit, and one more request
+  would as well, as far as the pace is known. (With `auto`, longer
   than its queries would have waited for a connection without a line.)
 
-And it ends when nobody had to be refused for a second. A burst makes the
+And it ends as soon as nobody is in line (in a storm the line can be empty
+for a moment, because the others were just refused: that is no end), or when
+nobody had to be refused for a second. What was read of a line goes with it: a request that finds a
+handler free, or nobody before it, is never refused for the storm or the
+slow second before. A burst makes the
 line long once, and from then on shorter, and a fixed number of clients that
 each wait for their answer make it no longer than they are many: neither is
 refused for a line that does not grow.
@@ -998,20 +1003,22 @@ again, a request that has waited one and a half times
 ### A pool that hands out nothing
 
 A database that is frozen, or so slow that every connection of the pool is
-held, gives no wait to measure: nobody gets a connection. So the waits that
-still go on count as well. When the oldest has lasted 200 ms longer than
-`HTTP_MAX_QUEUE_DELAY`, and at least as many wait as the pool has
-connections, a request is refused as it asks for its first connection, with the same `503` and `Retry-After`: a page that needs no
+held, gives no wait to measure: nobody gets a connection. So the line for
+the pool counts as well. When it has stood 200 ms longer than
+`HTTP_MAX_QUEUE_DELAY`, at least as many wait as the pool has connections,
+and one more would wait that long too, by the connections given since, a
+request is refused as it asks for its first connection, with the same `503`
+and `Retry-After`: a page that needs no
 database is still served, and so are the health checks. The refusal comes
 from the handler (`PoolExhaustedException`, as after
 `DB_CONNECT_TIMEOUT`, only sooner), so it is an error in
 `http_requests_total` and not one in `http_requests_shed_total`. The requests
 that already waited when it began still wait for `DB_CONNECT_TIMEOUT` (10 s).
-The first connection that comes back ends it.
+It ends when connections come back fast enough for the line there is, and
+at once when nobody waits any more.
 
-One user's slow report is not that. The pool stands still only if it gave
-nobody a connection for that long, and if the connections are held by
-different requests: when a single request was given more than half of the
+One user's slow report is not that, while its request is at work. A request is
+refused only if the connections are held by different requests: when a single request was given more than half of the
 last ones, as an export or a page that runs its queries at the same time is,
 the others wait for it and are not refused. A pool of one connection
 (`DB_POOL_SIZE=1`) cannot tell the two apart, and refuses nobody for it.
@@ -1048,8 +1055,10 @@ drains in this order:
 
 1. `/up` and `/up/ready` answer `503`, so the load balancer or the
    platform stops sending new traffic here.
-2. It takes in the connections that already wait in the kernel, for two
-   seconds at most, and stops accepting. The connections accepted just
+2. It takes in the connections that already wait in the kernel, 512 for
+   each worker and for two seconds at most (half of `SHUTDOWN_TIMEOUT` if
+   that is less), and stops accepting. In a storm more may wait: those are
+   reset. The connections accepted just
    before, whose request is still on its way, are kept and answered, for
    up to `ServeOptions.drainGrace` (250 ms by default, bounded by
    `SHUTDOWN_TIMEOUT`).

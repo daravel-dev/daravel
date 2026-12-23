@@ -31,6 +31,25 @@ final class DetachedTasks {
   final Set<Detached<Object?>> _running = <Detached<Object?>>{};
   bool _stopping = false;
 
+  int _sweepAt = 64;
+
+  void _add(Detached<Object?> task) {
+    // A one-shot timer does not say that it has fired, and nobody cancels
+    // it then: those are let go here, or a request that starts one each time
+    // would add to the set for ever. Not one with a stop of its own: what
+    // that stops may be more than the timer the body gave.
+    if (_running.length >= _sweepAt) {
+      _running.removeWhere(
+        (task) => switch (task._value) {
+          final Timer timer => !task._hasStop && !timer.isActive,
+          _ => false,
+        },
+      );
+      _sweepAt = _running.length < 32 ? 64 : _running.length * 2;
+    }
+    _running.add(task);
+  }
+
   /// The names of the tasks running now (diagnostics, tests).
   List<String> get names => [for (final task in _running) task.name];
 
@@ -72,6 +91,9 @@ final class Detached<T> {
 
   final DetachedTasks? _tasks;
   final FutureOr<void> Function(T value)? _stop;
+
+  // Asked here: read from a `Detached<Object?>`, [_stop] is of another type.
+  bool get _hasStop => _stop != null;
 
   /// What the body returned (a `Timer`, a `StreamSubscription`, ...).
   T get value => _value as T;
@@ -143,7 +165,7 @@ Detached<T> runDetached<T>(
   final tasks = container?.tryMake<DetachedTasks>();
   final task = Detached<T>._(name, tasks, stop);
   task._value = _detachedZone(container, name, tasks).run(body);
-  tasks?._running.add(task);
+  tasks?._add(task);
   return task;
 }
 
