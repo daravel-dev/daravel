@@ -422,9 +422,9 @@ const Map<String, (int, String)> _knownDotReaders = {
         'count of a relative date of `after` (`+1 day`)',
   ),
   'rules.dart: num.tryParse': (
-    5,
+    4,
     'values and rule parameters: the input of `numeric` and of the size '
-        'rules, a `dimensions` constraint, a parameter compared loosely',
+        'rules, a `dimensions` constraint',
   ),
   'rule_parser.dart: int.parse': (1, 'an integer parameter of the DSL'),
   'rule_parser.dart: num.parse': (1, 'a number parameter of the DSL'),
