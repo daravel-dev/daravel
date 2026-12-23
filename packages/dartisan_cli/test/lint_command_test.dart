@@ -538,6 +538,14 @@ Future<void> store(Form form) => form.validate({'email': 'required'});
       );
       expect(first.readAsStringSync(), controller, reason: 'put back');
       expect(file.readAsStringSync(), controller);
+      expect(
+        [
+          for (final entity in root.listSync(recursive: true))
+            if (entity.path.endsWith('.tmp')) entity.path,
+        ],
+        isEmpty,
+        reason: 'no temporary file left',
+      );
     }, timeout: const Timeout(Duration(minutes: 3)));
 
     test(
@@ -604,6 +612,24 @@ Future<void> store(dynamic form) => form.validate({'email': 'required'});
       writeFileAtomically(file.path, 'replaced\n');
       expect(file.readAsStringSync(), 'replaced\n');
       expect(File('${file.path}.lint-fix.tmp').existsSync(), isFalse);
+    });
+
+    test('one that cannot be replaced leaves no temporary file', () {
+      // A directory in the way: the rename fails, on every system.
+      final taken = Directory(p.join(root.path, 'lib', 'taken.dart'))
+        ..createSync();
+      expect(
+        () => writeFileAtomically(taken.path, 'x'),
+        throwsA(isA<FileSystemException>()),
+      );
+      expect(
+        [
+          for (final entity in taken.parent.listSync())
+            if (p.basename(entity.path).startsWith('taken.dart'))
+              p.basename(entity.path),
+        ],
+        ['taken.dart'],
+      );
     });
 
     test('--dry-run and --force without --fix are refused', () async {

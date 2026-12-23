@@ -31,15 +31,6 @@ void main() {
       'Supervisor (isolates) stops at crash $limit of $limit',
       () => _expectStopsAt(limit, _Isolates.start),
       timeout: const Timeout(Duration(minutes: 2)),
-      // At the first crash nothing is asked of the port afterwards.
-      onPlatform: limit == 1
-          ? null
-          : const {
-              'windows': Skip(
-                'dart:io there leaves some new connections unanswered once '
-                'an isolate has crashed',
-              ),
-            },
     );
 
     test(
@@ -166,9 +157,28 @@ void main() {
       ),
     );
 
+    /// The delays of the restarts. The question whether a port is taken has a
+    /// limit of a second too, a timer that its answer cancels.
     List<int> delays() => [
-      for (final (duration, _) in timers) duration.inSeconds,
+      for (final (duration, timer) in timers)
+        if (!timer.cancelled) duration.inSeconds,
     ];
+
+    /// The restart that waits is due: until its process is started, or the
+    /// try has failed and the next one waits. Whether another program has the
+    /// port is asked over a real connection.
+    Future<void> restart() async {
+      final (started, waiting) = (children.length, delays().length);
+      timers.last.$2.fire();
+      for (
+        var i = 0;
+        i < 50 && children.length == started && delays().length == waiting;
+        i++
+      ) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+      await pumpEventQueue();
+    }
 
     test(
       'a restart that cannot start the program is a crash, tried again '
@@ -178,17 +188,16 @@ void main() {
         await server.start();
         timers.clear();
         gone = true;
+        await listener.close();
         children.single.exit(1);
         await pumpEventQueue();
         expect(delays(), [1]);
-        timers.last.$2.fire();
-        await pumpEventQueue();
+        await restart();
         expect(delays(), [1, 2]);
         expect(server.exitCode, 0);
         // It is back: the third try starts it.
         gone = false;
-        timers.last.$2.fire();
-        await pumpEventQueue();
+        await restart();
         expect(children, hasLength(2));
         expect(delays(), [1, 2]);
         expect(log.hasLogged(LogLevel.error, 'could not be started'), isTrue);
@@ -202,11 +211,11 @@ void main() {
         await server.start();
         timers.clear();
         gone = true;
+        await listener.close();
         children.single.exit(1);
         await pumpEventQueue();
         for (var i = 0; i < 4; i++) {
-          timers.last.$2.fire();
-          await pumpEventQueue();
+          await restart();
         }
         expect(delays(), [1, 2, 4, 8]);
         await server.done.timeout(const Duration(seconds: 5));
@@ -244,18 +253,17 @@ void main() {
           await listeners[closes]!.close();
         }
         now += const Duration(minutes: 1);
-        final waiting = timers.length;
+        final waiting = delays().length;
         children[child].exit(1);
         // The question whether another process serves is a real connection.
-        for (var i = 0; i < 50 && timers.length == waiting; i++) {
+        for (var i = 0; i < 50 && delays().length == waiting; i++) {
           await Future<void>.delayed(const Duration(milliseconds: 10));
         }
       }
 
       /// The process whose restart waits is started, and exits in its boot.
       Future<void> startsInVain() async {
-        timers.last.$2.fire();
-        await pumpEventQueue();
+        await restart();
         await exits(children.length - 1);
       }
 
@@ -312,11 +320,15 @@ void main() {
           for (var i = 0; i < 4; i++) {
             await startsInVain();
           }
+          await restart();
           await listen(0);
-          timers.last.$2.fire();
           await Future<void>.delayed(const Duration(milliseconds: 300));
           // Process 1, whose restart has waited since the beginning.
-          timers.first.$2.fire();
+          final before = children.length;
+          timers.firstWhere((timer) => !timer.$2.cancelled).$2.fire();
+          for (var i = 0; i < 50 && children.length == before; i++) {
+            await Future<void>.delayed(const Duration(milliseconds: 10));
+          }
           await pumpEventQueue();
           await exits(children.length - 1);
           expect(log.hasLogged(LogLevel.error, 'Crash loop'), isFalse);
@@ -333,8 +345,7 @@ void main() {
           gone = true;
           for (var i = 0; i < 5; i++) {
             now += const Duration(minutes: 1);
-            timers.last.$2.fire();
-            await pumpEventQueue();
+            await restart();
           }
           await server.done.timeout(const Duration(seconds: 5));
           expect(server.exitCode, 1);
@@ -350,8 +361,7 @@ void main() {
           for (var i = 0; i < 4; i++) {
             await startsInVain();
           }
-          timers.last.$2.fire();
-          await pumpEventQueue();
+          await restart();
           final fifth = children.length - 1;
           final swap = server.swap();
           await Future<void>.delayed(const Duration(milliseconds: 100));
@@ -458,11 +468,17 @@ final class _FakeTimer implements Timer {
     }
   }
 
+  /// Whether it was cancelled before it was due.
+  bool cancelled = false;
+
   @override
   bool isActive = true;
 
   @override
-  void cancel() => isActive = false;
+  void cancel() {
+    cancelled |= isActive;
+    isActive = false;
+  }
 
   @override
   int get tick => isActive ? 0 : 1;
@@ -588,17 +604,15 @@ final class _Isolates implements _Crashing {
 
 final class _Processes implements _Crashing {
   static Future<_Processes> start(int limit) async {
-    // Something listens on the port of the child: it is ready.
-    final listener = await ServerSocket.bind('127.0.0.1', 0);
-    addTearDown(listener.close);
-    listener.listen((socket) => socket.destroy());
     final server = _Processes();
+    await server._listen(0);
+    addTearDown(() => server._listener.close());
     final supervisor = server.supervisor = ProcessSupervisor(
       executable: 'unused',
       arguments: const [],
       options: ServeOptions(
         host: '127.0.0.1',
-        port: listener.port,
+        port: server._listener.port,
         shutdownTimeout: const Duration(seconds: 5),
       ),
       processes: 1,
@@ -607,6 +621,9 @@ final class _Processes implements _Crashing {
       handleSignals: false,
       startProcess:
           (executable, arguments, {workingDirectory, environment}) async {
+            if (server.children.isNotEmpty) {
+              await server._listen(server._listener.port);
+            }
             final child = _FakeChild();
             server.children.add(child);
             return child;
@@ -620,8 +637,20 @@ final class _Processes implements _Crashing {
   late final ProcessSupervisor supervisor;
   final List<_FakeChild> children = [];
 
+  /// What listens on the port in the place of the child, so that it is
+  /// ready; it goes with the child.
+  late ServerSocket _listener;
+
+  Future<void> _listen(int port) async {
+    _listener = await ServerSocket.bind('127.0.0.1', port);
+    _listener.listen((socket) => socket.destroy());
+  }
+
   @override
-  Future<void> crash() async => children.last.exit(1);
+  Future<void> crash() async {
+    await _listener.close();
+    children.last.exit(1);
+  }
 
   @override
   Future<void> replaced() async {

@@ -11,7 +11,7 @@ const String _production = '''
 const production = <String, String>{
   'APP_ENV': 'production',
   'APP_DEBUG': 'false',
-  'APP_KEY': 'base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=',
+  'APP_KEY': 'base64:AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=',
   'HORIZON_ALLOW_SQLITE': 'true',
   'SESSION_DRIVER': 'array',
 };

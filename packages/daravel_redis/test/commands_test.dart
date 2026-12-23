@@ -147,7 +147,7 @@ void main() {
               basePath: Directory.systemTemp.createTempSync('redis_mcp_').path,
             ).withRedis().withEnv({
               'APP_ENV': env,
-              'APP_KEY': 'base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=',
+              'APP_KEY': 'base64:AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=',
               'LOG_LEVEL': 'error',
               'DB_DATABASE': ':memory:',
               'REDIS_URL': url,

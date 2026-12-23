@@ -77,7 +77,7 @@ mengembalikan query, untuk dilanjutkan dengan `.where(...)`, `.get()`, atau
 | `withAggregates` | `?withAggregates[comments][sum][]=score` | `comments_sum_score` (juga `avg`, `min`, `max`, `count`) |
 | `sort` | `?sort=-created_at,title` | `-` untuk menurun |
 | `order[N]`, `order_by` | `?order_by=title&order_direction=desc` | Format lama |
-| `order_null_bottoms[]` | `?order_null_bottoms[]=published_at` | Baris yang nilainya NULL di kolom itu berada di akhir, apa pun sort lainnya; tidak bisa dengan `pagination=cursor`, yang lalu menjawab 500 |
+| `order_null_bottoms[]` | `?order_null_bottoms[]=published_at` | Baris yang nilainya NULL di kolom itu berada di akhir, apa pun sort lainnya; tidak bisa dengan `pagination=cursor` |
 | `is_paginate`, `per_page` | `?is_paginate=1&per_page=20` | Satu halaman (`LengthAwarePaginator`), bukan semua baris |
 | `pagination=cursor`, `cursor` | `?pagination=cursor&per_page=20` | `CursorPaginator` |
 | `max_results` | `?max_results=5` | Paling banyak sejumlah itu, tanpa paging |
@@ -91,6 +91,24 @@ Keduanya dibatasi `TEORION_MAX_PER_PAGE` (100, sama dengan `max:100` pada aturan
 validasi). Nilai di bawah 1 atau yang bukan angka, dan halaman tanpa keduanya,
 memakai default (`TEORION_DEFAULT_PER_PAGE`, 10).
 
+`pagination=cursor` memerlukan sort menurut kolom yang ada di barisnya; tanpa sort
+sama sekali, daftarnya diurutkan menurut key model. Yang tidak bisa diikuti cursor
+dijawab 400 dengan menyebut parameternya (`Sort column [comments_count] cannot be
+used with cursor pagination.`):
+
+- `order_null_bottoms[]`;
+- sort dari `customSorts` atau `sortScope` yang memakai ekspresi (`orderByRaw`),
+  atau kolom tabel yang di-join tetapi tidak dipilih;
+- sort menurut nilai yang dihitung query, misalnya `comments_count`, kecuali di
+  SQLite;
+- sort menurut kolom yang berisi byte atau list.
+
+Bila urutan seperti itu berasal dari Anda sendiri (`defaultSort`, sebuah scope),
+yang ditolak adalah `pagination`. `cursor` yang bukan milik daftar itu memberikan
+halaman pertama. Semua baris hanya terbaca bila sort-nya unik, jadi akhiri dengan
+key (`?sort=title,id`), dan baris yang berisi `NULL` di kolom sort bisa tidak ikut
+([Database](database.md#paginasi)).
+
 Kolom sort atau scope di luar whitelist dijawab 400 dengan pesan dari
 laravel-teorion (`Sort column [password] is not in the allowed sorts
 list.`), begitu pula filter wajib yang tidak ada. Relasi di luar
@@ -101,12 +119,16 @@ Daravel tidak), dan scope yang diizinkan tetapi tidak didefinisikan model,
 dilewati, kecuali `TEORION_STRICT` (default mengikuti `APP_DEBUG`) juga
 menolaknya.
 
-Client hanya bisa memilih kolom sebuah relasi dari kolom yang Anda daftar,
-per path relasi; relasi tanpa daftar dimuat utuh dan permintaan kolom
-untuknya ditolak, begitu pula kolom lain (`Column [password] of relation
-[author] is not in the allowed with columns list.` dalam mode strict). Key
-yang dipakai relasi untuk mencocokkan ditambahkan, sehingga `author:name`
-tetap menemukan author-nya.
+Client hanya bisa mencapai kolom relasi yang Anda daftar, per path relasi:
+`withs[]=author:name` memuat satu kolom itu, `withs[]=author` memuat semua
+kolom di daftar, begitu pula `withs[]=author.country` untuk `author` yang
+dilewatinya. Relasi tanpa daftar, atau dengan daftar kosong, dimuat utuh, dan permintaan kolom untuknya
+ditolak, begitu pula kolom lain (dilewati, atau dalam mode strict `Column
+[password] of relation [author] is not in the allowed with columns list.`).
+Key yang dipakai relasi untuk mencocokkan ditambahkan, sehingga
+`author:name` tetap menemukan author-nya. Tulis nama kolom biasa:
+`users.name` tidak membuka apa pun, dan relasi yang daftarnya tidak berisi
+nama lain tidak dimuat.
 
 ```dart
 @override

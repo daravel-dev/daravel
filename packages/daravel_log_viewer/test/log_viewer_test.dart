@@ -436,7 +436,8 @@ void main() {
         app = await boot(
           env: {
             'APP_ENV': 'production',
-            'APP_KEY': 'base64:${base64Encode(List.filled(32, 7))}',
+            'APP_KEY':
+                'base64:${base64Encode(List.generate(32, (i) => i + 7))}',
             'LOG_VIEWER_ALLOW_DELETE': 'true',
           },
           middleware: middleware,
@@ -464,7 +465,7 @@ void main() {
       app = await boot(
         env: {
           'APP_ENV': 'production',
-          'APP_KEY': 'base64:${base64Encode(List.filled(32, 7))}',
+          'APP_KEY': 'base64:${base64Encode(List.generate(32, (i) => i + 7))}',
           'LOG_VIEWER_ALLOW_DOWNLOAD': 'false',
         },
         middleware: ['allow'],

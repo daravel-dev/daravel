@@ -26,7 +26,7 @@ import '../../bootstrap/app.dart';
 const production = <String, String>{
   'APP_ENV': 'production',
   'APP_DEBUG': 'false',
-  'APP_KEY': 'base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=',
+  'APP_KEY': 'base64:AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=',
 ${[for (final MapEntry(:key, :value) in env.entries) "  '$key': '$value',"].join('\n')}
 };
 

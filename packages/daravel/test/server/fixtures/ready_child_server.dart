@@ -12,7 +12,7 @@ Application createApp() {
       Application.configure(basePath: Platform.environment['SERVED_DIRECTORY']!)
           .withEnv(const {
             'APP_ENV': 'local',
-            'APP_KEY': 'base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=',
+            'APP_KEY': 'base64:AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=',
             'APP_ISOLATES': '1',
             'DB_CONNECTION': 'sqlite',
             'DB_DATABASE': ':memory:',

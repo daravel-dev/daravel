@@ -45,6 +45,16 @@ void main() {
       );
     });
 
+    test('the path of a PostgreSQL update quotes its keys', () {
+      final pg = QueryGrammar.forDialect(SqlDialect.postgres);
+      expect(
+        pg.jsonUpdate('"meta"', [
+          (['null', 'items[0]'], 1),
+        ], Compilation(pg)),
+        contains("'{\"null\",\"items\",\"0\"}'"),
+      );
+    });
+
     test('a path cannot carry SQL', () {
       final grammar = QueryGrammar.forDialect(SqlDialect.postgres);
       for (final selector in [
@@ -139,6 +149,42 @@ void main() {
         expect(
           await db.table('json_rows').whereJsonContains('meta->list', 9).get(),
           isEmpty,
+        );
+      });
+
+      test('whereJsonContains on a path: a list, and a missing path', () async {
+        if (db.dialectOf() == SqlDialect.sqlite) {
+          await db.table('json_rows').where('id', 1).update({
+            'meta->list': [1, 'two', 3],
+          });
+          Future<Object?> ids(Object? value, {bool not = false}) => db
+              .table('json_rows')
+              .whereJsonContains('meta->list', value, not: not)
+              .pluck('id');
+          expect(await ids(['two', 1]), [1]);
+          expect(await ids(['two', 9]), isEmpty);
+          expect(await ids(['two', 9], not: true), [1]);
+          // A scalar is not JSON text of its own.
+          expect(
+            await db
+                .table('json_rows')
+                .whereJsonContains('meta->lang', 'en')
+                .pluck('id'),
+            [2],
+          );
+        }
+      });
+
+      test('a key named null', () async {
+        await db.table('json_rows').where('id', 1).update({
+          'meta->null': 'x',
+          'meta->NULL': 'y',
+        });
+        expect(await meta(1), containsPair('null', 'x'));
+        expect(await meta(1), containsPair('NULL', 'y'));
+        expect(
+          await db.table('json_rows').where('meta->null', 'x').pluck('id'),
+          [1],
         );
       });
 

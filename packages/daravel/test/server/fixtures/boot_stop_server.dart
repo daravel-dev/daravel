@@ -23,7 +23,7 @@ Application createApp() {
   return Application.configure(basePath: environment['SERVED_DIRECTORY']!)
       .withEnv({
         'APP_ENV': 'local',
-        'APP_KEY': 'base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=',
+        'APP_KEY': 'base64:AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=',
         'LOG_CHANNEL': 'console',
         'APP_PROCESSES_ALLOW_UNSHARED_STATE': 'true',
       })

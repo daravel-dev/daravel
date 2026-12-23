@@ -183,6 +183,30 @@ void cacheCounterValueTests(DatabaseOpener open) {
     expect((await limiter.attempt('login', 2, minute)).allowed, isTrue);
   });
 
+  test('a rate limit asked by hand while its table cannot be used', () async {
+    const minute = Duration(minutes: 1);
+    final errors = <Object>[];
+    final limiter = RateLimiter(
+      store: CacheRateLimitStore(() => store, onError: errors.add),
+    );
+    await limiter.attempt('login', 5, minute);
+    await limiter.attempt('login', 5, minute);
+    await SchemaBuilder(await db.executor()).drop(cache);
+    var checked = 0;
+    for (var i = 0; i < 8; i++) {
+      if (!await limiter.tooManyAttempts('login', 5, minute)) {
+        checked++;
+        await limiter.attempt('login', 5, minute);
+      }
+    }
+    expect(checked, 5);
+    expect(
+      await limiter.availableIn('login', 5, minute),
+      greaterThan(const Duration(seconds: 50)),
+    );
+    expect(errors, everyElement(isA<QueryException>()));
+  });
+
   test('a key too long for the column is reported every time; a counter '
       'that was repaired and broke again is reported again', () async {
     final errors = <Object>[];

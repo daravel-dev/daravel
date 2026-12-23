@@ -75,7 +75,7 @@ returns the query, to go on with `.where(...)`, `.get()` or `.first()`.
 | `withAggregates` | `?withAggregates[comments][sum][]=score` | `comments_sum_score` (also `avg`, `min`, `max`, `count`) |
 | `sort` | `?sort=-created_at,title` | `-` for descending |
 | `order[N]`, `order_by` | `?order_by=title&order_direction=desc` | The legacy formats |
-| `order_null_bottoms[]` | `?order_null_bottoms[]=published_at` | Rows with a NULL there come last, whatever the other sorts; not with `pagination=cursor`, which then answers 500 |
+| `order_null_bottoms[]` | `?order_null_bottoms[]=published_at` | Rows with a NULL there come last, whatever the other sorts; not with `pagination=cursor` |
 | `is_paginate`, `per_page` | `?is_paginate=1&per_page=20` | A page (`LengthAwarePaginator`) instead of every row |
 | `pagination=cursor`, `cursor` | `?pagination=cursor&per_page=20` | A `CursorPaginator` |
 | `max_results` | `?max_results=5` | At most that many rows, without paging |
@@ -89,6 +89,23 @@ that many do. With both, `max_results` counts. They are capped at
 1 or one that is no number, and a page without either, means the default
 (`TEORION_DEFAULT_PER_PAGE`, 10).
 
+`pagination=cursor` needs a sort by columns that the rows hold; without any sort,
+the list goes by the model's key. What a cursor cannot follow answers 400 and names
+the parameter (`Sort column [comments_count] cannot be used with cursor
+pagination.`):
+
+- `order_null_bottoms[]`;
+- a sort of `customSorts` or `sortScope` by an expression (`orderByRaw`), or by a
+  column of a joined table that is not selected;
+- a sort by a value the query computes, such as `comments_count`, except on SQLite;
+- a sort by a column of bytes or lists.
+
+An order of your own that is one of these (`defaultSort`, a scope) refuses
+`pagination` itself. A `cursor` that is not one of the list gives the first page. A
+walk visits every row only when the sort is unique, so end it with the key
+(`?sort=title,id`), and it can leave out rows that hold `NULL` in a sorted column
+([Database](database.md#pagination)).
+
 A sort column or scope outside its whitelist answers 400 with
 laravel-teorion's message (`Sort column [password] is not in the allowed
 sorts list.`), as does a required filter that is missing. Relations outside
@@ -98,11 +115,15 @@ default: laravel-teorion lets a client un-hide anything, Daravel does not),
 and allowed scopes the model does not define, are skipped, unless
 `TEORION_STRICT` (`APP_DEBUG` by default) refuses them too.
 
-A client picks a relation's columns only among those you list, by relation
-path; a relation without a list is loaded whole and asking it for columns
-is refused, as is any other column (`Column [password] of relation [author]
-is not in the allowed with columns list.` in strict mode). The keys the
-relation matches on are added, so `author:name` still finds its author.
+A client reaches only the columns you list for a relation, by relation
+path: `withs[]=author:name` loads that one, `withs[]=author` all of the
+list, and so does `withs[]=author.country` for the `author` on its way. A
+relation without a list, or with an empty one, is loaded whole, and asking it for columns is
+refused, as is any other column (skipped, or in strict mode `Column
+[password] of relation [author] is not in the allowed with columns list.`).
+The keys the relation matches on are added, so `author:name` still finds its
+author. List plain column names: `users.name` opens nothing, and a relation
+whose list has no other name is not loaded.
 
 ```dart
 @override

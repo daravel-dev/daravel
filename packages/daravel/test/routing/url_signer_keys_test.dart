@@ -358,15 +358,16 @@ void main() {
 
     test('a weak previous key is skipped with a warning that does not '
         'show it', () async {
+      final old = 'base64:${base64.encode(List.generate(32, (i) => i + 1))}';
       final logs = Directory.systemTemp.createTempSync('signer-keys-');
       addTearDown(() => logs.deleteSync(recursive: true));
       final app = await boot({
         'APP_KEY': keyB,
-        'APP_PREVIOUS_KEYS': 'base64:!!bad,,base64:,$keyA',
+        'APP_PREVIOUS_KEYS': 'base64:!!bad,,base64:,$old',
         'LOG_CHANNEL': 'daily',
         'LOG_PATH': logs.path,
       });
-      final before = await boot({'APP_KEY': keyA});
+      final before = await boot({'APP_KEY': old});
       final relative = before.router.signedUrl('secret', absolute: false);
       await before.shutdown();
       expect(await status(app, relative), 200);
