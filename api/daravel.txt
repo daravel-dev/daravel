@@ -1773,7 +1773,7 @@ ctor ProcessSupervisor.new(onSwap:) optional void Function(SwapOutcome)?
 ctor ProcessSupervisor.new(options:) required ServeOptions
 ctor ProcessSupervisor.new(processes:) required int
 ctor ProcessSupervisor.new(readinessPath:) optional String?
-ctor ProcessSupervisor.new(startProcess:) optional Future<Process> Function(String, List<String>, {Map<String, String>? environment})?
+ctor ProcessSupervisor.new(startProcess:) optional Future<Process> Function(String, List<String>, {Map<String, String>? environment, String? workingDirectory})?
 ctor ProcessSupervisor.new(watchSignal:) optional Stream<ProcessSignal> Function(ProcessSignal)?
 ctor ProcessTimedOutException.new generative
 ctor ProcessTimedOutException.new(0) required List<String>
@@ -1950,6 +1950,7 @@ ctor RemoteCoordinatorChannel.new(0) required SendPort
 ctor RemoteCoordinatorChannel.new(bulkBuffer:) optional int = defaultBulkBuffer
 ctor RemoteCoordinatorChannel.new(bulkWindow:) optional int = defaultBulkWindow
 ctor RemoteCoordinatorChannel.new(worker:) optional String?
+ctor ReplacingCacheStore.new generative
 ctor ReplicaLayout.new generative
 ctor ReplicaRestore.new const generative
 ctor ReplicaRestore.new(frames:) required int
@@ -2344,6 +2345,7 @@ ctor ServerSizing.new(value:) optional String = ''
 ctor ServiceProvider.new const generative
 ctor ServiceUnavailableHttpException.new const generative
 ctor ServiceUnavailableHttpException.new(0) optional String = 'Service Unavailable'
+ctor ServiceUnavailableHttpException.new(1) optional Object?
 ctor SessionReassignedException.new const generative
 ctor SessionReassignedException.new(0) required String
 ctor SessionStore.new generative
@@ -2487,6 +2489,7 @@ ctor StrayRequestException.new(0) required ClientRequest
 ctor StreamBody.new const generative
 ctor StreamBody.new(0) required Stream<List<int>>
 ctor StreamBody.new(contentLength:) optional int?
+ctor StrictReadCacheStore.new generative
 ctor StringCast.new const generative
 ctor StringRule.new const generative
 ctor StringSchema.new generative
@@ -3471,6 +3474,7 @@ lib daravel.dart RelationConstraint
 lib daravel.dart RelationFactory
 lib daravel.dart RelationToken
 lib daravel.dart RemoteCoordinatorChannel
+lib daravel.dart ReplacingCacheStore
 lib daravel.dart ReplicaLayout
 lib daravel.dart ReplicaRestore
 lib daravel.dart ReplicationException
@@ -3607,6 +3611,7 @@ lib daravel.dart StorageManager
 lib daravel.dart Str
 lib daravel.dart StrayRequestException
 lib daravel.dart StreamBody
+lib daravel.dart StrictReadCacheStore
 lib daravel.dart StringCast
 lib daravel.dart StringRule
 lib daravel.dart StringSchema
@@ -4973,6 +4978,8 @@ member AuthManager.once(guard:) optional String?
 member AuthManager.onceUsingId method <T extends Authenticatable> -> Future<T?>
 member AuthManager.onceUsingId(0) required Object
 member AuthManager.onceUsingId(guard:) optional String?
+member AuthManager.optionalUser method -> Future<Authenticatable?>
+member AuthManager.optionalUser(guard:) optional String?
 member AuthManager.register method -> void
 member AuthManager.register(0) required String
 member AuthManager.register(1) required Guard<Authenticatable>
@@ -5724,6 +5731,9 @@ member CacheRepository.forget(0) required String
 member CacheRepository.get method <T> -> Future<T?>
 member CacheRepository.get(0) required String
 member CacheRepository.get(1) optional T?
+member CacheRepository.getStrict method <T> -> Future<T?>
+member CacheRepository.getStrict(0) required String
+member CacheRepository.getStrict(1) optional T?
 member CacheRepository.has method -> Future<bool>
 member CacheRepository.has(0) required String
 member CacheRepository.increment method -> Future<int>
@@ -5736,6 +5746,8 @@ member CacheRepository.lock(ttl:) optional Duration = const Duration(seconds: 10
 member CacheRepository.lockStore field final CacheStore?
 member CacheRepository.many method -> Future<Map<String, Object?>>
 member CacheRepository.many(0) required List<String>
+member CacheRepository.manyStrict method -> Future<Map<String, Object?>>
+member CacheRepository.manyStrict(0) required List<String>
 member CacheRepository.missing method -> Future<bool>
 member CacheRepository.missing(0) required String
 member CacheRepository.name field final String?
@@ -5761,6 +5773,10 @@ member CacheRepository.remember(lockTimeout:) optional Duration = const Duration
 member CacheRepository.rememberForever method <T> -> Future<T>
 member CacheRepository.rememberForever(0) required String
 member CacheRepository.rememberForever(1) required FutureOr<T> Function()
+member CacheRepository.replace method -> Future<bool>
+member CacheRepository.replace(0) required String
+member CacheRepository.replace(1) required Object?
+member CacheRepository.replace(ttl:) optional Duration?
 member CacheRepository.scope getter -> StateScope
 member CacheRepository.stats field final CacheStats
 member CacheRepository.store field final CacheStore
@@ -7154,6 +7170,10 @@ member DatabaseStore.refreshLock(2) required Duration
 member DatabaseStore.releaseLock method -> Future<bool>
 member DatabaseStore.releaseLock(0) required String
 member DatabaseStore.releaseLock(1) required String
+member DatabaseStore.replace method -> Future<bool>
+member DatabaseStore.replace(0) required String
+member DatabaseStore.replace(1) required Object?
+member DatabaseStore.replace(ttl:) optional Duration?
 member DatabaseStore.scope getter -> StateScope
 member DatabaseStore.table field final String
 member DatabaseStore.touch method -> Future<bool>
@@ -7831,6 +7851,8 @@ member FileStore.forget method -> Future<bool>
 member FileStore.forget(0) required String
 member FileStore.get method -> Future<Object?>
 member FileStore.get(0) required String
+member FileStore.getStrict method -> Future<Object?>
+member FileStore.getStrict(0) required String
 member FileStore.increment method -> Future<int>
 member FileStore.increment(0) required String
 member FileStore.increment(1) optional int = 1
@@ -7840,6 +7862,8 @@ member FileStore.lockOwner method -> Future<String?>
 member FileStore.lockOwner(0) required String
 member FileStore.many method -> Future<Map<String, Object?>>
 member FileStore.many(0) required List<String>
+member FileStore.manyStrict method -> Future<Map<String, Object?>>
+member FileStore.manyStrict(0) required List<String>
 member FileStore.pruneExpired method -> Future<int>
 member FileStore.pruneInterval field final Duration?
 member FileStore.pruning getter -> Future<int>?
@@ -7857,6 +7881,10 @@ member FileStore.refreshLock(2) required Duration
 member FileStore.releaseLock method -> Future<bool>
 member FileStore.releaseLock(0) required String
 member FileStore.releaseLock(1) required String
+member FileStore.replace method -> Future<bool>
+member FileStore.replace(0) required String
+member FileStore.replace(1) required Object?
+member FileStore.replace(ttl:) optional Duration?
 member FileStore.scope getter -> StateScope
 member FileStore.touch method -> Future<bool>
 member FileStore.touch(0) required String
@@ -8522,6 +8550,7 @@ member JobProcessing.queue field final String
 member JobProcessing.tags field final List<String>
 member JobProcessing.timeout field final Duration?
 member JobProcessing.uuid field final String?
+member JobProcessor.abandonedHandlers field var int
 member JobProcessor.container field final Container
 member JobProcessor.debounceKey static method -> String
 member JobProcessor.debounceKey(0) required Job
@@ -9620,6 +9649,10 @@ member MemoryStore.releaseLock(1) required String
 member MemoryStore.releaseLockSync method -> bool
 member MemoryStore.releaseLockSync(0) required String
 member MemoryStore.releaseLockSync(1) required String
+member MemoryStore.replace method -> Future<bool>
+member MemoryStore.replace(0) required String
+member MemoryStore.replace(1) required Object?
+member MemoryStore.replace(ttl:) optional Duration?
 member MemoryStore.scope getter -> StateScope
 member MemoryStore.size getter -> int
 member MemoryStore.tags method -> TaggedCacheStore
@@ -11422,6 +11455,10 @@ member ProcessStore.refreshLock(2) required Duration
 member ProcessStore.releaseLock method -> Future<bool>
 member ProcessStore.releaseLock(0) required String
 member ProcessStore.releaseLock(1) required String
+member ProcessStore.replace method -> Future<bool>
+member ProcessStore.replace(0) required String
+member ProcessStore.replace(1) required Object?
+member ProcessStore.replace(ttl:) optional Duration?
 member ProcessStore.scope getter -> StateScope
 member ProcessStore.service field final String
 member ProcessStore.tags method -> TaggedCacheStore
@@ -12686,6 +12723,10 @@ member RemoteCoordinatorChannel.shortCircuits(0) required String
 member RemoteCoordinatorChannel.shortCircuits(1) optional String = ''
 member RemoteCoordinatorChannel.staleHealthAfter field static const Duration
 member RemoteCoordinatorChannel.sweepInterval field static const Duration
+member ReplacingCacheStore.replace abstract method -> Future<bool>
+member ReplacingCacheStore.replace(0) required String
+member ReplacingCacheStore.replace(1) required Object?
+member ReplacingCacheStore.replace(ttl:) optional Duration?
 member ReplicaLayout.generation static method -> String
 member ReplicaLayout.generation(0) required String
 member ReplicaLayout.generation(1) required String
@@ -14787,6 +14828,8 @@ member ServiceProvider.boot method -> FutureOr<void>
 member ServiceProvider.boot(0) required Container
 member ServiceProvider.register method -> FutureOr<void>
 member ServiceProvider.register(0) required Container
+member ServiceUnavailableHttpException.cause field final Object?
+member ServiceUnavailableHttpException.toString method -> String
 member SessionReassignedException.message field final String
 member SessionReassignedException.toString method -> String
 member SessionStore.all abstract getter -> Map<String, Object?>
@@ -15296,6 +15339,10 @@ member Str.words(1) optional int = 100
 member Str.words(2) optional String = '...'
 member StreamBody.contentLength field final int?
 member StreamBody.stream field final Stream<List<int>>
+member StrictReadCacheStore.getStrict abstract method -> Future<Object?>
+member StrictReadCacheStore.getStrict(0) required String
+member StrictReadCacheStore.manyStrict abstract method -> Future<Map<String, Object?>>
+member StrictReadCacheStore.manyStrict(0) required List<String>
 member StringCast.get method -> Object?
 member StringCast.get(0) required Object?
 member StringCast.set method -> Object?
@@ -15386,6 +15433,8 @@ member TagSetCacheStore.forget method -> Future<bool>
 member TagSetCacheStore.forget(0) required String
 member TagSetCacheStore.get method -> Future<Object?>
 member TagSetCacheStore.get(0) required String
+member TagSetCacheStore.getStrict method -> Future<Object?>
+member TagSetCacheStore.getStrict(0) required String
 member TagSetCacheStore.increment method -> Future<int>
 member TagSetCacheStore.increment(0) required String
 member TagSetCacheStore.increment(1) optional int = 1
@@ -15395,6 +15444,8 @@ member TagSetCacheStore.lockOwner method -> Future<String?>
 member TagSetCacheStore.lockOwner(0) required String
 member TagSetCacheStore.many method -> Future<Map<String, Object?>>
 member TagSetCacheStore.many(0) required List<String>
+member TagSetCacheStore.manyStrict method -> Future<Map<String, Object?>>
+member TagSetCacheStore.manyStrict(0) required List<String>
 member TagSetCacheStore.names field final List<String>
 member TagSetCacheStore.prefix field final String
 member TagSetCacheStore.put method -> Future<void>
@@ -15411,6 +15462,10 @@ member TagSetCacheStore.refreshLock(2) required Duration
 member TagSetCacheStore.releaseLock method -> Future<bool>
 member TagSetCacheStore.releaseLock(0) required String
 member TagSetCacheStore.releaseLock(1) required String
+member TagSetCacheStore.replace method -> Future<bool>
+member TagSetCacheStore.replace(0) required String
+member TagSetCacheStore.replace(1) required Object?
+member TagSetCacheStore.replace(ttl:) optional Duration?
 member TagSetCacheStore.scope getter -> StateScope
 member TagSetCacheStore.store field final CacheStore
 member TaggableCacheStore.tags abstract method -> TaggedCacheStore
@@ -16765,7 +16820,7 @@ type DatabaseHealthCheck final class implements HealthCheck
 type DatabaseManager final class
 type DatabaseNotification final class
 type DatabaseQueue final class implements AttemptReclaimableQueueDriver, BrowsableQueueDriver, ExtendingQueueDriver, OwnershipQueueDriver, WakeableQueueDriver
-type DatabaseStore final class implements LockFlushingCacheStore, LockRefreshingCacheStore, PrunableCacheStore, TouchableCacheStore, WindowCounterStore
+type DatabaseStore final class implements LockFlushingCacheStore, LockRefreshingCacheStore, PrunableCacheStore, ReplacingCacheStore, TouchableCacheStore, WindowCounterStore
 type DateCast final class extends Cast
 type DateCompareRule final class extends Rule
 type DateFormatRule final class extends Rule
@@ -16854,7 +16909,7 @@ type FeatureStore abstract interface class
 type Field <T> extension type (String) implements String
 type FileBasedMaintenanceMode final class implements MaintenanceModeDriver
 type FileRule final class extends Rule
-type FileStore final class implements LockFlushingCacheStore, LockRefreshingCacheStore, PrunableCacheStore, TouchableCacheStore
+type FileStore final class implements LockFlushingCacheStore, LockRefreshingCacheStore, PrunableCacheStore, ReplacingCacheStore, StrictReadCacheStore, TouchableCacheStore
 type FilledRule final class extends Rule
 type ForEachItem typedef ({String attribute, Map<String, Object?> input, Object? parent, Object? value})
 type ForEachRule final class extends ExpandingRule
@@ -17021,7 +17076,7 @@ type MemoryHandler final class implements LogHandler
 type MemoryJwtDenylist final class implements JwtDenylist
 type MemoryQueue final class implements AttemptReclaimableQueueDriver, BrowsableQueueDriver, NonDatabaseQueueDriver, WakeableQueueDriver
 type MemoryRateLimitStore final class implements RateLimitStore
-type MemoryStore final class implements LockFlushingCacheStore, LockRefreshingCacheStore, PrunableCacheStore, TaggableCacheStore, TouchableCacheStore
+type MemoryStore final class implements LockFlushingCacheStore, LockRefreshingCacheStore, PrunableCacheStore, ReplacingCacheStore, TaggableCacheStore, TouchableCacheStore
 type MergeValue final class
 type MethodNotAllowedHttpException final class extends HttpException
 type MethodOverrideMiddleware final class implements Middleware
@@ -17133,7 +17188,7 @@ type ProcessFake final class
 type ProcessOutputType enum
 type ProcessRateLimitStore final class implements RateLimitStore
 type ProcessResultData final class
-type ProcessStore final class implements LockFlushingCacheStore, LockRefreshingCacheStore, PrunableCacheStore, TaggableCacheStore, TouchableCacheStore
+type ProcessStore final class implements LockFlushingCacheStore, LockRefreshingCacheStore, PrunableCacheStore, ReplacingCacheStore, TaggableCacheStore, TouchableCacheStore
 type ProcessSupervisor final class
 type ProcessTimedOutException final class extends DaravelException
 type ProhibitedRule final class extends Rule
@@ -17194,6 +17249,7 @@ type RelationConstraint typedef void Function(ModelQuery<Model>)
 type RelationFactory typedef Relation<Model> Function()
 type RelationToken <P extends Model, C extends Model> extension type (String) implements Object
 type RemoteCoordinatorChannel final class implements TypedCoordinatorChannel
+type ReplacingCacheStore abstract interface class implements CacheStore
 type ReplicaLayout abstract final class
 type ReplicaRestore final class
 type ReplicationException final class extends DaravelException
@@ -17330,6 +17386,7 @@ type StorageManager final class
 type Str abstract final class
 type StrayRequestException final class extends DaravelException
 type StreamBody final class extends ResponseBody
+type StrictReadCacheStore abstract interface class implements CacheStore
 type StringCast final class extends Cast
 type StringRule final class extends Rule
 type StringSchema final class extends SchemaType
@@ -17341,7 +17398,7 @@ type SwapRolledBack final class extends SwapOutcome
 type Swapped final class extends SwapOutcome
 type SyncQueue final class implements NonDatabaseQueueDriver
 type SystemDnsResolver final class implements DnsResolver
-type TagSetCacheStore final class implements LockRefreshingCacheStore, TaggedCacheStore
+type TagSetCacheStore final class implements LockRefreshingCacheStore, ReplacingCacheStore, StrictReadCacheStore, TaggedCacheStore
 type TaggableCacheStore abstract interface class implements CacheStore
 type TaggedCacheStore abstract interface class implements CacheStore
 type TaskRunResult final class

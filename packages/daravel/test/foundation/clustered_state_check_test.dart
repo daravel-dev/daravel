@@ -242,6 +242,31 @@ void main() {
     });
   });
 
+  // A swap starts the program of another release, whose `.env` the supervisor
+  // never read.
+  group('a child of several processes checks its own .env', () {
+    final child = {
+      'DARAVEL_PROCESS_INDEX': '0',
+      'DARAVEL_PROCESS_COUNT': '2',
+      'APP_HOST': '127.0.0.1',
+      'APP_PORT': '0',
+    };
+
+    test('and refuses stores the processes do not share', () async {
+      final outcome = await _serve({...child, ..._unshared});
+      expect('${outcome.refused}', contains('APP_PROCESSES=2'));
+    });
+
+    test('and serves with them when that is accepted', () async {
+      final outcome = await _serve({
+        ...child,
+        ..._unshared,
+        'APP_PROCESSES_ALLOW_UNSHARED_STATE': 'true',
+      });
+      expect(outcome.refused, isNull);
+    });
+  });
+
   group('APP_CLUSTERED unset (#734)', () {
     test('APP_ENV=production with unshared stores serves and warns once, '
         'naming them', () async {

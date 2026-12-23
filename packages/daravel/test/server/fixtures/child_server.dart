@@ -1,9 +1,10 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:daravel/daravel.dart';
 
 /// A child of `ProcessSupervisor` in tests: answers `GET /` with its
-/// index and port, exits on SIGTERM (Windows: when killed). `CRASH_INDEX`
+/// index and port and `GET /where` with its pid and directory, exits on SIGTERM (Windows: when killed). `CRASH_INDEX`
 /// names a child that exits with code 3 right away, once per `CRASH_ONCE`
 /// marker file.
 Future<void> main() async {
@@ -30,7 +31,9 @@ Future<void> main() async {
     request.response
       ..headers.contentType = ContentType.json
       ..write(
-        '{"index":$index,"port":$port,"count":"${env['DARAVEL_PROCESS_COUNT']}"}',
+        request.uri.path == '/where'
+            ? jsonEncode({'pid': pid, 'directory': Directory.current.path})
+            : '{"index":$index,"port":$port,"count":"${env['DARAVEL_PROCESS_COUNT']}"}',
       );
     await request.response.close();
   }

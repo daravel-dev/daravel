@@ -83,4 +83,32 @@ void main() {
       '/home',
     );
   });
+
+  test('back() follows a previous URL of this site only', () {
+    String? to(String previous) => Response.back(
+      Request.fake(method: 'POST'),
+      previous: previous,
+      fallback: '/home',
+    ).headers['location'];
+    for (final own in [
+      'http://localhost/form?step=2',
+      '/form?step=2',
+      '/form#errors',
+    ]) {
+      expect(to(own), own);
+    }
+    for (final foreign in [
+      'https://evil.example/form',
+      'http://localhost.evil.example/',
+      'http://localhost@evil.example/',
+      '//evil.example/form',
+      r'/\evil.example',
+      '/\t/evil.example',
+      'javascript:alert(1)',
+      'form',
+      '',
+    ]) {
+      expect(to(foreign), '/home', reason: foreign);
+    }
+  });
 }

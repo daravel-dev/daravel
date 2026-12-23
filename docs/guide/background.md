@@ -23,7 +23,16 @@ A lock on the `file` store holds across the processes sharing its
 directory (a lock file) and across the isolates of each process (the
 coordinator), taken and released in both together; it costs a few
 milliseconds per acquire and release (about 2.5 ms on Linux, 5.5 ms on
-Windows). `increment` on the `database` store counts only a whole number
+Windows). `add`, `increment`, `decrement` and `touch` on the `file` store
+are one step for every caller on the machine: the isolates of a server, its
+processes, queue workers, a `dartisan` command. The callers of one key take
+turns, other keys do not wait, and one that dies leaves no lock behind. A
+turn costs less than a millisecond, handing it to another isolate or process
+one or two more, so a key that every request counts is faster on `process`
+or Redis. `put`, `replace` and `forget` do not wait for
+a turn: an `increment` or a `touch` at the same moment can write the value
+it had read over theirs.
+`increment` on the `database` store counts only a whole number
 (digits, or a whole number stored as one) and otherwise leaves the value
 alone and throws, where Laravel's answers `false`; the `memory` and `file`
 stores count anything else as 0, as Laravel's array and file stores do.
@@ -226,8 +235,12 @@ keep the isolate busy with microtasks, so a timer around that loop (a
   `CancellationToken.current`: a `DB.transaction` it is still in rolls back
   with `OperationCancelledException` instead of committing, and
   `WithoutOverlapping` keeps its lock until `expiresAfter`. A worker whose job
-  timed out and was released stops with exit code 1 (`queue:work` ends the
-  process), so the process manager starts a fresh one.
+  timed out and was released stops with exit code 1, so the process manager
+  starts a fresh one. A worker that ends for any other reason (`--max-time`,
+  a stop signal) does not wait for such a handler either: once its
+  application has shut down, the process ends, with whatever the handler
+  still did. The same goes for any command whose jobs ran past their
+  timeout.
 - A `timeout` is cooperative: it marks the job and cancels what checks
   `ctx.cancelled` or the cancellation token, but it does not stop
   CPU-bound synchronous work.
@@ -706,6 +719,14 @@ to the runner after it was built (`addCommand`) cannot be built again: its
 runs take turns on that runner. Give it as a factory
 (`DartisanRunner(createApp, commands: [ReportsCommand.new])`) for its runs
 to overlap.
+
+Run `queue:work` as a process of its own when its jobs can time out: when a
+scheduled one releases a job whose handler still runs, it ends the process of
+`schedule:work` or `schedule:run` at once with exit code 1, other tasks
+included, and the embedded scheduler (`serve --embed-scheduler`) only logs a
+warning, because the retry may then run beside the first handler. The
+overlap locks (`withoutOverlapping`) of the tasks that ended that way are
+released first.
 
 In a test, freeze the clock: with `Clock.fake(...)` and no `clock:` given to
 the `Scheduler`, `run()` travels the frozen time from tick to tick instead of

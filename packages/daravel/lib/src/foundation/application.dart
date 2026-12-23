@@ -21,6 +21,7 @@ import '../cache/maintenance_mode.dart';
 import '../cache/stores.dart';
 import '../database/database_config.dart';
 import '../concurrency/concurrency.dart';
+import '../concurrency/kept_timer.dart';
 import '../database/database_manager.dart';
 import '../database/orphaned_session_ender.dart';
 import '../database/query_executor.dart';
@@ -50,6 +51,7 @@ import '../http/proxy/upstream_proxy.dart';
 import '../http/middleware/maintenance_mode.dart';
 import '../http/middleware/method_override.dart';
 import '../http/middleware/validate_signature.dart';
+import '../http/http_exceptions.dart';
 import '../http/kernel.dart';
 import '../http/realtime.dart';
 import '../features/feature.dart';
@@ -903,7 +905,7 @@ final class Application {
             : cache.store('process').store;
       }, prefix: '${config.section<CacheConfig>().prefix}jwt_denylist:'),
     );
-    final gate = AuthorizationGate(userResolver: () => _currentUser(auth));
+    final gate = AuthorizationGate(userResolver: auth.optionalUser);
     final channel =
         coordinator ??
         LocalCoordinatorChannel(
@@ -1692,19 +1694,13 @@ final class Application {
     onResult: onResult,
   );
 
-  static Future<Authenticatable?> _currentUser(AuthManager auth) async {
-    try {
-      return await auth.user<Authenticatable>();
-    } on StateError {
-      return null;
-    }
-  }
-
+  /// The id a rate limit counts by, null for a guest.
   static Future<Object?> _currentUserId(AuthManager auth) async {
+    final user = await auth.optionalUser();
     try {
-      return await auth.id();
+      return user?.authIdentifier;
     } on StateError {
-      return null;
+      return null; // A model not saved yet, as a test may act as.
     }
   }
 
@@ -2787,7 +2783,14 @@ final class Application {
         },
       ).run();
     }
-    if (!child) {
+    if (child) {
+      // The parent checked the `.env` of the release it was started from; a
+      // swap may have started this child from another one.
+      final siblings = probe.env.integer('DARAVEL_PROCESS_COUNT', 1);
+      if (siblings > 1) {
+        probe._ensureProcessesShareState(siblings);
+      }
+    } else {
       // A child of APP_PROCESSES leaves it to its parent, which checked.
       probe
         .._ensureClusterSharesState()

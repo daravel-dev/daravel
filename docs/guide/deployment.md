@@ -383,7 +383,11 @@ four processes gave 2.6×. `APP_PROCESSES=N` (or `serve --processes=N`)
 runs N server processes on consecutive ports, `APP_PORT` to
 `APP_PORT + N - 1`, restarts one that exits and stops them together on
 `SIGTERM`; it prints the nginx `upstream` block to put in front of them
-(Caddy: `reverse_proxy` with the same addresses). Each process keeps its
+(Caddy: `reverse_proxy` with the same addresses). The sixth unexpected exit
+within a minute, counted over all processes, stops the server with exit code
+1. While another process still serves, the server stays up instead: it logs
+the crash loop as an error and starts the one that exits again after 32
+seconds. Each process keeps its
 own `process` cache store, rate limits and locks, so the server refuses to
 start until `CACHE_STORE`, `CACHE_LIMITER` and `QUEUE_UNIQUE_LOCK_STORE`
 point at `database` or Redis (`APP_PROCESSES_ALLOW_UNSHARED_STATE=true`
@@ -469,6 +473,26 @@ an AOT binary behind a symlink (`/srv/app/current/server`): build the new
 release next to the old one, move the symlink, send `SIGHUP`
 (`systemctl reload` with `ExecReload=/bin/kill -HUP $MAINPID`). Not on
 Windows.
+
+Start the server in the directory of its release
+(`WorkingDirectory=/srv/app/current`). Every process then runs in the
+directory of the release its program belongs to, also one that is started
+again later: it reads `.env`, `public/`, `storage/` and the relative path of
+a SQLite database there. The release before may be deleted once the swap is
+done. Files that must outlive a release belong in a shared directory that
+each release links to: `.env`, `storage/`, and a SQLite database, which
+needs an absolute path when it is not in `storage/`. `public/` belongs to
+the release. A server started in a directory that does not hold its bundle,
+or that holds all the releases, keeps that directory for every process, and
+an absolute `basePath` of `Application.configure` is used as it is. When the
+directory a process should run in is gone, an error in the log says so and
+the process runs in the directory of its bundle.
+
+What places and sizes the server is read once, when it is started:
+`APP_PROCESSES`, `APP_HOST`, `APP_PORT`, `APP_ISOLATES`, `DB_POOL_SIZE`,
+`SERVER_EMBED_*` and `SERVER_READY_TIMEOUT`. Changing one of
+these takes a restart, not a swap. A release whose `.env` names stores that
+the processes do not share is rolled back, as such a server refuses to start.
 
 ### Several replicas
 

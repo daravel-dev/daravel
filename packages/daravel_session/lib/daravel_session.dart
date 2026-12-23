@@ -17,5 +17,5 @@ export 'src/handlers.dart';
 export 'src/manager.dart';
 export 'src/middleware.dart';
 export 'src/migration.dart';
-export 'src/session.dart';
+export 'src/session.dart' hide SessionOutage;
 export 'src/setup.dart';

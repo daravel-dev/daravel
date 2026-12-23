@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'package:crypto/crypto.dart';
 import 'package:daravel/daravel.dart';
 
 import 'handlers.dart';
@@ -32,6 +33,7 @@ final class Session implements SessionStore {
     this.encrypter,
     this.serialization = 'php',
   }) : _id = id != null && isValidId(id) ? id : generateId(),
+       _named = id != null && isValidId(id),
        _format = serialization;
 
   /// Length of a session id and of the CSRF token.
@@ -57,11 +59,40 @@ final class Session implements SessionStore {
   final Map<String, (String?, Duration?)> queuedCookies = {};
 
   String _id;
+
+  /// Whether the visitor named the session: one who did not is a guest.
+  final bool _named;
+
+  /// Why the session the visitor named could not be read.
+  ServiceUnavailableHttpException? _unread;
+
+  /// Whether anything was changed since [start], also what is not there: of
+  /// a session that could not be read nobody knows what it holds.
+  bool _changed = false;
   String _format;
   final Map<String, Object?> _attributes = <String, Object?>{};
   bool _started = false;
   bool _readOnly = false;
   bool _warned = false;
+
+  /// The id the store held a session under when this request last read or
+  /// wrote it: [save] stores nothing once that session is gone.
+  String? _stored;
+
+  /// The session whose user this one goes on with under a new id: the one
+  /// [start] read, or the one [migrate] left behind.
+  String? _before;
+
+  /// The id [migrate] stored the session under before its [save].
+  String? _early;
+  bool _gone = false;
+
+  /// The `login_<guard>_<sha1>` keys (Laravel's `SessionGuard::getName`)
+  /// [start] read, with the ids of the users.
+  Map<String, Object?> _users = const {};
+
+  /// Those a login of this request put.
+  final Set<String> _loggedIn = {};
   void Function(String change)? _onWrite;
 
   /// The session id (the cookie value).
@@ -75,6 +106,12 @@ final class Session implements SessionStore {
   /// it is never saved, and a change stays in this request.
   bool get isReadOnly => _readOnly;
 
+  /// Whether [save] stored nothing because the session this request read has
+  /// ended meanwhile: a logout, or a login that gave it a new id, in another
+  /// request. [StartSessionMiddleware] then leaves the browser's cookie as
+  /// that request set it.
+  bool get isGone => _gone;
+
   /// Makes the session read-only after [start]: nothing is written back,
   /// and each change first calls [onWrite] (which may throw), then stays
   /// in this request. [StartSessionMiddleware] makes the session of a
@@ -87,6 +124,7 @@ final class Session implements SessionStore {
   /// Called before each change: on a read-only session, the `onWrite` of
   /// [makeReadOnly] for the first change (each, while it throws).
   void _writing(String change) {
+    _changed = true;
     if (!_readOnly || _warned) {
       return;
     }
@@ -118,53 +156,288 @@ final class Session implements SessionStore {
   static String generateId() => Str.random(idLength);
 
   /// Loads the attributes from the handler and makes sure a CSRF token
-  /// exists.
+  /// exists. An id the store does not know (a session that ended, or one the
+  /// client made up) is not taken: the session is a new one, with a new id.
+  ///
+  /// So is one that the handler cannot read ([ServiceUnavailableHttpException]),
+  /// but what it holds is not known then: the session guard throws that error
+  /// where it finds no user, and [save] leaves the stored session alone.
   Future<void> start() async {
-    var payload = await handler.read(_id);
-    if (payload != null && payload.isNotEmpty && encrypter != null) {
-      try {
-        payload = await encrypter!.decrypt<String>(payload);
-      } on DecryptException {
-        // EncryptedStore::prepareForUnserialize: an empty session.
-        payload = null;
+    String? payload;
+    try {
+      payload = await handler.read(_id);
+    } on ServiceUnavailableHttpException catch (error) {
+      if (_named) {
+        _unread = error;
       }
     }
-    if (payload != null && payload.isNotEmpty) {
-      try {
-        final php = looksPhpSerialized(payload);
-        final Object? data = php
-            ? phpUnserialize(payload)
-            : jsonDecode(payload);
-        if (data is Map) {
-          data.forEach((key, value) => _attributes['$key'] = value);
-          _format = php ? 'php' : 'json';
-        }
-      } on FormatException {
-        // An unreadable session starts empty, as Laravel's does.
+    final text = payload == null ? null : await _decrypt(payload);
+    final data = text == null ? null : _parse(text);
+    if (text == null || _movedId(data) != null) {
+      _id = generateId();
+    } else {
+      _before = _stored = _id;
+      if (data != null) {
+        _attributes.addAll(data);
+        _format = looksPhpSerialized(text) ? 'php' : 'json';
+        _users = _logins(data);
       }
     }
     if (!has('_token')) {
       regenerateToken();
     }
     _started = true;
+    _changed = false;
+  }
+
+  static bool _isLogin(String key) => _login.hasMatch(key);
+
+  static Map<String, Object?> _logins(Map<String, Object?> attributes) => {
+    for (final MapEntry(:key, :value) in attributes.entries)
+      if (_isLogin(key)) key: value,
+  };
+
+  static final RegExp _login = RegExp(r'^login_.+_[0-9a-f]{40}$');
+
+  /// What [payload] holds, null when it is no session.
+  static Map<String, Object?>? _parse(String payload) {
+    if (payload.isEmpty) {
+      return null;
+    }
+    try {
+      final Object? data = looksPhpSerialized(payload)
+          ? phpUnserialize(payload)
+          : jsonDecode(payload);
+      return data is Map
+          ? {for (final MapEntry(:key, :value) in data.entries) '$key': value}
+          : null;
+    } on FormatException {
+      // An unreadable session starts empty, as Laravel's does.
+      return null;
+    }
+  }
+
+  String _serialize(Map<String, Object?> attributes) =>
+      _format == 'json' ? jsonEncode(attributes) : phpSerialize(attributes);
+
+  /// [payload] in the clear, empty when it cannot be decrypted
+  /// (`EncryptedStore::prepareForUnserialize`: an empty session).
+  Future<String> _decrypt(String payload) async {
+    if (encrypter == null || payload.isEmpty) {
+      return payload;
+    }
+    try {
+      return await encrypter!.decrypt<String>(payload);
+    } on DecryptException {
+      return '';
+    }
+  }
+
+  Future<String> _encrypted(Map<String, Object?> attributes) async {
+    final text = _serialize(attributes);
+    return encrypter == null ? text : await encrypter!.encrypt(text);
+  }
+
+  /// The key of the entry that says under which new id a session goes on. It
+  /// is in the store of servers of other versions too: it cannot change.
+  static const String _movedTo = '__daravel_moved_to';
+
+  /// The new id, when [data] is such an entry: that key alone, with an id. A
+  /// session always holds more (its token), whatever names it uses.
+  static String? _movedId(Map<String, Object?>? data) =>
+      switch (data?[_movedTo]) {
+        final String id when data!.length == 1 && isValidId(id) => id,
+        _ => null,
+      };
+
+  /// Where that entry is, for the session [id] was before: an id as any
+  /// other to the store, and none a visitor can use ([start]).
+  static String _forwarding(String id) =>
+      '${sha1.convert(utf8.encode('moved:$id'))}';
+
+  /// Where a logout says that the session [id] has ended, when it was not
+  /// there to be deleted.
+  static String _ending(String id) =>
+      '${sha1.convert(utf8.encode('ended:$id'))}';
+
+  /// Whether a logout left that mark.
+  Future<bool> _hasEnded(String id) async =>
+      await handler.read(_ending(id)) != null;
+
+  /// What the session [id] is now: its present id, another one
+  /// when it moved ([migrate]), and what it holds. Null when it ended.
+  Future<(String, Map<String, Object?>)?> _follow(String id) async {
+    final passed = <String>[];
+    // As often as a session changes its id while one request runs.
+    for (var hops = 0; hops < 20; hops++) {
+      if (await handler.read(id) case var payload?) {
+        if (passed.isNotEmpty) {
+          for (final old in passed) {
+            if (await _hasEnded(old)) {
+              return null;
+            }
+          }
+          // It may have ended while the places were read.
+          final now = await handler.read(id);
+          if (now == null) {
+            continue;
+          }
+          payload = now;
+        }
+        return (id, _parse(await _decrypt(payload)) ?? const {});
+      }
+      final next = await _movedFrom(id);
+      if (next == null) {
+        break;
+      }
+      passed.add(id);
+      id = next;
+    }
+    return null;
+  }
+
+  /// The logins [start] read that are still in this session, other than those
+  /// this request made itself.
+  List<String> get _usersKept => [
+    for (final key in _users.keys)
+      if (_attributes.containsKey(key) && !_loggedIn.contains(key)) key,
+  ];
+
+  /// Takes out the users whom another request has logged out meanwhile: they
+  /// must not live on under a new id. A login of this request stands. Whether
+  /// there was one.
+  Future<bool> _dropEnded() async {
+    final users = _usersKept;
+    final before = _before;
+    if (before == null || users.isEmpty) {
+      return false;
+    }
+    final now = (await _follow(before))?.$2 ?? const {};
+    users.removeWhere((key) => now[key] == _attributes[key]);
+    users.forEach(_attributes.remove);
+    return users.isNotEmpty;
   }
 
   /// Ages the flash data and writes the attributes back. A read-only
-  /// session ([isReadOnly]) is not saved.
+  /// session ([isReadOnly]) is not saved, and neither is one that ended while
+  /// this request ran ([isGone]): it would log in again whom a logout has
+  /// just logged out.
   Future<void> save({Request? request}) async {
-    if (_readOnly) {
+    if (_readOnly || _gone) {
       return;
     }
+    if (isLeftAlone) {
+      if (_changed) {
+        throw _unread!;
+      }
+      return;
+    }
+    if (_stored != _id) {
+      if (await _dropEnded() && _loggedIn.isEmpty) {
+        _gone = true;
+        return;
+      }
+    }
     ageFlashData();
-    final serialized = _format == 'json'
-        ? jsonEncode(_attributes)
-        : phpSerialize(_attributes);
+    var payload = await _encrypted(_attributes);
+    if (_stored != _id) {
+      await handler.write(_id, payload, request: request);
+      // A logout may have come between the look and the write.
+      if (await _dropEnded()) {
+        if (_loggedIn.isEmpty) {
+          await _destroy(_id);
+          _gone = true;
+          return;
+        }
+        payload = await _encrypted(_attributes);
+        await handler.write(_id, payload, request: request);
+      }
+      _stored = _id;
+    } else if (!await _replace(payload, request)) {
+      _gone = true;
+      return;
+    }
+    _early = null;
+    _started = false;
+  }
+
+  Future<bool> _replace(String payload, Request? request) async {
+    final handler = this.handler;
+    if (handler is ReplacingSessionHandler) {
+      return handler.replace(_id, payload, request: request);
+    }
+    if (await handler.read(_id) == null) {
+      return false;
+    }
+    await handler.write(_id, payload, request: request);
+    return true;
+  }
+
+  /// Ends the session under [old] and keeps it under [id], and says so at the
+  /// place of [old] ([_follow]). False when another request has ended or moved
+  /// it, or ends it meanwhile.
+  ///
+  /// [old] goes first: of several requests one alone deletes it, so one alone
+  /// writes its place, and a table with one row per user takes the new row. A
+  /// logout that comes before the new one is there leaves its mark
+  /// ([_endMoved]), which is looked for last: either that logout finds the
+  /// new session, or this finds the mark.
+  Future<bool> _move(String old) async {
+    if (!await _destroy(old)) {
+      return false;
+    }
+    await handler.write(_forwarding(old), await _encrypted({_movedTo: _id}));
     await handler.write(
       _id,
-      encrypter == null ? serialized : await encrypter!.encrypt(serialized),
-      request: request,
+      await _encrypted(_attributes),
+      request: AuthScope.request(),
     );
-    _started = false;
+    if (!await _hasEnded(old)) {
+      return true;
+    }
+    await _destroy(_id);
+    return false;
+  }
+
+  /// The new id of the session that was [old], as the place of [old] has it.
+  Future<String?> _movedFrom(String old) async {
+    final entry = await handler.read(_forwarding(old));
+    return entry == null ? null : _movedId(_parse(await _decrypt(entry)));
+  }
+
+  /// Ends the session that was [old] and has moved, when this request logs
+  /// out: with the users this one had, and no login since.
+  Future<void> _endMoved(String old) async {
+    if (_users.isEmpty || _attributes.keys.any(_isLogin)) {
+      return;
+    }
+    // It may be on its way to the new id, or move once more.
+    for (var hops = 0; hops < 20; hops++) {
+      // In the form of a moved one, which no visitor can use ([start]).
+      await handler.write(_ending(old), await _encrypted({_movedTo: _id}));
+      final next = await _movedFrom(old);
+      if (next == null) {
+        return;
+      }
+      if (await handler.read(next) case final payload?) {
+        final now = _parse(await _decrypt(payload)) ?? const {};
+        if (!_logins(now).entries.every((e) => _users[e.key] == e.value) ||
+            await _destroy(next)) {
+          return;
+        }
+      }
+      old = next;
+    }
+  }
+
+  Future<bool> _destroy(String id) async {
+    final handler = this.handler;
+    if (handler is ReplacingSessionHandler) {
+      return handler.remove(id);
+    }
+    final held = await handler.read(id) != null;
+    await handler.destroy(id);
+    return held;
   }
 
   // -- Attributes -----------------------------------------------------------
@@ -306,14 +579,26 @@ final class Session implements SessionStore {
   /// session destroys nothing.
   Future<void> migrate({bool destroy = false}) async {
     _writing('a new id');
-    if (destroy && !_readOnly) {
-      await handler.destroy(_id);
-    }
+    final old = _id;
     _id = generateId();
+    // One this request stored itself has nobody else who knows its id.
+    if ((destroy || _early == old) && !_readOnly && _stored == old) {
+      _before = old;
+      _stored = _early = null;
+      if (_usersKept.isNotEmpty) {
+        if (await _move(old)) {
+          _before = _stored = _early = _id;
+        }
+      } else if (!await _destroy(old)) {
+        await _endMoved(old);
+      }
+    }
   }
 
-  /// Empties the session and gives it a new id (logout).
+  /// Empties the session and gives it a new id (logout). One that could not
+  /// be read cannot be ended: a [ServiceUnavailableHttpException].
   Future<void> invalidate() async {
+    checkEnds();
     flush();
     await migrate(destroy: true);
     _format = serialization;
@@ -407,6 +692,9 @@ final class Session implements SessionStore {
   void _set(String key, Object? value) {
     _writing("put('$key')");
     final parts = key.split('.');
+    if (_isLogin(parts.first)) {
+      _loggedIn.add(parts.first);
+    }
     Map<Object?, Object?> node = _attributes;
     for (final part in parts.take(parts.length - 1)) {
       final child = node[part];
@@ -433,6 +721,24 @@ final class Session implements SessionStore {
       node = child;
     }
     node.remove(parts.last);
+  }
+}
+
+/// What the guard and the middleware ask about a session that could not be
+/// read ([Session.start]).
+extension SessionOutage on Session {
+  /// The error of the store, when what the session holds is not known.
+  ServiceUnavailableHttpException? get outage => _unread;
+
+  /// Whether the stored session and the browser's cookies stay as they are:
+  /// it could not be read, and no login has made a new one.
+  bool get isLeftAlone => _unread != null && _loggedIn.isEmpty;
+
+  /// Throws [outage] when a logout would leave the stored session as it is.
+  void checkEnds() {
+    if (isLeftAlone) {
+      throw _unread!;
+    }
   }
 }
 

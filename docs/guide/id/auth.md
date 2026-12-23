@@ -22,7 +22,7 @@ atau `middleware.redirectGuestsTo('/login')`, sama seperti Laravel (lihat
 [Session](sessions.md)).
 
 ## Personal access token (Sanctum)
-<!-- sha256:03c4def03f25 -->
+<!-- sha256:d752af9c2d0c -->
 
 <!-- include: packages/daravel/test/docs/security_examples_test.dart#auth-token -->
 ```dart
@@ -52,6 +52,12 @@ final class TokenController {
 `Auth.retrieveByCredentials` mencari user lalu memeriksa password
 terhadap hash yang tersimpan, dan menjawab `null` bila salah satunya gagal;
 method provider Laravel dengan nama itu hanya mencari user.
+
+Pasang limiter di setiap route yang memeriksa password atau kode: proyek dari
+`dartisan new` punya `Mw.throttle('login')`, 5 percobaan per menit untuk satu
+alamat email dan satu klien. Akhiri dengan `.failsClosed()` seperti di proyek
+baru: selama batas tidak bisa dihitung, login
+[ditolak, bukan diloloskan](routing.md#rate-limiting).
 
 Token memakai format dan tabel Sanctum 4: client menerima
 `{id}|{40 karakter acak}{checksum crc32b}`, baris di `personal_access_tokens`
@@ -126,7 +132,7 @@ dinamai `passwordKey`, yang dikeluarkan Daravel sebagai tambahan:
 `passwordKey` tidak pernah menjadi kolom pencarian.
 
 ## JWT
-<!-- sha256:8d6cd74fab28 -->
+<!-- sha256:99dee8bb270b -->
 
 `Auth.issueJwt(user)` menandatangani token HS256 dengan `JWT_SECRET` (atau
 `APP_KEY`), atau EdDSA atau ES256 dengan `JWT_PUBLIC_KEY` / `JWT_PRIVATE_KEY`.
@@ -153,6 +159,19 @@ id yang kedaluwarsa dibuang lebih dulu, dan bila id yang masih berlaku
 harus dibuang, server mencatat peringatan satu kali. Tentukan ukurannya
 dari masa berlaku token dikali jumlah logout per detik, atau pakai
 `database` atau Redis.
+
+Selama store itu tidak bisa dibaca (Redis atau database mati), request yang
+membawa token yang sah dijawab `503 Service Unavailable` di tempat user-nya
+ditanyakan: di balik `auth`, oleh `request.user()`, feature flag, atau sesi
+MCP, atau oleh limit `throttle` tanpa kunci sendiri, yang menghitung per
+user. Tidak diketahui
+apakah token itu sudah dicabut, jadi token tidak diterima, dan jawabannya
+bukan `401`, yang membuat client membuang token yang masih sah. Request tanpa
+token dan route yang tidak pernah menanyakan user tetap berjalan.
+
+Panggil `invalidate()` sebelum pekerjaan yang lambat di route logout. Bila
+request mencapai batas waktunya sebelum pemanggilan itu, client menerima `503`
+dan token-nya masih berlaku, jadi harus mencoba lagi.
 
 Di Linux, token EdDSA ditandatangani dan diverifikasi oleh `libcrypto` sistem
 (OpenSSL 3, `libcrypto.so.3`): token yang sama byte demi byte, sekitar dua

@@ -191,6 +191,33 @@ void main() {
     },
   );
 
+  test("a driver of the application's own holds the storage", () async {
+    final dir = Directory.systemTemp.createTempSync('daravel_pulse_');
+    addTearDown(() => dir.deleteSync(recursive: true));
+    final app = Application.configure(basePath: dir.path)
+        .withEnv({
+          'APP_ENV': 'testing',
+          'DB_DATABASE': '${dir.path}/app.sqlite',
+          'LOG_LEVEL': 'emergency',
+          'PULSE_STORAGE_DRIVER': 'database',
+          'PULSE_DB_CONNECTION': 'own',
+        })
+        .withConfig<DatabaseConfig>(
+          (env) =>
+              DatabaseConfig.fromEnv(env, basePath: dir.path).withConnections({
+                'own': ConnectionConfig(
+                  driver: 'custom_sqlite',
+                  database: '${dir.path}/app.sqlite',
+                ),
+              }),
+        )
+        .withDatabaseDriver('custom_sqlite', SqliteDriver.fromConfig)
+        .withPulse()
+        .create();
+    await app.boot();
+    await app.shutdown();
+  });
+
   test('an unknown storage driver is refused at boot', () async {
     final dir = Directory.systemTemp.createTempSync('daravel_pulse_');
     addTearDown(() => dir.deleteSync(recursive: true));

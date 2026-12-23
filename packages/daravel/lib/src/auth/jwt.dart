@@ -918,7 +918,8 @@ final class JwtGuard<T extends Authenticatable> extends RequestGuard<T> {
 
   /// Revokes [token] (defaults to the token this guard authenticated the
   /// current request with, [claims]; without one nothing is revoked) via
-  /// the denylist until it expires. Throws [StateError] without a denylist.
+  /// the denylist until it expires, or until 2038 when it has no `exp`.
+  /// Throws [StateError] without a denylist.
   ///
   /// A [token] given is verified first: its signature must be one of the
   /// ring's (an expired token may still be revoked), or [JwtException] is
@@ -953,14 +954,17 @@ final class JwtGuard<T extends Authenticatable> extends RequestGuard<T> {
     final expires = current!.expiresAt;
     await list.add(
       jti,
-      expires == null
-          ? _clock().add(const Duration(days: 365))
-          : _laterWithin(expires, codec.leeway),
+      expires == null ? _noExpiry : _laterWithin(expires, codec.leeway),
     );
     if (token == null) {
       forgetUser();
     }
   }
+
+  /// How long the id of a token without `exp` is kept, which nothing else
+  /// ends: as long as a MySQL `TIMESTAMP` and the 32 bits of the cache
+  /// table's `expiration` can say (a day less, for time zones).
+  static final DateTime _noExpiry = DateTime.utc(2038, 1, 18);
 
   /// [time] plus [duration], held to the latest instant a [DateTime] holds:
   /// a claim's `exp` near it plus the leeway would not fit.

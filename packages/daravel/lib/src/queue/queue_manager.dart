@@ -366,6 +366,10 @@ final class JobProcessor {
   /// the process is restarted and attempt 1 does not run next to attempt 2.
   int timedOutAndReleased = 0;
 
+  /// How many handlers were given up past their timeout, whatever became of
+  /// their jobs. Any of them may still run, and keep this process alive.
+  int abandonedHandlers = 0;
+
   /// Processes [queued] from [driver]. [tries]/[backoff] override the job's
   /// own values when the worker was started with `--tries/--backoff`.
   Future<JobOutcome> process(
@@ -497,6 +501,7 @@ final class JobProcessor {
                       limit,
                       onTimeout: () {
                         ctx.cancelled = true;
+                        abandonedHandlers++;
                         timedOut = true;
                         throw TimeoutExceededException(
                           payload.displayName,

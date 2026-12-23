@@ -1,0 +1,225 @@
+@TestOn('!windows')
+library;
+
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:path/path.dart' as p;
+import 'package:test/test.dart';
+
+import 'fixtures/abandoned_job_in.dart' as fixture;
+
+/// A command of a project's CLI in a process of its own, with a job that ran
+/// past its timeout and whose handler goes on: Dart cannot stop it, and the
+/// process must not wait for it.
+void main() {
+  late Directory folder;
+  late String program;
+
+  // Compiled once: the compiler takes most of the time of a run.
+  setUpAll(() async {
+    folder = Directory.systemTemp.createTempSync('daravel_job_');
+    program = p.join(folder.path, 'abandoned_job_in.dill');
+    final compiled = await Process.run(Platform.resolvedExecutable, [
+      'compile',
+      'kernel',
+      p.absolute('test', 'fixtures', 'abandoned_job_in.dart'),
+      '-o',
+      program,
+    ]);
+    expect(compiled.exitCode, 0, reason: '${compiled.stderr}');
+  });
+  tearDownAll(() => folder.deleteSync(recursive: true));
+
+  /// Runs [command] with [job] on the queue; [onLine] sees each line of the
+  /// output. Fails when the process does not end.
+  Future<(int, List<String>)> run(
+    String job,
+    List<String> command, {
+    void Function(Process process, String line)? onLine,
+  }) async {
+    final process = await Process.start(Platform.resolvedExecutable, [
+      program,
+      folder.path,
+      job,
+      ...command,
+    ]);
+    final output = <String>[];
+    final started = Completer<void>();
+    final read = [
+      for (final from in [process.stdout, process.stderr])
+        from.transform(utf8.decoder).transform(const LineSplitter()).listen((
+          line,
+        ) {
+          output.add(line);
+          if (line == 'started') {
+            started.complete();
+          }
+          onLine?.call(process, line);
+        }).asFuture<void>(),
+    ];
+    try {
+      await started.future.timeout(const Duration(minutes: 2));
+      final code = await process.exitCode.timeout(const Duration(seconds: 25));
+      await Future.wait(read);
+      return (code, output);
+    } on TimeoutException {
+      process.kill(ProcessSignal.sigkill);
+      await process.exitCode;
+      fail('still running:\n${output.join('\n')}');
+    }
+  }
+
+  for (final (reason, arguments, code) in [
+    ('--stop-when-empty', ['--stop-when-empty'], 0),
+    ('--once', ['--once'], 0),
+    ('--max-jobs', ['--max-jobs=1'], 0),
+    ('--max-time', ['--max-time=2', '--sleep=1'], 0),
+    ('--memory', ['--memory=1'], 12),
+  ]) {
+    test(
+      'queue:work ended by $reason ends its process',
+      timeout: const Timeout(Duration(minutes: 4)),
+      () async {
+        final (exit, output) = await run('hang', ['queue:work', ...arguments]);
+        expect(exit, code, reason: output.join('\n'));
+        expect(
+          output,
+          containsAllInOrder(['handling', 'Processed 1 job(s).', 'closed']),
+        );
+      },
+    );
+  }
+
+  test(
+    'queue:work ended by SIGTERM ends its process',
+    timeout: const Timeout(Duration(minutes: 4)),
+    () async {
+      final (exit, output) = await run(
+        'hang',
+        ['queue:work', '--sleep=1'],
+        onLine: (process, line) {
+          if (line == 'handling') {
+            process.kill();
+          }
+        },
+      );
+      expect(exit, 0, reason: output.join('\n'));
+      expect(output, containsAllInOrder(['Processed 1 job(s).', 'closed']));
+    },
+  );
+
+  test(
+    'a job released past its timeout still ends the worker with 1',
+    timeout: const Timeout(Duration(minutes: 4)),
+    () async {
+      final (exit, output) = await run('again', ['queue:work', '--sleep=1']);
+      expect(exit, 1, reason: output.join('\n'));
+      expect(output, containsAllInOrder(['Processed 1 job(s).', 'closed']));
+    },
+  );
+
+  for (final (job, code) in [('hang', 0), ('again', 1)]) {
+    test(
+      'a worker run by a command leaves the process to it (the worker '
+      'returns $code), and the process ends with that command',
+      timeout: const Timeout(Duration(minutes: 4)),
+      () async {
+        final (exit, output) = await run(job, ['outer']);
+        expect(exit, 3, reason: output.join('\n'));
+        expect(output, contains('the worker returned $code'));
+      },
+    );
+  }
+
+  test(
+    'a worker run by schedule:run leaves the process to it: the run ends '
+    'with its other tasks',
+    timeout: const Timeout(Duration(minutes: 4)),
+    () async {
+      final (exit, output) = await run('hang', ['schedule:run']);
+      expect(exit, 0, reason: output.join('\n'));
+      expect(
+        output,
+        contains(allOf(contains('Running [queue:work'), contains('DONE'))),
+      );
+    },
+  );
+
+  for (final (command, job, how) in [
+    ('schedule:run', 'again', ''),
+    ('schedule:work', 'again', ''),
+    ('schedule:work', 'limit', ', also past its --memory'),
+    ('schedule:work', 'throws', ', also when its shutdown fails'),
+  ]) {
+    test(
+      '$command ends at once when its worker released a job whose handler '
+      'still runs$how: no retry beside it',
+      timeout: const Timeout(Duration(minutes: 4)),
+      () async {
+        final (exit, output) = await run(job, [command]);
+        expect(exit, 1, reason: output.join('\n'));
+        expect(output.where((line) => line == 'handling'), hasLength(1));
+        expect(output, isNot(contains(contains('Running [queue:work'))));
+        expect(output, isNot(contains(contains('may run beside'))));
+      },
+    );
+  }
+
+  for (final command in ['schedule:run', 'schedule:work']) {
+    test(
+      '$command releases the overlap lock of its worker before it ends so: '
+      'the next one takes the task',
+      timeout: const Timeout(Duration(minutes: 4)),
+      () async {
+        for (var i = 0; i < 2; i++) {
+          final (exit, output) = await run('locked', [command]);
+          expect(exit, 1, reason: output.join('\n'));
+          expect(
+            output.where((line) => line == 'handling'),
+            hasLength(1),
+            reason: 'run ${i + 1}:\n${output.join('\n')}',
+          );
+        }
+      },
+    );
+  }
+
+  for (final (job, command, code) in [
+    ('hang', ['queue:work', '--once'], 0),
+    ('again', ['queue:work', '--once'], 1),
+    ('again', ['schedule:run'], 1),
+  ]) {
+    test(
+      '${command.first} in an isolate returns $code: the program around it '
+      'goes on',
+      timeout: const Timeout(Duration(minutes: 4)),
+      () async {
+        final (exit, output) = await run(job, ['isolate', ...command]);
+        expect(exit, 7, reason: output.join('\n'));
+        expect(output, contains('the isolate returned $code'));
+        expect(
+          output.where((line) => line.contains('may run beside')),
+          hasLength(code),
+        );
+      },
+    );
+  }
+
+  test(
+    'a command that ran such a job inline ends its process',
+    timeout: const Timeout(Duration(minutes: 4)),
+    () async {
+      final (exit, output) = await run('none', ['hang-inline']);
+      expect(exit, 5, reason: output.join('\n'));
+      expect(output, containsAllInOrder(['gave up', 'closed']));
+    },
+  );
+
+  test('in a test the command returns: the run of the tests goes on', () async {
+    addTearDown(() => exitCode = 0);
+    await fixture.main([folder.path, 'none', 'hang-inline']);
+    expect(exitCode, 5);
+  });
+}

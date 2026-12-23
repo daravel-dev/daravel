@@ -13,13 +13,16 @@ dart pub add dev:daravel_test
 
 ```dart
 import 'package:daravel_test/daravel_test.dart';
-import 'package:test/test.dart';
+
+import '../../bootstrap/app.dart';
 
 void main() {
-  final db = refreshDatabase(createApp); // each test rolls back
+  // testEnv(): SQLite in memory, not the database of .env.
+  final db = refreshDatabase(() => createApp(env: testEnv()));
 
-  test('creates a post', () async {
-    final client = TestClient(db.app).actingAs(await UserFactory().create());
+  // db.test, not test: it rolls back what the test wrote.
+  db.test('creates a post', () async {
+    final client = db.client.actingAs(await UserFactory().create());
     (await client.post('/api/posts', json: {'title': 'Hello'}))
         .assertCreated()
         .assertJsonPath('data.title', 'Hello');

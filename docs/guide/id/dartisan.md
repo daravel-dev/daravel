@@ -176,7 +176,7 @@ meng-import model dengan `import '{{ modelImport }}';`; stub dengan
 milik sebuah modul.
 
 ## Agen AI coding (MCP)
-<!-- sha256:0cab5ccda9d4 -->
+<!-- sha256:971a5aa5f9dc -->
 
 `dartisan mcp:serve` adalah server [Model Context
 Protocol](https://modelcontextprotocol.io) lewat stdio, padanan Laravel
@@ -191,7 +191,7 @@ aplikasi sebagaimana adanya, bukan tebakan:
 | `models` | Model yang terdaftar beserta relasinya, atau atribut, key, dan relasi satu model |
 | `db_query` | Satu statement `SELECT`/`WITH`/`EXPLAIN`, paling banyak 100 baris secara default; selalu di-rollback, read-only di level database (SQLite `query_only`, PostgreSQL `READ ONLY`, MySQL dan MariaDB `START TRANSACTION READ ONLY`) dan dihentikan setelah 10 detik; `GET_LOCK` ditolak di MySQL. Pada database bersama, beri koneksinya user yang hanya bisa membaca |
 | `read_logs`, `last_error` | Record terbaru dari file log harian (`LOG_STACK` dengan `daily`), atau error terbaru |
-| `conventions` | Registry, generator, pola model, waktu, format Laravel yang dikunci, rule lint |
+| `conventions` | Registry dan generator, model, query, validasi, waktu, format Laravel yang dikunci, test dan pemeriksaan; kodenya dikompilasi dan diuji bersama framework |
 | `docs_search` | Bagian paling relevan dari panduan ini, untuk versi yang terpasang. Bila tidak ada bagian yang memuat semua kata dari query, bagian yang paling dekat, masing-masing dengan kata yang tidak dimuatnya di bawah `missing`. Bagian yang panjang dipotong di tempat query cocok |
 | `run_command` | Menjalankan command dartisan (hanya dengan `--allow-write`) |
 
@@ -458,7 +458,7 @@ Test menjawabnya dengan `expectsQuestion` dan kawan-kawannya
 ([Testing](testing.md#command-dartisan)).
 
 ### Berhenti dengan rapi
-<!-- sha256:9dec443bfa6c -->
+<!-- sha256:eaadeb4f774a -->
 
 Command yang menjalankan pekerjaan di latar belakang (sinkronisasi
 berkala, worker paralel, request yang masih berjalan setelah kode yang
@@ -497,7 +497,8 @@ dengan milik server. Command dengan `trapStopSignals` lalu mengakhiri
 prosesnya, karena pekerjaan yang ditinggalkan bisa memegang timer atau
 socket yang membuat proses tetap hidup. Hal ini tidak terjadi bila
 scheduler menjalankannya di dalam prosesnya sendiri (`schedule.command`,
-`DartisanRunner.runNamed`): di sana command mengembalikan 1. Sinyal kedua
+`DartisanRunner.runNamed`), atau bila command berjalan di isolate yang
+dijalankan program Anda: di sana command mengembalikan 1. Sinyal kedua
 langsung meninggalkan pekerjaan itu. Atur `SHUTDOWN_TIMEOUT` di bawah stop
 timeout service manager Anda: Docker menunggu 10s secara default,
 Kubernetes 30s, dan systemd 90s.

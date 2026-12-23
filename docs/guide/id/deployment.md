@@ -406,7 +406,7 @@ Agar tetap dalam batas itu:
   berjalan.
 
 ### Beberapa proses
-<!-- sha256:67f579bf7be2 -->
+<!-- sha256:0acc2415db46 -->
 
 Isolate berbagi satu heap, sehingga endpoint yang banyak melakukan alokasi
 per request (seribu baris lebar yang di-decode dan di-encode menjadi JSON)
@@ -416,7 +416,11 @@ isolate tetap di throughput satu isolate, sedangkan empat proses memberi
 server di port berurutan, `APP_PORT` sampai `APP_PORT + N - 1`,
 menjalankan ulang proses yang mati, dan menghentikan semuanya bersama saat
 `SIGTERM`; perintah ini mencetak blok `upstream` nginx untuk dipasang di
-depannya (Caddy: `reverse_proxy` dengan alamat yang sama). Setiap proses
+depannya (Caddy: `reverse_proxy` dengan alamat yang sama). Bila dalam satu
+menit ada enam proses yang berhenti tanpa diminta, dihitung dari semua
+proses, server berhenti dengan exit code 1. Selama masih ada proses lain yang
+melayani, server tetap berjalan: crash loop itu dicatat di log sebagai error,
+dan proses yang mati dijalankan lagi setelah 32 detik. Setiap proses
 punya penyimpanan cache `process`, rate limit, dan lock sendiri, sehingga
 server menolak start sampai `CACHE_STORE`, `CACHE_LIMITER`, dan
 `QUEUE_UNIQUE_LOCK_STORE` menunjuk ke `database` atau Redis
@@ -427,7 +431,7 @@ melakukan hal yang sama dengan replika; pakai satu proses per replika di
 sana ([Beberapa replika](#beberapa-replika)).
 
 ### Berganti ke rilis baru
-<!-- sha256:0f3f829e1081 -->
+<!-- sha256:bb7ce38136f0 -->
 
 Dengan `APP_PROCESSES` di atas 1, `SIGHUP` ke supervisor mengganti
 prosesnya dengan proses baru tanpa satu request pun ditolak:
@@ -508,6 +512,27 @@ cocok untuk binary AOT di balik symlink (`/srv/app/current/server`): build
 rilis baru di samping yang lama, pindahkan symlink, kirim `SIGHUP`
 (`systemctl reload` dengan `ExecReload=/bin/kill -HUP $MAINPID`). Tidak
 tersedia di Windows.
+
+Jalankan server di direktori rilisnya (`WorkingDirectory=/srv/app/current`).
+Dengan begitu setiap proses berjalan di direktori rilis asal programnya,
+termasuk proses yang belakangan dijalankan ulang: dari sanalah `.env`,
+`public/`, `storage/`, dan path relatif database SQLite dibaca. Rilis
+sebelumnya boleh dihapus setelah swap selesai. File yang harus bertahan
+melewati pergantian rilis disimpan di direktori bersama yang ditautkan oleh
+setiap rilis: `.env`, `storage/`, dan database SQLite, yang perlu path
+absolut bila tidak berada di `storage/`. `public/` adalah bagian dari rilis.
+Server yang dijalankan di direktori yang tidak memuat bundle-nya, atau yang
+memuat semua rilis, memakai direktori itu untuk setiap proses, dan `basePath`
+absolut di `Application.configure` dipakai apa adanya. Bila direktori tempat
+sebuah proses seharusnya berjalan sudah tidak ada, log mencatatnya sebagai
+error dan proses itu berjalan di direktori bundle-nya.
+
+Tempat dan ukuran server dibaca satu kali, saat server dijalankan:
+`APP_PROCESSES`, `APP_HOST`, `APP_PORT`, `APP_ISOLATES`, `DB_POOL_SIZE`,
+`SERVER_EMBED_*`, dan `SERVER_READY_TIMEOUT`. Mengubah salah
+satunya perlu restart, bukan swap. Rilis yang `.env`-nya memakai penyimpanan
+yang tidak dibagi antarproses di-rollback, sama seperti server dengan
+pengaturan itu menolak start.
 
 ### Beberapa replika
 <!-- sha256:bd2e3097311d -->

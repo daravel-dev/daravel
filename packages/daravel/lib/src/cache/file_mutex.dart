@@ -1,0 +1,303 @@
+import 'dart:ffi';
+import 'dart:io';
+
+import 'package:ffi/ffi.dart';
+import 'package:meta/meta.dart';
+
+/// An exclusive lock of the operating system on a file, between the isolates
+/// of a process as well as between processes, with or without a coordinator.
+/// The system gives it up when its holder dies, so none is left behind.
+///
+/// The mutex is byte [_mutexByte] of the file. A plain poll starves a waiter,
+/// since a holder that unlocks takes the lock back at once, so a waiter holds
+/// a shared lock on byte [_queueByte]. A caller takes the mutex at once only
+/// when it can lock the queue byte exclusively, i.e. nobody waits; otherwise
+/// it joins the waiters, and all of them try the mutex on the same tick, so
+/// each handover goes to one of them. The mutex alone keeps the callers
+/// apart: a race on the queue byte costs a turn, never exclusivity.
+///
+/// It polls because a blocking request parks a thread per waiting key (some
+/// 32 of them stall every file operation of the process, the holder's too),
+/// and because the kernel can report a deadlock (EDEADLK) when two processes
+/// each wait for a key the other holds.
+abstract base class FileMutex {
+  /// Opens [file], creating it if needed.
+  static Future<FileMutex> open(File file) async {
+    if (Platform.isWindows) {
+      return _HandleMutex(await _create(file));
+    }
+    for (var attempt = 1; ; attempt++) {
+      final mutex = OpenFileMutex.open(file.path);
+      if (mutex != null) {
+        return mutex;
+      }
+      // Not there yet, or an error that this names.
+      await (await _create(file)).close();
+      if (attempt >= _attempts) {
+        throw FileSystemException('Cannot open the lock file', file.path);
+      }
+    }
+  }
+
+  static Future<RandomAccessFile> _create(File file) async {
+    for (var attempt = 1; ; attempt++) {
+      try {
+        await file.parent.create(recursive: true);
+        return await file.open(mode: FileMode.append);
+      } on FileSystemException {
+        if (attempt >= _attempts) {
+          rethrow;
+        }
+      }
+    }
+  }
+
+  static const int _attempts = 5;
+  static const int _mutexByte = 0;
+  static const int _queueByte = 1;
+
+  /// Takes the mutex if it is free, before anybody who waits for it.
+  Future<bool> tryLock() => _tryLock(_mutexByte);
+
+  /// Takes the mutex in turn with everybody who waits for it; false when
+  /// that took longer than [timeout].
+  Future<bool> lock(Duration timeout) async {
+    if (await _tryLock(_queueByte)) {
+      await _unlock(_queueByte);
+      if (await tryLock()) {
+        return true;
+      }
+    }
+    // A Stopwatch, not Clock.now(): a test that freezes the clock still
+    // gives up.
+    final waited = Stopwatch()..start();
+    var queued = false;
+    try {
+      while (true) {
+        queued = queued || await _tryLock(_queueByte, shared: true);
+        // Windows rounds the wait up to the next system tick (15.6 ms). A
+        // holder that keeps it for a second is asked less often.
+        await Future<void>.delayed(
+          Duration(milliseconds: waited.elapsedMilliseconds < 1000 ? 1 : 10),
+        );
+        if (await tryLock()) {
+          return true;
+        }
+        if (waited.elapsed > timeout) {
+          return false;
+        }
+      }
+    } finally {
+      if (queued) {
+        await _unlock(_queueByte);
+      }
+    }
+  }
+
+  /// Gives the mutex up, if it is held, and closes the file.
+  Future<void> close();
+
+  Future<bool> _tryLock(int byte, {bool shared = false});
+
+  Future<void> _unlock(int byte);
+}
+
+/// Windows, where the lock of a [RandomAccessFile] belongs to its handle, so
+/// it keeps isolates apart as it is.
+final class _HandleMutex extends FileMutex {
+  _HandleMutex(this._handle);
+
+  final RandomAccessFile _handle;
+
+  @override
+  Future<bool> _tryLock(int byte, {bool shared = false}) async {
+    try {
+      await _handle.lock(
+        shared ? FileLock.shared : FileLock.exclusive,
+        byte,
+        byte + 1,
+      );
+      return true;
+    } on FileSystemException {
+      return false;
+    }
+  }
+
+  @override
+  Future<void> _unlock(int byte) async {
+    try {
+      await _handle.unlock(byte, byte + 1);
+    } on FileSystemException {
+      // Not held, or closing the handle releases it.
+    }
+  }
+
+  @override
+  Future<void> close() async {
+    await _unlock(FileMutex._mutexByte);
+    await _handle.close();
+  }
+}
+
+typedef _OpenNative = Int Function(Pointer<Utf8>, Int, VarArgs<(Int,)>);
+typedef _FcntlNative = Int Function(Int, Int, VarArgs<(Pointer<Uint8>,)>);
+typedef _FlockNative = Int Function(Int, Int);
+typedef _CloseNative = Int Function(Int);
+typedef _ErrnoNative = Pointer<Int> Function();
+
+/// Linux and macOS, by a lock that belongs to the open file (`F_OFD_SETLK`).
+///
+/// `RandomAccessFile.lock` takes a record lock there (`F_SETLK`), which
+/// belongs to the process: a second isolate gets it too, and any isolate that
+/// closes the file gives it up for all of them. The two kinds exclude each
+/// other, so a process of an earlier version of Daravel, which has the whole
+/// file locked, is kept out too.
+///
+/// The system closes the files of a process that dies, and the finalizer
+/// those of an isolate that does.
+@visibleForTesting
+final class OpenFileMutex extends FileMutex implements Finalizable {
+  OpenFileMutex._(this._descriptor, this._path) {
+    _closer.attach(this, Pointer.fromAddress(_descriptor), detach: this);
+  }
+
+  /// Opens the file at [path]; null when it is not there or cannot be opened
+  /// for writing.
+  static OpenFileMutex? open(String path) {
+    final name = path.toNativeUtf8();
+    try {
+      final descriptor = _open(name, _readWriteCloseOnExec, 0);
+      return descriptor < 0 ? null : OpenFileMutex._(descriptor, path);
+    } finally {
+      malloc.free(name);
+    }
+  }
+
+  final int _descriptor;
+  final String _path;
+
+  @override
+  Future<bool> _tryLock(int byte, {bool shared = false}) async {
+    var error = _record(shared ? _readLock : _writeLock, byte);
+    if (error == 0) {
+      return true;
+    }
+    if (_unknownCommand.contains(error)) {
+      // A system without locks of an open file (an old gVisor sandbox, for
+      // one) does not know the command. `flock` is one too, but on the whole
+      // file: the mutex works, its waiters are not known.
+      if (byte != FileMutex._mutexByte ||
+          _flock(_descriptor, _flockExclusiveNow) == 0) {
+        return true;
+      }
+      error = _errno().value;
+    }
+    if (_held.contains(error)) {
+      return false;
+    }
+    throw FileSystemException(
+      'Cannot lock the file',
+      _path,
+      OSError('', error),
+    );
+  }
+
+  @override
+  Future<void> _unlock(int byte) async {
+    if (_record(_noLock, byte) != 0 && byte == FileMutex._mutexByte) {
+      _flock(_descriptor, _flockUnlock);
+    }
+  }
+
+  @override
+  Future<void> close() async {
+    _closer.detach(this);
+    // Not left to the close: a child process being started holds a copy of
+    // the descriptor for a moment, and the lock with it.
+    await _unlock(FileMutex._mutexByte);
+    _close(_descriptor);
+  }
+
+  /// Sets the lock of one [byte] to [type]: 0, or the `errno` of the refusal.
+  int _record(int type, int byte) {
+    // A `struct flock`; what is not set stays 0 (`SEEK_SET`, no process).
+    final record = calloc<Uint8>(_recordSize);
+    try {
+      (record + _typeOffset).cast<Int16>().value = type;
+      (record + _startOffset).cast<Int64>().value = byte;
+      (record + _startOffset + 8).cast<Int64>().value = 1; // The length.
+      // Two leaf calls with nothing between them, not even the `free`: other
+      // work of the VM could change `errno`.
+      return _fcntl(_descriptor, debugCommand, record) == 0
+          ? 0
+          : _errno().value;
+    } finally {
+      calloc.free(record);
+    }
+  }
+
+  static final bool _darwin = Platform.isMacOS || Platform.isIOS;
+
+  // struct flock {short type, whence; off_t start, len; pid_t pid;} on Linux
+  // and {off_t start, len; pid_t pid; short type, whence;} on macOS.
+  static const int _recordSize = 32;
+  static final int _typeOffset = _darwin ? 20 : 0;
+  // `off_t` is aligned to 4 bytes on 32-bit x86 only.
+  static final int _startOffset = _darwin
+      ? 0
+      : (Abi.current() == Abi.linuxIA32 ? 4 : 8);
+  static final int _readLock = _darwin ? 1 : 0;
+  static final int _writeLock = _darwin ? 3 : 1;
+  static const int _noLock = 2;
+  static final int _readWriteCloseOnExec = 2 | (_darwin ? 0x1000000 : 0x80000);
+  static const int _flockExclusiveNow = 2 | 4;
+  static const int _flockUnlock = 8;
+
+  /// What a system that does not know the command answers: `EINVAL`. macOS
+  /// hands it to the file system, which says `ENOTTY` or `ENOTSUP`.
+  static final Set<int> _unknownCommand = {
+    22,
+    if (_darwin) ...{25, 45},
+  };
+
+  /// The errors that say another holds the lock (`EAGAIN`, `EACCES`), or that
+  /// a signal came first (`EINTR`).
+  static final Set<int> _held = {_darwin ? 35 : 11, 13, 4};
+
+  /// `F_OFD_SETLK`; replaced in a test by a command no system knows.
+  @visibleForTesting
+  static int debugCommand = _darwin ? 90 : 37;
+
+  static final DynamicLibrary _libc = DynamicLibrary.process();
+  static final _open = _libc
+      .lookupFunction<_OpenNative, int Function(Pointer<Utf8>, int, int)>(
+        'open',
+      );
+  // Leaf calls: see [_record].
+  static final _fcntl = _libc
+      .lookupFunction<_FcntlNative, int Function(int, int, Pointer<Uint8>)>(
+        // The one with a 64-bit `off_t`: glibc on a 32-bit system has two.
+        sizeOf<IntPtr>() == 4 && _libc.providesSymbol('fcntl64')
+            ? 'fcntl64'
+            : 'fcntl',
+        isLeaf: true,
+      );
+  static final _flock = _libc
+      .lookupFunction<_FlockNative, int Function(int, int)>(
+        'flock',
+        isLeaf: true,
+      );
+  static final _close = _libc.lookupFunction<_CloseNative, int Function(int)>(
+    'close',
+  );
+  static final _errno = _libc
+      .lookupFunction<_ErrnoNative, Pointer<Int> Function()>(
+        _darwin ? '__error' : '__errno_location',
+        isLeaf: true,
+      );
+
+  // The descriptor is the "pointer" that `close` gets.
+  static final NativeFinalizer _closer = NativeFinalizer(
+    _libc.lookup<NativeFinalizerFunction>('close'),
+  );
+}
