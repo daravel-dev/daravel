@@ -375,8 +375,8 @@ final class JwksVerifier {
     }
   }
 
-  /// The `sub` of [claims], which [JwtClaims.subject] would make a text of
-  /// whatever it is.
+  /// The `sub` of [claims], which [JwtClaims.subject] would also read from
+  /// a number: these providers write a text.
   static String _textSubject(JwtClaims claims) {
     final sub = claims['sub'];
     if (sub is! String || sub.isEmpty) {

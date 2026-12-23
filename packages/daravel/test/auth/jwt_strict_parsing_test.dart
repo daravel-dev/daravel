@@ -168,6 +168,31 @@ void main() {
     expect((await codec.verify(without)).subject, '1');
   });
 
+  test('subject is a text or an integer id, and null for anything '
+      'else', () async {
+    Future<String?> subjectOf(String json) async => (await codec.verify(
+      signed(header, rsa.encode64(utf8.encode('{"sub":$json}'))),
+    )).subject;
+    expect(await subjectOf('"user-1"'), 'user-1');
+    expect(await subjectOf('7'), '7');
+    expect(await subjectOf('-7'), '-7');
+    expect(await subjectOf('9223372036854775807'), '9223372036854775807');
+    for (final json in [
+      // Past 64 bits a JSON number is read rounded: these two users would
+      // be one.
+      '110169484474386276334',
+      '110169484474386276335',
+      '7.5',
+      '7.0',
+      'true',
+      '["7"]',
+      '{"id":"7"}',
+      'null',
+    ]) {
+      expect(await subjectOf(json), isNull, reason: json);
+    }
+  });
+
   test('an aud list holds texts only', () async {
     final api = JwtCodec.hs256(secret, audience: 'api');
     String withAud(Object? aud) =>

@@ -1,0 +1,3 @@
+### Upgrade notes
+
+- Breaking: `JwtClaims.subject` is null for a `sub` that is neither a text nor an integer (a fraction, `true`, a list, an object), and the JWT guard refuses such a token; before, it was turned into text, `[a]` for `["a"]`. The same goes for an integer past 64 bits, which JSON decoding rounds, so that two users could have had one subject: such an id has to be written as a text, as Google does. An integer id is read as before (`7` as `'7'`), since tymon/jwt-auth 1.x writes the id of the user as a number, and so do applications on firebase/php-jwt that sign `$user->id`; tymon/jwt-auth 2.x writes a text. `claims['sub']` still holds the value as it came.

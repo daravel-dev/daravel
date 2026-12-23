@@ -417,8 +417,16 @@ final class JwtClaims {
   /// The claim [name].
   Object? operator [](String name) => claims[name];
 
-  /// The `sub` claim: the user's id.
-  String? get subject => claims['sub']?.toString();
+  /// The `sub` claim: the user's id. An integer is given as its digits,
+  /// since tymon/jwt-auth 1.x and applications on firebase/php-jwt write the
+  /// id of the user as it is; null for anything else that is no string. That
+  /// includes an integer past 64 bits, which JSON decoding rounds, so that
+  /// two users could have one subject.
+  String? get subject => switch (claims['sub']) {
+    final String value => value,
+    final int value => '$value',
+    _ => null,
+  };
 
   /// The `iss` claim; null when it is not a string. The getters never
   /// throw: a token's claims come from outside.
