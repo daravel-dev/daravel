@@ -128,6 +128,37 @@ void main() {
         insert(40, then: (tx) => errorOf(tx.execute('SELECT 1 / 0'))),
       );
       expect(failed, isNot(anyOf('none', isA<UnknownCommitException>())));
+      // The same without the rest of the answer: a refusal is one, and what
+      // was sent a ROLLBACK is not there. `Z` has 6 bytes, and `C` of
+      // ROLLBACK 14.
+      Future<Object> failing(int id) => errorOf(
+        insert(id, then: (tx) => errorOf(tx.execute('SELECT 1 / 0'))),
+      );
+      for (final (act, id) in [('cut', 60), ('hole', 70)]) {
+        for (final (index, (run, first)) in [
+          ((int id) => errorOf(insert(id, other: '999')), 5),
+          (failing, 19),
+        ].indexed) {
+          await run(id + index);
+          await proxy.arm(const Chaos());
+          await run(id + index);
+          final down = (await proxy.stats())['down']! as int;
+          await proxy.arm(Chaos(act: act, at: down - first));
+          final error = await run(id + index);
+          await proxy.heal();
+          // The package has read the refusal, and tells of its timeout only.
+          final isHidden =
+              client == PostgresClient.package && act == 'hole' && index == 0;
+          expect(
+            error,
+            isHidden
+                ? isA<UnknownCommitException>()
+                : isNot(anyOf('none', isA<UnknownCommitException>())),
+            reason: '$act $index',
+          );
+          expect(await isThere(id + index), isFalse);
+        }
+      }
       // Lost before the COMMIT, which was never sent.
       final lost = await errorOf(
         insert(

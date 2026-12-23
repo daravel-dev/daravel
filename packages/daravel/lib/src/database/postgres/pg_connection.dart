@@ -1439,7 +1439,8 @@ final class PgWireConnection implements PgConnection {
         : call.deadline;
     if (now >= last) {
       // The server did not answer the cancel either, or must not be asked.
-      if (!call.hasCommitted) {
+      // A COMMIT that was refused stays refused.
+      if (call.cancellable || call.error == null && !call.hasCommitted) {
         call.error = TimeoutException(
           'Query timed out and could not be canceled.',
         );
