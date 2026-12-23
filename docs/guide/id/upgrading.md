@@ -186,7 +186,7 @@ yang disebutnya.
   kali dalam 10 detik worker tidak dijalankan lagi.
 
 ### Yang memberi hasil lain, tanpa error
-<!-- sha256:cc04205284e4 -->
+<!-- sha256:71ac80a356a2 -->
 
 - **JSON model di SQLite, MySQL, dan MariaDB: timestamp-nya berformat ISO 8601**,
   juga tanpa cast. Bila ada klien yang membaca `2024-01-02 10:20:30`, ubah klien
@@ -209,8 +209,7 @@ yang disebutnya.
   satu grup dengan `orWhereNull`.
 - **`Cache.flush()` dan `cache:clear` mempertahankan lock** bila lock dan nilai
   berada di satu database Redis. Untuk melepasnya, pakai `Cache.flushLocks()` atau
-  `cache:clear --locks`. Selama server dari kedua versi berjalan, server lama tidak
-  melepas lock dari server baru yang owner-nya berupa angka atau JSON.
+  `cache:clear --locks`.
 - **`mailPanel` menampilkan HTML sebagai teks**, juga `mailButton` di dalamnya
   (`git grep -n "mailPanel("`). Tulis `<x-mail::panel>…</x-mail::panel>` di
   sekelilingnya.
@@ -450,6 +449,51 @@ Sekarang isinya hanya baris terpilih, seperti di Laravel, begitu juga `whereHas`
   `user.relatedQuery<Order>('orders').where('status', 'paid').orderBy('id', 'desc').first()`.
 
 Lihat [Tambahan untuk relasi](orm.md#tambahan-untuk-relasi).
+
+### Kembali ke 1.31
+<!-- sha256:b70418e5ef19 -->
+
+Kode Anda kembali bersama package-nya, karena kode yang memakai sesuatu yang baru,
+seperti `authenticateSessions:`, tidak bisa dikompilasi dengan 1.31.
+
+- **Di server**, arahkan `current` ke rilis sebelumnya, lalu restart server,
+  worker, dan scheduler ([Deployment](deployment.md#vps-dengan-systemd-dan-caddy)).
+- **Di project**, kembalikan revisi sebelum upgrade beserta `pubspec.yaml` dan
+  `pubspec.lock`-nya, lalu jalankan `dart pub get --enforce-lockfile`. Bundle yang
+  dibangun dengan 1.32 tidak boleh di-deploy lagi: build ulang.
+
+1.32 tidak membawa migration sendiri, jadi tidak ada yang perlu di-rollback.
+Session, remember cookie, job di antrean, nilai di tabel cache, signed link, dan
+maintenance mode yang dibuat 1.32 tetap berfungsi dengan 1.31. Yang berikut tidak
+kembali dengan sendirinya:
+
+- **`.env`.** Bila Anda sudah memasang `APP_KEY` baru, pertahankan, beserta
+  `APP_PREVIOUS_KEYS`: bila key lama dikembalikan, siapa pun yang login sejak itu
+  harus login sekali lagi. Session guard yang namanya Anda ganti juga mendapat nama
+  lamanya kembali di sana.
+- **Pembayaran.** Jalankan `dartisan payment:check --starting` sebelum kembali;
+  perintah ini memeriksa pembayaran yang dimulai lebih dari 15 menit lalu. 1.31 tidak
+  melanjutkan pembayaran yang dimulai 1.32: `Payment.checkout` kedua untuk order itu
+  menghubungi gateway, lalu gagal dengan `UniqueConstraintViolationException`. Hapus
+  perintah itu dari crontab, karena 1.31 tidak mengenal `--starting`.
+- **Tanggal PostgreSQL.** 1.31 kembali menulisnya dalam bentuk lama, jadi
+  `where('note', date)` tidak menemukan baris yang diperbaiki script atau ditulis
+  1.32. Saat Anda upgrade lagi, perbaiki hanya baris yang ditulis 1.31 sejak itu:
+  statement untuk `timestamp[]` akan menggeser baris lainnya untuk kedua kali.
+- **JSON model.** Timestamp-nya kembali menjadi `2024-01-02 10:20:30` di SQLite,
+  MySQL, dan MariaDB. Buat klien Anda bisa membaca kedua bentuk sebelum upgrade.
+
+Selama server dari kedua versi berjalan, seperti pada rolling deploy:
+
+- **Aktifkan `authenticateSessions` setelah semuanya berjalan di 1.32.** Bila tidak,
+  password yang diganti di server 1.31 juga mengakhiri session user di perangkat itu
+  sendiri, pada request berikutnya ke server 1.32.
+- **Jangan biarkan keduanya menulis tanggal PostgreSQL** di array atau kolom teks:
+  masing-masing hanya menemukan teks yang ditulisnya sendiri. Hentikan aplikasi untuk
+  upgrade itu.
+- **Redis, dengan lock dan nilai di satu database:** `Cache.flush()` di server 1.31
+  juga melepas lock milik 1.32, dan 1.31 tidak melepas lock yang diambil 1.32 untuk
+  owner berupa angka atau JSON. Lock itu berakhir saat waktunya habis.
 
 ## Sebelum deploy
 <!-- sha256:cef9784cee3b -->

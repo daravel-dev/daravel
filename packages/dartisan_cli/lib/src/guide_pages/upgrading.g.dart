@@ -194,8 +194,7 @@ what it names.
   `orWhereNull`.
 - **`Cache.flush()` and `cache:clear` keep the locks** where locks and values share
   one Redis database. To release them, use `Cache.flushLocks()` or
-  `cache:clear --locks`. While servers of both versions run, an older one does not
-  release a newer one's lock whose owner is a number or JSON.
+  `cache:clear --locks`.
 - **`mailPanel` shows HTML as text**, also a `mailButton` given to it
   (`git grep -n "mailPanel("`). Write `<x-mail::panel>…</x-mail::panel>` around it.
 - **`daravel_teorion`: list every column a client may read** in
@@ -418,6 +417,48 @@ as in Laravel, and so do `whereHas`, `withCount` and the other aggregates:
   `user.relatedQuery<Order>('orders').where('status', 'paid').orderBy('id', 'desc').first()`.
 
 See [More on relations](orm.md#more-on-relations).
+
+### Back to 1.31
+
+Your code goes back together with the packages, since code that uses something
+new, such as `authenticateSessions:`, does not compile with 1.31.
+
+- **On the server**, point `current` at the previous release and restart the
+  server, the workers and the scheduler ([Deployment](deployment.md#vps-with-systemd-and-caddy)).
+- **In the project**, put back the revision from before the upgrade, with its
+  `pubspec.yaml` and `pubspec.lock`, and run `dart pub get --enforce-lockfile`. A
+  bundle built with 1.32 must not be deployed any more: build again.
+
+1.32 has no migration of its own, so there is none to roll back. Sessions,
+remember cookies, queued jobs, values in the cache table, signed links and
+maintenance mode that 1.32 made go on working with 1.31. These do not go back by
+themselves:
+
+- **`.env`.** If you have set a new `APP_KEY`, keep it, with
+  `APP_PREVIOUS_KEYS`: with the old key back, whoever has logged in since logs in
+  once more. A session guard you renamed gets its old name back there too.
+- **Payments.** Run `dartisan payment:check --starting` before you go back; it
+  looks at payments begun more than 15 minutes ago. 1.31 does not go on with a
+  payment that 1.32 began: a second `Payment.checkout` for that order asks the
+  gateway and then fails with a `UniqueConstraintViolationException`. Take the
+  command out of a crontab, as 1.31 does not know `--starting`.
+- **PostgreSQL dates.** 1.31 writes them in the old form again, so
+  `where('note', date)` does not find a row that the script corrected or that 1.32
+  wrote. When you upgrade again, correct only the rows that 1.31 has written since:
+  the statement for a `timestamp[]` would shift the others a second time.
+- **JSON of a model.** Its timestamps are `2024-01-02 10:20:30` again on SQLite,
+  MySQL and MariaDB. Let your clients read both forms before you upgrade.
+
+While servers of both versions run, as in a rolling deploy:
+
+- **Turn on `authenticateSessions` once all of them run 1.32.** A password changed
+  on a 1.31 server otherwise ends the user's session on that device too, at its
+  next request to a 1.32 server.
+- **Do not let both write PostgreSQL dates** in arrays or text columns: each finds
+  only the text that it writes itself. Stop the application for that upgrade.
+- **Redis, with locks and values in one database:** `Cache.flush()` on a 1.31
+  server releases the locks of 1.32 too, and 1.31 does not release a lock that 1.32
+  took for an owner that is a number or JSON. It ends with its time.
 
 ## Before you deploy
 
