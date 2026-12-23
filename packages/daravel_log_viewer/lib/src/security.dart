@@ -226,11 +226,13 @@ final class Masker {
   ) {
     var start = value;
     var end = valueEnd;
-    // A few keys without a value in a row; a bound for the time.
-    for (var depth = 0; depth < 8; depth++) {
-      // `[token] => x` and `'token': x` too.
+    // Keys without a value in a row, a few at a time: that bounds the time.
+    for (var depth = 1; ; depth++) {
+      // `[token] => x`, `'token': x` and `$token = x` too.
       while (start < text.length &&
           (text.codeUnitAt(start) == 0x5B ||
+              text.codeUnitAt(start) == 0x24 ||
+              text.codeUnitAt(start) == 0x5C ||
               _isQuote(text.codeUnitAt(start)))) {
         start++;
       }
@@ -252,13 +254,16 @@ final class Masker {
         key: key.toLowerCase(),
         colon: text.substring(name, next).contains(':'),
       );
-      if (nextEnd < end) {
+      if (nextEnd < end || (nextEnd == end && depth >= 8)) {
         return end;
+      }
+      if (depth >= 8) {
+        // The next key starts a value of its own.
+        return start;
       }
       end = nextEnd;
       start = next;
     }
-    return end;
   }
 
   /// Where the value begins of a key that ends at [end], or null when no `:`

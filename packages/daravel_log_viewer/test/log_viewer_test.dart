@@ -568,6 +568,16 @@ void main() {
         ('Password:\nToken: abc x', 'Password:\n******** x'),
         ('Cookie:\nAuthorization: Bearer abc', 'Cookie:\n********'),
         ('[password] => \n[token] => abc\n)', '[password] => \n********\n)'),
+        (
+          '${[for (var i = 0; i < 9; i++) 'TOKEN_$i=\n'].join()}TOKEN_9="a b"\nC=1',
+          'TOKEN_0=\n********TOKEN_8=\n********\nC=1',
+        ),
+        (
+          r'password='
+              '\n'
+              r'$token = "a b"',
+          'password=\n********',
+        ),
         ('A_TOKEN=\nB_TOKEN="a b"\nC=1', 'A_TOKEN=\n********\nC=1'),
         ("'token' =>\n'secret' => 'a b', x", "'token' =>\n********, x"),
         ('"password":"token","id":7', '"password":"********","id":7'),

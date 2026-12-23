@@ -68,7 +68,7 @@ final class LogFilter {
     final units = [
       for (final unit in wanted.codeUnits)
         if (!_isLoose(unit)) unit,
-    ];
+    ].take(64).toList(); // Enough to tell, and a bound for the time.
     if (units.isEmpty) {
       return true;
     }
