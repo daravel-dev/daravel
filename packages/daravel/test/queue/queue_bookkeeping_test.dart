@@ -557,6 +557,37 @@ void main() {
       });
     });
 
+    test('is in the transaction that does not wait for the commit, though '
+        'the lock store takes its time', () async {
+      await boot({
+        'QUEUE_CONNECTION': 'database',
+        'QUEUE_UNIQUE_LOCK_STORE': 'flaky',
+      });
+      flaky.beforeAcquire = () =>
+          Future<void>.delayed(const Duration(milliseconds: 30));
+      await app!.run(() async {
+        await const CreateJobsTable().up(
+          SchemaBuilder(await DB.manager.executor()),
+        );
+        for (final nested in [false, true]) {
+          final name = 'unique $nested';
+          Future<void> body() async =>
+              unawaited(Queue.dispatch(Plain(name)).beforeCommit());
+          await expectLater(
+            DB.transaction(() async {
+              await DB.transaction(body);
+              throw StateError('mine');
+            }),
+            throwsStateError,
+          );
+          expect(await Queue.size(), nested ? 1 : 0);
+          await flaky.inner.flush();
+          await DB.transaction(() => nested ? DB.transaction(body) : body());
+          expect(await Queue.size(), nested ? 2 : 1);
+        }
+      });
+    });
+
     test('rolls back when the store never answers', () async {
       await boot({'QUEUE_UNIQUE_LOCK_STORE': 'flaky'});
       await app!.run(() async {

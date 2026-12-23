@@ -955,16 +955,18 @@ void main() {
         );
         expect(await driver.size('default'), before + 1);
       }
-      // One that fails is logged, and what else was done is kept.
-      final spy = Log.spy();
+      // One that fails takes the rest with it, unless its error is handled.
       await DB.statement('ALTER TABLE jobs RENAME TO other_jobs');
       await DB.statement('CREATE TABLE marks (id integer)');
-      await DB.transaction(() async {
+      Future<void> fails({required bool handled}) => DB.transaction(() async {
         await DB.statement('INSERT INTO marks VALUES (1)');
-        unawaited(Queue.dispatch(const Greet('lost')).beforeCommit());
+        final push = Queue.dispatch(const Greet('lost')).beforeCommit();
+        handled ? push.ignore() : unawaited(push);
       });
+      await expectLater(fails(handled: false), throwsA(isA<QueryException>()));
+      expect(await DB.table('marks').count(), 0);
+      await fails(handled: true);
       expect(await DB.table('marks').count(), 1);
-      expect(spy.matching(LogLevel.error), hasLength(1));
     });
   });
 

@@ -171,9 +171,9 @@ final class QueueFake {
 /// destructor); awaiting it yields the driver job id (`null` when a unique
 /// job was skipped) or the push's error. A failed push nobody awaits is
 /// logged; when it is the unique lock that cannot be taken, for a job that
-/// waits for a transaction to commit, that transaction rolls back with the
-/// error. To commit without the job, handle the error (`catchError`,
-/// `ignore`).
+/// waits for a transaction to commit, or a push onto the `database` queue
+/// within that transaction, the transaction rolls back with the error. To
+/// commit without the job, handle the error (`catchError`, `ignore`).
 final class PendingDispatch implements Future<Object?> {
   /// A dispatch of [job], pushed in a microtask.
   PendingDispatch(this._manager, this.job) {
@@ -1793,7 +1793,24 @@ final class QueueManager {
       });
       return null;
     }
-    return _pushNow(job, targetQueue, targetConnection, delay);
+    Future<Object?> pushed() =>
+        _pushNow(job, targetQueue, targetConnection, delay);
+    final driver = this.connection(targetConnection);
+    if (driver is DatabaseQueue &&
+        driver.db.inTransactionOn(driver.connection)) {
+      // Nobody has to await a dispatch, and its row belongs to what commits:
+      // the whole of it, the lock that comes first included.
+      return driver.db.holdOpen(
+        pushed,
+        connection: driver.connection,
+        orFail:
+            'The transaction was rolled back: its body returned while the job '
+            '${job.displayName} was being put on the queue, and its lock '
+            'store or the database has not answered.',
+        unheard: unheard,
+      );
+    }
+    return pushed();
   }
 
   /// Says why a push of late work (a timer or an un-awaited future started
