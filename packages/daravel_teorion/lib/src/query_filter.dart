@@ -49,8 +49,10 @@ abstract class QueryFilter<T extends Model> {
   /// Columns a client may pick, by relation path (`author`,
   /// `author.country`): `?withs[]=author:id,name` loads only those (and the
   /// keys the relation matches on), and `?withs[]=author` every column of the
-  /// entry, so no client reaches one you did not list. A relation without an
-  /// entry is loaded whole, and asking it for columns is refused.
+  /// entry, so no client reaches one you did not list. Plain column names: a
+  /// relation whose entry has none (`users.name`) is not loaded. A relation
+  /// without an entry, or with an empty one, is loaded whole, and asking it
+  /// for columns is refused.
   Map<String, List<String>> get allowedWithColumns => const {};
 
   /// Relations a client may count (`?withCounts[]=comments`).
@@ -399,6 +401,14 @@ final class _Pipeline<T extends Model> {
         }
         continue;
       }
+      // It, or a relation on its way, has a list without a plain name: no
+      // column of it may be shown.
+      if (_closed(path) case (final closed, final column)?) {
+        if (_config.strict) {
+          throw DisallowedWithColumnsException(closed, column);
+        }
+        continue;
+      }
       if (colon < 0) {
         toLoad[path] = _listed(path);
         continue;
@@ -439,6 +449,19 @@ final class _Pipeline<T extends Model> {
           columns.isEmpty ? path : '$path:${columns.join(',')}',
       ]);
     }
+  }
+
+  /// The relation of [path] whose list names no plain column, with what the
+  /// list names; null when there is none.
+  (String, String)? _closed(String path) {
+    for (var end = path.length; end > 0; end = path.lastIndexOf('.', end - 1)) {
+      final relation = path.substring(0, end);
+      final names = declaration.allowedWithColumns[relation];
+      if (names != null && names.isNotEmpty && _listed(relation).isEmpty) {
+        return (relation, names.first);
+      }
+    }
+    return null;
   }
 
   /// The columns listed for relation [path], plain names only.

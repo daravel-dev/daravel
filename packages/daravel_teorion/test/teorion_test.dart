@@ -177,6 +177,20 @@ final class NestedPostFilter extends QueryFilter<Post> {
   };
 }
 
+final class QualifiedPostFilter extends QueryFilter<Post> {
+  @override
+  Map<String, Filter> get filters => const {};
+
+  @override
+  List<String> get allowedWiths => ['author', 'comments'];
+
+  @override
+  Map<String, List<String>> get allowedWithColumns => {
+    'author': ['users.name'],
+    'comments': [],
+  };
+}
+
 /// The same filter, letting a client see the hidden `body`.
 final class OpenPostQueryFilter extends PostQueryFilter {
   @override
@@ -582,6 +596,17 @@ void teorionTests({String? databaseUrl}) {
         containsAll(['score', 'created_at']),
       );
     }
+  });
+
+  test('an entry without a plain column name opens no column', () async {
+    final posts = await list(
+      'withs[]=author&withs[]=comments',
+      QualifiedPostFilter(),
+    ) as ModelCollection<Post>;
+    final post = posts.first.toJson();
+    expect(post, isNot(contains('author')));
+    // An empty list is no list.
+    expect(post, contains('comments'));
   });
 
   test('strict mode refuses relations outside the whitelist', () async {
