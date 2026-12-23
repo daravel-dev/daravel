@@ -12,7 +12,7 @@ part of 'application.dart';
 /// ([StrictReadCacheStore]) and answers a store it cannot read with a
 /// [ServiceUnavailableHttpException]. An entry that is damaged
 /// ([DamagedCacheEntryException]), a file or the value of a database row
-/// ([DatabaseStore.getIntact]), is a revocation all the same, since only
+/// ([DatabaseStore.hasAny]), is a revocation all the same, since only
 /// [add] writes one. A `file` store writes a revocation to the disk before
 /// [add] returns ([FileStore.putDurably]), so that a power failure seldom
 /// takes it back.
@@ -40,6 +40,25 @@ final class CacheJwtDenylist implements JwtDenylist {
   /// The cache store holding them.
   CacheStore get store => _resolved ??= _store();
 
+  /// The key of [jti] in the `cache` table: its hash, which fits the column
+  /// whatever the id is.
+  String _hashKey(String jti) =>
+      '${prefix}sha256:${sha256.convert(utf8.encode(jti))}';
+
+  /// Revokes [jti] in [store], for good without [ttl]: under its hash, and
+  /// under the id itself as well, where the servers of 1.31 and before look
+  /// that run beside this one during a deployment. Those rows, and the
+  /// question for them in [contains], can go once 1.31 is no longer upgraded
+  /// from.
+  Future<void> _addRow(DatabaseStore store, String jti, Duration? ttl) async {
+    await store.putAtLeast(_hashKey(jti), true, ttl: ttl);
+    final plain = '$prefix$jti';
+    // One that the database refuses, or would cut, was never there.
+    if (store.canHold(plain)) {
+      await store.putAtLeast(plain, true, ttl: ttl);
+    }
+  }
+
   /// Revokes [jti]; a [ServiceUnavailableHttpException] when the store does
   /// not take it. The token may still be good then, so a logout must not
   /// answer as if it were done: the client tries again.
@@ -63,6 +82,7 @@ final class CacheJwtDenylist implements JwtDenylist {
     final key = '$prefix$jti';
     await ServiceUnavailableHttpException.guard(
       () => switch (store) {
+        DatabaseStore() => _addRow(store, jti, forever ? null : left),
         FileStore() => store.putDurably(key, true, ttl: forever ? null : left),
         _ when forever => store.forever(key, true),
         _ => store.put(key, true, ttl: left),
@@ -80,8 +100,10 @@ final class CacheJwtDenylist implements JwtDenylist {
     final store = this.store;
     // One wait: every request with a token asks.
     try {
+      if (store is DatabaseStore) {
+        return await store.hasAny([_hashKey(jti), key]);
+      }
       final revoked = await switch (store) {
-        DatabaseStore() => store.getIntact(key),
         StrictReadCacheStore() => store.getStrict(key),
         _ => store.get(key),
       };
@@ -91,8 +113,7 @@ final class CacheJwtDenylist implements JwtDenylist {
     } on Exception catch (error, stack) {
       // A store around it (tags) may keep entries of its own there, which
       // say nothing about this token.
-      if (error is DamagedCacheEntryException &&
-          (store is FileStore || store is DatabaseStore)) {
+      if (error is DamagedCacheEntryException && store is FileStore) {
         return true;
       }
       Error.throwWithStackTrace(

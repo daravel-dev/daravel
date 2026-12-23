@@ -1052,6 +1052,10 @@ final class FileStore
   static const String _locksName = 'locks';
   static const String _mutexName = 'mutex';
 
+  /// The lock file of the forgets that go one after the other (Windows and
+  /// macOS), beside the mutexes of the keys.
+  static const String _forgetName = 'forget.lock';
+
   /// Runs [body] holding the OS mutex of the lock [name] (apart from the
   /// mutex of a key of the same name).
   Future<T> _lockExclusive<T>(String name, Future<T> Function() body) async =>
@@ -1421,7 +1425,9 @@ final class FileStore
   /// cannot be deleted for that moment: the delete is tried again, as
   /// [_replace] does, and an error past [_replaceTimeout]. Taken for "already
   /// gone", it let `forget` answer true and leave the entry (#617).
-  /// Whether this call deleted [file]: of several at once, one alone did.
+  ///
+  /// Whether this call deleted [file]: of several at once, one alone did,
+  /// except on Windows ([_deleteInTurn]) and macOS ([debugDeletesInTurn]).
   static Future<bool> _delete(File file) async {
     final waited = Stopwatch()..start();
     for (var wait = 1; ; wait = min(wait * 2, 20)) {
@@ -1448,6 +1454,117 @@ final class FileStore
     final code = error.osError?.errorCode;
     return (Platform.isWindows || debugTreatAsWindows) &&
         (code == 5 || code == 32);
+  }
+
+  /// Whether several deletes of one file at the same moment can all succeed
+  /// here, as on macOS, so that [forget] makes them [oneAtATime]. Windows,
+  /// where they can too, has a way of its own ([_deleteInTurn]).
+  @visibleForTesting
+  static bool debugDeletesInTurn = Platform.isMacOS;
+
+  /// The last call of [oneAtATime] in this isolate, per lock file.
+  static final Map<String, Future<void>> _turns = <String, Future<void>>{};
+
+  /// Runs [body] while no other call for the same [lock] file does, in this
+  /// isolate, another one or another process; an error when that takes longer
+  /// than [timeout]. Also for the session files of `daravel_session`.
+  ///
+  /// The calls of this isolate queue first, so one of them at a time has the
+  /// file open. A [FileMutex], not the lock of a [RandomAccessFile]: except on
+  /// Windows that one belongs to the process, and its isolates share it.
+  @internal
+  static Future<T> oneAtATime<T>(
+    File lock,
+    Future<T> Function() body, {
+    Duration timeout = _lockTimeout,
+  }) async {
+    final previous = _turns[lock.path];
+    final done = Completer<void>();
+    final turn = _turns[lock.path] = done.future;
+    try {
+      await previous;
+      final mutex = await FileMutex.open(lock);
+      try {
+        if (!await mutex.lock(timeout)) {
+          throw FileSystemException(
+            'The lock file was held for longer than $timeout',
+            lock.path,
+          );
+        }
+        return await body();
+      } finally {
+        await mutex.close();
+      }
+    } finally {
+      done.complete();
+      if (identical(_turns[lock.path], turn)) {
+        unawaited(_turns.remove(lock.path));
+      }
+    }
+  }
+
+  /// [_delete] on Windows, where two deletes of one file at the same moment
+  /// can both succeed: they go one after the other, also from other isolates
+  /// and processes, so one alone answers true.
+  ///
+  /// Each holds the byte of its key ([hash]) in one lock file for all keys: a
+  /// file per key would stay for every key ever forgotten. Windows locks bytes
+  /// past the end of a file, per handle, and releases them when a process
+  /// ends. The turn is not the key's mutex ([_exclusive]), and nothing else is
+  /// locked while it is held.
+  ///
+  /// A file that a reader has open cannot be deleted for that moment. That is
+  /// tried again; it is not "already gone", which would leave the entry. The
+  /// whole call gives up after [_replaceTimeout].
+  Future<bool> _deleteInTurn(File file, String hash) async {
+    final turns = File(p.join(directory, _mutexName, _forgetName));
+    final byte = int.parse(hash.substring(0, 8), radix: 16);
+    RandomAccessFile? handle;
+    for (var attempt = 1; handle == null; attempt++) {
+      try {
+        await turns.parent.create(recursive: true);
+        handle = await turns.open(mode: FileMode.append);
+      } on FileSystemException {
+        if (attempt >= _attempts) {
+          rethrow;
+        }
+      }
+    }
+    try {
+      // A Stopwatch, not Clock.now(): a test that freezes the clock still
+      // gives up.
+      final waited = Stopwatch()..start();
+      while (true) {
+        try {
+          await handle.lock(FileLock.exclusive, byte, byte + 1);
+          break;
+        } on FileSystemException {
+          if (!await file.exists()) {
+            return false; // The one before deleted it.
+          }
+          if (waited.elapsed > _replaceTimeout) {
+            rethrow;
+          }
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 1));
+      }
+      for (var wait = 1; ; wait = min(wait * 2, 20)) {
+        try {
+          await debugDeleteFile(file);
+          return true;
+        } on FileSystemException catch (error) {
+          if (!_busy(error)) {
+            return false; // Already gone.
+          }
+          if (waited.elapsed > _replaceTimeout) {
+            rethrow;
+          }
+        }
+        await Future<void>.delayed(Duration(milliseconds: wait));
+      }
+    } finally {
+      await handle.close();
+    }
   }
 
   @override
@@ -1593,6 +1710,18 @@ final class FileStore
 
   @override
   Future<bool> forget(String key) async {
+    if (!debugDeletesInTurn) {
+      return _forget(key);
+    }
+    final type = await FileSystemEntity.type(_path(key), followLinks: false);
+    return type != FileSystemEntityType.notFound &&
+        await oneAtATime(
+          File(p.join(directory, _mutexName, _forgetName)),
+          () => _forget(key),
+        );
+  }
+
+  Future<bool> _forget(String key) async {
     final path = _path(key);
     // Whatever is there: a link that leads nowhere does not "exist".
     switch (await FileSystemEntity.type(path, followLinks: false)) {
@@ -1607,7 +1736,10 @@ final class FileStore
           return false;
         }
       default:
-        return _delete(File(path));
+        final file = File(path);
+        return Platform.isWindows
+            ? _deleteInTurn(file, _hash(key))
+            : _delete(file);
     }
     return true;
   }
@@ -2143,8 +2275,9 @@ final class DatabaseStore
   Future<Object?> getIntact(
     String key, {
     Object? Function(String text)? foreign,
+    bool lock = false,
   }) async {
-    final row = await _row(key);
+    final row = await _row(key, lock: lock);
     if (row == null) {
       return null;
     }
@@ -2205,6 +2338,7 @@ final class DatabaseStore
 
   @override
   Future<void> put(String key, Object? value, {Duration? ttl}) async {
+    _checkKey(key, table);
     await db
         .table(table, connection: connection)
         .upsert(
@@ -2220,9 +2354,70 @@ final class DatabaseStore
 
   @override
   Future<void> putMany(Map<String, Object?> values, {Duration? ttl}) async {
+    // All of them or none: before the first is written.
+    for (final key in values.keys) {
+      _checkKey(key, table);
+    }
     for (final e in values.entries) {
       await put(e.key, e.value, ttl: ttl);
     }
+  }
+
+  /// Whether the `key` column takes [key] as it is. SQLite goes by no length;
+  /// PostgreSQL has no text with U+0000.
+  @internal
+  bool canHold(String key) => switch (db.dialectOf(connection)) {
+    .sqlite => true,
+    .postgres => key.runes.length <= _maxKeyLength && !key.contains('\u0000'),
+    _ => key.runes.length <= _maxKeyLength,
+  };
+
+  /// [put] that keeps the end of the row it finds when that is the later one,
+  /// for a [key] that [canHold] admits.
+  @internal
+  Future<void> putAtLeast(
+    String key,
+    Object? value, {
+    required Duration? ttl,
+  }) async {
+    final executor = await db.executor(connection);
+    final grammar = QueryGrammar.forDialect(executor.dialect);
+    final insert = grammar.compileUpsert(
+      table,
+      [
+        {'key': key, 'value': _encode(value), 'expiration': _expiration(ttl)},
+      ],
+      const ['key'],
+      const ['value'],
+    );
+    final end = grammar.wrap('expiration');
+    final later = executor.dialect == .sqlite ? 'MAX' : 'GREATEST';
+    await executor.execute(
+      '${insert.sql}, $end = $later(${grammar.wrap('$table.expiration')}, '
+      '${grammar.excludedValue('expiration')})',
+      insert.bindings,
+    );
+    await _lotteryPrune(table);
+  }
+
+  /// Whether there is a row that has not ended under one of [keys], whatever
+  /// its value: one that is damaged was written as well.
+  @internal
+  Future<bool> hasAny(List<String> keys) async {
+    // The question for a key that PostgreSQL cannot have is an error. One
+    // that is only long is asked for: the column may have been widened.
+    final possible = db.dialectOf(connection) == .postgres
+        ? [
+            for (final key in keys)
+              if (!key.contains('\u0000')) key,
+          ]
+        : keys;
+    return possible.isNotEmpty &&
+        await db
+            .table(table, connection: connection)
+            .whereIn('key', possible)
+            .where('expiration', '>', _now)
+            .exists();
   }
 
   @override
@@ -2324,9 +2519,9 @@ final class DatabaseStore
   }
 
   /// Refuses a [key] longer than the column of [into] holds: PostgreSQL
-  /// would refuse it with an error read as "taken" before, and MySQL's
-  /// `INSERT IGNORE` (`insertOrIgnore`) would cut it to 255 characters and
-  /// store it under another key.
+  /// would refuse it with an error read as "taken" before, and MySQL without
+  /// a strict mode, or with `INSERT IGNORE` (`insertOrIgnore`), would cut it
+  /// to 255 characters and store it under another key.
   static void _checkKey(String key, String into) {
     if (key.runes.length > _maxKeyLength) {
       throw ArgumentError.value(

@@ -173,6 +173,41 @@ void main() {
     );
   }
 
+  test(
+    'an id of any length is revoked in the cache table, and not for '
+    'less than it was',
+    tags: 'security',
+    () async {
+      final app = await worker(
+        LocalCoordinatorChannel(createStandardCoordinator()),
+        env: {'CACHE_STORE': 'database'},
+      );
+      await app.run(() => App.make<Migrator>().run());
+      final start = DateTime.now().toUtc();
+      Clock.fake(start);
+      addTearDown(Clock.restore);
+      await app.run(() async {
+        final list = Auth.jwtGuard().denylist!;
+        final long = 'https://id.example/${'x' * 300}';
+        for (final jti in [long, 'Short']) {
+          await list.add(jti, start.add(const Duration(hours: 1)));
+          await list.add(jti, start.add(const Duration(minutes: 1)));
+        }
+        expect(await list.contains('${long}y'), isFalse);
+        // Where 1.31 looks for them, since SQLite goes by no length.
+        for (final jti in [long, 'Short', 'a\u0000b']) {
+          await list.add(jti, start.add(const Duration(hours: 1)));
+          expect(await Cache.has('jwt_denylist:$jti'), isTrue, reason: jti);
+        }
+        Clock.travelTo(start.add(const Duration(minutes: 59)));
+        expect(await list.contains(long), isTrue);
+        expect(await list.contains('Short'), isTrue);
+        Clock.travelTo(start.add(const Duration(minutes: 61)));
+        expect(await list.contains(long), isFalse);
+      });
+    },
+  );
+
   test('the end written to the cache table fits its 32-bit column', () async {
     final app = await worker(
       LocalCoordinatorChannel(createStandardCoordinator()),

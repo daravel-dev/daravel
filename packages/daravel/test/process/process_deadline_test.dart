@@ -133,7 +133,10 @@ void main() {
   });
 
   test('nothing of a timed-out command is left open', () async {
-    int descriptors() => io.Directory('/proc/self/fd').listSync().length;
+    // Counted by name alone: another test file in this process may close one
+    // of its own before a look at it, which is an error then.
+    int descriptors() =>
+        io.Directory('/proc/self/fd').listSync(followLinks: false).length;
     await Process.run(['true']);
     final before = descriptors();
     final errors = await unhandled(() async {

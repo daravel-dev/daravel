@@ -139,7 +139,7 @@ dinamai `passwordKey`, yang dikeluarkan Daravel sebagai tambahan:
 `passwordKey` tidak pernah menjadi kolom pencarian.
 
 ## JWT
-<!-- sha256:dd0b6cb18e7b -->
+<!-- sha256:7e851d1e367c -->
 
 `Auth.issueJwt(user)` menandatangani token HS256 dengan `JWT_SECRET` (atau
 `APP_KEY`), atau EdDSA atau ES256 dengan `JWT_PUBLIC_KEY` / `JWT_PRIVATE_KEY`.
@@ -172,7 +172,14 @@ dari masa berlaku token dikali jumlah logout per detik, atau pakai
 `database` atau Redis. Id token tanpa `exp`, yang hanya lolos bila
 `JWT_REQUIRED_CLAIMS` tidak memuat `exp`, disimpan selamanya, jadi id
 semacam itu terus bertambah. Store `database` menyimpan id paling lama sampai
-18 Januari 2038, mendekati batas kolom `expiration`-nya.
+18 Januari 2038, mendekati batas kolom `expiration`-nya. Id dengan panjang dan
+karakter apa pun diterima, juga dari token yang ditandatangani penerbit lain:
+satu pencabutan adalah dua baris di tabel `cache`, satu di bawah hash id-nya,
+dan satu di bawah id itu sendiri untuk server rilis sebelumnya selama
+deployment. PostgreSQL, MySQL, dan MariaDB tidak bisa memuat baris kedua untuk
+id yang bersama prefix-nya (`CACHE_PREFIX` dan `jwt_denylist:`) lebih dari 255
+karakter: pencabutan seperti itu berlaku di semua server setelah tidak ada lagi
+server rilis sebelumnya.
 
 > **`dartisan cache:clear` dan `Cache.flush()` juga menghapus id yang sudah
 > dicabut** bila `CACHE_STORE` adalah `file`, `database`, `redis`, atau

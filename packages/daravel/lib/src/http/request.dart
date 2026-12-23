@@ -836,6 +836,14 @@ final class Request {
   @internal
   bool handlerBegan = false;
 
+  /// Set once `RouteEntry.idempotent()` refused this request for now, before
+  /// its handler. A transaction around the route can be lost by then (a
+  /// deadlock), and fails for itself while the refusal is on its way: this
+  /// tells its errors, which are answered as the refusal, a `503`. Any other
+  /// error is one of its own.
+  @internal
+  bool Function(Object error)? lostWithRefusal;
+
   /// First value of header [name].
   String? header(String name) => headers.first(name);
 

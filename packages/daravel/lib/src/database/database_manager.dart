@@ -1791,7 +1791,7 @@ final class DatabaseManager {
 /// savepoint's rollback (a deadlock), and `attempts:` retries for that.
 /// Not an [Exception] (no [TransactionFailure]): a later query of the body
 /// would throw it wrapped in a [QueryException].
-final class _TransactionGone extends StateError {
+final class _TransactionGone extends StateError implements LostTransaction {
   _TransactionGone(super.message, this.cause);
 
   final Object cause;

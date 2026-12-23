@@ -16,7 +16,7 @@ await Queue.dispatch(const PublishPost(1)).onQueue('posts');
 <!-- /include -->
 
 ## Cache
-<!-- sha256:7224111fb10e -->
+<!-- sha256:667f7e307e24 -->
 
 Store: `process` (bawaan: dibagi semua isolate server melalui
 coordinator), `memory` (per isolate, LRU), `file`, dan `database` (tabel
@@ -44,8 +44,9 @@ galat, sedangkan Laravel menjawab `false`; store `memory`,
 bukan angka sebagai 0. Itu termasuk string `'5'`, yang dihitung 5 oleh store
 array dan file Laravel.
 Kolom `key` dan `owner` lock pada store `database` menampung 255 karakter:
-`acquireLock`, `add`, dan `increment` menolak kunci yang lebih panjang
-dengan `ArgumentError`, penulisan lain gagal dengan `QueryException`. Nilai
+kunci yang lebih panjang, termasuk `CACHE_PREFIX`, ditolak dengan
+`ArgumentError` oleh setiap penulisan kecuali `touch` dan `replace`, yang
+tidak menemukan apa-apa di bawahnya (pakai hash dari kunci yang panjang). Nilai
 cache tidak dibagi antara Laravel dan Daravel (masing-masing punya
 serialisasi sendiri): beri masing-masing `CACHE_PREFIX` sendiri pada tabel
 bersama.

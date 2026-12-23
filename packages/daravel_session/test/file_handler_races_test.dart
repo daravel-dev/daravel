@@ -15,6 +15,18 @@ Future<void> _sweep(String directory) async {
   }
 }
 
+const Duration _day = Duration(days: 1);
+
+/// Removes the 200 sessions from [start] on; the ones this call ended.
+Future<List<String>> _removeAll(String path, DateTime start) async {
+  final handler = FileSessionHandler(path, lifetime: _day);
+  await Future<void>.delayed(start.difference(DateTime.now()));
+  return [
+    for (var i = 0; i < 200; i++)
+      if (await handler.remove('session$i')) 'session$i',
+  ];
+}
+
 /// SG-1: the file driver's `read` and `destroy` race the sweep of another
 /// isolate (or process, or Laravel's) without failing the request; the
 /// sweep leaves dotfiles alone; `gcBatch` must be at least 1.
@@ -63,6 +75,58 @@ void main() {
       reason: 'every session is gone, and no temporary file is left',
     );
   }, timeout: const Timeout(Duration(minutes: 3)));
+
+  test('of two removes at once one alone is true', () async {
+    final [one, two] = [
+      for (var i = 0; i < 2; i++)
+        FileSessionHandler(dir.path, lifetime: const Duration(hours: 2)),
+    ];
+    for (var i = 0; i < 300; i++) {
+      await one.write('session', 'a:0:{}');
+      final done = await Future.wait([
+        one.remove('session'),
+        two.remove('session'),
+      ]);
+      expect(done..sort((a, b) => a ? -1 : 1), [true, false], reason: '$i');
+    }
+    expect(await one.remove('session'), isFalse);
+    // Windows has one file for the order of all removes, a dotfile: neither
+    // sweep, Laravel's or this one, takes it for a session.
+    expect(
+      dir.listSync().map((file) => p.basename(file.path)),
+      everyElement(startsWith('.')),
+    );
+  }, timeout: const Timeout(Duration(minutes: 2)));
+
+  test('of three isolates one alone removes a session', () async {
+    final path = dir.path;
+    final handler = FileSessionHandler(path, lifetime: _day);
+    for (var i = 0; i < 200; i++) {
+      await handler.write('session$i', 'a:0:{}');
+    }
+    final start = DateTime.now().add(const Duration(seconds: 1));
+    final won = await Future.wait([
+      for (var i = 0; i < 3; i++) Isolate.run(() => _removeAll(path, start)),
+    ]);
+    expect(
+      won.expand((ids) => ids).toList()..sort(),
+      [for (var i = 0; i < 200; i++) 'session$i']..sort(),
+    );
+  }, timeout: const Timeout(Duration(minutes: 2)));
+
+  test('a session that is being read is removed all the same', () async {
+    final handler = FileSessionHandler(
+      dir.path,
+      lifetime: const Duration(hours: 2),
+    );
+    await handler.write('session', 'a:0:{}');
+    final reader = File(p.join(dir.path, 'session')).openSync();
+    final removed = handler.remove('session');
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+    reader.closeSync();
+    expect(await removed, isTrue);
+    expect(await handler.read('session'), isNull);
+  });
 
   test('a missing session reads as null and destroys quietly', () async {
     final handler = FileSessionHandler(

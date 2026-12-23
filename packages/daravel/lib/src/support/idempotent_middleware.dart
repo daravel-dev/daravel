@@ -6,7 +6,9 @@ import 'package:crypto/crypto.dart';
 import '../auth/auth_manager.dart';
 import '../auth/contracts.dart';
 import '../cache/cache.dart';
+import '../cache/stores.dart';
 import '../database/database_manager.dart';
+import '../database/query_executor.dart';
 import '../foundation/cancellation.dart';
 import '../foundation/container.dart';
 import '../foundation/lock_extensions.dart';
@@ -150,13 +152,16 @@ final class IdempotentMiddleware implements Middleware {
       request.attributes[_bodyAttribute] = body;
 
   /// Takes the place of a damaged record that has ended: nothing has run
-  /// under the key since. A reader takes it for no record, and [_write]
-  /// replaces it, so it never stands for a run nor hides one. Not an empty
-  /// text: a record that was cut off can be that.
+  /// under the key since. A
+  /// reader takes it for no record, and [_write] replaces it, so it never
+  /// stands for a run nor hides one. Not an empty text: a record that was
+  /// cut off can be that.
   static const String _ended = 'ended';
 
   @override
   Future<Response> handle(Request request, Next next) async {
+    // Of the try before, in a transaction with `attempts:`.
+    request.lostWithRefusal = null;
     if (const {'GET', 'HEAD', 'OPTIONS'}.contains(request.method)) {
       return next(request);
     }
@@ -181,6 +186,29 @@ final class IdempotentMiddleware implements Middleware {
     final id = await _identify(request, key, container);
     final fingerprint = await _fingerprint(request);
     final record = 'idempotency:$id';
+    // Now: one that is lost counts as none.
+    final within = switch (cache.store) {
+      final DatabaseStore store => store.db.inTransactionOn(store.connection),
+      _ => false,
+    };
+
+    /// The refusal of a request that may come again at once. What the
+    /// transaction around it fails with then, at the `COMMIT` too, is an
+    /// [Exception] of any driver or client; an [Error] is a mistake of the
+    /// application. One that was lost before has an error of its own.
+    HttpException refusal([
+      int status = 503,
+      String message = 'Service Unavailable',
+    ]) {
+      request.lostWithRefusal = (error) =>
+          error is LostTransaction ||
+          within && error is Exception && error is! HttpException;
+      return HttpException(
+        status,
+        message,
+        headers: const {'retry-after': '1'},
+      );
+    }
 
     Future<T> reach<T>(Future<T> Function() call) async {
       try {
@@ -194,33 +222,31 @@ final class IdempotentMiddleware implements Middleware {
           error: error,
           stackTrace: stackTrace,
         );
-        throw const HttpException(
-          503,
-          'Service Unavailable',
-          headers: {'retry-after': '1'},
-        );
+        throw refusal();
       }
     }
 
     // Strictly, both times: a store may take an error for a miss (Redis
     // does), and here a miss runs the handler. What is there and is no
-    // record is `damage`: it was written after a run.
-    Future<({Map<String, Object?>? stored, String? damage})> look() =>
-        reach(() async {
-          final Object? value;
-          try {
-            value = await cache.getIntact(record);
-          } on DamagedCacheEntryException catch (error) {
-            return (stored: null, damage: '$error');
-          }
-          final stored = _decode(value);
-          return (
-            stored: stored,
-            damage: value != null && value != _ended && stored == null
-                ? 'it is no record of an answer'
-                : null,
-          );
-        });
+    // record is `damage`: it was written after a run. `empty`: no row.
+    Future<({Map<String, Object?>? stored, String? damage, bool empty})> look({
+      bool lock = false,
+    }) => reach(() async {
+      final Object? value;
+      try {
+        value = await cache.getIntact(record, lock: lock);
+      } on DamagedCacheEntryException catch (error) {
+        return (stored: null, damage: '$error', empty: false);
+      }
+      final stored = _decode(value);
+      return (
+        stored: stored,
+        damage: value != null && value != _ended && stored == null
+            ? 'it is no record of an answer'
+            : null,
+        empty: value == null,
+      );
+    });
 
     if ((await look()).stored case final known?) {
       return _replay(request, known, fingerprint);
@@ -229,10 +255,9 @@ final class IdempotentMiddleware implements Middleware {
     final lock = cache.lock('idempotency:lock:$id', ttl: lockFor);
     final held = Stopwatch()..start();
     if (!await reach(lock.acquire)) {
-      throw const HttpException(
+      throw refusal(
         409,
         'A request with this Idempotency-Key is still running.',
-        headers: {'retry-after': '1'},
       );
     }
     var settled = false;
@@ -261,10 +286,30 @@ final class IdempotentMiddleware implements Middleware {
     }
 
     try {
-      // The holder before this one may have finished since the first look.
-      final (:stored, :damage) = await look();
+      // The holder before this one may have finished since the first look. A
+      // read in a transaction may not see that; an insert does. It is taken
+      // out again at once: a server of 1.31 would read it as a record. Not
+      // written as one that has ended instead: MySQL lets each prune wait
+      // for such a row until this transaction is over.
+      final free =
+          within &&
+          await reach(() async {
+            final free = await cache.add(record, _ended, ttl: ttl);
+            if (free) {
+              await cache.forget(record);
+            }
+            return free;
+          });
+      final (:stored, :damage, :empty) = free
+          ? (stored: null, damage: null, empty: true)
+          : await look(lock: within);
       if (stored != null) {
         return await _replay(request, stored, fingerprint);
+      }
+      if (within && !free && empty) {
+        // There is a record, and this transaction cannot see it (PostgreSQL
+        // at REPEATABLE READ). The next one does.
+        throw refusal();
       }
       if (damage != null) {
         // A file that was cut off may not tell when it ends. `add` goes by
@@ -293,11 +338,7 @@ final class IdempotentMiddleware implements Middleware {
         // stays in each case. A delete that comes late would take the answer
         // of the request that ran meanwhile.
         if (!await reach(lock.refresh)) {
-          throw const HttpException(
-            503,
-            'Service Unavailable',
-            headers: {'retry-after': '1'},
-          );
+          throw refusal();
         }
       }
       // After a slow read the lock may be gone all the same (the isolate
@@ -309,11 +350,7 @@ final class IdempotentMiddleware implements Middleware {
           'Idempotency: the cache store was so slow that the lock of a '
           'request expired before it ran; it was refused.',
         );
-        throw const HttpException(
-          503,
-          'Service Unavailable',
-          headers: {'retry-after': '1'},
-        );
+        throw refusal();
       }
       running = true;
       // A transaction around the route may try it again: what the handler

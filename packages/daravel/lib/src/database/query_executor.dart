@@ -383,6 +383,11 @@ abstract interface class TransactionFailure implements Exception {
   Object get cause;
 }
 
+/// Internal: the error of a transaction that the database ended under its
+/// body. No application error implements it.
+@internal
+abstract interface class LostTransaction {}
+
 /// A driver that recognises its own transient errors (deadlocks, lock
 /// timeouts), so `DB.transaction(attempts: n)` retries them.
 abstract interface class RetryableErrors {
