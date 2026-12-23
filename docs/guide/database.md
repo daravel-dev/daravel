@@ -1721,6 +1721,11 @@ as an invalid column is. An update keeps the other keys and the JSON type of the
 value, also on a `NULL` column. A nested path needs its parent on PostgreSQL and
 MySQL, as in Laravel; SQLite creates it.
 
+`whereJsonContains` takes a value, a list whose every element must be there
+(`['admin', 'editor']`), or a map that must be part of the object
+(`{'address': {'city': 'Bandung'}}`), on SQLite too. A row whose column or path
+is `NULL` matches neither it nor its negation (`not: true`).
+
 A whole column takes a `Map` as JSON on every driver, in `insert`, `update`,
 `upsert` and bindings, so the same line stores the same thing on SQLite in
 tests and on MySQL in production:

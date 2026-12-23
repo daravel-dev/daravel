@@ -1818,7 +1818,7 @@ ini bukan jaminan terhadap injection: nilai tetap masuk ke binding, yang
 diperiksa oleh `no_sql_string_interpolation`.
 
 ## Kolom JSON
-<!-- sha256:eaa8e79fc7da -->
+<!-- sha256:36f9beca4bb8 -->
 
 `->` membaca dan menulis di dalam kolom JSON, di semua driver:
 
@@ -1836,6 +1836,12 @@ Path hanya berisi key dan indeks biasa (`items[0]->id`); selain itu adalah error
 sama seperti kolom yang tidak valid. Update mempertahankan key lain dan tipe JSON
 nilainya, juga pada kolom `NULL`. Path bersarang butuh induknya di PostgreSQL dan
 MySQL, sama seperti Laravel; SQLite membuatnya.
+
+`whereJsonContains` menerima sebuah nilai, list yang semua elemennya harus ada
+(`['admin', 'editor']`), atau map yang harus menjadi bagian dari objeknya
+(`{'address': {'city': 'Bandung'}}`), di SQLite juga. Baris yang kolom atau
+path-nya `NULL` tidak cocok dengan kondisi itu maupun kebalikannya
+(`not: true`).
 
 Satu kolom utuh menerima `Map` sebagai JSON di semua driver, pada `insert`,
 `update`, `upsert`, dan binding, sehingga baris yang sama menyimpan hal yang

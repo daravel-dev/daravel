@@ -1811,6 +1811,12 @@ sama seperti kolom yang tidak valid. Update mempertahankan key lain dan tipe JSO
 nilainya, juga pada kolom `NULL`. Path bersarang butuh induknya di PostgreSQL dan
 MySQL, sama seperti Laravel; SQLite membuatnya.
 
+`whereJsonContains` menerima sebuah nilai, list yang semua elemennya harus ada
+(`['admin', 'editor']`), atau map yang harus menjadi bagian dari objeknya
+(`{'address': {'city': 'Bandung'}}`), di SQLite juga. Baris yang kolom atau
+path-nya `NULL` tidak cocok dengan kondisi itu maupun kebalikannya
+(`not: true`).
+
 Satu kolom utuh menerima `Map` sebagai JSON di semua driver, pada `insert`,
 `update`, `upsert`, dan binding, sehingga baris yang sama menyimpan hal yang
 sama di SQLite saat test dan di MySQL saat production:

@@ -1184,7 +1184,58 @@ final class SqliteQueryGrammar extends QueryGrammar {
     if (kind == 'length') {
       return 'json_array_length(${wrap(column)}) $operator ${c.bind(value)}';
     }
-    return '${not ? 'NOT ' : ''}EXISTS (SELECT 1 FROM json_each(${wrap(column)}) WHERE json_each.value = ${c.bind(value)})';
+    // With its path, not through `json_extract`, which gives a string as
+    // bare text that is no JSON.
+    final (target, path) = column.contains('->')
+        ? _jsonParts(column)
+        : (wrap(column), const <String>[]);
+    final json = path.isEmpty
+        ? target
+        : "$target, '${QueryGrammar.jsonPath(path)}'";
+    final candidate = value is Map || value is List
+        ? jsonDecode(jsonEncode(value))
+        : value;
+    // NULL where there is nothing to look in, as PostgreSQL and MySQL
+    // answer: neither the condition nor its negation holds then.
+    return '${not ? 'NOT ' : ''}CASE WHEN ${wrap(column)} IS NOT NULL '
+        'THEN ${_contains(json, 'json_type($json)', candidate, 0, c)} END';
+  }
+
+  /// Whether the JSON at [json] (a value, or a document and a path) of the
+  /// JSON type [type] holds [candidate], as PostgreSQL's `@>` reads it: a
+  /// value among its elements, every element of a list, every key of a map
+  /// with what it holds. [depth] names the `json_each` of each level.
+  String _contains(
+    String json,
+    String type,
+    Object? candidate,
+    int depth,
+    Compilation c,
+  ) {
+    final each = '"__daravel_json_$depth"';
+    String any(String condition) =>
+        'EXISTS (SELECT 1 FROM json_each($json) AS $each WHERE $condition)';
+    String matches(Object? value) => switch (value) {
+      null => "$each.type = 'null'",
+      Map() ||
+      List() => _contains('$each.value', '$each.type', value, depth + 1, c),
+      _ => '$each.value = ${c.bind(value)}',
+    };
+    // A CASE, so that text which is no JSON of its own is never read as it.
+    String all(String expected, List<String> conditions) => conditions.isEmpty
+        ? "$type = '$expected'"
+        : "CASE WHEN $type = '$expected' "
+              'THEN ${conditions.join(' AND ')} ELSE 0 END';
+    return switch (candidate) {
+      final Map<Object?, Object?> map => all('object', [
+        for (final MapEntry(:key, :value) in map.entries)
+          any('$each.key = ${c.bind('$key')} AND ${matches(value)}'),
+      ]),
+      final List<Object?> list => all('array', [
+        for (final value in list) any(matches(value)),
+      ]),
+      _ => any(matches(candidate)),
+    };
   }
 
   @override
@@ -1239,7 +1290,8 @@ final class PostgresQueryGrammar extends QueryGrammar {
   ) {
     var sql = "coalesce($column::jsonb, '{}'::jsonb)";
     for (final (path, value) in values) {
-      final keys = _keys(path).join(',');
+      // Quoted: a bare `null` in an array literal is NULL.
+      final keys = _keys(path).map((key) => '"$key"').join(',');
       sql = "jsonb_set($sql, '{$keys}', ${c.bind(jsonEncode(value))}::jsonb)";
     }
     return sql;
