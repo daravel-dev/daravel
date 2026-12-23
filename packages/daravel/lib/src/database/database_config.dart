@@ -395,6 +395,7 @@ final class DatabaseConfig implements ConfigSection {
     if (connection.driver == 'pgsql') {
       try {
         PostgresDriver.sslModeFor(connection);
+        PostgresDriver.sharedReadsOption(connection.options['shared_reads']);
       } on ConfigException catch (error) {
         return [ConfigIssue(ConfigIssueLevel.error, error.message)];
       }
@@ -647,6 +648,8 @@ final class DatabaseConfig implements ConfigSection {
           'idle_transaction_timeout': env.maybeString(
             'DB_IDLE_TRANSACTION_TIMEOUT',
           ),
+          // How many short reads may use one connection at once.
+          'shared_reads': env.maybeString('DB_PGSQL_SHARED_READS'),
           // `package` for the client of package:postgres.
           'client': env.maybeString('DB_PGSQL_CLIENT'),
           // How the server may ask for the password, as libpq's

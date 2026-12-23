@@ -36,6 +36,12 @@ final class PgWriter {
     }
   }
 
+  /// How much is written, for [goBack].
+  int get length => _at;
+
+  /// Forgets what was written after [length].
+  void goBack(int length) => _at = length;
+
   /// What was written; valid until the next [clear].
   Uint8List get written => Uint8List.sublistView(_bytes, 0, _at);
 
@@ -252,6 +258,13 @@ final class PgWriter {
     ...[0x43, 0, 0, 0, 6, 0x50, 0],
     ...[0x53, 0, 0, 0, 4],
   ]);
+
+  /// Closes the portal without a name, which need not be there: the server
+  /// says so, and does nothing.
+  void closePortal() => _raw(_closePortal);
+  static final Uint8List _closePortal = Uint8List.fromList(
+    const [0x43, 0, 0, 0, 6, 0x50, 0], //
+  );
 
   /// Terminate.
   void terminate() => _raw(Uint8List.fromList(const [0x58, 0, 0, 0, 4]));

@@ -118,6 +118,7 @@ final class PgSettings {
     required this.maxConnections,
     required this.onOpen,
     this.keptStatements = 0,
+    this.sharedReads = 0,
     this.requireAuth,
   });
 
@@ -132,6 +133,10 @@ final class PgSettings {
   /// How many statements a connection prepares by name and keeps; 0 for none.
   /// Only `PgWirePool` does.
   final int keptStatements;
+
+  /// How many short reads may use one connection at once; less than 2 for one
+  /// at a time. Only `PgWirePool` shares.
+  final int sharedReads;
 
   /// How the server may ask for the password (`PgAuthPolicy.accepted`). Only
   /// `PgWirePool` asks.
