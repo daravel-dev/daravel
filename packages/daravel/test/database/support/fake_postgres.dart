@@ -259,7 +259,10 @@ final class FakeTransactions {
     final reply = <int>[];
     for (final sql in batch) {
       seen.add('$status $sql');
-      final ends = sql == 'COMMIT' || sql == 'ROLLBACK';
+      final ends =
+          sql == 'COMMIT' ||
+          sql == 'ROLLBACK' ||
+          sql.startsWith('PREPARE TRANSACTION');
       final heals = sql.startsWith('ROLLBACK TO');
       if (sql != 'ROLLBACK') {
         ran++;

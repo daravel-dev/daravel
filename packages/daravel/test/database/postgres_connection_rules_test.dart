@@ -150,6 +150,23 @@ void main() {
     return connection;
   }
 
+  test('Nothing is sent after PREPARE TRANSACTION in a body', () async {
+    final server = FakeTransactions();
+    final connection = await connected(server);
+    const prepare = "PREPARE TRANSACTION 'a'";
+    await expectLater(
+      connection.transaction((tx) async {
+        await tx.execute('INSERT 1', const []);
+        await tx.script(prepare);
+        await tx.execute('INSERT 2', const []);
+      }),
+      throwsA(isA<pg.PgException>()),
+    );
+    expect(server.seen, ['I BEGIN', 'T INSERT 1', 'T $prepare']);
+    expect(server.committed, isEmpty);
+    await connection.execute('next', const []);
+  });
+
   group('What cannot be sent fails within its own call:', () {
     test('a savepoint with a NUL in its name', () async {
       final server = FakeTransactions();

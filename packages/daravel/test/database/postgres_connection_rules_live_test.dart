@@ -177,6 +177,17 @@ void main() {
         for (final isScript in [true, false]) {
           test('$end as a ${isScript ? 'script' : 'statement'}', () async {
             final db = await open();
+            if (end.startsWith('PREPARE') &&
+                (await eye.select('SHOW max_prepared_transactions'))
+                        .single
+                        .values
+                        .single ==
+                    '0') {
+              // As PostgreSQL comes; the server of a test runs it always
+              // (postgres_connection_rules_test.dart).
+              markTestSkipped('max_prepared_transactions is 0');
+              return;
+            }
             addTearDown(
               () => eye
                   .execute("ROLLBACK PREPARED 'rules'")
