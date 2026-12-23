@@ -191,7 +191,7 @@ final class Masker {
       while (start > from && _isKeyCharacter(source.codeUnitAt(start - 1))) {
         start--;
       }
-      final (open, valueEnd, close) = _value(
+      var (open, valueEnd, close) = _value(
         source,
         value,
         key: source.substring(start, end).toLowerCase(),
@@ -201,6 +201,9 @@ final class Masker {
         from = value;
         continue;
       }
+      if (open.isEmpty) {
+        valueEnd = _withNextKey(pattern, source, value, valueEnd);
+      }
       (out ??= StringBuffer())
         ..write(source.substring(copied, value))
         ..write(open)
@@ -209,6 +212,40 @@ final class Masker {
       copied = from = valueEnd;
     }
     return out == null ? source : '$out${source.substring(copied)}';
+  }
+
+  /// Where the value at [value] ends when it is a sensitive key itself, with
+  /// a value after white space (`Password:` without one, then a line
+  /// `Token: x`): with that value; [valueEnd] otherwise.
+  static int _withNextKey(
+    RegExp pattern,
+    String text,
+    int value,
+    int valueEnd,
+  ) {
+    var start = value;
+    var end = valueEnd;
+    while (true) {
+      var name = start;
+      while (name < text.length && _isKeyCharacter(text.codeUnitAt(name))) {
+        name++;
+      }
+      final next = name == start ? null : _valueStart(text, name);
+      if (next == null || next <= end) {
+        return end;
+      }
+      final key = text.substring(start, name);
+      if (!pattern.hasMatch(key)) {
+        return end;
+      }
+      end = _value(
+        text,
+        next,
+        key: key.toLowerCase(),
+        colon: text.substring(name, next).contains(':'),
+      ).$2;
+      start = next;
+    }
   }
 
   /// Where the value begins of a key that ends at [end], or null when no `:`
@@ -244,7 +281,12 @@ final class Masker {
       final end = _quotedEnd(text, start, inside);
       return (open, end ?? text.length, end == null ? '' : open);
     }
-    if (text.startsWith('[', start) || text.startsWith('{', start)) {
+    if (_phpType.matchAsPrefix(text, start) case final Match type) {
+      // `string(7) "x"`, `Array ( [0] => x )`: the value is what follows.
+      final (_, end, _) = _value(text, type.end, key: key, colon: colon);
+      return ('', end, '');
+    }
+    if (start < text.length && _closing(text.codeUnitAt(start)) != null) {
       return ('', _tokenEnd(text, _bracketsEnd(text, start)), '');
     }
     if (text.startsWith(_pemBegin, start)) {
@@ -252,10 +294,14 @@ final class Masker {
       final end = last < 0 ? -1 : text.indexOf('-----', last + _pemEnd.length);
       return ('', end < 0 ? text.length : end + 5, '');
     }
-    final token = _tokenEnd(text, start);
     if (key.contains('cookie') &&
-        (colon || text.substring(start, token).contains('='))) {
-      return ('', _cookieEnd(text, start, header: colon), '');
+        (colon || _cookieName.matchAsPrefix(text, start) != null)) {
+      // Headers of one name may be joined to one, but `cookies: 3, id=7` are
+      // two fields.
+      final joined =
+          key.endsWith('cookie') &&
+          _cookieName.matchAsPrefix(text, start) != null;
+      return ('', _cookieEnd(text, start, joined: joined), '');
     }
     final header = key.contains('authorization');
     var end = _credentialsEnd(text, start, header: header);
@@ -269,6 +315,15 @@ final class Masker {
     }
     return ('', end, '');
   }
+
+  /// The type that PHP's `var_dump`, `print_r` and `var_export` write before
+  /// a string or a list.
+  static final RegExp _phpType = RegExp(
+    r'(?:string\(\d+\)|(?:array|object)\([^()\s]*\)(?:#\d+ \(\d+\))?)'
+    r'\s*(?=["{])'
+    r'|(?:array|[a-z0-9_\\]+ object)\s*(?=\()',
+    caseSensitive: false,
+  );
 
   static const String _pemBegin = '-----BEGIN ';
   static const String _pemEnd = '-----END ';
@@ -348,7 +403,7 @@ final class Masker {
   }
 
   /// Where the pairs of the cookie header at [start] end.
-  static int _cookieEnd(String text, int start, {required bool header}) {
+  static int _cookieEnd(String text, int start, {required bool joined}) {
     var end = start;
     var i = start;
     while (true) {
@@ -359,7 +414,7 @@ final class Masker {
       end = part.end;
       final next =
           _nextCookie.matchAsPrefix(text, end) ??
-          (header ? _joinedCookie.matchAsPrefix(text, end) : null);
+          (joined ? _joinedCookie.matchAsPrefix(text, end) : null);
       if (next == null) {
         return end;
       }
@@ -367,15 +422,18 @@ final class Masker {
     }
   }
 
+  /// `name=` of a pair.
+  static final RegExp _cookieName = RegExp(r'[A-Za-z0-9!#$%*+.^_|~-]+=');
+
   /// A pair or an attribute, whose date holds a comma and spaces.
   static final RegExp _cookiePart = RegExp(
     r'expires=[a-z]{3,9}, [0-9a-z: -]{10,30}?(?:gmt|utc)'
-    r'|[^\s;,="]+="[^"]*"|[^\s;,]+',
+    r'|[^\s;,="]+="[^"\r\n]*"|[^\s;,]+',
     caseSensitive: false,
   );
   static final RegExp _nextCookie = RegExp(r'[ \t]*;(?:[ \t]|\r?\n[ \t])*');
   static final RegExp _joinedCookie = RegExp(
-    r'[ \t]*,[ \t]*(?=[A-Za-z0-9!#$%&*+.^_|~-]+=)',
+    r'[ \t]*,[ \t]*(?=[A-Za-z0-9!#$%*+.^_|~-]+=)',
   );
 
   /// Where the quoted string or the token at [start] ends.
@@ -449,27 +507,47 @@ final class Masker {
     return null;
   }
 
+  /// The bracket that closes [c], or null when it opens none.
+  static int? _closing(int c) => switch (c) {
+    0x28 => 0x29,
+    0x5B => 0x5D,
+    0x7B => 0x7D,
+    _ => null,
+  };
+
   /// Where the bracket at [start] is closed; the end of [text] when it is
-  /// not. Brackets inside `"` strings do not count.
+  /// not. Brackets in a string do not count, nor do those of another kind.
+  /// A `'` opens a string unless it stands in a word (`don't`) or is never
+  /// closed.
   static int _bracketsEnd(String text, int start) {
+    final open = text.codeUnitAt(start);
+    final close = _closing(open);
     var depth = 0;
     var escape = start;
+    var apostrophes = true;
     for (var i = start; i < text.length; i++) {
-      switch (text.codeUnitAt(i)) {
-        case 0x5C:
-          continue;
-        case 0x5B || 0x7B:
-          depth++;
-        case 0x5D || 0x7D:
-          if (--depth == 0) {
-            return i + 1;
-          }
-        case 0x22:
-          final end = _quotedEnd(text, escape, i + 1);
-          if (end == null) {
-            return text.length;
-          }
+      final c = text.codeUnitAt(i);
+      if (c == 0x5C) {
+        continue;
+      }
+      if (c == open) {
+        depth++;
+      } else if (c == close) {
+        if (--depth == 0) {
+          return i + 1;
+        }
+      } else if (c == 0x22 ||
+          (c == 0x27 &&
+              apostrophes &&
+              !_isKeyCharacter(text.codeUnitAt(escape - 1)))) {
+        final end = _quotedEnd(text, escape, i + 1);
+        if (end != null) {
           i = end - 1;
+        } else if (c == 0x22) {
+          return text.length;
+        } else {
+          apostrophes = false;
+        }
       }
       escape = i + 1;
     }

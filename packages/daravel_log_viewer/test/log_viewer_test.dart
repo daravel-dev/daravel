@@ -512,6 +512,22 @@ void main() {
           'GET https://h/x?token=a&page=2',
           'GET https://h/x?token=********&page=2',
         ),
+        // As PHP prints it.
+        (
+          '[authorization] => Array\n(\n  [0] => Bearer abc\n)\n[id] => 7',
+          '[authorization] => ********\n[id] => 7',
+        ),
+        (
+          '["password"]=>\n  string(7) "a b" ["id"]=> int(7)',
+          '["password"]=>\n  ******** ["id"]=> int(7)',
+        ),
+        ("{'tokens': ['a]b', 'c'], 'id': 7}", "{'tokens': ********, 'id': 7}"),
+        ("{tokens: [don't, b], id: 7}", '{tokens: ********, id: 7}'),
+        // A key without a value, then one with it.
+        ('Password:\nToken: abc x', 'Password:\n******** x'),
+        ('Cookie:\nAuthorization: Bearer abc', 'Cookie:\n********'),
+        ('cookies: 3, status=200', 'cookies: ********, status=200'),
+        ('Cookie: a="b; c=d\nsay "x"', 'Cookie: ********\nsay "x"'),
         // Nothing to hide.
         ('password=&user=ana', 'password=&user=ana'),
         ('the token was refused', 'the token was refused'),
@@ -581,6 +597,10 @@ void main() {
       for (final text in [
         'a' * 4000000,
         'password' * 50000,
+        'cookie=a="' * 400000,
+        'authorization:a="' * 250000,
+        'Cookie:a="b"' * 300000,
+        "token: ['a " * 40000,
         'password: ' * 50000,
         r'password=\"' * 50000,
         'Authorization: Bearer ' * 25000,
