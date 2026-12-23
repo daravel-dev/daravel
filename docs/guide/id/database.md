@@ -1062,7 +1062,7 @@ MySQL dan MariaDB punya setelan sendiri yang cara kerjanya berbeda:
 [Query baca pendek dalam satu write di MySQL dan MariaDB](#query-baca-pendek-dalam-satu-write-di-mysql-dan-mariadb).
 
 ### Query baca pendek dalam satu write di MySQL dan MariaDB
-<!-- sha256:9927a8283c07 -->
+<!-- sha256:9599d071d0a0 -->
 
 Dengan `DB_MYSQL_SHARED_READS=8`, query baca pendek yang menunggu koneksi
 dikirim bersama: query yang mendapat koneksi membawa sampai tujuh query lain
@@ -1070,7 +1070,7 @@ dalam satu write. Hasilnya dibagikan setelah semua jawaban tiba. Default-nya
 mati, dan setelan ini membantu hanya bila query baca pendek yang datang
 bersamaan lebih banyak dari koneksi di pool. Selama ada koneksi yang bebas,
 tidak ada yang berubah. Dalam pengujian kami dengan 64 request sekaligus, pool
-berisi 10, dan MySQL 8.4, satu isolate memakai CPU 27 sampai 32 % lebih sedikit
+berisi 10, dan MySQL 8.4, satu isolate memakai CPU 27 sampai 31 % lebih sedikit
 untuk satu record beserta penulisnya dan melayani 37 sampai 48 % lebih banyak
 request, dan 12 sampai 15 % lebih sedikit untuk satu halaman berisi 50 dengan
 13 sampai 18 % lebih banyak.

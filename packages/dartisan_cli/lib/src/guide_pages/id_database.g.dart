@@ -1055,7 +1055,7 @@ dalam satu write. Hasilnya dibagikan setelah semua jawaban tiba. Default-nya
 mati, dan setelan ini membantu hanya bila query baca pendek yang datang
 bersamaan lebih banyak dari koneksi di pool. Selama ada koneksi yang bebas,
 tidak ada yang berubah. Dalam pengujian kami dengan 64 request sekaligus, pool
-berisi 10, dan MySQL 8.4, satu isolate memakai CPU 27 sampai 32 % lebih sedikit
+berisi 10, dan MySQL 8.4, satu isolate memakai CPU 27 sampai 31 % lebih sedikit
 untuk satu record beserta penulisnya dan melayani 37 sampai 48 % lebih banyak
 request, dan 12 sampai 15 % lebih sedikit untuk satu halaman berisi 50 dengan
 13 sampai 18 % lebih banyak.

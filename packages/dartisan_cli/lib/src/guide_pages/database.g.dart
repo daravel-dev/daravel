@@ -1002,7 +1002,7 @@ together: the read that gets one takes up to seven others along, in one write.
 Their results are given out when all the answers are there. It is off by
 default, and helps only when more short reads come at once than the pool has
 connections. While a connection is free, nothing changes. In our test with 64
-requests at once, a pool of 10 and MySQL 8.4, an isolate used 27 to 32 % less
+requests at once, a pool of 10 and MySQL 8.4, an isolate used 27 to 31 % less
 CPU for one record with its author and served 37 to 48 % more requests, and 12
 to 15 % less for a page of 50 with 13 to 18 % more.
 
