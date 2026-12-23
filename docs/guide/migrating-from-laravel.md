@@ -206,7 +206,11 @@ with no proxy configuration to change. A `GET /api/orders` in Daravel does
 not turn a `POST /api/orders` into a 405: it still goes to Laravel. Bodies
 stream both ways (uploads and downloads are not held in memory), redirects,
 cookies (every `Set-Cookie`) and compressed bodies pass through as they
-are, and `X-Powered-By` is removed. Laravel receives the client's address in
+are, and `X-Powered-By` is removed. One body is held in memory: a form or
+multipart `POST` to a path that has a `PUT`, `PATCH` or `DELETE` route in
+Daravel is read whole, up to `HTTP_MAX_BODY` or a larger `bodyLimit` of those
+routes, to find its `_method`. With `middleware.methodOverride = false` it
+streams too, and `_method` is no longer read. Laravel receives the client's address in
 `X-Forwarded-For`, `-Proto`, `-Host` and `-Port`, so trust Daravel in its
 `TrustProxies` middleware (`$middleware->trustProxies(at: '127.0.0.1')`).
 If Laravel does not answer, the client gets 502; if it is too slow
