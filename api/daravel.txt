@@ -2025,6 +2025,7 @@ ctor RemoteCoordinatorChannel.new(bulkBuffer:) optional int = defaultBulkBuffer
 ctor RemoteCoordinatorChannel.new(bulkWindow:) optional int = defaultBulkWindow
 ctor RemoteCoordinatorChannel.new(worker:) optional String?
 ctor ReplacingCacheStore.new generative
+ctor ReplacingFailedJobProvider.new generative
 ctor ReplicaLayout.new generative
 ctor ReplicaRestore.new const generative
 ctor ReplicaRestore.new(frames:) required int
@@ -3616,6 +3617,7 @@ lib daravel.dart RelationFactory
 lib daravel.dart RelationToken
 lib daravel.dart RemoteCoordinatorChannel
 lib daravel.dart ReplacingCacheStore
+lib daravel.dart ReplacingFailedJobProvider
 lib daravel.dart ReplicaLayout
 lib daravel.dart ReplicaRestore
 lib daravel.dart ReplicationException
@@ -7220,6 +7222,12 @@ member DatabaseFailedJobProvider.page(upTo:) required int
 member DatabaseFailedJobProvider.prune method -> Future<int>
 member DatabaseFailedJobProvider.prune(0) required Duration
 member DatabaseFailedJobProvider.pruneChunkSize field final int
+member DatabaseFailedJobProvider.replace method -> Future<Object>
+member DatabaseFailedJobProvider.replace(0) required Object
+member DatabaseFailedJobProvider.replace(connection:) required String
+member DatabaseFailedJobProvider.replace(exception:) required String
+member DatabaseFailedJobProvider.replace(payload:) required String
+member DatabaseFailedJobProvider.replace(queue:) required String
 member DatabaseFailedJobProvider.table field final String
 member DatabaseFeatureStore.connection field final String?
 member DatabaseFeatureStore.db field final DatabaseManager
@@ -9876,6 +9884,12 @@ member MemoryFailedJobProvider.page(queue:) optional String?
 member MemoryFailedJobProvider.page(upTo:) required int
 member MemoryFailedJobProvider.prune method -> Future<int>
 member MemoryFailedJobProvider.prune(0) required Duration
+member MemoryFailedJobProvider.replace method -> Future<Object>
+member MemoryFailedJobProvider.replace(0) required Object
+member MemoryFailedJobProvider.replace(connection:) required String
+member MemoryFailedJobProvider.replace(exception:) required String
+member MemoryFailedJobProvider.replace(payload:) required String
+member MemoryFailedJobProvider.replace(queue:) required String
 member MemoryHandler.assertLogged method -> void
 member MemoryHandler.assertLogged(0) required LogLevel
 member MemoryHandler.assertLogged(1) optional Pattern?
@@ -13145,6 +13159,12 @@ member ReplacingCacheStore.replace abstract method -> Future<bool>
 member ReplacingCacheStore.replace(0) required String
 member ReplacingCacheStore.replace(1) required Object?
 member ReplacingCacheStore.replace(ttl:) optional Duration?
+member ReplacingFailedJobProvider.replace abstract method -> Future<Object>
+member ReplacingFailedJobProvider.replace(0) required Object
+member ReplacingFailedJobProvider.replace(connection:) required String
+member ReplacingFailedJobProvider.replace(exception:) required String
+member ReplacingFailedJobProvider.replace(payload:) required String
+member ReplacingFailedJobProvider.replace(queue:) required String
 member ReplicaLayout.generation static method -> String
 member ReplicaLayout.generation(0) required String
 member ReplicaLayout.generation(1) required String
@@ -17394,7 +17414,7 @@ type DatabaseConfig final class implements ConfigSection
 type DatabaseDateTime final class extends DateTime
 type DatabaseDriver abstract interface class implements QueryExecutor
 type DatabaseDriverFactory typedef DatabaseDriver Function(String, ConnectionConfig)
-type DatabaseFailedJobProvider final class implements FailedJobPages, FailedJobProvider
+type DatabaseFailedJobProvider final class implements FailedJobPages, ReplacingFailedJobProvider
 type DatabaseFeatureStore final class implements FeatureStore
 type DatabaseHealthCheck final class implements HealthCheck
 type DatabaseManager final class
@@ -17660,7 +17680,7 @@ type MaxAttemptsExceededException final class extends DaravelException
 type MaxBytesRule final class extends Rule
 type MaxRule final class extends Rule
 type MemoryDisk final class implements TemporaryUploadDisk, TemporaryUrlDisk
-type MemoryFailedJobProvider final class implements FailedJobPages, FailedJobProvider
+type MemoryFailedJobProvider final class implements FailedJobPages, ReplacingFailedJobProvider
 type MemoryHandler final class implements LogHandler
 type MemoryJwtDenylist final class implements JwtDenylist
 type MemoryQueue final class implements AttemptReclaimableQueueDriver, BrowsableQueueDriver, NonDatabaseQueueDriver, WakeableQueueDriver
@@ -17845,6 +17865,7 @@ type RelationFactory typedef Relation<Model> Function()
 type RelationToken <P extends Model, C extends Model> extension type (String) implements Object
 type RemoteCoordinatorChannel final class implements TypedCoordinatorChannel
 type ReplacingCacheStore abstract interface class implements CacheStore
+type ReplacingFailedJobProvider abstract interface class implements FailedJobProvider
 type ReplicaLayout abstract final class
 type ReplicaRestore final class
 type ReplicationException final class extends DaravelException
