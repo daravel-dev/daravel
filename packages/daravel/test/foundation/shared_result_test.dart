@@ -83,6 +83,18 @@ void main() {
       expect(values, [42, 42]);
       await SharedResult<int>(() async => throw StateError('x')).done;
     });
+
+    test('done can be waited for with a limit', () async {
+      final never = SharedResult<int>(() => Completer<int>().future);
+      var late = false;
+      await never.done.timeout(
+        const Duration(milliseconds: 1),
+        onTimeout: () {
+          late = true;
+        },
+      );
+      expect(late, isTrue);
+    });
   });
 
   group('rate limit leases (ProcessRateLimitStore)', () {
