@@ -3,6 +3,7 @@ import 'dart:typed_data';
 
 import 'package:daravel/src/database/postgres/pg_client.dart';
 import 'package:daravel/src/database/postgres/pg_connection.dart';
+import 'package:daravel/src/database/postgres/pg_pool.dart';
 import 'package:daravel/src/database/postgres/pg_statement.dart';
 import 'package:postgres/postgres.dart' as pg;
 import 'package:test/test.dart';
@@ -246,6 +247,43 @@ void main() {
     ]);
     expect(bound, hasLength(2));
     expect(bound[1], bound[0]);
+  });
+
+  group('onOpen that never ends', () {
+    test(
+      'is held to the time for connecting, and gives its place back',
+      () async {
+        final fake = await FakePostgres.start(
+          onBatch: (session, last) => session.send(Reply.trusted),
+        );
+        addTearDown(fake.stop);
+        var opened = 0;
+        final pool = PgWirePool(
+          settings(
+            fake,
+            connectTimeout: const Duration(milliseconds: 200),
+            onOpen: (_) =>
+                opened++ == 0 ? Completer<void>().future : Future<void>.value(),
+          ),
+        );
+        addTearDown(() => pool.close(force: true));
+        const limit = Duration(seconds: 2);
+        await expectLater(
+          pool
+              .withConnection((_) async {})
+              .timeout(limit, onTimeout: () => fail('It waits for ever.')),
+          throwsA(
+            isA<TimeoutException>().having(
+              (e) => e.message,
+              'message',
+              'Failed to acquire connection.',
+            ),
+          ),
+        );
+        await pool.withConnection((_) async {}).timeout(limit);
+        expect(opened, 2);
+      },
+    );
   });
 }
 

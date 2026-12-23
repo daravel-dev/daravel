@@ -333,6 +333,9 @@ final class PgWireConnection implements PgConnection {
   Object? _closeError;
   final Completer<void> _closed = Completer<void>();
 
+  /// Fails with what ended the connection while it opens.
+  final Completer<void> _ended = Completer<void>();
+
   /// `I`, `T` or `E`, of the last ReadyForQuery.
   int _status = _idle;
   static const int _idle = 0x49, _failed = 0x45, _inTransaction = 0x54;
@@ -442,7 +445,9 @@ final class PgWireConnection implements PgConnection {
       await loggedIn.future;
       _loggingIn = null;
       _login = null;
-      await _settings.onOpen(this);
+      // It may wait for something else than this connection, which then ends
+      // without a word to it.
+      await Future.any([_settings.onOpen(this), _ended.future]);
       _session.clear();
     } catch (error) {
       _shut(error);
@@ -2101,6 +2106,9 @@ final class PgWireConnection implements PgConnection {
     if (_loggingIn case final waiting? when !waiting.isCompleted) {
       waiting.completeError(cause, StackTrace.current);
     }
+    _ended
+      ..future.ignore()
+      ..completeError(cause, StackTrace.empty);
     final active = _active;
     _active = null;
     if (active == null || !active.hasCommitted) {
