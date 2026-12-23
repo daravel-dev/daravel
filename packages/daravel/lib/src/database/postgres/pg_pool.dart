@@ -397,7 +397,10 @@ final class PgWirePool implements PgPool {
   }
 
   PgLine _begin(PgWireConnection connection) {
-    final line = PgLine._(connection..beginSharing(), pgNow());
+    final line = PgLine._(
+      connection..beginSharing(hasRoom: (now) => _hasRoom(connection, now)),
+      pgNow(),
+    );
     _lines.add(line);
     // Those first that have waited longer than who needs one alone.
     if (_waiters.firstOrNull case final waiter?) {
@@ -407,6 +410,20 @@ final class PgWirePool implements PgPool {
     _fill();
     return line;
   }
+
+  /// Whether a read would get on at [now] on another connection than [stuck].
+  /// When no other moves either it is the server that is slow, and to cancel
+  /// would only give it more to do.
+  bool _hasRoom(PgWireConnection stuck, int now) =>
+      !_isClosing &&
+      (_free.isNotEmpty ||
+          _taken < _settings.maxConnections ||
+          _lines.any(
+            (line) =>
+                !identical(line.connection, stuck) &&
+                line.connection.takesReads &&
+                line.connection.moves(now),
+          ));
 
   /// The place of one more read, where the fewest are.
   PgLine? _join() {

@@ -32,10 +32,13 @@ abstract final class Reply {
       message('Z', [status.codeUnitAt(0)]);
 
   /// What a server that trusts everybody says first.
-  static List<int> get trusted => [
+  static List<int> get trusted => trustedWith(42);
+
+  /// [trusted], with the [secret] that a cancel request for the session names.
+  static List<int> trustedWith(int secret) => [
     ...authentication(0),
     ...message('S', [...text('server_version'), ...text('17.0')]),
-    ...key(4711, 42),
+    ...key(4711, secret),
     ...ready(),
   ];
 

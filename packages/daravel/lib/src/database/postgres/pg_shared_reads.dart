@@ -2,11 +2,12 @@ import 'dart:math';
 
 import 'pg_alarm.dart';
 
-/// A read that shared a connection was not executed, for certain: it was never
-/// sent, or the server ended the session before. It may go to another
+/// A read that shared a connection has left nothing behind, for certain: it was
+/// never sent, the server ended the session before it came to it, or it was
+/// cancelled for the reads behind it and so undone. It may go to another
 /// connection.
 final class PgNotRun implements Exception {
-  /// Because of [cause]; [wasSent] says which of the two.
+  /// Because of [cause]; [wasSent] says whether the server had it.
   PgNotRun(this.cause, {this.wasSent = false});
 
   /// What happened to the connection.
@@ -28,6 +29,11 @@ final class PgReadHistory {
   /// Once, it may as well have been this process that was held up.
   static const int doubtfulTime = 10 * 1000;
   static const int _memory = 16;
+
+  /// How long others wait behind a read, in microseconds, until they or it go
+  /// to another connection. Far more than [doubtfulTime], for on a busy machine
+  /// short reads take that long too.
+  static const int patience = 50 * 1000;
 
   /// How long a statement that was long runs alone, in microseconds.
   static const int restTime = 1000 * 1000;

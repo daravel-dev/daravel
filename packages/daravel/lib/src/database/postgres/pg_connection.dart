@@ -1278,6 +1278,9 @@ final class PgWireConnection implements PgConnection {
         ..caller = CancellationToken.current;
       reads.waiting.add(call);
       _alarm.by(call.deadline);
+      if (_active case final active?) {
+        _alarm.by(active.begun + PgReadHistory.patience);
+      }
       _planReads(reads);
       return call.done.future;
     }
@@ -1641,6 +1644,7 @@ final class PgWireConnection implements PgConnection {
     var next = never;
     void consider(int deadline) => next = min(next, deadline);
     if (_reads case final reads?) {
+      consider(_readsHeldUp(reads, now));
       consider(_readsLate(reads, now));
       if (reads.sent.isNotEmpty || _isClosed) {
         return next;
@@ -1700,8 +1704,13 @@ final class PgWireConnection implements PgConnection {
   int _givenUp(_Call<Object?> call) =>
       max(call.deadline, call.begun) + _settings.connectTimeout.inMicroseconds;
 
-  /// Asks the server to cancel [call], on a connection of its own.
-  Future<void> _cancel(_Call<Object?> call) => Zone.root.run(() async {
+  /// Asks the server to cancel [call], on a connection of its own. With
+  /// [isForOthers], for the reads sent after it: then they are not to suffer
+  /// when that fails.
+  Future<void> _cancel(
+    _Call<Object?> call, {
+    bool isForOthers = false,
+  }) => Zone.root.run(() async {
     final key = _cancelKey;
     RawSocket? socket;
     var gaveUp = false;
@@ -1727,6 +1736,10 @@ final class PgWireConnection implements PgConnection {
           ..setInt32(4, 80877102);
         request.setAll(8, key);
         call.cancelSent = true;
+        if (isForOthers) {
+          // It may come late, and hit whatever runs by then.
+          isSpent = true;
+        }
         opened.write(request);
         // The server closes it once it has passed the cancel on.
         final ended = Completer<void>();
@@ -1751,7 +1764,7 @@ final class PgWireConnection implements PgConnection {
         await events.cancel();
       }().timeout(limit);
     } catch (_) {
-      if (!call.answered || call.cancelSent) {
+      if (!isForOthers && (!call.answered || call.cancelSent)) {
         // The statement may still be running, or the cancel may still come and
         // hit another: the connection cannot be used again.
         isSpent = true;
@@ -1772,10 +1785,11 @@ final class PgWireConnection implements PgConnection {
   // never sent, for certain, and may go to another connection.
 
   /// From now on several reads may use the connection at once, until
-  /// [endSharing].
-  void beginSharing() {
+  /// [endSharing]. [hasRoom] says whether those behind a slow one would get on
+  /// elsewhere.
+  void beginSharing({bool Function(int now)? hasRoom}) {
     assert(!isBusy && _transaction == null && !isDirty, 'It has a user.');
-    _reads = _Reads();
+    _reads = _Reads(hasRoom ?? (_) => false);
   }
 
   /// The connection has one user at a time again. Nothing may be on its way.
@@ -1866,6 +1880,9 @@ final class PgWireConnection implements PgConnection {
       }
       if (_active != null) {
         _flush(writer);
+        if (reads.sent.isNotEmpty) {
+          _alarm.by(now + PgReadHistory.patience);
+        }
       }
     } finally {
       if (isOuter) {
@@ -1946,6 +1963,13 @@ final class PgWireConnection implements PgConnection {
   }
 
   void _readFinished(_Reads reads, _Call<Object?> call) {
+    if (reads.stops && isSpent && _isStopped(call)) {
+      // By our cancel, or it may as well have been: that undid it.
+      call.error = PgNotRun(
+        TimeoutException('Query timed out.'),
+        wasSent: true,
+      );
+    }
     _nextRead(reads);
     if (!call.isDropped) {
       reads.told.add(call);
@@ -2003,6 +2027,39 @@ final class PgWireConnection implements PgConnection {
         ..complete();
     }
     _tellQuiet(reads);
+  }
+
+  /// Sees to it that nobody waits long behind the read whose turn it is while
+  /// there is room elsewhere; gives the time of the next look. What was not
+  /// sent goes there. Behind what was sent, the server is asked to cancel that
+  /// read: this undoes it, and it runs once more, alone.
+  int _readsHeldUp(_Reads reads, int now) {
+    final active = _active;
+    if (active == null ||
+        active.answered ||
+        reads.stops ||
+        reads.sent.isEmpty && reads.waiting.isEmpty) {
+      return never;
+    }
+    final due = active.begun + PgReadHistory.patience;
+    if (now < due) {
+      return due;
+    }
+    if (!identical(reads.suspect, active)) {
+      // Perhaps this process was held up, and its answer is there unread.
+      reads.suspect = active;
+      return now + 1000;
+    }
+    if (!reads.hasRoom(now)) {
+      return now + PgReadHistory.patience;
+    }
+    active.statement.history.wasLong(now);
+    _takeNoMore(reads, 'a read before it takes long');
+    if (reads.sent.isNotEmpty && identical(active, _active)) {
+      reads.stops = true;
+      unawaited(_cancel(active, isForOthers: true));
+    }
+    return never;
   }
 
   /// Tells those whose time is up, and gives the next deadline.
@@ -2361,6 +2418,17 @@ final class PgWireConnection implements PgConnection {
 
 /// The reads that use a connection at once.
 final class _Reads {
+  _Reads(this.hasRoom);
+
+  /// Whether those that wait would get on elsewhere.
+  final bool Function(int now) hasRoom;
+
+  /// The one that took long when it was last looked at.
+  _Call<Object?>? suspect;
+
+  /// Whether the server was asked to cancel one for those behind it.
+  bool stops = false;
+
   /// Sent, after the one that is being answered, in the order of the answers.
   final ListQueue<_Call<Object?>> sent = ListQueue<_Call<Object?>>();
 
