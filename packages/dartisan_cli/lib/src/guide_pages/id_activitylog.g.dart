@@ -35,15 +35,18 @@ Spatie tetap memakainya. Spatie v5 mengubah tabel ini (`attribute_changes`,
 tanpa `batch_uuid`); paket ini mengikuti v4 (4.x), yang didukung Laravel
 12 bersama v5.
 
-Dengan `ACTIVITY_LOGGER_DB_CONNECTION`, tabelnya dibuat di koneksi itu dan
-rollback menghapusnya di sana; tabel `migrations` tetap di koneksi default.
-Aplikasi yang menjalankan migration ini sebelum memilih koneksi tersebut
-punya tabelnya di koneksi default dan migration-nya sudah tercatat,
-sehingga `migrate` tidak mengerjakan apa pun: mencatat aktivitas lalu
-gagal, dan log menyebut apa yang harus dijalankan. Jalankan `delete from
-migrations where migration = '2026_10_28_000000_create_activity_log_table'`
-di koneksi default, lalu `dartisan migrate`. Tabel lama beserta isinya
-tetap ada sampai Anda memindahkan atau menghapusnya.
+Dengan `ACTIVITY_LOGGER_DB_CONNECTION`, tabelnya dibuat di koneksi itu; tabel
+`migrations` tetap di koneksi default. Rollback menghapus tabel di sana hanya
+bila kosong. Tabel yang berisi baris dibiarkan, karena database itu mungkin
+juga dipakai aplikasi lain, dan log menyebut nama tabel, koneksinya, dan
+perintah untuk menghapusnya. Aplikasi yang menjalankan migration ini sebelum
+memilih koneksi tersebut punya tabelnya di koneksi default dan migration-nya
+sudah tercatat, sehingga `migrate` tidak mengerjakan apa pun: mencatat
+aktivitas lalu gagal, dan log menyebut apa yang harus dijalankan. Jalankan
+`delete from migrations where migration =
+'2026_10_28_000000_create_activity_log_table'` di koneksi default, lalu
+`dartisan migrate`. Tabel lama beserta isinya tetap ada sampai Anda
+memindahkan atau menghapusnya.
 
 ## Mencatat perubahan model
 

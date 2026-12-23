@@ -381,14 +381,15 @@ jobs are read from the queue, a failed job's payload and exception from
 | `redis` | Keys that start with `REDIS_PREFIX` and the hash tag `{daravel:horizon}`, on `HORIZON_STORE_CONNECTION` | `daravel_redis` and `withRedis()`; without it the boot stops | At most `HORIZON_STORE_MAX_PER_STATUS` jobs per status; the counts are kept apart and not cut by that limit |
 
 `CreateHorizonTables` makes its tables on `HORIZON_STORE_CONNECTION` when
-`HORIZON_STORE` is `database`, only those not there yet, and a rollback
-drops them there. The `migrations` table stays on the default connection.
-An application that ran the migration before it chose this connection has
-the tables on the default one and the migration recorded as run, so
-`migrate` has nothing to do: the log then says which connection has no
-tables. Run `delete from migrations where migration =
-'0001_01_01_000010_create_horizon_tables'` on the default connection, then
-`dartisan migrate`. The old tables stay until you drop them.
+`HORIZON_STORE` is `database`, only those not there yet. The `migrations`
+table stays on the default connection. On another connection a rollback drops
+only the tables that are empty. One with rows stays, and the log names it, the
+connection and the statement that drops it. An application that ran the
+migration before it chose this connection has the tables on the default one
+and the migration recorded as run, so `migrate` has nothing to do: the log
+then says which connection has no tables. Run `delete from migrations where
+migration = '0001_01_01_000010_create_horizon_tables'` on the default
+connection, then `dartisan migrate`. The old tables stay until you drop them.
 
 Every store keeps completed and silenced jobs for 60 minutes, failed jobs
 and the jobs of monitored tags for 7 days, and the last 24 snapshots per

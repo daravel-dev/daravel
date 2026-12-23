@@ -60,6 +60,7 @@ void main() {
       // It empties the default connection only, and runs the migration again.
       await App.make<Migrator>().fresh();
       expect(await Activity.query().count(), 1);
+      await Activity.query().delete();
       await App.make<Migrator>().rollback();
       expect(await tableOn('audit'), isFalse);
     });

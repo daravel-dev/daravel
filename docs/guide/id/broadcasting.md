@@ -462,7 +462,7 @@ Laravel (dengan `encryption_master_key_base64`) dan Daravel mengenkripsi
 dengan cara yang sama.
 
 ## Beberapa server
-<!-- sha256:168b57f564fa -->
+<!-- sha256:9773ebb3edca -->
 
 ```dotenv
 REVERB_SCALING_ENABLED=true
@@ -483,14 +483,16 @@ Aplikasi dari `REVERB_APPS`, dari tabel `reverb_apps`, dan dari
 `withBroadcasting(apps:)` dibagi antarserver dengan cara yang sama
 ([Beberapa aplikasi](#beberapa-aplikasi)).
 
-`CreateBroadcastingTables` membuat tabelnya di `REVERB_SCALING_CONNECTION`
-dan rollback menghapusnya di sana; tabel `migrations` tetap di koneksi
-default. Aplikasi yang menjalankan migrasi ini sebelum memilih koneksi
-tersebut punya tabelnya di koneksi default dan migrasinya sudah tercatat,
-sehingga `migrate` tidak mengerjakan apa pun, dan log menyebut bahwa
-tabelnya tidak ada. Jalankan `delete from migrations where migration =
-'0001_01_01_000003_create_broadcasting_tables'` di koneksi default, lalu
-`dartisan migrate`. Tabel lama tetap ada sampai Anda menghapusnya.
+`CreateBroadcastingTables` membuat tabelnya di `REVERB_SCALING_CONNECTION`;
+tabel `migrations` tetap di koneksi default. Di sana rollback hanya menghapus
+tabel yang kosong. Tabel yang berisi baris dibiarkan, dan log menyebut nama
+tabel, koneksinya, dan perintah untuk menghapusnya. Aplikasi yang menjalankan
+migrasi ini sebelum memilih koneksi tersebut punya tabelnya di koneksi default
+dan migrasinya sudah tercatat, sehingga `migrate` tidak mengerjakan apa pun,
+dan log menyebut bahwa tabelnya tidak ada. Jalankan `delete from migrations
+where migration = '0001_01_01_000003_create_broadcasting_tables'` di koneksi
+default, lalu `dartisan migrate`. Tabel lama tetap ada sampai Anda
+menghapusnya.
 
 Anggota presence juga dibagi, berbeda dengan Reverb yang `here`-nya hanya
 memuat anggota di server yang sama: `here`, `member_added` (sekali per

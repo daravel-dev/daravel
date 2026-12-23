@@ -473,13 +473,14 @@ query ten times a second each. The applications of `REVERB_APPS`, of the
 `reverb_apps` table and of `withBroadcasting(apps:)` are shared between the
 servers in the same way ([Several applications](#several-applications)).
 
-`CreateBroadcastingTables` makes its tables on `REVERB_SCALING_CONNECTION`,
-and a rollback drops them there; the `migrations` table stays on the default
-connection. An application that ran the migration before it chose the
-connection has the tables on the default one and the migration recorded as
-run, so `migrate` has nothing to do, and the log says that the tables are
-missing. Run `delete from migrations where migration =
-'0001_01_01_000003_create_broadcasting_tables'` on the default connection,
+`CreateBroadcastingTables` makes its tables on `REVERB_SCALING_CONNECTION`;
+the `migrations` table stays on the default connection. A rollback drops there
+only the tables that are empty. One with rows stays, and the log names it, the
+connection and the statement that drops it. An application that ran the
+migration before it chose the connection has the tables on the default one and
+the migration recorded as run, so `migrate` has nothing to do, and the log
+says that the tables are missing. Run `delete from migrations where migration
+= '0001_01_01_000003_create_broadcasting_tables'` on the default connection,
 then `dartisan migrate`. The old tables stay until you drop them.
 
 Presence members are shared too, unlike Reverb, whose `here` lists only

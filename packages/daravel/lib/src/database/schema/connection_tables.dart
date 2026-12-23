@@ -2,8 +2,10 @@ import 'package:meta/meta.dart';
 
 import '../../foundation/config.dart';
 import '../../foundation/container.dart';
+import '../../logging/logger.dart';
 import '../database_config.dart';
 import '../database_manager.dart';
+import '../query_executor.dart';
 import 'migration.dart';
 import 'schema_builder.dart';
 
@@ -50,12 +52,41 @@ mixin ConnectionTables on Migration {
   Future<void> up(SchemaBuilder schema) async =>
       createTables(await _schema(schema));
 
+  /// Drops [tables]. On a connection of their own only those that are empty:
+  /// that database may be another application's too (Laravel's audit log),
+  /// and `up` keeps a table it finds, so the rows need not be this one's.
   @override
   Future<void> down(SchemaBuilder schema) async {
     final on = await _schema(schema);
     for (final table in tables.reversed) {
-      await on.dropIfExists(table);
+      if (identical(on, schema) || await _isEmpty(on, table)) {
+        await on.dropIfExists(table);
+      }
     }
+  }
+
+  /// Whether [table] on the connection of [on] has no rows, or is not there;
+  /// one that has some is logged, with the statement that drops it.
+  Future<bool> _isEmpty(SchemaBuilder on, String table) async {
+    final connection = _elsewhere;
+    final container = Container.current;
+    try {
+      final db = container.make<DatabaseManager>();
+      if (!await db.table(table, connection: connection).exists()) {
+        return true;
+      }
+    } on QueryException {
+      if (await on.hasTable(table)) {
+        rethrow;
+      }
+      return true;
+    }
+    container.tryMake<Logger>()?.warning(
+      'The rollback of $name left the table [$table] on the connection '
+      '[$connection] ($connectionSetting), because it has rows. To drop it '
+      'with them, run there: ${on.grammar.compileDrop(table)}',
+    );
+    return false;
   }
 
   /// What to do when [error], of a query of [db] on [connection], is one of

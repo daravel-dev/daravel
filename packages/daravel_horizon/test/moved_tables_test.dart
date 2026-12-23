@@ -209,6 +209,87 @@ void _tests(TestServer server) {
     });
   });
 
+  test('up makes the tables, and again changes nothing in them', () async {
+    await within((_) async {
+      final db = App.make<DatabaseManager>();
+      await App.make<Migrator>().run();
+      expect(await tablesOn(db, 'second'), _tables);
+      expect(await tablesOn(db), isEmpty);
+      await seed(db, 'second');
+      // As after an earlier release, whose ledger row is deleted by hand.
+      await db.table('migrations').delete();
+      expect(await App.make<Migrator>().run(), hasLength(3));
+      expect(await tablesOn(db, 'second'), _tables);
+      expect(await counts(db, 'second'), [1, 1, 2]);
+    });
+  });
+
+  test('a rollback drops the empty tables on their connection', () async {
+    await within((logs) async {
+      final db = App.make<DatabaseManager>();
+      await App.make<Migrator>().run();
+      await App.make<Migrator>().rollback();
+      expect(await tablesOn(db, 'second'), isEmpty);
+      expect(logs.records, isEmpty);
+      // One already gone is no failure either.
+      await App.make<Migrator>().run();
+      await db.unprepared('DROP TABLE sessions', 'second');
+      await App.make<Migrator>().rollback();
+      expect(await tablesOn(db, 'second'), isEmpty);
+    });
+  });
+
+  test('a rollback leaves a table with rows on another connection, and the '
+      'log says how to drop it', () async {
+    const kept = ['broadcast_servers', 'horizon_monitored_tags', 'sessions'];
+    await within((logs) async {
+      final db = App.make<DatabaseManager>();
+      final migrator = App.make<Migrator>();
+      await migrator.run();
+      await seed(db, 'second');
+      expect(await migrator.reset(), hasLength(3));
+      expect(await tablesOn(db, 'second'), kept);
+      expect(await counts(db, 'second'), [1, 1, 2]);
+      expect(await db.table('migrations').count(), 0);
+      final said = [for (final record in logs.records) record.message];
+      expect(said, hasLength(3));
+      final quote = server.name.startsWith('M') ? '`' : '"';
+      for (final table in kept) {
+        final line = said.singleWhere((text) => text.contains('[$table]'));
+        expect(line, contains('connection [second]'));
+        expect(line, contains('DROP TABLE $quote$table$quote'));
+      }
+
+      // `migrate` after it makes the others again, and the rows are there.
+      await migrator.run();
+      expect(await tablesOn(db, 'second'), _tables);
+      expect(await counts(db, 'second'), [1, 1, 2]);
+
+      // The statement of the log does it.
+      logs.records.clear();
+      await migrator.reset();
+      for (final record in logs.records) {
+        final sql = RegExp('DROP TABLE [^ ]+( CASCADE)?')
+            .firstMatch(record.message)![0]!;
+        await db.unprepared(sql, 'second');
+      }
+      expect(await tablesOn(db, 'second'), isEmpty);
+    });
+  });
+
+  test('on the default connection a rollback drops the tables with their '
+      'rows, as every migration does', () async {
+    _env = {..._env, ..._onto('')};
+    await within((logs) async {
+      final db = App.make<DatabaseManager>();
+      await App.make<Migrator>().run();
+      await seed(db);
+      await App.make<Migrator>().rollback();
+      expect(await tablesOn(db), isEmpty);
+      expect(logs.records, isEmpty);
+    });
+  });
+
   group('the log says how to make a table that is missing', () {
     /// What is said when each of the three is used after [sql] on `second`.
     Future<({String horizon, String session, String relay})> said({

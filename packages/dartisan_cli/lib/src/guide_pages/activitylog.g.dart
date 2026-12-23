@@ -34,15 +34,17 @@ exists, so a database that ran Spatie's migrations keeps it. Spatie v5
 changed the table (`attribute_changes`, no `batch_uuid`); this package
 follows v4 (4.x), which Laravel 12 supports alongside v5.
 
-With `ACTIVITY_LOGGER_DB_CONNECTION` the table is made on that connection,
-and a rollback drops it there; the `migrations` table stays on the default
-connection. An application that ran the migration before it chose the
-connection has the table on the default one and the migration recorded as
-run, so `migrate` has nothing to do: logging an activity then fails, and
-the log says what to run. Run `delete from migrations where migration =
-'2026_10_28_000000_create_activity_log_table'` on the default connection,
-then `dartisan migrate`. The old table stays, with its activities, until
-you move or drop it.
+With `ACTIVITY_LOGGER_DB_CONNECTION` the table is made on that connection; the
+`migrations` table stays on the default connection. A rollback drops the table
+there only when it is empty. One with rows stays, since that database may be
+another application's too, and the log names it, the connection and the
+statement that drops it. An application that ran the migration before it chose
+the connection has the table on the default one and the migration recorded as
+run, so `migrate` has nothing to do: logging an activity then fails, and the
+log says what to run. Run `delete from migrations where migration =
+'2026_10_28_000000_create_activity_log_table'` on the default connection, then
+`dartisan migrate`. The old table stays, with its activities, until you move
+or drop it.
 
 ## Logging model changes
 

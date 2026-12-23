@@ -101,6 +101,9 @@ void main() {
       // It empties the default connection only, and runs the migration again.
       await App.make<Migrator>().fresh();
       expect(await tablesOn('horizon'), _tables);
+      for (final table in _tables) {
+        await DB.table(table, connection: 'horizon').delete();
+      }
       await App.make<Migrator>().rollback();
       expect(await tablesOn('horizon'), isEmpty);
     });

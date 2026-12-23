@@ -90,6 +90,7 @@ void main() {
       // It empties the default connection only, and runs the migration again.
       await App.make<Migrator>().fresh();
       expect(await tablesOn('relay'), _tables);
+      await DB.table('broadcast_messages', connection: 'relay').delete();
       await App.make<Migrator>().rollback();
       expect(await tablesOn('relay'), isEmpty);
     });

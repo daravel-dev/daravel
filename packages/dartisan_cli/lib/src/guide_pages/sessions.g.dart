@@ -122,12 +122,14 @@ project's `config/session.php`.
 With several isolates or servers use `database` or `redis` (or the `file`
 driver on one machine): the `array` driver is one isolate's memory.
 `CreateSessionsTable` creates Laravel's table and does nothing when it exists
-already. With the `database` driver it does so on `SESSION_CONNECTION`, and a
-rollback drops the table there; the `migrations` table stays on the default
-connection. An application that ran the migration before it chose the
-connection has the table on the default one and the migration recorded as
-run, so `migrate` has nothing to do: a request then fails, and the log says
-that the table is missing. Run `delete from migrations where migration =
+already. With the `database` driver it does so on `SESSION_CONNECTION`; the
+`migrations` table stays on the default connection. When that is another
+connection, a rollback drops the table only when it is empty. With rows it
+stays, and the log names it, the connection and the statement that drops it.
+An application that ran the migration before it chose the connection has the
+table on the default one and the migration recorded as run, so `migrate` has
+nothing to do: a request then fails, and the log says that the table is
+missing. Run `delete from migrations where migration =
 '2026_10_29_000000_create_sessions_table'` on the default connection, then
 `dartisan migrate`. The old table stays until you drop it.
 

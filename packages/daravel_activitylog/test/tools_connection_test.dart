@@ -159,6 +159,38 @@ void _tests(String? url) {
     },
   );
 
+  test('up again keeps the activities, a rollback leaves the table while it '
+      'has some, and drops it when it is empty', () async {
+    await within(() async {
+      final logs = Log.spy();
+      final db = App.make<DatabaseManager>();
+      final migrator = App.make<Migrator>();
+      Future<bool> there() async =>
+          SchemaBuilder(await db.executor('audit')).hasTable('activity_log');
+      await migrator.run();
+      await activity().log('hello');
+      await db.table('migrations').delete();
+      expect(await migrator.run(), hasLength(1));
+      expect(await Activity.query().count(), 1);
+
+      expect(await migrator.reset(), hasLength(1));
+      expect(await there(), isTrue);
+      expect(await Activity.query().count(), 1);
+      final said = logs.records.single.message;
+      expect(said, contains('[activity_log] on the connection [audit]'));
+      final quote = db.dialectOf('audit').isMySqlFamily ? '`' : '"';
+      expect(said, contains('DROP TABLE ${quote}activity_log$quote'));
+
+      logs.records.clear();
+      await migrator.run();
+      await Activity.query().delete();
+      await migrator.rollback();
+      expect(await there(), isFalse);
+      expect(logs.records, isEmpty);
+      expect(await _at(main, tables), ['migrations']);
+    });
+  });
+
   test('the log says how to make the table only when it is missing', () async {
     Future<String> said(String sql) async {
       final app = createApp();

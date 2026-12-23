@@ -61,6 +61,7 @@ void main() {
       expect(await tableOn(null), isFalse);
       await handler().write('one', 'payload');
       expect(await handler().read('one'), 'payload');
+      await handler().destroy('one');
       await App.make<Migrator>().rollback();
       expect(await tableOn('visitors'), isFalse);
     });
