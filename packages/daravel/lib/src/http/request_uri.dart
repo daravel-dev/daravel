@@ -29,20 +29,7 @@ Uri requestUri(
       final host = hosts == null || hosts.isEmpty
           ? listenerAuthority
           : hosts.first;
-      if (host != _host || secure != _secure) {
-        final authority = parseHostAuthority(host);
-        if (authority == null) {
-          throw const FormatException('Malformed Host.');
-        }
-        _origin = Uri(
-          scheme: secure ? 'https' : 'http',
-          host: authority.host,
-          port: authority.port,
-        ).toString();
-        _host = host;
-        _secure = secure;
-      }
-      return Uri.parse('$_origin$raw');
+      return Uri.parse('${_origin.of(host, secure: secure)}$raw');
     }
   }
   return requestUriInFull(
@@ -53,10 +40,31 @@ Uri requestUri(
   );
 }
 
-/// The host of the last request, and the start of its URI.
-String? _host;
-bool _secure = false;
-String _origin = '';
+final _Origin _origin = _Origin();
+
+/// The start of a request's URI, kept for the next request with its host.
+final class _Origin {
+  String? _host;
+  bool _secure = false;
+  String _text = '';
+
+  String of(String host, {required bool secure}) {
+    if (host != _host || secure != _secure) {
+      final authority = parseHostAuthority(host);
+      if (authority == null) {
+        throw const FormatException('Malformed Host.');
+      }
+      _text = Uri(
+        scheme: secure ? 'https' : 'http',
+        host: authority.host,
+        port: authority.port,
+      ).toString();
+      _host = host;
+      _secure = secure;
+    }
+    return _text;
+  }
+}
 
 /// Whether [target] is a path, with a query or not, that a URI holds
 /// character for character: no escape, no fragment, no empty query, no

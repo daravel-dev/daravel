@@ -86,19 +86,23 @@ int _hexDigit(int unit) => switch (unit) {
   _ => -1,
 };
 
-/// [HttpDate.format] of [moment], which a page's cookies ask for more than
-/// once, and the pages of one second too.
-String _httpDate(DateTime moment) {
-  final second = moment.millisecondsSinceEpoch ~/ 1000;
-  if (second != _dateSecond) {
-    _date = HttpDate.format(moment);
-    _dateSecond = second;
-  }
-  return _date;
-}
+final _LastDate _dates = _LastDate();
 
-int? _dateSecond;
-String _date = '';
+/// [HttpDate.format], which the cookies of a page ask for more than once
+/// for the same second, and so do the pages of that second.
+final class _LastDate {
+  int? _second;
+  String _text = '';
+
+  String format(DateTime moment) {
+    final second = moment.millisecondsSinceEpoch ~/ 1000;
+    if (second != _second) {
+      _text = HttpDate.format(moment);
+      _second = second;
+    }
+    return _text;
+  }
+}
 
 /// A `Set-Cookie` header value in the format Laravel sends (Symfony's
 /// `Cookie::__toString`): the value is `rawurlencode`d, attributes are
@@ -125,13 +129,13 @@ String formatSetCookie(
     final past = Clock.now().toUtc().subtract(
       const Duration(seconds: 31536001),
     );
-    buffer.write('deleted; expires=${_httpDate(past)}; Max-Age=0');
+    buffer.write('deleted; expires=${_dates.format(past)}; Max-Age=0');
   } else {
     buffer.write(phpRawUrlEncode(value));
     if (maxAge != null) {
       final seconds = maxAge.inSeconds < 0 ? 0 : maxAge.inSeconds;
       final expires = Clock.now().toUtc().add(Duration(seconds: seconds));
-      buffer.write('; expires=${_httpDate(expires)}; Max-Age=$seconds');
+      buffer.write('; expires=${_dates.format(expires)}; Max-Age=$seconds');
     }
   }
   buffer.write('; path=$path');
