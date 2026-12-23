@@ -7,6 +7,7 @@ import 'dart:math';
 import 'package:meta/meta.dart';
 
 import '../database/connection_waits.dart';
+import '../database/connection_waits_slot.dart';
 import '../foundation/application.dart';
 import '../foundation/env.dart';
 import '../foundation/processors.dart';
@@ -2640,9 +2641,16 @@ final class ServerEngine {
     // the HTTP request once the socket has taken over.
     HttpRequest? raw = httpRequest;
 
+    // The handler's turn is in the zone of its request, not in one of its
+    // own.
+    final slot = gate == null || _controller == null
+        ? null
+        : ConnectionWaitsSlot();
+
     unawaited(
       app.container
-          .runScoped<void>(
+          .runScopedWith<void>(
+            {ConnectionWaitsSlot.key: ?slot},
             'request',
             (scope) async {
               var bodyDetached = false;
@@ -2666,21 +2674,11 @@ final class ServerEngine {
                     }
                     holdsHandler = true;
                   }
-                  if (gate != null && _controller != null) {
-                    turn = _Turn(_pools, gate);
-                    final answer = ConnectionWaits.run(
-                      turn,
-                      () => _respond(request, waited ? null : arrived),
-                    );
-                    response = answer is Future<Response>
-                        ? await answer
-                        : answer;
-                  } else {
-                    final answer = _respond(request, waited ? null : arrived);
-                    response = answer is Future<Response>
-                        ? await answer
-                        : answer;
+                  if (slot != null) {
+                    slot.waits = turn = _Turn(_pools, gate!);
                   }
+                  final answer = _respond(request, waited ? null : arrived);
+                  response = answer is Future<Response> ? await answer : answer;
                   _warnUntrustedForwarding(request);
                 } catch (error, stackTrace) {
                   logger.error(
@@ -2696,6 +2694,8 @@ final class ServerEngine {
                 } finally {
                   if (turn != null) {
                     turn.end();
+                    // A body or a session may keep the rest for hours.
+                    slot!.waits = turn = null;
                   } else if (holdsHandler) {
                     gate?.leave();
                   }

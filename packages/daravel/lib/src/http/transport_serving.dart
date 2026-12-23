@@ -256,9 +256,16 @@ extension _TransportServing on ServerEngine {
     final head = exchange.method == 'HEAD';
     final gate = exempt ? null : _gate;
 
+    // The handler's turn is in the zone of its request, not in one of its
+    // own.
+    final slot = gate == null || _controller == null
+        ? null
+        : ConnectionWaitsSlot();
+
     unawaited(
       app.container
-          .runScoped<void>(
+          .runScopedWith<void>(
+            {ConnectionWaitsSlot.key: ?slot},
             'request',
             (scope) async {
               if (!released) {
@@ -281,21 +288,11 @@ extension _TransportServing on ServerEngine {
                     }
                     holdsHandler = true;
                   }
-                  if (gate != null && _controller != null) {
-                    turn = _Turn(_pools, gate);
-                    final answer = ConnectionWaits.run(
-                      turn,
-                      () => _respond(request, waited ? null : arrived),
-                    );
-                    response = answer is Future<Response>
-                        ? await answer
-                        : answer;
-                  } else {
-                    final answer = _respond(request, waited ? null : arrived);
-                    response = answer is Future<Response>
-                        ? await answer
-                        : answer;
+                  if (slot != null) {
+                    slot.waits = turn = _Turn(_pools, gate!);
                   }
+                  final answer = _respond(request, waited ? null : arrived);
+                  response = answer is Future<Response> ? await answer : answer;
                   _warnUntrustedForwarding(request);
                 } catch (error, stackTrace) {
                   logger.error(
@@ -311,6 +308,8 @@ extension _TransportServing on ServerEngine {
                 } finally {
                   if (turn != null) {
                     turn.end();
+                    // A body or a session may keep the rest for hours.
+                    slot!.waits = turn = null;
                   } else if (holdsHandler) {
                     gate?.leave();
                   }

@@ -5,6 +5,8 @@ import 'dart:io';
 import 'package:daravel/daravel.dart';
 import 'package:test/test.dart';
 
+import 'support/engine.dart';
+
 /// What the server does once for every request, and may leave out for one
 /// that does not need it: nothing here may show that it did.
 void main() {
@@ -130,6 +132,136 @@ void main() {
       await settled(engine);
       expect(own.records.map((r) => r.message), ['from the handler']);
       expect(other.records.map((r) => r.message), ['to the channel']);
+    });
+  });
+
+  group('with a handler limit that the worker sets itself', () {
+    const auto = ServeOptions(
+      host: '127.0.0.1',
+      port: 0,
+      handleSignals: false,
+      concurrency: HandlerConcurrency.auto(),
+    );
+
+    test('what a handler leaves behind has the scope of its request, and '
+        'counts as no handler', () async {
+      final seen = <String, (Scope?, String?, Object?)>{};
+      void see(String where) => seen[where] = (
+        Container.current.currentScope,
+        Container.current.currentScope?.get<Request>()?.id,
+        Container.current.currentScope?.get<LogContext>()?.values['by'],
+      );
+      final counts = <String, bool>{};
+      void count(String where) =>
+          counts[where] = ConnectionWaits.current != null;
+      final left = Completer<void>();
+      final session = Completer<void>();
+      final log = Logger(handlers: []);
+      final engine = await serve((router) {
+        router
+          ..get('/leaves', (request) async {
+            log.withContext({'by': 'handler'});
+            see('handler');
+            count('handler');
+            await Future<void>.delayed(Duration.zero);
+            count('handler, later');
+            await Container.current.runScoped('job', (_) async {
+              await Future<void>.delayed(Duration.zero);
+              count('a scope in the handler');
+            });
+            Timer(const Duration(milliseconds: 1), () => see('timer'));
+            unawaited(
+              Future<void>.delayed(
+                const Duration(milliseconds: 1),
+                () => see('future'),
+              ),
+            );
+            request.defer(() async {
+              see('deferred');
+              count('deferred');
+              await Future<void>.delayed(const Duration(milliseconds: 50));
+              left.complete();
+            });
+            Stream<List<int>> body() async* {
+              see('stream');
+              count('stream');
+              yield utf8.encode('a');
+              await Future<void>.delayed(const Duration(milliseconds: 20));
+              see('stream, later');
+              yield utf8.encode('b');
+            }
+
+            return Response.stream(body(), contentType: 'text/plain');
+          })
+          ..ws('/socket', (socket, request) async {
+            count('session');
+            await socket.close();
+            session.complete();
+          });
+      }, options: auto);
+      expect(await get(engine, '/leaves'), 'ab');
+      await left.future;
+      final (scope, id, by) = seen['handler']!;
+      expect(id, isNotNull);
+      expect(by, 'handler');
+      expect(seen.keys, containsAll(['timer', 'future', 'deferred', 'stream']));
+      for (final MapEntry(key: where, :value) in seen.entries) {
+        expect(value.$1, same(scope), reason: where);
+        expect(value.$2, id, reason: where);
+        expect(value.$3, by, reason: where);
+      }
+      expect(counts, {
+        'handler': true,
+        'handler, later': true,
+        'a scope in the handler': true,
+        'deferred': false,
+        'stream': false,
+      });
+      if (testEngine == 'io' || onNativeCore) {
+        final socket = await WebSocket.connect(
+          'ws://127.0.0.1:${engine.port}/socket',
+        );
+        await session.future;
+        await socket.close();
+        expect(counts['session'], isFalse);
+      }
+    });
+
+    test('a body that is still sent keeps nothing of the turn', () async {
+      late WeakReference<ConnectionWaits> turn;
+      final more = Completer<void>();
+      final engine = await serve((router) {
+        router
+          ..get('/long', (_) {
+            turn = WeakReference(ConnectionWaits.current!);
+            Stream<List<int>> body() async* {
+              yield utf8.encode('a');
+              await more.future;
+              yield utf8.encode('b');
+            }
+
+            return Response.stream(body(), contentType: 'text/plain');
+          })
+          ..get('/hello', (_) => 'ok');
+      }, options: auto);
+      final request = await client.getUrl(
+        Uri.parse('http://127.0.0.1:${engine.port}/long'),
+      );
+      final body = StreamIterator(await request.close());
+      expect(await body.moveNext(), isTrue);
+      final deadline = DateTime.now().add(const Duration(seconds: 20));
+      while (turn.target != null && DateTime.now().isBefore(deadline)) {
+        // Enough to fill the new space, and to have the old one looked at.
+        for (var i = 0; i < 200; i++) {
+          List<Object?>.filled(1 << 15, i);
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+      }
+      expect(engine.inFlight, 1);
+      expect(turn.target, isNull);
+      more.complete();
+      while (await body.moveNext()) {}
+      await settled(engine);
     });
   });
 
