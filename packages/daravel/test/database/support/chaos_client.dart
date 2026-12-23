@@ -55,6 +55,9 @@ final class ChaosProxy {
       _tell({'do': 'arm', ...chaos.toJson(), 'trace': trace});
   Future<Map<String, Object?>> heal() => _tell({'do': 'heal'});
   Future<void> drop() => _tell({'do': 'drop'});
+
+  /// Lets no new connection open until [heal].
+  Future<void> shut() => _tell({'do': 'shut'});
   Future<Map<String, Object?>> stats() => _tell({'do': 'stats'});
 
   Future<void> stop() async {

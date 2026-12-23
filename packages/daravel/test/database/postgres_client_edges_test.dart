@@ -522,11 +522,22 @@ void main() {
       final driver = await open(port: chaos.port);
       final pid = await pidOf(driver);
       await chaos.arm(const Chaos());
-      // Ends by itself before its time is up.
-      await inTime(() => driver.select('SELECT pg_sleep(0.02)::text AS b'));
+      // The connection for the cancel opens after a second at the earliest.
+      await chaos.shut();
+      final watch = Stopwatch()..start();
+      final rows = await inTime(
+        () => driver.select('SELECT 1 AS a, pg_sleep(0.3)::text AS b'),
+      );
+      expect(rows.single['a'], 1);
+      // Nor does the answer wait for that.
+      expect(watch.elapsedMilliseconds, inInclusiveRange(300, 900));
+      await chaos.heal();
+      expect(await pidOf(driver), pid);
+      // It is open by now, and nothing was sent on it.
+      await driver.select('SELECT pg_sleep(2)::text AS b');
       expect((await chaos.stats())['cancels'], 0);
       expect(await pidOf(driver), pid);
-    });
+    }, testOn: 'linux');
 
     group('and that the server stopped by itself', () {
       late PostgresDriver driver;
