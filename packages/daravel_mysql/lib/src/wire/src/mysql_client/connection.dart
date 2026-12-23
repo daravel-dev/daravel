@@ -12,6 +12,7 @@ import 'dart:async';
 import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' show min;
 import 'dart:typed_data';
 
 import 'package:daravel/daravel.dart' show ClientSockets;
@@ -94,7 +95,7 @@ class MySQLConnection {
 
   /// Daravel: reads the reply instead, when the command wants its result
   /// whole.
-  _BufferedReply? _reply;
+  _Reply? _reply;
 
   /// Fails the command waiting for its reply; set while it runs. Without it,
   /// a command (and the commands queued behind it) waited forever when the
@@ -702,6 +703,10 @@ class MySQLConnection {
       final buffer = _withPendingBytes(data);
       if (buffer != null) {
         _handlePackets(buffer);
+        if (_reply case final ReadBatch batch when batch.isAnswered) {
+          batch._end(
+              isRest: _pendingPacketBytes != null || _largePacket != null);
+        }
       }
     } catch (error, st) {
       _handleSocketProtocolError(error, st);
@@ -848,6 +853,7 @@ class MySQLConnection {
   void _handlePackets(Uint8List buffer) {
     final length = buffer.length;
     var offset = 0;
+    bytesRead += length;
 
     while (length - offset >= 4) {
       final start = offset + 4;
@@ -1232,6 +1238,7 @@ class MySQLConnection {
         binary: stmt != null,
         numbers: numbers,
         wanted: rows,
+        stmt: stmt,
         inTransaction: inTransaction,
         turn: shares ? null : _commandTail = _Turn(),
       );
@@ -1248,8 +1255,46 @@ class MySQLConnection {
     }
   }
 
+  /// Daravel: whether [readTogether] may begin: nothing runs here, and no
+  /// transaction is open.
+  bool get isFree =>
+      _state == _MySQLConnectionState.connectionEstablished &&
+      _connected &&
+      _commandTail == null &&
+      _transactionGate == null &&
+      autocommit &&
+      !transactionOpen;
+
+  /// Daravel: reads that go out in one write. The connection must be [isFree],
+  /// and nobody else may use it until [ReadBatch.send] has ended.
+  ReadBatch readTogether() => ReadBatch._(this);
+
+  /// Daravel: whether three commands in one write get their answers, and in
+  /// their order. The second is unknown to every server, and a proxy that
+  /// reads the commands answers it itself, before it has the first answer, or
+  /// closes the connection. When this is false for a wrong order, the
+  /// connection can still be used.
+  Future<bool> answersInOrder(Duration limit) {
+    final order = _OrderCheck(this);
+    _timeLimit.begin(limit, order.tooLate);
+    _await(
+        order,
+        (BytesBuilder(copy: false)
+              ..add(_queryPacket('SELECT 1'))
+              ..add(const [1, 0, 0, 0, 0x7f])
+              ..add(_ping))
+            .takeBytes());
+    return order.future;
+  }
+
+  /// Daravel: how many bytes of answers have come.
+  int bytesRead = 0;
+
+  /// The packet of a COM_PING.
+  static final Uint8List _ping = Uint8List.fromList(const [1, 0, 0, 0, 0x0e]);
+
   /// Sends [packet], a command whose answer [reply] reads.
-  void _await(_BufferedReply reply, Uint8List packet) {
+  void _await(_Reply reply, Uint8List packet) {
     _state = _MySQLConnectionState.waitingCommandResponse;
     ++_commandSerial;
     _reply = reply;
@@ -2459,8 +2504,8 @@ class MySQLConnection {
     if (iterable) {
       return _stream(packet, binary: true);
     }
-    final reply =
-        _BufferedReply(this, binary: true, numbers: numbers, wanted: rows);
+    final reply = _BufferedReply(this,
+        binary: true, numbers: numbers, wanted: rows, stmt: stmt);
     _await(reply, packet);
     return reply.future;
   }
@@ -3192,6 +3237,11 @@ class PreparedStmt {
   Uint8List? _lastParamTypeCodes;
   bool _hasSentParamTypes = false;
 
+  /// Daravel: the columns of its last result, for the check of
+  /// [ReadBatch]. What the server says when it prepares a
+  /// statement can be different: it does not know the values yet.
+  ResultColumns? _columns;
+
   PreparedStmt._({
     required MySQLPacketStmtPrepareOK preparedPacket,
     required MySQLConnection connection,
@@ -3320,14 +3370,25 @@ final class _Turn {
   void end() => _over?.complete();
 }
 
+/// Daravel: who reads the answer that is on its way.
+abstract interface class _Reply {
+  /// Reads the packet whose payload is `buffer[start..end)`.
+  void packet(Uint8List buffer, int start, int end);
+
+  /// Ends the command with [error], unless it has ended.
+  void fail(Object error, [StackTrace? stackTrace]);
+}
+
 /// Daravel: a command whose results come whole, on its way to its answer: the
 /// one future of its caller, and the reader of the reply, in either protocol.
-final class _BufferedReply {
+final class _BufferedReply implements _Reply {
   _BufferedReply(
     this._connection, {
     required this.binary,
     required this.numbers,
     this.wanted,
+    this.stmt,
+    this.batch,
     this.inTransaction = false,
     this.turn,
   });
@@ -3342,6 +3403,12 @@ final class _BufferedReply {
   final bool numbers;
   final RowsWanted? wanted;
 
+  /// The prepared statement that runs, to note its columns.
+  final PreparedStmt? stmt;
+
+  /// Who is told of the end of this, in place of a caller.
+  final ReadBatch? batch;
+
   /// Whether an error of the server is noted for the transaction of the
   /// connection; else the caller does.
   final bool inTransaction;
@@ -3350,7 +3417,7 @@ final class _BufferedReply {
   /// it.
   final _Turn? turn;
 
-  final Completer<IResultSet> _result = Completer<IResultSet>();
+  late final Completer<IResultSet> _result = Completer<IResultSet>();
   Future<IResultSet> get future => _result.future;
 
   /// Whether the server has answered, or cannot any more.
@@ -3426,7 +3493,7 @@ final class _BufferedReply {
     _result.complete(_first);
   }
 
-  /// Ends the command with [error], unless it has ended.
+  @override
   void fail(Object error, [StackTrace? stackTrace]) {
     if (_isOver) {
       return;
@@ -3467,17 +3534,18 @@ final class _BufferedReply {
   IResultSet? _first;
   IResultSet? _last;
 
-  /// Reads the packet whose payload is `buffer[start..end)`.
+  @override
   void packet(Uint8List buffer, int start, int end) {
     try {
-      _read(buffer, start, end);
+      read(buffer, start, end);
     } catch (e) {
       fail(e, StackTrace.current);
       _connection._forceClose();
     }
   }
 
-  void _read(Uint8List buffer, int start, int end) {
+  /// [packet], which throws when it is not understood.
+  void read(Uint8List buffer, int start, int end) {
     final head = buffer[start];
     final length = end - start;
     // An EOF has fewer than 9 bytes: a row of the text protocol whose first
@@ -3538,7 +3606,7 @@ final class _BufferedReply {
           _refuse(buffer, start, end);
         } else {
           _columnsReader = ColumnsReader(
-            wanted?.known,
+            wanted?.known ?? stmt?._columns,
             length == 1 && head > 0 && head < 0xfb
                 ? head
                 : (MySQLPacket.decodeColumnCountPacket(
@@ -3556,14 +3624,22 @@ final class _BufferedReply {
       MySQLPacketEOF.decode(Uint8List.sublistView(buffer, start, end));
 
   void _refuse(Uint8List buffer, int start, int end) {
-    final error =
+    final packet =
         MySQLPacketError.decode(Uint8List.sublistView(buffer, start, end));
+    final error = MySQLServerException(packet.errorMessage, packet.errorCode);
+    if (batch case final batch?) {
+      batch._answered(error: error);
+      return;
+    }
     _connection._markConnectionEstablished();
-    fail(MySQLServerException(error.errorMessage, error.errorCode));
+    fail(error);
   }
 
   void _addRows() {
     final columns = _resultColumns!;
+    if (batch == null) {
+      stmt?._columns = columns;
+    }
     final count = BigInt.from(columns.packets.length);
     final IResultSet result = binary
         ? PreparedStmtResultSet._(
@@ -3598,6 +3674,10 @@ final class _BufferedReply {
 
   /// Ends the command, or waits for the next result.
   void _endResult(int statusFlags) {
+    if (batch case final batch?) {
+      batch._answered(result: _first, statusFlags: statusFlags);
+      return;
+    }
     if (statusFlags & mysqlServerFlagMoreResultsExists != 0) {
       _step = _start;
       return;
@@ -3606,6 +3686,337 @@ final class _BufferedReply {
       .._noteStatus(statusFlags)
       .._markConnectionEstablished();
     _complete();
+  }
+}
+
+/// Daravel: the answers to [MySQLConnection.answersInOrder].
+final class _OrderCheck implements _Reply {
+  _OrderCheck(this._connection);
+
+  final MySQLConnection _connection;
+  final Completer<bool> _result = Completer<bool>();
+  Future<bool> get future => _result.future;
+
+  /// What the answers were: rows, the number of an error, or 0.
+  final List<Object> _answers = [];
+
+  /// In an answer with rows: how many of its packets have come.
+  int _packets = 0;
+
+  @override
+  void packet(Uint8List buffer, int start, int end) {
+    final head = start < end ? buffer[start] : -1;
+    if (_packets == 0) {
+      switch (head) {
+        case 0xff when end - start >= 3:
+          _answers.add(buffer[start + 1] | buffer[start + 2] << 8);
+        case 0x00:
+          _answers.add(0);
+        case _:
+          _packets = 1;
+      }
+    } else if (++_packets > 3 && head == 0xfe && end - start < 9) {
+      // The second of these: one is behind the column.
+      _answers.add('rows');
+      _packets = 0;
+    }
+    if (_answers.length == 3) {
+      _connection
+        .._timeLimit.end(tooLate)
+        .._markConnectionEstablished();
+      _result.complete(
+          _answers[0] == 'rows' && _answers[1] == 1047 && _answers[2] == 0);
+    }
+  }
+
+  void tooLate() {
+    fail(const MySQLTimeoutException('No answer'));
+    _connection._forceClose();
+  }
+
+  @override
+  void fail(Object error, [StackTrace? stackTrace]) {
+    if (!_result.isCompleted) {
+      _connection._timeLimit.end(tooLate);
+      _result.complete(false);
+    }
+  }
+}
+
+/// Daravel: a read that goes out with those of other callers, see [ReadBatch].
+final class BatchedRead {
+  BatchedRead(this.query, this.params, {this.numbers = false, this.rows});
+
+  final String query;
+  final List<dynamic> params;
+
+  /// See [MySQLConnection.execute].
+  final bool numbers;
+  final RowsWanted? rows;
+
+  /// How long its caller waits once it is sent, and then [more]; then
+  /// [onLate] is called, and its answer is of no use any more.
+  Duration? limit;
+  Duration Function()? more;
+  void Function()? onLate;
+
+  /// Its result, or else its own [error]; neither before the batch is whole.
+  IResultSet? get result => _isWhole ? _result : null;
+  MySQLServerException? get error => _isWhole ? _error : null;
+
+  /// How many bytes its answer has, when the first of them could have come,
+  /// and when the last came ([ReadBatch.now]).
+  int size = 0;
+  int begun = 0;
+  int ended = 0;
+
+  IResultSet? _result;
+  MySQLServerException? _error;
+  bool _isWhole = false;
+  late final PreparedStmt _stmt;
+  int _deadline = _never;
+  static const int _never = 0x7fffffffffffffff;
+}
+
+/// Daravel: reads of several callers that go out in one write, and get their
+/// results all at once, when the last answer has been read.
+///
+/// An answer of MySQL does not say what it answers. So their number must be
+/// right, for which a PING goes behind them: only its answer is an OK. And each must have the columns that its statement had the last time,
+/// unless the server says that these changed. Else nobody gets anything, and
+/// the connection is closed.
+final class ReadBatch implements _Reply {
+  ReadBatch._(this._connection);
+
+  /// The clock of [BatchedRead.begun], in microseconds.
+  static int get now => _clock.elapsedMicroseconds;
+  static final Stopwatch _clock = Stopwatch()..start();
+
+  final MySQLConnection _connection;
+  final List<BatchedRead> _reads = [];
+  final BytesBuilder _packets = BytesBuilder(copy: false);
+
+  final _Turn _turn = _Turn();
+  final Completer<void> _whole = Completer<void>();
+  bool _isOver = false;
+
+  /// How many have been answered.
+  int _answers = 0;
+  int _statusFlags = mysqlServerFlagAutocommit;
+  _BufferedReply? _part;
+  bool _isFenced = false;
+
+  int get length => _reads.length;
+
+  /// Takes [read] along; false when its statement is not prepared here, or
+  /// has not run yet. Throws when a value of it cannot be written.
+  bool add(BatchedRead read) {
+    final values = _StmtParams.of(_connection, read.params);
+    final stmt = _connection._knownStmt((false, read.query, values.key));
+    if (stmt == null ||
+        stmt._columns == null ||
+        stmt.numOfParams != read.params.length) {
+      return false;
+    }
+    _packets.add(MySQLConnection._executePacket(stmt, values));
+    _reads.add(read.._stmt = stmt);
+    return true;
+  }
+
+  /// Sends them, one at least. Ends when all have their results, or with a
+  /// [BatchLostException]. Once nobody waits for any of them any more, the
+  /// connection has [grace] to answer, and is closed then.
+  Future<void> send({required Duration grace}) {
+    if (!_connection.isFree || _reads.isEmpty) {
+      return Future.error(
+          StateError('Reads go out together on a free connection only.'),
+          StackTrace.current);
+    }
+    _packets.add(MySQLConnection._ping);
+    _connection._commandTail = _turn;
+    final sent = _reads.first.begun = now;
+    for (final read in _reads) {
+      if (read.limit case final limit?) {
+        read._deadline = sent + limit.inMicroseconds;
+      }
+    }
+    final next = _nextDeadline();
+    if (next != BatchedRead._never) {
+      var isLast = false;
+      _connection._timeLimit.begin(
+        Duration(microseconds: next - sent),
+        _tooLate,
+        () {
+          final left = _tellLate();
+          if (left != null || isLast) {
+            return left ?? Duration.zero;
+          }
+          isLast = true;
+          return grace;
+        },
+      );
+    }
+    _connection._await(this, _packets.takeBytes());
+    return _whole.future;
+  }
+
+  int _nextDeadline() {
+    var next = BatchedRead._never;
+    for (final read in _reads) {
+      next = min(next, read._deadline);
+    }
+    return next;
+  }
+
+  /// Tells those whose time is up; how long the next one has, or null when
+  /// nobody waits any more.
+  Duration? _tellLate() {
+    final time = now;
+    var isAwaited = false;
+    for (final read in _reads) {
+      if (read._deadline <= time) {
+        final longer = read.more?.call() ?? Duration.zero;
+        if (longer > Duration.zero) {
+          read._deadline = time + longer.inMicroseconds;
+        } else {
+          read._deadline = BatchedRead._never;
+          final onLate = read.onLate;
+          read.onLate = null;
+          onLate?.call();
+        }
+      }
+      isAwaited = isAwaited ||
+          read.limit == null ||
+          read._deadline != BatchedRead._never;
+    }
+    if (!isAwaited) {
+      return null;
+    }
+    final next = _nextDeadline();
+    return next == BatchedRead._never
+        ? const Duration(days: 3650)
+        : Duration(microseconds: next - time);
+  }
+
+  void _tooLate() {
+    fail(const MySQLTimeoutException(
+        'The reads that shared a connection were not answered in time'));
+    _connection._forceClose();
+  }
+
+  /// Whether as many answers have come as there must be.
+  bool get isAnswered => _isFenced;
+
+  @override
+  void packet(Uint8List buffer, int start, int end) {
+    try {
+      if (_isFenced) {
+        throw const MySQLProtocolException(
+            'The server gave more answers than it was asked for');
+      }
+      if (_answers < length) {
+        final read = _reads[_answers];
+        read.size += end - start + 4;
+        (_part ??= _BufferedReply(
+          _connection,
+          binary: true,
+          numbers: read.numbers,
+          wanted: read.rows,
+          stmt: read._stmt,
+          batch: this,
+        ))
+            .read(buffer, start, end);
+      } else if (buffer[start] == 0 && end - start >= 7) {
+        _isFenced = true;
+      } else {
+        throw const MySQLProtocolException(
+            'The server gave another number of answers than it was asked for');
+      }
+    } catch (error, stackTrace) {
+      fail(error, stackTrace);
+      _connection._forceClose();
+    }
+  }
+
+  /// One read has its answer.
+  void _answered(
+      {IResultSet? result, MySQLServerException? error, int? statusFlags}) {
+    final read = _reads[_answers];
+    if (error == null) {
+      _check(result?.resultColumns, read._stmt, statusFlags!);
+      _statusFlags = statusFlags;
+    }
+    read
+      .._result = result
+      .._error = error
+      ..ended = now;
+    _part = null;
+    if (++_answers < length) {
+      _reads[_answers].begun = read.ended;
+    }
+  }
+
+  /// Whether [columns] can be those of an answer to [stmt].
+  static void _check(ResultColumns? columns, PreparedStmt stmt, int flags) {
+    final known = stmt._columns!;
+    if (columns == null || flags & mysqlServerFlagMoreResultsExists != 0) {
+      throw const MySQLProtocolException(
+          'The server gave something else than the rows of one read');
+    }
+    if (identical(columns, known)) {
+      return;
+    }
+    final now = columns.packets;
+    final before = known.packets;
+    // The flag comes with the first answer that has more columns, or fewer.
+    var isSame = now.length == before.length ||
+        flags & mysqlServerFlagMetadataChanged != 0;
+    if (now.length == before.length) {
+      for (var i = 0; i < now.length; i++) {
+        isSame = isSame &&
+            now[i].name == before[i].name &&
+            now[i].type.intVal == before[i].type.intVal;
+      }
+    }
+    if (!isSame) {
+      throw const MySQLProtocolException(
+          'The server gave an answer with other columns than this read had');
+    }
+    stmt._columns = columns;
+  }
+
+  /// All that has arrived is read; [isRest] says whether something is left
+  /// that is no whole packet.
+  void _end({required bool isRest}) {
+    if (isRest) {
+      fail(const MySQLProtocolException(
+          'The server gave more answers than it was asked for'));
+      _connection._forceClose();
+      return;
+    }
+    _isOver = true;
+    for (final read in _reads) {
+      read._isWhole = true;
+    }
+    _connection
+      .._timeLimit.end(_tooLate)
+      .._noteStatus(_statusFlags)
+      .._markConnectionEstablished()
+      .._releaseTurn(_turn);
+    _whole.complete();
+  }
+
+  @override
+  void fail(Object error, [StackTrace? stackTrace]) {
+    if (_isOver) {
+      return;
+    }
+    _isOver = true;
+    _connection
+      .._timeLimit.end(_tooLate)
+      .._releaseTurn(_turn);
+    _whole.completeError(
+        BatchLostException(error), stackTrace ?? StackTrace.current);
   }
 }
 

@@ -43,6 +43,9 @@ const mysqlServerFlagInTransaction = 0x0001;
 const mysqlServerFlagAutocommit = 0x0002;
 const mysqlServerFlagMoreResultsExists = 0x0008;
 
+/// Daravel: a prepared statement gives another number of columns than before.
+const mysqlServerFlagMetadataChanged = 0x0400;
+
 /// Largest payload one packet carries (its 3-byte length field).
 const mysqlMaxPacketPayloadLength = 0xffffff;
 
