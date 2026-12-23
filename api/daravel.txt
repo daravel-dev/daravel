@@ -1519,6 +1519,9 @@ ctor MimetypesRule.new const generative
 ctor MimetypesRule.new(0) required List<String>
 ctor MinRule.new const generative
 ctor MinRule.new(0) required num
+ctor MissingAttributeException.new const generative
+ctor MissingAttributeException.new(0) required String
+ctor MissingAttributeException.new(1) required String
 ctor MissingRule.new const generative
 ctor Model.new generative
 ctor ModelCollection.new generative
@@ -3423,6 +3426,7 @@ lib daravel.dart Migrator
 lib daravel.dart MimesRule
 lib daravel.dart MimetypesRule
 lib daravel.dart MinRule
+lib daravel.dart MissingAttributeException
 lib daravel.dart MissingRule
 lib daravel.dart MissingValue
 lib daravel.dart Model
@@ -4005,6 +4009,7 @@ lib database.dart Migration
 lib database.dart MigrationLockException
 lib database.dart MigrationStatus
 lib database.dart Migrator
+lib database.dart MissingAttributeException
 lib database.dart Model
 lib database.dart ModelCollection
 lib database.dart ModelColumn
@@ -10058,6 +10063,9 @@ member MinRule.parameters getter -> Map<String, Object?>
 member MinRule.passes method -> String?
 member MinRule.passes(0) required ValidationContext
 member MinRule.schemaHint getter -> Map<String, Object?>
+member MissingAttributeException.attribute field final String
+member MissingAttributeException.table field final String
+member MissingAttributeException.toString method -> String
 member MissingRule.implicit getter -> bool
 member MissingRule.name getter -> String
 member MissingRule.passes method -> String?
@@ -17413,6 +17421,7 @@ type Migrator final class
 type MimesRule final class extends Rule
 type MimetypesRule final class extends Rule
 type MinRule final class extends Rule
+type MissingAttributeException final class implements Exception
 type MissingRule final class extends Rule
 type MissingValue final class
 type Model abstract base class implements JsonSerializable, Responsable

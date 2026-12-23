@@ -744,14 +744,18 @@ listed types, where Laravel reads the distinct types from the table.
   writes no accessor of that name. Relations and queries about the model
   (`media()`, `activities()`, a `hasMany`) read by the key it holds, as in
   Laravel.
+- A model read without its key (`select(['title'])`) can be read, not
+  written: `save()` with a change, `delete()`, `forceDelete()`, `restore()`,
+  `refresh()`, `fresh()` and `increment()` throw a `MissingAttributeException`
+  that names the column, also when a key is set on the model afterwards.
+  Laravel would write to the row of that key. Add the key to the `select`.
 - Observers (`observers:`) receive `creating`, `created`, `updating`,
   `updated`, `saving`, `saved`, `deleting`, `deleted`, `restoring`,
   `restored` and the force-delete events; returning `false` from a `*ing`
   hook cancels the operation. On a model that exists, `model.increment()`
   and `decrement()` fire `updating` and `updated` (not `saving` and
   `saved`), as Laravel's do, and write the row by the key the model was
-  read or last saved with (its current key when it was read without one),
-  without global scopes; a model that does not exist is written by the
+  read or last saved with, without global scopes; a model that does not exist is written by the
   key it holds, without events, and one without a key throws a
   `StateError` (save it first) where Laravel would raise every row of the
   table.

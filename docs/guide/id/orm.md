@@ -713,7 +713,7 @@ harus dicantumkan di `types:` atau di morph map. Karena alasan yang sama,
 Laravel membaca tipe yang berbeda-beda dari tabelnya.
 
 ## Scope, soft delete, dan event
-<!-- sha256:abd810de5e42 -->
+<!-- sha256:a269e397c4fd -->
 
 - Local scope (`scopes:`) dipanggil dengan `query.scope('published')`;
   `globalScopes:` dan `namedGlobalScopes:` berlaku untuk setiap query.
@@ -792,14 +792,20 @@ Laravel membaca tipe yang berbeda-beda dari tabelnya.
   `model:sync` tidak menulis accessor dengan nama itu. Relasi dan query
   tentang model (`media()`, `activities()`, `hasMany`) membaca dengan key
   yang dipegangnya sekarang, seperti di Laravel.
+- Model yang dibaca tanpa key-nya (`select(['title'])`) bisa dibaca, tidak bisa
+  ditulis: `save()` yang membawa perubahan, `delete()`, `forceDelete()`,
+  `restore()`, `refresh()`, `fresh()`, dan `increment()` melempar
+  `MissingAttributeException` yang menyebut kolomnya, juga bila key baru diisikan
+  ke model itu sesudahnya. Laravel akan menulis ke baris milik key itu. Tambahkan
+  key-nya ke `select`.
 - Observer (`observers:`) menerima `creating`, `created`, `updating`,
   `updated`, `saving`, `saved`, `deleting`, `deleted`, `restoring`,
   `restored`, dan event force-delete; mengembalikan `false` dari hook
   `*ing` membatalkan operasinya. Pada model yang sudah ada,
   `model.increment()` dan `decrement()` memicu `updating` dan `updated`
   (bukan `saving` dan `saved`), seperti di Laravel, dan menulis baris
-  berdasarkan key saat model dibaca atau terakhir disimpan (key yang
-  sekarang bila model dibaca tanpa key), tanpa global scope; model yang
+  berdasarkan key saat model dibaca atau terakhir disimpan, tanpa global
+  scope; model yang
   belum ada ditulis berdasarkan key yang dipegangnya, tanpa event, dan
   model tanpa key melempar `StateError` (simpan dulu) di mana Laravel akan
   menaikkan setiap baris tabelnya.
