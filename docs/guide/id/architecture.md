@@ -23,7 +23,7 @@ dibagi oleh bahasa bertipe statis yang dikompilasi ahead-of-time dengan PHP.
 Laravel, dan exception dirender sebagai body error JSON dari Laravel.
 
 ## Service container
-<!-- sha256:2d353fa35647 -->
+<!-- sha256:ee8e98480d99 -->
 
 `Container` mengikat service sebagai singleton, scoped (satu per request,
 job, atau command), atau factory transient. Service provider punya dua fase
@@ -194,6 +194,27 @@ semua request berikutnya lalu mendapat apa yang dimiliki request pertama. Yang
 diperiksa hanya factory itu sendiri. Pekerjaan yang ia mulai dan tinggalkan
 berjalan, misalnya isi fungsi `async` setelah `await` pertamanya, tetap berjalan
 di scope request pertama: pakai `runDetached` untuk itu.
+
+`dartisan doctor` menemukan singleton seperti ini sebelum ada request yang
+mengalaminya. Ia membuat setiap singleton yang terdaftar, di dalam request
+buatannya sendiri, dan gagal untuk setiap yang ditolak, jadi
+`doctor --production` sebelum deploy berhenti di situ. Factory yang membuka
+koneksi atau memulai sesuatu juga melakukannya di `doctor`. Pengecekan yang sama
+di test aplikasi Anda:
+
+<!-- include: packages/daravel/test/docs/foundation_examples_test.dart#architecture-singleton-check -->
+```dart
+test('no singleton takes what belongs to one request', () async {
+  final failed = await app.buildSingletons();
+  expect(failed.values.whereType<ScopeRequiredException>(), isEmpty);
+});
+```
+<!-- /include -->
+
+Request itu tidak punya user, locale, atau nilai `Context`: baca sendiri factory
+yang memintanya hanya kalau ada. Singleton yang gagal dibuat karena alasan lain,
+misalnya key yang tidak diatur di sana, menjadi catatan di `doctor`: ia belum
+diperiksa.
 
 ## Zone sebagai pengganti state global
 <!-- sha256:fc60c118e307 -->

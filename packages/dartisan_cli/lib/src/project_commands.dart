@@ -1577,6 +1577,8 @@ final class DoctorCommand extends DaravelCommand {
       );
     }
     checks.addAll(await waitingJobsChecks(app, reachable: reachable));
+    // Last: a factory may change what the checks above look at.
+    checks.addAll(await _singletonChecks(app));
     return checks;
   }
 
@@ -1706,6 +1708,43 @@ final class DoctorCommand extends DaravelCommand {
       );
     }
     return checks;
+  }
+
+  /// Makes every singleton, as the first request that needs it would: an
+  /// error for each that takes what belongs to one request, which that
+  /// request would find as a `500`. One that fails for another reason (a key
+  /// that is not set here, say) is a note: it was not checked.
+  Future<List<DoctorCheck>> _singletonChecks(Application app) async {
+    final failed = await app.buildSingletons();
+    final refused = <BindingKey, ScopeRequiredException>{
+      for (final MapEntry(:key, :value) in failed.entries)
+        if (value is ScopeRequiredException) value.singleton ?? key: value,
+    };
+    final others = [
+      for (final MapEntry(:key, :value) in failed.entries)
+        if (value is! ScopeRequiredException)
+          '$key: ${'$value'.split('\n').first}',
+    ];
+    return [
+      for (final MapEntry(:key, :value) in refused.entries)
+        DoctorCheck(
+          CheckStatus.error,
+          'Singleton $key takes what belongs to one request',
+          value.message,
+        ),
+      if (others.isNotEmpty)
+        DoctorCheck(
+          CheckStatus.notice,
+          '${others.length} singleton(s) could not be built here, so whether '
+          'they take what belongs to one request is not known',
+          others.join('\n         '),
+        ),
+      if (failed.isEmpty)
+        const DoctorCheck(
+          CheckStatus.ok,
+          'Singletons take nothing that belongs to one request',
+        ),
+    ];
   }
 
   /// What must not reach production: no application key (an error even

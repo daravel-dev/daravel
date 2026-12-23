@@ -189,6 +189,26 @@ request then gets what the first one had. The check covers the factory itself.
 What it starts and leaves running, such as an `async` body after its first
 `await`, still runs in the first request's scope: use `runDetached` for that.
 
+`dartisan doctor` finds these singletons before a request does. It makes every
+one that is registered, in a request of its own, and fails for each that is
+refused, so `doctor --production` in front of a deploy stops there. A factory
+that connects or starts something does so in `doctor` too. The same check in a
+test of your application:
+
+<!-- include: packages/daravel/test/docs/foundation_examples_test.dart#architecture-singleton-check -->
+```dart
+test('no singleton takes what belongs to one request', () async {
+  final failed = await app.buildSingletons();
+  expect(failed.values.whereType<ScopeRequiredException>(), isEmpty);
+});
+```
+<!-- /include -->
+
+That request has no user, locale or `Context` value: read the factories that ask
+for one only when it is there. A singleton that cannot be made for another
+reason, such as a key that is not set there, is a note in `doctor`: it was not
+checked.
+
 ## Zones instead of global state
 
 A PHP request starts from an empty process; a Dart server handles many

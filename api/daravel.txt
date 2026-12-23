@@ -4849,6 +4849,7 @@ member Application.boot method -> Future<void>
 member Application.bootForInspection method -> Future<void>
 member Application.booted getter -> bool
 member Application.broadcastChannels getter -> ChannelRegistry
+member Application.buildSingletons method -> Future<Map<BindingKey, Object>>
 member Application.config field late final ConfigRepository
 member Application.configChecks getter -> List<Iterable<ConfigIssue> Function(Env, ConfigRepository)>
 member Application.configure static method -> ApplicationBuilder

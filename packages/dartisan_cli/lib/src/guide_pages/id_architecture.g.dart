@@ -195,6 +195,27 @@ diperiksa hanya factory itu sendiri. Pekerjaan yang ia mulai dan tinggalkan
 berjalan, misalnya isi fungsi `async` setelah `await` pertamanya, tetap berjalan
 di scope request pertama: pakai `runDetached` untuk itu.
 
+`dartisan doctor` menemukan singleton seperti ini sebelum ada request yang
+mengalaminya. Ia membuat setiap singleton yang terdaftar, di dalam request
+buatannya sendiri, dan gagal untuk setiap yang ditolak, jadi
+`doctor --production` sebelum deploy berhenti di situ. Factory yang membuka
+koneksi atau memulai sesuatu juga melakukannya di `doctor`. Pengecekan yang sama
+di test aplikasi Anda:
+
+<!-- include: packages/daravel/test/docs/foundation_examples_test.dart#architecture-singleton-check -->
+```dart
+test('no singleton takes what belongs to one request', () async {
+  final failed = await app.buildSingletons();
+  expect(failed.values.whereType<ScopeRequiredException>(), isEmpty);
+});
+```
+<!-- /include -->
+
+Request itu tidak punya user, locale, atau nilai `Context`: baca sendiri factory
+yang memintanya hanya kalau ada. Singleton yang gagal dibuat karena alasan lain,
+misalnya key yang tidak diatur di sana, menjadi catatan di `doctor`: ia belum
+diperiksa.
+
 ## Zone sebagai pengganti state global
 
 Request PHP dimulai dari proses yang kosong; server Dart menangani banyak
