@@ -914,7 +914,7 @@ sampai kepada yang menunggu statement-nya: sisanya di-commit. Jadi pakai
 `await` pada setiap statement.
 
 ### Client PostgreSQL
-<!-- sha256:29ca73611dcb -->
+<!-- sha256:6037359e48bc -->
 
 Query dan transaksi mencapai PostgreSQL lewat client yang menjadi bagian
 dari Daravel. Client itu mengirim satu query utuh dalam satu write dan
@@ -924,8 +924,11 @@ membaca jawabannya sekali jalan, dengan CPU kira-kira setengah dari
 `package:postgres` tetap melayani `LISTEN` dan lock migrasi.
 
 `DB_PGSQL_CLIENT=package` kembali ke `package:postgres` untuk semuanya
-(`client` di opsi koneksi). Pakai bila Anda menemukan perbedaan, dan mohon
-laporkan.
+(`client` di opsi koneksi). Pakai untuk membandingkan bila Anda menemukan
+perbedaan, dan mohon laporkan. Jangan dipakai seterusnya: beberapa batas waktu
+milik client Daravel tidak ada di sana. Bila koneksi berhenti menjawab pada
+`BEGIN` sebuah transaksi, client itu menunggu tanpa batas, dan
+`DB_QUERY_TIMEOUT` tidak menolong.
 
 Koneksi me-prepare sebuah statement dengan nama setelah statement itu
 berjalan beberapa kali, dan sejak itu server tidak mem-parse atau

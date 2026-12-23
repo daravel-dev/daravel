@@ -911,8 +911,11 @@ membaca jawabannya sekali jalan, dengan CPU kira-kira setengah dari
 `package:postgres` tetap melayani `LISTEN` dan lock migrasi.
 
 `DB_PGSQL_CLIENT=package` kembali ke `package:postgres` untuk semuanya
-(`client` di opsi koneksi). Pakai bila Anda menemukan perbedaan, dan mohon
-laporkan.
+(`client` di opsi koneksi). Pakai untuk membandingkan bila Anda menemukan
+perbedaan, dan mohon laporkan. Jangan dipakai seterusnya: beberapa batas waktu
+milik client Daravel tidak ada di sana. Bila koneksi berhenti menjawab pada
+`BEGIN` sebuah transaksi, client itu menunggu tanpa batas, dan
+`DB_QUERY_TIMEOUT` tidak menolong.
 
 Koneksi me-prepare sebuah statement dengan nama setelah statement itu
 berjalan beberapa kali, dan sejak itu server tidak mem-parse atau
