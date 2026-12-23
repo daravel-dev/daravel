@@ -89,3 +89,33 @@ Held: recovery, memory, refusals with `503` and `Retry-After` on native up to
 5x, every write once. **Broken**: 80 % of the throughput at 5x and 10x (72 to
 76 %), p99 of the accepted (both engines at 5x and 10x, `dart:io` from 2x), and on `dart:io`
 the refusal itself: from 2x on, thousands of requests get no answer at all.
+
+### Scene 3
+
+2,000 arrivals a second for 40 s, the fault from second 10 to 30. "Answers"
+counts the whole 40 s. `/up` answered `200` in every probe of every fault, and
+the server was never restarted.
+
+| Fault | | native | dart:io |
+|---|---|---|---|
+| database stopped | answers | 38,959 good, 41,041 `500`; longest 0.4 s | 37,040 good, 42,960 `500`; longest 0.3 s |
+| | `/up/ready` | `503` in 85 of 85 probes, `200` again after 0.9 s | `503` in 85 of 85, `200` again after 0.8 s |
+| database frozen | answers | 49,227 good, 30,400 `503`, **373 none**; longest 24.9 s | 47,133 good, 32,561 `503`, **306 none**; longest 26.1 s |
+| | `/up/ready` | `503` in 56 of 56, `200` again after 4.1 s | `503` in 54 of 54, `200` again after 3.2 s |
+| each query 500 ms slower | answers | 50,132 good, 29,579 `503`, **289 none**; longest 23.4 s | 46,604 good, 33,396 `503`; longest 24.8 s |
+| Redis stopped | answers | 60,301 good, 19,699 `503` (p99 2.7 ms) | 61,560 good, 18,440 `503` (p99 3 ms) |
+| | `/up/ready` | `503` in 85 of 85, `200` again after 1.0 s | `503` in 85 of 85, `200` again after 0.4 s |
+| Redis frozen | answers | 62,837 good, 17,163 `503`; longest 2.1 s | 62,640 good, 17,360 `503`; longest 2.0 s |
+| | `/up/ready` | `503` in 53 of 53, `200` again after 0.2 s | `503` in 28 of 28, `200` again after 0.1 s |
+| writes answered with success, all five | | 94,248: none missing, none twice | 92,624: none missing, none twice |
+| jobs answered with success | | 18,569: all ran, none twice | 18,587: all ran, none twice |
+
+Five seconds after the load the latency was as before in nine of the ten
+runs. The tenth, `dart:io` after the frozen database, had a p99 of 209 ms
+against 119 ms before it, over the limit of 199 ms; both are far above the
+15 to 50 ms of the other runs (see "What was run again" below).
+
+Held: health tells the truth, everything comes back by itself, no write is
+wrong. **Broken**: with a database that is frozen or slow, the server holds
+every request for 10 s instead of refusing it, until the 20,000 connections the
+generator may open are all waiting (finding 3).

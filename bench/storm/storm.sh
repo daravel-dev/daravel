@@ -13,6 +13,7 @@ storm.sh [options]
   --load-cpus LIST        core of the load generator, best one of its own (3)
   --rate N                skips the capacity test: N good answers a second is what the server can do
   --storms 1,2,5,10       scene 1: how many times what the server can do arrives
+  --faults LIST           scene 3: of db-stopped,db-frozen,redis-stopped,redis-frozen,db-slow (all)
   --soak-minutes N        length of scene 5 (30)
   --server-env "A=b C=d"  more settings of the server
   --prefix NAME           names of the containers: NAME-net, NAME-db ... (storm)
@@ -24,12 +25,12 @@ Limits of the promises: --accepted-p99-ms 2000 --refused-p99-ms 1000 --memory-mb
 TXT
 }
 HERE=$(cd "$(dirname "$0")" && pwd); REPO=$(cd "$HERE/../.." && pwd)
-engines=native,io scenes=1,3,4,2 db=pgsql server_cpus=0,1 db_cpus=2 load_cpus=3 rate= storms=1,2,5,10 soak=30 prefix=storm
+engines=native,io scenes=1,3,4,2 db=pgsql server_cpus=0,1 db_cpus=2 load_cpus=3 rate= storms=1,2,5,10 faults=db-stopped,db-frozen,redis-stopped,redis-frozen,db-slow soak=30 prefix=storm
 work=$HERE/build/work cache='' skip='' keep='' env='' accepted=2000 refused=1000 memory=1024
 while [ $# -gt 0 ]; do
   case "$1" in
     --engine) engines=$2 ;; --scenes) scenes=$2 ;; --db) db=$2 ;; --server-cpus) server_cpus=$2 ;; --db-cpus) db_cpus=$2 ;;
-    --load-cpus) load_cpus=$2 ;; --rate) rate=$2 ;; --storms) storms=$2 ;; --soak-minutes) soak=$2 ;; --server-env) env=$2 ;; --prefix) prefix=$2 ;;
+    --load-cpus) load_cpus=$2 ;; --rate) rate=$2 ;; --storms) storms=$2 ;; --faults) faults=$2 ;; --soak-minutes) soak=$2 ;; --server-env) env=$2 ;; --prefix) prefix=$2 ;;
     --work) work=$2 ;; --pub-cache) cache=$2 ;; --accepted-p99-ms) accepted=$2 ;; --refused-p99-ms) refused=$2 ;; --memory-mb) memory=$2 ;;
     --skip-build) skip=1; shift; continue ;; --keep) keep=1; shift; continue ;; -h|--help) usage; exit 0 ;;
     *) echo "storm: unknown option $1" >&2; usage >&2; exit 64 ;;
@@ -76,7 +77,7 @@ ready=; for _ in $(seq 120); do sql 'select 1' >/dev/null 2>&1 && ready=1 && bre
 [ -n "$ready" ] || { echo "storm: the database did not start" >&2; exit 2; }
 
 docker exec "$prefix-run" python3 -I /kit/driver.py --engines "$engines" --scenes "$scenes" --db "$db" --server-cpus "$server_cpus" \
-  --load-cpus "$load_cpus" --rate "${rate:-0}" --storms "$storms" --soak-minutes "$soak" --server-env "$env" \
+  --load-cpus "$load_cpus" --rate "${rate:-0}" --storms "$storms" --faults "$faults" --soak-minutes "$soak" --server-env "$env" \
   --accepted-p99-ms "$accepted" --refused-p99-ms "$refused" --memory-mb "$memory" & driver=$!
 # The driver has no access to Docker: it asks here for the few things the
 # scenes need of the two servers, by name.

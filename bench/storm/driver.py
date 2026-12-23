@@ -4,7 +4,7 @@ it is. Exit code 1 when a promise does not hold, 2 when the run is not valid."""
 import argparse, base64, http.client, json, os, signal, subprocess, sys, threading, time
 
 A = argparse.ArgumentParser()
-for name, kind in dict(engines=str, scenes=str, db=str, server_cpus=str, load_cpus=str, rate=float, storms=str, soak_minutes=float,
+for name, kind in dict(engines=str, scenes=str, db=str, server_cpus=str, load_cpus=str, rate=float, storms=str, faults=str, soak_minutes=float,
                        server_env=str, accepted_p99_ms=float, refused_p99_ms=float, memory_mb=float).items():
     A.add_argument('--' + name.replace('_', '-'), type=kind, default=None)
 A = A.parse_args()
@@ -272,7 +272,7 @@ def ms(r, q='p99', of='accepted'):
 def brief(r):
     odd = {k: r[k] for k in ('shed_without_retry_after', 'http_4xx', 'http_5xx', 'connect_failed', 'cut_fresh', 'cut_reused', 'timeout', 'garbled') if r[k]}
     return (f'{r["good"]:.0f} good/s, p50 {ms(r, "p50")} p99 {ms(r)} max {ms(r, "max")} ms; {r["shed"]} refused, p99 {ms(r, of="refused")} ms'
-            + (f'; {odd}' if odd else '') + (f'; listen queue overflowed {r["listen_overflows"]} times' if r['listen_overflows'] else ''))
+            + (f'; {odd}' if odd else '') + (f' ({r["generator_full"]} of them found {MAX_CONNS} clients waiting already)' if r['generator_full'] else '') + (f'; listen queue overflowed {r["listen_overflows"]} times' if r['listen_overflows'] else ''))
 
 
 def by_kind(r):
@@ -381,7 +381,7 @@ def scene_rate():
 
 
 # ---- scene 3 --------------------------------------------------------------------
-def fault(scene, begin, end, lasts=20, server=None, down=True, critical=True, slow=False):
+def fault(scene, begin, end, lasts=20, server=None, tells=True):
     rate = scene_rate()
     before = load(10, rate)
     pid, health = server.pid, Health()
@@ -403,9 +403,9 @@ def fault(scene, begin, end, lasts=20, server=None, down=True, critical=True, sl
     promise(scene, 'no hang: every request is answered, none after more than 32 s', r['lost'] == 0 and longest <= 32000, f'{r["lost"]} without an answer, longest {longest / 1e3:.1f} s')
     during = health.of('/up/ready', a + 3, b0)
     told = sum(s != 200 for _, s, _ in during)
-    if critical:
+    if tells:
         promise(scene, '/up/ready says no from 3 s into the fault to its end', during and told == len(during), f'{told} of {len(during)} answers were not 200, statuses {sorted({s for _, s, _ in during})}')
-    elif down:
+    else:
         note(scene, f'/up/ready: {told} of {len(during)} answers were not 200')
     up = health.of('/up', a, b0)
     promise(scene, '/up says yes all the time (the process lives)', all(s == 200 for _, s, _ in up), f'{sum(s != 200 for _, s, _ in up)} of {len(up)} answers were not 200, slowest {max(d for _, _, d in up) * 1e3:.0f} ms')
@@ -413,22 +413,31 @@ def fault(scene, begin, end, lasts=20, server=None, down=True, critical=True, sl
     promise(scene, '5 s after the load everything is as before, without a restart', as_before(before, after) and server.p.poll() is None and server.pid == pid, f'before {brief(before)}, after {brief(after)}')
 
 
+FAULTS = {
+    'db-stopped': ('3 database stopped', 'stop db', 'start db'),
+    'db-frozen': ('3 database frozen', 'pause db', 'unpause db'),
+    'redis-stopped': ('3 redis stopped', 'stop redis', 'start redis'),
+    'redis-frozen': ('3 redis frozen', 'pause redis', 'unpause redis'),
+}
+
+
 def scene3():
-    s = Server().ready()
-    scene_rate()
-    say('database stopped')
-    fault('3 database stopped', lambda: ask('stop db'), lambda: ask('start db'), server=s)
-    check_writes('3 database stopped')
-    say('database frozen')
-    fault('3 database frozen', lambda: ask('pause db'), lambda: ask('unpause db'), server=s)
-    check_writes('3 database frozen')
-    say('redis stopped')
-    fault('3 redis stopped', lambda: ask('stop redis'), lambda: ask('start redis'), server=s)
-    check_writes('3 redis stopped')
-    say('redis frozen')
-    fault('3 redis frozen', lambda: ask('pause redis'), lambda: ask('unpause redis'), server=s)
-    check_writes('3 redis frozen')
-    s.stop()
+    wanted = A.faults.split(',')
+    if any(f != 'db-slow' for f in wanted):
+        s = Server().ready()
+        scene_rate()
+        for f in wanted:
+            if f in FAULTS:
+                name, begin, end = FAULTS[f]
+                say(name[2:])
+                fault(name, lambda: ask(begin), lambda: ask(end), server=s)
+                check_writes(name)
+        s.stop()
+    if 'db-slow' in wanted:
+        database_slow()
+
+
+def database_slow():
     say('database slow')
     real = 5432 if A.db == 'pgsql' else 3306
     proxy = subprocess.Popen(['taskset', '-c', A.load_cpus, f'{W}/storm', 'proxy', '7000', '127.0.0.1', str(real)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, bufsize=1)
@@ -438,7 +447,7 @@ def scene3():
         proxy.stdin.write(f'delay {n}\n')
         proxy.stdout.readline()
     s = Server(DB_PORT='7000').ready()
-    fault('3 database slow', lambda: delay(500), lambda: delay(0), server=s, critical=False, down=False)
+    fault('3 database slow', lambda: delay(500), lambda: delay(0), server=s, tells=False)
     check_writes('3 database slow')
     s.stop()
     proxy.stdin.close()
