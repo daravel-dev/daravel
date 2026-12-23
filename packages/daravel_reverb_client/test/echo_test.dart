@@ -376,4 +376,41 @@ void main() {
     expect(client.connectionState, EchoConnectionState.disconnected);
     expect(client.socketId, isNull);
   });
+
+  test('a channel left and joined again gets nothing of the subscription '
+      'before', () async {
+    final client = echo(auth: EchoAuth.endpoint(server.authEndpoint));
+    client.join('room');
+    await connected(client);
+    await eventually(
+      () => client.channels['presence-room']!.subscribed ? true : null,
+    );
+
+    client.leave('room');
+    server.confirmDelay = const Duration(milliseconds: 100);
+    server.presence = {
+      '1': {'name': 'Teo'},
+    };
+    final heard = <Object?>[];
+    client.join('room')
+      ..listen('.order', (data) => heard.add(data['n']))
+      ..listenToAll((event, data) => heard.add('all ${data['n']}'))
+      ..here((members) => heard.add('here ${members.length}'))
+      ..joining((member) => heard.add('joining'))
+      ..leaving((member) => heard.add('leaving'));
+    // On their way to the channel that was left.
+    server
+      ..event('presence-room', 'order', {'n': 1})
+      ..event('presence-room', 'pusher_internal:member_added', {
+        'user_id': '9',
+        'user_info': {'name': 'Ana'},
+      });
+    await server.next((f) => subscribeTo(f, 'presence-room'), skip: 1);
+    await eventually(
+      () => client.channels['presence-room']!.subscribed ? true : null,
+    );
+    server.event('presence-room', 'order', {'n': 2});
+    await eventually(() => heard.contains(2) ? true : null);
+    expect(heard, ['here 1', 2, 'all 2']);
+  });
 }
