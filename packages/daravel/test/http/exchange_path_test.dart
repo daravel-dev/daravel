@@ -26,13 +26,13 @@ void main() {
       drainGrace: Duration.zero,
     ),
     bool terminates = false,
-    Map<String, String> env = const {},
+    FutureOr<void> Function(Request request)? prepare,
   }) async {
     transport = _Transport();
     log = MemoryHandler();
     final app = Application.configure(basePath: Directory.systemTemp.path)
         .withHttpEngine('steps', (_) => transport)
-        .withEnv({'APP_ENV': 'testing', 'DB_DATABASE': ':memory:', ...env})
+        .withEnv({'APP_ENV': 'testing', 'DB_DATABASE': ':memory:'})
         .withLogLevel(LogLevel.critical)
         .withMiddleware((middleware) {
           if (terminates) {
@@ -65,6 +65,7 @@ void main() {
       app,
       options,
       kernel: app.kernel,
+      prepare: prepare,
       logger: Logger(handlers: [log]),
     );
     await engine.start();
@@ -440,6 +441,66 @@ void main() {
     send('/ready');
     expect(events, ['handler', 'respond 200 ready']);
   });
+
+  for (final (label, concurrency, number) in [
+    ('a number', null, 1),
+    ('auto', const HandlerConcurrency.auto(min: 1, max: 1), null),
+  ]) {
+    test('a failure that cannot even be logged gives its turn back, once, '
+        '$label', () async {
+      Never fail() {
+        Container.current.currentScope!.put<LogContext>(
+          LogContext.lazy(() => throw StateError('the log context')),
+        );
+        throw StateError('before the application');
+      }
+
+      await serve(
+        options: ServeOptions(
+          host: '127.0.0.1',
+          port: 0,
+          handleSignals: false,
+          engine: 'steps',
+          maxConcurrency: number,
+          concurrency: concurrency,
+          drainGrace: Duration.zero,
+        ),
+        prepare: (request) => switch (request.path) {
+          '/fails' => fail(),
+          '/fails-later' => later(fail),
+          _ => null,
+        },
+      );
+      final hold = Completer<void>();
+      handlers = {
+        'held': (_) async {
+          await hold.future;
+          return 'held';
+        },
+        'ready': (_) => 'ready',
+      };
+      for (final path in ['/fails', '/fails-later', '/fails']) {
+        events.clear();
+        log.records.clear();
+        send(path);
+        await pumpEventQueue();
+        expect(events, ['abort'], reason: path);
+        expect(logged(), [startsWith('error: Request scope failed for ')]);
+        expect(engine.inFlight, 0, reason: path);
+      }
+      // There is one turn, and no more than one.
+      events.clear();
+      send('/held');
+      send('/ready');
+      await pumpEventQueue();
+      expect(events, ['handler']);
+      expect(engine.waitingRequests, 1);
+      hold.complete();
+      await pumpEventQueue();
+      expect(events, contains('respond 200 ready'));
+      expect(engine.inFlight, 0);
+    });
+  }
 
   test('a turn ends with the handler, not with the write', () async {
     await serve(
