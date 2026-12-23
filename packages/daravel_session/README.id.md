@@ -1,5 +1,5 @@
 <!-- source: README.md -->
-<!-- sha256:2697e7297182 -->
+<!-- sha256:c5379f06b0d5 -->
 <img src="https://raw.githubusercontent.com/daravel-dev/daravel/main/docs/brand/png/daravel-icon-128.png" alt="Daravel" width="64" align="right">
 
 # daravel_session
@@ -58,9 +58,15 @@ await session.invalidate();        // logout
 - `POST`, `PUT`, `PATCH`, dan `DELETE` butuh token (`_token`, `X-CSRF-TOKEN`,
   atau `X-XSRF-TOKEN`); cookie `XSRF-TOKEN` di-set pada setiap respons;
   ketidakcocokan dijawab `419 CSRF token mismatch.`
+- Login memakai session guard, `auth.session<User>('web', provider)` di
+  `withAuth`, dengan key session Laravel dan cookie "remember me":
+  `guard.attempt(credentials, remember: true)`.
+- `.withSession(authenticateSessions: true)` mengakhiri session lain milik user
+  begitu password-nya diganti, seperti `AuthenticateSession` milik Laravel. Tanpa
+  itu session tersebut tetap berjalan; `dartisan install session` menuliskannya.
 
 Panduan: [Session, cookie, dan CSRF](https://daravel.dev/id/sessions.html).
-Belum tercakup: driver `cookie`, `ViewErrorBag`, session blocking, dan
-cookie remember-me. Route polling bisa memakai session read-only sebagai
-ganti blocking: `.middleware(['session.read'])` memuat session dan tidak
-menulis apa pun kembali.
+Belum tercakup: driver `cookie`, `ViewErrorBag`, dan session blocking. Route
+polling bisa memakai session read-only sebagai ganti blocking:
+`.middleware(['session.read'])` memuat session dan tidak menulis apa pun
+kembali.
