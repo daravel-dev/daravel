@@ -379,8 +379,9 @@ final class DatabaseChannelState implements ChannelState {
   }
 
   /// Forgets servers silent for twice [liveness] with their members, whose
-  /// leaving the clients of the others are told, relayed messages older than
-  /// a minute and expired cache channels.
+  /// leaving the clients of the others are told, and expired cache channels;
+  /// without a relay also relayed messages older than a minute, which
+  /// [DatabaseBroadcastRelay] deletes itself.
   Future<void> prune() async {
     final now = _now;
     if (_mayBury) {
@@ -393,11 +394,16 @@ final class DatabaseChannelState implements ChannelState {
         await _bury('${row['server']}', (row['seen_at']! as num).toInt());
       }
     }
-    await _table('broadcast_messages')
-        .where('created_at', '<', now - 60)
-        .delete();
+    if (!_relayed) {
+      await _table('broadcast_messages')
+          .where('created_at', '<', now - 60)
+          .delete();
+    }
     await _table('broadcast_cache').where('expires_at', '<=', now).delete();
   }
+
+  /// Whether a relay runs with this state, which deletes the messages.
+  bool _relayed = false;
 
   /// Lists the servers that hold members and are not listed, as silent for
   /// ever: one that was buried, and died with a join of it on its way.
@@ -673,7 +679,8 @@ final class _Present {
 /// are committed: a reader remembers the ids it came past that were not
 /// there, and delivers a frame that is committed after later ones (two
 /// servers inserting at once, a transaction that takes its time) up to a
-/// minute after them, once.
+/// minute after them, once. Frames are deleted a minute after they were to
+/// be seen.
 final class DatabaseBroadcastRelay implements BroadcastRelay {
   /// Relays messages between servers through [db], polling every [poll].
   DatabaseBroadcastRelay(
@@ -702,9 +709,11 @@ final class DatabaseBroadcastRelay implements BroadcastRelay {
   /// The notification that wakes the readers.
   static const String notification = 'daravel_broadcast';
 
-  /// How long an id that was not there is looked for: as long as frames are
-  /// kept ([DatabaseChannelState.prune]).
-  static const Duration _missingFor = Duration(minutes: 1);
+  /// How long a frame is kept after it could be read, and how long an id
+  /// that was not there is looked for.
+  @internal
+  @visibleForTesting
+  Duration kept = const Duration(minutes: 1);
 
   /// How long it is looked for with every read; then once a second.
   static const Duration _missingYoung = Duration(seconds: 2);
@@ -713,6 +722,9 @@ final class DatabaseBroadcastRelay implements BroadcastRelay {
   /// that write to a database each (`auto_increment_increment`), most ids
   /// never come.
   static const int _mostGaps = 500;
+
+  /// The most frames read at once.
+  static const int _batch = 1000;
 
   /// How far back the start looks for ids that are not there yet.
   static const int _startBack = 1000;
@@ -738,6 +750,14 @@ final class DatabaseBroadcastRelay implements BroadcastRelay {
 
   /// The ids below [_highest] that were not there, by when they were passed.
   final List<_Gap> _gaps = [];
+
+  /// The frames there were as they were deleted last ([_prune]): the ids
+  /// above `after` up to `highest` without the gaps.
+  ({int after, int highest, List<_Gap> gaps}) _seen = (
+    after: 0,
+    highest: 0,
+    gaps: const [],
+  );
 
   /// When all of [_gaps] were looked for last.
   DateTime _lookedAt = DateTime.now();
@@ -766,6 +786,7 @@ final class DatabaseBroadcastRelay implements BroadcastRelay {
       return Future<void>.value();
     }
     _running = true;
+    state._relayed = true;
     final ready = Completer<void>();
     _loop = _run(deliver, ready);
     return ready.future;
@@ -792,9 +813,15 @@ final class DatabaseBroadcastRelay implements BroadcastRelay {
           (row['id']! as num).toInt(),
       ];
       final now = DateTime.now();
-      for (var i = 1; i < ids.length; i++) {
-        _passed(ids[i - 1], ids[i], now);
+      final after = max(_highest - _startBack, 0);
+      var before = after;
+      for (final id in ids) {
+        _passed(before, id, now);
+        before = id;
       }
+      // Which of those further back are there nobody asked: they are deleted
+      // a minute later than the others.
+      _seen = (after: after, highest: _highest, gaps: [..._gaps]);
       final stream = await db.notifications(
         notification,
         connection: connection,
@@ -832,9 +859,10 @@ final class DatabaseBroadcastRelay implements BroadcastRelay {
           lastBeat = now;
           await state.beat();
         }
-        if (now.difference(lastPrune) >= const Duration(minutes: 1)) {
+        if (now.difference(lastPrune) >= kept) {
           lastPrune = now;
           await state.prune();
+          await _prune();
         }
       } catch (error) {
         onError?.call(error);
@@ -873,6 +901,21 @@ final class DatabaseBroadcastRelay implements BroadcastRelay {
     return doubled > idlePoll ? idlePoll : doubled;
   }
 
+  /// Deletes the frames this server saw the last time, [kept] ago, whatever
+  /// time is written in them: that is the time they were sent, and one whose
+  /// transaction took a minute is to be read by the other servers yet.
+  Future<void> _prune() async {
+    final seen = _seen;
+    _seen = (after: 0, highest: _highest, gaps: [..._gaps]);
+    final frames = _messages
+        .where('id', '>', seen.after)
+        .where('id', '<=', seen.highest);
+    for (final gap in seen.gaps) {
+      frames.whereNotBetween('id', gap.first, gap.last);
+    }
+    await frames.delete();
+  }
+
   /// Reads the frames not seen yet; returns how many there were.
   Future<int> _read(
     void Function(String channel, String envelope) deliver,
@@ -885,17 +928,23 @@ final class DatabaseBroadcastRelay implements BroadcastRelay {
 
     final now = DateTime.now();
     var fresh = 0;
-    if (_missing(now) case final missing?) {
-      for (final row in await missing.orderBy('id').limit(1000).get()) {
+    if (_missing(now) case (final missing, :final all)) {
+      final rows = await missing.orderBy('id').limit(_batch).get();
+      for (final row in rows) {
         _found((row['id']! as num).toInt());
         fresh++;
         hand(row);
+      }
+      if (all && rows.length < _batch) {
+        // Given up once they were looked for after that time, not before: a
+        // frame may have come since the last look.
+        _gaps.removeWhere((gap) => now.difference(gap.since) > kept);
       }
     }
     final rows = await _messages
         .where('id', '>', _highest)
         .orderBy('id')
-        .limit(1000)
+        .limit(_batch)
         .get();
     for (final row in rows) {
       final id = (row['id']! as num).toInt();
@@ -917,15 +966,15 @@ final class DatabaseBroadcastRelay implements BroadcastRelay {
     }
   }
 
-  /// The frames of the ids that were not there, to be looked for [now];
-  /// null when there are none.
-  QueryBuilder? _missing(DateTime now) {
+  /// The frames of the ids that were not there, to be looked for [now], and
+  /// whether these are all of them; null when there are none.
+  (QueryBuilder, {bool all})? _missing(DateTime now) {
     if (_gaps.isEmpty) {
       return null;
     }
-    _gaps.removeWhere((gap) => now.difference(gap.since) > _missingFor);
     var wanted = _gaps;
-    if (now.difference(_lookedAt) >= const Duration(seconds: 1)) {
+    final all = now.difference(_lookedAt) >= const Duration(seconds: 1);
+    if (all) {
       _lookedAt = now;
     } else {
       wanted = [
@@ -936,7 +985,7 @@ final class DatabaseBroadcastRelay implements BroadcastRelay {
     if (wanted.isEmpty) {
       return null;
     }
-    return _messages.where((QueryBuilder query) {
+    final frames = _messages.where((QueryBuilder query) {
       query.whereIn('id', [
         for (final gap in wanted)
           if (gap.first == gap.last) gap.first,
@@ -947,6 +996,7 @@ final class DatabaseBroadcastRelay implements BroadcastRelay {
         }
       }
     });
+    return (frames, all: all);
   }
 
   /// [id] was there after all: what is left of its gap is still missing.

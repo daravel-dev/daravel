@@ -434,6 +434,123 @@ void clusterRaceTests(RacingOpener open) {
       expect(await told(), ['-7']);
     });
   });
+
+  group('the relay', () {
+    /// A relay of a server [name] that reads into the list.
+    Future<(List<String>, DatabaseBroadcastRelay, SqlGate)> reading(
+      String name, {
+      Duration kept = const Duration(minutes: 1),
+    }) async {
+      final (db, gate) = own();
+      final delivered = <String>[];
+      final relay = DatabaseBroadcastRelay(
+        db,
+        state: DatabaseChannelState(db, server: name),
+        poll: const Duration(milliseconds: 10),
+      )..kept = kept;
+      await relay.start((_, envelope) => delivered.add(envelope));
+      addTearDown(relay.close);
+      return (delivered, relay, gate);
+    }
+
+    /// The message [id] can be seen from now on; it was written [ago].
+    Future<void> commit(int id, {int ago = 0}) =>
+        db.table('broadcast_messages').insert({
+          'id': id,
+          'origin': 'c',
+          'channel': 'news',
+          'frame': '$id',
+          'created_at': DateTime.now().millisecondsSinceEpoch ~/ 1000 - ago,
+        });
+
+    Future<void> commitIn(DatabaseManager db, String frame) =>
+        db.table('broadcast_messages').insert({
+          'origin': 'c',
+          'channel': 'news',
+          'frame': frame,
+          'created_at': DateTime.now().millisecondsSinceEpoch ~/ 1000,
+        });
+
+    Future<void> until(FutureOr<bool> Function() done) async {
+      final deadline = DateTime.now().add(const Duration(seconds: 5));
+      while (!await done() && DateTime.now().isBefore(deadline)) {
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+      }
+    }
+
+    test('delivers what was under way as it started, in front of the first '
+        'message there was', () async {
+      await commit(2);
+      final (delivered, _, _) = await reading('a');
+      await commit(1);
+      await until(() => delivered.isNotEmpty);
+      expect(delivered, ['1']);
+    });
+
+    test('delivers the message of a transaction that was open as it '
+        'started', () async {
+      if (db.dialectOf() == SqlDialect.sqlite) {
+        markTestSkipped('one transaction at a time');
+        return;
+      }
+      final (sent, commits) = (Completer<void>(), Completer<void>());
+      final (other, _) = own();
+      final slow = other.transaction(() async {
+        await commitIn(other, 'slow');
+        sent.complete();
+        await commits.future;
+      });
+      await sent.future;
+      await commitIn(db, 'fast');
+      final (delivered, _, _) = await reading('a');
+      commits.complete();
+      await slow;
+      await until(() => delivered.isNotEmpty);
+      expect(delivered, ['slow']);
+    });
+
+    test('looks once more before it gives a message up', () async {
+      const kept = Duration(milliseconds: 500);
+      final (delivered, _, gate) = await reading('a', kept: kept);
+      await commit(2);
+      await until(() => delivered.isNotEmpty);
+      // It looks for 1, which is not there; it is a moment later.
+      final looked = gate.hold(
+        RegExp(r'^select.*broadcast_messages.* in \(', caseSensitive: false),
+        after: true,
+      );
+      await looked.reached;
+      await commit(1);
+      await Future<void>.delayed(kept);
+      looked.open();
+      await until(() => delivered.length == 2);
+      expect(delivered, ['2', '1']);
+    });
+
+    test(
+      'keeps a message that was committed late as long as any other',
+      () async {
+        final (delivered, _, _) = await reading(
+          'a',
+          kept: const Duration(milliseconds: 800),
+        );
+        await commit(2);
+        await until(() => delivered.isNotEmpty);
+        // Another server reads it a moment later than this one deletes.
+        await Future<void>.delayed(const Duration(milliseconds: 600));
+        await commit(1, ago: 61);
+        final committed = DateTime.now();
+        Future<bool> there() async =>
+            await db.table('broadcast_messages').where('id', 1).exists();
+        await until(() async => !await there());
+        expect(await there(), isFalse, reason: 'it is deleted in the end');
+        expect(
+          DateTime.now().difference(committed).inMilliseconds,
+          greaterThan(780),
+        );
+      },
+    );
+  });
 }
 
 void main() {
