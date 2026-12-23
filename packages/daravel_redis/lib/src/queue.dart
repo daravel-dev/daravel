@@ -104,12 +104,14 @@ final class RedisQueue
   String _notify(String queue) => '${_list(queue)}:notify';
   String _jobPrefix(String queue) => '${_list(queue)}:job:';
 
-  /// Queues a job, unless its id is in the queue already: the failed job of
-  /// a retry that pushed it and died before it deleted the record, or one
-  /// still reserved by the worker that recorded it. Written over, its
+  /// Queues a job, unless its id is in the queue already. Written over, its
   /// `attempts` would start again under the worker that has it, and a second
   /// worker would hold the same reservation. A hash whose id is nowhere (the
   /// list was evicted) is written over.
+  ///
+  /// 0 when it waits for its first attempt: a retry pushed it and died before
+  /// it deleted the record. -1 when it was attempted: whoever recorded its
+  /// failure may be about to remove it, so it does not count as queued.
   static final RedisScript _push = RedisScript('''
 if redis.call('EXISTS', KEYS[4]) == 1 then
   local queued = redis.call('ZSCORE', KEYS[2], ARGV[1])
@@ -123,7 +125,7 @@ if redis.call('EXISTS', KEYS[4]) == 1 then
     end
   end
   if queued then
-    return 0
+    return redis.call('HGET', KEYS[4], 'attempts') == '0' and 0 or -1
   end
 end
 redis.call('HSET', KEYS[4], 'payload', ARGV[2], 'attempts', 0, 'available_at', ARGV[4])
@@ -148,7 +150,7 @@ return 1''');
   }) async {
     final id = payload.uuid;
     final now = _now;
-    await client.eval(
+    final pushed = await client.eval(
       _push,
       keys: [
         _list(queue),
@@ -165,6 +167,9 @@ return 1''');
         engine.name,
       ],
     );
+    if (pushed == -1) {
+      throw JobStillQueuedException(id, queue);
+    }
     return id;
   }
 

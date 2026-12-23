@@ -1150,6 +1150,9 @@ ctor JobPushFailedAfterCommit.new(jobName:) required String
 ctor JobPushFailedAfterCommit.new(queue:) required String
 ctor JobRegistry.new generative
 ctor JobRegistry.new(0) optional Iterable<JobDefinition> = const []
+ctor JobStillQueuedException.new generative
+ctor JobStillQueuedException.new(0) required String
+ctor JobStillQueuedException.new(1) required String
 ctor JoinBuilder.new generative
 ctor JoinBuilder.new(0) required JoinClause
 ctor JoinClause.new generative
@@ -3347,6 +3350,7 @@ lib daravel.dart JobProcessing
 lib daravel.dart JobProcessor
 lib daravel.dart JobPushFailedAfterCommit
 lib daravel.dart JobRegistry
+lib daravel.dart JobStillQueuedException
 lib daravel.dart JoinBuilder
 lib daravel.dart JoinClause
 lib daravel.dart JoinCondition
@@ -8956,6 +8960,8 @@ member JobRegistry.register method -> void
 member JobRegistry.register(0) required JobDefinition
 member JobRegistry.registerAll method -> void
 member JobRegistry.registerAll(0) required Iterable<JobDefinition>
+member JobStillQueuedException.queue field final String
+member JobStillQueuedException.uuid field final String
 member JoinBuilder.on method -> JoinBuilder
 member JoinBuilder.on(0) required Object
 member JoinBuilder.on(1) required String
@@ -17564,6 +17570,7 @@ type JobProcessing final class
 type JobProcessor final class
 type JobPushFailedAfterCommit final class
 type JobRegistry final class
+type JobStillQueuedException final class extends DaravelException
 type JoinBuilder final class
 type JoinClause final class
 type JoinCondition final class

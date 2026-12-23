@@ -74,6 +74,43 @@ final class _Stuck extends Job implements JobMiddleware {
       Completer<void>().future;
 }
 
+/// The records of [_inner]; calls [_then] once one is there, before the worker
+/// goes on.
+final class _Between implements FailedJobProvider {
+  _Between(this._inner, this._then);
+
+  final FailedJobProvider _inner;
+  final Future<void> Function(Object id) _then;
+
+  @override
+  Future<Object> log({
+    required String connection,
+    required String queue,
+    required String payload,
+    required String exception,
+  }) async {
+    final id = await _inner.log(
+      connection: Queue.manager.config.defaultConnection,
+      queue: queue,
+      payload: payload,
+      exception: exception,
+    );
+    await _then(id);
+    return id;
+  }
+
+  @override
+  Future<List<FailedJob>> all() => _inner.all();
+  @override
+  Future<FailedJob?> find(Object id) => _inner.find(id);
+  @override
+  Future<bool> forget(Object id) => _inner.forget(id);
+  @override
+  Future<int> flush() => _inner.flush();
+  @override
+  Future<int> prune(Duration olderThan) => _inner.prune(olderThan);
+}
+
 final List<JobDefinition> _jobs = [
   JobDefinition('stuck', (_) => const _Stuck()),
   JobDefinition('only', (_) => const _Only()),
@@ -163,7 +200,7 @@ void main() {
 
       // The record is there still: the process that retried the job died
       // between its push and the end of the record.
-      for (final state in ['waits', 'is delayed', 'runs']) {
+      for (final state in ['waits', 'is delayed']) {
         test('a job that $state already is not pushed over', () async {
           final app = await bootRedisQueue(url, engine, _jobs);
           await app.run(() async {
@@ -176,7 +213,6 @@ void main() {
                   ? const Duration(milliseconds: 200)
                   : null,
             );
-            final running = state == 'runs' ? await queue.pop('default') : null;
             final id = await Queue.manager.processor.failedJobs.log(
               connection: 'jobs',
               queue: 'default',
@@ -184,22 +220,118 @@ void main() {
               exception: 'boom',
             );
             expect(await Queue.manager.retryFailed(id), isNotNull);
+            expect(await failed(), isEmpty);
             expect(await queue.size('default'), 1);
-            if (running != null) {
-              expect(await queue.pop('default'), isNull, reason: 'one owner');
-              expect(await queue.owns(running), isTrue);
-              await queue.delete(running);
-            } else {
-              await Future<void>.delayed(const Duration(milliseconds: 250));
-              final job = (await queue.pop('default'))!;
-              expect(job.attempts, 1);
-              expect(await queue.pop('default'), isNull, reason: 'one copy');
-              await queue.delete(job);
-            }
+            await Future<void>.delayed(const Duration(milliseconds: 250));
+            final job = (await queue.pop('default'))!;
+            expect(job.attempts, 1);
+            expect(await queue.pop('default'), isNull, reason: 'one copy');
+            await queue.delete(job);
             expect(await queue.size('default'), 0);
           });
         });
       }
+
+      test('a retry between the record of a failure and the removal of the job '
+          'does not lose it', () async {
+        final app = await bootRedisQueue(url, engine, _jobs);
+        await app.run(() async {
+          Object? answer;
+          final manager = Queue.manager;
+          final processor = JobProcessor(
+            registry: manager.registry,
+            events: manager.events,
+            container: manager.container,
+            failedJobs: _Between(manager.processor.failedJobs, (id) async {
+              try {
+                answer = await manager.retryFailed(id);
+              } on JobStillQueuedException catch (error) {
+                answer = error;
+              }
+            }),
+          );
+          await Queue.push(const _Fails());
+          final queue = Queue.connection();
+          await processor.process(queue, (await queue.pop('default'))!);
+          expect(answer, isNotNull);
+          expect(
+            (await failed()).length + await queue.size('default'),
+            1,
+            reason: 'recorded or queued: not lost, and not both',
+          );
+          expect(answer, isA<JobStillQueuedException>());
+          expect(
+            await manager.retryFailed((await failed()).single.id),
+            isNotNull,
+          );
+          expect(await workOne(), isTrue);
+          expect(_log, ['ran', 'failed', 'ran', 'failed']);
+        });
+      });
+
+      test('a job that waits again after an attempt, as one that Horizon takes '
+          'out of the queue does, is not lost to a retry', () async {
+        final app = await bootRedisQueue(url, engine, _jobs);
+        await app.run(() async {
+          final queue = Queue.connection() as RedisQueue;
+          await Queue.push(const _Fails());
+          final job = (await queue.pop('default'))!;
+          await queue.reclaim('default', job.id);
+          final id = await Queue.manager.processor.failedJobs.log(
+            connection: 'jobs',
+            queue: 'default',
+            payload: job.raw,
+            exception: 'quarantined',
+          );
+          await expectLater(
+            Queue.manager.retryFailed(id),
+            throwsA(isA<JobStillQueuedException>()),
+          );
+          expect(await queue.size('default'), 1);
+          await queue.delete(job);
+          expect(await Queue.manager.retryFailed(id), isNotNull);
+          expect(await queue.size('default'), 1);
+          expect(await failed(), isEmpty);
+        });
+      });
+
+      test('a retry while the reservation of a worker that died lasts: it says '
+          'so, and the record keeps why the job failed', () async {
+        final app = await bootRedisQueue(url, engine, _jobs);
+        await app.run(() async {
+          final queue = Queue.connection() as RedisQueue;
+          await Queue.push(const _Fails());
+          final job = (await queue.pop('default'))!;
+          final id = await Queue.manager.processor.failedJobs.log(
+            connection: 'jobs',
+            queue: 'default',
+            payload: job.raw,
+            exception: 'Bad state: boom',
+          );
+          await expectLater(
+            Queue.manager.retryFailed(id),
+            throwsA(
+              isA<JobStillQueuedException>().having(
+                (e) => e.message,
+                'message',
+                allOf(contains(job.payload.uuid), contains('[default]')),
+              ),
+            ),
+          );
+          final all = await Queue.manager.retryAllFailed();
+          expect(all.retried, isEmpty);
+          expect(all.skipped.single.uuid, job.payload.uuid);
+          expect(await queue.owns(job), isTrue);
+          expect(await queue.pop('default'), isNull, reason: 'one owner');
+
+          await Future<void>.delayed(const Duration(milliseconds: 450));
+          expect(await workOne(), isTrue);
+          expect((await failed()).single.exception, 'Bad state: boom');
+          expect(await Queue.manager.retryFailed(id), isNotNull);
+          expect(await workOne(), isTrue);
+          expect(_log, ['failed', 'ran', 'failed']);
+        });
+      });
 
       test('what is left of a job that is in no queue any more does not keep '
           'it from being pushed', () async {

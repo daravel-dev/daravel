@@ -577,6 +577,27 @@ abstract interface class ReservationQueueDriver
   Future<ReservationState> reservationOf(QueuedJob job);
 }
 
+/// Thrown by [QueueDriver.push] of a queue that keeps a job under its uuid
+/// (Redis) for one that is in the queue still, after an attempt. The worker
+/// that ran it may be about to remove it: taken for queued, a failed job that
+/// is retried between its record and its removal would be lost. Its record in
+/// `failed_jobs` stays, for a retry later.
+final class JobStillQueuedException extends DaravelException {
+  /// The job [uuid] is still in [queue].
+  JobStillQueuedException(this.uuid, this.queue)
+    : super(
+        'The job [$uuid] is still in the queue [$queue]: the worker that ran '
+        'it has not removed it yet, or it runs again. Retry it once it has '
+        'left the queue.',
+      );
+
+  /// The uuid of the job.
+  final String uuid;
+
+  /// The queue it is in.
+  final String queue;
+}
+
 /// Clamps a page request to sane values.
 (int, int) _page(int limit, int offset) =>
     (limit < 0 ? 0 : limit, offset < 0 ? 0 : offset);

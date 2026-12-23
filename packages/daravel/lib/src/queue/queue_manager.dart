@@ -1549,7 +1549,8 @@ final class RetryAllRunningException extends DaravelException {
 }
 
 /// A failed job [QueueManager.retryAllFailed] left in `failed_jobs`, with
-/// why: its payload could not be read, so it cannot run again.
+/// why: its payload could not be read, so it cannot run again, or it is still
+/// in its queue ([JobStillQueuedException]).
 typedef SkippedFailedJob = ({Object id, String uuid, String reason});
 
 /// What one call of [QueueManager.retryAllFailed] did.
@@ -1650,7 +1651,8 @@ final class QueueManager {
   /// the queue it failed on and forgets it, as `queue:retry` does (its
   /// unique lock is not taken again); the job, or null when no failed job
   /// matches. Of two calls at once one pushes the job, and the other answers
-  /// null.
+  /// null. Throws [JobStillQueuedException], and keeps the record, while the
+  /// job has not left a queue that knows it by its uuid (Redis).
   Future<FailedJob?> retryFailed(Object id) async {
     final failed = await processor.failedJobs.find(id);
     return failed != null && await _push(failed, _retryPayload(failed))
@@ -1680,7 +1682,8 @@ final class QueueManager {
   /// the job under way takes as long as the job itself.
   ///
   /// A job whose payload cannot be read stays in `failed_jobs` and is
-  /// reported as skipped (Laravel pushes such a payload as `null`); the
+  /// reported as skipped (Laravel pushes such a payload as `null`), and so is
+  /// one that has not left its queue yet ([JobStillQueuedException]); the
   /// others are still retried. Each call holds the lock `queue:retry-all`
   /// in [signalStore]: a second call while it runs, from another request or
   /// `dartisan`, throws [RetryAllRunningException] instead of pushing the
@@ -1742,19 +1745,26 @@ final class QueueManager {
         (budget != null && watch.elapsed >= budget);
     Future<void> handle(FailedJob failed) async {
       handled++;
-      final JobPayload payload;
-      try {
-        payload = _retryPayload(failed);
-      } on Object catch (error) {
+      void skip(Object error) {
         skippedCount++;
         if (skipped.length < maxSkippedReported) {
           skipped.add((id: failed.id, uuid: failed.uuid, reason: '$error'));
         }
         onSkipped?.call(failed, error);
-        return;
       }
-      if (!await _push(failed, payload)) {
-        return; // Retried by another call since the page was read.
+
+      final JobPayload payload;
+      try {
+        payload = _retryPayload(failed);
+      } on Object catch (error) {
+        return skip(error);
+      }
+      try {
+        if (!await _push(failed, payload)) {
+          return; // Retried by another call since the page was read.
+        }
+      } on JobStillQueuedException catch (error) {
+        return skip(error);
       }
       retried.add(failed.uuid);
       onRetried?.call(failed);
