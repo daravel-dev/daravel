@@ -13,6 +13,31 @@ final class DisallowedSortException extends HttpException {
     : super(400, 'Sort column [$column] is not in the allowed sorts list.');
 }
 
+/// A 400: `?pagination=cursor` came with a parameter that a cursor cannot
+/// follow.
+final class CursorPaginationException extends HttpException {
+  /// Sorting by [column] is allowed, but not with a cursor: it orders by an
+  /// expression, or by a value the rows do not hold.
+  CursorPaginationException.sort(String column)
+    : super(
+        400,
+        'Sort column [$column] cannot be used with cursor pagination.',
+      );
+
+  /// The parameter [name] orders by an expression.
+  CursorPaginationException.parameter(String name)
+    : super(400, 'Parameter [$name] cannot be used with cursor pagination.');
+
+  /// The order that the application gives this list: [name] is the parameter
+  /// that asked for the cursor, [value] its value.
+  CursorPaginationException.list(String name, String value)
+    : super(
+        400,
+        'Parameter [$name] cannot be [$value] for this list: a cursor cannot '
+        'follow its order.',
+      );
+}
+
 /// A 400: a scope that may not be applied.
 final class DisallowedScopeException extends HttpException {
   /// The scope [scope] is not allowed.

@@ -1178,7 +1178,9 @@ final class MySqlDriver
   /// "Incorrect %s value: '%s'": a text that is no date for a date column)
   /// and MySQL's `ER_CANNOT_CONVERT_STRING` (3854, "Cannot convert string
   /// '%s' from %s to %s": a text the column's character set does not
-  /// hold).
+  /// hold) and `ER_IMPOSSIBLE_STRING_CONVERSION` (3988, "Conversion from
+  /// collation %s into %s impossible for parameter": a text beyond latin1,
+  /// such as an emoji, for a number column).
   ///
   /// The other codes of [isDataException] are not here: 1264, 1366 and 1406
   /// name a column and a row, so a row being written, and 1690 names an
@@ -1188,7 +1190,7 @@ final class MySqlDriver
   @override
   bool isRefusedValue(Object error) =>
       error is MySQLServerException &&
-      const {1292, 1525, 3854}.contains(error.errorCode);
+      const {1292, 1525, 3854, 3988}.contains(error.errorCode);
 
   /// The server's error number of [error] as text (`1525`), or null when it
   /// is not an error of the server.
