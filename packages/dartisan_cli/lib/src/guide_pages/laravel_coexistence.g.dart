@@ -149,7 +149,7 @@ queued by 1.27 or earlier finishes, delayed ones included, before 1.31
 follows; or the queue is drained before the deploy. Otherwise the old and
 the new instances do not see each other's locks: a unique job may be queued
 twice, and a debounced one may run twice or not at all. From 1.28 to 1.30,
-upgrade what dispatches jobs before the workers. Workers of 1.31.0 or earlier
+upgrade what dispatches jobs before the workers. Workers of 1.30 or earlier
 run every dispatch of a debounced burst that a later release made, not only
 the newest, until they are upgraded too, and a burst dispatched by both can
 run once for each; in rare cases, on a lock store other than `database`, only
