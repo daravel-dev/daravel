@@ -1686,11 +1686,13 @@ behind) are a note there: the restart that follows still runs. A port
 already in use is only a note too: on a redeploy the server being replaced
 still holds it until the restart the gate lets through, so
 `doctor --production` passes. Doctor cannot tell that server from another
-program on the port. A program that holds it alone makes the new `serve`
-fail at its bind, but only after the command above has moved `current`
-(point it back at the previous release to roll back); on Linux, one that
-binds with `SO_REUSEPORT`, as `serve` does, lets the new server start
-beside it and share its connections, with no error. Any other bind error,
+program on the port. While anything else listens there, the new `serve` fails
+at its bind (`Address already in use`), but only after the command above has
+moved `current` (point it back at the previous release to roll back). That
+holds for another Daravel server too: the isolates of one process share a
+port, two processes cannot, so a new server never starts beside the old one on
+the same port ([Deploying without a gap](#deploying-without-a-gap) shows what
+does work). Any other bind error,
 such as an `APP_HOST` this machine does not have or a port it may not bind,
 stays a warning and fails the gate.
 
@@ -1786,6 +1788,55 @@ through Caddy, and trust it for the headers it sets with
 `TRUSTED_PROXIES=127.0.0.1` and `TRUSTED_HEADERS=for,proto,host`. To move
 a Laravel application over endpoint by endpoint behind the same Caddy, see
 [Migrating from Laravel](migrating-from-laravel.md).
+
+### Deploying without a gap
+
+`systemctl restart` stops the old server and then starts the new one. In
+between nothing listens on the port, and the proxy answers `502`: 0.9 seconds
+in our measurement, which cost 1,800 of 60,000 requests at 2,000 a second. To
+lose none, run two processes behind the proxy and let `SIGHUP`
+[swap them](#swapping-to-a-new-release). The new processes start on two other
+ports, and the old ones stop only when those are ready.
+
+Change these lines in `api.service`:
+
+```ini
+Environment=APP_PROCESSES=2 APP_ISOLATES=2 SHUTDOWN_DRAIN_DELAY=2s SHUTDOWN_TIMEOUT=25s
+ExecReload=/bin/kill -HUP $MAINPID
+```
+
+Each process has its own pools and its own `process` cache store, so
+`CACHE_STORE`, `CACHE_LIMITER` and `QUEUE_UNIQUE_LOCK_STORE` have to name a
+shared store, or the server does not start.
+
+The proxy lists both pairs of ports and sends requests only to a process whose
+`/up/ready` answers `200`. In HAProxy:
+
+```
+backend api
+    option httpchk
+    http-check send meth GET uri /up/ready ver HTTP/1.1 hdr Host api.example.com
+    default-server check inter 500ms fall 1 rise 1
+    retries 3
+    option redispatch
+    server p0 127.0.0.1:8000
+    server p1 127.0.0.1:8001
+    server p2 127.0.0.1:8002
+    server p3 127.0.0.1:8003
+```
+
+The first start with these settings is still a restart. From then on the last
+line of the deploy reloads the server:
+
+```bash
+sudo systemctl reload api && sudo systemctl restart api-queue api-schedule
+```
+
+`reload` returns at once; the log says when the swap is done, or
+`Swap rolled back` and why, and then the old release serves on. With this
+HAProxy configuration a swap at 2,000 requests a second lost none of 60,000, on
+`dart:io` and on the native engine. The same with Caddy is under
+[Swapping to a new release](#swapping-to-a-new-release); it was not measured.
 
 ## Backups
 
