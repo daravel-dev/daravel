@@ -243,6 +243,21 @@ void main() {
         (await client().browser().post('/forget-cart')).assertStatus(419);
       });
 
+      test('every browser of a seeded client starts with the seed', () async {
+        final seeded = client().withSession({'locale': 'id'});
+        final first = await seeded.browser().get('/session');
+        first.assertSessionHas('locale', 'id');
+        final second = await seeded
+            .browser()
+            .withSession({
+              'cart': [1],
+            })
+            .get('/session');
+        second
+          ..assertSessionHas('locale', 'id')
+          ..assertSessionHas('cart', [1]);
+      });
+
       test('withSession seeds the session; a browser keeps it in the '
           'cookie', () async {
         // A plain client: every request starts a new session, seeded again.
