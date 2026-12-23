@@ -133,7 +133,7 @@ what it names.
   the next query, and nothing fails then: each query commits by itself.
 - **MySQL and MariaDB with `HTTP_CANCEL_ON_TIMEOUT=enforce`: do not leave a
   query behind in a handler.** One that the handler starts and answers without
-  waiting for is now stopped at the request's timeout; it ran to its end. The lint
+  waiting for can now be stopped at the request's timeout; it ran to its end. The lint
   `unawaited_futures` finds those in an `async` handler. Await the query, or start
   it in `request.defer`, a queued job or `CancellationToken.uncancellable`
   ([Operations](operations.md#requests-past-their-timeout)).
@@ -145,6 +145,12 @@ what it names.
   a `FormatException` for it, where it gave null.
 - **PostgreSQL: bind the words of a `tsquery` as text.** A `DateTime` bound there
   was read as a quoted word and is refused now.
+- **With `CACHE_LIMITER=database`, call `RateLimiter.attempt` before a
+  transaction, not inside it** (`git grep -niE "limiter.*\.attempt\("`). Inside a
+  `DB.transaction` on the same connection it now throws an error of the database
+  that ends the transaction, also with `failClosed: true`: on PostgreSQL every
+  error of a query, elsewhere a deadlock, for example. It counted by itself before
+  ([Rate limiting](routing.md#rate-limiting)).
 - **`Cache.flushLocks()` on a store of another package** is an
   `UnsupportedError` when the store has no `LockFlushingCacheStore`. It released
   nothing before.
@@ -202,6 +208,8 @@ what it names.
   `author`; without an entry it returns all, as before. Write plain names: a
   relation whose entry has only names such as `users.name` is not loaded, and is
   refused in strict mode.
+- **The log viewer searches the entry as it is shown**, on the page and in
+  `/log-viewer/api/entries` and `/api/tail`. A masked value is no longer found.
 - **`latestOfMany`, `oldestOfMany` and `ofMany` hold one row in every query**, a
   `delete()` too ([below](#latestofmany-holds-one-row-in-every-query)).
 - **PostgreSQL: correct stored dates** in arrays and text columns
@@ -221,7 +229,8 @@ what it names.
   `EventTime` in another zone than the calendar's is now the instant it names.
 - **Refuse by yourself when the store of a rate limit is down**, if you relied on
   an exception for that (`git grep -nE "tooManyAttempts|availableIn|\.remaining\("`).
-  These now read what the server counts by itself meanwhile. To refuse, use
+  These now read what the server counts by itself meanwhile, except after an error
+  that ends the transaction they are called in. To refuse, use
   `attempt` with `failClosed: true`, or a limit with `failsClosed()`
   ([Rate limiting](routing.md#rate-limiting)).
 - **`COMPAT_LARAVEL_VERSION` 8 to 11: an old password counts no more**
@@ -431,8 +440,8 @@ new, such as `authenticateSessions:`, does not compile with 1.31.
 
 1.32 has no migration of its own, so there is none to roll back. Sessions,
 remember cookies, queued jobs, values in the cache table, signed links and
-maintenance mode that 1.32 made go on working with 1.31. These do not go back by
-themselves:
+maintenance mode kept in a file (`APP_MAINTENANCE_DRIVER=file`, the default) that
+1.32 made go on working with 1.31. These do not go back by themselves:
 
 - **`.env`.** If you have set a new `APP_KEY`, keep it, with
   `APP_PREVIOUS_KEYS`: with the old key back, whoever has logged in since logs in

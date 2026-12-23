@@ -1633,7 +1633,11 @@ read when the order names one.
 Workers that claim rows with `where(...).limit(10).update(...)` at the same
 time take different rows. PostgreSQL needs two statements for a write with a
 limit, an offset or a join, in one transaction: the first locks the rows, the
-second writes them. Inside `DB.transaction` they run in a savepoint.
+second writes them. Inside `DB.transaction` they run in a savepoint. The lock
+needs `SELECT` on the table and `UPDATE` on at least one of its columns, for a
+`delete` too: a role that may only delete gets a `QueryException` (`permission
+denied`). With row level security, a limited `delete` passes over the rows that
+no policy lets the role update, without an error.
 
 Three things the query builder cannot see. A SQLite table that declares a
 column of its own named `_rowid_` hides the row's address: a limit or a join
