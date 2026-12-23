@@ -1126,7 +1126,8 @@ final class PgWireConnection implements PgConnection {
 
   /// Lets [send] send a statement that ends at [latest] ([pgNow]) at the
   /// latest, however much time its work has left or is given: one that has had
-  /// a part of its time already.
+  /// a part of its time already. [send] has to come to [_run] at once: the
+  /// limit is gone after its first `await`.
   Future<T> until<T>(int latest, Future<T> Function() send) {
     _latest = latest;
     try {

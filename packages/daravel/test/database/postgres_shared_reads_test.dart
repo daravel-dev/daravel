@@ -165,6 +165,9 @@ void main() {
   Future<Object?> ask(PostgresDriver driver, int n) async =>
       (await driver.select(read, [n])).single['n'];
 
+  Future<Object?> askColumns(PostgresDriver driver, int n) async =>
+      (await driver.selectColumns(read, [n])).single['n'];
+
   Future<void> until(bool Function() isSo) async {
     final watch = Stopwatch()..start();
     while (!isSo()) {
@@ -470,34 +473,39 @@ void main() {
         await Future<void>.delayed(const Duration(milliseconds: 300));
       }
 
-      Future<void> check() async {
+      Future<void> check(
+        Future<Object?> Function(PostgresDriver, int) ask,
+      ) async {
         final watch = Stopwatch()..start();
         final got = await all([for (var i = 10; i < 16; i++) ask(driver, i)]);
         expect(got, everyElement(isA<Exception>()));
         expect(watch.elapsedMilliseconds, inInclusiveRange(500, 800));
       }
 
-      test('on the next connection, whatever the work has left', () async {
-        await behind(2);
-        await (CancellationToken()..expireIn(
-              const Duration(milliseconds: 880),
-              'the time of the work',
-            ))
-            .run(check);
-      });
+      for (final (name, ask) in [('', ask), (': selectColumns', askColumns)]) {
+        test(
+          'on the next connection, whatever the work has left$name',
+          () async {
+            await behind(2);
+            await (CancellationToken()
+                  ..expireIn(const Duration(milliseconds: 880), 'work'))
+                .run(() => check(ask));
+          },
+        );
+      }
 
       test('and no less, when its work ends in time meanwhile', () async {
         await behind(2);
         final work = CancellationToken()
           ..expireIn(const Duration(milliseconds: 450), 'work');
         Timer(const Duration(milliseconds: 350), work.disarm);
-        await work.run(check);
+        await work.run(() => check(ask));
       });
 
       test('while it waits for a place', () async {
         await behind(1);
         final end = Completer<void>();
-        final checked = check();
+        final checked = check(ask);
         // Behind them, it has the connection next.
         await Future<void>.delayed(const Duration(milliseconds: 20));
         final transaction = driver.transaction((_) => end.future);
@@ -682,9 +690,13 @@ void main() {
       });
     }
 
-    for (final hasWork in [false, true]) {
-      test('in what is left of the time of the read, and not a moment more'
-          '${hasWork ? ', whatever its work has left' : ''}', () async {
+    for (final (name, hasWork, ask) in [
+      ('', false, ask),
+      (', whatever its work has left', true, ask),
+      (', whatever its work has left: selectColumns', true, askColumns),
+    ]) {
+      test('in what is left of the time of the read, and not a moment '
+          'more$name', () async {
         final server = _Server();
         final driver = await open(
           server,
