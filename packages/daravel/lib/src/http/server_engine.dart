@@ -1334,6 +1334,8 @@ final class ServerEngine {
             door.close();
           }
         }
+        _socket?.isHurried =
+            (_door?.isClosed ?? false) || _loopOrPoolUs() > limitUs;
       }
       if (_inFlight == 0 &&
           now - _lagBusyUs >= lagIdleStop.inMicroseconds &&
@@ -1342,6 +1344,7 @@ final class ServerEngine {
         // request in flight still sheds the requests queued behind it.
         timer.cancel();
         _lagTimer = null;
+        _socket?.isHurried = false;
         // A quiet worker starts over: the next load may be another one.
         if (controller != null) {
           _applyLimit(controller.reset());
