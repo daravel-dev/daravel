@@ -134,6 +134,21 @@ abstract class QueryGrammar {
       return identifier.sql;
     }
     final text = '$identifier';
+    final known = _wrapped[quoteOpen] ??= {};
+    return known[text] ??= _wrapText(text, known);
+  }
+
+  /// The names quoted before, by the quote: an application has few, and asks
+  /// for them with every query. One that is refused is never in here.
+  static final Map<String, Map<String, String>> _wrapped = {};
+
+  /// The names kept, for an application that makes them up.
+  static const int _keptNames = 1000;
+
+  String _wrapText(String text, Map<String, String> known) {
+    if (known.length >= _keptNames) {
+      known.clear();
+    }
     // A bare name needs neither alias parsing nor a split and join.
     if (text == '*') {
       return text;

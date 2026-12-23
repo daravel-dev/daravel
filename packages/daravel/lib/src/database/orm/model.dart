@@ -589,14 +589,6 @@ abstract base class Model extends _ModelHooks {
     ];
   }
 
-  /// The value of the column [name] of [model] as it is held, without the
-  /// view [attributes] makes for whoever may change it.
-  @internal
-  static Object? column(Model model, String name) {
-    final value = model._attributes[name];
-    return _isMutable(value) ? model.attributes[name] : value;
-  }
-
   static T _hydrated<T extends Model>(
     T model,
     RowMap row,
