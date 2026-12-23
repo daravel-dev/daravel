@@ -279,8 +279,10 @@ reaches a query. Map each tenant to an integer key (its row id) for now.
   two the database returns first.
 - `assignRole`, `givePermissionTo` and their removals and syncs change the
   current team's assignments only, the team they found when called;
-  without a team set they throw, and checks hold nothing. So does
-  `Role.findOrCreate`.
+  without a team set they throw, and checks hold nothing.
+- `Role.findOrCreate` looks from, and creates in, the team current when it is
+  called. Without a team set it does not throw: it finds or creates a global
+  role, which every team can assign.
 - A check (`hasRole`, `hasAllPermissions`, the gate) looks in the team
   current when it is called, for all it reads: a team set while it runs
   changes none of it. For the gate that is when `Gate.allows` (or

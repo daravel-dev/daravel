@@ -81,6 +81,21 @@ void main() {
     expect(file('.env.restored').readAsStringSync(), 'A=1\nB=two\n');
   });
 
+  test('env:encrypt --readable needs a variable', () async {
+    file('.env').writeAsStringSync('# only a comment\n');
+    expect(await runner.run(['env:encrypt', '--key=$key', '--readable']), 1);
+    expect(file('.env.encrypted').existsSync(), isFalse);
+  });
+
+  test('env:decrypt --force keeps the file when it cannot decrypt', () async {
+    for (final contents in ['', 'eyJpdiI6I', 'APP_NAME\n']) {
+      file('.env').writeAsStringSync('A=1\n');
+      file('.env.encrypted').writeAsStringSync(contents);
+      expect(await runner.run(['env:decrypt', '--key=$key', '--force']), 1);
+      expect(file('.env').readAsStringSync(), 'A=1\n', reason: contents);
+    }
+  });
+
   test('env:obfuscate hides values and the masks decode them', () async {
     file('.env').writeAsStringSync(
       'API_TOKEN=tok_live_secret\nAPP_NAME=Demo\nMAIL_2FA_ISSUER=Acme\n',

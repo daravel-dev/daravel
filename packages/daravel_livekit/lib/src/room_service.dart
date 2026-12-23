@@ -69,7 +69,10 @@ final class RoomServiceClient {
 
   /// The wait before retry number [attempt] (from 0).
   Duration backoff(int attempt) {
-    final base = retryDelay.inMicroseconds * (1 << attempt);
+    // Past 2^30 the base is above the cap anyway; shifting further would
+    // overflow.
+    final base =
+        retryDelay.inMicroseconds * (1 << (attempt < 30 ? attempt : 30));
     final capped = base < _maxBackoff.inMicroseconds
         ? base
         : _maxBackoff.inMicroseconds;

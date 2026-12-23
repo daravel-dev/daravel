@@ -1504,7 +1504,8 @@ Saat runtime, set `DARAVEL_ENV_ENCRYPTION_KEY` (atau
 `LARAVEL_ENV_ENCRYPTION_KEY`) dan aplikasi mendekripsi `.env.encrypted` dan
 `.env.{APP_ENV}.encrypted` di memori saat boot; tidak ada `.env` biasa yang
 ditulis ke disk. `.dockerignore` yang dihasilkan meloloskan file terenkripsi
-ke dalam image. Kunci yang salah menghentikan boot dengan error yang jelas,
+ke dalam image. Kunci yang salah atau file yang
+rusak, juga yang kosong, menghentikan boot dengan error yang jelas,
 dan `dartisan doctor` memperingatkan bila sebuah file terenkripsi tidak
 punya kunci.
 

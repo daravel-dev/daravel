@@ -83,10 +83,24 @@ missing or names no order a 422 or a 404, before any gateway is called.
 Xendit's invoices are what it now calls its legacy payment links, next to
 Payment Sessions; they remain fully supported.
 
-Call `Payment.checkout` after a transaction, not inside it: save the order in
-`DB.transaction`, and start the payment once that has returned, or in
-`DB.manager.afterCommit`. A gateway takes no part in a rollback, so a payment started
-inside is there even when the order is not.
+Call `Payment.checkout` after a transaction. Inside one, on any connection, it
+throws a `StateError` before the gateway is asked: a gateway takes no part in a
+rollback, so the customer could pay for an order that is not there. Save the
+order in `DB.transaction` and start the payment once that has returned:
+
+```dart
+final order = await DB.transaction(() => placeOrder(cart));
+final checkout = await Payment.checkout(
+  PaymentRequest(orderId: order.number, amount: order.total),
+);
+```
+
+Code that may run inside a transaction of its caller can wait for the commit with
+`DB.afterCommit(() async { ... })`. That follows the transaction on the
+default connection, and an error of the checkout then reaches the caller of a
+transaction that has committed. Work that goes on after a transaction ended
+without a commit (its `timeout` passed, it was cancelled) is refused too. The transaction of a `refreshDatabase` test does
+not count.
 
 What becomes of a checkout that does not end well:
 
@@ -94,7 +108,9 @@ What becomes of a checkout that does not end well:
   `pending` with `starting` true and without a reference, and a notification for
   the order applies to it. Let the customer try again with the same order:
   Stripe gets the same `Idempotency-Key` and gives the session it has made, an
-  invoice that Xendit has is found by the order, and Midtrans replaces the token
+  invoice that Xendit has is found by the order (when that one is paid already,
+  the payment is recorded as paid, no other is made, and the try is refused as for
+  any paid order; Xendit shows a refunded invoice as paid), and Midtrans replaces the token
   of an order as long as no payment method was chosen. On a route with
   [`.idempotent()`](routing.md#safe-retries) an error your application answered
   with stays the answer to that `Idempotency-Key`: the client sends a new one
@@ -104,9 +120,9 @@ What becomes of a checkout that does not end well:
 - **The customer asks again** after a checkout that went well: the same
   `redirect_url` for a day, without asking the gateway, also when the items, the
   methods or the URLs are others now. A second click while the gateway is being
-  asked waits for that answer, up to 40 seconds; inside a transaction it throws
-  `UniqueConstraintViolationException` at once. A call that asks for longer than
-  that can be overtaken: it gives the other call's checkout, or throws a
+  asked waits for that answer, up to 40 seconds (80 when that call first searches
+  Xendit for an earlier invoice). A call whose request takes longer
+  than 40 seconds can be overtaken: it gives the other call's checkout, or throws a
   `DaravelException` when that has none of its amount. When the order is paid
   or over, when that day has passed or when the amount is another one,
   `UniqueConstraintViolationException` is thrown before the gateway is asked:
@@ -114,28 +130,12 @@ What becomes of a checkout that does not end well:
   the first page was made and is paid, that is a `PaymentAmountMismatch`.
 - **You ask another gateway** after one that did not answer: each has its own
   record, and `Payment.find` gives the one with an answer.
-
-In a transaction the record is only as good as the transaction:
-
-- **The transaction is given up**, by a cancel (a request past its timeout with
-  `HTTP_CANCEL_ON_TIMEOUT=enforce`), by its `timeout`, or by a [rule of
-  `DB.transaction`](database.md#querying) (a callback's transaction that holds up
-  other work for ten seconds, a nested one left open), or its commit fails, also after the checkout has
-  returned: the payment is recorded after the rollback, with a warning in the
-  log. Not when the process ends first, as `queue:work` does after a job that
-  timed out and has tries left. The order and everything else the transaction wrote are
-  gone. A `paid` notification then still answers `applied`, marks the payment
-  paid and dispatches `PaymentPaid`, but your listener finds no order: check that
-  its update changed a row, and refund or repair when it did not.
-- **That record cannot be written** (the database is gone): an error in the log,
-  `Payment made at the gateway but not recorded`, has the gateway, the order id
-  and the gateway's reference. Notifications for it are answered 409.
-- **Your own code rolls the transaction back** after the checkout, by throwing,
-  which includes an error of a nested `DB.transaction` that it does not catch: the record goes with it, and notifications for the order are answered 409.
-- **The transaction is tried again** (`attempts:`): each attempt asks the gateway
-  for a payment of its own, and only the record of the last one stays. For an
-  attempt that failed at its commit, a warning in the log names the payment; for
-  one whose body threw (a deadlock at a later query), nothing does.
+- **The database fails once the gateway has answered.** Unless more than 40
+  seconds have passed, after which another call may have its page out and a
+  `DaravelException` is thrown, you still get the
+  checkout, and an error in the log, `Payment started, but the answer of the
+  gateway is not recorded`, has the gateway, the order id and the gateway's
+  reference. The record from before the question finds the order.
 
 ## Notifications
 
@@ -198,12 +198,23 @@ Set each gateway's notification URL to `https://<your app>/payments/webhook/<gat
    notifications, and a notification of one order is never taken for
    another's.
 3. **Checked.** The payment row is locked; a notification for another
-   currency or another amount changes nothing and dispatches
-   `PaymentAmountMismatch`. Without a currency, only the amount is
-   compared.
+   currency or another amount changes nothing, dispatches
+   `PaymentAmountMismatch` and leaves an error in the log. Without a
+   currency, only the amount is compared.
 4. **Moved forward only.** `pending` → `paid`, `failed`, `expired`;
    `failed` or `expired` → `paid` (a late settlement); `paid` →
    `refunded`. A late `pending` after `paid` is ignored.
+5. **Matched to the payment on record.** An order can have two payments at
+   Stripe or Xendit, for example when the answer to the first checkout was
+   lost. When the other one is paid first, it takes the place of the one on
+   record. When it `failed` or `expired`, nothing changes, unless the record has
+   no answer of its gateway yet: then the order alone decides. When both are
+   paid, the record stays, `PaymentPaidTwice` is dispatched and an error is
+   logged: refund one of them. The event can come more than once for one second
+   payment, so a listener that refunds must do so once for each
+   `event.checkoutReference`. Midtrans names a payment differently at the checkout and
+   in the notification, so there the order alone decides, and also for a
+   gateway of your own unless its events set `checkoutReference`.
 
 Order and event identifiers are limited to 255 Unicode characters:
 webhooks receive 400 when they exceed this, while application calls to
@@ -212,15 +223,23 @@ before the gateway or the database is reached. A Midtrans event id holds
 the order id, the transaction id and the status, so with Midtrans an
 order id stays well under that: Midtrans itself allows 50 characters for
 a Snap order id (`transaction_details.order_id`,
-https://docs.midtrans.com/reference/json-objects). On MySQL, event ids
-that differ only in letter case are one event under the default
-collation, while PostgreSQL and SQLite keep them apart.
+https://docs.midtrans.com/reference/json-objects). On MySQL and MariaDB,
+event ids of one order that differ only in letter case are one event under the
+default collation, while PostgreSQL and SQLite keep them apart. There, order ids
+at one gateway must differ in more than letter case, accents or spaces at the end:
+`Payment.checkout` refuses the second one with a `DaravelException`, and a
+notification for it is an `unknownOrder` with an error in the log.
 The JSON log payload is stored intact up to 65,535 UTF-8 bytes; larger
 payloads store only `{"truncated":true,"bytes":N}`. The event passed to
 application listeners retains its raw payload. No schema migration is needed.
 
 Events are dispatched after the commit, so a listener sees the stored
-payment:
+payment. They are dispatched once and not kept: when the process ends between the
+commit and your listener, when the database's answer to the commit is lost, or when
+the listener fails, the payment is `paid` and no notification brings the event
+again. Let a scheduled job, every hour say, look for payments in
+`payment_transactions` that are `paid` while their order is not, and do for them
+what the listener does:
 
 <!-- include: packages/daravel_payments/test/guide_examples_test.dart#payments-listeners -->
 ```dart
@@ -248,7 +267,8 @@ until the gateway gives up, and show as failed in its dashboard; pass
 answer is 200 in every other case (`applied`, `duplicate`, `unchanged`,
 `ignored`, `amountMismatch`). An `amountMismatch` notification delivered
 again is checked again and dispatches `PaymentAmountMismatch` again, so
-its listeners should be idempotent.
+its listeners should be idempotent. An order that was paid
+twice answers `unchanged`.
 
 ## Reconciling
 

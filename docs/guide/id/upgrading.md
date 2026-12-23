@@ -23,6 +23,82 @@ butir itu tidak berlaku untuk Anda, kecuali disebutkan lain.
 Bagian ini untuk aplikasi yang berjalan di Daravel 1.31.x. Yang masih di
 1.30 mengerjakan bagian lain halaman ini lebih dulu.
 
+### Yang perlu diubah atau diperiksa
+<!-- sha256:668acc121e6d -->
+
+Yang paling umum lebih dulu. Setiap butir berlaku untuk Anda hanya bila Anda
+memakai apa yang disebutnya.
+
+- **Jangan memakai `DB`, model, atau `Redis` sesudah `app.shutdown()`**
+  (`git grep -n "shutdown()" -- test`): kini hasilnya `StateError`, sebelumnya
+  koneksi baru dibuka. Di test, jalankan query lebih dulu. Hook `withShutdown`
+  yang memakai Redis tempatnya di `ShutdownPhase.flush`, nilai bawaannya.
+- **Panggil `Payment.checkout` sesudah transaksi, bukan di dalamnya**
+  (`git grep -n "Payment.checkout"`): di dalam `DB.transaction`, di koneksi mana
+  pun, kini hasilnya `StateError`, sebelum gateway dihubungi. Pindahkan ke
+  sesudah `await DB.transaction(...)`, atau ke `DB.afterCommit`
+  ([Pembayaran](payments.md#menerima-pembayaran)).
+- **Await setiap `Queue.dispatch` untuk unique job di dalam transaksi.** Bila
+  store lock mati, transaksi kini di-rollback juga ketika dispatch itu tidak
+  di-await. Untuk commit tanpa job itu, tulis `Queue.dispatch(job).ignore()`.
+- **Jangan memulai transaksi di listener database**
+  (`git grep -nE "DB\.(listen|whenQueryingForLongerThan)|Transaction(Beginning|Committed|RolledBack)"`)
+  kecuali transaksi itu sudah selesai saat body di sekelilingnya kembali: body
+  itu kini selalu di-rollback. Jangan pula melakukan panggilan lambat di dalam
+  transaksi yang dimulai `DB.afterRollback`: sesudah sepuluh detik tanpa query,
+  transaksi itu di-rollback bila ada pekerjaan lain yang menunggunya.
+- **Tambahkan `RestartSec=2` ke unit systemd Anda** untuk `queue:work` dan
+  `schedule:work`. Worker dengan job yang melewati timeout kini berhenti di
+  lebih banyak keadaan, dan dengan nilai bawaan systemd, setelah berhenti lima
+  kali dalam 10 detik worker tidak dijalankan lagi.
+- **PostgreSQL: perbaiki tanggal yang tersimpan** di array dan kolom teks,
+  [seperti di bawah](#postgresql-tanggal-di-array-dan-di-kolom-teks), dan tulis
+  sebuah hari di dalam list sebagai `DateTime.utc(2024, 7, 2)`.
+- **PostgreSQL: periksa kode yang membaca nilai mentah**
+  (`git grep -nE "UndecodedBytes|'-\.[0-9]"`): `numeric[]`, `oid`, `regclass`,
+  dan range dengan batas `infinity` atau `-infinity` bukan lagi
+  `UndecodedBytes`, dan `numeric` terbaca `-0.50`, bukan `-.50`.
+- **Jadwalkan `payment:check --starting` setiap jam** bila Anda memanggil
+  `Payment.checkout`:
+  `schedule.command('payment:check', ['--starting']).hourly()`. Checkout yang
+  gateway-nya tidak menjawab kini meninggalkan baris `pending`, yang oleh
+  perintah ini diperbarui atau diakhiri ([Payments](payments.md)).
+- **Lengkapi `HttpClient` yang Anda tulis sendiri** untuk
+  `HttpClientFactory(clientFactory:)`, misalnya di test. `Http` kini mengikuti
+  redirect sendiri, jadi request-nya memerlukan setter `followRedirects` dan
+  `headers.set`, dan response-nya `isRedirect`; tanpa itu setiap request
+  berakhir dengan `NoSuchMethodError`.
+- **Dengan `APP_PROCESSES` di atas 1, biarkan systemd atau restart policy
+  menjalankan server lagi**: server kini berhenti dengan exit code 1 bila tidak
+  satu pun prosesnya melayani dan lima start berturut-turut gagal.
+- **MySQL dan MariaDB: pakai `DB.transaction`** sebagai ganti
+  `START TRANSACTION`, `BEGIN`, atau `SET autocommit = 0` dalam panggilan
+  tersendiri
+  (`git grep -niE "start transaction|begin['; ]|autocommit|call " -- '*.dart'`
+  menemukan lebih dari ini). Panggilan yang meninggalkan transaksi terbuka, juga
+  sebuah procedure, kini menjadi `QueryException`; `autocommit` tidak lagi
+  berlaku untuk query berikutnya.
+- **Teobiefy: biarkan `encryptResponse` memutuskan berdasarkan route**, bukan
+  dari apa yang diatur handler: fungsi itu kini juga ditanya sebelum handler.
+  Request tulis yang body-nya bukan objek dan membawa `X-Session-Id` yang tidak
+  dikenal kini mendapat `409` sebelum handler, juga bila jawabannya tidak memuat
+  apa pun untuk dienkripsi. Klien yang melakukan handshake saat mendapat `409`
+  tidak perlu diubah.
+- **Bersama Laravel, cari entri maintenance lama sebelum upgrade** bila keduanya
+  menyimpan maintenance mode di satu tabel `cache`
+  (`APP_MAINTENANCE_DRIVER=cache`, `CACHE_PREFIX` yang sama): Daravel kini ikut
+  down saat Laravel down. Bila Laravel dulu dibiarkan down seterusnya, hapus
+  baris dengan key `<CACHE_PREFIX>illuminate:foundation:down`, atau jalankan
+  `dartisan up` sesudah upgrade: di 1.31 perintah itu tidak melihat baris
+  tersebut ([Beberapa server](deployment.md#beberapa-server)).
+- **Pilih kolom untuk agregat mentah** pada query dengan `having` dan join:
+  `sum(DB.raw('id'))` ditolak sebagai ambigu bila dua tabel memiliki kolom itu.
+  Sebutkan yang dimaksud dengan `select(['orders.id'])`. Dengan `distinct()`,
+  yang dibaca adalah nilai yang berbeda-beda.
+- **Ganti nama atau sembunyikan kelas Anda** yang bernama `PaymentFound`, `PaymentLookup`,
+  `PaymentPaidTwice`, atau `AuthenticateSessionMiddleware`, bila `dart analyze`
+  melaporkan bentrok.
+
 ### Bersama Laravel 8 sampai 11: password lama tidak berlaku lagi
 <!-- sha256:8c1d3eedd8e9 -->
 
@@ -166,6 +242,27 @@ COMMIT;
 - `date[]` tetap menyimpan harinya. Tanggal yang dimasukkan SQL Anda sendiri ke
   JSON atau ke teks yang lebih panjang (`jsonb_build_object('at', ?::text)`)
   tetap bertanda kutip: perbaiki di tempatnya.
+
+### `latestOfMany` berisi satu baris, di setiap query
+<!-- sha256:8cb2dfac2c2b -->
+
+Berlaku untuk Anda bila sebuah model punya relasi seperti itu:
+`git grep -nE "(latest|oldest)OfMany|\.ofMany\("`.
+
+Eager loading selalu memberi satu baris. Query relasinya tidak: query itu
+membaca, mengubah dan menghapus semua baris milik parent, secara berurutan.
+Sekarang isinya hanya baris terpilih, seperti di Laravel, begitu juga `whereHas`,
+`withCount` dan agregat lain:
+
+- `user.relatedQuery<Order>('latestOrder').delete()` menghapus satu order;
+  sebelumnya semuanya terhapus.
+- Kondisi yang Anda tambahkan menyaring baris terpilih. `.where('status', 'paid')`
+  tidak menemukan apa pun bila order terakhir belum dibayar; sebelumnya `first()`
+  memberi order terakhir yang sudah dibayar. Untuk hasil yang sama, pakai relasi
+  `HasMany`:
+  `user.relatedQuery<Order>('orders').where('status', 'paid').orderBy('id', 'desc').first()`.
+
+Lihat [Tambahan untuk relasi](orm.md#tambahan-untuk-relasi).
 
 ## Sebelum deploy
 <!-- sha256:cef9784cee3b -->
@@ -347,7 +444,7 @@ Jalan kembalinya, di tempat Anda membutuhkannya:
 <!-- sha256:0dad67f14b6b -->
 
 ### 1. `migrate` memegang lock database
-<!-- sha256:a0fba8393eeb -->
+<!-- sha256:fa9c1e53d031 -->
 
 Yang terdampak: setiap aplikasi yang menjalankan migration. `migrate`,
 `migrate:rollback`, `migrate:reset`, dan `migrate:fresh` sekarang memegang
@@ -362,7 +459,8 @@ perlu dimigrasi. Yang perlu diperhatikan:
   `DB_POOL_SIZE`. User database yang dibatasi pada satu koneksi tidak bisa
   menjalankan migration.
 - **PgBouncer** harus memberi dua koneksi server untuk setiap rilis yang
-  bermigrasi, dan satu untuk setiap rilis yang menunggu. Dengan
+  bermigrasi, dan satu untuk setiap rilis yang menunggu (dua dalam mode
+  session). Dengan
   `default_pool_size=1`, `migrate` gagal dengan `MigrationLockException` yang
   menyebutkan sebabnya.
 - **SQLite** mendapat file kosong di sebelah database,

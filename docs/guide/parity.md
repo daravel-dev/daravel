@@ -421,6 +421,7 @@ Laravel 12.x on the left, Daravel 1.x on the right. Every Daravel symbol below i
 | `DB::unprepared($sql)` | `await DB.unprepared(sql)` | **async**; The only call that runs several statements; select, statement and insertGetId refuse a second one on every driver. Laravel on SQLite runs the first statement of a stack and drops the rest; Daravel refuses it. |
 | `DB::transaction(fn)` | `await DB.transaction(() async {...})` | **async** |
 | `DB::transactionLevel()` | `DB.transactionLevel() / DB.applicationTransactionLevel()` | Counts refreshDatabase's transaction, as Laravel's counts RefreshDatabase's. applicationTransactionLevel() and DB.inApplicationTransaction leave it out (a Daravel addition), for a guard that must hold in tests too. |
+| `DB::afterCommit(fn)` | `DB.afterCommit(fn)` | Runs once the outermost transaction of the default connection has committed, or at once outside one. A callback that throws does not stop the others; its error reaches the caller. |
 | `DB::afterRollBack(fn)` | `DB.afterRollback(fn)` | Runs when the active level rolls back and before a transaction(attempts:) retry; a released savepoint passes its callbacks to the level around it (Laravel drops them). |
 | `DB_CONNECTION=mysql / mariadb` | `withDatabaseDriver('mysql', MySqlDriver.fromConfig)` | package:daravel_mysql; registered by new projects. |
 | `DB::connection('legacy')->table('orders')` | `DB.table('orders', connection: 'legacy')` |  |
@@ -553,7 +554,7 @@ Laravel 12.x on the left, Daravel 1.x on the right. Every Daravel symbol below i
 | `JsonSchema::object([...])` | `JsonSchema.object({...})` |  |
 | `UserResource::collection($users)` | `JsonResource.collection(users, UserResource.new)` |  |
 | `->additional([...])` | `.additional({...})` |  |
-| `$this->when($cond, $value) / whenLoaded('posts')` | `when(cond, value) / whenLoaded('posts')` |  |
+| `$this->when($cond, $value) / whenLoaded('posts')` | `when(cond, () => value) / whenLoaded('posts')` |  |
 | `public function with($request)` | `Map<String, Object?> withMeta(Request? request)` | `with` is a reserved word in Dart. |
 | `Storage::disk('public')->put($path, $contents)` | `await Storage.disk('public').put(path, contents)` |  |
 | `Storage::copy($from, $to) / Storage::move($from, $to)` | `await Storage.disk().copy(from, to) / move(from, to)` | Onto the same normalised path, both do nothing once the file is found (Flysystem 3.36: ResolveIdenticalPathConflict::TRY, and its local adapter skips an identical copy), on every disk. A path naming the disk root (an empty one, '.', 'dir/..') is no file: exists is false, reads are not found, writes and URLs throw StorageException. |

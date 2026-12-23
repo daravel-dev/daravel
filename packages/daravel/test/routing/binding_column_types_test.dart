@@ -45,6 +45,17 @@ final class Ticket extends Model {
   ModelDefinition<Ticket> get modelDefinition => definition;
 }
 
+/// A model whose integer key has 32 bits on PostgreSQL.
+final class Seat extends Model {
+  static final ModelDefinition<Seat> definition = ModelDefinition<Seat>(
+    table: 'bct_seats',
+    factory: Seat.new,
+    timestamps: false,
+  );
+  @override
+  ModelDefinition<Seat> get modelDefinition => definition;
+}
+
 /// Runs the binding inside a transaction for `/tx/...`, then a query in the
 /// same transaction: on PostgreSQL a refused statement would abort it.
 final class _InTransaction implements Middleware {
@@ -257,6 +268,11 @@ void main() {
         await schema.dropIfExists('bct_items');
         await schema.dropIfExists('bct_owners');
         await schema.dropIfExists('bct_tickets');
+        await schema.dropIfExists('bct_seats');
+        await DB.statement('CREATE TABLE bct_seats (id INTEGER PRIMARY KEY)');
+        await DB.table('bct_seats').insert([
+          {'id': 16},
+        ]);
         await schema.create('bct_tickets', (table) {
           table.uuid('id').primary();
           table.string('title');
@@ -331,6 +347,12 @@ void main() {
                 };
                 router.get('/tickets/{ticket}', ticket);
                 router.get('/tx/tickets/{ticket}', ticket);
+                router.bindModel('seat', Seat.definition);
+                Map<String, Object?> seat(Request r) => {
+                  'id': r.binding<Seat>('seat').getAttr<int>('id'),
+                };
+                router.get('/seats/{seat}', seat);
+                router.get('/tx/seats/{seat}', seat);
               },
             )
             .create();
@@ -345,6 +367,7 @@ void main() {
           await schema.dropIfExists('bct_items');
           await schema.dropIfExists('bct_owners');
           await schema.dropIfExists('bct_tickets');
+          await schema.dropIfExists('bct_seats');
         });
         await app.shutdown();
       });
@@ -362,6 +385,28 @@ void main() {
           expect((await get('$prefix/tickets', uuid7)).json, {
             'title': 'seven',
           });
+        }
+      });
+
+      test('an integer primary key is read as any integer column, and one '
+          'too large for it is a 404, in a transaction too', () async {
+        for (final prefix in ['', '/tx']) {
+          for (final value in ['16', ' 16 ', '+16', '016']) {
+            final response = await get('$prefix/seats', value);
+            expect(response.json, {'id': 16}, reason: '$prefix "$value"');
+          }
+          for (final value in [
+            '0x10',
+            '16.0',
+            '17',
+            '2147483648',
+            '-2147483649',
+            '9223372036854775807',
+            '9223372036854775808',
+          ]) {
+            final response = await get('$prefix/seats', value);
+            expect(response.status, 404, reason: '$prefix "$value"');
+          }
         }
       });
 

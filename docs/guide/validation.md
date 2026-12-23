@@ -27,9 +27,10 @@ Any `Rules.x()` starts a chain, each step adds the rule of the same name, and
 a chain validates, reports and documents (OpenAPI) exactly like the matching
 string. Strings, rule objects and chains mix freely in one list.
 
-Rule strings are parsed when the route or request is defined, so a typo fails
-at boot or in the first test; `dartisan lint` (`invalid_validation_rule`)
-reports it earlier, with the line, including a missing argument such as
+Rule strings are parsed when a request is validated, as in Laravel. A typo is
+therefore not found at boot: every request that reaches those rules is answered
+500, in a test or in production. `dartisan lint` (`invalid_validation_rule`)
+reports it before that, with the line, including a missing argument such as
 `max` without a value. Both suggest the nearest rule: `Unknown validation
 rule "emial" (did you mean "email"?)`.
 
@@ -482,7 +483,9 @@ router.post('/avatar', (request) async {
   three lines (some PHP builds call the last two CSV), and `mimes:txt` alone
   refuses a CSV, as in Laravel: `mimes:csv,txt` takes both.
 - The body size limit of `BodyLimitsMiddleware` (50 MiB by default) covers
-  uploads; a request also accepts at most 1 000 fields and 20 files.
+  uploads; a request also accepts at most 1 000 parts, fields and files counted
+  together, and 20 files among them (`HTTP_MULTIPART_MAX_PARTS`,
+  `HTTP_MULTIPART_MAX_FILES`).
 
 In tests, send files with `client.post(uri, files: {...})` (or
 `Request.fake(files: ...)`) and build them with `UploadedFile.fake`:

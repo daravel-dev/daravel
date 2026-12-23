@@ -139,6 +139,19 @@ void main() {
         }),
         'rate_limiting.enabled',
       ),
+      // Each of these left rate limiting, or the closing past it, off
+      // without a word.
+      for (final set in <Object>[
+        true,
+        60,
+        '{"enabled":true}',
+        [
+          {'enabled': true},
+        ],
+      ])
+        (app({'rate_limiting': set}), '"rate_limiting" is an object'),
+      (limited({'terminate_on_limit': 'maybe'}), 'terminate_on_limit'),
+      (limited({'terminate': 2}), 'rate_limiting.terminate'),
       (app({'encryption_master_key': 'not base64!'}), 'encryption_master_key'),
     ]) {
       expect(
@@ -235,6 +248,41 @@ void main() {
         isNull,
         reason: '$off',
       );
+    }
+    // Nothing set: PHP writes an empty array as [], a column may hold '',
+    // or the 0 that SQLite and MySQL store for false.
+    for (final none in <Object?>[null, false, 0, '', <Object?>[], {}]) {
+      expect(
+        ReverbConfig.appFromMap(
+          app({'rate_limiting': none is Map ? <String, Object?>{} : none}),
+          'REVERB_APPS[0]',
+        ).rateLimiting,
+        isNull,
+        reason: '$none',
+      );
+    }
+    // `terminate_on_limit` is read as `enabled` is.
+    for (final (value, terminate) in <(Object?, bool)>[
+      (true, true),
+      (1, true),
+      ('true', true),
+      (null, false),
+      (false, false),
+      ('false', false),
+      (0, false),
+    ]) {
+      for (final name in ['terminate_on_limit', 'terminate']) {
+        expect(
+          ReverbConfig.appFromMap(
+            app({
+              'rate_limiting': {'enabled': true, name: value},
+            }),
+            'REVERB_APPS[0]',
+          ).rateLimiting?.terminate,
+          terminate,
+          reason: '$name: $value',
+        );
+      }
     }
   });
 

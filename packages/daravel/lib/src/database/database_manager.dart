@@ -493,41 +493,6 @@ final class DatabaseManager {
   bool get transactionLost =>
       _activeScope(null)?.callbackScope.outcome == _Outcome.rolledBack;
 
-  /// For a callback of [afterRollback], in the zone that registered it:
-  /// whether that transaction, or the one a released savepoint went into,
-  /// rolled back though its body did not throw: its timeout, a callback's
-  /// transaction that held up other work, a nested one left open, a COMMIT
-  /// that failed. For work outside the database that is done all the same,
-  /// and whose record must not go with the transaction.
-  @internal
-  bool get transactionGivenUp {
-    final scope = _activeScope(null)?.callbackScope;
-    return scope != null && (scope.returned || scope._closedBy != null);
-  }
-
-  /// For a callback of [afterRollback], a function to call [work] with. It
-  /// runs [work], unless the whole transaction rolled back to run once more
-  /// (`attempts:` of [transaction]): the next attempt does all of it again.
-  /// Then [dropped] is called when the body of that attempt begins, or [work]
-  /// after all when none does.
-  @internal
-  FutureOr<void> Function() unlessRetried(
-    FutureOr<void> Function() work, {
-    required void Function() dropped,
-  }) {
-    var scope = _activeScope(null);
-    while (scope?._parent != null) {
-      scope = scope!._parent;
-    }
-    return () {
-      final retries = scope?.retries;
-      if (retries == null || !retries.waiting) {
-        return work();
-      }
-      retries.kept.add((work, dropped));
-    };
-  }
-
   /// Whether this manager still counts the transaction of the current zone
   /// on [connection] (the default connection when `null`) as open: false
   /// outside one, and once it ended under the zone (PostgreSQL refused a
@@ -597,6 +562,27 @@ final class DatabaseManager {
   /// connection: [inTransaction] without the transaction of
   /// [rollbackAfter], false in the body of a refreshDatabase test.
   bool get inApplicationTransaction => applicationTransactionLevel() > 0;
+
+  /// [inApplicationTransaction] on any connection: for work outside the
+  /// database that no rollback undoes, whichever of them it comes from. Also
+  /// true in work that outlives a transaction which did not commit (its
+  /// timeout passed, it was cancelled), or whose commit is not known yet:
+  /// what it did before is gone, or may be.
+  @internal
+  bool get inAnyApplicationTransaction {
+    var scope = Zone.current[_scopeKey] as _TransactionScope?;
+    while (scope != null) {
+      if (!scope.isBaseline) {
+        // A released savepoint has the outcome of its parent, the next one.
+        final outcome = scope.isClosed ? scope.outcome : null;
+        if (outcome != .committed && outcome != .released) {
+          return true;
+        }
+      }
+      scope = scope._parent ?? scope.enclosing;
+    }
+    return false;
+  }
 
   int _countLevels(String name, {bool omitWrapper = false}) {
     final wrapper = omitWrapper ? Zone.current[(_wrapperKey, name)] : null;
@@ -779,31 +765,6 @@ final class DatabaseManager {
       }
       return _savepoint(body, timeout);
     }
-    final retries = _Retries();
-    try {
-      return await _attempts(body, connection, attempts, timeout, retries);
-    } catch (_) {
-      // Another attempt was to come, and its body did not begin: a cancel, no
-      // connection.
-      if (retries.waiting) {
-        retries.waiting = false;
-        await _runRollbackCallbacks([
-          for (final (work, _) in retries.kept) work,
-        ]);
-      }
-      rethrow;
-    }
-  }
-
-  /// The attempts of [transaction] outside any other on its connection.
-  Future<T> _attempts<T>(
-    Future<T> Function() body,
-    String? connection,
-    int attempts,
-    Duration? timeout,
-    _Retries retries,
-  ) async {
-    final connectionName = connection ?? config.defaultConnection;
     // A transaction on another connection this one runs inside.
     final caller = Zone.current;
     final enclosing = caller[_scopeKey] as _TransactionScope?;
@@ -837,10 +798,7 @@ final class DatabaseManager {
         attemptScope = scope;
         return _bounded(
           runZoned<Future<T>>(
-            _checkedBody(() {
-              retries.begin();
-              return body();
-            }, scope),
+            _checkedBody(body, scope),
             zoneValues: <Object?, Object?>{
               transactionKey: scope.executor,
               _scopeKey: scope,
@@ -871,15 +829,11 @@ final class DatabaseManager {
         // caller sees.
         final again = attempt < attempts && _isRetryable(driver, error);
         if (attemptScope case final scope?) {
-          // Only the body of the next attempt ends the wait: a cancel can come
-          // when that has its transaction, but before its body.
-          if (again) {
-            retries.waiting = true;
-          }
-          scope
-            ..retries = retries
-            ..rolledBack();
+          scope.rolledBack();
           await scope.finish();
+          if (again) {
+            await _undone(scope.traffic);
+          }
         }
         // No connection, no BEGIN: nothing to pair a rollback with.
         if (begun) {
@@ -927,6 +881,25 @@ final class DatabaseManager {
       return result;
     }
   }
+
+  /// Waits for the savepoints of a failed attempt whose rollback, callbacks
+  /// included, has not ended: a body can end before them when it does not wait
+  /// for them all, and the next attempt needs what they give back (the lock of
+  /// a unique job). Not for ever: a callback may wait for that attempt.
+  Future<void> _undone(_Traffic traffic) => traffic.rollbacks.isEmpty
+      ? Future<void>.value()
+      : Future.wait([for (final one in traffic.rollbacks) one.future])
+            .timeout(
+              callbackWaitLimit,
+              onTimeout: () {
+                _logger?.warning(
+                  'A transaction is tried again while rollback callbacks of '
+                  'its last attempt still run; what they give back is missing.',
+                );
+                return const [];
+              },
+            )
+            .then<void>((_) {});
 
   /// A savepoint under the current level. Savepoints on one connection form
   /// a stack, so siblings started together (`Future.wait`) run one after
@@ -1050,9 +1023,7 @@ final class DatabaseManager {
       throw error;
     }
     // In the same turn as the check: late work must not open one now.
-    scope
-      ..returned = true
-      ..close();
+    scope.close();
     return result;
   };
 
@@ -1155,6 +1126,7 @@ final class DatabaseManager {
     final caller = Zone.current;
     final parent = caller[_scopeKey]! as _TransactionScope;
     _TransactionScope? child;
+    Completer<void>? undone;
     Future<T> run(_SavepointQueue queue) async {
       // The level this savepoint would live in has ended (timed out, or its
       // body returned without awaiting this call): a SAVEPOINT now would
@@ -1225,6 +1197,7 @@ final class DatabaseManager {
         return result;
       } catch (error) {
         scope.rolledBack();
+        parent.traffic.rollbacks.add(undone = Completer<void>());
         // A parent that ended took the savepoint with it.
         if (!parent.isClosed) {
           try {
@@ -1269,6 +1242,10 @@ final class DatabaseManager {
           await callbacks(child.finish);
         } else {
           child?.endedIn = Zone.current;
+        }
+        if (undone case final undone?) {
+          parent.traffic.rollbacks.remove(undone);
+          undone.complete();
         }
       }
       if (child?.outcome == _Outcome.committed && child!.commits.isNotEmpty) {
@@ -1756,25 +1733,6 @@ final class _HeldWork {
   };
 }
 
-/// What the attempts of one call of [DatabaseManager.transaction] share.
-final class _Retries {
-  /// Whether an attempt failed and the body of the next has not begun.
-  bool waiting = false;
-
-  /// What [DatabaseManager.unlessRetried] keeps meanwhile.
-  final List<(FutureOr<void> Function() work, void Function() dropped)> kept =
-      [];
-
-  /// The body begins.
-  void begin() {
-    waiting = false;
-    for (final (_, dropped) in kept) {
-      dropped();
-    }
-    kept.clear();
-  }
-}
-
 /// One transaction or savepoint level on a [connection].
 ///
 /// Its [executor] (what the zone hands to queries) stops working when the
@@ -1819,12 +1777,6 @@ final class _TransactionScope {
   late final QueryExecutor executor;
   bool _closed = false;
   Object? _closedBy;
-
-  /// Whether the body returned, and only the end of the level was to come.
-  bool returned = false;
-
-  /// For a transaction (not a savepoint) that failed.
-  _Retries? retries;
   final _SavepointQueue _children = _SavepointQueue();
 
   /// The queue for a query or savepoint of the current zone: that of the
@@ -2124,6 +2076,9 @@ final class _TransactionScope {
 /// The queries of a transaction and its savepoints, and what counts as one
 /// ([DatabaseManager.asActivity]): how long none has run.
 final class _Traffic {
+  /// The savepoints that roll back, until their callbacks have run.
+  final Set<Completer<void>> rollbacks = {};
+
   int _running = 0;
   final Stopwatch _since = Stopwatch()..start();
 

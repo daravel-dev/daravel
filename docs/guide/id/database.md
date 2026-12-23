@@ -891,7 +891,7 @@ batas menandakan cache yang lebih besar akan membantu.
 membuat driver sendiri.
 
 ## Migrasi
-<!-- sha256:3ac34cbc8ef5 -->
+<!-- sha256:1ee95e6b59f9 -->
 
 <!-- include: packages/daravel/test/docs/guide_examples_test.dart#migration -->
 ```dart
@@ -961,7 +961,12 @@ beberapa langkah. Seeding (`--seed`) berjalan setelah lock dilepas.
   30 detik. Migrasi yang menghitung selama lima menit tanpa meng-await apa
   pun juga dianggap diam: command lalu berhenti sebelum migrasi berikutnya.
 - Bila koneksi lock putus di tengah migrasi, migrasi itu diselesaikan dan
-  command berhenti sebelum migrasi berikutnya.
+  command berhenti sebelum migrasi berikutnya. Rilis lain yang mendapat lock
+  itu sementara migrasi masih berjalan akan menunggu sampai selesai, paling
+  lama `DB_MIGRATION_LOCK_TIMEOUT` detik, lalu melewatinya dan mencetak
+  `Skipped:` beserta namanya. Ini tidak berlaku untuk migrasi dengan
+  `withinTransaction` false: rilis lain bisa menjalankannya untuk kedua
+  kalinya, jadi tulislah agar aman dijalankan dua kali (`IF NOT EXISTS`).
 - PgBouncer dalam mode transaction aman, karena lock-nya milik transaksi,
   bukan milik sesi; `idle_transaction_timeout`-nya, bila diisi, harus lebih
   lama dari migrasi Anda. Pool-nya perlu dua koneksi server untuk setiap
@@ -1431,7 +1436,7 @@ input yang masuk ke SQL tetap dijaga oleh binding dan lint
 `no_sql_string_interpolation`.
 
 ## Query
-<!-- sha256:b0a714b904f6 -->
+<!-- sha256:9ad934d4c347 -->
 
 <!-- include: packages/daravel/test/docs/guide_examples_test.dart#query -->
 ```dart
@@ -1452,9 +1457,11 @@ await DB.transaction(() async {
 <!-- /include -->
 
 Transaksi mengikuti zone: pemanggilan bersarang menjadi savepoint, dan
-callback after-commit (`App.make<DatabaseManager>().afterCommit(...)`, yang
-dipakai job di queue dan `Event.dispatchAfterCommit`) hanya berjalan saat
-transaksi terluar di-commit.
+callback after-commit (`DB.afterCommit(callback)`, yang dipakai job di queue
+dan `Event.dispatchAfterCommit`) hanya berjalan saat transaksi terluar
+di-commit, dan langsung berjalan di luar transaksi. `DB.afterRollback(callback)`
+adalah kebalikannya: membatalkan pekerjaan di luar database saat level-nya
+di-rollback.
 
 `DB.transactionLevel()` menyebutkan berapa level yang sedang terbuka
 (`DB::transactionLevel()` dari Laravel: 0 di luar, 1 di dalam transaksi,

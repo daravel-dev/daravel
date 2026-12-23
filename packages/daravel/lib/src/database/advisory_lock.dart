@@ -31,9 +31,12 @@ final class AdvisoryLock {
   /// does, [release] lets it go and closes the session. With [keepAlive],
   /// [check] also runs that often, so that a proxy, a firewall or the
   /// server does not close a session that is silent for a long migration.
+  /// The parameter `join` does what [AdvisoryLock.join] says, for a driver
+  /// that can.
   AdvisoryLock({
     required this._check,
     required this._release,
+    this._join,
     Duration? keepAlive = const Duration(seconds: 30),
   }) {
     if (keepAlive != null) {
@@ -65,6 +68,7 @@ final class AdvisoryLock {
 
   final Future<bool> Function() _check;
   final Future<void> Function() _release;
+  final Future<bool> Function(QueryExecutor tx)? _join;
   Timer? _timer;
 
   /// Whether the session still holds the lock: false once its connection
@@ -76,6 +80,16 @@ final class AdvisoryLock {
       return false;
     }
   }
+
+  /// Takes a second lock on the session of [tx], a transaction the lock
+  /// guards, until that transaction has ended: false while the transaction
+  /// of another process has it. True for a driver without one.
+  ///
+  /// The lock itself is on a connection of its own, which can break while
+  /// the work goes on. Whoever takes the lock then is held up here for as
+  /// long as that work can still commit. To be asked before anything is read
+  /// in [tx], so that what is read is what the other process committed.
+  Future<bool> join(QueryExecutor tx) async => await _join?.call(tx) ?? true;
 
   /// Lets the lock go. Never throws: the lock ends with its connection, and
   /// the outcome of the work it guarded is the one to report.

@@ -77,7 +77,7 @@ mengembalikan query, untuk dilanjutkan dengan `.where(...)`, `.get()`, atau
 | `withAggregates` | `?withAggregates[comments][sum][]=score` | `comments_sum_score` (juga `avg`, `min`, `max`, `count`) |
 | `sort` | `?sort=-created_at,title` | `-` untuk menurun |
 | `order[N]`, `order_by` | `?order_by=title&order_direction=desc` | Format lama |
-| `order_null_bottoms[]` | `?order_null_bottoms[]=published_at` | NULL di akhir |
+| `order_null_bottoms[]` | `?order_null_bottoms[]=published_at` | Baris yang nilainya NULL di kolom itu berada di akhir, apa pun sort lainnya; tidak bisa dengan `pagination=cursor`, yang lalu menjawab 500 |
 | `is_paginate`, `per_page` | `?is_paginate=1&per_page=20` | Satu halaman (`LengthAwarePaginator`), bukan semua baris |
 | `pagination=cursor`, `cursor` | `?pagination=cursor&per_page=20` | `CursorPaginator` |
 | `max_results` | `?max_results=5` | Paling banyak sejumlah itu, tanpa paging |
@@ -85,10 +85,11 @@ mengembalikan query, untuk dilanjutkan dengan `.where(...)`, `.get()`, atau
 | `visibles[]`, `hiddens[]` | `?hiddens[]=email` | Menyembunyikan atribut, atau menampilkan atribut tersembunyi yang Anda daftar di `allowedVisibles` |
 
 Tanpa `is_paginate` atau `pagination`, semua baris yang cocok dikembalikan,
-seperti di laravel-teorion (10 per halaman secara default saat paging,
-`TEORION_DEFAULT_PER_PAGE`). `per_page` dan `max_results` dibatasi
-`TEORION_MAX_PER_PAGE` (100, sama dengan `max:100` pada aturan validasi);
-nilai di bawah 1 berarti default.
+seperti di laravel-teorion, kecuali request berisi `per_page` atau `max_results`:
+maka paling banyak sejumlah itu. Bila keduanya ada, `max_results` yang berlaku.
+Keduanya dibatasi `TEORION_MAX_PER_PAGE` (100, sama dengan `max:100` pada aturan
+validasi). Nilai di bawah 1 atau yang bukan angka, dan halaman tanpa keduanya,
+memakai default (`TEORION_DEFAULT_PER_PAGE`, 10).
 
 Kolom sort atau scope di luar whitelist dijawab 400 dengan pesan dari
 laravel-teorion (`Sort column [password] is not in the allowed sorts
@@ -176,7 +177,9 @@ Sebuah sort lebih dulu menuju entri `customSorts`-nya, lalu ke `sortScope`,
 lalu ke `ORDER BY column`; sort default menempuh jalur yang sama, dan hanya
 `allowedSorts` yang sampai ke salah satunya. `Filter.scope` tetap mengikuti
 perilaku laravel-teorion dan meneruskan request. Scope yang tidak
-didefinisikan model dilewati, kecuali `TEORION_STRICT` menolaknya.
+didefinisikan model dilewati. Dengan `TEORION_STRICT`, `Filter.scopeValue`
+melempar error, sedangkan `Filter.scope` tetap melewatinya. `sortScope` yang tidak
+didefinisikan model selalu melempar error, pada sort pertama.
 
 ## Validasi, dokumentasi, dan audit
 

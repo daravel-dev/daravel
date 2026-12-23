@@ -6,26 +6,58 @@ import 'package:test/test.dart';
 
 import '../support/temp_directory.dart';
 
-/// Holds a damaged entry that is past its time, and loses the lock of the
-/// request that takes its place, as when the isolate stood still.
-final class _LosingStore
+/// What happens to a request that takes the place of an ended entry.
+enum _Trouble { overtaken, lockLost, refreshFails, late, none }
+
+/// Holds a damaged entry that is past its time, and gives the request that
+/// takes its place [trouble] once.
+final class _EndedStore
     implements LockRefreshingCacheStore, StrictReadCacheStore {
+  _EndedStore(this.trouble);
+
+  _Trouble trouble;
   final MemoryStore _memory = MemoryStore();
+  bool _damaged = true;
   String? _lock;
+
+  Never _fail() {
+    trouble = _Trouble.none;
+    throw const SocketException('cache unreachable');
+  }
+
+  /// Another request with the key, while the first one stands still.
+  Future<void> Function()? meanwhile;
 
   @override
   StateScope get scope => StateScope.cluster;
 
+  /// A miss may be an outage: nothing here may be read so.
   @override
-  Future<Object?> getStrict(String key) async =>
-      await _memory.get(key) ??
-      (throw const DamagedCacheEntryException('/cache/entry.json'));
+  Future<Object?> get(String key) => throw StateError('not a strict read');
+
+  @override
+  Future<Object?> getStrict(String key) async => _damaged
+      ? throw const DamagedCacheEntryException('/cache/entry.json')
+      : await _memory.get(key);
 
   @override
   Future<bool> add(String key, Object? value, {Duration? ttl}) async {
-    await _memory.forceReleaseLock(_lock!);
+    if (trouble == _Trouble.overtaken) {
+      trouble = _Trouble.none;
+      await _memory.forceReleaseLock(_lock!);
+      await meanwhile!();
+    }
+    _damaged = false;
+    if (trouble == _Trouble.lockLost) {
+      trouble = _Trouble.none;
+      await _memory.forceReleaseLock(_lock!);
+    }
     return _memory.add(key, value, ttl: ttl);
   }
+
+  @override
+  Future<void> put(String key, Object? value, {Duration? ttl}) =>
+      _memory.put(key, value, ttl: ttl);
 
   @override
   Future<bool> forget(String key) => _memory.forget(key);
@@ -35,8 +67,21 @@ final class _LosingStore
       _memory.acquireLock(_lock = name, owner, ttl);
 
   @override
-  Future<bool> refreshLock(String name, String owner, Duration ttl) =>
-      _memory.refreshLock(name, owner, ttl);
+  Future<bool> refreshLock(String name, String owner, Duration ttl) async {
+    if (trouble == _Trouble.refreshFails) {
+      _fail();
+    }
+    final held = await _memory.refreshLock(name, owner, ttl);
+    if (trouble == _Trouble.late) {
+      // Its answer comes after the lock has ended.
+      trouble = _Trouble.none;
+      await Future<void>.delayed(ttl ~/ 2);
+      // No beat extends it in a process that stands still.
+      await _memory.forceReleaseLock(name);
+      await meanwhile!();
+    }
+    return held;
+  }
 
   @override
   Future<bool> releaseLock(String name, String owner) =>
@@ -53,14 +98,20 @@ void main() {
   late Application app;
   late MemoryHandler log;
   late int runs;
+  late _EndedStore ended;
 
   setUp(() async {
     dir = await Directory.systemTemp.createTemp('idempotent_damaged_');
   });
   tearDown(() => deleteTempDirectory(dir));
 
-  Future<void> boot(String store) async {
+  Future<void> boot(
+    String store, [
+    _Trouble trouble = _Trouble.none,
+    Duration lockFor = const Duration(seconds: 30),
+  ]) async {
     runs = 0;
+    ended = _EndedStore(trouble);
     app = Application.configure(basePath: dir.path)
         .withEnv({
           'APP_ENV': 'testing',
@@ -68,7 +119,7 @@ void main() {
           'CACHE_STORE': store,
           'LOG_CHANNEL': 'null',
         })
-        .withCacheStore('losing', (_) => _LosingStore())
+        .withCacheStore('ended', (_) => ended)
         .withRouting(
           apiPrefix: '',
           api: (r) => r
@@ -79,7 +130,7 @@ void main() {
                   'card': 'ends in 4242',
                 }, status: 201),
               )
-              .idempotent(),
+              .idempotent(lockFor: lockFor),
         )
         .create();
     await app.boot();
@@ -182,11 +233,45 @@ void main() {
     expect(repeat.headers['idempotency-replayed'], 'true');
   });
 
-  test('a request that lost its lock at a damaged entry past its time does '
-      'not run, and leaves the key taken', () async {
-    await boot('losing');
-    expect(((await send()).status, runs), (503, 0));
-    expect(((await send()).status, runs), (409, 0));
+  /// The key ran once, and a repeat gets that answer.
+  Future<void> expectReplay() async {
+    final repeat = await send();
+    expect((repeat.status, runs), (201, 1));
+    expect(repeat.headers['idempotency-replayed'], 'true');
+  }
+
+  for (final trouble in [_Trouble.lockLost, _Trouble.refreshFails]) {
+    test('a request that is refused at a damaged entry past its time leaves '
+        'the key free (${trouble.name})', () async {
+      await boot('ended', trouble);
+      final refused = await send();
+      expect((refused.status, runs), (503, 0));
+      expect(refused.headers['retry-after'], '1');
+      expect(((await send()).status, runs), (201, 1));
+      await expectReplay();
+    });
+  }
+
+  test('a request that stood still at a damaged entry past its time leaves '
+      'the answer of the one that ran meanwhile', () async {
+    await boot('ended', _Trouble.late, const Duration(seconds: 2));
+    ended.meanwhile = () async =>
+        expect(((await send()).status, runs), (201, 1));
+    expect(((await send()).status, runs), (503, 1));
+    await expectReplay();
+  });
+
+  test('a request that was overtaken before it took the place of the entry '
+      'gets the answer of the one that ran', () async {
+    await boot('ended', _Trouble.overtaken);
+    ended.meanwhile = () async =>
+        expect(((await send()).status, runs), (201, 1));
+    await expectReplay();
+    // Nor does the log tell to forget that answer.
+    expect(
+      log.records.where((record) => record.message.startsWith('Idempotency:')),
+      isEmpty,
+    );
   });
 
   test('a damaged row ends with the lifetime of the key', () async {

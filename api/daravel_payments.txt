@@ -26,6 +26,7 @@ ctor PaymentCustomer.new(name:) optional String?
 ctor PaymentCustomer.new(phone:) optional String?
 ctor PaymentEvent.new const generative
 ctor PaymentEvent.new(amount:) required num?
+ctor PaymentEvent.new(checkoutReference:) optional String?
 ctor PaymentEvent.new(currency:) optional String?
 ctor PaymentEvent.new(eventId:) required String
 ctor PaymentEvent.new(gateway:) required String
@@ -41,6 +42,10 @@ ctor PaymentExpired.new(1) required PaymentEvent
 ctor PaymentFailed.new const generative
 ctor PaymentFailed.new(0) required PaymentRecord
 ctor PaymentFailed.new(1) required PaymentEvent
+ctor PaymentFound.open const generative
+ctor PaymentFound.open(0) required PaymentCheckout
+ctor PaymentFound.paid const generative
+ctor PaymentFound.paid(0) required PaymentEvent
 ctor PaymentGateway.new generative
 ctor PaymentGatewayException.new const generative
 ctor PaymentGatewayException.new(0) required String
@@ -58,6 +63,9 @@ ctor PaymentManager.new(gateways:) optional Map<String, PaymentGateway>?
 ctor PaymentPaid.new const generative
 ctor PaymentPaid.new(0) required PaymentRecord
 ctor PaymentPaid.new(1) required PaymentEvent
+ctor PaymentPaidTwice.new const generative
+ctor PaymentPaidTwice.new(0) required PaymentRecord
+ctor PaymentPaidTwice.new(1) required PaymentEvent
 ctor PaymentRecord.fromRow factory
 ctor PaymentRecord.fromRow(0) required Map<String, Object?>
 ctor PaymentRecord.new const generative
@@ -121,6 +129,7 @@ lib daravel_payments.dart PaymentCustomer
 lib daravel_payments.dart PaymentEvent
 lib daravel_payments.dart PaymentExpired
 lib daravel_payments.dart PaymentFailed
+lib daravel_payments.dart PaymentFound
 lib daravel_payments.dart PaymentGateway
 lib daravel_payments.dart PaymentGatewayException
 lib daravel_payments.dart PaymentItem
@@ -128,6 +137,7 @@ lib daravel_payments.dart PaymentLookup
 lib daravel_payments.dart PaymentManager
 lib daravel_payments.dart PaymentOutcome
 lib daravel_payments.dart PaymentPaid
+lib daravel_payments.dart PaymentPaidTwice
 lib daravel_payments.dart PaymentRecord
 lib daravel_payments.dart PaymentRefunded
 lib daravel_payments.dart PaymentRequest
@@ -214,6 +224,7 @@ member PaymentCustomer.email field final String?
 member PaymentCustomer.name field final String?
 member PaymentCustomer.phone field final String?
 member PaymentEvent.amount field final num?
+member PaymentEvent.checkoutReference field final String?
 member PaymentEvent.currency field final String?
 member PaymentEvent.eventId field final String
 member PaymentEvent.gateway field final String
@@ -227,6 +238,8 @@ member PaymentExpired.event field final PaymentEvent
 member PaymentExpired.payment field final PaymentRecord
 member PaymentFailed.event field final PaymentEvent
 member PaymentFailed.payment field final PaymentRecord
+member PaymentFound.checkout field final PaymentCheckout?
+member PaymentFound.paid field final PaymentEvent?
 member PaymentGateway.create abstract method -> Future<PaymentCheckout>
 member PaymentGateway.create(0) required PaymentRequest
 member PaymentGateway.name abstract getter -> String
@@ -241,8 +254,8 @@ member PaymentItem.id field final String?
 member PaymentItem.name field final String
 member PaymentItem.price field final num
 member PaymentItem.quantity field final int
-member PaymentLookup.findCheckout abstract method -> Future<PaymentCheckout?>
-member PaymentLookup.findCheckout(0) required PaymentRequest
+member PaymentLookup.findPayment abstract method -> Future<PaymentFound?>
+member PaymentLookup.findPayment(0) required PaymentRequest
 member PaymentManager.apply method -> Future<PaymentOutcome>
 member PaymentManager.apply(0) required PaymentEvent
 member PaymentManager.checkout method -> Future<PaymentCheckout>
@@ -277,6 +290,8 @@ member PaymentOutcome.unchanged value
 member PaymentOutcome.unknownOrder value
 member PaymentPaid.event field final PaymentEvent
 member PaymentPaid.payment field final PaymentRecord
+member PaymentPaidTwice.event field final PaymentEvent
+member PaymentPaidTwice.payment field final PaymentRecord
 member PaymentRecord.amount field final num
 member PaymentRecord.currency field final String
 member PaymentRecord.gateway field final String
@@ -346,8 +361,8 @@ member XenditGateway.baseUrl field final String
 member XenditGateway.callbackToken field final String
 member XenditGateway.create method -> Future<PaymentCheckout>
 member XenditGateway.create(0) required PaymentRequest
-member XenditGateway.findCheckout method -> Future<PaymentCheckout?>
-member XenditGateway.findCheckout(0) required PaymentRequest
+member XenditGateway.findPayment method -> Future<PaymentFound?>
+member XenditGateway.findPayment(0) required PaymentRequest
 member XenditGateway.mapStatus static method -> PaymentStatus?
 member XenditGateway.mapStatus(0) required String
 member XenditGateway.name field final String
@@ -382,6 +397,7 @@ type PaymentCustomer final class
 type PaymentEvent final class
 type PaymentExpired final class
 type PaymentFailed final class
+type PaymentFound final class
 type PaymentGateway abstract interface class
 type PaymentGatewayException final class extends DaravelException
 type PaymentItem final class
@@ -389,6 +405,7 @@ type PaymentLookup abstract interface class
 type PaymentManager final class
 type PaymentOutcome enum
 type PaymentPaid final class
+type PaymentPaidTwice final class
 type PaymentRecord final class
 type PaymentRefunded final class
 type PaymentRequest final class

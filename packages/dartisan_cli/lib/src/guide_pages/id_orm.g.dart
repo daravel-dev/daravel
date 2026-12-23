@@ -312,7 +312,8 @@ loader per relasi: `user.posts` (`$user->posts` di Laravel) adalah
 `ModelCollection<Post>` yang sudah dimuat, dan `user.loadPosts()`
 memuatnya. String tetap diterima. Beberapa method hanya menerima nama
 relasi sebagai string: `related`, `relatedQuery`, `loadMissing`,
-`relationLoaded`, dan method pivot (`attach`, `sync`, `detach`, `toggle`,
+dan `relationLoaded` pada model, `withWhereHas`, `whereHasMorph` beserta bentuk
+`orWhere*` dan `whereDoesntHave*`-nya, dan method pivot (`attach`, `sync`, `detach`, `toggle`,
 `syncWithoutDetaching`, `updateExistingPivot`).
 
 <!-- include: packages/daravel/test/docs/database_examples_test.dart#orm-relations -->
@@ -595,9 +596,23 @@ Baris dalam jumlah banyak ditulis bertahap sesuai batas database, juga untuk
 `attach` dan `detach`.
 
 `withDefault` menggantikan owner yang tidak ada saat relasi dimuat, dan tidak
-disimpan. `latestOfMany` membaca satu baris per parent saat eager loading, dalam
-satu query, tanpa baris soft delete; baris dengan nilai sama diurutkan menurut
-primary key.
+disimpan.
+
+`latestOfMany`, `oldestOfMany` dan `ofMany` memilih satu baris dari tiap parent,
+seperti di Laravel, dan relasinya hanya berisi baris itu:
+
+- `relatedQuery` membaca, menghitung, mengubah dan menghapus baris terpilih;
+  `whereHas`, `withCount` dan `withSum` hanya melihat baris itu; eager loading
+  membaca baris terpilih dari semua parent dalam satu query.
+- Baris dipilih lebih dulu, baru kondisi Anda menyaringnya:
+  `user.relatedQuery<Order>('latestOrder').where('status', 'paid')` tidak
+  menemukan apa pun bila order terakhir belum dibayar. Query itu tidak mencari
+  order terakhir yang sudah dibayar.
+- Baris dengan nilai sama diurutkan menurut primary key. Baris tanpa nilai
+  (`NULL`) tidak pernah dipilih.
+- Baris yang disembunyikan global scope model terkait, termasuk baris soft
+  delete, tidak ikut dipilih. `withTrashed()` dan `withoutGlobalScopes()` pada
+  query tidak mengubah pilihan itu.
 
 `updateQuietly` dan `deleteQuietly` tidak memicu event, sama seperti
 `saveQuietly`. Global scope di `namedGlobalScopes` dilepas dengan
