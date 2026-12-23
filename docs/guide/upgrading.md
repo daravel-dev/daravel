@@ -141,6 +141,12 @@ what it names.
   a `FormatException` for it, where it gave null.
 - **PostgreSQL: bind the words of a `tsquery` as text.** A `DateTime` bound there
   was read as a quoted word and is refused now.
+- **With `CACHE_LIMITER=database`, call `RateLimiter.attempt` before a
+  transaction, not inside it** (`git grep -niE "limiter.*\.attempt\("`). Inside a
+  `DB.transaction` on the same connection it now throws an error of the database
+  that ends the transaction, also with `failClosed: true`: on PostgreSQL every
+  error of a query, elsewhere a deadlock, for example. It counted by itself before
+  ([Rate limiting](routing.md#rate-limiting)).
 - **`Cache.flushLocks()` on a store of another package** is an
   `UnsupportedError` when the store has no `LockFlushingCacheStore`. It released
   nothing before.
@@ -198,6 +204,8 @@ what it names.
   `author`; without an entry it returns all, as before. Write plain names: a
   relation whose entry has only names such as `users.name` is not loaded, and is
   refused in strict mode.
+- **The log viewer searches the entry as it is shown**, on the page and in
+  `/log-viewer/api/entries` and `/api/tail`. A masked value is no longer found.
 - **`latestOfMany`, `oldestOfMany` and `ofMany` hold one row in every query**, a
   `delete()` too ([below](#latestofmany-holds-one-row-in-every-query)).
 - **PostgreSQL: correct stored dates** in arrays and text columns
@@ -217,7 +225,8 @@ what it names.
   `EventTime` in another zone than the calendar's is now the instant it names.
 - **Refuse by yourself when the store of a rate limit is down**, if you relied on
   an exception for that (`git grep -nE "tooManyAttempts|availableIn|\.remaining\("`).
-  These now read what the server counts by itself meanwhile. To refuse, use
+  These now read what the server counts by itself meanwhile, except after an error
+  that ends the transaction they are called in. To refuse, use
   `attempt` with `failClosed: true`, or a limit with `failsClosed()`
   ([Rate limiting](routing.md#rate-limiting)).
 - **`COMPAT_LARAVEL_VERSION` 8 to 11: an old password counts no more**

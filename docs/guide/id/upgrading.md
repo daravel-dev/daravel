@@ -78,7 +78,7 @@ yang disebutnya.
   pun prosesnya melayani dan lima start berturut-turut gagal.
 
 ### Yang gagal saat berjalan
-<!-- sha256:536d4b0e3494 -->
+<!-- sha256:062997d01bba -->
 
 - **Jangan memakai `DB`, model, atau `Redis` sesudah `app.shutdown()`**
   (`git grep -n "shutdown()" -- test`): hasilnya `StateError`, sebelumnya koneksi
@@ -155,6 +155,12 @@ yang disebutnya.
   melempar `FormatException` untuknya; dulu hasilnya null.
 - **PostgreSQL: bind kata-kata untuk `tsquery` sebagai teks.** `DateTime` yang
   di-bind di sana dulu dibaca sebagai kata dalam tanda kutip, dan kini ditolak.
+- **Dengan `CACHE_LIMITER=database`, panggil `RateLimiter.attempt` sebelum
+  transaksi, bukan di dalamnya** (`git grep -niE "limiter.*\.attempt\("`). Di dalam
+  `DB.transaction` di koneksi yang sama, `attempt` kini melempar error database yang
+  mengakhiri transaksi itu, juga dengan `failClosed: true`: di PostgreSQL setiap
+  error query, di database lain misalnya deadlock. Dulu limiter menghitung sendiri
+  ([Rate limiting](routing.md#rate-limiting)).
 - **`Cache.flushLocks()` di store dari package lain** menjadi `UnsupportedError`
   bila store itu tidak memiliki `LockFlushingCacheStore`. Dulu tidak ada lock yang
   dilepas.
@@ -186,7 +192,7 @@ yang disebutnya.
   kali dalam 10 detik worker tidak dijalankan lagi.
 
 ### Yang memberi hasil lain, tanpa error
-<!-- sha256:71ac80a356a2 -->
+<!-- sha256:12b4afc4a29a -->
 
 - **JSON model di SQLite, MySQL, dan MariaDB: timestamp-nya berformat ISO 8601**,
   juga tanpa cast. Bila ada klien yang membaca `2024-01-02 10:20:30`, ubah klien
@@ -218,6 +224,9 @@ yang disebutnya.
   disebut untuk `author`; tanpa entri, semuanya dikembalikan seperti sebelumnya.
   Tulis nama kolomnya saja: relasi yang entrinya hanya berisi nama seperti
   `users.name` tidak dimuat, dan ditolak di mode strict.
+- **Log viewer mencari di entri seperti yang ditampilkan**, di halaman dan di
+  `/log-viewer/api/entries` dan `/api/tail`. Nilai yang disamarkan tidak lagi
+  ditemukan.
 - **`latestOfMany`, `oldestOfMany`, dan `ofMany` berisi satu baris di setiap
   query**, juga di `delete()`
   ([di bawah](#latestofmany-berisi-satu-baris-di-setiap-query)).
@@ -239,7 +248,8 @@ yang disebutnya.
   zona kalendernya kini menjadi saat yang disebutnya.
 - **Tolak sendiri saat store rate limit mati**, bila selama ini Anda mengandalkan
   exception untuk itu (`git grep -nE "tooManyAttempts|availableIn|\.remaining\("`).
-  Selama store mati, semuanya kini membaca hitungan server itu sendiri. Untuk
+  Selama store mati, semuanya kini membaca hitungan server itu sendiri, kecuali
+  sesudah error yang mengakhiri transaksi tempatnya dipanggil. Untuk
   menolak, pakai `attempt` dengan `failClosed: true`, atau limit dengan
   `failsClosed()` ([Rate limiting](routing.md#rate-limiting)).
 - **`COMPAT_LARAVEL_VERSION` 8 sampai 11: password lama tidak berlaku lagi**
