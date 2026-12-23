@@ -105,6 +105,7 @@ member NativeCore.end method -> void
 member NativeCore.forServer static method -> NativeCore?
 member NativeCore.http field var CoreHttpEvents?
 member NativeCore.instance static getter -> NativeCore?
+member NativeCore.isBeside getter -> bool
 member NativeCore.isClosed getter -> bool
 member NativeCore.isShared getter -> bool
 member NativeCore.listen method -> int

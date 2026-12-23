@@ -1334,6 +1334,10 @@ otherwise, on purpose:
   client that leaves before it read the answer is not a failed write.
 - **A burst that is read in one go is admitted together**, so
   `HTTP_MAX_QUEUE_DELAY` refuses only what comes after it.
+- **Two servers of one user can listen on one port** (Linux), and then share
+  its requests: that is for a handover to a new process. One started beside
+  another by mistake does not fail with `Address already in use`; it logs a
+  `warning` with the port.
 - **If the core itself fails**, its isolate loses the connections it had, logs
   that, and serves on; at the fourth time within a minute the process ends
   with exit code 70. Run it under something that starts it again (above).

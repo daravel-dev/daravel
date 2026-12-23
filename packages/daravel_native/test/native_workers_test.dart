@@ -190,6 +190,49 @@ void main() {
     },
   );
 
+  test(
+    'a second server on the port of the first says so, once',
+    skip: coreOnly ?? (Platform.isLinux ? null : 'known on Linux only'),
+    () async {
+      final port = await freePort();
+      Future<(Process, StringBuffer)> serve() async {
+        final server = await Process.start(
+          Platform.resolvedExecutable,
+          [p.join('test', 'fixtures', 'auto_server.dart'), '$port'],
+          environment: {'DARAVEL_ENGINE': 'native', 'APP_ISOLATES': '2'},
+        );
+        addTearDown(() => server.kill(ProcessSignal.sigkill));
+        final output = StringBuffer();
+        addTearDown(() => printOnFailure('$output'));
+        for (final stream in [server.stdout, server.stderr]) {
+          stream.transform(utf8.decoder).listen(output.write);
+        }
+        await _until(() => '$output'.contains('2 workers listening'));
+        return (server, output);
+      }
+
+      int warnings(StringBuffer output) =>
+          'another process of this user serves'.allMatches('$output').length;
+      final (first, firstOutput) = await serve();
+      expect(warnings(firstOutput), 0);
+      final (second, secondOutput) = await serve();
+      expect(warnings(secondOutput), 1, reason: 'of two isolates');
+      expect('$secondOutput', contains('[WARNING] Port $port: another'));
+      // It serves all the same, and alone once the first has gone.
+      first.kill();
+      expect(await first.exitCode, 0);
+      expect(
+        await get(port, '/worker', count: 20),
+        everyElement(endsWith('native 2')),
+      );
+      second.kill();
+      expect(await second.exitCode, 0);
+      expect(warnings(firstOutput), 0);
+      expect(warnings(secondOutput), 1);
+    },
+    timeout: const Timeout(Duration(minutes: 2)),
+  );
+
   for (final (store, held) in [('process', false), ('memory', true)]) {
     test(
       held
