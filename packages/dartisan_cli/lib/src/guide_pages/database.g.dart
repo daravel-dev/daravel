@@ -844,6 +844,21 @@ misses while `Prepared_stmt_count` stays well below the limit says a
 larger cache would help. `MySqlDriver(statementCacheSize:, metrics:)` sets
 both when you build the driver yourself.
 
+### Statements a transaction leaves behind on MySQL and MariaDB
+
+A transaction, nested or not, whose body returns with statements still
+running, for want of an `await`, is whole all the same, as on every database
+([Querying](#querying)): success has everything, failure has nothing. The
+statements run in their order before `COMMIT` or `RELEASE SAVEPOINT`. If one
+of them fails (a duplicate key, say, or a value that cannot be sent, such as a
+map with a `NaN` in it), the ones behind it are not sent, that level is rolled
+back, and it throws the error.
+
+MySQL goes on after most errors, and so does the transaction as long as its
+body runs. An error that the body waited for and caught does not count, and
+one that comes while the body still waits for something else reaches only who
+waits for its statement: the rest is committed. So `await` each one.
+
 ### The PostgreSQL client
 
 Queries and transactions reach PostgreSQL through a client that is part of

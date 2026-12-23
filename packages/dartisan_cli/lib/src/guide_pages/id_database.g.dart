@@ -882,6 +882,23 @@ batas menandakan cache yang lebih besar akan membantu.
 `MySqlDriver(statementCacheSize:, metrics:)` mengatur keduanya bila Anda
 membuat driver sendiri.
 
+### Statement yang ditinggalkan transaksi di MySQL dan MariaDB
+
+Transaksi, bersarang atau tidak, yang body-nya selesai saat masih ada
+statement yang berjalan, karena kurang `await`, tetap utuh, sama seperti di
+setiap database ([Query](#query)): yang berhasil memiliki semuanya, yang gagal
+tidak memiliki apa pun. Statement itu berjalan menurut urutannya sebelum
+`COMMIT` atau `RELEASE SAVEPOINT`. Bila satu gagal (misalnya kunci ganda, atau
+nilai yang tidak bisa dikirim, seperti map yang berisi `NaN`), yang di
+belakangnya tidak dikirim, level itu di-rollback, dan level itu melempar
+error-nya.
+
+MySQL melanjutkan setelah sebagian besar error, dan begitu pula transaksinya
+selama body-nya berjalan. Error yang ditunggu dan ditangkap oleh body tidak
+dihitung, dan error yang datang selagi body masih menunggu hal lain hanya
+sampai kepada yang menunggu statement-nya: sisanya di-commit. Jadi pakai
+`await` pada setiap statement.
+
 ### Client PostgreSQL
 
 Query dan transaksi mencapai PostgreSQL lewat client yang menjadi bagian

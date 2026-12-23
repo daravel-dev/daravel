@@ -291,6 +291,10 @@ class MySQLPacketCommStmtExecute extends MySQLPacketPayload {
       case mysqlColumnTypeBit:
       case mysqlColumnTypeDecimal:
       case mysqlColumnTypeNewDecimal:
+        // Daravel: ASCII text is written as it is, without a copy before.
+        if (param is String && _isAscii(param)) {
+          return _lengthEncodedIntSize(param.length) + param.length;
+        }
         final encoded =
             param is Uint8List ? param : utf8.encode(param.toString());
         encodedValues![paramIndex] = encoded;
@@ -300,6 +304,15 @@ class MySQLPacketCommStmtExecute extends MySQLPacketPayload {
           "Unsupported parameter type: $typeCode",
         );
     }
+  }
+
+  static bool _isAscii(String text) {
+    for (var i = 0; i < text.length; i++) {
+      if (text.codeUnitAt(i) >= 0x80) {
+        return false;
+      }
+    }
+    return true;
   }
 
   bool _hasVariableLengthParam(Uint8List typeCodes) {
@@ -372,7 +385,15 @@ class MySQLPacketCommStmtExecute extends MySQLPacketPayload {
       case mysqlColumnTypeBit:
       case mysqlColumnTypeDecimal:
       case mysqlColumnTypeNewDecimal:
-        final encoded = encodedValue!;
+        if (encodedValue == null) {
+          final text = param as String;
+          offset = _writeLengthEncodedInt(out, data, offset, text.length);
+          for (var i = 0; i < text.length; i++) {
+            out[offset + i] = text.codeUnitAt(i);
+          }
+          return offset + text.length;
+        }
+        final encoded = encodedValue;
         offset = _writeLengthEncodedInt(out, data, offset, encoded.length);
         out.setRange(offset, offset + encoded.length, encoded);
         return offset + encoded.length;

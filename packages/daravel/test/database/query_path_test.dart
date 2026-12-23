@@ -20,10 +20,7 @@ void queryPathTests(DatabaseOpener open) {
     await expectLater(wrong, throwsA(anything));
     final many = db.select('SELECT 1 AS x', const [1]);
     await expectLater(many, throwsArgumentError);
-    await expectLater(
-      db.statement('SELECT 1', const [1]),
-      throwsArgumentError,
-    );
+    await expectLater(db.statement('SELECT 1', const [1]), throwsArgumentError);
   });
 
   test('a query of an open connection is under way when the call returns, '

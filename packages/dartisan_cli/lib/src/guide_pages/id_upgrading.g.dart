@@ -182,7 +182,8 @@ yang disebutnya.
 - **MySQL dan MariaDB dengan `HTTP_CANCEL_ON_TIMEOUT=enforce`: jangan
   meninggalkan query di dalam handler.** Query yang dimulai handler dan tidak
   ditunggu sebelum menjawab kini bisa dihentikan pada timeout request; dulu berjalan
-  sampai selesai. Lint `unawaited_futures` menemukan yang ada di handler `async`.
+  sampai selesai. Sejak 1.33 query itu kembali terus berjalan, paling lama sampai
+  query timeout. Lint `unawaited_futures` menemukan yang ada di handler `async`.
   Await query itu, atau mulai di `request.defer`, job antrean, atau
   `CancellationToken.uncancellable`
   ([Operasional](operations.md#request-yang-melewati-timeout)).

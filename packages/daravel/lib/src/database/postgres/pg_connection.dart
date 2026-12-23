@@ -11,6 +11,7 @@ import '../../foundation/cancellation.dart';
 import '../column_rows.dart';
 import '../postgres_infinity.dart';
 import '../result_buffer.dart';
+import '../row_buffer.dart';
 import 'pg_alarm.dart';
 import 'pg_auth.dart';
 import 'pg_client.dart';
@@ -116,7 +117,7 @@ abstract final class _Call<T> {
   List<Map<String, Object?>>? rows;
 
   /// The rows of [_Want.cells]: [buffer], or [cells] once that is too big.
-  _RowBuffer? buffer;
+  RowBuffer? buffer;
   List<List<Object?>>? cells;
   Object? value;
   bool hasValue = false;
@@ -171,7 +172,7 @@ final class _CellsCall extends _Call<List<Map<String, Object?>>> {
     }
     return switch (cells) {
       final cells? => ColumnRows.of(table, cells),
-      null => (buffer ?? _RowBuffer(statement)).result(table),
+      null => (buffer ?? RowBuffer(statement.size)).result(table),
     };
   }
 }
@@ -220,57 +221,6 @@ final class _ScriptCall extends _Call<String> {
 
   @override
   String get result => tag;
-}
-
-/// The rows of a reply on their way to a [ResultBuffer].
-final class _RowBuffer {
-  /// As big as what [_statement] gave the last time.
-  _RowBuffer(this._statement)
-    : bytes = Uint8List(_statement.bytes),
-      cells = Int32List(_statement.cells);
-
-  final PgStatement _statement;
-  Uint8List bytes;
-  Int32List cells;
-  final List<Object?> boxed = <Object?>[];
-
-  /// The bytes and the rows in it.
-  int size = 0;
-  int length = 0;
-
-  /// Makes room for a row of [columns] cells in [count] bytes; [cells].
-  Int32List roomFor(int count, int columns) {
-    if (size + count > bytes.length) {
-      bytes = Uint8List(max(2 * bytes.length, size + count))
-        ..setRange(0, size, bytes);
-    }
-    final places = 2 * (length + 1) * columns;
-    if (places > cells.length) {
-      cells = Int32List(max(2 * cells.length, places))
-        ..setRange(0, places - 2 * columns, cells);
-    }
-    return cells;
-  }
-
-  ResultBuffer result(ColumnTable table) {
-    _statement
-      ..bytes = size
-      ..cells = 2 * length * table.names.length;
-    // A model may keep it for long: not with room for as much again.
-    return ResultBuffer(
-      table,
-      length,
-      bytes.length > size + size ~/ 4 ? bytes.sublist(0, size) : bytes,
-      cells,
-      boxed: boxed,
-    );
-  }
-
-  /// The rows so far as lists of values.
-  List<List<Object?>> lists(ColumnTable table) {
-    final rows = result(table);
-    return [for (var i = 0; i < length; i++) rows.values(i)];
-  }
 }
 
 /// A connection to PostgreSQL that serves the ordinary queries of the driver:
@@ -735,8 +685,8 @@ final class PgWireConnection implements PgConnection {
     }
     if (call.want == _Want.cells && call.cells == null) {
       if (columns.table case final table?) {
-        final rows = call.buffer ??= _RowBuffer(call.statement);
-        if (rows.size + end - start <= ResultBuffer.mostBytes) {
+        final rows = call.buffer ??= RowBuffer(call.statement.size);
+        if (rows.takes(end - start)) {
           _copyRow(call, columns, rows, start + 2, end);
           return;
         }
@@ -816,7 +766,7 @@ final class PgWireConnection implements PgConnection {
   void _copyRow(
     _Call<Object?> call,
     PgColumns columns,
-    _RowBuffer rows,
+    RowBuffer rows,
     int start,
     int end,
   ) {

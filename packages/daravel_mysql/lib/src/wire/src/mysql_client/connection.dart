@@ -19,9 +19,11 @@ import 'package:daravel/daravel.dart' show ClientSockets;
 import '../../mysql_protocol.dart';
 import '../../exception.dart';
 import '../mysql_protocol/column_utils.dart';
+import '../mysql_protocol/result_columns.dart';
 import '../mysql_protocol/row_reader.dart';
 import 'caching_sha2_auth.dart';
 import 'raw_socket_adapter.dart';
+import 'time_limit.dart';
 import 'zero_date_behavior.dart';
 
 enum _MySQLConnectionState {
@@ -89,6 +91,10 @@ class MySQLConnection {
   /// [_PacketHandler].
   _PacketHandler? _responseCallback;
 
+  /// Daravel: reads the reply instead, when the command wants its result
+  /// whole.
+  _BufferedReply? _reply;
+
   /// Fails the command waiting for its reply; set while it runs. Without it,
   /// a command (and the commands queued behind it) waited forever when the
   /// server closed the connection (KILL, restart, network).
@@ -103,7 +109,7 @@ class MySQLConnection {
   /// busy with another command". The turn ends when the server finished
   /// replying (for an iterable result set, when its last row arrived).
   /// Null while no command runs: the next one starts at once.
-  Future<void>? _commandTail;
+  _Turn? _commandTail;
 
   /// Completes when the running [transactional] commits or rolls back;
   /// `null` when there is none. Commands from outside the transaction wait
@@ -137,6 +143,18 @@ class MySQLConnection {
   static bool _endsTransaction(int code) =>
       code == 1213 || code == 1020 || code == 1206;
 
+  /// Daravel: whether the callback of the transaction has ended: what it left
+  /// behind has nobody to do something about an error.
+  bool _callbackEnded = false;
+
+  /// Daravel: the error that ended the callback, or the first one after it:
+  /// nothing of the callback that still waits for its turn is sent then.
+  (Object, StackTrace)? _transactionFailedAt;
+
+  void _noteAfterCallback(Object error, StackTrace stackTrace) {
+    if (_callbackEnded) _transactionFailedAt ??= (error, stackTrace);
+  }
+
   /// See `queueConcurrentCalls` in [createConnection].
   final bool _queueConcurrentCalls;
 
@@ -160,7 +178,7 @@ class MySQLConnection {
   String? _activeAuthPluginName;
   int _timeoutMs = 10000;
   final int _autoPreparedStmtCacheCapacity;
-  final LinkedHashMap<String, PreparedStmt> _autoPreparedStmtCache =
+  final LinkedHashMap<_StmtKey, PreparedStmt> _autoPreparedStmtCache =
       LinkedHashMap();
   final ListQueue<int> _deferredStmtCloseIds = ListQueue<int>();
   int _autoPreparedCacheHits = 0;
@@ -295,20 +313,21 @@ class MySQLConnection {
 
     // Logger.level = loggingLevel;
     // logger.d("Establishing socket connection");
-    // TLS goes through RawSocket, which the driver can close during a
-    // handshake the server never answers (see RawSocketAdapter).
-    // Daravel: a plain connection may be the native engine's.
-    final opener = ClientSockets.openerFor(
-      host as Object,
-      client: 'MySQL',
-      secure: secure,
-    );
-    final Socket socket = opener != null
-        ? RawSocketAdapter(await opener(host, port, timeout: socketTimeout))
-        : secure
-            ? RawSocketAdapter(
-                await RawSocket.connect(host, port, timeout: socketTimeout))
-            : await Socket.connect(host, port, timeout: socketTimeout);
+    // Through RawSocket, which writes at once, and which the driver can close
+    // during a TLS handshake the server never answers (see RawSocketAdapter).
+    // Daravel: a plain connection may be the native engine's. Who overrides
+    // the sockets of a zone wants those.
+    final Socket socket = !secure && IOOverrides.current != null
+        ? await Socket.connect(host, port, timeout: socketTimeout)
+        : RawSocketAdapter(
+            await ClientSockets.connect(
+              host as Object,
+              port,
+              client: 'MySQL',
+              secure: secure,
+              timeout: socketTimeout,
+            ),
+          );
     // logger.d("Socket connection established");
     if (socket.address.type != InternetAddressType.unix) {
       // no support for extensions on sockets
@@ -345,6 +364,10 @@ class MySQLConnection {
   bool get connected {
     return _connected;
   }
+
+  /// Daravel: how often [autoPreparedStatementCacheStats] has changed what it
+  /// counts apart from the hits.
+  int get prepareAttempts => _autoPreparedCacheMisses + _preparesSent;
 
   AutoPreparedStatementCacheStats get autoPreparedStatementCacheStats =>
       AutoPreparedStatementCacheStats(
@@ -416,6 +439,7 @@ class MySQLConnection {
 
   void _handleSocketClose() {
     _connected = false;
+    _timeLimit.stop();
     _failConnectionEstablishedWaiters(
       MySQLClientException("Connection closed"),
     );
@@ -468,8 +492,11 @@ class MySQLConnection {
   }
 
   void _abortPendingCommand(Object error, [StackTrace? stackTrace]) {
+    final reply = _reply;
     final abort = _abortCommand;
+    _reply = null;
     _abortCommand = null;
+    reply?.fail(error, stackTrace);
     abort?.call(error, stackTrace);
   }
 
@@ -527,6 +554,7 @@ class MySQLConnection {
   bool closeOnRelease = false;
 
   void _markConnectionEstablished() {
+    _reply = null;
     _abortCommand = null;
     _resumeSocketForResultSet();
     _state = _MySQLConnectionState.connectionEstablished;
@@ -688,6 +716,10 @@ class MySQLConnection {
     }
 
     if (_state == _MySQLConnectionState.waitingCommandResponse) {
+      if (_reply case final reply?) {
+        reply.packet(buffer, start, end);
+        return;
+      }
       final callback = _responseCallback;
       if (callback == null) {
         throw MySQLClientException(
@@ -1070,15 +1102,39 @@ class MySQLConnection {
   /// Daravel: with [numbers], the buffered rows hold an `int` or a `double`
   /// where the column's type is one, instead of the text of the number
   /// (see [readTextRow] and [readBinaryRow] for the values that stay text).
+  /// [rows] says what the caller knows of the columns, and takes the rows.
   Future<IResultSet> execute(
     String query, [
     Object? params,
     bool iterable = false,
     Duration? queryTimeout,
     bool numbers = false,
+    RowsWanted? rows,
   ]) =>
-      _serialized(() =>
-          _execute(query, params, iterable, queryTimeout, numbers: numbers));
+      (iterable || queryTimeout != null
+          ? null
+          : _atOnce(query, params, numbers: numbers, rows: rows)) ??
+      _serialized(() => _execute(query, params, iterable, queryTimeout,
+          numbers: numbers, rows: rows));
+
+  /// Daravel: [execute] for a buffered result, bounded by [limit]: past it
+  /// the socket is closed, and the future fails with what [late] gives.
+  Future<IResultSet> executeClosingAfter(
+    String query,
+    Object? params,
+    Duration limit,
+    Object Function() late, {
+    bool numbers = false,
+    RowsWanted? rows,
+  }) =>
+      _atOnce(query, params,
+          numbers: numbers, rows: rows, closeAfter: limit, late: late) ??
+      closingAfter(
+        _serialized(() =>
+            _execute(query, params, false, null, numbers: numbers, rows: rows)),
+        limit,
+        late,
+      );
 
   /// Daravel: [execute] with a time limit asked for when the command's turn
   /// comes, after those queued before it, and again once it is prepared.
@@ -1087,29 +1143,178 @@ class MySQLConnection {
   /// The limit covers the prepare too. Past it the command is stopped with
   /// `KILL QUERY` when [mayKill] says so of the connection that would send
   /// it, given this one's thread id; otherwise, or when the server does not
-  /// answer within [_stopGrace], this connection is closed. [numbers] as in
-  /// [execute].
+  /// answer within [_stopGrace], this connection is closed. [more] is asked
+  /// before that, for how much longer it may take after all. [numbers] and
+  /// [rows] as in [execute].
   Future<IResultSet> executeWithin(
     String query,
     Object? params,
     Duration? Function() limit,
     MayKill mayKill, {
+    Duration Function()? more,
     bool numbers = false,
+    RowsWanted? rows,
   }) =>
+      _atOnce(query, params,
+          numbers: numbers,
+          rows: rows,
+          limit: limit,
+          mayKill: mayKill,
+          more: more) ??
       _serialized(() => _execute(query, params, false, null,
-          limit: limit, mayKill: mayKill, numbers: numbers));
+          limit: limit,
+          mayKill: mayKill,
+          more: more,
+          numbers: numbers,
+          rows: rows));
+
+  /// Daravel: sends a command with a buffered result when nothing is to be
+  /// waited for before: the connection is free, and the statement is
+  /// prepared. The common case, with one future for the command. Null when
+  /// it has to go through [_serialized] and [_execute], which do the same in
+  /// steps and give the errors.
+  ///
+  /// [limit] with [mayKill] bounds it as [executeWithin], [closeAfter] with
+  /// [late] as [executeClosingAfter].
+  Future<IResultSet>? _atOnce(
+    String query,
+    Object? params, {
+    required bool numbers,
+    required RowsWanted? rows,
+    Duration? Function()? limit,
+    MayKill? mayKill,
+    Duration Function()? more,
+    Duration? closeAfter,
+    Object Function()? late,
+  }) {
+    if (_state != _MySQLConnectionState.connectionEstablished ||
+        !_connected ||
+        !_queueConcurrentCalls) {
+      return null;
+    }
+    // In a turn that several commands share, or in one of its own.
+    final shares = _hasSharedTurn;
+    if (_commandTail != null && !shares) {
+      return null;
+    }
+    final inTransaction = _transactionGate != null;
+    if (inTransaction && (!_inOwnTransaction || _transactionEndedBy != null)) {
+      return null;
+    }
+
+    final PreparedStmt? stmt;
+    final _StmtParams? values;
+    try {
+      if (params == null || params is List && params.isEmpty) {
+        if (_autoPreparedStmtCache.isNotEmpty && _changesSchema(query)) {
+          return null;
+        }
+        stmt = null;
+        values = null;
+      } else if (params is List) {
+        values = _StmtParams.of(this, params);
+        stmt = _knownStmt((false, query, values.key));
+        if (stmt == null) {
+          return null;
+        }
+        if (stmt.numOfParams != params.length) {
+          return null;
+        }
+      } else {
+        return null;
+      }
+      final time = limit == null ? closeAfter : limit();
+      final packet =
+          stmt == null ? _queryPacket(query) : _executePacket(stmt, values!);
+      final reply = _BufferedReply(
+        this,
+        binary: stmt != null,
+        numbers: numbers,
+        wanted: rows,
+        inTransaction: inTransaction,
+        turn: shares ? null : _commandTail = _Turn(),
+      );
+      if (time != null) {
+        reply.limit(time, mayKill, late, more);
+      }
+      _await(reply, packet);
+      return reply.future;
+    } catch (error, stackTrace) {
+      if (inTransaction && !shares) {
+        return refuse(error, stackTrace);
+      }
+      return Future.error(error, stackTrace);
+    }
+  }
+
+  /// Sends [packet], a command whose answer [reply] reads.
+  void _await(_BufferedReply reply, Uint8List packet) {
+    _state = _MySQLConnectionState.waitingCommandResponse;
+    ++_commandSerial;
+    _reply = reply;
+    try {
+      _send(packet);
+    } catch (error, stackTrace) {
+      // A socket closed from outside.
+      reply.fail(error, stackTrace);
+      _forceClose();
+    }
+  }
+
+  /// Writes [packet], a command, behind the statements to be closed: in one
+  /// write.
+  void _send(Uint8List packet) {
+    if (_deferredStmtCloseIds.isNotEmpty) {
+      final closes = BytesBuilder(copy: false);
+      while (_deferredStmtCloseIds.isNotEmpty) {
+        closes.add(MySQLPacket(
+          sequenceID: 0,
+          payload: MySQLPacketCommStmtClose(
+            stmtID: _deferredStmtCloseIds.removeFirst(),
+          ),
+          payloadLength: 0,
+        ).encode());
+      }
+      packet = (closes..add(packet)).takeBytes();
+    }
+    _socket.add(packet);
+  }
+
+  static Uint8List _queryPacket(String query) => MySQLPacket(
+        sequenceID: 0,
+        payload: MySQLPacketCommQuery(query: query),
+        payloadLength: 0,
+      ).encode();
+
+  static Uint8List _executePacket(PreparedStmt stmt, _StmtParams params) {
+    final sendTypes = stmt._shouldSendParamTypes(params.types);
+    final packet = MySQLPacketCommStmtExecute(
+      stmtID: stmt._preparedPacket.stmtID,
+      params: params.values,
+      paramTypeCodes: params.types,
+      sendTypes: sendTypes,
+    ).encodePacket(0);
+    stmt._updateParamTypeCache(params.types, sendTypes);
+    return packet;
+  }
+
+  /// Daravel: fails with [error] in the turn of a command that cannot be sent
+  /// because of it: in a transaction it counts as that command's error.
+  Future<Never> refuse(Object error, StackTrace stackTrace) =>
+      _serialized(() => Error.throwWithStackTrace(error, stackTrace));
 
   /// Daravel: [prepare], bounded as [executeWithin].
   Future<PreparedStmt> prepareWithin(
     String query,
     Duration? Function() limit,
-    MayKill mayKill,
-  ) =>
+    MayKill mayKill, {
+    Duration Function()? more,
+  }) =>
       _serialized(() {
         // Before it is sent: it may throw.
         final timeout = limit();
         return _applyQueryTimeout(
-            _prepareMakingRoom(query, false), timeout, mayKill);
+            _prepareMakingRoom(query, false), timeout, mayKill, more);
       });
 
   /// Daravel: how long the KILL of [executeWithin], and then the reply to
@@ -1139,6 +1344,8 @@ class MySQLConnection {
     bool numbers = false,
     Duration? Function()? limit,
     MayKill? mayKill,
+    Duration Function()? more,
+    RowsWanted? rows,
   }) async {
     if (!_connected) {
       throw MySQLClientException("Can not execute query: connection closed");
@@ -1161,9 +1368,9 @@ class MySQLConnection {
       final prepareTimeout = limit?.call();
       final preparing = _getOrCreateAutoPreparedStmt(
           plan.query, iterable, plan.positionalParams);
-      final stmt = limit == null
+      final (stmt, values) = limit == null
           ? await preparing
-          : await _applyQueryTimeout(preparing, prepareTimeout, mayKill);
+          : await _applyQueryTimeout(preparing, prepareTimeout, mayKill, more);
       // As in PreparedStmt.execute: extra parameters were silently ignored,
       // missing ones sent a malformed packet.
       if (stmt.numOfParams != plan.positionalParams.length) {
@@ -1173,8 +1380,8 @@ class MySQLConnection {
       }
       final timeout = limit == null ? queryTimeout : limit();
       final futureResult =
-          _executePreparedStmt(stmt, plan.positionalParams, iterable, numbers);
-      return _applyQueryTimeout(futureResult, timeout, mayKill);
+          _executePreparedStmt(stmt, values, iterable, numbers, rows);
+      return _applyQueryTimeout(futureResult, timeout, mayKill, more);
     }
 
     query = plan.query;
@@ -1182,7 +1389,7 @@ class MySQLConnection {
       queryTimeout = limit();
     }
 
-    if (_autoPreparedStmtCache.isNotEmpty && _schemaChange.hasMatch(query)) {
+    if (_autoPreparedStmtCache.isNotEmpty && _changesSchema(query)) {
       _invalidateAutoPreparedStmts();
     }
 
@@ -1192,22 +1399,28 @@ class MySQLConnection {
           .timeout(Duration(milliseconds: _timeoutMs));
     }
 
-    final payload = MySQLPacketCommQuery(query: query);
-
-    final packet = MySQLPacket(
-      sequenceID: 0,
-      payload: payload,
-      payloadLength: 0,
-    );
     // Encoded before the connection is marked busy: a failure here must not
     // leave it "busy with another command" forever.
-    final encodedPacket = packet.encode();
+    final encodedPacket = _queryPacket(query);
 
     // Daravel (executeIf): from here to the write below nothing is awaited.
     if (send != null && !send()) {
       throw const _NotSent();
     }
 
+    if (!iterable) {
+      final reply =
+          _BufferedReply(this, binary: false, numbers: numbers, wanted: rows);
+      _await(reply, encodedPacket);
+      return _applyQueryTimeout(reply.future, queryTimeout, mayKill, more);
+    }
+
+    return _applyQueryTimeout(
+        _stream(encodedPacket, binary: false), queryTimeout, mayKill, more);
+  }
+
+  /// Sends [packet], a command, and streams the rows of its first result.
+  Future<IResultSet> _stream(Uint8List packet, {required bool binary}) {
     _state = _MySQLConnectionState.waitingCommandResponse;
 
     final completer = Completer<IResultSet>();
@@ -1220,34 +1433,17 @@ class MySQLConnection {
      * 4 - rowsParsed
      */
     int state = 0;
-    int colsCount = 0;
-    List<MySQLColumnDefinitionPacket> colDefs = [];
-    List<bool>? binaryColumns;
-    List<bool>? integerColumns;
-    List<MySQLResultSetRowPacket> resultSetRows = [];
+    ColumnsReader? columnsReader;
+    ResultColumns? columns;
 
-    // support for iterable result set
-    IterableResultSet? iterableResultSet;
+    void Function(List<dynamic> values)? addRow;
     StreamSink<ResultSetRow>? sink;
-
-    // used as a pointer to handle multiple result sets
-    IResultSet? currentResultSet;
-    IResultSet? firstResultSet;
 
     // An iterable result streams the first result only: the results after
     // it (multi-statement queries, CALL) are read and discarded. They used
     // to be left unread, and the next command got them as its reply.
     var discardResults = false;
     var streamClosed = false;
-
-    void addResult(IResultSet resultSet) {
-      if (currentResultSet != null) {
-        currentResultSet!.next = resultSet;
-      } else {
-        firstResultSet = resultSet;
-      }
-      currentResultSet = resultSet;
-    }
 
     void closeStream() {
       if (sink != null && !streamClosed) {
@@ -1265,274 +1461,157 @@ class MySQLConnection {
       }
     }
 
+    void refuse(MySQLPacketError error) {
+      _markConnectionEstablished();
+      fail(MySQLServerException(error.errorMessage, error.errorCode));
+    }
+
+    // Ends the command, or waits for the next result.
+    void endResult(int statusFlags) {
+      discardResults = true;
+      if (statusFlags & mysqlServerFlagMoreResultsExists != 0) {
+        state = 0;
+        return;
+      }
+      state = 4;
+      _noteStatus(statusFlags);
+      _markConnectionEstablished();
+      closeStream();
+    }
+
     final command = ++_commandSerial;
+    bool streams() =>
+        command == _commandSerial &&
+        _state == _MySQLConnectionState.waitingCommandResponse;
+    // Backpressure while this result set streams; see
+    // _pauseSocketForResultSet.
+    void onPause() {
+      if (streams()) {
+        _pauseSocketForResultSet();
+      }
+    }
+
+    // Only while this result set is still streaming: once it ended, the
+    // connection may be running the next command (queued meanwhile), which
+    // must not be killed.
+    void onCancel() {
+      if (streams()) {
+        _forceClose();
+      }
+    }
+
+    void begin(List<MySQLColumnDefinitionPacket> columns) {
+      if (binary) {
+        final result = IterablePreparedStmtResultSet._(
+          columns: columns,
+          zeroDateBehavior: _zeroDateBehavior,
+          onPause: onPause,
+          onResume: _resumeSocketForResultSet,
+          onCancel: onCancel,
+        );
+        sink = result._sink;
+        addRow = (values) => sink!
+            .add(ResultSetRow._(metadata: result._metadata, values: values));
+        completer.complete(result);
+      } else {
+        final result = IterableResultSet._(
+          columns: columns,
+          zeroDateBehavior: _zeroDateBehavior,
+          onPause: onPause,
+          onResume: _resumeSocketForResultSet,
+          onCancel: onCancel,
+        );
+        sink = result._sink;
+        addRow = (values) => sink!
+            .add(ResultSetRow._(metadata: result._metadata, values: values));
+        completer.complete(result);
+      }
+    }
+
     _abortCommand = fail;
     _responseCallback = (buffer, start, end) {
       try {
-        // The rows, but for one whose first value takes 16 MiB or more
-        // (0xfe, as an EOF): read where they lie.
-        if (state == 3 && !iterable && buffer[start] < 0xfe) {
-          resultSetRows.add(MySQLResultSetRowPacket(
-            values: readTextRow(buffer, start, end, binaryColumns!,
-                integers: integerColumns),
-          ));
+        if (state == 1) {
+          columns = columnsReader!.add(buffer, start, end);
+          if (columns != null) {
+            state = 2;
+          }
           return;
         }
         final data = Uint8List.sublistView(buffer, start - 4, end);
-        MySQLPacket? packet;
+        final type = MySQLPacket.detectPacketType(data);
 
         switch (state) {
           case 0:
             // if packet is OK packet, there is no data
-            if (MySQLPacket.detectPacketType(data) ==
-                MySQLGenericPacketType.ok) {
-              final okPacket = MySQLPacket.decodeGenericPacket(data);
-              final ok = okPacket.payload as MySQLPacketOK;
+            if (type == MySQLGenericPacketType.ok) {
+              final ok = MySQLPacket.decodeGenericPacket(data).payload
+                  as MySQLPacketOK;
               if (!discardResults) {
-                if (iterable) {
-                  completer.complete(EmptyResultSet(okPacket: ok));
-                  discardResults = true;
-                } else {
-                  addResult(EmptyResultSet(okPacket: ok));
-                }
+                completer.complete(EmptyResultSet(okPacket: ok));
               }
-              if (ok.statusFlags & mysqlServerFlagMoreResultsExists != 0) {
-                // Another result follows (`INSERT ...; SELECT ...`, CALL).
-                return;
-              }
-              _noteStatus(ok.statusFlags);
-              _markConnectionEstablished();
-              if (iterable) {
-                closeStream();
-              } else {
-                completer.complete(firstResultSet);
-              }
-
+              endResult(ok.statusFlags);
               return;
             }
-
-            packet = MySQLPacket.decodeColumnCountPacket(data);
-            break;
-          case 1:
-            packet = MySQLPacket.decodeColumnDefPacket(data);
-            break;
+            final payload = MySQLPacket.decodeColumnCountPacket(data).payload;
+            if (payload is MySQLPacketError) {
+              // Also the error of a later statement of a multi-statement
+              // query.
+              refuse(payload);
+              return;
+            }
+            state = 1;
+            columnsReader = ColumnsReader(
+                null, (payload as MySQLPacketColumnCount).columnCount.toInt());
           case 2:
-            packet = MySQLPacket.decodeGenericPacket(data);
+            final packet = MySQLPacket.decodeGenericPacket(data);
             if (packet.isEOFPacket()) {
               state = 3;
-            } else if (packet.isErrorPacket()) {
-              final errorPayload = packet.payload as MySQLPacketError;
-              _markConnectionEstablished();
-              fail(
-                MySQLServerException(
-                  errorPayload.errorMessage,
-                  errorPayload.errorCode,
-                ),
-              );
-              return;
+            } else if (packet.payload case final MySQLPacketError error) {
+              refuse(error);
             } else {
-              fail(
-                const MySQLProtocolException(
-                  'Unexpected packet while waiting for column-definition EOF',
-                ),
-                StackTrace.current,
-              );
-              _forceClose();
-              return;
+              throw _noEndOfColumns;
             }
-            break;
           case 3:
             // An ERR packet can end a result set after some rows (e.g. an
             // error raised while a row is computed). It used to be decoded as
             // a row, which threw and closed the connection.
-            if (MySQLPacket.detectPacketType(data) ==
-                MySQLGenericPacketType.error) {
-              final errorPacket = MySQLPacket.decodeGenericPacket(data);
-              final error = errorPacket.payload as MySQLPacketError;
-              final exception =
-                  MySQLServerException(error.errorMessage, error.errorCode);
-              _markConnectionEstablished();
-              fail(exception);
+            if (type == MySQLGenericPacketType.error) {
+              refuse(MySQLPacket.decodeGenericPacket(data).payload
+                  as MySQLPacketError);
               return;
             }
-            if (iterable) {
-              if (!discardResults && iterableResultSet == null) {
-                iterableResultSet = IterableResultSet._(
-                  columns: colDefs,
-                  zeroDateBehavior: _zeroDateBehavior,
-                  // Backpressure while this result set streams; see
-                  // _pauseSocketForResultSet.
-                  onPause: () {
-                    if (command == _commandSerial &&
-                        _state ==
-                            _MySQLConnectionState.waitingCommandResponse) {
-                      _pauseSocketForResultSet();
-                    }
-                  },
-                  onResume: _resumeSocketForResultSet,
-                  // Only while this result set is still streaming: once it
-                  // ended, the connection may be running the next command
-                  // (queued meanwhile), which must not be killed.
-                  onCancel: () {
-                    if (command == _commandSerial &&
-                        _state ==
-                            _MySQLConnectionState.waitingCommandResponse) {
-                      _forceClose();
-                    }
-                  },
-                );
-
-                sink = iterableResultSet!._sink;
-                completer.complete(iterableResultSet);
-              }
-
-              // check eof
-              if (MySQLPacket.detectPacketType(data) ==
-                  MySQLGenericPacketType.eof) {
-                discardResults = true;
-                final eofPayload = MySQLPacket.decodeGenericPacket(data).payload
-                    as MySQLPacketEOF;
-                if (eofPayload.statusFlags & mysqlServerFlagMoreResultsExists !=
-                    0) {
-                  state = 0;
-                  colsCount = 0;
-                  colDefs = [];
-                  return;
-                }
-                state = 4;
-
-                _noteStatus(eofPayload.statusFlags);
-                _markConnectionEstablished();
-                closeStream();
-                return;
-              }
-
-              if (discardResults) {
-                return;
-              }
-
-              packet = MySQLPacket.decodeResultSetRowPacket(
-                data,
-                colDefs,
-                binaryColumns: binaryColumns,
-              );
-              final values = (packet.payload as MySQLResultSetRowPacket).values;
-              sink!.add(
-                ResultSetRow._(
-                  metadata: iterableResultSet!._metadata,
-                  values: values,
-                ),
-              );
-              packet = null;
-              break;
-            } else {
-              // check eof
-              if (MySQLPacket.detectPacketType(data) ==
-                  MySQLGenericPacketType.eof) {
-                final resultSetPacket = MySQLPacketResultSet(
-                  columnCount: BigInt.from(colsCount),
-                  columns: colDefs,
-                  rows: resultSetRows,
-                );
-
-                final resultSet = ResultSet._(
-                  resultSetPacket: resultSetPacket,
-                  zeroDateBehavior: _zeroDateBehavior,
-                );
-
-                if (currentResultSet != null) {
-                  currentResultSet!.next = resultSet;
-                } else {
-                  firstResultSet = resultSet;
-                }
-                currentResultSet = resultSet;
-
-                final eofPacket = MySQLPacket.decodeGenericPacket(data);
-                final eofPayload = eofPacket.payload as MySQLPacketEOF;
-
-                if (eofPayload.statusFlags & mysqlServerFlagMoreResultsExists !=
-                    0) {
-                  state = 0;
-                  colsCount = 0;
-                  colDefs = [];
-                  resultSetRows = [];
-                  return;
-                } else {
-                  // there is no more results, just return
-                  state = 4;
-                  _noteStatus(eofPayload.statusFlags);
-                  _markConnectionEstablished();
-                  completer.complete(firstResultSet);
-                  return;
-                }
-              }
-
-              packet = MySQLPacket.decodeResultSetRowPacket(
-                data,
-                colDefs,
-                binaryColumns: binaryColumns,
-              );
-              break;
+            if (!discardResults && sink == null) {
+              begin(columns!.packets);
             }
-        }
-
-        if (packet != null) {
-          final payload = packet.payload;
-
-          if (payload is MySQLPacketError) {
-            // Also the error of a later statement of a multi-statement query.
-            _markConnectionEstablished();
-            fail(MySQLServerException(payload.errorMessage, payload.errorCode));
-            return;
-          } else if (payload is MySQLPacketOK || payload is MySQLPacketEOF) {
-            // do nothing
-          } else if (payload is MySQLPacketColumnCount) {
-            state = 1;
-            colsCount = payload.columnCount.toInt();
-            return;
-          } else if (payload is MySQLColumnDefinitionPacket) {
-            colDefs.add(payload);
-
-            if (colDefs.length == colsCount) {
-              binaryColumns = List<bool>.generate(
-                colDefs.length,
-                (i) => columnShouldBeBinary(colDefs[i]),
-                growable: false,
-              );
-              if (numbers) {
-                integerColumns = List<bool>.generate(
-                  colDefs.length,
-                  (i) => columnIsInteger(colDefs[i]),
-                  growable: false,
-                );
-              }
-              state = 2;
+            if (type == MySQLGenericPacketType.eof) {
+              endResult((MySQLPacket.decodeGenericPacket(data).payload
+                      as MySQLPacketEOF)
+                  .statusFlags);
+              return;
             }
-          } else if (payload is MySQLResultSetRowPacket) {
-            assert(iterable == false);
-            resultSetRows.add(payload);
-          } else {
-            fail(
-              MySQLClientException(
-                "Unexpected payload received in response to COMM_QUERY request",
-              ),
-              StackTrace.current,
-            );
-            _forceClose();
-            return;
-          }
+            if (!discardResults) {
+              addRow!(binary
+                  ? readBinaryRow(
+                      buffer, start, end, columns!.packets, columns!.textual)
+                  : readTextRow(buffer, start, end, columns!.binary));
+            }
         }
       } catch (e) {
-        //print('execute $e $s');
         fail(e, StackTrace.current);
         _forceClose();
       }
     };
 
-    _socket.add(encodedPacket);
+    _send(packet);
 
-    return _applyQueryTimeout(completer.future, queryTimeout, mayKill);
+    return completer.future;
   }
+
+  /// Daravel: something else than the packet that ends the definitions.
+  static const _noEndOfColumns = MySQLProtocolException(
+    'Unexpected packet while waiting for column-definition EOF',
+  );
 
   /// Execute [callback] inside database transaction
   ///
@@ -1604,14 +1683,34 @@ class MySQLConnection {
     while (_transactionGate != null && !_inOwnTransaction) {
       await _transactionGate!.future;
     }
+    final inTransaction = !always && _inOwnTransaction;
     final previous = _commandTail;
-    final turn = Completer<void>();
-    _commandTail = turn.future;
+    final turn = _commandTail = _Turn();
     try {
       if (previous != null) {
-        await previous;
+        await previous.over;
+        // Not when the server has ended the transaction: [_inTransactionOf]
+        // then gives the server's error, as to every command after it.
+        if (inTransaction &&
+            _transactionFailedAt != null &&
+            _transactionEndedBy == null) {
+          throw MySQLClientException(
+              "The transaction has failed, and this statement of it, which "
+              "waited for the one before, was never sent.");
+        }
       }
       return await _inTransactionOf(command, always);
+    } catch (error, stackTrace) {
+      if (inTransaction) {
+        if (!_callbackEnded) {
+          // It may have failed within the call, a value that cannot be sent.
+          // By the next event a callback that does not wait for it has
+          // returned; one that waits cannot have.
+          await Future<void>(() {});
+        }
+        _noteAfterCallback(error, stackTrace);
+      }
+      rethrow;
     } finally {
       _releaseTurnWhenIdle(turn);
     }
@@ -1628,10 +1727,14 @@ class MySQLConnection {
     try {
       return await command();
     } on MySQLServerException catch (error) {
-      if (_endsTransaction(error.errorCode)) _transactionEndedBy ??= error;
-      if (transactionOpen) _failedWhileOpen = true;
+      _noteErrorInTransaction(error);
       rethrow;
     }
+  }
+
+  void _noteErrorInTransaction(MySQLServerException error) {
+    if (_endsTransaction(error.errorCode)) _transactionEndedBy ??= error;
+    if (transactionOpen) _failedWhileOpen = true;
   }
 
   /// Daravel: with the code of [error], so that what retries a transaction
@@ -1642,7 +1745,7 @@ class MySQLConnection {
           "and nothing more of it is sent: ${error.message}",
           error.errorCode);
 
-  void _releaseTurnWhenIdle(Completer<void> turn) {
+  void _releaseTurnWhenIdle(_Turn turn) {
     if (_connected && _state == _MySQLConnectionState.waitingCommandResponse) {
       // An iterable result set is still streaming its rows.
       _waitForState(_MySQLConnectionState.connectionEstablished)
@@ -1653,26 +1756,39 @@ class MySQLConnection {
     }
   }
 
-  void _releaseTurn(Completer<void> turn) {
-    if (identical(_commandTail, turn.future)) {
+  void _releaseTurn(_Turn turn) {
+    if (identical(_commandTail, turn)) {
       _commandTail = null;
     }
-    turn.complete();
+    turn.end();
   }
 
   Future<T> _runTransaction<T>(
       FutureOr<T> Function(MySQLConnection conn) callback) async {
     // A failing START or ROLLBACK leaves no transaction state behind.
     _transactionEndedBy = null;
+    _callbackEnded = false;
+    _transactionFailedAt = null;
     await execute("START TRANSACTION");
 
     try {
       final result = await callback(this);
+      // Daravel: success has everything, so what the callback left behind
+      // must end well first.
+      _callbackEnded = true;
+      while (_commandTail != null) {
+        await _commandTail!.over;
+      }
+      if (_transactionFailedAt case (final error, final stackTrace)?) {
+        Error.throwWithStackTrace(error, stackTrace);
+      }
       // Daravel: throws when the server has rolled back, though the callback
       // caught that error.
       await execute("COMMIT");
       return result;
     } catch (e, stackTrace) {
+      _callbackEnded = true;
+      _noteAfterCallback(e, stackTrace);
       try {
         // Daravel: sent also when the server has rolled back, and only it:
         // statements of the callback may still wait for their turn.
@@ -1872,19 +1988,17 @@ class MySQLConnection {
   /// and converts later values to it. `select ? as v` prepared for an int
   /// returned 0 for 'a', and an insert prepared while a column was temporal
   /// rejected utf8mb4 text once the column became varchar (error 3988).
-  Future<PreparedStmt> _getOrCreateAutoPreparedStmt(
+  ///
+  /// Daravel: with the parameters as they are sent.
+  Future<(PreparedStmt, _StmtParams)> _getOrCreateAutoPreparedStmt(
     String query,
     bool iterable,
     List<dynamic> params,
   ) async {
-    final key =
-        '${_buildAutoPreparedCacheKey(query, iterable)}::${_paramTypesKey(params)}';
-    final cached = _autoPreparedStmtCache.remove(key);
-
-    if (cached != null) {
-      _autoPreparedCacheHits++;
-      _autoPreparedStmtCache[key] = cached;
-      return cached;
+    final values = _StmtParams.of(this, params);
+    final key = (iterable, query, values.key);
+    if (_knownStmt(key) case final known?) {
+      return (known, values);
     }
 
     _autoPreparedCacheMisses++;
@@ -1900,21 +2014,18 @@ class MySQLConnection {
       }
     }
 
-    return stmt;
+    return (stmt, values);
   }
 
-  String _buildAutoPreparedCacheKey(String query, bool iterable) {
-    return '${iterable ? 'iter' : 'plain'}::$query';
-  }
-
-  String _paramTypesKey(List<dynamic> params) {
-    final key = StringBuffer();
-    for (final param in params) {
-      key
-        ..write(_determineParamType(_normalizeParam(param))?.intVal ?? -1)
-        ..write(',');
+  /// Daravel: the auto-prepared statement of [key], which becomes the most
+  /// recently used.
+  PreparedStmt? _knownStmt(_StmtKey key) {
+    final known = _autoPreparedStmtCache.remove(key);
+    if (known != null) {
+      _autoPreparedCacheHits++;
+      _autoPreparedStmtCache[key] = known;
     }
-    return key.toString();
+    return known;
   }
 
   /// A statement that changes the schema: the auto-prepared statements may
@@ -1924,6 +2035,14 @@ class MySQLConnection {
   static final _schemaChange = RegExp(
       r'^\s*(create|alter|drop|rename|truncate)\b',
       caseSensitive: false);
+
+  /// Daravel: [_schemaChange], asked only of a text that can begin so.
+  static bool _changesSchema(String query) =>
+      query.isNotEmpty &&
+      switch (query.codeUnitAt(0) | 0x20) {
+        0x73 || 0x69 || 0x75 || 0x77 => false, // select, show, insert, ...
+        _ => _schemaChange.hasMatch(query),
+      };
 
   void _invalidateAutoPreparedStmts() {
     for (final stmt in _autoPreparedStmtCache.values) {
@@ -1936,58 +2055,116 @@ class MySQLConnection {
     _deferredStmtCloseIds.addLast(stmtId);
   }
 
-  void _flushDeferredStmtCloses() {
-    while (_deferredStmtCloseIds.isNotEmpty) {
-      final stmtId = _deferredStmtCloseIds.removeFirst();
-      final packet = MySQLPacket(
-        sequenceID: 0,
-        payload: MySQLPacketCommStmtClose(stmtID: stmtId),
-        payloadLength: 0,
-      );
-      _socket.add(packet.encode());
-    }
-  }
+  /// Daravel: the time limit of the running command, on one timer.
+  late final TimeLimit _timeLimit = TimeLimit(
+    decrypting: () =>
+        _secure ? const Duration(milliseconds: 20) : Duration.zero,
+  );
 
   Future<T> _applyQueryTimeout<T>(
     Future<T> future,
     Duration? queryTimeout, [
     MayKill? mayKill,
-  ]) async {
-    if (queryTimeout == null) {
-      return future;
+    Duration Function()? more,
+  ]) {
+    if (queryTimeout == null) return future;
+    var given = queryTimeout;
+    return _limited(
+      future,
+      queryTimeout,
+      () => _stopCommand(future, given, mayKill),
+      more == null
+          ? null
+          : () {
+              final longer = more();
+              given += longer;
+              return longer;
+            },
+    );
+  }
+
+  /// [running], or what [stop] throws once [limit] has passed.
+  Future<T> _limited<T>(
+    Future<T> running,
+    Duration limit,
+    Future<Never> Function() stop, [
+    Duration Function()? more,
+  ]) {
+    final result = Completer<T>();
+    var late = false;
+    void passed() {
+      late = true;
+      stop().then<void>((_) {}, onError: result.completeError);
     }
-    try {
-      return await future.timeout(queryTimeout);
-    } on TimeoutException {
-      // Daravel: the server may still answer with the error that ends the
-      // transaction. The caller gets the timeout then, and
-      // [_inTransactionOf] does not see that error.
-      final answered = future.then<void>((_) {}, onError: (Object error) {
-        if (transactionOpen) _failedWhileOpen = true;
-        if (error is MySQLServerException &&
-            _endsTransaction(error.errorCode) &&
-            _inOwnTransaction) {
-          _transactionEndedBy ??= error;
-        }
-      });
-      // The statement kept running on the server and the connection stayed
-      // "busy" until it finished. Interrupt it and wait for its reply, so the
-      // connection is ready for the next command when the error is thrown.
-      try {
-        if (mayKill == null) {
-          await _killRunningQuery();
-        } else if (!await _killRunningQuery(mayKill).timeout(_stopGrace)) {
-          throw MySQLClientException("Query not stopped");
-        }
-        await _waitForState(_MySQLConnectionState.connectionEstablished)
-            .timeout(const Duration(seconds: 5));
-        // Before the next command's turn.
-        await answered.timeout(_stopGrace);
-      } catch (_) {
-        _forceClose();
+
+    _timeLimit.begin(limit, passed, more);
+    running.then<void>((value) {
+      if (!late) {
+        _timeLimit.end(passed);
+        result.complete(value);
       }
-      throw MySQLTimeoutException("Query timed out after $queryTimeout");
+    }, onError: (Object error, StackTrace stackTrace) {
+      if (!late) {
+        _timeLimit.end(passed);
+        result.completeError(error, stackTrace);
+      }
+    });
+    return result.future;
+  }
+
+  /// Daravel: [running], what a command of this connection gives. Once
+  /// [limit] has passed since this call, the socket is closed instead, and
+  /// the future fails with what [late] gives.
+  Future<T> closingAfter<T>(
+    Future<T> running,
+    Duration limit,
+    Object Function() late,
+  ) {
+    Future<Never> stop() async {
+      _socket.destroy();
+      throw late();
     }
+
+    return _timeLimit.isRunning
+        // Behind another command, whose time counts first.
+        ? running.timeout(limit, onTimeout: stop)
+        : _limited(running, limit, stop);
+  }
+
+  /// Ends the running command, whose answer is [future], past its time.
+  Future<Never> _stopCommand<T>(
+    Future<T> future,
+    Duration queryTimeout,
+    MayKill? mayKill,
+  ) async {
+    // Daravel: the server may still answer with the error that ends the
+    // transaction. The caller gets the timeout then, and
+    // [_inTransactionOf] does not see that error.
+    final answered = future.then<void>((_) {}, onError: (Object error) {
+      if (transactionOpen) _failedWhileOpen = true;
+      if (error is MySQLServerException &&
+          _endsTransaction(error.errorCode) &&
+          _inOwnTransaction) {
+        _transactionEndedBy ??= error;
+      }
+    });
+    // The statement kept running on the server and the connection stayed
+    // "busy" until it finished. Interrupt it and wait for its reply, so the
+    // connection is ready for the next command when the error is thrown.
+    try {
+      if (mayKill == null) {
+        await _killRunningQuery();
+      } else if (!await _killRunningQuery(mayKill).timeout(_stopGrace)) {
+        throw MySQLClientException("Query not stopped");
+      }
+      await _waitForState(_MySQLConnectionState.connectionEstablished)
+          .timeout(const Duration(seconds: 5));
+      // Before the next command's turn.
+      await answered.timeout(_stopGrace);
+    } catch (_) {
+      _forceClose();
+    }
+    throw MySQLTimeoutException("Query timed out after $queryTimeout");
   }
 
   /// `KILL QUERY <thread id>` through a short-lived second connection (the
@@ -2087,8 +2264,6 @@ class MySQLConnection {
       await _waitForState(_MySQLConnectionState.connectionEstablished)
           .timeout(Duration(milliseconds: _timeoutMs));
     }
-
-    _flushDeferredStmtCloses();
 
     _state = _MySQLConnectionState.waitingCommandResponse;
 
@@ -2234,16 +2409,17 @@ class MySQLConnection {
       }
     };
 
-    _socket.add(packet.encode());
+    _send(packet.encode());
 
     return completer.future;
   }
 
   Future<IResultSet> _executePreparedStmt(
     PreparedStmt stmt,
-    List<dynamic> params,
+    _StmtParams params,
     bool iterable, [
     bool numbers = false,
+    RowsWanted? rows,
   ]) async {
     if (!_connected) {
       throw MySQLClientException(
@@ -2262,310 +2438,17 @@ class MySQLConnection {
           .timeout(Duration(milliseconds: _timeoutMs));
     }
 
-    _flushDeferredStmtCloses();
-
     // Everything that can fail on the client side happens before the
     // connection is marked busy (an unsupported parameter used to leave it
     // "busy with another command" forever).
-    params = params.map(_normalizeParam).toList(growable: false);
-    final paramTypeCodes = _determineParamTypeCodes(params);
-    final sendTypes = stmt._shouldSendParamTypes(paramTypeCodes);
-    final payload = MySQLPacketCommStmtExecute(
-      stmtID: stmt._preparedPacket.stmtID,
-      params: params,
-      paramTypeCodes: paramTypeCodes,
-      sendTypes: sendTypes,
-    );
-    final encodedPayload = payload.encodePacket(0);
-    stmt._updateParamTypeCache(paramTypeCodes, sendTypes);
-
-    _state = _MySQLConnectionState.waitingCommandResponse;
-
-    final completer = Completer<IResultSet>();
-
-    /**
-     * 0 - initial
-     * 1 - columnCount decoded
-     * 2 - columnDefs parsed
-     * 3 - eofParsed
-     * 4 - rowsParsed
-     */
-    int state = 0;
-    int colsCount = 0;
-    List<MySQLColumnDefinitionPacket> colDefs = [];
-    List<bool>? textualColumns;
-    List<MySQLBinaryResultSetRowPacket> resultSetRows = [];
-
-    // support for iterable result set
-    IterablePreparedStmtResultSet? iterableResultSet;
-    StreamSink<ResultSetRow>? sink;
-
-    // A CALL replies with its result sets and a final OK. Non-iterable
-    // results are chained through `next`; an iterable result streams the
-    // first one and the others are read and discarded. They used to be left
-    // unread, and the next command got them as its reply.
-    IResultSet? currentResultSet;
-    IResultSet? firstResultSet;
-    var discardResults = false;
-    var streamClosed = false;
-
-    void addResult(IResultSet resultSet) {
-      if (currentResultSet != null) {
-        currentResultSet!.next = resultSet;
-      } else {
-        firstResultSet = resultSet;
-      }
-      currentResultSet = resultSet;
+    final packet = _executePacket(stmt, params);
+    if (iterable) {
+      return _stream(packet, binary: true);
     }
-
-    void closeStream() {
-      if (sink != null && !streamClosed) {
-        streamClosed = true;
-        unawaited(sink!.close());
-      }
-    }
-
-    void fail(Object error, [StackTrace? stackTrace]) {
-      if (!completer.isCompleted) {
-        completer.completeError(error, stackTrace);
-      } else if (sink != null && !streamClosed) {
-        sink!.addError(error, stackTrace);
-        closeStream();
-      }
-    }
-
-    // Ends the command, or waits for the next result.
-    void endResult(int statusFlags) {
-      if (statusFlags & mysqlServerFlagMoreResultsExists != 0) {
-        state = 0;
-        colsCount = 0;
-        colDefs = [];
-        resultSetRows = [];
-        return;
-      }
-      state = 4;
-      _noteStatus(statusFlags);
-      _markConnectionEstablished();
-      if (iterable) {
-        closeStream();
-      } else {
-        completer.complete(firstResultSet);
-      }
-    }
-
-    final command = ++_commandSerial;
-    _abortCommand = fail;
-    _responseCallback = (buffer, start, end) {
-      try {
-        // The rows, read where they lie.
-        if (state == 3 && !iterable && buffer[start] == 0) {
-          resultSetRows.add(MySQLBinaryResultSetRowPacket(
-            values: readBinaryRow(buffer, start, end, colDefs, textualColumns!,
-                numbers: numbers),
-          ));
-          return;
-        }
-        final data = Uint8List.sublistView(buffer, start - 4, end);
-        MySQLPacket? packet;
-
-        switch (state) {
-          case 0:
-            // if packet is OK packet, there is no data
-            if (MySQLPacket.detectPacketType(data) ==
-                MySQLGenericPacketType.ok) {
-              final okPacket = MySQLPacket.decodeGenericPacket(data);
-              final ok = okPacket.payload as MySQLPacketOK;
-              if (!discardResults) {
-                if (iterable) {
-                  completer.complete(EmptyResultSet(okPacket: ok));
-                  discardResults = true;
-                } else {
-                  addResult(EmptyResultSet(okPacket: ok));
-                }
-              }
-              endResult(ok.statusFlags);
-
-              return;
-            }
-
-            packet = MySQLPacket.decodeColumnCountPacket(data);
-            break;
-          case 1:
-            packet = MySQLPacket.decodeColumnDefPacket(data);
-            break;
-          case 2:
-            packet = MySQLPacket.decodeGenericPacket(data);
-            if (packet.isEOFPacket()) {
-              state = 3;
-            } else if (packet.isErrorPacket()) {
-              final errorPayload = packet.payload as MySQLPacketError;
-              _markConnectionEstablished();
-              fail(
-                MySQLServerException(
-                    errorPayload.errorMessage, errorPayload.errorCode),
-              );
-              return;
-            } else {
-              fail(
-                MySQLClientException("Unexcpected packet type"),
-                StackTrace.current,
-              );
-              _forceClose();
-              return;
-            }
-            break;
-          case 3:
-            // An ERR packet can end a result set after some rows (e.g. an
-            // error raised while a row is computed). It used to be decoded as
-            // a row, which threw and closed the connection.
-            if (MySQLPacket.detectPacketType(data) ==
-                MySQLGenericPacketType.error) {
-              final errorPacket = MySQLPacket.decodeGenericPacket(data);
-              final error = errorPacket.payload as MySQLPacketError;
-              final exception =
-                  MySQLServerException(error.errorMessage, error.errorCode);
-              _markConnectionEstablished();
-              fail(exception);
-              return;
-            }
-            if (iterable) {
-              if (!discardResults && iterableResultSet == null) {
-                iterableResultSet = IterablePreparedStmtResultSet._(
-                  columns: colDefs,
-                  zeroDateBehavior: _zeroDateBehavior,
-                  // Backpressure while this result set streams; see
-                  // _pauseSocketForResultSet.
-                  onPause: () {
-                    if (command == _commandSerial &&
-                        _state ==
-                            _MySQLConnectionState.waitingCommandResponse) {
-                      _pauseSocketForResultSet();
-                    }
-                  },
-                  onResume: _resumeSocketForResultSet,
-                  // Only while this result set is still streaming: once it
-                  // ended, the connection may be running the next command
-                  // (queued meanwhile), which must not be killed.
-                  onCancel: () {
-                    if (command == _commandSerial &&
-                        _state ==
-                            _MySQLConnectionState.waitingCommandResponse) {
-                      _forceClose();
-                    }
-                  },
-                );
-
-                sink = iterableResultSet!._sink;
-                completer.complete(iterableResultSet);
-              }
-
-              // check eof
-              if (MySQLPacket.detectPacketType(data) ==
-                  MySQLGenericPacketType.eof) {
-                discardResults = true;
-                final eofPayload = MySQLPacket.decodeGenericPacket(data).payload
-                    as MySQLPacketEOF;
-                endResult(eofPayload.statusFlags);
-                return;
-              }
-
-              if (discardResults) {
-                return;
-              }
-
-              packet = MySQLPacket.decodeBinaryResultSetRowPacket(
-                data,
-                colDefs,
-                textualColumns: textualColumns,
-              );
-              final values =
-                  (packet.payload as MySQLBinaryResultSetRowPacket).values;
-              sink!.add(
-                ResultSetRow._(
-                  metadata: iterableResultSet!._metadata,
-                  values: values,
-                ),
-              );
-
-              packet = null;
-              break;
-            } else {
-              // check eof
-              if (MySQLPacket.detectPacketType(data) ==
-                  MySQLGenericPacketType.eof) {
-                final resultSetPacket = MySQLPacketBinaryResultSet(
-                  columnCount: BigInt.from(colsCount),
-                  columns: colDefs,
-                  rows: resultSetRows,
-                );
-                addResult(PreparedStmtResultSet._(
-                  resultSetPacket: resultSetPacket,
-                  zeroDateBehavior: _zeroDateBehavior,
-                ));
-
-                final eofPayload = MySQLPacket.decodeGenericPacket(data).payload
-                    as MySQLPacketEOF;
-                endResult(eofPayload.statusFlags);
-
-                return;
-              }
-
-              packet = MySQLPacket.decodeBinaryResultSetRowPacket(
-                data,
-                colDefs,
-                textualColumns: textualColumns,
-              );
-
-              break;
-            }
-        }
-
-        if (packet != null) {
-          final payload = packet.payload;
-
-          if (payload is MySQLPacketError) {
-            _markConnectionEstablished();
-            fail(MySQLServerException(payload.errorMessage, payload.errorCode));
-            return;
-          } else if (payload is MySQLPacketOK || payload is MySQLPacketEOF) {
-            // do nothing
-          } else if (payload is MySQLPacketColumnCount) {
-            state = 1;
-            colsCount = payload.columnCount.toInt();
-            return;
-          } else if (payload is MySQLColumnDefinitionPacket) {
-            colDefs.add(payload);
-            //  print(  '  _executePreparedStmt [Debug] -> Column definition: name=${payload.name}, type=${payload.type.intVal}');
-            if (colDefs.length == colsCount) {
-              textualColumns = List<bool>.generate(
-                colDefs.length,
-                (i) => columnShouldBeTextual(colDefs[i]),
-                growable: false,
-              );
-              state = 2;
-            }
-          } else if (payload is MySQLBinaryResultSetRowPacket) {
-            resultSetRows.add(payload);
-          } else {
-            fail(
-              MySQLClientException(
-                "Unexpected payload received in response to COMM_QUERY request",
-              ),
-              StackTrace.current,
-            );
-            _forceClose();
-            return;
-          }
-        }
-      } catch (e) {
-        fail(e, StackTrace.current);
-        _forceClose();
-      }
-    };
-
-    _socket.add(encodedPayload);
-
-    return completer.future;
+    final reply =
+        _BufferedReply(this, binary: true, numbers: numbers, wanted: rows);
+    _await(reply, packet);
+    return reply.future;
   }
 
   /// Parameter values with no native MySQL binary type: maps, lists and sets
@@ -2633,15 +2516,6 @@ class MySQLConnection {
     }
   }
 
-  Uint8List _determineParamTypeCodes(List<dynamic> params) {
-    final codes = Uint8List(params.length);
-    for (var i = 0; i < params.length; i++) {
-      final type = _determineParamType(params[i]);
-      codes[i] = type?.intVal ?? mysqlColumnTypeNull;
-    }
-    return codes;
-  }
-
   Future<void> _deallocatePreparedStmt(PreparedStmt stmt) async {
     if (!_connected) {
       throw MySQLClientException("Can not execute query: connection closed");
@@ -2659,8 +2533,6 @@ class MySQLConnection {
           .timeout(Duration(milliseconds: _timeoutMs));
     }
 
-    _flushDeferredStmtCloses();
-
     final payload = MySQLPacketCommStmtClose(
       stmtID: stmt._preparedPacket.stmtID,
     );
@@ -2671,7 +2543,7 @@ class MySQLConnection {
       payloadLength: 0,
     );
 
-    _socket.add(packet.encode());
+    _send(packet.encode());
   }
 
   String _escapeString(String value) {
@@ -2744,6 +2616,7 @@ class MySQLConnection {
     _largePacket = null;
 
     _connected = false;
+    _timeLimit.stop();
     _state = _MySQLConnectionState.closed;
 
     for (var element in _onCloseCallbacks) {
@@ -2769,6 +2642,7 @@ class MySQLConnection {
     _largePacket = null;
 
     _connected = false;
+    _timeLimit.stop();
     _state = _MySQLConnectionState.closed;
     _failConnectionEstablishedWaiters(
       _lastError ?? MySQLClientException("Connection closed"),
@@ -2827,6 +2701,14 @@ abstract class IResultSet
   /// Next result set, if any.
   /// Prepared statements and iterable result sets does not supprot this
   IResultSet? next;
+
+  /// Daravel: the columns of a buffered result, to give back as
+  /// [RowsWanted.known] with the next execution of the statement.
+  ResultColumns? resultColumns;
+
+  /// Daravel: what [RowsWanted.collect] made, with the rows, which [rows]
+  /// then has not.
+  RowCollector? collected;
 
   IResultSet? _current;
 
@@ -2919,6 +2801,12 @@ class IterableResultSet with IterableMixin<IResultSet> implements IResultSet {
       onCancel: onCancel,
     );
   }
+
+  @override
+  ResultColumns? resultColumns;
+
+  @override
+  RowCollector? collected;
 
   @override
   IResultSet? get next => throw UnimplementedError();
@@ -3336,8 +3224,8 @@ class PreparedStmt {
       );
     }
 
-    return _connection._serialized(
-        () => _connection._executePreparedStmt(this, params, _iterable));
+    return _connection._serialized(() async => _connection._executePreparedStmt(
+        this, _StmtParams.of(_connection, params), _iterable));
   }
 
   /// Deallocates this prepared statement
@@ -3378,6 +3266,333 @@ class _NamedParamConversionResult {
   final List<String> paramNames;
 
   const _NamedParamConversionResult(this.query, this.paramNames);
+}
+
+/// Daravel: what an auto-prepared statement is kept by: whether its rows are
+/// streamed, the SQL, and the types of the parameters.
+typedef _StmtKey = (bool, String, String);
+
+/// Daravel: the parameters of a statement as they are sent.
+final class _StmtParams {
+  _StmtParams._(this.values, this.types);
+
+  factory _StmtParams.of(MySQLConnection connection, List<dynamic> params) {
+    final values = List<Object?>.filled(params.length, null);
+    final types = Uint8List(params.length);
+    for (var i = 0; i < values.length; i++) {
+      final value = values[i] = MySQLConnection._normalizeParam(params[i]);
+      types[i] =
+          connection._determineParamType(value)?.intVal ?? mysqlColumnTypeNull;
+    }
+    return _StmtParams._(values, types);
+  }
+
+  final List<Object?> values;
+
+  /// The code of the type of each of [values].
+  final Uint8List types;
+
+  /// The same as one character each.
+  late final String key = String.fromCharCodes(types);
+}
+
+/// Daravel: the turn of a command on its connection.
+final class _Turn {
+  Completer<void>? _over;
+
+  /// Completes at [end]; only somebody who waits makes the future.
+  Future<void> get over => (_over ??= Completer<void>()).future;
+
+  void end() => _over?.complete();
+}
+
+/// Daravel: a command whose results come whole, on its way to its answer: the
+/// one future of its caller, and the reader of the reply, in either protocol.
+final class _BufferedReply {
+  _BufferedReply(
+    this._connection, {
+    required this.binary,
+    required this.numbers,
+    this.wanted,
+    this.inTransaction = false,
+    this.turn,
+  });
+
+  final MySQLConnection _connection;
+
+  /// Whether the rows are in the binary protocol, that of a prepared
+  /// statement.
+  final bool binary;
+
+  /// See [MySQLConnection.execute].
+  final bool numbers;
+  final RowsWanted? wanted;
+
+  /// Whether an error of the server is noted for the transaction of the
+  /// connection; else the caller does.
+  final bool inTransaction;
+
+  /// The turn that is over when the command is; null when the caller sees to
+  /// it.
+  final _Turn? turn;
+
+  final Completer<IResultSet> _result = Completer<IResultSet>();
+  Future<IResultSet> get future => _result.future;
+
+  /// Whether the server has answered, or cannot any more.
+  bool _isOver = false;
+
+  /// What the time limit of the command calls, if it has one.
+  void Function()? _passed;
+
+  /// Once the time of the command is up: completes with the answer after all.
+  Completer<void>? _answeredLate;
+
+  /// Gives the command [time]. Past it, the socket is closed and the command
+  /// fails with what [late] gives, or without [late] it is stopped, as
+  /// [mayKill] allows. [more] as in [TimeLimit.begin].
+  void limit(
+    Duration time,
+    MayKill? mayKill,
+    Object Function()? late,
+    Duration Function()? more,
+  ) {
+    var given = time;
+    void passed() {
+      if (late != null) {
+        fail(late(), StackTrace.current);
+        _connection._socket.destroy();
+        return;
+      }
+      final answered = _answeredLate = Completer<void>();
+      _connection
+          ._stopCommand(answered.future, given, mayKill)
+          .then<void>((_) {}, onError: (Object error, StackTrace stackTrace) {
+        if (inTransaction && turn != null) {
+          _connection._noteAfterCallback(error, stackTrace);
+        }
+        _endTurn();
+        _result.completeError(error, stackTrace);
+      });
+    }
+
+    _connection._timeLimit.begin(
+      time,
+      _passed = passed,
+      more == null
+          ? null
+          : () {
+              final longer = more();
+              given += longer;
+              return longer;
+            },
+    );
+  }
+
+  void _endLimit() {
+    if (_passed case final passed?) {
+      _connection._timeLimit.end(passed);
+    }
+  }
+
+  void _endTurn() {
+    if (turn case final turn?) {
+      _connection._releaseTurn(turn);
+    }
+  }
+
+  void _complete() {
+    _isOver = true;
+    if (_answeredLate case final late?) {
+      late.complete();
+      return;
+    }
+    _endLimit();
+    _endTurn();
+    _result.complete(_first);
+  }
+
+  /// Ends the command with [error], unless it has ended.
+  void fail(Object error, [StackTrace? stackTrace]) {
+    if (_isOver) {
+      return;
+    }
+    _isOver = true;
+    if (_answeredLate case final late?) {
+      late.completeError(error, stackTrace);
+      return;
+    }
+    _endLimit();
+    if (inTransaction) {
+      if (error is MySQLServerException) {
+        _connection._noteErrorInTransaction(error);
+      }
+      // Of a turn that commands share, its caller sees to that.
+      if (turn != null) {
+        _connection._noteAfterCallback(error, stackTrace ?? StackTrace.current);
+      }
+    }
+    _endTurn();
+    _result.completeError(error, stackTrace);
+  }
+
+  // The steps of a reply.
+  static const int _start = 0;
+  static const int _columns = 1;
+  static const int _columnsEnd = 2;
+  static const int _rows = 3;
+  int _step = _start;
+
+  ColumnsReader? _columnsReader;
+  ResultColumns? _resultColumns;
+  RowCollector? _collector;
+  List<MySQLResultSetRowPacket> _textRows = const [];
+  List<MySQLBinaryResultSetRowPacket> _binaryRows = const [];
+
+  /// The results of a script or a CALL are chained through `next`.
+  IResultSet? _first;
+  IResultSet? _last;
+
+  /// Reads the packet whose payload is `buffer[start..end)`.
+  void packet(Uint8List buffer, int start, int end) {
+    try {
+      _read(buffer, start, end);
+    } catch (e) {
+      fail(e, StackTrace.current);
+      _connection._forceClose();
+    }
+  }
+
+  void _read(Uint8List buffer, int start, int end) {
+    final head = buffer[start];
+    final length = end - start;
+    // An EOF has fewer than 9 bytes: a row of the text protocol whose first
+    // value takes 16 MiB or more starts so too.
+    final isEof = head == 0xfe && length < 9;
+    switch (_step) {
+      case _rows:
+        if (isEof) {
+          _addRows();
+          _endResult(_eof(buffer, start, end).statusFlags);
+        } else if (head == 0xff) {
+          // It can end a result after some rows: an error raised while a row
+          // is computed.
+          _refuse(buffer, start, end);
+        } else if (_collector case final collector? when !binary || head == 0) {
+          collector.add(buffer, start, end);
+        } else if (binary) {
+          _binaryRows.add(MySQLBinaryResultSetRowPacket(
+            values: readBinaryRow(buffer, start, end, _resultColumns!.packets,
+                _resultColumns!.textual,
+                numbers: numbers),
+          ));
+        } else {
+          _textRows.add(MySQLResultSetRowPacket(
+            values: readTextRow(buffer, start, end, _resultColumns!.binary,
+                integers: numbers ? _resultColumns!.integers : null),
+          ));
+        }
+      case _columns:
+        final columns = _columnsReader!.add(buffer, start, end);
+        if (columns != null) {
+          _resultColumns = columns;
+          _collector =
+              wanted?.collect?.call(columns, wanted!.known, binary: binary);
+          if (_collector == null) {
+            binary ? _binaryRows = [] : _textRows = [];
+          }
+          _step = _columnsEnd;
+        }
+      case _columnsEnd:
+        if (isEof) {
+          _eof(buffer, start, end);
+          _step = _rows;
+        } else if (head == 0xff) {
+          _refuse(buffer, start, end);
+        } else {
+          throw MySQLConnection._noEndOfColumns;
+        }
+      default:
+        if (head == 0x00 && length >= 7) {
+          // Nothing but the counts: no rows.
+          final ok =
+              MySQLPacketOK.decode(Uint8List.sublistView(buffer, start, end));
+          _add(EmptyResultSet(okPacket: ok));
+          _endResult(ok.statusFlags);
+        } else if (head == 0xff) {
+          // Also the error of a later statement of a script.
+          _refuse(buffer, start, end);
+        } else {
+          _columnsReader = ColumnsReader(
+            wanted?.known,
+            length == 1 && head > 0 && head < 0xfb
+                ? head
+                : (MySQLPacket.decodeColumnCountPacket(
+                            Uint8List.sublistView(buffer, start - 4, end))
+                        .payload as MySQLPacketColumnCount)
+                    .columnCount
+                    .toInt(),
+          );
+          _step = _columns;
+        }
+    }
+  }
+
+  static MySQLPacketEOF _eof(Uint8List buffer, int start, int end) =>
+      MySQLPacketEOF.decode(Uint8List.sublistView(buffer, start, end));
+
+  void _refuse(Uint8List buffer, int start, int end) {
+    final error =
+        MySQLPacketError.decode(Uint8List.sublistView(buffer, start, end));
+    _connection._markConnectionEstablished();
+    fail(MySQLServerException(error.errorMessage, error.errorCode));
+  }
+
+  void _addRows() {
+    final columns = _resultColumns!;
+    final count = BigInt.from(columns.packets.length);
+    final IResultSet result = binary
+        ? PreparedStmtResultSet._(
+            resultSetPacket: MySQLPacketBinaryResultSet(
+              columnCount: count,
+              columns: columns.packets,
+              rows: _binaryRows,
+            ),
+            zeroDateBehavior: _connection._zeroDateBehavior,
+          )
+        : ResultSet._(
+            resultSetPacket: MySQLPacketResultSet(
+              columnCount: count,
+              columns: columns.packets,
+              rows: _textRows,
+            ),
+            zeroDateBehavior: _connection._zeroDateBehavior,
+          );
+    _add(result
+      ..resultColumns = columns
+      ..collected = _collector);
+  }
+
+  void _add(IResultSet result) {
+    if (_last case final last?) {
+      last.next = result;
+    } else {
+      _first = result;
+    }
+    _last = result;
+  }
+
+  /// Ends the command, or waits for the next result.
+  void _endResult(int statusFlags) {
+    if (statusFlags & mysqlServerFlagMoreResultsExists != 0) {
+      _step = _start;
+      return;
+    }
+    _connection
+      .._noteStatus(statusFlags)
+      .._markConnectionEstablished();
+    _complete();
+  }
 }
 
 /// Daravel: [MySQLConnection.executeIf]'s statement was not sent.

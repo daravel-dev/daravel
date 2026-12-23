@@ -19,7 +19,7 @@ import 'dart:typed_data';
 /// then never answered the TLS handshake kept the TCP connection open after
 /// `connect()` timed out. `RawSecureSocket.secure` upgrades a [RawSocket]
 /// this adapter still holds, and [destroy] closes it at any point of the
-/// handshake. Used for TLS connections only; plain ones keep [Socket].
+/// handshake. Daravel: plain connections use it too.
 class RawSocketAdapter extends Stream<Uint8List> implements Socket {
   RawSocketAdapter(this._raw) {
     _controller
@@ -127,8 +127,20 @@ class RawSocketAdapter extends Stream<Uint8List> implements Socket {
       throw StateError('StreamSink is closed');
     }
     if (data.isEmpty) return;
-    _pendingWrites.add(data is Uint8List ? data : Uint8List.fromList(data));
-    _writePending();
+    final bytes = data is Uint8List ? data : Uint8List.fromList(data);
+    if (_pendingWrites.isEmpty) {
+      // Daravel: nothing waits, and mostly the socket takes it whole.
+      try {
+        final written = _raw.write(bytes);
+        if (written == bytes.length) return;
+        _pendingOffset = written;
+      } catch (error, stackTrace) {
+        _failWrites(error, stackTrace);
+        return;
+      }
+      _raw.writeEventsEnabled = true;
+    }
+    _pendingWrites.add(bytes);
   }
 
   void _writePending() {
