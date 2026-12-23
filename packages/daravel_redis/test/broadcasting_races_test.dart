@@ -1,0 +1,587 @@
+@Tags(['integration'])
+library;
+
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:math';
+import 'dart:typed_data';
+
+import 'package:daravel_redis/daravel_redis.dart';
+import 'package:test/test.dart';
+
+/// The orders of steps in which a TLA+ model of the servers
+/// (daravel/test_models/broadcasting) lost presence members in Redis. Each
+/// server has a connection of its own, through a [_Proxy] that holds a
+/// command where the model stopped it. A cluster (`DARAVEL_TEST_REDIS_CLUSTER`)
+/// is reached without one, for the orders that need no holding.
+void main() {
+  for (final (name, variable) in [
+    ('server', 'DARAVEL_TEST_REDIS'),
+    ('cluster', 'DARAVEL_TEST_REDIS_CLUSTER'),
+  ]) {
+    final url = Platform.environment[variable];
+    if (url == null || url.isEmpty) {
+      test('Redis servers at once on a $name (skipped: $variable not set)', () {
+        markTestSkipped('$variable not set');
+      });
+      continue;
+    }
+    group('on a $name', () => _suite(url, cluster: name == 'cluster'));
+  }
+}
+
+const _room = 'presence-room';
+
+void _suite(String url, {required bool cluster}) {
+  late String prefix;
+  late RedisClient direct;
+  late List<String> told;
+  final closing = <Future<void> Function()>[];
+
+  setUp(() async {
+    prefix = 'brace_${Random().nextInt(1 << 32)}_';
+    direct = RedisClient(RedisConnectionConfig.fromUrl(url));
+    told = [];
+    final listening = direct.subscribe(['${prefix}daravel:broadcast']);
+    listening.messages.listen((message) {
+      final frame = '${(jsonDecode(message.payload) as Map)['f']}'.substring(1);
+      final event = jsonDecode(frame) as Map;
+      if (event['channel'] == _room) {
+        final joined = '${event['event']}'.endsWith('added');
+        final user = (jsonDecode('${event['data']}') as Map)['user_id'];
+        told.add('${joined ? '+' : '-'}$user');
+      }
+    });
+    await listening.ready;
+    closing.add(listening.cancel);
+  });
+
+  tearDown(() async {
+    for (final close in closing.reversed) {
+      await close();
+    }
+    closing.clear();
+    final keys = await direct.scan(match: '$prefix*').toList();
+    if (keys.isNotEmpty) {
+      await direct.del(keys);
+    }
+    await direct.close();
+  });
+
+  /// A server [name], which has sent [beats] heartbeats.
+  Future<(RedisChannelState, _Proxy?)> server(
+    String name, {
+    int beats = 1,
+  }) async {
+    final proxy = cluster ? null : await _Proxy.start(Uri.parse(url));
+    final client = RedisClient(
+      RedisConnectionConfig.fromUrl(proxy?.url ?? url),
+    );
+    closing.add(() async {
+      await client.close();
+      await proxy?.close();
+    });
+    final state = RedisChannelState(client, server: name, prefix: prefix);
+    for (var i = 0; i < beats; i++) {
+      await state.beat();
+    }
+    return (state, proxy);
+  }
+
+  /// One that may take others for dead.
+  Future<(RedisChannelState, _Proxy?)> steady(String name) =>
+      server(name, beats: 4);
+
+  Future<Map<Object?, Object?>> join(
+    RedisChannelState state,
+    String socket,
+    String user, {
+    String channel = _room,
+    int? max,
+  }) async =>
+      (await state.call('join', {
+            'channel': channel,
+            'socket': socket,
+            'user_id': user,
+            'user_info': {'name': 'user $user'},
+            'max_members': max,
+          }))!
+          as Map;
+
+  Future<Object?> leave(RedisChannelState state, String socket) =>
+      state.call('leave', {'channel': _room, 'socket': socket});
+
+  Future<Object?> users(RedisChannelState state) =>
+      state.call('users', {'channel': _room});
+
+  Future<List<String>> keys(String of) =>
+      direct.scan(match: '${prefix}daravel:broadcast:$of*').toList();
+
+  /// The heartbeat of [name] expired.
+  Future<void> silence(String name) async {
+    final found = await keys('server:$name');
+    expect(found, isNotEmpty);
+    await direct.del(found);
+  }
+
+  /// A minute of heartbeats of [state], and the look for the dead in it.
+  Future<void> minute(RedisChannelState state) async {
+    for (var i = 0; i < 6; i++) {
+      await state.beat();
+    }
+  }
+
+  /// What was published before now has arrived.
+  Future<List<String>> heard() async {
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    return told;
+  }
+
+  group('a server that lives', () {
+    if (!cluster) {
+      test('keeps its members when it sends a heartbeat after another one '
+          'took it for dead', () async {
+        final (a, _) = await server('a');
+        await join(a, '7.1', '7');
+        final (b, proxy) = await steady('b');
+        await silence('a');
+        final chosen = proxy!.hold(RegExp('^MGET'), after: true);
+        final read = users(b);
+        await chosen.reached;
+        await a.beat();
+        chosen.open();
+        await read;
+        expect(await users(b), ['7']);
+        expect((await heard()).lastOrNull, isNot('-7'));
+      });
+    }
+
+    test('puts its members back when it was taken for dead, and tells of '
+        'them', () async {
+      final (a, _) = await server('a');
+      await join(a, '7.1', '7');
+      await join(a, '7.2', '7');
+      await join(a, '8.1', '8');
+      await leave(a, '8.1');
+      await a.call('join', {'channel': 'news', 'socket': '7.1'});
+      final (b, _) = await steady('b');
+      await silence('a');
+      expect(await users(b), isEmpty);
+      expect(await b.call('channels', {}), isEmpty);
+      expect(await heard(), ['-7']);
+      await a.beat();
+      expect(await users(b), ['7']);
+      expect(await b.call('channels', {}), {_room: 2, 'news': 1});
+      expect(await heard(), ['-7', '+7']);
+      await a.beat();
+      await a.beat();
+      // Told once more, of which a client that knows them does not hear.
+      expect(await heard(), ['-7', '+7', '+7']);
+      expect(await leave(a, '7.1'), {'removed': null});
+      expect(await leave(a, '7.2'), {'removed': '7'});
+      expect(await heard(), ['-7', '+7', '+7']);
+    });
+
+    test('puts its members back when Redis lost them all', () async {
+      final (a, _) = await server('a');
+      await join(a, '7.1', '7');
+      await direct.del(await keys(''));
+      await a.beat();
+      final (b, _) = await server('b');
+      expect(await users(b), ['7']);
+      expect(await b.call('channels', {}), {_room: 1});
+    });
+
+    test('keeps the members who joined before its first heartbeat', () async {
+      final (a, _) = await server('a', beats: 0);
+      await join(a, '7.1', '7');
+      await a.beat();
+      final (b, _) = await server('b');
+      expect(await users(b), ['7']);
+      expect((await heard()).lastOrNull, isNot('-7'));
+    });
+
+    test('puts its members back after a server of 1.32, which drops them by '
+        'their sockets, was slower than it', () async {
+      final (a, _) = await server('a');
+      await join(a, '7.1', '7');
+      await silence('a');
+      await a.beat();
+      await direct.command(['HDEL', (await keys('members:')).single, '7.1']);
+      await a.beat();
+      final (b, _) = await server('b');
+      expect(await users(b), ['7']);
+    });
+
+    if (!cluster) {
+      test('says that a member left who was dropped before the join was '
+          'answered', () async {
+        final (a, proxy) = await server('a');
+        final (b, _) = await steady('b');
+        await silence('a');
+        // It has read the members, itself among them.
+        final read = proxy!.hold(RegExp('^HGETALL'), after: true);
+        final joined = join(a, '7.1', '7');
+        await read.reached;
+        await users(b);
+        read.open();
+        expect((await joined)['added'], isTrue, reason: 'they are told');
+        expect(await leave(a, '7.1'), {'removed': '7'});
+        expect(await leave(a, '7.1'), {'removed': null});
+      });
+
+      test('says that a member left when the answer was lost and it tries '
+          'again', () async {
+        final (a, proxy) = await server('a');
+        await join(a, '7.1', '7');
+        final deleted = proxy!.hold(RegExp('^HDEL'), after: true);
+        final lost = expectLater(leave(a, '7.1'), throwsA(anything));
+        await deleted.reached;
+        proxy.drop();
+        await lost;
+        expect(await keys('members:'), isEmpty);
+        expect(await leave(a, '7.1'), {'removed': '7'});
+      });
+
+      test('does not put back who leaves meanwhile', () async {
+        final (a, proxy) = await server('a');
+        await join(a, '7.1', '7');
+        await join(a, '8.1', '8');
+        final (b, _) = await steady('b');
+        await silence('a');
+        await users(b);
+        final writes = proxy!.hold(RegExp('^EVAL.*members:'));
+        final beaten = a.beat();
+        await writes.reached;
+        final left = leave(a, '7.1');
+        writes.open();
+        await beaten;
+        await left;
+        expect(await users(b), ['8']);
+        expect(
+          await direct.command(['HLEN', (await keys('members:')).single]),
+          1,
+        );
+      });
+    }
+
+    test('tells of a member who was said to have left while it was silent, '
+        'though nobody dropped it', () async {
+      final (a, _) = await server('a');
+      await join(a, '7.1', '7');
+      // Too young to drop anybody: they only do not count.
+      final (b, _) = await server('b');
+      await join(b, '7.2', '7');
+      await silence('a');
+      expect(await leave(b, '7.2'), {'removed': '7'});
+      await a.beat();
+      await a.beat();
+      expect(await users(b), ['7']);
+      expect((await heard()).lastOrNull, '+7');
+    });
+
+    if (!cluster) {
+      test('a heartbeat that fails is told to whoever waits for it, also in '
+          'the zone of another connection', () async {
+        final (a, proxy) = await server('a');
+        final sent = proxy!.hold(RegExp('^EVAL.*server:'));
+        final first = expectLater(a.beat(), throwsA(anything));
+        await sent.reached;
+        final second = Completer<String>();
+        unawaited(
+          runZonedGuarded(() async {
+            try {
+              await a.beat();
+              second.complete('arrived');
+            } on Object {
+              second.complete('failed');
+            }
+          }, (_, _) {}),
+        );
+        proxy.drop();
+        await first;
+        expect(
+          await second.future.timeout(
+            const Duration(seconds: 3),
+            onTimeout: () => 'waits for ever',
+          ),
+          'failed',
+        );
+      });
+
+      test('keeps a member who subscribes again as it is put back', () async {
+        // So that Redis knows the scripts.
+        final (c, _) = await server('c');
+        await join(c, '9.1', '9', channel: 'presence-other');
+        await silence('c');
+        await c.beat();
+
+        final (a, proxy) = await server('a');
+        await join(a, '7.1', '7');
+        final (b, _) = await steady('b');
+        await silence('a');
+        expect(await users(b), isEmpty);
+        final written = proxy!.hold(RegExp('^EVAL.*members:'), after: true);
+        final beaten = a.beat();
+        await written.reached;
+        final joined = join(a, '7.1', '7');
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+        written.open();
+        await beaten;
+        await joined;
+        expect(await users(b), ['7']);
+        expect((await heard()).lastOrNull, '+7');
+        await a.beat();
+        expect(await leave(a, '7.1'), {'removed': '7'});
+      });
+
+      test('keeps the channel on the list when Redis did not know the script '
+          'of the join', () async {
+        final (b, _) = await server('b');
+        await join(b, '8.1', '8');
+        final (a, proxy) = await server('a');
+        // Every client sends a script that is not known again.
+        await direct.command(['SCRIPT', 'FLUSH']);
+        final again = proxy!.hold(RegExp('^EVAL .*members:', dotAll: true));
+        final joined = join(a, '7.1', '7', max: 10);
+        await again.reached;
+        await leave(b, '8.1');
+        again.open();
+        await joined;
+        expect(await b.call('channels', {}), {_room: 1});
+      });
+    }
+  });
+
+  test('a server that started again keeps its new members, and its earlier '
+      'life is gone', () async {
+    final (first, _) = await server('a');
+    await join(first, '7.1', '7');
+    final (second, _) = await server('a');
+    await join(second, '8.1', '8');
+    final (b, _) = await steady('b');
+    expect(await users(b), ['8']);
+    expect(await heard(), ['-7']);
+  });
+
+  test('a server deletes what its earlier life in 1.32 left', () async {
+    final (b, _) = await steady('b');
+    await join(b, '8.1', '8');
+    final members = (await keys('members:')).single;
+    await direct.command([
+      'HSET',
+      members,
+      '7.1',
+      jsonEncode({'s': 'a', 'u': '7', 'i': null, 'n': 1}),
+    ]);
+    await direct.set('${prefix}daravel:broadcast:server:a', '1');
+    await server('a');
+    expect(await users(b), ['8']);
+    expect(await heard(), ['-7']);
+  });
+
+  if (!cluster) {
+    test('who died with a server is told, also when the one that deletes them '
+        'dies before it can', () async {
+      final (a, _) = await server('a');
+      await join(a, '7.1', '7');
+      final (b, proxy) = await steady('b');
+      await silence('a');
+      proxy!.cut = RegExp('^PUBLISH');
+      await users(b).then((_) {}, onError: (Object _) {});
+      expect(await keys('members:'), isEmpty);
+      expect(await heard(), ['-7']);
+    });
+
+    test('a server that came back during a search for the dead, and died, is '
+        'found by the next one', () async {
+      final (a, _) = await server('a');
+      await join(a, '7.1', '7');
+      final (b, proxy) = await server('b', beats: 5);
+      await silence('a');
+      final chosen = proxy!.hold(RegExp('^MGET'), after: true);
+      final search = b.beat();
+      await chosen.reached;
+      await a.beat(); // the last thing it does
+      chosen.open();
+      await search;
+      await silence('a');
+      await minute(b);
+      await minute(b);
+      expect(await keys('members:'), isEmpty);
+      expect(await heard(), ['-7']);
+    });
+
+    test(
+      'a channel somebody joins as the last one leaves stays on the list',
+      () async {
+        final (b, proxy) = await server('b');
+        await join(b, '8.1', '8');
+        final unlists = proxy!.hold(RegExp('^(SREM|EVAL).*broadcast:channels'));
+        final left = leave(b, '8.1');
+        await unlists.reached;
+        final (a, _) = await server('a');
+        await join(a, '7.1', '7');
+        unlists.open();
+        await left;
+        expect(await b.call('channels', {}), {_room: 1});
+        // Through the list the next life finds what this one leaves.
+        await server('a');
+        expect(await users(b), isEmpty);
+        expect(await keys('members:'), isEmpty);
+      },
+    );
+  }
+}
+
+/// Passes the commands of one client on to Redis, one after the other, and
+/// holds those a test names.
+final class _Proxy {
+  _Proxy._(this._listener, this._redis);
+
+  static Future<_Proxy> start(Uri redis) async {
+    final listener = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+    final proxy = _Proxy._(listener, redis);
+    listener.listen((client) => unawaited(proxy._serve(client)));
+    return proxy;
+  }
+
+  final ServerSocket _listener;
+  final Uri _redis;
+  final List<Socket> _sockets = [];
+  final List<_Hold> _holds = [];
+
+  String get url => 'redis://127.0.0.1:${_listener.port}';
+
+  /// The connection ends at a command that matches it.
+  Pattern? cut;
+
+  /// Ends the connections there are.
+  void drop() {
+    for (final socket in _sockets) {
+      socket.destroy();
+    }
+  }
+
+  /// Holds the next command that matches [pattern] and those after it, or
+  /// with [after] its reply.
+  _Hold hold(Pattern pattern, {bool after = false}) {
+    final hold = _Hold(pattern, after);
+    _holds.add(hold);
+    return hold;
+  }
+
+  Future<void> _serve(Socket client) async {
+    final redis = await Socket.connect(_redis.host, _redis.port);
+    _sockets.addAll([client, redis]);
+    client.done.ignore();
+    redis.done.ignore();
+    // They end with their sockets.
+    // ignore_for_file: cancel_subscriptions
+    _Hold? answering;
+    final replies = redis.listen(null, onError: (Object _) {});
+    replies
+      ..onData((data) async {
+        if (answering case final hold?) {
+          answering = null;
+          replies.pause(hold._open.future);
+          hold._reached.complete();
+          await hold._open.future;
+        }
+        client.add(data);
+      })
+      ..onDone(client.destroy);
+    var unread = Uint8List(0);
+    Future<void> pass(Uint8List data) async {
+      unread = Uint8List.fromList([...unread, ...data]);
+      while (true) {
+        final next = _command(unread);
+        if (next == null) {
+          return;
+        }
+        final (text, length) = next;
+        final bytes = Uint8List.sublistView(unread, 0, length);
+        unread = Uint8List.sublistView(unread, length);
+        if (cut case final cut? when text.startsWith(cut)) {
+          client.destroy();
+          redis.destroy();
+          return;
+        }
+        final at = _holds.indexWhere((hold) => text.startsWith(hold.pattern));
+        if (at >= 0) {
+          final hold = _holds.removeAt(at);
+          if (hold.after) {
+            answering = hold;
+          } else {
+            hold._reached.complete();
+            await hold._open.future;
+          }
+        }
+        redis.add(bytes);
+      }
+    }
+
+    final commands = client.listen(null, onError: (Object _) {});
+    commands
+      ..onData((data) => commands.pause(pass(data)))
+      ..onDone(redis.destroy);
+  }
+
+  /// The first command in [data], its words with a space between them, and
+  /// how many bytes it takes; null when it is not all there.
+  static (String, int)? _command(Uint8List data) {
+    var at = 0;
+    int? number() {
+      final end = data.indexOf(10, at);
+      if (end < 0) {
+        return null;
+      }
+      final value = int.parse(latin1.decode(data.sublist(at + 1, end - 1)));
+      at = end + 1;
+      return value;
+    }
+
+    if (data.isEmpty) {
+      return null;
+    }
+    final count = number();
+    if (count == null) {
+      return null;
+    }
+    final words = <String>[];
+    for (var i = 0; i < count; i++) {
+      final length = number();
+      if (length == null || at + length + 2 > data.length) {
+        return null;
+      }
+      words.add(latin1.decode(data.sublist(at, at + length)));
+      at += length + 2;
+    }
+    return (words.join(' '), at);
+  }
+
+  Future<void> close() async {
+    await _listener.close();
+    drop();
+  }
+}
+
+/// A command held by a [_Proxy].
+final class _Hold {
+  _Hold(this.pattern, this.after);
+
+  final Pattern pattern;
+  final bool after;
+  final Completer<void> _reached = Completer<void>();
+  final Completer<void> _open = Completer<void>();
+
+  /// Completes once the command, or its reply, waits.
+  Future<void> get reached => _reached.future.timeout(
+    const Duration(seconds: 5),
+    onTimeout: () => fail('nothing matched $pattern'),
+  );
+
+  /// Lets it go on.
+  void open() => _open.complete();
+}

@@ -55,7 +55,7 @@ final class _RedisDyingServers implements DyingServers {
     final own = (relay as RedisBroadcastRelay).state;
     // As its expiry does.
     final keys = await own.client
-        .scan(match: '${own.prefix}daravel:broadcast:server:$name')
+        .scan(match: '${own.prefix}daravel:broadcast:server:$name*')
         .toList();
     expect(keys, hasLength(1));
     await own.client.del(keys);

@@ -55,7 +55,9 @@ String defaultBroadcastServerId() => '${Platform.localHostname}:$pid';
 ///
 /// Each server sends a heartbeat ([beat]); members of a server that has
 /// been silent for [liveness] (it crashed) are no longer counted, and
-/// [prune] deletes them and tells the clients of the others.
+/// [prune] deletes them and tells the clients of the others. A server that
+/// lives after all finds that out with its next heartbeat, puts its members
+/// back and tells of them.
 final class DatabaseChannelState implements ChannelState {
   /// Channel state of the server [server] in [db], kept by the isolate
   /// [worker] (`daravel-worker-N` under a supervisor).
@@ -82,7 +84,27 @@ final class DatabaseChannelState implements ChannelState {
   /// its first [beat].
   String get instance => worker == null ? server : '$server/$worker';
 
+  /// The name in the tables: [instance], and which life of it this is. One
+  /// that started again has another name than the one that crashed, so
+  /// whoever deletes the members of the earlier life leaves the new ones
+  /// alone, a server of 1.32 too, for which it is one more server.
+  late final String _life =
+      '$instance#${Random.secure().nextInt(1 << 32).toRadixString(36)}';
+
   bool _started = false;
+
+  /// The connections this state holds, by channel and socket: what
+  /// [_restore] puts back.
+  final Map<String, Map<String, _Present>> _present = {};
+
+  /// How often this server found that others may have taken it for dead.
+  int _losses = 0;
+
+  /// With how many heartbeats [_present] is still compared with the table.
+  int _restores = 0;
+
+  /// The heartbeat others see ([_now] as it was written).
+  int? _seenAt;
 
   /// The heartbeats in a row, none later than [liveness] after the one
   /// before it, and when the last one was (wall clock).
@@ -114,7 +136,7 @@ final class DatabaseChannelState implements ChannelState {
         .where('seen_at', '>', _now - liveness.inSeconds)
         .select(['server'])
         .get();
-    return {instance, for (final row in rows) '${row['server']}'}.toList();
+    return {_life, for (final row in rows) '${row['server']}'}.toList();
   }
 
   Future<List<Map<String, Object?>>> _members(String channel) async =>
@@ -126,138 +148,317 @@ final class DatabaseChannelState implements ChannelState {
 
   /// Says this isolate is alive. The first beat also deletes what a
   /// previous isolate of the same name left (it crashed and this one
-  /// replaces it), whose members would otherwise count again.
+  /// replaces it), whose members would otherwise count until it has been
+  /// silent for [liveness].
   Future<void> beat() async {
     if (!_started) {
-      await _bury(instance);
+      await _buryEarlierLives();
       _started = true;
     }
     final steady = _steady;
     _steady = 0; // unless this one arrives
-    await _table('broadcast_servers').upsert(
-      <String, Object?>{'server': instance, 'seen_at': _now},
-      const ['server'],
-    );
+    final before = _seenAt;
+    final seen = _now;
+    final servers = _table('broadcast_servers').where('server', _life);
+    if (before == null ||
+        // No row, or on MySQL one that holds this very second.
+        await servers.update({'seen_at': seen}) == 0 &&
+            !await servers.exists()) {
+      await _table('broadcast_servers').upsert(
+        <String, Object?>{'server': _life, 'seen_at': seen},
+        const ['server'],
+      );
+      // Only now: a connection written until then may be deleted yet.
+      if (before != null || _present.isNotEmpty) {
+        _lose();
+      }
+    } else if (_now - before >= liveness.inSeconds) {
+      // Long enough not to count: the clients were told that its members left
+      // whose other connections did. And a server of 1.32 may have deleted
+      // them and left the heartbeat, as it came just then.
+      _lose();
+    }
+    _seenAt = seen;
     final now = DateTime.now();
     final last = _beaten;
     _beaten = now;
     _steady = last != null && now.difference(last) < liveness ? steady + 1 : 1;
+    if (_restores > 0) {
+      await _restore(all: _restores == 1);
+      _restores--;
+    }
   }
 
-  /// Deletes the members the dead [server] held, and tells every server's
-  /// clients which users left with it: those with no connection elsewhere.
-  Future<void> _bury(String server) async {
-    final channels = [
-      for (final row
-          in await _table('broadcast_members')
-              .where('server', server)
-              .whereNotNull('user_id')
-              .distinct()
-              .select(['channel'])
-              .orderBy('channel')
-              .get())
-        '${row['channel']}',
+  void _lose() {
+    _losses++;
+    // Once more with the next heartbeat: a server of 1.32 deletes by the
+    // name alone, also after this one. And by then nobody is about to tell
+    // that a member left because this server did not count.
+    _restores = 2;
+  }
+
+  /// Puts the connections back that others deleted, and tells every server's
+  /// clients of their users: they were told that those left. With [all] of
+  /// every user, also of those nobody deleted; a client that knows one does
+  /// not hear of it again.
+  Future<void> _restore({required bool all}) async {
+    final mine = [
+      for (final MapEntry(key: channel, value: sockets) in _present.entries)
+        for (final MapEntry(key: socket, value: present) in sockets.entries)
+          (channel: channel, socket: socket, present: present),
     ];
-    const many = 200;
-    for (var i = 0; i < channels.length; i += many) {
-      final some = channels.sublist(i, min(i + many, channels.length));
-      // Deleted and told in one step. Of several servers at it at once the
-      // first deletes the rows, and the others find none.
-      await db.transaction(
-        () async {
-          QueryBuilder held() =>
-              _table('broadcast_members')
-                  .where('server', server)
-                  .whereIn('channel', some);
-          final gone = {
-            for (final row
-                in await held()
-                    .select(['channel', 'user_id'])
-                    .lockForUpdate()
-                    .get())
-              if (row['user_id'] != null)
-                ('${row['channel']}', '${row['user_id']}'),
-          };
-          if (gone.isEmpty) {
-            return;
-          }
-          await held().delete();
+    if (mine.isEmpty) {
+      return;
+    }
+    final there = {
+      for (final row in await _table(
+        'broadcast_members',
+      ).where('server', _life).select(['channel', 'socket']).get())
+        ('${row['channel']}', '${row['socket']}'),
+    };
+    var told = false;
+    for (final chunk in _chunks(mine, 1000)) {
+      final some = [
+        for (final one in chunk)
+          if (!one.present.left &&
+              identical(_present[one.channel]?[one.socket], one.present) &&
+              (all && one.present.userId != null ||
+                  !there.contains((one.channel, one.socket))))
+            one,
+      ];
+      if (some.isEmpty) {
+        continue;
+      }
+      told = true;
+      final done = Completer<void>();
+      for (final (:channel, :socket, present: _) in some) {
+        _returning[(channel, socket)] = done.future;
+      }
+      try {
+        await _putBack(some, there);
+      } finally {
+        for (final (:channel, :socket, present: _) in some) {
+          unawaited(_returning.remove((channel, socket)));
+        }
+        done.complete();
+      }
+    }
+    if (told) {
+      await db.notify(DatabaseBroadcastRelay.notification, '', connection);
+    }
+  }
+
+  /// The connections [_restore] is at, and when it is through with them. One
+  /// of them that subscribes again waits for that: what is written and
+  /// deleted here is that of the subscription before.
+  final Map<(String channel, String socket), Future<void>> _returning = {};
+
+  /// Writes those of [some] that are not [there], and tells of all of them.
+  Future<void> _putBack(
+    List<({String channel, String socket, _Present present})> some,
+    Set<(String channel, String socket)> there,
+  ) async {
+    final rows = [
+      for (final (:channel, :socket, :present) in some)
+        if (!there.contains((channel, socket))) _row(channel, socket, present),
+    ];
+    final users = {
+      for (final (:channel, socket: _, :present) in some)
+        if (present.userId case final userId?)
+          (channel, userId): present.userInfo,
+    };
+    await db.transaction(
+      () async {
+        if (rows.isNotEmpty) {
+          await _table('broadcast_members').insert(rows);
+        }
+        await _tell([
+          for (final MapEntry(key: (channel, userId), value: info)
+              in users.entries)
+            (channel, _memberAdded(channel, userId, info)),
+        ]);
+      },
+      connection: connection,
+      attempts: 5,
+    );
+    // Those that left as they were written, or told of.
+    for (final (:channel, :socket, :present) in some) {
+      if (present.left) {
+        final left = await _leave(channel, socket, present);
+        if (left['removed'] case final String userId) {
+          await _tell([(channel, _memberRemoved(channel, userId))]);
+        }
+      }
+    }
+  }
+
+  /// Deletes what the earlier lives of this [instance] left.
+  Future<void> _buryEarlierLives() async {
+    final servers = await _table('broadcast_servers')
+        .select(['server', 'seen_at'])
+        .get();
+    for (final row in servers) {
+      final name = '${row['server']}';
+      // 1.32 wrote the instance alone.
+      if (name == instance || name.startsWith('$instance#') && name != _life) {
+        await _bury(name, (row['seen_at']! as num).toInt());
+      }
+    }
+  }
+
+  /// Deletes the dead [server] with the members it held, and tells every
+  /// server's clients which users left with it: those with no connection
+  /// elsewhere. All of it or nothing: when its heartbeat is no longer the
+  /// one of [seenAt] it lives, or another server buried it. A heartbeat that
+  /// comes meanwhile waits, and finds no row.
+  Future<void> _bury(String server, int seenAt) async {
+    final told = await db.transaction(
+      () async {
+        final buried = await _table('broadcast_servers')
+            .where('server', server)
+            .where('seen_at', seenAt)
+            .delete();
+        if (buried == 0) {
+          return false;
+        }
+        final held = await _table('broadcast_members')
+            .where('server', server)
+            .select(['id', 'channel', 'user_id'])
+            .lockForUpdate()
+            .get();
+        // One that joins now is not among those told: it stays, for the next
+        // heartbeat of its server, or [_adoptMembers].
+        for (final ids in _chunks([for (final row in held) row['id']], 1000)) {
+          await _table('broadcast_members').whereIn('id', ids).delete();
+        }
+        final gone = {
+          for (final row in held)
+            if (row['user_id'] != null)
+              ('${row['channel']}', '${row['user_id']}'),
+        };
+        if (gone.isEmpty) {
+          return false;
+        }
+        final live = await _liveServers();
+        final channels = {for (final (channel, _) in gone) channel}.toList();
+        for (final some in _chunks(channels, 200)) {
           for (final row
               in await _table('broadcast_members')
                   .whereIn('channel', some)
-                  .whereIn('server', await _liveServers())
+                  .whereIn('server', live)
                   .select(['channel', 'user_id'])
                   .get()) {
             gone.remove(('${row['channel']}', '${row['user_id']}'));
           }
-          final frames = [
-            for (final (channel, userId) in gone)
-              <String, Object?>{
-                // No server's own: each one reads it for its clients, this
-                // one too.
-                'origin': '',
-                'channel': channel,
-                'frame': _memberRemoved(channel, userId),
-                'created_at': _now,
-              },
-          ];
-          // Several statements: one takes 65 535 values on PostgreSQL and
-          // MySQL, and a channel has no limit of members.
-          const rows = 1000;
-          for (var i = 0; i < frames.length; i += rows) {
-            await _table('broadcast_messages')
-                .insert(frames.sublist(i, min(i + rows, frames.length)));
-          }
-        },
-        connection: connection,
-        attempts: 5,
-      );
-    }
-    await _table('broadcast_members').where('server', server).delete();
-    if (channels.isNotEmpty) {
+        }
+        await _tell([
+          for (final (channel, userId) in gone)
+            (channel, _memberRemoved(channel, userId)),
+        ]);
+        return gone.isNotEmpty;
+      },
+      connection: connection,
+      attempts: 5,
+    );
+    if (told) {
       await db.notify(DatabaseBroadcastRelay.notification, '', connection);
+    }
+  }
+
+  static Iterable<List<T>> _chunks<T>(List<T> all, int size) sync* {
+    for (var i = 0; i < all.length; i += size) {
+      yield all.sublist(i, min(i + size, all.length));
+    }
+  }
+
+  /// Writes frames for the clients of every server, those of this one too.
+  Future<void> _tell(List<(String channel, String frame)> frames) async {
+    // Several statements: one takes 65 535 values on PostgreSQL and MySQL,
+    // and a channel has no limit of members.
+    for (final some in _chunks(frames, 1000)) {
+      await _table('broadcast_messages').insert([
+        for (final (channel, frame) in some)
+          <String, Object?>{
+            // No server's own: each one reads it for its clients.
+            'origin': '',
+            'channel': channel,
+            'frame': frame,
+            'created_at': _now,
+          },
+      ]);
     }
   }
 
   /// What the Pusher server sends when [userId]'s last connection leaves
   /// [topic], to everybody. Another application's topic is
   /// `<app id>:<channel>`, and its clients know the channel alone.
-  static String _memberRemoved(String topic, String userId) {
+  static String _memberRemoved(String topic, String userId) =>
+      _memberEvent('removed', topic, {'user_id': userId});
+
+  /// The same for a user who joined, with the JSON of the user info.
+  static String _memberAdded(String topic, String userId, String? userInfo) =>
+      _memberEvent('added', topic, {
+        'user_id': userId,
+        if (userInfo != null) 'user_info': jsonDecode(userInfo),
+      });
+
+  static String _memberEvent(
+    String what,
+    String topic,
+    Map<String, Object?> data,
+  ) {
     final frame = jsonEncode({
-      'event': 'pusher_internal:member_removed',
-      'data': jsonEncode({'user_id': userId}),
+      'event': 'pusher_internal:member_$what',
+      'data': jsonEncode(data),
       'channel': topic.substring(topic.indexOf(':') + 1),
     });
     return '\n$frame';
   }
 
   /// Forgets servers silent for twice [liveness] with their members, whose
-  /// leaving the clients of the others are told, relayed messages older
-  /// than a minute and expired cache channels.
+  /// leaving the clients of the others are told, and expired cache channels;
+  /// without a relay also relayed messages older than a minute, which
+  /// [DatabaseBroadcastRelay] deletes itself.
   Future<void> prune() async {
     final now = _now;
-    final dead = [
-      for (final row
-          in await _table('broadcast_servers')
-              .where('seen_at', '<=', now - 2 * liveness.inSeconds)
-              .select(['server'])
-              .get())
-        '${row['server']}',
-    ];
     if (_mayBury) {
-      for (final server in dead) {
-        await _bury(server);
-        await _table('broadcast_servers')
-            .where('server', server)
-            // Unless it came back meanwhile.
-            .where('seen_at', '<=', now - 2 * liveness.inSeconds)
-            .delete();
+      await _adoptMembers(now);
+      final dead = await _table('broadcast_servers')
+          .where('seen_at', '<=', now - 2 * liveness.inSeconds)
+          .select(['server', 'seen_at'])
+          .get();
+      for (final row in dead) {
+        await _bury('${row['server']}', (row['seen_at']! as num).toInt());
       }
     }
-    await _table('broadcast_messages')
-        .where('created_at', '<', now - 60)
-        .delete();
+    if (!_relayed) {
+      await _table('broadcast_messages')
+          .where('created_at', '<', now - 60)
+          .delete();
+    }
     await _table('broadcast_cache').where('expires_at', '<=', now).delete();
+  }
+
+  /// Whether a relay runs with this state, which deletes the messages.
+  bool _relayed = false;
+
+  /// Lists the servers that hold members and are not listed, as silent for
+  /// ever: one that was buried, and died with a join of it on its way.
+  /// Nothing else would find those members. One that lives says so with its
+  /// next heartbeat.
+  Future<void> _adoptMembers(int now) async {
+    final lost = await _table('broadcast_members')
+        .where('created_at', '<=', now - 2 * liveness.inSeconds)
+        .whereNotIn('server', _table('broadcast_servers').select(['server']))
+        .distinct()
+        .select(['server'])
+        .get();
+    if (lost.isNotEmpty) {
+      await _table('broadcast_servers').insertOrIgnore([
+        for (final row in lost)
+          <String, Object?>{'server': row['server'], 'seen_at': 0},
+      ]);
+    }
   }
 
   @override
@@ -332,28 +533,72 @@ final class DatabaseChannelState implements ChannelState {
     Object? userInfo,
     int maxMembers,
   ) async {
-    if (userId != null && maxMembers > 0) {
-      // A new user past the limit is refused, nothing written. The count
-      // and the write hold the channel's lock, so joins at once, on any
-      // server, cannot both take the last place.
-      return db.transaction(
-        () async {
-          await _lockChannel(channel);
-          final users = _users(await _members(channel));
-          if (!users.containsKey(userId) && users.length >= maxMembers) {
-            return {'full': true, 'added': false, 'members': null};
-          }
-          return _write(channel, socket, userId, userInfo);
-        },
-        connection: connection,
-        // Joins at once on MySQL and MariaDB are expected to deadlock on
-        // the gap locks of an empty channel: the server rolls one back,
-        // and the attempts run it again (each deadlock lets one through).
-        attempts: 12,
-      );
+    final present = _Present(
+      userId,
+      userInfo == null ? null : jsonEncode(userInfo),
+    );
+    while (_returning.containsKey((channel, socket))) {
+      await _returning[(channel, socket)];
     }
-    return _write(channel, socket, userId, userInfo);
+    // Not to be put back as it was, while it is written anew.
+    _forget(channel, socket);
+    var added = false;
+    while (true) {
+      final losses = _losses;
+      final joined = userId != null && maxMembers > 0
+          ? await _writeCapped(channel, socket, present, maxMembers)
+          : await _write(channel, socket, present);
+      if (joined['full'] == true) {
+        _forget(channel, socket);
+        return joined;
+      }
+      (_present[channel] ??= {})[socket] = present;
+      added = added || joined['added'] == true;
+      if (losses == _losses) {
+        return {...joined, 'added': added};
+      }
+      // This server was taken for dead as the row was on its way, and did
+      // not know of it as it put the others back: written again.
+    }
   }
+
+  /// [_forget], unless the socket subscribed again since.
+  void _forgetThat(String channel, String socket, _Present? present) {
+    if (identical(_present[channel]?[socket], present)) {
+      _forget(channel, socket);
+    }
+  }
+
+  void _forget(String channel, String socket) {
+    final sockets = _present[channel];
+    if (sockets != null && sockets.remove(socket) != null && sockets.isEmpty) {
+      _present.remove(channel);
+    }
+  }
+
+  /// A new user past the limit is refused, nothing written. The count and the
+  /// write hold the channel's lock, so joins at once, on any server, cannot
+  /// both take the last place.
+  Future<Map<String, Object?>> _writeCapped(
+    String channel,
+    String socket,
+    _Present present,
+    int maxMembers,
+  ) => db.transaction(
+    () async {
+      await _lockChannel(channel);
+      final users = _users(await _members(channel));
+      if (!users.containsKey(present.userId) && users.length >= maxMembers) {
+        return {'full': true, 'added': false, 'members': null};
+      }
+      return _write(channel, socket, present);
+    },
+    connection: connection,
+    // Joins at once on MySQL and MariaDB are expected to deadlock on the gap
+    // locks of an empty channel: the server rolls one back, and the attempts
+    // run it again (each deadlock lets one through).
+    attempts: 12,
+  );
 
   /// Makes the joins of [channel] wait for each other until the
   /// transaction ends: an advisory lock on PostgreSQL, the write lock
@@ -379,9 +624,9 @@ final class DatabaseChannelState implements ChannelState {
   Future<Map<String, Object?>> _write(
     String channel,
     String socket,
-    String? userId,
-    Object? userInfo,
+    _Present present,
   ) async {
+    final userId = present.userId;
     // A connection subscribing to a channel it is on already (Pusher
     // clients may) replaces its row, as Reverb replaces its entry: a
     // second row was never deleted and kept the user present for ever.
@@ -389,14 +634,7 @@ final class DatabaseChannelState implements ChannelState {
     if (previous != null) {
       await _mine(channel, socket).delete();
     }
-    await _table('broadcast_members').insert(<String, Object?>{
-      'server': instance,
-      'socket': socket,
-      'channel': channel,
-      'user_id': userId,
-      'user_info': userInfo == null ? null : jsonEncode(userInfo),
-      'created_at': _now,
-    });
+    await _table('broadcast_members').insert(_row(channel, socket, present));
     if (userId == null) {
       return {'added': false, 'members': null};
     }
@@ -416,26 +654,45 @@ final class DatabaseChannelState implements ChannelState {
     };
   }
 
+  Map<String, Object?> _row(String channel, String socket, _Present present) =>
+      {
+        'server': _life,
+        'socket': socket,
+        'channel': channel,
+        'user_id': present.userId,
+        'user_info': present.userInfo,
+        'created_at': _now,
+      };
+
   /// This isolate's rows of [socket] on [channel].
   QueryBuilder _mine(String channel, String socket) =>
       _table('broadcast_members')
           .where('channel', channel)
           .where('socket', socket)
-          .where('server', instance);
+          .where('server', _life);
 
-  Future<Map<String, Object?>> _leave(String channel, String socket) async {
+  Future<Map<String, Object?>> _leave(
+    String channel,
+    String socket, [
+    _Present? leaving,
+  ]) async {
+    // Remembered until it is done: a row that is not there was deleted with
+    // those of a server taken for dead, or by a try whose answer was lost,
+    // and the clients may show the user still.
+    final known = (leaving ?? _present[channel]?[socket])?..left = true;
     final row = await _mine(channel, socket).first();
-    if (row == null) {
-      return {'removed': null};
+    if (row != null) {
+      // Every row of it: rows written twice before this fix go too.
+      await _mine(channel, socket).delete();
     }
-    // Every row of it: rows written twice before this fix go too.
-    await _mine(channel, socket).delete();
-    final userId = row['user_id'];
+    final userId = row == null ? known?.userId : row['user_id'];
     if (userId == null) {
+      _forgetThat(channel, socket, known);
       return {'removed': null};
     }
     final others = (await _members(channel))
         .where((other) => '${other['user_id']}' == '$userId');
+    _forgetThat(channel, socket, known);
     return {
       // The user's last connection on any server.
       'removed': others.isEmpty ? '$userId' : null,
@@ -458,6 +715,18 @@ final class DatabaseChannelState implements ChannelState {
   }
 }
 
+/// A connection on a channel, as [DatabaseChannelState] keeps it: the user on
+/// a presence channel, and the JSON of the user info.
+final class _Present {
+  _Present(this.userId, this.userInfo);
+
+  final String? userId;
+  final String? userInfo;
+
+  /// Whether it is leaving: it is not put back.
+  bool left = false;
+}
+
 /// Relays the Pusher server's frames between servers through the database
 /// (`REVERB_SCALING_ENABLED`), as Reverb does through Redis: [send] stores
 /// a frame, and every isolate of every other server reads it ([start]) and
@@ -468,7 +737,8 @@ final class DatabaseChannelState implements ChannelState {
 /// are committed: a reader remembers the ids it came past that were not
 /// there, and delivers a frame that is committed after later ones (two
 /// servers inserting at once, a transaction that takes its time) up to a
-/// minute after them, once.
+/// minute after them, once. Frames are deleted a minute after they were to
+/// be seen.
 final class DatabaseBroadcastRelay implements BroadcastRelay {
   /// Relays messages between servers through [db], polling every [poll].
   DatabaseBroadcastRelay(
@@ -497,9 +767,11 @@ final class DatabaseBroadcastRelay implements BroadcastRelay {
   /// The notification that wakes the readers.
   static const String notification = 'daravel_broadcast';
 
-  /// How long an id that was not there is looked for: as long as frames are
-  /// kept ([DatabaseChannelState.prune]).
-  static const Duration _missingFor = Duration(minutes: 1);
+  /// How long a frame is kept after it could be read, and how long an id
+  /// that was not there is looked for.
+  @internal
+  @visibleForTesting
+  Duration kept = const Duration(minutes: 1);
 
   /// How long it is looked for with every read; then once a second.
   static const Duration _missingYoung = Duration(seconds: 2);
@@ -508,6 +780,9 @@ final class DatabaseBroadcastRelay implements BroadcastRelay {
   /// that write to a database each (`auto_increment_increment`), most ids
   /// never come.
   static const int _mostGaps = 500;
+
+  /// The most frames read at once.
+  static const int _batch = 1000;
 
   /// How far back the start looks for ids that are not there yet.
   static const int _startBack = 1000;
@@ -533,6 +808,14 @@ final class DatabaseBroadcastRelay implements BroadcastRelay {
 
   /// The ids below [_highest] that were not there, by when they were passed.
   final List<_Gap> _gaps = [];
+
+  /// The frames there were as they were deleted last ([_prune]): the ids
+  /// above `after` up to `highest` without the gaps.
+  ({int after, int highest, List<_Gap> gaps}) _seen = (
+    after: 0,
+    highest: 0,
+    gaps: const [],
+  );
 
   /// When all of [_gaps] were looked for last.
   DateTime _lookedAt = DateTime.now();
@@ -561,6 +844,7 @@ final class DatabaseBroadcastRelay implements BroadcastRelay {
       return Future<void>.value();
     }
     _running = true;
+    state._relayed = true;
     final ready = Completer<void>();
     _loop = _run(deliver, ready);
     return ready.future;
@@ -587,9 +871,15 @@ final class DatabaseBroadcastRelay implements BroadcastRelay {
           (row['id']! as num).toInt(),
       ];
       final now = DateTime.now();
-      for (var i = 1; i < ids.length; i++) {
-        _passed(ids[i - 1], ids[i], now);
+      final after = max(_highest - _startBack, 0);
+      var before = after;
+      for (final id in ids) {
+        _passed(before, id, now);
+        before = id;
       }
+      // Which of those further back are there nobody asked: they are deleted
+      // a minute later than the others.
+      _seen = (after: after, highest: _highest, gaps: [..._gaps]);
       final stream = await db.notifications(
         notification,
         connection: connection,
@@ -627,9 +917,10 @@ final class DatabaseBroadcastRelay implements BroadcastRelay {
           lastBeat = now;
           await state.beat();
         }
-        if (now.difference(lastPrune) >= const Duration(minutes: 1)) {
+        if (now.difference(lastPrune) >= kept) {
           lastPrune = now;
           await state.prune();
+          await _prune();
         }
       } catch (error) {
         onError?.call(error);
@@ -668,6 +959,21 @@ final class DatabaseBroadcastRelay implements BroadcastRelay {
     return doubled > idlePoll ? idlePoll : doubled;
   }
 
+  /// Deletes the frames this server saw the last time, [kept] ago, whatever
+  /// time is written in them: that is the time they were sent, and one whose
+  /// transaction took a minute is to be read by the other servers yet.
+  Future<void> _prune() async {
+    final seen = _seen;
+    _seen = (after: 0, highest: _highest, gaps: [..._gaps]);
+    final frames = _messages
+        .where('id', '>', seen.after)
+        .where('id', '<=', seen.highest);
+    for (final gap in seen.gaps) {
+      frames.whereNotBetween('id', gap.first, gap.last);
+    }
+    await frames.delete();
+  }
+
   /// Reads the frames not seen yet; returns how many there were.
   Future<int> _read(
     void Function(String channel, String envelope) deliver,
@@ -680,17 +986,23 @@ final class DatabaseBroadcastRelay implements BroadcastRelay {
 
     final now = DateTime.now();
     var fresh = 0;
-    if (_missing(now) case final missing?) {
-      for (final row in await missing.orderBy('id').limit(1000).get()) {
+    if (_missing(now) case (final missing, :final all)) {
+      final rows = await missing.orderBy('id').limit(_batch).get();
+      for (final row in rows) {
         _found((row['id']! as num).toInt());
         fresh++;
         hand(row);
+      }
+      if (all && rows.length < _batch) {
+        // Given up once they were looked for after that time, not before: a
+        // frame may have come since the last look.
+        _gaps.removeWhere((gap) => now.difference(gap.since) > kept);
       }
     }
     final rows = await _messages
         .where('id', '>', _highest)
         .orderBy('id')
-        .limit(1000)
+        .limit(_batch)
         .get();
     for (final row in rows) {
       final id = (row['id']! as num).toInt();
@@ -712,15 +1024,15 @@ final class DatabaseBroadcastRelay implements BroadcastRelay {
     }
   }
 
-  /// The frames of the ids that were not there, to be looked for [now];
-  /// null when there are none.
-  QueryBuilder? _missing(DateTime now) {
+  /// The frames of the ids that were not there, to be looked for [now], and
+  /// whether these are all of them; null when there are none.
+  (QueryBuilder, {bool all})? _missing(DateTime now) {
     if (_gaps.isEmpty) {
       return null;
     }
-    _gaps.removeWhere((gap) => now.difference(gap.since) > _missingFor);
     var wanted = _gaps;
-    if (now.difference(_lookedAt) >= const Duration(seconds: 1)) {
+    final all = now.difference(_lookedAt) >= const Duration(seconds: 1);
+    if (all) {
       _lookedAt = now;
     } else {
       wanted = [
@@ -731,7 +1043,7 @@ final class DatabaseBroadcastRelay implements BroadcastRelay {
     if (wanted.isEmpty) {
       return null;
     }
-    return _messages.where((QueryBuilder query) {
+    final frames = _messages.where((QueryBuilder query) {
       query.whereIn('id', [
         for (final gap in wanted)
           if (gap.first == gap.last) gap.first,
@@ -742,6 +1054,7 @@ final class DatabaseBroadcastRelay implements BroadcastRelay {
         }
       }
     });
+    return (frames, all: all);
   }
 
   /// [id] was there after all: what is left of its gap is still missing.
