@@ -2,7 +2,7 @@
 import 'dart:io';
 
 import 'package:crypto/crypto.dart';
-import 'package:daravel_native/src/hook/core_library.dart';
+import 'package:daravel_native/src/hook/core_release.dart';
 import 'package:test/test.dart';
 
 import '../../tool/pin_core.dart';

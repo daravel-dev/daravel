@@ -1383,15 +1383,43 @@ celah, lihat "Start" di bawah). Berikut perbedaannya di jaringan, sebagaimana di
   ditindaklanjuti.
 
 ### Core milik Daravel sendiri
-<!-- sha256:3a1beade1242 -->
+<!-- sha256:64ae97b8b0ad -->
 
 `HTTP_NATIVE_BACKEND=core` melayani dengan core native yang ditulis Daravel
 sendiri, menggantikan `relic_native` (`HTTP_NATIVE_BACKEND=relic`, bawaan).
 Core ini membaca dan menulis HTTP/1.1, dan membawa koneksi TCP biasa milik
 klien MySQL, MariaDB, PostgreSQL, dan Redis di event loop yang sama; koneksi
 dengan TLS dan lewat unix socket tetap di `dart:io`. WebSocket berjalan di
-atasnya. Build tanpa library-nya memberi satu peringatan lalu melayani dengan
-`dart:io`.
+atasnya.
+
+Core ini eksperimental, sama seperti engine-nya, dan library-nya baru masuk ke
+build kalau aplikasi memintanya, di `pubspec.yaml` milik aplikasi (dalam pub
+workspace, di `pubspec.yaml` root-nya: `dart` tidak membaca setelan ini di
+tempat lain):
+
+```yaml
+# pubspec.yaml
+hooks:
+  user_defines:
+    daravel_native:
+      core: true
+```
+
+Setelah itu `dart build cli` dan `dart run` mengambil library rilis untuk
+platform tersebut satu kali, dari rilis Daravel di GitHub, lewat proxy yang
+disebut `HTTPS_PROXY` kalau ada. File dengan SHA-256 yang berbeda dari yang
+tercatat di package menghentikan build. Pengambilan yang gagal juga
+menghentikannya; dengan `core: false` build berjalan tanpa library itu.
+**Belum ada library yang dirilis**: sampai ada versi `daravel_native` yang
+membawanya, `core: true` tidak menambahkan apa pun. Library itu nantinya
+tersedia untuk Linux dengan glibc 2.28 atau yang lebih baru dan untuk macOS, di
+x64 dan arm64. `core_lib: path/to/libdaravel_native.so` di tempat yang sama,
+sebagai ganti `core`, memakai library yang Anda build sendiri dari
+`packages/daravel_native/native`, tanpa pemeriksaan apa pun.
+
+Server tanpa library itu memberi satu peringatan lalu melayani dengan
+`dart:io`. Peringatan itu, juga `dartisan doctor`, menyebutkan apakah
+platformnya memang belum punya library rilis atau build-nya tidak memintanya.
 
 Bagian-bagian di atas menjelaskan `relic`. Core ini lebih dekat ke `dart:io`:
 `Expect`, body request, method yang tidak umum, dan batas `HTTP_MAX_*`

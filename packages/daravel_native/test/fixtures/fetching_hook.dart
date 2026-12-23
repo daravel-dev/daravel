@@ -1,4 +1,5 @@
 import 'package:daravel_native/src/hook/core_library.dart';
+import 'package:daravel_native/src/hook/core_release.dart';
 import 'package:hooks/hooks.dart';
 
 /// The build hook with other pins. Its arguments: the URL, the sum, the

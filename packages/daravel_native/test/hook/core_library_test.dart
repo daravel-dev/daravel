@@ -8,6 +8,7 @@ import 'package:code_assets/code_assets.dart';
 import 'package:crypto/crypto.dart';
 import 'package:daravel_native/src/hook/core_library.dart';
 import 'package:daravel_native/src/hook/core_pins.dart';
+import 'package:daravel_native/src/hook/core_release.dart';
 import 'package:hooks/hooks.dart';
 import 'package:test/test.dart';
 

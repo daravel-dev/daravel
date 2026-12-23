@@ -12,7 +12,7 @@ package=$(cd "$(dirname "$0")/../.." && pwd)
 mkdir -p "$to"
 [ -z "$(ls -A "$to")" ] || { echo "collect.sh: $to is not empty" >&2; exit 1; }
 
-# As CorePins.targets (lib/src/hook/core_library.dart).
+# As CorePins.targets (lib/src/hook/core_release.dart).
 release='linux-x64 linux-arm64 macos-arm64 macos-x64'
 bad=0
 table=$'| Target | In the release | SHA-256 |\n|---|---|---|\n'

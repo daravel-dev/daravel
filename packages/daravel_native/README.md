@@ -65,6 +65,12 @@ by default is that of
 [`relic_native`](https://pub.dev/packages/relic_native) (BSD-3-Clause),
 part of Serverpod's Relic; `HTTP_NATIVE_BACKEND=core` uses Daravel's own, in
 [`native/`](https://github.com/daravel-dev/daravel/tree/main/packages/daravel_native/native).
+That one is experimental too, and is in a build only when `core: true` is under
+`hooks: user_defines: daravel_native:` in the `pubspec.yaml` of the application
+(of the workspace, in one). No library of it has been released yet, so for now
+that adds nothing;
+[the guide](https://github.com/daravel-dev/daravel/blob/main/docs/guide/deployment.md#daravels-own-core)
+says more.
 The package and its settings are named after their role, so they stay
 whichever library it is. It is an
 independent Daravel package, not affiliated with, sponsored by or endorsed

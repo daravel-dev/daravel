@@ -1,8 +1,8 @@
 import 'dart:io';
 
 import 'package:crypto/crypto.dart';
-import 'package:daravel_native/src/hook/core_library.dart';
 import 'package:daravel_native/src/hook/core_pins.dart';
+import 'package:daravel_native/src/hook/core_release.dart';
 
 /// Pins the package to a release of the native core, or checks the pins:
 ///
@@ -141,7 +141,7 @@ String _render(String version, Map<String, String> sums) {
 // Written by tool/pin_core.dart from a release of the binaries that CI
 // built and attested (native/RELEASING.md). Not by hand.
 
-import 'core_library.dart';
+import 'core_release.dart';
 
 /// The released library this version of the package fetches.
 const CorePins? corePins = CorePins(

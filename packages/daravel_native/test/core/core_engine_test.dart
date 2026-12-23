@@ -98,7 +98,8 @@ void main() {
         ],
         [
           allOf(
-            contains('no library of the native core'),
+            contains("Daravel's own native core (experimental)"),
+            contains('`hooks: user_defines: daravel_native:`'),
             endsWith('Serving with dart:io.'),
           ),
         ],
