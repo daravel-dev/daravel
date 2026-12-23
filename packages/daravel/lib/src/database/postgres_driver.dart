@@ -73,6 +73,7 @@ final class PostgresDriver
         QueryErrors,
         ColumnSelect,
         MissingTableErrors,
+        PoolWaitTeller,
         UnpreparedExecutor {
   /// SQLSTATE 23505 (`unique_violation`), as Laravel checks it.
   @override
@@ -227,6 +228,9 @@ final class PostgresDriver
   /// are not done ([_lent] of them have one).
   int _inFlight = 0;
   int _lent = 0;
+
+  @override
+  void Function(Duration waited)? queryWaited;
 
   /// Connections lent out and queries waiting; null without [poolWaits]
   /// (the pool's own `execute` shows neither) or while not connected. The
@@ -1314,7 +1318,8 @@ final class PostgresDriver
           () => pool.withConnection((connection) async {
             ended?.call(connected: true);
             try {
-              _connected(pgNow() - asked, probe, poolWait);
+              final waited = pgNow() - asked;
+              _connected(waited, probe, poolWait);
               final result = await _traced(
                 () => _limited(
                   (timeout, work) => run(connection, timeout, work),
@@ -1322,6 +1327,7 @@ final class PostgresDriver
                 ),
               );
               _checkIdle(connection);
+              queryWaited?.call(Duration(microseconds: waited));
               return result;
             } finally {
               _lent--;
@@ -1351,6 +1357,7 @@ final class PostgresDriver
           limit,
         );
         _checkIdle(connection);
+        queryWaited?.call(Duration(microseconds: since - asked));
         return result;
       } on Exception catch (error, stack) {
         failure = error;

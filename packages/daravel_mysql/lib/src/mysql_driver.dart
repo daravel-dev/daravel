@@ -43,6 +43,7 @@ import 'wire/mysql_dart.dart' as my;
 final class MySqlDriver
     implements
         PoolReportingDriver,
+        PoolWaitTeller,
         SessionTerminatingDriver,
         AdvisoryLockingDriver,
         RetryableErrors,
@@ -1061,53 +1062,58 @@ final class MySqlDriver
     // A whole number, written in the statement: sent as text, with no
     // prepare between the last check and the KILL.
     final kill = 'KILL CONNECTION $connectionId';
-    return _withConnection((connection) async {
-      if (proceed != null && !proceed()) {
-        return false;
-      }
-      final holder = (await _bounded(
-        connection,
-        () => connection.execute(
-          'SELECT USER AS user FROM information_schema.PROCESSLIST '
-          'WHERE ID = $connectionId',
-        ),
-      )).rows.firstOrNull?.assoc()['user'];
-      if (holder == null || holder != user) {
-        return false;
-      }
-      final shown = (await _bounded(
-        connection,
-        () => connection.execute(
-          'SELECT ATTR_VALUE AS v FROM '
-          'performance_schema.session_account_connect_attrs WHERE '
-          "PROCESSLIST_ID = $connectionId AND ATTR_NAME = '"
-          "$sessionTagAttribute'",
-        ),
-      )).rows.firstOrNull?.assoc()['v'];
-      if (shown != tag) {
-        return false;
-      }
-      // The same server, read on this connection right before the KILL.
-      if (await _bounded(connection, () => _serverOf(connection)) != server) {
-        return false;
-      }
-      if (proceed != null && !proceed()) {
-        return false;
-      }
-      try {
-        // Asked once more as the KILL is written, with nothing awaited in
-        // between: a close while it waited for its turn ends nothing.
-        return await _bounded(
-          connection,
-          () => connection.executeIf(kill, () => proceed == null || proceed()),
-        );
-      } on MySQLServerException catch (error) {
-        if (error.errorCode == 1094) {
+    return _withConnection(
+      (connection) async {
+        if (proceed != null && !proceed()) {
           return false;
         }
-        rethrow;
-      }
-    }, sql: kill);
+        final holder = (await _bounded(
+          connection,
+          () => connection.execute(
+            'SELECT USER AS user FROM information_schema.PROCESSLIST '
+            'WHERE ID = $connectionId',
+          ),
+        )).rows.firstOrNull?.assoc()['user'];
+        if (holder == null || holder != user) {
+          return false;
+        }
+        final shown = (await _bounded(
+          connection,
+          () => connection.execute(
+            'SELECT ATTR_VALUE AS v FROM '
+            'performance_schema.session_account_connect_attrs WHERE '
+            "PROCESSLIST_ID = $connectionId AND ATTR_NAME = '"
+            "$sessionTagAttribute'",
+          ),
+        )).rows.firstOrNull?.assoc()['v'];
+        if (shown != tag) {
+          return false;
+        }
+        // The same server, read on this connection right before the KILL.
+        if (await _bounded(connection, () => _serverOf(connection)) != server) {
+          return false;
+        }
+        if (proceed != null && !proceed()) {
+          return false;
+        }
+        try {
+          // Asked once more as the KILL is written, with nothing awaited in
+          // between: a close while it waited for its turn ends nothing.
+          return await _bounded(
+            connection,
+            () =>
+                connection.executeIf(kill, () => proceed == null || proceed()),
+          );
+        } on MySQLServerException catch (error) {
+          if (error.errorCode == 1094) {
+            return false;
+          }
+          rethrow;
+        }
+      },
+      sql: kill,
+      isQuery: false,
+    );
   }
 
   /// [run] on [connection] for [terminateSession], bounded as a statement
@@ -1474,6 +1480,9 @@ final class MySqlDriver
     );
   }
 
+  @override
+  void Function(Duration waited)? queryWaited;
+
   /// Where [_withConnection] observes each wait (`db_pool_wait_seconds`).
   late final LabelledHistogram? _poolWait = switch (metrics) {
     final registry? => AppMetrics.poolWait(registry, name),
@@ -1526,6 +1535,7 @@ final class MySqlDriver
     String sql = '',
     List<Object?> bindings = const [],
     bool ownTransaction = false,
+    bool isQuery = true,
   }) async {
     final pool = _session;
     // Before a connection is asked for: this work was given up.
@@ -1538,7 +1548,10 @@ final class MySqlDriver
         PoolWaitProbe.current?.waited = Duration.zero;
         _poolWait?.observe(0);
       }
-      final lent = ready ?? await _whenFree(pool, sql, bindings);
+      var waited = Duration.zero;
+      final lent =
+          ready ??
+          await _whenFree(pool, sql, bindings, (time) => waited = time);
       final connection = lent.connection;
       final T value;
       var leftOpen = false;
@@ -1558,6 +1571,9 @@ final class MySqlDriver
       }
       if (leftOpen) {
         throw _leftOpen;
+      }
+      if (isQuery && !ownTransaction) {
+        queryWaited?.call(waited);
       }
       return value;
     } finally {
@@ -1593,6 +1609,7 @@ final class MySqlDriver
     my.MySQLConnectionPool pool,
     String sql,
     List<Object?> bindings,
+    void Function(Duration waited) connected,
   ) {
     final token = CancellationToken.current;
     final probe = PoolWaitProbe.current;
@@ -1616,6 +1633,7 @@ final class MySqlDriver
           return;
         }
         final waited = _endWait(wait);
+        connected(waited);
         ended?.call(connected: true);
         probe?.waited = waited;
         _poolWait?.observe(waited.inMicroseconds / 1e6);

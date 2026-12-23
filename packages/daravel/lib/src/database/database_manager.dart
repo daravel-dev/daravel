@@ -238,6 +238,7 @@ final class DatabaseManager {
               );
             }
             _connections[connectionName] = driver;
+            _askForWaits(driver);
             if (config.logConnections) {
               _logger?.debug(
                 'Database connection ${_described(connectionName)} opened.',
@@ -272,6 +273,38 @@ final class DatabaseManager {
       for (final other in _queryListeners)
         if (!identical(other, listener)) other,
     ];
+  }
+
+  List<void Function(Duration waited)> _waitListeners =
+      const <void Function(Duration waited)>[];
+
+  /// Calls [listener] with the time that each query which succeeded outside a
+  /// transaction waited for a connection of its pool. Cheaper than [listen],
+  /// which makes an event of every query: a server asks for this all the time.
+  /// The returned function removes it.
+  @internal
+  void Function() listenPoolWaits(void Function(Duration waited) listener) {
+    _waitListeners = [..._waitListeners, listener];
+    _connections.values.forEach(_askForWaits);
+    return () {
+      _waitListeners = [
+        for (final other in _waitListeners)
+          if (!identical(other, listener)) other,
+      ];
+      _connections.values.forEach(_askForWaits);
+    };
+  }
+
+  void _askForWaits(DatabaseDriver driver) {
+    if (driver case final PoolWaitTeller teller) {
+      teller.queryWaited = _waitListeners.isEmpty ? null : _tellWait;
+    }
+  }
+
+  void _tellWait(Duration waited) {
+    for (final listener in _waitListeners) {
+      listener(waited);
+    }
   }
 
   List<void Function(TransactionEvent event)> _transactionListeners =
@@ -436,6 +469,11 @@ final class DatabaseManager {
         captured.add(event);
       }
     }
+    if (_waitListeners.isNotEmpty &&
+        event.poolWaitMeasured &&
+        _connections[event.connectionName] is! PoolWaitTeller) {
+      _tellWait(event.poolWait);
+    }
     final handlers = _durationHandlers;
     if (handlers.isNotEmpty) {
       final time = _queryTime()..total += event.time;
@@ -498,7 +536,8 @@ final class DatabaseManager {
         );
 
   QueryExecutor _observed(QueryExecutor executor, String connectionName) =>
-      !_observing || executor is ListeningQueryExecutor
+      !_observing && !_mustTellWaitsOf(executor) ||
+          executor is ListeningQueryExecutor
       ? executor
       : ListeningQueryExecutor(
           executor,
@@ -508,6 +547,14 @@ final class DatabaseManager {
               ? null
               : () => _meetObstacles(connectionName),
         );
+
+  /// Whether [executor] is a driver of somebody else that has a pool perhaps,
+  /// and whose waits only an event of each query tells.
+  bool _mustTellWaitsOf(QueryExecutor executor) =>
+      _waitListeners.isNotEmpty &&
+      executor is DatabaseDriver &&
+      executor is! PoolWaitTeller &&
+      executor is! SqliteDriver;
 
   /// Whether the default connection has an open transaction body in this
   /// zone. This becomes false before COMMIT completes. Use [afterCommit]

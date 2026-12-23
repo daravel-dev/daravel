@@ -259,6 +259,16 @@ final class PoolWaitMetrics {
   forConnection;
 }
 
+/// A pooled driver that says itself how long each query waited for its
+/// connection. A server asks for that all the time (`HTTP_MAX_QUEUE_DELAY`);
+/// of a driver without this it learns it from an event of every query
+/// ([PoolWaitProbe]), which costs more.
+abstract interface class PoolWaitTeller {
+  /// Called after each query that succeeded outside a transaction, with the
+  /// time it waited; null when nobody asks.
+  abstract void Function(Duration waited)? queryWaited;
+}
+
 /// Filled by a pooled driver with the time a query waited for a connection.
 /// It sits in the zone of a query only while a listener wants the number.
 final class PoolWaitProbe {

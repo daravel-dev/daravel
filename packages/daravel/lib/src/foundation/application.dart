@@ -3844,11 +3844,7 @@ final class Application {
   /// zero says nothing about the pool. Returns what stops it.
   void Function() _reportPoolWaits(ServerEngine engine) {
     final db = container.make<DatabaseManager>();
-    final stopQueries = db.listen((event) {
-      if (event.poolWaitMeasured) {
-        engine.recordPoolWait(event.poolWait);
-      }
-    });
+    final stopQueries = db.listenPoolWaits(engine.recordPoolWait);
     final stopTransactions = db.listenTransactions((event) {
       if (event is DbTransactionBeginning && event.poolWaitMeasured) {
         engine.recordPoolWait(event.poolWait);

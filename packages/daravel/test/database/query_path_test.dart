@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:daravel/daravel.dart';
+import 'package:daravel/src/foundation/wait_marks.dart';
 import 'package:test/test.dart';
 
 import 'support/test_databases.dart';
@@ -67,6 +68,204 @@ void queryPathTests(DatabaseOpener open) {
       token.run(() => db.select('SELECT 1 AS x')),
       throwsA(isA<OperationCancelledException>()),
     );
+  });
+
+  // What goes along with a query, whatever way it takes. The connection of the
+  // query must be good for the next one after each of these.
+  group('along with a query', () {
+    bool isServer() => db.dialectOf() != SqlDialect.sqlite;
+    String sleep(double seconds) => db.dialectOf() == SqlDialect.postgres
+        ? 'SELECT pg_sleep($seconds)'
+        : 'SELECT SLEEP($seconds)';
+    const broken = 'SELECT x FROM no_such_table_of_the_path';
+
+    Future<void> goesOn() async {
+      // More than the pool has: none of its connections is lost or stuck.
+      final rows = await Future.wait([
+        for (var i = 0; i < 6; i++) db.select('SELECT $i AS x'),
+      ]).timeout(const Duration(seconds: 5));
+      expect([for (final row in rows) row.single['x']], [0, 1, 2, 3, 4, 5]);
+      if (await db.connection() case final PoolReportingDriver driver) {
+        if (driver.poolUsage() case final usage?) {
+          expect((usage.inUse, usage.waiting), (0, 0));
+        }
+      }
+    }
+
+    Future<(Object, StackTrace)> askedByTheReport(String sql) async {
+      try {
+        await db.select(sql);
+      } catch (error, stack) {
+        return (error, stack);
+      }
+      fail('no error');
+    }
+
+    test('an error names the query and the code that ran it', () async {
+      for (var i = 0; i < 3; i++) {
+        final (error, stack) = await askedByTheReport(broken);
+        expect(
+          error,
+          isA<QueryException>()
+              .having((e) => e.sql, 'sql', broken)
+              .having((e) => e.connectionName, 'connectionName', isNotEmpty),
+        );
+        expect('$stack', contains('askedByTheReport'), reason: 'time $i');
+      }
+      await goesOn();
+    });
+
+    test('an error reaches only who runs the query, once', () async {
+      final loose = <Object>[];
+      final caught = <Object>[];
+      await runZonedGuarded(() async {
+        for (var i = 0; i < 2; i++) {
+          await db
+              .select(broken)
+              .then<void>((_) {}, onError: (Object e) => caught.add(e));
+        }
+        unawaited(db.select(broken));
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+      }, (error, _) => loose.add(error));
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      expect(caught, hasLength(2));
+      expect(loose, [isA<QueryException>()], reason: 'the one left alone');
+      await goesOn();
+    });
+
+    test('the code behind it runs in the zone it was called in', () async {
+      final key = Object();
+      final seen = <Object?>[];
+      await Future.wait([
+        for (var i = 0; i < 6; i++)
+          runZoned(() async {
+            await db.select('SELECT 1 AS x');
+            seen.add(Zone.current[key]);
+            await db
+                .select(broken)
+                .then<void>(
+                  (_) {},
+                  onError: (_) => seen.add(Zone.current[key]),
+                );
+          }, zoneValues: {key: i}),
+      ]);
+      expect(seen..sort((a, b) => (a! as int) - (b! as int)), [
+        for (var i = 0; i < 6; i++) ...[i, i],
+      ]);
+    });
+
+    test('a listener sees each that succeeds, with its time, from the query '
+        'after it was added to the one before it was removed', () async {
+      final seen = <QueryExecuted>[];
+      await db.select('SELECT 1 AS x');
+      final stop = db.listen(seen.add);
+      await db.select('SELECT 2 AS x');
+      await db.statement(isServer() ? sleep(0.05) : 'SELECT 3 AS x');
+      await db.select(broken).then<void>((_) {}, onError: (_) {});
+      stop();
+      await db.select('SELECT 4 AS x');
+      expect(seen, hasLength(2));
+      expect(seen.first.sql, 'SELECT 2 AS x');
+      expect(seen.first.poolWaitMeasured, isServer());
+      if (isServer()) {
+        expect(seen.last.time.inMilliseconds, inInclusiveRange(45, 1000));
+      }
+      await goesOn();
+    });
+
+    test('who asks for the waits alone gets that of each query that succeeds '
+        'outside a transaction, and no query is wrapped for it', () async {
+      final waits = <Duration>[];
+      final stop = db.listenPoolWaits(waits.add);
+      expect(
+        (db.readyExecutor()! as QueryExceptionExecutor).inner,
+        isNot(isA<ListeningQueryExecutor>()),
+      );
+      await db.select('SELECT 1 AS x');
+      await db.statement('SELECT 2 AS x');
+      await db.select(broken).then<void>((_) {}, onError: (_) {});
+      await db.transaction(() => db.select('SELECT 3 AS x'));
+      expect(waits, isServer() ? [Duration.zero, Duration.zero] : isEmpty);
+
+      waits.clear();
+      if (isServer()) {
+        // Two connections: the third waits for one of them.
+        await Future.wait([for (var i = 0; i < 3; i++) db.select(sleep(0.1))]);
+        waits.sort();
+        expect(waits, hasLength(3));
+        expect(waits.last.inMilliseconds, inInclusiveRange(80, 1000));
+      }
+
+      // Beside a listener, still once each.
+      waits.clear();
+      final seen = <QueryExecuted>[];
+      final stopListening = db.listen(seen.add);
+      await db.select('SELECT 4 AS x');
+      expect(seen, hasLength(1));
+      expect(waits, hasLength(isServer() ? 1 : 0));
+      stopListening();
+
+      // Also on a connection that is opened later, and no more after the end.
+      waits.clear();
+      await db.closeAll();
+      await db.select('SELECT 5 AS x');
+      expect(waits, hasLength(isServer() ? 1 : 0));
+      stop();
+      await db.select('SELECT 6 AS x');
+      expect(waits, hasLength(isServer() ? 1 : 0));
+    });
+
+    test(
+      'a listener that throws fails its query, not the connection',
+      () async {
+        final stop = db.listen((_) => throw StateError('listener'));
+        await expectLater(db.select('SELECT 1 AS x'), throwsStateError);
+        stop();
+        await goesOn();
+      },
+    );
+
+    test('a query that takes too long is told of and cancelled, and its '
+        'connection is good again', () async {
+      if (!isServer()) {
+        return; // SQLite answers before anybody can cancel.
+      }
+      final watch = Stopwatch()..start();
+      final token = CancellationToken()
+        ..expireIn(const Duration(milliseconds: 150), 'late');
+      await expectLater(
+        token.run(() => db.select(sleep(5))),
+        throwsA(isA<OperationCancelledException>()),
+      );
+      expect(watch.elapsed, lessThan(const Duration(seconds: 3)));
+      await goesOn();
+    });
+
+    test('a request that waits on a query says so, until it has it', () async {
+      final container = Container();
+      await container.runScoped<void>('request', (_) async {
+        final scope = Scope.current!;
+        for (final sql in ['SELECT 1 AS x', broken]) {
+          final query = db.select(sql).then<void>((_) {}, onError: (_) {});
+          expect(WaitMark.telling(scope)?.kind, WaitKind.query);
+          await query;
+          expect(WaitMark.telling(scope), isNull, reason: sql);
+        }
+      });
+    });
+
+    test('in a transaction it is part of that, whatever ran before', () async {
+      await expectLater(
+        db.transaction(() async {
+          final outside = await db.select('SELECT 1 AS x');
+          expect(outside.single['x'], 1);
+          expect(db.inTransaction, isTrue);
+          await db.select(broken);
+        }),
+        throwsA(isA<QueryException>()),
+      );
+      await goesOn();
+    });
   });
 }
 

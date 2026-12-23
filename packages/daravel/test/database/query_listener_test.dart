@@ -55,4 +55,92 @@ void main() {
       App.make<DatabaseManager>().forgetListeners();
     });
   });
+
+  test('a driver that only fills the probe is heard by who asks for the '
+      'waits', () async {
+    final db = DatabaseManager(
+      const DatabaseConfig(
+        defaultConnection: 'other',
+        connections: {
+          'other': ConnectionConfig(driver: 'other', database: 'x'),
+        },
+      ),
+      drivers: {'other': (_, _) => _OtherDriver()},
+    );
+    addTearDown(db.closeAll);
+    final waits = <Duration>[];
+    final stop = db.listenPoolWaits(waits.add);
+    await db.select('SELECT 1');
+    await db.statement('no wait');
+    await db.transaction(() => db.select('SELECT 2'));
+    expect(waits, [const Duration(milliseconds: 7)]);
+    db.forgetListeners();
+    await db.select('SELECT 3');
+    expect(waits, hasLength(2), reason: 'it is no query listener');
+    stop();
+    await db.select('SELECT 4');
+    expect(waits, hasLength(2));
+  });
+}
+
+/// A pooled driver of another package, from before [PoolWaitTeller].
+final class _OtherDriver implements DatabaseDriver {
+  @override
+  String get name => 'other';
+
+  @override
+  bool get isConnected => true;
+
+  @override
+  SqlDialect get dialect => SqlDialect.sqlite;
+
+  @override
+  Future<void> connect() async {}
+
+  @override
+  Future<void> close() async {}
+
+  @override
+  Future<List<Map<String, Object?>>> select(
+    String sql, [
+    List<Object?> bindings = const [],
+  ]) async {
+    PoolWaitProbe.current?.waited = const Duration(milliseconds: 7);
+    return const [];
+  }
+
+  @override
+  Future<int> execute(String sql, [List<Object?> bindings = const []]) async =>
+      0;
+
+  @override
+  Future<Object?> insertGetId(
+    String sql, [
+    List<Object?> bindings = const [],
+  ]) async => null;
+
+  @override
+  Future<T> transaction<T>(Future<T> Function(QueryExecutor tx) body) =>
+      body(_InTransaction());
+}
+
+final class _InTransaction implements QueryExecutor {
+  @override
+  SqlDialect get dialect => SqlDialect.sqlite;
+
+  @override
+  Future<List<Map<String, Object?>>> select(
+    String sql, [
+    List<Object?> bindings = const [],
+  ]) async => const [];
+
+  @override
+  Future<int> execute(String sql, [List<Object?> bindings = const []]) async =>
+      0;
+
+  @override
+  Future<Object?> insertGetId(
+    String sql, [
+    List<Object?> bindings = const [],
+  ]) async => null;
 }

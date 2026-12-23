@@ -1753,6 +1753,7 @@ ctor PoolUsage.new(idle:) optional int?
 ctor PoolUsage.new(inUse:) required int
 ctor PoolUsage.new(waiting:) required int
 ctor PoolWaitProbe.new generative
+ctor PoolWaitTeller.new generative
 ctor PostgresDriver.fromConfig factory
 ctor PostgresDriver.fromConfig(0) required String
 ctor PostgresDriver.fromConfig(1) required ConnectionConfig
@@ -3533,6 +3534,7 @@ lib daravel.dart PoolExhaustedException
 lib daravel.dart PoolReportingDriver
 lib daravel.dart PoolUsage
 lib daravel.dart PoolWaitProbe
+lib daravel.dart PoolWaitTeller
 lib daravel.dart PostgresClient
 lib daravel.dart PostgresDriver
 lib daravel.dart PostgresQueryGrammar
@@ -4084,6 +4086,7 @@ lib database.dart PoolExhaustedException
 lib database.dart PoolReportingDriver
 lib database.dart PoolUsage
 lib database.dart PoolWaitProbe
+lib database.dart PoolWaitTeller
 lib database.dart PostgresClient
 lib database.dart PostgresDriver
 lib database.dart PostgresQueryGrammar
@@ -11529,6 +11532,7 @@ member PoolWaitProbe.run method <T> -> Future<T>
 member PoolWaitProbe.run(0) required Future<T> Function()
 member PoolWaitProbe.waited getter -> Duration
 member PoolWaitProbe.waited= setter Duration
+member PoolWaitTeller.queryWaited field var void Function(Duration)?
 member PostgresClient.daravel value
 member PostgresClient.package value
 member PostgresDriver.advisoryKey static method -> int
@@ -11586,6 +11590,7 @@ member PostgresDriver.password field final String?
 member PostgresDriver.poolUsage method -> PoolUsage?
 member PostgresDriver.port field final int
 member PostgresDriver.queryTimeout field final Duration
+member PostgresDriver.queryWaited field var void Function(Duration)?
 member PostgresDriver.refusedValueCodes field static const Set<String>
 member PostgresDriver.requireAuth field final Set<String>?
 member PostgresDriver.requireAuthOption static method -> Set<String>?
@@ -17732,8 +17737,9 @@ type PoolExhaustedException final class extends QueryException
 type PoolReportingDriver abstract interface class implements DatabaseDriver
 type PoolUsage final class
 type PoolWaitProbe final class
+type PoolWaitTeller abstract interface class
 type PostgresClient enum
-type PostgresDriver final class implements AdvisoryLockingDriver, ColumnSelect, MissingTableErrors, NotifyingDriver, PoolReportingDriver, QueryErrors, SessionTerminatingDriver, UnpreparedExecutor
+type PostgresDriver final class implements AdvisoryLockingDriver, ColumnSelect, MissingTableErrors, NotifyingDriver, PoolReportingDriver, PoolWaitTeller, QueryErrors, SessionTerminatingDriver, UnpreparedExecutor
 type PostgresQueryGrammar final class extends QueryGrammar
 type PostgresSchemaGrammar final class extends SchemaGrammar
 type PostgresSslMode enum
