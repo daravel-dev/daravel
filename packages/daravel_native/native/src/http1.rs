@@ -76,6 +76,15 @@ fn is_token(list: &[u8], word: &[u8]) -> bool {
     list.split(|c| *c == b',').any(|t| t.trim_ascii().eq_ignore_ascii_case(word))
 }
 
+/// The number of a `Content-Length`: digits only, at most 16, so `+5` and
+/// `5, 5` are refused.
+fn content_length(v: &[u8]) -> Option<u64> {
+    if v.is_empty() || v.len() > 16 || !v.iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    Some(v.iter().fold(0, |a, c| a * 10 + (c - b'0') as u64))
+}
+
 /// Whether `target` is a path, or a URL of the host the request names: a
 /// proxy may go by the one, and the application by the other (RFC 9112,
 /// 3.2.2).
@@ -155,11 +164,11 @@ pub fn head(b: &[u8], fields: usize) -> Result<Head, u16> {
                 }
             }
             14 if n.eq_ignore_ascii_case(b"content-length") => {
-                // Digits only, once: `+5`, `5, 5` and two lines are refused.
-                if length.is_some() || v.is_empty() || v.len() > 16 || !v.iter().all(u8::is_ascii_digit) {
+                // Once: two lines are refused.
+                if length.is_some() {
                     return Err(400);
                 }
-                length = Some(v.iter().fold(0u64, |a, c| a * 10 + (c - b'0') as u64));
+                length = Some(content_length(v).ok_or(400u16)?);
             }
             17 if n.eq_ignore_ascii_case(b"transfer-encoding") => {
                 coded = true;
