@@ -40,6 +40,11 @@ final class Album extends Model with InteractsWithMedia {
     // On the queue, which is `sync` here: the job saves its own instance
     // of the row.
     addMediaConversion('queued').width(5).performOnCollections(['cover']);
+    addMediaConversion('kept')
+        .format(ImageFormat.png)
+        .keepOriginalImageFormat()
+        .performOnCollections(['kept'])
+        .nonQueued();
   }
 }
 
@@ -427,6 +432,32 @@ void main() {
       });
     });
   });
+
+  test(
+    'keepOriginalImageFormat writes the format the file is named for',
+    () async {
+      final app = await migrated();
+      await app.run(() async {
+        final album = await Album.definition.query().create({'title': 'A'});
+        final image = img.Image(width: 8, height: 8);
+        for (final (name, bytes, kept, type) in [
+          ('a.jpg', img.encodeJpg(image), 'a-kept.jpg', 'image/jpeg'),
+          ('a.png', img.encodePng(image), 'a-kept.png', 'image/png'),
+          ('a.gif', img.encodeGif(image), 'a-kept.gif', 'image/gif'),
+          // Not one of Spatie's formats to keep: the conversion's own.
+          ('a.bmp', img.encodeBmp(image), 'a-kept.png', 'image/png'),
+        ]) {
+          final media = await album
+              .addMediaFromBytes(bytes, fileName: name)
+              .toMediaCollection('kept');
+          expect(media.path('kept'), endsWith(kept));
+          final written = await Storage.disk(media.disk)
+              .getBytes(media.path('kept'));
+          expect(detectMimeType(written), type, reason: name);
+        }
+      });
+    },
+  );
 
   group('streaming', () {
     test('an upload is streamed to the disk, its type read from its '

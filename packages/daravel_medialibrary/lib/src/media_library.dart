@@ -241,7 +241,15 @@ abstract final class MediaLibrary {
       final original = await Storage.disk(media.disk).getBytes(media.path());
       final (:converted, :failure) = await convertImages(
         original,
-        [for (final conversion in toMake) conversion.manipulations],
+        [
+          for (final conversion in toMake)
+            {
+              ...conversion.manipulations,
+              // `keepOriginalImageFormat()` goes by the original: the bytes
+              // are of the format the file is named for.
+              'format': [conversion.fileName(media.fileName).split('.').last],
+            },
+        ],
         maxPixels: config.maxImagePixels,
         maxFrames: config.maxImageFrames,
         maxConcurrent: config.maxConcurrentConversions,
