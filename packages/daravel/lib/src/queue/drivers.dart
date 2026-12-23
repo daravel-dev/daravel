@@ -1790,8 +1790,8 @@ abstract interface class FailedJobProvider {
 
 /// A [FailedJobProvider] that can put a record in the place of an earlier one
 /// in one step. Optional: with a provider that refuses a second record for a
-/// uuid ([UniqueConstraintViolationException]) and cannot do this, a job that
-/// fails again before its earlier record was deleted keeps that record.
+/// uuid ([UniqueConstraintViolationException]) and cannot do this, the earlier
+/// record of a job that fails again is deleted before the new one is written.
 abstract interface class ReplacingFailedJobProvider
     implements FailedJobProvider {
   /// Deletes the failed job with the row id [id], when it is there still, and

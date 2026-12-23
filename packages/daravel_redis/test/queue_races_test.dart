@@ -38,13 +38,20 @@ final class _GivesUp extends Job {
 /// The Redis queue as one worker sees it: [afterOwns] runs between the answer
 /// to `owns` and what the worker does with it, [beforeDelete] before its job is
 /// removed. What the other workers do in there is what a slow network lets
-/// them do.
+/// them do. With [cutOff] its connection is gone once a removal was refused.
 final class _Worker implements ReservationQueueDriver {
-  _Worker(this._queue, {this.afterOwns, this.beforeDelete});
+  _Worker(
+    this._queue, {
+    this.afterOwns,
+    this.beforeDelete,
+    this.cutOff = false,
+  });
 
   final RedisQueue _queue;
   final Future<void> Function()? afterOwns;
   final Future<void> Function()? beforeDelete;
+  final bool cutOff;
+  bool _refused = false;
 
   @override
   String get name => _queue.name;
@@ -61,14 +68,18 @@ final class _Worker implements ReservationQueueDriver {
   @override
   Future<bool> deleteOwned(QueuedJob job) async {
     await beforeDelete?.call();
-    return _queue.deleteOwned(job);
+    final deleted = await _queue.deleteOwned(job);
+    _refused = !deleted;
+    return deleted;
   }
 
   @override
   Future<void> delete(QueuedJob job) => deleteOwned(job);
   @override
-  Future<ReservationState> reservationOf(QueuedJob job) =>
-      _queue.reservationOf(job);
+  Future<ReservationState> reservationOf(QueuedJob job) async =>
+      cutOff && _refused
+      ? throw const SocketException('gone')
+      : await _queue.reservationOf(job);
   @override
   Future<void> release(QueuedJob job, Duration delay) =>
       _queue.release(job, delay);
@@ -206,9 +217,10 @@ void main() {
           }
         }
 
-        for (final (outcome, ends) in [
-          ('has it still', false),
-          ('has done it meanwhile', true),
+        for (final (outcome, ends, cutOff) in [
+          ('has it still', false, false),
+          ('has done it meanwhile', true, false),
+          ('has it still, and Redis is gone after the refusal', false, true),
         ]) {
           test(
             'a worker whose job another one took between its question and its '
@@ -221,6 +233,7 @@ void main() {
               final outcome = await work(
                 _Worker(
                   queue,
+                  cutOff: cutOff,
                   afterOwns: () async {
                     await expired();
                     b = (await queue.pop('default'))!;

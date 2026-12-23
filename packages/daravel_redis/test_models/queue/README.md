@@ -4,8 +4,9 @@
 Horizon master that hands the job of a dead worker back, `queue:retry`, and the
 `failed_jobs` table in a database of its own. Every step is one Redis script,
 one SQL statement or one transaction of the code, and names the function it
-stands for. TLC tries every order of those steps, with a crash or a lost reply
-after any of them, within the bounds below.
+stands for. TLC tries every order of those steps, with a crash of a worker
+after any of them and a lost reply of a pop or of a retry's push, within the
+bounds below.
 
 It is a drawing of the code, made by hand. What TLC says holds for the
 drawing, within the bounds. Whoever changes one of the functions it names
@@ -58,6 +59,7 @@ from one to the bound, not always the same as the other's.
 `Mixed` leaves out what the worker of 1.32 does wrong itself, which it goes on
 doing until it is replaced: it deletes the earlier record before it writes the
 new one, ignores a refused removal, and knows a reservation by its attempts.
+The retry is always one of this version.
 
 ## What we do not promise
 
@@ -75,18 +77,31 @@ TLC gives a trace for each of the first five.
 - `RetryAtLeastOnce` (16): a retry that finds its job queued, and never run
   since, takes the record away and pushes nothing. Two records, one run.
 - A record stays though its writer lost the job (`mark` in the model): when the
-  writer dies before it can take it back, or on the last try, when the job can
-  only fail again.
+  writer dies before it can take it back; and on the last try, when whoever has
+  the job can only fail it. That worker may have failed it already, and a retry
+  have run it with success, before the held-up writer writes: then the record
+  is of a job that is done, and the next retry runs it again.
+- A removal whose reply is lost counts as one that failed: the record stays and
+  the failure is announced, whoever has the job. The model has no such step.
 - Beside workers of 1.32, a record that is taken back can be the one such a
   worker counts on, and the job is lost. It takes a worker that is held up in
   that one `DELETE` while the job is reserved twice more, or a worker of 1.32
   that allows fewer tries (`--tries`) than the one that takes back. Neither can
   happen once all workers are of this version.
+- `queue:retry` of 1.32 pushes a job also while a worker has it. The attempts
+  start at 0 again and `reservation` stays, so after a pop by a worker of 1.32
+  the job looks like the first worker's reservation, which removes it: lost. Not
+  in the model; `queue:retry` of this version refuses such a job.
 
 ## What it does not say
 
 - Nothing about a job queue with its `failed_jobs` in the same database: there
   one transaction holds both.
+- Nothing about a retry without a transaction (a failed job provider of an
+  application, or the `sync` queue): it pushes, then deletes the record by its
+  id. Such a provider may replace a record in two steps; with workers of this
+  version only, TLC found nothing broken by that either (the mutant `step` run
+  with `Control`: 811,431 distinct states).
 - Nothing about several jobs, their order, batches, chains, unique locks,
   `retryUntil`, `queue:clear`, or a quarantine by the Horizon master, which
   goes the way of a failing worker.

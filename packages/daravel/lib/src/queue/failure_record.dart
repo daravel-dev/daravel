@@ -66,23 +66,35 @@ final class FailureRecord {
     return null;
   }
 
-  /// Records it in the place of [earlier], in one step: between two, another
-  /// worker could remove the job because [earlier] is there, and nothing
-  /// would be left of it if this process died. The id of the record.
+  /// Records it in the place of [earlier]; the id of the record.
+  ///
+  /// In one step where the provider can: between two, a worker of 1.32 could
+  /// remove the job because [earlier] is there, and nothing would be left of
+  /// it if this process died. Those of this version remove it for a record of
+  /// their own only.
   ///
   /// A new record also when only the reason of [earlier] is kept: whoever
-  /// wrote that one takes it back by its id when it had lost the job.
+  /// wrote that one takes it back by its id when it had lost the job, and a
+  /// retry deletes it by its id once it has pushed the job.
   Future<Object> insteadOf(FailedJob earlier) async {
     final provider = _provider;
-    return provider is ReplacingFailedJobProvider
-        ? provider.replace(
-            earlier.id,
-            connection: connection,
-            queue: queue,
-            payload: payload,
-            exception: ran ? exception : earlier.exception,
-          )
-        : earlier.id;
+    final reason = ran ? exception : earlier.exception;
+    if (provider is ReplacingFailedJobProvider) {
+      return provider.replace(
+        earlier.id,
+        connection: connection,
+        queue: queue,
+        payload: payload,
+        exception: reason,
+      );
+    }
+    await provider.forget(earlier.id);
+    return provider.log(
+      connection: connection,
+      queue: queue,
+      payload: payload,
+      exception: reason,
+    );
   }
 
   /// [log], or [insteadOf] the record there is; the id. Null, with nothing
@@ -124,13 +136,8 @@ final class FailureRecord {
   /// reservation of the job ends it without running it ([exceedsTries]), for
   /// the reason that stands here. A worker of 1.32 counts on this very record
   /// then; those of this version write one of their own ([insteadOf]).
-  ///
-  /// It stays as well in a provider that cannot replace a record: there every
-  /// worker counts on the one it finds.
   Future<bool> takeBack(Object id, {required bool last}) async =>
-      !last &&
-      _provider is ReplacingFailedJobProvider &&
-      await _provider.forget(id);
+      !last && await _provider.forget(id);
 
   /// Whether a job that is reserved for the time number [attempts] at [now]
   /// fails without running: past `retryUntil`, or more often than [maxTries]

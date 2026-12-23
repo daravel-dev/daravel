@@ -1071,40 +1071,35 @@ final class JobProcessor {
   ///
   /// False, with nothing removed or given back, when another worker has taken
   /// the job: it runs there, and its lock keeps a third one away until then.
+  ///
+  /// For a job that [failed], false whenever the removal was refused, also
+  /// because the job is gone; and nothing is asked after that, as a question
+  /// that fails would hide the refusal.
   Future<bool> _finish(
     QueueDriver driver,
     QueuedJob queued,
-    JobPayload payload,
-  ) async => await _remove(driver, queued, payload) != .lost;
-
-  /// [_finish], telling a job that this call removed from one that was not
-  /// there any more.
-  Future<_Removal> _remove(
-    QueueDriver driver,
-    QueuedJob queued,
-    JobPayload payload,
-  ) async {
+    JobPayload payload, {
+    bool failed = false,
+  }) async {
     if (payload.uniqueKey != null &&
         driver is DatabaseQueue &&
         _locksIn(driver)) {
       try {
-        return await driver.db.transaction(
+        await driver.db.transaction(
           () async {
             // In the order of a dispatch, against deadlocks.
             await _giveBack(payload);
-            if (await driver.deleteOwned(queued)) {
-              return .removed;
-            }
-            if (await _isLost(driver, queued)) {
+            if (!await driver.deleteOwned(queued) &&
+                (failed || await _isLost(driver, queued))) {
               throw const _NotOwner(); // The driver warned.
             }
-            return .gone;
           },
           connection: driver.connection,
           attempts: _failAttempts,
         );
+        return true;
       } on _NotOwner {
-        return .lost;
+        return false;
       } on Object catch (error) {
         // One by one: the removal goes on trying for longer than this did.
         logger?.debug(
@@ -1116,18 +1111,16 @@ final class JobProcessor {
     if (payload.uniqueKey != null) {
       if (await _isLost(driver, queued)) {
         await driver.delete(queued); // Does nothing, and warns.
-        return .lost;
+        return false;
       }
       await _releaseUnique(payload);
     }
     if (driver is! OwnershipQueueDriver) {
       await driver.delete(queued);
-      return .removed;
+      return true;
     }
-    if (await driver.deleteOwned(queued)) {
-      return .removed;
-    }
-    return await _isLost(driver, queued) ? .lost : .gone;
+    return await driver.deleteOwned(queued) ||
+        !failed && !await _isLost(driver, queued);
   }
 
   /// Whether another worker has reserved [queued] since this one did.
@@ -1370,7 +1363,7 @@ final class JobProcessor {
     }
     var removed = true;
     try {
-      if (await _remove(driver, queued, queued.payload) != .removed) {
+      if (!await _finish(driver, queued, queued.payload, failed: true)) {
         try {
           await record.takeBack(
             id,
@@ -3414,19 +3407,6 @@ final class _LockTake {
   /// Completes when the store has answered, and the lock of a transaction
   /// that rolled back meanwhile is given back.
   final Completer<void> settled = Completer<void>();
-}
-
-/// What became of a job that a worker was done with.
-enum _Removal {
-  /// The worker removed it.
-  removed,
-
-  /// Another worker has reserved it since.
-  lost,
-
-  /// It was not there any more: another worker was done with it, or it was
-  /// cleared.
-  gone,
 }
 
 /// Thrown inside the failed-job transaction to roll the record back when
