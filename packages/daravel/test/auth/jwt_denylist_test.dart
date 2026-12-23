@@ -194,6 +194,11 @@ void main() {
           await list.add(jti, start.add(const Duration(minutes: 1)));
         }
         expect(await list.contains('${long}y'), isFalse);
+        // Where 1.31 looks for them, since SQLite goes by no length.
+        for (final jti in [long, 'Short', 'a\u0000b']) {
+          await list.add(jti, start.add(const Duration(hours: 1)));
+          expect(await Cache.has('jwt_denylist:$jti'), isTrue, reason: jti);
+        }
         Clock.travelTo(start.add(const Duration(minutes: 59)));
         expect(await list.contains(long), isTrue);
         expect(await list.contains('Short'), isTrue);
