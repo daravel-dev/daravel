@@ -247,16 +247,19 @@ final class LaravelConnection {
 /// How a Laravel application's database connection uses TLS, as the settings
 /// Daravel reads.
 final class LaravelDatabaseTls {
-  LaravelDatabaseTls._();
+  LaravelDatabaseTls._(this._own);
 
   /// Reads it for [connection], whose driver is [driver] (`pgsql`, `mysql`
   /// or `mariadb`) and whose `DB_URL` has the query parameters [query].
+  /// [own] is the `.env` of this project: a file it names stands in for one
+  /// of Laravel that cannot be found or read out.
   factory LaravelDatabaseTls.of(
     LaravelConnection connection,
     String driver, {
     Map<String, String> query = const {},
+    Map<String, String> own = const {},
   }) {
-    final tls = LaravelDatabaseTls._();
+    final tls = LaravelDatabaseTls._(own);
     if (driver == 'pgsql') {
       tls._postgres(connection, query);
     } else {
@@ -280,9 +283,7 @@ final class LaravelDatabaseTls {
   /// not (`prefer`, its default for PostgreSQL). Daravel has no such mode.
   bool prefers = false;
 
-  /// The files Laravel names that could not be read out: what the `.env` of
-  /// this project says of them stays.
-  final Set<String> unread = {};
+  final Map<String, String> _own;
 
   /// What the settings do not say, and what to do about it.
   final List<(String, String)> warnings = [];
@@ -317,9 +318,18 @@ final class LaravelDatabaseTls {
         values.firstWhere((v) => v.unread != null, orElse: () => _none),
   );
 
+  /// Takes the file [key] of this project's own `.env`; false without one.
+  bool _useOwn(String key) {
+    final file = _own[key] ?? '';
+    if (file.isEmpty) {
+      return false;
+    }
+    settings[key] = file;
+    return true;
+  }
+
   void _file(LaravelConnection from, String key, LaravelValue value) {
-    if (value.unread case final code?) {
-      unread.add(key);
+    if (value.unread case final code? when !_useOwn(key)) {
       warnings.add((
         'config/database.php names a TLS file by PHP that is not read here: '
             '$code',
@@ -327,8 +337,11 @@ final class LaravelDatabaseTls {
       ));
     }
     if (value.text case final path?) {
-      final file = settings[key] = from.file(path);
-      if (!File(file).existsSync()) {
+      final file = from.file(path);
+      if (File(file).existsSync()) {
+        settings[key] = file;
+      } else if (!File(_own[key] ?? '').existsSync() || !_useOwn(key)) {
+        settings[key] = file;
         warnings.add((
           '$file is not on this machine',
           'The Laravel application reads it for TLS to the database. Put it '
@@ -366,8 +379,10 @@ final class LaravelDatabaseTls {
     } else if (mode != null) {
       settings['DB_SSLMODE'] = mode;
     }
-    if (directory && ca == _none) {
-      unread.add('DB_SSLROOTCERT');
+    final caIsOwn = ca == _none && (directory || certificate)
+        ? _useOwn('DB_SSLROOTCERT')
+        : false;
+    if (directory && ca == _none && !caIsOwn) {
       warnings.add((
         'Laravel reads the CA of the database server from a directory '
             '(MYSQL_ATTR_SSL_CAPATH)',
@@ -443,7 +458,7 @@ final class LaravelDatabaseTls {
         if (ca.text != 'system') {
           _file(from, 'DB_SSLROOTCERT', ca);
         }
-        if (!hasCa) {
+        if (!hasCa && !_useOwn('DB_SSLROOTCERT')) {
           warnings.add((
             'Laravel checks the certificate of the database server without '
                 'naming a CA',

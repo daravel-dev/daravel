@@ -266,6 +266,35 @@ return [
       expect(result.db.options, containsPair('sslrootcert', '/own/ca.pem'));
     });
 
+    test(
+      'a CA file set here, as adopt asks, outlives the next adopt',
+      () async {
+        final own = p.join(daravel.path, 'own-ca.pem');
+        File(own).writeAsStringSync('the CA, here');
+        for (final laravelEnv in [
+          // Not on this machine.
+          '${pgsql}DB_SSLMODE=verify-full\nDB_SSLROOTCERT=/none/ca.pem\n',
+          // libpq's own ~/.postgresql/root.crt.
+          '${pgsql}DB_SSLMODE=verify-full\n',
+          '${mysql}MYSQL_ATTR_SSL_CA=/none/ca.pem\n',
+        ]) {
+          final result = await adopt(
+            laravelEnv,
+            own: 'DB_SSLMODE=verify-full\nDB_SSLROOTCERT=$own\n',
+          );
+          expect(
+            result.db.options,
+            allOf(
+              containsPair('sslmode', 'verify-full'),
+              containsPair('sslrootcert', own),
+            ),
+            reason: laravelEnv,
+          );
+          expect(result.out, isNot(contains('DB_SSLROOTCERT')));
+        }
+      },
+    );
+
     test('a CA alone in this .env is a stricter mode too', () async {
       final result = await adopt(pgsql, own: 'DB_SSLROOTCERT=/own/ca.pem\n');
       expect(

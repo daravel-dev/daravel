@@ -316,7 +316,12 @@ final class AdoptCommand extends Command<int> {
     } else {
       adopted.putIfAbsent('DB_DATABASE', () => 'laravel');
     }
-    final tls = LaravelDatabaseTls.of(connection, driver, query: query);
+    final tls = LaravelDatabaseTls.of(
+      connection,
+      driver,
+      query: query,
+      own: own,
+    );
     final laravel = tls.prefers
         ? 1
         : LaravelDatabaseTls.strictnessOf(tls.settings, driver);
@@ -329,9 +334,7 @@ final class AdoptCommand extends Command<int> {
     }
     adopted.addAll(tls.settings);
     for (final key in LaravelDatabaseTls.keys) {
-      if ((own[key] ?? '').isNotEmpty &&
-          !tls.settings.containsKey(key) &&
-          !tls.unread.contains(key)) {
+      if ((own[key] ?? '').isNotEmpty && !tls.settings.containsKey(key)) {
         adopted[key] = '';
       }
     }
