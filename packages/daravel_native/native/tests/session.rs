@@ -1914,11 +1914,16 @@ fn a_stop_does_not_wait_for_who_still_sends_its_body() {
     let mut c = lab.client();
     c.write_all(b"POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 100000\r\n\r\nsome").unwrap();
     let id = lab.until(1).id;
+    // Answered before the stop, and after it.
+    let mut late = lab.client();
+    late.write_all(b"POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 100000\r\n\r\nsome").unwrap();
+    let other = lab.until(1).id;
     lab.say = answer(id, 0, 2, b"ok");
     lab.turn();
-    lab.say = record(4, &[]);
+    lab.say = [record(4, &[]), answer(other, 0, 2, b"ok")].concat();
     for _ in 0..25 {
         let _ = c.write_all(b"more");
+        let _ = late.write_all(b"more");
         pause(&mut lab, Duration::from_millis(100));
     }
     assert_eq!(lab.core.open_connections(), 0);
@@ -1985,6 +1990,43 @@ fn a_stop_takes_in_who_waits_behind_an_idle_connection() {
     let id = lab.until(1).id;
     lab.say = answer(id, 0, 2, b"ok");
     assert!(lab.rest(&mut second).ends_with("ok"));
+}
+
+/// Its second request is not served, so its place is free as well.
+#[test]
+fn a_stop_takes_in_who_waits_behind_a_request_that_is_not_served() {
+    let mut lab = Lab::with(|l| l.connections = 1);
+    let mut first = lab.client();
+    first.write_all(&[GET, GET].concat()).unwrap();
+    let id = lab.until(1).id;
+    let mut second = lab.client();
+    second.write_all(b"GET /second HTTP/1.1\r\nHost: a\r\n\r\n").unwrap();
+    pause(&mut lab, Duration::from_millis(20));
+    lab.say = [answer(id, 0, 2, b"ok"), record(4, &[])].concat();
+    let said = lab.until(1);
+    assert_eq!(said.target, "/second");
+    lab.say = answer(said.id, 0, 2, b"ok");
+    assert!(lab.rest(&mut second).ends_with("ok"));
+}
+
+/// Its next request has come, though nobody has read it: it keeps its place.
+#[test]
+fn a_stop_does_not_give_away_the_place_of_a_request_that_just_came() {
+    let mut lab = Lab::with(|l| l.connections = 1);
+    let mut first = lab.client();
+    first.write_all(GET).unwrap();
+    let id = lab.until(1).id;
+    let mut second = lab.client();
+    second.write_all(b"GET /second HTTP/1.1\r\nHost: a\r\n\r\n").unwrap();
+    lab.say = answer(id, 0, 2, b"ok");
+    lab.read(&mut first, |g| g.ends_with(b"ok"));
+    first.write_all(GET).unwrap();
+    std::thread::sleep(Duration::from_millis(20));
+    lab.say = record(4, &[]);
+    let said = lab.until(1);
+    assert_eq!((said.target.as_str(), lab.core.open_connections()), ("/", 1));
+    lab.say = answer(said.id, 0, 2, b"ok");
+    assert!(lab.rest(&mut first).ends_with("ok"));
 }
 
 /// Each turn hears Dart first, so what Dart adds takes the room that the

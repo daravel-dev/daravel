@@ -856,20 +856,23 @@ impl Play {
 
     /// How many more clients the core may take. At a stop none is held by those
     /// to whom it has said all: they have only their last word to say, or are
-    /// idle, and then the stop ends them.
+    /// idle, or sent a next request behind the answered one, which the core has
+    /// and does not serve.
     fn free(&self, at_a_stop: bool) -> usize {
         sim::with(|w| {
+            let is_owed = |i: usize, p: &Peer, s: &sim::Sock| {
+                let rest = &p.sent[p.seen..];
+                let is_unserved = s.inbox.is_empty() && rest.starts_with(b"GET") && rest.ends_with(b"\r\n\r\n");
+                p.id != 0
+                    || p.reset // Of which the core may not know.
+                    || p.seen == 0
+                    || !rest.is_empty() && !is_unserved
+                    || self.asked.iter().any(|r| r.peer == i)
+                    || self.core.waits_to_send(p.sock) == Some(true)
+            };
             let is_in = |(i, p): &(usize, &Peer)| {
-                let owes = |s: &sim::Sock| {
-                    !s.shut
-                        && (p.id != 0
-                            || p.reset // Of which the core may not know.
-                            || p.seen == 0
-                            || p.seen < p.sent.len()
-                            || self.asked.iter().any(|r| r.peer == *i))
-                };
                 p.is_client
-                    && w.socks.get(&p.sock).is_some_and(|s| !at_a_stop || owes(s))
+                    && w.socks.get(&p.sock).is_some_and(|s| !at_a_stop || !s.shut && is_owed(*i, p, s))
                     && !w.waiting.contains(&p.sock)
             };
             self.scene.room.saturating_sub(self.peers.iter().enumerate().filter(is_in).count())

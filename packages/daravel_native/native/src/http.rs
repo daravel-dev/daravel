@@ -120,7 +120,8 @@ struct Conn {
     served: bool,
     /// The client sends no more. What it sent before is still answered.
     ended: bool,
-    /// It is being closed with a part of its body still to come.
+    /// It is being closed with a part of its body still to come, and has time
+    /// for that.
     sends: bool,
     /// For what is waited for from the client.
     deadline: Instant,
@@ -552,16 +553,28 @@ impl Https {
 
     /// No new connections; idle ones close, busy ones after their answer.
     pub fn stop(&mut self, cx: &mut Cx) {
+        self.draining = true;
+        for k in 0..self.list.len() {
+            if self.between(k) {
+                // What it sent may wait to be read.
+                self.read(k, true, cx);
+            }
+            if self.between(k) && self.list[k].as_ref().is_some_and(|c| c.served) && !cx.queue.has(Self::token(k).0) {
+                self.drop(k, cx);
+            } else if self.waits(k) {
+                // Its next request came behind the one that is answered, and
+                // Dart has not got it: as with `dart:io`, it is not served.
+                self.linger(k, cx.now);
+            } else if let Some(c) = self.conn(k) {
+                // Nobody waits for the rest of a body that was answered.
+                c.sends = false;
+            }
+        }
         // Who connected before this has a right to an answer; those who come
         // meanwhile do not hold it up. No place is held by a connection that
-        // has only its client's last word to come, or that is idle and ends
-        // below.
-        let is_over = |c: &&Conn| match &c.rx {
-            Rx::Closing => c.id == 0 && c.out.is_empty(),
-            Rx::Head(b, _) => b.is_empty() && c.served && c.out.is_empty(),
-            _ => false,
-        };
-        self.parting += self.list.iter().flatten().filter(is_over).count();
+        // has only its client's last word to come.
+        let is_said = |c: &&Conn| matches!(c.rx, Rx::Closing) && c.id == 0 && c.out.is_empty();
+        self.parting += self.list.iter().flatten().filter(is_said).count();
         for _ in 0..=BACKLOG as usize / ACCEPTS {
             self.accept(cx);
             if !self.more {
@@ -570,32 +583,15 @@ impl Https {
         }
         self.more = false;
         self.parting = 0;
-        self.draining = true;
         self.accepting = true;
         if let Some((mut l, _lease)) = self.listener.take() {
             let _ = cx.registry.deregister(&mut l);
             drop(l); // Before the lease.
         }
-        for k in 0..self.list.len() {
-            if self.between(k) {
-                // What it sent may wait to be read.
-                self.read(k, true, cx);
-            }
-            if self.between(k) && self.list[k].as_ref().is_some_and(|c| c.served) && !cx.queue.has(Self::token(k).0) {
-                self.drop(k, cx);
-                continue;
-            }
-            // Its next request came behind the one that is answered, and Dart
-            // has not got it: as with `dart:io`, it is not served.
-            if self.waits(k) {
-                self.linger(k, cx.now);
-                continue;
-            }
+        for c in self.list.iter_mut().flatten() {
             // It has just connected, or sent half a head: the rest is on the
             // way, or never comes.
-            if let Some(c) = self.conn(k)
-                && matches!(c.rx, Rx::Head(..))
-            {
+            if matches!(c.rx, Rx::Head(..)) {
                 c.deadline = c.deadline.min(cx.now + FIRST);
             }
         }
@@ -627,8 +623,10 @@ impl Https {
     /// time for a body: a reset would take the end of the answer with it.
     fn linger(&mut self, k: usize, now: Instant) {
         let (body, stall) = (self.limits.body, self.limits.stall);
+        // A stop does not wait for the rest of a body.
+        let sends = !self.draining && matches!(&self.list[k], Some(Conn { rx: Rx::Stream(..), .. }));
         if let Some(c) = self.conn(k) {
-            c.sends = matches!(c.rx, Rx::Stream(..));
+            c.sends = sends;
             c.rx = Rx::Closing;
             if c.out.is_empty() {
                 let _ = c.sock.shutdown(Shutdown::Write);
@@ -760,8 +758,7 @@ impl Https {
             let Some(c) = self.list.get_mut(k).and_then(Option::as_mut) else { return };
             match &mut c.rx {
                 Rx::Closing => {
-                    // A stop does not wait for that.
-                    if c.sends && c.id == 0 && c.out.is_empty() && !self.draining {
+                    if c.sends && c.id == 0 && c.out.is_empty() {
                         c.deadline = c.stall.min(cx.now + LINGER);
                     }
                     return;
@@ -911,8 +908,8 @@ impl Https {
             }
             match &c.rx {
                 // It waits for us, not we for it.
-                rx if cx.queue.has(Self::token(k).0)
-                    && (!matches!(rx, Rx::Closing) || c.sends && !self.draining && cx.now < c.stall) => {}
+                rx if cx.queue.has(Self::token(k).0) && (!matches!(rx, Rx::Closing) || c.sends && cx.now < c.stall) => {
+                }
                 Rx::Stream(_, waiting) => {
                     // A client that waits for our `100` owes nothing.
                     if *waiting < WINDOW && !c.expects {
