@@ -1,11 +1,13 @@
 import '../database/orm/casts.dart' show formatPhpDate;
+import 'php_compare.dart';
 
 /// Laravel's `date_format` check (`ValidatesAttributes::validateDateFormat`,
 /// laravel/framework v8.83.27 to v13.38.0): [value] passes when PHP's
 /// `DateTime::createFromFormat('!' . $format, $value, UTC)` reads it and
-/// formatting the result with [format] gives [value] back exactly, so
-/// `2026-02-30` fails `Y-m-d` (it overflows to March) and `2026-1-5` fails
-/// `Y-m-d` but passes `Y-n-j`.
+/// formatting the result with [format] gives [value] back, so `2026-02-30`
+/// fails `Y-m-d` (it overflows to March) and `2026-1-5` fails `Y-m-d` but
+/// passes `Y-n-j`. As PHP's `==` does, two numbers are compared as numbers:
+/// `1700000000.5` passes `U.u`, and `5` passes `d`.
 ///
 /// The format tokens are PHP's `DateTimeImmutable::createFromFormat` ones:
 /// `d j D l S z F M m n Y y a A g G h H i s v u e T O P p U`, `\` escapes,
@@ -17,7 +19,8 @@ bool phpDateMatchesFormat(String value, String format) {
   if (parsed == null) {
     return false;
   }
-  return _format(parsed, format) == value;
+  final text = _format(parsed, format);
+  return text == value || PhpLooseString(text).equals(value);
 }
 
 final class _Parsed {
