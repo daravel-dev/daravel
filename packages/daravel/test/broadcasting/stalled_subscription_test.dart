@@ -228,6 +228,61 @@ void main() {
     await eventually(() async => (await info('news'))['occupied'] == false);
   });
 
+  test('a client that is on another channel as well is let go at once '
+      'too', () async {
+    final client = await connect();
+    client.subscribe('first');
+    await client.next();
+    state.hang('join', and: 'leave');
+    client.subscribe('news');
+    await state.reached;
+    await client.socket.close();
+    await sessions.single.timeout(const Duration(seconds: 3));
+    expect(observed.connections, 0);
+    state.release();
+    await eventually(() => state.made.where((op) => op == 'leave').length == 2);
+    expect((await info('first'))['occupied'], isFalse);
+    expect((await info('news'))['occupied'], isFalse);
+    expect(observed.subscriptions, observed.unsubscriptions);
+  });
+
+  test('a client event on a channel its connection did not join yet as it '
+      'went away reaches nobody', () async {
+    final other = await connect();
+    await other.subscribePrivate('private-room');
+    final client = await connect();
+    state.hang('join');
+    unawaited(
+      client.subscribePrivate('private-room').catchError((Object _) {}),
+    );
+    await state.reached;
+    client.whisper('private-room', 'early');
+    await client.socket.close();
+    await sessions.last.timeout(const Duration(seconds: 3));
+    state.release();
+    await pusher.publish('after', ['private-room'], '');
+    expect((await other.next())['event'], 'after');
+    await other.socket.close();
+  });
+
+  test('a subscription on its way that is unsubscribed as its client goes '
+      'away counts for nothing', () async {
+    final client = await connect();
+    state.hang('join');
+    client.subscribe('news');
+    await state.reached;
+    client.socket.add(
+      '{"event":"pusher:unsubscribe","data":{"channel":"news"}}',
+    );
+    await client.socket.close();
+    await sessions.single.timeout(const Duration(seconds: 3));
+    state.release();
+    // Of the unsubscribe, and once it joined after all.
+    await eventually(() => state.made.where((op) => op == 'leave').length == 2);
+    expect((await info('news'))['occupied'], isFalse);
+    expect((observed.subscriptions, observed.unsubscriptions), (0, 0));
+  });
+
   test('what a client sent before it closed is still handled', () async {
     final other = await connect();
     await other.subscribePrivate('private-room');
@@ -340,16 +395,22 @@ final class _HangingState implements ChannelState {
   _HangingState(this.inner);
 
   final CoordinatorChannel inner;
-  String? _op;
+  Set<String> _ops = const {};
+
+  /// The calls that were answered.
+  final List<String> made = [];
+
+  /// How long each join takes.
+  Duration joinTakes = Duration.zero;
   Completer<void> _released = Completer<void>();
   Completer<void> _reached = Completer<void>();
 
   bool _answered = false;
 
-  /// From now on [op] waits for [release]; with [answered], once it was
-  /// made, with its answer.
-  void hang(String op, {bool answered = false}) {
-    _op = op;
+  /// From now on [op] waits for [release] ([and] too); with [answered],
+  /// once it was made, with its answer.
+  void hang(String op, {String? and, bool answered = false}) {
+    _ops = {op, ?and};
     _answered = answered;
     _released = Completer<void>();
     _reached = Completer<void>();
@@ -359,7 +420,7 @@ final class _HangingState implements ChannelState {
   Future<void> get reached => _reached.future;
 
   void release() {
-    _op = null;
+    _ops = const {};
     if (!_released.isCompleted) {
       _released.complete();
     }
@@ -367,7 +428,10 @@ final class _HangingState implements ChannelState {
 
   @override
   Future<Object?> call(String op, Map<String, Object?> args) async {
-    if (op == _op) {
+    if (op == 'join' && joinTakes > Duration.zero) {
+      await Future<void>.delayed(joinTakes);
+    }
+    if (_ops.contains(op)) {
       final answer = _answered ? await inner.call('channels', op, args) : null;
       if (!_reached.isCompleted) {
         _reached.complete();
@@ -378,7 +442,9 @@ final class _HangingState implements ChannelState {
         return answer;
       }
     }
-    return inner.call('channels', op, args);
+    final answer = await inner.call('channels', op, args);
+    made.add(op);
+    return answer;
   }
 }
 

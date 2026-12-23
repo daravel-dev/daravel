@@ -784,6 +784,10 @@ final class _Connection {
 
   final Map<String, BroadcastSubscription> _subscriptions = {};
 
+  /// The channels of [_subscriptions] whose join was confirmed, which are
+  /// those the observer counts: the others are on their way.
+  final Set<String> _joined = {};
+
   /// Frames of a channel that arrived before its `subscription_succeeded`
   /// went out; sent after it, as Pusher clients expect.
   final Map<String, List<_Frame>> _early = {};
@@ -1289,8 +1293,6 @@ final class _Connection {
         ),
       );
       _subscriptions[channel] = subscription;
-    } else {
-      subscribing.counted = true;
     }
     final Map<Object?, Object?> joined;
     try {
@@ -1354,8 +1356,8 @@ final class _Connection {
       return;
     }
     if (created != null) {
+      _joined.add(channel);
       _server.observer.subscribed(_app.id, channel);
-      subscribing.counted = true;
     }
     final members = joined['members'] as Map?;
     send(
@@ -1434,7 +1436,9 @@ final class _Connection {
       return;
     }
     await subscription.cancel();
-    _server.observer.unsubscribed(_app.id, channel);
+    if (_joined.remove(channel)) {
+      _server.observer.unsubscribed(_app.id, channel);
+    }
     // Until it is done: a leave that fails ends the connection, and [close]
     // tries it again.
     _leaving.add(channel);
@@ -1486,7 +1490,9 @@ final class _Connection {
     // Not on encrypted channels: the server cannot read them, so Pusher
     // does not relay their client events either.
     if (channel is! String ||
-        !_subscriptions.containsKey(channel) ||
+        // On its way still, when its client went away meanwhile: it may be
+        // refused.
+        !_joined.contains(channel) ||
         channel.startsWith('private-encrypted-') ||
         !(channel.startsWith('private-') || channel.startsWith('presence-'))) {
       return;
@@ -1523,25 +1529,31 @@ final class _Connection {
   /// coordinator timed out) is tried once more and then reported, and
   /// never keeps the other channels subscribed. One that does not answer is
   /// waited for as long as a subscription is, and goes on without the
-  /// connection.
+  /// connection; with a subscription on its way, whose answer nobody waits
+  /// for either, it does so at once.
   Future<void> close() async {
-    if (_subscribing case final subscribing?) {
+    final subscribing = _subscribing;
+    if (subscribing != null) {
       // Its join may land later: it leaves the channel itself then.
       _server._outlives(subscribing.done.future);
       final channel = subscribing.channel;
       _members.remove(channel);
       final subscription = _subscriptions.remove(channel);
-      if (subscribing.counted) {
+      if (_joined.remove(channel)) {
         _server.observer.unsubscribed(_app.id, channel);
       }
       await subscription?.cancel();
     }
     if (_leaving.isNotEmpty || _subscriptions.isNotEmpty) {
       final leaving = _leaveAll();
-      await leaving.timeout(
-        _server.subscriptionLimit,
-        onTimeout: () => _server._outlives(leaving),
-      );
+      if (subscribing != null) {
+        _server._outlives(leaving);
+      } else {
+        await leaving.timeout(
+          _server.subscriptionLimit,
+          onTimeout: () => _server._outlives(leaving),
+        );
+      }
     }
     await _closing;
   }
@@ -1569,9 +1581,6 @@ final class _Subscribing {
 
   /// Gives it up ([PusherServer.subscriptionLimit]).
   final Timer limit;
-
-  /// Whether the observer counts it as subscribed.
-  bool counted = false;
 
   /// Completes when it ended, however long after its connection.
   final Completer<void> done = Completer<void>();
