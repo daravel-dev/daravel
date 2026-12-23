@@ -293,6 +293,106 @@ void main() {
     expect(server.connections, 1);
   });
 
+  group('a read that takes long, with others in its batch,', () {
+    /// Two connections. 2 and, with [second], 3 take until a KILL or [free].
+    Future<(Map<int, Object?>, Future<void>, Completer<void>)> run({
+      int pool = 2,
+      bool second = false,
+      bool heeds = true,
+    }) async {
+      server.other = (_, text) {
+        if (text.contains('CONNECTION_ID() AS id')) {
+          return MySqlReply.texts({'id': '1', 'user': 'u'});
+        }
+        return text.contains('@@server_uu') ? MySqlReply.text('one') : null;
+      };
+      await open(make(pool: pool));
+      final free = Completer<void>(), heads = Completer<void>();
+      final killed = <int>{};
+      server.before = (value) async {
+        if (value == 0) {
+          return heads.future;
+        }
+        if (value == 2 || second && value == 3) {
+          final kills = server.kills;
+          while (!free.isCompleted && !killed.contains(value)) {
+            if (heeds && server.kills > kills) {
+              killed.add(value!);
+              server.fails.add(value);
+              return;
+            }
+            await Future<void>.delayed(const Duration(milliseconds: 1));
+          }
+          if (killed.contains(value)) {
+            await free.future;
+          }
+        }
+      };
+      final got = <int, Object?>{};
+      Future<void> note(int value) async {
+        try {
+          got[value] = await read(value);
+        } on Object catch (error) {
+          got[value] = error;
+        }
+      }
+
+      final all = [
+        for (var i = 0; i < pool; i++) read(0),
+        for (var i = 1; i <= 4; i++) note(i),
+      ];
+      heads.complete();
+      return (got, Future.wait(all), free);
+    }
+
+    test('is stopped while there is room elsewhere, and runs once more, alone: '
+        'they do not wait for it', () async {
+      final (got, all, free) = await run();
+      await Future<void>.delayed(const Duration(milliseconds: 500));
+      expect(got, {1: 1, 3: 3, 4: 4});
+      free.complete();
+      await all;
+      expect(got[2], 2);
+      expect(server.kills, 1);
+      expect(server.asked.where((value) => value == 2), hasLength(2));
+      expect(server.asked.where((value) => value == 3), hasLength(1));
+      expect(driver.poolUsage()!.readsSentAgain, 1);
+      expect([driver.poolUsage()!.inUse, driver.inFlight], [0, 0]);
+    });
+
+    test('and another that does too: neither keeps the rest', () async {
+      final (got, all, free) = await run(pool: 3, second: true);
+      await Future<void>.delayed(const Duration(milliseconds: 500));
+      expect(got, {1: 1, 4: 4});
+      free.complete();
+      await all;
+      expect([got[2], got[3], server.kills], [2, 3, 2]);
+    });
+
+    test('is left alone when no other connection gets on', () async {
+      final (got, all, free) = await run(pool: 1);
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+      expect([got.length, server.kills], [0, 0]);
+      free.complete();
+      await all;
+      expect(got, {1: 1, 2: 2, 3: 3, 4: 4});
+      expect(server.asked.where((value) => value == 2), hasLength(1));
+    });
+
+    test('and whose KILL comes too late keeps its answer', () async {
+      final (got, all, free) = await run(heeds: false);
+      while (server.kills == 0) {
+        await Future<void>.delayed(const Duration(milliseconds: 2));
+      }
+      free.complete();
+      await all;
+      expect(got, {1: 1, 2: 2, 3: 3, 4: 4});
+      expect(server.asked.where((value) => value == 2), hasLength(1));
+      expect(driver.poolUsage()!.readsSentAgain, 0);
+      expect(await read(5), 5);
+    });
+  });
+
   test('nobody counts as waiting while a batch is under way', () async {
     await open(make());
     final held = hold();

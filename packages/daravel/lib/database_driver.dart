@@ -8,6 +8,7 @@ library;
 
 export 'src/database/column_rows.dart'
     show ColumnRows, ColumnSelect, ColumnTable;
+export 'src/database/postgres/pg_alarm.dart' show PgAlarm, never, pgNow;
 export 'src/database/postgres/pg_shared_reads.dart'
     show PgReadHistory, PgRoundTrip;
 export 'src/database/result_buffer.dart' show CellKind, ResultBuffer;

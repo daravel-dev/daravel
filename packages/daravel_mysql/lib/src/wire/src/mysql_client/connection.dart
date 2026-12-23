@@ -3933,6 +3933,20 @@ final class ReadBatch implements _Reply {
     return _whole.future;
   }
 
+  /// The place of the read that is being answered, [length] when all are, and
+  /// since when it could be ([now]).
+  int get turn => _answers;
+  int get turnBegan => _reads[_answers].begun;
+
+  /// Asks the server to stop what it is at (`KILL QUERY`), when [mayKill]
+  /// says so of the connection that sends it. True once the server has done
+  /// it: that may be too late, or hit the next read. Until this future is
+  /// over the connection must not go to anybody else.
+  Future<bool> stop(MayKill mayKill) => _connection._killRunningQuery(mayKill);
+
+  /// Closes the connection.
+  void close() => _connection._forceClose();
+
   int _nextDeadline() {
     var next = BatchedRead._never;
     for (final read in _reads) {

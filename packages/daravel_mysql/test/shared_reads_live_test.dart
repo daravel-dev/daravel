@@ -46,6 +46,7 @@ void main() {
       queryTimeout: queryTimeout,
       statementTimeoutMode: mode,
       dialect: SqlDialect.mysql,
+      metrics: MetricsRegistry(),
     );
     await driver.connect();
     addTearDown(driver.close);
@@ -252,6 +253,60 @@ void main() {
       ]);
       expect(lost, lessThanOrEqualTo(2 * 8), reason: change);
       expect((await db.select(sql, [1])).single, contains(column));
+    }
+  });
+
+  test('nobody waits long for a read that is slow this time: it is undone, and '
+      'runs once more, alone', () async {
+    for (final sql in [
+      'DROP VIEW IF EXISTS ${table}_naps',
+      'DROP FUNCTION IF EXISTS ${table}_nap',
+      'DROP TABLE IF EXISTS ${table}_ran',
+      'CREATE TABLE ${table}_ran (id INT) ENGINE=InnoDB',
+      'CREATE FUNCTION ${table}_nap(id INT) RETURNS INT DETERMINISTIC '
+          'MODIFIES SQL DATA BEGIN DECLARE slept INT; '
+          'IF id = 0 THEN INSERT INTO ${table}_ran VALUES (id); '
+          'SET slept = SLEEP(1.5); END IF; RETURN id; END',
+      'CREATE VIEW ${table}_naps AS SELECT id, ${table}_nap(id) AS slept '
+          'FROM $table',
+    ]) {
+      await admin.unprepared(sql);
+    }
+    addTearDown(() async {
+      await admin.unprepared('DROP VIEW ${table}_naps');
+      await admin.unprepared('DROP FUNCTION ${table}_nap');
+      await admin.unprepared('DROP TABLE ${table}_ran');
+    });
+    const sql = 'SELECT slept FROM ${table}_naps WHERE id = ?';
+    for (final mode in StatementTimeoutMode.values) {
+      final db = await open(mode: mode);
+      Future<int> nap(int id) async {
+        final watch = Stopwatch()..start();
+        expect((await db.select(sql, [id])).single['slept'], id);
+        return watch.elapsedMilliseconds;
+      }
+
+      while (db.poolUsage()!.readsSentAgain == 0) {
+        await admin.unprepared('TRUNCATE ${table}_ran');
+        // Prepared on both, known as short, and long enough ago.
+        for (var i = 0; i < 20; i++) {
+          await Future.wait([nap(1), nap(2)]);
+        }
+        final first = [nap(1), nap(2)];
+        final slow = nap(0);
+        final waits = await Future.wait([
+          ...first,
+          for (var i = 1; i <= 7; i++) nap(i),
+        ]);
+        expect(await slow, greaterThan(1400));
+        expect(waits.reduce(max), lessThan(1000), reason: '$mode');
+        expect(
+          (await admin.select('SELECT id FROM ${table}_ran')),
+          hasLength(1),
+          reason: 'what the first run wrote is undone',
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 1100));
+      }
     }
   });
 

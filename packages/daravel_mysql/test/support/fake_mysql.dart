@@ -42,6 +42,12 @@ final class FakeMySql {
   /// The texts that came.
   final List<String> texts = [];
 
+  /// How often it was asked to KILL a statement.
+  int get kills => texts.where((text) => text.startsWith('KILL QUERY')).length;
+
+  /// The values that are answered once with the error of a killed statement.
+  final Set<int?> fails = {};
+
   /// How many connections were opened.
   int connections = 0;
 
@@ -226,10 +232,12 @@ final class _Session {
         case 0x17 || 0x0e:
           await _fake.before(value);
           _socket.add(
-            _fake.answer(
-              value,
-              value == null ? MySqlReply.ok() : MySqlReply.row([value]),
-            ),
+            _fake.fails.remove(value)
+                ? MySqlReply.error(1317, 'Query execution was interrupted')
+                : _fake.answer(
+                    value,
+                    value == null ? MySqlReply.ok() : MySqlReply.row([value]),
+                  ),
           );
         case 0x16:
           _socket.add([
