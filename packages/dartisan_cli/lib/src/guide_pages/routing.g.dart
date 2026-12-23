@@ -458,6 +458,7 @@ Laravel has no such option in its core. The header follows the IETF draft
 | the same key after a 4xx (also a validation or authorization error rendered as a redirect), or after a 5xx from before the handler (maintenance, `throttle`, the declared validation) | runs again |
 | the same key after the handler answered below 400 and something after it failed (a middleware, the save of the session, the timeout of the route) | the answer of the handler |
 | the same key after a transaction that a middleware opened around the route rolled back | runs again |
+| the same key after such a transaction, when [nobody knows whether it committed](database.md#when-nobody-knows-whether-it-committed) | `409` with `Idempotency-Replayed: true` and without `Retry-After`; the handler does not run |
 | the cache store cannot be reached, was too slow to keep the key locked, or lost the transaction around the route before the handler began | `503` with `Retry-After`; the handler does not run |
 | the same key, when what was kept of its answer is damaged | `409` with `Idempotency-Replayed: true` and without `Retry-After`; the handler does not run |
 

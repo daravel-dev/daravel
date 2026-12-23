@@ -2358,33 +2358,47 @@ tetap menangkapnya.
 try {
   await DB.transaction(() => placeOrder(number));
 } on UnknownCommitException {
-  // Tanyakan ke database, lewat koneksi baru, sebelum mengulanginya.
+  // Ada: sudah di-commit. Tidak ada: mungkin belum.
   if (!await DB.table('orders').where('number', number).exists()) {
     rethrow;
   }
 }
 ```
 
+Cari baris yang ditulis transaksi itu dengan kunci milik Anda sendiri, lalu
+putuskan. Baris yang ada sudah pasti: transaksinya sudah di-commit. Baris yang
+tidak ada belum pasti: server mungkin masih mengerjakan `COMMIT` itu, misalnya
+menunggu replika, dan selama server belum mengakhiri koneksi itu barisnya masih
+bisa muncul. Jadi jangan membatalkan apa pun hanya karena
+barisnya tidak ada. Periksa lagi nanti, atau pasang unique index pada kunci itu
+dan ulangi pekerjaannya: pengulangan itu berhasil mengerjakannya, atau gagal
+dengan `UniqueConstraintViolationException` karena pekerjaannya sudah selesai.
+
 - `attempts:` tidak menjalankan body lagi: hasil kerjanya mungkin sudah ada.
   Karena alasan yang sama, beri pekerjaan yang diulang dari luar (job dengan
-  `tries`, client yang mengirim ulang request-nya) kunci sendiri dengan unique
-  index.
+  `tries`, client yang mengirim ulang request-nya) kunci seperti itu juga.
+- Route dengan [`.idempotent()`](routing.md#percobaan-ulang-yang-aman) tidak
+  menjalankan handler-nya lagi untuk `Idempotency-Key` yang sama. Pengulangan
+  mendapat `409` yang meminta client mencari tahu dulu, atau jawaban handler itu
+  bila transaksinya dibuka oleh handler sendiri.
 - Callback `afterCommit` tidak dijalankan. Email tentang pesanan yang tidak ada
   lebih buruk daripada email yang tidak terkirim, dan Anda bisa mengirimnya
   setelah tahu hasilnya.
 - Callback `afterRollback` dijalankan. Callback ini mengembalikan apa yang
   dipegang transaksi di luar database, misalnya lock dari unique job, yang tanpa
-  itu tertahan sampai kedaluwarsa. Callback yang menghapus sesuatu harus
-  memeriksa dulu di database apakah barisnya ada; media library melakukannya.
+  itu tertahan sampai kedaluwarsa. Jangan menghapus sesuatu yang dimiliki
+  sebuah baris (misalnya file) di sana: callback tidak diberi tahu mengapa ia
+  dijalankan, dan barisnya masih bisa muncul. Lakukan itu di tempat Anda
+  menangkap error-nya, dan jangan untuk error ini. Media library membiarkan
+  file-nya dan menyebutkannya di log.
 - Listener mendapat `DbTransactionRolledBack` (`TransactionRolledBack`), supaya
   setiap awal punya akhir. `error`-nya adalah `UnknownCommitException` itu.
 
 Server yang menolak `COMMIT` (constraint yang ditunda, kegagalan serialisasi)
 sudah melakukan rollback, dan server yang sudah mengonfirmasinya sudah
-melakukan commit, juga bila koneksinya putus tepat setelah itu. Dengan
-`DB_PGSQL_CLIENT=package`, `COMMIT` yang hilang masih berupa error koneksi
-biasa. Satu statement di luar transaksi yang koneksinya putus sama tidak
-pastinya, dan tidak punya tipe sendiri.
+melakukan commit, juga bila koneksinya putus tepat setelah itu. Satu statement
+di luar transaksi yang koneksinya putus sama tidak pastinya, dan tidak punya
+tipe sendiri.
 
 ## Transaksi yang tertinggal terbuka
 
