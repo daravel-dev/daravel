@@ -4,7 +4,7 @@
 
 ### Upgrade notes
 
-- PostgreSQL: with `package:postgres` 3.8.0 some raw values change. A `numeric` between -1 and 0 reads as `-0.50`, not `-.50`; `numeric[]` reads as a list of decimal strings, and `oid` and `regclass` as an `int`, where all three were `UndecodedBytes`. Code that decoded those bytes itself, or compared the text `-.50`, needs a change; `Cast.decimal` and `Cast.decimalString` give what they gave.
+- Breaking: PostgreSQL: with `package:postgres` 3.8.0 some raw values change. A `numeric` between -1 and 0 reads as `-0.50`, not `-.50`; `numeric[]` reads as a list of decimal strings, and `oid` and `regclass` as an `int`, where all three were `UndecodedBytes`. Code that decoded those bytes itself, or compared the text `-.50`, needs a change; `Cast.decimal` and `Cast.decimalString` give what they gave.
 
 ### Fixed
 

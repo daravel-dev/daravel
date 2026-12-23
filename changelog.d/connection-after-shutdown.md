@@ -5,7 +5,7 @@
 ### Fixed
 
 - Work that outlives the application, such as a job past its timeout or a future nobody waited for, no longer opens a database or Redis connection after `Application.shutdown()`. Nothing closed that connection, and its socket kept the process alive. The work now gets a `StateError`: "the application has shut down". `DatabaseManager.closeAll()` and `RedisManager.close()` on their own still leave the manager usable.
-- A log handler that writes to the database when it closes, which is after the application's connections are closed, no longer leaves the connection it opens for that behind: it is closed once the log is.
+- The log closes after the application's connections. A log handler that writes to the database while it closes opens one more, which stayed open; it is closed once the log is.
 - What the last steps of `Application.shutdown()` could not release, once the log has closed, is written to stderr instead of to the closed log.
 
 ### Upgrade notes
