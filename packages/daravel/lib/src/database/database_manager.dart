@@ -297,6 +297,18 @@ final class DatabaseManager {
     }
   }
 
+  /// [_notifyTransaction] after a rollback: the caller sees the error that
+  /// rolled it back, so that of a listener is logged.
+  void _notifyRolledBack(DbTransactionRolledBack event) {
+    try {
+      _notifyTransaction(event);
+    } on Object catch (error) {
+      _logger?.warning(
+        'A listener of a rolled back transaction failed: $error',
+      );
+    }
+  }
+
   /// Calls [listeners], also when the event comes from the framework's own
   /// work ([holdOpen]): what they start is not part of that work, and a
   /// transaction they leave open must count as open.
@@ -883,7 +895,7 @@ final class DatabaseManager {
         }
         // No connection, no BEGIN: nothing to pair a rollback with.
         if (begun) {
-          _notifyTransaction(
+          _notifyRolledBack(
             DbTransactionRolledBack(connectionName, 1, watch.elapsed, error),
           );
         }
@@ -1190,9 +1202,13 @@ final class DatabaseManager {
         rethrow;
       }
       final watch = Stopwatch()..start();
-      _notifyTransaction(DbTransactionBeginning(parent.connectionName, depth));
+      final T result;
       try {
-        final result = await _bounded(
+        // Inside: a listener that throws rolls the savepoint back.
+        _notifyTransaction(
+          DbTransactionBeginning(parent.connectionName, depth),
+        );
+        result = await _bounded(
           runZoned<Future<T>>(
             _checkedBody(body, scope),
             zoneValues: <Object?, Object?>{
@@ -1214,15 +1230,6 @@ final class DatabaseManager {
           () => tx.execute('RELEASE SAVEPOINT $name'),
         );
         parent.ensureOpen('RELEASE SAVEPOINT');
-        _notifyTransaction(
-          DbTransactionCommitted(parent.connectionName, depth, watch.elapsed),
-        );
-        if (parent.isBaseline) {
-          scope.committed();
-        } else {
-          scope.released();
-        }
-        return result;
       } catch (error) {
         scope.rolledBack();
         // A parent that ended took the savepoint with it.
@@ -1246,7 +1253,7 @@ final class DatabaseManager {
             );
           }
         }
-        _notifyTransaction(
+        _notifyRolledBack(
           DbTransactionRolledBack(
             parent.connectionName,
             depth,
@@ -1256,6 +1263,17 @@ final class DatabaseManager {
         );
         rethrow;
       }
+      if (parent.isBaseline) {
+        scope.committed();
+      } else {
+        scope.released();
+      }
+      // Outside: the savepoint is released, and a listener that throws finds
+      // none to roll back to.
+      _notifyTransaction(
+        DbTransactionCommitted(parent.connectionName, depth, watch.elapsed),
+      );
+      return result;
     }
 
     // The callbacks run before the next savepoint of the parent starts: it

@@ -1303,7 +1303,14 @@ final class Application {
                   ),
                 ),
               };
-              unawaited(sent);
+              // Nobody waits for them, and the transaction goes on.
+              unawaited(
+                sent.catchError((Object error) {
+                  c.make<Logger>().warning(
+                    'A listener of a transaction event failed: $error',
+                  );
+                }),
+              );
             });
         if (config.section<AppConfig>().debug) {
           // The queries of each request, for the APP_DEBUG error page.

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:daravel/daravel.dart';
@@ -20,6 +21,15 @@ final class _Refusing implements DatabaseDriver {
       throw StateError('no connection');
   @override
   Object? noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+final class _Lines implements LogHandler {
+  const _Lines(this.lines);
+  final List<String> lines;
+  @override
+  void handle(LogRecord record) => lines.add(record.message);
+  @override
+  Future<void> close() async {}
 }
 
 void main() {
@@ -116,6 +126,117 @@ void main() {
       TransactionRolledBack,
     ]);
     expect((seen.last as TransactionRolledBack).error, isA<StateError>());
+  });
+
+  test('a listener of the events that fails is logged, and the transaction '
+      'goes on', () async {
+    final base = Directory.systemTemp.createTempSync('daravel_tx_events');
+    addTearDown(() => base.deleteSync(recursive: true));
+    final lines = <String>[];
+    final uncaught = <Object>[];
+    Future<Never> fail(Object event) async =>
+        throw StateError('listener of ${event.runtimeType}');
+    await runZonedGuarded(() async {
+      final app = Application.configure(basePath: base.path)
+          .withEnv({'APP_ENV': 'testing', 'DB_DATABASE': ':memory:'})
+          .withEvents((events) {
+            events
+              ..listen<TransactionBeginning>(fail)
+              ..listen<TransactionCommitted>(fail)
+              ..listen<TransactionRolledBack>(fail);
+          })
+          .create();
+      await app.boot();
+      app.logger.addHandler(_Lines(lines));
+      await app.run(() async {
+        expect(await DB.transaction(() async => 1), 1);
+        await expectLater(
+          DB.transaction<void>(() async => throw StateError('no')),
+          throwsA(isA<StateError>().having((e) => e.message, 'message', 'no')),
+        );
+      });
+      await pumpEventQueue();
+      await app.shutdown();
+    }, (error, _) => uncaught.add(error));
+    expect(uncaught, isEmpty);
+    for (final event in ['Beginning', 'Committed', 'RolledBack']) {
+      expect(
+        lines.join('\n'),
+        contains('listener of Transaction$event'),
+        reason: event,
+      );
+    }
+  });
+
+  group('a listener of DB.listenTransactions that throws', () {
+    late void Function() stop;
+    void failOn<E extends TransactionEvent>(int depth) {
+      stop = db.listenTransactions((event) {
+        if (event is E && event.depth == depth) {
+          throw StateError('listener');
+        }
+      });
+      addTearDown(() => stop());
+    }
+
+    final fromListener = throwsA(
+      isA<StateError>().having((e) => e.message, 'message', 'listener'),
+    );
+    Future<int> rows() => db.table('t').count();
+
+    test('at the beginning of a savepoint: it is rolled back, the outer one '
+        'commits', () async {
+      failOn<DbTransactionBeginning>(2);
+      await db.transaction(() async {
+        await db.table('t').insert({'a': 1});
+        var ran = false;
+        await expectLater(db.transaction(() async => ran = true), fromListener);
+        expect(ran, isFalse);
+        stop();
+        await db.transaction(() => db.table('t').insert({'a': 2}));
+      });
+      expect(await rows(), 2);
+      expect(events.map((e) => (e.runtimeType, e.depth)).skip(1).take(2), [
+        (DbTransactionBeginning, 2),
+        (DbTransactionRolledBack, 2),
+      ]);
+    });
+
+    test(
+      'at the end of a savepoint: it stays, and the outer one goes on',
+      () async {
+        failOn<DbTransactionCommitted>(2);
+        await db.transaction(() async {
+          await expectLater(
+            db.transaction(() => db.table('t').insert({'a': 1})),
+            fromListener,
+          );
+          await db.table('t').insert({'a': 2});
+        });
+        expect(await rows(), 2);
+        expect(events.whereType<DbTransactionRolledBack>(), isEmpty);
+      },
+    );
+
+    test('after a rollback: the caller sees the error of the body', () async {
+      failOn<DbTransactionRolledBack>(1);
+      await expectLater(
+        db.transaction<void>(() async => throw StateError('body')),
+        throwsA(isA<StateError>().having((e) => e.message, 'message', 'body')),
+      );
+      stop();
+      failOn<DbTransactionRolledBack>(2);
+      await db.transaction(() async {
+        await expectLater(
+          db.transaction<void>(() async => throw StateError('body')),
+          throwsA(
+            isA<StateError>().having((e) => e.message, 'message', 'body'),
+          ),
+        );
+        await db.table('t').insert({'a': 1});
+      });
+      expect(await rows(), 1);
+    });
   });
 
   test('no connection: no rollback without a beginning', () async {
