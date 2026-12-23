@@ -7,6 +7,7 @@ import 'package:dartisan_cli/dartisan_cli.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
+import '../../daravel/test/support/temp_directory.dart';
 import 'support/workspace_package_config.dart';
 
 /// `dartisan check`: its steps in order, what each finds, what it skips and
@@ -27,7 +28,7 @@ void main() {
     Directory(p.join(root.path, 'bootstrap')).createSync();
     dart = _Dart();
   });
-  tearDown(() => root.deleteSync(recursive: true));
+  tearDown(() => deleteTempDirectory(root));
 
   Future<(int, String)> check(
     List<String> args, {

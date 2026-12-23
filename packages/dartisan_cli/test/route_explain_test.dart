@@ -239,7 +239,7 @@ void main() {
     setUp(() {
       dir = Directory.systemTemp.createTempSync('route_explain_');
       file = p.join(dir.path, 'report');
-      addTearDown(() => dir.deleteSync(recursive: true));
+      addTearDown(() => deleteTempDirectory(dir));
     });
 
     test('with --json: what the application writes goes to stderr, as '
@@ -393,7 +393,7 @@ void main() {
     ]) {
       test(name, () async {
         final dir = Directory.systemTemp.createTempSync('route_explain_');
-        addTearDown(() => dir.deleteSync(recursive: true));
+        addTearDown(() => deleteTempDirectory(dir));
         final file = File(p.join(dir.path, 'report'))
           ..writeAsStringSync('the report of before');
         final (code, _, _) = await explain([

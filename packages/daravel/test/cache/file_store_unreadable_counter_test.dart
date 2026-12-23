@@ -1,3 +1,6 @@
+@OnPlatform({'windows': Skip('links need rights on Windows')})
+library;
+
 import 'dart:convert';
 import 'dart:io';
 
