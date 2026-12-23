@@ -142,7 +142,10 @@ void main() {
           (scope) {
             expect(c.currentScope, same(scope));
             expect(Zone.current[#mine], 'mine');
-            scope.onDispose(() => events.add('disposed'));
+            scope.onDispose(() {
+              expect(Zone.current[#mine], 'mine');
+              events.add('disposed');
+            });
             return body(scope);
           },
           onUncaughtError: (error, _) => events.add('uncaught $error'),

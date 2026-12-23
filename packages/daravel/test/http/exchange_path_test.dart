@@ -385,6 +385,34 @@ void main() {
     }
   });
 
+  test('a turn ends with the handler, not with the write', () async {
+    await serve(
+      options: const ServeOptions(
+        host: '127.0.0.1',
+        port: 0,
+        handleSignals: false,
+        engine: 'steps',
+        maxConcurrency: 1,
+        drainGrace: Duration.zero,
+      ),
+    );
+    handlers = {'ready': (_) => 'a', 'later': (_) => later(() => 'a')};
+    for (final name in handlers.keys) {
+      events.clear();
+      final written = Completer<void>();
+      transport.onExchange(
+        _Exchange(events, 'GET', '/$name')..written = written.future,
+      );
+      await pumpEventQueue();
+      expect(events, ['handler', 'respond 200 a'], reason: name);
+      send('/ready');
+      expect(events.skip(2), ['handler', 'respond 200 a'], reason: name);
+      written.complete();
+      await pumpEventQueue();
+      expect(engine.inFlight, 0);
+    }
+  });
+
   test('a stop waits for the work after the answer', () async {
     await serve();
     final hold = Completer<void>();
