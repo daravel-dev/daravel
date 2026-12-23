@@ -11,6 +11,7 @@ import '../foundation/container.dart';
 import '../foundation/drain.dart';
 import 'request.dart';
 import 'response.dart';
+import 'transport_handshake.dart';
 
 /// One server-sent event (Laravel's `StreamedEvent`): [event] defaults to
 /// `update` as in Laravel's `response()->eventStream()`; [data] that is not
@@ -935,18 +936,8 @@ typedef WebSocketHandler = FutureOr<void> Function(
 /// Whether [request] asks to switch to the WebSocket protocol: GET over
 /// HTTP/1.1, one `Upgrade: websocket` value, and an `upgrade` token in any
 /// `Connection` line. Handshake keys and versions are checked separately.
-bool isWebSocketUpgrade(Request request) {
-  if (request.originalMethod != 'GET' || request.protocolVersion != '1.1') {
-    return false;
-  }
-  final upgrade = request.headers.all('upgrade');
-  return upgrade.length == 1 &&
-      upgrade.single.toLowerCase() == 'websocket' &&
-      request.headers
-          .all('connection')
-          .any(
-            (line) => line
-                .split(',')
-                .any((token) => token.trim().toLowerCase() == 'upgrade'),
-          );
-}
+bool isWebSocketUpgrade(Request request) => asksForWebSocket(
+  request.originalMethod,
+  request.protocolVersion,
+  request.headers,
+);

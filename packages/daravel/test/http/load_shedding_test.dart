@@ -700,14 +700,20 @@ void main() {
       final response = await getLagged('/fast');
       expect(response.statusCode, 200);
       await response.drain<void>();
-      Future<void> turn(int ms) async {
+      void block(int ms) {
         final blocked = Stopwatch()..start();
         while (blocked.elapsedMilliseconds < ms) {}
+      }
+
+      Future<void> turn(int ms) async {
+        block(ms);
         // Long enough for the tick that fell due to be told, and to run.
         await Future<void>.delayed(const Duration(milliseconds: 1));
       }
 
-      await turn(2400);
+      block(2400);
+      // Before the loop goes on: of the ticks that fell due one is late, and
+      // one after it may be on time already.
       expect(lagged.queueDelay, greaterThan(const Duration(milliseconds: 500)));
       // An average would have 250 ms left.
       for (var n = 0; n < 3; n++) {

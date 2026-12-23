@@ -6,7 +6,7 @@ import 'connection_waits_slot.dart';
 /// pool: the handler limit of `HTTP_MAX_CONCURRENCY=auto`, which counts
 /// the handlers of its worker that wait for one right now, and
 /// `HTTP_MAX_QUEUE_DELAY`, which refuses requests while a pool gives nobody
-/// a connection.
+/// a connection, or too few for its line.
 ///
 /// A pooled database driver reports every connection it asks its pool for:
 ///
@@ -50,7 +50,8 @@ abstract interface class ConnectionWaits {
   /// counts.
   ///
   /// Throws a `PoolExhaustedException` when the request is refused: it has
-  /// had no connection yet, and the pool has given none to anybody for longer
-  /// than `HTTP_MAX_QUEUE_DELAY`. So call it before the pool is asked.
+  /// had no connection yet, and by the pace at which the pool gives them it
+  /// would wait for longer than `HTTP_MAX_QUEUE_DELAY`. So call it before the
+  /// pool is asked.
   void Function({required bool connected}) begin(Object pool, int connections);
 }
