@@ -23,12 +23,20 @@ final class SqlGate {
   /// Statements that match it fail, as with a database that is away.
   Pattern? failing;
 
-  /// The statements that ran, with those of transactions.
+  /// The answer of the next statement that matches it is lost: it ran.
+  Pattern? losing;
+
+  /// The statements that ran.
   final List<String> statements = [];
 
   Future<T> _pass<T>(String sql, Future<T> Function() run) async {
     if (failing case final pattern? when sql.contains(pattern)) {
       throw StateError('The database is away.');
+    }
+    if (losing case final pattern? when sql.contains(pattern)) {
+      losing = null;
+      await run();
+      throw StateError('The connection is gone.');
     }
     final at = _holds.indexWhere((hold) => sql.contains(hold.pattern));
     if (at < 0) {
@@ -308,6 +316,35 @@ void clusterRaceTests(RacingOpener open) {
       expect(await rows(), 0);
     });
 
+    test('says that a member left who was deleted before the join was '
+        'answered', () async {
+      final (a, gate) = await server('a');
+      final (b, _) = await steady('b');
+      await silence('a');
+      // It has read the members, itself among them.
+      final read = gate.hold(
+        RegExp('^select.*broadcast_members.*order by', caseSensitive: false),
+        after: true,
+      );
+      final joined = join(a, '7.1', '7');
+      await read.reached;
+      await b.prune();
+      read.open();
+      expect((await joined)['added'], isTrue, reason: 'the clients are told');
+      expect(await leave(a, '7.1'), {'removed': '7'});
+      expect(await leave(a, '7.1'), {'removed': null});
+    });
+
+    test('says that a member left when the answer was lost and it tries '
+        'again', () async {
+      final (a, gate) = await server('a');
+      await join(a, '7.1', '7');
+      gate.losing = RegExp('^delete.*broadcast_members', caseSensitive: false);
+      await expectLater(leave(a, '7.1'), throwsStateError);
+      expect(await rows(), 0);
+      expect(await leave(a, '7.1'), {'removed': '7'});
+    });
+
     test('does not put back who leaves meanwhile', () async {
       final (a, gate) = await server('a');
       await join(a, '7.1', '7');
@@ -319,7 +356,7 @@ void clusterRaceTests(RacingOpener open) {
       final writes = gate.hold('begin');
       final beaten = a.beat();
       await writes.reached;
-      expect((await leave(a, '7.1'))! as Map, {'removed': null});
+      expect(await leave(a, '7.1'), {'removed': '7'}, reason: 'as they know');
       writes.open();
       await beaten;
       expect(await users(b), ['8']);

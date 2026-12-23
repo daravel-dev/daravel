@@ -213,6 +213,35 @@ void _suite(String url, {required bool cluster}) {
     });
 
     if (!cluster) {
+      test('says that a member left who was dropped before the join was '
+          'answered', () async {
+        final (a, proxy) = await server('a');
+        final (b, _) = await steady('b');
+        await silence('a');
+        // It has read the members, itself among them.
+        final read = proxy!.hold(RegExp('^HGETALL'), after: true);
+        final joined = join(a, '7.1', '7');
+        await read.reached;
+        await users(b);
+        read.open();
+        expect((await joined)['added'], isTrue, reason: 'they are told');
+        expect(await leave(a, '7.1'), {'removed': '7'});
+        expect(await leave(a, '7.1'), {'removed': null});
+      });
+
+      test('says that a member left when the answer was lost and it tries '
+          'again', () async {
+        final (a, proxy) = await server('a');
+        await join(a, '7.1', '7');
+        final deleted = proxy!.hold(RegExp('^HDEL'), after: true);
+        final lost = expectLater(leave(a, '7.1'), throwsA(anything));
+        await deleted.reached;
+        proxy.drop();
+        await lost;
+        expect(await keys('members:'), isEmpty);
+        expect(await leave(a, '7.1'), {'removed': '7'});
+      });
+
       test('does not put back who leaves meanwhile', () async {
         final (a, proxy) = await server('a');
         await join(a, '7.1', '7');
@@ -339,6 +368,13 @@ final class _Proxy {
   /// The connection ends at a command that matches it.
   Pattern? cut;
 
+  /// Ends the connections there are.
+  void drop() {
+    for (final socket in _sockets) {
+      socket.destroy();
+    }
+  }
+
   /// Holds the next command that matches [pattern] and those after it, or
   /// with [after] its reply.
   _Hold hold(Pattern pattern, {bool after = false}) {
@@ -438,9 +474,7 @@ final class _Proxy {
 
   Future<void> close() async {
     await _listener.close();
-    for (final socket in _sockets) {
-      socket.destroy();
-    }
+    drop();
   }
 }
 

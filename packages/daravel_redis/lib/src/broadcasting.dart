@@ -172,7 +172,10 @@ return had
   Future<void> _restore() async {
     const many = 1000;
     for (final channel in _present.keys.toList()) {
-      final mine = [...?_present[channel]?.entries];
+      final mine = [
+        for (final entry in {...?_present[channel]}.entries)
+          if (!entry.value.left) entry,
+      ];
       for (var i = 0; i < mine.length; i += many) {
         final some = mine.sublist(i, min(i + many, mine.length));
         await _listed(
@@ -198,7 +201,7 @@ return had
         );
         // Those that left as they were written.
         for (final MapEntry(key: socket) in some) {
-          if (_present[channel]?[socket] == null) {
+          if (_present[channel]?[socket]?.left ?? true) {
             final left = await _leave(channel, socket);
             if (left['removed'] case final String userId) {
               await client.publish(
@@ -701,17 +704,25 @@ return {1, previous}
   }
 
   Future<Map<String, Object?>> _leave(String channel, String socket) async {
-    _forget(channel, socket); // first: [_restore] may be about to write it
+    // Remembered until it is done: an entry that is not there was dropped
+    // with those of a server taken for dead, or by a try whose answer was
+    // lost, and the clients may show the user still.
+    final known = _present[channel]?[socket]?..left = true;
     final raw = await client.command(['HGET', _members(channel), socket]);
-    if (raw is! String) {
+    if (raw is! String && known == null) {
       return {'removed': null};
     }
-    await client.command(['HDEL', _members(channel), socket]);
+    if (raw is String) {
+      await client.command(['HDEL', _members(channel), socket]);
+    }
     final members = await _live(channel);
     if (members.isEmpty) {
       await _unlist(channel);
     }
-    final userId = _Member.decode(socket, raw).userId;
+    _forget(channel, socket);
+    final userId = raw is String
+        ? _Member.decode(socket, raw).userId
+        : known?.userId;
     return {
       // The user's last connection on any server.
       'removed': userId != null && !members.any((m) => m.userId == userId)
@@ -723,11 +734,14 @@ return {1, previous}
 
 /// A connection on a channel, as [RedisChannelState] keeps it.
 final class _Present {
-  const _Present(this.userId, this.userInfo, this.order);
+  _Present(this.userId, this.userInfo, this.order);
 
   final String? userId;
   final Object? userInfo;
   final int order;
+
+  /// Whether it is leaving: it is not put back.
+  bool left = false;
 }
 
 final class _Member {

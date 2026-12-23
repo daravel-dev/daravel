@@ -164,13 +164,14 @@ final class DatabaseChannelState implements ChannelState {
         // No row, or on MySQL one that holds this very second.
         await servers.update({'seen_at': seen}) == 0 &&
             !await servers.exists()) {
-      if (before != null || _present.isNotEmpty) {
-        _lose();
-      }
       await _table('broadcast_servers').upsert(
         <String, Object?>{'server': _life, 'seen_at': seen},
         const ['server'],
       );
+      // Only now: a connection written until then may be deleted yet.
+      if (before != null || _present.isNotEmpty) {
+        _lose();
+      }
     } else if (seen - before >= 2 * liveness.inSeconds) {
       // Long enough to be buried. A server of 1.32 may have deleted the
       // members and left the heartbeat, as it came just then.
@@ -200,7 +201,8 @@ final class DatabaseChannelState implements ChannelState {
     final mine = [
       for (final MapEntry(key: channel, value: sockets) in _present.entries)
         for (final MapEntry(key: socket, value: present) in sockets.entries)
-          (channel: channel, socket: socket, present: present),
+          if (!present.left)
+            (channel: channel, socket: socket, present: present),
     ];
     if (mine.isEmpty) {
       return;
@@ -214,6 +216,7 @@ final class DatabaseChannelState implements ChannelState {
     final missing = [
       for (final one in mine)
         if (!there.contains((one.channel, one.socket)) &&
+            !one.present.left &&
             identical(_present[one.channel]?[one.socket], one.present))
           one,
     ];
@@ -242,7 +245,7 @@ final class DatabaseChannelState implements ChannelState {
       );
       // Those that left as they were written.
       for (final (:channel, :socket, present: _) in some) {
-        if (_present[channel]?[socket] == null) {
+        if (_present[channel]?[socket]?.left ?? true) {
           final left = await _leave(channel, socket);
           if (left['removed'] case final String userId) {
             await _tell([(channel, _memberRemoved(channel, userId))]);
@@ -625,19 +628,23 @@ final class DatabaseChannelState implements ChannelState {
           .where('server', _life);
 
   Future<Map<String, Object?>> _leave(String channel, String socket) async {
-    _forget(channel, socket); // first: [_restore] may be about to write it
+    // Remembered until it is done: a row that is not there was deleted with
+    // those of a server taken for dead, or by a try whose answer was lost,
+    // and the clients may show the user still.
+    final known = _present[channel]?[socket]?..left = true;
     final row = await _mine(channel, socket).first();
-    if (row == null) {
-      return {'removed': null};
+    if (row != null) {
+      // Every row of it: rows written twice before this fix go too.
+      await _mine(channel, socket).delete();
     }
-    // Every row of it: rows written twice before this fix go too.
-    await _mine(channel, socket).delete();
-    final userId = row['user_id'];
+    final userId = row == null ? known?.userId : row['user_id'];
     if (userId == null) {
+      _forget(channel, socket);
       return {'removed': null};
     }
     final others = (await _members(channel))
         .where((other) => '${other['user_id']}' == '$userId');
+    _forget(channel, socket);
     return {
       // The user's last connection on any server.
       'removed': others.isEmpty ? '$userId' : null,
@@ -663,10 +670,13 @@ final class DatabaseChannelState implements ChannelState {
 /// A connection on a channel, as [DatabaseChannelState] keeps it: the user on
 /// a presence channel, and the JSON of the user info.
 final class _Present {
-  const _Present(this.userId, this.userInfo);
+  _Present(this.userId, this.userInfo);
 
   final String? userId;
   final String? userInfo;
+
+  /// Whether it is leaving: it is not put back.
+  bool left = false;
 }
 
 /// Relays the Pusher server's frames between servers through the database
