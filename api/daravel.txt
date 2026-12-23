@@ -12636,7 +12636,7 @@ member QueryException.sql field final String
 member QueryException.toString method -> String
 member QueryExceptionExecutor.connectionName field final String
 member QueryExceptionExecutor.dialect getter -> SqlDialect
-member QueryExceptionExecutor.errors field final QueryErrors?
+member QueryExceptionExecutor.errors getter -> QueryErrors?
 member QueryExceptionExecutor.execute method -> Future<int>
 member QueryExceptionExecutor.execute(0) required String
 member QueryExceptionExecutor.execute(1) optional List<Object?> = const <Object?>[]
@@ -12649,7 +12649,7 @@ member QueryExceptionExecutor.select(0) required String
 member QueryExceptionExecutor.select(1) optional List<Object?> = const <Object?>[]
 member QueryExceptionExecutor.unprepared method -> Future<void>
 member QueryExceptionExecutor.unprepared(0) required String
-member QueryExceptionExecutor.unreachable field final UnreachableErrors?
+member QueryExceptionExecutor.unreachable getter -> UnreachableErrors?
 member QueryExecuted.bindings field final List<Object?>
 member QueryExecuted.connectionName field final String
 member QueryExecuted.poolWait field final Duration

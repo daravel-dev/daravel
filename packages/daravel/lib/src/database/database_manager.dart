@@ -593,14 +593,7 @@ final class DatabaseManager {
           this,
           executor,
           connectionName,
-          switch (_connections[connectionName]) {
-            final QueryErrors errors => errors,
-            _ => null,
-          },
-          unreachable: switch (_connections[connectionName]) {
-            final UnreachableErrors errors => errors,
-            _ => null,
-          },
+          _connections[connectionName],
           isInTransaction: level == null ? null : () => level.isAllOpen,
           onUnknown: _noteUnknown,
           onDone: isApart

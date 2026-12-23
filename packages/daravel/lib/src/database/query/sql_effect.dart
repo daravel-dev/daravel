@@ -88,8 +88,7 @@ abstract final class SqlEffect {
     SqlDialect dialect, {
     required bool isScript,
   }) {
-    if (!isScript &&
-        _onRows.contains(_plainWord.matchAsPrefix(sql)?[1]?.toLowerCase())) {
+    if (!isScript && _isPlainlyOnRows(sql)) {
       return TransactionEffect.none; // Nearly all, and some are long.
     }
     final (statements, :isCertain) = _read(sql, dialect);
@@ -120,7 +119,45 @@ abstract final class SqlEffect {
     return effects.reduce((a, b) => a.index > b.index ? a : b);
   }
 
-  static final RegExp _plainWord = RegExp(r'\s*([a-zA-Z]+)\b');
+  /// Whether the first word of [sql] is one of [_onRows], with nothing but
+  /// spaces before it. Asked for each statement of a transaction, so without a
+  /// regular expression; false says nothing.
+  static bool _isPlainlyOnRows(String sql) {
+    var at = 0;
+    while (at < sql.length && sql.codeUnitAt(at) <= 0x20) {
+      at++;
+    }
+    if (at == sql.length) {
+      return false;
+    }
+    return switch (sql.codeUnitAt(at) | 0x20) {
+      0x73 => _isWordAt(sql, at, 'select') || _isWordAt(sql, at, 'show'),
+      0x75 => _isWordAt(sql, at, 'update'),
+      0x69 => _isWordAt(sql, at, 'insert'),
+      0x64 => _isWordAt(sql, at, 'delete'),
+      0x77 => _isWordAt(sql, at, 'with'),
+      0x72 => _isWordAt(sql, at, 'replace'),
+      0x76 => _isWordAt(sql, at, 'values'),
+      0x6d => _isWordAt(sql, at, 'merge'),
+      _ => false,
+    };
+  }
+
+  /// Whether [word], in lower case, stands at [at] in any case, and a space
+  /// after it.
+  static bool _isWordAt(String sql, int at, String word) {
+    final end = at + word.length;
+    if (end >= sql.length || sql.codeUnitAt(end) > 0x20) {
+      return false;
+    }
+    for (var i = 0; i < word.length; i++) {
+      // Only a letter becomes a small letter by this bit.
+      if (sql.codeUnitAt(at + i) | 0x20 != word.codeUnitAt(i)) {
+        return false;
+      }
+    }
+    return true;
+  }
 
   /// That of the statement with [words], one of [sql].
   static TransactionEffect _effectOf(

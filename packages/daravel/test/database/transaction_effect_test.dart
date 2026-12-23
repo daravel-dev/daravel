@@ -120,6 +120,28 @@ void main() {
     check(TransactionEffect.rollsBack, my, ['ROLLBACK']);
   });
 
+  test('MySQL, the first word alone, however it is written', () {
+    for (final word in [
+      'select', 'show', 'with', 'values', 'insert', 'update', 'delete', //
+      'replace', 'merge',
+    ]) {
+      final capital = word.toUpperCase();
+      check(TransactionEffect.none, my, [
+        word,
+        '$capital 1',
+        '\r\n\t $capital\n1',
+        '$word(1)',
+        '$word/* it */ 1',
+      ]);
+      check(TransactionEffect.unknown, my, [
+        '${word}s 1',
+        '${word}_it 1',
+        '${word.substring(1)} 1',
+        '${word.substring(0, word.length - 1)} 1',
+      ]);
+    }
+  });
+
   test('MySQL, a script', () {
     check(TransactionEffect.none, my, isScript: true, [
       'UPDATE a SET b = 1; SELECT 1;',

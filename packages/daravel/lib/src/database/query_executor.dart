@@ -797,10 +797,11 @@ final class QueryExceptionExecutor
   QueryExceptionExecutor(
     this.inner,
     this.connectionName,
-    this.errors, {
-    this.unreachable,
+    this._errors, {
+    this._unreachable,
     this._isInTransaction,
   }) : manager = null,
+       _driver = null,
        _onUnknown = null,
        _onDone = null;
 
@@ -810,12 +811,12 @@ final class QueryExceptionExecutor
     this.manager,
     this.inner,
     this.connectionName,
-    this.errors, {
-    this.unreachable,
+    this._driver, {
     this._isInTransaction,
     this._onUnknown,
     this._onDone,
-  });
+  }) : _errors = null,
+       _unreachable = null;
 
   /// The `DatabaseManager` whose connection this is, when one made it.
   @internal
@@ -828,10 +829,22 @@ final class QueryExceptionExecutor
   final String connectionName;
 
   /// The driver's error classifier, when it has one.
-  final QueryErrors? errors;
+  QueryErrors? get errors => switch (_driver) {
+    final QueryErrors driver => driver,
+    _ => _errors,
+  };
+  final QueryErrors? _errors;
+
+  /// The driver of [manager]'s connection. What it can recognise is asked for
+  /// when a query fails, not for each one.
+  final Object? _driver;
 
   /// The driver, when it recognises a server that is out of reach.
-  final UnreachableErrors? unreachable;
+  UnreachableErrors? get unreachable => switch (_driver) {
+    final UnreachableErrors driver => driver,
+    _ => _unreachable,
+  };
+  final UnreachableErrors? _unreachable;
 
   @override
   SqlDialect get dialect => inner.dialect;

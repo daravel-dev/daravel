@@ -3145,26 +3145,16 @@ final class _MySqlExecutor
     } catch (error, stack) {
       return Future<T>.error(error, stack);
     }
-    if (!limited && timeout == null && !inTransaction) {
+    if (!limited && timeout == null) {
       return _connection
-          .execute(sql, values, false, null, true, rows)
+          .execute(sql, values, false, null, true, rows, isScript)
           .then(read);
     }
     final Future<my.IResultSet> running;
     final limit = _StatementLimit(this);
     // Always with [mayKill], also for the connection's own timeout: `execute`
     // would send its KILL to whichever server answers.
-    if (!limited && timeout == null) {
-      running = _connection.execute(
-        sql,
-        values,
-        false,
-        null,
-        true,
-        rows,
-        isScript,
-      );
-    } else if (limited || !serverSide) {
+    if (limited || !serverSide) {
       // Bounded from here also where the server bounds statements: its limit
       // is the session's, and MySQL's covers SELECT only. The client sends
       // KILL QUERY and hands the connection on when the statement has
