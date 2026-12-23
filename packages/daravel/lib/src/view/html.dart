@@ -288,7 +288,7 @@ HtmlDocument document(
   bodyAttributes: bodyAttributes,
 );
 
-/// Any element: `el('details', [...], attributes: {'open': true})`.
+/// Any element: `el('details', [...], null, null, {'open': true})`.
 Element el(
   String tag, [
   List<Object?> children = const [],
