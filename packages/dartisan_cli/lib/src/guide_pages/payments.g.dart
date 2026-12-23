@@ -202,9 +202,12 @@ Set each gateway's notification URL to `https://<your app>/payments/webhook/<gat
 5. **Matched to the payment on record.** An order can have two payments at
    Stripe or Xendit, for example when the answer to the first checkout was
    lost. When the other one is paid first, it takes the place of the one on
-   record. When it `failed` or `expired`, nothing changes. When both are paid,
-   the record stays, `PaymentPaidTwice` is dispatched and an error is logged:
-   refund one of them. Midtrans names a payment differently at the checkout and
+   record. When it `failed` or `expired`, nothing changes, unless the record has
+   no answer of its gateway yet: then the order alone decides. When both are
+   paid, the record stays, `PaymentPaidTwice` is dispatched and an error is
+   logged: refund one of them. The event can come more than once for one second
+   payment, so a listener that refunds must do so once for each
+   `event.checkoutReference`. Midtrans names a payment differently at the checkout and
    in the notification, so there the order alone decides, and also for a
    gateway of your own unless its events set `checkoutReference`.
 

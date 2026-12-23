@@ -13,7 +13,7 @@
 ### Fixed
 
 - `Payment.checkout` records the payment before it asks the gateway, and not only after the answer. A process that ended in between, or a gateway that answered too late, left a payment without a record, and its notifications were answered 409. A second attempt for such an order no longer makes a second Stripe session or Xendit invoice.
-- A notification about another Stripe session or Xendit invoice of the order than the one on record is no longer taken for that one. `failed` and `expired` change nothing; `paid`, for an order that is not, is recorded with the reference that was paid. When both were paid, the second was answered `unchanged` and nobody heard of it: now `PaymentPaidTwice` is dispatched and an error is logged. Midtrans names a payment differently in both places, so nothing changes there.
+- A notification about another Stripe session or Xendit invoice of the order than the one on record is no longer taken for that one. `failed` and `expired` change nothing; `paid`, for an order that is not, is recorded with the reference that was paid. When both were paid, the second was answered `unchanged` and nobody heard of it: now `PaymentPaidTwice` is dispatched and an error is logged; it can come more than once for one second payment. Midtrans names a payment differently in both places, so nothing changes there.
 - A notification with another amount or currency leaves an error in the log, beside `PaymentAmountMismatch`.
 - `dartisan payment:check` no longer ends a payment that began while it judged the attempt before.
 

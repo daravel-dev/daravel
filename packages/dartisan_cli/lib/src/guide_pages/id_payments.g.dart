@@ -215,9 +215,12 @@ Atur URL notifikasi setiap gateway ke `https://<aplikasi Anda>/payments/webhook/
    pembayaran di Stripe atau Xendit, misalnya karena jawaban checkout pertama
    hilang. Bila pembayaran yang lain dibayar lebih dulu, pembayaran itu
    menggantikan yang ada di catatan. Bila yang lain itu `failed` atau `expired`,
-   tidak ada yang berubah. Bila keduanya dibayar, catatannya tetap,
+   tidak ada yang berubah, kecuali catatannya belum punya jawaban gateway: saat
+   itu hanya order yang menentukan. Bila keduanya dibayar, catatannya tetap,
    `PaymentPaidTwice` dikirim, dan sebuah error masuk ke log: kembalikan uang
-   salah satunya. Midtrans menamai pembayaran secara berbeda saat checkout dan di
+   salah satunya. Event ini bisa datang lebih dari sekali untuk satu pembayaran
+   kedua, jadi listener yang mengembalikan uang harus melakukannya sekali saja
+   untuk tiap `event.checkoutReference`. Midtrans menamai pembayaran secara berbeda saat checkout dan di
    notifikasinya, jadi di sana hanya order yang menentukan. Begitu juga gateway
    buatan Anda sendiri, kecuali event-nya mengisi `checkoutReference`.
 

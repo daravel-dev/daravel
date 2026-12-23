@@ -280,7 +280,9 @@ final class PaymentPaid {
 
 /// Money came in twice for one order: [event] says that another payment than
 /// the one on record is paid, and the order was paid already. The record stays
-/// as it was. Somebody has to give one of the two back.
+/// as it was. Somebody has to give one of the two back. It can come more than
+/// once for one second payment: a listener that refunds does so once for each
+/// [PaymentEvent.checkoutReference].
 final class PaymentPaidTwice {
   /// Dispatched when a second payment of the order of [payment] is paid.
   const PaymentPaidTwice(this.payment, this.event);
