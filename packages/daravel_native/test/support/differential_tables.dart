@@ -1,5 +1,5 @@
-// The two tables of the differential tests: what the core does otherwise
-// than dart:io on purpose, and what it should not do (findings).
+// The table of the differential tests: what the core does otherwise than
+// dart:io on purpose. What it does not know is a failure.
 import 'dart:convert';
 
 import 'differential_cases.dart';
@@ -159,43 +159,19 @@ final class Reason {
   final bool Function(Sent sent, Difference difference) fits;
 }
 
-/// A difference against the rule of these tests.
-final class Finding extends Reason {
-  const Finding(
-    this.number,
-    super.name,
-    super.why,
-    super.fits, {
-    required this.cases,
-  });
-
-  final int number;
-
-  /// The fixed cases that show it, by name.
-  final Set<String> cases;
-}
-
 final RegExp _methodOnly = RegExp(r"^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$");
 final RegExp _control = RegExp('[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]');
 
 bool _refuses(Difference d) => d.kind == Kind.refusesMore;
 
-/// Whether the core took chunks that dart:io failed on: it served the
+/// Whether the core took a body that dart:io failed on: it served the
 /// request, waits for more of it, or answered it while dart:io, whose
 /// application did not read the body, broke off before or in its answer.
-bool _takesChunks(Difference d) =>
+bool _takesBody(Difference d) =>
     const {Kind.acceptsMore, Kind.waits}.contains(d.kind) ||
     d.kind == Kind.answer &&
         (d.ioAnswer?.isCutOff ?? true) &&
         !(d.coreAnswer?.isCutOff ?? true);
-
-/// Headers that dart:io keeps the last of, however many were sent.
-const Set<String> _lastOnly = {
-  'content-type',
-  'date',
-  'expires',
-  'if-modified-since',
-};
 
 /// Every intended difference. The first ones are how the core refuses, the
 /// next what it refuses and dart:io does not, the last what the
@@ -342,30 +318,16 @@ final List<Reason> intended = [
         sent.target.contains('ignore'),
   ),
   Reason(
-    'headers counted as sent',
-    'dart:io keeps the last of these headers only, so the limits see one.',
-    (sent, d) =>
-        _refuses(d) &&
-        d.coreAnswer?.status == 431 &&
-        _lastOnly.any((name) => sent.values(name).length > 1),
-  ),
-  Reason(
-    'values as received',
+    'a length as received',
     'ServerTransportExchange.headers: each value as received. dart:io '
-        'splits Connection into its words and writes a length without its '
-        'zeros.',
+        'writes a length without its zeros.',
     (sent, d) {
-      if (d.kind != Kind.headers) return false;
+      if (d.kind != Kind.headers || d.header != 'content-length') return false;
       final io = d.io!.headers[d.header] ?? const [];
       final core = d.core!.headers[d.header] ?? const [];
-      return switch (d.header) {
-        'connection' => _words(io).join(',') == _words(core).join(','),
-        'content-length' =>
-          io.length == 1 &&
-              core.length == 1 &&
-              int.parse(io.single) == int.parse(core.single),
-        _ => false,
-      };
+      return io.length == 1 &&
+          core.length == 1 &&
+          int.parse(io.single) == int.parse(core.single);
     },
   ),
   Reason(
@@ -377,6 +339,65 @@ final List<Reason> intended = [
         sent.isHttp10 &&
         d.ioAnswer?.version == '1.0' &&
         d.coreAnswer?.version == '1.1',
+  ),
+  Reason(
+    'the body of a request that asks for an upgrade',
+    'RFC 9110, 7.8 and RFC 9112, 6.3: a request has the body its head '
+        'names, whatever it asks for, and a server may ignore the Upgrade. '
+        'So the core reads the body, and the next request where it begins. '
+        'For dart:io the connection is no longer HTTP once Connection says '
+        'upgrade: no body, no next request.',
+    (sent, d) =>
+        sent.asksToUpgrade &&
+        switch (d.kind) {
+          Kind.body => d.io!.body == '',
+          // Read ahead of its turn behind two requests, dart:io drops it.
+          Kind.acceptsMore =>
+            d.at > sent.before || sent.before > 1 && d.io == null,
+          // It waits for the body that dart:io does not look for.
+          Kind.waits => d.at > sent.before || d.io?.body == '' && sent.hasBody,
+          Kind.goesOn => d.at > sent.before,
+          Kind.refusesMore => d.io?.body == '' && sent.hasBody,
+          _ => false,
+        },
+  ),
+  Reason(
+    'a length from 10^15 on of a body nobody reads',
+    'dart:io does not read a length of 16 digits. The core gives the '
+        'application the request; when it answers without the body, the '
+        'connection closes and nothing is read on ("a length that nobody '
+        'reads" in differential_test.dart). HTTP_MAX_BODY refuses it before.',
+    (sent, d) =>
+        _takesBody(d) &&
+        sent
+            .values('content-length')
+            .any(
+              (v) =>
+                  (BigInt.tryParse(v.trim()) ?? BigInt.zero) >=
+                  BigInt.from(10).pow(15),
+            ),
+  ),
+  Reason(
+    'a URL counts without its scheme and host',
+    'HTTP_MAX_HEADER_BYTES counts a target that is a whole URL without '
+        'them; the host counts in Host. Said in the guide.',
+    (sent, d) =>
+        d.kind == Kind.acceptsMore &&
+        d.at == sent.before &&
+        d.ioAnswer?.status == 431 &&
+        sent.target.contains('://'),
+  ),
+  Reason(
+    'the connection goes on',
+    'RFC 9112, 9.3: keep-alive on HTTP/1.0 may be granted, and after chunks '
+        'that the core read to their end the next request begins where they '
+        'end, whether the application read them or not. dart:io closes '
+        'after both.',
+    (sent, d) =>
+        const {Kind.acceptsMore, Kind.waits, Kind.goesOn}.contains(d.kind) &&
+        d.at > sent.before &&
+        (sent.isHttp10 && sent.connection.contains('keep-alive') ||
+            sent.isChunked && sent.target.contains('ignore')),
   ),
   Reason(
     '100 Continue',
@@ -391,146 +412,6 @@ final List<Reason> intended = [
   ),
 ];
 
-/// What is against the rule, worst first. A fixed case that shows one is
-/// skipped with its number ([findingOf]); the generated run counts them.
-final List<Finding> findings = [
-  Finding(
-    1,
-    'the body of a request that asks for an upgrade',
-    'native/src/http1.rs, head: Connection: upgrade means nothing to the '
-        'core, so it reads the body and the next request. For dart:io the '
-        'connection is no longer HTTP: no body, no next request.',
-    (sent, d) =>
-        sent.asksToUpgrade &&
-        switch (d.kind) {
-          Kind.body => d.io!.body == '',
-          // Read ahead of its turn behind two requests, dart:io drops it.
-          Kind.acceptsMore =>
-            d.at > sent.before || sent.before > 1 && d.io == null,
-          // It waits for the body that dart:io does not look for.
-          Kind.waits => d.at > sent.before || d.io?.body == '' && sent.hasBody,
-          Kind.goesOn => d.at > sent.before,
-          Kind.refusesMore => d.io?.body == '' && sent.hasBody,
-          _ => false,
-        },
-    cases: const {
-      'h2c', 'upgrade without a handler, "Upgrade"', //
-      'upgrade without a handler, "upgrade"',
-      'upgrade without a handler, "x, upgrade"',
-      'upgrade without a handler, "keep-alive, Upgrade"',
-      'upgrade without a protocol', 'upgrade with a length',
-      'upgrade with a body that never comes',
-      'upgrade with chunks', 'WebSocket with a body',
-      'upgrade behind two requests',
-      'WebSocket without a key',
-    },
-  ),
-  Finding(
-    2,
-    'targets that begin with //',
-    'lib/src/core/transport.dart, _Exchange._uri: the target is parsed as '
-        '/.//x, a path; dart:io parses //x as an authority. So they differ '
-        'on .. and on capitals, and the core serves what dart:io refuses.',
-    (sent, d) =>
-        const {Kind.line, Kind.answer, Kind.acceptsMore}.contains(d.kind) &&
-        d.at == sent.before &&
-        sent.target.startsWith('//'),
-    cases: const {
-      'target //b/../first', 'target //b:x/y', 'target //[/x', //
-      'target //B/first', 'target //b:/first',
-    },
-  ),
-  Finding(
-    3,
-    'sizes that dart:io does not read',
-    'native/src/http1.rs, head (a length of 16 digits; transport_serving.dart '
-        'refuses from 2^53 on) and Chunked::feed, Part::Size (up to 2^60). '
-        'dart:io refuses a length from 10^15 and a chunk from 2^31 on.',
-    (sent, d) =>
-        _takesChunks(d) &&
-        (sent.chunks.contains(Odd.largeSize) ||
-            sent
-                .values('content-length')
-                .any(
-                  (v) =>
-                      (BigInt.tryParse(v.trim()) ?? BigInt.zero) >=
-                      BigInt.from(10).pow(15),
-                )),
-    cases: const {
-      'length 1000000000000000, not read', //
-      'length 9007199254740991, not read',
-    },
-  ),
-  Finding(
-    4,
-    'what the limits of a head count',
-    'daravel/lib/src/http/transport_serving.dart, _handleExchange: an '
-        'absolute target counts without its scheme and authority, and '
-        'Connection as one header; on dart:io the whole target and each '
-        'word count.',
-    (sent, d) =>
-        d.kind == Kind.acceptsMore &&
-        d.at == sent.before &&
-        d.ioAnswer?.status == 431 &&
-        (sent.target.contains('://') || sent.connection.length > 1),
-    cases: const {
-      'absolute target of 393',
-      'absolute target of 399',
-      'absolute target of 400', //
-      '12 words of connection',
-    },
-  ),
-  Finding(
-    5,
-    'a header sent twice of which dart:io knows one',
-    'lib/src/core/transport.dart, _Exchange.read: headers.add for every '
-        'line. dart:io keeps the last Content-Type, Date, Expires and '
-        'If-Modified-Since; with the core Headers.first gives the first.',
-    (sent, d) {
-      if (d.kind != Kind.headers || !_lastOnly.contains(d.header)) {
-        return false;
-      }
-      final io = d.io!.headers[d.header], core = d.core!.headers[d.header];
-      return io?.length == 1 &&
-          core != null &&
-          core.length > 1 &&
-          core.last == io!.single;
-    },
-    cases: const {
-      'two content types', 'two dates', 'expires twice', //
-      'if-modified-since twice',
-    },
-  ),
-  Finding(
-    6,
-    'the connection goes on',
-    'native/src/http1.rs, head, and http.rs, answer: keep-alive is granted '
-        'on HTTP/1.0, and after chunks that the application did not read '
-        'but that came with their head. dart:io closes after both.',
-    (sent, d) =>
-        const {Kind.acceptsMore, Kind.waits, Kind.goesOn}.contains(d.kind) &&
-        d.at > sent.before &&
-        (sent.isHttp10 && sent.connection.contains('keep-alive') ||
-            sent.isChunked && sent.target.contains('ignore')),
-    cases: const {
-      'HTTP/1.0 keep-alive', 'HTTP/1.0 with a length', 'HEAD on HTTP/1.0', //
-      'chunks, not read', 'chunk of 47, not read', 'chunk of 48, not read',
-      'chunk of 49, not read',
-    },
-  ),
-];
-
-/// The finding that the fixed case [name] shows, or `null`.
-int? findingOf(String name) =>
-    findings.where((one) => one.cases.contains(name)).firstOrNull?.number;
-
-String _wordsOf(String value) => value.trim();
-List<String> _words(List<String> values) => [
-  for (final value in values)
-    for (final word in value.split(','))
-      if (_wordsOf(word).isNotEmpty) _wordsOf(word),
-];
-
 bool _isUtf8(String text) {
   try {
     utf8.decode(latin1.encode(text));
@@ -540,15 +421,13 @@ bool _isUtf8(String text) {
   }
 }
 
-/// Why [difference] is there, or `null` when no table knows it. An intended
-/// one comes first: a finding never hides behind it, as each names the kind
-/// of difference it explains.
+/// Why [difference] is there, or `null` when the table does not know it.
 Reason? reasonFor(Sent sent, Difference difference) {
   // The plain requests in front are read alike, whatever follows them.
   if (difference.kind != Kind.goAhead && difference.at < sent.before) {
     return null;
   }
-  for (final reason in [...intended, ...findings]) {
+  for (final reason in intended) {
     if (reason.fits(sent, difference)) return reason;
   }
   return switch (sent.next) {

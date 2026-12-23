@@ -30,8 +30,6 @@ final class Verdict {
 
   /// Bytes and both sides, for a message.
   final String story;
-
-  Iterable<Finding> get findings => reasons.whereType<Finding>();
 }
 
 /// The same application on both engines.

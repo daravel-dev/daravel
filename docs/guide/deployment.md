@@ -1300,7 +1300,8 @@ counts WebSockets too. What it does otherwise, on purpose:
   with LF alone; a control character in a chunk's extension, or a chunk size
   line over 1 KB; a target that is a whole URL (`GET http://a/ HTTP/1.1`) of
   another host or port than `Host` names, with a user in it, or of another
-  scheme than `http` and `https`. Two readers of such a request can disagree on
+  scheme than `http` and `https`; a list in `Transfer-Encoding` with an empty
+  element; chunks on HTTP/1.0. Two readers of such a request can disagree on
   what it says, which is how a request is smuggled past a proxy. A health check
   that speaks HTTP/1.1 has to send `Host`.
 - **What it refuses itself does not reach the application**: such a `400`, the
@@ -1308,12 +1309,20 @@ counts WebSockets too. What it does otherwise, on purpose:
   `431` for a head far over the limits have no log line and are not counted.
 - **A client that sends nothing of a request body** for `HTTP_REQUEST_TIMEOUT`
   gets a `408`, also when the route has a longer timeout or none. After that,
-  or after a chunk that makes no sense, a handler has as long as
-  `HTTP_NATIVE_SEND_TIMEOUT` to answer before the connection closes.
+  or after a chunk that makes no sense, a handler has once more as long to
+  answer before the connection closes.
 - **A client that takes nothing of its answer** for `HTTP_NATIVE_SEND_TIMEOUT`
   (60 seconds) is disconnected; one that reads slowly is not. `dart:io` waits
   for ever, with the answer in memory.
 - **After a `413` the connection closes**, always.
+- **`Connection: upgrade` changes nothing about the body.** A request that asks
+  for an upgrade the route does not make is read like any other, and the
+  connection goes on; `dart:io` gives the route no body, answers and closes.
+- **The connection goes on** after a request of HTTP/1.0 with `Connection:
+  keep-alive`, and after a chunked body that came with its head and that the
+  route did not read. `dart:io` closes it.
+- **The limit on the head** (`HTTP_MAX_HEADER_BYTES`) counts a target that is a
+  whole URL without its scheme and host.
 - **A response held in memory counts as sent** once the core has it, so a
   client that leaves before it read the answer is not a failed write.
 - **A burst that is read in one go is admitted together**, so

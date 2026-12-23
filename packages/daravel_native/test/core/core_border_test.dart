@@ -13,6 +13,7 @@ import 'dart:typed_data';
 
 import 'package:daravel/daravel.dart';
 import 'package:daravel_native/native_core.dart';
+import 'package:daravel_native/src/core/stream_socket.dart';
 import 'package:test/test.dart';
 
 import '../support/backend.dart';
@@ -178,6 +179,22 @@ void main() {
       CoreSocket.connect(own, '127.0.0.1', 1).timeout(_soon),
       closed,
     );
+  });
+
+  test('a core of its own ends with the last connection it upgraded', () async {
+    await serve((_) {});
+    final own = NativeCore.forServer()!;
+    expect(own.isShared, isFalse);
+    final peer = await ServerSocket.bind('127.0.0.1', 0);
+    addTearDown(peer.close);
+    peer.listen((client) => addTearDown(client.destroy));
+    final socket = await CoreSocket.connect(own, '127.0.0.1', peer.port);
+    own.closeWhenIdle();
+    await Future<void>.delayed(Duration.zero);
+    expect(own.isClosed, isFalse);
+    await socket.close();
+    await Future<void>.delayed(Duration.zero);
+    expect(own.isClosed, isTrue);
   });
 
   test('a stream that delivers much before listen returns waits for the '
@@ -380,7 +397,7 @@ void main() {
       return say(server.port, get);
     }
 
-    test('that cannot be listened to', () async {
+    test('that cannot be listened to: the next one goes out', () async {
       Object? failed;
       final read = Stream.value(utf8.encode('x'))..drain<void>().ignore();
       final got = await upgraded((socket) async {
@@ -389,9 +406,10 @@ void main() {
         } on StateError catch (error) {
           failed = error;
         }
+        await socket.addStream(Stream.value(utf8.encode('next')));
       });
       expect(failed, isStateError);
-      expect(got, isEmpty);
+      expect(got, 'next');
     });
 
     test('that speaks after its end', () async {
@@ -409,6 +427,72 @@ void main() {
         await added;
       });
       expect(got, '123');
+    });
+  });
+
+  test('a name with an address of an interface is dart:io\'s', () async {
+    // Which one a scope names, only that can say to the system.
+    for (final (address, isCore) in [
+      (InternetAddress('::1'), true),
+      (InternetAddress('fe80::1%1'), false),
+    ]) {
+      final asked = <String>[];
+      Object? how;
+      try {
+        final socket = await CoreSocket.connect(
+          core,
+          'db.local',
+          1,
+          timeout: const Duration(seconds: 1),
+          lookup: (host) async {
+            asked.add(host);
+            return [address];
+          },
+          otherwise: (host, port, {timeout}) {
+            how = host;
+            return Future.error(const SocketException('for the test'));
+          },
+        );
+        await socket.close();
+      } on SocketException {
+        // Nobody listens.
+      }
+      expect(asked, ['db.local']);
+      expect(how, isCore ? isNull : 'db.local');
+    }
+  });
+
+  group('a stream to a socket that is gone', () {
+    /// A socket whose peer reads nothing.
+    Future<(RawSocket, Socket)> pair() async {
+      final peer = await ServerSocket.bind('127.0.0.1', 0);
+      addTearDown(peer.close);
+      peer.listen((client) {
+        addTearDown(client.destroy);
+        client.listen((_) {}, onError: (Object _) {}).pause();
+      });
+      final raw = await CoreSocket.connect(core, '127.0.0.1', peer.port);
+      return (raw, StreamSocket(raw));
+    }
+
+    test('ends once the socket closes without an error', () async {
+      final (raw, socket) = await pair();
+      final ends = socket.addStream(
+        Stream.fromIterable([for (var i = 0; i < 64; i++) Uint8List(1 << 20)]),
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      await raw.close();
+      await ends.timeout(_soon);
+    });
+
+    test('is not listened to', () async {
+      final (_, socket) = await pair();
+      socket.destroy();
+      var heard = 0;
+      final late = StreamController<List<int>>(onListen: () => heard++);
+      await socket.addStream(late.stream).timeout(_soon);
+      expect(heard, 0);
+      late.close().ignore();
     });
   });
 

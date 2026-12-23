@@ -40,6 +40,11 @@ const RESET: u32 = 104;
 /// How long the peer of a socket that Dart closed may take nothing of what
 /// waits.
 const LINGER: Duration = Duration::from_secs(10);
+/// How long a client whose connection was upgraded may send on once all is
+/// said. What it sends is read and dropped: a socket that closes with bytes
+/// unread answers with a reset, and then the last word (the CLOSE of a
+/// WebSocket) may be lost.
+const PARTING: Duration = Duration::from_secs(2);
 
 #[derive(PartialEq)]
 enum State {
@@ -67,6 +72,11 @@ struct Pipe {
     /// The peer has said its last.
     ended: bool,
     shut: bool,
+    /// The peer refused what came, or left without its end: an event said
+    /// so, and no later one will.
+    broken: bool,
+    /// [PARTING] runs.
+    parts: bool,
     tell: bool,
     /// It was a connection of HTTP.
     adopted: bool,
@@ -75,6 +85,11 @@ struct Pipe {
 impl Pipe {
     fn lane(&self) -> Lane {
         if self.adopted { Lane::Upgraded } else { Lane::Client }
+    }
+
+    /// Whether the peer may be sending still when Dart has said all.
+    fn may_send_on(&self) -> bool {
+        self.adopted && !self.ended
     }
 
     /// Sends what waits: whether the peer took any of it. If so, it has its
@@ -163,6 +178,8 @@ impl Pipes {
             ahead,
             ended: false,
             shut: false,
+                    broken: false,
+                    parts: false,
             tell: false,
             adopted: true,
         });
@@ -205,6 +222,8 @@ impl Pipes {
                     ahead: Vec::new(),
                     ended: false,
                     shut: false,
+                    broken: false,
+                    parts: false,
                     tell: false,
                     adopted: false,
                 });
@@ -264,12 +283,30 @@ impl Pipes {
     /// what was written.
     pub fn close(&mut self, id: u64, cx: &mut Cx) {
         let Some((k, p)) = self.find(id) else { return };
-        if p.state == State::Open && !p.out.is_empty() {
-            p.state = State::Closing;
-            p.ahead = Vec::new();
-            p.deadline = cx.now + LINGER;
-        } else {
+        if p.state != State::Open || p.out.is_empty() && !p.may_send_on() {
             self.drop(k, cx);
+            return;
+        }
+        p.state = State::Closing;
+        p.ahead = Vec::new();
+        p.deadline = cx.now + LINGER;
+        (p.paused, p.deaf) = (false, false);
+        if std::mem::take(&mut p.unread) {
+            cx.queue.push(p.lane(), Self::token(k).0);
+        }
+        if p.out.is_empty() {
+            self.part(k, cx);
+        }
+    }
+
+    /// All is said on a socket that Dart closed.
+    fn part(&mut self, k: usize, cx: &mut Cx) {
+        let Some(p) = self.list.get_mut(k).and_then(Option::as_mut) else { return };
+        if !p.may_send_on() {
+            self.drop(k, cx);
+        } else if !std::mem::replace(&mut p.parts, true) {
+            let _ = p.sock.shutdown(Shutdown::Write);
+            p.deadline = cx.now + PARTING;
         }
     }
 
@@ -315,15 +352,17 @@ impl Pipes {
             }
             cx.batch.told(OPENED, p.id, 0, &local);
         }
+        let broken = e.is_error() || e.is_write_closed();
+        // Once both sides ended, the last is what always comes. To send takes
+        // the error of the system.
+        p.broken |= broken && (!p.shut || !p.out.is_empty());
         if e.is_writable() {
             p.go_on(cx.now);
             Self::sent(p, cx.batch);
             if p.state == State::Closing && p.out.is_empty() {
-                self.drop(k, cx);
-                return;
+                self.part(k, cx);
             }
         }
-        let broken = e.is_error() || e.is_write_closed();
         if e.is_readable() || e.is_read_closed() || broken {
             self.readable(k, e.is_read_closed() || broken, cx);
         }
@@ -336,7 +375,7 @@ impl Pipes {
             && (p.deaf || p.ended || p.paused)
         {
             let error = p.sock.take_error().ok().flatten();
-            if p.deaf || !p.shut && (p.ended || p.paused) || p.paused && error.is_some() {
+            if p.deaf || p.broken || error.is_some() {
                 self.lost(k, ENDED, error.map_or(RESET, |e| code(&e)), cx);
             }
         }
@@ -371,12 +410,15 @@ impl Pipes {
                 Ok(0) => {
                     if p.state == State::Closing {
                         // It may still read what waits.
-                    } else if let Some(e) = p.sock.take_error().ok().flatten()
-                        && !p.shut
+                        p.ended = true;
+                        if p.out.is_empty() {
+                            self.drop(k, cx);
+                        }
+                    } else if let error = p.sock.take_error().ok().flatten()
+                        && (p.broken || error.is_some())
                     {
-                        // It ended, and then refused what came: the event of
-                        // that was spent while this waited its turn.
-                        return self.lost(k, ENDED, code(&e), cx);
+                        // It ended, and then refused what came.
+                        return self.lost(k, ENDED, error.map_or(RESET, |e| code(&e)), cx);
                     } else if !std::mem::replace(&mut p.ended, true) {
                         cx.batch.told(ENDED, p.id, 0, &[]);
                     }
@@ -401,6 +443,14 @@ impl Pipes {
                 Err(e) => return self.lost(k, ENDED, code(&e), cx),
             }
         }
+    }
+
+    pub fn count(&self, adopted: bool) -> usize {
+        self.list.iter().flatten().filter(|p| p.adopted == adopted).count()
+    }
+
+    pub fn token_of(&self, id: u64) -> Option<usize> {
+        self.by_id.get(&id).map(|k| Self::token(*k).0)
     }
 
     /// How many connections of HTTP are here now.

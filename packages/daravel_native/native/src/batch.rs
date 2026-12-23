@@ -59,7 +59,12 @@ impl Queue {
         if let Entry::Vacant(place) = self.within.entry(token) {
             self.places += 1;
             place.insert(self.places);
-            self.lanes[lane as usize].push_back((token, self.places));
+            let lane = &mut self.lanes[lane as usize];
+            lane.push_back((token, self.places));
+            // While nobody is served, those who left would add up.
+            if lane.len() > 2 * self.within.len() + 64 {
+                lane.retain(|(token, place)| self.within.get(token) == Some(place));
+            }
         }
     }
     pub fn remove(&mut self, token: usize) {
@@ -81,8 +86,11 @@ impl Queue {
     pub fn pop(&mut self, round: &mut [usize; 3]) -> Option<usize> {
         loop {
             let lane = (0..3).map(|i| (self.next + i) % 3).find(|lane| round[*lane] > 0)?;
+            let Some((token, place)) = self.lanes[lane].pop_front() else {
+                round[lane] = 0;
+                continue;
+            };
             round[lane] -= 1;
-            let (token, place) = self.lanes[lane].pop_front()?;
             if self.within.get(&token) == Some(&place) {
                 self.within.remove(&token);
                 self.next = (lane + 1) % 3;
@@ -283,5 +291,24 @@ mod tests {
         assert_eq!(b.take(&mut one), 24);
         assert_eq!(b.take(&mut one), 0);
         assert!(b.is_empty());
+    }
+
+    #[test]
+    fn a_queue_that_nobody_serves_does_not_grow() {
+        let mut q = Queue::default();
+        // One waits all the time, others come and go.
+        q.push(Lane::Client, 3);
+        for i in 0..100_000 {
+            let token = 5 + 2 * (i % 100);
+            q.push(Lane::Upgraded, token);
+            q.push(Lane::Http, token - 1);
+            q.remove(token);
+            q.remove(token - 1);
+        }
+        assert!(q.lanes.iter().all(|lane| lane.len() < 1000), "{:?}", q.round());
+        q.push(Lane::Http, 2);
+        let mut round = q.round();
+        let all: Vec<_> = std::iter::from_fn(|| q.pop(&mut round)).collect();
+        assert_eq!((all.len(), q.is_empty()), (2, true));
     }
 }

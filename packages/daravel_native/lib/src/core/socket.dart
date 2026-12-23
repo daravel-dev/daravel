@@ -35,11 +35,18 @@ final class CoreSocket extends Stream<RawSocketEvent> implements RawSocket {
 
   /// Connects as `RawSocket.connect` does; [host] is a name or an
   /// [InternetAddress].
-  static Future<CoreSocket> connect(
+  static Future<RawSocket> connect(
     NativeCore core,
     Object host,
     int port, {
     Duration? timeout,
+    @visibleForTesting
+    Future<List<InternetAddress>> Function(String host) lookup =
+        InternetAddress.lookup,
+    @visibleForTesting
+    Future<RawSocket> Function(Object host, int port, {Duration? timeout})
+        otherwise =
+        RawSocket.connect,
   }) async {
     final watch = Stopwatch()..start();
     SocketException timedOut() => SocketException(
@@ -58,13 +65,19 @@ final class CoreSocket extends Stream<RawSocketEvent> implements RawSocket {
       _ => [?InternetAddress.tryParse('$host')],
     };
     if (addresses.isEmpty) {
-      final lookup = InternetAddress.lookup('$host');
+      final found = lookup('$host');
       addresses = timeout == null
-          ? await lookup
-          : await lookup.timeout(timeout, onTimeout: () => throw timedOut());
+          ? await found
+          : await found.timeout(timeout, onTimeout: () => throw timedOut());
       if (addresses.isEmpty) {
         throw SocketException("Failed host lookup: '$host'");
       }
+    }
+    // Such an address is one of an interface (`fe80::1%eth0`), which only
+    // `dart:io` can name to the system.
+    if (addresses.any((address) => address.isLinkLocal)) {
+      final rest = timeout == null ? null : timeout - watch.elapsed;
+      return otherwise(host, port, timeout: rest);
     }
     // As long as Linux tries by itself, when nobody sets a limit.
     final rest = (timeout ?? const Duration(seconds: 130)) - watch.elapsed;

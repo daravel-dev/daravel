@@ -16,7 +16,15 @@ final class StreamSocket extends Stream<Uint8List> implements Socket {
     _raw
       ..readEventsEnabled = false
       ..writeEventsEnabled = false;
-    _events = _raw.listen(_event, onError: _failed, onDone: _ended);
+    _events = _raw.listen(
+      _event,
+      onError: _failed,
+      onDone: () {
+        _ended();
+        // Nothing more goes out, and nobody has to wait for it.
+        _writer.end();
+      },
+    );
   }
 
   final RawSocket _raw;
@@ -136,9 +144,15 @@ final class _Writer implements StreamConsumer<List<int>> {
   bool _isAtEnd = false;
   bool _hasEnded = false;
 
+  /// Whether the peer has something of the source.
+  bool _hasWritten = false;
+
   @override
   Future<void> addStream(Stream<List<int>> stream) {
+    // As with `dart:io`, nobody listens to it any more.
+    if (_hasEnded) return Future<void>.value();
     final done = _done = Completer<void>();
+    _hasWritten = false;
     // A source may still speak once it ended here, when the next has begun.
     bool isPast() => !identical(_done, done);
     _isAtEnd = false;
@@ -158,7 +172,6 @@ final class _Writer implements StreamConsumer<List<int>> {
           if (_waiting.isEmpty) _finish();
         },
       );
-      if (_hasEnded && !isPast()) _finish();
       if (isPast()) {
         // It ended, or failed, before there was a subscription.
         unawaited(source.cancel());
@@ -167,8 +180,10 @@ final class _Writer implements StreamConsumer<List<int>> {
         if (_waiting.isNotEmpty) source.pause();
       }
     } on Object catch (error, stackTrace) {
-      // A stream of one listener that was read before.
-      if (!isPast()) fail(error, stackTrace);
+      // A stream of one listener that was read before. The socket goes on
+      // when the peer has nothing of it.
+      if (isPast()) return done.future;
+      _hasWritten ? fail(error, stackTrace) : _finish(error, stackTrace);
     }
     return done.future;
   }
@@ -180,7 +195,9 @@ final class _Writer implements StreamConsumer<List<int>> {
     try {
       while (_waiting.isNotEmpty) {
         final bytes = _waiting.first;
+        final before = _offset;
         _offset += _raw.write(bytes, _offset);
+        if (_offset > before) _hasWritten = true;
         if (_offset < bytes.length) {
           if (source != null && !source.isPaused) source.pause();
           _raw.writeEventsEnabled = true;
@@ -203,6 +220,7 @@ final class _Writer implements StreamConsumer<List<int>> {
   /// The peer has a part of what was to come, so the socket closes, as with
   /// `dart:io`.
   void fail(Object error, StackTrace stackTrace) {
+    _hasEnded = true;
     _finish(error, stackTrace);
     unawaited(_raw.close());
   }
@@ -220,7 +238,6 @@ final class _Writer implements StreamConsumer<List<int>> {
     _source = null;
     _waiting.clear();
     _offset = 0;
-    if (error != null) _hasEnded = true;
     if (done == null || done.isCompleted) return;
     error == null ? done.complete() : done.completeError(error, stackTrace);
   }

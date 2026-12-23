@@ -352,7 +352,6 @@ final class NativeCore implements Finalizable {
 
   final Map<int, CoreSocketEvents> _sockets = HashMap<int, CoreSocketEvents>();
   int _nextSocket = 1;
-  bool get hasSockets => _sockets.isNotEmpty;
 
   /// Sockets with something written and no answer yet.
   int _waiting = 0;
@@ -438,8 +437,19 @@ final class NativeCore implements Finalizable {
   void deafenSocket(int id) => _number(8, id, 2);
 
   /// As with `dart:io`, an open socket or a server keeps the isolate alive.
-  void _keepAlive() =>
-      _port.keepIsolateAlive = _listening || _sockets.isNotEmpty;
+  void _keepAlive() {
+    _port.keepIsolateAlive = _listening || _sockets.isNotEmpty;
+    // Not from within a turn, whose batch is being read.
+    if (_endsIdle && _sockets.isEmpty) scheduleMicrotask(close);
+  }
+
+  bool _endsIdle = false;
+
+  /// Closes it once it has no socket left. Nobody may give it a new one.
+  void closeWhenIdle() {
+    _endsIdle = true;
+    _keepAlive();
+  }
 
   void _answered(CoreSocketEvents events) {
     if (events._waits) {
@@ -590,6 +600,7 @@ final class NativeCore implements Finalizable {
 
   bool _scheduled = false;
   bool _closed = false;
+  bool get isClosed => _closed;
   late final void Function() _turnCallback = _scheduledTurn;
 
   void _schedule() {

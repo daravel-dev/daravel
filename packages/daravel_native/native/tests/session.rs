@@ -896,11 +896,11 @@ fn a_client_that_takes_nothing_of_a_last_part_is_cut_at_its_limit() {
 }
 
 #[test]
-fn a_broken_body_waits_for_its_answer_as_long_as_a_client_may() {
+fn a_broken_body_waits_for_its_answer_as_long_as_a_body_may() {
     const POST: &[u8] = b"POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n";
     for late in [false, true] {
-        // Late: nothing comes of the body, and its time (500 ms) ends it.
-        let mut lab = Lab::new();
+        // Late: nothing comes of the body, and its time ends it.
+        let mut lab = Lab::with(|l| l.body = Duration::from_secs(1));
         let mut c = lab.client();
         c.write_all(POST).unwrap();
         let id = lab.until(1).id;
@@ -961,7 +961,16 @@ struct Peer {
     is_open: bool,
     /// Its side is closed.
     ended: bool,
+    /// It left, whatever was still to come.
+    gone: bool,
     paused: bool,
+    /// What Dart wrote to a socket, and what of it arrived.
+    due: usize,
+    got: usize,
+    /// Dart asked to be told when all of it is out, and waits so many turns.
+    asked: Option<usize>,
+    /// Dart ended its side.
+    shut: bool,
     /// Bytes.
     sent: usize,
     /// Bytes, of those that were sent.
@@ -986,7 +995,8 @@ fn whole_requests(from: usize, n: usize) -> Vec<u8> {
 impl Peer {
     /// A new connection in place of the one it had.
     fn open(&mut self, lab: &mut Lab, next: &mut u64, refused: bool) {
-        (self.is_open, self.ended, self.paused) = (false, false, false);
+        (self.is_open, self.ended, self.paused, self.gone) = (false, false, false, false);
+        (self.due, self.got, self.asked, self.shut) = (0, 0, None, false);
         (self.sent, self.heard, self.waits) = (0, 0, 0);
         if self.kind == Kind::Own {
             *next += 1;
@@ -1026,6 +1036,51 @@ impl Peer {
         if more && self.sent.is_multiple_of(REQ) && dice.roll(4) == 0 {
             self.sock.as_mut().unwrap().shutdown(Shutdown::Write).unwrap();
             self.ended = true;
+        }
+    }
+
+    /// What Dart does to a socket between its reads.
+    fn writes(&mut self, lab: &mut Lab, dice: &mut Dice) {
+        if self.shut {
+            return;
+        }
+        if dice.roll(12) == 0 {
+            let b = pattern(self.due, [10, 100 << 10][dice.roll(2)]);
+            self.due += b.len();
+            let head = [&self.id.to_le_bytes()[..], &(b.len() as u32).to_le_bytes(), &[0; 4]].concat();
+            lab.say.extend(record(6, &[head, b].concat()));
+            if self.asked.is_none() && dice.roll(2) == 0 {
+                lab.say.extend(record(10, &self.id.to_le_bytes()));
+                self.asked = Some(0);
+            }
+            if dice.roll(5) == 0 {
+                lab.say.extend(record(9, &self.id.to_le_bytes()));
+                self.shut = true;
+            }
+        }
+        if dice.roll(40) == 0 {
+            // With something unread, that is a reset.
+            if dice.roll(2) == 0 {
+                self.sock.as_ref().unwrap().shutdown(Shutdown::Write).unwrap();
+            }
+            (self.sock, self.gone) = (None, true);
+            // Who does not read hears nothing of a plain end.
+            if std::mem::take(&mut self.paused) {
+                lab.say.extend(numbered(8, self.id, 0, None));
+            }
+        }
+    }
+
+    /// Reads what Dart wrote to its socket.
+    fn takes(&mut self, scrap: &mut [u8]) {
+        let Some(sock) = &mut self.sock else { return };
+        while let Ok(n) = sock.read(scrap) {
+            if n == 0 {
+                assert!(self.shut && self.got == self.due, "the end after {} of {}", self.got, self.due);
+                break;
+            }
+            assert!(scrap[..n] == pattern(self.got, n), "other bytes");
+            self.got += n;
         }
     }
 
@@ -1075,7 +1130,7 @@ fn crowd(seed: u64) {
             _ => Kind::Requests,
         };
         let (sock, listener) = (None, None);
-        let mut p = Peer { kind, me, sock, listener, id: 0, is_open: false, ended: false, paused: false, sent: 0, heard: 0, waits: 0 };
+        let mut p = Peer { kind, me, sock, listener, id: 0, is_open: false, ended: false, gone: false, paused: false, due: 0, got: 0, asked: None, shut: false, sent: 0, heard: 0, waits: 0 };
         p.open(&mut lab, &mut next, false);
         peers.push(p);
     }
@@ -1088,7 +1143,7 @@ fn crowd(seed: u64) {
         assert!(turn < 3000, "seed {seed}: it never ends");
         // After that, everything has to arrive.
         let more = turn <= 300;
-        for p in peers.iter_mut().filter(|p| p.is_open) {
+        for p in peers.iter_mut().filter(|p| p.is_open && !p.gone) {
             if p.kind == Kind::Requests {
                 p.ask(&mut dice, more);
                 continue;
@@ -1105,6 +1160,12 @@ fn crowd(seed: u64) {
                 gone.insert((p.kind == Kind::Upload, p.id));
                 p.open(&mut lab, &mut next, dice.roll(3) == 0);
                 continue;
+            }
+            if p.kind != Kind::Upload {
+                p.writes(&mut lab, &mut dice);
+                if p.gone {
+                    continue;
+                }
             }
             // Much, a little, or nothing.
             let n = [200 << 10, 1 + dice.roll(5000), 0][dice.roll(3)];
@@ -1128,7 +1189,7 @@ fn crowd(seed: u64) {
                         lab.say.extend(record(13, &b));
                     }
                     _ => {
-                        p.heard += REQ;
+                        (p.heard, p.id) = (p.heard + REQ, said.id);
                         // Some answers wait for the client to read.
                         let body = &flood[..[2, 2, 2, flood.len()][dice.roll(4)]];
                         lab.say.extend(answer(said.id, 0, body.len() as u64, body));
@@ -1163,12 +1224,29 @@ fn crowd(seed: u64) {
                         lab.say.extend(numbered(11, said.id, said.bytes.len() as u32, None));
                     }
                 }
+                7 => {
+                    assert!(p.asked.take().is_some(), "{what}: nobody asked");
+                    assert!(p.gone || p.got + (8 << 20) > p.due);
+                }
+                // Whether it ended or broke: Dart closes it.
+                6 if p.gone => {
+                    p.close(&mut lab);
+                    gone.insert((false, p.id));
+                    p.open(&mut lab, &mut next, false);
+                }
                 _ => panic!("{what}: {}", said.number),
             }
         }
         assert!(lab.held <= BACKLOG + 3 * SCRATCH, "seed {seed}, turn {turn}: {} bytes wait", lab.held);
         for (p, before) in peers.iter_mut().zip(heard) {
-            let mut waits = !p.is_open || p.sent > before && p.heard == before && !p.paused;
+            let mut waits = !p.is_open || (p.gone || p.sent > before) && p.heard == before && !p.paused;
+            if matches!(p.kind, Kind::Own | Kind::Upgraded) {
+                p.takes(&mut scrap);
+                if let Some(turns) = &mut p.asked {
+                    *turns += 1;
+                    assert!(*turns < 100, "seed {seed}, turn {turn}: {:?} is not told, {} of {}", p.kind, p.got, p.due);
+                }
+            }
             if p.kind == Kind::Requests {
                 let (got, end) = p.reads(&mut scrap);
                 let is_done = p.ended && p.heard == p.sent;
@@ -1179,18 +1257,29 @@ fn crowd(seed: u64) {
                     continue;
                 }
             }
+            // Who is not in the queue waits for TCP, which may take its time;
+            // whoever is forgotten there keeps this from ending.
+            let is_socket = matches!(p.kind, Kind::Own | Kind::Upgraded);
+            waits &= p.id != 0 && lab.core.is_queued(p.id, is_socket);
             p.waits = if waits { p.waits + 1 } else { 0 };
             let lane = match p.kind {
-                Kind::Own => own,
-                Kind::Upgraded => upgraded,
-                _ => http,
+                // With those that Dart closed, whose peers send on.
+                Kind::Own => own.max(lab.core.sockets(false)),
+                Kind::Upgraded => upgraded.max(lab.core.sockets(true)),
+                // With the heads of those that are to be upgraded.
+                _ => http.max(lab.core.open_connections()),
             };
             // To open takes some turns more: accepted, read, handed over; and
             // the head of an upgrade waits in the lane of HTTP.
             let most = lane + 2 + if p.is_open && p.kind != Kind::Requests { 0 } else { 3 + if p.kind == Kind::Upgraded { http } else { 0 } };
-            assert!(p.waits <= most, "seed {seed}, turn {turn}: {:?} waits, {lane} in its lane", p.kind);
+            assert!(
+                p.waits <= most,
+                "seed {seed}, turn {turn}: {:?} waits {} turns, {lane} in its lane",
+                p.kind,
+                p.waits
+            );
         }
-        if turn > 300 && peers.iter().all(|p| p.is_open && p.heard == p.sent) {
+        if turn > 300 && peers.iter().all(|p| p.is_open && !p.gone && p.heard == p.sent && p.got == p.due && p.asked.is_none()) {
             return;
         }
     }
@@ -1198,7 +1287,9 @@ fn crowd(seed: u64) {
 
 #[test]
 fn everybody_is_heard_and_nothing_grows() {
-    (1..=12).for_each(crowd);
+    // Another number runs more of them.
+    let seeds = std::env::var("CROWDS").map_or(12, |n| n.parse().unwrap());
+    (1..=seeds).for_each(crowd);
 }
 
 #[test]
@@ -1436,4 +1527,81 @@ fn a_reset_is_heard_though_the_socket_waited_its_turn() {
         said.extend(lab.turn().into_iter().filter(|s| s.id == 9));
     }
     assert_eq!(said.iter().map(|s| (s.kind, s.number != 0)).collect::<Vec<_>>(), [(5, false), (6, true)]);
+}
+
+#[test]
+fn a_reset_is_heard_while_the_end_of_this_side_waits() {
+    let mut lab = Lab::new();
+    let peer = opened(&mut lab);
+    // More than the buffers take, and then the end.
+    let b = [&9u64.to_le_bytes()[..], &(16u32 << 20).to_le_bytes(), &[0; 4], &vec![b'x'; 16 << 20]].concat();
+    lab.say = [record(6, &b), record(9, &9u64.to_le_bytes()), record(10, &9u64.to_le_bytes())].concat();
+    pause(&mut lab, Duration::from_millis(20));
+    peer.shutdown(Shutdown::Write).unwrap();
+    drop(peer);
+    let end = Instant::now() + Duration::from_secs(1);
+    while Instant::now() < end {
+        if lab.turn().iter().any(|s| s.kind == 6 && s.number != 0) {
+            return;
+        }
+    }
+    panic!("nobody says that it broke");
+}
+
+#[test]
+fn a_broken_request_has_as_long_as_a_body_without_a_send_timeout() {
+    let mut lab = Lab::with(|l| l.stall = Duration::from_secs(1000));
+    let mut c = lab.client();
+    c.write_all(b"POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n").unwrap();
+    lab.until(1);
+    c.write_all(b"no size\r\n").unwrap();
+    lab.until(2);
+    let began = Instant::now();
+    lab.until(3);
+    assert!(began.elapsed() < Duration::from_secs(2));
+    assert_eq!(lab.core.open_connections(), 0);
+}
+
+#[test]
+fn a_stop_counts_what_was_upgraded_with_it() {
+    let mut lab = Lab::with(|l| l.connections = 1);
+    let mut c = lab.client();
+    c.write_all(GET).unwrap();
+    let id = lab.until(1).id;
+    let mut second = lab.client();
+    second.write_all(GET).unwrap();
+    std::thread::sleep(Duration::from_millis(10));
+    let b = [&id.to_le_bytes()[..], &5u64.to_le_bytes(), &[0; 8]].concat();
+    lab.say = [record(13, &b), record(4, &[])].concat();
+    let mut said = lab.turn();
+    said.extend(lab.turn());
+    assert!(said.iter().all(|s| s.kind != 1), "{said:?}");
+}
+
+#[test]
+fn the_last_word_of_an_upgraded_connection_arrives_though_the_client_still_sends() {
+    // Dart reads, reads for now no more, or for good.
+    for how in [0, 1, 2] {
+        let mut lab = Lab::new();
+        let mut c = lab.client();
+        c.write_all(GET).unwrap();
+        let id = lab.until(1).id;
+        lab.say = record(13, &[&id.to_le_bytes()[..], &5u64.to_le_bytes(), &[0; 8]].concat());
+        lab.say.extend(numbered(8, 5, how, None));
+        lab.turn();
+        c.write_all(&vec![b'x'; 200 << 10]).unwrap();
+        pause(&mut lab, Duration::from_millis(3));
+        let bye = [&5u64.to_le_bytes()[..], &3u32.to_le_bytes(), &[0; 4], b"bye"].concat();
+        lab.say = [record(6, &bye), record(7, &5u64.to_le_bytes())].concat();
+        lab.turn();
+        // It has not read that yet.
+        for _ in 0..10 {
+            c.write_all(&vec![b'x'; 20 << 10]).unwrap();
+            pause(&mut lab, Duration::from_millis(3));
+        }
+        assert_eq!(lab.rest(&mut c), "bye");
+        // And it is not kept for one that says nothing and stays.
+        pause(&mut lab, Duration::from_millis(2500));
+        assert_eq!(lab.core.sockets(true), 0);
+    }
 }

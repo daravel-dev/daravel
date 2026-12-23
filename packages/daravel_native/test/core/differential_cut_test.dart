@@ -16,7 +16,6 @@ import 'package:test/test.dart';
 import '../support/differential.dart';
 import '../support/differential_cases.dart';
 import '../support/differential_run.dart';
-import '../support/differential_tables.dart';
 
 /// Cut at every byte in the suite too.
 const Set<String> _whole = {
@@ -31,8 +30,6 @@ void main() {
     test('the core and dart:io, cut', () {}, skip: reason);
     return;
   }
-  final withFindings =
-      Platform.environment['DARAVEL_DIFFERENTIAL_FINDINGS'] == '1';
   final all = Platform.environment['DARAVEL_DIFFERENTIAL_CUTS'] == 'all';
   // With patience enough that hardly any is asked twice in the suite.
   final quiet = Duration(milliseconds: all ? 60 : 250);
@@ -48,7 +45,6 @@ void main() {
   });
 
   for (final (index, one) in cases.indexed) {
-    final finding = findingOf(one.name);
     test(one.name, () async {
       final wrong = <String>[];
       final length = one.all.length;
@@ -60,11 +56,11 @@ void main() {
         if (wrong.length >= 3) return;
         cuts++;
         final verdict = await pair.compare(one, cuts: [at], quiet: quiet);
-        if (verdict.unknown.isNotEmpty || verdict.findings.isNotEmpty) {
+        if (verdict.unknown.isNotEmpty) {
           wrong.add(verdict.story);
         }
       });
       expect(wrong, isEmpty, reason: wrong.join('\n\n'));
-    }, skip: finding == null || withFindings ? null : 'finding $finding');
+    });
   }
 }

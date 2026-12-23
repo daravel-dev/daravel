@@ -1387,21 +1387,31 @@ Yang sengaja berbeda:
   sebuah body, yang hanya diakhiri LF; karakter kontrol di ekstensi chunk,
   atau baris ukuran chunk di atas 1 KB; target berupa URL utuh
   (`GET http://a/ HTTP/1.1`) yang host atau port-nya bukan yang di `Host`,
-  yang memuat nama user, atau yang skemanya bukan `http` dan `https`. Dua pembaca bisa berbeda pendapat
-  tentang isi request seperti itu, dan begitulah sebuah request diselundupkan
-  melewati proxy. Health check yang memakai HTTP/1.1 harus mengirim `Host`.
+  yang memuat nama user, atau yang skemanya bukan `http` dan `https`; daftar di
+  `Transfer-Encoding` dengan elemen kosong; chunk di HTTP/1.0. Dua pembaca bisa
+  berbeda pendapat tentang isi request seperti itu, dan begitulah sebuah
+  request diselundupkan melewati proxy. Health check yang memakai HTTP/1.1 harus mengirim `Host`.
 - **Yang ditolaknya sendiri tidak sampai ke aplikasi**: `400` tadi, `408`
   untuk head yang tidak tiba dalam `HTTP_REQUEST_TIMEOUT`, dan `431` untuk
   head yang jauh melewati batas tidak punya baris log dan tidak dihitung.
 - **Klien yang tidak mengirim apa pun dari body request** selama
   `HTTP_REQUEST_TIMEOUT` mendapat `408`, juga ketika timeout route-nya lebih
   panjang atau tidak ada. Setelah itu, atau setelah chunk yang tidak masuk
-  akal, handler punya waktu selama `HTTP_NATIVE_SEND_TIMEOUT` untuk menjawab
-  sebelum koneksinya ditutup.
+  akal, handler punya waktu selama itu sekali lagi untuk menjawab sebelum
+  koneksinya ditutup.
 - **Klien yang tidak mengambil apa pun dari jawabannya** selama
   `HTTP_NATIVE_SEND_TIMEOUT` (60 detik) diputus; yang membaca pelan tidak.
   `dart:io` menunggu tanpa batas, dengan jawaban itu di memori.
 - **Setelah `413` koneksinya selalu ditutup.**
+- **`Connection: upgrade` tidak mengubah apa pun pada body.** Request yang
+  meminta upgrade yang tidak dilakukan route-nya dibaca seperti request lain,
+  dan koneksinya berlanjut; `dart:io` tidak memberi route-nya body, menjawab,
+  lalu menutup koneksi.
+- **Koneksinya berlanjut** setelah request HTTP/1.0 dengan `Connection:
+  keep-alive`, dan setelah body chunked yang tiba bersama head-nya dan tidak
+  dibaca route-nya. `dart:io` menutupnya.
+- **Batas untuk head** (`HTTP_MAX_HEADER_BYTES`) menghitung target berupa URL
+  utuh tanpa skema dan host-nya.
 - **Respons yang ada di memori dianggap terkirim** begitu core menerimanya,
   jadi klien yang pergi sebelum membacanya bukan penulisan yang gagal.
 - **Lonjakan request yang terbaca sekaligus diterima bersama**, jadi

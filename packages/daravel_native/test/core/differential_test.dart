@@ -5,14 +5,12 @@
 // more, and it never reads the length of a body otherwise.
 //
 // The intended differences are in one table (support/differential_tables
-// .dart) with their reasons; any other fails. What is against the rule is
-// in the second table there, and its cases are skipped with its number;
-// DARAVEL_DIFFERENTIAL_FINDINGS=1 runs them too.
+// .dart) with their reasons; any other fails.
 @Timeout(Duration(minutes: 2))
 library;
 
 import 'dart:convert';
-import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:test/test.dart';
 
@@ -26,13 +24,6 @@ void main() {
     test('the core and dart:io', () {}, skip: reason);
     return;
   }
-  final withFindings =
-      Platform.environment['DARAVEL_DIFFERENTIAL_FINDINGS'] == '1';
-  String? skipped(String name) {
-    final finding = findingOf(name);
-    return finding == null || withFindings ? null : 'finding $finding';
-  }
-
   late Pair limited, unlimited;
   // Asked side by side, as most of the time goes into waiting; each test
   // then judges its own.
@@ -40,7 +31,7 @@ void main() {
   setUpAll(() async {
     limited = await Pair.start();
     unlimited = await Pair.start(limits: false);
-    await eachOf(cases.where((one) => skipped(one.name) == null), (one) async {
+    await eachOf(cases, (one) async {
       asked[one.name] = await Future.wait([
         for (final later in [false, true])
           limited.compare(
@@ -58,29 +49,21 @@ void main() {
   void judge(Verdict verdict) {
     used.addAll(verdict.reasons.map((reason) => reason.name));
     expect(
-      [
-        for (final difference in verdict.unknown) difference.kind.name,
-        for (final finding in verdict.findings) 'finding ${finding.number}',
-      ],
+      [for (final difference in verdict.unknown) difference.kind.name],
       isEmpty,
       reason: verdict.story,
     );
   }
 
-  test('the names of the cases are their own, and those of the findings '
-      'are cases', () {
-    final names = {for (final one in cases) one.name};
-    expect(names, hasLength(cases.length));
-    for (final finding in findings) {
-      expect(names, containsAll(finding.cases));
-    }
+  test('the names of the cases are their own', () {
+    expect({for (final one in cases) one.name}, hasLength(cases.length));
   });
 
   for (final one in cases) {
     test(one.name, () {
       ran++;
       asked[one.name]!.forEach(judge);
-    }, skip: skipped(one.name));
+    });
   }
 
   group('without limits', () {
@@ -101,17 +84,6 @@ void main() {
         () async => judge(
           await unlimited.compare(cases.singleWhere((one) => one.name == name)),
         ),
-        skip:
-            const {
-                  'length "1000000000000000"',
-                  'length "9007199254740991"',
-                  'chunk size "80000000"',
-                  'chunk size "ffffffff"',
-                  'chunk size "100000003"',
-                }.contains(name) &&
-                !withFindings
-            ? 'finding 3'
-            : null,
       );
     }
 
@@ -168,36 +140,45 @@ void main() {
     expect(seen.got.single.headers.keys, names);
   });
 
-  // A client takes 1xx for a word before the answer: it waits on, and reads
-  // the answer to its next request as the one to this. dart:io sends it and
-  // goes on, and so does the core.
+  // A client takes 1xx for a word before the answer, and would read the
+  // answer to its next request as the one to this.
   for (final status in [100, 103, 199]) {
     test('a handler that answers $status, on the wire', () async {
-      Future<List<String>> lines(Side side, {required bool alone}) async {
-        final seen = await side.talk([
-          [...latin1.encode(get('/$status')), if (!alone) ...second],
-        ], quiet: const Duration(milliseconds: 400));
-        expect(seen.closed, !alone, reason: '$seen');
-        return [
-          for (final head in latin1.decode(seen.wire).split('\r\n\r\n'))
-            // Without the reason, which is free text, and in one order.
-            (head.split('\r\n')
-                  ..first = head.split(' ').take(2).join(' ')
-                  ..sort())
-                .join('|'),
-        ];
-      }
-
-      final first = ['HTTP/1.1 $status|x-app: GET', ''];
       for (final side in [limited.io, limited.core]) {
-        expect(await lines(side, alone: true), first);
-        expect(await lines(side, alone: false), [
-          first[0],
-          'HTTP/1.1 200|connection: close|content-length: 10'
-              '|content-type: text/plain; charset=utf-8|x-app: GET',
-          'ok /second',
-        ]);
+        final seen = await side.talk([
+          [...latin1.encode(get('/$status')), ...second],
+        ], quiet: const Duration(milliseconds: 400));
+        expect(
+          [for (final answer in seen.answers) answer.status],
+          [500, 200],
+          reason: '${side.name}: $seen',
+        );
+        expect(seen.answers.last.body, 'ok /second');
       }
+    });
+  }
+
+  // dart:io does not read a length of 16 digits; the core does, and may only
+  // because nothing follows such a request.
+  for (final length in ['1000000000000000', '9007199254740991']) {
+    test('a length that nobody reads: $length', () async {
+      final watch = Stopwatch()..start();
+      final seen = await limited.core.talk([
+        latin1.encode(
+          'POST /ignore HTTP/1.1\r\nHost: a\r\nContent-Length: $length\r\n'
+          '\r\nhello',
+        ),
+        second,
+        // More than the buffers on the way hold.
+        for (var i = 0; i < 40; i++) ...[Uint8List(1 << 18), second],
+      ], quiet: const Duration(seconds: 6));
+      // One request, one answer that says it is the last, and the end.
+      expect(seen.got, hasLength(1), reason: '$seen');
+      expect(seen.answers.single.status, 200);
+      expect(seen.answers.single.closes, isTrue);
+      expect(seen.closed, isTrue);
+      // It is not kept open for the rest, however long that would come.
+      expect(watch.elapsed, lessThan(const Duration(seconds: 12)));
     });
   }
 
@@ -235,7 +216,7 @@ void main() {
 
   test('every intended difference is one that a case shows', () {
     // Only where all of them ran, not with `--name`.
-    if (ran < cases.where((one) => skipped(one.name) == null).length) return;
+    if (ran < cases.length) return;
     expect(
       intended.map((reason) => reason.name).toSet().difference(used),
       isEmpty,
