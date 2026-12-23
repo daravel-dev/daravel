@@ -294,7 +294,8 @@ void main() {
     late ServerSocket server;
     late List<String> received;
     late String data;
-    var auth = 'PLAIN LOGIN';
+    // Null: the server does not offer AUTH.
+    String? auth;
     String? failOn;
     var silent = false;
 
@@ -338,8 +339,10 @@ void main() {
               reply('550 5.1.1 mailbox unavailable');
             } else if (verb == 'EHLO') {
               reply('250-fake.local');
-              reply('250-8BITMIME');
-              reply('250 AUTH $auth');
+              if (auth != null) {
+                reply('250-AUTH $auth');
+              }
+              reply('250 8BITMIME');
             } else if (line.startsWith('AUTH PLAIN')) {
               reply('235 2.7.0 ok');
             } else if (line == 'AUTH LOGIN') {
@@ -421,6 +424,42 @@ void main() {
       final at = received.indexOf('AUTH LOGIN');
       expect(utf8.decode(base64.decode(received[at + 1])), 'teo');
       expect(utf8.decode(base64.decode(received[at + 2])), 's3cret');
+    });
+
+    test('signs in only when the server offers AUTH', () async {
+      auth = null;
+      await SmtpTransport(config(user: 'teo')).send(message, mime);
+      expect(received.where((l) => l.startsWith('AUTH')), isEmpty);
+      expect(received, contains('MAIL FROM:<noreply@daravel.dev>'));
+      expect(
+        received.join('\n'),
+        isNot(contains(base64.encode(utf8.encode('teo')))),
+      );
+
+      // A server that needs a login says so itself.
+      failOn = 'MAIL';
+      await expectLater(
+        SmtpTransport(config(user: 'teo')).send(message, mime),
+        throwsA(isA<SmtpException>().having((e) => e.code, 'code', 550)),
+      );
+      failOn = null;
+
+      // Offered with no method this client has: nothing is sent.
+      for (final methods in ['', 'XOAUTH2']) {
+        received.clear();
+        auth = methods;
+        await expectLater(
+          SmtpTransport(config(user: 'teo')).send(message, mime),
+          throwsA(
+            isA<SmtpException>().having(
+              (e) => e.message,
+              'message',
+              contains('no supported AUTH method'),
+            ),
+          ),
+        );
+        expect(received.where((l) => l.startsWith('AUTH')), isEmpty);
+      }
     });
 
     test('a refused recipient is an SmtpException with its code', () async {

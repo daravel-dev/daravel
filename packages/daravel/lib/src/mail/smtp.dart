@@ -31,8 +31,9 @@ final class SmtpException implements Exception {
 
 /// Sends mail over SMTP (`MAIL_MAILER=smtp`), one connection per message:
 /// EHLO, STARTTLS when offered (or TLS from the start with smtps), AUTH
-/// PLAIN or LOGIN when credentials are set, then the message with its
-/// lines dot-stuffed. Every step is bounded by [MailConfig.timeout].
+/// PLAIN or LOGIN when credentials are set and the server offers AUTH, then
+/// the message with its lines dot-stuffed. Every step is bounded by
+/// [MailConfig.timeout], from the command to the last line of its reply.
 final class SmtpTransport implements MailTransport {
   /// Sends over SMTP with [config]; the certificate callback can accept a
   /// self-signed server in development.
@@ -305,17 +306,28 @@ final class _SmtpSession {
     await _expect({250}, '.');
   }
 
+  static final RegExp _authSeparator = RegExp('[ =]');
+
   Future<void> _authenticate(Set<String> extensions) async {
     final user = _config.username;
     if (user == null || user.isEmpty) {
       return;
     }
+    final offers = [
+      for (final extension in extensions)
+        if (extension.split(_authSeparator) case ['AUTH', ...final methods])
+          methods,
+    ];
+    if (offers.isEmpty) {
+      // As Symfony's mailer: a server that asks for no login gets none. One
+      // that needs it refuses MAIL FROM.
+      return;
+    }
     final password = _config.password ?? '';
-    final auth = extensions
-        .where((e) => e.startsWith('AUTH'))
-        .expand((e) => e.split(RegExp(r'[ =]')).skip(1))
-        .toSet();
-    if (auth.contains('PLAIN') || auth.isEmpty) {
+    final auth = {
+      for (final methods in offers) ...methods.where((m) => m.isNotEmpty),
+    };
+    if (auth.contains('PLAIN')) {
       final token = base64.encode(utf8.encode('\u0000$user\u0000$password'));
       await _expect({235}, 'AUTH PLAIN $token');
     } else if (auth.contains('LOGIN')) {
