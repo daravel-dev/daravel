@@ -784,7 +784,13 @@ void main() {
               .timeout(short);
           router
               .get('/left', (_) {
-                left.complete(_sleep(0.6).then((_) => _note('left')));
+                // Its query starts after the answer: one it is already in
+                // keeps the time of the request.
+                left.complete(
+                  Future<void>.delayed(const Duration(milliseconds: 50))
+                      .then((_) => _sleep(0.6))
+                      .then((_) => _note('left')),
+                );
                 return 'done';
               })
               .timeout(short);
