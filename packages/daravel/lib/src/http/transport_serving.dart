@@ -247,9 +247,7 @@ extension _TransportServing on ServerEngine {
     final gate = exempt ? null : _gate;
     // The handler's turn is in the zone of its request, not in one of its
     // own.
-    final slot = gate == null || _controller == null
-        ? null
-        : ConnectionWaitsSlot();
+    final slot = exempt || !_watchesPools ? null : ConnectionWaitsSlot();
     final serving = _Serving(this, exchange, request, arrived, gate, slot);
     app.container.startScopedWith(
       {ConnectionWaitsSlot.key: ?slot},
@@ -497,7 +495,9 @@ final class _Serving {
       FutureOr<Response> answer;
       try {
         final wait = gate?.enter();
-        answer = wait == null ? _handle() : wait.then((_) => _handle());
+        answer = wait == null
+            ? _handle()
+            : wait.then((isLetIn) => isLetIn ? _handle() : _sentAway());
         if (answer is Response) {
           engine._warnUntrustedForwarding(request);
         }
@@ -551,9 +551,15 @@ final class _Serving {
   FutureOr<Response> _handle() {
     _holdsHandler = true;
     if (slot case final slot?) {
-      slot.waits = _turn = _Turn(engine._pools, gate!);
+      slot.waits = _turn = engine._turn(gate);
     }
     return engine._respond(request);
+  }
+
+  /// The answer to a request that was sent away from the line.
+  Response _sentAway() {
+    engine._countShed(request.method, request.path);
+    return ServerEngine._refusal();
   }
 
   Response _unhandled(Object error, StackTrace stackTrace) {

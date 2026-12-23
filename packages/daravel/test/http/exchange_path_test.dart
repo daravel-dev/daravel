@@ -385,6 +385,59 @@ void main() {
     }
   });
 
+  test('one sent away from the line gets a 503, and takes no turn', () async {
+    await serve(
+      options: const ServeOptions(
+        host: '127.0.0.1',
+        port: 0,
+        handleSignals: false,
+        engine: 'steps',
+        maxConcurrency: 1,
+        maxQueueDelay: Duration(milliseconds: 40),
+        drainGrace: Duration.zero,
+      ),
+    );
+    var handled = 0;
+    handlers = {
+      'slow': (_) async {
+        handled++;
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+        return 'slow';
+      },
+      'ready': (_) => 'ready',
+    };
+    const refusal = 'respond 503 {"message":"Service Unavailable"}';
+    // More than one at a time can do, until the line has grown for a while:
+    // those who wait too long are sent away then.
+    final waited = <List<String>>[];
+    final end = DateTime.now().add(const Duration(seconds: 20));
+    while (!waited.any((own) => own.contains(refusal)) &&
+        DateTime.now().isBefore(end)) {
+      final own = <String>[];
+      transport.onExchange(_Exchange(own, 'GET', '/slow'));
+      if (own.isEmpty) {
+        waited.add(own);
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 1));
+    }
+    while (engine.inFlight > 0 && DateTime.now().isBefore(end)) {
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+    }
+    final away = waited.where((own) => own.single == refusal).length;
+    expect(away, greaterThan(0));
+    expect(
+      waited.where((own) => own.single == 'respond 200 slow'),
+      hasLength(waited.length - away),
+    );
+    expect(handled, waited.length - away);
+    expect(engine.shedRequests, greaterThanOrEqualTo(away));
+    expect(engine.waitingRequests, 0);
+    // The turn is free: none of them took it along.
+    events.clear();
+    send('/ready');
+    expect(events, ['handler', 'respond 200 ready']);
+  });
+
   test('a turn ends with the handler, not with the write', () async {
     await serve(
       options: const ServeOptions(

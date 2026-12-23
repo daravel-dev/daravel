@@ -721,7 +721,8 @@ void main() {
     });
 
     test("relic_native's options: a slot for every isolate, the "
-        'inline body under HTTP_MAX_BODY, the connection cap', () async {
+        'inline body under HTTP_MAX_BODY, the connection cap, the listen '
+        'queue of dart:io', () async {
       final seen = <rn.NativeOptions>[];
       Future<Never> capture(
         InternetAddress address,
@@ -753,6 +754,7 @@ void main() {
       expect(seen.map((options) => options.reactorCapacity), [1024, 1024]);
       expect(seen.map((options) => options.maxInlineBody), [1 << 20, 4096]);
       expect(seen.map((options) => options.maxConnections), [500, 500]);
+      expect(seen.map((options) => options.backlog), [4096, 4096]);
     });
   });
 

@@ -190,6 +190,20 @@ void main() {
       expect(controller.decreases, 0);
     });
 
+    test('is none that is asked for 1000 a second or more, while its '
+        'connections come back quickly: the worker is starting handlers', () {
+      pool.asked += 100;
+      expect(read(running: 400, waiting: 390, perSecond: 400), 12);
+    });
+
+    test('is one of slow queries, whatever is asked of it', () {
+      pool.asked += 1000;
+      expect(read(running: 400, waiting: 390, perSecond: 0), open);
+      pool.asked += 1000;
+      pool.handedOut += 4;
+      expect(read(running: 400, waiting: 390, perSecond: 0), open);
+    });
+
     test('is one that hands out fewer than 1000 a second', () {
       // The last reading of a window decides between 50 and 49.
       read(running: 400, waiting: 390, perSecond: 1000, forMs: 45);
