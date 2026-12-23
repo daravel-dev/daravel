@@ -1,6 +1,7 @@
 import 'package:meta/meta.dart';
 
 import '../csp.dart';
+import '../headers.dart';
 import '../middleware.dart';
 import '../middleware_chain.dart';
 import '../request.dart';
@@ -52,17 +53,21 @@ final class SecurityHeadersMiddleware implements MiddlewareStep {
   @internal
   @override
   Response after(Request request, Response response) {
-    final headers = <String, String>{};
+    final current = response.headers;
+    // Copied for the first header that is missing, once for all of them.
+    Headers? changed;
     void setIfAbsent(String name, String value) {
-      if (!response.headers.has(name)) {
-        headers[name] = value;
+      if (!current.has(name)) {
+        (changed ??= current.copy()).set(name, value);
       }
     }
 
     setIfAbsent('x-content-type-options', 'nosniff');
     setIfAbsent('referrer-policy', referrerPolicy);
-    final contentType = (response.headers.contentType ?? '').toLowerCase();
-    if (contentType.contains('text/html')) {
+    final contentType = current.contentType;
+    if (contentType != null &&
+        contentType != 'application/json' &&
+        contentType.toLowerCase().contains('text/html')) {
       setIfAbsent('x-frame-options', frameOptions);
       final csp = contentSecurityPolicy;
       if (csp != null) {
@@ -81,6 +86,7 @@ final class SecurityHeadersMiddleware implements MiddlewareStep {
     if (noStoreWhenAuthenticated && request.headers.has('authorization')) {
       setIfAbsent('cache-control', 'no-store');
     }
-    return headers.isEmpty ? response : response.withHeaders(headers);
+    final headers = changed;
+    return headers == null ? response : response.withOwnHeaders(headers);
   }
 }

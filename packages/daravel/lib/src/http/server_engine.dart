@@ -2456,13 +2456,12 @@ final class ServerEngine {
     if (count != null && headers > count) {
       return '$headers headers, above $count';
     }
-    final name = loggable(largest);
     if (line != null && largestSize > line) {
-      return 'header "$name" holds $largestSize bytes, above $line';
+      return 'header "${loggable(largest)}" holds $largestSize bytes, above $line';
     }
     if (total != null && size > total) {
       return 'request line and headers hold $size bytes, above $total '
-          '(largest: "$name", $largestSize bytes)';
+          '(largest: "${loggable(largest)}", $largestSize bytes)';
     }
     return null;
   }

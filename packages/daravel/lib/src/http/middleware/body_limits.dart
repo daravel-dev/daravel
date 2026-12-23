@@ -62,7 +62,11 @@ abstract final class BodyLimits {
   /// The limit of [request]'s body type among [json] and [form] (the
   /// engine's, or a middleware's), `null` for any other type.
   static int? forType(Request request, {int? json, int? form}) {
-    final contentType = (request.headers.contentType ?? '').toLowerCase();
+    final declared = request.headers.contentType;
+    if (declared == null) {
+      return null;
+    }
+    final contentType = declared.toLowerCase();
     if (isJson(contentType)) {
       return json;
     }

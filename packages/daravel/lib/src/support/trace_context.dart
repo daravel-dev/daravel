@@ -60,8 +60,8 @@ final class TraceContext {
   /// sent in several header fields. `null` without `traceparent`, or with
   /// more than one.
   static TraceContext? fromHeaders(Headers headers) {
-    final parents = headers.all('traceparent');
-    if (parents.length != 1) {
+    final parents = headers.valuesOf('traceparent');
+    if (parents == null || parents.length != 1) {
       return null;
     }
     final states = headers.all('tracestate');
