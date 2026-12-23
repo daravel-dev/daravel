@@ -27,7 +27,13 @@ dart compile exe --enable-asserts /tmp/pool/main.dart -o /tmp/pool/model
 
 `test/database/postgres_pool_model_test.dart` runs it to 7 events, and with each fault of `make.dart` put into the pool: the model has to find every one. Two of them the pool really had.
 
-States that look the same are tried once. Whether they are the same is not a matter of belief: `compare` takes every order that leads to a known look and compares all that can follow. Run it after a change of `look()`, of `sim.dart` or of a scene.
+States that look the same are tried once, so a look that leaves something out would hide orders. `compare` takes every order that leads to a known look and compares the looks of all that can follow at the next event. The first version of the model did merge states that differ. With this one all 13 scenes ran to the end, 353,093 pairs, and none differed. (After that run only checks were added to `play.dart`, nothing that the look or an event depends on.) Run it again after a change of `look()`, of `sim.dart` or of a scene.
+
+What that does not prove:
+
+- It compares looks with looks. Something that `look()` leaves out, and that shows in no look afterwards either, is not found. Nor are two looks with the same 64-bit hash.
+- That two states look the same says nothing of the run-outs from the second: only the first of them is run out.
+- It holds for these scenes, and for the pool as it is, not for one that is changed.
 
 Not in it:
 
