@@ -96,7 +96,8 @@ abstract interface class PgConnection implements PgSession {
   Future<T> transaction<T>(Future<T> Function(PgSession tx) body);
 
   /// Whether a statement within the body of [transaction] ended it (a
-  /// `COMMIT` of the application): the server had it open, and has it no more.
+  /// `COMMIT` of the application), also when another one is open by now: what
+  /// came before may be saved.
   bool get hasEndedTransaction;
 }
 
@@ -329,7 +330,10 @@ final class PackageColumns {
 }
 
 final class _PackageSession implements PgSession {
-  _PackageSession(this._session, this._dateText, this._columns);
+  _PackageSession(this._session, this._dateText, this._columns, [this._watch]);
+
+  /// Told each statement of a transaction, before it is sent and after.
+  final void Function(String sql, {required bool isScript})? _watch;
 
   final pg.Session _session;
   final PgDateText _dateText;
@@ -339,11 +343,28 @@ final class _PackageSession implements PgSession {
     String sql,
     List<Object?> parameters,
     Duration? timeout,
-  ) => _session.execute(
-    pg.Sql(sql),
-    parameters: pgParameters(parameters),
-    timeout: timeout,
+  ) => _watched(
+    sql,
+    isScript: false,
+    () => _session.execute(
+      pg.Sql(sql),
+      parameters: pgParameters(parameters),
+      timeout: timeout,
+    ),
   );
+
+  Future<pg.Result> _watched(
+    String sql,
+    Future<pg.Result> Function() send, {
+    required bool isScript,
+  }) {
+    final watch = _watch;
+    if (watch == null) {
+      return send();
+    }
+    watch(sql, isScript: isScript);
+    return send().whenComplete(() => watch(sql, isScript: isScript));
+  }
 
   @override
   Future<List<Map<String, Object?>>> select(
@@ -472,11 +493,15 @@ final class _PackageSession implements PgSession {
     CancellationToken? work,
   }) async {
     // A String, not pg.Sql: no placeholder parsing, sent as it is.
-    await _session.execute(
+    await _watched(
       sql,
-      queryMode: pg.QueryMode.simple,
-      ignoreRows: true,
-      timeout: timeout,
+      isScript: true,
+      () => _session.execute(
+        sql,
+        queryMode: pg.QueryMode.simple,
+        ignoreRows: true,
+        timeout: timeout,
+      ),
     );
   }
 }
@@ -503,9 +528,26 @@ final class PackageConnection extends _PackageSession implements PgConnection {
   @override
   bool get isIdle => _connection.transactionStatus == pg.TransactionStatus.idle;
 
-  /// The body begins when BEGIN has its answer.
   @override
-  bool get hasEndedTransaction => isIdle;
+  bool get hasEndedTransaction => _hasEnded || isIdle;
+  bool _hasEnded = false;
+
+  /// The body begins when BEGIN has its answer, so from then on an idle
+  /// connection has ended it. The state does not tell `COMMIT AND CHAIN`, or a
+  /// script that begins another one; the text does.
+  void _watchEnd(String sql, {required bool isScript}) {
+    _hasEnded =
+        _hasEnded || isIdle || (isScript ? _commits : _isCommit).hasMatch(sql);
+  }
+
+  static const String _blanks = r'(?:\s|--[^\n]*\n|/\*(?:[^*]|\*(?!/))*\*/)*';
+  static const String _commit =
+      _blanks + r'(?:commit|end(?=\s*(?:;|and\b|work\b|transaction\b|$)))\b';
+  static final RegExp _isCommit = RegExp('^$_commit', caseSensitive: false);
+  static final RegExp _commits = RegExp(
+    '(?:^|;)$_commit',
+    caseSensitive: false,
+  );
 
   @override
   Object get identity => _connection;
@@ -519,10 +561,11 @@ final class PackageConnection extends _PackageSession implements PgConnection {
   @override
   Future<T> transaction<T>(Future<T> Function(PgSession tx) body) async {
     var commits = false;
+    _hasEnded = false;
     try {
       return await _connection.runTx((session) async {
         final result = await body(
-          _PackageSession(session, _dateText, _columns),
+          _PackageSession(session, _dateText, _columns, _watchEnd),
         );
         // One that has failed is sent a ROLLBACK.
         commits =

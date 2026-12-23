@@ -3304,10 +3304,15 @@ final class _MySqlExecutor
   @override
   bool get isStillOpen =>
       inTransaction &&
-      !(_mayBeRolledBack && _connection.transactionInDoubt) &&
+      // The first one still, not one that was opened after a commit: a script,
+      // a procedure or `COMMIT AND CHAIN` can do both in one answer.
+      !_unknown &&
+      !_connection.transactionHasEnded &&
+      !((_mayBeRolledBack || _mayHaveCommitted) &&
+          _connection.transactionInDoubt) &&
       (_connection.transactionOpen ||
           // A proxy that never says it, or a session whose statements open one.
-          !_told && !_unknown ||
+          !_told ||
           !_connection.autocommit);
 
   /// The savepoints the server took inside a transaction.
@@ -3320,6 +3325,15 @@ final class _MySqlExecutor
   /// before the last `UNLOCK TABLES`.
   int _locks = 0;
   int _unlocked = 0;
+
+  /// Whether a statement ran that commits before it does its work, and so also
+  /// when it fails, which no answer says.
+  bool _mayHaveCommitted = false;
+
+  /// Those of [_ordinary] that do.
+  static const Set<String> _committing = {
+    'create', 'alter', 'drop', 'truncate', 'rename', 'analyze', 'optimize', //
+  };
 
   /// Whether a statement ran that may have ended the transaction in another
   /// way ([_note]).
@@ -3346,6 +3360,9 @@ final class _MySqlExecutor
       // Only a query starts so, as the union of the query builder does.
     } else if (first.word == 'lock' || first.word == 'flush') {
       _locks++;
+      _mayHaveCommitted = true;
+    } else if (_committing.contains(first.word)) {
+      _mayHaveCommitted = true;
     } else if (first.word == 'set') {
       // MariaDB's SET STATEMENT … FOR runs another statement. With autocommit
       // off a transaction is open again after any other, also after an error

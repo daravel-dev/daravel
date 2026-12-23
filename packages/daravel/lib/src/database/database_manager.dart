@@ -1038,7 +1038,11 @@ final class DatabaseManager {
         if (attemptScope case final scope?) {
           _noteEnd(scope, error);
           scope
-            ..isUnknown = scope._hasReturned && isOwn && isUnknownCommit(error)
+            ..isUnknown =
+                scope._hasReturned &&
+                isOwn &&
+                isUnknownCommit(error) &&
+                !_isOfAnother(connectionName, _endedBy(error))
             ..rolledBack();
           await scope.finish();
           if (again) {
@@ -1053,7 +1057,8 @@ final class DatabaseManager {
         }
         if (!again) {
           if (reached &&
-              !(_endErrors[error] == connectionName &&
+              !(error is Exception &&
+                  _endErrors[error] == connectionName &&
                   _isLeftOpen(attemptScope))) {
             // Of the body, which may have had it from a transaction on another
             // connection, or of a transaction that may be saved: no outage
@@ -1090,8 +1095,8 @@ final class DatabaseManager {
             DbTransactionCommitted(connectionName, 1, watch.elapsed),
           );
         }
-      } on Exception catch (error) {
-        _laterErrors[error] = true;
+      } on Object catch (error) {
+        _noteLater(error);
         rethrow;
       } finally {
         final mark = scope.commits.isEmpty
@@ -1122,7 +1127,15 @@ final class DatabaseManager {
   /// saved, and to run it again would write its rows twice.
   @internal
   static bool isAfterCommit(Object error) =>
-      error is Exception && (_laterErrors[error] ?? false);
+      (error is Exception || error is Error) && (_laterErrors[error] ?? false);
+
+  /// An [Error] too: a transaction whose body went on after it was lost ends
+  /// with one ([LostTransaction]).
+  static void _noteLater(Object error) {
+    if (error is Exception || error is Error) {
+      _laterErrors[error] = true;
+    }
+  }
 
   /// The errors transactions ended with once their body was through, with the
   /// name of the connection.
@@ -1704,9 +1717,10 @@ final class DatabaseManager {
                 'The transaction can no longer be used: rolling back '
                 'savepoint $name failed ($rollbackError) after: $error',
                 parent.connectionName,
-                // That a write may be there outweighs that all is gone.
-                error is UnknownWriteException
-                    ? error
+                // That something may be saved, here or on another connection,
+                // outweighs that all of this is gone.
+                isUnknownCommit(error)
+                    ? _endedBy(error)
                     : guarded.explain(
                         'ROLLBACK TO SAVEPOINT $name',
                         const [],
@@ -1846,7 +1860,12 @@ final class DatabaseManager {
       // Settle the error in that zone too, then raise it in the
       // awaiter's zone (which may have its own runZonedGuarded).
       final result = scope.endedIn!.run(() => SharedResult<void>(run));
-      await result.value;
+      try {
+        await result.value;
+      } on Object catch (error) {
+        _noteLater(error);
+        rethrow;
+      }
     } else if (scope.outcome != _Outcome.rolledBack) {
       _tasks[run] = what;
       scope.commits.add(run);
@@ -2061,9 +2080,7 @@ final class DatabaseManager {
     }
     callbacks.clear();
     if (first case (final error, final stackTrace)) {
-      if (error is Exception) {
-        _laterErrors[error] = true;
-      }
+      _noteLater(error);
       Error.throwWithStackTrace(error, stackTrace);
     }
   }

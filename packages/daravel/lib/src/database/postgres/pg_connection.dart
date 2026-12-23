@@ -422,7 +422,8 @@ final class PgWireConnection implements PgConnection {
   bool _hasBegun = false;
 
   @override
-  bool get hasEndedTransaction => _hasBegun && isIdle;
+  bool get hasEndedTransaction => _hasEndedTransaction;
+  bool _hasEndedTransaction = false;
 
   // --- Opening ------------------------------------------------------------
 
@@ -976,6 +977,11 @@ final class PgWireConnection implements PgConnection {
     call
       ..affected += affected
       ..tag = tag;
+    if (tag == 'COMMIT') {
+      // `COMMIT AND CHAIN`, or a script that begins another one, is told by no
+      // state between two statements.
+      _hasEndedTransaction = true;
+    }
     if (tag == 'DISCARD ALL' || tag == 'DEALLOCATE ALL') {
       _prepared.clear();
       _leftOver.clear();
@@ -996,7 +1002,11 @@ final class PgWireConnection implements PgConnection {
       throw FormatException('It is ready in a state $status.');
     }
     _status = status;
-    _hasBegun = _hasBegun || status != _idle;
+    if (status != _idle) {
+      _hasBegun = true;
+    } else if (_hasBegun) {
+      _hasEndedTransaction = true;
+    }
     call.answered = true;
     _session.readyForQuery(inTransaction: status != _idle);
     if (status == _inTransaction) {
@@ -2249,6 +2259,7 @@ final class PgWireConnection implements PgConnection {
     }
     final transaction = _transaction = _WireTransaction(this);
     _hasBegun = false;
+    _hasEndedTransaction = false;
     // The end of a transaction is not cancelled halfway: past this the
     // connection is closed.
     final limit = _settings.queryTimeout + _settings.connectTimeout;

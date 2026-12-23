@@ -547,8 +547,15 @@ class MySQLConnection {
   /// not, every statement opens a transaction, as the application asked.
   bool openedInAutocommit = false;
 
+  /// Daravel: whether the transaction of [_runTransaction] has ended at least
+  /// once, also when another is open by now: something of it may be saved.
+  bool get transactionHasEnded => _transactionHasEnded;
+  bool _transactionHasEnded = false;
+
   void _noteStatus(int flags) {
+    final wasOpen = transactionOpen;
     _statusFlags = flags;
+    if (wasOpen && !transactionOpen) _transactionHasEnded = true;
     if (transactionOpen) _failedWhileOpen = false;
   }
 
@@ -1870,6 +1877,7 @@ class MySQLConnection {
     _callbackEnded = false;
     _transactionFailedAt = null;
     await execute("START TRANSACTION");
+    _transactionHasEnded = false;
 
     try {
       final result = await callback(this);

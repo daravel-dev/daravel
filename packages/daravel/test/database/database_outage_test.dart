@@ -593,7 +593,12 @@ void databaseOutageTests(
       env: env,
       cut: proxy.away,
     );
-    for (final (path, saved) in [('/after-commit', 1), ('/after-nested', 2)]) {
+    for (final (path, saved) in [
+      ('/after-commit', 1),
+      ('/after-nested', 2),
+      ('/after-commit-gone', 3),
+      ('/after-commit-late', 4),
+    ]) {
       await outage.expectBack();
       final answer = await outage.client.get(path);
       expect(answer.status, 500, reason: path);
@@ -623,6 +628,65 @@ void databaseOutageTests(
     expect(proxy.cutAfter, refusesAfterCommit ? isNotNull : isNull);
     proxy.cutAfter = null;
     expect(await outage.countOf(server, 'stool'), refusesAfterCommit ? 0 : 1);
+  });
+
+  test('a transaction that was committed and opened again is no longer one '
+      'of which nothing is saved', () async {
+    final proxy = await server.proxy();
+    final outage = await _Outage.boot(
+      server,
+      proxy: proxy,
+      env: env,
+      cut: () {
+        proxy.away();
+        Timer(const Duration(milliseconds: 50), proxy.back);
+      },
+    );
+    final isPostgres = server.connection == 'pgsql';
+    var saved = 0;
+    for (final (path, commits) in [
+      // A change of the schema is a part of the transaction on PostgreSQL.
+      ('/nested-after-schema', !isPostgres),
+      ('/cut-after-nested-after-schema', !isPostgres),
+      if (!isPostgres) ('/after-failed-schema', true),
+      ('/after-chain', true),
+      ('/after-new-begin', true),
+    ]) {
+      await outage.expectBack();
+      proxy.cutAfter = path.startsWith('/cut') ? null : 'stool';
+      if (commits) {
+        saved++;
+        await outage.expectMayHaveRun(path);
+      } else {
+        await outage.expectUnavailable(path);
+      }
+      // Our PostgreSQL client sends nothing more, also after a new BEGIN.
+      final isRefused =
+          isPostgres && refusesAfterCommit && path == '/after-new-begin';
+      expect(proxy.cutAfter, isRefused ? isNotNull : isNull, reason: path);
+      proxy.cutAfter = null;
+      expect(await outage.countOf(server, 'bench'), saved, reason: path);
+    }
+  });
+
+  test('a COMMIT without an answer on another connection is not forgotten '
+      'when the savepoint around it is lost too', () async {
+    final proxy = await server.proxy();
+    final otherProxy = await server.proxy();
+    final outage = await _Outage.boot(
+      server,
+      proxy: proxy,
+      otherProxy: otherProxy,
+      env: env,
+      cut: () {
+        proxy.away();
+        otherProxy.cutAfter = 'commit';
+      },
+    );
+    await outage.expectBack();
+    await outage.expectMayHaveRun('/unknown-in-other');
+    expect(otherProxy.cutAfter, isNull);
+    expect(await outage.countOf(server, 'stand'), 1);
   });
 
   test('a transaction inside one on another connection is a 500 when its own '
@@ -856,6 +920,107 @@ final class _Outage {
                   await DB.unprepared('COMMIT');
                   cut!();
                   await Future<void>.delayed(const Duration(milliseconds: 100));
+                  return 'done';
+                });
+              })
+              ..get('/nested-after-schema', (_) {
+                return DB.transaction(() async {
+                  await DB.table('orders').insert({'item': 'bench'});
+                  await DB.statement('CREATE INDEX by_item ON orders (item)');
+                  return DB.transaction(
+                    () => DB.table('orders').insert({'item': 'stool'}),
+                  );
+                });
+              })
+              ..get('/cut-after-nested-after-schema', (_) {
+                return DB.transaction(() async {
+                  await DB.table('orders').insert({'item': 'bench'});
+                  await DB.statement('CREATE INDEX by_name ON orders (item)');
+                  await DB.transaction(
+                    () => DB.table('orders').insert({'item': 'stool'}),
+                  );
+                  cut!();
+                  await Future<void>.delayed(const Duration(milliseconds: 100));
+                  return 'done';
+                });
+              })
+              ..get('/after-failed-schema', (_) {
+                return DB.transaction(() async {
+                  await DB.table('orders').insert({'item': 'bench'});
+                  try {
+                    await DB.statement('CREATE TABLE orders (id INT)');
+                  } on QueryException {
+                    // It is there. MySQL has committed all the same.
+                  }
+                  return DB.table('orders').insert({'item': 'stool'});
+                });
+              })
+              ..get('/after-chain', (_) {
+                return DB.transaction(() async {
+                  await DB.table('orders').insert({'item': 'bench'});
+                  await DB.unprepared('COMMIT AND CHAIN');
+                  return DB.table('orders').insert({'item': 'stool'});
+                });
+              })
+              ..get('/after-new-begin', (_) {
+                return DB.transaction(() async {
+                  await DB.table('orders').insert({'item': 'bench'});
+                  await DB.unprepared('COMMIT');
+                  await DB.unprepared('START TRANSACTION');
+                  return DB.table('orders').insert({'item': 'stool'});
+                });
+              })
+              ..get('/after-commit-gone', (_) {
+                return DB
+                    .transaction(() async {
+                      await DB.table('orders').insert({'item': 'sofa'});
+                      await DB.afterCommit(() async {
+                        await DB.transaction(() async {
+                          await DB.select('SELECT 1');
+                          try {
+                            await DB.transaction(() async {
+                              cut!();
+                              await DB.select('SELECT 2');
+                            });
+                          } on Exception {
+                            // A row that the callback can do without.
+                          }
+                        });
+                      });
+                    })
+                    .then((_) => 'done');
+              })
+              ..get('/after-commit-late', (_) async {
+                final committed = Completer<void>();
+                late final Future<void> work;
+                await DB.transaction(() async {
+                  await DB.table('orders').insert({'item': 'sofa'});
+                  work = committed.future.then(
+                    (_) => DB.afterCommit(() async {
+                      cut!();
+                      await DB.transaction(() => DB.select('SELECT 1'));
+                    }),
+                  );
+                });
+                committed.complete();
+                await work;
+                return 'done';
+              })
+              ..get('/unknown-in-other', (_) {
+                return DB.transaction(() async {
+                  await DB.select('SELECT 1');
+                  try {
+                    await DB.transaction(
+                      () => DB.transaction(() async {
+                        await DB.table('orders', connection: 'other').insert({
+                          'item': 'stand',
+                        });
+                        cut!();
+                      }, connection: 'other'),
+                    );
+                  } on Exception {
+                    // The body goes on without it.
+                  }
                   return 'done';
                 });
               })
