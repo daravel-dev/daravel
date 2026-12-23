@@ -34,8 +34,10 @@ a turn: an `increment` or a `touch` at the same moment can write the value
 it had read over theirs.
 `increment` on the `database` store counts only a whole number
 (digits, or a whole number stored as one) and otherwise leaves the value
-alone and throws, where Laravel's answers `false`; the `memory` and `file`
-stores count anything else as 0, as Laravel's array and file stores do.
+alone and throws, where Laravel's answers `false`; the `memory`, `process`
+and `file` stores cut a fraction off (3.7 counts as 3) and count a value that is
+no number as 0. That includes the string `'5'`, which Laravel's array and file
+stores count as 5.
 The `database` store's `key` and lock `owner` columns hold 255 characters:
 `acquireLock`, `add` and `increment` refuse a longer key with an
 `ArgumentError`, other writes fail with a `QueryException`. Cache values
