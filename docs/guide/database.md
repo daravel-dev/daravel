@@ -2385,6 +2385,9 @@ Without listeners, queries are neither timed nor reported. Register
 listeners once, in a service provider's `boot`: each runs for every query of
 the isolate. `DB.listen`, `DB.listenTransactions` and
 `DB.whenQueryingForLongerThan` return a function that removes the listener.
+An error thrown by a `DB.listen` listener is the error of the query, as in
+Laravel, although the database has done its work by then: catch inside the
+listener what must not fail an `INSERT` that is already written.
 
 When every pooled connection stays busy for `DB_CONNECT_TIMEOUT`, a query or
 transaction throws `PoolExhaustedException` (a `QueryException`) on

@@ -2542,7 +2542,7 @@ crash atau dibunuh, karena tidak ada bukti sesi mana yang miliknya. Beri
 role itu hak aksesnya, atau andalkan `DB_IDLE_TRANSACTION_TIMEOUT`.
 
 ## Mendengarkan query
-<!-- sha256:792d8bea8594 -->
+<!-- sha256:d864e11e82c4 -->
 
 `DB.listen((QueryExecuted query) { ... })` dipanggil setelah setiap query
 dari builder, ORM, SQL mentah, dan migrasi, dengan SQL, binding, durasi, dan
@@ -2563,7 +2563,10 @@ Tanpa listener, query tidak diukur waktunya dan tidak dilaporkan. Daftarkan
 listener sekali saja, di `boot` sebuah service provider: setiap listener
 berjalan untuk setiap query di isolate itu. `DB.listen`,
 `DB.listenTransactions`, dan `DB.whenQueryingForLongerThan` mengembalikan
-fungsi yang menghapus listener tersebut.
+fungsi yang menghapus listener tersebut. Error yang dilempar listener
+`DB.listen` menjadi error query itu, seperti di Laravel, padahal database
+sudah selesai mengerjakannya: tangkap di dalam listener apa pun yang tidak
+boleh menggagalkan `INSERT` yang sudah tertulis.
 
 Saat semua koneksi di pool tetap sibuk selama `DB_CONNECT_TIMEOUT`, query
 atau transaksi melempar `PoolExhaustedException` (sebuah `QueryException`)
