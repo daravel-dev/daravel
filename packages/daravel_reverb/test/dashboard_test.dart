@@ -292,6 +292,9 @@ void main() {
           'secret': secretB,
           'allowed_origins': 'example.com,app.example.com',
         },
+        // The id of the settings app under another key: clients of that key
+        // are served from the row.
+        {'app_id': '42', 'key': 'key-f', 'secret': secretB},
       ]) {
         await DB.table('reverb_apps').insert(row);
       }
@@ -299,11 +302,13 @@ void main() {
     final apps = await TestClient(app).get('/reverb/api/apps');
     expect(apps.status, 200);
     final list = (apps.jsonMap['apps']! as List).cast<Map<String, Object?>>();
-    expect(list.map((x) => x['id']), ['42', '10', '8', '9']);
-    expect(list[2]['refused'], isNull);
-    expect(list[2]['max_message_size'], 10000);
-    expect(list[3]['key'], 'key-d');
-    expect(list[3]['refused'], contains('max_message_size'));
+    expect(list.map((x) => x['id']), ['42', '10', '42', '8', '9']);
+    expect(list[2]['key'], 'key-f');
+    expect(list[2]['settings'], isNull);
+    expect(list[3]['refused'], isNull);
+    expect(list[3]['max_message_size'], 10000);
+    expect(list[4]['key'], 'key-d');
+    expect(list[4]['refused'], contains('max_message_size'));
     expect(list[1]['refused'], contains('not JSON'));
     expect(apps.body, isNot(contains(secretB)));
   });

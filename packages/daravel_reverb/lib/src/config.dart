@@ -189,8 +189,9 @@ final class ReverbConfig implements ConfigSection {
     };
     final limit = switch (entry['rate_limiting']) {
       final Map<String, Object?> map => map,
-      // Nothing set: PHP writes an empty array as [], a column may hold ''.
-      null || false || '' || [] => const <String, Object?>{},
+      // Nothing set: PHP writes an empty array as [], a column may hold '',
+      // or the 0 that SQLite and MySQL store for false.
+      null || false || 0 || '' || [] => const <String, Object?>{},
       final other => throw ConfigException(
         '$where: "rate_limiting" is an object, as {"enabled": true, '
         '"max_attempts": 60}, not $other.',

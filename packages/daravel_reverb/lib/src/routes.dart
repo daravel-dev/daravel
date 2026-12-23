@@ -134,6 +134,7 @@ abstract final class ReverbDashboard {
     // dart:io directly, redirects not followed: the token goes to the
     // host named, and to no other one a redirect points at.
     final client = HttpClient()..connectionTimeout = metricsTimeout;
+    final String body;
     try {
       final request = await client.getUrl(uri).timeout(metricsTimeout);
       request.followRedirects = false;
@@ -154,7 +155,7 @@ abstract final class ReverbDashboard {
             }
           })
           .timeout(metricsTimeout);
-      return ReverbReport.parse(utf8.decode(bytes.takeBytes()));
+      body = utf8.decode(bytes.takeBytes());
     } on MetricsUnreachable {
       rethrow;
     } on Object {
@@ -162,6 +163,7 @@ abstract final class ReverbDashboard {
     } finally {
       client.close(force: true);
     }
+    return ReverbReport.parse(body);
   }
 
   /// The most rows of the `reverb_apps` table [apps] lists.
@@ -226,7 +228,9 @@ abstract final class ReverbDashboard {
                 ? jsonDecode(value)
                 : value,
         }, where);
-        if (app.id != own?.id) {
+        // A row with only the id, or the key, of the settings app is still
+        // found by the other.
+        if (app.id != own?.id || app.key != own?.key) {
           listed.add(app.toPublicMap());
         }
         continue;

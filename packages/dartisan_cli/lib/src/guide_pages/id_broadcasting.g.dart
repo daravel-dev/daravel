@@ -596,8 +596,8 @@ minimal 1; `max_connections` bernilai 0 atau kurang berarti tanpa kuota.
 boolean environment (`1`, `0`, `"true"`, `"yes"`, `"on"`, `"false"`, `"no"`,
 `"off"`), begitu pula `terminate_on_limit`; bila menyala, `max_attempts` dan
 `decay_seconds` di dalam `rate_limiting` minimal 1. `rate_limiting` sendiri
-berupa objek, atau tidak ada (tidak ditulis, `null`, `false`, teks kosong,
-atau `[]`): `true` atau sebuah angka melanggar aturan, bukannya membiarkan
+berupa objek, atau tidak ada (tidak ditulis, `null`, `false`, `0`,
+teks kosong, atau `[]`): `true` atau angka lain melanggar aturan, bukannya membiarkan
 aplikasi itu tanpa batas laju. `encryption_master_key` berupa base64;
 pemeriksaan konfigurasi memperingatkan key di `REVERB_APPS` yang bukan 32
 byte (`openssl rand -base64 32`). Membaca entri `REVERB_APPS` yang melanggar
@@ -687,8 +687,8 @@ http atau https, dibaca dalam 2 detik, dan ditampilkan sebagai "Metrics
 unreachable" bila tidak menjawab, tanpa URL atau token).
 Halaman ini diperbarui lewat server-sent events (`GET /reverb/api/stream`,
 tiap detik); `GET /reverb/api/stats` sama dengan keluaran
-`reverb:stats --json`, dan `GET /reverb/api/apps` mendaftar aplikasi dari
-provider yang diberikan ke `withReverb(apps:)`, sama seperti tab **Apps**.
+`reverb:stats --json`, dan `GET /reverb/api/apps` mendaftar aplikasi yang
+dilayani endpoint WebSocket aplikasi ini, sama seperti tab **Apps**.
 Dari sebuah tabel, yang didaftar adalah 500 baris pertama, dan `note`
 memberi tahu bila masih ada lagi; provider buatan sendiri
 (`"provider": "custom"`) bisa menemukan aplikasi, tetapi tidak bisa

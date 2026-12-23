@@ -249,8 +249,9 @@ void main() {
         reason: '$off',
       );
     }
-    // Nothing set: PHP writes an empty array as [], a column may hold ''.
-    for (final none in <Object?>[null, false, '', <Object?>[], {}]) {
+    // Nothing set: PHP writes an empty array as [], a column may hold '',
+    // or the 0 that SQLite and MySQL store for false.
+    for (final none in <Object?>[null, false, 0, '', <Object?>[], {}]) {
       expect(
         ReverbConfig.appFromMap(
           app({'rate_limiting': none is Map ? <String, Object?>{} : none}),
