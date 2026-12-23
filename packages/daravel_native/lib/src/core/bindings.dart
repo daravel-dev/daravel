@@ -3,9 +3,10 @@ library;
 
 import 'dart:convert';
 import 'dart:ffi';
+import 'dart:typed_data';
 
 /// Must be what `dn_abi` answers.
-const int coreAbi = 2;
+const int coreAbi = 3;
 
 @Native<Int32 Function()>(symbol: 'dn_abi', isLeaf: true)
 external int dnAbi();
@@ -74,21 +75,45 @@ String dnError(int code) {
   final at = dnAlloc(size);
   final n = _dnError(code, at, size);
   final text = utf8.decode(at.asTypedList(n), allowMalformed: true);
-  dnFree(at, size);
+  dnFree(at);
   return text;
 }
 
 @Native<Int64 Function(Int64)>(symbol: 'dn_connections', isLeaf: true)
 external int dnConnections(int core);
 
-@Native<Void Function(Int64)>(symbol: 'dn_close')
-external void dnClose(int core);
+@Native<Void Function(Pointer<Void>)>(symbol: 'dn_close')
+external void dnClose(Pointer<Void> core);
+
+/// [dnClose] for a core whose isolate ends without it.
+final Pointer<NativeFinalizerFunction> dnCloser = Native.addressOf(dnClose);
 
 @Native<Pointer<Uint8> Function(Int64)>(symbol: 'dn_alloc', isLeaf: true)
 external Pointer<Uint8> dnAlloc(int size);
 
-@Native<Void Function(Pointer<Uint8>, Int64)>(symbol: 'dn_free', isLeaf: true)
-external void dnFree(Pointer<Uint8> pointer, int size);
+@Native<Void Function(Pointer<Uint8>)>(symbol: 'dn_free', isLeaf: true)
+external void dnFree(Pointer<Uint8> pointer);
+
+final Pointer<NativeFinalizerFunction> _freer =
+    Native.addressOf<NativeFunction<Void Function(Pointer<Uint8>)>>(dnFree)
+        .cast();
+
+/// Native memory for both sides, zeros at first; freed when nobody has
+/// [bytes] any more, or when the isolate ends.
+final class DnBuffer {
+  factory DnBuffer(int size) {
+    final pointer = dnAlloc(size);
+    if (pointer == nullptr) throw const OutOfMemoryError();
+    return DnBuffer._(pointer, pointer.asTypedList(size, finalizer: _freer));
+  }
+
+  DnBuffer._(this.pointer, this.bytes);
+
+  /// To be used only as long as [bytes] is held.
+  final Pointer<Uint8> pointer;
+  final Uint8List bytes;
+  late final ByteData data = ByteData.sublistView(bytes);
+}
 
 /// Reads its arguments only while it runs, and calls nothing: a leaf.
 @Native<
