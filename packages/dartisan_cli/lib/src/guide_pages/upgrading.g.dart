@@ -171,18 +171,6 @@ as in Laravel, and so do `whereHas`, `withCount` and the other aggregates:
 
 See [More on relations](orm.md#more-on-relations).
 
-### A model without a key has no related rows
-
-Concerns you when `relatedQuery` runs on a model that is not saved, or whose key
-column is `NULL`: `git grep -n "relatedQuery"`.
-
-Such a query asked for the rows whose own key is `NULL`, so a `delete()` or an
-`update()` through it reached rows that belong to nobody. It finds nothing now, as
-Laravel's `hasMany` does, and `detach`, `sync`, `toggle` and `updateExistingPivot` leave
-such pivot rows alone. Code that listed them on purpose, as
-`Category().relatedQuery('children')` for the root categories, asks for them:
-`Category.query().whereNull('parent_id')`.
-
 ## Before you deploy
 
 1. Read [Check your policies](#check-your-policies). The upgrade does not

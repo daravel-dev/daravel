@@ -188,19 +188,6 @@ Sekarang isinya hanya baris terpilih, seperti di Laravel, begitu juga `whereHas`
 
 Lihat [Tambahan untuk relasi](orm.md#tambahan-untuk-relasi).
 
-### Model tanpa key tidak punya baris terkait
-<!-- sha256:197cb320e489 -->
-
-Berlaku untuk Anda bila `relatedQuery` dijalankan pada model yang belum disimpan,
-atau yang kolom key-nya `NULL`: `git grep -n "relatedQuery"`.
-
-Query seperti itu mencari baris yang key-nya sendiri `NULL`, sehingga `delete()`
-atau `update()` lewatnya mengenai baris yang bukan milik siapa pun. Sekarang query
-itu tidak menemukan apa pun, seperti `hasMany` di Laravel, dan `detach`, `sync`, `toggle`
-serta `updateExistingPivot` tidak menyentuh baris pivot seperti itu. Kode yang
-sengaja mendaftarnya, seperti `Category().relatedQuery('children')` untuk kategori
-akar, memintanya langsung: `Category.query().whereNull('parent_id')`.
-
 ## Sebelum deploy
 <!-- sha256:cef9784cee3b -->
 
