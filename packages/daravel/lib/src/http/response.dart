@@ -16,6 +16,7 @@ import 'headers.dart';
 import 'json_utf8_writer.dart';
 import 'realtime.dart';
 import 'request.dart';
+import 'request_framing.dart';
 import 'server_transport.dart';
 
 part 'json_stream.dart';
@@ -776,7 +777,11 @@ final class Response {
         out.contentLength = _declaredLength;
       case BytesBody(:final bytes):
         out.contentLength = bytes.length;
-        out.add(bytes);
+        if (bytes.length <= RequestFramingSocket.largestWhole) {
+          RequestFramingSocket.writeWhole(() => out.add(bytes));
+        } else {
+          out.add(bytes);
+        }
       case StreamBody(:final stream, :final contentLength):
         if (contentLength != null) {
           out.contentLength = contentLength;
