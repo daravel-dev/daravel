@@ -769,14 +769,18 @@ final class EchoEncryptedChannel extends EchoPrivateChannel {
     }
     // Checked again for an authorizer of the application's own; the
     // built-in ones checked it with the HTTP status.
+    final socketId = _echo.socketId!;
     final answer = checkedAuthorization(
       name,
-      await authorizer.authorize(_echo.socketId!, name),
+      await authorizer.authorize(socketId, name),
       0,
     );
     // A key that is not 32 bytes is refused there, before subscribing: it
-    // used to subscribe, and every event failed to open.
-    _key = base64.decode(answer['shared_secret']! as String);
+    // used to subscribe, and every event failed to open. An answer for an
+    // earlier connection must not replace the key of the current one.
+    if (_echo.socketId == socketId) {
+      _key = base64.decode(answer['shared_secret']! as String);
+    }
     return {'auth': answer['auth']};
   }
 

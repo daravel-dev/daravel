@@ -6,6 +6,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:daravel_reverb_client/daravel_reverb_client.dart';
+import 'package:daravel_reverb_client/src/secretbox.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/io_client.dart';
 import 'package:http/testing.dart';
@@ -302,6 +303,51 @@ void main() {
         );
       });
     }
+  });
+
+  test('an encrypted channel keeps the key of its subscription when the '
+      'authorization of an earlier connection answers late', () async {
+    const name = 'private-encrypted-x';
+    final keys = {'1.1001': List.filled(32, 1), '2.1002': List.filled(32, 2)};
+    final asked = <String, Completer<Map<String, Object?>>>{};
+    void answer(String socketId) => asked[socketId]!.complete({
+      'auth': 'k:$socketId',
+      'shared_secret': base64.encode(keys[socketId]!),
+    });
+    final echo = Echo.reverb(
+      key: 'k',
+      host: server.host,
+      auth: EchoAuth.custom(
+        (socketId, _) => (asked[socketId] = Completer()).future,
+      ),
+      reconnectBase: const Duration(milliseconds: 5),
+      reconnectMax: const Duration(milliseconds: 10),
+    );
+    addTearDown(echo.disconnect);
+    final errors = <Map<String, Object?>>[];
+    echo.onError.listen(errors.add);
+    final events = <Map<String, Object?>>[];
+    final channel = echo.encryptedPrivate('x')..listen('.secret', events.add);
+    await until(() => asked.containsKey('1.1001'), 'the first authorization');
+    await server.drop(4200);
+    await until(() => asked.containsKey('2.1002'), 'the second one');
+    answer('2.1002');
+    await until(() => channel.subscribed, 'subscribed');
+
+    answer('1.1001');
+    await pumpEventQueue();
+    final nonce = List.filled(24, 7);
+    server.event(name, 'secret', {
+      'ciphertext': base64.encode(
+        Secretbox.seal(utf8.encode('{"code":"4821"}'), nonce, keys['2.1002']!),
+      ),
+      'nonce': base64.encode(nonce),
+    });
+    await until(() => events.isNotEmpty || errors.isNotEmpty, 'the event');
+    expect(errors, isEmpty);
+    expect(events, [
+      {'code': '4821'},
+    ]);
   });
 
   test('disconnect() leaves no channel subscribed or pending', () async {
