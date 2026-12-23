@@ -217,8 +217,8 @@ void main() {
         ['BEGIN', 'one'],
         ['two'],
         ['SAVEPOINT b', 'SAVEPOINT c', 'three'],
-        // Without the RELEASE of c, which goes with b.
-        ['ROLLBACK TO SAVEPOINT b'],
+        // With the RELEASE of c: its name may be that of an older one.
+        ['RELEASE SAVEPOINT c', 'ROLLBACK TO SAVEPOINT b'],
         ['four'],
         ['COMMIT'],
       ]);

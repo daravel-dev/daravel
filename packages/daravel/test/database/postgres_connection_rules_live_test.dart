@@ -1,9 +1,11 @@
 @Tags(['integration'])
 library;
 
+import 'dart:async';
 import 'dart:io';
 
 import 'package:daravel/daravel.dart';
+import 'package:daravel/src/database/savepoint_executor.dart';
 import 'package:test/test.dart';
 
 /// `DARAVEL_TEST_PG=postgres://daravel:secret@127.0.0.1:5432/daravel_test`;
@@ -19,6 +21,7 @@ final PostgresClient _client =
 
 void main() {
   final skip = (_url ?? '').isEmpty ? 'DARAVEL_TEST_PG is not set' : null;
+  const table = 'connection_rules';
 
   Future<PostgresDriver> open({int kept = 0, int pool = 1}) async {
     final uri = Uri.parse(_url!);
@@ -94,6 +97,69 @@ void main() {
         await tx.execute('CREATE TABLE rules_v (id int)');
       });
       expect((await db.select(table('rules_v'))).single['found'], isNot(true));
+    });
+  });
+
+  group('With a table', skip: skip, () {
+    late PostgresDriver eye;
+
+    setUp(() async {
+      eye = await open();
+      await eye.execute('DROP TABLE IF EXISTS $table');
+      await eye.execute('CREATE TABLE $table (id int, body text)');
+    });
+
+    Future<List<Object?>> ids() async => [
+      for (final row in await eye.select('SELECT id FROM $table ORDER BY id'))
+        row['id'],
+    ];
+
+    Future<void> insert(QueryExecutor tx, int id) =>
+        tx.execute('INSERT INTO $table (id) VALUES (\$1)', [id]);
+
+    test('ROLLBACK TO goes to the savepoint its caller means', () async {
+      final db = await open();
+      await db.transaction((tx) async {
+        final savepoints = tx as SavepointExecutor;
+        await insert(tx, 1);
+        await savepoints.savepoint('s');
+        await insert(tx, 2);
+        await savepoints.savepoint('s');
+        await insert(tx, 3);
+        await savepoints.releaseSavepoint('s');
+        await savepoints.rollbackToSavepoint('s');
+      });
+      expect(await ids(), [1]);
+    });
+
+    test('also when the inner one went with another', () async {
+      final db = await open();
+      await db.transaction((tx) async {
+        final savepoints = tx as SavepointExecutor;
+        await savepoints.savepoint('s');
+        await insert(tx, 1);
+        await savepoints.savepoint('t');
+        await insert(tx, 2);
+        await savepoints.savepoint('s');
+        await insert(tx, 3);
+        await savepoints.releaseSavepoint('t');
+        await savepoints.rollbackToSavepoint('s');
+      });
+      expect(await ids(), isEmpty);
+    });
+
+    test('also when nothing was done in the inner ones', () async {
+      final db = await open();
+      await db.transaction((tx) async {
+        final savepoints = tx as SavepointExecutor;
+        await savepoints.savepoint('s');
+        await insert(tx, 1);
+        await savepoints.savepoint('s');
+        await savepoints.savepoint('t');
+        await savepoints.releaseSavepoint('s');
+        await savepoints.rollbackToSavepoint('s');
+      });
+      expect(await ids(), isEmpty);
     });
   });
 }

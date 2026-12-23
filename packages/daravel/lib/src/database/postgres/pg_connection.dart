@@ -2360,25 +2360,40 @@ final class _WireTransaction implements PgSession, PgSavepoints {
     _connection._check(this, isLast: false);
     if (!_connection._mayOwe(this)) {
       await execute('RELEASE SAVEPOINT $name', const <Object?>[]);
-    } else if (owed.isNotEmpty && owed.last == 'SAVEPOINT $name') {
-      // Nothing was done in it.
-      owed.removeLast();
+    } else if (_owedAt(name) case final at when at >= 0) {
+      // Nothing was done in it, nor in what was set inside it.
+      owed.length = at;
     } else {
       owed.add('RELEASE SAVEPOINT $name');
     }
   }
 
+  /// Where in [owed] the savepoint is that [name] means now, or -1 when the
+  /// server has it. A RELEASE that is owed comes after it: that one ended a
+  /// savepoint of the server, and all that were set inside.
+  int _owedAt(String name) {
+    for (var i = owed.length - 1; i >= 0; i--) {
+      if (owed[i] == 'SAVEPOINT $name') {
+        return i;
+      }
+      if (owed[i].startsWith('RELEASE ')) {
+        break;
+      }
+    }
+    return -1;
+  }
+
   @override
   Future<void> rollbackTo(String name, {bool isDone = false}) async {
     _connection._check(this, isLast: false);
-    final at = owed.lastIndexOf('SAVEPOINT $name');
+    final at = _owedAt(name);
     if (at >= 0) {
       // The server has not heard of it, nor of what came after.
       owed.length = isDone ? at : at + 1;
       return;
     }
-    // Savepoints released inside it: they go with it.
-    owed.length = begun ? 0 : 1;
+    // What is owed goes in front: without the RELEASE of an inner savepoint of
+    // the same name, the server would go back to that one.
     await execute('ROLLBACK TO SAVEPOINT $name', const <Object?>[]);
   }
 
