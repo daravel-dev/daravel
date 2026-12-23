@@ -23,6 +23,7 @@ import 'postgres/pg_client.dart';
 import 'postgres/pg_connection.dart';
 import 'postgres/pg_pool.dart';
 import 'postgres/pg_shared_reads.dart';
+import 'postgres/pg_writer.dart';
 import 'query_executor.dart';
 import 'savepoint_executor.dart';
 
@@ -1194,7 +1195,8 @@ final class PostgresDriver
   ]) => _measured(
     sql,
     bindings,
-    (s, timeout, work) => s.select(sql, bindings, timeout: timeout, work: work),
+    (s, values, timeout, work) =>
+        s.select(sql, values, timeout: timeout, work: work),
     isRead: true,
   );
 
@@ -1206,8 +1208,8 @@ final class PostgresDriver
   ) => _measured(
     sql,
     bindings,
-    (s, timeout, work) =>
-        s.selectColumns(sql, bindings, timeout: timeout, work: work),
+    (s, values, timeout, work) =>
+        s.selectColumns(sql, values, timeout: timeout, work: work),
     isRead: true,
   );
 
@@ -1216,8 +1218,8 @@ final class PostgresDriver
       _measured(
         sql,
         bindings,
-        (s, timeout, work) =>
-            s.execute(sql, bindings, timeout: timeout, work: work),
+        (s, values, timeout, work) =>
+            s.execute(sql, values, timeout: timeout, work: work),
       );
 
   @override
@@ -1227,7 +1229,8 @@ final class PostgresDriver
   ]) => _measured(
     sql,
     bindings,
-    (s, timeout, work) => s.value(sql, bindings, timeout: timeout, work: work),
+    (s, values, timeout, work) =>
+        s.value(sql, values, timeout: timeout, work: work),
   );
 
   /// Runs [sql] with the simple query protocol, several statements
@@ -1237,7 +1240,7 @@ final class PostgresDriver
   Future<void> unprepared(String sql) => _measured(
     sql,
     const <Object?>[],
-    (s, timeout, work) => s.script(sql, timeout: timeout, work: work),
+    (s, _, timeout, work) => s.script(sql, timeout: timeout, work: work),
     isScript: true,
   );
 
@@ -1330,12 +1333,7 @@ final class PostgresDriver
   Future<T> _measured<T>(
     String sql,
     List<Object?> bindings,
-    Future<T> Function(
-      PgSession session,
-      Duration? timeout,
-      CancellationToken? work,
-    )
-    run, {
+    _Query<T> run, {
     bool isScript = false,
     bool isRead = false,
   }) async {
@@ -1355,7 +1353,7 @@ final class PostgresDriver
               _connected(pgNow() - asked, probe, poolWait);
               final result = await _traced(
                 () => _limited(
-                  (timeout, work) => run(connection, timeout, work),
+                  (timeout, work) => run(connection, bindings, timeout, work),
                   limit,
                 ),
               );
@@ -1375,6 +1373,8 @@ final class PostgresDriver
       // The same without a future for every step: this is each query of an
       // application.
       final ready = pool.takeReady();
+      // Its caller may do anything with the list while it waits.
+      final values = ready != null ? bindings : PgWriter.frozen(bindings);
       final connection =
           ready ??
           await _acquiring<PgWireConnection>(
@@ -1388,7 +1388,7 @@ final class PostgresDriver
         _connected(since - asked, probe, poolWait);
         ended?.call(connected: true);
         final result = await _limited(
-          (timeout, work) => run(connection, timeout, work),
+          (timeout, work) => run(connection, values, timeout, work),
           limit,
         );
         _checkIdle(connection);
@@ -1416,15 +1416,12 @@ final class PostgresDriver
     PgWirePool pool,
     String sql,
     List<Object?> bindings,
-    Future<T> Function(
-      PgSession session,
-      Duration? timeout,
-      CancellationToken? work,
-    )
-    run,
+    _Query<T> run,
     int asked,
     void Function({required bool connected})? ended,
   ) async {
+    // It may wait, and be sent more than once.
+    final values = PgWriter.frozen(bindings);
     int? began;
     Object? lastWord;
     while (true) {
@@ -1455,8 +1452,8 @@ final class PostgresDriver
           final connection = line.connection;
           return await _limited(
             left == null
-                ? (timeout, work) => run(connection, timeout, work)
-                : _inTime(connection, run, now, left),
+                ? (timeout, work) => run(connection, values, timeout, work)
+                : _inTime(connection, run, values, now, left),
             queryTimeout,
           );
         } on PgNotRun catch (error) {
@@ -1471,7 +1468,7 @@ final class PostgresDriver
         pool.leave(line);
       }
       if (lastWord != null) {
-        return _sendAgain(pool, run, began, lastWord);
+        return _sendAgain(pool, run, values, began, lastWord);
       }
     }
   }
@@ -1481,12 +1478,8 @@ final class PostgresDriver
   /// time it has had since [began]. Without time, [cause] is its error.
   Future<T> _sendAgain<T>(
     PgWirePool pool,
-    Future<T> Function(
-      PgSession session,
-      Duration? timeout,
-      CancellationToken? work,
-    )
-    run,
+    _Query<T> run,
+    List<Object?> values,
     int began,
     Object cause,
   ) async {
@@ -1510,7 +1503,7 @@ final class PostgresDriver
       }
       _sentAgain++;
       final result = await _limited(
-        _inTime(connection, run, since, left),
+        _inTime(connection, run, values, since, left),
         queryTimeout,
       );
       _checkIdle(connection);
@@ -1564,12 +1557,8 @@ final class PostgresDriver
   /// Its work may leave it less, and that may change, but never more.
   static _Statement<T> _inTime<T>(
     PgWireConnection connection,
-    Future<T> Function(
-      PgSession session,
-      Duration? timeout,
-      CancellationToken? work,
-    )
-    run,
+    _Query<T> run,
+    List<Object?> values,
     int now,
     Duration left,
   ) =>
@@ -1577,6 +1566,7 @@ final class PostgresDriver
         now + left.inMicroseconds,
         () => run(
           connection,
+          values,
           timeout != null && timeout < left ? timeout : left,
           work,
         ),
@@ -1672,6 +1662,14 @@ final class PostgresDriver
     return outcome.unwrap();
   }
 }
+
+/// One statement on a session, with the values it was called with.
+typedef _Query<T> = Future<T> Function(
+  PgSession session,
+  List<Object?> values,
+  Duration? timeout,
+  CancellationToken? work,
+);
 
 /// One statement, with its `timeout` and `work` as [PgSession] has them.
 typedef _Statement<T> = Future<T> Function(

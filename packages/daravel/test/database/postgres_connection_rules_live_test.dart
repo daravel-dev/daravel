@@ -3,6 +3,7 @@ library;
 
 import 'dart:async';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:daravel/daravel.dart';
 import 'package:daravel/src/database/savepoint_executor.dart';
@@ -24,7 +25,11 @@ void main() {
   final skip = (_url ?? '').isEmpty ? 'DARAVEL_TEST_PG is not set' : null;
   const table = 'connection_rules';
 
-  Future<PostgresDriver> open({int kept = 0, int pool = 1}) async {
+  Future<PostgresDriver> open({
+    int kept = 0,
+    int pool = 1,
+    int shared = 0,
+  }) async {
     final uri = Uri.parse(_url!);
     final user = uri.userInfo.split(':');
     final driver = PostgresDriver(
@@ -35,6 +40,7 @@ void main() {
       password: Uri.decodeComponent(user.last),
       maxConnections: pool,
       statementCacheSize: kept,
+      sharedReads: shared,
       client: _client,
     );
     await driver.connect();
@@ -246,6 +252,79 @@ void main() {
           await tx.execute('COMMIT');
         });
         expect(await ids(), [1]);
+      });
+    });
+
+    group('the values of a statement are those at its call', () {
+      test('when it is prepared again', () async {
+        final db = await open(kept: 10);
+        const sql = 'DELETE FROM $table WHERE id = \$1 RETURNING *';
+        for (var i = 0; i < 4; i++) {
+          await db.select(sql, [0]);
+        }
+        await eye.execute('INSERT INTO $table VALUES (1), (2)');
+        await eye.execute('ALTER TABLE $table ADD COLUMN more int');
+        final values = <Object?>[1];
+        final deleted = db.select(sql, values);
+        values[0] = 2;
+        expect((await deleted).single['id'], 1);
+        expect(await ids(), [2]);
+      });
+
+      test('when it waits for another, in a transaction', () async {
+        final db = await open();
+        await db.transaction((tx) async {
+          final values = <Object?>[1, 'one'];
+          const sql = 'INSERT INTO $table VALUES (\$1, \$2)';
+          final first = tx.execute(sql, values);
+          values.setAll(0, [2, 'two']);
+          final second = tx.execute(sql, values);
+          values.setAll(0, [3, 'three']);
+          await Future.wait([first, second]);
+        });
+        expect(await ids(), [1, 2]);
+      });
+
+      test('when it shares a connection', () async {
+        final db = await open(shared: 8);
+        const sql = r'SELECT $1::int AS id';
+        await db.select(sql, [0]);
+        await db.select(sql, [0]);
+        final values = <Object?>[0];
+        final all = [
+          for (var i = 0; i < 6; i++) db.select(sql, values..[0] = i),
+        ];
+        values[0] = 9;
+        expect(
+          [for (final rows in await Future.wait(all)) rows.single['id']],
+          [0, 1, 2, 3, 4, 5],
+        );
+      });
+
+      test('when it waits for a connection, and inside a value', () async {
+        final db = await open();
+        const sql =
+            r'SELECT $1::int AS id, $2::bytea AS bytes, $3::int[] AS list, '
+            r'$4::jsonb AS json, pg_sleep(0.05)::text';
+        final bytes = Uint8List.fromList([1, 2]);
+        final list = [1, 2];
+        final json = {
+          'a': [1],
+        };
+        final values = <Object?>[1, bytes, list, json];
+        final both = [for (var i = 0; i < 2; i++) db.select(sql, values)];
+        values[0] = 9;
+        bytes[0] = 9;
+        list[0] = 9;
+        json['a']![0] = 9;
+        for (final rows in await Future.wait(both)) {
+          expect(rows.single['id'], 1);
+          expect(rows.single['bytes'], [1, 2]);
+          expect(rows.single['list'], [1, 2]);
+          expect(rows.single['json'], {
+            'a': [1],
+          });
+        }
       });
     });
   });
