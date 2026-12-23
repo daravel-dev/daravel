@@ -140,7 +140,7 @@ mengambil tokennya sendiri, seperti cache APCu pada worker PHP-FPM.
 `GoogleServiceAccount.fromFile(path)` bisa dipakai tanpa facade.
 
 ## Event
-<!-- sha256:617e084b4f71 -->
+<!-- sha256:911966937ac1 -->
 
 <!-- include: packages/daravel_google/test/guide_examples_test.dart#google-event -->
 ```dart
@@ -172,7 +172,7 @@ dinding di `timeZone` event atau kalender (`APP_TIMEZONE`); `EventTime.date(day)
 | :-- | :-- |
 | `create(event)` | menambahkan event; `meet: true` membuat link Meet |
 | `get(id)` | satu event |
-| `list(from:, to:, query:)` | event dalam suatu periode, setiap kemunculan event berulang, urut menurut waktu mulai, semua halaman |
+| `list(from:, to:, query:)` | event dalam suatu periode, setiap kemunculan event berulang, urut menurut waktu mulai, semua halaman; `max: 50` berhenti setelah 50 |
 | `patch(id, changes)` | hanya mengubah field yang di-set; tamu dan link Meet tetap kecuali di-set |
 | `replace(id, event)` | mengganti seluruh event (PUT): yang tidak diisi akan dikosongkan |
 | `delete(id)` | menghapusnya; event yang sudah terhapus tidak masalah |

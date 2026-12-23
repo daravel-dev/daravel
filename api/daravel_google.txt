@@ -165,7 +165,7 @@ member GoogleCalendar.get method -> Future<CalendarEvent>
 member GoogleCalendar.get(0) required String
 member GoogleCalendar.list method -> Future<List<CalendarEvent>>
 member GoogleCalendar.list(from:) optional DateTime?
-member GoogleCalendar.list(max:) optional int = 250
+member GoogleCalendar.list(max:) optional int?
 member GoogleCalendar.list(query:) optional String?
 member GoogleCalendar.list(to:) optional DateTime?
 member GoogleCalendar.patch method -> Future<CalendarEvent>

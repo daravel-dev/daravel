@@ -325,12 +325,13 @@ final class GoogleCalendar {
   );
 
   /// Events from [from] to [to] (each occurrence of a recurring one), in
-  /// order of their start, matching [query] when given, up to [max].
+  /// order of their start, matching [query] when given: every one of them,
+  /// or the first [max].
   Future<List<CalendarEvent>> list({
     DateTime? from,
     DateTime? to,
     String? query,
-    int max = 250,
+    int? max,
   }) async {
     final events = <CalendarEvent>[];
     String? page;
@@ -342,7 +343,9 @@ final class GoogleCalendar {
         query: {
           'singleEvents': 'true',
           'orderBy': 'startTime',
-          'maxResults': '${min(max - events.length, 2500)}',
+          // 2,500 is the most Google gives in a page.
+          'maxResults':
+              '${max == null ? 2500 : min(max - events.length, 2500)}',
           if (from != null) 'timeMin': from.toUtc().toIso8601String(),
           if (to != null) 'timeMax': to.toUtc().toIso8601String(),
           'q': ?query,
@@ -355,7 +358,7 @@ final class GoogleCalendar {
         }
       }
       page = reply['nextPageToken'] as String?;
-    } while (page != null && events.length < max);
+    } while (page != null && (max == null || events.length < max));
     return events;
   }
 

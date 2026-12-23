@@ -726,6 +726,43 @@ void main() {
       expect(first['timeMin'], '2026-10-28T00:00:00.000Z');
     });
 
+    group('list', () {
+      late HttpFake pages;
+
+      /// A calendar of 600 events that answers with as many as it is asked
+      /// for, at most 250, as Google by default.
+      GoogleCalendar large({String timeZone = 'Asia/Makassar'}) {
+        final http = HttpClientFactory();
+        pages = http.fake({
+          '*': (ClientRequest request) {
+            final query = request.url.queryParameters;
+            final from = int.parse(query['pageToken'] ?? '0');
+            final size = min(int.parse(query['maxResults'] ?? '250'), 250);
+            final to = min(from + size, 600);
+            return Http.response({
+              'items': [
+                for (var i = from; i < to; i++) {'id': 'e$i'},
+              ],
+              if (to < 600) 'nextPageToken': '$to',
+            });
+          },
+        });
+        return GoogleCalendar(
+          const GoogleCredentials.token('ya29.access'),
+          timeZone: timeZone,
+          http: http,
+        );
+      }
+
+      test('has every page, and at most max when that is given', () async {
+        final events = await large().list();
+        expect(events, hasLength(600));
+        expect(events.last.id, 'e599');
+        expect(await large().list(max: 300), hasLength(300));
+        expect(pages.recorded, hasLength(2));
+      });
+    });
+
     test('a deleted event deletes fine; a missing one throws', () async {
       await calendar.delete('gone');
       await expectLater(

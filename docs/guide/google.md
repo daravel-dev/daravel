@@ -162,7 +162,7 @@ or the calendar's (`APP_TIMEZONE`); `EventTime.date(day)` is an all-day event.
 | :-- | :-- |
 | `create(event)` | adds the event; `meet: true` creates a Meet link |
 | `get(id)` | one event |
-| `list(from:, to:, query:)` | the events in a period, each occurrence of a recurring one, in order of start, every page |
+| `list(from:, to:, query:)` | the events in a period, each occurrence of a recurring one, in order of start, every page; `max: 50` stops after 50 |
 | `patch(id, changes)` | changes only the fields set; the guests and the Meet link stay unless set |
 | `replace(id, event)` | replaces the whole event (PUT): what is left out is cleared |
 | `delete(id)` | deletes it; one already deleted is fine |
