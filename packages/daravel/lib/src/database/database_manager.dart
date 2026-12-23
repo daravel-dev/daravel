@@ -1047,11 +1047,10 @@ final class DatabaseManager {
   /// [TransactionTimeoutException] once [timeout] passes without it: [scope]
   /// is then closed first, so the body's later queries fail rather than run
   /// on a connection that has rolled back and gone back to the pool. The
-  /// error thrown inside the
-  /// driver's transaction (or the savepoint) is what rolls it back. The
-  /// cancel of the zone's [CancellationToken] does the same: a body that
-  /// waits on something else than a query must not keep its connection and
-  /// row locks until that ends.
+  /// error thrown inside the driver's transaction (or the savepoint) is what
+  /// rolls it back. The cancel of the zone's [CancellationToken] does the
+  /// same: a body that waits on something else than a query must not keep its
+  /// connection and row locks until that ends.
   ///
   /// Nobody waits for the body then. An error it still throws is logged,
   /// unless it only says that the transaction was given up.
