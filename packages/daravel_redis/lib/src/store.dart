@@ -215,7 +215,9 @@ final class RedisStore
   /// Releases every lock of this cache, whoever holds it; the values stay,
   /// and so does what else is kept beside the locks, such as the sessions
   /// of `SESSION_DRIVER=redis`. Laravel's store empties the lock
-  /// connection's database, and refuses when it is the cache's too.
+  /// connection's database, and refuses when it is the cache's too. With an
+  /// empty prefix the cache owns every key of the connection's prefix, so
+  /// other text there goes too.
   @override
   Future<void> flushLocks() => _deleteMatching(
     lockClient,
@@ -273,12 +275,14 @@ for _, key in ipairs(KEYS) do
   local lock = false
   if redis.call('TYPE', key).ok == 'string' then
     local text = redis.call('GETRANGE', key, 0, 63)
-    lock = text ~= 'N;' and not string.find(text, '^[bidsaOE]:')
+    lock = text ~= 'N;' and not string.find(text, '^[bidsaOCE]:')
     if lock and shared then
+      local number = string.match(text, '^%s*[+-]?(.-)%s*$')
+      number = string.match(number, '^(.-)[eE][+-]?%d+$') or number
       lock = text ~= 'true' and text ~= 'false' and text ~= 'null'
         and not string.find(text, '^["%[{]')
-        and not string.find(text, '^%-?%d+%.?%d*$')
-        and not string.find(text, '^%-?%d+%.?%d*[eE][+-]?%d+$')
+        and not string.find(number, '^%d+%.?%d*$')
+        and not string.find(number, '^%.%d+$')
     end
   end
   if lock == (ARGV[1] == 'locks') then
@@ -297,8 +301,10 @@ return deleted''');
       config.mode == RedisMode.cluster ? 0 : config.database;
 
   static final RegExp _valueText = RegExp(
-    r'^(?:N;$|[bidsaOE]:|(?:true|false|null)$|["\[{]'
-    r'|-?[0-9]+\.?[0-9]*(?:[eE][+-]?[0-9]+)?$)',
+    r'^(?:N;$|[bidsaOCE]:|(?:true|false|null)$|["\[{]'
+    // PHP's is_numeric, which Laravel stores as it is.
+    r'|[ \t-\r]*[+-]?(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:[eE][+-]?[0-9]+)?'
+    r'[ \t-\r]*$)',
   );
 
   /// Whether a lock held for [owner] would read like a value of the cache.

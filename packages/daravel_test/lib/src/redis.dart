@@ -325,7 +325,8 @@ final class TestRedis {
   String _sweep(List<String> keys, bool locks) {
     bool isLock(String text) =>
         text != 'N;' &&
-        !text.startsWith(RegExp('[bidsaOE]:')) &&
+        !text.startsWith(RegExp('[bidsaOCE]:')) &&
+        !_numeric.hasMatch(text) &&
         !_isJson(text);
     final gone = [
       for (final key in keys)
@@ -334,6 +335,10 @@ final class TestRedis {
     gone.forEach(_data.remove);
     return _int(gone.length);
   }
+
+  static final RegExp _numeric = RegExp(
+    r'^\s*[+-]?(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:[eE][+-]?[0-9]+)?\s*$',
+  );
 
   static bool _isJson(String text) {
     try {
