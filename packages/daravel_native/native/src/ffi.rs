@@ -45,6 +45,8 @@ struct Parked {
     asleep: bool,
     /// It waits on the poll, for as long as `due` said then.
     polls: Option<Option<Instant>>,
+    /// It posts, or is about to: a close waits for that.
+    posts: bool,
     due: Option<Instant>,
 }
 
@@ -136,7 +138,7 @@ pub extern "C" fn dn_open(port: i64) -> i64 {
             base: Instant::now(),
             armed: AtomicBool::new(false),
             closed: AtomicBool::new(false),
-            parked: Mutex::new(Parked { asleep: false, polls: None, due: None }),
+            parked: Mutex::new(Parked { asleep: false, polls: None, posts: false, due: None }),
             cv: Condvar::new(),
         });
         let helper = link.clone();
@@ -168,9 +170,17 @@ impl Link {
     /// The helper thread: sleeps while Dart works, watches the poll while
     /// Dart is idle, and tells it once when there is something.
     fn wait_for_dart(&self) {
+        let mut is_heard = true;
         loop {
             let due = {
                 let mut p = self.parked.lock().unwrap_or_else(|e| e.into_inner());
+                if std::mem::take(&mut p.posts) && self.closed.load(Ordering::Acquire) {
+                    self.cv.notify_one();
+                }
+                if !is_heard {
+                    // The isolate is gone without having closed.
+                    return;
+                }
                 while !self.armed.load(Ordering::Acquire) {
                     if self.closed.load(Ordering::Acquire) {
                         return;
@@ -186,20 +196,21 @@ impl Link {
                 return;
             }
             let ready = self.ready(due.map(|d| d.saturating_duration_since(Instant::now())));
-            self.parked.lock().unwrap_or_else(|e| e.into_inner()).polls = None;
-            if self.closed.load(Ordering::Acquire) {
-                return;
-            }
-            let late = due.is_some_and(|d| d <= Instant::now());
-            if (ready || late) && self.armed.swap(false, Ordering::AcqRel) {
-                // SAFETY: Dart's own function, from a thread of ours; it
-                // may be called with a port that is closed.
-                if let Some(post) = POST.get()
-                    && !unsafe { post(self.port, 1) }
-                {
-                    // The isolate is gone without having closed.
+            let posts = {
+                let mut p = self.parked.lock().unwrap_or_else(|e| e.into_inner());
+                p.polls = None;
+                if self.closed.load(Ordering::Acquire) {
                     return;
                 }
+                let late = due.is_some_and(|d| d <= Instant::now());
+                p.posts = (ready || late) && self.armed.swap(false, Ordering::AcqRel);
+                p.posts
+            };
+            // Without the lock: Dart may run at once, on this core, and take it.
+            if posts && let Some(post) = POST.get() {
+                // SAFETY: Dart's own function, from a thread of ours; it may
+                // be called with a port that is closed.
+                is_heard = unsafe { post(self.port, 1) };
             }
         }
     }
@@ -380,6 +391,10 @@ pub unsafe extern "C" fn dn_close(l: *const c_void) {
     });
     l.closed.store(true, Ordering::Release);
     l.arm(Some(l.base));
+    let mut p = l.parked.lock().unwrap_or_else(|e| e.into_inner());
+    while p.posts {
+        p = l.cv.wait(p).unwrap_or_else(|e| e.into_inner());
+    }
 }
 
 /// What lies before the bytes of [dn_alloc]: the size of the whole.
@@ -464,7 +479,18 @@ mod tests {
 
     static POSTS: Mutex<Option<Sender<i64>>> = Mutex::new(None);
 
+    /// The port whose posts take their time; one began, and is over.
+    const SLOW: i64 = 8;
+    static BEGAN: AtomicBool = AtomicBool::new(false);
+    static OVER: AtomicBool = AtomicBool::new(false);
+
     unsafe extern "C" fn post(port: i64, _: i64) -> bool {
+        if port == SLOW {
+            BEGAN.store(true, Ordering::Release);
+            std::thread::sleep(Duration::from_millis(100));
+            OVER.store(true, Ordering::Release);
+            return true;
+        }
         POSTS.lock().unwrap().as_ref().is_some_and(|to| to.send(port).is_ok())
     }
 
@@ -502,6 +528,22 @@ mod tests {
         unsafe { dn_close(handle as *const c_void) };
         until("it leaves", &|| weak.upgrade().is_none());
         assert!(posts.try_recv().is_err());
+    }
+
+    /// The isolate may be gone once the close returns, and Dart's side of the
+    /// port with it.
+    #[test]
+    fn a_close_waits_for_a_post_that_began() {
+        let _ = POST.set(post);
+        let handle = dn_open(SLOW);
+        unsafe { link(handle) }.arm(Some(Instant::now()));
+        let end = Instant::now() + Duration::from_secs(30);
+        while !BEGAN.load(Ordering::Acquire) {
+            assert!(Instant::now() < end, "never: it posts");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        unsafe { dn_close(handle as *const c_void) };
+        assert!(OVER.load(Ordering::Acquire), "it posts after the close");
     }
 
     #[test]
