@@ -1121,6 +1121,21 @@ final class PgWireConnection implements PgConnection {
 
   // --- Sending ------------------------------------------------------------
 
+  /// The latest end of what [until] sends.
+  int _latest = never;
+
+  /// Lets [send] send a statement that ends at [latest] ([pgNow]) at the
+  /// latest, however much time its work has left or is given: one that has had
+  /// a part of its time already.
+  Future<T> until<T>(int latest, Future<T> Function() send) {
+    _latest = latest;
+    try {
+      return send();
+    } finally {
+      _latest = never;
+    }
+  }
+
   /// Sends a statement when its turn comes: what [make] makes of [sql]. An
   /// error of any kind is that of the future.
   Future<T> _run<T>(
@@ -1144,7 +1159,7 @@ final class PgWireConnection implements PgConnection {
       if (work != null) {
         call
           ..work = work
-          ..latest = now + _settings.queryTimeout.inMicroseconds;
+          ..latest = min(_latest, now + _settings.queryTimeout.inMicroseconds);
       }
       return _enter(call, isLate: limit <= Duration.zero);
     } catch (error, stack) {

@@ -431,6 +431,27 @@ void main() {
       ]);
     });
 
+    test('leaves the connection in use until its answer has come', () async {
+      final server = _Server();
+      final driver = await open(
+        server,
+        queryTimeout: const Duration(milliseconds: 300),
+      );
+      server.hold();
+      final first = ask(driver, 99);
+      await until(() => server.asked.length == 1);
+      final reads = all([for (var i = 0; i < 3; i++) ask(driver, i)]);
+      server.release();
+      expect(await first, 99);
+      expect(await reads, everyElement(isA<Exception>()));
+      expect(server.asked, hasLength(4));
+      expect(driver.poolUsage()!.inUse, 1);
+      server.open();
+      await until(() => driver.poolUsage()!.inUse == 0);
+      expect(await ask(driver, 7), 7);
+      expect(server.sessions, 1);
+    });
+
     group('sent away, it has no more than the one time it had:', () {
       late _Server server;
       late PostgresDriver driver;
@@ -463,6 +484,14 @@ void main() {
               'the time of the work',
             ))
             .run(check);
+      });
+
+      test('and no less, when its work ends in time meanwhile', () async {
+        await behind(2);
+        final work = CancellationToken()
+          ..expireIn(const Duration(milliseconds: 450), 'work');
+        Timer(const Duration(milliseconds: 350), work.disarm);
+        await work.run(check);
       });
 
       test('while it waits for a place', () async {
@@ -653,9 +682,9 @@ void main() {
       });
     }
 
-    test(
-      'in what is left of the time of the read, and not a moment more',
-      () async {
+    for (final hasWork in [false, true]) {
+      test('in what is left of the time of the read, and not a moment more'
+          '${hasWork ? ', whatever its work has left' : ''}', () async {
         final server = _Server();
         final driver = await open(
           server,
@@ -666,7 +695,13 @@ void main() {
         final first = ask(driver, 99);
         await until(() => server.asked.length == 1);
         final watch = Stopwatch()..start();
-        final reads = all([for (var i = 0; i < 3; i++) ask(driver, i)]);
+        Future<List<Object?>> three() =>
+            all([for (var i = 0; i < 3; i++) ask(driver, i)]);
+        final reads = hasWork
+            ? (CancellationToken()
+                    ..expireIn(const Duration(milliseconds: 880), 'work'))
+                  .run(three)
+            : three();
         server
           ..ends[0] = ((_) => lastWords(), 1)
           ..release();
@@ -675,15 +710,15 @@ void main() {
         // From now on the server answers the last words, and no other read.
         server.holdOnly({1, 2});
         final got = await reads;
-        expect(watch.elapsedMilliseconds, inInclusiveRange(300, 1000));
+        expect(watch.elapsedMilliseconds, inInclusiveRange(300, 800));
         expect(got.first, anyOf(0, isA<Exception>()));
         expect(got.skip(1), everyElement(isA<Exception>()));
         server.open(answerHeld: false);
         expect(await ask(driver, 7), 7);
         expect(driver.poolUsage()!.inUse, 0);
         expect(driver.poolUsage()!.waiting, 0);
-      },
-    );
+      });
+    }
   });
 
   test('Who needs a connection alone waits for the reads that were there, not '

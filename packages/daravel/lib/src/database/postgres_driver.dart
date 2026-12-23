@@ -1451,13 +1451,11 @@ final class PostgresDriver
           continue;
         }
         try {
+          final connection = line.connection;
           return await _limited(
-            (timeout, work) => run(
-              line.connection,
-              _shorter(timeout, left),
-              // It could give more time than that.
-              left == null ? work : null,
-            ),
+            left == null
+                ? (timeout, work) => run(connection, timeout, work)
+                : _inTime(connection, run, now, left),
             queryTimeout,
           );
         } on PgNotRun catch (error) {
@@ -1511,7 +1509,7 @@ final class PostgresDriver
       }
       _sentAgain++;
       final result = await _limited(
-        (timeout, work) => run(connection, _shorter(timeout, left), work),
+        _inTime(connection, run, since, left),
         queryTimeout,
       );
       _checkIdle(connection);
@@ -1561,8 +1559,27 @@ final class PostgresDriver
   Duration _leftOf(int began, int now) =>
       queryTimeout - Duration(microseconds: now - began);
 
-  static Duration? _shorter(Duration? timeout, Duration? left) =>
-      left == null || timeout != null && timeout < left ? timeout : left;
+  /// [run] on [connection] for a read that has [left] of its time at [now].
+  /// Its work may leave it less, and that may change, but never more.
+  static _Statement<T> _inTime<T>(
+    PgWireConnection connection,
+    Future<T> Function(
+      PgSession session,
+      Duration? timeout,
+      CancellationToken? work,
+    )
+    run,
+    int now,
+    Duration left,
+  ) =>
+      (timeout, work) => connection.until(
+        now + left.inMicroseconds,
+        () => run(
+          connection,
+          timeout != null && timeout < left ? timeout : left,
+          work,
+        ),
+      );
 
   /// As the pool's own `execute` does: a statement that leaves a transaction
   /// open is an error, not something to drop quietly (the pool then closes

@@ -38,8 +38,10 @@ final class PgWirePool implements PgPool {
   /// The connections that reads share now.
   final List<PgLine> _lines = <PgLine>[];
 
-  /// How many connections reads share now.
-  int get lines => _lines.length;
+  /// How many connections reads share now, or have shared and are still to
+  /// be answered on.
+  int get lines => _lines.length + _ending;
+  int _ending = 0;
   late final PgAlarm _alarm = PgAlarm(_waitedTooLong);
   bool _isClosing = false;
 
@@ -370,7 +372,13 @@ final class PgWirePool implements PgPool {
     _lines.remove(line);
     if (line.connection.isBusy) {
       // Answers that nobody waits for any more are still to come.
-      unawaited(line.connection.quiet.then((_) => _end(line)));
+      _ending++;
+      unawaited(
+        line.connection.quiet.then((_) {
+          _ending--;
+          _end(line);
+        }),
+      );
     } else {
       _end(line);
     }
