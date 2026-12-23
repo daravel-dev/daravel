@@ -212,7 +212,9 @@ mewajibkan `APP_ENV=production`, karena pemeriksaan yang hanya berlaku di
 sana akan terlewati tanpanya. Dengan `APP_ENV=production`, `APP_KEY` yang
 kosong adalah error (server tidak mau start tanpanya), `HASH_VERIFY=false`, `BCRYPT_ROUNDS` di bawah 10, `HTTP_MAX_BODY=0`, `HTTP_MAX_JSON_BODY=0` atau `HTTP_MAX_FORM_BODY=0` (tanpa `BodyLimitsMiddleware`) dan `HTTP_JSON_MAX_DEPTH` bernilai `0` atau di atas 1 024 (body JSON sedalam beberapa ribu tingkat bisa membuat stack meluap)
 adalah peringatan, sedangkan `APP_URL` yang masih `http`,
-`HASH_DRIVER=pbkdf2` dan rahasia di `.env` polos adalah catatan. Saran
+`HASH_DRIVER=pbkdf2` dan rahasia di `.env` polos adalah catatan. Guard default
+(`AUTH_GUARD`, `token` bila tidak diisi) yang tidak didaftarkan `withAuth` adalah
+peringatan, dan catatan dengan `--production`. Saran
 tuning (satu isolate di mesin dengan core lebih banyak, `LOG_LEVEL` di bawah
 `warning`, file SQLite yang dipakai bersama beberapa isolate, pool PostgreSQL
 dibandingkan `max_connections`) dicetak sebagai `[note]` dan tidak pernah
