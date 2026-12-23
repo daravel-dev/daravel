@@ -82,7 +82,8 @@ final both = await Scout.search(
 
 `semantic` keeps rows at least that alike (0.6 by default), nearest first.
 `hybrid` fuses the text and the meaning ranks with reciprocal rank fusion, as Scout
-does. Neither combines with `orderBy`. The column comes from `table.vector`
+does; it ranks the first 1 000 of each, and `get()` returns at most 1 000 models, with
+or without a larger `take`. Neither combines with `orderBy`. The column comes from `table.vector`
 ([Database](database.md#vector-columns)); on SQLite these throw.
 
 `hybrid(rerank: true)` then orders the first 1 000 fused models by their cosine

@@ -204,7 +204,7 @@ port-nya masing-masing.
 Mengembalikan sebuah endpoint cukup dengan mengubah satu baris di proxy,
 karena kedua aplikasi tetap bekerja dengan data yang sama.
 ### Atau Daravel di depan
-<!-- sha256:f04fdd1ea91d -->
+<!-- sha256:8bcc71e99396 -->
 
 Tanpa proxy sendiri, Daravel bisa berdiri di depan Laravel: request yang
 punya route di Daravel dijawab Daravel; selebihnya, apa pun method-nya,
@@ -223,10 +223,11 @@ diteruskan ke Laravel. Body di-stream ke dua arah (upload dan download tidak
 ditahan di memori), redirect, cookie (setiap `Set-Cookie`), dan body yang
 terkompresi diteruskan apa adanya, dan `X-Powered-By` dihapus. Satu jenis
 body ditahan di memori: `POST` form atau multipart ke path yang punya route
-`PUT`, `PATCH`, atau `DELETE` di Daravel dibaca seluruhnya, sampai
-`HTTP_MAX_BODY` atau `bodyLimit` route itu yang lebih besar, untuk mencari
-`_method`-nya. Dengan `middleware.methodOverride = false` body itu juga
-di-stream, dan `_method` tidak lagi dibaca. Laravel menerima alamat klien di `X-Forwarded-For`, `-Proto`, `-Host`, dan `-Port`,
+`PUT`, `PATCH`, atau `DELETE` di Daravel dibaca seluruhnya untuk
+mencari `_method`-nya, juga bila kemudian diteruskan ke Laravel. `bodyLimit`
+route itu berlaku untuknya (yang terbesar), jadi upload ke Laravel di atasnya
+mendapat `413`. Dengan `middleware.methodOverride = false` body itu juga
+di-stream, sampai `HTTP_MAX_BODY`, dan `_method` tidak lagi dibaca. Laravel menerima alamat klien di `X-Forwarded-For`, `-Proto`, `-Host`, dan `-Port`,
 jadi percayai Daravel di middleware `TrustProxies` Laravel
 (`$middleware->trustProxies(at: '127.0.0.1')`). Jika Laravel tidak
 menjawab, klien menerima 502; jika terlalu lambat (`timeout:`, 60 detik),
