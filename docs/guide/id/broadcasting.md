@@ -465,7 +465,7 @@ Laravel (dengan `encryption_master_key_base64`) dan Daravel mengenkripsi
 dengan cara yang sama.
 
 ## Beberapa server
-<!-- sha256:34a5718f6997 -->
+<!-- sha256:88d6ba75f52f -->
 
 ```dotenv
 REVERB_SCALING_ENABLED=true
@@ -484,7 +484,9 @@ melambat sampai sekali per detik saat tidak ada, sehingga isolate worker
 yang menganggur tidak melakukan query sepuluh kali per detik masing-masing.
 Event yang dikirim di dalam transaksi (`afterCommit: false`) sampai ke server
 lain saat transaksi itu commit, paling lama semenit setelah event yang dikirim
-sesudahnya.
+sesudahnya. Sebuah event tetap ada di tabel sedikitnya semenit sejak bisa
+dibaca, jadi server yang tidak membaca apa pun lebih lama dari itu (prosesnya
+tersendat, database-nya tidak terjangkau) kehilangan event.
 Aplikasi dari `REVERB_APPS`, dari tabel `reverb_apps`, dan dari
 `withBroadcasting(apps:)` dibagi antarserver dengan cara yang sama
 ([Beberapa aplikasi](#beberapa-aplikasi)).
@@ -522,6 +524,24 @@ nama yang sama melakukan hal itu saat mulai. Setelah database atau Redis
 sempat mati, tidak ada server yang menganggap server lain mati sebelum ia
 sendiri mengirim heartbeat selama 30 detik. Koneksi yang subscribe lagi ke
 channel yang sudah diikutinya tetap dihitung satu anggota.
+
+Server yang diam bisa saja ternyata masih hidup: prosesnya tersendat, atau
+database-nya tidak terjangkau. Bila server lain sudah menghapus anggotanya, ia
+mengetahuinya pada heartbeat berikutnya, paling lama sepuluh detik setelah
+pulih, lalu mencatat lagi anggota yang masih terhubung. Client di server lain
+menerima `member_added` untuk mereka. Dengan cara yang sama anggota kembali
+setelah Redis kehilangan datanya.
+
+`member_added` dan `member_removed` memberi tahu client apa yang berubah, dan
+salah satunya bisa tidak pernah datang: server yang dimatikan paksa setelah
+mencatat atau menghapus seorang anggota, tetapi sebelum memberi tahu yang lain,
+tidak memberi tahu siapa pun, dan tidak ada server lain yang tahu bahwa masih
+ada yang harus disampaikan. Yang bisa diandalkan client adalah daftar yang
+diterimanya saat subscribe (`here`) dan `users` dari API HTTP: keduanya dibaca
+dari state bersama. Client yang menampilkan daftar yang salah akan benar lagi
+begitu ia subscribe ulang, seperti setelah setiap sambungan ulang. Pakailah
+event itu untuk memperbarui daftar di layar, dan tanyakan ke server bila sesuatu
+bergantung pada siapa yang sedang hadir.
 
 Server yang berhenti membawa serta anggotanya: ia menunggu koneksinya
 tertutup (`REVERB_DRAIN_SPREAD`) sebelum menutup Redis atau database,

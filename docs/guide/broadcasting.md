@@ -469,9 +469,12 @@ MariaDB they read every `REVERB_SCALING_POLL` (`100ms`) while frames flow, and
 back off to once a second while none do, so idle worker isolates do not
 query ten times a second each. An event sent inside a transaction
 (`afterCommit: false`) reaches the other servers when the transaction
-commits, up to a minute after events that were sent later. The applications of `REVERB_APPS`, of the
-`reverb_apps` table and of `withBroadcasting(apps:)` are shared between the
-servers in the same way ([Several applications](#several-applications)).
+commits, up to a minute after events that were sent later. An event stays in
+the table for at least a minute after it could be read, so a server that reads
+nothing for longer than that (a stalled process, a database it cannot reach)
+misses events. The applications of `REVERB_APPS`, of the `reverb_apps` table
+and of `withBroadcasting(apps:)` are shared between the servers in the same way
+([Several applications](#several-applications)).
 
 `CreateBroadcastingTables` makes its tables on `REVERB_SCALING_CONNECTION`;
 the `migrations` table stays on the default connection. A rollback drops there
@@ -503,6 +506,23 @@ connection elsewhere; a worker respawned under the same name does the same as
 it starts. After an outage of the database or Redis no server takes another
 one for dead before it has sent heartbeats of its own for 30 seconds. A
 connection that subscribes again to a channel it is on is still one member.
+
+A server can be silent and live after all: its process stalled, or it could not
+reach the database. When another server has deleted its members, it notices with
+its next heartbeat, within ten seconds of being back, and writes down again
+those who are still connected. The clients of the other servers get
+`member_added` for them. The members also come back like this after Redis lost
+its data.
+
+`member_added` and `member_removed` tell a client what changed, and one of them
+can be missing: a server that is killed after it wrote the member down, or
+deleted it, and before it told the others, tells nobody, and no other server
+knows that something was left to say. What a client can count on is the list it
+gets as it subscribes (`here`), and `users` of the HTTP API: both are read from
+the shared state. A client that shows a wrong list is right again once it
+subscribes again, as after every reconnect. Use the events to keep a list on
+the screen up to date, and ask the server where something depends on who is
+there.
 
 A server that stops takes its members with it: it waits for its connections
 to close (`REVERB_DRAIN_SPREAD`) before it closes Redis or the database, so
